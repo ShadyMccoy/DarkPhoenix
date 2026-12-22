@@ -777,6 +777,20 @@ class FastSim {
     bulkUsers.execute();
     bulkFlags.execute();
 
+    // Commit cross-room creep border transitions (interRoom set by creeps/tick.js)
+    for (const id of Object.keys(this.roomObjects)) {
+      const o = this.roomObjects[id];
+      if (o && o.type === "creep" && o.interRoom) {
+        const dest = o.interRoom;
+        if (this.rooms[dest.room]) {
+          o.room = dest.room;
+          o.x = dest.x;
+          o.y = dest.y;
+        }
+        delete o.interRoom;
+      }
+    }
+
     if (this.auditEnabled) {
       for (const roomName of Object.keys(this.audit)) {
         const audit = this.audit[roomName];

@@ -57,6 +57,33 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
     }
     return true;
   }
+  // Prefer decaying ground piles BEFORE non-decaying containers/storage
+  // so overflowing containers never leave piles rotting at 1+ e/t!
+  // Drain an already-adjacent >= 20e pile right away unless a huge >= 100e pile exists.
+  const piles = node.piles;
+  if (piles && piles.length > 0) {
+    let bigPile: Resource<RESOURCE_ENERGY> | null = null;
+    let adjPile: Resource<RESOURCE_ENERGY> | null = null;
+    const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
+    for (const p of piles) {
+      if (p.amount >= threshold && (!bigPile || p.amount > bigPile.amount)) bigPile = p;
+      if (p.amount >= adjMin && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1) {
+        if (!adjPile || p.amount > adjPile.amount) adjPile = p;
+      }
+    }
+    if (adjPile && (!bigPile || bigPile.amount < 100)) {
+      creep.pickup(adjPile);
+      return true;
+    }
+    if (bigPile) {
+      if (range(creep.pos.x, creep.pos.y, bigPile.pos.x, bigPile.pos.y) > 1) {
+        creep.moveTo(bigPile, { reusePath: 5 });
+      } else {
+        creep.pickup(bigPile);
+      }
+      return true;
+    }
+  }
   const stores = node.stores;
   if (stores && stores.length > 0) {
     for (const st of stores) {
@@ -70,15 +97,28 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
       }
     }
   }
-  const piles = node.piles;
   if (piles && piles.length > 0) {
+    // 1. If we are ALREADY adjacent to a decent pile (>= 20e, or >= 15e when leaving soon),
+    //    grab it immediately instead of walking around while tiny piles decay 1 e/t!
+    let adjBest: Resource<RESOURCE_ENERGY> | null = null;
+    const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
+    for (const p of piles) {
+      if (p.amount >= adjMin && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1) {
+        if (!adjBest || p.amount > adjBest.amount) adjBest = p;
+      }
+    }
+    if (adjBest) {
+      creep.pickup(adjBest);
+      return true;
+    }
+    // 2. Otherwise pick the largest pile overall (or move adjacent to wait for >= waitMin).
     let best: Resource<RESOURCE_ENERGY> | null = null;
     for (const p of piles) {
       if (p.amount > 0 && (!best || p.amount > best.amount)) best = p;
     }
     if (best) {
-      if (best.amount < threshold) {
-        // Move adjacent and wait for the pile to batch instead of thrashing on 3e.
+      const waitMin = Math.min(threshold, 40);
+      if (best.amount < waitMin) {
         if (range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y) > 1) {
           creep.moveTo(best, { reusePath: 5 });
         }
@@ -234,13 +274,12 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
       }
     }
     // Container parking: stand directly on an adjacent container so energy drops
-    // into it with zero ground decay!
+    // into it with zero ground decay! (2nd/3rd miners with CARRY transfer into it!)
     const park = sourceNode.stores?.find(
       st => st.structureType === STRUCTURE_CONTAINER && range(st.pos.x, st.pos.y, src.pos.x, src.pos.y) <= 1
     );
-    if (park && (creep.pos.x !== park.pos.x || creep.pos.y !== park.pos.y)) {
+    if (park && creep.getActiveBodyparts(CARRY) === 0 && (creep.pos.x !== park.pos.x || creep.pos.y !== park.pos.y)) {
       creep.moveTo(park, { reusePath: 10 });
-      // Still harvest if already adjacent to source while stepping onto the container.
       if (range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) <= 1 && src.energy > 0) {
         if (creep.harvest(src) === OK) output = Math.min(workParts * HARVEST_POWER, src.energy);
       }
@@ -252,6 +291,19 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
       if (!creep.memory.arrived) {
         creep.memory.arrived = true;
         deliveredTtl = creep.ticksToLive ?? 0;
+      }
+      // If this miner has CARRY (no link): transfer to adjacent container (0% decay!)
+      // or chunk-drop at full capacity before harvesting (Screeps runs drop/transfer
+      // BEFORE harvest with no conflict -> 100% uptime, far fewer decaying trickle piles!).
+      if (creep.getActiveBodyparts(CARRY) > 0) {
+        const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+        if (free <= workParts * HARVEST_POWER) {
+          if (park && park.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && range(creep.pos.x, creep.pos.y, park.pos.x, park.pos.y) <= 1) {
+            creep.transfer(park, RESOURCE_ENERGY);
+          } else {
+            creep.drop(RESOURCE_ENERGY);
+          }
+        }
       }
       if (src.energy > 0) {
         const rc = creep.harvest(src);

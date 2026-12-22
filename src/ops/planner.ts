@@ -146,13 +146,15 @@ export function planRoom(graph: NodeGraph): OpPlan {
   ): ScoredLeg | null => {
     if (flowEt <= 0.1) return null;
     const dist = Math.max(1, edgeDist(graph, fromNode.id, toNode.id));
+    // Account for real round-trip turnaround ticks (1 withdraw + 1 deposit = +1 each way).
+    const effDist = dist + 1;
     let best: ScoredLeg | null = null;
 
     // Candidate 1: haul(from -> to) using real terrain-BFS distance
-    const hBody = haulerBodyFor(flowEt, dist, budget, false, false);
+    const hBody = haulerBodyFor(flowEt, effDist, budget, false, false);
     if (hBody) {
       const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
-      const hScore = scoreHaul(hBody, dist, hSpawn.arrivalTtl ?? 0, flowEt);
+      const hScore = scoreHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt);
       if (hScore.ok && hScore.outputEt > 0) {
         const count = Math.max(1, Math.ceil(flowEt / hScore.outputEt));
         const outputEt = Math.min(flowEt, count * hScore.outputEt);
@@ -248,7 +250,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
     } | null = null;
 
     for (const withLinkMiner of tryModes) {
-      const mBody: BodyShape | null = withLinkMiner ? { work: 5, carry: 1, move: 1 } : minerBody(budget);
+      const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
+      const mBody: BodyShape | null = withLinkMiner
+        ? { work: 5, carry: 1, move: 1 }
+        : !hasContainer && budget >= 300 && budget < 550
+          ? { work: 2, carry: 1, move: 1 }
+          : minerBody(budget);
       if (!mBody) continue;
       const mSpawn = scoreSpawn(mBody, walkSteps);
       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, SOURCE_RATE);
@@ -346,7 +353,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
         body: chain.mineBody,
         target: chain.minersWanted,
         priority: 500 - sIdx * 10,
-        replaceLead: (chain.mSpawn.deliveryTicks ?? 0) + 10,
+        replaceLead: (chain.mSpawn.deliveryTicks ?? 0) + (budget >= 550 ? 35 : 10),
         prediction: {
           outputEt: chain.minedRate,
           cpEt: 0,
@@ -785,40 +792,65 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
   const hb = incomplete.find(x => x.op.heartbeat);
   if (hb && bodyCost(hb.op.body) <= graph.energyAvailable) return hb.op;
 
-  // First-body activation order: nearest mine -> nearest haul -> ctrl haul -> upgrader.
   const isCtrlHaul = (op: OpInstance): boolean => op.kind === "haul" && op.priority === 200;
+  const isSpawnFeed = (op: OpInstance): boolean =>
+    op.kind === "haul" &&
+    op.inputs.toNodeId === graph.spawnNode?.id &&
+    op.inputs.fromNodeId !== graph.spawnNode?.id &&
+    !isCtrlHaul(op);
+  const isPrimaryFeedMine = (op: OpInstance): boolean => op.kind === "mine" && op.priority === 500;
+  const isPrimaryFeedHaul = (op: OpInstance): boolean =>
+    (isSpawnFeed(op) && op.priority === 400) ||
+    (op.kind === "haul" && op.inputs.fromNodeId === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
+
+  // Check if the primary spawn-feeding source chain is still understaffed.
+  // Saturating src0 -> spawn FIRST turns 10 e/t into the spawn immediately,
+  // snowballing every other source 3x faster instead of idling on 2.8 e/t!
+  const primaryIncomplete = incomplete.filter(x => isPrimaryFeedMine(x.op) || isPrimaryFeedHaul(x.op));
   const kindRank = (op: OpInstance): number =>
     op.heartbeat ? 0 : op.kind === "mine" ? 1 : isCtrlHaul(op) ? 3 : op.kind === "haul" ? 2 : op.kind === "upgrade" ? 4 : 5;
 
-  const cold = incomplete
-    .filter(x => x.have === 0)
-    .sort((a, b) => {
-      const tier = (op: OpInstance): number => {
-        if (op.kind === "upgrade" || isCtrlHaul(op)) return 0;
-        const base = op.kind === "mine" ? 500 : op.kind === "haul" ? 400 : 300;
-        return Math.max(0, base - op.priority);
-      };
-      const ta = tier(a.op);
-      const tb = tier(b.op);
-      if (ta !== tb) return ta - tb;
+  let pickList = incomplete;
+  if (primaryIncomplete.length > 0) {
+    // Alternate mine & haul by fill fraction (miners break ties) so we never buy
+    // 3 miners with 0 haulers while ramping src0 -> spawn!
+    pickList = primaryIncomplete.sort((a, b) => {
+      const af = a.have / a.op.target;
+      const bf = b.have / b.op.target;
+      if (Math.abs(af - bf) > 0.01) return af - bf;
       return kindRank(a.op) - kindRank(b.op);
     });
+  } else {
+    const cold = incomplete
+      .filter(x => x.have === 0)
+      .sort((a, b) => {
+        const tier = (op: OpInstance): number => {
+          if (op.kind === "upgrade" || isCtrlHaul(op)) return 0;
+          const base = op.kind === "mine" ? 500 : op.kind === "haul" ? 400 : 300;
+          return Math.max(0, base - op.priority);
+        };
+        const ta = tier(a.op);
+        const tb = tier(b.op);
+        if (ta !== tb) return ta - tb;
+        return kindRank(a.op) - kindRank(b.op);
+      });
 
-  // Prioritize the very first source's full chain + upgrader before anything else.
-  const pickList = cold.length > 0 ? cold : incomplete.sort((a, b) => b.op.priority - a.op.priority);
-
-  // When scaling up (cold empty), prefer the most underfilled op (lowest have/target)
-  // among source-inflow ops before scaling controller haulers & upgraders!
-  if (cold.length === 0) {
-    pickList.sort((a, b) => {
-      const aInflow = a.op.kind === "mine" || (a.op.kind === "haul" && !isCtrlHaul(a.op)) ? 1 : 0;
-      const bInflow = b.op.kind === "mine" || (b.op.kind === "haul" && !isCtrlHaul(b.op)) ? 1 : 0;
-      if (bInflow !== aInflow) return bInflow - aInflow;
-      const aFrac = a.have / a.op.target;
-      const bFrac = b.have / b.op.target;
-      if (Math.abs(aFrac - bFrac) > 0.01) return aFrac - bFrac;
-      return b.op.priority - a.op.priority;
-    });
+    if (cold.length > 0) {
+      pickList = cold;
+    } else {
+      // Scale up: ALL miners first (nearest source first), then spawn-feeding hauls,
+      // then ctrl-feeding hauls, then bridge/upgrade/build (avoids buying 10 hauls
+      // for 1 lone 2W miner when haul target is 13 on a far maze source like W21N9!).
+      pickList = incomplete.sort((a, b) => {
+        const grp = (op: OpInstance): number =>
+          op.kind === "mine" ? 0 : isSpawnFeed(op) ? 1 : op.kind === "haul" && !isCtrlHaul(op) ? 2 : isCtrlHaul(op) ? 3 : op.kind === "upgrade" ? 4 : 5;
+        const ga = grp(a.op);
+        const gb = grp(b.op);
+        if (ga !== gb) return ga - gb;
+        if (Math.abs(b.op.priority - a.op.priority) > 0) return b.op.priority - a.op.priority;
+        return a.have / a.op.target - b.have / b.op.target;
+      });
+    }
   }
 
   for (const { op } of pickList) {
