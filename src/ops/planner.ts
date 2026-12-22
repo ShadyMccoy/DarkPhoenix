@@ -1154,8 +1154,8 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
     }
   }
   const needMoreBridge =
-    staffedSpawnInEt > 4 && staffedBridgeEt < Math.max(0, staffedSpawnInEt - 4) * 0.85;
-  const needMoreSink = staffedInEt > 4 && staffedOutEt < staffedInEt * 0.75;
+    staffedSpawnInEt > 8 && staffedBridgeEt < Math.max(0, staffedSpawnInEt - 8) * 0.85;
+  const needMoreSink = staffedInEt > 8 && staffedOutEt < Math.max(0, staffedInEt - 8) * 0.75;
   // Energy delivered straight to ctrlNode CANNOT be used by build — keep upgraders matched
   // to it so it turns into CP instead of decaying on the ground!
   const needDirectCtrlUp = staffedDirectCtrlEt > staffedUpEt + 6;
