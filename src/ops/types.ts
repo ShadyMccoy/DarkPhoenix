@@ -156,8 +156,9 @@ export interface OpRunResult {
   cpu: number;
   /** Optional arrival event (e.g. a creep arrived at its target node). */
   deliveredTtl?: number;
-  /** Set by executor for idle / traffic-jam accounting. */
+  /** Set by executor for idle / traffic-jam / dry-buffer accounting. */
   idle?: boolean;
+  wait?: boolean;
   jam?: boolean;
 }
 
@@ -220,5 +221,6 @@ export interface OpVariance {
   avgDeliveredTtl?: number;
   predictedTtl?: number;
   idlePct?: number;
+  waitTicks?: number;
   jamTicks?: number;
 }

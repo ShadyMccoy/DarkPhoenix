@@ -1027,7 +1027,10 @@ export function reconcileOp(op: OpInstance, actual: OpActual, elapsed: number): 
   const actualCpu = elapsed > 0 ? actual.cpu / elapsed : 0;
 
   const bodyTicks = actual.bodyTicks;
-  const idlePct = op.kind !== "link" && bodyTicks > 0 ? ((actual.idleTicks + actual.jamTicks) / bodyTicks) * 100 : undefined;
+  const idlePct =
+    op.kind !== "link" && bodyTicks > 0
+      ? (((actual.idleTicks ?? 0) + (actual.waitTicks ?? 0) + (actual.jamTicks ?? 0)) / bodyTicks) * 100
+      : undefined;
   return {
     id: op.id,
     kind: op.kind,
@@ -1040,6 +1043,7 @@ export function reconcileOp(op: OpInstance, actual: OpActual, elapsed: number): 
     avgDeliveredTtl: actual.deliveries > 0 ? actual.deliveredTtlSum / actual.deliveries : undefined,
     predictedTtl: op.prediction.arrivalTtl,
     idlePct,
+    waitTicks: actual.waitTicks,
     jamTicks: actual.jamTicks
   };
 }

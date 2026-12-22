@@ -52,6 +52,7 @@ function recordActual(roomName: string, opId: string, res: OpRunResult): void {
   a.cpu += res.cpu;
   a.bodyTicks += 1;
   if (res.idle) a.idleTicks = (a.idleTicks ?? 0) + 1;
+  if (res.wait) a.waitTicks = (a.waitTicks ?? 0) + 1;
   if (res.jam) a.jamTicks = (a.jamTicks ?? 0) + 1;
   if (res.deliveredTtl !== undefined) {
     a.deliveries += 1;
@@ -246,9 +247,10 @@ export const loop = (): void => {
           c.memory.lp = posKey;
           c.memory.lr = c.room.name;
           if (sameTile && res.output === 0 && res.cp === 0) {
-            const isMobile =
-              op.kind === "haul" || op.kind === "roadHaul" || op.kind === "work" || op.kind === "reserve";
-            if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
+            const isHaul = op.kind === "haul" || op.kind === "roadHaul";
+            const isMobile = isHaul || op.kind === "work" || op.kind === "reserve";
+            if (isHaul && !c.memory.d && c.fatigue === 0) res.wait = true;
+            else if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
             else res.idle = true;
           }
           recordActual(roomName, op.id, res);
@@ -291,12 +293,11 @@ export const loop = (): void => {
             v.avgDeliveredTtl !== undefined && v.predictedTtl !== undefined
               ? ` ttl ${v.avgDeliveredTtl.toFixed(0)}/${v.predictedTtl.toFixed(0)}`
               : "";
-          const jamNote =
-            (v.jamTicks ?? 0) > 0
-              ? ` jam=${v.jamTicks}`
-              : (v.idlePct ?? 0) >= 20
-                ? ` idle=${(v.idlePct ?? 0).toFixed(0)}%`
-                : "";
+          const tags: string[] = [];
+          if ((v.jamTicks ?? 0) > 0) tags.push(`jam=${v.jamTicks}`);
+          if ((v.waitTicks ?? 0) > 0) tags.push(`wait=${v.waitTicks}`);
+          if (tags.length === 0 && (v.idlePct ?? 0) >= 20) tags.push(`idle=${(v.idlePct ?? 0).toFixed(0)}%`);
+          const jamNote = tags.length > 0 ? ` ${tags.join(" ")}` : "";
           lines.push(
             `${v.id} ${v.actualRate.toFixed(2)}/${v.predictedRate.toFixed(2)} (${v.ratio.toFixed(2)}x) ` +
               `cpu ${v.actualCpu.toFixed(2)}/${v.predictedCpu.toFixed(2)}${ttlNote}${jamNote}`
