@@ -56,9 +56,31 @@ function nowCpu(): number {
   return Game.cpu.getUsed();
 }
 
+const routeCache = new Map<string, ExitConstant | null>();
+
+function nextExitToward(fromRoom: string, toRoom: string): ExitConstant | null {
+  const key = `${fromRoom}->${toRoom}`;
+  const cached = routeCache.get(key);
+  if (cached !== undefined) return cached;
+  const route = Game.map.findRoute(fromRoom, toRoom);
+  const exit = Array.isArray(route) && route.length > 0 ? route[0].exit : null;
+  routeCache.set(key, exit);
+  return exit;
+}
+
 /** Move helper using only the creep + target node position (cross-room safe!). */
 function moveToward(creep: Creep, target: { x: number; y: number; room: string }, stopRange: number): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
+  if (creep.room.name !== target.room) {
+    const exitDir = nextExitToward(creep.room.name, target.room);
+    if (exitDir !== null) {
+      const exit = creep.pos.findClosestByRange(exitDir);
+      if (exit) {
+        creep.moveTo(exit, { reusePath: 10 });
+        return false;
+      }
+    }
+  }
   const pos = new RoomPosition(target.x, target.y, target.room);
   creep.moveTo(pos, { reusePath: 10 });
   return false;
@@ -698,7 +720,9 @@ export function scoreBuild(body: BodyShape, supplyDist: number, arrivalTtl: numb
   }
   const cap = body.carry * 50;
   const burnTicks = cap / (body.work * BUILD_POWER);
-  const cycle = burnTicks + 2 * Math.max(supplyDist, 0) + 1;
+  const loadedTicksPerTile = body.move > 0 ? Math.max(1, Math.ceil((body.work + body.carry) / body.move)) : 99;
+  const emptyTicksPerTile = body.move > 0 ? Math.max(1, Math.ceil(body.work / body.move)) : 99;
+  const cycle = burnTicks + Math.max(supplyDist, 0) * (loadedTicksPerTile + emptyTicksPerTile) + 1;
   const sustained = (cap / cycle) * (arrivalTtl / CREEP_LIFE);
   const rate = Math.min(sustained, maxEnergyEt);
   const parts = partCount(body);

@@ -93,9 +93,11 @@ export const loop = (): void => {
       }
 
       // Place the exact tile decided by the planner (zero executor re-deciding!).
+      // Clear immediately so a cached plan or 1-tick site-insert lag can NEVER double-place!
       if (plan.placeSite && graph.openSites.length === 0) {
         const ps = plan.placeSite;
         room.createConstructionSite(ps.x, ps.y, ps.structureType);
+        delete plan.placeSite;
       }
 
       const opsById = new Map<string, OpInstance>();

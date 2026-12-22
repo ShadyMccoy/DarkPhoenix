@@ -20,7 +20,6 @@ import { NodeGraph, OpInstance, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./t
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
 const SPAWN_HEADROOM = 0.85;
-const REMOTE_MIN_BUDGET = 1300; // remote sources only once creeps are big enough to amortize the walk
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -115,11 +114,23 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
   }
 
-  // Sort ALL world sources by cheapest route to the spawn/controller hub —
-  // zero "home" vs "remote" split! (A close neighbor source beats a far corner source.)
+  // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
+  // zero "home" vs "remote" split and zero budget gate!
   const hubDist = (s: typeof spawnNode): number =>
     Math.min(edgeDist(graph, s.id, spawnNode.id), edgeDist(graph, s.id, ctrlNode.id));
-  const orderedSources = [...graph.sourceNodes].filter(s => s.room === graph.roomName || budget >= REMOTE_MIN_BUDGET).sort((a, b) => hubDist(a) - hubDist(b));
+  const estSourceRate = (s: typeof spawnNode): number => {
+    const sc = s.controllerNodeId ? graph.nodes[s.controllerNodeId] : undefined;
+    if (sc?.owned) return SOURCE_RATE;
+    return s.sourceCapEt ?? 5;
+  };
+  const orderedSources = [...graph.sourceNodes].sort((a, b) => {
+    const ra = estSourceRate(a);
+    const rb = estSourceRate(b);
+    // Rough efficiency score: e/t divided by (base + distance penalty).
+    const ea = ra / (10 + hubDist(a));
+    const eb = rb / (10 + hubDist(b));
+    return eb - ea;
+  });
   const sourcesByCtrl = new Map<string, number>();
   for (const s of orderedSources) {
     if (s.controllerNodeId) {
@@ -359,9 +370,11 @@ export function planRoom(graph: NodeGraph): OpPlan {
     const maxSpawnLeft = Math.max(0, spawnCapPartsEt - spawnUsed - reservedUpSpawn - resExtraSpawn);
     if (maxSpawnLeft <= 0.005) continue;
 
-    // Prioritize spawn-feeding for the very first source (guaranteed spawning engine!).
+    // Prioritize spawn-feeding until spawn has enough inflow for ALL body costs,
+    // active construction, and wave headroom (never starve spawn/build!).
     const viaSpawn = evalSourceChain(src, spawnNode, walkSteps, maxSpawnLeft, true, sourceRate);
-    const allowDirectCtrl = sIdx > 0 && spawnDeliveredEt > totalBodyEnergyEt + 2;
+    const spawnReserveTarget = totalBodyEnergyEt + (graph.openSites.length > 0 ? 14 : 6);
+    const allowDirectCtrl = sIdx > 0 && spawnDeliveredEt > spawnReserveTarget;
     const viaCtrl = allowDirectCtrl ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
 
     const chosen =
@@ -499,11 +512,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
       continue;
     }
 
-    // If specialized didn't fit or didn't beat work, fall back to workmen on this source.
+    // If specialized didn't fit or didn't beat work, fall back to workmen on this source
+    // (still respecting reservedUpSpawn so we never steal spawn from upgraders!).
     if (wBody && wSpawn && wScore && wScore.ok) {
       const wanted = Math.min(2, src.spots);
       const needParts = wanted * wScore.consumes.spawnPartsEt;
-      if (spawnUsed + needParts <= spawnCapPartsEt) {
+      if (spawnUsed + reservedUpSpawn + needParts <= spawnCapPartsEt) {
         ops.push({
           id: `work:${src.id}`,
           kind: "work",
@@ -789,35 +803,71 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
 
     if (activeSite) {
-      const bBody = builderBody(budget);
-      if (bBody) {
-        const siteDist = Math.max(1, Math.max(Math.abs(activeSite.pos.x - spawnNode.x), Math.abs(activeSite.pos.y - spawnNode.y)));
-        const bSpawn = scoreSpawn(bBody, siteDist);
-        const bScore = scoreBuild(bBody, siteDist, bSpawn.arrivalTtl ?? 0, residualEnergyEt);
+      const siteDist = Math.max(1, Math.max(Math.abs(activeSite.pos.x - spawnNode.x), Math.abs(activeSite.pos.y - spawnNode.y)));
+      const bCandidates: BodyShape[] = [];
+      const baseB = builderBody(budget);
+      if (baseB) bCandidates.push(baseB);
+      // Balanced fast-walking builders: 1:1 MOVE so fatigue doesn't stall short/mid builds.
+      for (let w = 1; w <= 5; w++) {
+        for (let c = 1; c <= 6; c++) {
+          const m = Math.ceil((w + c) * 0.5);
+          const cost = w * 100 + c * 50 + m * 50;
+          if (cost <= budget && w + c + m <= 50) {
+            bCandidates.push({ work: w, carry: c, move: m });
+          }
+          const mFast = w + c;
+          const costFast = w * 100 + c * 50 + mFast * 50;
+          if (costFast <= budget && w + c + mFast <= 50) {
+            bCandidates.push({ work: w, carry: c, move: mFast });
+          }
+        }
+      }
+      let bBody: BodyShape | null = null;
+      let bSpawn: ReturnType<typeof scoreSpawn> | null = null;
+      let bScore: ReturnType<typeof scoreBuild> | null = null;
+      for (const cand of bCandidates) {
+        const sp = scoreSpawn(cand, siteDist);
+        const sc = scoreBuild(cand, siteDist, sp.arrivalTtl ?? 0, residualEnergyEt);
+        if (!sc.ok) continue;
+        if (!bScore || sc.outputEt > bScore.outputEt + 0.05) {
+          bBody = cand;
+          bSpawn = sp;
+          bScore = sc;
+        }
+      }
+      if (bBody && bSpawn && bScore) {
         const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
-        if (bScore.ok && bScore.consumes.spawnPartsEt <= maxPhysSpawn) {
+        const bTarget =
+          activeSite.structureType === STRUCTURE_EXTENSION || activeSite.structureType === STRUCTURE_CONTAINER
+            ? Math.min(
+                3,
+                Math.max(1, Math.floor(residualEnergyEt / 10)),
+                Math.max(1, Math.floor(maxPhysSpawn / Math.max(bScore.consumes.spawnPartsEt, 0.001)))
+              )
+            : 1;
+        if (bScore.ok && bTarget * bScore.consumes.spawnPartsEt <= maxPhysSpawn) {
           ops.push({
             id: `build:${activeSite.id}`,
             kind: "build",
             room: graph.roomName,
             inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id, siteId: activeSite.id },
             body: bBody,
-            target: 1,
+            target: bTarget,
             priority: 150,
             replaceLead: (bSpawn.deliveryTicks ?? 0) + 10,
             prediction: {
-              outputEt: bScore.outputEt,
+              outputEt: bTarget * bScore.outputEt,
               cpEt: 0,
               cpuPerTick: bScore.consumes.cpuPerTick,
-              spawnPartsEt: bScore.consumes.spawnPartsEt,
+              spawnPartsEt: bTarget * bScore.consumes.spawnPartsEt,
               arrivalTtl: bSpawn.arrivalTtl,
               deliveryTicks: bSpawn.deliveryTicks,
               perBodyOutputEt: bScore.outputEt
             }
           });
-          spawnUsed += bScore.consumes.spawnPartsEt;
+          spawnUsed += bTarget * bScore.consumes.spawnPartsEt;
           chains.push(
-            `build: 1xB(${bBody.work}W${bBody.carry}C) -> ${activeSite.structureType}@(${activeSite.pos.x},${activeSite.pos.y}) ~${bScore.outputEt.toFixed(1)} p/t`
+            `build: ${bTarget}xB(${bBody.work}W${bBody.carry}C) -> ${activeSite.structureType}@(${activeSite.pos.x},${activeSite.pos.y}) ~${(bTarget * bScore.outputEt).toFixed(1)} p/t`
           );
         }
       }
@@ -930,36 +980,81 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
     return kindRank(a.op) - kindRank(b.op);
   };
 
+  // Measure currently staffed energy inflow (from hauls/links) vs outflow (upgrade + build)
+  // so we turn mined energy into CP and extensions instead of opening 10 more sources while
+  // energy decays on the ground!
+  let staffedInEt = 0;
+  let staffedOutEt = 0;
+  let staffedBridgeEt = 0;
+  let staffedSpawnInEt = 0;
+  for (const op of plan.ops) {
+    const have = countOpStaff(
+      graph.creeps,
+      op.id,
+      op.replaceLead,
+      op.kind === "upgrade" ? Math.ceil(op.body.work * 0.75) : 0
+    );
+    if (op.kind === "haul" && !isCtrlHaul(op) && op.inputs.fromNodeId !== op.inputs.toNodeId) {
+      const rate = Math.min(op.prediction.outputEt, have * op.prediction.perBodyOutputEt);
+      staffedInEt += rate;
+      if (op.inputs.toNodeId === graph.spawnNode?.id) staffedSpawnInEt += rate;
+    } else if (op.kind === "link") {
+      const liveM = countOpStaff(graph.creeps, `mine:${op.inputs.fromNodeId}`, 10);
+      if (liveM > 0) {
+        staffedInEt += op.prediction.outputEt;
+        if (op.inputs.toNodeId === graph.spawnNode?.id) staffedSpawnInEt += op.prediction.outputEt;
+      }
+    } else if (isCtrlHaul(op)) {
+      staffedBridgeEt += Math.min(op.prediction.outputEt, have * op.prediction.perBodyOutputEt);
+    } else if (op.kind === "upgrade" || op.kind === "build") {
+      staffedOutEt += Math.min(op.prediction.outputEt, have * op.prediction.perBodyOutputEt);
+    }
+  }
+  const needMoreBridge =
+    staffedSpawnInEt > 4 && staffedBridgeEt < Math.max(0, staffedSpawnInEt - 4) * 0.85;
+  const needMoreSink = staffedInEt > 4 && staffedOutEt < staffedInEt * 0.75;
+
   let pickList = incomplete;
   if (primaryIncomplete.length > 0) {
     // 1. Saturate src0 -> spawn completely first (snowball engine!).
     pickList = primaryIncomplete.sort(pairedOrder);
   } else {
-    // 2. Keep bridge + first upgrader + active reserve ops alive before expanding outward.
+    // 2. Keep bridge + first upgrader + first builder + active reserve ops alive.
     const mustHave = incomplete.filter(
-      x => (x.have === 0 && (isCtrlHaul(x.op) || x.op.kind === "upgrade" || x.op.kind === "reserve"))
+      x =>
+        x.have === 0 &&
+        (isCtrlHaul(x.op) || x.op.kind === "upgrade" || x.op.kind === "build" || x.op.kind === "reserve")
     );
     if (mustHave.length > 0) {
       pickList = mustHave.sort((a, b) => kindRank(a.op) - kindRank(b.op));
     } else {
-      // 3. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
-      //    then scale bridge/upgrade/build! (Prevents spawning 12 miners across 6 rooms
-      //    with 0 haulers on a 36-source world!)
-      pickList = incomplete.sort((a, b) => {
-        const tier = (op: OpInstance): number => {
-          const ci = chainIdxOf(op);
-          if (ci < 999) return ci;
-          if (op.kind === "reserve") return 50;
-          if (isCtrlHaul(op)) return 1000;
-          if (op.kind === "upgrade") return 1100;
-          return 1200;
-        };
-        const ta = tier(a.op);
-        const tb = tier(b.op);
-        if (ta !== tb) return ta - tb;
-        if (ta < 999) return pairedOrder(a, b);
-        return b.op.priority - a.op.priority;
-      });
+      const sinkIncomplete = incomplete.filter(
+        x =>
+          (needMoreBridge && isCtrlHaul(x.op)) ||
+          (needMoreSink && (x.op.kind === "upgrade" || x.op.kind === "build"))
+      );
+      if (sinkIncomplete.length > 0) {
+        // 3. Scale bridge / upgrade to absorb energy already arriving BEFORE opening more sources!
+        pickList = sinkIncomplete.sort((a, b) => kindRank(a.op) - kindRank(b.op));
+      } else {
+        // 4. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
+        //    then scale remaining bridge/upgrade/build!
+        pickList = incomplete.sort((a, b) => {
+          const tier = (op: OpInstance): number => {
+            const ci = chainIdxOf(op);
+            if (ci < 999) return ci;
+            if (op.kind === "reserve") return 50;
+            if (isCtrlHaul(op)) return 1000;
+            if (op.kind === "upgrade") return 1100;
+            return 1200;
+          };
+          const ta = tier(a.op);
+          const tb = tier(b.op);
+          if (ta !== tb) return ta - tb;
+          if (ta < 999) return pairedOrder(a, b);
+          return b.op.priority - a.op.priority;
+        });
+      }
     }
   }
 

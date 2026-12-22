@@ -619,7 +619,17 @@ class FastSim {
       for (const objectId of Object.keys(intentList)) {
         const objIntents = intentList[objectId];
         if (objectId === "room") {
-          roomIntents(USER_ID, objIntents, scope);
+          const filtered = {};
+          for (const k of Object.keys(objIntents)) {
+            const arr = objIntents[k];
+            if (Array.isArray(arr)) {
+              const mine = arr.filter(x => !x || !x.roomName || x.roomName === roomName);
+              if (mine.length > 0) filtered[k] = mine;
+            } else {
+              filtered[k] = arr;
+            }
+          }
+          if (Object.keys(filtered).length > 0) roomIntents(USER_ID, filtered, scope);
           continue;
         }
         const obj = roomObjects[objectId];
