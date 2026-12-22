@@ -414,7 +414,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
     // active construction, and wave headroom (never starve spawn/build!).
     const viaSpawn = evalSourceChain(src, spawnNode, walkSteps, maxSpawnLeft, true, sourceRate);
     const spawnReserveTarget = totalBodyEnergyEt + (graph.openSites.length > 0 ? 14 : 6);
-    const allowDirectCtrl = sIdx > 0 && spawnDeliveredEt > spawnReserveTarget;
+    const hasLinkToCtrl = Boolean(src.link && ctrlNode.link && !spawnNode.link && budget >= 600);
+    const allowDirectCtrl = (sIdx > 0 && spawnDeliveredEt > spawnReserveTarget) || hasLinkToCtrl;
     const viaCtrl = allowDirectCtrl ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
 
     const chosen =
@@ -843,6 +844,37 @@ export function planRoom(graph: NodeGraph): OpPlan {
           placeSite = spot;
         }
       }
+      // 3a. Links (RCL 5+): controllerLink first, then farthest home sourceLink so 5W1C1M miners
+      //     teleport ~9.7 e/t straight to the controller with zero tender creep!
+      const linkCap = CONTROLLER_STRUCTURES.link[graph.rcl] ?? 0;
+      if (!placeSite && graph.linkCount < linkCap) {
+        if (placement.controllerLink && !ctrlNode.link) {
+          const spot = placement.controllerLink;
+          if (!graph.occupiedPositions.has(spot.x * 50 + spot.y)) {
+            placeSite = spot;
+          }
+        }
+        if (!placeSite) {
+          const homeSourcesByDist = graph.sourceNodes
+            .filter(s => s.room === graph.roomName && !s.link && placement.sourceLinks[s.id])
+            .sort((a, b) => (b.edges[spawnNode.id]?.dist ?? 0) - (a.edges[spawnNode.id]?.dist ?? 0));
+          for (const src of homeSourcesByDist) {
+            const spot = placement.sourceLinks[src.id];
+            if (spot && !graph.occupiedPositions.has(spot.x * 50 + spot.y)) {
+              placeSite = spot;
+              break;
+            }
+          }
+        }
+      }
+      // 3b. Storage (RCL 4+, placed after the RCL's links so 5,000p links pay back before 30,000p storage).
+      const storageCap = CONTROLLER_STRUCTURES.storage[graph.rcl] ?? 0;
+      if (!placeSite && storageCap > 0 && !graph.hasStorage && placement.storage) {
+        const spot = placement.storage;
+        if (!graph.occupiedPositions.has(spot.x * 50 + spot.y)) {
+          placeSite = spot;
+        }
+      }
       // 4. Road paving on active haul corridors to unlock roadHaul (2C:1M):
       //    swamp tiles FIRST (3x energy win, 5x speedup), then plain tiles (-25% spawn parts!).
       if (!placeSite && budget >= 550) {
@@ -925,7 +957,9 @@ export function planRoom(graph: NodeGraph): OpPlan {
       }
       if (bBody && bSpawn && bScore) {
         const isColonyCapex =
-          activeSite.structureType === STRUCTURE_EXTENSION || activeSite.structureType === STRUCTURE_CONTAINER;
+          activeSite.structureType === STRUCTURE_EXTENSION ||
+          activeSite.structureType === STRUCTURE_CONTAINER ||
+          activeSite.structureType === STRUCTURE_LINK;
         const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
         const capexSpawnLimit = isColonyCapex
           ? Math.max(maxPhysSpawn, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE * 0.5)

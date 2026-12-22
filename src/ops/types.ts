@@ -86,6 +86,8 @@ export interface NodeGraph {
   openSites: ConstructionSite[];
   sitesById: Record<string, ConstructionSite>;
   extensionCount: number;
+  linkCount: number;
+  hasStorage: boolean;
   containerPositions: Set<number>;
   occupiedPositions: Set<number>;
   roadPositions: Set<number>;

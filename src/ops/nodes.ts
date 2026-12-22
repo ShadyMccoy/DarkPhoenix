@@ -447,8 +447,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
   for (const site of openSites) sitesById[site.id] = site;
 
   let extensionCount = 0;
+  let linkCount = 0;
+  let hasStorage = false;
   for (const s of myStructures) {
     if (s.structureType === STRUCTURE_EXTENSION) extensionCount++;
+    else if (s.structureType === STRUCTURE_LINK) linkCount++;
+    else if (s.structureType === STRUCTURE_STORAGE) hasStorage = true;
   }
   const containerPositions = new Set<number>();
   for (const c of containers) containerPositions.add(c.pos.x * 50 + c.pos.y);
@@ -480,6 +484,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     openSites,
     sitesById,
     extensionCount,
+    linkCount,
+    hasStorage,
     containerPositions,
     occupiedPositions,
     roadPositions,

@@ -21,6 +21,9 @@ export interface RoomPlacement {
   extensions: PlacedSpot[];
   sourceContainers: Record<string, PlacedSpot>;
   controllerContainer: PlacedSpot | null;
+  controllerLink: PlacedSpot | null;
+  sourceLinks: Record<string, PlacedSpot>;
+  storage: PlacedSpot | null;
   /** Measured CPU cost of the one-time brute-force scoring pass. */
   computeCpu: number;
 }
@@ -173,10 +176,90 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   }
   candidates.sort((a, b) => b.score - a.score);
 
+  // 4. Controller link (range 2 of controller, avoiding controllerContainer, closest to spawn).
+  let controllerLink: PlacedSpot | null = null;
+  if (ctrl) {
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        const r = Math.max(Math.abs(dx), Math.abs(dy));
+        if (r !== 2) continue;
+        const x = ctrl.x + dx;
+        const y = ctrl.y + dy;
+        if (!isBuildable(terrain, x, y, blocked)) continue;
+        const d = spawnDist[x * 50 + y];
+        if (!Number.isFinite(d)) continue;
+        const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.5 : 0;
+        const adjCont = controllerContainer && cheb(x, y, controllerContainer.x, controllerContainer.y) <= 1 ? 1.5 : 0;
+        const score = -d + adjCont - swPenalty;
+        if (!controllerLink || score > controllerLink.score) {
+          controllerLink = { structureType: STRUCTURE_LINK, x, y, score, forNodeId: ctrl.id };
+        }
+      }
+    }
+    if (controllerLink) blocked.add(controllerLink.x * 50 + controllerLink.y);
+  }
+
+  // 5. Source links (range 1 from source's container tile and range <= 2 from source so 5W1C1M
+  //    miners harvest directly into the link with zero tender creep!).
+  const sourceLinks: Record<string, PlacedSpot> = {};
+  for (const src of graph.sourceNodes) {
+    if (src.room !== graph.roomName) continue;
+    const cont = sourceContainers[src.id];
+    const anchorX = cont ? cont.x : src.x;
+    const anchorY = cont ? cont.y : src.y;
+    let best: PlacedSpot | null = null;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const x = anchorX + dx;
+        const y = anchorY + dy;
+        if (!isBuildable(terrain, x, y, blocked)) continue;
+        if (cheb(x, y, src.x, src.y) > 2) continue;
+        const d = spawnDist[x * 50 + y];
+        if (!Number.isFinite(d)) continue;
+        const score = -d;
+        if (!best || score > best.score) {
+          best = { structureType: STRUCTURE_LINK, x, y, score, forNodeId: src.id };
+        }
+      }
+    }
+    if (best) {
+      sourceLinks[src.id] = best;
+      blocked.add(best.x * 50 + best.y);
+    }
+  }
+
+  // 6. Storage spot (range 2 of spawn, preferring walkable plain tile toward controller).
+  let storage: PlacedSpot | null = null;
+  if (spawn) {
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
+        const x = spawn.x + dx;
+        const y = spawn.y + dy;
+        if (!isBuildable(terrain, x, y, blocked)) continue;
+        if (graph.occupiedPositions.has(x * 50 + y)) continue;
+        const dCtrl = ctrl ? cheb(x, y, ctrl.x, ctrl.y) : 10;
+        const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 1 : 0;
+        const score = -dCtrl - swPenalty;
+        if (!storage || score > storage.score) {
+          storage = { structureType: STRUCTURE_STORAGE, x, y, score, forNodeId: spawn.id };
+        }
+      }
+    }
+    if (storage) blocked.add(storage.x * 50 + storage.y);
+  }
+
+  // Filter out any extension candidates that overlapped newly reserved link/storage spots.
+  const filteredExts = candidates.filter(c => !blocked.has(c.x * 50 + c.y));
+
   const placement: RoomPlacement = {
-    extensions: candidates.slice(0, 60),
+    extensions: filteredExts.slice(0, 60),
     sourceContainers,
     controllerContainer,
+    controllerLink,
+    sourceLinks,
+    storage,
     computeCpu: Game.cpu.getUsed() - c0
   };
   placementCache.set(graph.roomName, placement);
