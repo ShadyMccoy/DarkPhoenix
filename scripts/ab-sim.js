@@ -161,11 +161,11 @@ for (const w of worlds) {
   const sign = deltaPct >= 0 ? "+" : "";
   console.log(`WORLD: ${w.name}`);
   console.log(
-    `  Champion:   CP=${String(a.sum.totalCp).padStart(6)}  RCL=${a.sum.rcl}  creeps=${String(a.sum.creeps).padStart(2)}  ` +
+    `  Champion:   CP=${String(a.sum.totalCp).padStart(6)}  RCL=${a.sum.rcl}  str=${String(a.sum.structures).padStart(2)}  creeps=${String(a.sum.creeps).padStart(2)}  ` +
       `iCPU=${a.perf.avgIntentCpu.toFixed(2)}  CP/iCPU=${a.cpPerIntent.toFixed(2)}  errs=${a.sum.errors}`
   );
   console.log(
-    `  Challenger: CP=${String(b.sum.totalCp).padStart(6)}  RCL=${b.sum.rcl}  creeps=${String(b.sum.creeps).padStart(2)}  ` +
+    `  Challenger: CP=${String(b.sum.totalCp).padStart(6)}  RCL=${b.sum.rcl}  str=${String(b.sum.structures).padStart(2)}  creeps=${String(b.sum.creeps).padStart(2)}  ` +
       `iCPU=${b.perf.avgIntentCpu.toFixed(2)}  CP/iCPU=${b.cpPerIntent.toFixed(2)}  errs=${b.sum.errors}  (${sign}${deltaPct.toFixed(1)}%)`
   );
   const lastRecon = [...b.consoleTail].reverse().find(l => l.startsWith("[RECON]"));

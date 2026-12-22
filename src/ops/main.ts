@@ -12,6 +12,7 @@ import "./ambient";
 import { buildNodeGraph } from "./nodes";
 import {
   reconcileOp,
+  runBuilding,
   runCreepSpawning,
   runHauling,
   runSourceMining,
@@ -70,10 +71,14 @@ export const loop = (): void => {
       const hasLiveInflow = graph.creeps.some(
         c => !c.spawning && c.room.name === roomName && c.getActiveBodyparts(WORK) > 0
       );
+      // Replan immediately on cadence, survival flip, or when open sites change.
+      const cachedHasSite = cached ? cached.ops.some(o => o.kind === "build") : false;
+      const worldHasSite = graph.openSites.length > 0;
       const needsReplan =
         !cached ||
         Game.time - cached.tick >= PLAN_INTERVAL ||
-        (!hasLiveInflow && !cached.ops.some(o => o.heartbeat));
+        (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
+        cachedHasSite !== worldHasSite;
 
       const plan: OpPlan = needsReplan ? planRoom(graph) : cached;
       if (needsReplan) {
@@ -81,6 +86,12 @@ export const loop = (): void => {
         if (Game.time === 1 || Game.time % 100 === 1) {
           console.log(describeOpPlan(plan));
         }
+      }
+
+      // Place the exact tile decided by the planner (zero executor re-deciding!).
+      if (plan.placeSite && graph.openSites.length === 0) {
+        const ps = plan.placeSite;
+        room.createConstructionSite(ps.x, ps.y, ps.structureType);
       }
 
       const opsById = new Map<string, OpInstance>();
@@ -98,16 +109,14 @@ export const loop = (): void => {
           !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`)
       );
 
-      // Reassign orphaned creeps (e.g. after heartbeat flips off) to an
-      // understaffed op matching their body capability — never strand a
-      // CARRY workman inside static mining or at an unfed controller.
+      // Reassign orphaned creeps (e.g. after heartbeat flips off or a site finishes)
+      // to an understaffed op matching their body capability.
       for (const c of graph.creeps) {
         if (c.spawning) continue;
         if (!c.memory.job || !opsById.has(c.memory.job)) {
           const hasWork = c.getActiveBodyparts(WORK) > 0;
           const hasCarry = c.getActiveBodyparts(CARRY) > 0;
           if (hasWork && hasCarry && !hasLiveHaul && graph.sourceNodes.length > 0) {
-            // Stay on a work op until specialized hauling is actually alive.
             c.memory.job = `work:${graph.sourceNodes[0].id}`;
             continue;
           }
@@ -115,14 +124,15 @@ export const loop = (): void => {
             .filter(op => {
               const have = graph.creeps.filter(cr => cr.memory.job === op.id).length;
               if (have >= op.target) return false;
-              if (op.kind === "upgrade" || op.kind === "work") return hasWork && hasCarry;
+              if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build") return hasWork && hasCarry;
               if (op.kind === "haul") return hasCarry;
               if (op.kind === "mine") return hasWork;
               return true;
             })
             .sort((a, b) => {
               if (hasWork && hasCarry) {
-                const rank = (k: string): number => (k === "upgrade" ? 0 : k === "haul" ? 1 : k === "mine" ? 2 : 3);
+                const rank = (k: string): number =>
+                  k === "build" ? 0 : k === "upgrade" ? 1 : k === "haul" ? 2 : k === "mine" ? 3 : 4;
                 if (rank(a.kind) !== rank(b.kind)) return rank(a.kind) - rank(b.kind);
               }
               return b.priority - a.priority;
@@ -141,7 +151,6 @@ export const loop = (): void => {
         const op = opsById.get(c.memory.job);
         let res: OpRunResult | null = null;
         if (!op) {
-          // If still running a live recovery work job with no hauler yet, keep feeding the spawn!
           if (
             c.memory.job.startsWith("work:") &&
             !hasLiveHaul &&
@@ -166,6 +175,10 @@ export const loop = (): void => {
           const fromNode = graph.nodes[op.inputs.fromNodeId];
           const ctrlNode = graph.nodes[op.inputs.controllerNodeId];
           if (fromNode && ctrlNode) res = runUpgrading(fromNode, ctrlNode, c);
+        } else if (op.kind === "build" && op.inputs.fromNodeId && op.inputs.siteId) {
+          const fromNode = graph.nodes[op.inputs.fromNodeId];
+          const site = graph.sitesById[op.inputs.siteId];
+          if (fromNode && site) res = runBuilding(fromNode, site, c);
         } else if (
           op.kind === "work" &&
           op.inputs.sourceNodeId &&

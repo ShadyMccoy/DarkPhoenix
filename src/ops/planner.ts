@@ -12,9 +12,10 @@
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
 import { SOURCE_RATE, SPAWN_RATE, bodyCost } from "../primitives";
-import { BodyShape, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
-import { scoreHaul, scoreMine, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
-import { NodeGraph, OpInstance, OpPlan } from "./types";
+import { BodyShape, builderBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
+import { scoreBuild, scoreHaul, scoreMine, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
+import { computeRoomPlacement } from "./placement";
+import { NodeGraph, OpInstance, OpPlan, PlaceSiteOrder } from "./types";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -399,6 +400,83 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
   }
 
+  // --- Capital formation: brute-force placed extensions & containers ---
+  let placeSite: PlaceSiteOrder | undefined;
+  const hasStaffedSource = ops.some(
+    op => op.kind === "haul" && op.priority >= 300 && countOpStaff(graph.creeps, op.id, op.replaceLead) > 0
+  );
+  const extCap = CONTROLLER_STRUCTURES.extension[graph.rcl] ?? 0;
+
+  if (hasStaffedSource && residualEnergyEt > 0.5) {
+    const placement = computeRoomPlacement(graph);
+    let activeSite = graph.openSites[0] ?? null;
+
+    if (!activeSite) {
+      // 1. Extensions up to RCL cap (each unlocks bigger miners/haulers/upgraders!).
+      if (graph.extensionCount < extCap) {
+        for (const spot of placement.extensions) {
+          if (graph.occupiedPositions.has(spot.x * 50 + spot.y)) continue;
+          placeSite = spot;
+          break;
+        }
+      }
+      // 2. Source containers (eliminate ground pile decay completely!).
+      if (!placeSite) {
+        for (const src of orderedSources) {
+          const spot = placement.sourceContainers[src.id];
+          if (spot && !graph.containerPositions.has(spot.x * 50 + spot.y)) {
+            placeSite = spot;
+            break;
+          }
+        }
+      }
+      // 3. Controller container (buffer surplus cleanly at the controller!).
+      if (!placeSite && placement.controllerContainer) {
+        const spot = placement.controllerContainer;
+        if (!graph.containerPositions.has(spot.x * 50 + spot.y)) {
+          placeSite = spot;
+        }
+      }
+    }
+
+    if (activeSite) {
+      const bBody = builderBody(budget);
+      if (bBody) {
+        const siteDist = Math.max(1, Math.max(Math.abs(activeSite.pos.x - spawnNode.x), Math.abs(activeSite.pos.y - spawnNode.y)));
+        const bSpawn = scoreSpawn(bBody, siteDist);
+        const bScore = scoreBuild(bBody, siteDist, bSpawn.arrivalTtl ?? 0, residualEnergyEt);
+        const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
+        if (bScore.ok && bScore.consumes.spawnPartsEt <= maxPhysSpawn) {
+          ops.push({
+            id: `build:${activeSite.id}`,
+            kind: "build",
+            room: graph.roomName,
+            inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id, siteId: activeSite.id },
+            body: bBody,
+            target: 1,
+            priority: 150,
+            replaceLead: (bSpawn.deliveryTicks ?? 0) + 10,
+            prediction: {
+              outputEt: bScore.outputEt,
+              cpEt: 0,
+              cpuPerTick: bScore.consumes.cpuPerTick,
+              spawnPartsEt: bScore.consumes.spawnPartsEt,
+              arrivalTtl: bSpawn.arrivalTtl,
+              deliveryTicks: bSpawn.deliveryTicks,
+              perBodyOutputEt: bScore.outputEt
+            }
+          });
+          spawnUsed += bScore.consumes.spawnPartsEt;
+          chains.push(
+            `build: 1xB(${bBody.work}W${bBody.carry}C) -> ${activeSite.structureType}@(${activeSite.pos.x},${activeSite.pos.y}) ~${bScore.outputEt.toFixed(1)} p/t`
+          );
+        }
+      }
+    } else if (placeSite) {
+      chains.push(`site: ${placeSite.structureType}@(${placeSite.x},${placeSite.y}) score=${placeSite.score.toFixed(1)}`);
+    }
+  }
+
   // Add any cp from fallback work ops.
   for (const op of ops) {
     if (op.kind === "work") expectedCpEt += op.prediction.cpEt;
@@ -410,6 +488,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
     tick: graph.tick,
     room: graph.roomName,
     ops,
+    placeSite,
     chains,
     expectedCpEt,
     expectedMinedEt: totalMinedEt,

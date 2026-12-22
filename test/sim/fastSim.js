@@ -581,7 +581,7 @@ class FastSim {
         bulkUsers,
         bulkUsersPowerCreeps,
         stats,
-        flags: {},
+        flags: [],
         bulkFlags,
         gameTime: this.gameTime,
         roomInfo: this.roomInfo[roomName],

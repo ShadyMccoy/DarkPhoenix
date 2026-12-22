@@ -10,6 +10,7 @@
  * node arguments handed in by the loop.
  */
 import {
+  BUILD_POWER,
   CREEP_LIFE,
   HARVEST_POWER,
   SOURCE_RATE,
@@ -491,6 +492,78 @@ export function runWork(
     }
   }
   return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+}
+
+// =========================================================================
+// 6. build — turns energy at supplyNode into a standing structure!
+// =========================================================================
+export function scoreBuild(body: BodyShape, supplyDist: number, arrivalTtl: number, maxEnergyEt: number): OpScore {
+  if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) {
+    return {
+      ok: false,
+      outputEt: 0,
+      cpEt: 0,
+      consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 0 },
+      value: 0,
+      note: "no ttl or WORK/CARRY"
+    };
+  }
+  const cap = body.carry * 50;
+  const burnTicks = cap / (body.work * BUILD_POWER);
+  const cycle = burnTicks + 2 * Math.max(supplyDist, 0) + 1;
+  const sustained = (cap / cycle) * (arrivalTtl / CREEP_LIFE);
+  const rate = Math.min(sustained, maxEnergyEt);
+  const parts = partCount(body);
+  const cost = body.work * 100 + body.carry * 50 + body.move * 50;
+  const bodyEnergyEt = cost / arrivalTtl;
+  return {
+    ok: rate > 0,
+    outputEt: rate,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt: rate + bodyEnergyEt, spawnPartsEt: parts / arrivalTtl, cpuPerTick: INTENT_CPU + 0.05 },
+    value: rate - bodyEnergyEt,
+    note: `build ${body.work}W${body.carry}C @ d=${supplyDist} => ${rate.toFixed(1)} prog/t`
+  };
+}
+
+export function runBuilding(supplyNode: WorldNode, site: ConstructionSite, creep: Creep): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+
+  if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
+  if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
+
+  if (!creep.memory.d) {
+    // Heartbeat rule: don't starve waiting spawn refills while building.
+    const refillNeed =
+      supplyNode.kind === "spawn" && supplyNode.refills
+        ? supplyNode.refills.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0)
+        : 0;
+    if (refillNeed > 0 && supplyNode.bufferedEnergy <= refillNeed) {
+      moveToward(creep, supplyNode, 2);
+      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    }
+    const found = takeEnergyAt(creep, supplyNode, 25);
+    if (!found) moveToward(creep, supplyNode, 2);
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  if (range(creep.pos.x, creep.pos.y, site.pos.x, site.pos.y) > 3) {
+    creep.moveTo(site, { reusePath: 8 });
+  } else {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const rc = creep.build(site);
+    if (rc === OK) {
+      const burned = Math.min(creep.getActiveBodyparts(WORK) * BUILD_POWER, creep.store[RESOURCE_ENERGY]);
+      output = burned;
+    }
+  }
+  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
 }
 
 // =========================================================================

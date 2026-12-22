@@ -60,9 +60,15 @@ export interface NodeGraph {
   controllerNode: WorldNode | null;
   sourceNodes: WorldNode[];
   creeps: Creep[];
+  /** Open construction sites in this room (handles attached for build op). */
+  openSites: ConstructionSite[];
+  sitesById: Record<string, ConstructionSite>;
+  extensionCount: number;
+  containerPositions: Set<number>;
+  occupiedPositions: Set<number>;
 }
 
-export type OpKind = "spawn" | "mine" | "haul" | "upgrade" | "work";
+export type OpKind = "spawn" | "mine" | "haul" | "upgrade" | "work" | "build";
 
 export interface OpResources {
   energyEt: number;
@@ -133,6 +139,7 @@ export interface OpInstance {
     fromNodeId?: string;
     toNodeId?: string;
     controllerNodeId?: string;
+    siteId?: string;
   };
   body: BodyShape;
   target: number;
@@ -146,10 +153,20 @@ export interface OpInstance {
   prediction: OpPrediction;
 }
 
+export interface PlaceSiteOrder {
+  structureType: BuildableStructureConstant;
+  x: number;
+  y: number;
+  forNodeId: string;
+  score: number;
+}
+
 export interface OpPlan {
   tick: number;
   room: string;
   ops: OpInstance[];
+  /** Concrete site coordinates decided by the planner (executor just places it). */
+  placeSite?: PlaceSiteOrder;
   /** Chain summaries for visibility & diagnostics. */
   chains: string[];
   expectedCpEt: number;

@@ -248,6 +248,19 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (c.room.name === room.name || c.memory.opRoom === room.name) creeps.push(c);
   }
 
+  const openSites = room.find(FIND_MY_CONSTRUCTION_SITES);
+  const sitesById: Record<string, ConstructionSite> = {};
+  for (const site of openSites) sitesById[site.id] = site;
+
+  let extensionCount = 0;
+  for (const s of myStructures) {
+    if (s.structureType === STRUCTURE_EXTENSION) extensionCount++;
+  }
+  const containerPositions = new Set<number>();
+  for (const c of containers) containerPositions.add(c.pos.x * 50 + c.pos.y);
+  const occupiedPositions = new Set<number>();
+  for (const s of allStructures) occupiedPositions.add(s.pos.x * 50 + s.pos.y);
+
   return {
     tick: Game.time,
     roomName: room.name,
@@ -260,6 +273,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
     spawnNode,
     controllerNode,
     sourceNodes,
-    creeps
+    creeps,
+    openSites,
+    sitesById,
+    extensionCount,
+    containerPositions,
+    occupiedPositions
   };
 }
