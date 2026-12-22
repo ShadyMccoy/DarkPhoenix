@@ -887,7 +887,11 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
 
     if (activeSite) {
-      const siteDist = Math.max(1, Math.max(Math.abs(activeSite.pos.x - spawnNode.x), Math.abs(activeSite.pos.y - spawnNode.y)));
+      const distToSpawn = Math.max(1, Math.max(Math.abs(activeSite.pos.x - spawnNode.x), Math.abs(activeSite.pos.y - spawnNode.y)));
+      const distToCtrl = Math.max(1, Math.max(Math.abs(activeSite.pos.x - ctrlNode.x), Math.abs(activeSite.pos.y - ctrlNode.y)));
+      const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);
+      const buildFromNode = useCtrlSupply ? ctrlNode : spawnNode;
+      const siteDist = useCtrlSupply ? distToCtrl : distToSpawn;
       const bCandidates: BodyShape[] = [];
       const baseB = builderBody(budget);
       if (baseB) bCandidates.push(baseB);
@@ -941,7 +945,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
             id: `build:${activeSite.id}`,
             kind: "build",
             room: graph.roomName,
-            inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id, siteId: activeSite.id },
+            inputs: { spawnNodeId: spawnNode.id, fromNodeId: buildFromNode.id, siteId: activeSite.id },
             body: bBody,
             target: bTarget,
             priority: 220,

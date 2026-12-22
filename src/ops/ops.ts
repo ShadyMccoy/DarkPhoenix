@@ -805,8 +805,12 @@ export function runBuilding(supplyNode: WorldNode, site: ConstructionSite, creep
         ? supplyNode.refills.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0)
         : 0;
     if (refillNeed > 0 && supplyNode.bufferedEnergy <= refillNeed) {
-      moveToward(creep, supplyNode, 2);
-      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      if (creep.store[RESOURCE_ENERGY] >= creep.store.getCapacity(RESOURCE_ENERGY) * 0.75) {
+        creep.memory.d = true;
+      } else {
+        moveToward(creep, supplyNode, 2);
+        return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      }
     }
     const found = takeEnergyAt(creep, supplyNode, 25);
     if (!found) moveToward(creep, supplyNode, 2);
