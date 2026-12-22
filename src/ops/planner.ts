@@ -448,7 +448,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
       if (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id)) {
         reserveEmitted.add(srcCtrl.id);
         const remTicks = srcCtrl.reservedUntil ? srcCtrl.reservedUntil - graph.tick : 0;
-        const targetRes = remTicks >= 4500 ? 0 : 1;
+        const targetRes = remTicks >= 3500 ? 0 : 1;
         ops.push({
           id: `reserve:${srcCtrl.id}`,
           kind: "reserve",
