@@ -926,10 +926,13 @@ export function planRoom(graph: NodeGraph): OpPlan {
         const capexSpawnLimit = isColonyCapex
           ? Math.max(maxPhysSpawn, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE * 0.5)
           : maxPhysSpawn;
+        const remProg = Math.max(0, activeSite.progressTotal - activeSite.progress);
+        const bySite = Math.max(1, Math.ceil(remProg / 2000));
+        const byRate = Math.max(1, Math.ceil(Math.min(20, residualEnergyEt * 0.5) / Math.max(bScore.outputEt, 1)));
         const bTarget = isColonyCapex
           ? Math.min(
-              5,
-              Math.max(2, Math.floor(residualEnergyEt / 6)),
+              3,
+              Math.max(byRate, bySite >= 2 ? 2 : 1),
               Math.max(1, Math.floor(capexSpawnLimit / Math.max(bScore.consumes.spawnPartsEt, 0.001)))
             )
           : 1;
@@ -1115,6 +1118,8 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
   let staffedOutEt = 0;
   let staffedBridgeEt = 0;
   let staffedSpawnInEt = 0;
+  let staffedDirectCtrlEt = 0;
+  let staffedUpEt = 0;
   for (const op of plan.ops) {
     const have = countOpStaff(
       graph.creeps,
@@ -1126,21 +1131,30 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
       const rate = Math.min(op.prediction.outputEt, have * op.prediction.perBodyOutputEt);
       staffedInEt += rate;
       if (op.inputs.toNodeId === graph.spawnNode?.id) staffedSpawnInEt += rate;
+      if (op.inputs.toNodeId === graph.controllerNode?.id) staffedDirectCtrlEt += rate;
     } else if (op.kind === "link") {
       const liveM = countOpStaff(graph.creeps, `mine:${op.inputs.fromNodeId}`, 10);
       if (liveM > 0) {
         staffedInEt += op.prediction.outputEt;
         if (op.inputs.toNodeId === graph.spawnNode?.id) staffedSpawnInEt += op.prediction.outputEt;
+        if (op.inputs.toNodeId === graph.controllerNode?.id) staffedDirectCtrlEt += op.prediction.outputEt;
       }
     } else if (isCtrlHaul(op)) {
       staffedBridgeEt += Math.min(op.prediction.outputEt, have * op.prediction.perBodyOutputEt);
-    } else if (op.kind === "upgrade" || op.kind === "build") {
+    } else if (op.kind === "upgrade") {
+      const rate = Math.min(op.prediction.outputEt, have * op.prediction.perBodyOutputEt);
+      staffedOutEt += rate;
+      staffedUpEt += rate;
+    } else if (op.kind === "build") {
       staffedOutEt += Math.min(op.prediction.outputEt, have * op.prediction.perBodyOutputEt);
     }
   }
   const needMoreBridge =
     staffedSpawnInEt > 4 && staffedBridgeEt < Math.max(0, staffedSpawnInEt - 4) * 0.85;
   const needMoreSink = staffedInEt > 4 && staffedOutEt < staffedInEt * 0.75;
+  // Energy delivered straight to ctrlNode CANNOT be used by build — keep upgraders matched
+  // to it so it turns into CP instead of decaying on the ground!
+  const needDirectCtrlUp = staffedDirectCtrlEt > staffedUpEt + 6;
 
   let pickList = incomplete;
   if (primaryIncomplete.length > 0) {
@@ -1156,9 +1170,13 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
     if (mustHave.length > 0) {
       pickList = mustHave.sort((a, b) => kindRank(a.op) - kindRank(b.op));
     } else {
-      // 3. Invest in the colony FIRST: finish staffing active build ops before scaling upgraders!
+      // 3. Match upgraders to energy already arriving DIRECTLY at ctrlNode,
+      //    and keep active build ops staffed fast (never trickled!) ahead of extra sinks.
       const buildIncomplete = incomplete.filter(x => x.op.kind === "build");
-      if (buildIncomplete.length > 0) {
+      const directUpIncomplete = needDirectCtrlUp ? incomplete.filter(x => x.op.kind === "upgrade") : [];
+      if (directUpIncomplete.length > 0) {
+        pickList = directUpIncomplete;
+      } else if (buildIncomplete.length > 0) {
         pickList = buildIncomplete;
       } else {
         const sinkIncomplete = incomplete.filter(
