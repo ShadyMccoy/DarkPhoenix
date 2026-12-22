@@ -7,6 +7,9 @@
   "scripts": {
     "lint": "eslint \"src/**/*.ts\"",
     "build": "webpack",
+    "build:fast": "esbuild src/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/main.js",
+    "build:ops": "esbuild src/ops/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/ops-main.js",
+    "typecheck": "tsc --noEmit",
     "lab": "tsc -p lab --noEmit && webpack --config lab/webpack.config.js && node -e \"console.log('lab built: run npm run lab:serve')\"",
     "lab:serve": "node scripts/lab-serve.js",
     "push-main": "rollup -c --environment DEST:main",
@@ -59,6 +62,7 @@
     "@typescript-eslint/parser": "^4.29.1",
     "@typescript-eslint/typescript-estree": "^4.29.1",
     "chai": "^4.2.0",
+    "esbuild": "^0.28.2",
     "eslint": "^7.32.0",
     "eslint-config-prettier": "^8.3.0",
     "eslint-import-resolver-typescript": "^2.4.0",

@@ -20,15 +20,34 @@
 # assertion timing out, it is this, not the bot.
 #
 # Idempotent: checks each artifact and builds only what's missing.
-# Run from the repo root:  bash scripts/setup-test-env.sh
+# Run from the repo root:
+#   bash scripts/setup-test-env.sh          # full env (unit + FastSim + mockup)
+#   bash scripts/setup-test-env.sh --fast   # FastSim + unit tests only (skips C++/runtime builds)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 GYP="$ROOT/node_modules/.bin/node-gyp"
+FAST_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --fast) FAST_ONLY=1 ;;
+    -h|--help)
+      echo "Usage: bash scripts/setup-test-env.sh [--fast]"
+      echo "  --fast   Install JS dependencies only (skips isolated-vm, driver native, and runtime bundle)."
+      exit 0
+      ;;
+  esac
+done
 
 if [ ! -d node_modules ] || [ ! -x "$GYP" ]; then
   echo "[setup-test-env] node_modules missing/incomplete - installing (scripts skipped; we build below)"
-  npm install --ignore-scripts --no-audit --no-fund
+  # npm 12 blocks git deps (isolated-vm uses a github URL) unless allow-git=all.
+  npm_config_allow_git="${npm_config_allow_git:-all}" npm install --ignore-scripts --no-audit --no-fund
+fi
+
+if [ "$FAST_ONLY" -eq 1 ]; then
+  echo "[setup-test-env] --fast: JS dependencies ready for FastSim + unit tests (skipped mockup native/runtime builds)."
+  exit 0
 fi
 
 # 1. isolated-vm native module (the user-script VM).
@@ -41,9 +60,8 @@ fi
 # then-crash). Resolve the REAL path from the consumer's context - the driver
 # is what actually require()s it - and check loadability from there too; a
 # bare `require('isolated-vm')` from the repo root cannot see a nested copy
-# and would rebuild forever. `npm rebuild isolated-vm` handles both layouts
-# and uses npm's own node-gyp, so prefer it; the manual gyp fallback keeps
-# the single-threaded build for the parallel-make race documented above.
+# and would rebuild forever. Call node-gyp directly as fallback because npm 12
+# can silently skip install scripts not listed in allowScripts.
 IVM_DIR=$(node -e "
   const path = require('path');
   for (const base of ['@screeps/driver/node_modules/isolated-vm', 'isolated-vm']) {
@@ -57,8 +75,10 @@ if [ -z "$IVM_DIR" ]; then
 fi
 if ! node -e "require('$IVM_DIR')" >/dev/null 2>&1; then
   echo "[setup-test-env] building isolated-vm at $IVM_DIR (single-threaded - parallel make races)"
-  npm rebuild isolated-vm --foreground-scripts >/dev/null 2>&1 \
-    || (cd "$IVM_DIR" && rm -rf build out && "$GYP" configure >/dev/null && "$GYP" build -j 1)
+  npm rebuild isolated-vm --foreground-scripts >/dev/null 2>&1 || true
+  if ! node -e "require('$IVM_DIR')" >/dev/null 2>&1; then
+    (cd "$IVM_DIR" && rm -rf build out && "$GYP" configure && "$GYP" build -j 1)
+  fi
   node -e "require('$IVM_DIR')"
   echo "[setup-test-env] isolated-vm OK"
 else
@@ -68,7 +88,7 @@ fi
 # 2. @screeps/driver native addon (pathfinder).
 if [ ! -f node_modules/@screeps/driver/native/build/Release/native.node ]; then
   echo "[setup-test-env] building @screeps/driver native addon"
-  (cd node_modules/@screeps/driver/native && rm -rf build && "$GYP" configure >/dev/null && "$GYP" build -j 1)
+  (cd node_modules/@screeps/driver/native && rm -rf build && "$GYP" configure && "$GYP" build -j 1)
   echo "[setup-test-env] driver native OK"
 else
   echo "[setup-test-env] driver native OK (cached)"
@@ -77,7 +97,7 @@ fi
 # 3. @screeps/driver runtime bundle (the in-VM game runtime). THE INVISIBLE ONE.
 if [ ! -f node_modules/@screeps/driver/build/runtime.bundle.js ]; then
   echo "[setup-test-env] building @screeps/driver runtime bundle (webpack)"
-  (cd node_modules/@screeps/driver && npx webpack >/dev/null)
+  (cd node_modules/@screeps/driver && npx webpack)
   [ -f node_modules/@screeps/driver/build/runtime.bundle.js ]
   echo "[setup-test-env] runtime bundle OK"
 else
