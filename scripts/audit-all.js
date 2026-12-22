@@ -9,10 +9,43 @@
 
 const fs = require("fs");
 const path = require("path");
+const { isMainThread, parentPort, workerData } = require("worker_threads");
 const { FastSim, parseTerrain } = require("../test/sim/fastSim");
+const { runParallel } = require("../test/sim/runParallel");
 
-const BOT_FILE = path.resolve(process.argv[2] || path.resolve(__dirname, "../dist/ops-main.js"));
-const COLD_TICKS = Number(process.argv[3] || 2500);
+function runWorld(w, botFile) {
+  const sim = new FastSim({ botFile, logConsole: false, audit: true });
+  sim.addRoom(w.room, w.terrain, w.objects);
+  if (w.warmup > 0) sim.run(w.warmup);
+  sim.resetAudit(w.room);
+  const i0 = sim.intentCpuTotal;
+  sim.run(w.ticks);
+  const iCpu = (sim.intentCpuTotal - i0) / w.ticks;
+  const a = sim.getEnergyAudit(w.room);
+  return { name: w.name, group: w.group, iCpu, a, errors: sim.errors.length };
+}
+
+if (!isMainThread) {
+  const { w, botFile } = workerData.task;
+  parentPort.postMessage(runWorld(w, botFile));
+  return;
+}
+
+const _args = process.argv.slice(2);
+let JOBS;
+const _positional = [];
+for (let i = 0; i < _args.length; i++) {
+  if (_args[i] === "--jobs" && _args[i + 1]) {
+    JOBS = Number(_args[++i]);
+  } else if (_args[i].startsWith("--jobs=")) {
+    JOBS = Number(_args[i].slice(7));
+  } else {
+    _positional.push(_args[i]);
+  }
+}
+
+const BOT_FILE = path.resolve(_positional[0] || path.resolve(__dirname, "../dist/ops-main.js"));
+const COLD_TICKS = Number(_positional[1] || 2500);
 
 function bordered(fillFn) {
   return Array.from({ length: 50 }, (_, y) =>
@@ -266,50 +299,56 @@ const totals = {
   steady: { pot: 0, cp: 0, unm: 0, dec: 0, spn: 0, tax: 0, bld: 0, reg: 0, iCpu: 0, ticks: 0 }
 };
 
-for (const w of suite) {
-  const sim = new FastSim({ botFile: BOT_FILE, logConsole: false, audit: true });
-  sim.addRoom(w.room, w.terrain, w.objects);
-  if (w.warmup > 0) sim.run(w.warmup);
-  sim.resetAudit(w.room);
-  const i0 = sim.intentCpuTotal;
-  sim.run(w.ticks);
-  const iCpu = (sim.intentCpuTotal - i0) / w.ticks;
-  const a = sim.getEnergyAudit(w.room);
-  const g = totals[w.group];
-  g.pot += a.potential;
-  g.cp += a.upgraded;
-  g.unm += a.unminedGap;
-  g.dec += a.pileDecay;
-  g.spn += a.spawnedTotal;
-  g.tax += a.linkTax;
-  g.bld += a.built;
-  g.reg += a.spawnRegen;
-  g.iCpu += iCpu;
-  g.ticks += a.ticks;
+const tasks = suite.map(w => ({ w, botFile: BOT_FILE }));
+runParallel(tasks, __filename, {
+  jobs: JOBS,
+  runSerial: t => runWorld(t.w, t.botFile)
+}).then(
+  results => {
+    for (const r of results) {
+      const { a, iCpu, errors } = r;
+      const g = totals[r.group];
+      g.pot += a.potential;
+      g.cp += a.upgraded;
+      g.unm += a.unminedGap;
+      g.dec += a.pileDecay;
+      g.spn += a.spawnedTotal;
+      g.tax += a.linkTax;
+      g.bld += a.built;
+      g.reg += a.spawnRegen;
+      g.iCpu += iCpu;
+      g.ticks += a.ticks;
 
-  const pct = v => ((v / a.potential) * 100).toFixed(1).padStart(5);
-  const cpEt = a.upgraded / a.ticks;
-  console.log(
-    `${w.name.padEnd(19)} ${String(Math.round(a.potential / a.ticks)).padStart(5)} ${cpEt.toFixed(2).padStart(6)} ${pct(a.upgraded)} ` +
-      `${pct(a.unminedGap)} ${pct(a.pileDecay)} ${pct(a.spawnedTotal)} ${((a.linkTax / a.potential) * 100).toFixed(1).padStart(4)} ` +
-      `${((a.built / a.potential) * 100).toFixed(1).padStart(4)} ${iCpu.toFixed(2).padStart(5)} ${(cpEt / Math.max(iCpu, 0.01)).toFixed(2).padStart(5)} ` +
-      `${String(a.residual).padStart(4)} ${String(sim.errors.length).padStart(3)}`
-  );
-}
+      const pct = v => ((v / a.potential) * 100).toFixed(1).padStart(5);
+      const cpEt = a.upgraded / a.ticks;
+      console.log(
+        `${r.name.padEnd(19)} ${String(Math.round(a.potential / a.ticks)).padStart(5)} ${cpEt.toFixed(2).padStart(6)} ${pct(a.upgraded)} ` +
+          `${pct(a.unminedGap)} ${pct(a.pileDecay)} ${pct(a.spawnedTotal)} ${((a.linkTax / a.potential) * 100).toFixed(1).padStart(4)} ` +
+          `${((a.built / a.potential) * 100).toFixed(1).padStart(4)} ${iCpu.toFixed(2).padStart(5)} ${(cpEt / Math.max(iCpu, 0.01)).toFixed(2).padStart(5)} ` +
+          `${String(a.residual).padStart(4)} ${String(errors).padStart(3)}`
+      );
+    }
 
-for (const [grp, g] of Object.entries(totals)) {
-  const p = v => ((v / g.pot) * 100).toFixed(2);
-  console.log(`\n--- ${grp.toUpperCase()} AGGREGATE (pot=${g.pot} e) ---`);
-  console.log(
-    `  Upgraded CP: ${g.cp} e (${p(g.cp)}%)  |  iCPU avg: ${(g.iCpu / suite.filter(w => w.group === grp).length).toFixed(2)}  |  ` +
-      `CP/iCPU: ${(g.cp / (g.iCpu * (g.ticks / suite.filter(w => w.group === grp).length))).toFixed(2)}`
-  );
-  const leaks = [
-    ["Ground pile decay", g.dec],
-    ["Unmined source gap", g.unm],
-    ["Creep spawning", g.spn],
-    ["Link 3% tax", g.tax],
-    ["Build capex", g.bld]
-  ].sort((a, b) => b[1] - a[1]);
-  console.log(`  Ranked sinks/leaks: ${leaks.map(([k, v]) => `${k}=${v}e (${p(v)}%)`).join(" | ")}`);
-}
+    for (const [grp, g] of Object.entries(totals)) {
+      const p = v => ((v / g.pot) * 100).toFixed(2);
+      const count = suite.filter(w => w.group === grp).length;
+      console.log(`\n--- ${grp.toUpperCase()} AGGREGATE (pot=${g.pot} e) ---`);
+      console.log(
+        `  Upgraded CP: ${g.cp} e (${p(g.cp)}%)  |  iCPU avg: ${(g.iCpu / count).toFixed(2)}  |  ` +
+          `CP/iCPU: ${(g.cp / (g.iCpu * (g.ticks / count))).toFixed(2)}`
+      );
+      const leaks = [
+        ["Ground pile decay", g.dec],
+        ["Unmined source gap", g.unm],
+        ["Creep spawning", g.spn],
+        ["Link 3% tax", g.tax],
+        ["Build capex", g.bld]
+      ].sort((a, b) => b[1] - a[1]);
+      console.log(`  Ranked sinks/leaks: ${leaks.map(([k, v]) => `${k}=${v}e (${p(v)}%)`).join(" | ")}`);
+    }
+  },
+  err => {
+    console.error(err);
+    process.exit(1);
+  }
+);
