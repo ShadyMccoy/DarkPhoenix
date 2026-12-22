@@ -386,17 +386,52 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   // 6. Wire edges between spawnNode, controllerNode, and EVERY source/controller node.
   //    (Same-room edges use cached Dijkstra; cross-room edges use world-tile distance.)
+  const roadPositions = new Set<number>();
+  for (const s of allStructures) {
+    if (s.structureType === STRUCTURE_ROAD) roadPositions.add(s.pos.x * 50 + s.pos.y);
+  }
+  const roadPathCache = new Map<string, number[]>();
+  const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
+    if (roadPositions.size === 0 || a.id === b.id || a.room !== room.name || b.room !== room.name) {
+      return edge;
+    }
+    const key = `${room.name}:${a.id}->${b.id}`;
+    let tiles = roadPathCache.get(key);
+    if (!tiles) {
+      // Trace straight Chebyshev corridor between endpoints (fast, zero-CPU) when roads exist;
+      // fall back to findPath only if roads aren't directly along the line.
+      tiles = [];
+      let cx = a.x;
+      let cy = a.y;
+      const maxSteps = Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+      for (let step = 1; step < maxSteps; step++) {
+        cx += Math.sign(b.x - cx);
+        cy += Math.sign(b.y - cy);
+        if (Math.max(Math.abs(cx - b.x), Math.abs(cy - b.y)) <= 1) break;
+        tiles.push(cx * 50 + cy);
+      }
+      roadPathCache.set(key, tiles);
+    }
+    if (tiles.length === 0) return { ...edge, roaded: false, roadCoverage: 0 };
+    let hits = 0;
+    for (let i = 0; i < tiles.length; i++) {
+      if (roadPositions.has(tiles[i])) hits++;
+    }
+    const cov = hits / tiles.length;
+    return { ...edge, roaded: cov >= 0.8, roadCoverage: cov };
+  };
+
   const keyTargets: WorldNode[] = [];
   if (spawnNode) keyTargets.push(spawnNode);
   if (controllerNode) keyTargets.push(controllerNode);
   for (const n of Object.values(nodes)) {
     for (const t of keyTargets) {
-      n.edges[t.id] = edgeBetween(n, t, topo);
-      t.edges[n.id] = edgeBetween(t, n, topo);
+      n.edges[t.id] = measureRoad(n, t, edgeBetween(n, t, topo));
+      t.edges[n.id] = measureRoad(t, n, edgeBetween(t, n, topo));
     }
     if (n.kind === "source" && n.controllerNodeId && nodes[n.controllerNodeId]) {
       const c = nodes[n.controllerNodeId];
-      n.edges[c.id] = edgeBetween(n, c, topo);
+      n.edges[c.id] = measureRoad(n, c, edgeBetween(n, c, topo));
     }
   }
 

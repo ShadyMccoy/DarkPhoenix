@@ -23,6 +23,10 @@ export interface NodeEdge {
   dist: number;
   /** Number of plain/swamp steps along the shortest walkable path. */
   steps: number;
+  /** True when standing roads cover the corridor (satisfies roadHaul requirement). */
+  roaded?: boolean;
+  /** Fraction [0..1] of corridor tiles covered by standing roads. */
+  roadCoverage?: number;
 }
 
 export interface WorldNode {
@@ -86,7 +90,7 @@ export interface NodeGraph {
   occupiedPositions: Set<number>;
 }
 
-export type OpKind = "spawn" | "mine" | "haul" | "upgrade" | "work" | "build" | "link" | "reserve";
+export type OpKind = "spawn" | "mine" | "haul" | "roadHaul" | "upgrade" | "work" | "build" | "link" | "reserve";
 
 export interface OpResources {
   energyEt: number;

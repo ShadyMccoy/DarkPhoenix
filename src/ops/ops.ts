@@ -397,6 +397,57 @@ export function scoreHaul(body: BodyShape, dist: number, arrivalTtl: number, max
   };
 }
 
+/** Road-haul op: 2C:1M bodies over a paved corridor (TRANSPORT_NETWORK.md §4.1).
+ * Own requirements: edge must be roaded, body must keep <= 2 non-MOVE parts per MOVE.
+ * Own costs: amortized body + road wear (0.01 e/t/part) + plain decay upkeep (0.001 e/t/tile).
+ * Wins on spawn parts (-25%) and CPU on plains, and 3x on energy across swamps. */
+export function scoreRoadHaul(
+  body: BodyShape,
+  dist: number,
+  arrivalTtl: number,
+  maxFlow: number,
+  roaded: boolean,
+  tileCount: number
+): OpScore {
+  if (!roaded) {
+    return {
+      ok: false,
+      outputEt: 0,
+      cpEt: 0,
+      consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 0 },
+      value: 0,
+      note: "requires paved road corridor"
+    };
+  }
+  if (arrivalTtl <= 0 || body.carry <= 0 || body.move <= 0 || body.work + body.carry > body.move * 2) {
+    return {
+      ok: false,
+      outputEt: 0,
+      cpEt: 0,
+      consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 0 },
+      value: 0,
+      note: "needs arrival ttl and <=2:1 CARRY:MOVE roaded ratio"
+    };
+  }
+  const gross = Math.min(haulRate(body.carry, Math.max(dist, 1)), maxFlow);
+  const parts = partCount(body);
+  const cost = body.work * 100 + body.carry * 50 + body.move * 50;
+  const wearEt = parts * 0.01;
+  const decayUpkeepEt = Math.max(0, tileCount) * (100 / 1000 / 100);
+  const energyEt = cost / arrivalTtl + wearEt + decayUpkeepEt;
+  const spawnPartsEt = parts / arrivalTtl;
+  const cpuPerTick = INTENT_CPU + 0.05;
+  return {
+    ok: gross > energyEt,
+    outputEt: gross,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick },
+    value: gross - energyEt,
+    note: `roadHaul ${body.carry}C:${body.move}M @ d=${dist} yields ${gross.toFixed(1)} e/t (body+wear ${energyEt.toFixed(2)} e/t)`
+  };
+}
+
 export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep): OpRunResult {
   const c0 = nowCpu();
   let output = 0;

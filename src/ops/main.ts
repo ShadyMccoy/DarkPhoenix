@@ -120,7 +120,7 @@ export const loop = (): void => {
           c =>
             !c.spawning &&
             c.memory.job !== undefined &&
-            c.memory.job.startsWith("haul:") &&
+            (c.memory.job.startsWith("haul:") || c.memory.job.startsWith("roadHaul:")) &&
             !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`)
         );
 
@@ -144,7 +144,7 @@ export const loop = (): void => {
               if (have >= op.target) return false;
               if (op.kind === "reserve") return hasClaim;
               if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build") return hasWork && hasCarry;
-              if (op.kind === "haul") return hasCarry;
+              if (op.kind === "haul" || op.kind === "roadHaul") return hasCarry;
               if (op.kind === "mine") return hasWork;
               return true;
             })
@@ -186,7 +186,7 @@ export const loop = (): void => {
         if (op.kind === "mine" && op.inputs.sourceNodeId) {
           const srcNode = graph.nodes[op.inputs.sourceNodeId];
           if (srcNode) res = runSourceMining(srcNode, c);
-        } else if (op.kind === "haul" && op.inputs.fromNodeId && op.inputs.toNodeId) {
+        } else if ((op.kind === "haul" || op.kind === "roadHaul") && op.inputs.fromNodeId && op.inputs.toNodeId) {
           const fromNode = graph.nodes[op.inputs.fromNodeId];
           const toNode = graph.nodes[op.inputs.toNodeId];
           if (fromNode && toNode) res = runHauling(fromNode, toNode, c);

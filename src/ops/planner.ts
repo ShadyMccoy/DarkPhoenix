@@ -13,7 +13,7 @@
  */
 import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
 import { BodyShape, builderBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
-import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, scoreMine, scoreReserve, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
+import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, scoreMine, scoreReserve, scoreRoadHaul, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
 import { computeRoomPlacement } from "./placement";
 import { NodeGraph, OpInstance, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
 
@@ -138,9 +138,9 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
   }
 
-  // --- Unified route-leg scorer: competes haul(A->B) vs link(A->B) directly! ---
+  // --- Unified route-leg scorer: competes haul(A->B) vs roadHaul(A->B) vs link(A->B) directly! ---
   interface ScoredLeg {
-    kind: "haul" | "link";
+    kind: "haul" | "roadHaul" | "link";
     fromId: string;
     toId: string;
     outputEt: number;
@@ -164,7 +164,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
     fromSpawnSteps: number
   ): ScoredLeg | null => {
     if (flowEt <= 0.1) return null;
-    const dist = Math.max(1, edgeDist(graph, fromNode.id, toNode.id));
+    const edge = fromNode.edges[toNode.id];
+    const dist = Math.max(1, edge?.dist ?? 20);
     // Account for real round-trip turnaround ticks (1 withdraw + 1 deposit = +1 each way).
     const effDist = dist + 1;
     let best: ScoredLeg | null = null;
@@ -195,6 +196,45 @@ export function planRoom(graph: NodeGraph): OpPlan {
             arrivalTtl: hSpawn.arrivalTtl,
             deliveryTicks: hSpawn.deliveryTicks
           };
+        }
+      }
+    }
+
+    // Candidate 2: roadHaul(from -> to) — own score & requirement (paved corridor + 2C:1M)!
+    if (edge?.roaded) {
+      const rBody = haulerBodyFor(flowEt, effDist, budget, true, false);
+      if (rBody) {
+        const rSpawn = scoreSpawn(rBody, fromSpawnSteps);
+        const rScore = scoreRoadHaul(rBody, effDist, rSpawn.arrivalTtl ?? 0, flowEt, true, edge.steps);
+        if (rScore.ok && rScore.outputEt > 0) {
+          const count = Math.max(1, Math.ceil(flowEt / rScore.outputEt));
+          const outputEt = Math.min(flowEt, count * rScore.outputEt);
+          const bodyCostEt = count * rScore.consumes.energyEt;
+          const spawnPartsEt = count * rScore.consumes.spawnPartsEt;
+          const netEt = outputEt - bodyCostEt;
+          const cand: ScoredLeg = {
+            kind: "roadHaul",
+            fromId: fromNode.id,
+            toId: toNode.id,
+            outputEt,
+            bodyCostEt,
+            spawnPartsEt,
+            cpuPerTick: count * rScore.consumes.cpuPerTick,
+            netEt,
+            count,
+            body: rBody,
+            arrivalTtl: rSpawn.arrivalTtl,
+            deliveryTicks: rSpawn.deliveryTicks
+          };
+          if (
+            netEt > 0 &&
+            spawnPartsEt <= maxSpawnLeft &&
+            (!best ||
+              cand.netEt > best.netEt + 0.05 ||
+              (Math.abs(cand.netEt - best.netEt) <= 0.1 && cand.spawnPartsEt < best.spawnPartsEt - 0.0005))
+          ) {
+            best = cand;
+          }
         }
       }
     }
@@ -479,9 +519,10 @@ export function planRoom(graph: NodeGraph): OpPlan {
           `${srcTag}(WIRE): 1xM(5W1C) -> link(r=${chain.leg.linkRange})->${dest.kind} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(chain.leg.outputEt - chain.totalBodyCost).toFixed(1)}`
         );
       } else {
+        const legKind = chain.leg.kind;
         ops.push({
-          id: `haul:${src.id}->${dest.id}`,
-          kind: "haul",
+          id: `${legKind}:${src.id}->${dest.id}`,
+          kind: legKind,
           room: graph.roomName,
           inputs: { spawnNodeId: spawnNode.id, fromNodeId: src.id, toNodeId: dest.id },
           body: chain.leg.body,
@@ -498,8 +539,9 @@ export function planRoom(graph: NodeGraph): OpPlan {
             perBodyOutputEt: chain.leg.outputEt / chain.leg.count
           }
         });
+        const legTag = legKind === "roadHaul" ? `${chain.leg.count}xRH(${chain.leg.body.carry}C:${chain.leg.body.move}M` : `${chain.leg.count}xH(${chain.leg.body.carry}C`;
         chains.push(
-          `${srcTag}: ${chain.minersWanted}xM(${chain.mineBody.work}W) -> ${chain.leg.count}xH(${chain.leg.body.carry}C @ d=${edgeDist(graph, src.id, dest.id).toFixed(0)})->${dest.kind} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(chain.leg.outputEt - chain.totalBodyCost).toFixed(1)}`
+          `${srcTag}: ${chain.minersWanted}xM(${chain.mineBody.work}W) -> ${legTag} @ d=${edgeDist(graph, src.id, dest.id).toFixed(0)})->${dest.kind} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(chain.leg.outputEt - chain.totalBodyCost).toFixed(1)}`
         );
       }
 
@@ -594,7 +636,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
     let staffedSpawnDeliveredEt = 0;
     let staffedDirectCtrlEt = 0;
     for (const op of ops) {
-      if (op.kind === "haul" && op.inputs.toNodeId === spawnNode.id && op.inputs.fromNodeId !== spawnNode.id) {
+      if ((op.kind === "haul" || op.kind === "roadHaul") && op.inputs.toNodeId === spawnNode.id && op.inputs.fromNodeId !== spawnNode.id) {
         const liveH = countOpStaff(graph.creeps, op.id, op.replaceLead);
         staffedSpawnDeliveredEt += Math.min(op.prediction.outputEt, liveH * op.prediction.perBodyOutputEt);
       } else if (op.kind === "link" && op.inputs.toNodeId === spawnNode.id) {
@@ -603,7 +645,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
       } else if (op.kind === "link" && op.inputs.toNodeId === ctrlNode.id) {
         const liveM = countOpStaff(graph.creeps, `mine:${op.inputs.fromNodeId}`, 10);
         if (liveM > 0) staffedDirectCtrlEt += op.prediction.outputEt;
-      } else if (op.kind === "haul" && op.inputs.toNodeId === ctrlNode.id) {
+      } else if ((op.kind === "haul" || op.kind === "roadHaul") && op.inputs.toNodeId === ctrlNode.id) {
         const liveH = countOpStaff(graph.creeps, op.id, op.replaceLead);
         staffedDirectCtrlEt += Math.min(op.prediction.outputEt, liveH * op.prediction.perBodyOutputEt);
       }
@@ -649,7 +691,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
       let bridgedEt = 0;
       let usedByBridgeSpawn = 0;
       if (useBridge && bridgeHaulLeg) {
-        const chId = `haul:${spawnNode.id}->${ctrlNode.id}`;
+        const chKind = bridgeHaulLeg.kind === "roadHaul" ? "roadHaul" : "haul";
+        const chId = `${chKind}:${spawnNode.id}->${ctrlNode.id}`;
         const maxChByStaffed = Math.ceil(
           Math.max(staffedSpawnDeliveredEt, bridgeHaulLeg.outputEt / bridgeHaulLeg.count) /
             Math.max(bridgeHaulLeg.outputEt / bridgeHaulLeg.count, 0.1)
@@ -660,7 +703,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
         if (chSpawn <= maxPhysSpawn) {
           ops.push({
             id: chId,
-            kind: "haul",
+            kind: chKind,
             room: graph.roomName,
             inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id, toNodeId: ctrlNode.id },
             body: bridgeHaulLeg.body,
@@ -762,7 +805,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
   // --- Capital formation: brute-force placed extensions & containers ---
   let placeSite: PlaceSiteOrder | undefined;
   const hasStaffedSource = ops.some(
-    op => op.kind === "haul" && op.priority >= 300 && countOpStaff(graph.creeps, op.id, op.replaceLead) > 0
+    op => (op.kind === "haul" || op.kind === "roadHaul") && op.priority >= 300 && countOpStaff(graph.creeps, op.id, op.replaceLead) > 0
   );
   const extCap = CONTROLLER_STRUCTURES.extension[graph.rcl] ?? 0;
 
@@ -926,21 +969,22 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
   const hb = incomplete.find(x => x.op.heartbeat);
   if (hb && opsBodyCost(hb.op.body) <= graph.energyAvailable) return hb.op;
 
-  const isCtrlHaul = (op: OpInstance): boolean => op.kind === "haul" && op.priority === 200;
+  const isHaulLike = (op: OpInstance): boolean => op.kind === "haul" || op.kind === "roadHaul";
+  const isCtrlHaul = (op: OpInstance): boolean => isHaulLike(op) && op.priority === 200;
   const isSpawnFeed = (op: OpInstance): boolean =>
-    op.kind === "haul" &&
+    isHaulLike(op) &&
     op.inputs.toNodeId === graph.spawnNode?.id &&
     op.inputs.fromNodeId !== graph.spawnNode?.id &&
     !isCtrlHaul(op);
   const isPrimaryFeedMine = (op: OpInstance): boolean => op.kind === "mine" && op.priority === 500;
   const isPrimaryFeedHaul = (op: OpInstance): boolean =>
     (isSpawnFeed(op) && op.priority === 400) ||
-    (op.kind === "haul" && op.inputs.fromNodeId === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
+    (isHaulLike(op) && op.inputs.fromNodeId === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
 
   // Chain index derived directly from priority (0 for src0, 1 for src1, ...).
   const chainIdxOf = (op: OpInstance): number => {
     if (op.kind === "mine") return Math.max(0, Math.round((500 - op.priority) / 10));
-    if (op.kind === "haul" && !isCtrlHaul(op) && op.inputs.fromNodeId !== op.inputs.toNodeId) {
+    if (isHaulLike(op) && !isCtrlHaul(op) && op.inputs.fromNodeId !== op.inputs.toNodeId) {
       return Math.max(0, Math.round((400 - op.priority) / 10));
     }
     return 999;
@@ -957,7 +1001,7 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
             ? 4
             : isCtrlHaul(op)
               ? 5
-              : op.kind === "haul"
+              : isHaulLike(op)
                 ? 3
                 : op.kind === "upgrade"
                   ? 6
@@ -973,12 +1017,12 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
     // keep hauls matched to active miner fraction (ceil(mineFrac * haulTarget)).
     const af = a.have / a.op.target;
     const bf = b.have / b.op.target;
-    if (a.op.kind === "mine" && b.op.kind === "haul") {
+    if (a.op.kind === "mine" && isHaulLike(b.op)) {
       if (a.have === 0) return -1;
       if (b.have === 0) return 1;
       return af <= bf + 0.05 ? -1 : 1;
     }
-    if (b.op.kind === "mine" && a.op.kind === "haul") {
+    if (b.op.kind === "mine" && isHaulLike(a.op)) {
       if (b.have === 0) return 1;
       if (a.have === 0) return -1;
       return bf <= af + 0.05 ? 1 : -1;
@@ -1000,7 +1044,7 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
       op.replaceLead,
       op.kind === "upgrade" ? Math.ceil(op.body.work * 0.75) : 0
     );
-    if (op.kind === "haul" && !isCtrlHaul(op) && op.inputs.fromNodeId !== op.inputs.toNodeId) {
+    if (isHaulLike(op) && !isCtrlHaul(op) && op.inputs.fromNodeId !== op.inputs.toNodeId) {
       const rate = Math.min(op.prediction.outputEt, have * op.prediction.perBodyOutputEt);
       staffedInEt += rate;
       if (op.inputs.toNodeId === graph.spawnNode?.id) staffedSpawnInEt += rate;
@@ -1071,7 +1115,7 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
   for (const { op } of pickList) {
     const cost = opsBodyCost(op.body);
     if (cost <= graph.energyAvailable) return op;
-    if (op.kind === "mine" || op.kind === "reserve" || (op.kind === "haul" && !isCtrlHaul(op)) || op.heartbeat) {
+    if (op.kind === "mine" || op.kind === "reserve" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
       if (cost <= graph.energyCapacityAvailable) return null;
     }
   }
