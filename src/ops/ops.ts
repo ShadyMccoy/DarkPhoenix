@@ -115,7 +115,7 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
         if (!adjPile || p.amount > adjPile.amount) adjPile = p;
       }
     }
-    if (adjPile && (!bigPile || bigPile.amount < 100)) {
+    if (adjPile && (adjPile.amount >= Math.min(free, 50) || !bigPile || bigPile.amount < 100)) {
       creep.pickup(adjPile);
       return true;
     }
