@@ -411,6 +411,31 @@ export function buildNodeGraph(room: Room): NodeGraph {
     sourceNodes.push(node);
   }
 
+  // 5b. Instantiate any free-standing home-room link as a mid-path relay node
+  //     (haulers from converging remote corridors drop straight in!).
+  const attachedLinkIds = new Set<string>();
+  if (spawnNode?.link) attachedLinkIds.add(spawnNode.link.id);
+  if (controllerNode?.link) attachedLinkIds.add(controllerNode.link.id);
+  for (const s of sourceNodes) if (s.link) attachedLinkIds.add(s.link.id);
+  const relayNodes: WorldNode[] = [];
+  for (const lk of links) {
+    if (attachedLinkIds.has(lk.id)) continue;
+    const rn: WorldNode = {
+      id: `relay:${lk.id}`,
+      kind: "relay",
+      room: room.name,
+      x: lk.pos.x,
+      y: lk.pos.y,
+      spots: 8,
+      edges: {},
+      bufferedEnergy: lk.store[RESOURCE_ENERGY],
+      live: true,
+      link: lk
+    };
+    nodes[rn.id] = rn;
+    relayNodes.push(rn);
+  }
+
   // 6. Wire edges between spawnNode, controllerNode, and EVERY source/controller node.
   //    (Same-room edges use cached Dijkstra; cross-room edges use world-tile distance.)
   const roadPositions = new Set<number>();
@@ -563,6 +588,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     controllerNode,
     controllerNodes,
     sourceNodes,
+    relayNodes,
     creeps,
     openSites,
     sitesById,

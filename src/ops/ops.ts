@@ -543,6 +543,20 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
   }
 
+  // Deposit directly into a relay link node (converging remote haulers!).
+  if (toNode.kind === "relay" && toNode.link) {
+    const lk = toNode.link;
+    if (range(creep.pos.x, creep.pos.y, lk.pos.x, lk.pos.y) > 1) {
+      creep.moveTo(lk, { reusePath: 8 });
+    } else {
+      const free = lk.store.getFreeCapacity(RESOURCE_ENERGY);
+      if (free > 0 && creep.transfer(lk, RESOURCE_ENERGY) === OK) {
+        output = Math.min(carried, free);
+      }
+    }
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
   // Otherwise deposit into a store at toNode if available.
   const stores = toNode.stores;
   if (stores && stores.length > 0) {

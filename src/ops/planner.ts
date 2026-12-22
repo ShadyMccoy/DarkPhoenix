@@ -594,6 +594,73 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
   }
 
+  // --- Mid-path link relays ("link abuse"): redirect converging cross-room haulers
+  //     into a standing free-standing relay link near the home border exit, then
+  //     teleport straight to ctrlNode.link (or spawnNode.link) in one hop! ---
+  if (graph.relayNodes.length > 0 && budget >= 600) {
+    const homeRoom = Game.rooms[graph.roomName];
+    const relayFlow = new Map<string, { relay: typeof spawnNode; dest: typeof spawnNode; flowEt: number }>();
+    if (homeRoom) {
+      for (const op of ops) {
+        if ((op.kind !== "haul" && op.kind !== "roadHaul") || !op.inputs.fromNodeId || !op.inputs.toNodeId) continue;
+        const fromN = graph.nodes[op.inputs.fromNodeId];
+        const destN = graph.nodes[op.inputs.toNodeId];
+        if (!fromN || !destN || fromN.room === graph.roomName || destN.room !== graph.roomName) continue;
+        if (!destN.link || (destN.id !== ctrlNode.id && destN.id !== spawnNode.id)) continue;
+        const exitDir = homeRoom.findExitTo(fromN.room);
+        if (exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS) continue;
+        const exitTile = new RoomPosition(destN.x, destN.y, graph.roomName).findClosestByRange(exitDir);
+        if (!exitTile) continue;
+        const directCheb = Math.max(Math.abs(exitTile.x - destN.x), Math.abs(exitTile.y - destN.y));
+        let bestRelay: typeof spawnNode | null = null;
+        let bestRelayD = directCheb - 6; // require >= 6 home tiles saved (12 round-trip!)
+        for (const rn of graph.relayNodes) {
+          if (!rn.link) continue;
+          const dExit = Math.max(Math.abs(exitTile.x - rn.x), Math.abs(exitTile.y - rn.y));
+          if (dExit <= bestRelayD) {
+            bestRelay = rn;
+            bestRelayD = dExit;
+          }
+        }
+        if (bestRelay) {
+          op.inputs.toNodeId = bestRelay.id;
+          op.id = `${op.kind}:${fromN.id}->${bestRelay.id}`;
+          const prev = relayFlow.get(bestRelay.id);
+          if (prev) prev.flowEt += op.prediction.outputEt;
+          else relayFlow.set(bestRelay.id, { relay: bestRelay, dest: destN, flowEt: op.prediction.outputEt });
+          chains.push(`relay(${fromN.room}): ${fromN.id.slice(-4)} -> relay(${bestRelay.x},${bestRelay.y}) -> ${destN.kind} (saved ${directCheb - bestRelayD}t/leg)`);
+        }
+      }
+      for (const { relay, dest, flowEt } of relayFlow.values()) {
+        if (!relay.link || !dest.link) continue;
+        const linkRange = Math.max(
+          1,
+          Math.max(Math.abs(relay.link.pos.x - dest.link.pos.x), Math.abs(relay.link.pos.y - dest.link.pos.y))
+        );
+        const lScore = scoreLink(flowEt, linkRange);
+        if (lScore.ok && lScore.outputEt > 0) {
+          ops.push({
+            id: `link:${relay.id}->${dest.id}`,
+            kind: "link",
+            room: graph.roomName,
+            inputs: { fromNodeId: relay.id, toNodeId: dest.id },
+            body: { work: 0, carry: 0, move: 0 },
+            target: 1,
+            priority: 440,
+            replaceLead: 0,
+            prediction: {
+              outputEt: lScore.outputEt,
+              cpEt: 0,
+              cpuPerTick: lScore.consumes.cpuPerTick,
+              spawnPartsEt: 0,
+              perBodyOutputEt: lScore.outputEt
+            }
+          });
+        }
+      }
+    }
+  }
+
   // If any link terminates at spawnNode.link, OR if spawnNode.link can feed ctrlNode.link
   // from storage/container, hire one compact hub keeper (reusing haul!) to drain incoming
   // links by default and feed controllerLink on demand.

@@ -15,7 +15,7 @@ export interface OpsBodyShape extends BodyShape {
   claim?: number;
 }
 
-export type NodeKind = "spawn" | "source" | "controller";
+export type NodeKind = "spawn" | "source" | "controller" | "relay";
 
 export interface NodeEdge {
   to: string;
@@ -81,6 +81,8 @@ export interface NodeGraph {
   controllerNodes: WorldNode[];
   /** ALL known source nodes across the world graph (no home/remote split!). */
   sourceNodes: WorldNode[];
+  /** Free-standing relay links (not attached to spawn, controller, or a source). */
+  relayNodes: WorldNode[];
   creeps: Creep[];
   /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
