@@ -115,12 +115,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
   }
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
-  // zero "home" vs "remote" split and zero budget gate!
+  // zero "home" vs "remote" split and path-independent once reserving is affordable!
   const hubDist = (s: typeof spawnNode): number =>
     Math.min(edgeDist(graph, s.id, spawnNode.id), edgeDist(graph, s.id, ctrlNode.id));
   const estSourceRate = (s: typeof spawnNode): number => {
     const sc = s.controllerNodeId ? graph.nodes[s.controllerNodeId] : undefined;
-    if (sc?.owned) return SOURCE_RATE;
+    if (sc?.owned || budget >= 650) return SOURCE_RATE;
     return s.sourceCapEt ?? 5;
   };
   const orderedSources = [...graph.sourceNodes].sort((a, b) => {
