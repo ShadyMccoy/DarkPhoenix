@@ -86,14 +86,31 @@ export const loop = (): void => {
       const opsById = new Map<string, OpInstance>();
       for (const op of plan.ops) opsById.set(op.id, op);
 
+      // Check whether any live source hauler exists — if not, an orphaned
+      // WORK+CARRY creep must keep harvesting+refilling the spawn instead of
+      // sitting empty at a dry controllerNode waiting on +1 e/t self-regen!
+      const hasLiveHaul = graph.creeps.some(
+        c =>
+          !c.spawning &&
+          c.room.name === roomName &&
+          c.memory.job !== undefined &&
+          c.memory.job.startsWith("haul:") &&
+          !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`)
+      );
+
       // Reassign orphaned creeps (e.g. after heartbeat flips off) to an
       // understaffed op matching their body capability — never strand a
-      // CARRY workman inside static mining.
+      // CARRY workman inside static mining or at an unfed controller.
       for (const c of graph.creeps) {
         if (c.spawning) continue;
         if (!c.memory.job || !opsById.has(c.memory.job)) {
           const hasWork = c.getActiveBodyparts(WORK) > 0;
           const hasCarry = c.getActiveBodyparts(CARRY) > 0;
+          if (hasWork && hasCarry && !hasLiveHaul && graph.sourceNodes.length > 0) {
+            // Stay on a work op until specialized hauling is actually alive.
+            c.memory.job = `work:${graph.sourceNodes[0].id}`;
+            continue;
+          }
           const candidates = plan.ops
             .filter(op => {
               const have = graph.creeps.filter(cr => cr.memory.job === op.id).length;
@@ -104,7 +121,6 @@ export const loop = (): void => {
               return true;
             })
             .sort((a, b) => {
-              // If the orphan has both WORK+CARRY, upgrade/haul puts CARRY to use immediately.
               if (hasWork && hasCarry) {
                 const rank = (k: string): number => (k === "upgrade" ? 0 : k === "haul" ? 1 : k === "mine" ? 2 : 3);
                 if (rank(a.kind) !== rank(b.kind)) return rank(a.kind) - rank(b.kind);
@@ -123,9 +139,22 @@ export const loop = (): void => {
       for (const c of graph.creeps) {
         if (c.spawning || !c.memory.job) continue;
         const op = opsById.get(c.memory.job);
-        if (!op) continue;
-
         let res: OpRunResult | null = null;
+        if (!op) {
+          // If still running a live recovery work job with no hauler yet, keep feeding the spawn!
+          if (
+            c.memory.job.startsWith("work:") &&
+            !hasLiveHaul &&
+            graph.spawnNode &&
+            graph.controllerNode &&
+            graph.sourceNodes.length > 0
+          ) {
+            const srcNode = graph.nodes[c.memory.job.slice(5)] ?? graph.sourceNodes[0];
+            res = runWork(srcNode, graph.spawnNode, graph.controllerNode, c);
+            recordActual(roomName, c.memory.job, res);
+          }
+          continue;
+        }
         if (op.kind === "mine" && op.inputs.sourceNodeId) {
           const srcNode = graph.nodes[op.inputs.sourceNodeId];
           if (srcNode) res = runSourceMining(srcNode, c);

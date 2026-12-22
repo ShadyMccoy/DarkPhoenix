@@ -245,7 +245,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
   }
 
-  // --- Terminal sink: upgrading at controllerNode using residual delivered energy ---
+  // --- Terminal sink: compete direct-walk upgraders vs haul(spawn->ctrl) + parked upgraders ---
   const residualEnergyEt = Math.max(0, totalDeliveredEt - totalBodyEnergyEt);
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
   const ctrlSteps = edgeSteps(graph, spawnNode.id, ctrlNode.id);
@@ -253,31 +253,126 @@ export function planRoom(graph: NodeGraph): OpPlan {
   let expectedCpEt = 0;
 
   if (uBody && residualEnergyEt > 0.5) {
-    const uSpawn = scoreSpawn(uBody, ctrlSteps);
-    const uScore = scoreUpgrade(uBody, ctrlDist, uSpawn.arrivalTtl ?? 0, residualEnergyEt);
-    if (uScore.ok && uScore.cpEt > 0) {
-      // Scale upgraders to absorb residual energy without overbooking spawn capacity.
-      const single = scoreUpgrade(uBody, ctrlDist, uSpawn.arrivalTtl ?? 0, 100);
-      const perBody = single.cpEt;
-      const spareSpawn = Math.max(0, spawnCapPartsEt - spawnUsed);
-      const maxBySpawn = single.consumes.spawnPartsEt > 0 ? Math.floor(spareSpawn / single.consumes.spawnPartsEt) : 0;
-      const maxByEnergy = perBody > 0 ? Math.ceil(residualEnergyEt / perBody) : 0;
-      // Size upgraders to ACTUALLY STAFFED inflow (+1 so the sink turns on right
-      // away), never buying 12 idle upgraders before haulers arrive!
-      let staffedDeliveredEt = 0;
-      for (const op of ops) {
-        if (op.kind === "haul") {
-          const liveH = countOpStaff(graph.creeps, op.id, op.replaceLead);
-          staffedDeliveredEt += Math.min(op.prediction.outputEt, liveH * op.prediction.perBodyOutputEt);
-        }
-      }
-      const maxByStaffed = perBody > 0 ? Math.ceil(Math.max(staffedDeliveredEt, perBody) / perBody) : 1;
-      const wanted = Math.max(1, Math.min(maxByEnergy, maxByStaffed, Math.max(1, maxBySpawn)));
-      const cpRate = Math.min(residualEnergyEt, wanted * perBody);
-      const uSpawnLoad = wanted * single.consumes.spawnPartsEt;
+    const spareSpawn = Math.max(0, spawnCapPartsEt - spawnUsed);
+    const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
 
-      // Only add if we aren't already above total physical spawn capacity (1.0).
-      if (spawnUsed + uSpawnLoad <= (spawnNode.spawns?.length ?? 1) * SPAWN_RATE) {
+    // Count actually staffed source-haul delivery so we never over-spawn idle sinks.
+    let staffedDeliveredEt = 0;
+    for (const op of ops) {
+      if (op.kind === "haul") {
+        const liveH = countOpStaff(graph.creeps, op.id, op.replaceLead);
+        staffedDeliveredEt += Math.min(op.prediction.outputEt, liveH * op.prediction.perBodyOutputEt);
+      }
+    }
+
+    // Option A: direct-walk upgraders (supplyNode = spawnNode)
+    const uSpawnDirect = scoreSpawn(uBody, ctrlSteps);
+    const singleDirect = scoreUpgrade(uBody, ctrlDist, uSpawnDirect.arrivalTtl ?? 0, 100);
+    const directMaxBySpawn =
+      singleDirect.consumes.spawnPartsEt > 0 ? Math.floor(spareSpawn / singleDirect.consumes.spawnPartsEt) : 0;
+    const directMaxByEnergy = singleDirect.cpEt > 0 ? Math.ceil(residualEnergyEt / singleDirect.cpEt) : 0;
+    const directWanted = Math.max(1, Math.min(directMaxByEnergy, Math.max(1, directMaxBySpawn)));
+    const directCp = Math.min(residualEnergyEt, directWanted * singleDirect.cpEt);
+    const directCostEt = directWanted * (singleDirect.consumes.energyEt - singleDirect.cpEt);
+    const directNet = directCp - directCostEt;
+
+    // Option B: haul(spawn -> ctrl) + parked upgraders (supplyNode = ctrlNode, dist = 0)
+    const chBody = ctrlDist >= 4 ? haulerBodyFor(residualEnergyEt, ctrlDist, budget, false, false) : null;
+    let fedNet = -Infinity;
+    let fedHaulWanted = 0;
+    let fedUpWanted = 0;
+    let fedCp = 0;
+    let fedHaulRate = 0;
+    let fedHaulSpawn = 0;
+    let fedUpSpawn = 0;
+    let chSpawnScore = chBody ? scoreSpawn(chBody, 0) : null;
+    let chSingle = chBody && chSpawnScore ? scoreHaul(chBody, ctrlDist, chSpawnScore.arrivalTtl ?? 0, residualEnergyEt) : null;
+    const singleParked = scoreUpgrade(uBody, 0, uSpawnDirect.arrivalTtl ?? 0, 100);
+
+    if (chBody && chSpawnScore && chSingle && chSingle.ok && singleParked.ok && singleParked.cpEt > 0) {
+      fedHaulWanted = Math.max(1, Math.ceil(residualEnergyEt / Math.max(chSingle.outputEt, 0.1)));
+      fedHaulRate = Math.min(residualEnergyEt, fedHaulWanted * chSingle.outputEt);
+      fedHaulSpawn = fedHaulWanted * chSingle.consumes.spawnPartsEt;
+      const haulCostEt = fedHaulWanted * chSingle.consumes.energyEt;
+      const availForUp = Math.max(0, fedHaulRate - haulCostEt);
+      const upMaxBySpawn =
+        singleParked.consumes.spawnPartsEt > 0
+          ? Math.floor(Math.max(0, spareSpawn - fedHaulSpawn) / singleParked.consumes.spawnPartsEt)
+          : 0;
+      const upMaxByEnergy = Math.ceil(availForUp / singleParked.cpEt);
+      fedUpWanted = Math.max(1, Math.min(upMaxByEnergy, Math.max(1, upMaxBySpawn)));
+      fedCp = Math.min(availForUp, fedUpWanted * singleParked.cpEt);
+      fedUpSpawn = fedUpWanted * singleParked.consumes.spawnPartsEt;
+      const upBodyCost = fedUpWanted * (singleParked.consumes.energyEt - singleParked.cpEt);
+      fedNet = fedCp - upBodyCost;
+    }
+
+    const useFed =
+      chBody !== null &&
+      chSpawnScore !== null &&
+      chSingle !== null &&
+      fedNet > directNet &&
+      fedHaulSpawn + fedUpSpawn <= maxPhysSpawn;
+
+    if (useFed && chBody && chSpawnScore && chSingle) {
+      const chId = `haul:${spawnNode.id}->${ctrlNode.id}`;
+      // Gate controller haulers to actually staffed source-haul delivery (+1 lead).
+      const maxChByStaffed = Math.ceil(Math.max(staffedDeliveredEt, chSingle.outputEt) / Math.max(chSingle.outputEt, 0.1));
+      const chTarget = Math.max(1, Math.min(fedHaulWanted, maxChByStaffed));
+      const maxUpByStaffed = Math.ceil(Math.max(staffedDeliveredEt, singleParked.cpEt) / singleParked.cpEt);
+      const upTarget = Math.max(1, Math.min(fedUpWanted, maxUpByStaffed));
+
+      ops.push({
+        id: chId,
+        kind: "haul",
+        room: graph.roomName,
+        inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id, toNodeId: ctrlNode.id },
+        body: chBody,
+        target: chTarget,
+        priority: 200,
+        replaceLead: (chSpawnScore.deliveryTicks ?? 0) + 10,
+        prediction: {
+          outputEt: Math.min(residualEnergyEt, chTarget * chSingle.outputEt),
+          cpEt: 0,
+          cpuPerTick: chSingle.consumes.cpuPerTick,
+          spawnPartsEt: chTarget * chSingle.consumes.spawnPartsEt,
+          arrivalTtl: chSpawnScore.arrivalTtl,
+          deliveryTicks: chSpawnScore.deliveryTicks,
+          perBodyOutputEt: chSingle.outputEt
+        }
+      });
+
+      ops.push({
+        id: `upgrade:${ctrlNode.id}`,
+        kind: "upgrade",
+        room: graph.roomName,
+        inputs: { spawnNodeId: spawnNode.id, fromNodeId: ctrlNode.id, controllerNodeId: ctrlNode.id },
+        body: uBody,
+        target: upTarget,
+        priority: 100,
+        replaceLead: (uSpawnDirect.deliveryTicks ?? 0) + 10,
+        prediction: {
+          outputEt: Math.min(fedCp, upTarget * singleParked.cpEt),
+          cpEt: Math.min(fedCp, upTarget * singleParked.cpEt),
+          cpuPerTick: singleParked.consumes.cpuPerTick,
+          spawnPartsEt: upTarget * singleParked.consumes.spawnPartsEt,
+          arrivalTtl: uSpawnDirect.arrivalTtl,
+          deliveryTicks: uSpawnDirect.deliveryTicks,
+          perBodyOutputEt: singleParked.cpEt
+        }
+      });
+
+      spawnUsed += chTarget * chSingle.consumes.spawnPartsEt + upTarget * singleParked.consumes.spawnPartsEt;
+      expectedCpEt = Math.min(fedCp, upTarget * singleParked.cpEt);
+      chains.push(
+        `sink(fed): ${chTarget}xH(${chBody.carry}C @ d=${ctrlDist}) -> ${upTarget}xU(${uBody.work}W${uBody.carry}C @ d=0) => ${expectedCpEt.toFixed(1)} cp/t`
+      );
+    } else if (singleDirect.ok && singleDirect.cpEt > 0) {
+      const maxByStaffed = Math.ceil(Math.max(staffedDeliveredEt, singleDirect.cpEt) / singleDirect.cpEt);
+      const wanted = Math.max(1, Math.min(directWanted, maxByStaffed));
+      const cpRate = Math.min(residualEnergyEt, wanted * singleDirect.cpEt);
+      const uSpawnLoad = wanted * singleDirect.consumes.spawnPartsEt;
+      if (uSpawnLoad <= maxPhysSpawn) {
         ops.push({
           id: `upgrade:${ctrlNode.id}`,
           kind: "upgrade",
@@ -285,17 +380,16 @@ export function planRoom(graph: NodeGraph): OpPlan {
           inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id, controllerNodeId: ctrlNode.id },
           body: uBody,
           target: wanted,
-          // Priority 4: lowest — during TTL waves, upgraders gracefully take the dip
           priority: 100,
-          replaceLead: (uSpawn.deliveryTicks ?? 0) + 10,
+          replaceLead: (uSpawnDirect.deliveryTicks ?? 0) + 10,
           prediction: {
             outputEt: cpRate,
             cpEt: cpRate,
-            cpuPerTick: single.consumes.cpuPerTick,
+            cpuPerTick: singleDirect.consumes.cpuPerTick,
             spawnPartsEt: uSpawnLoad,
-            arrivalTtl: uSpawn.arrivalTtl,
-            deliveryTicks: uSpawn.deliveryTicks,
-            perBodyOutputEt: wanted > 0 ? cpRate / wanted : 0
+            arrivalTtl: uSpawnDirect.arrivalTtl,
+            deliveryTicks: uSpawnDirect.deliveryTicks,
+            perBodyOutputEt: singleDirect.cpEt
           }
         });
         spawnUsed += uSpawnLoad;
@@ -341,16 +435,16 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
   const hb = incomplete.find(x => x.op.heartbeat);
   if (hb && bodyCost(hb.op.body) <= graph.energyAvailable) return hb.op;
 
-  // First-body activation order: nearest mine -> nearest haul -> upgrader.
+  // First-body activation order: nearest mine -> nearest haul -> ctrl haul -> upgrader.
+  const isCtrlHaul = (op: OpInstance): boolean => op.kind === "haul" && op.priority === 200;
   const kindRank = (op: OpInstance): number =>
-    op.heartbeat ? 0 : op.kind === "mine" ? 1 : op.kind === "haul" ? 2 : op.kind === "upgrade" ? 3 : 4;
+    op.heartbeat ? 0 : op.kind === "mine" ? 1 : isCtrlHaul(op) ? 3 : op.kind === "haul" ? 2 : op.kind === "upgrade" ? 4 : 5;
 
   const cold = incomplete
     .filter(x => x.have === 0)
     .sort((a, b) => {
-      // src0 has priority 500/400 (tier 0), src1 has 490/390 (tier 10), upgrade shares tier 0.
       const tier = (op: OpInstance): number => {
-        if (op.kind === "upgrade") return 0;
+        if (op.kind === "upgrade" || isCtrlHaul(op)) return 0;
         const base = op.kind === "mine" ? 500 : op.kind === "haul" ? 400 : 300;
         return Math.max(0, base - op.priority);
       };
@@ -364,11 +458,11 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
   const pickList = cold.length > 0 ? cold : incomplete.sort((a, b) => b.op.priority - a.op.priority);
 
   // When scaling up (cold empty), prefer the most underfilled op (lowest have/target)
-  // among equal-tier ops so haulers keep pace with miners!
+  // among source-inflow ops before scaling controller haulers & upgraders!
   if (cold.length === 0) {
     pickList.sort((a, b) => {
-      const aInflow = a.op.kind === "mine" || a.op.kind === "haul" ? 1 : 0;
-      const bInflow = b.op.kind === "mine" || b.op.kind === "haul" ? 1 : 0;
+      const aInflow = a.op.kind === "mine" || (a.op.kind === "haul" && !isCtrlHaul(a.op)) ? 1 : 0;
+      const bInflow = b.op.kind === "mine" || (b.op.kind === "haul" && !isCtrlHaul(b.op)) ? 1 : 0;
       if (bInflow !== aInflow) return bInflow - aInflow;
       const aFrac = a.have / a.op.target;
       const bFrac = b.have / b.op.target;
@@ -381,7 +475,7 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
     const cost = bodyCost(op.body);
     if (cost <= graph.energyAvailable) return op;
     // Don't spend saved energy on a lower-priority sink while an inflow op waits.
-    if (op.kind === "mine" || op.kind === "haul" || op.heartbeat) {
+    if (op.kind === "mine" || (op.kind === "haul" && !isCtrlHaul(op)) || op.heartbeat) {
       if (cost <= graph.energyCapacityAvailable) return null;
     }
   }

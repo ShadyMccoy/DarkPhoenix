@@ -1,22 +1,18 @@
 /**
  * scripts/ab-sim.js — Champion vs Challenger A/B harness on FastSim.
  *
- * Races two compiled bots across multiple worlds (open, asymmetric, swamp,
- * three-chamber maze, plus a real captured shard room) using the REAL
- * @screeps/engine game API and processor rules at hundreds of ticks/sec.
- *
  * Usage:
- *   node scripts/ab-sim.js [ticks=1500]
+ *   node scripts/ab-sim.js [ticks=2500] [championJs] [challengerJs]
  */
 "use strict";
 
 const fs = require("fs");
 const path = require("path");
-const { FastSim } = require("../test/sim/fastSim");
+const { FastSim, parseTerrain } = require("../test/sim/fastSim");
 
-const TICKS = Number(process.argv[2] || 1500);
-const CHAMPION = path.resolve(__dirname, "../dist/main.js");
-const CHALLENGER = path.resolve(__dirname, "../dist/ops-main.js");
+const TICKS = Number(process.argv[2] || 2500);
+const CHAMPION = path.resolve(process.argv[3] || path.resolve(__dirname, "../dist/champion-rung1.js"));
+const CHALLENGER = path.resolve(process.argv[4] || path.resolve(__dirname, "../dist/ops-main.js"));
 
 function bordered(fillFn) {
   return Array.from({ length: 50 }, (_, y) =>
@@ -24,6 +20,31 @@ function bordered(fillFn) {
       x === 0 || x === 49 || y === 0 || y === 49 ? "#" : fillFn ? fillFn(x, y) : "."
     ).join("")
   );
+}
+
+/** Find a valid open spawn tile near room center (avoiding walls/sources/ctrl). */
+function findSpawnSpot(terrain, avoid, preferred) {
+  const arr = parseTerrain(terrain);
+  const blocked = (x, y) => {
+    if (x < 3 || x > 46 || y < 3 || y > 46) return true;
+    if (arr[y * 50 + x] & 1) return true;
+    for (const a of avoid) {
+      if (Math.max(Math.abs(a.x - x), Math.abs(a.y - y)) <= 2) return true;
+    }
+    return false;
+  };
+  if (preferred && !blocked(preferred.x, preferred.y)) return preferred;
+  for (let r = 0; r <= 20; r++) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const x = 25 + dx;
+        const y = 25 + dy;
+        if (!blocked(x, y)) return { x, y };
+      }
+    }
+  }
+  return { x: 25, y: 25 };
 }
 
 function buildWorlds() {
@@ -64,9 +85,7 @@ function buildWorlds() {
       name: "three-chamber (maze)",
       room: "W0N0",
       terrain: bordered((x, y) => {
-        // Horizontal wall separating controller (north) with narrow doorway
         if (y === 16 && !(x >= 24 && x <= 25)) return "#";
-        // Horizontal wall separating source (south) with offset doorway
         if (y === 34 && !(x >= 10 && x <= 11)) return "#";
         return ".";
       }),
@@ -78,25 +97,32 @@ function buildWorlds() {
     }
   ];
 
-  // Add a real captured shard terrain fixture if present.
-  const realPath = path.resolve(__dirname, "../test/fixtures/real-rooms/shard3-W12N42.json");
-  if (fs.existsSync(realPath)) {
-    const fix = JSON.parse(fs.readFileSync(realPath, "utf8"));
+  // Real captured shard rooms across plain, swampy, and maze terrain.
+  const realFixtures = [
+    { file: "shard3-W12N42.json", label: "real W12N42 (plain)", spawn: { x: 26, y: 22 } },
+    { file: "shard3-W13N8.json", label: "real W13N8 (swampy)", spawn: { x: 38, y: 18 } },
+    { file: "shard3-W1N6.json", label: "real W1N6 (maze)", spawn: { x: 28, y: 30 } },
+    { file: "shard3-W21N9.json", label: "real W21N9 (harsh maze)", spawn: { x: 19, y: 12 } }
+  ];
+
+  for (const rf of realFixtures) {
+    const p = path.resolve(__dirname, "../test/fixtures/real-rooms", rf.file);
+    if (!fs.existsSync(p)) continue;
+    const fix = JSON.parse(fs.readFileSync(p, "utf8"));
     const ctrl = (fix.objects || []).find(o => o.type === "controller");
     const srcs = (fix.objects || []).filter(o => o.type === "source");
-    if (ctrl && srcs.length > 0) {
-      const objs = [
+    if (!ctrl || srcs.length === 0) continue;
+    const spawn = findSpawnSpot(fix.terrain, [ctrl, ...srcs], rf.spawn);
+    worlds.push({
+      name: rf.label,
+      room: fix.room,
+      terrain: fix.terrain,
+      objects: [
         { type: "controller", x: ctrl.x, y: ctrl.y, owned: true, level: 1, progress: 0 },
         ...srcs.map(s => ({ type: "source", x: s.x, y: s.y })),
-        { type: "spawn", name: "Spawn1", x: 26, y: 22, energy: 300 }
-      ];
-      worlds.push({
-        name: `real ${fix.room || "shard3-W12N42"}`,
-        room: fix.room || "W12N42",
-        terrain: fix.terrain,
-        objects: objs
-      });
-    }
+        { type: "spawn", name: "Spawn1", x: spawn.x, y: spawn.y, energy: 300 }
+      ]
+    });
   }
 
   return worlds;
@@ -107,31 +133,40 @@ function runOne(botFile, world) {
   sim.addRoom(world.room, world.terrain, world.objects);
   const perf = sim.run(TICKS);
   const sum = sim.roomSummary(world.room);
-  return { perf, sum, consoleTail: sim.consoleLines.slice(-4), errors: sim.errors };
+  const cpPerIntent = sim.intentCpuTotal > 0 ? sum.totalCp / sim.intentCpuTotal : 0;
+  return { perf, sum, cpPerIntent, consoleTail: sim.consoleLines.slice(-4), errors: sim.errors };
 }
 
 const worlds = buildWorlds();
-console.log(`\n=== FastSim A/B Race: Champion (M1) vs Challenger (Nodes & Ops) — ${TICKS} ticks ===\n`);
+console.log(
+  `\n=== FastSim A/B Race (${TICKS} ticks, ${worlds.length} worlds) ===\n` +
+    `  Champion:   ${path.basename(CHAMPION)}\n` +
+    `  Challenger: ${path.basename(CHALLENGER)}\n`
+);
 
 let champTotalCp = 0;
 let challTotalCp = 0;
+let champTotalCpu = 0;
+let challTotalCpu = 0;
 
 for (const w of worlds) {
   const a = runOne(CHAMPION, w);
   const b = runOne(CHALLENGER, w);
   champTotalCp += a.sum.totalCp;
   challTotalCp += b.sum.totalCp;
+  champTotalCpu += a.perf.avgIntentCpu * TICKS;
+  challTotalCpu += b.perf.avgIntentCpu * TICKS;
 
   const deltaPct = a.sum.totalCp > 0 ? ((b.sum.totalCp - a.sum.totalCp) / a.sum.totalCp) * 100 : 0;
   const sign = deltaPct >= 0 ? "+" : "";
   console.log(`WORLD: ${w.name}`);
   console.log(
-    `  Champion   (M1):  CP=${String(a.sum.totalCp).padStart(6)}  RCL=${a.sum.rcl}  creeps=${a.sum.creeps}  ` +
-      `intentCpu=${a.perf.avgIntentCpu.toFixed(2)}  ${a.perf.ticksPerSec.toFixed(0)} t/s  errs=${a.sum.errors}`
+    `  Champion:   CP=${String(a.sum.totalCp).padStart(6)}  RCL=${a.sum.rcl}  creeps=${String(a.sum.creeps).padStart(2)}  ` +
+      `iCPU=${a.perf.avgIntentCpu.toFixed(2)}  CP/iCPU=${a.cpPerIntent.toFixed(2)}  errs=${a.sum.errors}`
   );
   console.log(
-    `  Challenger (Ops): CP=${String(b.sum.totalCp).padStart(6)}  RCL=${b.sum.rcl}  creeps=${b.sum.creeps}  ` +
-      `intentCpu=${b.perf.avgIntentCpu.toFixed(2)}  ${b.perf.ticksPerSec.toFixed(0)} t/s  errs=${b.sum.errors}  (${sign}${deltaPct.toFixed(1)}%)`
+    `  Challenger: CP=${String(b.sum.totalCp).padStart(6)}  RCL=${b.sum.rcl}  creeps=${String(b.sum.creeps).padStart(2)}  ` +
+      `iCPU=${b.perf.avgIntentCpu.toFixed(2)}  CP/iCPU=${b.cpPerIntent.toFixed(2)}  errs=${b.sum.errors}  (${sign}${deltaPct.toFixed(1)}%)`
   );
   const lastRecon = [...b.consoleTail].reverse().find(l => l.startsWith("[RECON]"));
   if (lastRecon) console.log(`  ${lastRecon}`);
@@ -142,6 +177,12 @@ for (const w of worlds) {
 }
 
 const totalDelta = champTotalCp > 0 ? ((challTotalCp - champTotalCp) / champTotalCp) * 100 : 0;
+const champEff = champTotalCpu > 0 ? champTotalCp / champTotalCpu : 0;
+const challEff = challTotalCpu > 0 ? challTotalCp / challTotalCpu : 0;
 console.log(
-  `TOTAL CP: Champion=${champTotalCp} vs Challenger=${challTotalCp} (${totalDelta >= 0 ? "+" : ""}${totalDelta.toFixed(1)}%)`
+  `TOTAL CP:      Champion=${champTotalCp} vs Challenger=${challTotalCp} (${totalDelta >= 0 ? "+" : ""}${totalDelta.toFixed(1)}%)`
+);
+console.log(
+  `TOTAL CP/iCPU: Champion=${champEff.toFixed(2)} vs Challenger=${challEff.toFixed(2)} ` +
+    `(${champEff > 0 ? `${challEff >= champEff ? "+" : ""}${(((challEff - champEff) / champEff) * 100).toFixed(1)}%` : "n/a"})`
 );

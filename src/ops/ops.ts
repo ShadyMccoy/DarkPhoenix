@@ -229,10 +229,41 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
 
   const carried = creep.store[RESOURCE_ENERGY];
   const needsUrgentRefill = Boolean(toNode.refills && toNode.refills.length > 0);
+  const fromRefillNeed =
+    fromNode.kind === "spawn" && fromNode.refills
+      ? fromNode.refills.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0)
+      : 0;
+  const fromHasSurplus = fromNode.bufferedEnergy > fromRefillNeed;
   if (!creep.memory.d) {
+    // Heartbeat rule: protect waiting spawn/extension refill capacity FIRST,
+    // without freezing surplus energy sitting on the ground at spawnNode!
+    if (fromRefillNeed > 0 && !fromHasSurplus) {
+      if (carried > 0 && fromNode.refills && fromNode.refills.length > 0) {
+        let best = fromNode.refills[0];
+        let bestD = range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y);
+        for (let i = 1; i < fromNode.refills.length; i++) {
+          const d = range(creep.pos.x, creep.pos.y, fromNode.refills[i].pos.x, fromNode.refills[i].pos.y);
+          if (d < bestD) {
+            best = fromNode.refills[i];
+            bestD = d;
+          }
+        }
+        if (bestD > 1) creep.moveTo(best, { reusePath: 8 });
+        else {
+          const free = best.store.getFreeCapacity(RESOURCE_ENERGY);
+          if (creep.transfer(best, RESOURCE_ENERGY) === OK) {
+            output = Math.min(carried, free);
+          }
+        }
+      } else {
+        // Actively grab energy sitting at spawnNode to tender the spawn faster!
+        if (!takeEnergyAt(creep, fromNode, 1)) moveToward(creep, fromNode, 2);
+      }
+      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    }
     const found = takeEnergyAt(creep, fromNode, 50);
     if (!found) {
-      if (needsUrgentRefill && carried >= 50) {
+      if ((needsUrgentRefill || fromNode.kind === "spawn") && carried >= 50) {
         creep.memory.d = true;
       } else {
         moveToward(creep, fromNode, 2);
