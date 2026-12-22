@@ -18,6 +18,9 @@ declare global {
     opRoom?: string;
     spawnedAt?: number;
     arrived?: boolean;
+    /** Last packed tile (x * 50 + y) and room name for idle / traffic-jam tracking. */
+    lp?: number;
+    lr?: string;
   }
 
   interface Memory {

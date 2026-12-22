@@ -37,7 +37,9 @@ function emptyActual(): OpActual {
     deliveries: 0,
     deliveredTtlSum: 0,
     bodyTicks: 0,
-    waitTicks: 0
+    waitTicks: 0,
+    idleTicks: 0,
+    jamTicks: 0
   };
 }
 
@@ -49,6 +51,8 @@ function recordActual(roomName: string, opId: string, res: OpRunResult): void {
   a.cp += res.cp;
   a.cpu += res.cpu;
   a.bodyTicks += 1;
+  if (res.idle) a.idleTicks = (a.idleTicks ?? 0) + 1;
+  if (res.jam) a.jamTicks = (a.jamTicks ?? 0) + 1;
   if (res.deliveredTtl !== undefined) {
     a.deliveries += 1;
     a.deliveredTtlSum += res.deliveredTtl;
@@ -236,7 +240,19 @@ export const loop = (): void => {
           if (srcNode && spawnNode && ctrlNode) res = runWork(srcNode, spawnNode, ctrlNode, c);
         }
 
-        if (res) recordActual(roomName, op.id, res);
+        if (res) {
+          const posKey = c.pos.x * 50 + c.pos.y;
+          const sameTile = c.memory.lr === c.room.name && c.memory.lp === posKey;
+          c.memory.lp = posKey;
+          c.memory.lr = c.room.name;
+          if (sameTile && res.output === 0 && res.cp === 0) {
+            const isMobile =
+              op.kind === "haul" || op.kind === "roadHaul" || op.kind === "work" || op.kind === "reserve";
+            if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
+            else res.idle = true;
+          }
+          recordActual(roomName, op.id, res);
+        }
       }
 
       // --- Execute bodiless structure ops (links) directly from node handles ---
@@ -275,9 +291,15 @@ export const loop = (): void => {
             v.avgDeliveredTtl !== undefined && v.predictedTtl !== undefined
               ? ` ttl ${v.avgDeliveredTtl.toFixed(0)}/${v.predictedTtl.toFixed(0)}`
               : "";
+          const jamNote =
+            (v.jamTicks ?? 0) > 0
+              ? ` jam=${v.jamTicks}`
+              : (v.idlePct ?? 0) >= 20
+                ? ` idle=${(v.idlePct ?? 0).toFixed(0)}%`
+                : "";
           lines.push(
             `${v.id} ${v.actualRate.toFixed(2)}/${v.predictedRate.toFixed(2)} (${v.ratio.toFixed(2)}x) ` +
-              `cpu ${v.actualCpu.toFixed(2)}/${v.predictedCpu.toFixed(2)}${ttlNote}`
+              `cpu ${v.actualCpu.toFixed(2)}/${v.predictedCpu.toFixed(2)}${ttlNote}${jamNote}`
           );
         }
         console.log(

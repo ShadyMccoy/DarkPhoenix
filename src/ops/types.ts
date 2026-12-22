@@ -144,6 +144,10 @@ export interface OpActual {
   bodyTicks: number;
   /** Spawning queue wait ticks observed. */
   waitTicks: number;
+  /** Creep-ticks spent stationary with zero output (waiting/fatigued/parked). */
+  idleTicks: number;
+  /** Creep-ticks spent stationary with zero output, zero fatigue, and not parked (traffic jam / blocked / dry buffer). */
+  jamTicks: number;
 }
 
 export interface OpRunResult {
@@ -152,6 +156,9 @@ export interface OpRunResult {
   cpu: number;
   /** Optional arrival event (e.g. a creep arrived at its target node). */
   deliveredTtl?: number;
+  /** Set by executor for idle / traffic-jam accounting. */
+  idle?: boolean;
+  jam?: boolean;
 }
 
 export interface OpInstance {
@@ -212,4 +219,6 @@ export interface OpVariance {
   bodyTicksAvg: number;
   avgDeliveredTtl?: number;
   predictedTtl?: number;
+  idlePct?: number;
+  jamTicks?: number;
 }

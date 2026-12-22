@@ -234,6 +234,34 @@ console.log(
     `upgraded=${a.upgraded} (${(a.upgraded / TICKS).toFixed(2)}/t) | spawned=${a.spawnedTotal} (${(a.spawnedTotal / TICKS).toFixed(2)}/t) | ` +
     `decay=${a.pileDecay} (${(a.pileDecay / TICKS).toFixed(2)}/t) | built=${a.built} | residual=${a.residual}`
 );
+// Multi-room closed energy audit across all 9 rooms
+let totHarv = 0;
+let totUp = 0;
+let totSpn = 0;
+let totDec = 0;
+let totBld = 0;
+let totRes = 0;
+const activeRooms = [];
+for (let rx = 0; rx < 3; rx++) {
+  for (let ry = 0; ry < 3; ry++) {
+    const rn = `W${rx}N${ry}`;
+    const ra = sim.getEnergyAudit(rn);
+    totHarv += ra.harvested;
+    totUp += ra.upgraded;
+    totSpn += ra.spawnedTotal;
+    totDec += ra.pileDecay;
+    totBld += ra.built;
+    totRes += ra.residual;
+    if (ra.harvested > 0 || ra.pileDecay > 0 || ra.upgraded > 0) {
+      activeRooms.push(`${rn}:h=${ra.harvested},d=${ra.pileDecay},r=${ra.residual}`);
+    }
+  }
+}
+console.log(
+  `  9-Room Total Audit: harvested=${totHarv} | upgraded=${totUp} | spawned=${totSpn} | ` +
+    `decay=${totDec} | built=${totBld} | residual=${totRes}`
+);
+console.log(`  Active rooms: ${activeRooms.join(" | ")}`);
 console.log(`  Spawning by op: ${Object.entries(a.spawnedByOp).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${k}=${v}(x${a.spawnCountByOp[k]})`).join("  ")}`);
 const lastPlan = sim.consoleLines.filter(l => l.startsWith("[ops]")).slice(-1)[0];
 const lastRecon = sim.consoleLines.filter(l => l.startsWith("[RECON]")).slice(-1)[0];
