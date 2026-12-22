@@ -1006,6 +1006,95 @@ export function runReserve(controllerNode: WorldNode, creep: Creep): OpRunResult
 }
 
 // =========================================================================
+// Hub/storage link keeper — parked at spawn/storage with a paired hub link:
+//   1. Refills spawn/extensions FIRST (heartbeat safety).
+//   2. Feeds spawn.link from storage/container when controllerLink needs energy
+//      (so link:spawn->ctrl replaces the bridge hauler!).
+//   3. Drains spawn.link into storage/container by default so incoming links never block.
+// =========================================================================
+export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined, creep: Creep): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  if (creep.room.name !== hubNode.room) {
+    moveToward(creep, hubNode, 2);
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+  if (!creep.memory.arrived && nodeRange(creep, hubNode) <= 2) {
+    creep.memory.arrived = true;
+    deliveredTtl = creep.ticksToLive ?? 0;
+  }
+
+  const carried = creep.store[RESOURCE_ENERGY];
+  const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+  const link = hubNode.link;
+  const store =
+    hubNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE) ??
+    hubNode.stores?.find(s => s.structureType === STRUCTURE_CONTAINER);
+  const refills = hubNode.refills;
+
+  // 1. Always keep spawn & extensions topped off.
+  if (refills && refills.length > 0) {
+    if (carried > 0) {
+      let best = refills[0];
+      let bestD = range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y);
+      for (let i = 1; i < refills.length; i++) {
+        const d = range(creep.pos.x, creep.pos.y, refills[i].pos.x, refills[i].pos.y);
+        if (d < bestD) {
+          best = refills[i];
+          bestD = d;
+        }
+      }
+      if (bestD > 1) creep.moveTo(best, { reusePath: 4 });
+      else if (creep.transfer(best, RESOURCE_ENERGY) === OK) {
+        output = Math.min(carried, best.store.getFreeCapacity(RESOURCE_ENERGY));
+      }
+    } else if (!takeEnergyAt(creep, hubNode, 1)) {
+      moveToward(creep, hubNode, 1);
+    }
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  const ctrlLinkNeeds = Boolean(
+    link && ctrlNode?.link && ctrlNode.link.store.getFreeCapacity(RESOURCE_ENERGY) >= 400
+  );
+
+  // 2. Demand mode: feed hub link from storage/container to shoot to controllerLink.
+  //    Do NOT fall through to drain mode when link is full — wait for runLink to fire!
+  if (ctrlLinkNeeds && link && store) {
+    if (link.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
+      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    }
+    if (carried > 0) {
+      if (range(creep.pos.x, creep.pos.y, link.pos.x, link.pos.y) > 1) creep.moveTo(link, { reusePath: 4 });
+      else if (creep.transfer(link, RESOURCE_ENERGY) === OK) {
+        output = Math.min(carried, link.store.getFreeCapacity(RESOURCE_ENERGY));
+      }
+    } else if (store.store[RESOURCE_ENERGY] > 0) {
+      if (range(creep.pos.x, creep.pos.y, store.pos.x, store.pos.y) > 1) creep.moveTo(store, { reusePath: 4 });
+      else creep.withdraw(store, RESOURCE_ENERGY);
+    }
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  // 3. Default drain mode: keep hub link empty into storage/container so incoming links never block.
+  if (link && store) {
+    if (carried > 0) {
+      if (range(creep.pos.x, creep.pos.y, store.pos.x, store.pos.y) > 1) creep.moveTo(store, { reusePath: 4 });
+      else if (creep.transfer(store, RESOURCE_ENERGY) === OK) {
+        output = Math.min(carried, store.store.getFreeCapacity(RESOURCE_ENERGY));
+      }
+    } else if (link.store[RESOURCE_ENERGY] > 0 && free > 0) {
+      if (range(creep.pos.x, creep.pos.y, link.pos.x, link.pos.y) > 1) creep.moveTo(link, { reusePath: 4 });
+      else creep.withdraw(link, RESOURCE_ENERGY);
+    }
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  return runHauling(hubNode, hubNode, creep);
+}
+
+// =========================================================================
 // Reconcile — compares every op's recorded prediction against actuals!
 // =========================================================================
 export function reconcileOp(op: OpInstance, actual: OpActual, elapsed: number): OpVariance {

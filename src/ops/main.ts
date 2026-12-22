@@ -15,6 +15,7 @@ import {
   runBuilding,
   runCreepSpawning,
   runHauling,
+  runHubKeeper,
   runLink,
   runRepair,
   runReserve,
@@ -217,7 +218,13 @@ export const loop = (): void => {
         } else if ((op.kind === "haul" || op.kind === "roadHaul") && op.inputs.fromNodeId && op.inputs.toNodeId) {
           const fromNode = graph.nodes[op.inputs.fromNodeId];
           const toNode = graph.nodes[op.inputs.toNodeId];
-          if (fromNode && toNode) res = runHauling(fromNode, toNode, c);
+          if (fromNode && toNode) {
+            if (fromNode.id === toNode.id && fromNode.kind === "spawn" && fromNode.link) {
+              res = runHubKeeper(fromNode, graph.controllerNode ?? undefined, c);
+            } else {
+              res = runHauling(fromNode, toNode, c);
+            }
+          }
         } else if (op.kind === "upgrade" && op.inputs.fromNodeId && op.inputs.controllerNodeId) {
           const fromNode = graph.nodes[op.inputs.fromNodeId];
           const ctrlNode = graph.nodes[op.inputs.controllerNodeId];
