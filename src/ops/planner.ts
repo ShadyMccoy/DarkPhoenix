@@ -836,16 +836,20 @@ export function planRoom(graph: NodeGraph): OpPlan {
         }
       }
       if (bBody && bSpawn && bScore) {
+        const isColonyCapex =
+          activeSite.structureType === STRUCTURE_EXTENSION || activeSite.structureType === STRUCTURE_CONTAINER;
         const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
-        const bTarget =
-          activeSite.structureType === STRUCTURE_EXTENSION || activeSite.structureType === STRUCTURE_CONTAINER
-            ? Math.min(
-                3,
-                Math.max(1, Math.floor(residualEnergyEt / 10)),
-                Math.max(1, Math.floor(maxPhysSpawn / Math.max(bScore.consumes.spawnPartsEt, 0.001)))
-              )
-            : 1;
-        if (bScore.ok && bTarget * bScore.consumes.spawnPartsEt <= maxPhysSpawn) {
+        const capexSpawnLimit = isColonyCapex
+          ? Math.max(maxPhysSpawn, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE * 0.5)
+          : maxPhysSpawn;
+        const bTarget = isColonyCapex
+          ? Math.min(
+              5,
+              Math.max(2, Math.floor(residualEnergyEt / 6)),
+              Math.max(1, Math.floor(capexSpawnLimit / Math.max(bScore.consumes.spawnPartsEt, 0.001)))
+            )
+          : 1;
+        if (bScore.ok && bTarget * bScore.consumes.spawnPartsEt <= capexSpawnLimit) {
           ops.push({
             id: `build:${activeSite.id}`,
             kind: "build",
@@ -853,7 +857,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
             inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id, siteId: activeSite.id },
             body: bBody,
             target: bTarget,
-            priority: 150,
+            priority: 220,
             replaceLead: (bSpawn.deliveryTicks ?? 0) + 10,
             prediction: {
               outputEt: bTarget * bScore.outputEt,
@@ -949,13 +953,15 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
         ? 1
         : op.kind === "reserve"
           ? 2
-          : isCtrlHaul(op)
+          : op.kind === "build"
             ? 4
-            : op.kind === "haul"
-              ? 3
-              : op.kind === "upgrade"
-                ? 5
-                : 6;
+            : isCtrlHaul(op)
+              ? 5
+              : op.kind === "haul"
+                ? 3
+                : op.kind === "upgrade"
+                  ? 6
+                  : 7;
 
   // Compute how many haulers match the CURRENT live miners for a source chain
   // (avoids buying 10 haulers for 1 lone 2W miner on far sources like W21N9!).
@@ -1019,41 +1025,45 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
     // 1. Saturate src0 -> spawn completely first (snowball engine!).
     pickList = primaryIncomplete.sort(pairedOrder);
   } else {
-    // 2. Keep bridge + first upgrader + first builder + active reserve ops alive.
+    // 2. Keep active build + bridge + first upgrader + active reserve ops alive.
     const mustHave = incomplete.filter(
       x =>
         x.have === 0 &&
-        (isCtrlHaul(x.op) || x.op.kind === "upgrade" || x.op.kind === "build" || x.op.kind === "reserve")
+        (x.op.kind === "build" || isCtrlHaul(x.op) || x.op.kind === "upgrade" || x.op.kind === "reserve")
     );
     if (mustHave.length > 0) {
       pickList = mustHave.sort((a, b) => kindRank(a.op) - kindRank(b.op));
     } else {
-      const sinkIncomplete = incomplete.filter(
-        x =>
-          (needMoreBridge && isCtrlHaul(x.op)) ||
-          (needMoreSink && (x.op.kind === "upgrade" || x.op.kind === "build"))
-      );
-      if (sinkIncomplete.length > 0) {
-        // 3. Scale bridge / upgrade to absorb energy already arriving BEFORE opening more sources!
-        pickList = sinkIncomplete.sort((a, b) => kindRank(a.op) - kindRank(b.op));
+      // 3. Invest in the colony FIRST: finish staffing active build ops before scaling upgraders!
+      const buildIncomplete = incomplete.filter(x => x.op.kind === "build");
+      if (buildIncomplete.length > 0) {
+        pickList = buildIncomplete;
       } else {
-        // 4. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
-        //    then scale remaining bridge/upgrade/build!
-        pickList = incomplete.sort((a, b) => {
-          const tier = (op: OpInstance): number => {
-            const ci = chainIdxOf(op);
-            if (ci < 999) return ci;
-            if (op.kind === "reserve") return 50;
-            if (isCtrlHaul(op)) return 1000;
-            if (op.kind === "upgrade") return 1100;
-            return 1200;
-          };
-          const ta = tier(a.op);
-          const tb = tier(b.op);
-          if (ta !== tb) return ta - tb;
-          if (ta < 999) return pairedOrder(a, b);
-          return b.op.priority - a.op.priority;
-        });
+        const sinkIncomplete = incomplete.filter(
+          x => (needMoreBridge && isCtrlHaul(x.op)) || (needMoreSink && x.op.kind === "upgrade")
+        );
+        if (sinkIncomplete.length > 0) {
+          // 4. Scale bridge / upgrade to absorb energy already arriving BEFORE opening more sources!
+          pickList = sinkIncomplete.sort((a, b) => kindRank(a.op) - kindRank(b.op));
+        } else {
+          // 5. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
+          //    then scale remaining bridge/upgrade!
+          pickList = incomplete.sort((a, b) => {
+            const tier = (op: OpInstance): number => {
+              const ci = chainIdxOf(op);
+              if (ci < 999) return ci;
+              if (op.kind === "reserve") return 50;
+              if (isCtrlHaul(op)) return 1000;
+              if (op.kind === "upgrade") return 1100;
+              return 1200;
+            };
+            const ta = tier(a.op);
+            const tb = tier(b.op);
+            if (ta !== tb) return ta - tb;
+            if (ta < 999) return pairedOrder(a, b);
+            return b.op.priority - a.op.priority;
+          });
+        }
       }
     }
   }
