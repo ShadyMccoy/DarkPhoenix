@@ -417,10 +417,67 @@ export function buildNodeGraph(room: Room): NodeGraph {
   for (const s of allStructures) {
     if (s.structureType === STRUCTURE_ROAD) roadPositions.add(s.pos.x * 50 + s.pos.y);
   }
-  const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
-    if (roadPositions.size === 0 || a.id === b.id || a.room !== room.name || b.room !== room.name) {
-      return edge;
+  const roadSets = new Map<string, Set<number>>();
+  roadSets.set(room.name, roadPositions);
+  const getRoomRoads = (rn: string): Set<number> | null => {
+    const existing = roadSets.get(rn);
+    if (existing) return existing;
+    const r = Game.rooms[rn];
+    if (!r) return null;
+    const set = new Set<number>();
+    for (const s of r.find(FIND_STRUCTURES)) {
+      if (s.structureType === STRUCTURE_ROAD) set.add(s.pos.x * 50 + s.pos.y);
     }
+    roadSets.set(rn, set);
+    return set;
+  };
+  const countLineRoads = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    roads: Set<number>,
+    stopAdj: boolean
+  ): { hits: number; total: number } => {
+    let cx = x0;
+    let cy = y0;
+    let hits = 0;
+    let total = 0;
+    const maxSteps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+    for (let step = 1; step < maxSteps; step++) {
+      cx += Math.sign(x1 - cx);
+      cy += Math.sign(y1 - cy);
+      if (stopAdj && Math.max(Math.abs(cx - x1), Math.abs(cy - y1)) <= 1) break;
+      total++;
+      if (roads.has(cx * 50 + cy)) hits++;
+    }
+    return { hits, total };
+  };
+  const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
+    if (a.id === b.id) return edge;
+    if (a.room !== room.name || b.room !== room.name) {
+      // Cross-room road check for visible adjacent rooms (enables remote roadHaul 2C:1M!).
+      const fromRoom = Game.rooms[a.room];
+      const toRoom = Game.rooms[b.room];
+      if (!fromRoom || !toRoom) return edge;
+      const fromRoads = getRoomRoads(a.room);
+      const toRoads = getRoomRoads(b.room);
+      if (!fromRoads || !toRoads || (fromRoads.size === 0 && toRoads.size === 0)) return edge;
+      const exitDirA = fromRoom.findExitTo(b.room);
+      const exitDirB = toRoom.findExitTo(a.room);
+      if (exitDirA === ERR_NO_PATH || exitDirA === ERR_INVALID_ARGS) return edge;
+      if (exitDirB === ERR_NO_PATH || exitDirB === ERR_INVALID_ARGS) return edge;
+      const exitA = new RoomPosition(a.x, a.y, a.room).findClosestByRange(exitDirA);
+      const exitB = new RoomPosition(b.x, b.y, b.room).findClosestByRange(exitDirB);
+      if (!exitA || !exitB) return edge;
+      const legA = countLineRoads(a.x, a.y, exitA.x, exitA.y, fromRoads, false);
+      const legB = countLineRoads(exitB.x, exitB.y, b.x, b.y, toRoads, true);
+      const total = legA.total + legB.total;
+      if (total === 0) return { ...edge, roaded: false, roadCoverage: 0 };
+      const cov = (legA.hits + legB.hits) / total;
+      return { ...edge, roaded: cov >= 0.8, roadCoverage: cov };
+    }
+    if (roadPositions.size === 0) return edge;
     const key = `${room.name}:${a.id}->${b.id}`;
     let tiles = roadPathCache.get(key);
     if (!tiles) {
