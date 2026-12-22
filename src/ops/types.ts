@@ -193,6 +193,8 @@ export interface PlaceSiteOrder {
   y: number;
   forNodeId: string;
   score: number;
+  /** Optional target room name (defaults to planner's home room). */
+  room?: string;
 }
 
 export interface OpPlan {

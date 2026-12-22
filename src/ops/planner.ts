@@ -873,6 +873,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
             }
           }
         }
+        if (!placeSite && placement.spawnLink && !spawnNode.link) {
+          const spot = placement.spawnLink;
+          if (!graph.occupiedPositions.has(spot.x * 50 + spot.y)) {
+            placeSite = spot;
+          }
+        }
       }
       // 3b. Storage (RCL 4+, placed after the RCL's links so 5,000p links pay back before 30,000p storage).
       const storageCap = CONTROLLER_STRUCTURES.storage[graph.rcl] ?? 0;
@@ -922,6 +928,41 @@ export function planRoom(graph: NodeGraph): OpPlan {
           if (placeSite) break;
         }
         if (!placeSite && bestPlain) placeSite = bestPlain;
+        // Cross-room swamp paving on visible remote haul corridors (3x energy win, 5x speedup).
+        if (!placeSite) {
+          for (const h of haulCorridors) {
+            const fromN = graph.nodes[h.inputs.fromNodeId!];
+            if (!fromN || fromN.room === graph.roomName) continue;
+            const remoteRoom = Game.rooms[fromN.room];
+            if (!remoteRoom || remoteRoom.find(FIND_MY_CONSTRUCTION_SITES).length > 0) continue;
+            const rTerrain = Game.map.getRoomTerrain(fromN.room);
+            const exitDir = remoteRoom.findExitTo(graph.roomName);
+            if (exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS) continue;
+            const exitTile = new RoomPosition(fromN.x, fromN.y, fromN.room).findClosestByRange(exitDir);
+            if (!exitTile) continue;
+            let cx = fromN.x;
+            let cy = fromN.y;
+            const maxSteps = Math.max(Math.abs(exitTile.x - fromN.x), Math.abs(exitTile.y - fromN.y));
+            for (let step = 1; step < maxSteps; step++) {
+              cx += Math.sign(exitTile.x - cx);
+              cy += Math.sign(exitTile.y - cy);
+              if (cx <= 0 || cx >= 49 || cy <= 0 || cy >= 49) break;
+              if (rTerrain.get(cx, cy) !== TERRAIN_MASK_SWAMP) continue;
+              const structs = remoteRoom.lookForAt(LOOK_STRUCTURES, cx, cy);
+              if (structs.some(s => s.structureType === STRUCTURE_ROAD)) continue;
+              placeSite = {
+                structureType: STRUCTURE_ROAD,
+                x: cx,
+                y: cy,
+                forNodeId: fromN.id,
+                score: 45 + h.prediction.outputEt,
+                room: fromN.room
+              };
+              break;
+            }
+            if (placeSite) break;
+          }
+        }
       }
     }
 

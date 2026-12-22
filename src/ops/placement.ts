@@ -23,6 +23,7 @@ export interface RoomPlacement {
   controllerContainer: PlacedSpot | null;
   controllerLink: PlacedSpot | null;
   sourceLinks: Record<string, PlacedSpot>;
+  spawnLink: PlacedSpot | null;
   storage: PlacedSpot | null;
   /** Measured CPU cost of the one-time brute-force scoring pass. */
   computeCpu: number;
@@ -250,6 +251,31 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     if (storage) blocked.add(storage.x * 50 + storage.y);
   }
 
+  // 7. Spawn/hub link (range 1 of storage and range <= 3 of spawn, preferring plain tile toward controller).
+  //    Serves the hub/storage link keeper to drain incoming links and feed controllerLink on demand.
+  let spawnLink: PlacedSpot | null = null;
+  if (spawn) {
+    const anchorX = storage ? storage.x : spawn.x;
+    const anchorY = storage ? storage.y : spawn.y;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const x = anchorX + dx;
+        const y = anchorY + dy;
+        if (!isBuildable(terrain, x, y, blocked)) continue;
+        if (graph.occupiedPositions.has(x * 50 + y)) continue;
+        if (cheb(x, y, spawn.x, spawn.y) > 3) continue;
+        const dCtrl = ctrl ? cheb(x, y, ctrl.x, ctrl.y) : 10;
+        const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 1 : 0;
+        const score = -dCtrl - swPenalty;
+        if (!spawnLink || score > spawnLink.score) {
+          spawnLink = { structureType: STRUCTURE_LINK, x, y, score, forNodeId: spawn.id };
+        }
+      }
+    }
+    if (spawnLink) blocked.add(spawnLink.x * 50 + spawnLink.y);
+  }
+
   // Filter out any extension candidates that overlapped newly reserved link/storage spots.
   const filteredExts = candidates.filter(c => !blocked.has(c.x * 50 + c.y));
 
@@ -259,6 +285,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     controllerContainer,
     controllerLink,
     sourceLinks,
+    spawnLink,
     storage,
     computeCpu: Game.cpu.getUsed() - c0
   };

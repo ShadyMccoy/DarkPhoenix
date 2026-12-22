@@ -102,7 +102,10 @@ export const loop = (): void => {
       // Clear immediately so a cached plan or 1-tick site-insert lag can NEVER double-place!
       if (plan.placeSite && graph.openSites.length === 0) {
         const ps = plan.placeSite;
-        room.createConstructionSite(ps.x, ps.y, ps.structureType);
+        const targetRoom = ps.room ? Game.rooms[ps.room] : room;
+        if (targetRoom) {
+          targetRoom.createConstructionSite(ps.x, ps.y, ps.structureType);
+        }
         delete plan.placeSite;
       }
 
