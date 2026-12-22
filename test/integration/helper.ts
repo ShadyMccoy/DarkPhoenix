@@ -4,6 +4,9 @@ import * as path from "path";
 // screeps-server-mockup ships no type definitions, so require it directly.
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { ScreepsServer, stdHooks } = require("screeps-server-mockup");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { enableMockupTcpNoDelay } = require("./tcpNoDelay");
+enableMockupTcpNoDelay(ScreepsServer);
 
 const DIST_MAIN_JS = "dist/main.js";
 

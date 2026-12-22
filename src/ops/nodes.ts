@@ -123,22 +123,35 @@ function getTopology(room: Room, anchors: { id: string; x: number; y: number; ra
   return topo;
 }
 
+const EMPTY_ITEMS: never[] = [];
+
 function near<T extends { pos: RoomPosition }>(items: T[], x: number, y: number, r: number): T[] {
+  if (items.length === 0) return EMPTY_ITEMS;
   const out: T[] = [];
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
     if (Math.max(Math.abs(item.pos.x - x), Math.abs(item.pos.y - y)) <= r) {
       out.push(item);
     }
   }
-  return out;
+  return out.length === 0 ? EMPTY_ITEMS : out;
 }
 
+const roomXYCache = new Map<string, { rx: number; ry: number }>();
+const roadPathCache = new Map<string, number[]>();
+
 function roomNameToXY(name: string): { rx: number; ry: number } {
+  const cached = roomXYCache.get(name);
+  if (cached) return cached;
   const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
-  if (!m) return { rx: 0, ry: 0 };
-  const rx = m[1] === "W" ? -Number(m[2]) - 1 : Number(m[2]);
-  const ry = m[3] === "N" ? -Number(m[4]) - 1 : Number(m[4]);
-  return { rx, ry };
+  const xy = m
+    ? {
+        rx: m[1] === "W" ? -Number(m[2]) - 1 : Number(m[2]),
+        ry: m[3] === "N" ? -Number(m[4]) - 1 : Number(m[4])
+      }
+    : { rx: 0, ry: 0 };
+  roomXYCache.set(name, xy);
+  return xy;
 }
 
 /** Exact Chebyshev distance on continuous 50x50 world tile coordinates. */
@@ -152,6 +165,8 @@ function worldTileDist(a: { room: string; x: number; y: number }, b: { room: str
   return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
 }
 
+const crossRoomEdgeCache = new Map<string, Map<string, NodeEdge>>();
+
 function edgeBetween(
   a: { id: string; room: string; x: number; y: number },
   b: { id: string; room: string; x: number; y: number },
@@ -162,8 +177,18 @@ function edgeBetween(
     const cached = sameRoomTopo.edges[a.id]?.[b.id];
     if (cached) return cached;
   }
+  let inner = crossRoomEdgeCache.get(a.id);
+  if (inner) {
+    const cachedCross = inner.get(b.id);
+    if (cachedCross) return cachedCross;
+  } else {
+    inner = new Map();
+    crossRoomEdgeCache.set(a.id, inner);
+  }
   const d = Math.max(1, worldTileDist(a, b));
-  return { to: b.id, dist: d, steps: d };
+  const edge: NodeEdge = { to: b.id, dist: d, steps: d };
+  inner.set(b.id, edge);
+  return edge;
 }
 
 /** Build the unified world NodeGraph anchored at `room`'s spawn (the ONE Game.* reader).
@@ -186,13 +211,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
         ctrl.reservation && ctrl.reservation.ticksToEnd > 0
           ? Game.time + ctrl.reservation.ticksToEnd
           : undefined;
+      const existingCtrl = worldCache[ctrlId];
       worldCache[ctrlId] = {
         id: ctrlId,
         kind: "controller",
         room: rName,
         x: ctrl.pos.x,
         y: ctrl.pos.y,
-        spots: countSpots(terrain, ctrl.pos.x, ctrl.pos.y),
+        spots: existingCtrl ? existingCtrl.spots : countSpots(terrain, ctrl.pos.x, ctrl.pos.y),
         owned: Boolean(ctrl.my),
         reservedUntil
       };
@@ -200,13 +226,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const srcs = r.find(FIND_SOURCES);
     for (const src of srcs) {
       const srcId = `src:${src.id}`;
+      const existingSrc = worldCache[srcId];
       worldCache[srcId] = {
         id: srcId,
         kind: "source",
         room: rName,
         x: src.pos.x,
         y: src.pos.y,
-        spots: countSpots(terrain, src.pos.x, src.pos.y),
+        spots: existingSrc ? existingSrc.spots : countSpots(terrain, src.pos.x, src.pos.y),
         controllerNodeId: ctrlId,
         energyCapacity: src.energyCapacity
       };
@@ -390,7 +417,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
   for (const s of allStructures) {
     if (s.structureType === STRUCTURE_ROAD) roadPositions.add(s.pos.x * 50 + s.pos.y);
   }
-  const roadPathCache = new Map<string, number[]>();
   const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
     if (roadPositions.size === 0 || a.id === b.id || a.room !== room.name || b.room !== room.name) {
       return edge;
