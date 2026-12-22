@@ -292,3 +292,94 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   placementCache.set(graph.roomName, placement);
   return placement;
 }
+
+export interface RelayCandidateLeg {
+  /** Entry tile inside home room (source tile for home legs, exit tile for cross-room legs). */
+  entryX: number;
+  entryY: number;
+  /** Destination node carrying a standing link (ctrlNode or spawnNode). */
+  destId: string;
+  destX: number;
+  destY: number;
+  destLinkX: number;
+  destLinkY: number;
+  /** Flow rate in e/t along this haul leg. */
+  flowEt: number;
+}
+
+/** Brute-force what-if over every open buildable tile in the 50x50 room to find
+ *  the single relay link position that maximizes net saved hauling energy
+ *  (accounting for rerouted legs, link cooldown cap 800/range, and 3% link tax). */
+export function computeBestRelaySpot(
+  graph: NodeGraph,
+  legs: RelayCandidateLeg[]
+): PlacedSpot | null {
+  if (legs.length === 0) return null;
+  const terrain = Game.map.getRoomTerrain(graph.roomName);
+  const blocked = graph.occupiedPositions;
+  const spawn = graph.spawnNode;
+  const ctrl = graph.controllerNode;
+
+  // Group legs by destination so we can check cooldown capacity per destination link.
+  const destIds = Array.from(new Set(legs.map(l => l.destId)));
+  let best: PlacedSpot | null = null;
+
+  for (let x = 2; x <= 47; x++) {
+    for (let y = 2; y <= 47; y++) {
+      const key = x * 50 + y;
+      if (blocked.has(key)) continue;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+      // Avoid crowding spawn or controller ring.
+      if (spawn && cheb(x, y, spawn.x, spawn.y) <= 2) continue;
+      if (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 2) continue;
+      const swampPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.05 : 0;
+
+      for (const destId of destIds) {
+        let totalFlow = 0;
+        let weightedSaved = 0;
+        let linkX = x;
+        let linkY = y;
+        let served = 0;
+
+        for (let i = 0; i < legs.length; i++) {
+          const l = legs[i];
+          if (l.destId !== destId) continue;
+          linkX = l.destLinkX;
+          linkY = l.destLinkY;
+          const dDirect = cheb(l.entryX, l.entryY, l.destX, l.destY);
+          const dRelay = cheb(l.entryX, l.entryY, x, y);
+          // Require >= 6 tiles saved inside the home room (12 round-trip).
+          if (dRelay + 6 > dDirect) continue;
+          const savedDist = dDirect - dRelay;
+          // Plain 1C:1M haul cost ~ 0.27% per tile (round-trip 2*d/50 * 100/1500).
+          const euclidTie = Math.hypot(l.entryX - x, l.entryY - y) * 0.0001;
+          weightedSaved += l.flowEt * savedDist * 0.002667 - euclidTie;
+          totalFlow += l.flowEt;
+          served++;
+        }
+
+        if (served === 0 || totalFlow <= 0) continue;
+        const linkRange = Math.max(1, cheb(x, y, linkX, linkY));
+        const linkCapEt = 800 / linkRange;
+        const effectiveFlow = Math.min(totalFlow, linkCapEt);
+        const capScale = effectiveFlow / totalFlow;
+        const grossSavedEt = weightedSaved * capScale;
+        const linkTaxEt = effectiveFlow * 0.03;
+        // Tiny tie-breaker prefers shorter link range (lower cooldown, closer to corridor) over corners.
+        const netScore = grossSavedEt - linkTaxEt - swampPenalty - linkRange * 0.0005;
+
+        if (!best || netScore > best.score) {
+          best = {
+            structureType: STRUCTURE_LINK,
+            x,
+            y,
+            score: netScore,
+            forNodeId: destId
+          };
+        }
+      }
+    }
+  }
+
+  return best && best.score > 0 ? best : null;
+}

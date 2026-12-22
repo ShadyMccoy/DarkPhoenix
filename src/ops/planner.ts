@@ -14,7 +14,7 @@
 import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
 import { BodyShape, builderBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, scoreMine, scoreRepair, scoreReserve, scoreRoadHaul, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
-import { computeRoomPlacement } from "./placement";
+import { computeBestRelaySpot, computeRoomPlacement, RelayCandidateLeg } from "./placement";
 import { NodeGraph, OpInstance, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
@@ -958,6 +958,52 @@ export function planRoom(graph: NodeGraph): OpPlan {
           const spot = placement.controllerLink;
           if (!graph.occupiedPositions.has(spot.x * 50 + spot.y)) {
             placeSite = spot;
+          }
+        }
+        if (!placeSite && (ctrlNode.link || spawnNode.link)) {
+          const homeRoomObj = Game.rooms[graph.roomName];
+          const relayLegs: RelayCandidateLeg[] = [];
+          if (homeRoomObj) {
+            const exitCache = new Map<string, RoomPosition | null>();
+            for (const op of ops) {
+              if ((op.kind !== "haul" && op.kind !== "roadHaul") || !op.inputs.fromNodeId || !op.inputs.toNodeId) continue;
+              const fromN = graph.nodes[op.inputs.fromNodeId];
+              const destN = graph.nodes[op.inputs.toNodeId];
+              if (!fromN || !destN || !destN.link) continue;
+              if (destN.id !== ctrlNode.id && destN.id !== spawnNode.id) continue;
+              let entryX = fromN.x;
+              let entryY = fromN.y;
+              if (fromN.room !== graph.roomName) {
+                let exitTile = exitCache.get(fromN.room);
+                if (exitTile === undefined) {
+                  const dir = homeRoomObj.findExitTo(fromN.room);
+                  exitTile =
+                    dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
+                      ? null
+                      : new RoomPosition(destN.x, destN.y, graph.roomName).findClosestByRange(dir);
+                  exitCache.set(fromN.room, exitTile);
+                }
+                if (!exitTile) continue;
+                entryX = exitTile.x;
+                entryY = exitTile.y;
+              }
+              relayLegs.push({
+                entryX,
+                entryY,
+                destId: destN.id,
+                destX: destN.x,
+                destY: destN.y,
+                destLinkX: destN.link.pos.x,
+                destLinkY: destN.link.pos.y,
+                flowEt: op.prediction.outputEt
+              });
+            }
+          }
+          const bestRelay = computeBestRelaySpot(graph, relayLegs);
+          // Only pick a relay link over a home sourceLink when its net e/t saved
+          // clears the single-source link baseline (~0.25 e/t net).
+          if (bestRelay && bestRelay.score > 0.25) {
+            placeSite = bestRelay;
           }
         }
         if (!placeSite) {
