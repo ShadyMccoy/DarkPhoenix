@@ -145,7 +145,20 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }) as Resource<RESOURCE_ENERGY>[];
   const containers = allStructures.filter(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer[];
   const storages = myStructures.filter(s => s.structureType === STRUCTURE_STORAGE) as StructureStorage[];
+  const links = myStructures.filter(s => s.structureType === STRUCTURE_LINK) as StructureLink[];
   const stores: (StructureContainer | StructureStorage)[] = [...containers, ...storages];
+  const findLink = (x: number, y: number, maxRange: number): StructureLink | undefined => {
+    let best: StructureLink | undefined;
+    let bestD = Infinity;
+    for (const l of links) {
+      const d = Math.max(Math.abs(l.pos.x - x), Math.abs(l.pos.y - y));
+      if (d <= maxRange && d < bestD) {
+        best = l;
+        bestD = d;
+      }
+    }
+    return best;
+  };
   const refills = myStructures.filter(
     s =>
       (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
@@ -189,7 +202,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
       spawns,
       refills,
       piles: pilesHere,
-      stores: storesHere
+      stores: storesHere,
+      link: findLink(primarySpawn.pos.x, primarySpawn.pos.y, 3)
     };
     nodes[spawnNodeId] = spawnNode;
   }
@@ -212,7 +226,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
       bufferedEnergy: buffered,
       controller,
       piles: pilesHere,
-      stores: storesHere
+      stores: storesHere,
+      link: findLink(controller.pos.x, controller.pos.y, 3)
     };
     nodes[ctrlNodeId] = controllerNode;
   }
@@ -236,7 +251,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
       bufferedEnergy: buffered,
       source: src,
       piles: pilesHere,
-      stores: storesHere
+      stores: storesHere,
+      link: findLink(src.pos.x, src.pos.y, 2)
     };
     nodes[id] = node;
     sourceNodes.push(node);

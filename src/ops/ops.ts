@@ -49,6 +49,14 @@ function moveToward(creep: Creep, target: { x: number; y: number; room: string }
 function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
+  if (node.kind !== "source" && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
+    if (range(creep.pos.x, creep.pos.y, node.link.pos.x, node.link.pos.y) > 1) {
+      creep.moveTo(node.link, { reusePath: 5 });
+    } else {
+      creep.withdraw(node.link, RESOURCE_ENERGY);
+    }
+    return true;
+  }
   const stores = node.stores;
   if (stores && stores.length > 0) {
     for (const st of stores) {
@@ -170,6 +178,74 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
   let deliveredTtl: number | undefined;
   const src = sourceNode.source;
   if (src) {
+    // If a link stands at this source and this miner has CARRY, transfer full
+    // cargo straight into the link (zero tender creep, zero ground decay!).
+    const link = sourceNode.link;
+    const workParts = creep.getActiveBodyparts(WORK);
+    if (link && creep.getActiveBodyparts(CARRY) > 0) {
+      const atSrc = range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) <= 1;
+      const atLink = range(creep.pos.x, creep.pos.y, link.pos.x, link.pos.y) <= 1;
+      if (atSrc && atLink) {
+        if (!creep.memory.arrived) {
+          creep.memory.arrived = true;
+          deliveredTtl = creep.ticksToLive ?? 0;
+        }
+        // Screeps executes transfer BEFORE harvest with no conflict: batch until
+        // the next harvest would overflow CARRY so we get 100% harvest uptime
+        // (10.0 e/t instead of 8.33 e/t!) at only 1 transfer intent per 5 ticks.
+        const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+        if (free <= workParts * HARVEST_POWER && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+          creep.transfer(link, RESOURCE_ENERGY);
+        }
+        if (src.energy > 0 && creep.harvest(src) === OK) {
+          output = Math.min(workParts * HARVEST_POWER, src.energy);
+        }
+        return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      }
+      if (creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0 && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+        if (!atLink) creep.moveTo(link, { reusePath: 5 });
+        else creep.transfer(link, RESOURCE_ENERGY);
+        return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      }
+      // Walk to a walkable tile adjacent to BOTH source and link.
+      const terrain = Game.map.getRoomTerrain(sourceNode.room);
+      let bestX = -1;
+      let bestY = -1;
+      let bestD = Infinity;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const tx = src.pos.x + dx;
+          const ty = src.pos.y + dy;
+          if (tx <= 0 || tx >= 49 || ty <= 0 || ty >= 49) continue;
+          if (terrain.get(tx, ty) === TERRAIN_MASK_WALL) continue;
+          if (range(tx, ty, link.pos.x, link.pos.y) <= 1 && range(tx, ty, src.pos.x, src.pos.y) <= 1) {
+            const d = range(creep.pos.x, creep.pos.y, tx, ty);
+            if (d < bestD) {
+              bestD = d;
+              bestX = tx;
+              bestY = ty;
+            }
+          }
+        }
+      }
+      if (bestX >= 0) {
+        creep.moveTo(new RoomPosition(bestX, bestY, sourceNode.room), { reusePath: 10 });
+        return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      }
+    }
+    // Container parking: stand directly on an adjacent container so energy drops
+    // into it with zero ground decay!
+    const park = sourceNode.stores?.find(
+      st => st.structureType === STRUCTURE_CONTAINER && range(st.pos.x, st.pos.y, src.pos.x, src.pos.y) <= 1
+    );
+    if (park && (creep.pos.x !== park.pos.x || creep.pos.y !== park.pos.y)) {
+      creep.moveTo(park, { reusePath: 10 });
+      // Still harvest if already adjacent to source while stepping onto the container.
+      if (range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) <= 1 && src.energy > 0) {
+        if (creep.harvest(src) === OK) output = Math.min(workParts * HARVEST_POWER, src.energy);
+      }
+      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    }
     if (range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) > 1) {
       moveToward(creep, sourceNode, 1);
     } else {
@@ -180,7 +256,7 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
       if (src.energy > 0) {
         const rc = creep.harvest(src);
         if (rc === OK) {
-          output = Math.min(creep.getActiveBodyparts(WORK) * HARVEST_POWER, src.energy);
+          output = Math.min(workParts * HARVEST_POWER, src.energy);
         }
       }
     }
@@ -338,10 +414,12 @@ export function scoreUpgrade(body: BodyShape, supplyDist: number, arrivalTtl: nu
       note: "no ttl or WORK/CARRY"
     };
   }
-  // Cycle: fill(1) + walk(supplyDist) + upgrade(carry*50/work) + walk(supplyDist)
+  // Cycle: when parked at controller (supplyDist === 0), Screeps executes
+  // withdraw/pickup BEFORE upgradeController on the same tick -> 100% WORK
+  // utilization (zero pause tick!). When walking, pay 2*dist + 1 fill tick.
   const cap = body.carry * 50;
   const burnTicks = cap / (body.work * UPGRADE_POWER);
-  const cycle = burnTicks + 2 * Math.max(supplyDist, 0) + 1;
+  const cycle = supplyDist <= 0 ? burnTicks : burnTicks + 2 * supplyDist + 1;
   const sustained = (cap / cycle) * (arrivalTtl / CREEP_LIFE);
   const cpEt = Math.min(sustained, maxEnergyEt);
   const parts = partCount(body);
@@ -366,19 +444,41 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
   let cp = 0;
   let deliveredTtl: number | undefined;
 
-  if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
+  const ctrl = controllerNode.controller;
+  const workParts = creep.getActiveBodyparts(WORK);
+  const carryEnergy = creep.store[RESOURCE_ENERGY];
+
+  // Fast path: when parked beside a fed controllerNode, Screeps executes
+  // withdraw/pickup BEFORE upgradeController on the same tick — so keep
+  // upgrading non-stop at 100% WORK utilization instead of losing 20% to pauses!
+  if (supplyNode.id === controllerNode.id && ctrl && range(creep.pos.x, creep.pos.y, ctrl.pos.x, ctrl.pos.y) <= 3) {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const low = carryEnergy <= workParts * UPGRADE_POWER * 2;
+    if (low) {
+      takeEnergyAt(creep, supplyNode, 1);
+    }
+    if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
+      const burned = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+      output = burned;
+      cp = burned;
+    }
+    return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  if (creep.memory.d && carryEnergy === 0) creep.memory.d = false;
   if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
 
   if (!creep.memory.d) {
     const found = takeEnergyAt(creep, supplyNode, 25);
     if (!found) {
-      // Fallback: if nothing buffered at supplyNode, take from spawnNode piles only via node wiring.
       moveToward(creep, supplyNode, 2);
     }
     return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
   }
 
-  const ctrl = controllerNode.controller;
   if (ctrl) {
     if (range(creep.pos.x, creep.pos.y, ctrl.pos.x, ctrl.pos.y) > 3) {
       moveToward(creep, controllerNode, 3);
@@ -389,7 +489,7 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
       }
       const rc = creep.upgradeController(ctrl);
       if (rc === OK) {
-        const burned = Math.min(creep.getActiveBodyparts(WORK) * UPGRADE_POWER, creep.store[RESOURCE_ENERGY]);
+        const burned = Math.min(workParts * UPGRADE_POWER, carryEnergy);
         output = burned;
         cp = burned;
       }
@@ -567,15 +667,60 @@ export function runBuilding(supplyNode: WorldNode, site: ConstructionSite, creep
 }
 
 // =========================================================================
+// 7. link — teleports energy between two standing links (0.97x output!)
+// =========================================================================
+export function scoreLink(flowEt: number, linkRange: number): OpScore {
+  const r = Math.max(linkRange, 1);
+  const capEt = 800 / r;
+  const sent = Math.min(flowEt, capEt);
+  // Real 3% Screeps transfer loss lives RIGHT on the output (zero shadow fee ledger!).
+  const netOut = sent * 0.97;
+  const cpuPerTick = INTENT_CPU / r + 0.01;
+  return {
+    ok: sent > 0,
+    outputEt: netOut,
+    cpEt: 0,
+    consumes: { energyEt: sent - netOut, spawnPartsEt: 0, cpuPerTick },
+    value: netOut,
+    note: `link r=${r} cap=${capEt.toFixed(1)} e/t => ${netOut.toFixed(2)} e/t (3% loss)`
+  };
+}
+
+export function runLink(fromNode: WorldNode, toNode: WorldNode): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  const from = fromNode.link;
+  const to = toNode.link;
+  if (from && to && from.cooldown === 0) {
+    const have = from.store[RESOURCE_ENERGY];
+    const cap = from.store.getCapacity(RESOURCE_ENERGY) || 800;
+    const free = to.store.getFreeCapacity(RESOURCE_ENERGY);
+    // Electron-shell discipline: wait for a FULL 800e volley so every cooldown
+    // and 0.2-CPU intent delivers max energy (776 net e / intent = 3,880 e/CPU!).
+    if (free > 0 && (have >= cap || (free < cap && have >= free && free >= 400))) {
+      const sent = Math.min(have, free);
+      if (from.transferEnergy(to, sent) === OK) {
+        output = sent - Math.ceil(sent * 0.03);
+      }
+    }
+  }
+  return { output, cp: 0, cpu: nowCpu() - c0 };
+}
+
+// =========================================================================
 // Reconcile — compares every op's recorded prediction against actuals!
 // =========================================================================
 export function reconcileOp(op: OpInstance, actual: OpActual, elapsed: number): OpVariance {
-  const avgBodies = elapsed > 0 ? actual.bodyTicks / elapsed : 0;
+  const avgBodies = op.kind === "link" ? 1 : elapsed > 0 ? actual.bodyTicks / elapsed : 0;
   // Scale expected rate to actual live bodies so staffing ramp & output accuracy separate cleanly.
   const predictedRate =
-    op.kind === "upgrade"
-      ? (actual.cp > 0 || avgBodies > 0 ? op.prediction.perBodyOutputEt * avgBodies : op.prediction.outputEt)
-      : op.prediction.perBodyOutputEt * avgBodies;
+    op.kind === "link"
+      ? op.prediction.outputEt
+      : op.kind === "upgrade"
+        ? actual.cp > 0 || avgBodies > 0
+          ? op.prediction.perBodyOutputEt * avgBodies
+          : op.prediction.outputEt
+        : op.prediction.perBodyOutputEt * avgBodies;
   const actualRate = elapsed > 0 ? (op.kind === "upgrade" ? actual.cp : actual.output) / elapsed : 0;
   const ratio = predictedRate > 0 ? actualRate / predictedRate : 0;
   const predictedCpu = op.prediction.cpuPerTick * avgBodies;

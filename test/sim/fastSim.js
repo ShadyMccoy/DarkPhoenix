@@ -250,6 +250,8 @@ class FastSim {
     this.intentCpuTotal = 0;
     this.wallMsTotal = 0;
     this.ticksRun = 0;
+    this.auditEnabled = !!opts.audit;
+    this.audit = {};
 
     this.codeModules = {
       main: opts.botCode !== undefined
@@ -596,6 +598,24 @@ class FastSim {
 
       movement.init(roomObjects, roomTerrain);
 
+      const audit = this.auditEnabled ? this._ensureAudit(roomName) : null;
+      if (audit) {
+        if (audit.ticks === 0) audit.bufStart = this._roomBufferEnergy(roomObjects);
+        audit.ticks += 1;
+      }
+
+      const srcBefore = audit ? {} : null;
+      const siteBefore = audit ? {} : null;
+      let cpBefore = 0;
+      if (audit) {
+        for (const id of Object.keys(roomObjects)) {
+          const o = roomObjects[id];
+          if (o.type === "source") srcBefore[id] = o.energy || 0;
+          else if (o.type === "constructionSite") siteBefore[id] = { prog: o.progress || 0, total: o.progressTotal || 0 };
+        }
+        cpBefore = this._controllerTotalCp(roomController);
+      }
+
       for (const objectId of Object.keys(intentList)) {
         const objIntents = intentList[objectId];
         if (objectId === "room") {
@@ -606,13 +626,91 @@ class FastSim {
         if (!obj || obj._skip) continue;
         if (obj.user && obj.user !== USER_ID) continue;
 
-        if (obj.type === "creep") creepIntents(obj, objIntents, scope);
-        else if (obj.type === "spawn") spawnIntents(obj, objIntents, scope);
-        else if (obj.type === "link") linkIntents(obj, objIntents, scope);
-        else if (obj.type === "terminal" && objIntents.send) terminalSend(obj, objIntents.send, scope);
+        if (obj.type === "creep") {
+          if (audit) {
+            const eBefore = obj.store ? obj.store.energy || 0 : 0;
+            creepIntents(obj, objIntents, scope);
+            if (objIntents.build) {
+              // Site completion removes the site object from roomObjects; delta tracked below.
+            }
+            if (objIntents.repair) {
+              const eAfter = obj.store ? obj.store.energy || 0 : 0;
+              if (eAfter < eBefore && !objIntents.transfer && !objIntents.drop && !objIntents.upgradeController && !objIntents.build) {
+                audit.repaired += eBefore - eAfter;
+              }
+            }
+          } else {
+            creepIntents(obj, objIntents, scope);
+          }
+        } else if (obj.type === "spawn") {
+          if (audit && objIntents.createCreep) {
+            const availBefore = this._spawnExtEnergy(roomSpawns, roomExtensions);
+            const namesBefore = new Set(Object.keys(roomObjects));
+            spawnIntents(obj, objIntents, scope);
+            const availAfter = this._spawnExtEnergy(roomSpawns, roomExtensions);
+            const spent = availBefore - availAfter;
+            if (spent > 0) {
+              audit.spawnedTotal += spent;
+              let job = "other";
+              const cc = objIntents.createCreep;
+              const mem = cc && cc.name && this.memoryData.creeps ? this.memoryData.creeps[cc.name] : null;
+              if (mem && mem.job) job = mem.job;
+              else {
+                for (const id of Object.keys(roomObjects)) {
+                  if (!namesBefore.has(id) && roomObjects[id].type === "creep") {
+                    const m = this.memoryData.creeps && this.memoryData.creeps[roomObjects[id].name];
+                    if (m && m.job) job = m.job;
+                    break;
+                  }
+                }
+              }
+              const bucket = this._classifyJob(job);
+              audit.spawnedByOp[bucket] = (audit.spawnedByOp[bucket] || 0) + spent;
+              audit.spawnCountByOp[bucket] = (audit.spawnCountByOp[bucket] || 0) + 1;
+            }
+          } else {
+            spawnIntents(obj, objIntents, scope);
+          }
+        } else if (obj.type === "link") {
+          if (audit && objIntents.transfer) {
+            const fromBefore = obj.store ? obj.store.energy || 0 : 0;
+            const totalBefore = this._allLinkEnergy(roomObjects);
+            linkIntents(obj, objIntents, scope);
+            const fromAfter = obj.store ? obj.store.energy || 0 : 0;
+            const totalAfter = this._allLinkEnergy(roomObjects);
+            const sent = fromBefore - fromAfter;
+            const tax = totalBefore - totalAfter;
+            if (sent > 0) {
+              audit.linkSent += sent;
+              audit.linkShots += 1;
+              audit.linkTax += tax;
+            }
+          } else {
+            linkIntents(obj, objIntents, scope);
+          }
+        } else if (obj.type === "terminal" && objIntents.send) terminalSend(obj, objIntents.send, scope);
         else if (obj.type === "controller") {
           if (objIntents.unclaim) controllerUnclaim(obj, objIntents.unclaim, scope);
           if (objIntents.activateSafeMode) controllerSafeMode(obj, objIntents.activateSafeMode, scope);
+        }
+      }
+
+      if (audit) {
+        for (const id of Object.keys(srcBefore)) {
+          const cur = roomObjects[id] ? roomObjects[id].energy || 0 : 0;
+          if (cur < srcBefore[id]) audit.harvested += srcBefore[id] - cur;
+        }
+        const cpAfter = this._controllerTotalCp(roomController);
+        if (cpAfter > cpBefore) audit.upgraded += cpAfter - cpBefore;
+        for (const id of Object.keys(siteBefore)) {
+          const s = siteBefore[id];
+          if (roomObjects[id] && roomObjects[id].type === "constructionSite") {
+            const cur = roomObjects[id].progress || 0;
+            if (cur > s.prog) audit.built += cur - s.prog;
+          } else {
+            // Site finished this tick (converted to structure) — count remaining progress!
+            audit.built += Math.max(0, s.total - s.prog);
+          }
         }
       }
 
@@ -633,7 +731,44 @@ class FastSim {
         const o = roomObjects[id];
         if (!o || o._skip) continue;
         const handler = tickHandlers[o.type];
-        if (handler) handler(o, scope);
+        if (!handler) continue;
+        if (audit) {
+          if (o.type === "energy") {
+            const b = o.energy || 0;
+            handler(o, scope);
+            const a = roomObjects[id] ? roomObjects[id].energy || 0 : 0;
+            if (a < b) audit.pileDecay += b - a;
+          } else if (o.type === "tombstone") {
+            // When a tombstone expires, Screeps moves its energy into a ground pile
+            // rather than destroying it immediately (decay happens on energy/tick!).
+            const b = o.store ? o.store.energy || 0 : 0;
+            handler(o, scope);
+            const a = roomObjects[id] && roomObjects[id].store ? roomObjects[id].store.energy || 0 : 0;
+            if (a < b && roomObjects[id]) audit.tombstoneDecay += b - a;
+            else if (!roomObjects[id] && b > 0) audit.tombstoneToPile += b;
+          } else if (o.type === "spawn") {
+            const b = o.store ? o.store.energy || 0 : 0;
+            handler(o, scope);
+            const a = roomObjects[id] && roomObjects[id].store ? roomObjects[id].store.energy || 0 : 0;
+            if (a > b) audit.spawnRegen += a - b;
+          } else if (o.type === "source") {
+            const b = o.energy || 0;
+            handler(o, scope);
+            const a = roomObjects[id] ? roomObjects[id].energy || 0 : 0;
+            if (a > b) audit.unminedRegen += b;
+          } else if (o.type === "creep") {
+            handler(o, scope);
+          } else {
+            handler(o, scope);
+          }
+        } else {
+          handler(o, scope);
+        }
+      }
+
+      if (audit) {
+        // Tombstones/piles inserted via bulk during this tick are now visible in this.roomObjects after bulk.execute().
+        audit._pendingRoom = roomName;
       }
     }
 
@@ -641,6 +776,130 @@ class FastSim {
     bulk.execute();
     bulkUsers.execute();
     bulkFlags.execute();
+
+    if (this.auditEnabled) {
+      for (const roomName of Object.keys(this.audit)) {
+        const audit = this.audit[roomName];
+        if (!audit._pendingRoom) continue;
+        delete audit._pendingRoom;
+        const ro = {};
+        for (const id of Object.keys(this.roomObjects)) {
+          const o = this.roomObjects[id];
+          if (o && o.room === roomName) ro[id] = o;
+        }
+        audit.bufEnd = this._roomBufferEnergy(ro);
+      }
+    }
+  }
+
+  _controllerTotalCp(controller) {
+    if (!controller) return 0;
+    let total = controller.progress || 0;
+    for (let l = 1; l < (controller.level || 0); l++) total += C.CONTROLLER_LEVELS[l] || 0;
+    return total;
+  }
+
+  _spawnExtEnergy(spawns, exts) {
+    let s = 0;
+    for (const o of spawns) if (o.store) s += o.store.energy || 0;
+    for (const o of exts) if (o.store) s += o.store.energy || 0;
+    return s;
+  }
+
+  _allLinkEnergy(roomObjects) {
+    let s = 0;
+    for (const id of Object.keys(roomObjects)) {
+      const o = roomObjects[id];
+      if (o && o.type === "link" && o.store) s += o.store.energy || 0;
+    }
+    return s;
+  }
+
+  _allTombEnergy(roomObjects) {
+    let s = 0;
+    for (const id of Object.keys(roomObjects)) {
+      const o = roomObjects[id];
+      if (o && o.type === "tombstone" && o.store) s += o.store.energy || 0;
+    }
+    return s;
+  }
+
+  _roomBufferEnergy(roomObjects) {
+    let s = 0;
+    for (const id of Object.keys(roomObjects)) {
+      const o = roomObjects[id];
+      if (!o) continue;
+      if (o.type === "energy") s += o.energy || 0;
+      else if (
+        o.type === "spawn" || o.type === "extension" || o.type === "storage" ||
+        o.type === "container" || o.type === "link" || o.type === "terminal" ||
+        o.type === "creep" || o.type === "tombstone" || o.type === "ruin"
+      ) {
+        if (o.store) s += o.store.energy || 0;
+      }
+    }
+    return s;
+  }
+
+  _classifyJob(job) {
+    if (!job || job === "other") return "other";
+    if (job.startsWith("mine:")) return "mine";
+    if (job.startsWith("upgrade:")) return "upgrade";
+    if (job.startsWith("build:")) return "build";
+    if (job.startsWith("work:")) return "work";
+    if (job.startsWith("haul:")) {
+      const parts = job.slice(5).split("->");
+      if (parts[0] === parts[1]) return "tender";
+      if (parts[0].startsWith("spawn:") && parts[1].startsWith("ctrl:")) return "bridge(spawn->ctrl)";
+      if (parts[1].startsWith("ctrl:")) return "haul(src->ctrl)";
+      return "haul(src->spawn)";
+    }
+    return "other";
+  }
+
+  _ensureAudit(roomName) {
+    if (!this.audit[roomName]) {
+      this.audit[roomName] = {
+        ticks: 0,
+        harvested: 0,
+        unminedRegen: 0,
+        spawnRegen: 0,
+        upgraded: 0,
+        built: 0,
+        repaired: 0,
+        spawnedTotal: 0,
+        spawnedByOp: {},
+        spawnCountByOp: {},
+        pileDecay: 0,
+        linkTax: 0,
+        linkSent: 0,
+        linkShots: 0,
+        tombstoneDecay: 0,
+        tombstoneToPile: 0,
+        otherDeathLoss: 0,
+        bufStart: 0,
+        bufEnd: 0
+      };
+    }
+    return this.audit[roomName];
+  }
+
+  resetAudit(roomName) {
+    if (roomName) delete this.audit[roomName];
+    else this.audit = {};
+  }
+
+  getEnergyAudit(roomName) {
+    const a = this._ensureAudit(roomName);
+    const sources = Object.values(this.roomObjects).filter(o => o && o.room === roomName && o.type === "source").length;
+    const potential = sources * 10 * a.ticks;
+    const bufDelta = a.bufEnd - a.bufStart;
+    const accountedOut =
+      a.upgraded + a.built + a.repaired + a.spawnedTotal +
+      a.pileDecay + a.linkTax + a.tombstoneDecay + a.otherDeathLoss + bufDelta;
+    const inflows = a.harvested + a.spawnRegen;
+    const residual = inflows - accountedOut;
+    return { ...a, sources, potential, unminedGap: potential - a.harvested, bufDelta, inflows, accountedOut, residual };
   }
 
   run(ticks, stopFn) {

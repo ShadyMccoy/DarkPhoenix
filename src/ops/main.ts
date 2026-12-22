@@ -15,6 +15,7 @@ import {
   runBuilding,
   runCreepSpawning,
   runHauling,
+  runLink,
   runSourceMining,
   runUpgrading,
   runWork
@@ -68,9 +69,11 @@ export const loop = (): void => {
 
       const graph = buildNodeGraph(room);
       const cached = plans[roomName];
-      const hasLiveInflow = graph.creeps.some(
-        c => !c.spawning && c.room.name === roomName && c.getActiveBodyparts(WORK) > 0
-      );
+      const hasLiveInflow = graph.creeps.some(c => {
+        if (c.spawning || c.room.name !== roomName) return false;
+        const job = c.memory.job ?? "";
+        return (job.startsWith("mine:") || job.startsWith("work:")) && c.getActiveBodyparts(WORK) > 0;
+      });
       // Replan immediately on cadence, survival flip, or when open sites change.
       const cachedHasSite = cached ? cached.ops.some(o => o.kind === "build") : false;
       const worldHasSite = graph.openSites.length > 0;
@@ -100,14 +103,24 @@ export const loop = (): void => {
       // Check whether any live source hauler exists — if not, an orphaned
       // WORK+CARRY creep must keep harvesting+refilling the spawn instead of
       // sitting empty at a dry controllerNode waiting on +1 e/t self-regen!
-      const hasLiveHaul = graph.creeps.some(
-        c =>
-          !c.spawning &&
-          c.room.name === roomName &&
-          c.memory.job !== undefined &&
-          c.memory.job.startsWith("haul:") &&
-          !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`)
+      const hasLiveLinkFeed = plan.ops.some(
+        o =>
+          o.kind === "link" &&
+          o.inputs.toNodeId === graph.spawnNode?.id &&
+          graph.creeps.some(
+            c => !c.spawning && c.memory.job === `mine:${o.inputs.fromNodeId}`
+          )
       );
+      const hasLiveHaul =
+        hasLiveLinkFeed ||
+        graph.creeps.some(
+          c =>
+            !c.spawning &&
+            c.room.name === roomName &&
+            c.memory.job !== undefined &&
+            c.memory.job.startsWith("haul:") &&
+            !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`)
+        );
 
       // Reassign orphaned creeps (e.g. after heartbeat flips off or a site finishes)
       // to an understaffed op matching their body capability.
@@ -122,6 +135,7 @@ export const loop = (): void => {
           }
           const candidates = plan.ops
             .filter(op => {
+              if (op.kind === "link") return false;
               const have = graph.creeps.filter(cr => cr.memory.job === op.id).length;
               if (have >= op.target) return false;
               if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build") return hasWork && hasCarry;
@@ -192,6 +206,18 @@ export const loop = (): void => {
         }
 
         if (res) recordActual(roomName, op.id, res);
+      }
+
+      // --- Execute bodiless structure ops (links) directly from node handles ---
+      for (const op of plan.ops) {
+        if (op.kind === "link" && op.inputs.fromNodeId && op.inputs.toNodeId) {
+          const fromNode = graph.nodes[op.inputs.fromNodeId];
+          const toNode = graph.nodes[op.inputs.toNodeId];
+          if (fromNode && toNode) {
+            const res = runLink(fromNode, toNode);
+            recordActual(roomName, op.id, res);
+          }
+        }
       }
 
       // --- Spawn op: one strict priority queue ---

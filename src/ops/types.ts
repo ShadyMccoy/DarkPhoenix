@@ -45,6 +45,8 @@ export interface WorldNode {
   piles?: Resource<RESOURCE_ENERGY>[];
   /** Containers/storage at/near this node. */
   stores?: (StructureContainer | StructureStorage)[];
+  /** Standing link structure attached to this node (if built). */
+  link?: StructureLink;
 }
 
 export interface NodeGraph {
@@ -68,7 +70,7 @@ export interface NodeGraph {
   occupiedPositions: Set<number>;
 }
 
-export type OpKind = "spawn" | "mine" | "haul" | "upgrade" | "work" | "build";
+export type OpKind = "spawn" | "mine" | "haul" | "upgrade" | "work" | "build" | "link";
 
 export interface OpResources {
   energyEt: number;
