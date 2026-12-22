@@ -28,6 +28,15 @@ exports.system = { resetAllData() {} };
 // --- Cached vm.Script evaluator (no isolated-vm) ---
 const scriptCache = new Map();
 exports.evalCode = function evalCode(mod, globals, returnValue) {
+  if (!returnValue && mod.name === "__mainLoop" && mod.exports && typeof mod.exports.loop === "function") {
+    const oldModule = globals.__module;
+    globals.__module = mod;
+    try {
+      return mod.exports.loop();
+    } finally {
+      globals.__module = oldModule;
+    }
+  }
   const oldModule = globals.__module;
   globals.__module = mod;
   try {

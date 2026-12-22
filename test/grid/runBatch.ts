@@ -29,6 +29,9 @@ import { stageCell } from "./stage";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { ScreepsServer } = require("screeps-server-mockup");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { enableMockupTcpNoDelay } = require("../integration/tcpNoDelay");
+enableMockupTcpNoDelay(ScreepsServer);
 
 const DIST_MAIN_JS = "dist/main.js";
 /** Consecutive unparsable-memory samples before a cell is declared ERROR. */
