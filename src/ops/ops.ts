@@ -22,21 +22,43 @@ import {
   workmanCycleRate
 } from "../primitives";
 import { BodyShape } from "../sizing";
-import { OpActual, OpInstance, OpRunResult, OpScore, OpVariance, WorldNode } from "./types";
+import { OpActual, OpInstance, OpRunResult, OpScore, OpVariance, OpsBodyShape, WorldNode } from "./types";
 
 const INTENT_CPU = 0.2;
+const CLAIM_LIFE = 600;
+
+export function opsPartCount(body: OpsBodyShape): number {
+  return body.work + body.carry + body.move + (body.claim ?? 0);
+}
+
+export function opsBodyCost(body: OpsBodyShape): number {
+  return body.work * 100 + body.carry * 50 + body.move * 50 + (body.claim ?? 0) * 600;
+}
+
+export function opsBodyList(body: OpsBodyShape): BodyPartConstant[] {
+  const out = bodyList(body) as BodyPartConstant[];
+  const claims = body.claim ?? 0;
+  for (let i = 0; i < claims; i++) out.push(CLAIM);
+  return out;
+}
 
 function range(ax: number, ay: number, bx: number, by: number): number {
   return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+}
+
+/** Cross-room-safe Chebyshev range: Infinity if creep and target are in different rooms! */
+function nodeRange(creep: Creep, target: { x: number; y: number; room: string }): number {
+  if (creep.room.name !== target.room) return Infinity;
+  return range(creep.pos.x, creep.pos.y, target.x, target.y);
 }
 
 function nowCpu(): number {
   return Game.cpu.getUsed();
 }
 
-/** Move helper using only the creep + target node position. */
+/** Move helper using only the creep + target node position (cross-room safe!). */
 function moveToward(creep: Creep, target: { x: number; y: number; room: string }, stopRange: number): boolean {
-  if (range(creep.pos.x, creep.pos.y, target.x, target.y) <= stopRange) return true;
+  if (nodeRange(creep, target) <= stopRange) return true;
   const pos = new RoomPosition(target.x, target.y, target.room);
   creep.moveTo(pos, { reusePath: 10 });
   return false;
@@ -138,10 +160,11 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
 // =========================================================================
 // 1. creepSpawning — owns delivery! Pays walk distance in arrival TTL.
 // =========================================================================
-export function scoreSpawn(body: BodyShape, walkDist: number): OpScore {
-  const parts = partCount(body);
+export function scoreSpawn(body: OpsBodyShape, walkDist: number): OpScore {
+  const parts = opsPartCount(body);
+  const life = (body.claim ?? 0) > 0 ? CLAIM_LIFE : CREEP_LIFE;
   const buildTicks = parts * SPAWN_TICKS_PER_PART;
-  const arrivalTtl = Math.max(0, CREEP_LIFE - walkDist);
+  const arrivalTtl = Math.max(0, life - walkDist);
   const deliveryTicks = buildTicks + walkDist;
   const spawnPartsEt = arrivalTtl > 0 ? parts / arrivalTtl : Infinity;
   return {
@@ -155,7 +178,7 @@ export function scoreSpawn(body: BodyShape, walkDist: number): OpScore {
       spawnPartsEt,
       cpuPerTick: 0.02
     },
-    value: arrivalTtl / CREEP_LIFE,
+    value: arrivalTtl / life,
     note: `build ${buildTicks}t + walk ${walkDist}t => ttl ${arrivalTtl}`
   };
 }
@@ -168,7 +191,7 @@ export function runCreepSpawning(
   const c0 = nowCpu();
   if (spawn.spawning) return { spawned: false, cpu: nowCpu() - c0 };
   const name = `${op.kind}_${tick}_${spawn.name}`;
-  const parts = bodyList(op.body) as BodyPartConstant[];
+  const parts = opsBodyList(op.body);
   const rc = spawn.spawnCreep(parts, name, {
     memory: {
       job: op.id,
@@ -217,6 +240,10 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
   let output = 0;
   let deliveredTtl: number | undefined;
   const src = sourceNode.source;
+  if (!src) {
+    moveToward(creep, sourceNode, 1);
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
   if (src) {
     // If a link stands at this source and this miner has CARRY, transfer full
     // cargo straight into the link (zero tender creep, zero ground decay!).
@@ -364,6 +391,10 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
       : 0;
   const fromHasSurplus = fromNode.bufferedEnergy > fromRefillNeed;
   if (!creep.memory.d) {
+    if (creep.room.name !== fromNode.room) {
+      moveToward(creep, fromNode, 2);
+      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    }
     // Heartbeat rule: protect waiting spawn/extension refill capacity FIRST,
     // without freezing surplus energy sitting on the ground at spawnNode!
     if (fromRefillNeed > 0 && !fromHasSurplus) {
@@ -397,10 +428,15 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
       } else {
         moveToward(creep, fromNode, 2);
       }
-    } else if (!creep.memory.arrived && range(creep.pos.x, creep.pos.y, fromNode.x, fromNode.y) <= 2) {
+    } else if (!creep.memory.arrived && nodeRange(creep, fromNode) <= 2) {
       creep.memory.arrived = true;
       deliveredTtl = creep.ticksToLive ?? 0;
     }
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  if (creep.room.name !== toNode.room) {
+    moveToward(creep, toNode, 2);
     return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
   }
 
@@ -443,7 +479,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   }
 
   // No empty refill or store yet: drop right beside toNode (the proto-bank pile).
-  if (range(creep.pos.x, creep.pos.y, toNode.x, toNode.y) > 2) {
+  if (nodeRange(creep, toNode) > 2) {
     moveToward(creep, toNode, 2);
   } else {
     const rc = creep.drop(RESOURCE_ENERGY);
@@ -760,6 +796,61 @@ export function runLink(fromNode: WorldNode, toNode: WorldNode): OpRunResult {
 }
 
 // =========================================================================
+// 8. reserve — reserves an unowned controller node (doubles its sources 5->10 e/t!)
+// =========================================================================
+export function scoreReserve(body: OpsBodyShape, walkDist: number, numSources: number): OpScore {
+  const claims = body.claim ?? 0;
+  const arrivalTtl = Math.max(0, CLAIM_LIFE - walkDist);
+  if (claims <= 0 || arrivalTtl <= 0 || numSources <= 0) {
+    return {
+      ok: false,
+      outputEt: 0,
+      cpEt: 0,
+      consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 0 },
+      value: 0,
+      note: "no CLAIM, no ttl, or no sources"
+    };
+  }
+  const parts = opsPartCount(body);
+  const cost = opsBodyCost(body);
+  // Each creep with C CLAIM parts arrives with T ticks and banks C*T reservation ticks,
+  // sustaining C*T game ticks -> amortized spawn rate = 1 / (C * T)!
+  const sustainedTicks = claims * arrivalTtl;
+  const energyEt = cost / sustainedTicks;
+  const spawnPartsEt = parts / sustainedTicks;
+  const upliftEt = numSources * 5; // neutral 5 e/t -> reserved 10 e/t per source
+  const cpuPerTick = (INTENT_CPU + 0.05) / claims;
+  return {
+    ok: upliftEt > energyEt,
+    outputEt: upliftEt,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick },
+    value: upliftEt - energyEt,
+    note: `${claims}C -> +${upliftEt} e/t (${numSources} src) for ${energyEt.toFixed(2)} e/t`
+  };
+}
+
+export function runReserve(controllerNode: WorldNode, creep: Creep): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const ctrl = controllerNode.controller;
+  if (!ctrl || creep.room.name !== controllerNode.room || nodeRange(creep, controllerNode) > 1) {
+    moveToward(creep, controllerNode, 1);
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+  if (!creep.memory.arrived) {
+    creep.memory.arrived = true;
+    deliveredTtl = creep.ticksToLive ?? 0;
+  }
+  if (creep.reserveController(ctrl) === OK) {
+    output = creep.getActiveBodyparts(CLAIM);
+  }
+  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+}
+
+// =========================================================================
 // Reconcile — compares every op's recorded prediction against actuals!
 // =========================================================================
 export function reconcileOp(op: OpInstance, actual: OpActual, elapsed: number): OpVariance {
@@ -768,11 +859,13 @@ export function reconcileOp(op: OpInstance, actual: OpActual, elapsed: number): 
   const predictedRate =
     op.kind === "link"
       ? op.prediction.outputEt
-      : op.kind === "upgrade"
-        ? actual.cp > 0 || avgBodies > 0
-          ? op.prediction.perBodyOutputEt * avgBodies
-          : op.prediction.outputEt
-        : op.prediction.perBodyOutputEt * avgBodies;
+      : op.kind === "reserve"
+        ? (op.body.claim ?? 1) * avgBodies
+        : op.kind === "upgrade"
+          ? actual.cp > 0 || avgBodies > 0
+            ? op.prediction.perBodyOutputEt * avgBodies
+            : op.prediction.outputEt
+          : op.prediction.perBodyOutputEt * avgBodies;
   const actualRate = elapsed > 0 ? (op.kind === "upgrade" ? actual.cp : actual.output) / elapsed : 0;
   const ratio = predictedRate > 0 ? actualRate / predictedRate : 0;
   const predictedCpu = op.prediction.cpuPerTick * avgBodies;

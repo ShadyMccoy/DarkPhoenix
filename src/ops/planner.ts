@@ -11,15 +11,16 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
-import { SOURCE_RATE, SPAWN_RATE, bodyCost } from "../primitives";
+import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
 import { BodyShape, builderBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
-import { scoreBuild, scoreHaul, scoreLink, scoreMine, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
+import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, scoreMine, scoreReserve, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
 import { computeRoomPlacement } from "./placement";
-import { NodeGraph, OpInstance, OpPlan, PlaceSiteOrder } from "./types";
+import { NodeGraph, OpInstance, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
 const SPAWN_HEADROOM = 0.85;
+const REMOTE_MIN_BUDGET = 1300; // remote sources only once creeps are big enough to amortize the walk
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -114,10 +115,17 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
   }
 
-  // Sort sources nearest-first: cheaper TTL & shorter haul win early.
-  const orderedSources = [...graph.sourceNodes].sort(
-    (a, b) => edgeDist(graph, a.id, spawnNode.id) - edgeDist(graph, b.id, spawnNode.id)
-  );
+  // Sort ALL world sources by cheapest route to the spawn/controller hub —
+  // zero "home" vs "remote" split! (A close neighbor source beats a far corner source.)
+  const hubDist = (s: typeof spawnNode): number =>
+    Math.min(edgeDist(graph, s.id, spawnNode.id), edgeDist(graph, s.id, ctrlNode.id));
+  const orderedSources = [...graph.sourceNodes].filter(s => s.room === graph.roomName || budget >= REMOTE_MIN_BUDGET).sort((a, b) => hubDist(a) - hubDist(b));
+  const sourcesByCtrl = new Map<string, number>();
+  for (const s of orderedSources) {
+    if (s.controllerNodeId) {
+      sourcesByCtrl.set(s.controllerNodeId, (sourcesByCtrl.get(s.controllerNodeId) ?? 0) + 1);
+    }
+  }
 
   // --- Unified route-leg scorer: competes haul(A->B) vs link(A->B) directly! ---
   interface ScoredLeg {
@@ -223,7 +231,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
     destNode: typeof spawnNode,
     walkSteps: number,
     maxSpawnLeft: number,
-    allowLink: boolean
+    allowLink: boolean,
+    sourceRate: number
   ): {
     mineBody: BodyShape;
     minersWanted: number;
@@ -258,12 +267,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
           : minerBody(budget);
       if (!mBody) continue;
       const mSpawn = scoreSpawn(mBody, walkSteps);
-      const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, SOURCE_RATE);
+      const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
       if (!mScore.ok || mScore.outputEt <= 0) continue;
       const minersWanted = withLinkMiner
         ? 1
-        : Math.min(src.spots, Math.ceil(SOURCE_RATE / mScore.outputEt));
-      const minedRate = Math.min(SOURCE_RATE, minersWanted * mScore.outputEt);
+        : Math.min(src.spots, Math.ceil(sourceRate / mScore.outputEt));
+      const minedRate = Math.min(sourceRate, minersWanted * mScore.outputEt);
       const mSpawnTotal = minersWanted * mScore.consumes.spawnPartsEt;
       if (mSpawnTotal >= maxSpawnLeft) continue;
 
@@ -280,12 +289,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
       if (withLinkMiner && leg.kind !== "link") continue;
 
       const totalSpawn = mSpawnTotal + leg.spawnPartsEt;
-      let totalBodyCost = minersWanted * mScore.consumes.energyEt + leg.bodyCostEt;
+      const totalBodyCost = minersWanted * mScore.consumes.energyEt + leg.bodyCostEt;
       // Score downstream hop & receiver tender using the REAL op scorers (zero shadow formulas!).
       let downstreamCost = 0;
       if (destNode.id === spawnNode.id) {
         if (leg.kind === "link") {
-          const tBody = haulerBodyFor(SOURCE_RATE, 2, Math.min(budget, 400), false, false);
+          const tBody = haulerBodyFor(sourceRate, 2, Math.min(budget, 400), false, false);
           if (tBody) {
             const tSpawn = scoreSpawn(tBody, 1);
             downstreamCost += scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, leg.outputEt).consumes.energyEt;
@@ -306,23 +315,54 @@ export function planRoom(graph: NodeGraph): OpPlan {
     return best;
   };
 
+  // Pre-estimate marginal upgrader spawn parts per net CP/t so large worlds
+  // (e.g. 36 sources on 1 spawn) stop admitting sources BEFORE starving upgraders!
+  const estUpBody = upgraderBody(budget);
+  const upSpawnPerEt =
+    estUpBody && estUpBody.work > 0
+      ? (estUpBody.work + estUpBody.carry + estUpBody.move) / (estUpBody.work * 1475)
+      : 0;
+  let reservedUpSpawn = 0;
+
+  // Decide once per unowned controller node whether reserving doubles its sources profitably.
+  const reserveDecision = new Map<string, { body: OpsBodyShape; score: ReturnType<typeof scoreReserve>; walkSteps: number; ctrl: typeof spawnNode }>();
+  const reserveEmitted = new Set<string>();
+  const resBody: OpsBodyShape | null =
+    budget >= 1300 ? { work: 0, carry: 0, move: 2, claim: 2 } : budget >= 650 ? { work: 0, carry: 0, move: 1, claim: 1 } : null;
+  if (resBody) {
+    for (const cNode of graph.controllerNodes) {
+      if (cNode.owned) continue;
+      const nSrc = sourcesByCtrl.get(cNode.id) ?? 0;
+      if (nSrc <= 0) continue;
+      const wSteps = edgeSteps(graph, spawnNode.id, cNode.id);
+      const rScore = scoreReserve(resBody, wSteps, nSrc);
+      if (rScore.ok) {
+        reserveDecision.set(cNode.id, { body: resBody, score: rScore, walkSteps: wSteps, ctrl: cNode });
+      }
+    }
+  }
+
   let totalMinedEt = 0;
   let spawnDeliveredEt = 0;
   let directCtrlEt = 0;
   let totalBodyEnergyEt = 0;
 
-  // --- Evaluate & fund source chains: compete mine->leg(src->spawn) vs mine->leg(src->ctrl) vs work ---
+  // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
     const src = orderedSources[sIdx];
     const dist = Math.max(1, edgeDist(graph, src.id, spawnNode.id));
     const walkSteps = edgeSteps(graph, spawnNode.id, src.id);
-    const maxSpawnLeft = Math.max(0, spawnCapPartsEt - spawnUsed);
+    const srcCtrl = src.controllerNodeId ? graph.nodes[src.controllerNodeId] : undefined;
+    const resPlan = srcCtrl && !srcCtrl.owned ? reserveDecision.get(srcCtrl.id) : undefined;
+    const sourceRate = srcCtrl?.owned || resPlan ? SOURCE_RATE : src.sourceCapEt ?? SOURCE_RATE;
+    const resExtraSpawn = resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id) ? resPlan.score.consumes.spawnPartsEt : 0;
+    const maxSpawnLeft = Math.max(0, spawnCapPartsEt - spawnUsed - reservedUpSpawn - resExtraSpawn);
+    if (maxSpawnLeft <= 0.005) continue;
 
-    const viaSpawn = evalSourceChain(src, spawnNode, walkSteps, maxSpawnLeft, true);
-    // Allow direct src->ctrl bypass once spawn already has enough inflow to fund bodies
-    // (guaranteeing the room never sends 100% of energy to controller and starves spawning).
-    const allowDirectCtrl = spawnDeliveredEt > totalBodyEnergyEt + 2;
-    const viaCtrl = allowDirectCtrl ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true) : null;
+    // Prioritize spawn-feeding for the very first source (guaranteed spawning engine!).
+    const viaSpawn = evalSourceChain(src, spawnNode, walkSteps, maxSpawnLeft, true, sourceRate);
+    const allowDirectCtrl = sIdx > 0 && spawnDeliveredEt > totalBodyEnergyEt + 2;
+    const viaCtrl = allowDirectCtrl ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
 
     const chosen =
       viaCtrl && (!viaSpawn || viaCtrl.netEt > viaSpawn.netEt + 0.01)
@@ -344,6 +384,44 @@ export function planRoom(graph: NodeGraph): OpPlan {
 
     if (chosen && specializedWins) {
       const { chain, dest } = chosen;
+      // Reserve marginal upgrader spawn share before admitting another source!
+      const netForUp = Math.max(0, chain.leg.outputEt - chain.totalBodyCost);
+      const extraUpSpawn = netForUp * upSpawnPerEt;
+      if (sIdx > 0 && spawnUsed + reservedUpSpawn + resExtraSpawn + chain.totalSpawn + extraUpSpawn > spawnCapPartsEt) {
+        continue;
+      }
+
+      // Emit the shared reserve op for this source's unowned controller (if winning!).
+      if (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id)) {
+        reserveEmitted.add(srcCtrl.id);
+        const remTicks = srcCtrl.reservedUntil ? srcCtrl.reservedUntil - graph.tick : 0;
+        const targetRes = remTicks >= 4500 ? 0 : 1;
+        ops.push({
+          id: `reserve:${srcCtrl.id}`,
+          kind: "reserve",
+          room: graph.roomName,
+          inputs: { spawnNodeId: spawnNode.id, controllerNodeId: srcCtrl.id },
+          body: resPlan.body,
+          target: targetRes,
+          priority: 380,
+          replaceLead: (resPlan.score.arrivalTtl ? 600 - resPlan.score.arrivalTtl : resPlan.walkSteps) + 15,
+          prediction: {
+            outputEt: resPlan.body.claim ?? 1,
+            cpEt: 0,
+            cpuPerTick: resPlan.score.consumes.cpuPerTick,
+            spawnPartsEt: resPlan.score.consumes.spawnPartsEt,
+            arrivalTtl: resPlan.score.arrivalTtl,
+            deliveryTicks: resPlan.walkSteps,
+            perBodyOutputEt: resPlan.body.claim ?? 1
+          }
+        });
+        spawnUsed += resPlan.score.consumes.spawnPartsEt;
+        totalBodyEnergyEt += resPlan.score.consumes.energyEt;
+        chains.push(
+          `reserve(${srcCtrl.room}): ${resPlan.body.claim ?? 1}C bank=${Math.max(0, remTicks)}t target=${targetRes} (+${resPlan.score.outputEt} e/t for ${resPlan.score.consumes.energyEt.toFixed(1)} e/t)`
+        );
+      }
+
       const mineId = `mine:${src.id}`;
       ops.push({
         id: mineId,
@@ -365,6 +443,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
         }
       });
 
+      const srcTag = src.room === graph.roomName ? `src${sIdx}` : `src${sIdx}@${src.room}`;
       if (chain.leg.kind === "link") {
         ops.push({
           id: `link:${src.id}->${dest.id}`,
@@ -384,7 +463,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
           }
         });
         chains.push(
-          `src${sIdx}(WIRE): 1xM(5W1C) -> link(r=${chain.leg.linkRange})->${dest.kind} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(chain.leg.outputEt - chain.totalBodyCost).toFixed(1)}`
+          `${srcTag}(WIRE): 1xM(5W1C) -> link(r=${chain.leg.linkRange})->${dest.kind} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(chain.leg.outputEt - chain.totalBodyCost).toFixed(1)}`
         );
       } else {
         ops.push({
@@ -407,11 +486,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
           }
         });
         chains.push(
-          `src${sIdx}: ${chain.minersWanted}xM(${chain.mineBody.work}W) -> ${chain.leg.count}xH(${chain.leg.body.carry}C @ d=${edgeDist(graph, src.id, dest.id).toFixed(0)})->${dest.kind} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(chain.leg.outputEt - chain.totalBodyCost).toFixed(1)}`
+          `${srcTag}: ${chain.minersWanted}xM(${chain.mineBody.work}W) -> ${chain.leg.count}xH(${chain.leg.body.carry}C @ d=${edgeDist(graph, src.id, dest.id).toFixed(0)})->${dest.kind} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(chain.leg.outputEt - chain.totalBodyCost).toFixed(1)}`
         );
       }
 
       spawnUsed += chain.totalSpawn;
+      reservedUpSpawn += extraUpSpawn;
       totalMinedEt += chain.minedRate;
       if (dest.id === ctrlNode.id) directCtrlEt += chain.leg.outputEt;
       else spawnDeliveredEt += chain.leg.outputEt;
@@ -688,7 +768,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
       // 2. Source containers (eliminate ground pile decay completely — skip if source already has a container or link!).
       if (!placeSite) {
         for (const src of orderedSources) {
-          if (src.link) continue;
+          if (src.room !== graph.roomName || src.link) continue;
           const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
           if (hasContainer) continue;
           const spot = placement.sourceContainers[src.id];
@@ -790,7 +870,7 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
 
   // Heartbeat always wins unconditionally.
   const hb = incomplete.find(x => x.op.heartbeat);
-  if (hb && bodyCost(hb.op.body) <= graph.energyAvailable) return hb.op;
+  if (hb && opsBodyCost(hb.op.body) <= graph.energyAvailable) return hb.op;
 
   const isCtrlHaul = (op: OpInstance): boolean => op.kind === "haul" && op.priority === 200;
   const isSpawnFeed = (op: OpInstance): boolean =>
@@ -803,61 +883,90 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
     (isSpawnFeed(op) && op.priority === 400) ||
     (op.kind === "haul" && op.inputs.fromNodeId === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
 
-  // Check if the primary spawn-feeding source chain is still understaffed.
-  // Saturating src0 -> spawn FIRST turns 10 e/t into the spawn immediately,
-  // snowballing every other source 3x faster instead of idling on 2.8 e/t!
+  // Chain index derived directly from priority (0 for src0, 1 for src1, ...).
+  const chainIdxOf = (op: OpInstance): number => {
+    if (op.kind === "mine") return Math.max(0, Math.round((500 - op.priority) / 10));
+    if (op.kind === "haul" && !isCtrlHaul(op) && op.inputs.fromNodeId !== op.inputs.toNodeId) {
+      return Math.max(0, Math.round((400 - op.priority) / 10));
+    }
+    return 999;
+  };
   const primaryIncomplete = incomplete.filter(x => isPrimaryFeedMine(x.op) || isPrimaryFeedHaul(x.op));
   const kindRank = (op: OpInstance): number =>
-    op.heartbeat ? 0 : op.kind === "mine" ? 1 : isCtrlHaul(op) ? 3 : op.kind === "haul" ? 2 : op.kind === "upgrade" ? 4 : 5;
+    op.heartbeat
+      ? 0
+      : op.kind === "mine"
+        ? 1
+        : op.kind === "reserve"
+          ? 2
+          : isCtrlHaul(op)
+            ? 4
+            : op.kind === "haul"
+              ? 3
+              : op.kind === "upgrade"
+                ? 5
+                : 6;
+
+  // Compute how many haulers match the CURRENT live miners for a source chain
+  // (avoids buying 10 haulers for 1 lone 2W miner on far sources like W21N9!).
+  const pairedOrder = (a: { op: OpInstance; have: number }, b: { op: OpInstance; have: number }): number => {
+    const aSrc = chainIdxOf(a.op);
+    const bSrc = chainIdxOf(b.op);
+    if (aSrc !== bSrc) return aSrc - bSrc;
+    // Within one source chain, ensure at least 1 miner before any hauler, then
+    // keep hauls matched to active miner fraction (ceil(mineFrac * haulTarget)).
+    const af = a.have / a.op.target;
+    const bf = b.have / b.op.target;
+    if (a.op.kind === "mine" && b.op.kind === "haul") {
+      if (a.have === 0) return -1;
+      if (b.have === 0) return 1;
+      return af <= bf + 0.05 ? -1 : 1;
+    }
+    if (b.op.kind === "mine" && a.op.kind === "haul") {
+      if (b.have === 0) return 1;
+      if (a.have === 0) return -1;
+      return bf <= af + 0.05 ? 1 : -1;
+    }
+    return kindRank(a.op) - kindRank(b.op);
+  };
 
   let pickList = incomplete;
   if (primaryIncomplete.length > 0) {
-    // Alternate mine & haul by fill fraction (miners break ties) so we never buy
-    // 3 miners with 0 haulers while ramping src0 -> spawn!
-    pickList = primaryIncomplete.sort((a, b) => {
-      const af = a.have / a.op.target;
-      const bf = b.have / b.op.target;
-      if (Math.abs(af - bf) > 0.01) return af - bf;
-      return kindRank(a.op) - kindRank(b.op);
-    });
+    // 1. Saturate src0 -> spawn completely first (snowball engine!).
+    pickList = primaryIncomplete.sort(pairedOrder);
   } else {
-    const cold = incomplete
-      .filter(x => x.have === 0)
-      .sort((a, b) => {
+    // 2. Keep bridge + first upgrader + active reserve ops alive before expanding outward.
+    const mustHave = incomplete.filter(
+      x => (x.have === 0 && (isCtrlHaul(x.op) || x.op.kind === "upgrade" || x.op.kind === "reserve"))
+    );
+    if (mustHave.length > 0) {
+      pickList = mustHave.sort((a, b) => kindRank(a.op) - kindRank(b.op));
+    } else {
+      // 3. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
+      //    then scale bridge/upgrade/build! (Prevents spawning 12 miners across 6 rooms
+      //    with 0 haulers on a 36-source world!)
+      pickList = incomplete.sort((a, b) => {
         const tier = (op: OpInstance): number => {
-          if (op.kind === "upgrade" || isCtrlHaul(op)) return 0;
-          const base = op.kind === "mine" ? 500 : op.kind === "haul" ? 400 : 300;
-          return Math.max(0, base - op.priority);
+          const ci = chainIdxOf(op);
+          if (ci < 999) return ci;
+          if (op.kind === "reserve") return 50;
+          if (isCtrlHaul(op)) return 1000;
+          if (op.kind === "upgrade") return 1100;
+          return 1200;
         };
         const ta = tier(a.op);
         const tb = tier(b.op);
         if (ta !== tb) return ta - tb;
-        return kindRank(a.op) - kindRank(b.op);
-      });
-
-    if (cold.length > 0) {
-      pickList = cold;
-    } else {
-      // Scale up: ALL miners first (nearest source first), then spawn-feeding hauls,
-      // then ctrl-feeding hauls, then bridge/upgrade/build (avoids buying 10 hauls
-      // for 1 lone 2W miner when haul target is 13 on a far maze source like W21N9!).
-      pickList = incomplete.sort((a, b) => {
-        const grp = (op: OpInstance): number =>
-          op.kind === "mine" ? 0 : isSpawnFeed(op) ? 1 : op.kind === "haul" && !isCtrlHaul(op) ? 2 : isCtrlHaul(op) ? 3 : op.kind === "upgrade" ? 4 : 5;
-        const ga = grp(a.op);
-        const gb = grp(b.op);
-        if (ga !== gb) return ga - gb;
-        if (Math.abs(b.op.priority - a.op.priority) > 0) return b.op.priority - a.op.priority;
-        return a.have / a.op.target - b.have / b.op.target;
+        if (ta < 999) return pairedOrder(a, b);
+        return b.op.priority - a.op.priority;
       });
     }
   }
 
   for (const { op } of pickList) {
-    const cost = bodyCost(op.body);
+    const cost = opsBodyCost(op.body);
     if (cost <= graph.energyAvailable) return op;
-    // Don't spend saved energy on a lower-priority sink while an inflow op waits.
-    if (op.kind === "mine" || (op.kind === "haul" && !isCtrlHaul(op)) || op.heartbeat) {
+    if (op.kind === "mine" || op.kind === "reserve" || (op.kind === "haul" && !isCtrlHaul(op)) || op.heartbeat) {
       if (cost <= graph.energyCapacityAvailable) return null;
     }
   }

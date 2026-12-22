@@ -11,12 +11,15 @@
  */
 import { BodyShape } from "../sizing";
 
+export interface OpsBodyShape extends BodyShape {
+  claim?: number;
+}
+
 export type NodeKind = "spawn" | "source" | "controller";
 
 export interface NodeEdge {
   to: string;
-  /** True BFS walk distance (plain=1, swamp=5 effective cost approximated in
-   * steps) from this node to `to`. Terrain-only, cached per room. */
+  /** True BFS walk distance (same room) or world-grid travel distance (cross-room). */
   dist: number;
   /** Number of plain/swamp steps along the shortest walkable path. */
   steps: number;
@@ -33,6 +36,16 @@ export interface WorldNode {
   edges: Record<string, NodeEdge>;
   /** Real energy buffered on or right beside this node (piles + containers + storage). */
   bufferedEnergy: number;
+  /** True when the room containing this node is visible in Game.rooms this tick. */
+  live?: boolean;
+  /** For source nodes: ID of the controller node governing this source's regen cap. */
+  controllerNodeId?: string;
+  /** For source nodes: current regen cap (10 e/t owned/reserved, 5 e/t neutral). */
+  sourceCapEt?: number;
+  /** For controller nodes: true if owned by us. */
+  owned?: boolean;
+  /** For controller nodes: Game.time when our reservation expires (undefined if none). */
+  reservedUntil?: number;
 
   // --- Live handles attached once per tick by nodes.ts ---
   // Ops receive these directly from their nodes instead of fishing Game.*.
@@ -60,9 +73,12 @@ export interface NodeGraph {
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;
   controllerNode: WorldNode | null;
+  /** ALL known controller nodes across the world graph (owned & unowned alike). */
+  controllerNodes: WorldNode[];
+  /** ALL known source nodes across the world graph (no home/remote split!). */
   sourceNodes: WorldNode[];
   creeps: Creep[];
-  /** Open construction sites in this room (handles attached for build op). */
+  /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
   sitesById: Record<string, ConstructionSite>;
   extensionCount: number;
@@ -70,7 +86,7 @@ export interface NodeGraph {
   occupiedPositions: Set<number>;
 }
 
-export type OpKind = "spawn" | "mine" | "haul" | "upgrade" | "work" | "build" | "link";
+export type OpKind = "spawn" | "mine" | "haul" | "upgrade" | "work" | "build" | "link" | "reserve";
 
 export interface OpResources {
   energyEt: number;
@@ -143,7 +159,7 @@ export interface OpInstance {
     controllerNodeId?: string;
     siteId?: string;
   };
-  body: BodyShape;
+  body: OpsBodyShape;
   target: number;
   /** Spawn queue priority: higher spawns first during TTL waves. */
   priority: number;

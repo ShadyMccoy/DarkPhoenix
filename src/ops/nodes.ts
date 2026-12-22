@@ -133,8 +133,87 @@ function near<T extends { pos: RoomPosition }>(items: T[], x: number, y: number,
   return out;
 }
 
-/** Build the live NodeGraph for an owned room. One Game.* read per tick. */
+function roomNameToXY(name: string): { rx: number; ry: number } {
+  const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
+  if (!m) return { rx: 0, ry: 0 };
+  const rx = m[1] === "W" ? -Number(m[2]) - 1 : Number(m[2]);
+  const ry = m[3] === "N" ? -Number(m[4]) - 1 : Number(m[4]);
+  return { rx, ry };
+}
+
+/** Exact Chebyshev distance on continuous 50x50 world tile coordinates. */
+function worldTileDist(a: { room: string; x: number; y: number }, b: { room: string; x: number; y: number }): number {
+  const ra = roomNameToXY(a.room);
+  const rb = roomNameToXY(b.room);
+  const ax = ra.rx * 50 + a.x;
+  const ay = ra.ry * 50 + a.y;
+  const bx = rb.rx * 50 + b.x;
+  const by = rb.ry * 50 + b.y;
+  return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+}
+
+function edgeBetween(
+  a: { id: string; room: string; x: number; y: number },
+  b: { id: string; room: string; x: number; y: number },
+  sameRoomTopo: CachedRoomTopology
+): NodeEdge {
+  if (a.id === b.id) return { to: b.id, dist: 0, steps: 0 };
+  if (a.room === b.room) {
+    const cached = sameRoomTopo.edges[a.id]?.[b.id];
+    if (cached) return cached;
+  }
+  const d = Math.max(1, worldTileDist(a, b));
+  return { to: b.id, dist: d, steps: d };
+}
+
+/** Build the unified world NodeGraph anchored at `room`'s spawn (the ONE Game.* reader).
+ *
+ * Every source & controller across all visible/previously-observed rooms enters
+ * the exact same `sourceNodes` / `controllerNodes` lists — zero "home" vs "remote"
+ * split. Cross-room edges use continuous world-tile distance; same-room edges
+ * use cached terrain Dijkstra. */
 export function buildNodeGraph(room: Room): NodeGraph {
+  const worldCache = Memory.opsWorld ?? (Memory.opsWorld = {});
+
+  // 1. Refresh Memory.opsWorld from EVERY currently visible room.
+  for (const rName of Object.keys(Game.rooms)) {
+    const r = Game.rooms[rName];
+    const terrain = Game.map.getRoomTerrain(rName);
+    const ctrl = r.controller ?? null;
+    const ctrlId = ctrl ? `ctrl:${ctrl.id}` : undefined;
+    if (ctrl && ctrlId) {
+      const reservedUntil =
+        ctrl.reservation && ctrl.reservation.ticksToEnd > 0
+          ? Game.time + ctrl.reservation.ticksToEnd
+          : undefined;
+      worldCache[ctrlId] = {
+        id: ctrlId,
+        kind: "controller",
+        room: rName,
+        x: ctrl.pos.x,
+        y: ctrl.pos.y,
+        spots: countSpots(terrain, ctrl.pos.x, ctrl.pos.y),
+        owned: Boolean(ctrl.my),
+        reservedUntil
+      };
+    }
+    const srcs = r.find(FIND_SOURCES);
+    for (const src of srcs) {
+      const srcId = `src:${src.id}`;
+      worldCache[srcId] = {
+        id: srcId,
+        kind: "source",
+        room: rName,
+        x: src.pos.x,
+        y: src.pos.y,
+        spots: countSpots(terrain, src.pos.x, src.pos.y),
+        controllerNodeId: ctrlId,
+        energyCapacity: src.energyCapacity
+      };
+    }
+  }
+
+  // 2. Gather live objects for the anchor (owned) room.
   const spawns = room.find(FIND_MY_SPAWNS);
   const sources = room.find(FIND_SOURCES);
   const controller = room.controller ?? null;
@@ -147,10 +226,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const storages = myStructures.filter(s => s.structureType === STRUCTURE_STORAGE) as StructureStorage[];
   const links = myStructures.filter(s => s.structureType === STRUCTURE_LINK) as StructureLink[];
   const stores: (StructureContainer | StructureStorage)[] = [...containers, ...storages];
-  const findLink = (x: number, y: number, maxRange: number): StructureLink | undefined => {
+  const findLink = (list: StructureLink[], x: number, y: number, maxRange: number): StructureLink | undefined => {
     let best: StructureLink | undefined;
     let bestD = Infinity;
-    for (const l of links) {
+    for (const l of list) {
       const d = Math.max(Math.abs(l.pos.x - x), Math.abs(l.pos.y - y));
       if (d <= maxRange && d < bestD) {
         best = l;
@@ -183,6 +262,33 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const topo = getTopology(room, anchors);
   const nodes: Record<string, WorldNode> = {};
 
+  // Per-visible-room live structure/drop caches so ops in any room receive live handles.
+  const roomDrops: Record<string, Resource<RESOURCE_ENERGY>[]> = { [room.name]: dropped };
+  const roomStores: Record<string, (StructureContainer | StructureStorage)[]> = { [room.name]: stores };
+  const roomLinks: Record<string, StructureLink[]> = { [room.name]: links };
+  const roomSources: Record<string, Record<string, Source>> = {};
+  const roomControllers: Record<string, StructureController> = {};
+  for (const rName of Object.keys(Game.rooms)) {
+    const r = Game.rooms[rName];
+    if (rName !== room.name) {
+      roomDrops[rName] = r.find(FIND_DROPPED_RESOURCES, {
+        filter: d => d.resourceType === RESOURCE_ENERGY && d.amount > 0
+      }) as Resource<RESOURCE_ENERGY>[];
+      const all = r.find(FIND_STRUCTURES);
+      const mine = r.find(FIND_MY_STRUCTURES);
+      roomStores[rName] = [
+        ...(all.filter(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer[]),
+        ...(mine.filter(s => s.structureType === STRUCTURE_STORAGE) as StructureStorage[])
+      ];
+      roomLinks[rName] = mine.filter(s => s.structureType === STRUCTURE_LINK) as StructureLink[];
+    }
+    const map: Record<string, Source> = {};
+    for (const s of r.find(FIND_SOURCES)) map[`src:${s.id}`] = s;
+    roomSources[rName] = map;
+    if (r.controller) roomControllers[rName] = r.controller;
+  }
+
+  // 3. Instantiate spawnNode.
   let spawnNode: WorldNode | null = null;
   if (primarySpawn && spawnNodeId) {
     const pilesHere = near(dropped, primarySpawn.pos.x, primarySpawn.pos.y, 4);
@@ -197,67 +303,104 @@ export function buildNodeGraph(room: Room): NodeGraph {
       x: primarySpawn.pos.x,
       y: primarySpawn.pos.y,
       spots: topo.spots[spawnNodeId] ?? 8,
-      edges: topo.edges[spawnNodeId] ?? {},
+      edges: {},
       bufferedEnergy: buffered,
+      live: true,
       spawns,
       refills,
       piles: pilesHere,
       stores: storesHere,
-      link: findLink(primarySpawn.pos.x, primarySpawn.pos.y, 3)
+      link: findLink(links, primarySpawn.pos.x, primarySpawn.pos.y, 3)
     };
     nodes[spawnNodeId] = spawnNode;
   }
 
+  // 4. Instantiate ALL known controllerNodes (owned and unowned alike!).
+  const controllerNodes: WorldNode[] = [];
   let controllerNode: WorldNode | null = null;
-  if (controller && ctrlNodeId) {
-    const pilesHere = near(dropped, controller.pos.x, controller.pos.y, 3);
-    const storesHere = near(stores, controller.pos.x, controller.pos.y, 3);
-    const buffered =
-      pilesHere.reduce((s, p) => s + p.amount, 0) +
-      storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
-    controllerNode = {
-      id: ctrlNodeId,
-      kind: "controller",
-      room: room.name,
-      x: controller.pos.x,
-      y: controller.pos.y,
-      spots: topo.spots[ctrlNodeId] ?? 8,
-      edges: topo.edges[ctrlNodeId] ?? {},
-      bufferedEnergy: buffered,
-      controller,
-      piles: pilesHere,
-      stores: storesHere,
-      link: findLink(controller.pos.x, controller.pos.y, 3)
-    };
-    nodes[ctrlNodeId] = controllerNode;
-  }
-
-  const sourceNodes: WorldNode[] = [];
-  for (const src of sources) {
-    const id = `src:${src.id}`;
-    const pilesHere = near(dropped, src.pos.x, src.pos.y, 2);
-    const storesHere = near(stores, src.pos.x, src.pos.y, 2);
+  for (const obs of Object.values(worldCache)) {
+    if (obs.kind !== "controller") continue;
+    const isLive = Boolean(Game.rooms[obs.room]);
+    const liveCtrl = isLive ? roomControllers[obs.room] : undefined;
+    const pilesHere = isLive ? near(roomDrops[obs.room] ?? [], obs.x, obs.y, 3) : [];
+    const storesHere = isLive ? near(roomStores[obs.room] ?? [], obs.x, obs.y, 3) : [];
     const buffered =
       pilesHere.reduce((s, p) => s + p.amount, 0) +
       storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
     const node: WorldNode = {
-      id,
-      kind: "source",
-      room: room.name,
-      x: src.pos.x,
-      y: src.pos.y,
-      spots: topo.spots[id] ?? 1,
-      edges: topo.edges[id] ?? {},
+      id: obs.id,
+      kind: "controller",
+      room: obs.room,
+      x: obs.x,
+      y: obs.y,
+      spots: obs.spots,
+      edges: {},
       bufferedEnergy: buffered,
-      source: src,
+      live: isLive,
+      owned: Boolean(liveCtrl ? liveCtrl.my : obs.owned),
+      reservedUntil: obs.reservedUntil,
+      controller: liveCtrl,
       piles: pilesHere,
       stores: storesHere,
-      link: findLink(src.pos.x, src.pos.y, 2)
+      link: isLive ? findLink(roomLinks[obs.room] ?? [], obs.x, obs.y, 3) : undefined
     };
-    nodes[id] = node;
+    nodes[obs.id] = node;
+    controllerNodes.push(node);
+    if (obs.id === ctrlNodeId) controllerNode = node;
+  }
+
+  // 5. Instantiate ALL known sourceNodes (owned and unowned alike!).
+  const sourceNodes: WorldNode[] = [];
+  for (const obs of Object.values(worldCache)) {
+    if (obs.kind !== "source") continue;
+    const isLive = Boolean(Game.rooms[obs.room]);
+    const liveSrc = isLive ? roomSources[obs.room]?.[obs.id] : undefined;
+    const pilesHere = isLive ? near(roomDrops[obs.room] ?? [], obs.x, obs.y, 2) : [];
+    const storesHere = isLive ? near(roomStores[obs.room] ?? [], obs.x, obs.y, 2) : [];
+    const buffered =
+      pilesHere.reduce((s, p) => s + p.amount, 0) +
+      storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
+    const ctrl = obs.controllerNodeId ? nodes[obs.controllerNodeId] : undefined;
+    const isReserved = Boolean(ctrl && ctrl.reservedUntil && ctrl.reservedUntil > Game.time);
+    const sourceCapEt = ctrl?.owned || isReserved ? 10 : obs.energyCapacity === 1500 ? 5 : ctrl && !ctrl.owned ? 5 : 10;
+    const node: WorldNode = {
+      id: obs.id,
+      kind: "source",
+      room: obs.room,
+      x: obs.x,
+      y: obs.y,
+      spots: obs.spots,
+      edges: {},
+      bufferedEnergy: buffered,
+      live: isLive,
+      controllerNodeId: obs.controllerNodeId,
+      sourceCapEt,
+      source: liveSrc,
+      piles: pilesHere,
+      stores: storesHere,
+      link: isLive ? findLink(roomLinks[obs.room] ?? [], obs.x, obs.y, 2) : undefined
+    };
+    nodes[obs.id] = node;
     sourceNodes.push(node);
   }
 
+  // 6. Wire edges between spawnNode, controllerNode, and EVERY source/controller node.
+  //    (Same-room edges use cached Dijkstra; cross-room edges use world-tile distance.)
+  const keyTargets: WorldNode[] = [];
+  if (spawnNode) keyTargets.push(spawnNode);
+  if (controllerNode) keyTargets.push(controllerNode);
+  for (const n of Object.values(nodes)) {
+    for (const t of keyTargets) {
+      n.edges[t.id] = edgeBetween(n, t, topo);
+      t.edges[n.id] = edgeBetween(t, n, topo);
+    }
+    if (n.kind === "source" && n.controllerNodeId && nodes[n.controllerNodeId]) {
+      const c = nodes[n.controllerNodeId];
+      n.edges[c.id] = edgeBetween(n, c, topo);
+    }
+  }
+
+  // 7. Collect all creeps operating for this spawn (regardless of which room they currently stand in!).
   const creeps: Creep[] = [];
   for (const name of Object.keys(Game.creeps)) {
     const c = Game.creeps[name];
@@ -288,6 +431,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     nodes,
     spawnNode,
     controllerNode,
+    controllerNodes,
     sourceNodes,
     creeps,
     openSites,

@@ -16,6 +16,7 @@ import {
   runCreepSpawning,
   runHauling,
   runLink,
+  runReserve,
   runSourceMining,
   runUpgrading,
   runWork
@@ -70,7 +71,7 @@ export const loop = (): void => {
       const graph = buildNodeGraph(room);
       const cached = plans[roomName];
       const hasLiveInflow = graph.creeps.some(c => {
-        if (c.spawning || c.room.name !== roomName) return false;
+        if (c.spawning) return false;
         const job = c.memory.job ?? "";
         return (job.startsWith("mine:") || job.startsWith("work:")) && c.getActiveBodyparts(WORK) > 0;
       });
@@ -116,7 +117,6 @@ export const loop = (): void => {
         graph.creeps.some(
           c =>
             !c.spawning &&
-            c.room.name === roomName &&
             c.memory.job !== undefined &&
             c.memory.job.startsWith("haul:") &&
             !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`)
@@ -129,6 +129,8 @@ export const loop = (): void => {
         if (!c.memory.job || !opsById.has(c.memory.job)) {
           const hasWork = c.getActiveBodyparts(WORK) > 0;
           const hasCarry = c.getActiveBodyparts(CARRY) > 0;
+          const hasClaim = c.getActiveBodyparts(CLAIM) > 0;
+          if (hasClaim && !hasWork && !hasCarry) continue;
           if (hasWork && hasCarry && !hasLiveHaul && graph.sourceNodes.length > 0) {
             c.memory.job = `work:${graph.sourceNodes[0].id}`;
             continue;
@@ -138,6 +140,7 @@ export const loop = (): void => {
               if (op.kind === "link") return false;
               const have = graph.creeps.filter(cr => cr.memory.job === op.id).length;
               if (have >= op.target) return false;
+              if (op.kind === "reserve") return hasClaim;
               if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build") return hasWork && hasCarry;
               if (op.kind === "haul") return hasCarry;
               if (op.kind === "mine") return hasWork;
@@ -193,6 +196,9 @@ export const loop = (): void => {
           const fromNode = graph.nodes[op.inputs.fromNodeId];
           const site = graph.sitesById[op.inputs.siteId];
           if (fromNode && site) res = runBuilding(fromNode, site, c);
+        } else if (op.kind === "reserve" && op.inputs.controllerNodeId) {
+          const ctrlNode = graph.nodes[op.inputs.controllerNodeId];
+          if (ctrlNode) res = runReserve(ctrlNode, c);
         } else if (
           op.kind === "work" &&
           op.inputs.sourceNodeId &&
