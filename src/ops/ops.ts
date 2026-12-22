@@ -1,0 +1,492 @@
+/**
+ * src/ops/ops.ts — the Operations (docs/OPS_VISION.md).
+ *
+ * Every op implements the same 3-part face:
+ *   1. score(inputs)           — pure hypothetical projection (chains together!)
+ *   2. run(inputs)             — literally receives node & creep handles directly
+ *   3. reconcile(pred, actual) — per-op variance (output, TTL, CPU)
+ *
+ * Zero Game.* lookups inside the creep runners: everything enters via the
+ * node arguments handed in by the loop.
+ */
+import {
+  CREEP_LIFE,
+  HARVEST_POWER,
+  SOURCE_RATE,
+  SPAWN_TICKS_PER_PART,
+  UPGRADE_POWER,
+  bodyList,
+  partCount,
+  haulRate,
+  workmanCycleRate
+} from "../primitives";
+import { BodyShape } from "../sizing";
+import { OpActual, OpInstance, OpRunResult, OpScore, OpVariance, WorldNode } from "./types";
+
+const INTENT_CPU = 0.2;
+
+function range(ax: number, ay: number, bx: number, by: number): number {
+  return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+}
+
+function nowCpu(): number {
+  return Game.cpu.getUsed();
+}
+
+/** Move helper using only the creep + target node position. */
+function moveToward(creep: Creep, target: { x: number; y: number; room: string }, stopRange: number): boolean {
+  if (range(creep.pos.x, creep.pos.y, target.x, target.y) <= stopRange) return true;
+  const pos = new RoomPosition(target.x, target.y, target.room);
+  creep.moveTo(pos, { reusePath: 10 });
+  return false;
+}
+
+/** Pick the best energy source at a node (stores first, else dropped piles).
+ * Batching piles until `minAmount` (or creep freeCapacity) avoids the Screeps
+ * `ceil(amount/1000)` decay trap: picking up 4e/tick loses 25% instantly AND
+ * wastes 15x more intent CPU than grabbing 50e+ chunks. */
+function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
+  const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+  const threshold = Math.min(minAmount, free);
+  const stores = node.stores;
+  if (stores && stores.length > 0) {
+    for (const st of stores) {
+      if (st.store[RESOURCE_ENERGY] >= threshold) {
+        if (range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) > 1) {
+          creep.moveTo(st, { reusePath: 5 });
+        } else {
+          creep.withdraw(st, RESOURCE_ENERGY);
+        }
+        return true;
+      }
+    }
+  }
+  const piles = node.piles;
+  if (piles && piles.length > 0) {
+    let best: Resource<RESOURCE_ENERGY> | null = null;
+    for (const p of piles) {
+      if (p.amount > 0 && (!best || p.amount > best.amount)) best = p;
+    }
+    if (best) {
+      if (best.amount < threshold) {
+        // Move adjacent and wait for the pile to batch instead of thrashing on 3e.
+        if (range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y) > 1) {
+          creep.moveTo(best, { reusePath: 5 });
+        }
+        return true;
+      }
+      if (range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y) > 1) {
+        creep.moveTo(best, { reusePath: 5 });
+      } else {
+        creep.pickup(best);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+// =========================================================================
+// 1. creepSpawning — owns delivery! Pays walk distance in arrival TTL.
+// =========================================================================
+export function scoreSpawn(body: BodyShape, walkDist: number): OpScore {
+  const parts = partCount(body);
+  const buildTicks = parts * SPAWN_TICKS_PER_PART;
+  const arrivalTtl = Math.max(0, CREEP_LIFE - walkDist);
+  const deliveryTicks = buildTicks + walkDist;
+  const spawnPartsEt = arrivalTtl > 0 ? parts / arrivalTtl : Infinity;
+  return {
+    ok: arrivalTtl > 0,
+    outputEt: arrivalTtl > 0 ? 1 / arrivalTtl : 0,
+    arrivalTtl,
+    deliveryTicks,
+    cpEt: 0,
+    consumes: {
+      energyEt: 0,
+      spawnPartsEt,
+      cpuPerTick: 0.02
+    },
+    value: arrivalTtl / CREEP_LIFE,
+    note: `build ${buildTicks}t + walk ${walkDist}t => ttl ${arrivalTtl}`
+  };
+}
+
+export function runCreepSpawning(
+  spawn: StructureSpawn,
+  op: OpInstance,
+  tick: number
+): { spawned: boolean; name?: string; cpu: number } {
+  const c0 = nowCpu();
+  if (spawn.spawning) return { spawned: false, cpu: nowCpu() - c0 };
+  const name = `${op.kind}_${tick}_${spawn.name}`;
+  const parts = bodyList(op.body) as BodyPartConstant[];
+  const rc = spawn.spawnCreep(parts, name, {
+    memory: {
+      job: op.id,
+      opRoom: op.room,
+      spawnedAt: tick,
+      arrived: false
+    }
+  });
+  return { spawned: rc === OK, name: rc === OK ? name : undefined, cpu: nowCpu() - c0 };
+}
+
+// =========================================================================
+// 2. sourceMining — static miner at sourceNode -> energyAt(sourceNode)
+// =========================================================================
+export function scoreMine(body: BodyShape, arrivalTtl: number, maxRate = SOURCE_RATE): OpScore {
+  if (arrivalTtl <= 0 || body.work <= 0) {
+    return {
+      ok: false,
+      outputEt: 0,
+      cpEt: 0,
+      consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 0 },
+      value: 0,
+      note: "no arrival ttl or WORK"
+    };
+  }
+  const gross = Math.min(body.work * HARVEST_POWER, maxRate);
+  const parts = partCount(body);
+  const cost = body.work * 100 + body.carry * 50 + body.move * 50;
+  const energyEt = cost / arrivalTtl;
+  const spawnPartsEt = parts / arrivalTtl;
+  // Static miner spends ~1 harvest intent/tick (0.2 CPU) + tiny overhead
+  const cpuPerTick = INTENT_CPU + 0.05;
+  return {
+    ok: gross > energyEt,
+    outputEt: gross,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick },
+    value: gross - energyEt,
+    note: `${body.work}W yields ${gross.toFixed(1)} e/t (body ${energyEt.toFixed(2)} e/t @ ttl ${arrivalTtl})`
+  };
+}
+
+export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const src = sourceNode.source;
+  if (src) {
+    if (range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) > 1) {
+      moveToward(creep, sourceNode, 1);
+    } else {
+      if (!creep.memory.arrived) {
+        creep.memory.arrived = true;
+        deliveredTtl = creep.ticksToLive ?? 0;
+      }
+      if (src.energy > 0) {
+        const rc = creep.harvest(src);
+        if (rc === OK) {
+          output = Math.min(creep.getActiveBodyparts(WORK) * HARVEST_POWER, src.energy);
+        }
+      }
+    }
+  }
+  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+}
+
+// =========================================================================
+// 3. hauling — moves energy fromNode -> toNode (spawn refills first!)
+// =========================================================================
+export function scoreHaul(body: BodyShape, dist: number, arrivalTtl: number, maxFlow: number): OpScore {
+  if (arrivalTtl <= 0 || body.carry <= 0) {
+    return {
+      ok: false,
+      outputEt: 0,
+      cpEt: 0,
+      consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 0 },
+      value: 0,
+      note: "no arrival ttl or CARRY"
+    };
+  }
+  const gross = Math.min(haulRate(body.carry, Math.max(dist, 1)), maxFlow);
+  const parts = partCount(body);
+  const cost = body.work * 100 + body.carry * 50 + body.move * 50;
+  const energyEt = cost / arrivalTtl;
+  const spawnPartsEt = parts / arrivalTtl;
+  // Hauler issues ~1 move intent almost every tick
+  const cpuPerTick = INTENT_CPU + 0.05;
+  return {
+    ok: gross > energyEt,
+    outputEt: gross,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick },
+    value: gross - energyEt,
+    note: `${body.carry}C @ d=${dist} yields ${gross.toFixed(1)} e/t (body ${energyEt.toFixed(2)} e/t)`
+  };
+}
+
+export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+
+  if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
+  if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
+
+  const carried = creep.store[RESOURCE_ENERGY];
+  const needsUrgentRefill = Boolean(toNode.refills && toNode.refills.length > 0);
+  if (!creep.memory.d) {
+    const found = takeEnergyAt(creep, fromNode, 50);
+    if (!found) {
+      if (needsUrgentRefill && carried >= 50) {
+        creep.memory.d = true;
+      } else {
+        moveToward(creep, fromNode, 2);
+      }
+    } else if (!creep.memory.arrived && range(creep.pos.x, creep.pos.y, fromNode.x, fromNode.y) <= 2) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  // Heartbeat rule: at the spawn/hub node, ALWAYS refill spawn/extensions first.
+  const refills = toNode.refills;
+  if (refills && refills.length > 0) {
+    let best = refills[0];
+    let bestD = range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y);
+    for (let i = 1; i < refills.length; i++) {
+      const d = range(creep.pos.x, creep.pos.y, refills[i].pos.x, refills[i].pos.y);
+      if (d < bestD) {
+        best = refills[i];
+        bestD = d;
+      }
+    }
+    if (bestD > 1) {
+      creep.moveTo(best, { reusePath: 8 });
+    } else {
+      const free = best.store.getFreeCapacity(RESOURCE_ENERGY);
+      const rc = creep.transfer(best, RESOURCE_ENERGY);
+      if (rc === OK) output = Math.min(carried, free);
+    }
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  // Otherwise deposit into a store at toNode if available.
+  const stores = toNode.stores;
+  if (stores && stores.length > 0) {
+    const st = stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
+    if (st) {
+      if (range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) > 1) {
+        creep.moveTo(st, { reusePath: 8 });
+      } else {
+        const free = st.store.getFreeCapacity(RESOURCE_ENERGY);
+        const rc = creep.transfer(st, RESOURCE_ENERGY);
+        if (rc === OK) output = Math.min(carried, free);
+      }
+      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    }
+  }
+
+  // No empty refill or store yet: drop right beside toNode (the proto-bank pile).
+  if (range(creep.pos.x, creep.pos.y, toNode.x, toNode.y) > 2) {
+    moveToward(creep, toNode, 2);
+  } else {
+    const rc = creep.drop(RESOURCE_ENERGY);
+    if (rc === OK) output = carried;
+  }
+  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+}
+
+// =========================================================================
+// 4. upgrading — consumes energy at supplyNode -> CP at controllerNode
+// =========================================================================
+export function scoreUpgrade(body: BodyShape, supplyDist: number, arrivalTtl: number, maxEnergyEt: number): OpScore {
+  if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) {
+    return {
+      ok: false,
+      outputEt: 0,
+      cpEt: 0,
+      consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 0 },
+      value: 0,
+      note: "no ttl or WORK/CARRY"
+    };
+  }
+  // Cycle: fill(1) + walk(supplyDist) + upgrade(carry*50/work) + walk(supplyDist)
+  const cap = body.carry * 50;
+  const burnTicks = cap / (body.work * UPGRADE_POWER);
+  const cycle = burnTicks + 2 * Math.max(supplyDist, 0) + 1;
+  const sustained = (cap / cycle) * (arrivalTtl / CREEP_LIFE);
+  const cpEt = Math.min(sustained, maxEnergyEt);
+  const parts = partCount(body);
+  const cost = body.work * 100 + body.carry * 50 + body.move * 50;
+  const bodyEnergyEt = cost / arrivalTtl;
+  const spawnPartsEt = parts / arrivalTtl;
+  const cpuPerTick = INTENT_CPU + 0.05;
+  return {
+    ok: cpEt > bodyEnergyEt,
+    outputEt: cpEt,
+    arrivalTtl,
+    cpEt,
+    consumes: { energyEt: cpEt + bodyEnergyEt, spawnPartsEt, cpuPerTick },
+    value: cpEt - bodyEnergyEt,
+    note: `${body.work}W${body.carry}C @ d=${supplyDist} => ${cpEt.toFixed(2)} cp/t`
+  };
+}
+
+export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, creep: Creep): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let cp = 0;
+  let deliveredTtl: number | undefined;
+
+  if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
+  if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
+
+  if (!creep.memory.d) {
+    const found = takeEnergyAt(creep, supplyNode, 25);
+    if (!found) {
+      // Fallback: if nothing buffered at supplyNode, take from spawnNode piles only via node wiring.
+      moveToward(creep, supplyNode, 2);
+    }
+    return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  const ctrl = controllerNode.controller;
+  if (ctrl) {
+    if (range(creep.pos.x, creep.pos.y, ctrl.pos.x, ctrl.pos.y) > 3) {
+      moveToward(creep, controllerNode, 3);
+    } else {
+      if (!creep.memory.arrived) {
+        creep.memory.arrived = true;
+        deliveredTtl = creep.ticksToLive ?? 0;
+      }
+      const rc = creep.upgradeController(ctrl);
+      if (rc === OK) {
+        const burned = Math.min(creep.getActiveBodyparts(WORK) * UPGRADE_POWER, creep.store[RESOURCE_ENERGY]);
+        output = burned;
+        cp = burned;
+      }
+    }
+  }
+  return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+}
+
+// =========================================================================
+// 5. work — fused generalist (competes directly with specialized chain!)
+// =========================================================================
+export function scoreWork(body: BodyShape, distToBank: number, arrivalTtl: number): OpScore {
+  if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) {
+    return {
+      ok: false,
+      outputEt: 0,
+      cpEt: 0,
+      consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 0 },
+      value: 0,
+      note: "no ttl or WORK/CARRY"
+    };
+  }
+  const rate = workmanCycleRate(body, Math.max(distToBank, 1)) * (arrivalTtl / CREEP_LIFE);
+  const parts = partCount(body);
+  const cost = body.work * 100 + body.carry * 50 + body.move * 50;
+  const energyEt = cost / arrivalTtl;
+  const spawnPartsEt = parts / arrivalTtl;
+  return {
+    ok: rate > energyEt,
+    outputEt: rate,
+    arrivalTtl,
+    cpEt: Math.max(0, rate - energyEt),
+    consumes: { energyEt, spawnPartsEt, cpuPerTick: INTENT_CPU + 0.05 },
+    value: rate - energyEt,
+    note: `workman ${body.work}W${body.carry}C @ d=${distToBank} => ${rate.toFixed(2)} e/t`
+  };
+}
+
+export function runWork(
+  sourceNode: WorldNode,
+  spawnNode: WorldNode,
+  controllerNode: WorldNode,
+  creep: Creep
+): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let cp = 0;
+  let deliveredTtl: number | undefined;
+
+  if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
+  if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
+
+  if (!creep.memory.d) {
+    const src = sourceNode.source;
+    if (src) {
+      if (range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) > 1) {
+        moveToward(creep, sourceNode, 1);
+      } else {
+        if (!creep.memory.arrived) {
+          creep.memory.arrived = true;
+          deliveredTtl = creep.ticksToLive ?? 0;
+        }
+        const rc = creep.harvest(src);
+        if (rc === OK) {
+          output = Math.min(creep.getActiveBodyparts(WORK) * HARVEST_POWER, src.energy);
+        }
+      }
+    }
+    return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  const refills = spawnNode.refills;
+  if (refills && refills.length > 0) {
+    let best = refills[0];
+    let bestD = range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y);
+    for (let i = 1; i < refills.length; i++) {
+      const d = range(creep.pos.x, creep.pos.y, refills[i].pos.x, refills[i].pos.y);
+      if (d < bestD) {
+        best = refills[i];
+        bestD = d;
+      }
+    }
+    if (bestD > 1) {
+      creep.moveTo(best, { reusePath: 10 });
+    } else {
+      creep.transfer(best, RESOURCE_ENERGY);
+    }
+    return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  const ctrl = controllerNode.controller;
+  if (ctrl) {
+    if (range(creep.pos.x, creep.pos.y, ctrl.pos.x, ctrl.pos.y) > 3) {
+      moveToward(creep, controllerNode, 3);
+    } else {
+      const rc = creep.upgradeController(ctrl);
+      if (rc === OK) {
+        cp = Math.min(creep.getActiveBodyparts(WORK) * UPGRADE_POWER, creep.store[RESOURCE_ENERGY]);
+      }
+    }
+  }
+  return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+}
+
+// =========================================================================
+// Reconcile — compares every op's recorded prediction against actuals!
+// =========================================================================
+export function reconcileOp(op: OpInstance, actual: OpActual, elapsed: number): OpVariance {
+  const avgBodies = elapsed > 0 ? actual.bodyTicks / elapsed : 0;
+  // Scale expected rate to actual live bodies so staffing ramp & output accuracy separate cleanly.
+  const predictedRate =
+    op.kind === "upgrade"
+      ? (actual.cp > 0 || avgBodies > 0 ? op.prediction.perBodyOutputEt * avgBodies : op.prediction.outputEt)
+      : op.prediction.perBodyOutputEt * avgBodies;
+  const actualRate = elapsed > 0 ? (op.kind === "upgrade" ? actual.cp : actual.output) / elapsed : 0;
+  const ratio = predictedRate > 0 ? actualRate / predictedRate : 0;
+  const predictedCpu = op.prediction.cpuPerTick * avgBodies;
+  const actualCpu = elapsed > 0 ? actual.cpu / elapsed : 0;
+
+  return {
+    id: op.id,
+    kind: op.kind,
+    predictedRate,
+    actualRate,
+    ratio,
+    predictedCpu,
+    actualCpu,
+    bodyTicksAvg: avgBodies,
+    avgDeliveredTtl: actual.deliveries > 0 ? actual.deliveredTtlSum / actual.deliveries : undefined,
+    predictedTtl: op.prediction.arrivalTtl
+  };
+}

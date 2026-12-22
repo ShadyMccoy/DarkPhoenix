@@ -1,0 +1,400 @@
+/**
+ * fastDriver.js — minimal in-process driver for @screeps/engine.
+ *
+ * Loaded via process.env.DRIVER_MODULE (the engine's own hook in utils.js).
+ * Replaces isolated-vm, multi-process IPC, LokiJS, zlib terrain packing,
+ * and the native C++ pathfinder with direct in-memory JS equivalents so
+ * local simulations run the REAL @screeps/engine game API and processor
+ * intent rules at hundreds of ticks per second on modern Node.
+ */
+"use strict";
+
+const { EventEmitter } = require("events");
+const vm = require("vm");
+const C = require("@screeps/common/lib/constants");
+
+const config = new EventEmitter();
+config.mainLoopMinDuration = 0;
+config.historyChunkSize = 0;
+config.cpuMaxPerTick = 500;
+config.cpuBucketSize = 10000;
+
+exports.constants = C;
+exports.config = config;
+exports.getWorldSize = () => 255;
+exports.bufferFromBase64 = b64 => Buffer.from(b64, "base64");
+exports.system = { resetAllData() {} };
+
+// --- Cached vm.Script evaluator (no isolated-vm) ---
+const scriptCache = new Map();
+exports.evalCode = function evalCode(mod, globals, returnValue) {
+  const oldModule = globals.__module;
+  globals.__module = mod;
+  try {
+    if (returnValue) {
+      return vm.runInContext(String(mod.code), globals.__vmContext, { filename: mod.name });
+    }
+    const key = `${mod.user}:${mod.name}:${mod.timestamp}`;
+    let script = scriptCache.get(key);
+    if (!script) {
+      const wrapped = `(function __module(module,exports){ ${mod.code}\n})(__module, __module.exports)`;
+      script = new vm.Script(wrapped, { filename: mod.name });
+      scriptCache.set(key, script);
+    }
+    return script.runInContext(globals.__vmContext);
+  } finally {
+    globals.__module = oldModule;
+  }
+};
+
+exports.clearScriptCache = function clearScriptCache() {
+  scriptCache.clear();
+};
+
+// --- Direct in-memory room terrain store for the pure-JS PathFinder ---
+const terrainByRoom = new Map();
+exports.setTerrainMap = function setTerrainMap(map) {
+  terrainByRoom.clear();
+  for (const [roomName, arr] of Object.entries(map)) {
+    terrainByRoom.set(roomName, arr);
+  }
+};
+
+// --- Minimal binary min-heap for A* ---
+class MinHeap {
+  constructor() {
+    this.f = [];
+    this.node = [];
+  }
+  get size() {
+    return this.node.length;
+  }
+  push(n, priority) {
+    const f = this.f;
+    const node = this.node;
+    let i = node.length;
+    f.push(priority);
+    node.push(n);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (f[p] <= priority) break;
+      f[i] = f[p];
+      node[i] = node[p];
+      i = p;
+    }
+    f[i] = priority;
+    node[i] = n;
+  }
+  pop() {
+    const f = this.f;
+    const node = this.node;
+    const top = node[0];
+    const lastN = node.pop();
+    const lastF = f.pop();
+    const len = node.length;
+    if (len > 0) {
+      let i = 0;
+      while (true) {
+        let l = (i << 1) + 1;
+        if (l >= len) break;
+        const r = l + 1;
+        let m = l;
+        if (r < len && f[r] < f[l]) m = r;
+        if (f[m] >= lastF) break;
+        f[i] = f[m];
+        node[i] = node[m];
+        i = m;
+      }
+      f[i] = lastF;
+      node[i] = lastN;
+    }
+    return top;
+  }
+}
+
+const DIRS = [
+  [0, -1],
+  [1, -1],
+  [1, 0],
+  [1, 1],
+  [0, 1],
+  [-1, 1],
+  [-1, 0],
+  [-1, -1]
+];
+
+function cheb(ax, ay, bx, by) {
+  const dx = Math.abs(ax - bx);
+  const dy = Math.abs(ay - by);
+  return dx > dy ? dx : dy;
+}
+
+function posKey(x, y) {
+  return x * 50 + y;
+}
+
+// Pure-JS single-room PathFinder (matches Screeps RoomPosition costs & options).
+// Multi-room stepping falls back to direct single-room goal truncation if needed.
+let pfGlobals = null;
+exports.pathFinder = {
+  make(globals) {
+    pfGlobals = globals;
+  },
+  search(origin, goal, opts = {}) {
+    const roomName = origin.roomName;
+    const terrain = terrainByRoom.get(roomName);
+    if (!terrain) return { path: [], ops: 0, cost: 0, incomplete: true };
+
+    const plainCost = opts.plainCost !== undefined ? opts.plainCost : 1;
+    const swampCost = opts.swampCost !== undefined ? opts.swampCost : 5;
+    const maxOps = opts.maxOps !== undefined ? opts.maxOps : 2000;
+    const flee = !!opts.flee;
+    const heuristicWeight = opts.heuristicWeight !== undefined ? opts.heuristicWeight : 1.2;
+
+    const rawGoals = Array.isArray(goal) ? goal : [goal];
+    const goals = rawGoals
+      .map(g => {
+        const p = g.pos ? g.pos : g;
+        const range = g.range !== undefined ? g.range : 0;
+        return { x: p.x, y: p.y, roomName: p.roomName, range };
+      })
+      .filter(g => g.roomName === roomName);
+
+    if (goals.length === 0) {
+      return { path: [], ops: 0, cost: 0, incomplete: true };
+    }
+
+    let costMatrix = null;
+    if (opts.roomCallback) {
+      const cb = opts.roomCallback(roomName);
+      if (cb === false) return { path: [], ops: 0, cost: 0, incomplete: true };
+      if (cb && cb._bits) costMatrix = cb._bits;
+    }
+
+    const ox = origin.x;
+    const oy = origin.y;
+    const startIdx = posKey(ox, oy);
+
+    const tileCost = (x, y) => {
+      if (costMatrix) {
+        const ov = costMatrix[x * 50 + y];
+        if (ov > 0) return ov === 255 ? 255 : ov;
+      }
+      const t = terrain[y * 50 + x];
+      if (t & C.TERRAIN_MASK_WALL) return 255;
+      if (t & C.TERRAIN_MASK_SWAMP) return swampCost;
+      return plainCost;
+    };
+
+    const hOf = (x, y) => {
+      let best = Infinity;
+      for (let i = 0; i < goals.length; i++) {
+        const g = goals[i];
+        const d = Math.max(0, cheb(x, y, g.x, g.y) - g.range);
+        if (d < best) best = d;
+      }
+      return flee ? -best * plainCost : best * heuristicWeight;
+    };
+
+    const isGoal = (x, y) => {
+      for (let i = 0; i < goals.length; i++) {
+        const g = goals[i];
+        if (cheb(x, y, g.x, g.y) <= g.range) {
+          if (!flee) return true;
+        }
+      }
+      if (flee) {
+        for (let i = 0; i < goals.length; i++) {
+          if (cheb(x, y, goals[i].x, goals[i].y) <= goals[i].range) return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    const makePos = (x, y) =>
+      pfGlobals && pfGlobals.RoomPosition
+        ? new pfGlobals.RoomPosition(x, y, roomName)
+        : { x, y, roomName };
+
+    if (isGoal(ox, oy)) {
+      return { path: [], ops: 0, cost: 0, incomplete: false };
+    }
+
+    const gScore = new Float64Array(2500);
+    gScore.fill(Infinity);
+    const parent = new Int16Array(2500);
+    parent.fill(-1);
+    const closed = new Uint8Array(2500);
+
+    const heap = new MinHeap();
+    gScore[startIdx] = 0;
+    heap.push(startIdx, hOf(ox, oy));
+
+    let ops = 0;
+    let bestIdx = startIdx;
+    let bestH = hOf(ox, oy);
+    let foundIdx = -1;
+
+    while (heap.size > 0 && ops < maxOps) {
+      const cur = heap.pop();
+      if (closed[cur]) continue;
+      closed[cur] = 1;
+      ops++;
+
+      const cx = (cur / 50) | 0;
+      const cy = cur % 50;
+
+      if (cur !== startIdx && isGoal(cx, cy)) {
+        foundIdx = cur;
+        break;
+      }
+
+      const curH = hOf(cx, cy);
+      if (curH < bestH) {
+        bestH = curH;
+        bestIdx = cur;
+      }
+
+      const curG = gScore[cur];
+      for (let d = 0; d < 8; d++) {
+        const nx = cx + DIRS[d][0];
+        const ny = cy + DIRS[d][1];
+        if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+        const nIdx = posKey(nx, ny);
+        if (closed[nIdx]) continue;
+
+        const c = tileCost(nx, ny);
+        if (c >= 255) continue;
+
+        const tentative = curG + c;
+        if (tentative < gScore[nIdx]) {
+          gScore[nIdx] = tentative;
+          parent[nIdx] = cur;
+          heap.push(nIdx, tentative + hOf(nx, ny));
+        }
+      }
+    }
+
+    const endIdx = foundIdx !== -1 ? foundIdx : bestIdx;
+    const rev = [];
+    let cur = endIdx;
+    while (cur !== -1 && cur !== startIdx) {
+      rev.push(makePos((cur / 50) | 0, cur % 50));
+      cur = parent[cur];
+    }
+    rev.reverse();
+
+    return {
+      path: rev,
+      ops,
+      cost: gScore[endIdx] === Infinity ? 0 : gScore[endIdx],
+      incomplete: foundIdx === -1
+    };
+  }
+};
+
+// --- Direct in-memory bulk writer ---
+let nextId = 1;
+function makeId() {
+  const hex = (nextId++).toString(16).padStart(24, "0");
+  return hex;
+}
+
+function setByPath(target, key, val) {
+  if (key.indexOf(".") === -1) {
+    if (val && typeof val === "object" && !Array.isArray(val) && target[key] && typeof target[key] === "object" && !Array.isArray(target[key])) {
+      Object.assign(target[key], val);
+    } else {
+      target[key] = val;
+    }
+    return;
+  }
+  const parts = key.split(".");
+  let cur = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!cur[parts[i]] || typeof cur[parts[i]] !== "object") cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = val;
+}
+
+function incByPath(target, key, delta) {
+  const parts = key.split(".");
+  let cur = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!cur[parts[i]] || typeof cur[parts[i]] !== "object") cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  const last = parts[parts.length - 1];
+  cur[last] = (cur[last] || 0) + delta;
+}
+
+exports.makeBulk = function makeBulk(store, onInsert) {
+  return {
+    update(idOrObj, data) {
+      if (!idOrObj) return;
+      const target = typeof idOrObj === "string" ? store[idOrObj] : idOrObj;
+      if (!target) return;
+      for (const k of Object.keys(data)) {
+        setByPath(target, k, data[k]);
+      }
+      if (target._id && store[target._id] && store[target._id] !== target) {
+        for (const k of Object.keys(data)) {
+          setByPath(store[target._id], k, data[k]);
+        }
+      }
+    },
+    inc(idOrObj, key, amount) {
+      if (!idOrObj) return;
+      const target = typeof idOrObj === "string" ? store[idOrObj] : idOrObj;
+      if (!target) return;
+      incByPath(target, key, amount);
+      if (target._id && store[target._id] && store[target._id] !== target) {
+        incByPath(store[target._id], key, amount);
+      }
+    },
+    insert(data, customId) {
+      const id = customId || data._id || makeId();
+      data._id = id;
+      store[id] = data;
+      if (onInsert) onInsert(id, data);
+      return id;
+    },
+    remove(idOrObj) {
+      if (!idOrObj) return;
+      const id = typeof idOrObj === "string" ? idOrObj : idOrObj._id;
+      delete store[id];
+    },
+    execute() {
+      // Already applied immediately in place — zero queue overhead.
+    }
+  };
+};
+
+// Stubs required when processor modules call driver helpers
+exports.bulkObjectsWrite = () => exports.makeBulk({});
+exports.bulkUsersWrite = () => exports.makeBulk({});
+exports.bulkFlagsWrite = () => exports.makeBulk({});
+exports.getRoomStatsUpdater = () => ({ inc() {} });
+exports.activateRoom = () => {};
+exports.notifyTickStarted = () => {};
+exports.notifyRoomsDone = () => {};
+exports.addRoomToUser = (roomId, user, bulkUsers) => {
+  if (!user) return;
+  user.rooms = user.rooms || [];
+  if (!user.rooms.includes(roomId)) {
+    user.rooms.push(roomId);
+    if (bulkUsers) bulkUsers.update(user, { rooms: user.rooms });
+  }
+};
+exports.removeRoomFromUser = (roomId, user, bulkUsers) => {
+  if (!user || !user.rooms) return;
+  user.rooms = user.rooms.filter(r => r !== roomId);
+  if (bulkUsers) bulkUsers.update(user, { rooms: user.rooms });
+};
+exports.sendNotification = () => {};
+exports.makeId = makeId;
+exports.resetIds = () => {
+  nextId = 1;
+};

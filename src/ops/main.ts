@@ -1,0 +1,196 @@
+/**
+ * src/ops/main.ts — the Rung 1 Nodes & Ops loop.
+ *
+ * Every tick:
+ *   1. Build the NodeGraph (the one Game.* reader; attaches live handles)
+ *   2. Replan (pure hypothetical chain search, cached for PLAN_INTERVAL)
+ *   3. Run each op directly from its node & creep handles
+ *   4. Run the spawn queue (strict priority + one headcount)
+ *   5. Accumulate actuals + CPU per op and reconcile against recorded predictions
+ */
+import "./ambient";
+import { buildNodeGraph } from "./nodes";
+import {
+  reconcileOp,
+  runCreepSpawning,
+  runHauling,
+  runSourceMining,
+  runUpgrading,
+  runWork
+} from "./ops";
+import { describeOpPlan, nextSpawnOrder, planRoom } from "./planner";
+import { OpActual, OpInstance, OpPlan, OpRunResult } from "./types";
+
+const PLAN_INTERVAL = 25;
+const RECONCILE_WINDOW = 100;
+
+function emptyActual(): OpActual {
+  return {
+    output: 0,
+    cp: 0,
+    cpu: 0,
+    ticks: 0,
+    deliveries: 0,
+    deliveredTtlSum: 0,
+    bodyTicks: 0,
+    waitTicks: 0
+  };
+}
+
+function recordActual(roomName: string, opId: string, res: OpRunResult): void {
+  const rooms = Memory.opsActuals ?? (Memory.opsActuals = {});
+  const byOp = rooms[roomName] ?? (rooms[roomName] = {});
+  const a = byOp[opId] ?? (byOp[opId] = emptyActual());
+  a.output += res.output;
+  a.cp += res.cp;
+  a.cpu += res.cpu;
+  a.bodyTicks += 1;
+  if (res.deliveredTtl !== undefined) {
+    a.deliveries += 1;
+    a.deliveredTtlSum += res.deliveredTtl;
+  }
+}
+
+export const loop = (): void => {
+  try {
+    // Bury dead creeps.
+    for (const name of Object.keys(Memory.creeps ?? {})) {
+      if (!Game.creeps[name]) delete Memory.creeps[name];
+    }
+
+    const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
+    if (Memory.opsWindowStart === undefined) Memory.opsWindowStart = Game.time;
+
+    for (const roomName of Object.keys(Game.rooms)) {
+      const room = Game.rooms[roomName];
+      if (!room.controller || !room.controller.my) continue;
+
+      const graph = buildNodeGraph(room);
+      const cached = plans[roomName];
+      const hasLiveInflow = graph.creeps.some(
+        c => !c.spawning && c.room.name === roomName && c.getActiveBodyparts(WORK) > 0
+      );
+      const needsReplan =
+        !cached ||
+        Game.time - cached.tick >= PLAN_INTERVAL ||
+        (!hasLiveInflow && !cached.ops.some(o => o.heartbeat));
+
+      const plan: OpPlan = needsReplan ? planRoom(graph) : cached;
+      if (needsReplan) {
+        plans[roomName] = plan;
+        if (Game.time === 1 || Game.time % 100 === 1) {
+          console.log(describeOpPlan(plan));
+        }
+      }
+
+      const opsById = new Map<string, OpInstance>();
+      for (const op of plan.ops) opsById.set(op.id, op);
+
+      // Reassign orphaned creeps (e.g. after heartbeat flips off) to an
+      // understaffed op matching their body capability — never strand a
+      // CARRY workman inside static mining.
+      for (const c of graph.creeps) {
+        if (c.spawning) continue;
+        if (!c.memory.job || !opsById.has(c.memory.job)) {
+          const hasWork = c.getActiveBodyparts(WORK) > 0;
+          const hasCarry = c.getActiveBodyparts(CARRY) > 0;
+          const candidates = plan.ops
+            .filter(op => {
+              const have = graph.creeps.filter(cr => cr.memory.job === op.id).length;
+              if (have >= op.target) return false;
+              if (op.kind === "upgrade" || op.kind === "work") return hasWork && hasCarry;
+              if (op.kind === "haul") return hasCarry;
+              if (op.kind === "mine") return hasWork;
+              return true;
+            })
+            .sort((a, b) => {
+              // If the orphan has both WORK+CARRY, upgrade/haul puts CARRY to use immediately.
+              if (hasWork && hasCarry) {
+                const rank = (k: string): number => (k === "upgrade" ? 0 : k === "haul" ? 1 : k === "mine" ? 2 : 3);
+                if (rank(a.kind) !== rank(b.kind)) return rank(a.kind) - rank(b.kind);
+              }
+              return b.priority - a.priority;
+            });
+          const best = candidates[0];
+          if (best) {
+            c.memory.job = best.id;
+            c.memory.arrived = false;
+          }
+        }
+      }
+
+      // --- Execute every op directly from its node inputs ---
+      for (const c of graph.creeps) {
+        if (c.spawning || !c.memory.job) continue;
+        const op = opsById.get(c.memory.job);
+        if (!op) continue;
+
+        let res: OpRunResult | null = null;
+        if (op.kind === "mine" && op.inputs.sourceNodeId) {
+          const srcNode = graph.nodes[op.inputs.sourceNodeId];
+          if (srcNode) res = runSourceMining(srcNode, c);
+        } else if (op.kind === "haul" && op.inputs.fromNodeId && op.inputs.toNodeId) {
+          const fromNode = graph.nodes[op.inputs.fromNodeId];
+          const toNode = graph.nodes[op.inputs.toNodeId];
+          if (fromNode && toNode) res = runHauling(fromNode, toNode, c);
+        } else if (op.kind === "upgrade" && op.inputs.fromNodeId && op.inputs.controllerNodeId) {
+          const fromNode = graph.nodes[op.inputs.fromNodeId];
+          const ctrlNode = graph.nodes[op.inputs.controllerNodeId];
+          if (fromNode && ctrlNode) res = runUpgrading(fromNode, ctrlNode, c);
+        } else if (
+          op.kind === "work" &&
+          op.inputs.sourceNodeId &&
+          op.inputs.spawnNodeId &&
+          op.inputs.controllerNodeId
+        ) {
+          const srcNode = graph.nodes[op.inputs.sourceNodeId];
+          const spawnNode = graph.nodes[op.inputs.spawnNodeId];
+          const ctrlNode = graph.nodes[op.inputs.controllerNodeId];
+          if (srcNode && spawnNode && ctrlNode) res = runWork(srcNode, spawnNode, ctrlNode, c);
+        }
+
+        if (res) recordActual(roomName, op.id, res);
+      }
+
+      // --- Spawn op: one strict priority queue ---
+      if (graph.spawnNode && graph.spawnNode.spawns) {
+        for (const spawn of graph.spawnNode.spawns) {
+          if (spawn.spawning) continue;
+          const order = nextSpawnOrder(graph, plan);
+          if (order) {
+            runCreepSpawning(spawn, order, Game.time);
+          }
+        }
+      }
+
+      // --- Reconcile predictions vs actuals every window ---
+      const elapsed = Game.time - (Memory.opsWindowStart ?? Game.time);
+      if (elapsed >= RECONCILE_WINDOW) {
+        const byOp = Memory.opsActuals?.[roomName] ?? {};
+        const lines: string[] = [];
+        for (const op of plan.ops) {
+          const act = byOp[op.id];
+          if (!act) continue;
+          const v = reconcileOp(op, act, elapsed);
+          const ttlNote =
+            v.avgDeliveredTtl !== undefined && v.predictedTtl !== undefined
+              ? ` ttl ${v.avgDeliveredTtl.toFixed(0)}/${v.predictedTtl.toFixed(0)}`
+              : "";
+          lines.push(
+            `${v.id} ${v.actualRate.toFixed(2)}/${v.predictedRate.toFixed(2)} (${v.ratio.toFixed(2)}x) ` +
+              `cpu ${v.actualCpu.toFixed(2)}/${v.predictedCpu.toFixed(2)}${ttlNote}`
+          );
+        }
+        console.log(
+          `[RECON] t${Game.time} ${roomName} RCL${graph.rcl} ${graph.rclProgress}/${graph.rclProgressTotal} | ` +
+            lines.join(" | ")
+        );
+        if (Memory.opsActuals) Memory.opsActuals[roomName] = {};
+        Memory.opsWindowStart = Game.time;
+      }
+    }
+  } catch (err) {
+    const e = err as Error;
+    console.log(`[ops] LOOP ERROR: ${e.message}\n${e.stack ?? ""}`);
+  }
+};
