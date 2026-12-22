@@ -34,11 +34,18 @@ function edgeSteps(graph: NodeGraph, fromId: string, toId: string): number {
 /** Count creeps assigned to `opId` that are NOT about to expire (one headcount!).
  * If `minWork` is given, undersized orphan/heartbeat creeps still help run the
  * op without permanently blocking the real body from spawning. */
-export function countOpStaff(creeps: Creep[], opId: string, replaceLead: number, minWork = 0): number {
+export function countOpStaff(
+  creeps: Creep[],
+  opId: string,
+  replaceLead: number,
+  minWork = 0,
+  minCarry = 0
+): number {
   let n = 0;
   for (const c of creeps) {
     if (c.memory.job !== opId) continue;
     if (minWork > 0 && !c.spawning && c.getActiveBodyparts(WORK) < minWork) continue;
+    if (minCarry > 0 && !c.spawning && c.getActiveBodyparts(CARRY) < minCarry) continue;
     // Spawning creeps count by construction (no double-buy).
     if (c.spawning || (c.ticksToLive ?? 0) > replaceLead) n++;
   }
@@ -1077,7 +1084,8 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
         graph.creeps,
         op.id,
         op.replaceLead,
-        op.kind === "upgrade" ? Math.ceil(op.body.work * 0.75) : 0
+        op.kind === "upgrade" ? Math.ceil(op.body.work * 0.75) : 0,
+        op.kind === "mine" ? op.body.carry : 0
       )
     }))
     .filter(x => x.have < x.op.target);
@@ -1163,7 +1171,8 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
       graph.creeps,
       op.id,
       op.replaceLead,
-      op.kind === "upgrade" ? Math.ceil(op.body.work * 0.75) : 0
+      op.kind === "upgrade" ? Math.ceil(op.body.work * 0.75) : 0,
+      op.kind === "mine" ? op.body.carry : 0
     );
     if (isHaulLike(op) && !isCtrlHaul(op) && op.inputs.fromNodeId !== op.inputs.toNodeId) {
       const rate = Math.min(op.prediction.outputEt, have * op.prediction.perBodyOutputEt);
@@ -1171,7 +1180,7 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
       if (op.inputs.toNodeId === graph.spawnNode?.id) staffedSpawnInEt += rate;
       if (op.inputs.toNodeId === graph.controllerNode?.id) staffedDirectCtrlEt += rate;
     } else if (op.kind === "link") {
-      const liveM = countOpStaff(graph.creeps, `mine:${op.inputs.fromNodeId}`, 10);
+      const liveM = countOpStaff(graph.creeps, `mine:${op.inputs.fromNodeId}`, 10, 0, 1);
       if (liveM > 0) {
         staffedInEt += op.prediction.outputEt;
         if (op.inputs.toNodeId === graph.spawnNode?.id) staffedSpawnInEt += op.prediction.outputEt;

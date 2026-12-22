@@ -288,6 +288,14 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
         }
         if (src.energy > 0 && creep.harvest(src) === OK) {
           output = Math.min(workParts * HARVEST_POWER, src.energy);
+        } else if (src.energy === 0 && free > 0 && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+          const cont = sourceNode.stores?.find(
+            st =>
+              st.structureType === STRUCTURE_CONTAINER &&
+              st.store[RESOURCE_ENERGY] > 0 &&
+              range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) <= 1
+          );
+          if (cont) creep.withdraw(cont, RESOURCE_ENERGY);
         }
         return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
       }
