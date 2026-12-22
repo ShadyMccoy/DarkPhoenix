@@ -165,6 +165,25 @@ export const loop = (): void => {
         }
       }
 
+      // Labor-pool reuse (H14): borrow surviving builder-shaped creeps (CARRY >= 2, WORK >= 1)
+      // back from upgrade ops when a new construction site opens, instead of spawning fresh builders!
+      const understaffedBuild = plan.ops.find(
+        op => op.kind === "build" && graph.creeps.filter(cr => cr.memory.job === op.id).length < op.target
+      );
+      if (understaffedBuild) {
+        let have = graph.creeps.filter(cr => cr.memory.job === understaffedBuild.id).length;
+        for (const c of graph.creeps) {
+          if (have >= understaffedBuild.target) break;
+          if (c.spawning || !c.memory.job?.startsWith("upgrade:")) continue;
+          if (c.getActiveBodyparts(WORK) >= 1 && c.getActiveBodyparts(CARRY) >= 2 && (c.ticksToLive ?? 0) > 60) {
+            c.memory.job = understaffedBuild.id;
+            c.memory.arrived = false;
+            c.memory.d = c.store.getFreeCapacity(RESOURCE_ENERGY) === 0;
+            have++;
+          }
+        }
+      }
+
       // --- Execute every op directly from its node inputs ---
       for (const c of graph.creeps) {
         if (c.spawning || !c.memory.job) continue;
