@@ -455,6 +455,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const occupiedPositions = new Set<number>();
   for (const s of allStructures) occupiedPositions.add(s.pos.x * 50 + s.pos.y);
 
+  const damagedRoads: StructureRoad[] = [];
+  for (const s of allStructures) {
+    if (s.structureType === STRUCTURE_ROAD && s.hits < s.hitsMax * 0.5) {
+      damagedRoads.push(s as StructureRoad);
+    }
+  }
+  damagedRoads.sort((a, b) => a.hits / a.hitsMax - b.hits / b.hitsMax);
+
   return {
     tick: Game.time,
     roomName: room.name,
@@ -473,6 +481,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     sitesById,
     extensionCount,
     containerPositions,
-    occupiedPositions
+    occupiedPositions,
+    roadPositions,
+    damagedRoads
   };
 }

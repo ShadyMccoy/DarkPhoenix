@@ -830,6 +830,74 @@ export function runBuilding(supplyNode: WorldNode, site: ConstructionSite, creep
 }
 
 // =========================================================================
+// 6b. repair — maintains standing roads before they decay away!
+// =========================================================================
+export function scoreRepair(body: BodyShape, supplyDist: number, arrivalTtl: number, maxEnergyEt: number): OpScore {
+  if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) {
+    return {
+      ok: false,
+      outputEt: 0,
+      cpEt: 0,
+      consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 0 },
+      value: 0,
+      note: "no ttl or WORK/CARRY"
+    };
+  }
+  const cap = body.carry * 50;
+  // REPAIR_POWER = 100 hits/tick, REPAIR_COST = 0.01 energy/hit => 1 energy/tick/WORK.
+  const burnTicks = cap / Math.max(1, body.work);
+  const loadedTicksPerTile = body.move > 0 ? Math.max(1, Math.ceil((body.work + body.carry) / body.move)) : 99;
+  const emptyTicksPerTile = body.move > 0 ? Math.max(1, Math.ceil(body.work / body.move)) : 99;
+  const cycle = burnTicks + Math.max(supplyDist, 0) * (loadedTicksPerTile + emptyTicksPerTile) + 1;
+  const sustained = (cap / cycle) * (arrivalTtl / CREEP_LIFE);
+  const rate = Math.min(sustained, maxEnergyEt);
+  const parts = partCount(body);
+  const cost = body.work * 100 + body.carry * 50 + body.move * 50;
+  const bodyEnergyEt = cost / arrivalTtl;
+  return {
+    ok: rate > 0,
+    outputEt: rate,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt: rate + bodyEnergyEt, spawnPartsEt: parts / arrivalTtl, cpuPerTick: INTENT_CPU + 0.05 },
+    value: rate - bodyEnergyEt,
+    note: `repair ${body.work}W${body.carry}C @ d=${supplyDist} => ${rate.toFixed(1)} e/t`
+  };
+}
+
+export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: Creep): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+
+  if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
+  if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
+
+  if (!creep.memory.d) {
+    const found = takeEnergyAt(creep, supplyNode, 50);
+    if (!found) {
+      if (creep.store[RESOURCE_ENERGY] > 0) creep.memory.d = true;
+      else moveToward(creep, supplyNode, 2);
+    }
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  if (range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) > 3) {
+    creep.moveTo(target, { reusePath: 8 });
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+  if (!creep.memory.arrived) {
+    creep.memory.arrived = true;
+    deliveredTtl = creep.ticksToLive ?? 0;
+  }
+  const energyBefore = creep.store[RESOURCE_ENERGY];
+  if (creep.repair(target) === OK) {
+    output = Math.min(energyBefore, creep.getActiveBodyparts(WORK));
+  }
+  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+}
+
+// =========================================================================
 // 7. link — teleports energy between two standing links (0.97x output!)
 // =========================================================================
 export function scoreLink(flowEt: number, linkRange: number): OpScore {

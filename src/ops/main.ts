@@ -16,6 +16,7 @@ import {
   runCreepSpawning,
   runHauling,
   runLink,
+  runRepair,
   runReserve,
   runSourceMining,
   runUpgrading,
@@ -143,7 +144,7 @@ export const loop = (): void => {
               const have = graph.creeps.filter(cr => cr.memory.job === op.id).length;
               if (have >= op.target) return false;
               if (op.kind === "reserve") return hasClaim;
-              if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build") return hasWork && hasCarry;
+              if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair") return hasWork && hasCarry;
               if (op.kind === "haul" || op.kind === "roadHaul") return hasCarry;
               if (op.kind === "mine") return hasWork;
               return true;
@@ -198,6 +199,9 @@ export const loop = (): void => {
           const fromNode = graph.nodes[op.inputs.fromNodeId];
           const site = graph.sitesById[op.inputs.siteId];
           if (fromNode && site) res = runBuilding(fromNode, site, c);
+        } else if (op.kind === "repair" && op.inputs.fromNodeId && graph.damagedRoads.length > 0) {
+          const fromNode = graph.nodes[op.inputs.fromNodeId];
+          if (fromNode) res = runRepair(fromNode, graph.damagedRoads[0], c);
         } else if (op.kind === "reserve" && op.inputs.controllerNodeId) {
           const ctrlNode = graph.nodes[op.inputs.controllerNodeId];
           if (ctrlNode) res = runReserve(ctrlNode, c);

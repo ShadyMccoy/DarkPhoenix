@@ -88,9 +88,11 @@ export interface NodeGraph {
   extensionCount: number;
   containerPositions: Set<number>;
   occupiedPositions: Set<number>;
+  roadPositions: Set<number>;
+  damagedRoads: StructureRoad[];
 }
 
-export type OpKind = "spawn" | "mine" | "haul" | "roadHaul" | "upgrade" | "work" | "build" | "link" | "reserve";
+export type OpKind = "spawn" | "mine" | "haul" | "roadHaul" | "upgrade" | "work" | "build" | "repair" | "link" | "reserve";
 
 export interface OpResources {
   energyEt: number;

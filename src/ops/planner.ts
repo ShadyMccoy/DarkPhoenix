@@ -13,7 +13,7 @@
  */
 import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
 import { BodyShape, builderBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
-import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, scoreMine, scoreReserve, scoreRoadHaul, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
+import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, scoreMine, scoreRepair, scoreReserve, scoreRoadHaul, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
 import { computeRoomPlacement } from "./placement";
 import { NodeGraph, OpInstance, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
 
@@ -843,6 +843,47 @@ export function planRoom(graph: NodeGraph): OpPlan {
           placeSite = spot;
         }
       }
+      // 4. Road paving on active haul corridors to unlock roadHaul (2C:1M):
+      //    swamp tiles FIRST (3x energy win, 5x speedup), then plain tiles (-25% spawn parts!).
+      if (!placeSite && budget >= 550) {
+        const terrain = Game.map.getRoomTerrain(graph.roomName);
+        const haulCorridors = ops
+          .filter(
+            o =>
+              o.kind === "haul" &&
+              o.inputs.fromNodeId &&
+              o.inputs.toNodeId &&
+              o.inputs.fromNodeId !== o.inputs.toNodeId
+          )
+          .sort((a, b) => b.prediction.outputEt - a.prediction.outputEt);
+        let bestPlain: PlaceSiteOrder | undefined;
+        for (const h of haulCorridors) {
+          const fromN = graph.nodes[h.inputs.fromNodeId!];
+          const toN = graph.nodes[h.inputs.toNodeId!];
+          if (!fromN || !toN || fromN.room !== graph.roomName || toN.room !== graph.roomName) continue;
+          let cx = fromN.x;
+          let cy = fromN.y;
+          const maxSteps = Math.max(Math.abs(toN.x - fromN.x), Math.abs(toN.y - fromN.y));
+          for (let step = 1; step < maxSteps; step++) {
+            cx += Math.sign(toN.x - cx);
+            cy += Math.sign(toN.y - cy);
+            if (Math.max(Math.abs(cx - toN.x), Math.abs(cy - toN.y)) <= 1) break;
+            const posKey = cx * 50 + cy;
+            if (graph.roadPositions.has(posKey) || graph.occupiedPositions.has(posKey)) continue;
+            const t = terrain.get(cx, cy);
+            if (t === TERRAIN_MASK_WALL) continue;
+            if (t === TERRAIN_MASK_SWAMP) {
+              placeSite = { structureType: STRUCTURE_ROAD, x: cx, y: cy, forNodeId: fromN.id, score: 50 + h.prediction.outputEt };
+              break;
+            }
+            if (!bestPlain) {
+              bestPlain = { structureType: STRUCTURE_ROAD, x: cx, y: cy, forNodeId: fromN.id, score: 10 + h.prediction.outputEt };
+            }
+          }
+          if (placeSite) break;
+        }
+        if (!placeSite && bestPlain) placeSite = bestPlain;
+      }
     }
 
     if (activeSite) {
@@ -920,6 +961,43 @@ export function planRoom(graph: NodeGraph): OpPlan {
       }
     } else if (placeSite) {
       chains.push(`site: ${placeSite.structureType}@(${placeSite.x},${placeSite.y}) score=${placeSite.score.toFixed(1)}`);
+    }
+  }
+
+  // --- Lightweight road repair op (only when damaged roads exist!) ---
+  if (hasStaffedSource && residualEnergyEt > 0.5 && graph.damagedRoads.length > 0) {
+    const worst = graph.damagedRoads[0];
+    const urgent = worst.hits < worst.hitsMax * 0.3;
+    const hasActiveBuild = ops.some(o => o.kind === "build");
+    if (!hasActiveBuild || urgent) {
+      const rBody: BodyShape = budget >= 500 ? { work: 2, carry: 2, move: 4 } : { work: 1, carry: 2, move: 2 };
+      const rDist = Math.max(1, Math.max(Math.abs(worst.pos.x - spawnNode.x), Math.abs(worst.pos.y - spawnNode.y)));
+      const rSpawn = scoreSpawn(rBody, rDist);
+      const rScore = scoreRepair(rBody, rDist, rSpawn.arrivalTtl ?? 0, residualEnergyEt);
+      const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
+      if (rScore.ok && rScore.consumes.spawnPartsEt <= maxPhysSpawn) {
+        ops.push({
+          id: `repair:${graph.roomName}`,
+          kind: "repair",
+          room: graph.roomName,
+          inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id },
+          body: rBody,
+          target: 1,
+          priority: urgent ? 230 : 120,
+          replaceLead: (rSpawn.deliveryTicks ?? 0) + 10,
+          prediction: {
+            outputEt: rScore.outputEt,
+            cpEt: 0,
+            cpuPerTick: rScore.consumes.cpuPerTick,
+            spawnPartsEt: rScore.consumes.spawnPartsEt,
+            arrivalTtl: rSpawn.arrivalTtl,
+            deliveryTicks: rSpawn.deliveryTicks,
+            perBodyOutputEt: rScore.outputEt
+          }
+        });
+        spawnUsed += rScore.consumes.spawnPartsEt;
+        chains.push(`repair: 1xR(${rBody.work}W${rBody.carry}C) ${graph.damagedRoads.length} roads (worst ${Math.round((worst.hits / worst.hitsMax) * 100)}%)`);
+      }
     }
   }
 
