@@ -965,6 +965,54 @@ class FastSim {
       errors: this.errors.length
     };
   }
+
+  /** Serialize the full simulation state to a JSON snapshot so any challenger bot
+   * can resume directly from this tick in milliseconds (no 15k-tick re-sim!). */
+  saveSnapshot(filePath) {
+    const abs = path.resolve(filePath);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    const terrainHex = {};
+    for (const [r, arr] of Object.entries(this.staticTerrainData)) {
+      terrainHex[r] = Buffer.from(arr).toString("base64");
+    }
+    const snap = {
+      version: 1,
+      gameTime: this.gameTime,
+      nextId: fastDriver.getNextId(),
+      user: this.user,
+      users: this.users,
+      rooms: this.rooms,
+      roomObjects: this.roomObjects,
+      roomInfo: this.roomInfo,
+      terrainBase64: terrainHex,
+      terrainStrings: this.terrainStrings,
+      memoryData: this.memoryData
+    };
+    fs.writeFileSync(abs, JSON.stringify(snap));
+    return abs;
+  }
+
+  /** Restore a saved snapshot into a fresh FastSim instance running `opts.botFile` / `opts.botCode`. */
+  static loadSnapshot(filePath, opts = {}) {
+    const raw = fs.readFileSync(path.resolve(filePath), "utf8");
+    const snap = JSON.parse(raw);
+    const sim = new FastSim(opts);
+    sim.gameTime = snap.gameTime;
+    sim.user = snap.user;
+    sim.users = snap.users;
+    sim.rooms = snap.rooms;
+    sim.roomObjects = snap.roomObjects;
+    sim.roomInfo = snap.roomInfo || {};
+    sim.terrainStrings = snap.terrainStrings;
+    sim.staticTerrainData = {};
+    for (const [r, b64] of Object.entries(snap.terrainBase64 || {})) {
+      sim.staticTerrainData[r] = new Uint8Array(Buffer.from(b64, "base64"));
+    }
+    sim.memoryData = JSON.parse(JSON.stringify(snap.memoryData || {}));
+    fastDriver.setTerrainMap(sim.staticTerrainData);
+    fastDriver.setNextId(snap.nextId || 1);
+    return sim;
+  }
 }
 
 module.exports = { FastSim, parseTerrain };

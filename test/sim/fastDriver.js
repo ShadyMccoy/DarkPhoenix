@@ -395,6 +395,10 @@ exports.removeRoomFromUser = (roomId, user, bulkUsers) => {
 };
 exports.sendNotification = () => {};
 exports.makeId = makeId;
+exports.getNextId = () => nextId;
+exports.setNextId = n => {
+  nextId = Math.max(1, Number(n) || 1);
+};
 exports.resetIds = () => {
   nextId = 1;
 };
