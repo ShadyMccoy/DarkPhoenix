@@ -31,6 +31,34 @@ function edgeSteps(graph: NodeGraph, fromId: string, toId: string): number {
   return from?.edges[toId]?.steps ?? 20;
 }
 
+/** Find the exit tile for `dir` closest to `(fromX, fromY)` by Chebyshev range,
+ *  breaking ties by Euclidean distance squared so open borders project straight
+ *  across instead of picking the first corner tile (e.g. y=1). */
+function findClosestExitTile(
+  room: Room,
+  dir: ExitConstant,
+  fromX: number,
+  fromY: number
+): RoomPosition | null {
+  const exits = room.find(dir);
+  let best: RoomPosition | null = null;
+  let bestCheb = Infinity;
+  let bestEuclidSq = Infinity;
+  for (let i = 0; i < exits.length; i++) {
+    const e = exits[i];
+    const dx = e.x - fromX;
+    const dy = e.y - fromY;
+    const cheb = Math.max(Math.abs(dx), Math.abs(dy));
+    const d2 = dx * dx + dy * dy;
+    if (cheb < bestCheb || (cheb === bestCheb && d2 < bestEuclidSq)) {
+      bestCheb = cheb;
+      bestEuclidSq = d2;
+      best = e;
+    }
+  }
+  return best;
+}
+
 /** Count creeps assigned to `opId` that are NOT about to expire (one headcount!).
  * If `minWork` is given, undersized orphan/heartbeat creeps still help run the
  * op without permanently blocking the real body from spawning. */
@@ -609,7 +637,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
         if (!destN.link || (destN.id !== ctrlNode.id && destN.id !== spawnNode.id)) continue;
         const exitDir = homeRoom.findExitTo(fromN.room);
         if (exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS) continue;
-        const exitTile = new RoomPosition(destN.x, destN.y, graph.roomName).findClosestByRange(exitDir);
+        const exitTile = findClosestExitTile(homeRoom, exitDir, destN.x, destN.y);
         if (!exitTile) continue;
         const directCheb = Math.max(Math.abs(exitTile.x - destN.x), Math.abs(exitTile.y - destN.y));
         let bestRelay: typeof spawnNode | null = null;
@@ -980,7 +1008,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
                   exitTile =
                     dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
                       ? null
-                      : new RoomPosition(destN.x, destN.y, graph.roomName).findClosestByRange(dir);
+                      : findClosestExitTile(homeRoomObj, dir, destN.x, destN.y);
                   exitCache.set(fromN.room, exitTile);
                 }
                 if (!exitTile) continue;
