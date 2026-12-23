@@ -207,7 +207,11 @@ export const loop = (): void => {
             graph.sourceNodes.length > 0
           ) {
             const srcNode = graph.nodes[c.memory.job.slice(5)] ?? graph.sourceNodes[0];
-            res = runWork(srcNode, graph.spawnNode, graph.controllerNode, c);
+            const effectiveSpawn =
+              graph.rcl === 1 && graph.spawnNode.refills?.length
+                ? { ...graph.spawnNode, refills: undefined }
+                : graph.spawnNode;
+            res = runWork(srcNode, effectiveSpawn, graph.controllerNode, c);
             recordActual(roomName, c.memory.job, res);
           }
           continue;
@@ -248,7 +252,13 @@ export const loop = (): void => {
           const srcNode = graph.nodes[op.inputs.sourceNodeId];
           const spawnNode = graph.nodes[op.inputs.spawnNodeId];
           const ctrlNode = graph.nodes[op.inputs.controllerNodeId];
-          if (srcNode && spawnNode && ctrlNode) res = runWork(srcNode, spawnNode, ctrlNode, c);
+          if (srcNode && spawnNode && ctrlNode) {
+            const effectiveSpawn =
+              graph.rcl === 1 && spawnNode.refills?.length
+                ? { ...spawnNode, refills: undefined }
+                : spawnNode;
+            res = runWork(srcNode, effectiveSpawn, ctrlNode, c);
+          }
         }
 
         if (res) {

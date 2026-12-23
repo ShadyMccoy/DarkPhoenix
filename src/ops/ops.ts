@@ -735,6 +735,19 @@ export function runWork(
   if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
 
   if (!creep.memory.d) {
+    const piles = sourceNode.piles;
+    if (piles && piles.length > 0) {
+      const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+      const bigPile = piles.find(p => p.amount >= free);
+      if (bigPile) {
+        if (range(creep.pos.x, creep.pos.y, bigPile.pos.x, bigPile.pos.y) > 1) {
+          creep.moveTo(bigPile, { reusePath: 5 });
+        } else {
+          creep.pickup(bigPile);
+        }
+        return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+      }
+    }
     const src = sourceNode.source;
     if (src) {
       if (range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) > 1) {

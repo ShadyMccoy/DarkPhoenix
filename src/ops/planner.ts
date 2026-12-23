@@ -102,6 +102,60 @@ export function planRoom(graph: NodeGraph): OpPlan {
   const ops: OpInstance[] = [];
   const chains: string[] = [];
 
+  // At RCL1 (only 200 CP needed to reach RCL2 and unlock extensions), a fused
+  // direct source->controller workman sprint beats the 5-creep specialized chain
+  // by ~2x because spawn starts at 300e and regenerates +1 e/t for free while < 300e.
+  if (graph.rcl === 1 && graph.energyCapacityAvailable === 300) {
+    const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
+    const pool = homeSources.length > 0 ? homeSources : graph.sourceNodes;
+    const bestSrc = [...pool].sort((a, b) => {
+      const da = edgeDist(graph, spawnNode.id, a.id) + edgeDist(graph, a.id, ctrlNode.id);
+      const db = edgeDist(graph, spawnNode.id, b.id) + edgeDist(graph, b.id, ctrlNode.id);
+      return da - db;
+    })[0];
+    const srcCtrlDist = Math.max(1, edgeDist(graph, bestSrc.id, ctrlNode.id));
+    const walkSteps = edgeSteps(graph, spawnNode.id, bestSrc.id);
+    const liveOrSpawning = graph.creeps.filter(c => c.room.name === graph.roomName).length;
+    // Direct 50e round-trip ticks (edgeDist uses targetRange=3 at controller):
+    // WWCM = 38 + 5*d vs WCM = 75 + 3*d; factoring in 2nd WCM spawning at t=101
+    // from regen vs t=201 favors WCM beyond ~15 steps from upgrade range.
+    const useWWCM = liveOrSpawning === 0 && srcCtrlDist <= 15 && graph.energyAvailable >= 300;
+    const wBody: BodyShape = useWWCM ? { work: 2, carry: 1, move: 1 } : { work: 1, carry: 1, move: 1 };
+    const sp = scoreSpawn(wBody, walkSteps);
+    const wk = scoreWork(wBody, srcCtrlDist, sp.arrivalTtl ?? 0);
+    const target = 2;
+    ops.push({
+      id: `work:${bestSrc.id}`,
+      kind: "work",
+      room: graph.roomName,
+      inputs: { spawnNodeId: spawnNode.id, sourceNodeId: bestSrc.id, controllerNodeId: ctrlNode.id },
+      body: wBody,
+      target,
+      priority: 1000,
+      replaceLead: 0,
+      heartbeat: liveOrSpawning === 0,
+      prediction: {
+        outputEt: wk.outputEt * target,
+        cpEt: wk.cpEt * target,
+        cpuPerTick: wk.consumes.cpuPerTick,
+        spawnPartsEt: wk.consumes.spawnPartsEt * target,
+        arrivalTtl: sp.arrivalTtl,
+        deliveryTicks: sp.deliveryTicks,
+        perBodyOutputEt: wk.outputEt
+      }
+    });
+    return {
+      tick: graph.tick,
+      room: graph.roomName,
+      ops,
+      chains: [`rcl1-sprint: ${target}xWork(${wBody.work}W${wBody.carry}C${wBody.move}M d=${srcCtrlDist}) -> ctrl`],
+      expectedCpEt: wk.cpEt * target,
+      expectedMinedEt: wk.outputEt * target,
+      expectedSpawnLoad: wk.consumes.spawnPartsEt * target,
+      expectedCpuPerTick: wk.consumes.cpuPerTick * target
+    };
+  }
+
   // Check if any non-spawning energy-PRODUCING creep is alive (never count parked
   // upgraders or builders as energy inflow!).
   const hasLiveInflow = graph.creeps.some(c => {
@@ -355,9 +409,10 @@ export function planRoom(graph: NodeGraph): OpPlan {
       const mSpawn = scoreSpawn(mBody, walkSteps);
       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
       if (!mScore.ok || mScore.outputEt <= 0) continue;
-      const minersWanted = withLinkMiner
-        ? 1
-        : Math.min(src.spots, Math.ceil(sourceRate / mScore.outputEt));
+      const minersWanted =
+        withLinkMiner || graph.rcl === 1
+          ? 1
+          : Math.min(src.spots, Math.ceil(sourceRate / mScore.outputEt));
       const minedRate = Math.min(sourceRate, minersWanted * mScore.outputEt);
       const mSpawnTotal = minersWanted * mScore.consumes.spawnPartsEt;
       if (mSpawnTotal >= maxSpawnLeft) continue;
@@ -435,6 +490,9 @@ export function planRoom(graph: NodeGraph): OpPlan {
 
   // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
+    // At RCL1 (only 200 CP to unlock extensions), opening extra sources drains
+    // spawn energy needed for the 200 CP sprint to RCL2.
+    if (graph.rcl === 1 && sIdx > 0) break;
     const src = orderedSources[sIdx];
     const dist = Math.max(1, edgeDist(graph, src.id, spawnNode.id));
     const walkSteps = edgeSteps(graph, spawnNode.id, src.id);
@@ -831,7 +889,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
             Math.max(staffedSpawnDeliveredEt, bridgeHaulLeg.outputEt / bridgeHaulLeg.count) /
               Math.max(bridgeHaulLeg.outputEt / bridgeHaulLeg.count, 0.1)
           );
-          const chTarget = Math.max(1, Math.min(bridgeHaulLeg.count, maxChByStaffed));
+          const chTarget =
+            graph.rcl === 1 ? 1 : Math.max(1, Math.min(bridgeHaulLeg.count, maxChByStaffed));
           const chOut = Math.min(spawnResidualEt, chTarget * (bridgeHaulLeg.outputEt / bridgeHaulLeg.count));
           const chSpawn = chTarget * (bridgeHaulLeg.spawnPartsEt / bridgeHaulLeg.count);
           if (chSpawn <= maxPhysSpawn) {
@@ -872,7 +931,10 @@ export function planRoom(graph: NodeGraph): OpPlan {
       );
       const upMaxByEnergy = Math.max(1, Math.ceil(combinedCtrlEt / singleParked.cpEt));
       const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, singleParked.cpEt) / singleParked.cpEt));
-      const upTarget = Math.max(1, Math.min(upMaxByEnergy, upMaxByStaffed, Math.max(1, upMaxBySpawn)));
+      const upTarget =
+        graph.rcl === 1
+          ? 1
+          : Math.max(1, Math.min(upMaxByEnergy, upMaxByStaffed, Math.max(1, upMaxBySpawn)));
       const cpRate = Math.min(combinedCtrlEt, upTarget * singleParked.cpEt);
       const upSpawnLoad = upTarget * singleParked.consumes.spawnPartsEt;
 
@@ -905,7 +967,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
     } else if (singleDirect.ok && singleDirect.cpEt > 0) {
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
       const maxByStaffed = Math.ceil(Math.max(staffedSpawnDeliveredEt, singleDirect.cpEt) / singleDirect.cpEt);
-      const wanted = Math.max(1, Math.min(directWanted, maxByStaffed));
+      const wanted = graph.rcl === 1 ? 1 : Math.max(1, Math.min(directWanted, maxByStaffed));
       const cpRate = Math.min(cappedRes, wanted * singleDirect.cpEt);
       const uSpawnLoad = wanted * singleDirect.consumes.spawnPartsEt;
       if (uSpawnLoad <= maxPhysSpawn) {
@@ -944,7 +1006,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
   );
   const extCap = CONTROLLER_STRUCTURES.extension[graph.rcl] ?? 0;
 
-  if (hasStaffedSource && residualEnergyEt > 0.5) {
+  if (graph.rcl >= 2 && hasStaffedSource && residualEnergyEt > 0.5) {
     const placement = computeRoomPlacement(graph);
     let activeSite = graph.openSites[0] ?? null;
 
