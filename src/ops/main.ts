@@ -268,14 +268,24 @@ export const loop = (): void => {
       }
 
       // --- Execute bodiless structure ops (links) directly from node handles ---
-      for (const op of plan.ops) {
-        if (op.kind === "link" && op.inputs.fromNodeId && op.inputs.toNodeId) {
-          const fromNode = graph.nodes[op.inputs.fromNodeId];
-          const toNode = graph.nodes[op.inputs.toNodeId];
-          if (fromNode && toNode) {
-            const res = runLink(fromNode, toNode);
-            recordActual(roomName, op.id, res);
-          }
+      // Prioritize unbuffered source/relay links (fullest first) ahead of storage-backed
+      // spawn->ctrl links so incoming sources never overflow while waiting on ctrlLink space.
+      const linkOps = plan.ops
+        .filter(op => op.kind === "link" && op.inputs.fromNodeId && op.inputs.toNodeId)
+        .sort((a, b) => {
+          const aIsSpawn = a.inputs.fromNodeId === graph.spawnNode?.id ? 1 : 0;
+          const bIsSpawn = b.inputs.fromNodeId === graph.spawnNode?.id ? 1 : 0;
+          if (aIsSpawn !== bIsSpawn) return aIsSpawn - bIsSpawn;
+          const aHave = graph.nodes[a.inputs.fromNodeId!]?.link?.store[RESOURCE_ENERGY] ?? 0;
+          const bHave = graph.nodes[b.inputs.fromNodeId!]?.link?.store[RESOURCE_ENERGY] ?? 0;
+          return bHave - aHave;
+        });
+      for (const op of linkOps) {
+        const fromNode = graph.nodes[op.inputs.fromNodeId!];
+        const toNode = graph.nodes[op.inputs.toNodeId!];
+        if (fromNode && toNode) {
+          const res = runLink(fromNode, toNode);
+          recordActual(roomName, op.id, res);
         }
       }
 

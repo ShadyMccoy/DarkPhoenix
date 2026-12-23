@@ -289,13 +289,20 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
         if (src.energy > 0 && creep.harvest(src) === OK) {
           output = Math.min(workParts * HARVEST_POWER, src.energy);
         } else if (src.energy === 0 && free > 0 && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-          const cont = sourceNode.stores?.find(
-            st =>
-              st.structureType === STRUCTURE_CONTAINER &&
-              st.store[RESOURCE_ENERGY] > 0 &&
-              range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) <= 1
+          const pile = sourceNode.piles?.find(
+            p => p.amount > 0 && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1
           );
-          if (cont) creep.withdraw(cont, RESOURCE_ENERGY);
+          if (pile) {
+            creep.pickup(pile);
+          } else {
+            const cont = sourceNode.stores?.find(
+              st =>
+                st.structureType === STRUCTURE_CONTAINER &&
+                st.store[RESOURCE_ENERGY] > 0 &&
+                range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) <= 1
+            );
+            if (cont) creep.withdraw(cont, RESOURCE_ENERGY);
+          }
         }
         return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
       }
@@ -524,23 +531,25 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   // Heartbeat rule: at the spawn/hub node, ALWAYS refill spawn/extensions first.
   const refills = toNode.refills;
   if (refills && refills.length > 0) {
-    let best = refills[0];
-    let bestD = range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y);
-    for (let i = 1; i < refills.length; i++) {
-      const d = range(creep.pos.x, creep.pos.y, refills[i].pos.x, refills[i].pos.y);
-      if (d < bestD) {
-        best = refills[i];
-        bestD = d;
+    let adj: StructureSpawn | StructureExtension | undefined;
+    for (let i = 0; i < refills.length; i++) {
+      if (range(creep.pos.x, creep.pos.y, refills[i].pos.x, refills[i].pos.y) <= 1) {
+        adj = refills[i];
+        break;
       }
     }
-    if (bestD > 1) {
-      creep.moveTo(best, { reusePath: 8 });
-    } else {
-      const free = best.store.getFreeCapacity(RESOURCE_ENERGY);
-      const rc = creep.transfer(best, RESOURCE_ENERGY);
+    if (adj) {
+      const free = adj.store.getFreeCapacity(RESOURCE_ENERGY);
+      const rc = creep.transfer(adj, RESOURCE_ENERGY);
       if (rc === OK) output = Math.min(carried, free);
+      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
     }
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    const reachable = creep.pos.findClosestByPath(refills);
+    if (reachable) {
+      creep.moveTo(reachable, { reusePath: 4 });
+      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    }
+    // All refills unreachable right now: fall through to stores/storage instead of deadlocking!
   }
 
   // Deposit directly into a relay link node (converging remote haulers!).
