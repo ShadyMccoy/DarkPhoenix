@@ -262,7 +262,7 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
   let output = 0;
   let deliveredTtl: number | undefined;
   const src = sourceNode.source;
-  if (!src) {
+  if (!src || creep.room.name !== sourceNode.room) {
     moveToward(creep, sourceNode, 1);
     return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
   }
