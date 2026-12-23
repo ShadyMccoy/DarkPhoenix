@@ -777,7 +777,9 @@ export function runWork(
         bestD = d;
       }
     }
-    if (bestD > 1) {
+    if (creep.room.name !== spawnNode.room) {
+      moveToward(creep, spawnNode, 1);
+    } else if (bestD > 1) {
       creep.moveTo(best, { reusePath: 10 });
     } else {
       creep.transfer(best, RESOURCE_ENERGY);

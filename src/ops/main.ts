@@ -144,7 +144,22 @@ export const loop = (): void => {
           const hasClaim = c.getActiveBodyparts(CLAIM) > 0;
           if (hasClaim && !hasWork && !hasCarry) continue;
           if (hasWork && hasCarry && !hasLiveHaul && graph.sourceNodes.length > 0) {
-            c.memory.job = `work:${graph.sourceNodes[0].id}`;
+            const existingSrc =
+              c.memory.job?.startsWith("work:") ? graph.nodes[c.memory.job.slice(5)] : undefined;
+            if (existingSrc && existingSrc.kind === "source" && existingSrc.room === graph.roomName) {
+              continue;
+            }
+            const homeSrcs = graph.sourceNodes.filter(s => s.room === graph.roomName);
+            const pool = homeSrcs.length > 0 ? homeSrcs : graph.sourceNodes;
+            const spawnPos = graph.spawnNode;
+            const pick = spawnPos
+              ? [...pool].sort(
+                  (a, b) =>
+                    (a.edges[spawnPos.id]?.dist ?? Infinity) - (b.edges[spawnPos.id]?.dist ?? Infinity)
+                )[0]
+              : pool[0];
+            c.memory.job = `work:${pick.id}`;
+            c.memory.arrived = false;
             continue;
           }
           const candidates = plan.ops
