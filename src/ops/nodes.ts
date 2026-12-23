@@ -566,6 +566,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
   for (const c of containers) containerPositions.add(c.pos.x * 50 + c.pos.y);
   const occupiedPositions = new Set<number>();
   for (const s of allStructures) occupiedPositions.add(s.pos.x * 50 + s.pos.y);
+  // Sources are not in FIND_STRUCTURES; mark them occupied so placement never targets a source tile.
+  for (const s of sourceNodes) {
+    if (s.room === room.name) occupiedPositions.add(s.x * 50 + s.y);
+  }
 
   const damagedRoads: StructureRoad[] = [];
   for (const s of allStructures) {

@@ -319,6 +319,7 @@ export function computeBestRelaySpot(
   const blocked = graph.occupiedPositions;
   const spawn = graph.spawnNode;
   const ctrl = graph.controllerNode;
+  const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
 
   // Group legs by destination so we can check cooldown capacity per destination link.
   const destIds = Array.from(new Set(legs.map(l => l.destId)));
@@ -329,9 +330,10 @@ export function computeBestRelaySpot(
       const key = x * 50 + y;
       if (blocked.has(key)) continue;
       if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-      // Avoid crowding spawn or controller ring.
+      // Avoid crowding spawn or controller ring, and never sit on a source tile.
       if (spawn && cheb(x, y, spawn.x, spawn.y) <= 2) continue;
       if (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 2) continue;
+      if (homeSources.some(s => s.x === x && s.y === y)) continue;
       const swampPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.05 : 0;
 
       for (const destId of destIds) {
