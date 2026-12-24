@@ -44,6 +44,8 @@ const FILLER_MIN_EXTENSIONS = 5;
 /** Typical walk from the bank out to the extensions being filled. */
 const FILLER_TRIP = 6;
 
+const isHome = (graph: NodeGraph, room: string): boolean => graph.ownedRooms.includes(room);
+
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
   return from?.edges[toId]?.dist ?? 20;
@@ -167,7 +169,7 @@ function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
     const job = c.memory.job ?? "";
     if (c.spawning || !job.startsWith("work:") || ops.some(o => o.id === job)) continue;
     const source = graph.nodes[job.slice(5)];
-    if (source?.kind !== "source" || source.room !== graph.roomName) continue;
+    if (source?.kind !== "source" || !isHome(graph, source.room)) continue;
     bySource.set(source.id, [...(bySource.get(source.id) ?? []), c]);
   }
   const carried: Op[] = [];
@@ -203,7 +205,7 @@ export function feedsSpawn(graph: NodeGraph, ops: Op[]): boolean {
   const working = graph.creeps.some(
     c =>
       !c.spawning &&
-      c.room.name === graph.roomName &&
+      isHome(graph, c.room.name) &&
       (c.memory.job ?? "").startsWith("work:") &&
       c.getActiveBodyparts(WORK) > 0
   );
@@ -247,8 +249,8 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     if (hasClaim && !hasWork && !hasCarry) continue;
     if (hasWork && hasCarry && !fed && graph.sourceNodes.length > 0) {
       const existing = c.memory.job?.startsWith("work:") ? graph.nodes[c.memory.job.slice(5)] : undefined;
-      if (existing?.kind === "source" && existing.room === graph.roomName) continue;
-      const home = graph.sourceNodes.filter(s => s.room === graph.roomName);
+      if (existing?.kind === "source" && isHome(graph, existing.room)) continue;
+      const home = graph.sourceNodes.filter(s => isHome(graph, s.room));
       const pool = home.length > 0 ? home : graph.sourceNodes;
       const hub = graph.spawnNode;
       const pick = hub
@@ -333,7 +335,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // direct source->controller workman sprint beats the 5-creep specialized chain
   // by ~2x because spawn starts at 300e and regenerates +1 e/t for free while < 300e.
   if (graph.rcl === 1 && graph.energyCapacityAvailable === 300) {
-    const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
+    const homeSources = graph.sourceNodes.filter(s => isHome(graph, s.room));
     const pool = homeSources.length > 0 ? homeSources : graph.sourceNodes;
     const bestSrc = [...pool].sort((a, b) => {
       const da = edgeDist(graph, spawnNode.id, a.id) + edgeDist(graph, a.id, ctrlNode.id);
@@ -342,7 +344,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     })[0];
     const srcCtrlDist = Math.max(1, edgeDist(graph, bestSrc.id, ctrlNode.id));
     const walkSteps = walkTo(graph, bestSrc.id);
-    const liveOrSpawning = graph.creeps.filter(c => c.room.name === graph.roomName).length;
+    const liveOrSpawning = graph.creeps.filter(c => isHome(graph, c.room.name)).length;
     // Direct 50e round-trip ticks (edgeDist uses targetRange=3 at controller):
     // WWCM = 38 + 5*d vs WCM = 75 + 3*d; factoring in 2nd WCM spawning at t=101
     // from regen vs t=201 favors WCM beyond ~15 steps from upgrade range.
@@ -820,7 +822,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       ops.push(miners, mine);
       const mined = flowOf(mine.score, "energy");
 
-      const srcTag = src.room === graph.roomName ? `src${sIdx}` : `src${sIdx}@${src.room}`;
+      const srcTag = isHome(graph, src.room) ? `src${sIdx}` : `src${sIdx}@${src.room}`;
       if (chain.leg.kind === "link") {
         ops.push(
           makeOp(
@@ -921,7 +923,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         if (!isHaulLike(op)) continue;
         const fromN = graph.nodes[op.inputs.supply.at];
         const destN = graph.nodes[op.inputs.toNodeId];
-        if (!fromN || !destN || fromN.room === graph.roomName || destN.room !== graph.roomName) continue;
+        if (!fromN || !destN || isHome(graph, fromN.room) || !isHome(graph, destN.room)) continue;
         if (!destN.link || (destN.id !== ctrlNode.id && destN.id !== spawnNode.id)) continue;
         const exitDir = homeRoom.findExitTo(fromN.room);
         if (exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS) continue;
@@ -1277,7 +1279,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     if (site) {
       // A remote site is built from the source beside it, not hauled out to from home.
-      const beside = site.room === graph.roomName ? undefined : graph.nodes[site.forNodeId];
+      const beside = isHome(graph, site.room) ? undefined : graph.nodes[site.forNodeId];
       const distToSpawn = Math.max(1, Math.max(Math.abs(site.x - spawnNode.x), Math.abs(site.y - spawnNode.y)));
       const distToCtrl = Math.max(1, Math.max(Math.abs(site.x - ctrlNode.x), Math.abs(site.y - ctrlNode.y)));
       const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);

@@ -77,6 +77,8 @@ export interface WorldNode {
 export interface NodeGraph {
   tick: number;
   roomName: string;
+  /** Every room this account owns and can see. Spike: the home test is membership here. */
+  ownedRooms: string[];
   rcl: number;
   rclProgress: number;
   rclProgressTotal: number;

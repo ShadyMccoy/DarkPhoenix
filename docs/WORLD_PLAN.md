@@ -127,6 +127,21 @@ single-room result identical until the step that changes it.
 - Tuning from variance (owner ruling 2026-12-24: the bot does not tune itself).
 - Pushing to any remote (CLAUDE.md: no `push-*` from this branch).
 
+## Spike result (step 2, mechanics only)
+
+Uncommitted on `claude/nifty-johnson-k2yw6h`:
+
+- `NodeGraph` gains `ownedRooms`. `buildNodeGraph` fills it from owned rooms in view.
+- Nine "is this node in a home room?" checks in `planner.ts` now call `isHome(graph, room)`.
+  Op tags (`room: graph.roomName`) are unchanged.
+- With one owned room the behaviour is identical:
+  - Unit suite: 147 passing, 1 failing. The failure, `ops build: a standing site gains at least half the progress...`, was already there before the spike.
+  - Scenario sweeps (`generic`, `traffic`, 514 files): pass.
+- What this does not show: any two-owned-room behaviour. No test has two owned rooms, and `planRoom` is not called directly by any unit test. The planner is covered through the scenario sweeps only.
+- Still per-room, found by the spike:
+  - `homeRoom = Game.rooms[graph.roomName]` (the relay exit lookup) needs the room that owns the op, not the graph's room.
+  - About 20 op tags use `graph.roomName`. They become the op's own room in step 3.
+
 ## Open questions
 
 1. Does the mockup run two owned bots at once? (Step 0 answers it.)

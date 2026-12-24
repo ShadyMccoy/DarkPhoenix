@@ -635,6 +635,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
   return {
     tick: Game.time,
     roomName: room.name,
+    ownedRooms: Object.values(Game.rooms)
+      .filter(r => r.controller?.my)
+      .map(r => r.name),
     rcl: controller?.level ?? 0,
     rclProgress: controller?.progress ?? 0,
     rclProgressTotal: controller?.progressTotal ?? 0,
