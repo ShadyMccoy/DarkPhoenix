@@ -796,7 +796,7 @@ class FastSim {
         if (obj.type === "creep") {
           if (audit) {
             const eBefore = obj.store ? obj.store.energy || 0 : 0;
-            creepIntents(obj, objIntents, scope);
+            this._creepIntents(obj, objIntents, scope);
             if (objIntents.build) {
               // Site completion removes the site object from roomObjects; delta tracked below.
             }
@@ -807,7 +807,7 @@ class FastSim {
               }
             }
           } else {
-            creepIntents(obj, objIntents, scope);
+            this._creepIntents(obj, objIntents, scope);
           }
         } else if (obj.type === "spawn") {
           if (audit && objIntents.createCreep) {
@@ -1034,6 +1034,32 @@ class FastSim {
       }
     }
     return s;
+  }
+
+  /** The engine reads each intent as it reaches it, so a store change between
+   * two reads belongs to the action read first. */
+  _creepIntents(obj, objIntents, scope) {
+    if (!this.onCreepAction) return creepIntents(obj, objIntents, scope);
+    const stored = () => (obj.store ? obj.store.energy || 0 : 0);
+    let before = stored();
+    let action = null;
+    const settle = () => {
+      const now = stored();
+      if (action && now !== before) this.onCreepAction(obj, action, now - before);
+      before = now;
+    };
+    creepIntents(
+      obj,
+      new Proxy(objIntents, {
+        get(target, name) {
+          settle();
+          if (target[name]) action = name;
+          return target[name];
+        }
+      }),
+      scope
+    );
+    settle();
   }
 
   _classifyJob(job) {
