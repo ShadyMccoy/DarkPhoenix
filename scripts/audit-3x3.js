@@ -106,7 +106,7 @@ const report = [
     const per = key => ((w.energy[key] || 0) / w.ticks).toFixed(1);
     return `| ${w.tick} | ${w.rcl} | ${w.cpPerTick.toFixed(1)} | ${w.creeps} | ${w.extensions} | ${per("harvested")} | ${per("spawnedTotal")} | ${per("built")} | ${per("pileDecay")} |`;
   }),
-  ""
+  "",
   ...varianceTables(logged)
 ].join("\n");
 
