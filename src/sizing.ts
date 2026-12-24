@@ -135,10 +135,10 @@ export function hubServiceBody(): BodyShape {
  * 200; WORK capped at 15, the RCL8 throttle, so no body ever exceeds what
  * any controller can drink.
  */
-export function upgraderBody(budget: number): BodyShape | null {
+export function upgraderBody(budget: number, maxWork = 15): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
   if (budget < overhead + PART_COST.work) return null;
-  const work = Math.min(15, Math.floor((budget - overhead) / PART_COST.work));
+  const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
   return { work, carry: 1, move: 1 };
 }
 

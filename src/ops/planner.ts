@@ -13,7 +13,7 @@
  */
 import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
 import { BodyShape, builderBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
-import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, scoreMine, scoreRepair, scoreReserve, scoreRoadHaul, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
+import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, planUpgraders, scoreMine, scoreRepair, scoreReserve, scoreRoadHaul, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
 import { computeBestRelaySpot, computeRoomPlacement, RelayCandidateLeg } from "./placement";
 import { NodeGraph, OpInstance, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
 
@@ -844,16 +844,17 @@ export function planRoom(graph: NodeGraph): OpPlan {
 
     // Compare against direct-walk upgraders ONLY when nothing is delivered directly to ctrl.
     let directNet = -Infinity;
-    let directWanted = 0;
+    let direct: ReturnType<typeof planUpgraders> = null;
     let directCp = 0;
     if (directCtrlEt <= 0.5 && singleDirect.ok && singleDirect.cpEt > 0) {
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
       const directMaxBySpawn = Math.floor(spareSpawn / Math.max(singleDirect.consumes.spawnPartsEt, 0.001));
-      const directMaxByEnergy = Math.ceil(cappedRes / singleDirect.cpEt);
-      directWanted = Math.max(1, Math.min(directMaxByEnergy, Math.max(1, directMaxBySpawn)));
-      directCp = Math.min(cappedRes, directWanted * singleDirect.cpEt);
-      const directCostEt = directWanted * (singleDirect.consumes.energyEt - singleDirect.cpEt);
-      directNet = directCp - directCostEt;
+      const best = planUpgraders(cappedRes, budget, ctrlDist, uSpawnDirect.arrivalTtl ?? 0, Math.max(1, directMaxBySpawn));
+      if (best) {
+        direct = best;
+        directCp = Math.min(cappedRes, best.count * best.each.cpEt);
+        directNet = directCp - best.count * (best.each.consumes.energyEt - best.each.cpEt);
+      }
     }
 
     const useBridge = bridgeHaulLeg !== null && (directCtrlEt > 0.5 || bridgeNet > directNet);
@@ -929,14 +930,13 @@ export function planRoom(graph: NodeGraph): OpPlan {
       const upMaxBySpawn = Math.floor(
         Math.max(0, spareSpawn - usedByBridgeSpawn) / Math.max(singleParked.consumes.spawnPartsEt, 0.001)
       );
-      const upMaxByEnergy = Math.max(1, Math.ceil(combinedCtrlEt / singleParked.cpEt));
-      const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, singleParked.cpEt) / singleParked.cpEt));
-      const upTarget =
-        graph.rcl === 1
-          ? 1
-          : Math.max(1, Math.min(upMaxByEnergy, upMaxByStaffed, Math.max(1, upMaxBySpawn)));
-      const cpRate = Math.min(combinedCtrlEt, upTarget * singleParked.cpEt);
-      const upSpawnLoad = upTarget * singleParked.consumes.spawnPartsEt;
+      const best = planUpgraders(combinedCtrlEt, budget, 0, uSpawnDirect.arrivalTtl ?? 0, Math.max(1, upMaxBySpawn));
+      const fitBody = best?.body ?? uBody;
+      const fit = best?.each ?? singleParked;
+      const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, fit.cpEt) / fit.cpEt));
+      const upTarget = graph.rcl === 1 ? 1 : Math.min(best?.count ?? 1, upMaxByStaffed);
+      const cpRate = Math.min(combinedCtrlEt, upTarget * fit.cpEt);
+      const upSpawnLoad = upTarget * fit.consumes.spawnPartsEt;
 
       if (upSpawnLoad <= Math.max(0, maxPhysSpawn - usedByBridgeSpawn)) {
         ops.push({
@@ -944,55 +944,56 @@ export function planRoom(graph: NodeGraph): OpPlan {
           kind: "upgrade",
           room: graph.roomName,
           inputs: { spawnNodeId: spawnNode.id, fromNodeId: ctrlNode.id, controllerNodeId: ctrlNode.id },
-          body: uBody,
+          body: fitBody,
           target: upTarget,
           priority: 100,
           replaceLead: (uSpawnDirect.deliveryTicks ?? 0) + 10,
           prediction: {
             outputEt: cpRate,
             cpEt: cpRate,
-            cpuPerTick: singleParked.consumes.cpuPerTick,
+            cpuPerTick: fit.consumes.cpuPerTick,
             spawnPartsEt: upSpawnLoad,
             arrivalTtl: uSpawnDirect.arrivalTtl,
             deliveryTicks: uSpawnDirect.deliveryTicks,
-            perBodyOutputEt: singleParked.cpEt
+            perBodyOutputEt: fit.cpEt
           }
         });
         spawnUsed += upSpawnLoad;
         expectedCpEt = cpRate;
         chains.push(
-          `sink(parked): ${upTarget}xU(${uBody.work}W${uBody.carry}C @ ctrl) => ${cpRate.toFixed(1)} cp/t`
+          `sink(parked): ${upTarget}xU(${fitBody.work}W${fitBody.carry}C @ ctrl) => ${cpRate.toFixed(1)} cp/t`
         );
       }
-    } else if (singleDirect.ok && singleDirect.cpEt > 0) {
+    } else if (direct) {
+      const { body: dBody, each } = direct;
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
-      const maxByStaffed = Math.ceil(Math.max(staffedSpawnDeliveredEt, singleDirect.cpEt) / singleDirect.cpEt);
-      const wanted = graph.rcl === 1 ? 1 : Math.max(1, Math.min(directWanted, maxByStaffed));
-      const cpRate = Math.min(cappedRes, wanted * singleDirect.cpEt);
-      const uSpawnLoad = wanted * singleDirect.consumes.spawnPartsEt;
+      const maxByStaffed = Math.ceil(Math.max(staffedSpawnDeliveredEt, each.cpEt) / each.cpEt);
+      const wanted = graph.rcl === 1 ? 1 : Math.max(1, Math.min(direct.count, maxByStaffed));
+      const cpRate = Math.min(cappedRes, wanted * each.cpEt);
+      const uSpawnLoad = wanted * each.consumes.spawnPartsEt;
       if (uSpawnLoad <= maxPhysSpawn) {
         ops.push({
           id: `upgrade:${ctrlNode.id}`,
           kind: "upgrade",
           room: graph.roomName,
           inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id, controllerNodeId: ctrlNode.id },
-          body: uBody,
+          body: dBody,
           target: wanted,
           priority: 100,
           replaceLead: (uSpawnDirect.deliveryTicks ?? 0) + 10,
           prediction: {
             outputEt: cpRate,
             cpEt: cpRate,
-            cpuPerTick: singleDirect.consumes.cpuPerTick,
+            cpuPerTick: each.consumes.cpuPerTick,
             spawnPartsEt: uSpawnLoad,
             arrivalTtl: uSpawnDirect.arrivalTtl,
             deliveryTicks: uSpawnDirect.deliveryTicks,
-            perBodyOutputEt: singleDirect.cpEt
+            perBodyOutputEt: each.cpEt
           }
         });
         spawnUsed += uSpawnLoad;
         expectedCpEt = cpRate;
-        chains.push(`sink: ${wanted}xU(${uBody.work}W${uBody.carry}C @ d=${ctrlDist.toFixed(0)}) => ${cpRate.toFixed(1)} cp/t`);
+        chains.push(`sink: ${wanted}xU(${dBody.work}W${dBody.carry}C @ d=${ctrlDist.toFixed(0)}) => ${cpRate.toFixed(1)} cp/t`);
       }
     }
   }
