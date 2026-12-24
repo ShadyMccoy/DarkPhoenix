@@ -1661,7 +1661,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         } else {
           // 5. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
           //    then scale remaining bridge/upgrade!
-          pickList = incomplete.filter(x => !idleBridge(x)).sort((a, b) => {
+          pickList = incomplete.sort((a, b) => {
             const tier = (op: Op): number => {
               const ci = chainIdxOf(op);
               if (ci < 999) return ci;
@@ -1693,7 +1693,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       )
       .map(op => opsBodyCost(op.body))
   );
-  for (const { op } of pickList) {
+  for (const x of pickList) {
+    const { op } = x;
+    if (idleBridge(x)) continue;
     const cost = opsBodyCost(op.body);
     // Never hold back more than the room can store on top of this body.
     const held = Math.max(0, Math.min(reserve, graph.rooms[graph.roomName].energyCapacityAvailable - cost));
