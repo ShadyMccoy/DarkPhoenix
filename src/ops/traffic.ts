@@ -1,0 +1,103 @@
+/**
+ * src/ops/traffic.ts — lets creeps trade places.
+ *
+ * A creep orders only its own move, so a standing creep in a narrow passage
+ * blocks it. The engine moves two creeps through each other when both are
+ * ordered to, so: paths treat creeps as merely a bit expensive, every move is
+ * recorded, and after all creeps have acted each blocker that has no move of
+ * its own is ordered into the tile its mover is leaving.
+ */
+
+/** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
+const CREEP_COST = 4;
+/** A creep that worked this tick may only be moved to a tile still in range
+ * of everything it worked on (an upgrader must reach its link AND controller). */
+const WORK_RANGE = { harvest: 1, upgradeController: 3, build: 3, repair: 3, withdraw: 1, pickup: 1, transfer: 1 } as const;
+const DIRECTIONS: Record<number, [number, number]> = {
+  1: [0, -1],
+  2: [1, -1],
+  3: [1, 0],
+  4: [1, 1],
+  5: [0, 1],
+  6: [-1, 1],
+  7: [-1, 0],
+  8: [-1, -1]
+};
+
+let intents = new Map<string, DirectionConstant>();
+let working = new Map<string, { pos: RoomPosition; range: number }[]>();
+
+const jobOf = (c: Creep): string => c.memory.job ?? "";
+const anchored = (c: Creep): boolean => jobOf(c).startsWith("mine:");
+
+function canSwap(blocker: Creep, x: number, y: number): boolean {
+  if (!blocker.my || blocker.spawning || blocker.fatigue > 0 || anchored(blocker)) return false;
+  return (working.get(blocker.name) ?? []).every(
+    w => Math.max(Math.abs(w.pos.x - x), Math.abs(w.pos.y - y)) <= w.range
+  );
+}
+
+export function installTraffic(): void {
+  const proto = Creep.prototype as any;
+  const move = proto.move;
+  proto.move = function (this: Creep, target: DirectionConstant | Creep) {
+    const rc = move.call(this, target);
+    if (rc === OK && typeof target === "number") intents.set(this.name, target);
+    return rc;
+  };
+
+  for (const [verb, range] of Object.entries(WORK_RANGE)) {
+    const act = proto[verb];
+    proto[verb] = function (this: Creep, target: { pos: RoomPosition }, ...rest: unknown[]) {
+      const rc = act.call(this, target, ...rest);
+      if (rc === OK) working.set(this.name, [...(working.get(this.name) ?? []), { pos: target.pos, range }]);
+      return rc;
+    };
+  }
+
+  const moveTo = proto.moveTo;
+  proto.moveTo = function (this: Creep, a: number | RoomPosition | { pos: RoomPosition }, b?: any, c?: any) {
+    const byXY = typeof a === "number";
+    const opts: MoveToOpts = {
+      ...((byXY ? c : b) as MoveToOpts | undefined),
+      ignoreCreeps: true,
+      costCallback: (roomName: string, matrix: CostMatrix) => {
+        const room = Game.rooms[roomName];
+        if (!room) return matrix;
+        const out = matrix.clone();
+        for (const other of room.find(FIND_CREEPS)) {
+          if (other.id !== this.id) out.set(other.pos.x, other.pos.y, anchored(other) ? 255 : CREEP_COST);
+        }
+        return out;
+      }
+    };
+    return byXY ? moveTo.call(this, a, b, opts) : moveTo.call(this, a, opts);
+  };
+}
+
+/** Call before any creep acts. */
+export function beginTraffic(): void {
+  intents = new Map();
+  working = new Map();
+}
+
+/** Call after every creep has acted. */
+export function resolveTraffic(): void {
+  if (intents.size === 0) return;
+  const occupant = new Map<string, Creep>();
+  const key = (room: string, x: number, y: number): string => `${room}:${x},${y}`;
+  for (const c of Object.values(Game.creeps)) occupant.set(key(c.pos.roomName, c.pos.x, c.pos.y), c);
+
+  // Blockers ordered here join the queue, so a whole column shuffles forward.
+  const queue = [...intents.keys()];
+  for (let i = 0; i < queue.length; i++) {
+    const mover = Game.creeps[queue[i]];
+    const direction = intents.get(queue[i]);
+    if (!mover || !direction || mover.fatigue > 0) continue;
+    const [dx, dy] = DIRECTIONS[direction];
+    const blocker = occupant.get(key(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
+    if (!blocker || intents.has(blocker.name) || !canSwap(blocker, mover.pos.x, mover.pos.y)) continue;
+    const back = (((direction + 3) % 8) + 1) as DirectionConstant;
+    if (blocker.move(back) === OK) queue.push(blocker.name);
+  }
+}

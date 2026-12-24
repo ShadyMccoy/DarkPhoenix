@@ -24,6 +24,7 @@ import {
   runWork
 } from "./ops";
 import { describeOpPlan, nextSpawnOrder, planRoom } from "./planner";
+import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { OpActual, OpInstance, OpPlan, OpRunResult } from "./types";
 
 const PLAN_INTERVAL = 25;
@@ -61,8 +62,12 @@ function recordActual(roomName: string, opId: string, res: OpRunResult): void {
   }
 }
 
+installTraffic();
+
 export const loop = (): void => {
   try {
+    beginTraffic();
+
     // Bury dead creeps.
     for (const name of Object.keys(Memory.creeps ?? {})) {
       if (!Game.creeps[name]) delete Memory.creeps[name];
@@ -356,6 +361,8 @@ export const loop = (): void => {
         Memory.opsWindowStart = Game.time;
       }
     }
+
+    resolveTraffic();
   } catch (err) {
     const e = err as Error;
     console.log(`[ops] LOOP ERROR: ${e.message}\n${e.stack ?? ""}`);

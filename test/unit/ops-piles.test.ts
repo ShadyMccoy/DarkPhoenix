@@ -6,6 +6,8 @@ import { buildSync } from "esbuild";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { runCase } = require("../../scripts/repro-piles");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const haul = require("../../scripts/repro-haul");
 
 describe("ops ground piles", function () {
   this.timeout(30000);
@@ -35,5 +37,12 @@ describe("ops ground piles", function () {
     assert.equal(r.residual, 0);
     assert.isBelow(r.places.ctrl?.loss ?? 0, 0.3, "pile loss at the controller, e/t");
     assert.isAbove(r.per.upgraded, 14, "energy upgraded, e/t");
+  });
+
+  it("haulers get past a creep standing in a narrow passage", () => {
+    const r = haul.runCase("gap+loop+parked", botFile);
+    assert.equal(r.errors, 0);
+    assert.isBelow(r.loss, 0.3, "pile loss at the source, e/t");
+    assert.isBelow(r.rows[0].trip, 90, "round trip, ticks");
   });
 });
