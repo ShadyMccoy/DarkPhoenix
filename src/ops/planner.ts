@@ -1699,7 +1699,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const held = Math.max(0, Math.min(reserve, graph.rooms[graph.roomName].energyCapacityAvailable - cost));
     if (cost <= graph.rooms[graph.roomName].energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
       return spawnPick(op, true, rule, pickList, reserve);
-    if (op.kind === "mine" || op.kind === "reserve" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
+    if (op.kind === "mine" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
       if (cost <= graph.rooms[graph.roomName].energyCapacityAvailable) return spawnPick(op, false, rule, pickList, reserve);
     }
   }
