@@ -1679,9 +1679,11 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     pickList = unhauled.sort(pairedOrder);
   } else {
     // 2. Keep active build + bridge + first upgrader + active reserve ops alive.
+    const surplus = (graph.spawnNode?.bufferedEnergy ?? 0) > 0;
     const mustHave = incomplete.filter(
       x =>
         x.have === 0 &&
+        (surplus || x.op.kind === "reserve") &&
         (x.op.kind === "build" ||
           x.op.kind === "repair" ||
           isCtrlHaul(x.op) ||
@@ -1694,7 +1696,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     } else {
       // 3. Match upgraders to energy already arriving DIRECTLY at ctrlNode,
       //    and keep active build ops staffed fast (never trickled!) ahead of extra sinks.
-      const buildIncomplete = incomplete.filter(x => x.op.kind === "build");
+      const buildIncomplete = incomplete.filter(x => x.op.kind === "build" && surplus);
       const directUpIncomplete = needDirectCtrlUp ? incomplete.filter(x => x.op.kind === "upgrade") : [];
       if (directUpIncomplete.length > 0) {
         rule = "upgraders-for-direct-drop";
