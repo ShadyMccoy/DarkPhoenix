@@ -27,9 +27,11 @@ pile is `ceil(amount/1000)` per tick. That gives two different problems: one
 huge pile at a sink that is fed but not drained, and many small piles that each
 lose at least 1 per tick.
 
-A measurement hole sits under D1 and D3. A hauler that drops its load books
-`output = carried` (`ops.ts` near lines 661 and 671). So the ledger reports a
-rotting pile as delivered, and the planner never sees its own over-delivery.
+A hauler that drops its load books `output = carried` (`ops.ts` near lines 661
+and 671). That is right: a drop is a legitimate delivery, and the fault is a
+plan that sends more than the sink burns. The over-delivery is still visible
+in the ledger as a gap between the haul's actual into a sink and the sink's own
+actual out of it, so D1 asserts that gap without changing how a hauler books.
 
 ## How every prompt measures
 
@@ -46,22 +48,6 @@ productive does not, on at least three worlds. A single draw varies by ±20–30
 
 ---
 
-## Prompt D0: ledger honesty for drop delivery (do this first)
-
-> In DarkPhoenix (`master`, ops bot in `src/ops`), a hauler that drops energy on the
-> ground beside its target reports the whole load as delivered (`runHauling` in
-> `src/ops/ops.ts`: `output = carried` after `creep.drop`). This hides the
-> controller and spawn piles, which are 25–76% of measured decay
-> (`docs/DECAY_PROMPTS.md`). Make the fidelity line honest: energy put into a pile
-> counts as delivered only when it is consumed. One way: book the drop against the
-> pile, and book delivery when the consumer withdraws or picks it up. Another:
-> report the pile's growth per window as an unplanned stock. Use the op-scenario
-> skill. First write a failing world test in which upgraders are fewer than the
-> haul supports, so the ledger's haul actual exceeds the upgrade actual while a
-> pile grows. Pin the claim "delivered ≤ consumed + Δpile". Keep the op contract
-> (score, run, measure) and the one ledger. No new loop paths. Gate:
-> `npm run test:fast`, `npm run test:central`.
-
 ## Prompt D1: never deliver more to a sink than it burns
 
 > In DarkPhoenix's ops planner (`src/ops/planner.ts`), the controller haul is sized
@@ -76,7 +62,11 @@ productive does not, on at least three worlds. A single draw varies by ±20–30
 > (1) a world with 1 upgrader and a source sized for 3: the pile at the controller
 > stays under a bound you derive from the burn rate;
 > (2) a world seeded with a 5,000-energy controller pile: no bridge hauler is
-> bought until it drains below the horizon.
+> bought until it drains below the horizon;
+> (3) the fidelity line: over each ledger window, the haul actual into the
+> controller stays within a band of the upgrade actual out of it, read from the
+> ledger lines that already exist. Haul booking is not changed (a drop is a
+> delivery).
 > Recompute the expected values from the same modules the bot uses. Then race it
 > with `scripts/decay.js` on grid-a/b/c and rcl2/3. The win condition is less
 > `drop:haul @ home:ctrl` without losing productive energy.
@@ -140,7 +130,7 @@ productive does not, on at least three worlds. A single draw varies by ±20–30
 
 ## Prompt D6: decay as a planned cost
 
-> After D0–D2 land: the planner prices ops by output, not by the decay its plan
+> After D1–D2 land: the planner prices ops by output, not by the decay its plan
 > implies. Add expected decay as a cost in each score that ends in a pile (drop
 > mining, drop delivery), using the D2 primitive. Then rank on net output. Pure
 > tests first (`test/unit/ops-contract.test.ts` style). Then race with
