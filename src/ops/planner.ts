@@ -54,12 +54,12 @@ const FILLER_TRIP = 6;
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
-  return from?.edges[toId]?.dist ?? 20;
+  return from?.edges[toId]?.dist ?? Infinity;
 }
 
 function edgeSteps(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
-  return from?.edges[toId]?.steps ?? 20;
+  return from?.edges[toId]?.steps ?? Infinity;
 }
 
 /** Steps from the spawn that will hire for `nodeId`: the nearest one. */
@@ -491,7 +491,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   ): ScoredLeg | null => {
     if (flowEt <= 0.1) return null;
     const edge = fromNode.edges[toNode.id];
-    const dist = Math.max(1, edge?.dist ?? 20);
+    if (!edge) return null;
+    const dist = Math.max(1, edge.dist);
     // Account for real round-trip turnaround ticks (1 withdraw + 1 deposit = +1 each way).
     const effDist = dist + 1;
     let best: ScoredLeg | null = null;

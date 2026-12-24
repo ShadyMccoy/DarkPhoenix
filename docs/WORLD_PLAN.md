@@ -119,17 +119,20 @@ single-room result identical until the step that changes it.
    nine checks are back to the original same-room tests.
    Ownership is D1 as ruled: a source in an owned room that has a spawn is
    that room's own; any other source goes to the owned spawn with the
-   cheapest walk, measured as the graph measures cross-room walks (world-tile
-   distance). Ties go to the lower room name. `miningOwners` in `nodes.ts`
+   cheapest walk, measured with `walkPath` (through room exits, the same
+   measure the graph's edges use). A source no owned spawn can walk to has no
+   owner. Ties go to the lower room name. `miningOwners` in `nodes.ts`
    computes the owner of every source once per tick into
    `graph.miningRoomOf`, and `mineableSources(graph)` is the one filter the
    planner uses.
    Checks: "mines each source from one owned room only" (red before, green
    after); "gives a remote source to the owned spawn with the cheapest walk"
-   (W3N1 is 30 tiles from the source, W1N1 is 70, and room distance would tie;
+   (the two owned rooms are the same distance away by room, so room distance
+   ties and the name rule picks W1N1; the walk to W3N1's spawn is shorter;
    red on the previous commit, green now); single-room bot output matches
-   master once CPU timings are removed; fast tier 45 passing; central tier
-   111 passing, including the `ops build` test that failed before the merge.
+   master once CPU timings are removed; fast tier 52 passing; central tier
+   119 passing and 3 failing. The 3 failures are master's ten-room throughput
+   test (rooms 8–10), which fails the same way on master before this merge.
    `sites.ts`: no code change. Its two source loops already skip sources
    outside this room, and its remote-road and relay strategies read this
    room's own op list. Once each source has one owner, only that owner's plan
