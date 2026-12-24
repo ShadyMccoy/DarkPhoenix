@@ -5,9 +5,9 @@ score, run and measure; one loop runs them and one ledger compares what was
 promised with what happened.
 
 - **[CLAUDE.md](CLAUDE.md)** — the working playbook.
-- **[docs/REBOOT.md](docs/REBOOT.md)** — the constitution: why, the architecture
+- **REBOOT.md** (at `b137c63:docs/REBOOT.md`) — the constitution: why, the architecture
   bet, the milestone ladder.
-- **[docs/OPS_VISION.md](docs/OPS_VISION.md)** — the nodes-and-ops design.
+- **OPS_VISION.md** (at `b137c63:docs/OPS_VISION.md`) — the nodes-and-ops design.
 
 Everything older (v1, the v2 spine, the grid, the lab, the fiscal archive, the
 specs) was removed in one cut. It is all in commit `b137c63`
@@ -37,7 +37,7 @@ npm run test-integration # build + mockup milestones
 | `test/sim/` | FastSim, the in-process driver the ops units use |
 | `test/fixtures/` | captured real rooms (`real-rooms/`) and the simple-mining layout |
 | `scripts/` | `record.js` (promised vs given), mockup probe and setup, `capture-rooms.ts` |
-| `docs/` | `REBOOT.md`, `OPS_VISION.md` |
+| `docs/` | empty; the constitution and the ops design are at `b137c63:docs/` |
 
 ## The live rule
 

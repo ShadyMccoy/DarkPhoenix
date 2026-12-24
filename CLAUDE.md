@@ -5,8 +5,8 @@ older was removed in one cut. The pre-cut tree (v1, the v2 spine, the grid,
 the lab, the fiscal archive, every spec) is commit `b137c63`: look there with
 `git show b137c63:<path>`, never re-add it to this branch.
 
-[docs/REBOOT.md](docs/REBOOT.md) is the constitution — the why, the
-architecture bet, the milestone ladder. [docs/OPS_VISION.md](docs/OPS_VISION.md)
+REBOOT.md (at `b137c63:docs/REBOOT.md`) is the constitution — the why, the
+architecture bet, the milestone ladder. OPS_VISION.md (at `b137c63:docs/OPS_VISION.md`)
 is the ops design. When a formula a past version hardened is needed, port it
 from `b137c63` (or `master:src/economy/primitives.ts`) and pin it with a test
 named for its lesson; the lesson's story lands in REBOOT.md's ledger, never in
