@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
-import { HARVEST_POWER, SOURCE_RATE } from "../../src/primitives";
+import { HARVEST_POWER, PART_COST, SOURCE_RATE } from "../../src/primitives";
 import { BodyShape, minerBody } from "../../src/sizing";
 import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, runFor, runUntil } from "../sim/opsWorld";
 
@@ -12,7 +12,6 @@ const SPAWN = { x: 25, y: 25 };
 const SOURCE = { x: 40, y: 25 };
 const SPAWN_CAPACITY = 300;
 const EXTENSION_CAPACITY: Record<number, number> = { 2: 50, 3: 50, 4: 50, 5: 50 };
-/** The no-container window's body is the one a bare spawn affords, whatever the budget. */
 const BARE_SPAWN_BUDGET = 300;
 
 const budgetOf = (rcl: number, exts: number): number => SPAWN_CAPACITY + exts * EXTENSION_CAPACITY[rcl];
@@ -78,18 +77,17 @@ describe("ops mining: the miner body spawned in a room", function () {
   const bot = opsBot("ops-mining-body");
 
   const sized = (budget: number): BodyShape => minerBody(budget)!;
-  const window = (): BodyShape => ({ ...minerBody(BARE_SPAWN_BUDGET)!, carry: 1 });
-  const linked = (budget: number): BodyShape => ({ ...minerBody(budget)!, carry: 1 });
+  const carrying = (budget: number): BodyShape => ({ ...minerBody(budget - PART_COST.carry)!, carry: 1 });
 
   const CASES: (Situation & { name: string; expected: (budget: number) => BodyShape })[] = [
-    { name: "no container, budget 300", rcl: 2, exts: 0, expected: window },
-    { name: "no container, budget 500", rcl: 2, exts: 4, expected: window },
+    { name: "no container, budget 300", rcl: 2, exts: 0, expected: carrying },
+    { name: "no container, budget 500", rcl: 2, exts: 4, expected: carrying },
     { name: "no container, budget 550 leaves the window", rcl: 2, exts: 5, expected: sized },
     { name: "container, budget 300", rcl: 2, exts: 0, container: true, expected: sized },
     { name: "container, budget 500", rcl: 2, exts: 4, container: true, expected: sized },
     { name: "no container, budget 800", rcl: 3, exts: 10, expected: sized },
     { name: "no links, budget 1800", rcl: 5, exts: 30, expected: sized },
-    { name: "links at source and spawn, budget 1800", rcl: 5, exts: 30, links: true, expected: linked }
+    { name: "links at source and spawn, budget 1800", rcl: 5, exts: 30, links: true, expected: carrying }
   ];
 
   for (const c of CASES) {
