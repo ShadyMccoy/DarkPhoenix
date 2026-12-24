@@ -41,6 +41,9 @@ const SPAWN_HEADROOM = 0.85;
 const SINK_WORTH = { build: 2, upgrade: 1 };
 /** Builders on one site at once. */
 const MAX_BUILDERS = 3;
+/** Below this many ticks to downgrade the upgrade sink goes first again: any
+ * upgrade restores the timer, so a short spell tops it back up. */
+const DOWNGRADE_GUARD = 5000;
 /** How far ahead a production body's replacement holds back spending on sinks. */
 const REPLACE_HORIZON = 100;
 /** RCL2's full set: below it haulers refill on arrival. */
@@ -1191,7 +1194,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   };
   if (urgentRepair) planRepair();
-  const buildFirst = graph.openSites.length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade;
+  const downgrading = (ctrlNode.controller?.ticksToDowngrade ?? Infinity) < DOWNGRADE_GUARD;
+  const buildFirst = graph.openSites.length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade && !downgrading;
   if (buildFirst) planBuild();
 
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---

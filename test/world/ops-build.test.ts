@@ -99,6 +99,17 @@ describe("ops build", function () {
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 
+  // A standing site pauses upgrading, but never into a downgrade: any upgrade
+  // restores the timer, so the guard only has to keep one coming.
+  it("a standing site with the controller 2000 ticks from downgrade: the timer is restored", () => {
+    const sim = colony(bot.file, { x: 27, y: 27, structureType: "extension" });
+    const ctrl = objects(sim).find(o => o.type === "controller")!;
+    ctrl.downgradeTime = sim.gameTime + 2000;
+    const left = () => ctrl.downgradeTime - sim.gameTime;
+    assert.isTrue(runUntil(sim, 400, () => left() >= 5000), `${left()} ticks to downgrade at the end`);
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
   // Building spends surplus: with nothing hauled home there is none.
   it("no builder while no source is hauled home", () => {
     const sim = colony(bot.file, { x: 27, y: 27, structureType: "extension" }, false);
