@@ -5,18 +5,8 @@
  * real terrain-BFS edge distances (cached per room) and attaches the live game
  * objects directly to each node so ops never have to fish through Game.*.
  */
+import { Place, TerrainOf, walkPath } from "./paths";
 import { NodeEdge, NodeGraph, WorldNode } from "./types";
-
-const DIRS = [
-  [0, -1],
-  [1, -1],
-  [1, 0],
-  [1, 1],
-  [0, 1],
-  [-1, 1],
-  [-1, 0],
-  [-1, -1]
-];
 
 interface CachedRoomTopology {
   spots: Record<string, number>;
@@ -39,59 +29,21 @@ function countSpots(terrain: RoomTerrain, x: number, y: number): number {
   return n;
 }
 
-/** Lightweight Dijkstra over the 50×50 room terrain to get real walk steps
- * and effective travel cost (plain=1, swamp=5 — accurate for unloaded/1:1
- * bodies). Cached forever per room since terrain is static. */
-function computeEdge(terrain: RoomTerrain, ax: number, ay: number, bx: number, by: number, targetRange: number): NodeEdge {
-  const dist = new Float32Array(2500);
-  dist.fill(Infinity);
-  const steps = new Uint16Array(2500);
-  const start = ax * 50 + ay;
-  dist[start] = 0;
-  const queue: number[] = [start];
-
-  while (queue.length > 0) {
-    // Small 2500-tile search done once per room and cached forever.
-    let bestPos = 0;
-    let bestD = dist[queue[0]];
-    for (let i = 1; i < queue.length; i++) {
-      const d = dist[queue[i]];
-      if (d < bestD) {
-        bestD = d;
-        bestPos = i;
-      }
-    }
-    const cur = queue[bestPos];
-    queue[bestPos] = queue[queue.length - 1];
-    queue.pop();
-
-    const cx = (cur / 50) | 0;
-    const cy = cur % 50;
-    if (Math.max(Math.abs(cx - bx), Math.abs(cy - by)) <= targetRange) {
-      return { to: "", dist: dist[cur], steps: steps[cur] };
-    }
-
-    const curD = dist[cur];
-    const curS = steps[cur];
-    for (let d = 0; d < 8; d++) {
-      const nx = cx + DIRS[d][0];
-      const ny = cy + DIRS[d][1];
-      if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
-      const t = terrain.get(nx, ny);
-      if (t === TERRAIN_MASK_WALL) continue;
-      const cost = t === TERRAIN_MASK_SWAMP ? 5 : 1;
-      const idx = nx * 50 + ny;
-      const nd = curD + cost;
-      if (nd < dist[idx]) {
-        dist[idx] = nd;
-        steps[idx] = curS + 1;
-        queue.push(idx);
-      }
-    }
+const terrainOf: TerrainOf = name => {
+  try {
+    const terrain = Game.map.getRoomTerrain(name);
+    return terrain && ((x, y) => terrain.get(x, y));
+  } catch {
+    return undefined;
   }
+};
 
-  const fallback = Math.max(Math.abs(ax - bx), Math.abs(ay - by));
-  return { to: "", dist: fallback * 2, steps: fallback };
+/** How close a creep must get to use a node: a controller is worked from 3 away. */
+const reachOf = (kind: string): number => (kind === "controller" ? 3 : 1);
+
+function edgeTo(from: Place, to: Place & { id: string }, range: number): NodeEdge | null {
+  const path = walkPath(terrainOf, from, to, range);
+  return path && { to: to.id, ...path };
 }
 
 function getTopology(room: Room, anchors: { id: string; x: number; y: number; range: number }[]): CachedRoomTopology {
@@ -113,9 +65,9 @@ function getTopology(room: Room, anchors: { id: string; x: number; y: number; ra
         edges[a.id][b.id] = { to: b.id, dist: 0, steps: 0 };
         continue;
       }
-      const edge = computeEdge(terrain, a.x, a.y, b.x, b.y, b.range);
-      edge.to = b.id;
-      edges[a.id][b.id] = edge;
+      const here = { room: room.name, x: a.x, y: a.y };
+      const edge = edgeTo(here, { id: b.id, room: room.name, x: b.x, y: b.y }, b.range);
+      if (edge) edges[a.id][b.id] = edge;
     }
   }
 
@@ -138,57 +90,28 @@ function near<T extends { pos: RoomPosition }>(items: T[], x: number, y: number,
   return out.length === 0 ? EMPTY_ITEMS : out;
 }
 
-const roomXYCache = new Map<string, { rx: number; ry: number }>();
 const roadPathCache = new Map<string, number[]>();
 
-function roomNameToXY(name: string): { rx: number; ry: number } {
-  const cached = roomXYCache.get(name);
-  if (cached) return cached;
-  const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
-  const xy = m
-    ? {
-        rx: m[1] === "W" ? -Number(m[2]) - 1 : Number(m[2]),
-        ry: m[3] === "N" ? -Number(m[4]) - 1 : Number(m[4])
-      }
-    : { rx: 0, ry: 0 };
-  roomXYCache.set(name, xy);
-  return xy;
-}
+const pathCache = new Map<string, NodeEdge | null>();
 
-/** Exact Chebyshev distance on continuous 50x50 world tile coordinates. */
-function worldTileDist(a: { room: string; x: number; y: number }, b: { room: string; x: number; y: number }): number {
-  const ra = roomNameToXY(a.room);
-  const rb = roomNameToXY(b.room);
-  const ax = ra.rx * 50 + a.x;
-  const ay = ra.ry * 50 + a.y;
-  const bx = rb.rx * 50 + b.x;
-  const by = rb.ry * 50 + b.y;
-  return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
-}
-
-const crossRoomEdgeCache = new Map<string, Map<string, NodeEdge>>();
-
+/** The edge from `a` to `b`, or null when nothing can walk it. Cached: terrain never changes. */
 function edgeBetween(
-  a: { id: string; room: string; x: number; y: number },
-  b: { id: string; room: string; x: number; y: number },
+  a: Place & { id: string },
+  b: Place & { id: string },
+  range: number,
   sameRoomTopo: CachedRoomTopology
-): NodeEdge {
+): NodeEdge | null {
   if (a.id === b.id) return { to: b.id, dist: 0, steps: 0 };
   if (a.room === b.room) {
-    const cached = sameRoomTopo.edges[a.id]?.[b.id];
-    if (cached) return cached;
+    const known = sameRoomTopo.edges[a.id]?.[b.id];
+    if (known) return known;
   }
-  let inner = crossRoomEdgeCache.get(a.id);
-  if (inner) {
-    const cachedCross = inner.get(b.id);
-    if (cachedCross) return cachedCross;
-  } else {
-    inner = new Map();
-    crossRoomEdgeCache.set(a.id, inner);
+  const key = `${a.id}@${a.room}:${a.x},${a.y}>${b.id}@${b.room}:${b.x},${b.y}`;
+  let edge = pathCache.get(key);
+  if (edge === undefined) {
+    edge = edgeTo(a, b, range);
+    pathCache.set(key, edge);
   }
-  const d = Math.max(1, worldTileDist(a, b));
-  const edge: NodeEdge = { to: b.id, dist: d, steps: d };
-  inner.set(b.id, edge);
   return edge;
 }
 
@@ -563,14 +486,28 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const keyTargets: WorldNode[] = [];
   if (spawnNode) keyTargets.push(spawnNode);
   if (controllerNode) keyTargets.push(controllerNode);
+  keyTargets.push(...relayNodes);
+  const connect = (a: WorldNode, b: WorldNode): void => {
+    const edge = edgeBetween(a, b, reachOf(b.kind), topo);
+    if (edge) a.edges[b.id] = measureRoad(a, b, edge);
+  };
   for (const n of Object.values(nodes)) {
     for (const t of keyTargets) {
-      n.edges[t.id] = measureRoad(n, t, edgeBetween(n, t, topo));
-      t.edges[n.id] = measureRoad(t, n, edgeBetween(t, n, topo));
+      connect(n, t);
+      connect(t, n);
     }
-    if (n.kind === "source" && n.controllerNodeId && nodes[n.controllerNodeId]) {
-      const c = nodes[n.controllerNodeId];
-      n.edges[c.id] = measureRoad(n, c, edgeBetween(n, c, topo));
+    if (n.kind === "source" && n.controllerNodeId && nodes[n.controllerNodeId]) connect(n, nodes[n.controllerNodeId]);
+  }
+
+  // What the spawn's creeps cannot walk to is not part of this room's graph.
+  if (spawnNode) {
+    const cutOff = (n: WorldNode): boolean => n !== spawnNode && n !== controllerNode && !n.edges[spawnNode!.id];
+    for (const list of [sourceNodes, controllerNodes, relayNodes]) {
+      for (const n of list.filter(cutOff)) {
+        list.splice(list.indexOf(n), 1);
+        delete nodes[n.id];
+        delete spawnNode.edges[n.id];
+      }
     }
   }
 
@@ -579,7 +516,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
     for (const s of spawns) {
       const from = s === primarySpawn ? spawnNode : { id: `spawnat:${s.name}`, room: room.name, x: s.pos.x, y: s.pos.y };
       const steps: Record<string, number> = {};
-      for (const n of Object.values(nodes)) steps[n.id] = edgeBetween(from, n, topo).steps;
+      for (const n of Object.values(nodes)) {
+        const edge = edgeBetween(from, n, reachOf(n.kind), topo);
+        if (edge) steps[n.id] = edge.steps;
+      }
       walks[s.name] = steps;
     }
     spawnNode.walks = walks;

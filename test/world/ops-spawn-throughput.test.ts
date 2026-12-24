@@ -13,7 +13,10 @@ const { FastSim } = require("../sim/fastSim");
 
 const SPAWN = { x: 25, y: 25 };
 const CTRL = { x: 25, y: 10 };
-const SOURCES = [{ x: 40, y: 25 }, { x: 10, y: 25 }];
+const SOURCES = [
+  { x: 40, y: 25 },
+  { x: 10, y: 25 }
+];
 const BANK_ENERGY = 100000;
 const EVENT = 1000;
 const END = 2500;
@@ -50,13 +53,13 @@ const DUE = 100;
 
 const ROOMS: Room[] = [
   { name: "W0N0", rcl: 2, exts: 5, spawns: 1, cold: true },
-  { name: "W60N0", rcl: 3, exts: 10, spawns: 1 },
-  { name: "W120N0", rcl: 4, exts: 20, spawns: 1, event: (s, r) => expireIn(s, fillersOf(s, r), DUE) },
-  { name: "W0N60", rcl: 4, exts: 20, spawns: 1, event: (s, r) => (kill(s, fillersOf(s, r)), drain(s, r)) },
-  { name: "W60N60", rcl: 5, exts: 30, spawns: 1, event: (s, r) => expireIn(s, creepsOf(s, r), DUE) },
-  { name: "W120N60", rcl: 5, exts: 30, spawns: 1, event: drain },
+  { name: "W1N0", rcl: 3, exts: 10, spawns: 1 },
+  { name: "W2N0", rcl: 4, exts: 20, spawns: 1, event: (s, r) => expireIn(s, fillersOf(s, r), DUE) },
+  { name: "W3N0", rcl: 4, exts: 20, spawns: 1, event: (s, r) => (kill(s, fillersOf(s, r)), drain(s, r)) },
+  { name: "W4N0", rcl: 5, exts: 30, spawns: 1, event: (s, r) => expireIn(s, creepsOf(s, r), DUE) },
+  { name: "W5N0", rcl: 5, exts: 30, spawns: 1, event: drain },
   {
-    name: "W0N120",
+    name: "W6N0",
     rcl: 6,
     exts: 40,
     spawns: 1,
@@ -68,9 +71,9 @@ const ROOMS: Room[] = [
       expireIn(s, fillersOf(s, r), DUE);
     }
   },
-  { name: "W60N120", rcl: 6, exts: 40, spawns: 1, event: (s, r) => (kill(s, creepsOf(s, r)), drain(s, r)) },
-  { name: "W120N120", rcl: 7, exts: 50, spawns: 2, event: (s, r) => (kill(s, creepsOf(s, r)), drain(s, r)) },
-  { name: "E60N0", rcl: 8, exts: 60, spawns: 3, event: drain }
+  { name: "W7N0", rcl: 6, exts: 40, spawns: 1, event: (s, r) => (kill(s, creepsOf(s, r)), drain(s, r)) },
+  { name: "W8N0", rcl: 7, exts: 50, spawns: 2, event: (s, r) => (kill(s, creepsOf(s, r)), drain(s, r)) },
+  { name: "W9N0", rcl: 8, exts: 60, spawns: 3, event: drain }
 ];
 
 interface Log {
@@ -169,9 +172,8 @@ function observe(sim: any, room: Room, log: Log): void {
   log.spawning.push(inRoom(sim, room).filter(o => o.type === "spawn" && o.spawning).length);
   const sources = inRoom(sim, room).filter(o => o.type === "source");
   log.unmined.push(
-    sources.filter(
-      s => !creeps.some(c => !c.spawning && /^(mine|work):/.test(jobOf(sim, c)) && rangeTo(c, s) <= 1)
-    ).length
+    sources.filter(s => !creeps.some(c => !c.spawning && /^(mine|work):/.test(jobOf(sim, c)) && rangeTo(c, s) <= 1))
+      .length
   );
   const own = new Set(sources.map((s: any) => s._id));
   for (const c of creeps) {
@@ -207,9 +209,7 @@ describe("ops spawn throughput: ten rooms, energy never the limit", function () 
 
   before(() => {
     const sim = build(bot.file);
-    ROOMS.forEach(() =>
-      logs.push({ full: [], filler: [], energy: [], spawning: [], unmined: [], foreign: new Set() })
-    );
+    ROOMS.forEach(() => logs.push({ full: [], filler: [], energy: [], spawning: [], unmined: [], foreign: new Set() }));
     for (let t = 0; t < END; t++) {
       if (t === EVENT) ROOMS.forEach(r => r.event && r.event(sim, r));
       holdSteady(sim);
@@ -256,7 +256,14 @@ describe("ops spawn throughput: ten rooms, energy never the limit", function () 
     const l = log(2);
     const share = ticksWhere(l.full, 500) / (END - 500);
     assert.isAtLeast(share, 0.7, `full ${Math.round(share * 100)}% of ticks`);
-    assert.isAtMost(longestRun(l.full.map(f => !f), 500), 150, "longest stretch not full");
+    assert.isAtMost(
+      longestRun(
+        l.full.map(f => !f),
+        500
+      ),
+      150,
+      "longest stretch not full"
+    );
   });
 
   it("3. RCL4 filler dies of old age: its successor is already working (gap <= 5)", () => {
@@ -290,7 +297,14 @@ describe("ops spawn throughput: ten rooms, energy never the limit", function () 
 
   it("8. RCL6 total wipe: spawning within 10, filler within 300, full within 600", () => {
     warm(8);
-    assert.isAtMost(waitFor(log(8).spawning.map(n => n > 0), EVENT), 10, "ticks to first spawn");
+    assert.isAtMost(
+      waitFor(
+        log(8).spawning.map(n => n > 0),
+        EVENT
+      ),
+      10,
+      "ticks to first spawn"
+    );
     assert.isAtMost(waitFor(log(8).filler, EVENT), 300, "ticks to a filler");
     assert.isAtMost(waitFor(log(8).full, EVENT), 600, "ticks to full");
   });
