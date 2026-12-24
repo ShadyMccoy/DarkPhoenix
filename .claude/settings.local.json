@@ -87,7 +87,9 @@
       "Bash(npm install *)",
       "Bash(git commit -m 'scenarios: traffic test baseline with investigation framework *)",
       "Bash(git commit -m 'scenarios: systematic traffic sweep - 500 edge case scenarios *)",
-      "Bash(git commit -m 'test: 500 traffic scenarios pass regression suite *)"
+      "Bash(git commit -m 'test: 500 traffic scenarios pass regression suite *)",
+      "Bash(timeout 60 npm run test-unit -- --grep \"ops handles creeps\")",
+      "Bash(git commit -m 'perf: batch traffic scenarios 10 per world - 4.5x speedup *)"
     ]
   }
 }

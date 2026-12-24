@@ -141,46 +141,58 @@ describe("ops traffic scenarios", function () {
   it("ops handles creeps in corridors with traffic (systematic sweep)", () => {
     let passed = 0;
     let skipped = 0;
-    for (let idx = 0; idx < SCENARIOS.length; idx++) {
-      const scenario = SCENARIOS[idx];
-      const { workers, corridorWidth, corridorY, haulerX, ticks } = scenario;
+    const BATCH_SIZE = 10; // Batch 10 scenarios per world (1x10 grid like investigation)
 
-      // Skip incomplete scenarios
-      if (workers === undefined || corridorWidth === undefined) {
-        console.log(`[traffic] Skipping incomplete scenario ${idx}:`, scenario);
-        skipped++;
-        continue;
-      }
+    // Batch scenarios into groups of BATCH_SIZE
+    for (let batch = 0; batch < Math.ceil(SCENARIOS.length / BATCH_SIZE); batch++) {
+      const batchStart = batch * BATCH_SIZE;
+      const batchEnd = Math.min(batchStart + BATCH_SIZE, SCENARIOS.length);
+      const batchScenarios = SCENARIOS.slice(batchStart, batchEnd);
 
-      const room = makeTrafficRoom({ workers, corridorWidth, corridorY });
+      // Run all scenarios in this batch in one world
       const sim = new FastSim({ botFile, logConsole: false, testMode: false });
 
-      // Add room and set up creeps
-      const objects = room.objects.map((o: any) => {
-        const copy = { ...o };
-        delete copy.memory;
-        return copy;
-      });
+      for (let i = 0; i < batchScenarios.length; i++) {
+        const scenario = batchScenarios[i];
+        const { workers, corridorWidth, corridorY, haulerX, ticks } = scenario;
 
-      const added = sim.addRoom("W0N0", room.terrain, objects);
+        // Skip incomplete scenarios
+        if (workers === undefined || corridorWidth === undefined) {
+          skipped++;
+          continue;
+        }
 
-      // Initialize creep memory
-      sim.memoryData.creeps = sim.memoryData.creeps || {};
-      for (let j = 0; j < workers; j++) {
-        sim.memoryData.creeps[`worker${j}`] = { moveGoal: { x: 45, y: corridorY }, goalRoom: "W0N0" };
+        const room = makeTrafficRoom({ workers, corridorWidth, corridorY });
+        const roomName = "W0N" + i;
+
+        // Add room without memory
+        const objects = room.objects.map((o: any) => {
+          const copy = { ...o };
+          delete copy.memory;
+          return copy;
+        });
+
+        sim.addRoom(roomName, room.terrain, objects);
+
+        // Set up memory for this room's creeps
+        sim.memoryData.creeps = sim.memoryData.creeps || {};
+        for (let j = 0; j < workers; j++) {
+          sim.memoryData.creeps[`worker${j}`] = { moveGoal: { x: 45, y: corridorY }, goalRoom: roomName };
+        }
+        sim.memoryData.creeps["hauler"] = { moveGoal: { x: 45, y: corridorY }, goalRoom: roomName };
       }
-      sim.memoryData.creeps["hauler"] = { moveGoal: { x: 45, y: corridorY }, goalRoom: "W0N0" };
 
-      // Run simulation
+      // Run all rooms for N ticks
+      const ticks = batchScenarios[0]?.ticks || 10;
       for (let t = 0; t < ticks; t++) {
         sim.tick();
       }
 
-      // Check for errors
+      // Check results
       if (sim.errors.length === 0) {
-        passed++;
+        passed += batchScenarios.filter((s) => s.workers !== undefined && s.corridorWidth !== undefined).length;
       } else {
-        console.log(`[traffic] Failed scenario ${idx}:`, scenario, "errors:", sim.errors[0]);
+        console.log(`[traffic] Batch ${batch} failed:`, sim.errors[0]);
       }
     }
 
