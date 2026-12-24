@@ -15,7 +15,8 @@ src (owner 2026-08-24, queue ruling A6: no-comments style — code clear enough
 to need none; a lesson lives once). Never re-derive from memory what a past
 version already paid to verify.
 
-`master` is this ops line. v1 is not on it. Nothing from here deploys.
+`master` is this ops line. v1 is not on it. The ops bot is live since
+2026-12-24; see the live rule under Workflow.
 
 ## The law (structural, not checklist)
 
@@ -105,5 +106,9 @@ it against the champion; a winner becomes the new live bot.
   and the ruling queue"**.
 - Write the failing test first; acceptance criteria live in tests only.
 - `test/mocha.opts` has `--bail`: a red run shows only the FIRST failure.
-- **The live rule: never run `push-*` from this branch** until REBOOT.md's
-  M7 is called by the owner. `capture:rooms` reads the live map and is safe.
+- **The live rule: run `push-*` only when the owner asks for that push.** The
+  owner put the ops bot live on 2026-12-24 (`4487549`), into the existing room
+  E7S17 (shard0) rather than by M7's respawn. The live code is the Screeps
+  branch `main`; the old bot is still on the Screeps branch `master`, so
+  making that one active rolls back. `capture:rooms` reads the live map and
+  is safe.

@@ -44,5 +44,6 @@ npm run test-integration # build + mockup milestones
 
 ## The live rule
 
-Nothing from this branch deploys. `push-*` stays unrun until the owner calls
-REBOOT.md's M7.
+The ops bot is live since 2026-12-24, in room E7S17 on shard0. Run `push-*`
+only when the owner asks for that push. The live code is the Screeps branch
+`main`; to roll back, make the Screeps branch `master` (the old bot) active.
