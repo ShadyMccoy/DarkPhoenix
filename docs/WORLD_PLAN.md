@@ -144,6 +144,62 @@ single-room result identical until the step that changes it.
    creeps) become sort keys in the plan.
 5. **Ledger per op.** Reconcile per op; sum per room only for the log line.
 
+## Step 3, joint version: outline
+
+Status: outline only. Owner has chosen the joint planner over the simple union.
+
+**Idea.** One selector sees every candidate op from every owned room and
+picks the set that gives the most value under budgets shared across rooms.
+
+**1. Split generation from selection.** Generation stays per room: each room
+lists the chains it could build, with costs and output taken from the existing
+`Score` values (`energyEt`, `spawnPartsEt`, `cpuPerBody`, `gives`). Selection is
+new and world-wide. Today `planRoom` does both in one ~1,100-line function, so
+this split is the main work.
+
+**2. Budgets.**
+- CPU per tick: world (one account limit).
+- Spawn time (parts per tick) and spawn energy: per spawn (a creep is born in one spawn, paid from its room).
+- Energy and control landing at sinks: per node, summed by good. Flows are the shared currency across rooms.
+
+**3. The unit is a chain, not an op.** A mine is worth nothing without its
+haul. Candidates are chains (source → haul → sink) with combined cost and
+output. The selector takes whole chains or none. The planner already builds
+chains per source, so this is a grouping change.
+
+**4. Hard rules first, then value.**
+1. The heartbeat (spawn's own income) is always selected.
+2. Each budget is a limit; a candidate that would break one is skipped.
+3. Remaining chains are ranked by value per intent (value ÷ cost on the binding budget) and taken in order until budgets run out.
+Ranking is greedy: explainable and fast, not optimal. A repair pass may swap in
+a better chain if it fits.
+
+**5. Stability.** Replanning every 25 ticks can flip choices and reassign
+creeps back and forth. Use hysteresis: a selected chain stays unless a
+replacement is clearly better.
+
+**6. Build order.**
+1. Selector with one room. Must match today's single-room plan exactly.
+2. Two rooms, no shared links: rooms compete only for the global CPU cap.
+3. Cross-room chains (a remote mine feeding the home spawn). Value accounting matters here.
+4. Hysteresis and the repair pass.
+
+**7. Tests.**
+- Economic oracle: selected CPU ≤ cap; each spawn's parts and energy within its budget; no partial chains.
+- Every body within what the sizing module derives (recomputed in the test).
+- Plan-vs-actual inside a band from multi-run baselines.
+- Two-room world: the cheaper remote source wins under a tight CPU cap and loses when CPU is free.
+
+**8. Risks.** Splitting `planRoom` is the largest and hardest-to-verify part.
+Scoring all rooms together costs more CPU per tick (measure at step 1). Greedy
+loses some value against an exact search (measure before claiming a gain).
+Without hysteresis, creeps switch jobs often.
+
+**9. Owner decisions.**
+- CPU cap fraction (D2).
+- Is a unit of control in a remote room worth the same as one at home?
+- Is value per intent the ranking key, or is there a tie-break rule?
+
 ## Risks
 
 - **The planner is large.** `planRoom` is about 1,100 lines. Steps 1–2 are
