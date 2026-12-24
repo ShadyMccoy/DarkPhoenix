@@ -74,16 +74,23 @@ export interface WorldNode {
   walks?: Record<string, Record<string, number>>;
 }
 
-export interface NodeGraph {
-  tick: number;
-  roomName: string;
-  /** Every room this account owns and can see. Spike: the home test is membership here. */
-  ownedRooms: string[];
+/** The facts of one owned room that the plan reads. */
+export interface RoomFacts {
   rcl: number;
   rclProgress: number;
   rclProgressTotal: number;
   energyAvailable: number;
   energyCapacityAvailable: number;
+  /** Creeps working for this room, wherever they stand. */
+  creeps: Creep[];
+}
+
+export interface NodeGraph {
+  tick: number;
+  roomName: string;
+  /** Every room this account owns and can see. Spike: the home test is membership here. */
+  ownedRooms: string[];
+  rooms: Record<string, RoomFacts>;
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;
   controllerNode: WorldNode | null;
@@ -93,7 +100,6 @@ export interface NodeGraph {
   sourceNodes: WorldNode[];
   /** Free-standing relay links (not attached to spawn, controller, or a source). */
   relayNodes: WorldNode[];
-  creeps: Creep[];
   /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
   sitesById: Record<string, ConstructionSite>;

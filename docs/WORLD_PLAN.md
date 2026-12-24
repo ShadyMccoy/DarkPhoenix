@@ -102,6 +102,14 @@ single-room result identical until the step that changes it.
 1. **Split the scalars.** `NodeGraph` gets `rooms[name]` for RCL, energy and
    creeps. Single-room plans must match the old plans exactly (golden test:
    same ops, same order, same expected e/t).
+   *Done (uncommitted):* `rooms[name]: RoomFacts` replaces the top-level
+   `rcl`, `rclProgress`, `rclProgressTotal`, `energyAvailable`,
+   `energyCapacityAvailable` and `creeps`; about 80 reads moved. Check: the
+   two-room FastSim log is identical to the pre-change log once CPU timings
+   are removed, and the unit suite is unchanged (148 passing, the same
+   pre-existing `ops build` failure). Still top-level for step 2–3:
+   `openSites`, `sitesById`, `extensionCount`, `linkCount`, `hasStorage`,
+   and the position sets.
 2. **Replace the home filter.** Each `graph.roomName` check becomes D1's
    ownership rule. Single-room plans still identical; a new two-room test
    checks that a remote source is crewed by the cheaper spawn.

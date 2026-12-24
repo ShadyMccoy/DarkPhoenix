@@ -638,18 +638,22 @@ export function buildNodeGraph(room: Room): NodeGraph {
     ownedRooms: Object.values(Game.rooms)
       .filter(r => r.controller?.my)
       .map(r => r.name),
-    rcl: controller?.level ?? 0,
-    rclProgress: controller?.progress ?? 0,
-    rclProgressTotal: controller?.progressTotal ?? 0,
-    energyAvailable: room.energyAvailable,
-    energyCapacityAvailable: room.energyCapacityAvailable,
+    rooms: {
+      [room.name]: {
+        rcl: controller?.level ?? 0,
+        rclProgress: controller?.progress ?? 0,
+        rclProgressTotal: controller?.progressTotal ?? 0,
+        energyAvailable: room.energyAvailable,
+        energyCapacityAvailable: room.energyCapacityAvailable,
+        creeps
+      }
+    },
     nodes,
     spawnNode,
     controllerNode,
     controllerNodes,
     sourceNodes,
     relayNodes,
-    creeps,
     openSites,
     sitesById,
     extensionCount,

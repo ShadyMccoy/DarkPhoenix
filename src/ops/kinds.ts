@@ -72,7 +72,7 @@ export const OP_TYPES: OpTypes = {
       };
     },
     run: ({ graph }, i) => {
-      const onStation = graph.creeps.filter(c => !c.spawning && c.memory.job === i.forId && c.memory.arrived).length;
+      const onStation = graph.rooms[graph.roomName].creeps.filter(c => !c.spawning && c.memory.job === i.forId && c.memory.arrived).length;
       return { gave: [amount("crew", i.at, onStation)], cpu: 0 };
     }
   },
