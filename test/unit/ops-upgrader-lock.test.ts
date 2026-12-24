@@ -1,0 +1,28 @@
+import { assert } from "chai";
+import * as path from "path";
+import { opsBot } from "../sim/opsWorld";
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { FastSim } = require("../sim/fastSim");
+
+const SNAPSHOT = path.join(__dirname, "../fixtures/3x3-t2601.json");
+const HOME = "W1N1";
+const TICKS = 200;
+const FLOOR = 32;
+
+describe("ops upgrader turnover", function () {
+  this.timeout(120000);
+  const bot = opsBot("ops-upgrader-lock");
+
+  it("3x3 at tick 2601 keeps CP + construction points above 32 a tick for 200 ticks", () => {
+    const sim = FastSim.loadSnapshot(SNAPSHOT, { botFile: bot.file, logConsole: false });
+    let built = 0;
+    sim.onCreepAction = (_creep: unknown, action: string, delta: number) => {
+      if (action === "build") built -= delta;
+    };
+    const cp = sim.roomSummary(HOME).totalCp;
+    sim.run(TICKS);
+    const upgraded = sim.roomSummary(HOME).totalCp - cp;
+    assert.equal(sim.errors.length, 0);
+    assert.isAbove((upgraded + built) / TICKS, FLOOR, `CP ${upgraded} + construction ${built}`);
+  });
+});
