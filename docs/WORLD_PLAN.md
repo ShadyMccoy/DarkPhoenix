@@ -93,10 +93,12 @@ spawn ops go into the order; the queue runs inside `spawn.run`, one per spawn.
 Each step has a failing test first (op-scenario skill). Each keeps the
 single-room result identical until the step that changes it.
 
-0. **Multi-room scenario.** Two owned rooms, each with a spawn, plus a remote.
-   Confirm the mockup runs two owned bots. Nothing else changes. *Unknown:* the
-   current library only has one owned room with one remote, so this may need
-   harness work first.
+0. **Multi-room scenario.** One bot account owning two rooms, each with a
+   controller and a spawn. *Done in FastSim:* `test/unit/ops-two-rooms.test.ts`
+   runs 1,500 ticks; both rooms gain controller progress and both have creeps;
+   the bot logs no loop errors. *Not done:* the mock-server scenario harness
+   (`loadScenario`) takes one bot room, so the mock server path is still
+   unverified for two owned rooms.
 1. **Split the scalars.** `NodeGraph` gets `rooms[name]` for RCL, energy and
    creeps. Single-room plans must match the old plans exactly (golden test:
    same ops, same order, same expected e/t).
