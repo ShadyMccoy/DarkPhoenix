@@ -63,6 +63,11 @@ loop runs them and one ledger (`src/ops/ledger.ts`) compares planned with
 actual. Add a kind by filling the table, never by a new path in the loop.
 The types come first, even when that breaks current behavior.
 
+A score promises `Flow`s (good, place, rate) and a run reports `Amount`s of the
+same goods (`src/ops/flow.ts`, `Yields` in the contract); a downstream op takes
+the upstream `Flow` as its `supply`. `npm run record` keeps promised against
+given per commit in `records/`; `node scripts/record.js --diff a b` compares.
+
 The bot does not tune itself from variance (owner 2026-12-24, for now). The
 data is harvested for an agent to reason against, prototype a change, and race
 it against the champion; a winner becomes the new live bot.

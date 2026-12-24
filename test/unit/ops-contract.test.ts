@@ -3,7 +3,8 @@ import { mkdtempSync, rmdirSync, unlinkSync } from "fs";
 import { tmpdir } from "os";
 import * as path from "path";
 import { buildSync } from "esbuild";
-import { OpOf } from "../../src/ops/contract";
+import { OpOf, Yields } from "../../src/ops/contract";
+import { Report, amount, flowOf } from "../../src/ops/flow";
 import { OP_TYPES, makeOp } from "../../src/ops/kinds";
 import { bookPlan, bookRun, openLedger, reconcile } from "../../src/ops/ledger";
 
@@ -24,7 +25,8 @@ describe("ops contract", () => {
     const op = mine();
     for (let t = 0; t < 100; t++) bookPlan(ledger, [op], 0);
     const [v] = reconcile(ledger);
-    assert.equal(v.planned, op.score.output);
+    assert.equal(v.planned, 10);
+    assert.equal(v.good, "energy");
     assert.equal(v.actual, 0);
     assert.equal(v.ratio, 0);
     assert.equal(v.wantedBodies, 1);
@@ -37,12 +39,40 @@ describe("ops contract", () => {
     const op = mine();
     for (let t = 0; t < 50; t++) {
       bookPlan(ledger, [op], 0);
-      bookRun(ledger, op, { output: 10, cp: 0, cpu: 0 });
+      bookRun(ledger, op, { gave: [amount("energy", "src", 10)], cpu: 0 });
     }
     for (let t = 0; t < 50; t++) bookPlan(ledger, [], 0);
     const [v] = reconcile(ledger);
     assert.equal(v.planned, 5);
     assert.equal(v.actual, 5);
+  });
+});
+
+describe("ops goods", () => {
+  it("credits a promise only with what landed at the promised place", () => {
+    const ledger = openLedger(0, 3, 0);
+    const haul = makeOp(
+      "haul",
+      "W0N0",
+      { spawnNodeId: "s", supply: flowOf(mine().score, "energy"), toNodeId: "hub", body: { work: 0, carry: 4, move: 4 }, count: 1, walk: 5, dist: 10 },
+      { priority: 1, replaceLead: 0 }
+    );
+    assert.equal(haul.inputs.supply.at, "src");
+    bookPlan(ledger, [haul], 0);
+    bookRun(ledger, haul, { gave: [amount("energy", "src", 50)], cpu: 0 });
+    const [v] = reconcile(ledger);
+    assert.equal(v.at, "hub");
+    assert.equal(v.actual, 0);
+    assert.deepInclude(v.also, { good: "energy", at: "src", planned: 0, actual: 50 });
+  });
+
+  it("a kind cannot report a good it does not yield", () => {
+    const wrong = (): Report<Yields["upgrade"]> => ({
+      // @ts-expect-error upgrading yields control, never energy
+      gave: [amount("energy", "ctrl", 1)],
+      cpu: 0
+    });
+    assert.isFunction(wrong);
   });
 });
 

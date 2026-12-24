@@ -125,19 +125,6 @@ export interface OpScore {
   note: string;
 }
 
-export interface OpRunResult {
-  output: number;
-  cp: number;
-  cpu: number;
-  /** Optional arrival event (e.g. a creep arrived at its target node). */
-  deliveredTtl?: number;
-  /** Energy put to use off the op's own route: counts as activity, not delivery. */
-  aside?: number;
-  /** Set by executor for idle / traffic-jam / dry-buffer accounting. */
-  idle?: boolean;
-  wait?: boolean;
-  jam?: boolean;
-}
 
 export interface PlaceSiteOrder {
   structureType: BuildableStructureConstant;

@@ -1,11 +1,10 @@
 import type { Sac } from "./sacs";
-import type { NodeGraph, OpRunResult, OpsBodyShape } from "./types";
+import type { Flow, Good, Report } from "./flow";
+import type { NodeGraph, OpsBodyShape } from "./types";
 
-export interface Score {
-  /** Planned rate for the whole op at full staffing: e/t, cp/t or claim parts. */
-  output: number;
-  perBody: number;
-  cp: number;
+export interface Score<G extends Good = Good> {
+  /** What the whole op delivers at full staffing. The first flow is its headline. */
+  gives: [Flow<G>, ...Flow<G>[]];
   /** Energy spent on bodies, amortized e/t. */
   energyEt: number;
   spawnPartsEt: number;
@@ -22,27 +21,44 @@ interface Crew {
   walk: number;
 }
 
-interface Carry extends Crew {
-  fromNodeId: string;
-  toNodeId: string;
+/** Energy is taken where \`supply\` lands, at no more than its rate. */
+interface Fed extends Crew {
+  supply: Flow<"energy">;
   dist: number;
-  flow: number;
+}
+
+interface Carry extends Fed {
+  toNodeId: string;
 }
 
 export interface Inputs {
   mine: Crew & { sourceNodeId: string; sourceRate: number };
   haul: Carry;
   roadHaul: Carry & { tiles: number };
-  link: { fromNodeId: string; toNodeId: string; range: number; flow: number };
-  upgrade: Crew & { fromNodeId: string; controllerNodeId: string; dist: number; flow: number; eachCap: number };
+  link: { supply: Flow<"energy">; toNodeId: string; range: number };
+  upgrade: Fed & { controllerNodeId: string; eachCap: number };
   work: Crew & { sourceNodeId: string; controllerNodeId: string; dist: number; feedSpawn: boolean };
-  build: Crew & { fromNodeId: string; siteId: string; dist: number; flow: number };
-  repair: Crew & { fromNodeId: string; dist: number; flow: number };
+  build: Fed & { siteId: string };
+  repair: Fed;
   reserve: Crew & { controllerNodeId: string; sources: number };
-  fill: Crew & { nodeId: string; dist: number; flow: number };
+  fill: Fed;
 }
 
 export type OpKind = keyof Inputs;
+
+/** The goods each kind hands on: a runner that reports any other does not compile. */
+export interface Yields {
+  mine: "energy";
+  haul: "energy";
+  roadHaul: "energy";
+  link: "energy";
+  upgrade: "control";
+  work: "energy" | "control";
+  build: "progress";
+  repair: "upkeep";
+  reserve: "claim";
+  fill: "energy";
+}
 
 declare const scored: unique symbol;
 
@@ -53,7 +69,7 @@ export interface OpOf<K extends OpKind> {
   readonly kind: K;
   readonly room: string;
   readonly inputs: Readonly<Inputs[K]>;
-  readonly score: Readonly<Score>;
+  readonly score: Readonly<Score<Yields[K]>>;
   readonly body: OpsBodyShape;
   readonly target: number;
   priority: number;
@@ -70,20 +86,18 @@ export interface RunContext {
 
 interface Common<K extends OpKind> {
   id(inputs: Inputs[K], room: string): string;
-  score(inputs: Inputs[K]): Score;
-  /** Which observed column is judged against score.output. */
-  measure: (seen: { output: number; cp: number }) => number;
+  score(inputs: Inputs[K]): Score<Yields[K]>;
 }
 
 export interface CreepOpType<K extends OpKind> extends Common<K> {
   actor: "creep";
   /** null when the world no longer holds what the inputs name. */
-  run(ctx: RunContext, inputs: Inputs[K], creep: Creep): OpRunResult | null;
+  run(ctx: RunContext, inputs: Inputs[K], creep: Creep): Report<Yields[K]> | null;
 }
 
 export interface StructureOpType<K extends OpKind> extends Common<K> {
   actor: "structure";
-  run(ctx: RunContext, inputs: Inputs[K]): OpRunResult | null;
+  run(ctx: RunContext, inputs: Inputs[K]): Report<Yields[K]> | null;
 }
 
 export type OpType<K extends OpKind> = CreepOpType<K> | StructureOpType<K>;

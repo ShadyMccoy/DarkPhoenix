@@ -79,7 +79,7 @@ function runHaulAudit(sim, room, ticks) {
       r.live += have;
       r.target += op.target;
       if (have < op.target) r.short++;
-      const src = sources.find(s => op.inputs.fromNodeId === `src:${s._id}`);
+      const src = sources.find(s => op.inputs.supply?.at === `src:${s._id}`);
       if (src && boxes.some(b => range(b, src) <= 1 && b.store.energy >= 2000)) r.full++;
     }
   };

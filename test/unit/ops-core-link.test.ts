@@ -62,7 +62,7 @@ describe("ops core link", function () {
       for (const op of plan?.ops ?? []) {
         if (op.kind !== "link") continue;
         const end = (id: string) => (id.startsWith("src:") ? "source" : id.split(":")[0]);
-        wires.add(`${end(op.inputs.fromNodeId)}->${end(op.inputs.toNodeId)}`);
+        wires.add(`${end(op.inputs.supply.at)}->${end(op.inputs.toNodeId)}`);
       }
     }
     assert.sameMembers([...wires], ["source->spawn", "spawn->ctrl"]);

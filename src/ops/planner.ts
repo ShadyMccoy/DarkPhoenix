@@ -16,6 +16,7 @@ import { BodyShape, builderBody, fillerBody, haulerBodyFor, minerBody, upgraderB
 import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, planUpgraders, scoreMine, scoreRepair, scoreReserve, scoreRoadHaul, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
 import type { Inputs, OpKind, OpOf } from "./contract";
 import { makeOp } from "./kinds";
+import { flow, flowOf, rateOf } from "./flow";
 import { computeBestRelaySpot, computeRoomPlacement, RelayCandidateLeg } from "./placement";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
 
@@ -92,7 +93,7 @@ function isHaulLike(op: Op): op is HaulOp {
   return op.kind === "haul" || op.kind === "roadHaul";
 }
 
-const fromNodeOf = (op: Op): string | undefined => (isHaulLike(op) || op.kind === "link" ? op.inputs.fromNodeId : undefined);
+const fromNodeOf = (op: Op): string | undefined => (isHaulLike(op) || op.kind === "link" ? op.inputs.supply.at : undefined);
 const toNodeOf = (op: Op): string | undefined => (isHaulLike(op) || op.kind === "link" ? op.inputs.toNodeId : undefined);
 
 function makeHaul(
@@ -113,15 +114,17 @@ function staffedInflow({ creeps, relayNodes }: NodeGraph, ops: Op[]): Map<string
   const intoNode = new Map<string, number>();
   for (const op of ops) {
     if (!isHaulLike(op)) continue;
-    const rate = Math.min(op.score.output, countOpStaff(creeps, op.id, op.replaceLead) * op.score.perBody);
+    const full = rateOf(op.score, "energy");
+    const rate = Math.min(full, (countOpStaff(creeps, op.id, op.replaceLead) * full) / Math.max(1, op.target));
     out.set(op.id, rate);
     intoNode.set(op.inputs.toNodeId, (intoNode.get(op.inputs.toNodeId) ?? 0) + rate);
   }
   for (const op of ops) {
     if (op.kind !== "link") continue;
-    const from = op.inputs.fromNodeId;
+    const from = op.inputs.supply.at;
+    const full = rateOf(op.score, "energy");
     const mined = countOpStaff(creeps, `mine:${from}`, 10, 0, 1) > 0;
-    out.set(op.id, relays.has(from) ? Math.min(op.score.output, intoNode.get(from) ?? 0) : mined ? op.score.output : 0);
+    out.set(op.id, relays.has(from) ? Math.min(full, intoNode.get(from) ?? 0) : mined ? full : 0);
   }
   return out;
 }
@@ -168,7 +171,7 @@ function hasLiveHaul(graph: NodeGraph, ops: Op[]): boolean {
     o =>
       o.kind === "link" &&
       o.inputs.toNodeId === graph.spawnNode?.id &&
-      graph.creeps.some(c => !c.spawning && c.memory.job === `mine:${o.inputs.fromNodeId}`)
+      graph.creeps.some(c => !c.spawning && c.memory.job === `mine:${o.inputs.supply.at}`)
   );
   return (
     linkFed ||
@@ -307,8 +310,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
       room: graph.roomName,
       ops,
       chains: [`rcl1-sprint: ${target}xWork(${wBody.work}W${wBody.carry}C${wBody.move}M d=${srcCtrlDist}) -> ctrl`],
-      expectedCpEt: sprint.score.cp,
-      expectedMinedEt: sprint.score.output,
+      expectedCpEt: rateOf(sprint.score, "control"),
+      expectedMinedEt: rateOf(sprint.score, "energy"),
       expectedSpawnLoad: sprint.score.spawnPartsEt,
       expectedCpuPerTick: sprint.score.cpuPerBody * target
     };
@@ -351,7 +354,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
         { priority: 1000, replaceLead: 0, heartbeat: true }
       );
       ops.push(recovery);
-      chains.push(`heartbeat: spawn -> work(${nearest.id}) ~${recovery.score.output.toFixed(1)} e/t`);
+      chains.push(`heartbeat: spawn -> work(${nearest.id}) ~${rateOf(recovery.score, "energy").toFixed(1)} e/t`);
     }
   }
 
@@ -743,8 +746,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
         );
       }
 
-      ops.push(
-        makeOp(
+      const mine = makeOp(
           "mine",
           graph.roomName,
           {
@@ -756,8 +758,9 @@ export function planRoom(graph: NodeGraph): OpPlan {
             sourceRate
           },
           { priority: 500 - sIdx * 10, replaceLead: (chain.mSpawn.deliveryTicks ?? 0) + (budget >= 550 ? 35 : 10) }
-        )
       );
+      ops.push(mine);
+      const mined = flowOf(mine.score, "energy");
 
       const srcTag = src.room === graph.roomName ? `src${sIdx}` : `src${sIdx}@${src.room}`;
       if (chain.leg.kind === "link") {
@@ -765,7 +768,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
           makeOp(
             "link",
             graph.roomName,
-            { fromNodeId: src.id, toNodeId: dest.id, range: chain.leg.linkRange ?? 1, flow: chain.leg.flow },
+            { supply: mined, toNodeId: dest.id, range: chain.leg.linkRange ?? 1 },
             { priority: 450 - sIdx * 10, replaceLead: 0 }
           )
         );
@@ -780,13 +783,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
             graph.roomName,
             {
               spawnNodeId: spawnNode.id,
-              fromNodeId: src.id,
+              supply: mined,
               toNodeId: dest.id,
               body: chain.leg.body,
               count: chain.leg.count,
               walk: chain.leg.walk,
-              dist: chain.leg.dist,
-              flow: chain.leg.flow
+              dist: chain.leg.dist
             },
             chain.leg.tiles,
             { priority: 400 - sIdx * 10, replaceLead: (chain.leg.deliveryTicks ?? 0) + 10 }
@@ -846,7 +848,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
     if (homeRoom) {
       for (const [at, op] of ops.entries()) {
         if (!isHaulLike(op)) continue;
-        const fromN = graph.nodes[op.inputs.fromNodeId];
+        const fromN = graph.nodes[op.inputs.supply.at];
         const destN = graph.nodes[op.inputs.toNodeId];
         if (!fromN || !destN || fromN.room === graph.roomName || destN.room !== graph.roomName) continue;
         if (!destN.link || (destN.id !== ctrlNode.id && destN.id !== spawnNode.id)) continue;
@@ -869,7 +871,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
           // Shorter trip: the fleet and its promise are rescored, never relabelled.
           const dist = Math.max(1, edgeDist(graph, fromN.id, bestRelay.id)) + 1;
           const each = haulRate(op.inputs.body.carry, dist);
-          const count = Math.max(1, Math.min(op.inputs.count, Math.ceil(op.inputs.flow / Math.max(each, 0.01))));
+          const count = Math.max(1, Math.min(op.inputs.count, Math.ceil(op.inputs.supply.rate / Math.max(each, 0.01))));
           const moved = makeHaul(
             op.kind,
             graph.roomName,
@@ -879,8 +881,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
           );
           ops[at] = moved;
           const prev = relayFlow.get(bestRelay.id);
-          if (prev) prev.flowEt += moved.score.output;
-          else relayFlow.set(bestRelay.id, { relay: bestRelay, dest: destN, flowEt: moved.score.output });
+          if (prev) prev.flowEt += rateOf(moved.score, "energy");
+          else relayFlow.set(bestRelay.id, { relay: bestRelay, dest: destN, flowEt: rateOf(moved.score, "energy") });
           chains.push(`relay(${fromN.room}): ${fromN.id.slice(-4)} -> relay(${bestRelay.x},${bestRelay.y}) -> ${destN.kind} (saved ${directCheb - bestRelayD}t/leg)`);
         }
       }
@@ -896,7 +898,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
             makeOp(
               "link",
               graph.roomName,
-              { fromNodeId: relay.id, toNodeId: dest.id, range: linkRange, flow: flowEt },
+              { supply: flow("energy", relay.id, flowEt), toNodeId: dest.id, range: linkRange },
               { priority: 440, replaceLead: 0 }
             )
           );
@@ -929,13 +931,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
           graph.roomName,
           {
             spawnNodeId: spawnNode.id,
-            fromNodeId: spawnNode.id,
+            supply: flow("energy", spawnNode.id, SOURCE_RATE),
             toNodeId: spawnNode.id,
             body: tBody,
             count: 1,
             walk: spawnNode.post ? 0 : 1,
-            dist: 2,
-            flow: SOURCE_RATE
+            dist: 2
           },
           // The successor cannot leave the spawn until the post is free.
           { priority: 460, replaceLead: (tSpawn.deliveryTicks ?? 0) + (spawnNode.post ? 2 : 10) }
@@ -960,12 +961,11 @@ export function planRoom(graph: NodeGraph): OpPlan {
         graph.roomName,
         {
           spawnNodeId: spawnNode.id,
-          nodeId: spawnNode.id,
+          supply: flow("energy", spawnNode.id, Math.max(1, totalBodyEnergyEt)),
           body: fBody,
           count: 1,
           walk: 1,
-          dist: FILLER_TRIP,
-          flow: Math.max(1, totalBodyEnergyEt)
+          dist: FILLER_TRIP
         },
         { priority: 480, replaceLead: (fSpawn.deliveryTicks ?? 0) + 10 }
       )
@@ -1045,10 +1045,9 @@ export function planRoom(graph: NodeGraph): OpPlan {
               "link",
               graph.roomName,
               {
-                fromNodeId: spawnNode.id,
+                supply: flow("energy", spawnNode.id, bridgeHaulLeg.flow),
                 toNodeId: ctrlNode.id,
-                range: bridgeHaulLeg.linkRange ?? 1,
-                flow: bridgeHaulLeg.flow
+                range: bridgeHaulLeg.linkRange ?? 1
               },
               { priority: 200, replaceLead: 0 }
             )
@@ -1072,13 +1071,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
                 graph.roomName,
                 {
                   spawnNodeId: spawnNode.id,
-                  fromNodeId: spawnNode.id,
+                  supply: flow("energy", spawnNode.id, spawnResidualEt),
                   toNodeId: ctrlNode.id,
                   body: bridgeHaulLeg.body,
                   count: chTarget,
                   walk: bridgeHaulLeg.walk,
-                  dist: bridgeHaulLeg.dist,
-                  flow: spawnResidualEt
+                  dist: bridgeHaulLeg.dist
                 },
                 bridgeHaulLeg.tiles,
                 { priority: 200, replaceLead: (bridgeHaulLeg.deliveryTicks ?? 0) + 10 }
@@ -1115,13 +1113,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
             graph.roomName,
             {
               spawnNodeId: spawnNode.id,
-              fromNodeId: ctrlNode.id,
+              supply: flow("energy", ctrlNode.id, combinedCtrlEt),
               controllerNodeId: ctrlNode.id,
               body: fitBody,
               count: upTarget,
               walk: ctrlSteps,
               dist: 0,
-              flow: combinedCtrlEt,
               eachCap: best ? combinedCtrlEt / best.count : 100
             },
             { priority: 100, replaceLead: (uSpawnDirect.deliveryTicks ?? 0) + 10 }
@@ -1147,13 +1144,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
             graph.roomName,
             {
               spawnNodeId: spawnNode.id,
-              fromNodeId: spawnNode.id,
+              supply: flow("energy", spawnNode.id, cappedRes),
               controllerNodeId: ctrlNode.id,
               body: dBody,
               count: wanted,
               walk: ctrlSteps,
               dist: ctrlDist,
-              flow: cappedRes,
               eachCap: cappedRes / direct.count
             },
             { priority: 100, replaceLead: (uSpawnDirect.deliveryTicks ?? 0) + 10 }
@@ -1233,7 +1229,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
             const exitCache = new Map<string, RoomPosition | null>();
             for (const op of ops) {
               if (!isHaulLike(op)) continue;
-              const fromN = graph.nodes[op.inputs.fromNodeId];
+              const fromN = graph.nodes[op.inputs.supply.at];
               const destN = graph.nodes[op.inputs.toNodeId];
               if (!fromN || !destN || !destN.link) continue;
               if (destN.id !== ctrlNode.id && destN.id !== spawnNode.id) continue;
@@ -1261,7 +1257,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
                 destY: destN.y,
                 destLinkX: destN.link.pos.x,
                 destLinkY: destN.link.pos.y,
-                flowEt: op.score.output
+                flowEt: rateOf(op.score, "energy")
               });
             }
           }
@@ -1305,11 +1301,11 @@ export function planRoom(graph: NodeGraph): OpPlan {
           if (t) coreTiles.add(t.x * 50 + t.y);
         }
         const haulCorridors = ops
-          .filter((o): o is OpOf<"haul"> => o.kind === "haul" && o.inputs.fromNodeId !== o.inputs.toNodeId)
-          .sort((a, b) => b.score.output - a.score.output);
+          .filter((o): o is OpOf<"haul"> => o.kind === "haul" && o.inputs.supply.at !== o.inputs.toNodeId)
+          .sort((a, b) => rateOf(b.score, "energy") - rateOf(a.score, "energy"));
         let bestPlain: PlaceSiteOrder | undefined;
         for (const h of haulCorridors) {
-          const fromN = graph.nodes[h.inputs.fromNodeId];
+          const fromN = graph.nodes[h.inputs.supply.at];
           const toN = graph.nodes[h.inputs.toNodeId];
           if (!fromN || !toN || fromN.room !== graph.roomName || toN.room !== graph.roomName) continue;
           let cx = fromN.x;
@@ -1324,11 +1320,11 @@ export function planRoom(graph: NodeGraph): OpPlan {
             const t = terrain.get(cx, cy);
             if (t === TERRAIN_MASK_WALL) continue;
             if (t === TERRAIN_MASK_SWAMP) {
-              placeSite = { structureType: STRUCTURE_ROAD, x: cx, y: cy, forNodeId: fromN.id, score: 50 + h.score.output };
+              placeSite = { structureType: STRUCTURE_ROAD, x: cx, y: cy, forNodeId: fromN.id, score: 50 + rateOf(h.score, "energy") };
               break;
             }
             if (!bestPlain) {
-              bestPlain = { structureType: STRUCTURE_ROAD, x: cx, y: cy, forNodeId: fromN.id, score: 10 + h.score.output };
+              bestPlain = { structureType: STRUCTURE_ROAD, x: cx, y: cy, forNodeId: fromN.id, score: 10 + rateOf(h.score, "energy") };
             }
           }
           if (placeSite) break;
@@ -1337,7 +1333,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
         // Cross-room swamp paving on visible remote haul corridors (3x energy win, 5x speedup).
         if (!placeSite) {
           for (const h of haulCorridors) {
-            const fromN = graph.nodes[h.inputs.fromNodeId];
+            const fromN = graph.nodes[h.inputs.supply.at];
             if (!fromN || fromN.room === graph.roomName) continue;
             const remoteRoom = Game.rooms[fromN.room];
             if (!remoteRoom || remoteRoom.find(FIND_MY_CONSTRUCTION_SITES).length > 0) continue;
@@ -1361,7 +1357,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
                 x: cx,
                 y: cy,
                 forNodeId: fromN.id,
-                score: 45 + h.score.output,
+                score: 45 + rateOf(h.score, "energy"),
                 room: fromN.room
               };
               break;
@@ -1435,13 +1431,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
               graph.roomName,
               {
                 spawnNodeId: spawnNode.id,
-                fromNodeId: buildFromNode.id,
+                supply: flow("energy", buildFromNode.id, residualEnergyEt),
                 siteId: activeSite.id,
                 body: bBody,
                 count: bTarget,
                 walk: siteDist,
-                dist: siteDist,
-                flow: residualEnergyEt
+                dist: siteDist
               },
               { priority: 220, replaceLead: (bSpawn.deliveryTicks ?? 0) + 10 }
             )
@@ -1475,12 +1470,11 @@ export function planRoom(graph: NodeGraph): OpPlan {
             graph.roomName,
             {
               spawnNodeId: spawnNode.id,
-              fromNodeId: spawnNode.id,
+              supply: flow("energy", spawnNode.id, residualEnergyEt),
               body: rBody,
               count: 1,
               walk: rDist,
-              dist: rDist,
-              flow: residualEnergyEt
+              dist: rDist
             },
             { priority: urgent ? 230 : 120, replaceLead: (rSpawn.deliveryTicks ?? 0) + 10 }
           )
@@ -1495,7 +1489,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
 
   // Add any cp from fallback work ops.
   for (const op of ops) {
-    if (op.kind === "work") expectedCpEt += op.score.cp;
+    if (op.kind === "work") expectedCpEt += rateOf(op.score, "control");
   }
 
   const expectedCpuPerTick = ops.reduce((s, o) => s + o.score.cpuPerBody * o.target, 0);
@@ -1544,17 +1538,17 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): Op | null {
   const isSpawnFeed = (op: Op): boolean =>
     isHaulLike(op) &&
     op.inputs.toNodeId === graph.spawnNode?.id &&
-    op.inputs.fromNodeId !== graph.spawnNode?.id &&
+    op.inputs.supply.at !== graph.spawnNode?.id &&
     !isCtrlHaul(op);
   const isPrimaryFeedMine = (op: Op): boolean => op.kind === "mine" && op.priority === 500;
   const isPrimaryFeedHaul = (op: Op): boolean =>
     (isSpawnFeed(op) && op.priority === 400) ||
-    (isHaulLike(op) && op.inputs.fromNodeId === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
+    (isHaulLike(op) && op.inputs.supply.at === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
 
   // Chain index derived directly from priority (0 for src0, 1 for src1, ...).
   const chainIdxOf = (op: Op): number => {
     if (op.kind === "mine") return Math.max(0, Math.round((500 - op.priority) / 10));
-    if (isHaulLike(op) && !isCtrlHaul(op) && op.inputs.fromNodeId !== op.inputs.toNodeId) {
+    if (isHaulLike(op) && !isCtrlHaul(op) && op.inputs.supply.at !== op.inputs.toNodeId) {
       return Math.max(0, Math.round((400 - op.priority) / 10));
     }
     return 999;
@@ -1624,7 +1618,8 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): Op | null {
     const rate = inflow.get(op.id) ?? 0;
     if (op.kind === "upgrade" || op.kind === "build") {
       const have = countOpStaff(graph.creeps, op.id, op.replaceLead, op.kind === "upgrade" ? Math.ceil(op.body.work * 0.75) : 0);
-      const out = Math.min(op.score.output, have * op.score.perBody);
+      const full = rateOf(op.score, op.kind === "upgrade" ? "control" : "progress");
+      const out = Math.min(full, (have * full) / Math.max(1, op.target));
       staffedOutEt += out;
       if (op.kind === "upgrade") staffedUpEt += out;
     } else if (isCtrlHaul(op)) {

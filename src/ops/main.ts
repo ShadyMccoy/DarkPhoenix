@@ -135,7 +135,7 @@ export const loop = (): void => {
         const sameTile = c.memory.lr === c.room.name && c.memory.lp === posKey;
         c.memory.lp = posKey;
         c.memory.lr = c.room.name;
-        if (sameTile && res.output === 0 && res.cp === 0 && !res.aside) {
+        if (sameTile && res.gave.every(a => a.amount === 0)) {
           const isHaul = op.kind === "haul" || op.kind === "roadHaul";
           const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
           if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
@@ -155,10 +155,10 @@ export const loop = (): void => {
       const linkOps = plan.ops
         .filter((op): op is OpOf<"link"> => op.kind === "link")
         .sort((a, b) => {
-          const aIsSpawn = a.inputs.fromNodeId === graph.spawnNode?.id ? 1 : 0;
-          const bIsSpawn = b.inputs.fromNodeId === graph.spawnNode?.id ? 1 : 0;
+          const aIsSpawn = a.inputs.supply.at === graph.spawnNode?.id ? 1 : 0;
+          const bIsSpawn = b.inputs.supply.at === graph.spawnNode?.id ? 1 : 0;
           if (aIsSpawn !== bIsSpawn) return aIsSpawn - bIsSpawn;
-          return stored(b.inputs.fromNodeId) - stored(a.inputs.fromNodeId);
+          return stored(b.inputs.supply.at) - stored(a.inputs.supply.at);
         });
       for (const op of linkOps) {
         const res = runOp(op, ctx);

@@ -11,7 +11,8 @@ Read from the source; nothing was run. Line numbers are as of `2f86c0b`.
 The op contract is now in place (`src/ops/contract.ts`, `kinds.ts`,
 `ledger.ts`). That closes 1.1 to 1.5 and 1.7, both bugs in section 4, and the
 job-reassignment rows of section 2. Item 1.6 is by design (owner 2026-12-24): an agent reads the data outside the
-bot, so what is missing is a history to harvest. Still open: that history,
+bot, so what is missing is a history to harvest. `npm run record` now keeps that history
+for local runs. Still open:
 unscored site placement, `nextSpawnOrder`, hand-written bodies, `Game.*` in the
 planner, and lines A and B. The text below describes the code before the change.
 
