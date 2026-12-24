@@ -1012,6 +1012,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
     let activeSite = graph.openSites[0] ?? null;
 
     if (!activeSite) {
+      const planned = new Set(placement.extensions.map(e => e.x * 50 + e.y));
       // 1. Extensions up to RCL cap (each unlocks bigger miners/haulers/upgraders!).
       if (graph.extensionCount < extCap) {
         for (const spot of placement.extensions) {
@@ -1099,7 +1100,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
           const bestRelay = computeBestRelaySpot(graph, relayLegs);
           // Only pick a relay link over a home sourceLink when its net e/t saved
           // clears the single-source link baseline (~0.25 e/t net).
-          if (bestRelay && bestRelay.score > 0.25) {
+          if (bestRelay && bestRelay.score > 0.25 && !planned.has(bestRelay.x * 50 + bestRelay.y)) {
             placeSite = bestRelay;
           }
         }
@@ -1153,7 +1154,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
             cy += Math.sign(toN.y - cy);
             if (Math.max(Math.abs(cx - toN.x), Math.abs(cy - toN.y)) <= 1) break;
             const posKey = cx * 50 + cy;
-            if (graph.roadPositions.has(posKey) || graph.occupiedPositions.has(posKey)) continue;
+            if (graph.roadPositions.has(posKey) || graph.occupiedPositions.has(posKey) || planned.has(posKey)) continue;
             const t = terrain.get(cx, cy);
             if (t === TERRAIN_MASK_WALL) continue;
             if (t === TERRAIN_MASK_SWAMP) {

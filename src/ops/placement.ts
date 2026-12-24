@@ -6,7 +6,8 @@
  * heuristics. Results are cached per room so the one-time CPU burst pays back
  * over the entire life of the colony.
  */
-import { NodeGraph, WorldNode } from "./types";
+import { planSacs, Sac } from "./sacs";
+import { NodeGraph } from "./types";
 
 export interface PlacedSpot {
   structureType: BuildableStructureConstant;
@@ -17,8 +18,13 @@ export interface PlacedSpot {
   forNodeId: string;
 }
 
+/** Spare spots beyond the RCL8 cap, for tiles something else already stands on. */
+const EXTENSION_SPOTS = 64;
+
 export interface RoomPlacement {
+  /** Extension spots in build order: sac by sac, mouth first. */
   extensions: PlacedSpot[];
+  sacs: Sac[];
   sourceContainers: Record<string, PlacedSpot>;
   controllerContainer: PlacedSpot | null;
   controllerLink: PlacedSpot | null;
@@ -85,7 +91,7 @@ function bfsFrom(terrain: RoomTerrain, sx: number, sy: number): Float32Array {
   return dist;
 }
 
-/** Score every tile in the room for containers and extensions (cached forever). */
+/** Score every tile in the room for containers and links, then lay the sacs (cached forever). */
 export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   const cached = placementCache.get(graph.roomName);
   if (cached) return cached;
@@ -153,29 +159,6 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
       blocked.add(controllerContainer.x * 50 + controllerContainer.y);
     }
   }
-
-  // 3. Brute-force extension scoring across EVERY buildable tile in the 50x50 room.
-  //    Checkerboard parity keeps diagonal walkways open so haulers never get boxed in!
-  const candidates: PlacedSpot[] = [];
-  if (spawn) {
-    for (let x = 2; x <= 47; x++) {
-      for (let y = 2; y <= 47; y++) {
-        if (!isBuildable(terrain, x, y, blocked)) continue;
-        const dSpawn = spawnDist[x * 50 + y];
-        if (!Number.isFinite(dSpawn) || dSpawn < 2) continue;
-        // Keep a 1-tile breathing ring around spawn & sources, and avoid blocking controller ring.
-        if (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 2) continue;
-        if (graph.sourceNodes.some((s: WorldNode) => cheb(x, y, s.x, s.y) <= 2)) continue;
-        // Checkerboard spacing leaves guaranteed movement channels across the entire cluster.
-        const parity = ((x + y) & 1) === ((spawn.x + spawn.y) & 1);
-        const swampPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 1.5 : 0;
-        const parityPenalty = parity ? 0 : 100;
-        const score = -(dSpawn + swampPenalty + parityPenalty);
-        candidates.push({ structureType: STRUCTURE_EXTENSION, x, y, score, forNodeId: spawn.id });
-      }
-    }
-  }
-  candidates.sort((a, b) => b.score - a.score);
 
   // 4. Controller link (range 2 of controller, avoiding controllerContainer, closest to spawn).
   let controllerLink: PlacedSpot | null = null;
@@ -276,11 +259,30 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     if (spawnLink) blocked.add(spawnLink.x * 50 + spawnLink.y);
   }
 
-  // Filter out any extension candidates that overlapped newly reserved link/storage spots.
-  const filteredExts = candidates.filter(c => !blocked.has(c.x * 50 + c.y));
+  // 8. Extension sacs, laid around everything decided above.
+  const sacs =
+    spawn && ctrl
+      ? planSacs({
+          terrain,
+          spawn,
+          bank: storage ?? spawn,
+          controller: ctrl,
+          sources: graph.sourceNodes.filter(s => s.room === graph.roomName),
+          obstacles: [controllerLink, spawnLink, ...Object.values(sourceLinks)].filter((t): t is PlacedSpot => t !== null),
+          taken: [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null),
+          count: EXTENSION_SPOTS
+        })
+      : [];
+  const extensions: PlacedSpot[] = [];
+  for (const sac of sacs) {
+    for (const t of sac.extensions) {
+      extensions.push({ structureType: STRUCTURE_EXTENSION, x: t.x, y: t.y, score: -extensions.length, forNodeId: spawn!.id });
+    }
+  }
 
   const placement: RoomPlacement = {
-    extensions: filteredExts.slice(0, 60),
+    extensions,
+    sacs,
     sourceContainers,
     controllerContainer,
     controllerLink,
