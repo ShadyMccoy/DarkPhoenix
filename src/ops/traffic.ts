@@ -30,7 +30,7 @@ let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
-const anchored = (c: Creep): boolean => jobOf(c).startsWith("mine:");
+const anchored = (c: Creep): boolean => jobOf(c).startsWith("mine:") || c.getActiveBodyparts?.(MOVE) === 0;
 const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
 
 function canSwap(blocker: Creep, x: number, y: number): boolean {

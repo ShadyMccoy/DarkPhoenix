@@ -197,6 +197,32 @@ function edgeBetween(
  * the exact same `sourceNodes` / `controllerNodes` lists — zero "home" vs "remote"
  * split. Cross-room edges use continuous world-tile distance; same-room edges
  * use cached terrain Dijkstra. */
+/** A walkable tile next to the spawn that also touches the core link and the bank store. */
+function findTellerPost(
+  roomName: string,
+  spawn: StructureSpawn,
+  link: StructureLink | undefined,
+  stores: (StructureContainer | StructureStorage)[],
+  structures: Structure[]
+): { x: number; y: number } | undefined {
+  if (!link) return undefined;
+  const terrain = Game.map.getRoomTerrain(roomName);
+  const touches = (x: number, y: number, p: RoomPosition): boolean => Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) === 1;
+  const offsets = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [-1, 0], [1, 0], [0, 1]];
+  for (const type of [STRUCTURE_STORAGE, STRUCTURE_CONTAINER]) {
+    for (const [dx, dy] of offsets) {
+      const x = spawn.pos.x + dx;
+      const y = spawn.pos.y + dy;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL || !touches(x, y, link.pos)) continue;
+      const blocked = structures.some(
+        s => s.pos.x === x && s.pos.y === y && s.structureType !== STRUCTURE_CONTAINER && s.structureType !== STRUCTURE_ROAD
+      );
+      if (!blocked && stores.some(s => s.structureType === type && touches(x, y, s.pos))) return { x, y };
+    }
+  }
+  return undefined;
+}
+
 export function buildNodeGraph(room: Room): NodeGraph {
   const worldCache = Memory.opsWorld ?? (Memory.opsWorld = {});
 
@@ -339,6 +365,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       stores: storesHere,
       link: findLink(links, primarySpawn.pos.x, primarySpawn.pos.y, 3)
     };
+    spawnNode.post = findTellerPost(room.name, primarySpawn, spawnNode.link, storesHere, allStructures);
     nodes[spawnNodeId] = spawnNode;
   }
 

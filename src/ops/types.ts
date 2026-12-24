@@ -66,6 +66,8 @@ export interface WorldNode {
   link?: StructureLink;
   /** Spawn node only: the one tile the core's energy is kept on. */
   bank?: { x: number; y: number; room: string };
+  /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
+  post?: { x: number; y: number };
 }
 
 export interface NodeGraph {
