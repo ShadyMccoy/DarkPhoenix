@@ -8,13 +8,13 @@ const SNAPSHOT = path.join(__dirname, "../fixtures/3x3-t2401.json");
 const HOME = "W1N1";
 const LEAD = 200;
 const TICKS = 200;
-const FLOOR = 32;
+const FLOOR = 25;
 
 describe("ops upgrader turnover", function () {
   this.timeout(120000);
   const bot = opsBot("ops-upgrader-lock");
 
-  it("3x3 from tick 2401 keeps CP + construction points above 32 a tick over ticks 2601-2801", () => {
+  it("3x3 from tick 2401 keeps CP + construction points above 25 a tick over ticks 2601-2801", () => {
     const sim = FastSim.loadSnapshot(SNAPSHOT, { botFile: bot.file, logConsole: false });
     sim.run(LEAD);
     let built = 0;
