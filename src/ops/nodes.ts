@@ -147,6 +147,54 @@ function findTellerPost(
   return undefined;
 }
 
+const spawnWalks = new Map<string, number | null>();
+
+/** Walking distance from a spawn to a source, or null when no walk reaches it. Cached: terrain never changes. */
+function spawnWalk(from: Place, to: WorldNode): number | null {
+  const key = `${from.room}:${from.x},${from.y}>${to.id}`;
+  let dist = spawnWalks.get(key);
+  if (dist === undefined) {
+    dist = walkPath(terrainOf, from, to, reachOf(to.kind))?.dist ?? null;
+    spawnWalks.set(key, dist);
+  }
+  return dist;
+}
+
+/** Which owned room mines each source. A source in an owned room that has a spawn is that room's own.
+ * Any other source goes to the owned spawn with the cheapest walk to it (walkPath, through room exits).
+ * A source no owned spawn can walk to has no owner. Ties go to the lower room name. Every room reads
+ * the same owned spawns and sources, so every room's graph reaches the same answer. */
+function miningOwners(sources: WorldNode[]): Record<string, string> {
+  const spawnsAt: Place[] = [];
+  for (const name of Object.keys(Game.rooms)) {
+    const r = Game.rooms[name];
+    if (!r.controller?.my) continue;
+    const spawn = r.find(FIND_MY_SPAWNS)[0];
+    if (spawn) spawnsAt.push({ room: name, x: spawn.pos.x, y: spawn.pos.y });
+  }
+  const owners: Record<string, string> = {};
+  for (const src of sources) {
+    const own = spawnsAt.find(s => s.room === src.room);
+    if (own) {
+      owners[src.id] = own.room;
+      continue;
+    }
+    let best: { room: string; d: number } | null = null;
+    for (const s of spawnsAt) {
+      const d = spawnWalk(s, src);
+      if (d === null) continue;
+      if (!best || d < best.d || (d === best.d && s.room < best.room)) best = { room: s.room, d };
+    }
+    if (best) owners[src.id] = best.room;
+  }
+  return owners;
+}
+
+/** The sources a room's plan may mine: those whose owner is this room. Shared by planner and sites. */
+export function mineableSources(graph: NodeGraph): WorldNode[] {
+  return graph.sourceNodes.filter(s => graph.miningRoomOf[s.id] === graph.roomName);
+}
+
 export function buildNodeGraph(room: Room): NodeGraph {
   const worldCache = Memory.opsWorld ?? (Memory.opsWorld = {});
 
@@ -575,9 +623,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   return {
     tick: Game.time,
     roomName: room.name,
-    ownedRooms: Object.values(Game.rooms)
-      .filter(r => r.controller?.my)
-      .map(r => r.name),
+    miningRoomOf: miningOwners(sourceNodes),
     rooms: {
       [room.name]: {
         rcl: controller?.level ?? 0,
