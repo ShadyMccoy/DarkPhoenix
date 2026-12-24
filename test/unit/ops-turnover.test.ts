@@ -92,6 +92,38 @@ describe("ops generation turnover", function () {
     assert.deepEqual(extra.map(n => jobOf(sim, n)), [], "miners bought for saturated sources");
   });
 
+  // The second source's energy goes to the controller only while the spawn can
+  // pay for what comes due; a generation turning over needs all of it.
+  for (const [ttl, dest] of [
+    [120, "spawn"],
+    [1500, "ctrl"]
+  ] as const) {
+    it(`miners and haulers ${ttl === 1500 ? "fresh" : `due in ${ttl}`}: the second source is hauled to the ${dest}`, () => {
+      const sim = turnover(bot.file, ttl);
+      runFor(sim, 2, () => undefined);
+      assert.match(jobOf(sim, "h2"), new RegExp(`->${dest}:`));
+    });
+  }
+
+  // A spawn waiting on energy for a replacement is paid as soon as the haulers
+  // between them carry the shortfall, not when each is full.
+  it("while the spawn waits on energy for a replacement, haulers leave before they are full", () => {
+    const sim = turnover(bot.file, 120);
+    const leftWith: number[] = [];
+    const loading = new Set(["h1", "h2"]);
+    runFor(sim, 45, () => {
+      for (const name of [...loading]) {
+        const h = objects(sim).find(o => o.name === name);
+        if (h && sim.memoryData.creeps[name]?.d) {
+          leftWith.push(h.store.energy ?? 0);
+          loading.delete(name);
+        }
+      }
+    });
+    assert.lengthOf(leftWith, 2, "a hauler never left its source");
+    for (const load of leftWith) assert.isBelow(load, 300, `left with ${leftWith.join(", ")}`);
+  });
+
   for (const due of ["m1", "m2"]) {
     it(`only ${due} due, estate full: its replacement is mining before it dies`, () => {
       const others = ["m1", "m2", "h1", "h2"].filter(n => n !== due);

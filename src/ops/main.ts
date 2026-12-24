@@ -15,7 +15,7 @@ import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { opsBodyCost, runCreepSpawning } from "./ops";
-import { assignCreeps, describeOpPlan, feedsSpawn, nextSpawnOrder, planRoom } from "./planner";
+import { assignCreeps, describeOpPlan, feedsSpawn, nextSpawnOrder, planRoom, spawnShortfall } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Op, OpPlan, WorldNode } from "./types";
 
@@ -110,6 +110,7 @@ export const loop = (): void => {
       bookPlan(ledger, plan.ops, plan.expectedCpEt);
       const ctx: RunContext = { graph, sacs: placement?.sacs ?? [] };
 
+      if (graph.spawnNode) graph.spawnNode.short = spawnShortfall(graph, plan);
       for (const op of plan.ops) prepareOp(op, ctx);
 
       for (const c of graph.creeps) {

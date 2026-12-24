@@ -528,6 +528,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
 
   if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
   if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
+  if (!creep.memory.d && (toNode.short ?? 0) > 0 && creep.store[RESOURCE_ENERGY] >= toNode.short!) creep.memory.d = true;
 
   const carried = creep.store[RESOURCE_ENERGY];
   // A live filler serves the spawn and extensions; haulers only feed its bank.

@@ -11,7 +11,7 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
-import { HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, haulRate } from "../primitives";
+import { HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace } from "../primitives";
 import { BodyShape, builderBody, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
@@ -86,6 +86,31 @@ function staffedWork(creeps: Creep[], opId: string, replaceLead: number): number
 }
 
 type HaulOp = OpOf<"haul"> | OpOf<"roadHaul">;
+
+/** What replacing the producing bodies that come due within the horizon will cost:
+ * a miner, filler or spawn-bound hauler whose replacement must leave soon and has
+ * no younger body on the same job to cover it. */
+function dueBill(graph: NodeGraph): number {
+  const producing = (job: string): boolean =>
+    job.startsWith("mine:") || job.startsWith("fill:") || (/^(haul|roadHaul):/.test(job) && !job.includes("->ctrl:"));
+  const byJob = new Map<string, Creep[]>();
+  for (const c of graph.creeps) {
+    const job = c.memory.job ?? "";
+    if (producing(job)) byJob.set(job, [...(byJob.get(job) ?? []), c]);
+  }
+  let bill = 0;
+  for (const [job, crew] of byJob) {
+    const from = job.split("->")[0].replace(/^[a-zA-Z]+:/, "");
+    const dueBy = (c: Creep): number => {
+      const shape = { work: c.getActiveBodyparts(WORK), carry: c.getActiveBodyparts(CARRY), move: c.getActiveBodyparts(MOVE) };
+      return c.body.length * SPAWN_TICKS_PER_PART + walkTo(graph, from) * walkPace(shape) + REPLACE_HORIZON;
+    };
+    const due = crew.filter(c => !c.spawning && (c.ticksToLive ?? 0) <= dueBy(c));
+    if (due.length === 0 || due.length < crew.length) continue;
+    bill += due.reduce((sum, c) => sum + c.body.reduce((e, p) => e + BODYPART_COST[p.type], 0), 0);
+  }
+  return bill;
+}
 
 function isHaulLike(op: Op): op is HaulOp {
   return op.kind === "haul" || op.kind === "roadHaul";
@@ -173,7 +198,7 @@ function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
 }
 
 /** Something alive brings energy to the spawn: a workman, or a haul or link into it.
- * A miner alone does not — what it mines sits at the source. */
+ * A miner alone does not - what it mines sits at the source. */
 export function feedsSpawn(graph: NodeGraph, ops: Op[]): boolean {
   const working = graph.creeps.some(
     c =>
@@ -689,6 +714,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   }
 
+  const replacing = dueBill(graph) > graph.energyAvailable;
   let totalMinedEt = 0;
   let spawnDeliveredEt = 0;
   let directCtrlEt = 0;
@@ -715,7 +741,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const viaSpawn = evalSourceChain(src, spawnNode, walkSteps, maxSpawnLeft, true, sourceRate);
     const spawnReserveTarget = totalBodyEnergyEt + (graph.openSites.length > 0 ? 14 : 6);
     const hasLinkToCtrl = Boolean(src.link && ctrlNode.link && !spawnNode.link && budget >= 600);
-    const allowDirectCtrl = (sIdx > 0 && spawnDeliveredEt > spawnReserveTarget) || hasLinkToCtrl;
+    const allowDirectCtrl = (sIdx > 0 && spawnDeliveredEt > spawnReserveTarget && !replacing) || hasLinkToCtrl;
     const viaCore = Boolean(src.link && spawnNode.post) && spawnCanFeedCtrlLink;
     const viaCtrl =
       allowDirectCtrl && !viaCore ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
@@ -1411,7 +1437,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
  *      6 miners with 0 haulers waiting on +1 e/t spawn regen.
  *   3. Remaining bodies in priority order (mines, then hauls, then upgraders). */
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
-export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): Op | null {
+function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): { op: Op; ready: boolean } | null {
   const staffOf = (op: Op, lead: number): number =>
     op.kind === "mine" && staffedWork(graph.creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
       ? op.target
@@ -1429,7 +1455,7 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<strin
 
   // Heartbeat always wins unconditionally.
   const hb = incomplete.find(x => x.op.heartbeat);
-  if (hb && opsBodyCost(hb.op.body) <= graph.energyAvailable) return hb.op;
+  if (hb && opsBodyCost(hb.op.body) <= graph.energyAvailable) return { op: hb.op, ready: true };
 
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const isSpawnFeed = (op: Op): boolean =>
@@ -1456,8 +1482,8 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<strin
   const filler = incomplete.find(x => x.op.kind === "fill");
   if (filler && !primaryIncomplete.some(x => x.have === 0)) {
     const cost = opsBodyCost(filler.op.body);
-    if (cost <= graph.energyAvailable) return filler.op;
-    if (cost <= graph.energyCapacityAvailable) return null;
+    if (cost <= graph.energyAvailable) return { op: filler.op, ready: true };
+    if (cost <= graph.energyCapacityAvailable) return { op: filler.op, ready: false };
   }
   const kindRank = (op: Op): number =>
     op.heartbeat
@@ -1619,12 +1645,29 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<strin
   );
   for (const { op } of pickList) {
     const cost = opsBodyCost(op.body);
-    if (cost <= graph.energyAvailable - (producing(op) || op.heartbeat ? 0 : reserve)) return op;
+    if (cost <= graph.energyAvailable - (producing(op) || op.heartbeat ? 0 : reserve)) return { op, ready: true };
     if (op.kind === "mine" || op.kind === "reserve" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
-      if (cost <= graph.energyCapacityAvailable) return null;
+      if (cost <= graph.energyCapacityAvailable) return { op, ready: false };
     }
   }
   return null;
+}
+
+export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): Op | null {
+  const pick = pickSpawn(graph, plan, hired);
+  return pick?.ready ? pick.op : null;
+}
+
+/** The load each hauler still loading for the spawn should leave with, so a
+ * spawn held back by energy is paid as soon as possible: the shortfall split over them. */
+export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
+  const pick = pickSpawn(graph, plan);
+  if (!pick || pick.ready || !graph.spawnNode) return 0;
+  const feeding = new Set(
+    plan.ops.filter(op => isHaulLike(op) && op.inputs.toNodeId === graph.spawnNode?.id).map(op => op.id)
+  );
+  const loading = graph.creeps.filter(c => !c.spawning && !c.memory.d && feeding.has(c.memory.job ?? "")).length;
+  return loading > 0 ? Math.ceil((opsBodyCost(pick.op.body) - graph.energyAvailable) / loading) : 0;
 }
 
 export function describeOpPlan(plan: OpPlan): string {

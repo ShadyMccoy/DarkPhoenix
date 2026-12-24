@@ -66,6 +66,8 @@ export interface WorldNode {
   bank?: { x: number; y: number; room: string };
   /** Spawn node only: a live filler is serving the extensions. */
   filler?: boolean;
+  /** Spawn node only: the load a hauler loading for the spawn leaves with while the spawn waits on energy. */
+  short?: number;
   /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
   post?: { x: number; y: number };
   /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
