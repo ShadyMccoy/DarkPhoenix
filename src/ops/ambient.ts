@@ -1,5 +1,13 @@
 import type { RoomLedger, Variance } from "./ledger";
 import type { OpPlan } from "./types";
+import type { SpawnPick } from "./planner";
+
+export type SpawnReport = Omit<SpawnPick, "op"> & {
+  tick: number;
+  order?: string;
+  energy: number;
+  capacity: number;
+};
 
 export interface ObservedNode {
   id: string;
@@ -38,6 +46,8 @@ declare global {
     /** Last closed window per room. */
     opsVariance?: Record<string, Variance[]>;
     opsWorld?: Record<string, ObservedNode>;
+    /** Last spawn choice per room and why; overwritten, never read by the bot. */
+    opsSpawn?: Record<string, SpawnReport>;
   }
 }
 

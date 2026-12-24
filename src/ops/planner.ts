@@ -1407,8 +1407,32 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
  *      mine -> haul -> upgrade chain turns on immediately instead of buying
  *      6 miners with 0 haulers waiting on +1 e/t spawn regen.
  *   3. Remaining bodies in priority order (mines, then hauls, then upgraders). */
+/** The choice and what it was made from, so a run log can say why. */
+export interface SpawnPick {
+  op: Op | null;
+  ready: boolean;
+  rule: string;
+  queue: { id: string; have: number; target: number; cost: number }[];
+  savings: number;
+}
+
+const QUEUE_SHOWN = 6;
+
+function spawnPick(
+  op: Op | null,
+  ready: boolean,
+  rule: string,
+  list: { op: Op; have: number }[],
+  savings: number
+): SpawnPick {
+  const queue = list
+    .slice(0, QUEUE_SHOWN)
+    .map(x => ({ id: x.op.id, have: x.have, target: x.op.target, cost: opsBodyCost(x.op.body) }));
+  return { op, ready, rule, queue, savings };
+}
+
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
-function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): { op: Op; ready: boolean } | null {
+export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): SpawnPick | null {
   const staffOf = (op: Op, lead: number): number =>
     op.kind === "mine" && staffedWork(graph.creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
       ? op.target
@@ -1426,7 +1450,7 @@ function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>):
 
   // Heartbeat always wins unconditionally.
   const hb = incomplete.find(x => x.op.heartbeat);
-  if (hb && opsBodyCost(hb.op.body) <= graph.energyAvailable) return { op: hb.op, ready: true };
+  if (hb && opsBodyCost(hb.op.body) <= graph.energyAvailable) return spawnPick(hb.op, true, "heartbeat", [hb], 0);
 
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const isSpawnFeed = (op: Op): boolean =>
@@ -1453,8 +1477,8 @@ function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>):
   const filler = incomplete.find(x => x.op.kind === "fill");
   if (filler && !primaryIncomplete.some(x => x.have === 0)) {
     const cost = opsBodyCost(filler.op.body);
-    if (cost <= graph.energyAvailable) return { op: filler.op, ready: true };
-    if (cost <= graph.energyCapacityAvailable) return { op: filler.op, ready: false };
+    if (cost <= graph.energyAvailable) return spawnPick(filler.op, true, "filler", [filler], 0);
+    if (cost <= graph.energyCapacityAvailable) return spawnPick(filler.op, false, "filler", [filler], 0);
   }
   const kindRank = (op: Op): number =>
     op.heartbeat
@@ -1548,11 +1572,14 @@ function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>):
       (producing(x.op) && staffOf(x.op, 0) > x.have)
   );
 
+  let rule = "expand";
   let pickList = incomplete;
   if (primaryIncomplete.length > 0) {
     // 1. Saturate src0 -> spawn completely first (snowball engine!).
+    rule = "first-source-chain";
     pickList = primaryIncomplete.sort(pairedOrder);
   } else if (unhauled.length > 0) {
+    rule = "keep-producers-alive";
     pickList = unhauled.sort(pairedOrder);
   } else {
     // 2. Keep active build + bridge + first upgrader + active reserve ops alive.
@@ -1562,6 +1589,7 @@ function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>):
         (x.op.kind === "build" || isCtrlHaul(x.op) || x.op.kind === "upgrade" || x.op.kind === "reserve")
     );
     if (mustHave.length > 0) {
+      rule = "one-of-each-sink";
       pickList = mustHave.sort((a, b) => kindRank(a.op) - kindRank(b.op));
     } else {
       // 3. Match upgraders to energy already arriving DIRECTLY at ctrlNode,
@@ -1569,8 +1597,10 @@ function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>):
       const buildIncomplete = incomplete.filter(x => x.op.kind === "build");
       const directUpIncomplete = needDirectCtrlUp ? incomplete.filter(x => x.op.kind === "upgrade") : [];
       if (directUpIncomplete.length > 0) {
+        rule = "upgraders-for-direct-drop";
         pickList = directUpIncomplete;
       } else if (buildIncomplete.length > 0) {
+        rule = "build";
         pickList = buildIncomplete;
       } else {
         const sinkIncomplete = incomplete.filter(
@@ -1578,6 +1608,7 @@ function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>):
         );
         if (sinkIncomplete.length > 0) {
           // 4. Scale bridge / upgrade to absorb energy already arriving BEFORE opening more sources!
+          rule = "more-sink";
           pickList = sinkIncomplete.sort((a, b) => kindRank(a.op) - kindRank(b.op));
         } else {
           // 5. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
@@ -1616,12 +1647,13 @@ function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>):
   );
   for (const { op } of pickList) {
     const cost = opsBodyCost(op.body);
-    if (cost <= graph.energyAvailable - (producing(op) || op.heartbeat ? 0 : reserve)) return { op, ready: true };
+    if (cost <= graph.energyAvailable - (producing(op) || op.heartbeat ? 0 : reserve))
+      return spawnPick(op, true, rule, pickList, reserve);
     if (op.kind === "mine" || op.kind === "reserve" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
-      if (cost <= graph.energyCapacityAvailable) return { op, ready: false };
+      if (cost <= graph.energyCapacityAvailable) return spawnPick(op, false, rule, pickList, reserve);
     }
   }
-  return null;
+  return spawnPick(null, false, rule, pickList, reserve);
 }
 
 export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): Op | null {
@@ -1633,7 +1665,7 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<strin
  * spawn held back by energy is paid as soon as possible: the shortfall split over them. */
 export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
   const pick = pickSpawn(graph, plan);
-  if (!pick || pick.ready || !graph.spawnNode) return 0;
+  if (!pick?.op || pick.ready || !graph.spawnNode) return 0;
   const feeding = new Set(
     plan.ops.filter(op => isHaulLike(op) && op.inputs.toNodeId === graph.spawnNode?.id).map(op => op.id)
   );

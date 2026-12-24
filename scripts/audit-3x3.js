@@ -4,13 +4,16 @@
  *
  *   npm run audit:3x3                        build, run 20000 ticks
  *   node scripts/audit-3x3.js [bot] [ticks]  writes records/3x3-<version>.md
+ *                                            and .jsonl, the run log
  */
 "use strict";
 
 const fs = require("fs");
 const path = require("path");
 const { execSync } = require("child_process");
+const C = require("@screeps/common/lib/constants");
 const { FastSim } = require("../test/sim/fastSim");
+const { openRunLog } = require("../test/sim/runLog");
 
 const BOT = path.resolve(process.argv[2] || path.resolve(__dirname, "../dist/ops-main.js"));
 const TICKS = Number(process.argv[3] || 20000);
@@ -39,12 +42,16 @@ for (let rx = 0; rx < 3; rx++) {
   }
 }
 
+const log = openRunLog(sim, HOME);
 const windows = [];
 let cp = sim.roomSummary(HOME).totalCp;
 for (let done = 0; done < TICKS; ) {
   const ticks = Math.min(WINDOW, TICKS - done);
   sim.resetAudit();
-  sim.run(ticks);
+  for (let i = 0; i < ticks; i++) {
+    sim.tick();
+    log.observe();
+  }
   done += ticks;
 
   const energy = {};
@@ -62,12 +69,13 @@ for (let done = 0; done < TICKS; ) {
     totalCp: summary.totalCp,
     cpPerTick: (summary.totalCp - cp) / ticks,
     creeps: all.filter(o => o.type === "creep").length,
+    built: all.filter(o => o.name !== "Spawn1").reduce((sum, o) => sum + (C.CONSTRUCTION_COST[o.type] || 0), 0),
     extensions: all.filter(o => o.room === HOME && o.type === "extension").length,
     energy
   };
   cp = summary.totalCp;
   windows.push(w);
-  console.log(`t=${w.tick} RCL${w.rcl} CP=${w.totalCp} CP/t=${w.cpPerTick.toFixed(2)} creeps=${w.creeps}`);
+  console.log(`t=${w.tick} RCL${w.rcl} CP=${w.totalCp} CP/t=${w.cpPerTick.toFixed(2)} creeps=${w.creeps} buildings=${w.built}`);
 }
 
 const git = cmd => execSync(`git ${cmd}`).toString().trim();
@@ -86,13 +94,24 @@ const uses = [
   ["Left in stores", rate("bufDelta")]
 ];
 const last = windows[windows.length - 1];
+const assets = windows.map((w, i) => {
+  const total = w.totalCp + w.built;
+  const before = i > 0 ? windows[i - 1].totalCp + windows[i - 1].built : 0;
+  return `| ${w.tick} | ${w.totalCp} | ${w.built} | ${total} | ${((total - before) / w.ticks).toFixed(1)} |`;
+});
 const report = [
   `# 3x3 world, ${TICKS} ticks (${version})`,
   "",
   `- Control points: **${last.totalCp}** (RCL${last.rcl})`,
   `- CP per tick: **${(last.totalCp / TICKS).toFixed(1)}** average, ${last.cpPerTick.toFixed(1)} in the last window`,
+  `- Buildings: **${last.built}** (energy cost of what stands, not counting the first spawn)`,
+  `- CP + Buildings: **${last.totalCp + last.built}**, ${((last.totalCp + last.built) / TICKS).toFixed(1)} per tick`,
   `- Script errors: ${sim.errors.length}`,
   `- Energy residual: ${total("residual")}`,
+  "",
+  "| Tick | CP | Buildings | CP + B | (CP + B)/tick |",
+  "|---|---|---|---|---|",
+  ...assets,
   "",
   "| Use | e/tick | Share of income |",
   "|---|---|---|",
@@ -110,4 +129,6 @@ const report = [
 fs.mkdirSync(OUT, { recursive: true });
 const file = path.join(OUT, `3x3-${version}.md`);
 fs.writeFileSync(file, report);
+const rows = [{ type: "run", version, ticks: TICKS, home: HOME }, ...log.close()];
+fs.writeFileSync(path.join(OUT, `3x3-${version}.jsonl`), rows.map(r => JSON.stringify(r)).join("\n") + "\n");
 console.log(`wrote ${path.relative(process.cwd(), file)}`);
