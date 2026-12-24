@@ -2,7 +2,9 @@ import { assert } from "chai";
 import { OpOf, Yields } from "../../src/ops/contract";
 import { Report, amount, flowOf } from "../../src/ops/flow";
 import { OP_TYPES, makeCrewedOp } from "../../src/ops/kinds";
-import { paybackTicks, propose } from "../../src/ops/sites";
+import { Survey, bestSite, paybackTicks, propose } from "../../src/ops/sites";
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { CONTROLLER_STRUCTURES } = require("@screeps/common/lib/constants");
 import { bookPlan, bookRun, openLedger, reconcile } from "../../src/ops/ledger";
 
 
@@ -89,6 +91,39 @@ describe("ops sites", () => {
     const slow = propose("W0N0", { ...at, structureType: "storage" as BuildableStructureConstant, gainEt: 3 });
     assert.equal(paybackTicks(quick), 1000);
     assert.isBelow(paybackTicks(quick), paybackTicks(slow));
+  });
+
+  const atLimit = (built: Record<string, number>, openSites: object[] = []): Survey =>
+    ({
+      graph: {
+        roomName: "W0N0",
+        rooms: { W0N0: { rcl: 3, energyCapacityAvailable: 800 } },
+        built,
+        openSites,
+        sourceNodes: [],
+        controllerNode: { id: "c" },
+        spawnNode: null,
+        hasStorage: false,
+        containerPositions: new Set(),
+        occupiedPositions: new Set()
+      },
+      placement: {
+        extensions: [],
+        sourceContainers: {},
+        controllerContainer: { structureType: "container", x: 20, y: 20, score: 1, forNodeId: "c" },
+        storage: null
+      },
+      ops: [],
+      budget: 300
+    } as unknown as Survey);
+
+  it("no site is offered for a structure the room level has no room left for", () => {
+    (global as any).CONTROLLER_STRUCTURES = CONTROLLER_STRUCTURES;
+    const limit = CONTROLLER_STRUCTURES.container[3];
+    assert.equal(bestSite(atLimit({ container: limit - 1 }))?.structureType, "container");
+    assert.isNull(bestSite(atLimit({ container: limit })), "standing containers fill the level");
+    const site = { room: { name: "W0N0" }, structureType: "container" };
+    assert.isNull(bestSite(atLimit({ container: limit - 1 }, [site])), "an open site takes the last slot");
   });
 });
 
