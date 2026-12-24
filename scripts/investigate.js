@@ -24,115 +24,37 @@
  *
  * Output:
  *   test/scenarios/{topic}/{params}.yaml  (if --save)
+ *
+ * Room shapes and the traffic memory-setup fix-up live in scripts/scenario-kit/ —
+ * this script owns the CLI, the grid-generation/world-packing, and the
+ * YAML-writing, not the room building.
  */
 "use strict";
 
 const { isMainThread, parentPort, workerData } = require("worker_threads");
 const { FastSim } = require("../test/sim/fastSim");
-const { runParallel, defaultJobs } = require("../test/sim/runParallel");
+const { runParallel, defaultJobs, topicConfig } = require("./scenario-kit");
 const path = require("path");
 const fs = require("fs");
-
-/** Create a minimal room scenario at a specific decision point. */
-function makeRoomScenario({ topic, index, distance, rcl, energy, workers, corridorWidth, corridorY, haulerX }) {
-  const terrain = Array(2500).fill(".");
-  // 50×50 bordered room
-  for (let i = 0; i < 50; i++) {
-    terrain[i] = terrain[i * 50] = terrain[i * 50 + 49] = terrain[2450 + i] = "#";
-  }
-
-  // Traffic-specific: N-wide corridor with workers and hauler
-  if (topic === "traffic") {
-    const corridorStart = Math.max(1, corridorY - Math.floor(corridorWidth / 2));
-    const corridorEnd = corridorStart + corridorWidth - 1;
-    // Clear an N-wide corridor
-    for (let y = corridorStart; y <= corridorEnd; y++) {
-      for (let x = 1; x <= 45; x++) {
-        terrain[y * 50 + x] = ".";
-      }
-    }
-
-    const objects = [
-      { type: "controller", x: 25, y: 24, level: 7, owned: true },
-    ];
-
-    // Add N workers at regular intervals, all heading toward storage (right)
-    const spacing = Math.floor(35 / (workers + 1));
-    for (let i = 0; i < workers; i++) {
-      const x = 10 + (i + 1) * spacing;
-      objects.push({
-        type: "creep",
-        name: `worker${i}`,
-        x,
-        y: corridorY,
-        body: ["work", "move"],
-        memory: { moveGoal: { x: 45, y: corridorY }, goalRoom: "W0N0" },
-      });
-    }
-
-    // Hauler at specified start position, moving through corridor
-    objects.push({
-      type: "creep",
-      name: "hauler",
-      x: haulerX,
-      y: corridorY,
-      body: ["carry", "move"],
-      memory: { moveGoal: { x: 45, y: corridorY }, goalRoom: "W0N0" },
-    });
-
-    // Work target for workers (e.g., controller)
-    objects.push({ type: "controller", x: 25, y: 24, level: 7, owned: true });
-
-    return { objects, terrain: terrain.join("") };
-  }
-
-  // Default: economic scenario (distance/rcl/energy based)
-  const objects = [
-    { type: "controller", x: 25, y: 25, level: rcl, owned: true },
-    { type: "source", x: 10, y: 10, energy: 3000 },
-  ];
-
-  // Add structures based on distance
-  const storageX = Math.min(25 + distance, 48);
-  if (rcl >= 4) {
-    objects.push({ type: "storage", x: storageX, y: 25, energy });
-  } else if (rcl >= 2) {
-    objects.push({ type: "container", x: storageX, y: 25, energy });
-  }
-
-  if (rcl >= 5 && distance >= 10) {
-    objects.push({ type: "link", x: 10, y: 11 });
-    objects.push({ type: "link", x: storageX, y: 24 });
-  }
-
-  if (rcl >= 3) {
-    objects.push({ type: "spawn", x: 25, y: 24, energy: 300, name: "Spawn1" });
-  }
-
-  if (rcl >= 7) {
-    objects.push({ type: "tower", x: 25, y: 26 });
-  }
-
-  return { objects, terrain: terrain.join("") };
-}
 
 /** Run one world with 1×N rooms (testMode optimized). */
 function runInvestigationWorld(opts) {
   const { roomCount, scenarios, botFile, ticks = 10, topic } = opts;
+  const config = topicConfig(topic);
 
   // testMode can be disabled per-scenario if cross-room mechanics are needed
   const needsCrossRoom = scenarios.some((s) => s.crossRoom);
-  // Traffic needs movement, so disable testMode for traffic scenarios
-  const disableTestMode = needsCrossRoom || topic === "traffic";
+  const disableTestMode = needsCrossRoom || config.testMode === false;
   const sim = new FastSim({ botFile, logConsole: false, testMode: !disableTestMode });
 
   // Add N rooms to this world (each room = one scenario)
   for (let i = 0; i < roomCount; i++) {
     if (i >= scenarios.length) break;
     const scenario = scenarios[i];
-    const room = makeRoomScenario({ ...scenario, topic });
     const roomName = "W0N" + i;
+    const room = config.buildRoom(scenario);
     sim.addRoom(roomName, room.terrain, room.objects);
+    if (config.setupMemory) config.setupMemory(sim, scenario, roomName);
   }
 
   // Run for N ticks
@@ -235,6 +157,9 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === "--save") save = true;
 }
 
+// Fail fast (before building/running anything) if the topic isn't registered.
+topicConfig(topic);
+
 // Parse grid spec: "1x10" → [1, 10], "5x5" → [5, 5]
 const [gridX, gridY] = gridSpec.split("x").map(Number);
 const roomsPerWorld = gridX * gridY;
@@ -253,6 +178,7 @@ if (topic === "traffic") {
             corridorWidth,
             corridorY,
             haulerX,
+            ticks,
             index: scenarios.length,
           });
         }
@@ -269,6 +195,7 @@ if (topic === "traffic") {
           distance,
           rcl,
           energy,
+          ticks,
           index: scenarios.length,
         });
       }

@@ -744,11 +744,12 @@ class FastSim {
         calcSpawns(roomSpawns, roomExtensions, scope);
       }
 
-      // In test mode (scenario grid), skip movement init to reduce per-room overhead
-      // Real pathfinding still happens in creep intents, but cross-room visibility is skipped
-      if (!this.testMode) {
-        movement.init(roomObjects, roomTerrain);
-      }
+      // movement.js keeps its per-tick conflict matrix as module-level state shared
+      // across every FastSim instance in the process, and movement.check() below runs
+      // unconditionally — so init() must always run to rebuild it for THIS room, or
+      // check() reads whatever a differently-shaped room left behind (crashes on
+      // undefined when that stale matrix references creeps this room doesn't have).
+      movement.init(roomObjects, roomTerrain);
 
       // In test mode, skip expensive audit overhead for perf testing
       const auditThisRoom = this.auditEnabled && !this.testMode;
