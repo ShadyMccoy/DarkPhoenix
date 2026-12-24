@@ -1,5 +1,5 @@
 import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
-import { haulerBodyFor, minerBody, upgraderBody } from "../sizing";
+import { carryingMinerBody, haulerBodyFor, minerBody, upgraderBody } from "../sizing";
 import {
   opsBodyCost,
   scoreHaul,
@@ -34,6 +34,7 @@ export interface Home {
 
 export interface Vein {
   id: string;
+  room: string;
   spots: number;
   /** The controller that governs it. */
   controller: string;
@@ -113,19 +114,23 @@ function trips(budget: number, leg: Leg, flow: number, walk: number): Trip[] {
 
 function veinOffers(world: World, home: Home, vein: Vein, rate: number): Offer[] {
   const way = world.legs[home.hub]?.[vein.id];
-  const body = minerBody(home.budget);
-  if (!way || !body) return [];
-  const one = scoreMine(body, scoreSpawn(body, way.steps).arrivalTtl ?? 0, rate);
-  if (!one.ok) return [];
-  const count = Math.min(vein.spots, Math.ceil(rate / one.outputEt));
-  const miners = crew(`mine${body.work}W`, body, count, way.steps, one.consumes.cpuPerTick);
+  if (!way) return [];
   const out: Offer[] = [];
   for (const dest of [home.hub, home.controller]) {
     const leg = world.legs[vein.id]?.[dest];
     if (!leg) continue;
-    for (const { cost, lands } of trips(home.budget, leg, Math.min(rate, count * one.outputEt), way.steps)) {
-      const landed = dest === home.hub ? { hub: lands } : { ctrl: lands };
-      out.push(join(miners, join(cost, { ...NONE, id: `${vein.id}->${dest}`, ...landed })));
+    // Only a miner with CARRY can fill a link.
+    for (const wired of leg.wire === undefined ? [false] : [true, false]) {
+      const body = wired ? carryingMinerBody(home.budget) : minerBody(home.budget);
+      const one = body && scoreMine(body, scoreSpawn(body, way.steps).arrivalTtl ?? 0, rate);
+      if (!body || !one || !one.ok) continue;
+      const count = wired ? 1 : Math.min(vein.spots, Math.ceil(rate / one.outputEt));
+      const miners = crew(`mine${body.work}W`, body, count, way.steps, one.consumes.cpuPerTick);
+      for (const { cost, lands } of trips(home.budget, leg, Math.min(rate, count * one.outputEt), way.steps)) {
+        if ((cost.id === "link") !== wired) continue;
+        const landed = dest === home.hub ? { hub: lands } : { ctrl: lands };
+        out.push(join(miners, join(cost, { ...NONE, id: `${vein.id}->${dest}`, ...landed })));
+      }
     }
   }
   return out;
@@ -198,9 +203,11 @@ function sinksFor(world: World, home: Home): (ctrl: number) => Sink[] {
   };
 }
 
-/** Each source belongs to the room whose spawn has the shortest walk to it; ties go to the lower name. */
+/** A room with a spawn works its own sources; any other goes to the spawn with the shortest walk, then the lower name. */
 export function ownerOf(world: World, vein: Vein): Home | null {
-  const walk = (h: Home): number => world.legs[h.hub]?.[vein.id]?.steps ?? Infinity;
+  const own = world.homes.find(h => h.name === vein.room);
+  if (own) return own;
+  const walk = (h: Home): number => world.legs[h.hub]?.[vein.id]?.dist ?? Infinity;
   const near = [...world.homes].sort((a, b) => walk(a) - walk(b) || (a.name < b.name ? -1 : 1))[0];
   return near && walk(near) < Infinity ? near : null;
 }

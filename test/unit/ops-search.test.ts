@@ -29,7 +29,7 @@ function randomWorld(seed: number, rooms: number, remotes = 2): World {
       const remote = s >= 2;
       const controller = remote ? `far${r}` : home.controller;
       const id = `s${r}.${s}`;
-      veins.push({ id, spots: 3, controller, unowned: remote });
+      veins.push({ id, room: remote ? `far${r}` : home.name, spots: 3, controller, unowned: remote });
       way(home.hub, id, remote ? 40 : 5, remote ? 90 : 35);
       way(home.controller, id, remote ? 40 : 5, remote ? 90 : 35);
     }
@@ -134,13 +134,16 @@ describe("ops search", function () {
     assert.equal(remote.split("reserve").length - 1, 1);
   });
 
-  it("gives a source to the spawn with the shorter walk, in one room's plan only", () => {
-    const world = randomWorld(2, 2, 0);
-    world.legs.hub1["s0.0"] = { dist: 1, steps: 1 };
-    world.legs["s0.0"].hub1 = { dist: 1, steps: 1 };
-    const [first, second] = offers(world);
-    const names = (r: RoomProblem): string => r.choices.map(c => c.offers.map(o => o.id).join()).join();
-    assert.notInclude(names(first), "s0.0");
-    assert.include(names(second), "s0.0");
+  it("gives a remote source to the spawn with the shorter walk, and an owned room its own", () => {
+    const world = randomWorld(2, 2);
+    for (const id of ["s0.0", "s0.2"]) {
+      world.legs.hub1[id] = { dist: 1, steps: 1 };
+      world.legs[id].hub1 = { dist: 1, steps: 1 };
+    }
+    const names = offers(world).map(r => r.choices.map(c => c.offers.map(o => o.id).join()).join());
+    assert.include(names[0], "s0.0");
+    assert.notInclude(names[1], "s0.0");
+    assert.include(names[1], "s0.2");
+    assert.notInclude(names[0], "s0.2");
   });
 });
