@@ -46,6 +46,12 @@ export function minerBody(budget: number): BodyShape | null {
   return { work, carry: 0, move: 1 };
 }
 
+/** A miner that holds what it mines (no container under it, or a link beside it): one CARRY, the rest as minerBody. */
+export function carryingMinerBody(budget: number): BodyShape | null {
+  const rest = minerBody(budget - PART_COST.carry);
+  return rest && { ...rest, carry: 1 };
+}
+
 /**
  * Hauler: paired CARRY+MOVE keeps full speed loaded off-road. Floor [1C,1M]
  * at 100; capped at 25 pairs, the 50-part body limit.

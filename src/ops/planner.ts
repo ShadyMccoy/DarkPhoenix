@@ -12,7 +12,7 @@
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
 import { SOURCE_RATE, SPAWN_RATE, haulRate } from "../primitives";
-import { BodyShape, builderBody, fillerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
+import { BodyShape, builderBody, carryingMinerBody, fillerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
   scoreBuild,
@@ -584,11 +584,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     for (const withLinkMiner of tryModes) {
       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
-      const mBody: BodyShape | null = withLinkMiner
-        ? { work: 5, carry: 1, move: 1 }
-        : !hasContainer && budget >= 300 && budget < 550
-        ? { work: 2, carry: 1, move: 1 }
-        : minerBody(budget);
+      const mBody: BodyShape | null =
+        withLinkMiner || (!hasContainer && budget >= 300 && budget < 550)
+          ? carryingMinerBody(budget)
+          : minerBody(budget);
       if (!mBody) continue;
       const mSpawn = scoreSpawn(mBody, walkSteps);
       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);

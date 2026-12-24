@@ -3,6 +3,7 @@ import { bodyCost } from "../../src/primitives";
 import {
   builderBody,
   carryPartsFor,
+  carryingMinerBody,
   fillerBody,
   haulerBody,
   haulerBodyFor,
@@ -35,6 +36,14 @@ describe("sizing", () => {
     assert.deepEqual(minerBody(300), { work: 2, carry: 0, move: 1 });
     assert.deepEqual(minerBody(550), { work: 5, carry: 0, move: 1 });
     assert.deepEqual(minerBody(9999), { work: 5, carry: 0, move: 1 }, "a sixth WORK mines nothing");
+  });
+
+  it("sizes a carrying miner: one CARRY, the rest of the budget on WORK up to saturation", () => {
+    assert.isNull(carryingMinerBody(199));
+    assert.deepEqual(carryingMinerBody(300), { work: 2, carry: 1, move: 1 });
+    assert.deepEqual(carryingMinerBody(500), { work: 4, carry: 1, move: 1 }, "a no-container miner spends on WORK");
+    assert.deepEqual(carryingMinerBody(650), { work: 5, carry: 1, move: 1 }, "the link miner");
+    assert.deepEqual(carryingMinerBody(9999), { work: 5, carry: 1, move: 1 });
   });
 
   it("sizes haulers: paired C+M, floor at 100, 25-pair part cap", () => {
@@ -95,6 +104,7 @@ describe("sizing", () => {
       const bodies = [
         workmanBody(budget),
         minerBody(budget),
+        carryingMinerBody(budget),
         haulerBody(budget),
         haulerBodyFor(7, 15, budget),
         builderBody(budget),
