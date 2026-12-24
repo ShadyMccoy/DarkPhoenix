@@ -12,9 +12,10 @@ const WORLDS = [
   ...["grid-a", "grid-b", "grid-c"].map(w => [w, 12000]),
   ...[2, 3, 4, 5].flatMap(l => ["mid", "far"].map(d => [`rcl${l}-${d}`, 6000]))
 ];
+const DRAWS = ["", "~1", "~2"];
 
 function run(out, bot) {
-  const queue = [...WORLDS];
+  const queue = WORLDS.flatMap(([w, t]) => DRAWS.map(d => [w + d, t]));
   const results = {};
   const script = path.join(__dirname, "decay.js");
   const next = () => {
@@ -34,18 +35,23 @@ function run(out, bot) {
   return Promise.all([next(), next(), next()]).then(() => fs.writeFileSync(out, JSON.stringify(results)));
 }
 
+function mean(R, w, key) {
+  return Math.round(DRAWS.reduce((a, d) => a + R[w + d][key], 0) / DRAWS.length);
+}
+
 function diff(a, b) {
   const A = JSON.parse(fs.readFileSync(a));
   const B = JSON.parse(fs.readFileSync(b));
-  const total = { a: [0, 0], b: [0, 0] };
-  console.log("world      productive          pileDecay           errors");
+  const total = [0, 0, 0, 0];
+  console.log("world (mean of 3) productive          pileDecay           draws up  errors");
   for (const [w] of WORLDS) {
-    const [x, y] = [A[w], B[w]];
-    total.a = [total.a[0] + x.productive, total.a[1] + x.pileDecay];
-    total.b = [total.b[0] + y.productive, total.b[1] + y.pileDecay];
-    console.log(`${w.padEnd(10)} ${`${x.productive} > ${y.productive}`.padEnd(19)} ${`${x.pileDecay} > ${y.pileDecay}`.padEnd(19)} ${y.errors}`);
+    const v = [mean(A, w, "productive"), mean(B, w, "productive"), mean(A, w, "pileDecay"), mean(B, w, "pileDecay")];
+    v.forEach((n, i) => (total[i] += n));
+    const up = DRAWS.filter(d => B[w + d].productive > A[w + d].productive).length;
+    const errors = DRAWS.reduce((n, d) => n + B[w + d].errors, 0);
+    console.log(`${w.padEnd(17)} ${`${v[0]} > ${v[1]}`.padEnd(19)} ${`${v[2]} > ${v[3]}`.padEnd(19)} ${up}/3       ${errors}`);
   }
-  console.log(`TOTAL      ${total.a[0]} > ${total.b[0]}   decay ${total.a[1]} > ${total.b[1]}`);
+  console.log(`TOTAL productive ${total[0]} > ${total[1]}   decay ${total[2]} > ${total[3]}`);
 }
 
 const [cmd, x, y] = process.argv.slice(2);
