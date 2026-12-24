@@ -878,7 +878,10 @@ class FastSim {
             const b = o.energy || 0;
             handler(o, scope);
             const a = roomObjects[id] ? roomObjects[id].energy || 0 : 0;
-            if (a < b) audit.pileDecay += b - a;
+            if (a < b) {
+              audit.pileDecay += b - a;
+              if (this.onPileDecay) this.onPileDecay(o, b, b - a);
+            }
           } else if (o.type === "tombstone") {
             // When a tombstone expires, Screeps moves its energy into a ground pile
             // rather than destroying it immediately (decay happens on energy/tick!).
