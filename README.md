@@ -16,7 +16,7 @@ specs) was removed in one cut. It is all in commit `b137c63`
 ## Quickstart
 
 ```bash
-npm install
+npm ci                   # exactly the locked versions
 npm run typecheck        # tsc on src/
 npm run build            # webpack → dist/main.js (the ops bot)
 npm run build:ops        # esbuild → dist/ops-main.js (what record.js races)
