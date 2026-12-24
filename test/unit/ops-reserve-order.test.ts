@@ -66,6 +66,10 @@ describe("ops reserve order", () => {
     assert.equal(ask([home, feed, second, reserve, remote], working, 600), "mine:home2");
   });
 
+  it("no reserver is bought while its room has no miner, even with the bank full", () => {
+    assert.equal(ask([home, feed, second, reserve, remote], working, 1300), "mine:home2");
+  });
+
   it("the reserver is bought once a miner works its room", () => {
     const creeps = [...working, creep(remote.id, miner)];
     assert.equal(ask([home, feed, second, reserve, remote], creeps, 1300), "reserve:far");

@@ -69,14 +69,11 @@ export function walkTo(graph: NodeGraph, nodeId: string): number {
   return Number.isFinite(nearest) ? nearest : edgeSteps(graph, graph.spawnNode?.id ?? "", nodeId);
 }
 
-/** Count creeps assigned to `opId` that are NOT about to expire (one headcount!).
- * If `minWork` is given, undersized orphan/heartbeat creeps still help run the
- * op without permanently blocking the real body from spawning. */
-export function countOpStaff(creeps: Creep[], opId: string, replaceLead: number, minWork = 0, minCarry = 0): number {
+/** Count creeps assigned to `opId` that are NOT about to expire (one headcount!). */
+export function countOpStaff(creeps: Creep[], opId: string, replaceLead: number, minCarry = 0): number {
   let n = 0;
   for (const c of creeps) {
     if (c.memory.job !== opId) continue;
-    if (minWork > 0 && !c.spawning && c.getActiveBodyparts(WORK) < minWork) continue;
     if (minCarry > 0 && !c.spawning && c.getActiveBodyparts(CARRY) < minCarry) continue;
     // Spawning creeps count by construction (no double-buy).
     if (c.spawning || (c.ticksToLive ?? 0) > replaceLead) n++;
@@ -112,6 +109,25 @@ function sinkBurn(graph: NodeGraph, ops: Op[]): number {
 /** Upgraders counted in today's bodies: a bigger design must not write off the living. */
 function upgradeStaff(creeps: Creep[], op: OpOf<"upgrade">, replaceLead: number): number {
   return Math.floor(staffedWork(creeps, op.id, replaceLead) / Math.max(1, op.body.work));
+}
+
+/** Miners and haulers counted in today's design bodies: one near the design is
+ * one, and smaller ones pool their parts, so a grown design does not write them off. */
+function designStaff(creeps: Creep[], op: Op, replaceLead: number): number {
+  let whole = 0;
+  let pooled = 0;
+  for (const c of creeps) {
+    if (c.memory.job !== op.id || !(c.spawning || (c.ticksToLive ?? 0) > replaceLead)) continue;
+    const share = c.spawning
+      ? 1
+      : Math.min(
+          op.body.work > 0 ? c.getActiveBodyparts(WORK) / op.body.work : 1,
+          op.body.carry > 0 ? c.getActiveBodyparts(CARRY) / op.body.carry : 1
+        );
+    if (share >= 0.75) whole++;
+    else pooled += share;
+  }
+  return whole + Math.floor(pooled + 1e-9);
 }
 
 type HaulOp = OpOf<"haul"> | OpOf<"roadHaul">;
@@ -180,7 +196,7 @@ function staffedInflow({ rooms, roomName, relayNodes }: NodeGraph, ops: Op[]): M
     if (op.kind !== "link") continue;
     const from = op.inputs.supply.at;
     const full = rateOf(op.score, "energy");
-    const mined = countOpStaff(creeps, `mine:${from}`, 10, 0, 1) > 0;
+    const mined = countOpStaff(creeps, `mine:${from}`, 10, 1) > 0;
     out.set(op.id, relays.has(from) ? Math.min(full, intoNode.get(from) ?? 0) : mined ? full : 0);
   }
   return out;
@@ -1518,13 +1534,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       ? upgradeStaff(graph.rooms[graph.roomName].creeps, op, lead) + (hired?.get(op.id) ?? 0)
       : op.kind === "mine" && staffedWork(graph.rooms[graph.roomName].creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
       ? op.target
-      : countOpStaff(
-          graph.rooms[graph.roomName].creeps,
-          op.id,
-          lead,
-          op.kind === "mine" ? Math.ceil(op.body.work * 0.75) : 0,
-          op.kind === "mine" ? op.body.carry : isHaulLike(op) ? Math.ceil(op.body.carry * 0.75) : 0
-        ) + (hired?.get(op.id) ?? 0);
+      : (op.kind === "mine" || isHaulLike(op)
+          ? designStaff(graph.rooms[graph.roomName].creeps, op, lead)
+          : countOpStaff(graph.rooms[graph.roomName].creeps, op.id, lead)) + (hired?.get(op.id) ?? 0);
   const idleReservation = (reserve: Op): boolean => {
     if (reserve.kind !== "reserve") return false;
     const mines = plan.ops.filter(
@@ -1545,6 +1557,8 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   if (hb && opsBodyCost(hb.op.body) <= graph.rooms[graph.roomName].energyAvailable) return spawnPick(hb.op, true, "heartbeat", [hb], 0);
 
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
+  const idleBridge = ({ op, have }: { op: Op; have: number }): boolean =>
+    isCtrlHaul(op) && have > 0 && (graph.nodes[fromNodeOf(op) ?? ""]?.bufferedEnergy ?? 0) < op.body.carry * CARRY_CAP;
   const isSpawnFeed = (op: Op): boolean =>
     isHaulLike(op) &&
     op.inputs.toNodeId === graph.spawnNode?.id &&
@@ -1698,7 +1712,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         pickList = buildIncomplete;
       } else {
         const sinkIncomplete = incomplete.filter(
-          x => (needMoreBridge && isCtrlHaul(x.op)) || (needMoreSink && x.op.kind === "upgrade")
+          x => (needMoreBridge && isCtrlHaul(x.op) && !idleBridge(x)) || (needMoreSink && x.op.kind === "upgrade")
         );
         if (sinkIncomplete.length > 0) {
           // 4. Scale bridge / upgrade to absorb energy already arriving BEFORE opening more sources!
@@ -1739,13 +1753,15 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       )
       .map(op => opsBodyCost(op.body))
   );
-  for (const { op } of pickList) {
+  for (const x of pickList) {
+    const { op } = x;
+    if (idleBridge(x)) continue;
     const cost = opsBodyCost(op.body);
     // Never hold back more than the room can store on top of this body.
     const held = Math.max(0, Math.min(reserve, graph.rooms[graph.roomName].energyCapacityAvailable - cost));
     if (cost <= graph.rooms[graph.roomName].energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
       return spawnPick(op, true, rule, pickList, reserve);
-    if (op.kind === "mine" || op.kind === "reserve" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
+    if (op.kind === "mine" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
       if (cost <= graph.rooms[graph.roomName].energyCapacityAvailable) return spawnPick(op, false, rule, pickList, reserve);
     }
   }
