@@ -12,6 +12,6 @@ Start with [CLAUDE.md](CLAUDE.md). Its rules are not optional. The short version
    `dist/main.js`, not your working tree.
 6. **Fresh sandbox:** `npm run setup:test-env`, then `npm run probe:mockup`,
    before trusting any integration result.
-7. **Gate:** `npm run test-unit` and `npm run test-integration`.
+7. **Gate:** `npm run test:fast` on feature branches; `npm run test:central` runs centrally and `npm run test-integration` when the milestone needs it.
 8. **Measured over vibes:** any tempo or throughput claim under ~30% needs
    multiple draws.
