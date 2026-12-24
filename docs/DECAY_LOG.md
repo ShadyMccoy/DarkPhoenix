@@ -29,3 +29,11 @@ Gate: fast 52/52. Central 118 pass, 3 fail before any change
 | G1 | grid-c leaves 153k of source regen unmined | to triage |
 | G2 | spawn throughput rows 8–10 fail on master | to triage |
 | G3 | `drop:upgrade @ home:ctrl` 128k in grid-a: the label is "creep adjacent at birth", so it may be D1's pile | to triage |
+
+## Backlog gyms (`test/backlog`, second orchestrator, one agent at a time)
+
+| id | what | state |
+|---|---|---|
+| B01 | plan asks for a structure the level does not allow | agent |
+| Q01–Q05 | spawn-queue picks (pure) | queued |
+| O02 | no extension stands in the first 2000 ticks | queued |
