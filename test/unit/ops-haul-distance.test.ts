@@ -10,24 +10,58 @@ const SPAWN = { x: 18, y: 25 };
 const EXTENSIONS = 20;
 const BUDGET = 300 + EXTENSIONS * 50;
 
-const ROUTES = [
-  { name: "short", dist: 6, roaded: false },
-  { name: "medium", dist: 15, roaded: false },
-  { name: "long", dist: 28, roaded: false },
-  { name: "long, paved", dist: 28, roaded: true }
+interface Tile {
+  x: number;
+  y: number;
+}
+
+const east = (dist: number): Tile => ({ x: SPAWN.x + dist, y: SPAWN.y });
+const NORTH_EAST: Tile = { x: SPAWN.x + 20, y: SPAWN.y - 8 };
+
+/** The tiles the bot itself would pave: source toward spawn, diagonal first, stopping beside it. */
+function lineFrom(source: Tile): Tile[] {
+  const tiles: Tile[] = [];
+  let { x, y } = source;
+  for (;;) {
+    x += Math.sign(SPAWN.x - x);
+    y += Math.sign(SPAWN.y - y);
+    if (Math.max(Math.abs(x - SPAWN.x), Math.abs(y - SPAWN.y)) <= 1) return tiles;
+    tiles.push({ x, y });
+  }
+}
+
+const without = (tiles: Tile[], at: number, n: number) => [...tiles.slice(0, at), ...tiles.slice(at + n)];
+const LINE = lineFrom(east(15));
+
+interface Route {
+  name: string;
+  dist: number;
+  source?: Tile;
+  roads?: Tile[];
+  roaded: boolean;
+}
+
+const ROUTES: Route[] = [
+  { name: "short, bare", dist: 6, roaded: false },
+  { name: "medium, bare", dist: 15, roaded: false },
+  { name: "long, bare", dist: 28, roaded: false },
+  { name: "long, paved", dist: 28, roads: lineFrom(east(28)), roaded: true },
+  { name: "short, paved: roads save nothing", dist: 6, roads: lineFrom(east(6)), roaded: false },
+  { name: "medium, 11 of 13 paved, gap at source", dist: 15, roads: without(LINE, 0, 2), roaded: true },
+  { name: "medium, 11 of 13 paved, gap midway", dist: 15, roads: without(LINE, 5, 2), roaded: true },
+  { name: "medium, 11 of 13 paved, gap at spawn", dist: 15, roads: without(LINE, 11, 2), roaded: true },
+  { name: "medium, 10 of 13 paved", dist: 15, roads: without(LINE, 0, 3), roaded: false },
+  { name: "diagonal, paved", dist: 20, source: NORTH_EAST, roads: lineFrom(NORTH_EAST), roaded: true }
 ];
 
-const roadsBetween = (from: number, to: number) =>
-  Array.from({ length: to - from - 1 }, (_, i) => ({ type: "road", x: from + 1 + i, y: SPAWN.y }));
-
-function world(botFile: string, dist: number, roaded: boolean) {
+function world(botFile: string, route: Route) {
   const sim = new FastSim({ botFile, logConsole: false });
   sim.addRoom(ROOM, BORDERED_TERRAIN, [
     { type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
-    { type: "source", x: SPAWN.x + dist, y: SPAWN.y },
+    { type: "source", ...(route.source ?? east(route.dist)) },
     { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
     ...extensions(EXTENSIONS, { energy: 50, level: 4 }),
-    ...(roaded ? roadsBetween(SPAWN.x, SPAWN.x + dist) : [])
+    ...(route.roads ?? []).map(t => ({ type: "road", ...t }))
   ]);
   return sim;
 }
@@ -55,8 +89,8 @@ describe("ops haul sizing over distance", function () {
   const bot = opsBot("ops-haul-distance");
 
   for (const route of ROUTES) {
-    it(`${route.name} route (d=${route.dist}): the spawned hauler is the body sized for that route`, () => {
-      const sim = world(bot.file, route.dist, route.roaded);
+    it(`${route.name} (d=${route.dist}): the spawned hauler is the body sized for that route`, () => {
+      const sim = world(bot.file, route);
       keepEstateFull(sim);
 
       const hired = runUntil(sim, 300, () => {
