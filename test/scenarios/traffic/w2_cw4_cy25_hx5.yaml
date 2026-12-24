@@ -1,0 +1,9 @@
+# Investigation: traffic
+# Generated: 2026-12-24T07:00:10.895Z
+
+scenarios:
+  - workers: 2
+    corridorWidth: 4
+    corridorY: 25
+    haulerX: 5
+    ticks: 10

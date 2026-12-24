@@ -34,44 +34,50 @@ const path = require("path");
 const fs = require("fs");
 
 /** Create a minimal room scenario at a specific decision point. */
-function makeRoomScenario({ topic, index, distance, rcl, energy, workers, haulerDist }) {
+function makeRoomScenario({ topic, index, distance, rcl, energy, workers, corridorWidth, corridorY, haulerX }) {
   const terrain = Array(2500).fill(".");
   // 50×50 bordered room
   for (let i = 0; i < 50; i++) {
     terrain[i] = terrain[i * 50] = terrain[i * 50 + 49] = terrain[2450 + i] = "#";
   }
 
-  // Traffic-specific: 1-wide corridor with workers and hauler
+  // Traffic-specific: N-wide corridor with workers and hauler
   if (topic === "traffic") {
-    // Clear a 1-wide corridor from x=5 to x=45 at y=25
-    for (let x = 5; x <= 45; x++) {
-      terrain[25 * 50 + x] = ".";
+    const corridorStart = Math.max(1, corridorY - Math.floor(corridorWidth / 2));
+    const corridorEnd = corridorStart + corridorWidth - 1;
+    // Clear an N-wide corridor
+    for (let y = corridorStart; y <= corridorEnd; y++) {
+      for (let x = 1; x <= 45; x++) {
+        terrain[y * 50 + x] = ".";
+      }
     }
 
     const objects = [
-      { type: "controller", x: 25, y: 25, level: 7, owned: true },
+      { type: "controller", x: 25, y: 24, level: 7, owned: true },
     ];
 
     // Add N workers at regular intervals, all heading toward storage (right)
-    const spacing = Math.floor(40 / (workers + 1));
+    const spacing = Math.floor(35 / (workers + 1));
     for (let i = 0; i < workers; i++) {
-      const x = 5 + (i + 1) * spacing;
+      const x = 10 + (i + 1) * spacing;
       objects.push({
         type: "creep",
         name: `worker${i}`,
         x,
-        y: 25,
+        y: corridorY,
         body: ["work", "move"],
+        memory: { moveGoal: { x: 45, y: corridorY }, goalRoom: "W0N0" },
       });
     }
 
-    // Hauler starts left of corridor, needs to move through
+    // Hauler at specified start position, moving through corridor
     objects.push({
       type: "creep",
       name: "hauler",
-      x: 1,
-      y: 25,
+      x: haulerX,
+      y: corridorY,
       body: ["carry", "move"],
+      memory: { moveGoal: { x: 45, y: corridorY }, goalRoom: "W0N0" },
     });
 
     // Work target for workers (e.g., controller)
@@ -163,7 +169,9 @@ let distanceValues = [10, 20, 50];
 let rclValues = [1, 3, 5, 7];
 let energyValues = [0];
 let workerCounts = [2];
-let haulerDist = 10;
+let corridorWidths = [1];
+let corridorYs = [25];
+let haulerXs = [1];
 let ticks = 10;
 let gridSpec = "1x10"; // e.g. "1x10", "1x20", "5x5"
 let worldCount = 1;
@@ -189,7 +197,37 @@ for (let i = 0; i < args.length; i++) {
       rclValues = range.split(",").map(Number);
     }
   } else if (args[i] === "--workers" && args[i + 1]) {
-    workerCounts = args[++i].split(",").map(Number);
+    const range = args[++i];
+    if (range.includes("-")) {
+      const [min, max] = range.split("-").map(Number);
+      workerCounts = Array.from({ length: max - min + 1 }, (_, i) => min + i);
+    } else {
+      workerCounts = range.split(",").map(Number);
+    }
+  } else if (args[i] === "--corridor-width" && args[i + 1]) {
+    const range = args[++i];
+    if (range.includes("-")) {
+      const [min, max] = range.split("-").map(Number);
+      corridorWidths = Array.from({ length: max - min + 1 }, (_, i) => min + i);
+    } else {
+      corridorWidths = range.split(",").map(Number);
+    }
+  } else if (args[i] === "--corridor-y" && args[i + 1]) {
+    const range = args[++i];
+    if (range.includes("-")) {
+      const [min, max] = range.split("-").map(Number);
+      corridorYs = Array.from({ length: (max - min) / 5 + 1 }, (_, i) => min + i * 5);
+    } else {
+      corridorYs = range.split(",").map(Number);
+    }
+  } else if (args[i] === "--hauler-x" && args[i + 1]) {
+    const range = args[++i];
+    if (range.includes("-")) {
+      const [min, max] = range.split("-").map(Number);
+      haulerXs = Array.from({ length: max - min + 1 }, (_, i) => min + i);
+    } else {
+      haulerXs = range.split(",").map(Number);
+    }
   } else if (args[i] === "--grid" && args[i + 1]) gridSpec = args[++i];
   else if (args[i] === "--worlds" && args[i + 1]) worldCount = Number(args[++i]);
   else if (args[i] === "--ticks" && args[i + 1]) ticks = Number(args[++i]);
@@ -204,14 +242,22 @@ const roomsPerWorld = gridX * gridY;
 // Generate scenario matrix
 const scenarios = [];
 if (topic === "traffic") {
-  // Traffic-specific: workers and hauler coordination
+  // Traffic-specific: systematic sweep of parameters
   for (const workers of workerCounts) {
-    scenarios.push({
-      topic,
-      workers,
-      haulerDist,
-      index: scenarios.length,
-    });
+    for (const corridorWidth of corridorWidths) {
+      for (const corridorY of corridorYs) {
+        for (const haulerX of haulerXs) {
+          scenarios.push({
+            topic,
+            workers,
+            corridorWidth,
+            corridorY,
+            haulerX,
+            index: scenarios.length,
+          });
+        }
+      }
+    }
   }
 } else {
   // Economic scenarios: distance/rcl/energy based
@@ -237,6 +283,9 @@ console.log(`[investigate] ${topic}: ${totalScenarios} scenarios in ${worldCount
 console.log(`  grid: ${gridSpec} (${roomsPerWorld} rooms/world)`);
 if (topic === "traffic") {
   console.log(`  workers: ${workerCounts.join(",")}`);
+  console.log(`  corridor-width: ${corridorWidths.join(",")}`);
+  console.log(`  corridor-y: ${corridorYs.join(",")}`);
+  console.log(`  hauler-x: ${haulerXs.join(",")}`);
 } else {
   console.log(`  distances: ${distanceValues.join(",")}`);
   console.log(`  rcl: ${rclValues.join(",")}`);
@@ -288,12 +337,12 @@ runParallel(
       allScenarios.push(...worldResult.scenarios);
     }
 
-    // Group by params
+    // Group by params (for YAML file naming)
     const byParams = {};
     for (const s of allScenarios) {
       let key;
       if (topic === "traffic") {
-        key = `workers${s.workers}`;
+        key = `w${s.workers}_cw${s.corridorWidth}_cy${s.corridorY}_hx${s.haulerX}`;
       } else {
         key = `d${s.distance}-rcl${s.rcl}`;
       }
@@ -322,6 +371,9 @@ ${group
   .map(
     (s) =>
       `  - workers: ${s.workers}
+    corridorWidth: ${s.corridorWidth}
+    corridorY: ${s.corridorY}
+    haulerX: ${s.haulerX}
     ticks: ${ticks}`
   )
   .join("\n")}

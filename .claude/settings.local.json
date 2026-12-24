@@ -85,7 +85,8 @@
       "Skill(update-config:*)",
       "Bash(npm ls *)",
       "Bash(npm install *)",
-      "Bash(git commit -m 'scenarios: traffic test baseline with investigation framework *)"
+      "Bash(git commit -m 'scenarios: traffic test baseline with investigation framework *)",
+      "Bash(git commit -m 'scenarios: systematic traffic sweep - 500 edge case scenarios *)"
     ]
   }
 }
