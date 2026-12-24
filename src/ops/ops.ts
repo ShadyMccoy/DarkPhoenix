@@ -974,7 +974,10 @@ export function runLink(fromNode: WorldNode, toNode: WorldNode): OpRunResult {
     const free = to.store.getFreeCapacity(RESOURCE_ENERGY);
     // Electron-shell discipline: wait for a FULL 800e volley so every cooldown
     // and 0.2-CPU intent delivers max energy (776 net e / intent = 3,880 e/CPU!).
-    if (free > 0 && (have >= cap || (free < cap && have >= free && free >= 400))) {
+    // One source volley lands 776e in the core link. That counts as full there:
+    // with an empty bank nothing would ever top up the last 24.
+    const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
+    if (free > 0 && (coreReady || have >= cap || (free < cap && have >= free && free >= 400))) {
       const sent = Math.min(have, free);
       if (from.transferEnergy(to, sent) === OK) {
         output = sent - Math.ceil(sent * 0.03);

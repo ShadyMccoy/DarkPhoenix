@@ -5,6 +5,7 @@ import * as path from "path";
 import { buildSync } from "esbuild";
 
 let runTeller: (hub: any, ctrl: any, creep: any) => unknown;
+let runLink: (from: any, to: any) => unknown;
 
 const POST = { x: 26, y: 26 };
 const at = (x: number, y: number) => ({ x, y, roomName: "W0N0" });
@@ -59,7 +60,7 @@ describe("ops teller", function () {
     const dir = mkdtempSync(path.join(tmpdir(), "ops-teller-"));
     const outfile = path.join(dir, "ops.js");
     buildSync({ entryPoints: ["src/ops/ops.ts"], bundle: true, platform: "node", format: "cjs", outfile });
-    ({ runTeller } = require(outfile));
+    ({ runTeller, runLink } = require(outfile));
     unlinkSync(outfile);
     rmdirSync(dir);
   });
@@ -79,5 +80,19 @@ describe("ops teller", function () {
     assert.deepEqual(tick({ link: 800 }), ["withdraw link"]);
     assert.deepEqual(tick({ carried: 300 }), ["transfer bank"]);
     assert.deepEqual(tick({}), []);
+  });
+
+  it("fires a core link one source volley short of full, so it cannot wedge", () => {
+    const g = global as any;
+    const saved = g.Game;
+    g.Game = { cpu: { getUsed: () => 0 } };
+    let sent = 0;
+    const from = { ...structure("link", 27, 25, 776, 800), cooldown: 0, transferEnergy: (_: unknown, n: number) => ((sent = n), 0) };
+    try {
+      runLink({ kind: "spawn", link: from }, { kind: "controller", link: structure("link", 25, 10, 0, 800) });
+    } finally {
+      g.Game = saved;
+    }
+    assert.equal(sent, 776);
   });
 });

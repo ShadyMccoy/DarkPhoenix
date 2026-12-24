@@ -203,6 +203,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
   }
 
+  // With a core link that can forward, every source link fires into it.
+  const spawnHasStore = Boolean(
+    spawnNode.stores?.some(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_CONTAINER)
+  );
+  const spawnCanFeedCtrlLink = Boolean(spawnNode.link && ctrlNode.link && spawnHasStore && budget >= 600);
+
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
   // zero "home" vs "remote" split and path-independent once reserving is affordable!
   const hubDist = (s: typeof spawnNode): number =>
@@ -443,7 +449,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
         }
         const hopDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
         if (hopDist >= 4) {
-          const bridgeLeg = scoreEnergyLeg(spawnNode, ctrlNode, leg.outputEt, Infinity, false, 0);
+          const bridgeLeg = scoreEnergyLeg(spawnNode, ctrlNode, leg.outputEt, Infinity, spawnCanFeedCtrlLink, 0);
           if (bridgeLeg) downstreamCost += bridgeLeg.bodyCostEt;
         }
       }
@@ -509,7 +515,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
     const spawnReserveTarget = totalBodyEnergyEt + (graph.openSites.length > 0 ? 14 : 6);
     const hasLinkToCtrl = Boolean(src.link && ctrlNode.link && !spawnNode.link && budget >= 600);
     const allowDirectCtrl = (sIdx > 0 && spawnDeliveredEt > spawnReserveTarget) || hasLinkToCtrl;
-    const viaCtrl = allowDirectCtrl ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
+    const viaCore = Boolean(src.link) && spawnCanFeedCtrlLink;
+    const viaCtrl = allowDirectCtrl && !viaCore ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
 
     const chosen =
       viaCtrl && (!viaSpawn || viaCtrl.netEt > viaSpawn.netEt + 0.01)
@@ -751,10 +758,6 @@ export function planRoom(graph: NodeGraph): OpPlan {
   // from storage/container, hire one compact hub keeper (reusing haul!) to drain incoming
   // links by default and feed controllerLink on demand.
   const spawnLinkIncoming = ops.some(o => o.kind === "link" && o.inputs.toNodeId === spawnNode.id);
-  const spawnHasStore = Boolean(
-    spawnNode.stores?.some(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_CONTAINER)
-  );
-  const spawnCanFeedCtrlLink = Boolean(spawnNode.link && ctrlNode.link && spawnHasStore && budget >= 600);
   if (spawnLinkIncoming || spawnCanFeedCtrlLink) {
     const tBody = spawnCanFeedCtrlLink && budget >= 600
       ? { work: 0, carry: 8, move: 4 }
@@ -830,8 +833,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
     let bridgeHaulLeg: ScoredLeg | null = null;
     let bridgeNet = -Infinity;
     if (spawnResidualEt > 0.5 && (ctrlDist >= 4 || directCtrlEt > 0.5)) {
-      const allowBridgeLink = spawnCanFeedCtrlLink && !spawnLinkIncoming;
-      const leg = scoreEnergyLeg(spawnNode, ctrlNode, spawnResidualEt, spareSpawn, allowBridgeLink, 0);
+      const leg = scoreEnergyLeg(spawnNode, ctrlNode, spawnResidualEt, spareSpawn, spawnCanFeedCtrlLink, 0);
       if (leg && singleParked.ok && singleParked.cpEt > 0) {
         const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, leg.outputEt - leg.bodyCostEt));
         const upMaxBySpawn = Math.floor(Math.max(0, spareSpawn - leg.spawnPartsEt) / Math.max(singleParked.consumes.spawnPartsEt, 0.001));
