@@ -114,4 +114,18 @@ describe("ops core bank", function () {
     assert.isAbove(total, 0, "no surplus ever reached the spawn");
     assert.isAbove((held[`${bank.x},${bank.y}`] ?? 0) / total, 0.8, JSON.stringify(held));
   });
+
+  it("haulers keep delivering while storage is being built on the bank tile", () => {
+    const early = world(botFile, 2, 5);
+    assert.isTrue(runUntil(early, 1500, () => find(early, "container")));
+    const bank = find(early, "container")!;
+
+    const sim = world(botFile, 4, 20, [{ type: "container", x: bank.x, y: bank.y, energy: 500 }]);
+    assert.isTrue(runUntil(sim, 6000, () => find(sim, "storage")));
+    runUntil(sim, 2000, () => false);
+    const left = (Object.values(sim.roomObjects) as (Obj & { energy?: number })[])
+      .filter(o => o.type === "energy")
+      .reduce((sum, o) => sum + (o.energy ?? 0), 0);
+    assert.isBelow(left, 2000, "energy left lying around");
+  });
 });

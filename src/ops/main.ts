@@ -84,7 +84,12 @@ export const loop = (): void => {
       const graph = buildNodeGraph(room);
       if (graph.spawnNode) {
         const spot = computeRoomPlacement(graph).storage;
-        if (spot) graph.spawnNode.bank = { x: spot.x, y: spot.y, room: roomName };
+        const blocks = (type: string) => (OBSTACLE_OBJECT_TYPES as string[]).includes(type);
+        const blocked =
+          spot &&
+          (room.lookForAt(LOOK_STRUCTURES, spot.x, spot.y).some(st => blocks(st.structureType)) ||
+            room.lookForAt(LOOK_CONSTRUCTION_SITES, spot.x, spot.y).some(cs => blocks(cs.structureType)));
+        if (spot && !blocked) graph.spawnNode.bank = { x: spot.x, y: spot.y, room: roomName };
       }
       const cached = plans[roomName];
       const hasLiveInflow = graph.creeps.some(c => {
