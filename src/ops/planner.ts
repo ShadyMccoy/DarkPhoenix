@@ -11,7 +11,7 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
-import { CARRY_CAP, HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace } from "../primitives";
+import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
 import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
@@ -91,6 +91,22 @@ function staffedWork(creeps: Creep[], opId: string, replaceLead: number): number
     if (c.memory.job === opId && (c.spawning || (c.ticksToLive ?? 0) > replaceLead)) work += c.getActiveBodyparts(WORK);
   }
   return work;
+}
+
+/** Ticks until a hauler ordered now makes its first delivery. */
+export function haulHorizon(body: OpsBodyShape, dist: number): number {
+  return (scoreSpawn(body, 0).deliveryTicks ?? 0) + dist;
+}
+
+/** What the crew alive or spawning on the controller's buffer draws from it each tick. */
+function sinkBurn(graph: NodeGraph, ops: Op[]): number {
+  const { creeps, rcl } = graph.rooms[graph.roomName];
+  const at = graph.controllerNode?.id;
+  const upgrading = Math.min(rcl === 8 ? 15 : Infinity, staffedWork(creeps, `upgrade:${at}`, 0) * UPGRADE_POWER);
+  return ops.reduce(
+    (burn, op) => (op.kind === "build" && op.inputs.supply.at === at ? burn + staffedWork(creeps, op.id, 0) * BUILD_POWER : burn),
+    upgrading
+  );
 }
 
 /** Upgraders counted in today's bodies: a bigger design must not write off the living. */
@@ -252,11 +268,16 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
   const jobOf = (c: Creep): string | undefined => moves.get(c) ?? c.memory.job;
   const haveOf = (id: string): number => graph.rooms[graph.roomName].creeps.filter(c => jobOf(c) === id).length;
   const fed = hasLiveHaul(graph, plan.ops);
+  // A bridge the sink needs nothing from waits for the pile to drain: it keeps its job.
+  const wired = plan.ops.some(o => o.kind === "link" && o.inputs.supply.at === graph.spawnNode?.id);
+  const upgrading = plan.ops.some(o => o.kind === "upgrade");
+  const bridgeRoute = `:${graph.spawnNode?.id}->${graph.controllerNode?.id}`;
 
   for (const c of graph.rooms[graph.roomName].creeps) {
     // A teller cannot walk to another job.
     if (c.spawning || c.getActiveBodyparts(MOVE) === 0) continue;
     if (c.memory.job && ids.has(c.memory.job)) continue;
+    if (upgrading && !wired && c.memory.job?.endsWith(bridgeRoute)) continue;
     const hasWork = c.getActiveBodyparts(WORK) > 0;
     const hasCarry = c.getActiveBodyparts(CARRY) > 0;
     const hasClaim = c.getActiveBodyparts(CLAIM) > 0;
@@ -1213,6 +1234,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const rclUpgradeCap = graph.rooms[graph.roomName].rcl === 8 ? 15 : Infinity;
   let expectedCpEt = 0;
 
+  /** The pile at the controller is supply: it covers a horizon of what is burnt there. */
+  const covers = (horizon: number, burn: number): boolean =>
+    ctrlNode.bufferedEnergy > 0 && ctrlNode.bufferedEnergy >= burn * horizon;
+
   if (uBody && (spawnResidualEt > 0.5 || directCtrlEt > 0.5)) {
     const spareSpawn = Math.max(0, spawnCapPartsEt - spawnUsed);
     const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
@@ -1272,6 +1297,25 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
     }
 
+    // A haul straight into the controller buys nobody while the pile there covers it.
+    const burnNow = sinkBurn(graph, ops);
+    for (const [at, op] of ops.entries()) {
+      if (!isHaulLike(op) || op.inputs.toNodeId !== ctrlNode.id || op.inputs.supply.at === spawnNode.id) continue;
+      const { crew, ...route } = op.inputs;
+      if (!covers(haulHorizon(crew.body, route.dist), burnNow)) continue;
+      const living = countOpStaff(graph.rooms[graph.roomName].creeps, op.id, op.replaceLead);
+      if (living >= op.target) continue;
+      const [rehired, held] = makeHaul(
+        op.kind,
+        graph.roomName,
+        { ...route, body: crew.body, count: living, walk: crew.walk, spawnNodeId: crew.spawnNodeId },
+        op.kind === "roadHaul" ? op.inputs.tiles : 0,
+        { priority: op.priority, replaceLead: op.replaceLead }
+      );
+      ops[ops.findIndex(o => o.id === `spawn:${op.id}`)] = rehired;
+      ops[at] = held;
+    }
+
     const useBridge = bridgeHaulLeg !== null && (directCtrlEt > 0.5 || bridgeNet > directNet);
 
     if ((useBridge || directCtrlEt > 0.5) && singleParked.ok && singleParked.cpEt > 0) {
@@ -1300,31 +1344,37 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               Math.max(bridgeHaulLeg.outputEt / bridgeHaulLeg.count, 0.1)
           );
           const chTarget = graph.rooms[graph.roomName].rcl === 1 ? 1 : Math.max(1, Math.min(bridgeHaulLeg.count, maxChByStaffed));
-          const chOut = Math.min(spawnResidualEt, chTarget * (bridgeHaulLeg.outputEt / bridgeHaulLeg.count));
+          const each = bridgeHaulLeg.outputEt / bridgeHaulLeg.count;
+          const chOut = Math.min(spawnResidualEt, chTarget * each);
           const chSpawn = chTarget * (bridgeHaulLeg.spawnPartsEt / bridgeHaulLeg.count);
           if (chSpawn <= maxPhysSpawn) {
-            ops.push(
-              ...makeHaul(
-                chKind,
-                graph.roomName,
-                {
-                  spawnNodeId: spawnNode.id,
-                  supply: flow("energy", spawnNode.id, spawnResidualEt),
-                  toNodeId: ctrlNode.id,
-                  body: bridgeHaulLeg.body,
-                  count: chTarget,
-                  walk: bridgeHaulLeg.walk,
-                  dist: bridgeHaulLeg.dist
-                },
-                bridgeHaulLeg.tiles,
-                { priority: 200, replaceLead: (bridgeHaulLeg.deliveryTicks ?? 0) + 10 }
-              )
-            );
+            const burn = sinkBurn(graph, ops);
+            const covered = covers(haulHorizon(bridgeHaulLeg.body, bridgeHaulLeg.dist), burn);
+            const bought = covered ? 0 : Math.min(chTarget, Math.ceil(Math.max(0, burn - staffedDirectCtrlEt) / each));
+            if (bought > 0) {
+              ops.push(
+                ...makeHaul(
+                  chKind,
+                  graph.roomName,
+                  {
+                    spawnNodeId: spawnNode.id,
+                    supply: flow("energy", spawnNode.id, spawnResidualEt),
+                    toNodeId: ctrlNode.id,
+                    body: bridgeHaulLeg.body,
+                    count: bought,
+                    walk: bridgeHaulLeg.walk,
+                    dist: bridgeHaulLeg.dist
+                  },
+                  bridgeHaulLeg.tiles,
+                  { priority: 200, replaceLead: (bridgeHaulLeg.deliveryTicks ?? 0) + 10 }
+                )
+              );
+            }
             bridgedEt = Math.max(0, chOut - chTarget * (bridgeHaulLeg.bodyCostEt / bridgeHaulLeg.count));
             usedByBridgeSpawn = chSpawn;
-            spawnUsed += chSpawn;
+            spawnUsed += chSpawn * (bought / chTarget);
             chains.push(
-              `bridge: ${chTarget}xH(${bridgeHaulLeg.body.carry}C @ d=${ctrlDist.toFixed(
+              `bridge: ${bought}/${chTarget}xH(${bridgeHaulLeg.body.carry}C @ d=${ctrlDist.toFixed(
                 0
               )}) -> ctrl => ${chOut.toFixed(1)} e/t`
             );
