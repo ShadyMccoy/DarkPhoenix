@@ -2193,3 +2193,9 @@ per the working agreement before code toward them.
 line deploys to the live account until M6 is green and the owner calls M7.
 Deploy scripts remain pointed at whatever branch is checked out — so the
 guard is procedural: **do not run `push-main` from the v2 line.**
+
+**Ruling (owner, 2026-12-24): M7 called, deploy src/ops to live.** Recorded
+with the gate state as it stood: unit suite green (137); integration suite
+red at the first failure, `game-physics` ROAD WEAR probe (expected 20
+empty-road steps, observed 0). M6 is therefore not certified green; the
+owner accepts the red gate to trial src/ops in production.
