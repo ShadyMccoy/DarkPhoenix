@@ -12,7 +12,7 @@
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
 import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
-import { BodyShape, builderBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
+import { BodyShape, builderBody, fillerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import { opsBodyCost, scoreBuild, scoreHaul, scoreLink, planUpgraders, scoreMine, scoreRepair, scoreReserve, scoreRoadHaul, scoreSpawn, scoreUpgrade, scoreWork } from "./ops";
 import { computeBestRelaySpot, computeRoomPlacement, RelayCandidateLeg } from "./placement";
 import { NodeGraph, OpInstance, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
@@ -20,6 +20,10 @@ import { NodeGraph, OpInstance, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./t
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
 const SPAWN_HEADROOM = 0.85;
+/** RCL2's full set: below it haulers refill on arrival. */
+const FILLER_MIN_EXTENSIONS = 5;
+/** Typical walk from the bank out to the extensions being filled. */
+const FILLER_TRIP = 6;
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -789,6 +793,40 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
   }
 
+  // --- Extension filler: worth hiring once the first five extensions stand and energy reaches the bank ---
+  const feedsBank = ops.some(
+    o =>
+      (o.kind === "haul" || o.kind === "roadHaul" || o.kind === "link") &&
+      o.inputs.toNodeId === spawnNode.id
+  );
+  const fBody = fillerBody(budget, graph.energyCapacityAvailable);
+  if (fBody && hasLiveInflow && feedsBank && graph.extensionCount >= FILLER_MIN_EXTENSIONS) {
+    const fSpawn = scoreSpawn(fBody, 1);
+    const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
+    ops.push({
+      id: `fill:${spawnNode.id}`,
+      kind: "fill",
+      room: graph.roomName,
+      inputs: { spawnNodeId: spawnNode.id, fromNodeId: spawnNode.id, toNodeId: spawnNode.id },
+      body: fBody,
+      target: 1,
+      priority: 480,
+      replaceLead: (fSpawn.deliveryTicks ?? 0) + 10,
+      prediction: {
+        outputEt: fScore.outputEt,
+        cpEt: 0,
+        cpuPerTick: fScore.consumes.cpuPerTick,
+        spawnPartsEt: fScore.consumes.spawnPartsEt,
+        arrivalTtl: fSpawn.arrivalTtl,
+        deliveryTicks: fSpawn.deliveryTicks,
+        perBodyOutputEt: fScore.outputEt
+      }
+    });
+    spawnUsed += fScore.consumes.spawnPartsEt;
+    totalBodyEnergyEt += fScore.consumes.energyEt;
+    chains.push(`filler: 1xF(${fBody.carry}C) bank -> sacs`);
+  }
+
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
   const spawnResidualEt = Math.max(0, spawnDeliveredEt - totalBodyEnergyEt);
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
@@ -1398,6 +1436,14 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): OpInstance | nul
     return 999;
   };
   const primaryIncomplete = incomplete.filter(x => isPrimaryFeedMine(x.op) || isPrimaryFeedHaul(x.op));
+
+  // A missing filler comes right after the first miner and hauler.
+  const filler = incomplete.find(x => x.op.kind === "fill");
+  if (filler && !primaryIncomplete.some(x => x.have === 0)) {
+    const cost = opsBodyCost(filler.op.body);
+    if (cost <= graph.energyAvailable) return filler.op;
+    if (cost <= graph.energyCapacityAvailable) return null;
+  }
   const kindRank = (op: OpInstance): number =>
     op.heartbeat
       ? 0

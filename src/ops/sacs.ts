@@ -151,6 +151,8 @@ export function planSacs(input: SacInput): Sac[] {
           const y = approach[mouth].y + sy * i;
           const k = key(x, y);
           if (x < 1 || x > 48 || y < 1 || y > 48 || terrain.get(x, y) === WALL || blocked.has(k)) break;
+          // The mouth and spine stay off the bank's own ring.
+          if (cheb({ x, y }, bank) <= 1) break;
           if (i > 0 && (spines.has(k) || roads.has(k) || onApproach.has(k))) break;
           spine.push({ x, y });
           if (terrain.get(x, y) === SWAMP) swamps++;

@@ -215,7 +215,11 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
 
   // 6. Storage spot (range 2 of spawn, preferring walkable plain tile toward controller).
   let storage: PlacedSpot | null = null;
-  if (spawn) {
+  const built = spawn?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+  if (spawn && built) {
+    storage = { structureType: STRUCTURE_STORAGE, x: built.pos.x, y: built.pos.y, score: 0, forNodeId: spawn.id };
+    blocked.add(built.pos.x * 50 + built.pos.y);
+  } else if (spawn) {
     for (let dx = -2; dx <= 2; dx++) {
       for (let dy = -2; dy <= 2; dy++) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
@@ -237,7 +241,10 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   // 7. Spawn/hub link (range 1 of storage and range <= 3 of spawn, preferring plain tile toward controller).
   //    Serves the hub/storage link keeper to drain incoming links and feed controllerLink on demand.
   let spawnLink: PlacedSpot | null = null;
-  if (spawn) {
+  if (spawn && spawn.link) {
+    spawnLink = { structureType: STRUCTURE_LINK, x: spawn.link.pos.x, y: spawn.link.pos.y, score: 0, forNodeId: spawn.id };
+    blocked.add(spawn.link.pos.x * 50 + spawn.link.pos.y);
+  } else if (spawn) {
     const anchorX = storage ? storage.x : spawn.x;
     const anchorY = storage ? storage.y : spawn.y;
     for (let dx = -1; dx <= 1; dx++) {

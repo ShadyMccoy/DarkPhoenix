@@ -66,6 +66,8 @@ export interface WorldNode {
   link?: StructureLink;
   /** Spawn node only: the one tile the core's energy is kept on. */
   bank?: { x: number; y: number; room: string };
+  /** Spawn node only: a live filler is serving the extensions. */
+  filler?: boolean;
 }
 
 export interface NodeGraph {
@@ -94,11 +96,13 @@ export interface NodeGraph {
   hasStorage: boolean;
   containerPositions: Set<number>;
   occupiedPositions: Set<number>;
+  /** Home-room tiles a creep cannot walk onto. */
+  obstaclePositions: Set<number>;
   roadPositions: Set<number>;
   damagedRoads: StructureRoad[];
 }
 
-export type OpKind = "spawn" | "mine" | "haul" | "roadHaul" | "upgrade" | "work" | "build" | "repair" | "link" | "reserve";
+export type OpKind = "spawn" | "mine" | "haul" | "roadHaul" | "upgrade" | "work" | "build" | "repair" | "link" | "reserve" | "fill";
 
 export interface OpResources {
   energyEt: number;

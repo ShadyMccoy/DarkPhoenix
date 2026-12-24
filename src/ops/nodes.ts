@@ -571,6 +571,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (s.room === room.name) occupiedPositions.add(s.x * 50 + s.y);
   }
 
+  const obstaclePositions = new Set<number>();
+  for (const s of allStructures) {
+    if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_RAMPART) continue;
+    obstaclePositions.add(s.pos.x * 50 + s.pos.y);
+  }
+
   const damagedRoads: StructureRoad[] = [];
   for (const s of allStructures) {
     if (s.structureType === STRUCTURE_ROAD && s.hits < s.hitsMax * 0.5) {
@@ -601,6 +607,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     hasStorage,
     containerPositions,
     occupiedPositions,
+    obstaclePositions,
     roadPositions,
     damagedRoads
   };

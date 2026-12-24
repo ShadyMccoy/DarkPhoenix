@@ -18,6 +18,8 @@ declare global {
     opRoom?: string;
     spawnedAt?: number;
     arrived?: boolean;
+    /** Filler: committed to the walk to the spawn. */
+    toSpawn?: boolean;
     /** Last packed tile (x * 50 + y) and room name for idle / traffic-jam tracking. */
     lp?: number;
     lr?: string;

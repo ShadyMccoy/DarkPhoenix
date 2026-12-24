@@ -23,6 +23,7 @@ import {
 } from "../primitives";
 import { BodyShape } from "../sizing";
 export { planUpgraders, scoreUpgrade } from "./upgradeScore";
+import { Sac } from "./sacs";
 import { OpActual, OpInstance, OpRunResult, OpScore, OpVariance, OpsBodyShape, WorldNode } from "./types";
 
 const INTENT_CPU = 0.2;
@@ -179,6 +180,14 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
     }
   }
   return false;
+}
+
+const storageOf = (node: WorldNode): StructureStorage | undefined =>
+  node.stores?.find((s): s is StructureStorage => s.structureType === STRUCTURE_STORAGE);
+
+/** Energy the spawn and extensions could still take. */
+function refillNeed(node: WorldNode): number {
+  return node.refills?.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0) ?? 0;
 }
 
 // =========================================================================
@@ -474,11 +483,10 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
 
   const carried = creep.store[RESOURCE_ENERGY];
-  const needsUrgentRefill = Boolean(toNode.refills && toNode.refills.length > 0);
-  const fromRefillNeed =
-    fromNode.kind === "spawn" && fromNode.refills
-      ? fromNode.refills.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0)
-      : 0;
+  // A live filler serves the spawn and extensions; haulers only feed its bank.
+  const toRefills = toNode.filler ? undefined : toNode.refills;
+  const needsUrgentRefill = Boolean(toRefills && toRefills.length > 0);
+  const fromRefillNeed = fromNode.kind === "spawn" ? refillNeed(fromNode) : 0;
   const fromHasSurplus = fromNode.bufferedEnergy > fromRefillNeed;
   if (!creep.memory.d) {
     if (creep.room.name !== fromNode.room) {
@@ -488,7 +496,11 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     // Heartbeat rule: protect waiting spawn/extension refill capacity FIRST,
     // without freezing surplus energy sitting on the ground at spawnNode!
     if (fromRefillNeed > 0 && !fromHasSurplus) {
-      if (carried > 0 && fromNode.refills && fromNode.refills.length > 0) {
+      if (fromNode.filler) {
+        // The bank is the filler's until the extensions are full.
+        if (carried >= 50) creep.memory.d = true;
+        else moveToward(creep, fromNode, 2);
+      } else if (carried > 0 && fromNode.refills && fromNode.refills.length > 0) {
         let best = fromNode.refills[0];
         let bestD = range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y);
         for (let i = 1; i < fromNode.refills.length; i++) {
@@ -531,7 +543,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   }
 
   // Heartbeat rule: at the spawn/hub node, ALWAYS refill spawn/extensions first.
-  const refills = toNode.refills;
+  const refills = toRefills;
   if (refills && refills.length > 0) {
     let adj: StructureSpawn | StructureExtension | undefined;
     for (let i = 0; i < refills.length; i++) {
@@ -572,8 +584,13 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
   }
 
-  // Otherwise deposit into a store at toNode if available.
-  const stores = toNode.stores;
+  // Otherwise deposit into a store at toNode if available; a filler draws only from the bank.
+  const stores =
+    toNode.filler && (toNode.bank || storageOf(toNode))
+      ? toNode.stores?.filter(
+          s => s.structureType === STRUCTURE_STORAGE || (s.pos.x === toNode.bank?.x && s.pos.y === toNode.bank?.y)
+        )
+      : toNode.stores;
   if (stores && stores.length > 0) {
     const st = stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
     if (st) {
@@ -645,10 +662,8 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
   if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
 
   if (!creep.memory.d) {
-    const found = takeEnergyAt(creep, supplyNode, 25);
-    if (!found) {
-      moveToward(creep, supplyNode, 2);
-    }
+    const reserved = supplyNode.filler && refillNeed(supplyNode) >= supplyNode.bufferedEnergy;
+    if (reserved || !takeEnergyAt(creep, supplyNode, 25)) moveToward(creep, supplyNode, 2);
     return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
   }
 
@@ -1050,7 +1065,10 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
   const store =
     hubNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE) ??
     hubNode.stores?.find(s => s.structureType === STRUCTURE_CONTAINER);
-  const refills = hubNode.refills;
+  // A live filler owns the extensions.
+  const refills = hubNode.filler
+    ? hubNode.refills?.filter(r => r.structureType === STRUCTURE_SPAWN)
+    : hubNode.refills;
 
   // 1. Always keep spawn & extensions topped off.
   if (refills && refills.length > 0) {
@@ -1080,7 +1098,9 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
 
   // 2. Demand mode: feed hub link from storage/container to shoot to controllerLink.
   //    Do NOT fall through to drain mode when link is full — wait for runLink to fire!
-  if (ctrlLinkNeeds && link && store) {
+  // With a filler alive the bank keeps what the extensions still need.
+  const reserved = hubNode.filler ? refillNeed(hubNode) : 0;
+  if (ctrlLinkNeeds && link && store && store.store[RESOURCE_ENERGY] > reserved) {
     if (link.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
       return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
     }
@@ -1111,6 +1131,150 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
   }
 
   return runHauling(hubNode, hubNode, creep);
+}
+
+// =========================================================================
+// 9. fill — the extension filler. Fixed circuit: bank -> out along a sac -> back.
+// =========================================================================
+const STEPS: Record<string, DirectionConstant> = {
+  "0,-1": 1,
+  "1,-1": 2,
+  "1,0": 3,
+  "1,1": 4,
+  "0,1": 5,
+  "-1,1": 6,
+  "-1,0": 7,
+  "-1,-1": 8
+};
+
+type Refill = StructureSpawn | StructureExtension;
+
+/** One step along the sac path toward `path[goal]`; pathfinds only when off it. */
+function followPath(creep: Creep, sac: Sac, goal: number, blocked: Set<number>, room: string): void {
+  const here = sac.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y);
+  if (here === goal) return;
+  if (here >= 0) {
+    const next = sac.path[here + Math.sign(goal - here)];
+    if (!blocked.has(next.x * 50 + next.y)) {
+      creep.move(STEPS[`${next.x - creep.pos.x},${next.y - creep.pos.y}`]);
+      return;
+    }
+  }
+  // Off the circuit: rejoin it at the bank end.
+  const join = here < 0 ? 0 : goal;
+  creep.moveTo(new RoomPosition(sac.path[join].x, sac.path[join].y, room), { reusePath: 5 });
+}
+
+/** Head for the next refill: the spawn, then sac by sac from the mouth out, then strays. */
+function walkToRefill(creep: Creep, hub: WorldNode, sacs: Sac[], blocked: Set<number>, needy: Refill[]): void {
+  const spawn = needy.find(r => r.structureType === STRUCTURE_SPAWN);
+  if (spawn) {
+    // Out on a spine, come back down it first. Once the leg to the spawn has
+    // started it is kept, or a route over another sac's path would flip it back.
+    const out = creep.memory.toSpawn
+      ? undefined
+      : sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
+    if (out) followPath(creep, out, 0, blocked, hub.room);
+    else {
+      creep.memory.toSpawn = true;
+      creep.moveTo(spawn, { reusePath: 5 });
+    }
+    return;
+  }
+  creep.memory.toSpawn = false;
+  const byTile = new Map(needy.map(r => [r.pos.x * 50 + r.pos.y, r]));
+  for (const sac of sacs) {
+    for (const t of sac.extensions) {
+      const ext = byTile.get(t.x * 50 + t.y);
+      if (!ext) continue;
+      const goal = sac.path.findIndex(p => range(p.x, p.y, t.x, t.y) <= 1);
+      const open = goal >= 0 && sac.path.slice(0, goal + 1).every(p => !blocked.has(p.x * 50 + p.y));
+      if (open) followPath(creep, sac, goal, blocked, hub.room);
+      else creep.moveTo(ext, { reusePath: 5 });
+      return;
+    }
+  }
+  let best = needy[0];
+  for (const r of needy) {
+    if (range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y) < range(creep.pos.x, creep.pos.y, best.pos.x, best.pos.y)) best = r;
+  }
+  creep.moveTo(best, { reusePath: 5 });
+}
+
+/** What the filler draws on: the storage, else the bank tile. While a storage
+ * site blocks that tile there is no bank, and it takes what lies by the spawn. */
+function fillerSupply(hub: WorldNode, creep: Creep) {
+  const bank = hub.bank;
+  const storage = storageOf(hub);
+  const onBank = (p: { pos: RoomPosition }): boolean => !bank || (p.pos.x === bank.x && p.pos.y === bank.y);
+  const nearest = <T extends { pos: RoomPosition }>(items: T[]): T | undefined =>
+    items.sort((a, b) => creep.pos.getRangeTo(a.pos) - creep.pos.getRangeTo(b.pos))[0];
+  const pile = storage ? undefined : nearest((hub.piles ?? []).filter(p => onBank(p) && p.amount > 0));
+  const store =
+    storage && storage.store[RESOURCE_ENERGY] > 0
+      ? storage
+      : nearest((hub.stores ?? []).filter(s => onBank(s) && s.store[RESOURCE_ENERGY] > 0));
+  const at: { x: number; y: number } = storage?.pos ?? bank ?? pile?.pos ?? store?.pos ?? hub;
+  return { pile, store, at };
+}
+
+export function runFilling(hub: WorldNode, sacs: Sac[], blocked: Set<number>, creep: Creep): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const done = (): OpRunResult => ({ output, cp: 0, cpu: nowCpu() - c0, deliveredTtl });
+  if (creep.room.name !== hub.room) {
+    moveToward(creep, hub, 2);
+    return done();
+  }
+  const { pile, store, at } = fillerSupply(hub, creep);
+
+  const carried = creep.store[RESOURCE_ENERGY];
+  const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+  const needy = hub.refills ?? [];
+
+  if (carried === 0) creep.memory.d = false;
+  if (free === 0 || (!pile && !store && carried > 0)) creep.memory.d = true;
+
+  const atBank = range(creep.pos.x, creep.pos.y, at.x, at.y) <= 1;
+  if (atBank && !creep.memory.arrived) {
+    creep.memory.arrived = true;
+    deliveredTtl = creep.ticksToLive ?? 0;
+  }
+
+  const goHome = (): void => {
+    if (atBank) return;
+    const sac = sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
+    if (sac) followPath(creep, sac, 0, blocked, hub.room);
+    else moveToward(creep, { x: at.x, y: at.y, room: hub.room }, 1);
+  };
+
+  // Loading; an idle filler also tops up here.
+  if (!creep.memory.d || (needy.length === 0 && free > 0 && (pile || store))) {
+    if (!atBank) goHome();
+    else if (pile && range(creep.pos.x, creep.pos.y, pile.pos.x, pile.pos.y) <= 1) creep.pickup(pile);
+    else if (store && range(creep.pos.x, creep.pos.y, store.pos.x, store.pos.y) <= 1) creep.withdraw(store, RESOURCE_ENERGY);
+    return done();
+  }
+
+  const adjacent = needy.find(r => range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y) <= 1);
+  let left = carried;
+  let rest = needy;
+  if (adjacent && creep.transfer(adjacent, RESOURCE_ENERGY) === OK) {
+    output = Math.min(carried, adjacent.store.getFreeCapacity(RESOURCE_ENERGY));
+    left -= output;
+    rest = needy.filter(r => r !== adjacent);
+  }
+
+  // Transfer and move share a tick: step on as soon as nothing else is in reach.
+  if (left === 0) goHome();
+  else if (rest.length === 0) {
+    // Wait at the first mouth, ready to go out.
+    if (sacs.length > 0 && !adjacent) followPath(creep, sacs[0], sacs[0].mouth, blocked, hub.room);
+  } else if (!rest.some(r => range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y) <= 1)) {
+    walkToRefill(creep, hub, sacs, blocked, rest);
+  }
+  return done();
 }
 
 // =========================================================================

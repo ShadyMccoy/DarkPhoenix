@@ -129,6 +129,18 @@ export function hubServiceBody(): BodyShape {
 }
 
 /**
+ * Extension filler: paired C+M so it crosses the core at full speed, CARRY
+ * enough that two trips refill the whole spawn estate. Floor [1C,1M] at 100;
+ * capped at 8 pairs (400e a trip).
+ */
+export function fillerBody(budget: number, estate: number): BodyShape | null {
+  const unitCost = PART_COST.carry + PART_COST.move;
+  if (budget < unitCost) return null;
+  const units = Math.max(1, Math.min(8, Math.floor(budget / unitCost), Math.ceil(estate / (2 * CARRY_CAP))));
+  return { work: 0, carry: units, move: units };
+}
+
+/**
  * Upgrader: parks at the bank branch and self-feeds — WORK-heavy, one
  * CARRY buffer, one MOVE (the founding kernel co-locates bank and
  * controller draw, so the last leg is its own body). Floor [1W,1C,1M] at

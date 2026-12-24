@@ -3,6 +3,7 @@ import { bodyCost } from "../../src/primitives";
 import {
   builderBody,
   carryPartsFor,
+  fillerBody,
   haulerBody,
   haulerBodyFor,
   hubServiceBody,
@@ -81,6 +82,14 @@ describe("sizing", () => {
     assert.deepEqual(tenderBody(9999), { work: 0, carry: 2, move: 2 });
   });
 
+  it("sizes fillers: two trips refill the whole estate, floor at 100, capped at 8 pairs", () => {
+    assert.isNull(fillerBody(99, 550));
+    assert.deepEqual(fillerBody(9999, 800), { work: 0, carry: 8, move: 8 });
+    assert.deepEqual(fillerBody(550, 800), { work: 0, carry: 5, move: 5 }, "budget bound");
+    assert.deepEqual(fillerBody(9999, 12900), { work: 0, carry: 16, move: 16 });
+    assert.deepEqual(fillerBody(100, 300), { work: 0, carry: 1, move: 1 });
+  });
+
   it("every derived body fits its budget", () => {
     for (let budget = 100; budget <= 2000; budget += 50) {
       const bodies = [
@@ -90,7 +99,8 @@ describe("sizing", () => {
         haulerBodyFor(7, 15, budget),
         builderBody(budget),
         upgraderBody(budget),
-        tenderBody(budget)
+        tenderBody(budget),
+        fillerBody(budget, 2300)
       ];
       for (const body of bodies) {
         if (body) assert.isAtMost(bodyCost(body), budget, `budget ${budget}`);

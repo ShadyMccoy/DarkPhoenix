@@ -15,6 +15,7 @@ import {
   reconcileOp,
   runBuilding,
   runCreepSpawning,
+  runFilling,
   runHauling,
   runHubKeeper,
   runLink,
@@ -82,14 +83,21 @@ export const loop = (): void => {
       if (!room.controller || !room.controller.my) continue;
 
       const graph = buildNodeGraph(room);
+      const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
       if (graph.spawnNode) {
-        const spot = computeRoomPlacement(graph).storage;
+      const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
+      if (graph.spawnNode) {
+        const spot = placement?.storage;
         const blocks = (type: string) => (OBSTACLE_OBJECT_TYPES as string[]).includes(type);
         const blocked =
           spot &&
           (room.lookForAt(LOOK_STRUCTURES, spot.x, spot.y).some(st => blocks(st.structureType)) ||
             room.lookForAt(LOOK_CONSTRUCTION_SITES, spot.x, spot.y).some(cs => blocks(cs.structureType)));
         if (spot && !blocked) graph.spawnNode.bank = { x: spot.x, y: spot.y, room: roomName };
+        graph.spawnNode.filler = graph.creeps.some(
+          c => !c.spawning && (c.memory.job?.startsWith("fill:") ?? false) && c.getActiveBodyparts(CARRY) > 0
+        );
+      }
       }
       const cached = plans[roomName];
       const hasLiveInflow = graph.creeps.some(c => {
@@ -190,6 +198,7 @@ export const loop = (): void => {
               if (op.kind === "reserve") return hasClaim;
               if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair") return hasWork && hasCarry;
               if (op.kind === "haul" || op.kind === "roadHaul") return hasCarry;
+              if (op.kind === "fill") return hasCarry && !hasWork;
               if (op.kind === "mine") return hasWork;
               return true;
             })
@@ -264,6 +273,8 @@ export const loop = (): void => {
               res = runHauling(fromNode, toNode, c);
             }
           }
+        } else if (op.kind === "fill" && graph.spawnNode) {
+          res = runFilling(graph.spawnNode, placement?.sacs ?? [], graph.obstaclePositions, c);
         } else if (op.kind === "upgrade" && op.inputs.fromNodeId && op.inputs.controllerNodeId) {
           const fromNode = graph.nodes[op.inputs.fromNodeId];
           const ctrlNode = graph.nodes[op.inputs.controllerNodeId];
@@ -303,7 +314,7 @@ export const loop = (): void => {
           c.memory.lr = c.room.name;
           if (sameTile && res.output === 0 && res.cp === 0) {
             const isHaul = op.kind === "haul" || op.kind === "roadHaul";
-            const isMobile = isHaul || op.kind === "work" || op.kind === "reserve";
+            const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
             if (isHaul && !c.memory.d && c.fatigue === 0) res.wait = true;
             else if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
             else res.idle = true;
