@@ -17,6 +17,7 @@
     "push-sim": "rollup -c --environment DEST:sim",
     "test": "npm run test-unit && npm run test-integration",
     "test:fast": "mocha \"test/unit/**/*.ts\"",
+    "test:backlog": "mocha --opts test/mocha-central.opts \"test/backlog/**/*.test.ts\"",
     "test:central": "mocha --opts test/mocha-central.opts \"test/world/**/*.ts\"",
     "test-unit": "npm run test:fast",
     "setup:test-env": "bash scripts/setup-test-env.sh",
