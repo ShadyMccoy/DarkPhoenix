@@ -5,7 +5,9 @@
  * blocks it. The engine moves two creeps through each other when both are
  * ordered to, so: paths treat creeps as merely a bit expensive, every move is
  * recorded, and after all creeps have acted each blocker that has no move of
- * its own is ordered into the tile its mover is leaving.
+ * its own is ordered into the tile its mover is leaving. A hauler outranks a
+ * working creep and moves it even off its own move: workers swapping among
+ * themselves otherwise win that tile every tick and never let it through.
  */
 
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
@@ -29,6 +31,7 @@ let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
 const anchored = (c: Creep): boolean => jobOf(c).startsWith("mine:");
+const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
 
 function canSwap(blocker: Creep, x: number, y: number): boolean {
   if (!blocker.my || blocker.spawning || blocker.fatigue > 0 || anchored(blocker)) return false;
@@ -96,7 +99,8 @@ export function resolveTraffic(): void {
     if (!mover || !direction || mover.fatigue > 0) continue;
     const [dx, dy] = DIRECTIONS[direction];
     const blocker = occupant.get(key(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
-    if (!blocker || intents.has(blocker.name) || !canSwap(blocker, mover.pos.x, mover.pos.y)) continue;
+    if (!blocker || !canSwap(blocker, mover.pos.x, mover.pos.y)) continue;
+    if (intents.has(blocker.name) && !(hauler(mover) && !hauler(blocker))) continue;
     const back = (((direction + 3) % 8) + 1) as DirectionConstant;
     if (blocker.move(back) === OK) queue.push(blocker.name);
   }
