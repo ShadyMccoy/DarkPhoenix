@@ -34,13 +34,53 @@ const path = require("path");
 const fs = require("fs");
 
 /** Create a minimal room scenario at a specific decision point. */
-function makeRoomScenario({ topic, index, distance, rcl, energy }) {
+function makeRoomScenario({ topic, index, distance, rcl, energy, workers, haulerDist }) {
   const terrain = Array(2500).fill(".");
   // 50×50 bordered room
   for (let i = 0; i < 50; i++) {
     terrain[i] = terrain[i * 50] = terrain[i * 50 + 49] = terrain[2450 + i] = "#";
   }
 
+  // Traffic-specific: 1-wide corridor with workers and hauler
+  if (topic === "traffic") {
+    // Clear a 1-wide corridor from x=5 to x=45 at y=25
+    for (let x = 5; x <= 45; x++) {
+      terrain[25 * 50 + x] = ".";
+    }
+
+    const objects = [
+      { type: "controller", x: 25, y: 25, level: 7, owned: true },
+    ];
+
+    // Add N workers at regular intervals, all heading toward storage (right)
+    const spacing = Math.floor(40 / (workers + 1));
+    for (let i = 0; i < workers; i++) {
+      const x = 5 + (i + 1) * spacing;
+      objects.push({
+        type: "creep",
+        name: `worker${i}`,
+        x,
+        y: 25,
+        body: ["work", "move"],
+      });
+    }
+
+    // Hauler starts left of corridor, needs to move through
+    objects.push({
+      type: "creep",
+      name: "hauler",
+      x: 1,
+      y: 25,
+      body: ["carry", "move"],
+    });
+
+    // Work target for workers (e.g., controller)
+    objects.push({ type: "controller", x: 25, y: 24, level: 7, owned: true });
+
+    return { objects, terrain: terrain.join("") };
+  }
+
+  // Default: economic scenario (distance/rcl/energy based)
   const objects = [
     { type: "controller", x: 25, y: 25, level: rcl, owned: true },
     { type: "source", x: 10, y: 10, energy: 3000 },
@@ -72,17 +112,19 @@ function makeRoomScenario({ topic, index, distance, rcl, energy }) {
 
 /** Run one world with 1×N rooms (testMode optimized). */
 function runInvestigationWorld(opts) {
-  const { roomCount, scenarios, botFile, ticks = 10 } = opts;
+  const { roomCount, scenarios, botFile, ticks = 10, topic } = opts;
 
   // testMode can be disabled per-scenario if cross-room mechanics are needed
   const needsCrossRoom = scenarios.some((s) => s.crossRoom);
-  const sim = new FastSim({ botFile, logConsole: false, testMode: !needsCrossRoom });
+  // Traffic needs movement, so disable testMode for traffic scenarios
+  const disableTestMode = needsCrossRoom || topic === "traffic";
+  const sim = new FastSim({ botFile, logConsole: false, testMode: !disableTestMode });
 
   // Add N rooms to this world (each room = one scenario)
   for (let i = 0; i < roomCount; i++) {
     if (i >= scenarios.length) break;
     const scenario = scenarios[i];
-    const room = makeRoomScenario(scenario);
+    const room = makeRoomScenario({ ...scenario, topic });
     const roomName = "W0N" + i;
     sim.addRoom(roomName, room.terrain, room.objects);
   }
@@ -101,10 +143,10 @@ function runInvestigationWorld(opts) {
 
 if (!isMainThread) {
   // Worker: run one batch of worlds
-  const { batch, botFile } = workerData.task;
+  const { batch, botFile, topic } = workerData.task;
   const results = [];
   for (const world of batch) {
-    const result = runInvestigationWorld({ ...world, botFile });
+    const result = runInvestigationWorld({ ...world, botFile, topic });
     results.push(result);
   }
   parentPort.postMessage(results);
@@ -120,6 +162,8 @@ let topic = "generic";
 let distanceValues = [10, 20, 50];
 let rclValues = [1, 3, 5, 7];
 let energyValues = [0];
+let workerCounts = [2];
+let haulerDist = 10;
 let ticks = 10;
 let gridSpec = "1x10"; // e.g. "1x10", "1x20", "5x5"
 let worldCount = 1;
@@ -144,6 +188,8 @@ for (let i = 0; i < args.length; i++) {
     } else {
       rclValues = range.split(",").map(Number);
     }
+  } else if (args[i] === "--workers" && args[i + 1]) {
+    workerCounts = args[++i].split(",").map(Number);
   } else if (args[i] === "--grid" && args[i + 1]) gridSpec = args[++i];
   else if (args[i] === "--worlds" && args[i + 1]) worldCount = Number(args[++i]);
   else if (args[i] === "--ticks" && args[i + 1]) ticks = Number(args[++i]);
@@ -157,16 +203,29 @@ const roomsPerWorld = gridX * gridY;
 
 // Generate scenario matrix
 const scenarios = [];
-for (const distance of distanceValues) {
-  for (const rcl of rclValues) {
-    for (const energy of energyValues) {
-      scenarios.push({
-        topic,
-        distance,
-        rcl,
-        energy,
-        index: scenarios.length,
-      });
+if (topic === "traffic") {
+  // Traffic-specific: workers and hauler coordination
+  for (const workers of workerCounts) {
+    scenarios.push({
+      topic,
+      workers,
+      haulerDist,
+      index: scenarios.length,
+    });
+  }
+} else {
+  // Economic scenarios: distance/rcl/energy based
+  for (const distance of distanceValues) {
+    for (const rcl of rclValues) {
+      for (const energy of energyValues) {
+        scenarios.push({
+          topic,
+          distance,
+          rcl,
+          energy,
+          index: scenarios.length,
+        });
+      }
     }
   }
 }
@@ -176,8 +235,12 @@ const botFile = path.resolve(__dirname, "../dist/ops-main.js");
 
 console.log(`[investigate] ${topic}: ${totalScenarios} scenarios in ${worldCount} worlds`);
 console.log(`  grid: ${gridSpec} (${roomsPerWorld} rooms/world)`);
-console.log(`  distances: ${distanceValues.join(",")}`);
-console.log(`  rcl: ${rclValues.join(",")}`);
+if (topic === "traffic") {
+  console.log(`  workers: ${workerCounts.join(",")}`);
+} else {
+  console.log(`  distances: ${distanceValues.join(",")}`);
+  console.log(`  rcl: ${rclValues.join(",")}`);
+}
 console.log(`  ticks: ${ticks}`);
 console.log(`  save: ${save ? "yes → test/scenarios/" + topic : "no"}`);
 console.log("");
@@ -191,7 +254,7 @@ for (let w = 0; w < worldCount; w++) {
     const idx = (start + i) % totalScenarios;
     roomScenarios.push(scenarios[idx]);
   }
-  worlds.push({ roomCount: Math.min(roomsPerWorld, roomScenarios.length), scenarios: roomScenarios, ticks });
+  worlds.push({ roomCount: Math.min(roomsPerWorld, roomScenarios.length), scenarios: roomScenarios, ticks, topic });
 }
 
 // Batch worlds for parallel execution
@@ -207,7 +270,7 @@ console.log(`  batches: ${batches.length} (${batchSize} worlds each)\n`);
 const start = Date.now();
 
 runParallel(
-  batches.map((batch) => ({ batch, botFile })),
+  batches.map((batch) => ({ batch, botFile, topic })),
   __filename,
   { jobs: jobCount }
 )
@@ -228,7 +291,12 @@ runParallel(
     // Group by params
     const byParams = {};
     for (const s of allScenarios) {
-      const key = `d${s.distance}-rcl${s.rcl}`;
+      let key;
+      if (topic === "traffic") {
+        key = `workers${s.workers}`;
+      } else {
+        key = `d${s.distance}-rcl${s.rcl}`;
+      }
       if (!byParams[key]) byParams[key] = [];
       byParams[key].push(s);
     }
@@ -244,7 +312,22 @@ runParallel(
 
       for (const [key, group] of Object.entries(byParams)) {
         const yamlPath = path.join(dir, `${key}.yaml`);
-        const yaml = `# Investigation: ${topic}
+        let yaml;
+        if (topic === "traffic") {
+          yaml = `# Investigation: ${topic}
+# Generated: ${new Date().toISOString()}
+
+scenarios:
+${group
+  .map(
+    (s) =>
+      `  - workers: ${s.workers}
+    ticks: ${ticks}`
+  )
+  .join("\n")}
+`;
+        } else {
+          yaml = `# Investigation: ${topic}
 # Generated: ${new Date().toISOString()}
 
 scenarios:
@@ -258,6 +341,7 @@ ${group
   )
   .join("\n")}
 `;
+        }
         fs.writeFileSync(yamlPath, yaml);
       }
 

@@ -1,6 +1,17 @@
 {
   "permissions": {
     "allow": [
+      "Read",
+      "Edit",
+      "Write",
+      "Bash(npm *)",
+      "Bash(git *)",
+      "Bash(node *)",
+      "Bash(npx *)",
+      "Bash(docker-compose *)",
+      "Bash(docker *)",
+      "Bash(curl *)",
+      "Bash(timeout *)",
       "Bash(ls:*)",
       "Bash(cat:*)",
       "Bash(wc:*)",
@@ -49,7 +60,32 @@
       "Bash(dir:*)",
       "Bash(findstr:*)",
       "Bash(wmic:*)",
-      "Bash(git merge:*)"
+      "Bash(git merge:*)",
+      "Bash(npm run *)",
+      "Bash(node -e ' *)",
+      "Bash(curl -s -o /dev/null -w \"index=%{http_code} \" http://127.0.0.1:5173/)",
+      "Bash(curl -s -o /dev/null -w \"labjs=%{http_code}\\\\n\" http://127.0.0.1:5173/dist/lab.js)",
+      "Bash(curl -s -o /dev/null -w \"index=%{http_code}\\\\n\" http://127.0.0.1:5173/)",
+      "Bash(curl -s -o /dev/null -w \"escape=%{http_code}\\\\n\" \"http://127.0.0.1:5173/../package.json\")",
+      "PowerShell(Start-Process \"http://127.0.0.1:5173\")",
+      "Bash(curl -s -o /dev/null -w \"index=%{http_code} size=%{size_download}\\\\n\" http://127.0.0.1:5173/)",
+      "Bash(curl -s -o /dev/null -w \"labjs=%{http_code} size=%{size_download}\\\\n\" http://127.0.0.1:5173/dist/lab.js)",
+      "Bash(curl -s http://127.0.0.1:5173/)",
+      "Bash(git add *)",
+      "Bash(git commit -m '@ *)",
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(npx esbuild *)",
+      "Bash(node scripts/investigate-scenarios.js --topic link-send --distance 5,10,20,50 --rcl 1,3,5,7)",
+      "Bash(cat)",
+      "Read(//tmp/**)",
+      "Bash(git checkout *)",
+      "Bash(git commit -m ' *)",
+      "Skill(update-config)",
+      "Skill(update-config:*)",
+      "Bash(npm ls *)",
+      "Bash(npm install *)",
+      "Bash(git commit -m 'scenarios: traffic test baseline with investigation framework *)"
     ]
   }
 }
