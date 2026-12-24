@@ -21,7 +21,8 @@ npm ci                   # exactly the locked versions
 npm run typecheck        # tsc on src/
 npm run build            # webpack → dist/main.js (the ops bot)
 npm run build:ops        # esbuild → dist/ops-main.js (what record.js races)
-npm run test-unit        # ops units, sizing, primitives
+npm run test:fast        # feature-branch gate: pure tier + fast sweep (seconds)
+npm run test:central     # handcrafted worlds (test/world), run centrally, ~100s
 npm run setup:test-env   # fresh sandbox: the mockup's native/webpack artifacts
 npm run probe:mockup     # 30s: prove the mockup executes bot scripts
 npm run test-integration # build + mockup milestones
@@ -33,7 +34,8 @@ npm run test-integration # build + mockup milestones
 |---|---|
 | `src/ops/` | the bot |
 | `src/sizing.ts`, `src/primitives.ts` | the one sizing module and the economic formulas it uses |
-| `test/unit/` | ops units and sizing/primitives tests |
+| `test/unit/` | fast tier: pure formulas, layout, and the scenario sweep (`test:fast`) |
+| `test/world/` | handcrafted FastSim worlds (`test:central`, run by the central runner, not per branch) |
 | `test/integration/` | mockup harness and milestone tests (runs `dist/main.js`) |
 | `test/sim/` | FastSim, the in-process driver the ops units use |
 | `test/fixtures/` | captured real rooms (`real-rooms/`) and the simple-mining layout |
