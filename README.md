@@ -37,7 +37,7 @@ npm run test-integration # build + mockup milestones
 | `test/integration/` | mockup harness and milestone tests (runs `dist/main.js`) |
 | `test/sim/` | FastSim, the in-process driver the ops units use |
 | `test/fixtures/` | captured real rooms (`real-rooms/`) and the simple-mining layout |
-| `scripts/` | `record.js` (promised vs given), mockup probe and setup, `capture-rooms.ts` |
+| `scripts/` | `record.js` (promised vs given), `audit-3x3.js` (20k-tick CP and energy audit), mockup probe and setup, `capture-rooms.ts` |
 | `docs/` | empty; the constitution and the ops design are at `b137c63:docs/` |
 
 ## The live rule

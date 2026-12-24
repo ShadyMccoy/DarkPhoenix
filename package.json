@@ -10,6 +10,7 @@
     "build:ops": "tsc --noEmit && esbuild src/ops/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/ops-main.js",
     "typecheck": "tsc --noEmit",
     "record": "npm run build:ops && node scripts/record.js",
+    "audit:3x3": "npm run build:ops && node scripts/audit-3x3.js",
     "push-main": "rollup -c --environment DEST:main",
     "push-pserver": "rollup -c --environment DEST:pserver",
     "push-season": "rollup -c --environment DEST:season",
