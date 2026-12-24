@@ -519,7 +519,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
     const spawnReserveTarget = totalBodyEnergyEt + (graph.openSites.length > 0 ? 14 : 6);
     const hasLinkToCtrl = Boolean(src.link && ctrlNode.link && !spawnNode.link && budget >= 600);
     const allowDirectCtrl = (sIdx > 0 && spawnDeliveredEt > spawnReserveTarget) || hasLinkToCtrl;
-    const viaCore = Boolean(src.link) && spawnCanFeedCtrlLink;
+    const viaCore = Boolean(src.link && spawnNode.post) && spawnCanFeedCtrlLink;
     const viaCtrl = allowDirectCtrl && !viaCore ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
 
     const chosen =
@@ -809,7 +809,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
       o.inputs.toNodeId === spawnNode.id
   );
   const fBody = fillerBody(budget, graph.energyCapacityAvailable);
-  if (fBody && hasLiveInflow && feedsBank && graph.extensionCount >= FILLER_MIN_EXTENSIONS) {
+  const keeperFills = !spawnNode.post && (spawnLinkIncoming || spawnCanFeedCtrlLink);
+  if (fBody && !keeperFills && hasLiveInflow && feedsBank && graph.extensionCount >= FILLER_MIN_EXTENSIONS) {
     const fSpawn = scoreSpawn(fBody, 1);
     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
     ops.push({
@@ -877,7 +878,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
     let bridgeHaulLeg: ScoredLeg | null = null;
     let bridgeNet = -Infinity;
     if (spawnResidualEt > 0.5 && (ctrlDist >= 4 || directCtrlEt > 0.5)) {
-      const leg = scoreEnergyLeg(spawnNode, ctrlNode, spawnResidualEt, spareSpawn, spawnCanFeedCtrlLink, 0);
+      const allowBridgeLink = spawnCanFeedCtrlLink && (Boolean(spawnNode.post) || !spawnLinkIncoming);
+      const leg = scoreEnergyLeg(spawnNode, ctrlNode, spawnResidualEt, spareSpawn, allowBridgeLink, 0);
       if (leg && singleParked.ok && singleParked.cpEt > 0) {
         const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, leg.outputEt - leg.bodyCostEt));
         const upMaxBySpawn = Math.floor(Math.max(0, spareSpawn - leg.spawnPartsEt) / Math.max(singleParked.consumes.spawnPartsEt, 0.001));
