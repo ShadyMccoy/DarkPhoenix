@@ -10,6 +10,7 @@
  */
 import "./ambient";
 import { buildNodeGraph } from "./nodes";
+import { computeRoomPlacement } from "./placement";
 import {
   reconcileOp,
   runBuilding,
@@ -81,6 +82,10 @@ export const loop = (): void => {
       if (!room.controller || !room.controller.my) continue;
 
       const graph = buildNodeGraph(room);
+      if (graph.spawnNode) {
+        const spot = computeRoomPlacement(graph).storage;
+        if (spot) graph.spawnNode.bank = { x: spot.x, y: spot.y, room: roomName };
+      }
       const cached = plans[roomName];
       const hasLiveInflow = graph.creeps.some(c => {
         if (c.spawning) return false;

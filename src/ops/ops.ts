@@ -588,7 +588,17 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     }
   }
 
-  // No empty refill or store yet: drop right beside toNode (the proto-bank pile).
+  const bank = toNode.bank;
+  if (bank && bank.room === creep.room.name) {
+    if (range(creep.pos.x, creep.pos.y, bank.x, bank.y) > 0) {
+      moveToward(creep, bank, 0);
+    } else if (creep.drop(RESOURCE_ENERGY) === OK) {
+      output = carried;
+    }
+    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  }
+
+  // No empty refill, store or bank: drop right beside toNode.
   if (nodeRange(creep, toNode) > 2) {
     moveToward(creep, toNode, 2);
   } else {

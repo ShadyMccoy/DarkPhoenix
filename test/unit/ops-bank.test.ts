@@ -95,4 +95,23 @@ describe("ops core bank", function () {
     const storage = find(later, "storage")!;
     assert.deepEqual([storage.x, storage.y], [bank.x, bank.y]);
   });
+
+  it("before the container exists, surplus piles up on the bank tile", () => {
+    const early = world(botFile, 2, 5);
+    assert.isTrue(runUntil(early, 1500, () => find(early, "container")));
+    const bank = find(early, "container")!;
+
+    const sim = world(botFile, 1, 0);
+    const held: Record<string, number> = {};
+    runUntil(sim, 2000, () => {
+      for (const o of Object.values(sim.roomObjects) as (Obj & { energy?: number })[]) {
+        if (o.type !== "energy" || fromSpawn(o) > 4) continue;
+        held[`${o.x},${o.y}`] = (held[`${o.x},${o.y}`] ?? 0) + (o.energy ?? 0);
+      }
+      return false;
+    });
+    const total = Object.values(held).reduce((a, b) => a + b, 0);
+    assert.isAbove(total, 0, "no surplus ever reached the spawn");
+    assert.isAbove((held[`${bank.x},${bank.y}`] ?? 0) / total, 0.8, JSON.stringify(held));
+  });
 });
