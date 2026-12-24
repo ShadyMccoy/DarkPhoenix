@@ -12,7 +12,7 @@ const fs = require("fs");
 const path = require("path");
 const { execSync } = require("child_process");
 const { FastSim } = require("../test/sim/fastSim");
-const { openRunLog } = require("../test/sim/runLog");
+const { openRunLog, varianceTables } = require("../test/sim/runLog");
 const { add3x3, HOME } = require("../test/sim/world3x3");
 
 const BOT = path.resolve(process.argv[2] || path.resolve(__dirname, "../dist/ops-main.js"));
@@ -81,6 +81,7 @@ const assets = windows.map(w => {
   points += built;
   return `| ${w.tick} | ${w.totalCp} | ${points} | ${w.totalCp + points} | ${((cp + built) / w.ticks).toFixed(1)} |`;
 });
+const logged = log.close();
 const report = [
   `# 3x3 world, ${TICKS} ticks (${version})`,
   "",
@@ -106,11 +107,12 @@ const report = [
     return `| ${w.tick} | ${w.rcl} | ${w.cpPerTick.toFixed(1)} | ${w.creeps} | ${w.extensions} | ${per("harvested")} | ${per("spawnedTotal")} | ${per("built")} | ${per("pileDecay")} |`;
   }),
   ""
+  ...varianceTables(logged)
 ].join("\n");
 
 fs.mkdirSync(OUT, { recursive: true });
 const file = path.join(OUT, `3x3-${version}.md`);
 fs.writeFileSync(file, report);
-const rows = [{ type: "run", version, ticks: TICKS, home: HOME }, ...log.close()];
+const rows = [{ type: "run", version, ticks: TICKS, home: HOME }, ...logged];
 fs.writeFileSync(path.join(OUT, `3x3-${version}.jsonl`), rows.map(r => JSON.stringify(r)).join("\n") + "\n");
 console.log(`wrote ${path.relative(process.cwd(), file)}`);

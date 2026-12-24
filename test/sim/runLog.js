@@ -123,4 +123,83 @@ function openRunLog(sim, home) {
   };
 }
 
-module.exports = { openRunLog };
+/**
+ * What the ops promised against what they gave, per tick: each job over the
+ * whole log, and CP + construction for every `step` ticks.
+ */
+function variance(rows, step = 1000) {
+  const windows = rows.filter(r => r.type === "window");
+  const jobs = {};
+  const overTime = [];
+  let cp = 0;
+  let ticks = 0;
+  let last = 0;
+  let sum = { promised: 0, actual: 0 };
+  for (const w of windows) {
+    const span = w.tick - last;
+    const closed = Math.floor(w.tick / step) > Math.floor(last / step);
+    last = w.tick;
+    ticks += span;
+    sum.actual += w.cp - cp;
+    cp = w.cp;
+    for (const op of Object.values(w.ops)) {
+      sum.actual -= (op.by && op.by.build) || 0;
+      if (!op.kind) continue;
+      for (const line of [op, ...(op.also || [])]) {
+        const job = (jobs[`${op.kind} ${line.good}`] ??= { promised: 0, actual: 0, had: 0, wanted: 0, lost: 0 });
+        job.promised += line.planned * span;
+        job.actual += line.actual * span;
+        if (line.good === "control" || line.good === "progress") sum.promised += line.planned * span;
+      }
+      const job = jobs[`${op.kind} ${op.good}`];
+      job.had += op.bodies * span;
+      job.wanted += op.wantedBodies * span;
+      job.lost += (op.idlePct / 100) * op.bodies * span;
+    }
+    if (closed || w === windows[windows.length - 1]) {
+      overTime.push({ tick: closed ? Math.floor(w.tick / step) * step : w.tick, promised: sum.promised / ticks, actual: sum.actual / ticks });
+      sum = { promised: 0, actual: 0 };
+      ticks = 0;
+    }
+  }
+  return {
+    overTime,
+    jobs: Object.keys(jobs)
+      .sort()
+      .map(name => {
+        const j = jobs[name];
+        return {
+          job: name,
+          promised: j.promised / last,
+          actual: j.actual / last,
+          had: j.had / last,
+          wanted: j.wanted / last,
+          lost: j.had > 0 ? (100 * j.lost) / j.had : 0
+        };
+      })
+  };
+}
+
+/** The variance as markdown tables. */
+function varianceTables(rows) {
+  const { overTime, jobs } = variance(rows);
+  const share = r => (r.promised > 0 ? `${((100 * r.actual) / r.promised).toFixed(0)}%` : "-");
+  return [
+    "## Promised against actual",
+    "",
+    "| Tick | CP + B promised/tick | actual/tick | actual of promised |",
+    "|---|---|---|---|",
+    ...overTime.map(r => `| ${r.tick} | ${r.promised.toFixed(1)} | ${r.actual.toFixed(1)} | ${share(r)} |`),
+    "",
+    "| Job and good (whole run, per tick) | Promised | Actual | Of promised | Creeps had / wanted | Time lost |",
+    "|---|---|---|---|---|---|",
+    ...jobs.map(
+      j =>
+        `| ${j.job} | ${j.promised.toFixed(2)} | ${j.actual.toFixed(2)} | ${share(j)} | ` +
+        (j.wanted > 0 ? `${j.had.toFixed(1)} / ${j.wanted.toFixed(1)} | ${j.lost.toFixed(0)}% |` : "- | - |")
+    ),
+    ""
+  ];
+}
+
+module.exports = { openRunLog, variance, varianceTables };

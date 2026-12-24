@@ -3,7 +3,7 @@ import { BORDERED_TERRAIN, opsBot } from "../sim/opsWorld";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { openRunLog } = require("../sim/runLog");
+const { openRunLog, variance } = require("../sim/runLog");
 
 const ROOM = "W0N0";
 
@@ -61,6 +61,20 @@ describe("ops run log", function () {
       assert.isAtLeast(c.to, c.from);
     }
     assert.isTrue(choices.some(c => c.ready && c.order), "no choice ever bought anything");
+  });
+
+  it("a log yields promised against actual, per job and over time", () => {
+    const report = variance(rows, 500);
+    assert.deepEqual(
+      report.overTime.map((r: any) => r.tick),
+      [500, 1000]
+    );
+    const mine = report.jobs.filter((j: any) => j.job === "mine energy")[0];
+    assert.isAbove(mine.promised, 0);
+    assert.isAbove(mine.actual, 0);
+    const gained = sim.roomSummary(ROOM).totalCp;
+    const actualCp = report.overTime.reduce((sum: number, r: any) => sum + r.actual * 500, 0);
+    assert.isAtLeast(actualCp, gained, "actual must cover the CP the controller shows");
   });
 
   it("the ops' own books are kept beside the measured ones", () => {
