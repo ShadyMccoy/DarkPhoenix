@@ -94,7 +94,8 @@ function moveToward(creep: Creep, target: { x: number; y: number; room: string }
 function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
-  if (node.kind !== "source" && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
+  const pileRotsAtController = node.kind === "controller" && Boolean(node.piles?.some(p => p.amount >= threshold));
+  if (!pileRotsAtController && node.kind !== "source" && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
     if (range(creep.pos.x, creep.pos.y, node.link.pos.x, node.link.pos.y) > 1) {
       creep.moveTo(node.link, { reusePath: 5 });
     } else {
@@ -553,9 +554,13 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     // All refills unreachable right now: fall through to stores/storage instead of deadlocking!
   }
 
-  // Deposit directly into a relay link node (converging remote haulers!).
-  if (toNode.kind === "relay" && toNode.link) {
-    const lk = toNode.link;
+  const depositLink =
+    toNode.kind === "relay" ||
+    (toNode.kind === "controller" && (toNode.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0) > 0)
+      ? toNode.link
+      : undefined;
+  if (depositLink) {
+    const lk = depositLink;
     if (range(creep.pos.x, creep.pos.y, lk.pos.x, lk.pos.y) > 1) {
       creep.moveTo(lk, { reusePath: 8 });
     } else {

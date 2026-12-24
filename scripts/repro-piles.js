@@ -96,7 +96,7 @@ function runCase(name, botFile) {
 
 if (!isMainThread) {
   parentPort.postMessage(runCase(workerData.task.name, workerData.task.botFile));
-} else {
+} else if (require.main === module) {
   const args = process.argv.slice(2);
   const verbose = args.includes("-v");
   const pos = args.filter(a => a !== "-v");
@@ -116,3 +116,5 @@ if (!isMainThread) {
     }
   });
 }
+
+module.exports = { runCase };
