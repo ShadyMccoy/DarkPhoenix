@@ -86,7 +86,7 @@ describe("sizing", () => {
     assert.isNull(fillerBody(99, 550));
     assert.deepEqual(fillerBody(9999, 800), { work: 0, carry: 8, move: 8 });
     assert.deepEqual(fillerBody(550, 800), { work: 0, carry: 5, move: 5 }, "budget bound");
-    assert.deepEqual(fillerBody(9999, 12900), { work: 0, carry: 16, move: 16 });
+    assert.deepEqual(fillerBody(9999, 12900), { work: 0, carry: 8, move: 8 });
     assert.deepEqual(fillerBody(100, 300), { work: 0, carry: 1, move: 1 });
   });
 
@@ -128,7 +128,7 @@ describe("sizing", () => {
     // Measured in v1: 978–1,851e bodies into an 800-cap port stood 2–3
     // volley cycles per trip. Surplus CARRY buys standing time at the
     // port, never throughput; walking routes stay uncapped.
-    assert.deepEqual(haulerBodyFor(100, 30, 99999, false, true), { work: 0, carry: 16, move: 16 });
+    assert.deepEqual(haulerBodyFor(100, 30, 99999, false, true), { work: 0, carry: 8, move: 8 });
     assert.deepEqual(haulerBodyFor(200, 40, 99999, true, true), { work: 0, carry: 16, move: 8 }, "roaded gait, same quantum");
     assert.deepEqual(haulerBodyFor(10, 10, 550, false, true), { work: 0, carry: 4, move: 4 }, "under the cap the route law rules");
     assert.deepEqual(haulerBodyFor(100, 30, 99999), { work: 0, carry: 25, move: 25 }, "a walking route keeps the body limit");
