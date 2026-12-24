@@ -96,7 +96,7 @@ export function bookPlan(ledger: RoomLedger, ops: Op[], plannedCp: number): void
     for (const f of op.score.gives) add(r.promised, key(f.good, f.at), f.rate);
     r.plannedEnergy += op.score.energyEt;
     r.plannedCpu += op.score.cpuPerBody * op.target;
-    r.wantedBodyTicks += op.target;
+    if (typeOf(op.kind).actor === "creep") r.wantedBodyTicks += op.target;
   }
 }
 

@@ -1,7 +1,8 @@
-import { Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
-import { Good, Report, flow } from "./flow";
+import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
+import { Good, Report, amount, flow } from "./flow";
 import {
   opsBodyCost,
+  opsPartCount,
   runBuilding,
   runFilling,
   runHauling,
@@ -28,47 +29,59 @@ import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 
 const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
 
-const bodyEt = (body: OpsBodyShape, count: number, ttl = 0): number =>
-  ttl > 0 ? (count * opsBodyCost(body)) / ttl : 0;
-
-/** Lift a one-body projection to a crew of `count`, capped by the supply. */
-function crew<G extends Good>(
+/** Lift a one-body projection to the crew delivered, capped by the supply. */
+function crewed<G extends Exclude<Good, "crew">>(
   good: G,
   at: string,
-  body: OpsBodyShape,
-  count: number,
-  walk: number,
+  hands: Crew,
   each: (ttl: number) => OpScore,
   cap = Infinity
 ): Score<G> {
-  const spawn = scoreSpawn(body, walk);
-  const one = each(spawn.arrivalTtl ?? 0);
+  const one = each(hands.arrivalTtl);
   return {
-    gives: [flow(good, at, Math.min(cap, count * one.outputEt))],
-    energyEt: bodyEt(body, count, spawn.arrivalTtl),
-    spawnPartsEt: count * one.consumes.spawnPartsEt,
-    cpuPerBody: one.consumes.cpuPerTick,
-    arrivalTtl: spawn.arrivalTtl,
-    deliveryTicks: spawn.deliveryTicks
+    gives: [flow(good, at, Math.min(cap, hands.rate * one.outputEt))] as unknown as Score<G>["gives"],
+    energyEt: 0,
+    spawnPartsEt: 0,
+    cpuPerBody: one.consumes.cpuPerTick
   };
 }
 
 const haulPath = (i: { supply: { at: string }; toNodeId: string }): string => `${i.supply.at}->${i.toNodeId}`;
 
 export const OP_TYPES: OpTypes = {
+  spawn: {
+    actor: "structure",
+    id: i => `spawn:${i.forId}`,
+    score: i => {
+      const born = scoreSpawn(i.body, i.walk);
+      const ttl = born.arrivalTtl ?? 0;
+      const perTick = ttl > 0 ? i.count / ttl : 0;
+      const hands = {
+        ...flow("crew", i.at, i.count),
+        body: i.body,
+        walk: i.walk,
+        arrivalTtl: ttl,
+        deliveryTicks: born.deliveryTicks ?? 0,
+        spawnNodeId: i.spawnNodeId
+      } as unknown as Crew;
+      return {
+        gives: [hands],
+        energyEt: opsBodyCost(i.body) * perTick,
+        spawnPartsEt: opsPartCount(i.body) * perTick,
+        cpuPerBody: 0
+      };
+    },
+    run: ({ graph }, i) => {
+      const onStation = graph.creeps.filter(c => !c.spawning && c.memory.job === i.forId && c.memory.arrived).length;
+      return { gave: [amount("crew", i.at, onStation)], cpu: 0 };
+    }
+  },
   mine: {
     actor: "creep",
+    station: i => i.sourceNodeId,
     id: i => `mine:${i.sourceNodeId}`,
     score: i =>
-      crew(
-        "energy",
-        i.sourceNodeId,
-        i.body,
-        i.count,
-        i.walk,
-        ttl => scoreMine(i.body, ttl, i.sourceRate),
-        i.sourceRate
-      ),
+      crewed("energy", i.sourceNodeId, i.crew, ttl => scoreMine(i.crew.body, ttl, i.sourceRate), i.sourceRate),
     run: ({ graph }, i, creep) => {
       const source = graph.nodes[i.sourceNodeId];
       return source ? runSourceMining(source, creep) : null;
@@ -76,30 +89,22 @@ export const OP_TYPES: OpTypes = {
   },
   haul: {
     actor: "creep",
+    station: i => i.supply.at,
     id: i => `haul:${haulPath(i)}`,
     score: i =>
-      crew(
-        "energy",
-        i.toNodeId,
-        i.body,
-        i.count,
-        i.walk,
-        ttl => scoreHaul(i.body, i.dist, ttl, i.supply.rate),
-        i.supply.rate
-      ),
+      crewed("energy", i.toNodeId, i.crew, ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
     run: ({ graph }, i, creep) => haulRun(graph, i, creep)
   },
   roadHaul: {
     actor: "creep",
+    station: i => i.supply.at,
     id: i => `roadHaul:${haulPath(i)}`,
     score: i =>
-      crew(
+      crewed(
         "energy",
         i.toNodeId,
-        i.body,
-        i.count,
-        i.walk,
-        ttl => scoreRoadHaul(i.body, i.dist, ttl, i.supply.rate, true, i.tiles),
+        i.crew,
+        ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles),
         i.supply.rate
       ),
     run: ({ graph }, i, creep) => haulRun(graph, i, creep)
@@ -124,15 +129,14 @@ export const OP_TYPES: OpTypes = {
   },
   upgrade: {
     actor: "creep",
+    station: i => i.controllerNodeId,
     id: i => `upgrade:${i.controllerNodeId}`,
     score: i =>
-      crew(
+      crewed(
         "control",
         i.controllerNodeId,
-        i.body,
-        i.count,
-        i.walk,
-        ttl => scoreUpgrade(i.body, i.dist, ttl, i.eachCap),
+        i.crew,
+        ttl => scoreUpgrade(i.crew.body, i.dist, ttl, i.eachCap),
         i.supply.rate
       ),
     run: ({ graph }, i, creep) => {
@@ -143,10 +147,12 @@ export const OP_TYPES: OpTypes = {
   },
   work: {
     actor: "creep",
+    station: i => i.sourceNodeId,
     id: i => `work:${i.sourceNodeId}`,
     score: i => {
-      const mined = crew("energy", i.sourceNodeId, i.body, i.count, i.walk, ttl => scoreWork(i.body, i.dist, ttl));
-      const surplus = Math.max(0, mined.gives[0].rate - mined.energyEt);
+      const mined = crewed("energy", i.sourceNodeId, i.crew, ttl => scoreWork(i.crew.body, i.dist, ttl));
+      const bodies = i.crew.arrivalTtl > 0 ? (i.crew.rate * opsBodyCost(i.crew.body)) / i.crew.arrivalTtl : 0;
+      const surplus = Math.max(0, mined.gives[0].rate - bodies);
       return { ...mined, gives: [mined.gives[0], flow("control", i.controllerNodeId, surplus)] };
     },
     run: ({ graph }, i, creep) => {
@@ -159,9 +165,9 @@ export const OP_TYPES: OpTypes = {
   },
   build: {
     actor: "creep",
+    station: i => i.siteId,
     id: i => `build:${i.siteId}`,
-    score: i =>
-      crew("progress", i.siteId, i.body, i.count, i.walk, ttl => scoreBuild(i.body, i.dist, ttl, i.supply.rate)),
+    score: i => crewed("progress", i.siteId, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate)),
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
       const site = graph.sitesById[i.siteId];
@@ -170,9 +176,9 @@ export const OP_TYPES: OpTypes = {
   },
   repair: {
     actor: "creep",
+    station: i => i.supply.at,
     id: (_, room) => `repair:${room}`,
-    score: i =>
-      crew("upkeep", i.supply.at, i.body, i.count, i.walk, ttl => scoreRepair(i.body, i.dist, ttl, i.supply.rate)),
+    score: i => crewed("upkeep", i.supply.at, i.crew, ttl => scoreRepair(i.crew.body, i.dist, ttl, i.supply.rate)),
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
       const road = graph.damagedRoads[0];
@@ -181,18 +187,14 @@ export const OP_TYPES: OpTypes = {
   },
   reserve: {
     actor: "creep",
+    station: i => i.controllerNodeId,
     id: i => `reserve:${i.controllerNodeId}`,
-    score: i => {
-      const one = scoreReserve(i.body, i.walk, i.sources);
-      return {
-        gives: [flow("claim", i.controllerNodeId, (i.body.claim ?? 0) * i.count)],
-        energyEt: bodyEt(i.body, i.count, one.arrivalTtl),
-        spawnPartsEt: one.consumes.spawnPartsEt,
-        cpuPerBody: one.consumes.cpuPerTick,
-        arrivalTtl: one.arrivalTtl,
-        deliveryTicks: i.walk
-      };
-    },
+    score: i => ({
+      gives: [flow("claim", i.controllerNodeId, (i.crew.body.claim ?? 0) * i.crew.rate)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: scoreReserve(i.crew.body, i.crew.walk, i.sources).consumes.cpuPerTick
+    }),
     run: ({ graph }, i, creep) => {
       const ctrl = graph.nodes[i.controllerNodeId];
       return ctrl ? runReserve(ctrl, creep) : null;
@@ -200,17 +202,10 @@ export const OP_TYPES: OpTypes = {
   },
   fill: {
     actor: "creep",
+    station: i => i.supply.at,
     id: i => `fill:${i.supply.at}`,
     score: i =>
-      crew(
-        "energy",
-        i.supply.at,
-        i.body,
-        i.count,
-        i.walk,
-        ttl => scoreHaul(i.body, i.dist, ttl, i.supply.rate),
-        i.supply.rate
-      ),
+      crewed("energy", i.supply.at, i.crew, ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
     run: ({ graph, sacs }, i, creep) => {
       const hub = graph.nodes[i.supply.at];
       return hub ? runFilling(hub, sacs, graph.obstaclePositions, creep) : null;
@@ -252,17 +247,40 @@ export function makeOp<K extends OpKind>(
 ): OpOf<K> {
   const type = typeOf(kind);
   const score: Score = type.score(inputs);
-  const sized = inputs as { body?: OpsBodyShape; count?: number };
+  const hands = (inputs as { crew?: Crew }).crew;
   return {
     id: type.id(inputs, room),
     kind,
     room,
     inputs,
     score,
-    body: sized.body ?? NO_BODY,
-    target: sized.count ?? 1,
+    body: hands?.body ?? NO_BODY,
+    target: hands?.rate ?? 1,
     priority: order.priority,
     replaceLead: typeof order.replaceLead === "number" ? order.replaceLead : order.replaceLead(score),
     ...(order.heartbeat === undefined ? {} : { heartbeat: order.heartbeat })
   } as unknown as OpOf<K>;
+}
+
+export type CrewedKind = Exclude<OpKind, "spawn" | "link">;
+
+/** A creep op and the spawn op that crews it. There is no way to order one alone. */
+export function makeCrewedOp<K extends CrewedKind>(
+  kind: K,
+  room: string,
+  ordered: Omit<Inputs[K], "crew"> & Hire,
+  order: Parameters<typeof makeOp>[3]
+): [OpOf<"spawn">, OpOf<K>] {
+  const { spawnNodeId, body, count, walk, ...rest } = ordered;
+  const type = typeOf(kind);
+  if (type.actor !== "creep") throw new Error(`${kind} takes no crew`);
+  const partial = rest as unknown as Inputs[K];
+  const hire = makeOp(
+    "spawn",
+    room,
+    { spawnNodeId, body, count, walk, at: type.station(partial), forId: type.id(partial, room) },
+    { priority: order.priority, replaceLead: 0 }
+  );
+  const inputs = { ...partial, crew: hire.score.gives[0], ...(kind === "work" ? { spawnNodeId } : {}) };
+  return [hire, makeOp(kind, room, inputs, order)];
 }

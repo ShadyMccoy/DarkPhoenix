@@ -5,19 +5,20 @@ import * as path from "path";
 import { buildSync } from "esbuild";
 import { OpOf, Yields } from "../../src/ops/contract";
 import { Report, amount, flowOf } from "../../src/ops/flow";
-import { OP_TYPES, makeOp } from "../../src/ops/kinds";
+import { OP_TYPES, makeCrewedOp } from "../../src/ops/kinds";
 import { bookPlan, bookRun, openLedger, reconcile } from "../../src/ops/ledger";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../../test/sim/fastSim");
 
-const mine = () =>
-  makeOp(
+const miners = () =>
+  makeCrewedOp(
     "mine",
     "W0N0",
     { spawnNodeId: "s", sourceNodeId: "src", body: { work: 5, carry: 0, move: 1 }, count: 1, walk: 20, sourceRate: 10 },
     { priority: 1, replaceLead: 0 }
   );
+const mine = () => miners()[1];
 
 describe("ops contract", () => {
   it("an op nobody staffs is reported as a full miss", () => {
@@ -31,7 +32,17 @@ describe("ops contract", () => {
     assert.equal(v.ratio, 0);
     assert.equal(v.wantedBodies, 1);
     assert.equal(v.bodies, 0);
-    assert.isAbove(v.plannedEnergy, 0);
+  });
+
+  it("a creep op comes with the spawn op that owes it a crew and pays for it", () => {
+    const [hire, op] = miners();
+    assert.equal(hire.id, `spawn:${op.id}`);
+    assert.equal(op.inputs.crew, hire.score.gives[0]);
+    const ledger = openLedger(0, 3, 0);
+    for (let t = 0; t < 100; t++) bookPlan(ledger, [hire, op], 0);
+    const [born] = reconcile(ledger);
+    assert.deepInclude(born, { good: "crew", at: "src", planned: 1, actual: 0 });
+    assert.isAbove(born.plannedEnergy, 0);
   });
 
   it("a replan or a dropped op never rewrites what was promised", () => {
@@ -51,7 +62,7 @@ describe("ops contract", () => {
 describe("ops goods", () => {
   it("credits a promise only with what landed at the promised place", () => {
     const ledger = openLedger(0, 3, 0);
-    const haul = makeOp(
+    const [, haul] = makeCrewedOp(
       "haul",
       "W0N0",
       { spawnNodeId: "s", supply: flowOf(mine().score, "energy"), toNodeId: "hub", body: { work: 0, carry: 4, move: 4 }, count: 1, walk: 5, dist: 10 },
@@ -115,7 +126,7 @@ describe("ops contract in a room", function () {
       }
     }
     assert.equal(sim.errors.length, 0, sim.errors[0]);
-    assert.includeMembers([...kinds], ["mine", "haul", "upgrade"]);
+    assert.includeMembers([...kinds], ["spawn", "mine", "haul", "upgrade"]);
     assert.isAbove(Object.keys(sim.memoryData.opsVariance?.W0N0 ?? {}).length, 0, "nothing reconciled");
   });
 });

@@ -148,6 +148,11 @@ export const loop = (): void => {
 
       clearPost(room, graph.spawnNode);
 
+      for (const op of plan.ops) {
+        const res = op.kind === "spawn" ? runOp(op, ctx) : null;
+        if (res) bookRun(ledger, op, res);
+      }
+
       // --- Execute bodiless structure ops (links) directly from node handles ---
       // Prioritize unbuffered source/relay links (fullest first) ahead of storage-backed
       // spawn->ctrl links so incoming sources never overflow while waiting on ctrlLink space.
@@ -176,8 +181,9 @@ export const loop = (): void => {
             const teller = order;
             order = nextSpawnOrder(graph, { ...plan, ops: plan.ops.filter(o => o !== teller) });
           }
-          if (order && runCreepSpawning(spawn, order, Game.time, post).spawned) {
-            bookSpawn(ledger, order);
+          const hire = order && opsById.get(`spawn:${order.id}`);
+          if (hire?.kind === "spawn" && runCreepSpawning(spawn, hire, Game.time, post).spawned) {
+            bookSpawn(ledger, hire);
           }
         }
       }

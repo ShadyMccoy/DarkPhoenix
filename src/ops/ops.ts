@@ -26,7 +26,8 @@ import { BodyShape } from "../sizing";
 export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
-import { Op, OpScore, OpsBodyShape, WorldNode } from "./types";
+import type { OpOf } from "./contract";
+import { OpScore, OpsBodyShape, WorldNode } from "./types";
 
 const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
@@ -236,7 +237,7 @@ export function scoreSpawn(body: OpsBodyShape, walkDist: number): OpScore {
 
 export function runCreepSpawning(
   spawn: StructureSpawn,
-  op: Op,
+  op: OpOf<"spawn">,
   tick: number,
   post?: { x: number; y: number }
 ): { spawned: boolean; name?: string; cpu: number } {
@@ -247,7 +248,7 @@ export function runCreepSpawning(
       ? spawn.pos.getDirectionTo(post.x, post.y)
       : undefined;
   // A body without MOVE can only be born straight onto its post; nobody else may be.
-  const stationary = op.body.move === 0;
+  const stationary = op.inputs.body.move === 0;
   if (stationary && toPost === undefined) return { spawned: false, cpu: nowCpu() - c0 };
   const directions =
     toPost === undefined
@@ -255,12 +256,12 @@ export function runCreepSpawning(
       : stationary
         ? [toPost]
         : ([1, 2, 3, 4, 5, 6, 7, 8] as DirectionConstant[]).filter(d => d !== toPost);
-  const name = `${op.kind}_${tick}_${spawn.name}`;
-  const parts = opsBodyList(op.body);
+  const name = `${op.inputs.forId.split(":")[0]}_${tick}_${spawn.name}`;
+  const parts = opsBodyList(op.inputs.body);
   const rc = spawn.spawnCreep(parts, name, {
     ...(directions ? { directions } : {}),
     memory: {
-      job: op.id,
+      job: op.inputs.forId,
       opRoom: op.room,
       spawnedAt: tick,
       arrived: false

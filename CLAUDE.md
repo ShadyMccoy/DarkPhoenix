@@ -65,7 +65,8 @@ The types come first, even when that breaks current behavior.
 
 A score promises `Flow`s (good, place, rate) and a run reports `Amount`s of the
 same goods (`src/ops/flow.ts`, `Yields` in the contract); a downstream op takes
-the upstream `Flow` as its `supply`. `npm run record` keeps promised against
+the upstream `Flow` as its `supply`, and every creep op takes its `Crew` from a
+spawn op (`makeCrewedOp`). `npm run record` keeps promised against
 given per commit in `records/`; `node scripts/record.js --diff a b` compares.
 
 The bot does not tune itself from variance (owner 2026-12-24, for now). The
