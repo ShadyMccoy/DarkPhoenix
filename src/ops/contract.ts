@@ -34,6 +34,22 @@ export interface Crew extends Flow<"crew"> {
   spawnNodeId: string;
 }
 
+declare const proposed: unique symbol;
+
+/** A structure worth building, with its price and its claim. Only sites.ts makes one. */
+export interface Site {
+  readonly [proposed]: true;
+  id: string;
+  room: string;
+  structureType: BuildableStructureConstant;
+  x: number;
+  y: number;
+  forNodeId: string;
+  cost: number;
+  gainEt: number;
+  why: string;
+}
+
 interface Crewed {
   crew: Crew;
 }
@@ -62,7 +78,7 @@ export interface Inputs {
     dist: number;
     feedSpawn: boolean;
   };
-  build: Fed & { siteId: string };
+  build: Fed & { site: Site };
   repair: Fed;
   reserve: Crewed & { controllerNodeId: string; sources: number };
   fill: Fed;
@@ -118,6 +134,8 @@ export interface CreepOpType<K extends OpKind> extends Common<K> {
   actor: "creep";
   /** Where the crew this op takes is to be delivered. */
   station: (inputs: Inputs[K]) => string;
+  /** Once a tick per planned op, before its crew runs. */
+  prepare?: (ctx: RunContext, inputs: Inputs[K]) => void;
   /** null when the world no longer holds what the inputs name. */
   run(ctx: RunContext, inputs: Inputs[K], creep: Creep): Report<Yields[K]> | null;
 }

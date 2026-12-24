@@ -140,8 +140,6 @@ export interface OpPlan {
   tick: number;
   room: string;
   ops: Op[];
-  /** Concrete site coordinates decided by the planner (executor just places it). */
-  placeSite?: PlaceSiteOrder;
   /** Chain summaries for visibility & diagnostics. */
   chains: string[];
   expectedCpEt: number;

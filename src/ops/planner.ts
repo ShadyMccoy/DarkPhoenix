@@ -27,10 +27,11 @@ import {
   scoreUpgrade,
   scoreWork
 } from "./ops";
-import type { Hire, Inputs, OpKind, OpOf } from "./contract";
+import type { Hire, Inputs, Site, OpKind, OpOf } from "./contract";
 import { makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
-import { computeBestRelaySpot, computeRoomPlacement, RelayCandidateLeg } from "./placement";
+import { computeRoomPlacement } from "./placement";
+import { bestSite, findClosestExitTile, propose, siteId } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
@@ -49,29 +50,6 @@ function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
 function edgeSteps(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
   return from?.edges[toId]?.steps ?? 20;
-}
-
-/** Find the exit tile for `dir` closest to `(fromX, fromY)` by Chebyshev range,
- *  breaking ties by Euclidean distance squared so open borders project straight
- *  across instead of picking the first corner tile (e.g. y=1). */
-function findClosestExitTile(room: Room, dir: ExitConstant, fromX: number, fromY: number): RoomPosition | null {
-  const exits = room.find(dir);
-  let best: RoomPosition | null = null;
-  let bestCheb = Infinity;
-  let bestEuclidSq = Infinity;
-  for (let i = 0; i < exits.length; i++) {
-    const e = exits[i];
-    const dx = e.x - fromX;
-    const dy = e.y - fromY;
-    const cheb = Math.max(Math.abs(dx), Math.abs(dy));
-    const d2 = dx * dx + dy * dy;
-    if (cheb < bestCheb || (cheb === bestCheb && d2 < bestEuclidSq)) {
-      bestCheb = cheb;
-      bestEuclidSq = d2;
-      best = e;
-    }
-  }
-  return best;
 }
 
 /** Count creeps assigned to `opId` that are NOT about to expire (one headcount!).
@@ -259,8 +237,23 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
   return moves;
 }
 
+/** An open site keeps the claim it was chosen on. */
+function standingSite(graph: NodeGraph, standing: ConstructionSite, prior?: OpPlan): Site {
+  const room = standing.pos.roomName;
+  const at = { x: standing.pos.x, y: standing.pos.y, structureType: standing.structureType, room };
+  const id = siteId(room, at);
+  for (const op of prior?.ops ?? []) if (op.kind === "build" && op.inputs.site.id === id) return op.inputs.site;
+  return propose(graph.roomName, {
+    ...at,
+    forNodeId: graph.sourceNodes.find(n => n.room === room)?.id ?? graph.spawnNode?.id ?? "",
+    gainEt: 0,
+    why: "standing site",
+    cost: standing.progressTotal
+  });
+}
+
 /** Pure planner: NodeGraph in -> OpPlan out. */
-export function planRoom(graph: NodeGraph): OpPlan {
+export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
   if (!spawnNode || !ctrlNode || graph.sourceNodes.length === 0) {
@@ -1215,240 +1208,30 @@ export function planRoom(graph: NodeGraph): OpPlan {
 
   const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
 
-  // --- Capital formation: brute-force placed extensions & containers ---
-  let placeSite: PlaceSiteOrder | undefined;
+  // --- Capital formation: the build op takes the best-paying site ---
   const hasStaffedSource = ops.some(
     op => isHaulLike(op) && op.priority >= 300 && countOpStaff(graph.creeps, op.id, op.replaceLead) > 0
   );
-  const extCap = CONTROLLER_STRUCTURES.extension[graph.rcl] ?? 0;
 
   if (graph.rcl >= 2 && hasStaffedSource && residualEnergyEt > 0.5) {
-    const placement = computeRoomPlacement(graph);
-    let activeSite = graph.openSites[0] ?? null;
+    const standing = graph.openSites[0];
+    const site: Site | null = standing
+      ? standingSite(graph, standing, prior)
+      : bestSite({ graph, placement: computeRoomPlacement(graph), ops, budget });
 
-    if (!activeSite) {
-      const planned = new Set(placement.extensions.map(e => e.x * 50 + e.y));
-      // 1. Extensions up to RCL cap (each unlocks bigger miners/haulers/upgraders!).
-      if (graph.extensionCount < extCap) {
-        for (const spot of placement.extensions) {
-          if (graph.occupiedPositions.has(spot.x * 50 + spot.y)) continue;
-          placeSite = spot;
-          break;
-        }
-      }
-      // 1b. Core bank: a container on the future storage tile.
-      const storageCap = CONTROLLER_STRUCTURES.storage[graph.rcl] ?? 0;
-      const bank = placement.storage;
-      if (!placeSite && storageCap === 0 && bank && !graph.containerPositions.has(bank.x * 50 + bank.y)) {
-        placeSite = { ...bank, structureType: STRUCTURE_CONTAINER };
-      }
-      // 2. Source containers (eliminate ground pile decay completely — skip if source already has a container or link!).
-      if (!placeSite) {
-        for (const src of orderedSources) {
-          if (src.room !== graph.roomName || src.link) continue;
-          const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
-          if (hasContainer) continue;
-          const spot = placement.sourceContainers[src.id];
-          if (spot && !graph.containerPositions.has(spot.x * 50 + spot.y)) {
-            placeSite = spot;
-            break;
-          }
-        }
-      }
-      // 3. Controller container (buffer surplus cleanly at the controller — skip if already has one or a link!).
-      if (!placeSite && placement.controllerContainer && !ctrlNode.link) {
-        const hasCtrlContainer = ctrlNode.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
-        const spot = placement.controllerContainer;
-        if (!hasCtrlContainer && !graph.containerPositions.has(spot.x * 50 + spot.y)) {
-          placeSite = spot;
-        }
-      }
-      // 3a. Links (RCL 5+): controllerLink first, then farthest home sourceLink so 5W1C1M miners
-      //     teleport ~9.7 e/t straight to the controller with zero tender creep!
-      const linkCap = CONTROLLER_STRUCTURES.link[graph.rcl] ?? 0;
-      if (!placeSite && graph.linkCount < linkCap) {
-        if (placement.controllerLink && !ctrlNode.link) {
-          const spot = placement.controllerLink;
-          if (!graph.occupiedPositions.has(spot.x * 50 + spot.y)) {
-            placeSite = spot;
-          }
-        }
-        if (!placeSite && (ctrlNode.link || spawnNode.link)) {
-          const homeRoomObj = Game.rooms[graph.roomName];
-          const relayLegs: RelayCandidateLeg[] = [];
-          if (homeRoomObj) {
-            const exitCache = new Map<string, RoomPosition | null>();
-            for (const op of ops) {
-              if (!isHaulLike(op)) continue;
-              const fromN = graph.nodes[op.inputs.supply.at];
-              const destN = graph.nodes[op.inputs.toNodeId];
-              if (!fromN || !destN || !destN.link) continue;
-              if (destN.id !== ctrlNode.id && destN.id !== spawnNode.id) continue;
-              let entryX = fromN.x;
-              let entryY = fromN.y;
-              if (fromN.room !== graph.roomName) {
-                let exitTile = exitCache.get(fromN.room);
-                if (exitTile === undefined) {
-                  const dir = homeRoomObj.findExitTo(fromN.room);
-                  exitTile =
-                    dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
-                      ? null
-                      : findClosestExitTile(homeRoomObj, dir, destN.x, destN.y);
-                  exitCache.set(fromN.room, exitTile);
-                }
-                if (!exitTile) continue;
-                entryX = exitTile.x;
-                entryY = exitTile.y;
-              }
-              relayLegs.push({
-                entryX,
-                entryY,
-                destId: destN.id,
-                destX: destN.x,
-                destY: destN.y,
-                destLinkX: destN.link.pos.x,
-                destLinkY: destN.link.pos.y,
-                flowEt: rateOf(op.score, "energy")
-              });
-            }
-          }
-          const bestRelay = computeBestRelaySpot(graph, relayLegs);
-          // Only pick a relay link over a home sourceLink when its net e/t saved
-          // clears the single-source link baseline (~0.25 e/t net).
-          if (bestRelay && bestRelay.score > 0.25 && !planned.has(bestRelay.x * 50 + bestRelay.y)) {
-            placeSite = bestRelay;
-          }
-        }
-        if (!placeSite) {
-          const homeSourcesByDist = graph.sourceNodes
-            .filter(s => s.room === graph.roomName && !s.link && placement.sourceLinks[s.id])
-            .sort((a, b) => (b.edges[spawnNode.id]?.dist ?? 0) - (a.edges[spawnNode.id]?.dist ?? 0));
-          for (const src of homeSourcesByDist) {
-            const spot = placement.sourceLinks[src.id];
-            if (spot && !graph.occupiedPositions.has(spot.x * 50 + spot.y)) {
-              placeSite = spot;
-              break;
-            }
-          }
-        }
-        if (!placeSite && placement.spawnLink && !spawnNode.link) {
-          const spot = placement.spawnLink;
-          if (!graph.occupiedPositions.has(spot.x * 50 + spot.y)) {
-            placeSite = spot;
-          }
-        }
-      }
-      // 3b. Storage (RCL 4+, placed after the RCL's links so 5,000p links pay back before 30,000p storage).
-      if (!placeSite && storageCap > 0 && !graph.hasStorage && bank) {
-        const k = bank.x * 50 + bank.y;
-        if (!graph.occupiedPositions.has(k) || graph.containerPositions.has(k)) placeSite = bank;
-      }
-      // 4. Road paving on active haul corridors to unlock roadHaul (2C:1M):
-      //    swamp tiles FIRST (3x energy win, 5x speedup), then plain tiles (-25% spawn parts!).
-      if (!placeSite && budget >= 550) {
-        const terrain = Game.map.getRoomTerrain(graph.roomName);
-        const coreTiles = new Set<number>();
-        for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
-          if (t) coreTiles.add(t.x * 50 + t.y);
-        }
-        const haulCorridors = ops
-          .filter((o): o is OpOf<"haul"> => o.kind === "haul" && o.inputs.supply.at !== o.inputs.toNodeId)
-          .sort((a, b) => rateOf(b.score, "energy") - rateOf(a.score, "energy"));
-        let bestPlain: PlaceSiteOrder | undefined;
-        for (const h of haulCorridors) {
-          const fromN = graph.nodes[h.inputs.supply.at];
-          const toN = graph.nodes[h.inputs.toNodeId];
-          if (!fromN || !toN || fromN.room !== graph.roomName || toN.room !== graph.roomName) continue;
-          let cx = fromN.x;
-          let cy = fromN.y;
-          const maxSteps = Math.max(Math.abs(toN.x - fromN.x), Math.abs(toN.y - fromN.y));
-          for (let step = 1; step < maxSteps; step++) {
-            cx += Math.sign(toN.x - cx);
-            cy += Math.sign(toN.y - cy);
-            if (Math.max(Math.abs(cx - toN.x), Math.abs(cy - toN.y)) <= 1) break;
-            const posKey = cx * 50 + cy;
-            if (
-              graph.roadPositions.has(posKey) ||
-              graph.occupiedPositions.has(posKey) ||
-              planned.has(posKey) ||
-              coreTiles.has(posKey)
-            )
-              continue;
-            const t = terrain.get(cx, cy);
-            if (t === TERRAIN_MASK_WALL) continue;
-            if (t === TERRAIN_MASK_SWAMP) {
-              placeSite = {
-                structureType: STRUCTURE_ROAD,
-                x: cx,
-                y: cy,
-                forNodeId: fromN.id,
-                score: 50 + rateOf(h.score, "energy")
-              };
-              break;
-            }
-            if (!bestPlain) {
-              bestPlain = {
-                structureType: STRUCTURE_ROAD,
-                x: cx,
-                y: cy,
-                forNodeId: fromN.id,
-                score: 10 + rateOf(h.score, "energy")
-              };
-            }
-          }
-          if (placeSite) break;
-        }
-        if (!placeSite && bestPlain) placeSite = bestPlain;
-        // Cross-room swamp paving on visible remote haul corridors (3x energy win, 5x speedup).
-        if (!placeSite) {
-          for (const h of haulCorridors) {
-            const fromN = graph.nodes[h.inputs.supply.at];
-            if (!fromN || fromN.room === graph.roomName) continue;
-            const remoteRoom = Game.rooms[fromN.room];
-            if (!remoteRoom || remoteRoom.find(FIND_MY_CONSTRUCTION_SITES).length > 0) continue;
-            const rTerrain = Game.map.getRoomTerrain(fromN.room);
-            const exitDir = remoteRoom.findExitTo(graph.roomName);
-            if (exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS) continue;
-            const exitTile = new RoomPosition(fromN.x, fromN.y, fromN.room).findClosestByRange(exitDir);
-            if (!exitTile) continue;
-            let cx = fromN.x;
-            let cy = fromN.y;
-            const maxSteps = Math.max(Math.abs(exitTile.x - fromN.x), Math.abs(exitTile.y - fromN.y));
-            for (let step = 1; step < maxSteps; step++) {
-              cx += Math.sign(exitTile.x - cx);
-              cy += Math.sign(exitTile.y - cy);
-              if (cx <= 0 || cx >= 49 || cy <= 0 || cy >= 49) break;
-              if (rTerrain.get(cx, cy) !== TERRAIN_MASK_SWAMP) continue;
-              const structs = remoteRoom.lookForAt(LOOK_STRUCTURES, cx, cy);
-              if (structs.some(s => s.structureType === STRUCTURE_ROAD)) continue;
-              placeSite = {
-                structureType: STRUCTURE_ROAD,
-                x: cx,
-                y: cy,
-                forNodeId: fromN.id,
-                score: 45 + rateOf(h.score, "energy"),
-                room: fromN.room
-              };
-              break;
-            }
-            if (placeSite) break;
-          }
-        }
-      }
-    }
-
-    if (activeSite) {
-      const distToSpawn = Math.max(
-        1,
-        Math.max(Math.abs(activeSite.pos.x - spawnNode.x), Math.abs(activeSite.pos.y - spawnNode.y))
-      );
-      const distToCtrl = Math.max(
-        1,
-        Math.max(Math.abs(activeSite.pos.x - ctrlNode.x), Math.abs(activeSite.pos.y - ctrlNode.y))
-      );
+    if (site) {
+      // A remote site is built from the source beside it, not hauled out to from home.
+      const beside = site.room === graph.roomName ? undefined : graph.nodes[site.forNodeId];
+      const distToSpawn = Math.max(1, Math.max(Math.abs(site.x - spawnNode.x), Math.abs(site.y - spawnNode.y)));
+      const distToCtrl = Math.max(1, Math.max(Math.abs(site.x - ctrlNode.x), Math.abs(site.y - ctrlNode.y)));
       const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);
-      const buildFromNode = useCtrlSupply ? ctrlNode : spawnNode;
-      const siteDist = useCtrlSupply ? distToCtrl : distToSpawn;
+      const buildFromNode = beside ?? (useCtrlSupply ? ctrlNode : spawnNode);
+      const siteDist = beside
+        ? Math.max(1, Math.max(Math.abs(site.x - beside.x), Math.abs(site.y - beside.y)))
+        : useCtrlSupply
+        ? distToCtrl
+        : distToSpawn;
+      const walk = beside ? beside.edges[spawnNode.id]?.dist ?? 50 : siteDist;
       const bCandidates: BodyShape[] = [];
       const baseB = builderBody(budget);
       if (baseB) bCandidates.push(baseB);
@@ -1471,7 +1254,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
       let bSpawn: ReturnType<typeof scoreSpawn> | null = null;
       let bScore: ReturnType<typeof scoreBuild> | null = null;
       for (const cand of bCandidates) {
-        const sp = scoreSpawn(cand, siteDist);
+        const sp = scoreSpawn(cand, walk);
         const sc = scoreBuild(cand, siteDist, sp.arrivalTtl ?? 0, residualEnergyEt);
         if (!sc.ok) continue;
         if (!bScore || sc.outputEt > bScore.outputEt + 0.05) {
@@ -1482,14 +1265,14 @@ export function planRoom(graph: NodeGraph): OpPlan {
       }
       if (bBody && bSpawn && bScore) {
         const isColonyCapex =
-          activeSite.structureType === STRUCTURE_EXTENSION ||
-          activeSite.structureType === STRUCTURE_CONTAINER ||
-          activeSite.structureType === STRUCTURE_LINK;
+          site.structureType === STRUCTURE_EXTENSION ||
+          site.structureType === STRUCTURE_CONTAINER ||
+          site.structureType === STRUCTURE_LINK;
         const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
         const capexSpawnLimit = isColonyCapex
           ? Math.max(maxPhysSpawn, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE * 0.5)
           : maxPhysSpawn;
-        const remProg = Math.max(0, activeSite.progressTotal - activeSite.progress);
+        const remProg = standing ? Math.max(0, standing.progressTotal - standing.progress) : site.cost;
         const bySite = Math.max(1, Math.ceil(remProg / 2000));
         const byRate = Math.max(1, Math.ceil(Math.min(20, residualEnergyEt * 0.5) / Math.max(bScore.outputEt, 1)));
         const bTarget = isColonyCapex
@@ -1507,10 +1290,10 @@ export function planRoom(graph: NodeGraph): OpPlan {
               {
                 spawnNodeId: spawnNode.id,
                 supply: flow("energy", buildFromNode.id, residualEnergyEt),
-                siteId: activeSite.id,
+                site,
                 body: bBody,
                 count: bTarget,
-                walk: siteDist,
+                walk,
                 dist: siteDist
               },
               { priority: 220, replaceLead: (bSpawn.deliveryTicks ?? 0) + 10 }
@@ -1518,16 +1301,17 @@ export function planRoom(graph: NodeGraph): OpPlan {
           );
           spawnUsed += bTarget * bScore.consumes.spawnPartsEt;
           chains.push(
-            `build: ${bTarget}xB(${bBody.work}W${bBody.carry}C) -> ${activeSite.structureType}@(${activeSite.pos.x},${
-              activeSite.pos.y
-            }) ~${(bTarget * bScore.outputEt).toFixed(1)} p/t`
+            `site: ${site.structureType}@(${site.x},${site.y}) cost ${site.cost} gain ${site.gainEt.toFixed(2)} e/t (${
+              site.why
+            })`
+          );
+          chains.push(
+            `build: ${bTarget}xB(${bBody.work}W${bBody.carry}C) -> ${site.structureType}@(${site.x},${site.y}) ~${(
+              bTarget * bScore.outputEt
+            ).toFixed(1)} p/t`
           );
         }
       }
-    } else if (placeSite) {
-      chains.push(
-        `site: ${placeSite.structureType}@(${placeSite.x},${placeSite.y}) score=${placeSite.score.toFixed(1)}`
-      );
     }
   }
 
@@ -1581,7 +1365,6 @@ export function planRoom(graph: NodeGraph): OpPlan {
     tick: graph.tick,
     room: graph.roomName,
     ops,
-    placeSite,
     chains,
     expectedCpEt,
     expectedMinedEt: totalMinedEt,

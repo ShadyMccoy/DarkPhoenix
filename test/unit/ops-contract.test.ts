@@ -6,6 +6,7 @@ import { buildSync } from "esbuild";
 import { OpOf, Yields } from "../../src/ops/contract";
 import { Report, amount, flowOf } from "../../src/ops/flow";
 import { OP_TYPES, makeCrewedOp } from "../../src/ops/kinds";
+import { paybackTicks, propose } from "../../src/ops/sites";
 import { bookPlan, bookRun, openLedger, reconcile } from "../../src/ops/ledger";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -87,6 +88,16 @@ describe("ops goods", () => {
   });
 });
 
+describe("ops sites", () => {
+  it("ranks sites by how fast they pay for themselves", () => {
+    const at = { x: 1, y: 1, forNodeId: "s", why: "" };
+    const quick = propose("W0N0", { ...at, structureType: "extension" as BuildableStructureConstant, gainEt: 3 });
+    const slow = propose("W0N0", { ...at, structureType: "storage" as BuildableStructureConstant, gainEt: 3 });
+    assert.equal(paybackTicks(quick), 1000);
+    assert.isBelow(paybackTicks(quick), paybackTicks(slow));
+  });
+});
+
 describe("ops contract in a room", function () {
   this.timeout(120000);
   let dir: string;
@@ -103,6 +114,30 @@ describe("ops contract in a room", function () {
     rmdirSync(dir);
   });
 
+  it("the build op paves a road site in the remote room it mines", () => {
+    const open = Array.from({ length: 50 }, (_, y) =>
+      Array.from({ length: 50 }, (__, x) => ((x === 0 || x === 49) && (y === 0 || y === 49) ? "#" : ".")).join("")
+    );
+    const sim = new FastSim({ botFile, logConsole: false });
+    sim.addRoom("W1N1", open, [
+      { type: "controller", x: 35, y: 12, owned: true, level: 3, progress: 0 },
+      { type: "spawn", name: "Spawn1", x: 20, y: 25, energy: 300 },
+      { type: "source", x: 12, y: 25 }
+    ]);
+    sim.addRoom("W2N1", open, [
+      { type: "controller", x: 25, y: 25, owned: false, level: 0, progress: 0 },
+      { type: "source", x: 42, y: 20 },
+      { type: "constructionSite", x: 45, y: 20, structureType: "road", progress: 0, progressTotal: 1500 }
+    ]);
+    const paved = (): boolean =>
+      (Object.values(sim.roomObjects) as { type: string; room: string }[]).some(
+        o => o.type === "road" && o.room === "W2N1"
+      );
+    for (let i = 0; i < 4000 && !paved(); i++) sim.tick();
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+    assert.isTrue(paved(), "nobody built the remote road");
+  });
+
   it("every planned op carries exactly the score of its own inputs, and is booked", () => {
     const terrain = Array.from({ length: 50 }, (_, y) =>
       Array.from({ length: 50 }, (__, x) => (x % 49 === 0 || y % 49 === 0 ? "#" : ".")).join("")
@@ -115,7 +150,7 @@ describe("ops contract in a room", function () {
       { type: "source", x: 43, y: 10 }
     ]);
     const kinds = new Set<string>();
-    for (let i = 0; i < 1500; i++) {
+    for (let i = 0; i < 3000; i++) {
       sim.tick();
       const plan = sim.memoryData.opsPlans?.W0N0;
       for (const op of (plan?.ops ?? []) as OpOf<"mine">[]) {
@@ -126,7 +161,9 @@ describe("ops contract in a room", function () {
       }
     }
     assert.equal(sim.errors.length, 0, sim.errors[0]);
-    assert.includeMembers([...kinds], ["spawn", "mine", "haul", "upgrade"]);
+    const built = (Object.values(sim.roomObjects) as { type: string }[]).filter(o => o.type === "extension");
+    assert.isAbove(built.length, 0, "the build op never placed and raised a site");
+    assert.includeMembers([...kinds], ["spawn", "mine", "haul", "upgrade", "build"]);
     assert.isAbove(Object.keys(sim.memoryData.opsVariance?.W0N0 ?? {}).length, 0, "nothing reconciled");
   });
 });

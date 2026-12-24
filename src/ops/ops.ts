@@ -884,10 +884,12 @@ export function scoreBuild(body: BodyShape, supplyDist: number, arrivalTtl: numb
   };
 }
 
-export function runBuilding(supplyNode: WorldNode, site: ConstructionSite, creep: Creep): Report<"progress"> {
+export function runBuilding(supplyNode: WorldNode, site: ConstructionSite,
+  at: string,
+  creep: Creep): Report<"progress"> {
   const c0 = nowCpu();
   const done = (): Report<"progress"> => ({
-    gave: [amount("progress", site.id, output)],
+    gave: [amount("progress", at, output)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
@@ -916,7 +918,7 @@ export function runBuilding(supplyNode: WorldNode, site: ConstructionSite, creep
     return done();
   }
 
-  if (range(creep.pos.x, creep.pos.y, site.pos.x, site.pos.y) > 3) {
+  if (creep.room.name !== site.pos.roomName || range(creep.pos.x, creep.pos.y, site.pos.x, site.pos.y) > 3) {
     creep.moveTo(site, { reusePath: 8 });
   } else {
     if (!creep.memory.arrived) {

@@ -13,8 +13,11 @@ The op contract is in place (`contract.ts`, `kinds.ts`, `flow.ts`,
 That closes 1.1 to 1.5 and 1.7, both bugs in section 4, and the reassignment
 rows of section 2.
 
-Accepted (owner 2026-12-24): site placement stays outside the contract, and
-variance is read by an agent, not fed back in the bot (1.6).
+The build op now owns placement: every strategy in `sites.ts` states cost and
+gain, and the best payback is built, in remote rooms too.
+
+Accepted (owner 2026-12-24): variance is read by an agent, not fed back in the
+bot (1.6).
 
 Still open: `nextSpawnOrder`, hand-written bodies, `Game.*` in the planner, and
 lines A and B. The text below describes the code before the change.

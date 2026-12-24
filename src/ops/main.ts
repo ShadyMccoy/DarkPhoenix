@@ -12,7 +12,7 @@ import "./ambient";
 import { buildNodeGraph } from "./nodes";
 import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
-import { runOp } from "./kinds";
+import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { runCreepSpawning } from "./ops";
 import { assignCreeps, describeOpPlan, nextSpawnOrder, planRoom } from "./planner";
@@ -85,28 +85,12 @@ export const loop = (): void => {
         (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
         cachedHasSite !== worldHasSite;
 
-      const plan: OpPlan = needsReplan ? planRoom(graph) : cached;
+      const plan: OpPlan = needsReplan ? planRoom(graph, cached) : cached;
       if (needsReplan) {
         plans[roomName] = plan;
         if (Game.time === 1 || Game.time % 100 === 1) {
           console.log(describeOpPlan(plan));
         }
-      }
-
-      // Place the exact tile decided by the planner (zero executor re-deciding!).
-      // Clear immediately so a cached plan or 1-tick site-insert lag can NEVER double-place!
-      if (plan.placeSite && graph.openSites.length === 0) {
-        const ps = plan.placeSite;
-        const targetRoom = ps.room ? Game.rooms[ps.room] : room;
-        if (targetRoom) {
-          const bankContainer =
-            ps.structureType === STRUCTURE_STORAGE
-              ? targetRoom.lookForAt(LOOK_STRUCTURES, ps.x, ps.y).find(s => s.structureType === STRUCTURE_CONTAINER)
-              : undefined;
-          if (bankContainer) bankContainer.destroy();
-          else targetRoom.createConstructionSite(ps.x, ps.y, ps.structureType);
-        }
-        delete plan.placeSite;
       }
 
       const opsById = new Map<string, Op>();
@@ -124,6 +108,8 @@ export const loop = (): void => {
       const ledger = ledgers[roomName] ?? (ledgers[roomName] = openLedger(Game.time, graph.rcl, graph.rclProgress));
       bookPlan(ledger, plan.ops, plan.expectedCpEt);
       const ctx: RunContext = { graph, sacs: placement?.sacs ?? [] };
+
+      for (const op of plan.ops) prepareOp(op, ctx);
 
       for (const c of graph.creeps) {
         if (c.spawning || !c.memory.job) continue;

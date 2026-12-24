@@ -1,0 +1,298 @@
+import type { Op, Site } from "./contract";
+import { rateOf } from "./flow";
+import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+import type { NodeGraph } from "./types";
+
+/** What every strategy must state to get a site built. */
+export interface Offer {
+  structureType: BuildableStructureConstant;
+  x: number;
+  y: number;
+  forNodeId: string;
+  /** Estimated e/t the standing structure is worth. */
+  gainEt: number;
+  why: string;
+  /** Defaults to the home room. */
+  room?: string;
+  /** Overrides the usual price of the structure. */
+  cost?: number;
+}
+
+export interface Survey {
+  graph: NodeGraph;
+  placement: RoomPlacement;
+  /** The ops planned so far: gains are priced from what they cost today. */
+  ops: Op[];
+  budget: number;
+}
+
+export type Strategy = (survey: Survey) => Offer[];
+
+const COST: Partial<Record<BuildableStructureConstant, number>> = {
+  extension: 3000,
+  container: 5000,
+  link: 5000,
+  storage: 30000,
+  road: 300
+};
+const SWAMP_ROAD_COST = 1500;
+
+const tile = (p: { x: number; y: number }): number => p.x * 50 + p.y;
+
+export const siteId = (room: string, s: { x: number; y: number; structureType: string }): string =>
+  `${room}:${s.x},${s.y}:${s.structureType}`;
+
+/** The one way to make a Site. */
+export function propose(home: string, offer: Offer): Site {
+  const { room = home, structureType, x, y, forNodeId, gainEt, why, cost = COST[structureType] ?? 5000 } = offer;
+  return { id: siteId(room, offer), room, structureType, x, y, forNodeId, cost, gainEt, why } as unknown as Site;
+}
+
+export const paybackTicks = (site: { cost: number; gainEt: number }): number =>
+  site.gainEt > 0 ? site.cost / site.gainEt : Infinity;
+
+/** Body cost of the crews hauling on the legs `match` picks. */
+function haulCost(ops: Op[], match: (leg: { from: string; to: string }) => boolean): number {
+  let sum = 0;
+  for (const op of ops) {
+    if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
+    const from = op.inputs.supply.at;
+    const to = op.inputs.toNodeId;
+    if (from !== to && match({ from, to })) sum += ops.find(o => o.id === `spawn:${op.id}`)?.score.energyEt ?? 0;
+  }
+  return sum;
+}
+
+const extensions: Strategy = ({ graph, placement, ops }) => {
+  if (graph.extensionCount >= (CONTROLLER_STRUCTURES.extension[graph.rcl] ?? 0)) return [];
+  const spot = placement.extensions.find(s => !graph.occupiedPositions.has(tile(s)));
+  if (!spot) return [];
+  const income = ops.reduce(
+    (sum, op) => (op.kind === "mine" || op.kind === "work" ? sum + rateOf(op.score, "energy") : sum),
+    0
+  );
+  const gainEt = (income * EXTENSION_ENERGY_CAPACITY[0]) / Math.max(300, graph.energyCapacityAvailable);
+  return [{ ...spot, gainEt, why: "bigger bodies" }];
+};
+
+const storageCap = (graph: NodeGraph): number => CONTROLLER_STRUCTURES.storage[graph.rcl] ?? 0;
+
+const bankContainer: Strategy = ({ graph, placement }) => {
+  const bank = placement.storage;
+  if (!bank || storageCap(graph) > 0 || graph.containerPositions.has(tile(bank))) return [];
+  return [{ ...bank, structureType: STRUCTURE_CONTAINER, gainEt: 1, why: "no decay at the core" }];
+};
+
+const sourceContainers: Strategy = ({ graph, placement }) => {
+  const offers: Offer[] = [];
+  for (const src of graph.sourceNodes) {
+    if (src.room !== graph.roomName || src.link) continue;
+    if (src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) continue;
+    const spot = placement.sourceContainers[src.id];
+    if (spot && !graph.containerPositions.has(tile(spot))) {
+      offers.push({ ...spot, gainEt: 1, why: "no decay at the source" });
+    }
+  }
+  return offers;
+};
+
+const controllerContainer: Strategy = ({ graph, placement }) => {
+  const ctrl = graph.controllerNode;
+  const spot = placement.controllerContainer;
+  if (!ctrl || !spot || ctrl.link || graph.containerPositions.has(tile(spot))) return [];
+  if (ctrl.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) return [];
+  return [{ ...spot, gainEt: 1, why: "no decay at the controller" }];
+};
+
+/** Find the exit tile for `dir` closest to `(fromX, fromY)` by Chebyshev range,
+ *  breaking ties by Euclidean distance squared so open borders project straight
+ *  across instead of picking the first corner tile (e.g. y=1). */
+export function findClosestExitTile(room: Room, dir: ExitConstant, fromX: number, fromY: number): RoomPosition | null {
+  let best: RoomPosition | null = null;
+  let bestCheb = Infinity;
+  let bestEuclidSq = Infinity;
+  for (const e of room.find(dir)) {
+    const dx = e.x - fromX;
+    const dy = e.y - fromY;
+    const cheb = Math.max(Math.abs(dx), Math.abs(dy));
+    const d2 = dx * dx + dy * dy;
+    if (cheb < bestCheb || (cheb === bestCheb && d2 < bestEuclidSq)) {
+      bestCheb = cheb;
+      bestEuclidSq = d2;
+      best = e;
+    }
+  }
+  return best;
+}
+
+function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
+  const home = Game.rooms[graph.roomName];
+  const legs: RelayCandidateLeg[] = [];
+  if (!home) return legs;
+  for (const op of ops) {
+    if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
+    const from = graph.nodes[op.inputs.supply.at];
+    const dest = graph.nodes[op.inputs.toNodeId];
+    if (!from || !dest?.link || (dest !== graph.controllerNode && dest !== graph.spawnNode)) continue;
+    let entry: { x: number; y: number } | null = from;
+    if (from.room !== graph.roomName) {
+      const dir = home.findExitTo(from.room);
+      entry = dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS ? null : findClosestExitTile(home, dir, dest.x, dest.y);
+    }
+    if (!entry) continue;
+    legs.push({
+      entryX: entry.x,
+      entryY: entry.y,
+      destId: dest.id,
+      destX: dest.x,
+      destY: dest.y,
+      destLinkX: dest.link.pos.x,
+      destLinkY: dest.link.pos.y,
+      flowEt: rateOf(op.score, "energy")
+    });
+  }
+  return legs;
+}
+
+const links: Strategy = ({ graph, placement, ops }) => {
+  const ctrl = graph.controllerNode;
+  const spawn = graph.spawnNode;
+  if (!ctrl || !spawn || graph.linkCount >= (CONTROLLER_STRUCTURES.link[graph.rcl] ?? 0)) return [];
+  const free = (s: { x: number; y: number }): boolean => !graph.occupiedPositions.has(tile(s));
+  const offers: Offer[] = [];
+  const ctrlSpot = placement.controllerLink;
+  if (ctrlSpot && !ctrl.link && free(ctrlSpot)) {
+    const gainEt = Math.max(
+      0.6,
+      haulCost(ops, l => l.to === ctrl.id)
+    );
+    offers.push({ ...ctrlSpot, gainEt, why: "wire to the controller" });
+  }
+  if (ctrl.link || spawn.link) {
+    const relay = computeBestRelaySpot(graph, relayLegs(graph, ops));
+    const taken = new Set(placement.extensions.map(tile));
+    if (relay && relay.score > 0.25 && !taken.has(tile(relay))) {
+      offers.push({ ...relay, gainEt: relay.score, why: "relay shortens remote hauls" });
+    }
+  }
+  for (const src of graph.sourceNodes) {
+    const spot = placement.sourceLinks[src.id];
+    if (src.room !== graph.roomName || src.link || !spot || !free(spot)) continue;
+    const gainEt = Math.max(0.4, haulCost(ops, l => l.from === src.id) - SOURCE_ENERGY_CAPACITY / 300 / 33);
+    offers.push({ ...spot, gainEt, why: "no haulers from this source" });
+  }
+  const hub = placement.spawnLink;
+  if (hub && !spawn.link && free(hub)) offers.push({ ...hub, gainEt: 0.3, why: "core end of the wire" });
+  return offers;
+};
+
+const storage: Strategy = ({ graph, placement }) => {
+  const bank = placement.storage;
+  if (!bank || graph.hasStorage || storageCap(graph) === 0) return [];
+  if (graph.occupiedPositions.has(tile(bank)) && !graph.containerPositions.has(tile(bank))) return [];
+  return [{ ...bank, gainEt: 1.5, why: "bank" }];
+};
+
+/** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
+const roads: Strategy = ({ graph, placement, ops, budget }) => {
+  if (budget < 550) return [];
+  const terrain = Game.map.getRoomTerrain(graph.roomName);
+  const kept = new Set(placement.extensions.map(tile));
+  for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+    if (t) kept.add(tile(t));
+  }
+  const offers: Offer[] = [];
+  for (const op of ops) {
+    if (op.kind !== "haul") continue;
+    const from = graph.nodes[op.inputs.supply.at];
+    const to = graph.nodes[op.inputs.toNodeId];
+    if (!from || !to || from === to || from.room !== graph.roomName || to.room !== graph.roomName) continue;
+    const length = Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y));
+    const perTile = (0.25 * haulCost(ops, l => l.from === from.id && l.to === to.id)) / Math.max(1, length);
+    let cx = from.x;
+    let cy = from.y;
+    for (let step = 1; step < length; step++) {
+      cx += Math.sign(to.x - cx);
+      cy += Math.sign(to.y - cy);
+      if (Math.max(Math.abs(cx - to.x), Math.abs(cy - to.y)) <= 1) break;
+      const key = cx * 50 + cy;
+      if (graph.roadPositions.has(key) || graph.occupiedPositions.has(key) || kept.has(key)) continue;
+      const t = terrain.get(cx, cy);
+      if (t === TERRAIN_MASK_WALL) continue;
+      const swamp = t === TERRAIN_MASK_SWAMP;
+      offers.push({
+        structureType: STRUCTURE_ROAD,
+        x: cx,
+        y: cy,
+        forNodeId: from.id,
+        gainEt: swamp ? perTile * 6 : perTile,
+        why: swamp ? "swamp on a haul route" : "haul route",
+        cost: swamp ? SWAMP_ROAD_COST : undefined
+      });
+    }
+  }
+  return offers;
+};
+
+/** Swamp on the way out of a remote room, where its haulers head for the exit home. */
+const remoteRoads: Strategy = ({ graph, ops, budget }) => {
+  const offers: Offer[] = [];
+  if (budget < 550) return offers;
+  for (const op of ops) {
+    if (op.kind !== "haul") continue;
+    const from = graph.nodes[op.inputs.supply.at];
+    if (!from || from.room === graph.roomName) continue;
+    const remote = Game.rooms[from.room];
+    const dir = remote?.findExitTo(graph.roomName);
+    if (!remote || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
+    const exit = findClosestExitTile(remote, dir, from.x, from.y);
+    if (!exit) continue;
+    const length = Math.max(Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
+    const perTile =
+      (0.25 * haulCost(ops, l => l.from === from.id && l.to === op.inputs.toNodeId)) / Math.max(1, length);
+    const terrain = Game.map.getRoomTerrain(from.room);
+    let cx = from.x;
+    let cy = from.y;
+    for (let step = 1; step < length; step++) {
+      cx += Math.sign(exit.x - cx);
+      cy += Math.sign(exit.y - cy);
+      if (cx <= 0 || cx >= 49 || cy <= 0 || cy >= 49) break;
+      if (terrain.get(cx, cy) !== TERRAIN_MASK_SWAMP) continue;
+      if (remote.lookForAt(LOOK_STRUCTURES, cx, cy).some(s => s.structureType === STRUCTURE_ROAD)) continue;
+      offers.push({
+        structureType: STRUCTURE_ROAD,
+        x: cx,
+        y: cy,
+        room: from.room,
+        forNodeId: from.id,
+        gainEt: perTile * 6,
+        why: "swamp on a remote haul route",
+        cost: SWAMP_ROAD_COST
+      });
+    }
+  }
+  return offers;
+};
+
+export const STRATEGIES: Strategy[] = [
+  extensions,
+  bankContainer,
+  sourceContainers,
+  controllerContainer,
+  links,
+  storage,
+  roads,
+  remoteRoads
+];
+
+/** The shortest payback wins; ties go to the earlier strategy. */
+export function bestSite(survey: Survey): Site | null {
+  let best: Site | null = null;
+  for (const strategy of STRATEGIES) {
+    for (const offer of strategy(survey)) {
+      const site = propose(survey.graph.roomName, offer);
+      if (paybackTicks(site) < Infinity && (!best || paybackTicks(site) < paybackTicks(best))) best = site;
+    }
+  }
+  return best;
+}

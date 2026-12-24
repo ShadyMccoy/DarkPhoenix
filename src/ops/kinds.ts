@@ -165,13 +165,34 @@ export const OP_TYPES: OpTypes = {
   },
   build: {
     actor: "creep",
-    station: i => i.siteId,
-    id: i => `build:${i.siteId}`,
-    score: i => crewed("progress", i.siteId, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate)),
+    station: i => i.site.id,
+    id: i => `build:${i.site.id}`,
+    score: i => crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate)),
+    prepare: ({ graph }, { site }) => {
+      const room = Game.rooms[site.room];
+      if (!room || graph.openSites.length > 0) return;
+      if (site.structureType === STRUCTURE_STORAGE) {
+        const inTheWay = room
+          .lookForAt(LOOK_STRUCTURES, site.x, site.y)
+          .find(s => s.structureType === STRUCTURE_CONTAINER);
+        // The site goes down the tick after its container is gone.
+        if (inTheWay) {
+          inTheWay.destroy();
+          return;
+        }
+      }
+      room.createConstructionSite(site.x, site.y, site.structureType);
+    },
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
-      const site = graph.sitesById[i.siteId];
-      return from && site ? runBuilding(from, site, creep) : null;
+      const standing = graph.openSites.find(
+        s =>
+          s.pos.roomName === i.site.room &&
+          s.pos.x === i.site.x &&
+          s.pos.y === i.site.y &&
+          s.structureType === i.site.structureType
+      );
+      return from && standing ? runBuilding(from, standing, i.site.id, creep) : null;
     }
   },
   repair: {
@@ -237,6 +258,11 @@ export function runOp(op: Op, ctx: RunContext, creep?: Creep): Report<Yields[OpK
   const type = typeOf(op.kind);
   if (type.actor === "structure") return type.run(ctx, op.inputs);
   return creep ? type.run(ctx, op.inputs, creep) : null;
+}
+
+export function prepareOp(op: Op, ctx: RunContext): void {
+  const type = typeOf(op.kind);
+  if (type.actor === "creep") type.prepare?.(ctx, op.inputs);
 }
 
 export function makeOp<K extends OpKind>(
