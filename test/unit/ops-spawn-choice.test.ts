@@ -8,31 +8,33 @@ const { FastSim } = require("../sim/fastSim");
 const ROOM = "W0N0";
 const SOURCE = { x: 43, y: 25 };
 const NEAR = { name: "Near", x: 40, y: 25 };
+const MID = { name: "Mid", x: 25, y: 25 };
 const FAR = { name: "Far", x: 10, y: 25 };
 
 interface Situation {
   order: (typeof NEAR)[];
   exts?: number;
-  busy?: string;
+  busy?: string[];
   empty?: string;
 }
 
-/** RCL7, the first level that allows two spawns. `order` is the order the room lists them in. */
+/** The lowest RCL that allows this many spawns. `order` is the order the room lists them in. */
 function world(botFile: string, s: Situation) {
   const sim = new FastSim({ botFile, logConsole: false });
+  const level = s.order.length > 2 ? 8 : 7;
   sim.addRoom(ROOM, BORDERED_TERRAIN, [
-    { type: "controller", x: 25, y: 10, owned: true, level: 7, progress: 0 },
+    { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
     { type: "source", ...SOURCE },
     ...s.order.map(p => ({ type: "spawn", ...p, energy: p.name === s.empty ? 0 : 300 })),
-    ...extensions(s.exts ?? 0, { level: 7, energy: 100 })
+    ...extensions(s.exts ?? 0, { level, energy: level === 8 ? 200 : 100 })
   ]);
-  const busy = objects(sim).find(o => o.type === "spawn" && o.name === s.busy);
-  if (busy) {
-    busy.spawning = { name: "dummy", needTime: 150, spawnTime: sim.gameTime + 150 };
-    sim.roomObjects.dummy = {
-      _id: "dummy",
+  for (const busy of objects(sim).filter(o => o.type === "spawn" && s.busy?.includes(o.name))) {
+    const id = `dummy${busy.name}`;
+    busy.spawning = { name: id, needTime: 150, spawnTime: sim.gameTime + 150 };
+    sim.roomObjects[id] = {
+      _id: id,
       type: "creep",
-      name: "dummy",
+      name: id,
       room: ROOM,
       x: busy.x,
       y: busy.y,
@@ -50,7 +52,7 @@ function world(botFile: string, s: Situation) {
   return sim;
 }
 
-const born = (sim: any) => objects(sim).filter(o => o.type === "creep" && o.name !== "dummy");
+const born = (sim: any) => objects(sim).filter(o => o.type === "creep" && !o.name.startsWith("dummy"));
 const spawnOf = (creep: { name: string }): string => creep.name.split("_").pop()!;
 const firstBirth = (sim: any): string => {
   assert.isTrue(
@@ -78,7 +80,7 @@ describe("ops spawn choice", function () {
   });
 
   it("the nearer spawn being busy does not wedge the order: the far one takes it", () => {
-    const sim = world(bot.file, { order: [NEAR, FAR], busy: "Near" });
+    const sim = world(bot.file, { order: [NEAR, FAR], busy: ["Near"] });
     assert.equal(firstBirth(sim), "Far");
   });
 
@@ -109,8 +111,48 @@ describe("ops spawn choice", function () {
 
   it("two idle spawns with energy for both bodies hire no more than the op asks", () => hiresToTarget(50));
 
-  function hiresToTarget(exts: number): void {
-    const sim = world(bot.file, { order: [FAR, NEAR], exts });
+  it("three spawns all get used", () => {
+    const sim = world(bot.file, { order: [FAR, MID, NEAR], exts: 10 });
+    const used = new Set<string>();
+    assert.isTrue(
+      runUntil(sim, 600, () => {
+        for (const c of born(sim)) used.add(spawnOf(c as any));
+        return used.size === 3;
+      }),
+      `only ${[...used].join()} ever spawned`
+    );
+    assert.equal(sim.errors.length, 0);
+  });
+
+  it("with two of three spawns busy, the last one takes the order", () => {
+    const sim = world(bot.file, { order: [NEAR, MID, FAR], busy: ["Near", "Mid"] });
+    assert.equal(firstBirth(sim), "Far");
+  });
+
+  for (const order of [
+    [NEAR, MID, FAR],
+    [MID, NEAR, FAR],
+    [FAR, MID, NEAR]
+  ]) {
+    it(`listed ${order.map(s => s.name).join(", ")}: the op is crewed from the nearest of three`, () => {
+      assert.equal(firstBirth(world(bot.file, { order })), "Near");
+    });
+  }
+
+  for (const order of [
+    [NEAR, MID, FAR],
+    [NEAR, FAR, MID]
+  ]) {
+    it(`listed ${order.map(s => s.name).join(", ")}: nearest busy, the next nearest takes the order`, () => {
+      assert.equal(firstBirth(world(bot.file, { order, busy: ["Near"] })), "Mid");
+    });
+  }
+
+  it("three idle spawns with energy for every body hire no more than the op asks", () =>
+    hiresToTarget(50, [FAR, MID, NEAR]));
+
+  function hiresToTarget(exts: number, order = [FAR, NEAR]): void {
+    const sim = world(bot.file, { order, exts });
     runFor(sim, 1);
     const jobs = born(sim).map(c => sim.memoryData.creeps[(c as any).name].job as string);
     assert.isNotEmpty(jobs, "nothing was ever spawned");
