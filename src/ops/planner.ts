@@ -1525,7 +1525,17 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
           op.kind === "mine" ? Math.ceil(op.body.work * 0.75) : 0,
           op.kind === "mine" ? op.body.carry : isHaulLike(op) ? Math.ceil(op.body.carry * 0.75) : 0
         ) + (hired?.get(op.id) ?? 0);
-  const staffed = plan.ops.filter(op => op.kind !== "link" && op.kind !== "spawn");
+  const idleReservation = (reserve: Op): boolean => {
+    if (reserve.kind !== "reserve") return false;
+    const mines = plan.ops.filter(
+      op => op.kind === "mine" && graph.nodes[op.inputs.sourceNodeId]?.controllerNodeId === reserve.inputs.controllerNodeId
+    );
+    return (
+      mines.length > 0 &&
+      mines.every(op => countOpStaff(graph.rooms[graph.roomName].creeps, op.id, 0) + (hired?.get(op.id) ?? 0) === 0)
+    );
+  };
+  const staffed = plan.ops.filter(op => op.kind !== "link" && op.kind !== "spawn" && !idleReservation(op));
   const incomplete = staffed.map(op => ({ op, have: staffOf(op, op.replaceLead) })).filter(x => x.have < x.op.target);
 
   if (incomplete.length === 0) return null;
