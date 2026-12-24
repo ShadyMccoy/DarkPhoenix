@@ -207,6 +207,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
     }
   }
 
+  // With a core link that can forward, every source link fires into it.
+  const spawnHasStore = Boolean(
+    spawnNode.stores?.some(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_CONTAINER)
+  );
+  const spawnCanFeedCtrlLink = Boolean(spawnNode.link && ctrlNode.link && spawnHasStore && budget >= 600);
+
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
   // zero "home" vs "remote" split and path-independent once reserving is affordable!
   const hubDist = (s: typeof spawnNode): number =>
@@ -447,7 +453,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
         }
         const hopDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
         if (hopDist >= 4) {
-          const bridgeLeg = scoreEnergyLeg(spawnNode, ctrlNode, leg.outputEt, Infinity, false, 0);
+          const bridgeLeg = scoreEnergyLeg(spawnNode, ctrlNode, leg.outputEt, Infinity, spawnCanFeedCtrlLink, 0);
           if (bridgeLeg) downstreamCost += bridgeLeg.bodyCostEt;
         }
       }
@@ -513,7 +519,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
     const spawnReserveTarget = totalBodyEnergyEt + (graph.openSites.length > 0 ? 14 : 6);
     const hasLinkToCtrl = Boolean(src.link && ctrlNode.link && !spawnNode.link && budget >= 600);
     const allowDirectCtrl = (sIdx > 0 && spawnDeliveredEt > spawnReserveTarget) || hasLinkToCtrl;
-    const viaCtrl = allowDirectCtrl ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
+    const viaCore = Boolean(src.link) && spawnCanFeedCtrlLink;
+    const viaCtrl = allowDirectCtrl && !viaCore ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
 
     const chosen =
       viaCtrl && (!viaSpawn || viaCtrl.netEt > viaSpawn.netEt + 0.01)
@@ -755,18 +762,19 @@ export function planRoom(graph: NodeGraph): OpPlan {
   // from storage/container, hire one compact hub keeper (reusing haul!) to drain incoming
   // links by default and feed controllerLink on demand.
   const spawnLinkIncoming = ops.some(o => o.kind === "link" && o.inputs.toNodeId === spawnNode.id);
-  const spawnHasStore = Boolean(
-    spawnNode.stores?.some(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_CONTAINER)
-  );
-  const spawnCanFeedCtrlLink = Boolean(spawnNode.link && ctrlNode.link && spawnHasStore && budget >= 600);
   if (spawnLinkIncoming || spawnCanFeedCtrlLink) {
-    const tBody = spawnCanFeedCtrlLink && budget >= 600
+    // A post next to spawn, core link and bank gets a teller: no MOVE, born onto
+    // the post, and small enough to buy from spawn regen alone. It fills only the
+    // spawn; extensions need their own filler.
+    const tBody = spawnNode.post
+      ? { work: 0, carry: 6, move: 0 }
+      : spawnCanFeedCtrlLink && budget >= 600
       ? { work: 0, carry: 8, move: 4 }
       : spawnCanFeedCtrlLink && budget >= 300
         ? { work: 0, carry: 4, move: 2 }
         : haulerBodyFor(SOURCE_RATE, 2, Math.min(budget, 400), false, false);
     if (tBody) {
-      const tSpawn = scoreSpawn(tBody, 1);
+      const tSpawn = scoreSpawn(tBody, spawnNode.post ? 0 : 1);
       const tScore = scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, SOURCE_RATE);
       ops.push({
         id: `haul:${spawnNode.id}->${spawnNode.id}`,
@@ -776,7 +784,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
         body: tBody,
         target: 1,
         priority: 460,
-        replaceLead: (tSpawn.deliveryTicks ?? 0) + 10,
+        // The successor cannot leave the spawn until the post is free.
+        replaceLead: (tSpawn.deliveryTicks ?? 0) + (spawnNode.post ? 2 : 10),
         prediction: {
           outputEt: tScore.outputEt,
           cpEt: 0,
@@ -789,7 +798,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
       });
       spawnUsed += tScore.consumes.spawnPartsEt;
       totalBodyEnergyEt += tScore.consumes.energyEt;
-      chains.push(`tender: 1xH(${tBody.carry}C) spawn.link -> refills/storage`);
+      chains.push(`${spawnNode.post ? "teller" : "tender"}: 1xH(${tBody.carry}C) spawn.link <-> bank`);
     }
   }
 
@@ -868,8 +877,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
     let bridgeHaulLeg: ScoredLeg | null = null;
     let bridgeNet = -Infinity;
     if (spawnResidualEt > 0.5 && (ctrlDist >= 4 || directCtrlEt > 0.5)) {
-      const allowBridgeLink = spawnCanFeedCtrlLink && !spawnLinkIncoming;
-      const leg = scoreEnergyLeg(spawnNode, ctrlNode, spawnResidualEt, spareSpawn, allowBridgeLink, 0);
+      const leg = scoreEnergyLeg(spawnNode, ctrlNode, spawnResidualEt, spareSpawn, spawnCanFeedCtrlLink, 0);
       if (leg && singleParked.ok && singleParked.cpEt > 0) {
         const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, leg.outputEt - leg.bodyCostEt));
         const upMaxBySpawn = Math.floor(Math.max(0, spareSpawn - leg.spawnPartsEt) / Math.max(singleParked.consumes.spawnPartsEt, 0.001));
@@ -1170,6 +1178,10 @@ export function planRoom(graph: NodeGraph): OpPlan {
       //    swamp tiles FIRST (3x energy win, 5x speedup), then plain tiles (-25% spawn parts!).
       if (!placeSite && budget >= 550) {
         const terrain = Game.map.getRoomTerrain(graph.roomName);
+        const coreTiles = new Set<number>();
+        for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+          if (t) coreTiles.add(t.x * 50 + t.y);
+        }
         const haulCorridors = ops
           .filter(
             o =>
@@ -1192,7 +1204,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
             cy += Math.sign(toN.y - cy);
             if (Math.max(Math.abs(cx - toN.x), Math.abs(cy - toN.y)) <= 1) break;
             const posKey = cx * 50 + cy;
-            if (graph.roadPositions.has(posKey) || graph.occupiedPositions.has(posKey) || planned.has(posKey)) continue;
+            if (graph.roadPositions.has(posKey) || graph.occupiedPositions.has(posKey) || planned.has(posKey) || coreTiles.has(posKey)) continue;
             const t = terrain.get(cx, cy);
             if (t === TERRAIN_MASK_WALL) continue;
             if (t === TERRAIN_MASK_SWAMP) {

@@ -96,7 +96,8 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
   const pileRotsAtController = node.kind === "controller" && Boolean(node.piles?.some(p => p.amount >= threshold));
-  if (!pileRotsAtController && node.kind !== "source" && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
+  // Where a teller post exists the core link is the teller's; walkers use the bank.
+  if (!pileRotsAtController && node.kind !== "source" && !node.post && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
     if (range(creep.pos.x, creep.pos.y, node.link.pos.x, node.link.pos.y) > 1) {
       creep.moveTo(node.link, { reusePath: 5 });
     } else {
@@ -219,13 +220,28 @@ export function scoreSpawn(body: OpsBodyShape, walkDist: number): OpScore {
 export function runCreepSpawning(
   spawn: StructureSpawn,
   op: OpInstance,
-  tick: number
+  tick: number,
+  post?: { x: number; y: number }
 ): { spawned: boolean; name?: string; cpu: number } {
   const c0 = nowCpu();
   if (spawn.spawning) return { spawned: false, cpu: nowCpu() - c0 };
+  const toPost =
+    post && range(spawn.pos.x, spawn.pos.y, post.x, post.y) === 1
+      ? spawn.pos.getDirectionTo(post.x, post.y)
+      : undefined;
+  // A body without MOVE can only be born straight onto its post; nobody else may be.
+  const stationary = op.body.move === 0;
+  if (stationary && toPost === undefined) return { spawned: false, cpu: nowCpu() - c0 };
+  const directions =
+    toPost === undefined
+      ? undefined
+      : stationary
+        ? [toPost]
+        : ([1, 2, 3, 4, 5, 6, 7, 8] as DirectionConstant[]).filter(d => d !== toPost);
   const name = `${op.kind}_${tick}_${spawn.name}`;
   const parts = opsBodyList(op.body);
   const rc = spawn.spawnCreep(parts, name, {
+    ...(directions ? { directions } : {}),
     memory: {
       job: op.id,
       opRoom: op.room,
@@ -974,7 +990,10 @@ export function runLink(fromNode: WorldNode, toNode: WorldNode): OpRunResult {
     const free = to.store.getFreeCapacity(RESOURCE_ENERGY);
     // Electron-shell discipline: wait for a FULL 800e volley so every cooldown
     // and 0.2-CPU intent delivers max energy (776 net e / intent = 3,880 e/CPU!).
-    if (free > 0 && (have >= cap || (free < cap && have >= free && free >= 400))) {
+    // One source volley lands 776e in the core link. That counts as full there:
+    // with an empty bank nothing would ever top up the last 24.
+    const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
+    if (free > 0 && (coreReady || have >= cap || (free < cap && have >= free && free >= 400))) {
       const sent = Math.min(have, free);
       if (from.transferEnergy(to, sent) === OK) {
         output = sent - Math.ceil(sent * 0.03);
@@ -1135,7 +1154,10 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
 
 // =========================================================================
 // 9. fill — the extension filler. Fixed circuit: bank -> out along a sac -> back.
+// ==================================================================}
+
 // =========================================================================
+// 10. teller
 const STEPS: Record<string, DirectionConstant> = {
   "0,-1": 1,
   "1,-1": 2,
@@ -1275,6 +1297,46 @@ export function runFilling(hub: WorldNode, sacs: Sac[], blocked: Set<number>, cr
     walkToRefill(creep, hub, sacs, blocked, rest);
   }
   return done();
+}
+
+// =========================================================================
+// 10. teller
+// Teller: stands on the core post for life (no MOVE). Fills the spawn, loads
+// the core link from the bank while the controller link is low, and otherwise
+// empties the core link into the bank.
+// =========================================================================
+export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, creep: Creep): OpRunResult {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  if (!creep.memory.arrived) {
+    creep.memory.arrived = true;
+    deliveredTtl = creep.ticksToLive ?? 0;
+  }
+  const near = (s: { pos: { x: number; y: number } }): boolean =>
+    range(creep.pos.x, creep.pos.y, s.pos.x, s.pos.y) <= 1;
+  const link = hubNode.link && near(hubNode.link) ? hubNode.link : undefined;
+  const bank =
+    hubNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE && near(s)) ??
+    hubNode.stores?.find(s => near(s));
+  const spawn = hubNode.refills?.find(r => r.structureType === STRUCTURE_SPAWN && near(r));
+  const feed = Boolean(link && ctrlNode?.link && ctrlNode.link.store.getFreeCapacity(RESOURCE_ENERGY) >= 400);
+  const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
+  const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
+  const carried = creep.store[RESOURCE_ENERGY];
+
+  if (carried > 0) {
+    const to = spawn ?? (feed ? link : bank);
+    const free = to?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+    if (to && free > 0 && creep.transfer(to, RESOURCE_ENERGY) === OK) output = Math.min(carried, free);
+  } else {
+    let from: StructureLink | StructureContainer | StructureStorage | undefined;
+    if (spawn) from = linkHas && (!feed || !bankHas) ? link : bankHas ? bank : undefined;
+    else if (feed) from = bankHas && link!.store.getFreeCapacity(RESOURCE_ENERGY) > 0 ? bank : undefined;
+    else if (linkHas) from = link;
+    if (from) creep.withdraw(from, RESOURCE_ENERGY);
+  }
+  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
 }
 
 // =========================================================================

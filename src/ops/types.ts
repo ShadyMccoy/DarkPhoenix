@@ -68,6 +68,8 @@ export interface WorldNode {
   bank?: { x: number; y: number; room: string };
   /** Spawn node only: a live filler is serving the extensions. */
   filler?: boolean;
+  /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
+  post?: { x: number; y: number };
 }
 
 export interface NodeGraph {

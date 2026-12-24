@@ -22,12 +22,13 @@ import {
   runRepair,
   runReserve,
   runSourceMining,
+  runTeller,
   runUpgrading,
   runWork
 } from "./ops";
 import { describeOpPlan, nextSpawnOrder, planRoom } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
-import { OpActual, OpInstance, OpPlan, OpRunResult } from "./types";
+import { OpActual, OpInstance, OpPlan, OpRunResult, WorldNode } from "./types";
 
 const PLAN_INTERVAL = 25;
 const RECONCILE_WINDOW = 100;
@@ -61,6 +62,20 @@ function recordActual(roomName: string, opId: string, res: OpRunResult): void {
   if (res.deliveredTtl !== undefined) {
     a.deliveries += 1;
     a.deliveredTtlSum += res.deliveredTtl;
+  }
+}
+
+/** A creep parked on the post would keep a newborn teller inside the spawn for good. */
+function clearPost(room: Room, spawnNode: WorldNode | null): void {
+  const post = spawnNode?.post;
+  if (!post) return;
+  const due = spawnNode.spawns?.some(s => {
+    const born = s.spawning && s.spawning.remainingTime <= 2 ? Game.creeps[s.spawning.name] : undefined;
+    return born && born.getActiveBodyparts(MOVE) === 0;
+  });
+  if (!due) return;
+  for (const c of room.lookForAt(LOOK_CREEPS, post.x, post.y)) {
+    if (c.my && !c.spawning && room.controller) c.moveTo(room.controller);
   }
 }
 
@@ -157,6 +172,7 @@ export const loop = (): void => {
         graph.creeps.some(
           c =>
             !c.spawning &&
+            c.getActiveBodyparts(MOVE) > 0 &&
             c.memory.job !== undefined &&
             (c.memory.job.startsWith("haul:") || c.memory.job.startsWith("roadHaul:")) &&
             !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`)
@@ -165,7 +181,8 @@ export const loop = (): void => {
       // Reassign orphaned creeps (e.g. after heartbeat flips off or a site finishes)
       // to an understaffed op matching their body capability.
       for (const c of graph.creeps) {
-        if (c.spawning) continue;
+        // A teller cannot walk to another job.
+        if (c.spawning || c.getActiveBodyparts(MOVE) === 0) continue;
         if (!c.memory.job || !opsById.has(c.memory.job)) {
           const hasWork = c.getActiveBodyparts(WORK) > 0;
           const hasCarry = c.getActiveBodyparts(CARRY) > 0;
@@ -268,7 +285,8 @@ export const loop = (): void => {
           const toNode = graph.nodes[op.inputs.toNodeId];
           if (fromNode && toNode) {
             if (fromNode.id === toNode.id && fromNode.kind === "spawn" && fromNode.link) {
-              res = runHubKeeper(fromNode, graph.controllerNode ?? undefined, c);
+              const ctrlNode = graph.controllerNode ?? undefined;
+              res = c.getActiveBodyparts(MOVE) === 0 ? runTeller(fromNode, ctrlNode, c) : runHubKeeper(fromNode, ctrlNode, c);
             } else {
               res = runHauling(fromNode, toNode, c);
             }
@@ -312,7 +330,9 @@ export const loop = (): void => {
           const sameTile = c.memory.lr === c.room.name && c.memory.lp === posKey;
           c.memory.lp = posKey;
           c.memory.lr = c.room.name;
-          if (sameTile && res.output === 0 && res.cp === 0) {
+          if (sameTile && res.output === 0 && res.cp === 0 && c.getActiveBodyparts(MOVE) === 0) {
+            res.idle = true;
+          } else if (sameTile && res.output === 0 && res.cp === 0) {
             const isHaul = op.kind === "haul" || op.kind === "roadHaul";
             const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
             if (isHaul && !c.memory.d && c.fatigue === 0) res.wait = true;
@@ -322,6 +342,8 @@ export const loop = (): void => {
           recordActual(roomName, op.id, res);
         }
       }
+
+      clearPost(room, graph.spawnNode);
 
       // --- Execute bodiless structure ops (links) directly from node handles ---
       // Prioritize unbuffered source/relay links (fullest first) ahead of storage-backed
@@ -349,9 +371,15 @@ export const loop = (): void => {
       if (graph.spawnNode && graph.spawnNode.spawns) {
         for (const spawn of graph.spawnNode.spawns) {
           if (spawn.spawning) continue;
-          const order = nextSpawnOrder(graph, plan);
+          let order = nextSpawnOrder(graph, plan);
+          const post = graph.spawnNode.post;
+          // Only a spawn touching the post can build the teller; others carry on.
+          if (order && order.body.move === 0 && !(post && spawn.pos.isNearTo(post.x, post.y))) {
+            const teller = order;
+            order = nextSpawnOrder(graph, { ...plan, ops: plan.ops.filter(o => o !== teller) });
+          }
           if (order) {
-            runCreepSpawning(spawn, order, Game.time);
+            runCreepSpawning(spawn, order, Game.time, post);
           }
         }
       }
