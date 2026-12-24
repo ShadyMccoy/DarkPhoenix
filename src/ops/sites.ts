@@ -64,7 +64,6 @@ function haulCost(ops: Op[], match: (leg: { from: string; to: string }) => boole
 }
 
 const extensions: Strategy = ({ graph, placement, ops }) => {
-  if (graph.extensionCount >= (CONTROLLER_STRUCTURES.extension[graph.rooms[graph.roomName].rcl] ?? 0)) return [];
   const spot = placement.extensions.find(s => !graph.occupiedPositions.has(tile(s)));
   if (!spot) return [];
   const income = ops.reduce(
@@ -157,7 +156,7 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
 const links: Strategy = ({ graph, placement, ops }) => {
   const ctrl = graph.controllerNode;
   const spawn = graph.spawnNode;
-  if (!ctrl || !spawn || graph.linkCount >= (CONTROLLER_STRUCTURES.link[graph.rooms[graph.roomName].rcl] ?? 0)) return [];
+  if (!ctrl || !spawn) return [];
   const free = (s: { x: number; y: number }): boolean => !graph.occupiedPositions.has(tile(s));
   const offers: Offer[] = [];
   const ctrlSpot = placement.controllerLink;
@@ -285,12 +284,20 @@ export const STRATEGIES: Strategy[] = [
   remoteRoads
 ];
 
+function levelAllows(graph: NodeGraph, site: Site): boolean {
+  if (site.room !== graph.roomName) return true;
+  const open = graph.openSites.filter(s => s.room?.name === site.room && s.structureType === site.structureType).length;
+  const limit = CONTROLLER_STRUCTURES[site.structureType]?.[graph.rooms[graph.roomName].rcl] ?? 0;
+  return (graph.built[site.structureType] ?? 0) + open < limit;
+}
+
 /** The shortest payback wins; ties go to the earlier strategy. */
 export function bestSite(survey: Survey): Site | null {
   let best: Site | null = null;
   for (const strategy of STRATEGIES) {
     for (const offer of strategy(survey)) {
       const site = propose(survey.graph.roomName, offer);
+      if (!levelAllows(survey.graph, site)) continue;
       if (paybackTicks(site) < Infinity && (!best || paybackTicks(site) < paybackTicks(best))) best = site;
     }
   }

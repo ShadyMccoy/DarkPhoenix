@@ -1058,7 +1058,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const feedsBank = ops.some(o => toNodeOf(o) === spawnNode.id);
   const fBody = fillerBody(budget, graph.rooms[graph.roomName].energyCapacityAvailable);
   const keeperFills = !spawnNode.post && (spawnLinkIncoming || spawnCanFeedCtrlLink);
-  if (fBody && !keeperFills && (hasLiveInflow || mined) && feedsBank && graph.extensionCount >= FILLER_MIN_EXTENSIONS) {
+  if (fBody && !keeperFills && (hasLiveInflow || mined) && feedsBank && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS) {
     const fSpawn = scoreSpawn(fBody, 1);
     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
     ops.push(
