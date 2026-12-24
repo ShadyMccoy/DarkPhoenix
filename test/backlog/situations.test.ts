@@ -48,4 +48,16 @@ describe("backlog: situations", function () {
     assert.isBelow(pileNear(sim, 25, 10, 4), 3000);
   });
 
+  it("B04 the slump after the tenth extension: at least 25 CP + construction a tick over ticks 7801-8801", () => {
+    const sim = load(7601);
+    sim.run(200);
+    let built = 0;
+    sim.onCreepAction = (_creep: unknown, action: string, delta: number) => {
+      if (action === "build") built -= delta;
+    };
+    const cp = sim.roomSummary(HOME).totalCp;
+    sim.run(1000);
+    assert.isAtLeast((sim.roomSummary(HOME).totalCp - cp + built) / 1000, 25);
+  });
+
 });

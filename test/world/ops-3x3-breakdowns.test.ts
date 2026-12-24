@@ -10,8 +10,7 @@ const FLOOR = 25;
 
 /** Each row is a place a 3x3 run broke down, frozen just before it did. */
 const BREAKDOWNS = [
-  { name: "upgraders outgrown by their own design", from: 2401, ticks: 1800 },
-  { name: "the slump after the tenth extension", from: 7601, ticks: 1000 }
+  { name: "upgraders outgrown by their own design", from: 2401, ticks: 1800 }
 ];
 
 describe("ops 3x3 breakdowns: CP + construction points a tick", function () {

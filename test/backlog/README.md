@@ -21,6 +21,7 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 | Q05 | A bridge hauler is bought while the living one stands empty | `needMoreBridge` reads planned inflow, not what is there | Test verified; link to the 76% idle reading is a guess |
 | B02 | About 13,700 energy piles up beside the spawn in the slump | Unknown. Suspect the bridge haulers are bought too late | Not investigated |
 | B03 | About 9,600 stays piled at the controller | Partly B01 (phantom builders take energy out of the upgrade plan) | Guess |
+| B04 | The slump: 7.6 CP + construction a tick over ticks 7801-8801, against 25 | Likely the sum of B01-B03 | Guess |
 
 B01 is the best first pick: it is verified, and it distorts both the promise
 and the upgrader target. B02 and B03 may turn green once it is fixed.
