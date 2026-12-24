@@ -2,10 +2,10 @@
 /yarn.lock
 
 # npm lock file (v5.0.0+)
-**/package-lock.json
 
 # Ignore basic folders
 /dist
+/records
 /.rpt2_cache
 /tsc-out
 **/node_modules
@@ -24,8 +24,6 @@ Gruntfile.js
 .env
 
 # Telemetry app config (contains tokens)
-telemetry-app/config.json
-telemetry-app/telemetry-cache.json
 
 # ScreepsServer data from integration tests
 /server
@@ -103,10 +101,6 @@ $RECYCLE.BIN/
 # Generated scenario snapshots (regenerate via scripts/scenario-roundtrip.ts)
 test/fixtures/snapshots/
 
-# Grid run artifact (the committed ratchet is test/grid/baseline.json)
-test/grid/last-run.json
-# grid:full per-world verdicts, merged then discarded (scripts/grid-full.sh)
-test/grid/.batch-verdicts/
 
 # ---------------------------------------------------------------------------
 # TELEMETRY CAPTURES ARE SCRATCH BY DEFAULT (owner 2026-08-06: "I don't wanna

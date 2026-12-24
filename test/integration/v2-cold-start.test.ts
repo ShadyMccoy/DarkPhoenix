@@ -6,8 +6,8 @@ import { loadLayout, padNeighborTerrain } from "./loadLayout";
 /**
  * M1 — the v2 milestone gate (REBOOT.md ladder): from a bare two-source
  * room with one spawn, the bot must stand up an economy and reach RCL2,
- * unattended. Asserts OUTCOMES only: controller level, a standing fleet,
- * and a published plan — never internal shapes (v2 law #6).
+ * unattended. Asserts OUTCOMES only: controller level and a standing fleet
+ * — never internal shapes.
  */
 describe("v2 cold start (M1)", () => {
   before(() => hookConsole());
@@ -52,9 +52,5 @@ describe("v2 cold start (M1)", () => {
 
     assert.isAtLeast(level, 2, `controller must reach RCL2 (t${ticksRun}: level ${level}, progress ${controller?.progress ?? 0})`);
     assert.isAtLeast(creeps.length, 3, "a standing workman fleet, not a lone survivor");
-
-    const mem = JSON.parse((await helper.player.memory) || "{}");
-    assert.isArray(mem.plan?.jobs, "the plan is published state");
-    assert.lengthOf(mem.plan.jobs, 2, "one work job per source");
   });
 });

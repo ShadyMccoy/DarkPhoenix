@@ -21,10 +21,13 @@ import {
   haulRate,
   workmanCycleRate
 } from "../primitives";
+import "./ambient";
 import { BodyShape } from "../sizing";
 export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 import { Sac } from "./sacs";
-import { OpActual, OpInstance, OpRunResult, OpScore, OpVariance, OpsBodyShape, WorldNode } from "./types";
+import { Amount, Report, amount } from "./flow";
+import type { OpOf } from "./contract";
+import { OpScore, OpsBodyShape, WorldNode } from "./types";
 
 const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
@@ -56,6 +59,21 @@ function nodeRange(creep: Creep, target: { x: number; y: number; room: string })
 
 function nowCpu(): number {
   return Game.cpu.getUsed();
+}
+
+let harvestTick = -1;
+const harvested = new Map<string, number>();
+
+/** Claim this tick's share of a source, so two harvesters never report the same energy. */
+function claimHarvest(src: Source, want: number): number {
+  if (harvestTick !== Game.time) {
+    harvestTick = Game.time;
+    harvested.clear();
+  }
+  const taken = harvested.get(src.id) ?? 0;
+  const got = Math.max(0, Math.min(want, src.energy - taken));
+  harvested.set(src.id, taken + got);
+  return got;
 }
 
 const routeCache = new Map<string, ExitConstant | null>();
@@ -219,7 +237,7 @@ export function scoreSpawn(body: OpsBodyShape, walkDist: number): OpScore {
 
 export function runCreepSpawning(
   spawn: StructureSpawn,
-  op: OpInstance,
+  op: OpOf<"spawn">,
   tick: number,
   post?: { x: number; y: number }
 ): { spawned: boolean; name?: string; cpu: number } {
@@ -230,7 +248,7 @@ export function runCreepSpawning(
       ? spawn.pos.getDirectionTo(post.x, post.y)
       : undefined;
   // A body without MOVE can only be born straight onto its post; nobody else may be.
-  const stationary = op.body.move === 0;
+  const stationary = op.inputs.body.move === 0;
   if (stationary && toPost === undefined) return { spawned: false, cpu: nowCpu() - c0 };
   const directions =
     toPost === undefined
@@ -238,12 +256,12 @@ export function runCreepSpawning(
       : stationary
         ? [toPost]
         : ([1, 2, 3, 4, 5, 6, 7, 8] as DirectionConstant[]).filter(d => d !== toPost);
-  const name = `${op.kind}_${tick}_${spawn.name}`;
-  const parts = opsBodyList(op.body);
+  const name = `${op.inputs.forId.split(":")[0]}_${tick}_${spawn.name}`;
+  const parts = opsBodyList(op.inputs.body);
   const rc = spawn.spawnCreep(parts, name, {
     ...(directions ? { directions } : {}),
     memory: {
-      job: op.id,
+      job: op.inputs.forId,
       opRoom: op.room,
       spawnedAt: tick,
       arrived: false
@@ -284,14 +302,19 @@ export function scoreMine(body: BodyShape, arrivalTtl: number, maxRate = SOURCE_
   };
 }
 
-export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResult {
+export function runSourceMining(sourceNode: WorldNode, creep: Creep): Report<"energy"> {
   const c0 = nowCpu();
+  const done = (): Report<"energy"> => ({
+    gave: [amount("energy", sourceNode.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let output = 0;
   let deliveredTtl: number | undefined;
   const src = sourceNode.source;
   if (!src || creep.room.name !== sourceNode.room) {
     moveToward(creep, sourceNode, 1);
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
   if (src) {
     // If a link stands at this source and this miner has CARRY, transfer full
@@ -314,7 +337,7 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
           creep.transfer(link, RESOURCE_ENERGY);
         }
         if (src.energy > 0 && creep.harvest(src) === OK) {
-          output = Math.min(workParts * HARVEST_POWER, src.energy);
+          output = claimHarvest(src, workParts * HARVEST_POWER);
         } else if (src.energy === 0 && free > 0 && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
           const pile = sourceNode.piles?.find(
             p => p.amount > 0 && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1
@@ -331,12 +354,12 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
             if (cont) creep.withdraw(cont, RESOURCE_ENERGY);
           }
         }
-        return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+        return done();
       }
       if (creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0 && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
         if (!atLink) creep.moveTo(link, { reusePath: 5 });
         else creep.transfer(link, RESOURCE_ENERGY);
-        return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+        return done();
       }
       // Walk to a walkable tile adjacent to BOTH source and link.
       const terrain = Game.map.getRoomTerrain(sourceNode.room);
@@ -361,7 +384,7 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
       }
       if (bestX >= 0) {
         creep.moveTo(new RoomPosition(bestX, bestY, sourceNode.room), { reusePath: 10 });
-        return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+        return done();
       }
     }
     // Container parking: stand directly on an adjacent container so energy drops
@@ -372,9 +395,9 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
     if (park && creep.getActiveBodyparts(CARRY) === 0 && (creep.pos.x !== park.pos.x || creep.pos.y !== park.pos.y)) {
       creep.moveTo(park, { reusePath: 10 });
       if (range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) <= 1 && src.energy > 0) {
-        if (creep.harvest(src) === OK) output = Math.min(workParts * HARVEST_POWER, src.energy);
+        if (creep.harvest(src) === OK) output = claimHarvest(src, workParts * HARVEST_POWER);
       }
-      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      return done();
     }
     if (range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) > 1) {
       moveToward(creep, sourceNode, 1);
@@ -399,12 +422,12 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): OpRunResul
       if (src.energy > 0) {
         const rc = creep.harvest(src);
         if (rc === OK) {
-          output = Math.min(workParts * HARVEST_POWER, src.energy);
+          output = claimHarvest(src, workParts * HARVEST_POWER);
         }
       }
     }
   }
-  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  return done();
 }
 
 // =========================================================================
@@ -490,9 +513,15 @@ export function scoreRoadHaul(
   };
 }
 
-export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep): OpRunResult {
+export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep): Report<"energy"> {
   const c0 = nowCpu();
+  const done = (): Report<"energy"> => ({
+    gave: [amount("energy", toNode.id, output), amount("energy", fromNode.id, refilled)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let output = 0;
+  let refilled = 0;
   let deliveredTtl: number | undefined;
 
   if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
@@ -507,7 +536,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   if (!creep.memory.d) {
     if (creep.room.name !== fromNode.room) {
       moveToward(creep, fromNode, 2);
-      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      return done();
     }
     // Heartbeat rule: protect waiting spawn/extension refill capacity FIRST,
     // without freezing surplus energy sitting on the ground at spawnNode!
@@ -530,14 +559,14 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
         else {
           const free = best.store.getFreeCapacity(RESOURCE_ENERGY);
           if (creep.transfer(best, RESOURCE_ENERGY) === OK) {
-            output = Math.min(carried, free);
+            refilled = Math.min(carried, free);
           }
         }
       } else {
         // Actively grab energy sitting at spawnNode to tender the spawn faster!
         if (!takeEnergyAt(creep, fromNode, 1)) moveToward(creep, fromNode, 2);
       }
-      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      return done();
     }
     const found = takeEnergyAt(creep, fromNode, 50);
     if (!found) {
@@ -550,12 +579,12 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
       creep.memory.arrived = true;
       deliveredTtl = creep.ticksToLive ?? 0;
     }
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   if (creep.room.name !== toNode.room) {
     moveToward(creep, toNode, 2);
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   // Heartbeat rule: at the spawn/hub node, ALWAYS refill spawn/extensions first.
@@ -572,12 +601,12 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
       const free = adj.store.getFreeCapacity(RESOURCE_ENERGY);
       const rc = creep.transfer(adj, RESOURCE_ENERGY);
       if (rc === OK) output = Math.min(carried, free);
-      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      return done();
     }
     const reachable = creep.pos.findClosestByPath(refills);
     if (reachable) {
       creep.moveTo(reachable, { reusePath: 4 });
-      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      return done();
     }
     // All refills unreachable right now: fall through to stores/storage instead of deadlocking!
   }
@@ -597,7 +626,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
         output = Math.min(carried, free);
       }
     }
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   // Otherwise deposit into a store at toNode if available; a filler draws only from the bank.
@@ -617,7 +646,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
         const rc = creep.transfer(st, RESOURCE_ENERGY);
         if (rc === OK) output = Math.min(carried, free);
       }
-      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      return done();
     }
   }
 
@@ -628,7 +657,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     } else if (creep.drop(RESOURCE_ENERGY) === OK) {
       output = carried;
     }
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   // No empty refill, store or bank: drop right beside toNode.
@@ -638,15 +667,19 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     const rc = creep.drop(RESOURCE_ENERGY);
     if (rc === OK) output = carried;
   }
-  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  return done();
 }
 
 // =========================================================================
 // 4. upgrading — consumes energy at supplyNode -> CP at controllerNode
 // =========================================================================
-export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, creep: Creep): OpRunResult {
+export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, creep: Creep): Report<"control"> {
   const c0 = nowCpu();
-  let output = 0;
+  const done = (): Report<"control"> => ({
+    gave: [amount("control", controllerNode.id, cp)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let cp = 0;
   let deliveredTtl: number | undefined;
 
@@ -668,10 +701,9 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
       const burned = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
-      output = burned;
       cp = burned;
     }
-    return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   if (creep.memory.d && carryEnergy === 0) creep.memory.d = false;
@@ -680,7 +712,7 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
   if (!creep.memory.d) {
     const reserved = supplyNode.filler && refillNeed(supplyNode) >= supplyNode.bufferedEnergy;
     if (reserved || !takeEnergyAt(creep, supplyNode, 25)) moveToward(creep, supplyNode, 2);
-    return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   if (ctrl) {
@@ -694,12 +726,11 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
       const rc = creep.upgradeController(ctrl);
       if (rc === OK) {
         const burned = Math.min(workParts * UPGRADE_POWER, carryEnergy);
-        output = burned;
-        cp = burned;
+          cp = burned;
       }
     }
   }
-  return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+  return done();
 }
 
 // =========================================================================
@@ -737,8 +768,13 @@ export function runWork(
   spawnNode: WorldNode,
   controllerNode: WorldNode,
   creep: Creep
-): OpRunResult {
+): Report<"energy" | "control"> {
   const c0 = nowCpu();
+  const done = (): Report<"energy" | "control"> => ({
+    gave: [amount("energy", sourceNode.id, output), amount("control", controllerNode.id, cp)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let output = 0;
   let cp = 0;
   let deliveredTtl: number | undefined;
@@ -757,7 +793,7 @@ export function runWork(
         } else {
           creep.pickup(bigPile);
         }
-        return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+        return done();
       }
     }
     const src = sourceNode.source;
@@ -771,11 +807,11 @@ export function runWork(
         }
         const rc = creep.harvest(src);
         if (rc === OK) {
-          output = Math.min(creep.getActiveBodyparts(WORK) * HARVEST_POWER, src.energy);
+          output = claimHarvest(src, creep.getActiveBodyparts(WORK) * HARVEST_POWER);
         }
       }
     }
-    return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   const refills = spawnNode.refills;
@@ -796,7 +832,7 @@ export function runWork(
     } else {
       creep.transfer(best, RESOURCE_ENERGY);
     }
-    return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   const ctrl = controllerNode.controller;
@@ -810,7 +846,7 @@ export function runWork(
       }
     }
   }
-  return { output, cp, cpu: nowCpu() - c0, deliveredTtl };
+  return done();
 }
 
 // =========================================================================
@@ -848,8 +884,15 @@ export function scoreBuild(body: BodyShape, supplyDist: number, arrivalTtl: numb
   };
 }
 
-export function runBuilding(supplyNode: WorldNode, site: ConstructionSite, creep: Creep): OpRunResult {
+export function runBuilding(supplyNode: WorldNode, site: ConstructionSite,
+  at: string,
+  creep: Creep): Report<"progress"> {
   const c0 = nowCpu();
+  const done = (): Report<"progress"> => ({
+    gave: [amount("progress", at, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let output = 0;
   let deliveredTtl: number | undefined;
 
@@ -867,15 +910,15 @@ export function runBuilding(supplyNode: WorldNode, site: ConstructionSite, creep
         creep.memory.d = true;
       } else {
         moveToward(creep, supplyNode, 2);
-        return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+        return done();
       }
     }
     const found = takeEnergyAt(creep, supplyNode, 25);
     if (!found) moveToward(creep, supplyNode, 2);
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
-  if (range(creep.pos.x, creep.pos.y, site.pos.x, site.pos.y) > 3) {
+  if (creep.room.name !== site.pos.roomName || range(creep.pos.x, creep.pos.y, site.pos.x, site.pos.y) > 3) {
     creep.moveTo(site, { reusePath: 8 });
   } else {
     if (!creep.memory.arrived) {
@@ -888,7 +931,7 @@ export function runBuilding(supplyNode: WorldNode, site: ConstructionSite, creep
       output = burned;
     }
   }
-  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  return done();
 }
 
 // =========================================================================
@@ -927,8 +970,13 @@ export function scoreRepair(body: BodyShape, supplyDist: number, arrivalTtl: num
   };
 }
 
-export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: Creep): OpRunResult {
+export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: Creep): Report<"upkeep"> {
   const c0 = nowCpu();
+  const done = (): Report<"upkeep"> => ({
+    gave: [amount("upkeep", supplyNode.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let output = 0;
   let deliveredTtl: number | undefined;
 
@@ -941,12 +989,12 @@ export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: C
       if (creep.store[RESOURCE_ENERGY] > 0) creep.memory.d = true;
       else moveToward(creep, supplyNode, 2);
     }
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   if (range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) > 3) {
     creep.moveTo(target, { reusePath: 8 });
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
   if (!creep.memory.arrived) {
     creep.memory.arrived = true;
@@ -956,7 +1004,7 @@ export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: C
   if (creep.repair(target) === OK) {
     output = Math.min(energyBefore, creep.getActiveBodyparts(WORK));
   }
-  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  return done();
 }
 
 // =========================================================================
@@ -979,8 +1027,9 @@ export function scoreLink(flowEt: number, linkRange: number): OpScore {
   };
 }
 
-export function runLink(fromNode: WorldNode, toNode: WorldNode): OpRunResult {
+export function runLink(fromNode: WorldNode, toNode: WorldNode): Report<"energy"> {
   const c0 = nowCpu();
+  const done = (): Report<"energy"> => ({ gave: [amount("energy", toNode.id, output)], cpu: nowCpu() - c0 });
   let output = 0;
   const from = fromNode.link;
   const to = toNode.link;
@@ -1000,7 +1049,7 @@ export function runLink(fromNode: WorldNode, toNode: WorldNode): OpRunResult {
       }
     }
   }
-  return { output, cp: 0, cpu: nowCpu() - c0 };
+  return done();
 }
 
 // =========================================================================
@@ -1039,14 +1088,19 @@ export function scoreReserve(body: OpsBodyShape, walkDist: number, numSources: n
   };
 }
 
-export function runReserve(controllerNode: WorldNode, creep: Creep): OpRunResult {
+export function runReserve(controllerNode: WorldNode, creep: Creep): Report<"claim"> {
   const c0 = nowCpu();
+  const done = (): Report<"claim"> => ({
+    gave: [amount("claim", controllerNode.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let output = 0;
   let deliveredTtl: number | undefined;
   const ctrl = controllerNode.controller;
   if (!ctrl || creep.room.name !== controllerNode.room || nodeRange(creep, controllerNode) > 1) {
     moveToward(creep, controllerNode, 1);
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
   if (!creep.memory.arrived) {
     creep.memory.arrived = true;
@@ -1055,7 +1109,7 @@ export function runReserve(controllerNode: WorldNode, creep: Creep): OpRunResult
   if (creep.reserveController(ctrl) === OK) {
     output = creep.getActiveBodyparts(CLAIM);
   }
-  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+  return done();
 }
 
 // =========================================================================
@@ -1065,13 +1119,18 @@ export function runReserve(controllerNode: WorldNode, creep: Creep): OpRunResult
 //      (so link:spawn->ctrl replaces the bridge hauler!).
 //   3. Drains spawn.link into storage/container by default so incoming links never block.
 // =========================================================================
-export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined, creep: Creep): OpRunResult {
+export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined, creep: Creep): Report<"energy"> {
   const c0 = nowCpu();
+  const done = (): Report<"energy"> => ({
+    gave: [amount("energy", hubNode.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let output = 0;
   let deliveredTtl: number | undefined;
   if (creep.room.name !== hubNode.room) {
     moveToward(creep, hubNode, 2);
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
   if (!creep.memory.arrived && nodeRange(creep, hubNode) <= 2) {
     creep.memory.arrived = true;
@@ -1108,7 +1167,7 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
     } else if (!takeEnergyAt(creep, hubNode, 1)) {
       moveToward(creep, hubNode, 1);
     }
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   const ctrlLinkNeeds = Boolean(
@@ -1121,7 +1180,7 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
   const reserved = hubNode.filler ? refillNeed(hubNode) : 0;
   if (ctrlLinkNeeds && link && store && store.store[RESOURCE_ENERGY] > reserved) {
     if (link.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
-      return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+      return done();
     }
     if (carried > 0) {
       if (range(creep.pos.x, creep.pos.y, link.pos.x, link.pos.y) > 1) creep.moveTo(link, { reusePath: 4 });
@@ -1132,7 +1191,7 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
       if (range(creep.pos.x, creep.pos.y, store.pos.x, store.pos.y) > 1) creep.moveTo(store, { reusePath: 4 });
       else creep.withdraw(store, RESOURCE_ENERGY);
     }
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   // 3. Default drain mode: keep hub link empty into storage/container so incoming links never block.
@@ -1146,7 +1205,7 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
       if (range(creep.pos.x, creep.pos.y, link.pos.x, link.pos.y) > 1) creep.moveTo(link, { reusePath: 4 });
       else creep.withdraw(link, RESOURCE_ENERGY);
     }
-    return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
+    return done();
   }
 
   return runHauling(hubNode, hubNode, creep);
@@ -1240,11 +1299,15 @@ function fillerSupply(hub: WorldNode, creep: Creep) {
   return { pile, store, at };
 }
 
-export function runFilling(hub: WorldNode, sacs: Sac[], blocked: Set<number>, creep: Creep): OpRunResult {
+export function runFilling(hub: WorldNode, sacs: Sac[], blocked: Set<number>, creep: Creep): Report<"energy"> {
   const c0 = nowCpu();
+  const done = (): Report<"energy"> => ({
+    gave: [amount("energy", hub.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let output = 0;
   let deliveredTtl: number | undefined;
-  const done = (): OpRunResult => ({ output, cp: 0, cpu: nowCpu() - c0, deliveredTtl });
   if (creep.room.name !== hub.room) {
     moveToward(creep, hub, 2);
     return done();
@@ -1305,8 +1368,13 @@ export function runFilling(hub: WorldNode, sacs: Sac[], blocked: Set<number>, cr
 // the core link from the bank while the controller link is low, and otherwise
 // empties the core link into the bank.
 // =========================================================================
-export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, creep: Creep): OpRunResult {
+export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, creep: Creep): Report<"energy"> {
   const c0 = nowCpu();
+  const done = (): Report<"energy"> => ({
+    gave: [amount("energy", hubNode.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   let output = 0;
   let deliveredTtl: number | undefined;
   if (!creep.memory.arrived) {
@@ -1336,48 +1404,5 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
     else if (linkHas) from = link;
     if (from) creep.withdraw(from, RESOURCE_ENERGY);
   }
-  return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
-}
-
-// =========================================================================
-// Reconcile — compares every op's recorded prediction against actuals!
-// =========================================================================
-export function reconcileOp(op: OpInstance, actual: OpActual, elapsed: number): OpVariance {
-  const avgBodies = op.kind === "link" ? 1 : elapsed > 0 ? actual.bodyTicks / elapsed : 0;
-  // Scale expected rate to actual live bodies so staffing ramp & output accuracy separate cleanly.
-  const predictedRate =
-    op.kind === "link"
-      ? op.prediction.outputEt
-      : op.kind === "reserve"
-        ? (op.body.claim ?? 1) * avgBodies
-        : op.kind === "upgrade"
-          ? actual.cp > 0 || avgBodies > 0
-            ? op.prediction.perBodyOutputEt * avgBodies
-            : op.prediction.outputEt
-          : op.prediction.perBodyOutputEt * avgBodies;
-  const actualRate = elapsed > 0 ? (op.kind === "upgrade" ? actual.cp : actual.output) / elapsed : 0;
-  const ratio = predictedRate > 0 ? actualRate / predictedRate : 0;
-  const predictedCpu = op.prediction.cpuPerTick * avgBodies;
-  const actualCpu = elapsed > 0 ? actual.cpu / elapsed : 0;
-
-  const bodyTicks = actual.bodyTicks;
-  const idlePct =
-    op.kind !== "link" && bodyTicks > 0
-      ? (((actual.idleTicks ?? 0) + (actual.waitTicks ?? 0) + (actual.jamTicks ?? 0)) / bodyTicks) * 100
-      : undefined;
-  return {
-    id: op.id,
-    kind: op.kind,
-    predictedRate,
-    actualRate,
-    ratio,
-    predictedCpu,
-    actualCpu,
-    bodyTicksAvg: avgBodies,
-    avgDeliveredTtl: actual.deliveries > 0 ? actual.deliveredTtlSum / actual.deliveries : undefined,
-    predictedTtl: op.prediction.arrivalTtl,
-    idlePct,
-    waitTicks: actual.waitTicks,
-    jamTicks: actual.jamTicks
-  };
+  return done();
 }

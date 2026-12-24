@@ -577,7 +577,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (c.room.name === room.name || c.memory.opRoom === room.name) creeps.push(c);
   }
 
+  // Home sites first, then those in the remote rooms we mine.
   const openSites = room.find(FIND_MY_CONSTRUCTION_SITES);
+  const remoteRooms = new Set(sourceNodes.map(s => s.room).filter(r => r !== room.name));
+  for (const name of Array.from(remoteRooms)) {
+    openSites.push(...(Game.rooms[name]?.find(FIND_MY_CONSTRUCTION_SITES) ?? []));
+  }
   const sitesById: Record<string, ConstructionSite> = {};
   for (const site of openSites) sitesById[site.id] = site;
 

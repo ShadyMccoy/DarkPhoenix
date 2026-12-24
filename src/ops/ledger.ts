@@ -1,0 +1,169 @@
+import type { Op, OpKind } from "./contract";
+import type { Good, Report } from "./flow";
+import { typeOf } from "./kinds";
+import { opsBodyCost, opsPartCount } from "./ops";
+
+/** Planned columns integrate the score in force on each tick, so a replan never
+ * rewrites what was already promised, and a dropped or unstaffed op stays on the books. */
+export interface LedgerRow {
+  kind: OpKind;
+  /** Sums keyed "good@place"; the first promised key is the headline. */
+  promised: Record<string, number>;
+  gave: Record<string, number>;
+  plannedEnergy: number;
+  plannedCpu: number;
+  wantedBodyTicks: number;
+  bodyTicks: number;
+  cpu: number;
+  spentEnergy: number;
+  spentParts: number;
+  idleTicks: number;
+  waitTicks: number;
+  jamTicks: number;
+  deliveries: number;
+  deliveredTtlSum: number;
+}
+
+export interface RoomLedger {
+  start: number;
+  ticks: number;
+  progress0: number;
+  rcl0: number;
+  plannedCp: number;
+  rows: Record<string, LedgerRow>;
+}
+
+export interface Variance {
+  id: string;
+  kind: OpKind;
+  good: Good;
+  at: string;
+  planned: number;
+  actual: number;
+  ratio: number;
+  /** Everything else the op promised or gave: a second product, or energy that landed elsewhere. */
+  also: { good: Good; at: string; planned: number; actual: number }[];
+  wantedBodies: number;
+  bodies: number;
+  plannedEnergy: number;
+  spentEnergy: number;
+  plannedCpu: number;
+  cpu: number;
+  idlePct: number;
+  waitTicks: number;
+  jamTicks: number;
+  deliveredTtl?: number;
+}
+
+export function openLedger(tick: number, rcl: number, progress: number): RoomLedger {
+  return { start: tick, ticks: 0, progress0: progress, rcl0: rcl, plannedCp: 0, rows: {} };
+}
+
+function row(ledger: RoomLedger, id: string, kind: OpKind): LedgerRow {
+  return (
+    ledger.rows[id] ??
+    (ledger.rows[id] = {
+      kind,
+      promised: {},
+      gave: {},
+      plannedEnergy: 0,
+      plannedCpu: 0,
+      wantedBodyTicks: 0,
+      bodyTicks: 0,
+      cpu: 0,
+      spentEnergy: 0,
+      spentParts: 0,
+      idleTicks: 0,
+      waitTicks: 0,
+      jamTicks: 0,
+      deliveries: 0,
+      deliveredTtlSum: 0
+    })
+  );
+}
+
+const key = (good: Good, at: string): string => `${good}@${at}`;
+
+function add(into: Record<string, number>, k: string, n: number): void {
+  into[k] = (into[k] ?? 0) + n;
+}
+
+export function bookPlan(ledger: RoomLedger, ops: Op[], plannedCp: number): void {
+  ledger.ticks += 1;
+  ledger.plannedCp += plannedCp;
+  for (const op of ops) {
+    const r = row(ledger, op.id, op.kind);
+    for (const f of op.score.gives) add(r.promised, key(f.good, f.at), f.rate);
+    r.plannedEnergy += op.score.energyEt;
+    r.plannedCpu += op.score.cpuPerBody * op.target;
+    if (typeOf(op.kind).actor === "creep") r.wantedBodyTicks += op.target;
+  }
+}
+
+export function bookRun(ledger: RoomLedger, op: Op, res: Report): void {
+  const r = row(ledger, op.id, op.kind);
+  for (const a of res.gave) if (a.amount > 0) add(r.gave, key(a.good, a.at), a.amount);
+  r.cpu += res.cpu;
+  r.bodyTicks += typeOf(op.kind).actor === "creep" ? 1 : 0;
+  if (res.idle) r.idleTicks += 1;
+  if (res.wait) r.waitTicks += 1;
+  if (res.jam) r.jamTicks += 1;
+  if (res.deliveredTtl !== undefined) {
+    r.deliveries += 1;
+    r.deliveredTtlSum += res.deliveredTtl;
+  }
+}
+
+export function bookSpawn(ledger: RoomLedger, op: Op): void {
+  const r = row(ledger, op.id, op.kind);
+  r.spentEnergy += opsBodyCost(op.body);
+  r.spentParts += opsPartCount(op.body);
+}
+
+export function reconcile(ledger: RoomLedger): Variance[] {
+  const t = Math.max(1, ledger.ticks);
+  return Object.entries(ledger.rows).map(([id, r]) => {
+    const keys = [...new Set([...Object.keys(r.promised), ...Object.keys(r.gave)])];
+    const lines = keys.map(k => {
+      const [good, at] = k.split("@") as [Good, string];
+      return { good, at, planned: (r.promised[k] ?? 0) / t, actual: (r.gave[k] ?? 0) / t };
+    });
+    const [head, ...also] = lines;
+    const { planned, actual } = head;
+    return {
+      id,
+      kind: r.kind,
+      good: head.good,
+      at: head.at,
+      also,
+      planned,
+      actual,
+      ratio: planned > 0 ? actual / planned : 0,
+      wantedBodies: r.wantedBodyTicks / t,
+      bodies: r.bodyTicks / t,
+      plannedEnergy: r.plannedEnergy / t,
+      spentEnergy: r.spentEnergy / t,
+      plannedCpu: r.plannedCpu / t,
+      cpu: r.cpu / t,
+      idlePct: r.bodyTicks > 0 ? ((r.idleTicks + r.waitTicks + r.jamTicks) / r.bodyTicks) * 100 : 0,
+      waitTicks: r.waitTicks,
+      jamTicks: r.jamTicks,
+      deliveredTtl: r.deliveries > 0 ? r.deliveredTtlSum / r.deliveries : undefined
+    };
+  });
+}
+
+export function describeVariance(v: Variance): string {
+  const tags = [
+    v.jamTicks > 0 ? `jam=${v.jamTicks}` : "",
+    v.waitTicks > 0 ? `wait=${v.waitTicks}` : "",
+    v.jamTicks === 0 && v.waitTicks === 0 && v.idlePct >= 20 ? `idle=${v.idlePct.toFixed(0)}%` : ""
+  ].filter(Boolean);
+  return (
+    `${v.id} ${v.actual.toFixed(2)}/${v.planned.toFixed(2)} ${v.good} (${v.ratio.toFixed(2)}x) ` +
+    v.also.map(a => `+${a.actual.toFixed(2)}/${a.planned.toFixed(2)} ${a.good}@${a.at} `).join("") +
+    `staff ${v.bodies.toFixed(1)}/${v.wantedBodies.toFixed(1)} ` +
+    `body ${v.spentEnergy.toFixed(2)}/${v.plannedEnergy.toFixed(2)} e/t ` +
+    `cpu ${v.cpu.toFixed(2)}/${v.plannedCpu.toFixed(2)}${tags.length ? ` ${tags.join(" ")}` : ""}`
+  );
+}

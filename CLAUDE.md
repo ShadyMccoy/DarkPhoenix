@@ -1,21 +1,28 @@
-# DarkPhoenix — agent playbook (v2 line)
+# DarkPhoenix — agent playbook (ops line)
 
-This branch line is the **v2 rewrite** (owner decision 2026-08-18: "blow it
-up and start over"). **[docs/REBOOT.md](docs/REBOOT.md) is the constitution**
-— the why, the architecture bet, the milestone ladder. Read it before
-touching `src/`.
+This branch is the **ops bot only**. `src/ops` is the whole bot; everything
+older was removed in one cut. The pre-cut tree (v1, the v2 spine, the grid,
+the lab, the fiscal archive, every spec) is commit `b137c63`: look there with
+`git show b137c63:<path>`, never re-add it to this branch.
 
-The v1 bot lives on `master` and still runs the live shard1 colony
-(RCL8 / GCL 32). `docs/` (ONTOLOGY, PIPELINE, the specs, spec 14's session
-records) is v1's archive: the reference library for decisions, **not law**.
-When v2 needs a formula v1 hardened, port it from
-`git show master:src/economy/primitives.ts` and pin it with a test named
-for its lesson; the docblock's story lands in REBOOT.md's ledger, never
-in src (owner 2026-08-24, queue ruling A6: no-comments style — code
-clear enough to need none; a lesson lives once). Never re-derive from
-memory what v1 already paid to verify.
+REBOOT.md (at `b137c63:docs/REBOOT.md`) is the constitution — the why, the
+architecture bet, the milestone ladder. OPS_VISION.md (at `b137c63:docs/OPS_VISION.md`)
+is the ops design. When a formula a past version hardened is needed, port it
+from `b137c63` (or v1's `src/economy/primitives.ts`, on branch
+`claude/income-statement-budget-feedback-pt0iil`) and pin it with a test
+named for its lesson; the lesson's story lands in REBOOT.md's ledger, never in
+src (owner 2026-08-24, queue ruling A6: no-comments style — code clear enough
+to need none; a lesson lives once). Never re-derive from memory what a past
+version already paid to verify.
 
-## The law (v2 — structural, not checklist)
+`master` is this ops line. v1 is not on it. Nothing from here deploys.
+
+## The law (structural, not checklist)
+
+The text below was written for the removed v2 spine (`src/world.ts`,
+`src/corps/`, `src/plan.ts`). Its intent carries over to the ops line: the
+one `Game.*` reader is `src/ops/nodes.ts`, and the ops loop in
+`src/ops/main.ts` is the only place decisions and verbs meet.
 
 1. **One snapshot.** `src/world.ts` is the only module that reads `Game.*`
    or raw `Memory`. Planner and executors read only the `World` value. A
@@ -54,6 +61,28 @@ over consumption; the tender heartbeat is an axiom; the sink ladder moves
 only as a list; measured-not-vibes (±20-30% single-draw variance is real —
 multi-draw any tempo claim); value-per-intent is the north star.
 
+## The op contract (owner 2026-12-24)
+
+`src/ops` is the active bot. A job type exists only if it provides **score,
+run and measure** (`src/ops/contract.ts`, bound in `src/ops/kinds.ts`). Ops
+are built only by `makeOp`, so none exists without its score; one generic
+loop runs them and one ledger (`src/ops/ledger.ts`) compares planned with
+actual. Add a kind by filling the table, never by a new path in the loop.
+The types come first, even when that breaks current behavior. Placement
+belongs to the build op (owner 2026-12-24): a strategy in `src/ops/sites.ts`
+offers a tile only with its `cost` and claimed `gainEt`, the shortest payback
+wins, and the op places and builds it. Remote-room paving stays.
+
+A score promises `Flow`s (good, place, rate) and a run reports `Amount`s of the
+same goods (`src/ops/flow.ts`, `Yields` in the contract); a downstream op takes
+the upstream `Flow` as its `supply`, and every creep op takes its `Crew` from a
+spawn op (`makeCrewedOp`). `npm run record` keeps promised against
+given per commit in `records/`; `node scripts/record.js --diff a b` compares.
+
+The bot does not tune itself from variance (owner 2026-12-24, for now). The
+data is harvested for an agent to reason against, prototype a change, and race
+it against the champion; a winner becomes the new live bot.
+
 ## Workflow
 
 - **ALWAYS `npm run build` before any mockup/integration run** — they
@@ -62,23 +91,19 @@ multi-draw any tempo claim); value-per-intent is the north star.
   `npm run probe:mockup` (30s). If bots produce zero console output and
   cells time out, the driver's `runtime.bundle.js` is missing — a broken
   ENVIRONMENT, not a broken bot (the script's header documents it).
+- **`@screeps/engine` is pinned to 4.3.4** (package.json `overrides`): on
+  4.4.3 nothing spawns in the mockup. Install with `npm ci` so the committed
+  lockfile holds every version.
 - Gate: `npm run test-unit` + `npm run test-integration` (harness
   self-tests + the v2 milestone tests).
 - **Milestones are owner-gated** (REBOOT.md working agreement): acceptance
   criteria are agreed with the owner BEFORE code is written toward them.
   Rulings recorded in REBOOT.md are the record; don't act on inferred ones.
-- **Where we are: Tier 1 plus the port-anatomy arc landed 2026-08-24**
-  (Addenda 4–6: the haul-fed port is the link corp's own machine —
-  throat, buffer, hub service; overflow haulers carry what the ration
-  can't; the plan states its ROSTER (`staff`); bodies prorate for
-  their posting walk). Next is the owner's ruling session over
-  REBOOT.md **"The backlog and the ruling queue"** — one consolidated,
-  triaged list — then Tier 2 (the cutover), whose prerequisites are
-  that section's part C. `npm run lab` + `npm run lab:serve` shows the
-  economy on screen.
+- **Where we are:** the ops bot is the only bot on this branch. The v2
+  spine and its port-anatomy arc (REBOOT.md Addenda 4–6) are in `b137c63`
+  only. Next is the owner's ruling session over REBOOT.md **"The backlog
+  and the ruling queue"**.
 - Write the failing test first; acceptance criteria live in tests only.
 - `test/mocha.opts` has `--bail`: a red run shows only the FIRST failure.
-- **The live rule: never run `push-main`/`deploy` from the v2 line** until
-  REBOOT.md's M7 is called by the owner. Live-servicing scripts
-  (`capture:*`, `fiscal:*`, `sweep:arm`, `rescue-console`) talk to the
-  LIVE v1 bot and remain safe to run.
+- **The live rule: never run `push-*` from this branch** until REBOOT.md's
+  M7 is called by the owner. `capture:rooms` reads the live map and is safe.

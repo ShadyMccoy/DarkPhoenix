@@ -1,4 +1,5 @@
-import type { OpActual, OpPlan } from "./types";
+import type { RoomLedger, Variance } from "./ledger";
+import type { OpPlan } from "./types";
 
 export interface ObservedNode {
   id: string;
@@ -15,6 +16,9 @@ export interface ObservedNode {
 
 declare global {
   interface CreepMemory {
+    job?: string;
+    /** Hysteresis bit: true = delivering. */
+    d?: boolean;
     opRoom?: string;
     spawnedAt?: number;
     arrived?: boolean;
@@ -27,8 +31,9 @@ declare global {
 
   interface Memory {
     opsPlans?: Record<string, OpPlan>;
-    opsActuals?: Record<string, Record<string, OpActual>>;
-    opsWindowStart?: number;
+    opsLedger?: Record<string, RoomLedger>;
+    /** Last closed window per room. */
+    opsVariance?: Record<string, Variance[]>;
     opsWorld?: Record<string, ObservedNode>;
   }
 }

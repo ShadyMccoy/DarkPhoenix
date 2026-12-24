@@ -3,15 +3,14 @@
   "version": "3.0.0",
   "description": "",
   "main": "index.js",
-  "//": "If you add or change the names of destinations in screeps.json, make sure you update these scripts to reflect the changes",
+  "//": "Only scripts whose targets exist on the ops-only line. Old v1/grid/lab/fiscal tooling lives in git history (commit b137c63).",
   "scripts": {
     "lint": "eslint \"src/**/*.ts\"",
     "build": "webpack",
     "build:fast": "esbuild src/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/main.js",
-    "build:ops": "npx esbuild src/ops/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/ops-main.js",
+    "build:ops": "tsc --noEmit && esbuild src/ops/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/ops-main.js",
     "typecheck": "tsc --noEmit",
-    "lab": "tsc -p lab --noEmit && webpack --config lab/webpack.config.js && node -e \"console.log('lab built: run npm run lab:serve')\"",
-    "lab:serve": "node scripts/lab-serve.js",
+    "record": "npm run build:ops && node scripts/record.js",
     "push-main": "rollup -c --environment DEST:main",
     "push-pserver": "rollup -c --environment DEST:pserver",
     "push-season": "rollup -c --environment DEST:season",
@@ -29,13 +28,7 @@
     "watch-pserver": "rollup -cw --environment DEST:pserver",
     "watch-season": "rollup -cw --environment DEST:season",
     "watch-sim": "rollup -cw --environment DEST:sim",
-    "capture:rooms": "ts-node -P tsconfig.test.json scripts/capture-rooms.ts",
-    "capture:incident": "ts-node -P tsconfig.test.json scripts/capture-incident.ts",
-    "capture:telemetry": "ts-node -P tsconfig.test.json scripts/capture-telemetry.ts",
-    "deploy": "ts-node -P tsconfig.test.json scripts/deploy-code.ts",
-    "fiscal:close": "ts-node -P tsconfig.test.json scripts/fiscal-close.ts",
-    "fiscal:archive": "ts-node -P tsconfig.test.json scripts/fiscal-archive.ts",
-    "sweep:arm": "ts-node -P tsconfig.test.json scripts/arm-sweep.ts"
+    "capture:rooms": "ts-node -P tsconfig.test.json scripts/capture-rooms.ts"
   },
   "repository": {
     "type": "git",
@@ -89,5 +82,8 @@
   },
   "dependencies": {
     "source-map": "~0.6.1"
+  },
+  "overrides": {
+    "@screeps/engine": "4.3.4"
   }
 }
