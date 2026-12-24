@@ -11,7 +11,7 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
-import { SOURCE_RATE, SPAWN_RATE, haulRate } from "../primitives";
+import { PART_COST, SOURCE_RATE, SPAWN_RATE, haulRate } from "../primitives";
 import { BodyShape, builderBody, carryingMinerBody, fillerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
@@ -159,6 +159,19 @@ function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
     );
   }
   return carried;
+}
+
+/** Something alive brings energy to the spawn: a workman, or a haul or link into it.
+ * A miner alone does not — what it mines sits at the source. */
+export function feedsSpawn(graph: NodeGraph, ops: Op[]): boolean {
+  const working = graph.creeps.some(
+    c =>
+      !c.spawning &&
+      c.room.name === graph.roomName &&
+      (c.memory.job ?? "").startsWith("work:") &&
+      c.getActiveBodyparts(WORK) > 0
+  );
+  return working || hasLiveHaul(graph, ops);
 }
 
 function hasLiveHaul(graph: NodeGraph, ops: Op[]): boolean {
@@ -329,16 +342,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     };
   }
 
-  // Check if any non-spawning energy-PRODUCING creep is alive (never count parked
-  // upgraders or builders as energy inflow!).
-  const hasLiveInflow = graph.creeps.some(c => {
-    if (c.spawning || c.room.name !== graph.roomName) return false;
-    const job = c.memory.job ?? "";
-    if (job.startsWith("mine:") || job.startsWith("work:")) return c.getActiveBodyparts(WORK) > 0;
-    return false;
-  });
-  const refilled = hasLiveInflow && hasLiveHaul(graph, prior?.ops ?? []);
-  const budget = refilled
+  const hasLiveInflow = feedsSpawn(graph, prior?.ops ?? []);
+  const mined = graph.creeps.some(
+    c => !c.spawning && (c.memory.job ?? "").startsWith("mine:") && c.getActiveBodyparts(WORK) > 0
+  );
+  const budget =
+    mined && hasLiveHaul(graph, prior?.ops ?? [])
     ? graph.energyCapacityAvailable
     : hasLiveInflow
     ? Math.min(graph.energyCapacityAvailable, Math.max(graph.energyAvailable, SPAWN_ENERGY_CAPACITY))
@@ -347,7 +356,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // Survival heartbeat: if nobody is alive to bring energy, emit one affordable
   // recovery work op right now so the spawn can never lock itself out.
   if (!hasLiveInflow) {
-    const recoveryBody = workmanBody(graph.energyAvailable);
+    const recoveryBody = workmanBody(Math.max(graph.energyAvailable, PART_COST.work + PART_COST.carry + PART_COST.move));
     if (recoveryBody) {
       // Pick closest source by real BFS walk cost.
       const nearest = [...graph.sourceNodes].sort(

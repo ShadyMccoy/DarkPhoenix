@@ -15,7 +15,7 @@ import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { opsBodyCost, runCreepSpawning } from "./ops";
-import { assignCreeps, describeOpPlan, nextSpawnOrder, planRoom } from "./planner";
+import { assignCreeps, describeOpPlan, feedsSpawn, nextSpawnOrder, planRoom } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Op, OpPlan, WorldNode } from "./types";
 
@@ -76,11 +76,7 @@ export const loop = (): void => {
         );
       }
       const cached = plans[roomName];
-      const hasLiveInflow = graph.creeps.some(c => {
-        if (c.spawning) return false;
-        const job = c.memory.job ?? "";
-        return (job.startsWith("mine:") || job.startsWith("work:")) && c.getActiveBodyparts(WORK) > 0;
-      });
+      const hasLiveInflow = feedsSpawn(graph, cached?.ops ?? []);
       // Replan immediately on cadence, survival flip, or when open sites change.
       const cachedHasSite = cached ? cached.ops.some(o => o.kind === "build") : false;
       const worldHasSite = graph.openSites.length > 0;
