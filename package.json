@@ -77,5 +77,8 @@
   },
   "dependencies": {
     "source-map": "~0.6.1"
+  },
+  "overrides": {
+    "@screeps/engine": "4.3.4"
   }
 }

@@ -90,6 +90,8 @@ it against the champion; a winner becomes the new live bot.
   `npm run probe:mockup` (30s). If bots produce zero console output and
   cells time out, the driver's `runtime.bundle.js` is missing — a broken
   ENVIRONMENT, not a broken bot (the script's header documents it).
+- **`@screeps/engine` is pinned to 4.3.4** (package.json `overrides`): on
+  4.4.3 nothing spawns in the mockup, and no lockfile is committed.
 - Gate: `npm run test-unit` + `npm run test-integration` (harness
   self-tests + the v2 milestone tests).
 - **Milestones are owner-gated** (REBOOT.md working agreement): acceptance
