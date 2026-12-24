@@ -71,7 +71,7 @@ export const loop = (): void => {
           (room.lookForAt(LOOK_STRUCTURES, spot.x, spot.y).some(st => blocks(st.structureType)) ||
             room.lookForAt(LOOK_CONSTRUCTION_SITES, spot.x, spot.y).some(cs => blocks(cs.structureType)));
         if (spot && !blocked) graph.spawnNode.bank = { x: spot.x, y: spot.y, room: roomName };
-        graph.spawnNode.filler = graph.creeps.some(
+        graph.spawnNode.filler = graph.rooms[graph.roomName].creeps.some(
           c => !c.spawning && (c.memory.job?.startsWith("fill:") ?? false) && c.getActiveBodyparts(CARRY) > 0
         );
       }
@@ -106,14 +106,14 @@ export const loop = (): void => {
       }
 
       const ledgers = Memory.opsLedger ?? (Memory.opsLedger = {});
-      const ledger = ledgers[roomName] ?? (ledgers[roomName] = openLedger(Game.time, graph.rcl, graph.rclProgress));
+      const ledger = ledgers[roomName] ?? (ledgers[roomName] = openLedger(Game.time, graph.rooms[graph.roomName].rcl, graph.rooms[graph.roomName].rclProgress));
       bookPlan(ledger, plan.ops, plan.expectedCpEt);
       const ctx: RunContext = { graph, sacs: placement?.sacs ?? [] };
 
       if (graph.spawnNode) graph.spawnNode.short = spawnShortfall(graph, plan);
       for (const op of plan.ops) prepareOp(op, ctx);
 
-      for (const c of graph.creeps) {
+      for (const c of graph.rooms[graph.roomName].creeps) {
         if (c.spawning || !c.memory.job) continue;
         const op = opsById.get(c.memory.job);
         if (!op) continue;
@@ -180,7 +180,7 @@ export const loop = (): void => {
           if (!runCreepSpawning(spawn, hire, Game.time, post).spawned) break;
           bookSpawn(ledger, hire);
           hired.set(order.id, (hired.get(order.id) ?? 0) + 1);
-          graph.energyAvailable -= opsBodyCost(order.body);
+          graph.rooms[graph.roomName].energyAvailable -= opsBodyCost(order.body);
           idle.splice(idle.indexOf(spawn), 1);
         }
       }
@@ -188,13 +188,13 @@ export const loop = (): void => {
       if (ledger.ticks >= RECONCILE_WINDOW) {
         const variances = reconcile(ledger);
         (Memory.opsVariance ?? (Memory.opsVariance = {}))[roomName] = variances;
-        const gained = graph.rcl === ledger.rcl0 ? (graph.rclProgress - ledger.progress0) / ledger.ticks : undefined;
+        const gained = graph.rooms[graph.roomName].rcl === ledger.rcl0 ? (graph.rooms[graph.roomName].rclProgress - ledger.progress0) / ledger.ticks : undefined;
         console.log(
-          `[RECON] t${Game.time} ${roomName} RCL${graph.rcl} ${graph.rclProgress}/${graph.rclProgressTotal} ` +
+          `[RECON] t${Game.time} ${roomName} RCL${graph.rooms[graph.roomName].rcl} ${graph.rooms[graph.roomName].rclProgress}/${graph.rooms[graph.roomName].rclProgressTotal} ` +
             `cp ${gained === undefined ? "?" : gained.toFixed(2)}/${(ledger.plannedCp / ledger.ticks).toFixed(2)} | ` +
             variances.map(describeVariance).join(" | ")
         );
-        ledgers[roomName] = openLedger(Game.time, graph.rcl, graph.rclProgress);
+        ledgers[roomName] = openLedger(Game.time, graph.rooms[graph.roomName].rcl, graph.rooms[graph.roomName].rclProgress);
       }
     }
 
