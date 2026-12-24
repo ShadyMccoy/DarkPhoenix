@@ -28,14 +28,12 @@ const creep = (job: string, body: Body, energy = 0): any => ({
 function ask(ops: any[], creeps: any[], energy: number, capacity: number): SpawnPick {
   const graph: any = {
     roomName: "W0N0",
-    creeps,
+    rooms: { W0N0: { creeps, energyAvailable: energy, energyCapacityAvailable: capacity } },
     relayNodes: [],
     sourceNodes: [],
     nodes: { src: { kind: "source", room: "W0N0" } },
     spawnNode: { id: "spawn" },
-    controllerNode: { id: "ctrl" },
-    energyAvailable: energy,
-    energyCapacityAvailable: capacity
+    controllerNode: { id: "ctrl" }
   };
   return pickSpawn(graph, { ops } as any)!;
 }

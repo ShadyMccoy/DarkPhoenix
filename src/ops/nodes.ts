@@ -141,7 +141,7 @@ function near<T extends { pos: RoomPosition }>(items: T[], x: number, y: number,
 const roomXYCache = new Map<string, { rx: number; ry: number }>();
 const roadPathCache = new Map<string, number[]>();
 
-function roomNameToXY(name: string): { rx: number; ry: number } {
+export function roomNameToXY(name: string): { rx: number; ry: number } {
   const cached = roomXYCache.get(name);
   if (cached) return cached;
   const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
@@ -635,18 +635,25 @@ export function buildNodeGraph(room: Room): NodeGraph {
   return {
     tick: Game.time,
     roomName: room.name,
-    rcl: controller?.level ?? 0,
-    rclProgress: controller?.progress ?? 0,
-    rclProgressTotal: controller?.progressTotal ?? 0,
-    energyAvailable: room.energyAvailable,
-    energyCapacityAvailable: room.energyCapacityAvailable,
+    ownedRooms: Object.values(Game.rooms)
+      .filter(r => r.controller?.my)
+      .map(r => r.name),
+    rooms: {
+      [room.name]: {
+        rcl: controller?.level ?? 0,
+        rclProgress: controller?.progress ?? 0,
+        rclProgressTotal: controller?.progressTotal ?? 0,
+        energyAvailable: room.energyAvailable,
+        energyCapacityAvailable: room.energyCapacityAvailable,
+        creeps
+      }
+    },
     nodes,
     spawnNode,
     controllerNode,
     controllerNodes,
     sourceNodes,
     relayNodes,
-    creeps,
     openSites,
     sitesById,
     extensionCount,

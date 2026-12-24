@@ -64,18 +64,18 @@ function haulCost(ops: Op[], match: (leg: { from: string; to: string }) => boole
 }
 
 const extensions: Strategy = ({ graph, placement, ops }) => {
-  if (graph.extensionCount >= (CONTROLLER_STRUCTURES.extension[graph.rcl] ?? 0)) return [];
+  if (graph.extensionCount >= (CONTROLLER_STRUCTURES.extension[graph.rooms[graph.roomName].rcl] ?? 0)) return [];
   const spot = placement.extensions.find(s => !graph.occupiedPositions.has(tile(s)));
   if (!spot) return [];
   const income = ops.reduce(
     (sum, op) => (op.kind === "mine" || op.kind === "work" ? sum + rateOf(op.score, "energy") : sum),
     0
   );
-  const gainEt = (income * EXTENSION_ENERGY_CAPACITY[0]) / Math.max(300, graph.energyCapacityAvailable);
+  const gainEt = (income * EXTENSION_ENERGY_CAPACITY[0]) / Math.max(300, graph.rooms[graph.roomName].energyCapacityAvailable);
   return [{ ...spot, gainEt, why: "bigger bodies" }];
 };
 
-const storageCap = (graph: NodeGraph): number => CONTROLLER_STRUCTURES.storage[graph.rcl] ?? 0;
+const storageCap = (graph: NodeGraph): number => CONTROLLER_STRUCTURES.storage[graph.rooms[graph.roomName].rcl] ?? 0;
 
 const bankContainer: Strategy = ({ graph, placement }) => {
   const bank = placement.storage;
@@ -157,7 +157,7 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
 const links: Strategy = ({ graph, placement, ops }) => {
   const ctrl = graph.controllerNode;
   const spawn = graph.spawnNode;
-  if (!ctrl || !spawn || graph.linkCount >= (CONTROLLER_STRUCTURES.link[graph.rcl] ?? 0)) return [];
+  if (!ctrl || !spawn || graph.linkCount >= (CONTROLLER_STRUCTURES.link[graph.rooms[graph.roomName].rcl] ?? 0)) return [];
   const free = (s: { x: number; y: number }): boolean => !graph.occupiedPositions.has(tile(s));
   const offers: Offer[] = [];
   const ctrlSpot = placement.controllerLink;
