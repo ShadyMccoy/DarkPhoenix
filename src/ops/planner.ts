@@ -759,13 +759,18 @@ export function planRoom(graph: NodeGraph): OpPlan {
   // links by default and feed controllerLink on demand.
   const spawnLinkIncoming = ops.some(o => o.kind === "link" && o.inputs.toNodeId === spawnNode.id);
   if (spawnLinkIncoming || spawnCanFeedCtrlLink) {
-    const tBody = spawnCanFeedCtrlLink && budget >= 600
+    // A post next to spawn, core link and bank gets a teller: no MOVE, born onto
+    // the post, and small enough to buy from spawn regen alone. It fills only the
+    // spawn; extensions need their own filler.
+    const tBody = spawnNode.post
+      ? { work: 0, carry: 6, move: 0 }
+      : spawnCanFeedCtrlLink && budget >= 600
       ? { work: 0, carry: 8, move: 4 }
       : spawnCanFeedCtrlLink && budget >= 300
         ? { work: 0, carry: 4, move: 2 }
         : haulerBodyFor(SOURCE_RATE, 2, Math.min(budget, 400), false, false);
     if (tBody) {
-      const tSpawn = scoreSpawn(tBody, 1);
+      const tSpawn = scoreSpawn(tBody, spawnNode.post ? 0 : 1);
       const tScore = scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, SOURCE_RATE);
       ops.push({
         id: `haul:${spawnNode.id}->${spawnNode.id}`,
@@ -775,7 +780,8 @@ export function planRoom(graph: NodeGraph): OpPlan {
         body: tBody,
         target: 1,
         priority: 460,
-        replaceLead: (tSpawn.deliveryTicks ?? 0) + 10,
+        // The successor cannot leave the spawn until the post is free.
+        replaceLead: (tSpawn.deliveryTicks ?? 0) + (spawnNode.post ? 2 : 10),
         prediction: {
           outputEt: tScore.outputEt,
           cpEt: 0,
@@ -788,7 +794,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
       });
       spawnUsed += tScore.consumes.spawnPartsEt;
       totalBodyEnergyEt += tScore.consumes.energyEt;
-      chains.push(`tender: 1xH(${tBody.carry}C) spawn.link -> refills/storage`);
+      chains.push(`${spawnNode.post ? "teller" : "tender"}: 1xH(${tBody.carry}C) spawn.link <-> bank`);
     }
   }
 

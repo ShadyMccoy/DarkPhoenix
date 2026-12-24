@@ -95,7 +95,8 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
   const pileRotsAtController = node.kind === "controller" && Boolean(node.piles?.some(p => p.amount >= threshold));
-  if (!pileRotsAtController && node.kind !== "source" && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
+  // Where a teller post exists the core link is the teller's; walkers use the bank.
+  if (!pileRotsAtController && node.kind !== "source" && !node.post && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
     if (range(creep.pos.x, creep.pos.y, node.link.pos.x, node.link.pos.y) > 1) {
       creep.moveTo(node.link, { reusePath: 5 });
     } else {

@@ -164,6 +164,7 @@ export const loop = (): void => {
         graph.creeps.some(
           c =>
             !c.spawning &&
+            c.getActiveBodyparts(MOVE) > 0 &&
             c.memory.job !== undefined &&
             (c.memory.job.startsWith("haul:") || c.memory.job.startsWith("roadHaul:")) &&
             !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`)
