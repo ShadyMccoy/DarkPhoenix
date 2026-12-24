@@ -3,19 +3,24 @@
 The orchestrator's record. Prompts live in DECAY_PROMPTS.md. Score with
 `node scripts/decay-board.js run <out.json> <bot.js>` then `diff` (~2 min, deterministic).
 
-## Baseline (master b41187f)
+## Baseline (master 5072882, after the remote-source change)
 
-Productive 948,849. Pile decay 1,019,327. No bot errors on any of the 11 worlds.
+Productive 1,404,873. Pile decay 766,272. No bot errors.
 
-| world | productive | pile decay | unmined regen |
-|---|---|---|---|
-| grid-a | 127,804 | 357,181 | 28,438 |
-| grid-b | 112,668 | 416,294 | 77,532 |
-| grid-c | 182,283 | 191,401 | 152,966 |
-| rcl2–5 (8 worlds) | 60–73k each | 4–11k each | 2–6k |
+| world | productive | pile decay |
+|---|---|---|
+| grid-a | 311,592 | 237,902 |
+| grid-b | 299,957 | 299,973 |
+| grid-c | 274,830 | 173,487 |
+| rcl2–5 (8 worlds) | 59–70k each | 4.7–11k each |
 
-Gate: fast 52/52. Central 118 pass, 3 fail before any change
+Previous (b41187f): productive 948,849, decay 1,019,327. The gain is all 3×3.
+
+Gate: fast 52/52. Central 125 pass, 3 fail before any change
 (`ops spawn throughput` rows 8, 9, 10).
+
+Other sessions also push to master, and `test/backlog/README.md` holds their
+claims (B01–B04, Q01–Q05). Check it before opening a gym.
 
 ## Gyms (targeted micro-behaviours)
 
