@@ -18,8 +18,12 @@ Only C has the whole loop. A is what ships. No single bot has both the good
 planner and the loop. `CLAUDE.md` and `REBOOT.md` do not mention C.
 `src/` is about 9,000 lines against a budget of about 3,000.
 
-**This needs a decision before any fixing: which line is the bot.** The rest of
-this audit assumes C.
+**C is the active line.** All recent work is in `src/ops`, and it is on
+`master`. A and B have not changed since 2026-12-22. `CLAUDE.md` is out of date
+on this. The rest of this audit is about C.
+
+Recent fixes were mostly found with outside repro scripts and pile maps, not the
+in-game variance report. That report is the part to repair.
 
 ## 1. The loop is broken (measurement)
 
@@ -93,7 +97,7 @@ Found by reading; none reproduced in a run.
 
 ## 6. Suggested order
 
-1. Pick the line. Delete or archive the others.
+1. Retire lines A and B, and update `CLAUDE.md` to name `src/ops`.
 2. Make the ledger honest (1.1 to 1.5): freeze each op's score when it is
    issued, keep it until the window closes, report planned against staffed
    against delivered, and add cost.
