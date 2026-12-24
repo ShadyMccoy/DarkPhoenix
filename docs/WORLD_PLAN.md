@@ -1,0 +1,135 @@
+# World plan: one op graph across rooms
+
+Status: draft for owner review. No code changed yet.
+
+## Problem
+
+The ops loop plans and runs one room at a time. `planRoom(graph)` returns an
+`OpPlan` for `graph.roomName`, and `main.ts` loops over owned rooms, each with
+its own plan, ledger and cache.
+
+That is the wrong boundary. Three facts show it:
+
+1. **The data is already world-wide.** `buildNodeGraph` reads every visible
+   room into one `nodes` map with global IDs. `sourceNodes`, `controllerNodes`
+   and `relayNodes` are documented as world-wide. A remote source is already a
+   node the planner can see.
+2. **Some constraints are global.** CPU is one budget per account. GCL caps
+   how many rooms you may run. A per-room planner cannot see either one, so it
+   can spend CPU in room A that room B's ops would use better.
+3. **Remote work is second-class.** The planner splits "home" from "remote" in
+   about 30 places (`graph.roomName` filters). Remote mining, hauling and
+   building are the same kind of work as home work, but they are scored by a
+   different rule.
+
+## The idea
+
+One plan for the whole account. Rooms stop being loop boundaries; a room is a
+property of each op and each spawn node. One loop runs the ops.
+
+```
+worldPlan(world):                     // pure: world snapshot -> ops
+  for each owned spawn: its crew budget (energy, spawn time)
+  for each source/site/controller: which owned spawn crews it
+  score every candidate op by value per intent (north star) and per CPU
+  pick ops until the spawn budgets and the CPU cap are spent
+  return OpPlan (one plan, ops tagged with their room)
+
+loop():
+  cleanMemory()
+  world = snapshot()                  // the only Game/Memory reader
+  plan  = needsReplan(world, cached) ? worldPlan(world) : cached
+  assignCreeps(world, plan)
+  for op in executionOrder(plan):     // upstream first, along Flow edges
+    ledger.book(op, runOp(op, ctx))
+  spawnQueues(world, plan)            // one ordered queue per spawn
+  ledger.reconcileIfDue()
+```
+
+## What is global and what is per room
+
+| Thing | Scope | Why |
+| --- | --- | --- |
+| Node graph (sources, controllers, relays, sites) | World | Already world-wide in the data. |
+| CPU budget | World | One account-wide limit. |
+| GCL / number of rooms | World | Account-wide cap. |
+| Crew (creeps, their walks) | World, born per spawn | A creep is born in one spawn and walks from it. |
+| Spawn energy and spawn queue | Per spawn | Energy and spawn time belong to one spawn. |
+| RCL, controller progress | Per room | Owned by one room. |
+| Placement (storage spot, stockpile) | Per room | Geometry of one room; a placement input to the plan. |
+| Ledger | Per op, summed per room for display | Fidelity line stays op by op. |
+
+The current `NodeGraph` mixes these. Its node map is world-wide, but
+`roomName`, `rcl`, `energyAvailable`, `creeps` and `openSites` describe one
+room. The first code change splits those scalars out per room.
+
+## Decisions for the owner
+
+**D1. Which spawn crews a remote op?** Recommendation: the owned spawn with the
+cheapest walk to the op's station, using the walk metric the planner already
+has (`walkTo`). This keeps the cost model unchanged and makes a remote source
+belong to a home room by cost, not by name.
+
+**D2. How is CPU divided?** Recommendation: the plan takes ops in value-per-CPU
+order until a world cap is reached, where the cap is a fixed fraction of the
+account limit. Per-room CPU goes away as a concept. The cap is a number the
+owner sets.
+
+**D3. What happens to ops in rooms we cannot see?** Options:
+- (a) Skip them: no vision, no run, crew stays put. Simple, but a remote op
+  stalls every time its room drops out of view.
+- (b) Keep running on cached world data for up to N ticks. Better throughput,
+  more risk of acting on stale data.
+Recommendation: (a) first; measure how often remote rooms drop out before
+choosing (b).
+
+**D4. Does spawn stay its own phase?** Spawn is upstream of every creep op
+through its `crew` flow, so it can sit in `executionOrder` like any op. The
+queue's per-tick state (hires made, energy left) stays per spawn. Recommendation:
+spawn ops go into the order; the queue runs inside `spawn.run`, one per spawn.
+
+## Migration, one step at a time
+
+Each step has a failing test first (op-scenario skill). Each keeps the
+single-room result identical until the step that changes it.
+
+0. **Multi-room scenario.** Two owned rooms, each with a spawn, plus a remote.
+   Confirm the mockup runs two owned bots. Nothing else changes. *Unknown:* the
+   current library only has one owned room with one remote, so this may need
+   harness work first.
+1. **Split the scalars.** `NodeGraph` gets `rooms[name]` for RCL, energy and
+   creeps. Single-room plans must match the old plans exactly (golden test:
+   same ops, same order, same expected e/t).
+2. **Replace the home filter.** Each `graph.roomName` check becomes D1's
+   ownership rule. Single-room plans still identical; a new two-room test
+   checks that a remote source is crewed by the cheaper spawn.
+3. **One world plan.** `planRoom` becomes `worldPlan`; `Memory.opsPlans` gets
+   one key; replan triggers become one function.
+4. **One run loop.** Links and spawn leave their special blocks and go into
+   `executionOrder`. The ordering facts (fullest link first, spawn before
+   creeps) become sort keys in the plan.
+5. **Ledger per op.** Reconcile per op; sum per room only for the log line.
+
+## Risks
+
+- **The planner is large.** `planRoom` is about 1,100 lines. Steps 1–2 are
+  where most of the work is, and I have not counted the exact number of
+  places that need a rule.
+- **CPU.** Planning once for the world is cheaper than N room plans only if the
+  world plan's cost grows less than linearly. Unverified; measure at step 3.
+- **Ledger continuity.** Changing the ledger key breaks comparisons with
+  existing `records/`. Keep the old keys until step 5.
+
+## Not in this design
+
+- Placement geometry (stays per room).
+- Any change to sizing (the sizing module stays the one site).
+- Tuning from variance (owner ruling 2026-12-24: the bot does not tune itself).
+- Pushing to any remote (CLAUDE.md: no `push-*` from this branch).
+
+## Open questions
+
+1. Does the mockup run two owned bots at once? (Step 0 answers it.)
+2. What CPU cap fraction should D2 use?
+3. Is D1's "cheapest walk" the right owner rule, or should ownership be
+   sticky so crews do not switch spawns?
