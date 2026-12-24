@@ -1,0 +1,13 @@
+# Investigation: traffic
+# Generated: 2026-12-23T00:00:00.000Z
+# Decision point: does hauler thread through N workers blocking a corridor?
+# Setup: 1-wide corridor, N workers wanting to move right, hauler coming from left
+# 5 ticks should be enough to see traffic resolution kick in
+
+scenarios:
+  - workers: 2
+    ticks: 5
+  - workers: 3
+    ticks: 5
+  - workers: 4
+    ticks: 5

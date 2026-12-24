@@ -42,6 +42,14 @@ export const loop = (): void => {
   try {
     beginTraffic();
 
+    // Scenario movement: if creep has memory.moveGoal, move toward it (for scenario testing only)
+    for (const c of Object.values(Game.creeps)) {
+      const goal = c.memory.moveGoal as { x: number; y: number } | undefined;
+      if (goal && c.room.name === c.memory.goalRoom) {
+        c.moveTo(goal.x, goal.y, { reusePath: 5 });
+      }
+    }
+
     // Bury dead creeps.
     for (const name of Object.keys(Memory.creeps ?? {})) {
       if (!Game.creeps[name]) delete Memory.creeps[name];
