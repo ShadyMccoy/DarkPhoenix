@@ -10,6 +10,7 @@ import {
   hubServiceBody,
   minerBody,
   portTenderBody,
+  repairerBody,
   tenderBody,
   upgraderBody,
   workmanBody
@@ -105,6 +106,7 @@ describe("sizing", () => {
         workmanBody(budget),
         minerBody(budget),
         carryingMinerBody(budget),
+        repairerBody(budget),
         haulerBody(budget),
         haulerBodyFor(7, 15, budget),
         builderBody(budget),

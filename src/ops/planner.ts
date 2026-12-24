@@ -12,7 +12,7 @@
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
 import { HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, haulRate } from "../primitives";
-import { BodyShape, builderBody, carryingMinerBody, fillerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
+import { BodyShape, builderBody, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
   scoreBuild,
@@ -1351,8 +1351,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const worst = graph.damagedRoads[0];
     const urgent = worst.hits < worst.hitsMax * 0.3;
     const hasActiveBuild = ops.some(o => o.kind === "build");
-    if (!hasActiveBuild || urgent) {
-      const rBody: BodyShape = budget >= 500 ? { work: 2, carry: 2, move: 4 } : { work: 1, carry: 2, move: 2 };
+    const rBody = repairerBody(budget);
+    if ((!hasActiveBuild || urgent) && rBody) {
       const rDist = Math.max(1, Math.max(Math.abs(worst.pos.x - spawnNode.x), Math.abs(worst.pos.y - spawnNode.y)));
       const rSpawn = scoreSpawn(rBody, rDist);
       const rScore = scoreRepair(rBody, rDist, rSpawn.arrivalTtl ?? 0, residualEnergyEt);

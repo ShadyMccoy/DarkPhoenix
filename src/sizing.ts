@@ -52,6 +52,13 @@ export function carryingMinerBody(budget: number): BodyShape | null {
   return rest && { ...rest, carry: 1 };
 }
 
+/** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */
+export function repairerBody(budget: number): BodyShape | null {
+  if (budget >= 500) return { work: 2, carry: 2, move: 4 };
+  if (budget >= 300) return { work: 1, carry: 2, move: 2 };
+  return null;
+}
+
 /**
  * Hauler: paired CARRY+MOVE keeps full speed loaded off-road. Floor [1C,1M]
  * at 100; capped at 25 pairs, the 50-part body limit.
