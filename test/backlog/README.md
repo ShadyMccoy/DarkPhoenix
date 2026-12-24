@@ -1,4 +1,4 @@
-# Backlog: failing tests to farm out
+﻿# Backlog: failing tests to farm out
 
 Every test here is red on purpose. Take one, make it pass, leave the normal
 suites green, and check the long run (`npm run audit:3x3`; at the time of
@@ -13,8 +13,8 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 
 | Id | Gap | Cause | How sure |
 |---|---|---|---|
-| B01 | Plan asks for a 6th container at RCL3, which allows 5. `createConstructionSite` returns -14 every tick and the job stays, with a promise and 3 wanted builders | `bestSite` / `planBuild` do not check the level's structure limit; `prepare` ignores the return code | Verified in the run |
-| Q01 | An unaffordable zero-staffed sink blocks every other sink | The "one of each sink" rule offers only the zero-staffed ones | Verified in code and test |
+| B01 | Plan asks for a 6th container at RCL3, which allows 5. `createConstructionSite` returns -14 every tick and the job stays, with a promise and 3 wanted builders | `bestSite` / `planBuild` do not check the level's structure limit; `prepare` ignores the return code | Verified in the run. **Fixed** (master, gym merge): late 4.4 -> 33.8 CP+construction a tick |
+| Q01 | An unaffordable zero-staffed sink blocks every other sink | The "one of each sink" rule offers only the zero-staffed ones | Verified in code and test. **Agent working Q01-Q05** (Opus orchestrator) |
 | Q02 | Waiting to afford a reserver blocks an affordable upgrader | `reserve` is in the wait list | Verified; whether to wait is a design call |
 | Q03 | Living haulers smaller than a new design count as none | 75% carry filter, same shape as the upgrader bug already fixed | Verified in test; effect on runs unmeasured |
 | Q04 | Same for miners | 75% work filter | Same |
