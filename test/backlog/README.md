@@ -1,4 +1,4 @@
-﻿# Backlog: failing tests to farm out
+# Backlog: failing tests to farm out
 
 Every test here is red on purpose. Take one, make it pass, leave the normal
 suites green, and check the long run (`npm run audit:3x3`; at the time of
