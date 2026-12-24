@@ -25,6 +25,9 @@ export interface RoomPlacement {
   sourceLinks: Record<string, PlacedSpot>;
   spawnLink: PlacedSpot | null;
   storage: PlacedSpot | null;
+  /** The teller's fixed tile: spawn, storage, core link and terminal sit diagonal to it. */
+  tellerPost: { x: number; y: number } | null;
+  terminal: PlacedSpot | null;
   /** Measured CPU cost of the one-time brute-force scoring pass. */
   computeCpu: number;
 }
@@ -83,6 +86,65 @@ function bfsFrom(terrain: RoomTerrain, sx: number, sy: number): Float32Array {
     }
   }
   return dist;
+}
+
+type Core = Pick<RoomPlacement, "storage" | "spawnLink" | "tellerPost" | "terminal">;
+
+/** Pick the post diagonal to the spawn whose storage corner lies closest to the controller. */
+function planCore(
+  graph: NodeGraph,
+  terrain: RoomTerrain,
+  spawn: WorldNode,
+  ctrl: WorldNode | null,
+  blocked: Set<number>
+): Core | null {
+  // The square takes four tiles beside the spawn. In a pocket that pushes the
+  // extensions into the way out and the haulers jam there.
+  let open = 0;
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dy = -4; dy <= 4; dy++) if (isWalkable(terrain, spawn.x + dx, spawn.y + dy)) open++;
+  }
+  if (open < 65) return null;
+  const free = (x: number, y: number): boolean => isBuildable(terrain, x, y, blocked);
+  const empty = (x: number, y: number): boolean => free(x, y) && !graph.occupiedPositions.has(x * 50 + y);
+  // What already stands must keep its place when the layout is recomputed.
+  const is = (s: { pos: { x: number; y: number } } | undefined, x: number, y: number): boolean =>
+    Boolean(s && s.pos.x === x && s.pos.y === y);
+  const storageAt = (x: number, y: number): boolean =>
+    Boolean(spawn.stores?.some(s => s.structureType === STRUCTURE_STORAGE && is(s, x, y)));
+  const bankable = (x: number, y: number): boolean =>
+    empty(x, y) || storageAt(x, y) || (free(x, y) && graph.containerPositions.has(x * 50 + y));
+  const linkable = (x: number, y: number): boolean => empty(x, y) || is(spawn.link, x, y);
+  let best: Core | null = null;
+  let bestScore = -Infinity;
+  for (const dx of [-1, 1]) {
+    for (const dy of [-1, 1]) {
+      const post = { x: spawn.x + dx, y: spawn.y + dy };
+      if (!empty(post.x, post.y)) continue;
+      const sides = [
+        { x: spawn.x + 2 * dx, y: spawn.y },
+        { x: spawn.x, y: spawn.y + 2 * dy }
+      ];
+      const far = { x: spawn.x + 2 * dx, y: spawn.y + 2 * dy };
+      for (const [bank, link] of [sides, [sides[1], sides[0]]]) {
+        if (!bankable(bank.x, bank.y) || !linkable(link.x, link.y)) continue;
+        const terminal = empty(far.x, far.y);
+        const dCtrl = ctrl ? cheb(bank.x, bank.y, ctrl.x, ctrl.y) : 10;
+        const swamp = terrain.get(bank.x, bank.y) === TERRAIN_MASK_SWAMP ? 1 : 0;
+        const kept = (storageAt(bank.x, bank.y) ? 1000 : 0) + (is(spawn.link, link.x, link.y) ? 1000 : 0);
+        const score = kept - dCtrl - swamp - (terminal ? 0 : 100);
+        if (score <= bestScore) continue;
+        bestScore = score;
+        best = {
+          tellerPost: post,
+          storage: { structureType: STRUCTURE_STORAGE, ...bank, score, forNodeId: spawn.id },
+          spawnLink: { structureType: STRUCTURE_LINK, ...link, score, forNodeId: spawn.id },
+          terminal: terminal ? { structureType: STRUCTURE_TERMINAL, ...far, score, forNodeId: spawn.id } : null
+        };
+      }
+    }
+  }
+  return best;
 }
 
 /** Score every tile in the room for containers and extensions (cached forever). */
@@ -230,9 +292,17 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     }
   }
 
-  // 6. Storage spot (range 2 of spawn, preferring walkable plain tile toward controller).
-  let storage: PlacedSpot | null = null;
-  if (spawn) {
+  // 6. Core: storage, core link and terminal on the corners around the teller's
+  //    post, the spawn on the fourth.  S . L / . T . / B . X
+  const core = spawn ? planCore(graph, terrain, spawn, ctrl, blocked) : null;
+  let storage = core?.storage ?? null;
+  let spawnLink = core?.spawnLink ?? null;
+  const tellerPost = core?.tellerPost ?? null;
+  const terminal = core?.terminal ?? null;
+  for (const t of [tellerPost, storage, spawnLink, terminal]) if (t) blocked.add(t.x * 50 + t.y);
+
+  // 6b. No room for the teller's square: storage at range 2 of spawn, link beside it.
+  if (spawn && !core) {
     for (let dx = -2; dx <= 2; dx++) {
       for (let dy = -2; dy <= 2; dy++) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
@@ -249,12 +319,6 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
       }
     }
     if (storage) blocked.add(storage.x * 50 + storage.y);
-  }
-
-  // 7. Spawn/hub link (range 1 of storage and range <= 3 of spawn, preferring plain tile toward controller).
-  //    Serves the hub/storage link keeper to drain incoming links and feed controllerLink on demand.
-  let spawnLink: PlacedSpot | null = null;
-  if (spawn) {
     const anchorX = storage ? storage.x : spawn.x;
     const anchorY = storage ? storage.y : spawn.y;
     for (let dx = -1; dx <= 1; dx++) {
@@ -287,6 +351,8 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     sourceLinks,
     spawnLink,
     storage,
+    tellerPost,
+    terminal,
     computeCpu: Game.cpu.getUsed() - c0
   };
   placementCache.set(graph.roomName, placement);

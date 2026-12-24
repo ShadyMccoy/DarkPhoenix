@@ -1131,6 +1131,10 @@ export function planRoom(graph: NodeGraph): OpPlan {
       //    swamp tiles FIRST (3x energy win, 5x speedup), then plain tiles (-25% spawn parts!).
       if (!placeSite && budget >= 550) {
         const terrain = Game.map.getRoomTerrain(graph.roomName);
+        const coreTiles = new Set<number>();
+        for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+          if (t) coreTiles.add(t.x * 50 + t.y);
+        }
         const haulCorridors = ops
           .filter(
             o =>
@@ -1153,7 +1157,7 @@ export function planRoom(graph: NodeGraph): OpPlan {
             cy += Math.sign(toN.y - cy);
             if (Math.max(Math.abs(cx - toN.x), Math.abs(cy - toN.y)) <= 1) break;
             const posKey = cx * 50 + cy;
-            if (graph.roadPositions.has(posKey) || graph.occupiedPositions.has(posKey)) continue;
+            if (graph.roadPositions.has(posKey) || graph.occupiedPositions.has(posKey) || coreTiles.has(posKey)) continue;
             const t = terrain.get(cx, cy);
             if (t === TERRAIN_MASK_WALL) continue;
             if (t === TERRAIN_MASK_SWAMP) {
