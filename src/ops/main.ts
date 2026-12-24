@@ -110,7 +110,12 @@ export const loop = (): void => {
         const ps = plan.placeSite;
         const targetRoom = ps.room ? Game.rooms[ps.room] : room;
         if (targetRoom) {
-          targetRoom.createConstructionSite(ps.x, ps.y, ps.structureType);
+          const bankContainer =
+            ps.structureType === STRUCTURE_STORAGE
+              ? targetRoom.lookForAt(LOOK_STRUCTURES, ps.x, ps.y).find(s => s.structureType === STRUCTURE_CONTAINER)
+              : undefined;
+          if (bankContainer) bankContainer.destroy();
+          else targetRoom.createConstructionSite(ps.x, ps.y, ps.structureType);
         }
         delete plan.placeSite;
       }

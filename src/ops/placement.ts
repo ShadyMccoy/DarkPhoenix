@@ -239,7 +239,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
         const x = spawn.x + dx;
         const y = spawn.y + dy;
         if (!isBuildable(terrain, x, y, blocked)) continue;
-        if (graph.occupiedPositions.has(x * 50 + y)) continue;
+        if (graph.occupiedPositions.has(x * 50 + y) && !graph.containerPositions.has(x * 50 + y)) continue;
         const dCtrl = ctrl ? cheb(x, y, ctrl.x, ctrl.y) : 10;
         const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 1 : 0;
         const score = -dCtrl - swPenalty;

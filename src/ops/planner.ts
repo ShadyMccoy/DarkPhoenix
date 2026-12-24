@@ -1020,6 +1020,12 @@ export function planRoom(graph: NodeGraph): OpPlan {
           break;
         }
       }
+      // 1b. Core bank: a container on the future storage tile.
+      const storageCap = CONTROLLER_STRUCTURES.storage[graph.rcl] ?? 0;
+      const bank = placement.storage;
+      if (!placeSite && storageCap === 0 && bank && !graph.containerPositions.has(bank.x * 50 + bank.y)) {
+        placeSite = { ...bank, structureType: STRUCTURE_CONTAINER };
+      }
       // 2. Source containers (eliminate ground pile decay completely — skip if source already has a container or link!).
       if (!placeSite) {
         for (const src of orderedSources) {
@@ -1117,12 +1123,9 @@ export function planRoom(graph: NodeGraph): OpPlan {
         }
       }
       // 3b. Storage (RCL 4+, placed after the RCL's links so 5,000p links pay back before 30,000p storage).
-      const storageCap = CONTROLLER_STRUCTURES.storage[graph.rcl] ?? 0;
-      if (!placeSite && storageCap > 0 && !graph.hasStorage && placement.storage) {
-        const spot = placement.storage;
-        if (!graph.occupiedPositions.has(spot.x * 50 + spot.y)) {
-          placeSite = spot;
-        }
+      if (!placeSite && storageCap > 0 && !graph.hasStorage && bank) {
+        const k = bank.x * 50 + bank.y;
+        if (!graph.occupiedPositions.has(k) || graph.containerPositions.has(k)) placeSite = bank;
       }
       // 4. Road paving on active haul corridors to unlock roadHaul (2C:1M):
       //    swamp tiles FIRST (3x energy win, 5x speedup), then plain tiles (-25% spawn parts!).
