@@ -34,6 +34,13 @@ function world(botFile: string, c: Case) {
     ...extensions(c.exts, { level: c.rcl }),
     ...(c.stored ? [{ type: bankType, x: 25, y: 23, energy: c.stored, freezeDecay: true }] : [])
   ]);
+  // Stands in for a finished estate: a standing site takes the surplus before the
+  // upgraders do, and these claims are about the upgraders.
+  const tick = sim.tick.bind(sim);
+  sim.tick = () => {
+    for (const [id, o] of Object.entries<any>(sim.roomObjects)) if (o.type === "constructionSite") delete sim.roomObjects[id];
+    tick();
+  };
   return sim;
 }
 
@@ -41,6 +48,9 @@ const upgraders = (sim: any): any[] =>
   objects(sim).filter(o => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job?.startsWith("upgrade:"));
 
 const upgradeOp = (sim: any): any => plan(sim, ROOM)?.ops.find((o: any) => o.kind === "upgrade");
+/** Upgraders spawned as upgraders: a builder whose site is done may take the job too. */
+const bought = (sim: any): any[] => upgraders(sim).filter(o => o.name.startsWith("upgrade_"));
+
 
 /** What the scoring module picks for the flow, walk and lifetime the bot planned on. */
 function moduleChoice(op: any, capacity: number) {
@@ -81,8 +91,8 @@ describe("ops upgrader staffing", function () {
       const firstUpgrader = () => {
         if (!first) {
           const sim = world(bot.file, c);
-          runUntil(sim, 2000, () => upgraders(sim).length > 0);
-          const creep = upgraders(sim)[0];
+          runUntil(sim, 2000, () => bought(sim).length > 0);
+          const creep = bought(sim)[0];
           first = { body: creep && partsOf(creep), op: upgradeOp(sim), errors: sim.errors };
         }
         return first;
@@ -109,21 +119,30 @@ describe("ops upgrader staffing", function () {
     const settled = runUntil(sim, 3000, () => {
       const op = upgradeOp(sim);
       // Flows planned before the first upgrader assume the smaller bootstrap bodies.
-      if (!op || upgraders(sim).length === 0) return false;
+      if (!op || bought(sim).length === 0) return false;
       // A hauler between lives drops the flow for a moment; only judge at full flow.
       peakFlow = Math.max(peakFlow, op.inputs.supply.rate);
       if (op.inputs.supply.rate < peakFlow) return false;
       const { count } = moduleChoice(op, capacityOf(c));
-      return op.target === count && upgraders(sim).filter(u => !u.spawning).length === count;
+      return op.target === count && bought(sim).filter(u => !u.spawning).length === count;
     });
     const op = upgradeOp(sim);
     assert.isTrue(
       settled,
       `${nameOf(c)}: never staffed the module's count; wants ${moduleChoice(op, capacityOf(c)).count}, ` +
-        `plan says ${op.target}, ${upgraders(sim).length} alive`
+        `plan says ${op.target}, ${bought(sim).length} alive`
     );
-    const count = upgraders(sim).filter(u => !u.spawning).length;
-    runFor(sim, 200, () => assert.isAtMost(upgraders(sim).filter(u => !u.spawning).length, count, "over-staffed"));
+    const count = bought(sim).filter(u => !u.spawning).length;
+    const seen = new Set(bought(sim).map(u => u.name));
+    let before = { have: count, target: op.target };
+    runFor(sim, 200, () => {
+      for (const u of bought(sim)) {
+        if (seen.has(u.name)) continue;
+        seen.add(u.name);
+        assert.isBelow(before.have, before.target, "over-staffed: an upgrader bought beyond the plan's count");
+      }
+      before = { have: upgraders(sim).length, target: upgradeOp(sim)?.target ?? 0 };
+    });
     assert.deepEqual(sim.errors, []);
     return count;
   };

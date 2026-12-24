@@ -82,17 +82,19 @@ describe("ops build", function () {
   // builders it promises sit at an empty bank.
   it("a standing site gains at least half the progress the plan promises it", () => {
     const sim = colony(bot.file, { x: 27, y: 27, structureType: "extension" });
-    const site = () => objects(sim).find(o => o.type === "constructionSite");
+    const site = () => objects(sim).find(o => o.type === "constructionSite" && o.x === 27 && o.y === 27);
     let promised = 0;
     let start: number | undefined;
+    let last = 0;
     runFor(sim, 500, () => {
       const op = buildOp(sim);
       const working = objects(sim).some(c => c.type === "creep" && !c.spawning && jobOf(sim, c.name).startsWith("build:"));
-      if (!op || !working || !site()) return;
+      if (!site() || !op || op.inputs.site.x !== 27 || !working) return;
       start ??= site()!.progress;
-      promised += op.target * op.score.gives.find((g: any) => g.good === "progress").rate;
+      last = site()!.progress;
+      promised += op.score.gives.find((g: any) => g.good === "progress").rate;
     });
-    const gained = (site()?.progress ?? 3000) - (start ?? 0);
+    const gained = (site() ? last : 3000) - (start ?? 0);
     assert.isAtLeast(gained, promised / 2, `gained ${gained} of ${promised.toFixed(0)} promised`);
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });

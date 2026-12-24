@@ -11,7 +11,7 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
-import { HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace } from "../primitives";
+import { CARRY_CAP, HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace } from "../primitives";
 import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
@@ -37,6 +37,10 @@ import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
 const SPAWN_HEADROOM = 0.85;
+/** What a unit of energy is worth in each sink (owner 2026-12-24). */
+const SINK_WORTH = { build: 2, upgrade: 1 };
+/** Builders on one site at once. */
+const MAX_BUILDERS = 3;
 /** How far ahead a production body's replacement holds back spending on sinks. */
 const REPLACE_HORIZON = 100;
 /** RCL2's full set: below it haulers refill on arrival. */
@@ -215,7 +219,9 @@ function hasLiveHaul(graph: NodeGraph, ops: Op[]): boolean {
     o =>
       o.kind === "link" &&
       o.inputs.toNodeId === graph.spawnNode?.id &&
-      graph.creeps.some(c => !c.spawning && c.memory.job === `mine:${o.inputs.supply.at}`)
+      graph.creeps.some(
+        c => !c.spawning && c.memory.job === `mine:${o.inputs.supply.at}` && c.getActiveBodyparts(CARRY) > 0
+      )
   );
   return (
     linkFed ||
@@ -619,7 +625,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     totalBodyCost: number;
     netEt: number;
   } | null => {
-    const linkPossible = allowLink && Boolean(src.link && destNode.link && budget >= 600);
+    // A miner without CARRY on the spot cannot fill the link: keep hauling until it goes.
+    const spotHeld = graph.creeps.some(
+      c => !c.spawning && c.memory.job === `mine:${src.id}` && c.getActiveBodyparts(CARRY) === 0
+    );
+    const linkPossible = allowLink && Boolean(src.link && destNode.link && budget >= 600) && !spotHeld;
     const tryModes = linkPossible ? [true, false] : [false];
     let best: {
       mineBody: BodyShape;
@@ -636,7 +646,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     for (const withLinkMiner of tryModes) {
       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
       const mBody: BodyShape | null =
-        withLinkMiner || (!hasContainer && budget >= 300 && budget < 550)
+        withLinkMiner || (src.link && budget >= 600) || (!hasContainer && budget >= 300 && budget < 550)
           ? carryingMinerBody(budget)
           : minerBody(budget);
       if (!mBody) continue;
@@ -1060,8 +1070,131 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     chains.push(`filler: 1xF(${fBody.carry}C) bank -> sacs`);
   }
 
+  // --- Capital formation: the build op takes the best-paying site. The sink
+  // worth more claims the surplus first; a new site is proposed after the
+  // upgrade sink, priced against the hauls it adds. ---
+  let spawnResidualEt = Math.max(0, spawnDeliveredEt - totalBodyEnergyEt);
+  const hasStaffedSource = ops.some(
+    op => isHaulLike(op) && op.priority >= 300 && countOpStaff(graph.creeps, op.id, op.replaceLead) > 0
+  );
+
+  const planBuild = (): void => {
+    const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
+    if (graph.rcl >= 2 && hasStaffedSource && residualEnergyEt > 0.5) {
+      const standing = graph.openSites[0];
+      const site: Site | null = standing
+        ? standingSite(graph, standing, prior)
+        : bestSite({ graph, placement: computeRoomPlacement(graph), ops, budget });
+
+      if (site) {
+        // A remote site is built from the source beside it, not hauled out to from home.
+        const beside = site.room === graph.roomName ? undefined : graph.nodes[site.forNodeId];
+        const distToSpawn = Math.max(1, Math.max(Math.abs(site.x - spawnNode.x), Math.abs(site.y - spawnNode.y)));
+        const distToCtrl = Math.max(1, Math.max(Math.abs(site.x - ctrlNode.x), Math.abs(site.y - ctrlNode.y)));
+        const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);
+        const buildFromNode = beside ?? (useCtrlSupply ? ctrlNode : spawnNode);
+        const siteDist = beside
+          ? Math.max(1, Math.max(Math.abs(site.x - beside.x), Math.abs(site.y - beside.y)))
+          : useCtrlSupply
+          ? distToCtrl
+          : distToSpawn;
+        const walk = beside ? beside.edges[spawnNode.id]?.dist ?? 50 : siteDist;
+        const bBody = builderBodyFor(budget, siteDist, residualEnergyEt, walk);
+        const bSpawn = bBody ? scoreSpawn(bBody, walk) : null;
+        const bScore = bBody && bSpawn ? scoreBuild(bBody, siteDist, bSpawn.arrivalTtl ?? 0, residualEnergyEt) : null;
+        if (bBody && bSpawn && bScore) {
+          // A standing site is finished fast: builders enough to burn the whole
+          // surplus, but never more than the work left gives each a full load.
+          const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
+          const capexSpawnLimit = Math.max(maxPhysSpawn, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE * 0.5);
+          const remProg = standing ? Math.max(0, standing.progressTotal - standing.progress) : site.cost;
+          const byRate = Math.ceil(residualEnergyEt / Math.max(bScore.outputEt, 0.1));
+          const bySite = Math.ceil(remProg / (bBody.carry * CARRY_CAP));
+          const bySpawn = Math.floor(capexSpawnLimit / Math.max(bScore.consumes.spawnPartsEt, 0.001));
+          const bTarget = Math.max(1, Math.min(MAX_BUILDERS, byRate, bySite, bySpawn));
+          if (bScore.ok && bTarget * bScore.consumes.spawnPartsEt <= capexSpawnLimit) {
+            ops.push(
+              ...makeCrewedOp(
+                "build",
+                graph.roomName,
+                {
+                  spawnNodeId: spawnNode.id,
+                  supply: flow("energy", buildFromNode.id, residualEnergyEt),
+                  site,
+                  body: bBody,
+                  count: bTarget,
+                  walk,
+                  dist: siteDist
+                },
+                { priority: 220, replaceLead: (bSpawn.deliveryTicks ?? 0) + 10 }
+              )
+            );
+            spawnUsed += bTarget * bScore.consumes.spawnPartsEt;
+            const draw = Math.min(bTarget * bScore.outputEt, residualEnergyEt);
+            if (buildFromNode === spawnNode) spawnResidualEt = Math.max(0, spawnResidualEt - draw);
+            else if (buildFromNode === ctrlNode) directCtrlEt = Math.max(0, directCtrlEt - draw);
+            chains.push(
+              `site: ${site.structureType}@(${site.x},${site.y}) cost ${site.cost} gain ${site.gainEt.toFixed(2)} e/t (${
+                site.why
+              })`
+            );
+            chains.push(
+              `build: ${bTarget}xB(${bBody.work}W${bBody.carry}C) -> ${site.structureType}@(${site.x},${site.y}) ~${(
+                bTarget * bScore.outputEt
+              ).toFixed(1)} p/t`
+            );
+          }
+        }
+      }
+    }
+  };
+  // --- Road repair: an urgent road is kept before anything is built, the rest
+  // waits for building to finish. ---
+  const urgentRepair = graph.damagedRoads.some(r => r.hits < r.hitsMax * 0.3);
+  const planRepair = (): void => {
+    const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
+    const urgent = urgentRepair;
+    if (hasStaffedSource && residualEnergyEt > 0.5 && graph.damagedRoads.length > 0) {
+      const worst = graph.damagedRoads[0];
+      const hasActiveBuild = ops.some(o => o.kind === "build");
+      const rBody = repairerBody(budget);
+      if ((!hasActiveBuild || urgent) && rBody) {
+        const rDist = Math.max(1, Math.max(Math.abs(worst.pos.x - spawnNode.x), Math.abs(worst.pos.y - spawnNode.y)));
+        const rSpawn = scoreSpawn(rBody, rDist);
+        const rScore = scoreRepair(rBody, rDist, rSpawn.arrivalTtl ?? 0, residualEnergyEt);
+        const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
+        if (rScore.ok && rScore.consumes.spawnPartsEt <= maxPhysSpawn) {
+          ops.push(
+            ...makeCrewedOp(
+              "repair",
+              graph.roomName,
+              {
+                spawnNodeId: spawnNode.id,
+                supply: flow("energy", spawnNode.id, residualEnergyEt),
+                body: rBody,
+                count: 1,
+                walk: rDist,
+                dist: rDist
+              },
+              { priority: urgent ? 230 : 120, replaceLead: (rSpawn.deliveryTicks ?? 0) + 10 }
+            )
+          );
+          spawnUsed += rScore.consumes.spawnPartsEt;
+          spawnResidualEt = Math.max(0, spawnResidualEt - rScore.outputEt);
+          chains.push(
+            `repair: 1xR(${rBody.work}W${rBody.carry}C) ${graph.damagedRoads.length} roads (worst ${Math.round(
+              (worst.hits / worst.hitsMax) * 100
+            )}%)`
+          );
+        }
+      }
+    }
+  };
+  if (urgentRepair) planRepair();
+  const buildFirst = graph.openSites.length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade;
+  if (buildFirst) planBuild();
+
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
-  const spawnResidualEt = Math.max(0, spawnDeliveredEt - totalBodyEnergyEt);
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
   const ctrlSteps = walkTo(graph, ctrlNode.id);
   const uBody: BodyShape | null = upgraderBody(budget);
@@ -1262,123 +1395,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   }
 
-  const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
-
-  // --- Capital formation: the build op takes the best-paying site ---
-  const hasStaffedSource = ops.some(
-    op => isHaulLike(op) && op.priority >= 300 && countOpStaff(graph.creeps, op.id, op.replaceLead) > 0
-  );
-
-  if (graph.rcl >= 2 && hasStaffedSource && residualEnergyEt > 0.5) {
-    const standing = graph.openSites[0];
-    const site: Site | null = standing
-      ? standingSite(graph, standing, prior)
-      : bestSite({ graph, placement: computeRoomPlacement(graph), ops, budget });
-
-    if (site) {
-      // A remote site is built from the source beside it, not hauled out to from home.
-      const beside = site.room === graph.roomName ? undefined : graph.nodes[site.forNodeId];
-      const distToSpawn = Math.max(1, Math.max(Math.abs(site.x - spawnNode.x), Math.abs(site.y - spawnNode.y)));
-      const distToCtrl = Math.max(1, Math.max(Math.abs(site.x - ctrlNode.x), Math.abs(site.y - ctrlNode.y)));
-      const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);
-      const buildFromNode = beside ?? (useCtrlSupply ? ctrlNode : spawnNode);
-      const siteDist = beside
-        ? Math.max(1, Math.max(Math.abs(site.x - beside.x), Math.abs(site.y - beside.y)))
-        : useCtrlSupply
-        ? distToCtrl
-        : distToSpawn;
-      const walk = beside ? beside.edges[spawnNode.id]?.dist ?? 50 : siteDist;
-      const bBody = builderBodyFor(budget, siteDist, residualEnergyEt, walk);
-      const bSpawn = bBody ? scoreSpawn(bBody, walk) : null;
-      const bScore = bBody && bSpawn ? scoreBuild(bBody, siteDist, bSpawn.arrivalTtl ?? 0, residualEnergyEt) : null;
-      if (bBody && bSpawn && bScore) {
-        const isColonyCapex =
-          site.structureType === STRUCTURE_EXTENSION ||
-          site.structureType === STRUCTURE_CONTAINER ||
-          site.structureType === STRUCTURE_LINK;
-        const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
-        const capexSpawnLimit = isColonyCapex
-          ? Math.max(maxPhysSpawn, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE * 0.5)
-          : maxPhysSpawn;
-        const remProg = standing ? Math.max(0, standing.progressTotal - standing.progress) : site.cost;
-        const bySite = Math.max(1, Math.ceil(remProg / 2000));
-        const byRate = Math.max(1, Math.ceil(Math.min(20, residualEnergyEt * 0.5) / Math.max(bScore.outputEt, 1)));
-        const bTarget = isColonyCapex
-          ? Math.min(
-              3,
-              Math.max(byRate, bySite >= 2 ? 2 : 1),
-              Math.max(1, Math.floor(capexSpawnLimit / Math.max(bScore.consumes.spawnPartsEt, 0.001)))
-            )
-          : 1;
-        if (bScore.ok && bTarget * bScore.consumes.spawnPartsEt <= capexSpawnLimit) {
-          ops.push(
-            ...makeCrewedOp(
-              "build",
-              graph.roomName,
-              {
-                spawnNodeId: spawnNode.id,
-                supply: flow("energy", buildFromNode.id, residualEnergyEt),
-                site,
-                body: bBody,
-                count: bTarget,
-                walk,
-                dist: siteDist
-              },
-              { priority: 220, replaceLead: (bSpawn.deliveryTicks ?? 0) + 10 }
-            )
-          );
-          spawnUsed += bTarget * bScore.consumes.spawnPartsEt;
-          chains.push(
-            `site: ${site.structureType}@(${site.x},${site.y}) cost ${site.cost} gain ${site.gainEt.toFixed(2)} e/t (${
-              site.why
-            })`
-          );
-          chains.push(
-            `build: ${bTarget}xB(${bBody.work}W${bBody.carry}C) -> ${site.structureType}@(${site.x},${site.y}) ~${(
-              bTarget * bScore.outputEt
-            ).toFixed(1)} p/t`
-          );
-        }
-      }
-    }
-  }
-
-  // --- Lightweight road repair op (only when damaged roads exist!) ---
-  if (hasStaffedSource && residualEnergyEt > 0.5 && graph.damagedRoads.length > 0) {
-    const worst = graph.damagedRoads[0];
-    const urgent = worst.hits < worst.hitsMax * 0.3;
-    const hasActiveBuild = ops.some(o => o.kind === "build");
-    const rBody = repairerBody(budget);
-    if ((!hasActiveBuild || urgent) && rBody) {
-      const rDist = Math.max(1, Math.max(Math.abs(worst.pos.x - spawnNode.x), Math.abs(worst.pos.y - spawnNode.y)));
-      const rSpawn = scoreSpawn(rBody, rDist);
-      const rScore = scoreRepair(rBody, rDist, rSpawn.arrivalTtl ?? 0, residualEnergyEt);
-      const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
-      if (rScore.ok && rScore.consumes.spawnPartsEt <= maxPhysSpawn) {
-        ops.push(
-          ...makeCrewedOp(
-            "repair",
-            graph.roomName,
-            {
-              spawnNodeId: spawnNode.id,
-              supply: flow("energy", spawnNode.id, residualEnergyEt),
-              body: rBody,
-              count: 1,
-              walk: rDist,
-              dist: rDist
-            },
-            { priority: urgent ? 230 : 120, replaceLead: (rSpawn.deliveryTicks ?? 0) + 10 }
-          )
-        );
-        spawnUsed += rScore.consumes.spawnPartsEt;
-        chains.push(
-          `repair: 1xR(${rBody.work}W${rBody.carry}C) ${graph.damagedRoads.length} roads (worst ${Math.round(
-            (worst.hits / worst.hitsMax) * 100
-          )}%)`
-        );
-      }
-    }
-  }
+  if (!buildFirst) planBuild();
+  if (!urgentRepair) planRepair();
 
   ops.push(...carriedWorkers(graph, ops));
 
@@ -1463,7 +1481,7 @@ function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>):
       ? 1
       : op.kind === "reserve"
       ? 2
-      : op.kind === "build"
+      : op.kind === "build" || op.kind === "repair"
       ? 4
       : isCtrlHaul(op)
       ? 5
@@ -1559,7 +1577,11 @@ function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>):
     const mustHave = incomplete.filter(
       x =>
         x.have === 0 &&
-        (x.op.kind === "build" || isCtrlHaul(x.op) || x.op.kind === "upgrade" || x.op.kind === "reserve")
+        (x.op.kind === "build" ||
+          x.op.kind === "repair" ||
+          isCtrlHaul(x.op) ||
+          x.op.kind === "upgrade" ||
+          x.op.kind === "reserve")
     );
     if (mustHave.length > 0) {
       pickList = mustHave.sort((a, b) => kindRank(a.op) - kindRank(b.op));

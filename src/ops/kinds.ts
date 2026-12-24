@@ -167,7 +167,7 @@ export const OP_TYPES: OpTypes = {
     actor: "creep",
     station: i => i.site.id,
     id: i => `build:${i.site.id}`,
-    score: i => crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate)),
+    score: i => crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
     prepare: ({ graph }, { site }) => {
       const room = Game.rooms[site.room];
       if (!room || graph.openSites.length > 0) return;
