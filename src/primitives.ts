@@ -204,6 +204,13 @@ export function partCount(s: WorkmanShape): number {
   return s.work + s.carry + s.move;
 }
 
+/** Ticks per plain tile walking empty: each WORK or CLAIM adds 2 fatigue a
+ * step, each MOVE sheds 2 a tick, empty CARRY weighs nothing. */
+export function walkPace(s: WorkmanShape & { claim?: number }): number {
+  if (s.move <= 0) return 1;
+  return Math.max(1, Math.ceil((s.work + (s.claim ?? 0)) / s.move));
+}
+
 /**
  * Effective working life (ticks) of a creep posted `commute` tiles from
  * its spawn (ported: v1 `effectiveLife`, docblock near-verbatim): it

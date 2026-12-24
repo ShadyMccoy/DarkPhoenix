@@ -19,6 +19,7 @@ import {
   bodyList,
   partCount,
   haulRate,
+  walkPace,
   workmanCycleRate
 } from "../primitives";
 import "./ambient";
@@ -216,8 +217,9 @@ export function scoreSpawn(body: OpsBodyShape, walkDist: number): OpScore {
   const parts = opsPartCount(body);
   const life = (body.claim ?? 0) > 0 ? CLAIM_LIFE : CREEP_LIFE;
   const buildTicks = parts * SPAWN_TICKS_PER_PART;
-  const arrivalTtl = Math.max(0, life - walkDist);
-  const deliveryTicks = buildTicks + walkDist;
+  const walkTicks = walkDist * walkPace(body);
+  const arrivalTtl = Math.max(0, life - walkTicks);
+  const deliveryTicks = buildTicks + walkTicks;
   const spawnPartsEt = arrivalTtl > 0 ? parts / arrivalTtl : Infinity;
   return {
     ok: arrivalTtl > 0,
@@ -231,7 +233,7 @@ export function scoreSpawn(body: OpsBodyShape, walkDist: number): OpScore {
       cpuPerTick: 0.02
     },
     value: arrivalTtl / life,
-    note: `build ${buildTicks}t + walk ${walkDist}t => ttl ${arrivalTtl}`
+    note: `build ${buildTicks}t + walk ${walkTicks}t => ttl ${arrivalTtl}`
   };
 }
 

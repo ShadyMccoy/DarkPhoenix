@@ -11,7 +11,7 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
-import { PART_COST, SOURCE_RATE, SPAWN_RATE, haulRate } from "../primitives";
+import { HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, haulRate } from "../primitives";
 import { BodyShape, builderBody, carryingMinerBody, fillerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
@@ -37,6 +37,8 @@ import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
 const SPAWN_HEADROOM = 0.85;
+/** How far ahead a production body's replacement holds back spending on sinks. */
+const REPLACE_HORIZON = 100;
 /** RCL2's full set: below it haulers refill on arrival. */
 const FILLER_MIN_EXTENSIONS = 5;
 /** Typical walk from the bank out to the extensions being filled. */
@@ -72,6 +74,15 @@ export function countOpStaff(creeps: Creep[], opId: string, replaceLead: number,
     if (c.spawning || (c.ticksToLive ?? 0) > replaceLead) n++;
   }
   return n;
+}
+
+/** WORK on station or on the way for `opId`, not counting bodies about to expire. */
+function staffedWork(creeps: Creep[], opId: string, replaceLead: number): number {
+  let work = 0;
+  for (const c of creeps) {
+    if (c.memory.job === opId && (c.spawning || (c.ticksToLive ?? 0) > replaceLead)) work += c.getActiveBodyparts(WORK);
+  }
+  return work;
 }
 
 type HaulOp = OpOf<"haul"> | OpOf<"roadHaul">;
@@ -1001,7 +1012,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const feedsBank = ops.some(o => toNodeOf(o) === spawnNode.id);
   const fBody = fillerBody(budget, graph.energyCapacityAvailable);
   const keeperFills = !spawnNode.post && (spawnLinkIncoming || spawnCanFeedCtrlLink);
-  if (fBody && !keeperFills && hasLiveInflow && feedsBank && graph.extensionCount >= FILLER_MIN_EXTENSIONS) {
+  if (fBody && !keeperFills && (hasLiveInflow || mined) && feedsBank && graph.extensionCount >= FILLER_MIN_EXTENSIONS) {
     const fSpawn = scoreSpawn(fBody, 1);
     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
     ops.push(
@@ -1401,19 +1412,18 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
  *   3. Remaining bodies in priority order (mines, then hauls, then upgraders). */
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
 export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): Op | null {
-  const incomplete = plan.ops
-    .filter(op => op.kind !== "link" && op.kind !== "spawn")
-    .map(op => ({
-      op,
-      have: countOpStaff(
-        graph.creeps,
-        op.id,
-        op.replaceLead,
-        op.kind === "upgrade" || op.kind === "mine" ? Math.ceil(op.body.work * 0.75) : 0,
-        op.kind === "mine" ? op.body.carry : isHaulLike(op) ? Math.ceil(op.body.carry * 0.75) : 0
-      ) + (hired?.get(op.id) ?? 0)
-    }))
-    .filter(x => x.have < x.op.target);
+  const staffOf = (op: Op, lead: number): number =>
+    op.kind === "mine" && staffedWork(graph.creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
+      ? op.target
+      : countOpStaff(
+          graph.creeps,
+          op.id,
+          lead,
+          op.kind === "upgrade" || op.kind === "mine" ? Math.ceil(op.body.work * 0.75) : 0,
+          op.kind === "mine" ? op.body.carry : isHaulLike(op) ? Math.ceil(op.body.carry * 0.75) : 0
+        ) + (hired?.get(op.id) ?? 0);
+  const staffed = plan.ops.filter(op => op.kind !== "link" && op.kind !== "spawn");
+  const incomplete = staffed.map(op => ({ op, have: staffOf(op, op.replaceLead) })).filter(x => x.have < x.op.target);
 
   if (incomplete.length === 0) return null;
 
@@ -1528,10 +1538,25 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<strin
   // to it so it turns into CP instead of decaying on the ground!
   const needDirectCtrlUp = staffedDirectCtrlEt > staffedUpEt + 6;
 
+  const producing = (op: Op): boolean =>
+    op.kind === "mine" || op.kind === "fill" || (isHaulLike(op) && !isCtrlHaul(op));
+  // Keep what produces producing: a working miner nobody hauls for is mining onto
+  // the ground, and a producing body about to expire is replaced before any new sink.
+  const unhauled = incomplete.filter(
+    x =>
+      (x.have === 0 &&
+        isHaulLike(x.op) &&
+        graph.nodes[x.op.inputs.supply.at]?.kind === "source" &&
+        countOpStaff(graph.creeps, `mine:${x.op.inputs.supply.at}`, 0) > 0) ||
+      (producing(x.op) && staffOf(x.op, 0) > x.have)
+  );
+
   let pickList = incomplete;
   if (primaryIncomplete.length > 0) {
     // 1. Saturate src0 -> spawn completely first (snowball engine!).
     pickList = primaryIncomplete.sort(pairedOrder);
+  } else if (unhauled.length > 0) {
+    pickList = unhauled.sort(pairedOrder);
   } else {
     // 2. Keep active build + bridge + first upgrader + active reserve ops alive.
     const mustHave = incomplete.filter(
@@ -1580,9 +1605,21 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<strin
     }
   }
 
+  // A sink may not spend what replacing a producing body due soon will need.
+  const reserve = Math.max(
+    0,
+    ...staffed
+      .filter(
+        op =>
+          producing(op) &&
+          staffOf(op, op.replaceLead) >= op.target &&
+          staffOf(op, op.replaceLead + REPLACE_HORIZON) < op.target
+      )
+      .map(op => opsBodyCost(op.body))
+  );
   for (const { op } of pickList) {
     const cost = opsBodyCost(op.body);
-    if (cost <= graph.energyAvailable) return op;
+    if (cost <= graph.energyAvailable - (producing(op) || op.heartbeat ? 0 : reserve)) return op;
     if (op.kind === "mine" || op.kind === "reserve" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
       if (cost <= graph.energyCapacityAvailable) return null;
     }

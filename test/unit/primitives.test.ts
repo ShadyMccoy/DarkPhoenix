@@ -9,6 +9,7 @@ import {
   haulRate,
   spawnTimeEt,
   upkeepEt,
+  walkPace,
   workmanCycleRate,
   workmenPerSource
 } from "../../src/primitives";
@@ -53,5 +54,14 @@ describe("primitives", () => {
     // A 5-unit body close in saturates with the spots to spare.
     assert.equal(workmenPerSource({ work: 5, carry: 5, move: 10 }, 2, 5), 2);
     assert.equal(workmenPerSource({ work: 1, carry: 1, move: 2 }, 10, 1), 1, "never zero");
+  });
+
+  it("walks a 5W1M miner at one tile per 5 ticks: a replacement timed at one tile a tick arrives late", () => {
+    assert.equal(walkPace({ work: 5, carry: 0, move: 1 }), 5);
+    assert.equal(walkPace({ work: 4, carry: 1, move: 1 }), 4, "empty CARRY weighs nothing");
+    assert.equal(walkPace({ work: 0, carry: 6, move: 6 }), 1);
+    assert.equal(walkPace({ work: 1, carry: 1, move: 2 }), 1);
+    assert.equal(walkPace({ work: 0, carry: 0, move: 1, claim: 1 } as any), 1);
+    assert.equal(walkPace({ work: 0, carry: 4, move: 0 }), 1, "a teller never walks");
   });
 });
