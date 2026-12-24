@@ -1602,41 +1602,72 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       (producing(x.op) && staffOf(x.op, 0) > x.have)
   );
 
-  const sinkRank = (a: { op: Op }, b: { op: Op }): number => kindRank(a.op) - kindRank(b.op);
-  const tier = (op: Op): number => {
-    const ci = chainIdxOf(op);
-    if (ci < 999) return ci;
-    if (op.kind === "reserve") return 50;
-    if (isCtrlHaul(op)) return 1000;
-    if (op.kind === "upgrade") return 1100;
-    return 1200;
-  };
-  const expandOrder = (a: { op: Op; have: number }, b: { op: Op; have: number }): number => {
-    const ta = tier(a.op);
-    const tb = tier(b.op);
-    if (ta !== tb) return ta - tb;
-    if (ta < 999) return pairedOrder(a, b);
-    return b.op.priority - a.op.priority;
-  };
-  const sinkKinds = new Set(["build", "repair", "upgrade", "reserve"]);
-  const rules: [string, { op: Op; have: number }[]][] = [
-    ["first-source-chain", primaryIncomplete.sort(pairedOrder)],
-    ["keep-producers-alive", unhauled.sort(pairedOrder)],
-    [
-      "one-of-each-sink",
-      incomplete.filter(x => x.have === 0 && (sinkKinds.has(x.op.kind) || isCtrlHaul(x.op))).sort(sinkRank)
-    ],
-    ["upgraders-for-direct-drop", needDirectCtrlUp ? incomplete.filter(x => x.op.kind === "upgrade") : []],
-    ["build", incomplete.filter(x => x.op.kind === "build")],
-    [
-      "more-sink",
-      incomplete
-        .filter(x => (needMoreBridge && isCtrlHaul(x.op)) || (needMoreSink && x.op.kind === "upgrade"))
-        .sort(sinkRank)
-    ],
-    ["expand", [...incomplete].sort(expandOrder)]
-  ];
+  let rule = "expand";
+  let pickList = incomplete;
+  if (primaryIncomplete.length > 0) {
+    // 1. Saturate src0 -> spawn completely first (snowball engine!).
+    rule = "first-source-chain";
+    pickList = primaryIncomplete.sort(pairedOrder);
+  } else if (unhauled.length > 0) {
+    rule = "keep-producers-alive";
+    pickList = unhauled.sort(pairedOrder);
+  } else {
+    // 2. Keep active build + bridge + first upgrader + active reserve ops alive.
+    const mustHave = incomplete.filter(
+      x =>
+        x.have === 0 &&
+        (x.op.kind === "build" ||
+          x.op.kind === "repair" ||
+          isCtrlHaul(x.op) ||
+          x.op.kind === "upgrade" ||
+          x.op.kind === "reserve")
+    );
+    if (mustHave.length > 0) {
+      rule = "one-of-each-sink";
+      pickList = mustHave.sort((a, b) => kindRank(a.op) - kindRank(b.op));
+    } else {
+      // 3. Match upgraders to energy already arriving DIRECTLY at ctrlNode,
+      //    and keep active build ops staffed fast (never trickled!) ahead of extra sinks.
+      const buildIncomplete = incomplete.filter(x => x.op.kind === "build");
+      const directUpIncomplete = needDirectCtrlUp ? incomplete.filter(x => x.op.kind === "upgrade") : [];
+      if (directUpIncomplete.length > 0) {
+        rule = "upgraders-for-direct-drop";
+        pickList = directUpIncomplete;
+      } else if (buildIncomplete.length > 0) {
+        rule = "build";
+        pickList = buildIncomplete;
+      } else {
+        const sinkIncomplete = incomplete.filter(
+          x => (needMoreBridge && isCtrlHaul(x.op)) || (needMoreSink && x.op.kind === "upgrade")
+        );
+        if (sinkIncomplete.length > 0) {
+          // 4. Scale bridge / upgrade to absorb energy already arriving BEFORE opening more sources!
+          rule = "more-sink";
+          pickList = sinkIncomplete.sort((a, b) => kindRank(a.op) - kindRank(b.op));
+        } else {
+          // 5. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
+          //    then scale remaining bridge/upgrade!
+          pickList = incomplete.sort((a, b) => {
+            const tier = (op: Op): number => {
+              const ci = chainIdxOf(op);
+              if (ci < 999) return ci;
+              if (op.kind === "reserve") return 50;
+              if (isCtrlHaul(op)) return 1000;
+              if (op.kind === "upgrade") return 1100;
+              return 1200;
+            };
+            const ta = tier(a.op);
+            const tb = tier(b.op);
+            if (ta !== tb) return ta - tb;
+            if (ta < 999) return pairedOrder(a, b);
+            return b.op.priority - a.op.priority;
+          });
+        }
+      }
+    }
+  }
 
+  // A sink may not spend what replacing a producing body due soon will need.
   const reserve = Math.max(
     0,
     ...staffed
@@ -1648,24 +1679,17 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       )
       .map(op => opsBodyCost(op.body))
   );
-  const { energyAvailable, energyCapacityAvailable } = graph.rooms[graph.roomName];
-  const choose = (rule: string, list: { op: Op; have: number }[]): SpawnPick | null => {
-    for (const { op } of list) {
-      const cost = opsBodyCost(op.body);
-      const held = Math.max(0, Math.min(reserve, energyCapacityAvailable - cost));
-      if (cost <= energyAvailable - (producing(op) || op.heartbeat ? 0 : held)) return spawnPick(op, true, rule, list, reserve);
-      if (op.kind === "mine" || op.kind === "reserve" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
-        if (cost <= energyCapacityAvailable) return spawnPick(op, false, rule, list, reserve);
-      }
+  for (const { op } of pickList) {
+    const cost = opsBodyCost(op.body);
+    // Never hold back more than the room can store on top of this body.
+    const held = Math.max(0, Math.min(reserve, graph.rooms[graph.roomName].energyCapacityAvailable - cost));
+    if (cost <= graph.rooms[graph.roomName].energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
+      return spawnPick(op, true, rule, pickList, reserve);
+    if (op.kind === "mine" || op.kind === "reserve" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
+      if (cost <= graph.rooms[graph.roomName].energyCapacityAvailable) return spawnPick(op, false, rule, pickList, reserve);
     }
-    return null;
-  };
-  const live = rules.filter(([, list]) => list.length > 0);
-  for (const [rule, list] of live) {
-    const pick = choose(rule, list);
-    if (pick) return pick;
   }
-  return spawnPick(null, false, live[0][0], live[0][1], reserve);
+  return spawnPick(null, false, rule, pickList, reserve);
 }
 
 export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): Op | null {
