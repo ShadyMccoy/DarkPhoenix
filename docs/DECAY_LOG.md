@@ -28,6 +28,7 @@ claims (B01–B04, Q01–Q05). Check it before opening a gym.
 |---|---|---|---|
 | 35567ae | D1 | 1,381,303 > 1,579,295 | 800,729 > 676,134 |
 | 35567ae | D2 | 1,381,303 > 1,302,816 | 800,729 > 863,524 |
+| aecbf14 | D3 | 1,579,295 > 1,567,896 | 676,134 > 698,542 |
 
 ## Gyms (targeted micro-behaviours)
 
@@ -36,9 +37,9 @@ claims (B01–B04, Q01–Q05). Check it before opening a gym.
 | D1 | controller pile: deliveries exceed burn | **merged** `64d794d`: productive +14.3%, decay -16% |
 | D2 | source and bank containers priced from decay | `gym/d2` raced -6% productive, decay +8%; back to agent |
 | D4 | haulers die of old age carrying | not merged: -1% productive, tombstone energy falls but buys nothing |
-| D3 | spawn-side pile | agent, wave 2 |
+| D3 | spawn-side pile | `gym/d3` not merged: productive -0.7%, decay +3% |
 | D5 | stall: mining goes on, productive flat | queued, needs a saved world |
-| G1 | grid-c leaves 153k of source regen unmined | to triage |
+| G1 | 3x3 leaves 170-210k of source regen unmined (a quarter of harvest) | agent, wave 3 |
 | G2 | spawn throughput rows 8–10 fail on master | to triage |
 | G3 | `drop:upgrade @ home:ctrl` 128k in grid-a: the label is "creep adjacent at birth", so it may be D1's pile | to triage |
 
