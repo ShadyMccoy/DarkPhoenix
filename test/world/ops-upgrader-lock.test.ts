@@ -28,3 +28,17 @@ describe("ops upgrader turnover", function () {
     assert.isAbove((upgraded + built) / TICKS, FLOOR, `CP ${upgraded} + construction ${built}`);
   });
 });
+
+describe("ops upgrader turnover, long view", function () {
+  this.timeout(120000);
+  const bot = opsBot("ops-upgrader-long");
+
+  it("3x3 is still upgrading after the first generation of upgraders has died", () => {
+    const sim = FastSim.loadSnapshot(SNAPSHOT, { botFile: bot.file, logConsole: false });
+    sim.run(1400);
+    const cp = sim.roomSummary(HOME).totalCp;
+    sim.run(400);
+    assert.isAbove((sim.roomSummary(HOME).totalCp - cp) / 400, 10);
+    assert.equal(sim.errors.length, 0);
+  });
+});

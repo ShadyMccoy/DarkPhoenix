@@ -89,6 +89,11 @@ function staffedWork(creeps: Creep[], opId: string, replaceLead: number): number
   return work;
 }
 
+/** Upgraders counted in today's bodies: a bigger design must not write off the living. */
+function upgradeStaff(creeps: Creep[], op: OpOf<"upgrade">, replaceLead: number): number {
+  return Math.floor(staffedWork(creeps, op.id, replaceLead) / Math.max(1, op.body.work));
+}
+
 type HaulOp = OpOf<"haul"> | OpOf<"roadHaul">;
 
 /** What replacing the producing bodies that come due within the horizon will cost:
@@ -1452,13 +1457,15 @@ function spawnPick(
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
 export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): SpawnPick | null {
   const staffOf = (op: Op, lead: number): number =>
-    op.kind === "mine" && staffedWork(graph.creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
+    op.kind === "upgrade"
+      ? upgradeStaff(graph.creeps, op, lead) + (hired?.get(op.id) ?? 0)
+      : op.kind === "mine" && staffedWork(graph.creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
       ? op.target
       : countOpStaff(
           graph.creeps,
           op.id,
           lead,
-          op.kind === "upgrade" || op.kind === "mine" ? Math.ceil(op.body.work * 0.75) : 0,
+          op.kind === "mine" ? Math.ceil(op.body.work * 0.75) : 0,
           op.kind === "mine" ? op.body.carry : isHaulLike(op) ? Math.ceil(op.body.carry * 0.75) : 0
         ) + (hired?.get(op.id) ?? 0);
   const staffed = plan.ops.filter(op => op.kind !== "link" && op.kind !== "spawn");
@@ -1553,12 +1560,10 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   for (const op of plan.ops) {
     const rate = inflow.get(op.id) ?? 0;
     if (op.kind === "upgrade" || op.kind === "build") {
-      const have = countOpStaff(
-        graph.creeps,
-        op.id,
-        op.replaceLead,
-        op.kind === "upgrade" ? Math.ceil(op.body.work * 0.75) : 0
-      );
+      const have =
+        op.kind === "upgrade"
+          ? upgradeStaff(graph.creeps, op, op.replaceLead)
+          : countOpStaff(graph.creeps, op.id, op.replaceLead);
       const full = rateOf(op.score, op.kind === "upgrade" ? "control" : "progress");
       const out = Math.min(full, (have * full) / Math.max(1, op.target));
       staffedOutEt += out;
@@ -1669,7 +1674,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   );
   for (const { op } of pickList) {
     const cost = opsBodyCost(op.body);
-    if (cost <= graph.energyAvailable - (producing(op) || op.heartbeat ? 0 : reserve))
+    // Never hold back more than the room can store on top of this body.
+    const held = Math.max(0, Math.min(reserve, graph.energyCapacityAvailable - cost));
+    if (cost <= graph.energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
       return spawnPick(op, true, rule, pickList, reserve);
     if (op.kind === "mine" || op.kind === "reserve" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
       if (cost <= graph.energyCapacityAvailable) return spawnPick(op, false, rule, pickList, reserve);
