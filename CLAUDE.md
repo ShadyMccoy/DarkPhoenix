@@ -63,6 +63,10 @@ loop runs them and one ledger (`src/ops/ledger.ts`) compares planned with
 actual. Add a kind by filling the table, never by a new path in the loop.
 The types come first, even when that breaks current behavior.
 
+The bot does not tune itself from variance (owner 2026-12-24, for now). The
+data is harvested for an agent to reason against, prototype a change, and race
+it against the champion; a winner becomes the new live bot.
+
 ## Workflow
 
 - **ALWAYS `npm run build` before any mockup/integration run** — they
