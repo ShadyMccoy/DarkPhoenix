@@ -15,7 +15,7 @@ import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { opsBodyCost, runCreepSpawning } from "./ops";
-import { assignCreeps, describeOpPlan, feedsSpawn, nextSpawnOrder, planRoom, spawnShortfall } from "./planner";
+import { assignCreeps, describeOpPlan, feedsSpawn, pickSpawn, planRoom, spawnShortfall } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Op, OpPlan, WorldNode } from "./types";
 
@@ -166,7 +166,18 @@ export const loop = (): void => {
         const hired = new Map<string, number>();
         let queue = plan;
         while (idle.length > 0) {
-          const order = nextSpawnOrder(graph, queue, hired);
+          const pick = pickSpawn(graph, queue, hired);
+          if (pick) {
+            const { op, ...why } = pick;
+            (Memory.opsSpawn ?? (Memory.opsSpawn = {}))[roomName] = {
+              ...why,
+              tick: Game.time,
+              order: op?.id,
+              energy: graph.rooms[roomName].energyAvailable,
+              capacity: graph.rooms[roomName].energyCapacityAvailable
+            };
+          }
+          const order = pick?.ready ? pick.op : null;
           if (!order) break;
           const hire = opsById.get(`spawn:${order.id}`);
           // Only a spawn touching the post can build the teller.

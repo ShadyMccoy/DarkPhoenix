@@ -113,27 +113,92 @@ single-room result identical until the step that changes it.
 2. **Replace the home filter.** Each `graph.roomName` check becomes D1's
    ownership rule. Single-room plans still identical; a new two-room test
    checks that a remote source is crewed by the cheaper spawn.
-   *Done (uncommitted):* the spike's `isHome` was wrong. It made every owned
-   room's sources "home" to every other owned room, so each source was planned
-   twice (seen in the two-room log: sources 2, 3 and 6 in both rooms). The
-   spike's nine checks are back to the original same-room tests. A separate
-   rule, `mineable(graph)`, decides which sources a room may mine: a source
-   belongs to its own room if that room is owned, otherwise to the nearest
-   owned room by room coordinates (ties to the lower name). This is a change
-   from D1's "cheapest walk": room distance is used because it needs no
-   pathing and every room's plan computes the same answer. Checks: the
-   two-room test "mines each source from one owned room only" (red before,
-   green after); the single-room log with an unowned remote room matches the
-   previous commit once CPU timings are removed; unit suite 149 passing, the
-   same pre-existing `ops build` failure.
-   Not yet done: `sites.ts` still iterates every source, so remote roads and
-   relays could still be planned by two rooms.
+   *Done (merged to master):* the spike's `isHome` was wrong. It made every
+   owned room's sources "home" to every other owned room, so each source was
+   planned twice (sources 2, 3 and 6 were in both rooms' logs). The spike's
+   nine checks are back to the original same-room tests.
+   Ownership is D1 as ruled: a source in an owned room that has a spawn is
+   that room's own; any other source goes to the owned spawn with the
+   cheapest walk, measured with `walkPath` (through room exits, the same
+   measure the graph's edges use). A source no owned spawn can walk to has no
+   owner. Ties go to the lower room name. `miningOwners` in `nodes.ts`
+   computes the owner of every source once per tick into
+   `graph.miningRoomOf`, and `mineableSources(graph)` is the one filter the
+   planner uses.
+   Checks: "mines each source from one owned room only" (red before, green
+   after); "gives a remote source to the owned spawn with the cheapest walk"
+   (the two owned rooms are the same distance away by room, so room distance
+   ties and the name rule picks W1N1; the walk to W3N1's spawn is shorter;
+   red on the previous commit, green now); single-room bot output matches
+   master once CPU timings are removed; fast tier 52 passing; central tier
+   119 passing and 3 failing. The 3 failures are master's ten-room throughput
+   test (rooms 8–10), which fails the same way on master before this merge.
+   `sites.ts`: no code change. Its two source loops already skip sources
+   outside this room, and its remote-road and relay strategies read this
+   room's own op list. Once each source has one owner, only that owner's plan
+   has the haul ops, so remote roads and relays are planned once.
 3. **One world plan.** `planRoom` becomes `worldPlan`; `Memory.opsPlans` gets
    one key; replan triggers become one function.
 4. **One run loop.** Links and spawn leave their special blocks and go into
    `executionOrder`. The ordering facts (fullest link first, spawn before
    creeps) become sort keys in the plan.
 5. **Ledger per op.** Reconcile per op; sum per room only for the log line.
+
+## Step 3, joint version: outline
+
+Status: outline only. Owner has chosen the joint planner over the simple union.
+
+**Idea.** One selector sees every candidate op from every owned room and
+picks the set that gives the most value under budgets shared across rooms.
+
+**1. Split generation from selection.** Generation stays per room: each room
+lists the chains it could build, with costs and output taken from the existing
+`Score` values (`energyEt`, `spawnPartsEt`, `cpuPerBody`, `gives`). Selection is
+new and world-wide. Today `planRoom` does both in one ~1,100-line function, so
+this split is the main work.
+
+**2. Budgets.**
+- CPU per tick: world (one account limit).
+- Spawn time (parts per tick) and spawn energy: per spawn (a creep is born in one spawn, paid from its room).
+- Energy and control landing at sinks: per node, summed by good. Flows are the shared currency across rooms.
+
+**3. The unit is a chain, not an op.** A mine is worth nothing without its
+haul. Candidates are chains (source → haul → sink) with combined cost and
+output. The selector takes whole chains or none. The planner already builds
+chains per source, so this is a grouping change.
+
+**4. Hard rules first, then value.**
+1. The heartbeat (spawn's own income) is always selected.
+2. Each budget is a limit; a candidate that would break one is skipped.
+3. Remaining chains are ranked by value per intent (value ÷ cost on the binding budget) and taken in order until budgets run out.
+Ranking is greedy: explainable and fast, not optimal. A repair pass may swap in
+a better chain if it fits.
+
+**5. Stability.** Replanning every 25 ticks can flip choices and reassign
+creeps back and forth. Use hysteresis: a selected chain stays unless a
+replacement is clearly better.
+
+**6. Build order.**
+1. Selector with one room. Must match today's single-room plan exactly.
+2. Two rooms, no shared links: rooms compete only for the global CPU cap.
+3. Cross-room chains (a remote mine feeding the home spawn). Value accounting matters here.
+4. Hysteresis and the repair pass.
+
+**7. Tests.**
+- Economic oracle: selected CPU ≤ cap; each spawn's parts and energy within its budget; no partial chains.
+- Every body within what the sizing module derives (recomputed in the test).
+- Plan-vs-actual inside a band from multi-run baselines.
+- Two-room world: the cheaper remote source wins under a tight CPU cap and loses when CPU is free.
+
+**8. Risks.** Splitting `planRoom` is the largest and hardest-to-verify part.
+Scoring all rooms together costs more CPU per tick (measure at step 1). Greedy
+loses some value against an exact search (measure before claiming a gain).
+Without hysteresis, creeps switch jobs often.
+
+**9. Owner decisions.**
+- CPU cap fraction (D2).
+- Is a unit of control in a remote room worth the same as one at home?
+- Is value per intent the ranking key, or is there a tie-break rule?
 
 ## Risks
 

@@ -98,4 +98,38 @@ describe("ops: one account owns two rooms (step 0 of WORLD_PLAN)", function () {
     assert.isAbove(b.size, 0, `${second} mines a source`);
     assert.deepEqual([...a].filter(id => b.has(id)), [], "no source is mined by both rooms");
   });
+
+  it("gives a remote source to the owned spawn with the cheapest walk", () => {
+    const west = "W1N1";
+    const remote = "W2N1";
+    const east = "W3N1";
+    const sim = new FastSim({ botFile, logConsole: true });
+    sim.addRoom(west, terrain, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 1, progress: 0 },
+      { type: "source", x: 10, y: 10 },
+      { type: "spawn", name: "SpawnW", x: 25, y: 25, energy: 300 },
+    ]);
+    sim.addRoom(remote, terrain, [{ type: "source", x: 5, y: 25 }]);
+    sim.addRoom(east, terrain, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 1, progress: 0 },
+      { type: "source", x: 40, y: 40 },
+      { type: "spawn", name: "SpawnE", x: 25, y: 25, energy: 300 },
+    ]);
+    const remoteSource = Object.values(sim.roomObjects).find((o: any) => o && o.room === remote && o.type === "source") as any;
+    const lines: string[] = [];
+    const realLog = console.log;
+    console.log = (...a: unknown[]) => {
+      lines.push(a.map(String).join(" "));
+    };
+    try {
+      sim.run(TICKS);
+    } finally {
+      console.log = realLog;
+    }
+    const id = `src:${remoteSource._id}`;
+    const minedIn = (room: string): boolean =>
+      lines.some(l => l.includes("[RECON]") && l.includes(` ${room} RCL`) && l.includes(`mine:${id}`));
+    assert.isTrue(minedIn(east), "the cheaper-walk spawn mines the remote source");
+    assert.isFalse(minedIn(west), "the room a corner-to-corner count would pick does not");
+  });
 });
