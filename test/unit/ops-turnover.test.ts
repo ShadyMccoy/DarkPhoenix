@@ -124,6 +124,16 @@ describe("ops generation turnover", function () {
     for (const load of leftWith) assert.isBelow(load, 300, `left with ${leftWith.join(", ")}`);
   });
 
+  // A hauler in the spawn is paid for and will deliver: the room is not locked out.
+  it("the last hauler dying while its replacement is still spawning buys no heartbeat body", () => {
+    const sim = turnover(bot.file, 120);
+    const heartbeats = new Set<string>();
+    runFor(sim, 200, () => {
+      for (const c of objects(sim)) if (c.type === "creep" && jobOf(sim, c.name).startsWith("work:")) heartbeats.add(c.name);
+    });
+    assert.deepEqual([...heartbeats], [], "heartbeat bodies bought");
+  });
+
   for (const due of ["m1", "m2"]) {
     it(`only ${due} due, estate full: its replacement is mining before it dies`, () => {
       const others = ["m1", "m2", "h1", "h2"].filter(n => n !== due);

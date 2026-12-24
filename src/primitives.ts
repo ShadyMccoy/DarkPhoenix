@@ -211,6 +211,16 @@ export function walkPace(s: WorkmanShape & { claim?: number }): number {
   return Math.max(1, Math.ceil((s.work + (s.claim ?? 0)) / s.move));
 }
 
+/** Build progress a builder sustains per tick on a site `dist` tiles from its
+ * energy: one load burned, then the walk back empty and out loaded. */
+export function buildRate(s: WorkmanShape, dist: number): number {
+  if (s.work <= 0 || s.carry <= 0 || s.move <= 0) return 0;
+  const load = s.carry * CARRY_CAP;
+  const loaded = Math.max(1, Math.ceil((s.work + s.carry) / s.move));
+  const cycle = load / (s.work * BUILD_POWER) + Math.max(dist, 0) * (loaded + walkPace(s)) + 1;
+  return load / cycle;
+}
+
 /**
  * Effective working life (ticks) of a creep posted `commute` tiles from
  * its spawn (ported: v1 `effectiveLife`, docblock near-verbatim): it

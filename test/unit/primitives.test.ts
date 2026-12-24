@@ -6,6 +6,7 @@ import {
   SPAWN_RATE,
   bodyCost,
   bodyList,
+  buildRate,
   haulRate,
   spawnTimeEt,
   upkeepEt,
@@ -63,5 +64,11 @@ describe("primitives", () => {
     assert.equal(walkPace({ work: 1, carry: 1, move: 2 }), 1);
     assert.equal(walkPace({ work: 0, carry: 0, move: 1, claim: 1 } as any), 1);
     assert.equal(walkPace({ work: 0, carry: 4, move: 0 }), 1, "a teller never walks");
+  });
+
+  it("builds at one load per cycle: burn, then walk back empty and out loaded", () => {
+    assert.closeTo(buildRate({ work: 1, carry: 1, move: 1 }, 0), 50 / 11, 1e-9);
+    assert.closeTo(buildRate({ work: 1, carry: 1, move: 1 }, 5), 50 / 26, 1e-9, "loaded it walks at half speed");
+    assert.equal(buildRate({ work: 1, carry: 0, move: 1 }, 5), 0);
   });
 });

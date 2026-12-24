@@ -11,10 +11,14 @@ import {
   CARRY_CAP,
   CORE_SERVICE_CARRY_PER_SENDER,
   LINK_PAYLOAD_CARRY,
+  CREEP_LIFE,
   PART_COST,
   SOURCE_SATURATION_WORK,
   WorkmanShape,
-  effectiveLife
+  bodyCost,
+  buildRate,
+  effectiveLife,
+  walkPace
 } from "./primitives";
 
 /** One structural body type for every job; the counts differ, the shape
@@ -179,6 +183,36 @@ export function builderBody(budget: number): BodyShape | null {
   if (budget < overhead + PART_COST.work) return null;
   const work = Math.min(10, Math.floor((budget - overhead) / PART_COST.work));
   return { work, carry: 1, move: 1 };
+}
+
+/**
+ * The builder for a site `dist` tiles from its energy, `walk` tiles from the
+ * spawn: the smallest body that burns all `energyEt` on offer, else the fastest
+ * builder the budget buys. Up to 5W6C, at half or full MOVE.
+ */
+export function builderBodyFor(budget: number, dist: number, energyEt: number, walk = dist): BodyShape | null {
+  const candidates: BodyShape[] = [];
+  const base = builderBody(budget);
+  if (base) candidates.push(base);
+  for (let work = 1; work <= 5; work++) {
+    for (let carry = 1; carry <= 6; carry++) {
+      for (const move of [Math.ceil((work + carry) / 2), work + carry]) {
+        const body = { work, carry, move };
+        if (bodyCost(body) <= budget) candidates.push(body);
+      }
+    }
+  }
+  let best: BodyShape | null = null;
+  let bestRate = 0;
+  for (const body of candidates) {
+    const life = Math.max(0, CREEP_LIFE - walk * walkPace(body));
+    const rate = Math.min((buildRate(body, dist) * life) / CREEP_LIFE, energyEt);
+    if (rate > 0 && (!best || rate > bestRate + 0.05)) {
+      best = body;
+      bestRate = rate;
+    }
+  }
+  return best;
 }
 
 /**

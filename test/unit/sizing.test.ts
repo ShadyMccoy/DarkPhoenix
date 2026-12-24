@@ -1,7 +1,8 @@
 import { assert } from "chai";
-import { bodyCost } from "../../src/primitives";
+import { bodyCost, buildRate } from "../../src/primitives";
 import {
   builderBody,
+  builderBodyFor,
   carryPartsFor,
   carryingMinerBody,
   fillerBody,
@@ -86,6 +87,21 @@ describe("sizing", () => {
     assert.deepEqual(builderBody(99999), { work: 10, carry: 1, move: 1 }, "one 10W body absorbs 50 e/t");
   });
 
+  it("sizes a builder to its site: the cheapest body that burns the energy on offer", () => {
+    assert.isNull(builderBodyFor(199, 5, 20));
+    const starved = builderBodyFor(800, 5, 2)!;
+    const fed = builderBodyFor(800, 5, 20)!;
+    assert.isAtLeast(buildRate(starved, 5), 2, "burns what it is given");
+    assert.isBelow(bodyCost(starved), bodyCost(fed), "a trickle buys a small builder");
+    assert.isAbove(buildRate(fed, 5), buildRate(builderBody(800)!, 5), "beats the parked W-heavy body on a walk");
+  });
+
+  it("sizes a builder to its site: a far site trades WORK for MOVE", () => {
+    const near = builderBodyFor(800, 5, 20)!;
+    const far = builderBodyFor(800, 25, 20)!;
+    assert.isAbove(far.move / (far.work + far.carry), near.move / (near.work + near.carry));
+  });
+
   it("sizes tenders: paired C+M, floor at 100, capped small — the estate is compact", () => {
     assert.isNull(tenderBody(99));
     assert.deepEqual(tenderBody(100), { work: 0, carry: 1, move: 1 });
@@ -110,6 +126,8 @@ describe("sizing", () => {
         haulerBody(budget),
         haulerBodyFor(7, 15, budget),
         builderBody(budget),
+        builderBodyFor(budget, 5, 20),
+        builderBodyFor(budget, 25, 50),
         upgraderBody(budget),
         tenderBody(budget),
         fillerBody(budget, 2300)

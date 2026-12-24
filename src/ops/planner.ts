@@ -12,7 +12,7 @@
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
 import { HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace } from "../primitives";
-import { BodyShape, builderBody, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
+import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
   scoreBuild,
@@ -197,7 +197,7 @@ function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
   return carried;
 }
 
-/** Something alive brings energy to the spawn: a workman, or a haul or link into it.
+/** Something alive brings energy to the spawn: a workman, or a haul (spawning counts: it is paid for) or link into it.
  * A miner alone does not - what it mines sits at the source. */
 export function feedsSpawn(graph: NodeGraph, ops: Op[]): boolean {
   const working = graph.creeps.some(
@@ -221,7 +221,6 @@ function hasLiveHaul(graph: NodeGraph, ops: Op[]): boolean {
     linkFed ||
     graph.creeps.some(
       c =>
-        !c.spawning &&
         c.getActiveBodyparts(MOVE) > 0 &&
         c.memory.job !== undefined &&
         (c.memory.job.startsWith("haul:") || c.memory.job.startsWith("roadHaul:")) &&
@@ -1289,37 +1288,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         ? distToCtrl
         : distToSpawn;
       const walk = beside ? beside.edges[spawnNode.id]?.dist ?? 50 : siteDist;
-      const bCandidates: BodyShape[] = [];
-      const baseB = builderBody(budget);
-      if (baseB) bCandidates.push(baseB);
-      // Balanced fast-walking builders: 1:1 MOVE so fatigue doesn't stall short/mid builds.
-      for (let w = 1; w <= 5; w++) {
-        for (let c = 1; c <= 6; c++) {
-          const m = Math.ceil((w + c) * 0.5);
-          const cost = w * 100 + c * 50 + m * 50;
-          if (cost <= budget && w + c + m <= 50) {
-            bCandidates.push({ work: w, carry: c, move: m });
-          }
-          const mFast = w + c;
-          const costFast = w * 100 + c * 50 + mFast * 50;
-          if (costFast <= budget && w + c + mFast <= 50) {
-            bCandidates.push({ work: w, carry: c, move: mFast });
-          }
-        }
-      }
-      let bBody: BodyShape | null = null;
-      let bSpawn: ReturnType<typeof scoreSpawn> | null = null;
-      let bScore: ReturnType<typeof scoreBuild> | null = null;
-      for (const cand of bCandidates) {
-        const sp = scoreSpawn(cand, walk);
-        const sc = scoreBuild(cand, siteDist, sp.arrivalTtl ?? 0, residualEnergyEt);
-        if (!sc.ok) continue;
-        if (!bScore || sc.outputEt > bScore.outputEt + 0.05) {
-          bBody = cand;
-          bSpawn = sp;
-          bScore = sc;
-        }
-      }
+      const bBody = builderBodyFor(budget, siteDist, residualEnergyEt, walk);
+      const bSpawn = bBody ? scoreSpawn(bBody, walk) : null;
+      const bScore = bBody && bSpawn ? scoreBuild(bBody, siteDist, bSpawn.arrivalTtl ?? 0, residualEnergyEt) : null;
       if (bBody && bSpawn && bScore) {
         const isColonyCapex =
           site.structureType === STRUCTURE_EXTENSION ||

@@ -17,6 +17,7 @@ import {
   SPAWN_TICKS_PER_PART,
   UPGRADE_POWER,
   bodyList,
+  buildRate,
   partCount,
   haulRate,
   walkPace,
@@ -866,12 +867,7 @@ export function scoreBuild(body: BodyShape, supplyDist: number, arrivalTtl: numb
       note: "no ttl or WORK/CARRY"
     };
   }
-  const cap = body.carry * 50;
-  const burnTicks = cap / (body.work * BUILD_POWER);
-  const loadedTicksPerTile = body.move > 0 ? Math.max(1, Math.ceil((body.work + body.carry) / body.move)) : 99;
-  const emptyTicksPerTile = body.move > 0 ? Math.max(1, Math.ceil(body.work / body.move)) : 99;
-  const cycle = burnTicks + Math.max(supplyDist, 0) * (loadedTicksPerTile + emptyTicksPerTile) + 1;
-  const sustained = (cap / cycle) * (arrivalTtl / CREEP_LIFE);
+  const sustained = buildRate(body, supplyDist) * (arrivalTtl / CREEP_LIFE);
   const rate = Math.min(sustained, maxEnergyEt);
   const parts = partCount(body);
   const cost = body.work * 100 + body.carry * 50 + body.move * 50;
