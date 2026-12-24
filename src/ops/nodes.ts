@@ -95,7 +95,8 @@ function computeEdge(terrain: RoomTerrain, ax: number, ay: number, bx: number, b
 }
 
 function getTopology(room: Room, anchors: { id: string; x: number; y: number; range: number }[]): CachedRoomTopology {
-  const cached = topologyCache.get(room.name);
+  const key = `${room.name}|${anchors.map(a => a.id).join(",")}`;
+  const cached = topologyCache.get(key);
   if (cached) return cached;
 
   const terrain = Game.map.getRoomTerrain(room.name);
@@ -119,7 +120,7 @@ function getTopology(room: Room, anchors: { id: string; x: number; y: number; ra
   }
 
   const topo = { spots, edges };
-  topologyCache.set(room.name, topo);
+  topologyCache.set(key, topo);
   return topo;
 }
 
@@ -310,6 +311,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
   for (const s of sources) {
     anchors.push({ id: `src:${s.id}`, x: s.pos.x, y: s.pos.y, range: 1 });
+  }
+  for (const s of spawns.slice(1)) {
+    anchors.push({ id: `spawnat:${s.name}`, x: s.pos.x, y: s.pos.y, range: 1 });
   }
 
   const topo = getTopology(room, anchors);
@@ -568,6 +572,17 @@ export function buildNodeGraph(room: Room): NodeGraph {
       const c = nodes[n.controllerNodeId];
       n.edges[c.id] = measureRoad(n, c, edgeBetween(n, c, topo));
     }
+  }
+
+  if (spawnNode) {
+    const walks: Record<string, Record<string, number>> = {};
+    for (const s of spawns) {
+      const from = s === primarySpawn ? spawnNode : { id: `spawnat:${s.name}`, room: room.name, x: s.pos.x, y: s.pos.y };
+      const steps: Record<string, number> = {};
+      for (const n of Object.values(nodes)) steps[n.id] = edgeBetween(from, n, topo).steps;
+      walks[s.name] = steps;
+    }
+    spawnNode.walks = walks;
   }
 
   // 7. Collect all creeps operating for this spawn (regardless of which room they currently stand in!).

@@ -52,6 +52,13 @@ function edgeSteps(graph: NodeGraph, fromId: string, toId: string): number {
   return from?.edges[toId]?.steps ?? 20;
 }
 
+/** Steps from the spawn that will hire for `nodeId`: the nearest one. */
+export function walkTo(graph: NodeGraph, nodeId: string): number {
+  const walks = Object.values(graph.spawnNode?.walks ?? {}).map(w => w[nodeId] ?? Infinity);
+  const nearest = Math.min(...walks);
+  return Number.isFinite(nearest) ? nearest : edgeSteps(graph, graph.spawnNode?.id ?? "", nodeId);
+}
+
 /** Count creeps assigned to `opId` that are NOT about to expire (one headcount!).
  * If `minWork` is given, undersized orphan/heartbeat creeps still help run the
  * op without permanently blocking the real body from spawning. */
@@ -143,7 +150,7 @@ function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
             move: workers[0].getActiveBodyparts(MOVE)
           },
           count: workers.length,
-          walk: edgeSteps(graph, spawnNode.id, sourceId),
+          walk: walkTo(graph, sourceId),
           dist: Math.max(1, edgeDist(graph, sourceId, spawnNode.id)),
           feedSpawn: graph.rcl !== 1
         },
@@ -286,7 +293,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       return da - db;
     })[0];
     const srcCtrlDist = Math.max(1, edgeDist(graph, bestSrc.id, ctrlNode.id));
-    const walkSteps = edgeSteps(graph, spawnNode.id, bestSrc.id);
+    const walkSteps = walkTo(graph, bestSrc.id);
     const liveOrSpawning = graph.creeps.filter(c => c.room.name === graph.roomName).length;
     // Direct 50e round-trip ticks (edgeDist uses targetRange=3 at controller):
     // WWCM = 38 + 5*d vs WCM = 75 + 3*d; factoring in 2nd WCM spawning at t=101
@@ -346,7 +353,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const nearest = [...graph.sourceNodes].sort(
         (a, b) => edgeDist(graph, spawnNode.id, a.id) - edgeDist(graph, spawnNode.id, b.id)
       )[0];
-      const walkSteps = edgeSteps(graph, spawnNode.id, nearest.id);
+      const walkSteps = walkTo(graph, nearest.id);
       const walkDist = edgeDist(graph, spawnNode.id, nearest.id);
       const [hands, recovery] = makeCrewedOp(
         "work",
@@ -654,7 +661,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (cNode.owned) continue;
       const nSrc = sourcesByCtrl.get(cNode.id) ?? 0;
       if (nSrc <= 0) continue;
-      const wSteps = edgeSteps(graph, spawnNode.id, cNode.id);
+      const wSteps = walkTo(graph, cNode.id);
       const rScore = scoreReserve(resBody, wSteps, nSrc);
       if (rScore.ok) {
         reserveDecision.set(cNode.id, { body: resBody, score: rScore, walkSteps: wSteps, ctrl: cNode });
@@ -674,7 +681,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (graph.rcl === 1 && sIdx > 0) break;
     const src = orderedSources[sIdx];
     const dist = Math.max(1, edgeDist(graph, src.id, spawnNode.id));
-    const walkSteps = edgeSteps(graph, spawnNode.id, src.id);
+    const walkSteps = walkTo(graph, src.id);
     const srcCtrl = src.controllerNodeId ? graph.nodes[src.controllerNodeId] : undefined;
     const resPlan = srcCtrl && !srcCtrl.owned ? reserveDecision.get(srcCtrl.id) : undefined;
     const sourceRate = srcCtrl?.owned || resPlan ? SOURCE_RATE : src.sourceCapEt ?? SOURCE_RATE;
@@ -1011,7 +1018,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
   const spawnResidualEt = Math.max(0, spawnDeliveredEt - totalBodyEnergyEt);
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
-  const ctrlSteps = edgeSteps(graph, spawnNode.id, ctrlNode.id);
+  const ctrlSteps = walkTo(graph, ctrlNode.id);
   const uBody: BodyShape | null = upgraderBody(budget);
   const rclUpgradeCap = graph.rcl === 8 ? 15 : Infinity;
   let expectedCpEt = 0;
@@ -1383,7 +1390,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
  *      mine -> haul -> upgrade chain turns on immediately instead of buying
  *      6 miners with 0 haulers waiting on +1 e/t spawn regen.
  *   3. Remaining bodies in priority order (mines, then hauls, then upgraders). */
-export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): Op | null {
+/** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
+export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): Op | null {
   const incomplete = plan.ops
     .filter(op => op.kind !== "link" && op.kind !== "spawn")
     .map(op => ({
@@ -1394,7 +1402,7 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): Op | null {
         op.replaceLead,
         op.kind === "upgrade" || op.kind === "mine" ? Math.ceil(op.body.work * 0.75) : 0,
         op.kind === "mine" ? op.body.carry : isHaulLike(op) ? Math.ceil(op.body.carry * 0.75) : 0
-      )
+      ) + (hired?.get(op.id) ?? 0)
     }))
     .filter(x => x.have < x.op.target);
 

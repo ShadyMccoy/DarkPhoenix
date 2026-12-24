@@ -68,6 +68,8 @@ export interface WorldNode {
   filler?: boolean;
   /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
   post?: { x: number; y: number };
+  /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
+  walks?: Record<string, Record<string, number>>;
 }
 
 export interface NodeGraph {

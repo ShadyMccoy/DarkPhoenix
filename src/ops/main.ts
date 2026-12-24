@@ -14,7 +14,7 @@ import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import { runCreepSpawning } from "./ops";
+import { opsBodyCost, runCreepSpawning } from "./ops";
 import { assignCreeps, describeOpPlan, nextSpawnOrder, planRoom } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Op, OpPlan, WorldNode } from "./types";
@@ -161,21 +161,30 @@ export const loop = (): void => {
         if (res) bookRun(ledger, op, res);
       }
 
-      // --- Spawn op: one strict priority queue ---
+      // --- Spawn op: one strict priority queue, each order to the nearest idle spawn ---
       if (graph.spawnNode && graph.spawnNode.spawns) {
-        for (const spawn of graph.spawnNode.spawns) {
-          if (spawn.spawning) continue;
-          let order = nextSpawnOrder(graph, plan);
-          const post = graph.spawnNode.post;
-          // Only a spawn touching the post can build the teller; others carry on.
-          if (order && order.body.move === 0 && !(post && spawn.pos.isNearTo(post.x, post.y))) {
-            const teller = order;
-            order = nextSpawnOrder(graph, { ...plan, ops: plan.ops.filter(o => o !== teller) });
+        const post = graph.spawnNode.post;
+        const walks = graph.spawnNode.walks ?? {};
+        const idle = graph.spawnNode.spawns.filter(s => !s.spawning);
+        const hired = new Map<string, number>();
+        let queue = plan;
+        while (idle.length > 0) {
+          const order = nextSpawnOrder(graph, queue, hired);
+          if (!order) break;
+          const hire = opsById.get(`spawn:${order.id}`);
+          // Only a spawn touching the post can build the teller.
+          const able = idle.filter(s => order.body.move > 0 || (post && s.pos.isNearTo(post.x, post.y)));
+          if (hire?.kind !== "spawn" || able.length === 0) {
+            queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
+            continue;
           }
-          const hire = order && opsById.get(`spawn:${order.id}`);
-          if (hire?.kind === "spawn" && runCreepSpawning(spawn, hire, Game.time, post).spawned) {
-            bookSpawn(ledger, hire);
-          }
+          const steps = (s: StructureSpawn) => walks[s.name]?.[hire.inputs.at] ?? Infinity;
+          const spawn = able.reduce((best, s) => (steps(s) < steps(best) ? s : best));
+          if (!runCreepSpawning(spawn, hire, Game.time, post).spawned) break;
+          bookSpawn(ledger, hire);
+          hired.set(order.id, (hired.get(order.id) ?? 0) + 1);
+          graph.energyAvailable -= opsBodyCost(order.body);
+          idle.splice(idle.indexOf(spawn), 1);
         }
       }
 
