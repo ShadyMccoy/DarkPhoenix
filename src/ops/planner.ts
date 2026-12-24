@@ -1497,6 +1497,8 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   if (hb && opsBodyCost(hb.op.body) <= graph.rooms[graph.roomName].energyAvailable) return spawnPick(hb.op, true, "heartbeat", [hb], 0);
 
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
+  const idleBridge = ({ op, have }: { op: Op; have: number }): boolean =>
+    isCtrlHaul(op) && have > 0 && (graph.nodes[fromNodeOf(op) ?? ""]?.bufferedEnergy ?? 0) < op.body.carry * CARRY_CAP;
   const isSpawnFeed = (op: Op): boolean =>
     isHaulLike(op) &&
     op.inputs.toNodeId === graph.spawnNode?.id &&
@@ -1650,7 +1652,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         pickList = buildIncomplete;
       } else {
         const sinkIncomplete = incomplete.filter(
-          x => (needMoreBridge && isCtrlHaul(x.op)) || (needMoreSink && x.op.kind === "upgrade")
+          x => (needMoreBridge && isCtrlHaul(x.op) && !idleBridge(x)) || (needMoreSink && x.op.kind === "upgrade")
         );
         if (sinkIncomplete.length > 0) {
           // 4. Scale bridge / upgrade to absorb energy already arriving BEFORE opening more sources!
@@ -1659,7 +1661,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         } else {
           // 5. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
           //    then scale remaining bridge/upgrade!
-          pickList = incomplete.sort((a, b) => {
+          pickList = incomplete.filter(x => !idleBridge(x)).sort((a, b) => {
             const tier = (op: Op): number => {
               const ci = chainIdxOf(op);
               if (ci < 999) return ci;
