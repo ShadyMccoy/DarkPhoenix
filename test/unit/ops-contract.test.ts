@@ -1,0 +1,91 @@
+import { assert } from "chai";
+import { mkdtempSync, rmdirSync, unlinkSync } from "fs";
+import { tmpdir } from "os";
+import * as path from "path";
+import { buildSync } from "esbuild";
+import { OpOf } from "../../src/ops/contract";
+import { OP_TYPES, makeOp } from "../../src/ops/kinds";
+import { bookPlan, bookRun, openLedger, reconcile } from "../../src/ops/ledger";
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { FastSim } = require("../../test/sim/fastSim");
+
+const mine = () =>
+  makeOp(
+    "mine",
+    "W0N0",
+    { spawnNodeId: "s", sourceNodeId: "src", body: { work: 5, carry: 0, move: 1 }, count: 1, walk: 20, sourceRate: 10 },
+    { priority: 1, replaceLead: 0 }
+  );
+
+describe("ops contract", () => {
+  it("an op nobody staffs is reported as a full miss", () => {
+    const ledger = openLedger(0, 3, 0);
+    const op = mine();
+    for (let t = 0; t < 100; t++) bookPlan(ledger, [op], 0);
+    const [v] = reconcile(ledger);
+    assert.equal(v.planned, op.score.output);
+    assert.equal(v.actual, 0);
+    assert.equal(v.ratio, 0);
+    assert.equal(v.wantedBodies, 1);
+    assert.equal(v.bodies, 0);
+    assert.isAbove(v.plannedEnergy, 0);
+  });
+
+  it("a replan or a dropped op never rewrites what was promised", () => {
+    const ledger = openLedger(0, 3, 0);
+    const op = mine();
+    for (let t = 0; t < 50; t++) {
+      bookPlan(ledger, [op], 0);
+      bookRun(ledger, op, { output: 10, cp: 0, cpu: 0 });
+    }
+    for (let t = 0; t < 50; t++) bookPlan(ledger, [], 0);
+    const [v] = reconcile(ledger);
+    assert.equal(v.planned, 5);
+    assert.equal(v.actual, 5);
+  });
+});
+
+describe("ops contract in a room", function () {
+  this.timeout(120000);
+  let dir: string;
+  let botFile: string;
+
+  before(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "ops-contract-"));
+    botFile = path.join(dir, "ops-main.js");
+    buildSync({ entryPoints: ["src/ops/main.ts"], bundle: true, platform: "node", format: "cjs", outfile: botFile });
+  });
+
+  after(() => {
+    unlinkSync(botFile);
+    rmdirSync(dir);
+  });
+
+  it("every planned op carries exactly the score of its own inputs, and is booked", () => {
+    const terrain = Array.from({ length: 50 }, (_, y) =>
+      Array.from({ length: 50 }, (__, x) => (x % 49 === 0 || y % 49 === 0 ? "#" : ".")).join("")
+    );
+    const sim = new FastSim({ botFile, logConsole: false });
+    sim.addRoom("W0N0", terrain, [
+      { type: "controller", x: 25, y: 8, owned: true, level: 2, progress: 0 },
+      { type: "spawn", name: "Spawn1", x: 25, y: 24, energy: 300 },
+      { type: "source", x: 9, y: 25 },
+      { type: "source", x: 43, y: 10 }
+    ]);
+    const kinds = new Set<string>();
+    for (let i = 0; i < 1500; i++) {
+      sim.tick();
+      const plan = sim.memoryData.opsPlans?.W0N0;
+      for (const op of (plan?.ops ?? []) as OpOf<"mine">[]) {
+        kinds.add(op.kind);
+        const type = OP_TYPES[op.kind];
+        assert.deepEqual(op.score, JSON.parse(JSON.stringify(type.score(op.inputs))), op.id);
+        assert.equal(op.id, type.id(op.inputs, op.room));
+      }
+    }
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+    assert.includeMembers([...kinds], ["mine", "haul", "upgrade"]);
+    assert.isAbove(Object.keys(sim.memoryData.opsVariance?.W0N0 ?? {}).length, 0, "nothing reconciled");
+  });
+});

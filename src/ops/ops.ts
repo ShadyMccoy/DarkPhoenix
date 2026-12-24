@@ -21,10 +21,11 @@ import {
   haulRate,
   workmanCycleRate
 } from "../primitives";
+import "./ambient";
 import { BodyShape } from "../sizing";
 export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 import { Sac } from "./sacs";
-import { OpActual, OpInstance, OpRunResult, OpScore, OpVariance, OpsBodyShape, WorldNode } from "./types";
+import { Op, OpRunResult, OpScore, OpsBodyShape, WorldNode } from "./types";
 
 const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
@@ -219,7 +220,7 @@ export function scoreSpawn(body: OpsBodyShape, walkDist: number): OpScore {
 
 export function runCreepSpawning(
   spawn: StructureSpawn,
-  op: OpInstance,
+  op: Op,
   tick: number,
   post?: { x: number; y: number }
 ): { spawned: boolean; name?: string; cpu: number } {
@@ -530,7 +531,9 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
         else {
           const free = best.store.getFreeCapacity(RESOURCE_ENERGY);
           if (creep.transfer(best, RESOURCE_ENERGY) === OK) {
-            output = Math.min(carried, free);
+            const aside = Math.min(carried, free);
+            if (fromNode.id === toNode.id) output = aside;
+            else return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl, aside };
           }
         }
       } else {
@@ -1337,47 +1340,4 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
     if (from) creep.withdraw(from, RESOURCE_ENERGY);
   }
   return { output, cp: 0, cpu: nowCpu() - c0, deliveredTtl };
-}
-
-// =========================================================================
-// Reconcile — compares every op's recorded prediction against actuals!
-// =========================================================================
-export function reconcileOp(op: OpInstance, actual: OpActual, elapsed: number): OpVariance {
-  const avgBodies = op.kind === "link" ? 1 : elapsed > 0 ? actual.bodyTicks / elapsed : 0;
-  // Scale expected rate to actual live bodies so staffing ramp & output accuracy separate cleanly.
-  const predictedRate =
-    op.kind === "link"
-      ? op.prediction.outputEt
-      : op.kind === "reserve"
-        ? (op.body.claim ?? 1) * avgBodies
-        : op.kind === "upgrade"
-          ? actual.cp > 0 || avgBodies > 0
-            ? op.prediction.perBodyOutputEt * avgBodies
-            : op.prediction.outputEt
-          : op.prediction.perBodyOutputEt * avgBodies;
-  const actualRate = elapsed > 0 ? (op.kind === "upgrade" ? actual.cp : actual.output) / elapsed : 0;
-  const ratio = predictedRate > 0 ? actualRate / predictedRate : 0;
-  const predictedCpu = op.prediction.cpuPerTick * avgBodies;
-  const actualCpu = elapsed > 0 ? actual.cpu / elapsed : 0;
-
-  const bodyTicks = actual.bodyTicks;
-  const idlePct =
-    op.kind !== "link" && bodyTicks > 0
-      ? (((actual.idleTicks ?? 0) + (actual.waitTicks ?? 0) + (actual.jamTicks ?? 0)) / bodyTicks) * 100
-      : undefined;
-  return {
-    id: op.id,
-    kind: op.kind,
-    predictedRate,
-    actualRate,
-    ratio,
-    predictedCpu,
-    actualCpu,
-    bodyTicksAvg: avgBodies,
-    avgDeliveredTtl: actual.deliveries > 0 ? actual.deliveredTtlSum / actual.deliveries : undefined,
-    predictedTtl: op.prediction.arrivalTtl,
-    idlePct,
-    waitTicks: actual.waitTicks,
-    jamTicks: actual.jamTicks
-  };
 }

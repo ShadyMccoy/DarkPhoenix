@@ -8,7 +8,7 @@
     "lint": "eslint \"src/**/*.ts\"",
     "build": "webpack",
     "build:fast": "esbuild src/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/main.js",
-    "build:ops": "esbuild src/ops/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/ops-main.js",
+    "build:ops": "tsc --noEmit && esbuild src/ops/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/ops-main.js",
     "typecheck": "tsc --noEmit",
     "lab": "tsc -p lab --noEmit && webpack --config lab/webpack.config.js && node -e \"console.log('lab built: run npm run lab:serve')\"",
     "lab:serve": "node scripts/lab-serve.js",

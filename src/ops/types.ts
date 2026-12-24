@@ -1,15 +1,13 @@
 /**
  * src/ops/types.ts — the Nodes & Ops contract (docs/OPS_VISION.md).
  *
- * One building block for everything:
- *   - Nodes compress the world into places with real BFS travel distances and
- *     hold the live game objects for the current tick.
- *   - Ops declare inputs, outputs, and a 3-part face:
- *       1. score(inputs)             — pure hypothetical projection
- *       2. run(inputs)               — executes directly on node/creep handles
- *       3. reconcile(pred, actual)   — per-op variance (output, TTL, CPU)
+ * Nodes compress the world into places with real BFS travel distances and hold
+ * the live game objects for the current tick. The op contract is contract.ts.
  */
-import { BodyShape } from "../sizing";
+import type { BodyShape } from "../sizing";
+import type { Op } from "./contract";
+
+export type { Op, OpKind } from "./contract";
 
 export interface OpsBodyShape extends BodyShape {
   claim?: number;
@@ -104,8 +102,6 @@ export interface NodeGraph {
   damagedRoads: StructureRoad[];
 }
 
-export type OpKind = "spawn" | "mine" | "haul" | "roadHaul" | "upgrade" | "work" | "build" | "repair" | "link" | "reserve" | "fill";
-
 export interface OpResources {
   energyEt: number;
   spawnPartsEt: number;
@@ -129,72 +125,18 @@ export interface OpScore {
   note: string;
 }
 
-/** Recorded directly on the planned OpInstance for later reconciliation. */
-export interface OpPrediction {
-  outputEt: number;
-  cpEt: number;
-  cpuPerTick: number;
-  spawnPartsEt: number;
-  arrivalTtl?: number;
-  deliveryTicks?: number;
-  /** Expected per-live-body output (used to scale plan against live count). */
-  perBodyOutputEt: number;
-}
-
-/** Measured directly from run(inputs) return values each tick. */
-export interface OpActual {
-  output: number;
-  cp: number;
-  cpu: number;
-  ticks: number;
-  /** Delivery tracking for spawn ops. */
-  deliveries: number;
-  deliveredTtlSum: number;
-  /** Per-tick live (non-spawning) creep count summed across the window. */
-  bodyTicks: number;
-  /** Spawning queue wait ticks observed. */
-  waitTicks: number;
-  /** Creep-ticks spent stationary with zero output (waiting/fatigued/parked). */
-  idleTicks: number;
-  /** Creep-ticks spent stationary with zero output, zero fatigue, and not parked (traffic jam / blocked / dry buffer). */
-  jamTicks: number;
-}
-
 export interface OpRunResult {
   output: number;
   cp: number;
   cpu: number;
   /** Optional arrival event (e.g. a creep arrived at its target node). */
   deliveredTtl?: number;
+  /** Energy put to use off the op's own route: counts as activity, not delivery. */
+  aside?: number;
   /** Set by executor for idle / traffic-jam / dry-buffer accounting. */
   idle?: boolean;
   wait?: boolean;
   jam?: boolean;
-}
-
-export interface OpInstance {
-  id: string;
-  kind: OpKind;
-  room: string;
-  /** Node IDs supplying inputs to this op. */
-  inputs: {
-    spawnNodeId?: string;
-    sourceNodeId?: string;
-    fromNodeId?: string;
-    toNodeId?: string;
-    controllerNodeId?: string;
-    siteId?: string;
-  };
-  body: OpsBodyShape;
-  target: number;
-  /** Spawn queue priority: higher spawns first during TTL waves. */
-  priority: number;
-  /** Pre-spawn lead time (spawn build ticks + walk ticks) so replacements
-   * arrive right before the old creep dies. */
-  replaceLead: number;
-  /** True for the emergency survival order (when energy inflow is dead). */
-  heartbeat?: boolean;
-  prediction: OpPrediction;
 }
 
 export interface PlaceSiteOrder {
@@ -210,7 +152,7 @@ export interface PlaceSiteOrder {
 export interface OpPlan {
   tick: number;
   room: string;
-  ops: OpInstance[];
+  ops: Op[];
   /** Concrete site coordinates decided by the planner (executor just places it). */
   placeSite?: PlaceSiteOrder;
   /** Chain summaries for visibility & diagnostics. */
@@ -219,20 +161,4 @@ export interface OpPlan {
   expectedMinedEt: number;
   expectedSpawnLoad: number;
   expectedCpuPerTick: number;
-}
-
-export interface OpVariance {
-  id: string;
-  kind: OpKind;
-  predictedRate: number;
-  actualRate: number;
-  ratio: number;
-  predictedCpu: number;
-  actualCpu: number;
-  bodyTicksAvg: number;
-  avgDeliveredTtl?: number;
-  predictedTtl?: number;
-  idlePct?: number;
-  waitTicks?: number;
-  jamTicks?: number;
 }

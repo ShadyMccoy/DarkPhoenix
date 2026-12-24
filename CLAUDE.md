@@ -54,6 +54,15 @@ over consumption; the tender heartbeat is an axiom; the sink ladder moves
 only as a list; measured-not-vibes (±20-30% single-draw variance is real —
 multi-draw any tempo claim); value-per-intent is the north star.
 
+## The op contract (owner 2026-12-24)
+
+`src/ops` is the active bot. A job type exists only if it provides **score,
+run and measure** (`src/ops/contract.ts`, bound in `src/ops/kinds.ts`). Ops
+are built only by `makeOp`, so none exists without its score; one generic
+loop runs them and one ledger (`src/ops/ledger.ts`) compares planned with
+actual. Add a kind by filling the table, never by a new path in the loop.
+The types come first, even when that breaks current behavior.
+
 ## Workflow
 
 - **ALWAYS `npm run build` before any mockup/integration run** — they
