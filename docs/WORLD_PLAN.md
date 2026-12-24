@@ -1,6 +1,6 @@
 # World plan: one op graph across rooms
 
-Status: draft for owner review. Steps 0–2 in progress on this branch.
+Status: draft for owner review. Steps 0–2 done; step 3's search is built but not wired in.
 
 ## Problem
 
@@ -143,6 +143,57 @@ single-room result identical until the step that changes it.
    `executionOrder`. The ordering facts (fullest link first, spawn before
    creeps) become sort keys in the plan.
 5. **Ledger per op.** Reconcile per op; sum per room only for the log line.
+
+## Step 3: the shape, and the search that fits it
+
+Status: built and tested on plain data (`src/ops/offers.ts`, `src/ops/search.ts`,
+`test/unit/ops-search.test.ts`). **Not wired into the bot.** It replaces parts
+1, 3 and 4 of the outline below: the greedy ranking is gone.
+
+**Shape.** Each room is a funnel. However its sources are worked, the sinks
+only see four numbers: energy at the spawn, energy at the controller, spawn
+time used, CPU used. With one owner per source (D1), rooms share only CPU.
+
+**Search.**
+1. *Brute force the small knots.* Sources under one controller share a
+   reserver, so every mix of them is listed as one choice. Mixes that are no
+   better in any of the four numbers are dropped.
+2. *Walk the room.* Add one choice at a time. Two part-plans with about the
+   same CPU, spawn time and controller energy are the same place, so only the
+   one with more spawn energy is kept.
+3. *Try every sink* on what is left. That gives each room a curve: best
+   control per tick at each CPU allowance.
+4. *Split the CPU* across the rooms' curves, by exact allocation on a 0.125 grid.
+
+**No game.** The input is `World`: ids, distances, budgets. It calls the real
+score and sizing functions and nothing from `Game`.
+
+**Measured** on made-up open maps (5 per row, straight-line distances, paper
+scores). 100 is a ceiling that allows fractions of a creep, so it cannot be reached.
+
+| Rooms | CPU per room | Today's rule (stand-in) | Search | Search, spawn hauls only |
+| --- | --- | --- | --- | --- |
+| 1 | 2 | 63 | 75 | 65 |
+| 1 | 4 | 77 | 88 | 81 |
+| 1 | 8 | 78 | 97 | 84 |
+| 4 | 2 | 62 | 87 | 77 |
+| 4 | 4 | 65 | 91 | 80 |
+| 4 | 8 | 73 | 97 | 83 |
+
+- Against exact brute force on 36 small two-room cases: never more than 5%
+  short, under 1.5% on average (pinned in the unit test).
+- The stand-in never hauls straight to the controller; `planRoom` sometimes
+  does. The last column takes that away from the search too.
+- D1's cost: letting any spawn work any source lifts the ceiling by 1.5% at most.
+- Time: roughly 5 to 20 ms per room in a dev container. Not measured in game.
+
+**Tried and dropped.** One generic best-first search over all ops, guided by
+linear-programming prices (A* with a bounded frontier). Energy must balance at
+every node, so most branches died, and with several rooms it lost to the greedy rule.
+
+**Not covered yet.** Build and repair sinks, filler and teller, relay links,
+the RCL1 sprint and recovery, ramp-up staffing, and keeping a plan stable
+between replans.
 
 ## Step 3, joint version: outline
 
