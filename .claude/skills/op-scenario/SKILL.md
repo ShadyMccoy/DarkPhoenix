@@ -225,9 +225,9 @@ Grow this vocabulary when a third scenario needs the same piece — not before.
 
 | | |
 |---|---|
-| handcrafted scenarios | `test/unit/ops-<aspect>.test.ts` |
-| pure-tier tests | `test/unit/{sizing,primitives,upgrade-score,ops-contract}.test.ts` |
+| handcrafted scenarios | `test/world/ops-<aspect>.test.ts` (run by `npm run test:central`) |
+| pure-tier tests | `test/unit/{sizing,primitives,upgrade-score,ops-contract}.test.ts` (run by `npm run test:fast`) |
 | shared vocabulary | `test/sim/opsWorld.ts` |
 | sweep machinery | `scripts/scenario-kit/`, `scripts/investigate.js` |
 | sweep data | `test/scenarios/<topic>/*.yaml` |
-| gate | `npm run test-unit` (tiers 0–2), `npm run test-integration` (tier 3) |
+| gate | `npm run test:fast` (tiers 0 and 2), `npm run test:central` (tier 1, central), `npm run test-integration` (tier 3) |

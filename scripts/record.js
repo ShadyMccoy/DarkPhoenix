@@ -29,7 +29,7 @@ const WORLDS = {
 };
 
 function run(botFile, objects) {
-  const sim = new FastSim({ botFile, logConsole: false });
+  const sim = new FastSim({ botFile, logConsole: false, audit: true });
   sim.addRoom("W0N0", open, JSON.parse(JSON.stringify(objects)));
   const windows = [];
   let start;
@@ -45,7 +45,26 @@ function run(botFile, objects) {
     }
     start = now;
   }
-  return { controlPoints: sim.roomSummary("W0N0").totalCp, errors: sim.errors.slice(0, 5), windows };
+  return {
+    controlPoints: sim.roomSummary("W0N0").totalCp,
+    energy: energyOf(sim.audit.W0N0),
+    errors: sim.errors.slice(0, 5),
+    windows
+  };
+}
+
+/** Where the mined energy went. Upgrading and building count alike as productive
+ * (owner 2026-12-24); decay, link tax and what dies with a creep are waste. */
+function energyOf(a) {
+  return {
+    harvested: a.harvested,
+    productive: a.upgraded + a.built,
+    upgraded: a.upgraded,
+    built: a.built,
+    repaired: a.repaired,
+    spawned: a.spawnedTotal,
+    wasted: a.pileDecay + a.tombstoneDecay + a.linkTax + a.otherDeathLoss
+  };
 }
 
 /** Mean promised and given rate per kind and good, over all windows. */
@@ -69,6 +88,12 @@ function diff(a, b) {
   for (const name of Object.keys(now.worlds)) {
     if (!was.worlds[name]) continue;
     console.log(`\n${name}: control points ${was.worlds[name].controlPoints} -> ${now.worlds[name].controlPoints}`);
+    const [e0, e1] = [was.worlds[name].energy, now.worlds[name].energy];
+    if (e0 && e1) {
+      for (const k of ["productive", "wasted", "harvested"]) {
+        console.log(`  energy ${k.padEnd(13)} ${String(e0[k]).padStart(6)} -> ${e1[k]}`);
+      }
+    }
     const [x, y] = [totals(was.worlds[name]), totals(now.worlds[name])];
     for (const k of [...new Set([...Object.keys(x), ...Object.keys(y)])].sort()) {
       const show = t => (t ? `${t.actual.toFixed(2)}/${t.planned.toFixed(2)}` : "-");
@@ -87,7 +112,11 @@ if (args[0] === "--diff") {
   const worlds = {};
   for (const [name, objects] of Object.entries(WORLDS)) {
     worlds[name] = run(botFile, objects);
-    console.log(`${name}: control points ${worlds[name].controlPoints}, ${worlds[name].windows.length} windows`);
+    const e = worlds[name].energy;
+    console.log(
+      `${name}: control points ${worlds[name].controlPoints}, productive ${e.productive} ` +
+        `(upgraded ${e.upgraded}, built ${e.built}), wasted ${e.wasted}, ${worlds[name].windows.length} windows`
+    );
   }
   fs.mkdirSync(OUT, { recursive: true });
   const file = path.join(OUT, `${version}.json`);
