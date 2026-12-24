@@ -824,6 +824,7 @@ class FastSim {
               audit.linkSent += sent;
               audit.linkShots += 1;
               audit.linkTax += tax;
+              if (this.onLinkSend) this.onLinkSend(obj, sent);
             }
           } else {
             linkIntents(obj, objIntents, scope);
