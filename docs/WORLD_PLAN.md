@@ -113,21 +113,27 @@ single-room result identical until the step that changes it.
 2. **Replace the home filter.** Each `graph.roomName` check becomes D1's
    ownership rule. Single-room plans still identical; a new two-room test
    checks that a remote source is crewed by the cheaper spawn.
-   *Done (uncommitted):* the spike's `isHome` was wrong. It made every owned
-   room's sources "home" to every other owned room, so each source was planned
-   twice (seen in the two-room log: sources 2, 3 and 6 in both rooms). The
-   spike's nine checks are back to the original same-room tests. A separate
-   rule, `mineable(graph)`, decides which sources a room may mine: a source
-   belongs to its own room if that room is owned, otherwise to the nearest
-   owned room by room coordinates (ties to the lower name). This is a change
-   from D1's "cheapest walk": room distance is used because it needs no
-   pathing and every room's plan computes the same answer. Checks: the
-   two-room test "mines each source from one owned room only" (red before,
-   green after); the single-room log with an unowned remote room matches the
-   previous commit once CPU timings are removed; unit suite 149 passing, the
-   same pre-existing `ops build` failure.
-   Not yet done: `sites.ts` still iterates every source, so remote roads and
-   relays could still be planned by two rooms.
+   *Done (merged to master):* the spike's `isHome` was wrong. It made every
+   owned room's sources "home" to every other owned room, so each source was
+   planned twice (sources 2, 3 and 6 were in both rooms' logs). The spike's
+   nine checks are back to the original same-room tests.
+   Ownership is D1 as ruled: a source in an owned room that has a spawn is
+   that room's own; any other source goes to the owned spawn with the
+   cheapest walk, measured as the graph measures cross-room walks (world-tile
+   distance). Ties go to the lower room name. `miningOwners` in `nodes.ts`
+   computes the owner of every source once per tick into
+   `graph.miningRoomOf`, and `mineableSources(graph)` is the one filter the
+   planner uses.
+   Checks: "mines each source from one owned room only" (red before, green
+   after); "gives a remote source to the owned spawn with the cheapest walk"
+   (W3N1 is 30 tiles from the source, W1N1 is 70, and room distance would tie;
+   red on the previous commit, green now); single-room bot output matches
+   master once CPU timings are removed; fast tier 45 passing; central tier
+   111 passing, including the `ops build` test that failed before the merge.
+   `sites.ts`: no code change. Its two source loops already skip sources
+   outside this room, and its remote-road and relay strategies read this
+   room's own op list. Once each source has one owner, only that owner's plan
+   has the haul ops, so remote roads and relays are planned once.
 3. **One world plan.** `planRoom` becomes `worldPlan`; `Memory.opsPlans` gets
    one key; replan triggers become one function.
 4. **One run loop.** Links and spawn leave their special blocks and go into

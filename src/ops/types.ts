@@ -88,8 +88,8 @@ export interface RoomFacts {
 export interface NodeGraph {
   tick: number;
   roomName: string;
-  /** Every room this account owns and can see. Spike: the home test is membership here. */
-  ownedRooms: string[];
+  /** The owned room that mines each source (by source node id). */
+  miningRoomOf: Record<string, string>;
   rooms: Record<string, RoomFacts>;
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;
