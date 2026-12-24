@@ -83,11 +83,11 @@ export function walkPath(
   };
 
   // Buckets are added ahead of the one being read.
-  // eslint-disable-next-line @typescript-eslint/prefer-for-of
   for (let d = 0; d < buckets.length; d++) {
     const bucket = buckets[d];
     if (!bucket) continue;
     // A bucket grows while it is read: crossing an exit costs nothing.
+    // eslint-disable-next-line @typescript-eslint/prefer-for-of
     for (let i = 0; i < bucket.length; i++) {
       const tile = bucket[i];
       if (dist[tile] !== d) continue;
