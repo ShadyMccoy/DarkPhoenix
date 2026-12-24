@@ -5,6 +5,7 @@
 module.exports = {
   ...require("./rooms"),
   ...require("./yaml"),
+  ...require("./cli"),
   ...require("./parallel"),
   ...require("./batch-runner"),
   ...require("./topics"),

@@ -8,32 +8,25 @@
  * - Run in parallel across 6 cores for 5-second full investigations
  *
  * Usage:
- *   npm run investigate link-send -- --distance 5-50 --rcl 1-8
- *   npm run investigate hauling -- --distance 5,20 --reps 100 --save
- *   npm run investigate spawn-priority -- --grid 1x20 --worlds 50
+ *   npm run investigate -- --topic generic --distance 5-50 --rcl 1-8
+ *   npm run investigate -- --topic traffic --workers 1-5 --reps 100 --save
+ *   npm run investigate -- --topic generic --grid 1x20 --worlds 50
  *
- * Examples:
- *   # Quick check: 10 scenarios, 1 second
- *   npm run investigate link-send -- --grid 1x10
- *
- *   # 5-second full investigation: 470 scenarios
- *   npm run investigate link-send -- --grid 1x10 --worlds 47
- *
- *   # Parametric sweep
- *   npm run investigate link-send -- --distance 5,10,20,50 --rcl 1-8
+ * CLI flags are generic: every param in a topic's scripts/scenario-kit/topics.js
+ * entry (`params`) gets its own `--flag`, taking either "min-max" (stepped per
+ * that param's `step`) or a comma list. This script owns the CLI, grid-packing,
+ * and YAML-writing; the room shapes and per-topic parameter spec live in
+ * scenario-kit, which is also what test-scenarios.js and the ops-scenarios unit
+ * test read, so a topic's scenarios are always built the same way everywhere.
  *
  * Output:
  *   test/scenarios/{topic}/{params}.yaml  (if --save)
- *
- * Room shapes and the traffic memory-setup fix-up live in scripts/scenario-kit/ —
- * this script owns the CLI, the grid-generation/world-packing, and the
- * YAML-writing, not the room building.
  */
 "use strict";
 
 const { isMainThread, parentPort, workerData } = require("worker_threads");
 const { FastSim } = require("../test/sim/fastSim");
-const { runParallel, defaultJobs, topicConfig } = require("./scenario-kit");
+const { runParallel, defaultJobs, topicConfig, parseRangeOrList } = require("./scenario-kit");
 const path = require("path");
 const fs = require("fs");
 
@@ -86,137 +79,58 @@ if (!isMainThread) {
 // ============================================================================
 
 const args = process.argv.slice(2);
+
+// --topic has to be known before the rest of parsing, since it selects which
+// flags/params are even valid.
 let topic = "generic";
-let distanceValues = [10, 20, 50];
-let rclValues = [1, 3, 5, 7];
-let energyValues = [0];
-let workerCounts = [2];
-let corridorWidths = [1];
-let corridorYs = [25];
-let haulerXs = [1];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--topic" && args[i + 1]) topic = args[++i];
+}
+const config = topicConfig(topic); // throws loudly if unregistered
+
 let ticks = 10;
 let gridSpec = "1x10"; // e.g. "1x10", "1x20", "5x5"
 let worldCount = 1;
 let jobs = undefined;
 let save = false;
+const paramValues = {};
+for (const p of config.params) paramValues[p.name] = p.defaults.slice();
 
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === "--topic" && args[i + 1]) topic = args[++i];
-  else if (args[i] === "--distance" && args[i + 1]) {
-    const range = args[++i];
-    if (range.includes("-")) {
-      const [min, max] = range.split("-").map(Number);
-      distanceValues = Array.from({ length: (max - min) / 5 + 1 }, (_, i) => min + i * 5);
-    } else {
-      distanceValues = range.split(",").map(Number);
-    }
-  } else if (args[i] === "--rcl" && args[i + 1]) {
-    const range = args[++i];
-    if (range.includes("-")) {
-      const [min, max] = range.split("-").map(Number);
-      rclValues = Array.from({ length: max - min + 1 }, (_, i) => min + i);
-    } else {
-      rclValues = range.split(",").map(Number);
-    }
-  } else if (args[i] === "--workers" && args[i + 1]) {
-    const range = args[++i];
-    if (range.includes("-")) {
-      const [min, max] = range.split("-").map(Number);
-      workerCounts = Array.from({ length: max - min + 1 }, (_, i) => min + i);
-    } else {
-      workerCounts = range.split(",").map(Number);
-    }
-  } else if (args[i] === "--corridor-width" && args[i + 1]) {
-    const range = args[++i];
-    if (range.includes("-")) {
-      const [min, max] = range.split("-").map(Number);
-      corridorWidths = Array.from({ length: max - min + 1 }, (_, i) => min + i);
-    } else {
-      corridorWidths = range.split(",").map(Number);
-    }
-  } else if (args[i] === "--corridor-y" && args[i + 1]) {
-    const range = args[++i];
-    if (range.includes("-")) {
-      const [min, max] = range.split("-").map(Number);
-      corridorYs = Array.from({ length: (max - min) / 5 + 1 }, (_, i) => min + i * 5);
-    } else {
-      corridorYs = range.split(",").map(Number);
-    }
-  } else if (args[i] === "--hauler-x" && args[i + 1]) {
-    const range = args[++i];
-    if (range.includes("-")) {
-      const [min, max] = range.split("-").map(Number);
-      haulerXs = Array.from({ length: max - min + 1 }, (_, i) => min + i);
-    } else {
-      haulerXs = range.split(",").map(Number);
-    }
-  } else if (args[i] === "--grid" && args[i + 1]) gridSpec = args[++i];
-  else if (args[i] === "--worlds" && args[i + 1]) worldCount = Number(args[++i]);
-  else if (args[i] === "--ticks" && args[i + 1]) ticks = Number(args[++i]);
-  else if (args[i] === "--jobs" && args[i + 1]) jobs = Number(args[++i]);
-  else if (args[i] === "--save") save = true;
+  const arg = args[i];
+  const paramSpec = config.params.find((p) => p.flag === arg);
+  if (paramSpec && args[i + 1]) {
+    paramValues[paramSpec.name] = parseRangeOrList(args[++i], paramSpec.step || 1);
+  } else if (arg === "--grid" && args[i + 1]) gridSpec = args[++i];
+  else if (arg === "--worlds" && args[i + 1]) worldCount = Number(args[++i]);
+  else if (arg === "--ticks" && args[i + 1]) ticks = Number(args[++i]);
+  else if (arg === "--jobs" && args[i + 1]) jobs = Number(args[++i]);
+  else if (arg === "--save") save = true;
+  else if (arg === "--topic") i++; // already resolved above
 }
-
-// Fail fast (before building/running anything) if the topic isn't registered.
-topicConfig(topic);
 
 // Parse grid spec: "1x10" → [1, 10], "5x5" → [5, 5]
 const [gridX, gridY] = gridSpec.split("x").map(Number);
 const roomsPerWorld = gridX * gridY;
 
-// Generate scenario matrix
+// Generate scenario matrix: the cartesian product of every param's values.
+const paramNames = config.params.map((p) => p.name);
 const scenarios = [];
-if (topic === "traffic") {
-  // Traffic-specific: systematic sweep of parameters
-  for (const workers of workerCounts) {
-    for (const corridorWidth of corridorWidths) {
-      for (const corridorY of corridorYs) {
-        for (const haulerX of haulerXs) {
-          scenarios.push({
-            topic,
-            workers,
-            corridorWidth,
-            corridorY,
-            haulerX,
-            ticks,
-            index: scenarios.length,
-          });
-        }
-      }
-    }
+(function cartesian(idx, acc) {
+  if (idx === paramNames.length) {
+    scenarios.push({ topic, ...acc, ticks, index: scenarios.length });
+    return;
   }
-} else {
-  // Economic scenarios: distance/rcl/energy based
-  for (const distance of distanceValues) {
-    for (const rcl of rclValues) {
-      for (const energy of energyValues) {
-        scenarios.push({
-          topic,
-          distance,
-          rcl,
-          energy,
-          ticks,
-          index: scenarios.length,
-        });
-      }
-    }
-  }
-}
+  const name = paramNames[idx];
+  for (const v of paramValues[name]) cartesian(idx + 1, { ...acc, [name]: v });
+})(0, {});
 
 const totalScenarios = scenarios.length;
 const botFile = path.resolve(__dirname, "../dist/ops-main.js");
 
 console.log(`[investigate] ${topic}: ${totalScenarios} scenarios in ${worldCount} worlds`);
 console.log(`  grid: ${gridSpec} (${roomsPerWorld} rooms/world)`);
-if (topic === "traffic") {
-  console.log(`  workers: ${workerCounts.join(",")}`);
-  console.log(`  corridor-width: ${corridorWidths.join(",")}`);
-  console.log(`  corridor-y: ${corridorYs.join(",")}`);
-  console.log(`  hauler-x: ${haulerXs.join(",")}`);
-} else {
-  console.log(`  distances: ${distanceValues.join(",")}`);
-  console.log(`  rcl: ${rclValues.join(",")}`);
-}
+for (const name of paramNames) console.log(`  ${name}: ${paramValues[name].join(",")}`);
 console.log(`  ticks: ${ticks}`);
 console.log(`  save: ${save ? "yes → test/scenarios/" + topic : "no"}`);
 console.log("");
@@ -267,12 +181,7 @@ runParallel(
     // Group by params (for YAML file naming)
     const byParams = {};
     for (const s of allScenarios) {
-      let key;
-      if (topic === "traffic") {
-        key = `w${s.workers}_cw${s.corridorWidth}_cy${s.corridorY}_hx${s.haulerX}`;
-      } else {
-        key = `d${s.distance}-rcl${s.rcl}`;
-      }
+      const key = config.key(s);
       if (!byParams[key]) byParams[key] = [];
       byParams[key].push(s);
     }
@@ -288,39 +197,14 @@ runParallel(
 
       for (const [key, group] of Object.entries(byParams)) {
         const yamlPath = path.join(dir, `${key}.yaml`);
-        let yaml;
-        if (topic === "traffic") {
-          yaml = `# Investigation: ${topic}
-# Generated: ${new Date().toISOString()}
-
-scenarios:
-${group
-  .map(
-    (s) =>
-      `  - workers: ${s.workers}
-    corridorWidth: ${s.corridorWidth}
-    corridorY: ${s.corridorY}
-    haulerX: ${s.haulerX}
-    ticks: ${ticks}`
-  )
-  .join("\n")}
-`;
-        } else {
-          yaml = `# Investigation: ${topic}
-# Generated: ${new Date().toISOString()}
-
-scenarios:
-${group
-  .map(
-    (s) =>
-      `  - distance: ${s.distance}
-    rcl: ${s.rcl}
-    energy: ${s.energy}
-    ticks: ${ticks}`
-  )
-  .join("\n")}
-`;
-        }
+        const body = group
+          .map((s) => {
+            const fields = paramNames.map((name) => `${name}: ${s[name]}`);
+            fields.push(`ticks: ${ticks}`);
+            return `  - ${fields[0]}\n` + fields.slice(1).map((f) => `    ${f}`).join("\n");
+          })
+          .join("\n");
+        const yaml = `# Investigation: ${topic}\n# Generated: ${new Date().toISOString()}\n\nscenarios:\n${body}\n`;
         fs.writeFileSync(yamlPath, yaml);
       }
 
