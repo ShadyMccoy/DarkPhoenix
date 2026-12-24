@@ -284,6 +284,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
   const jobOf = (c: Creep): string | undefined => moves.get(c) ?? c.memory.job;
   const haveOf = (id: string): number => graph.rooms[graph.roomName].creeps.filter(c => jobOf(c) === id).length;
   const fed = hasLiveHaul(graph, plan.ops);
+  const surplus = (graph.spawnNode?.bufferedEnergy ?? 0) > 0;
   // A bridge the sink needs nothing from waits for the pile to drain: it keeps its job.
   const wired = plan.ops.some(o => o.kind === "link" && o.inputs.supply.at === graph.spawnNode?.id);
   const upgrading = plan.ops.some(o => o.kind === "upgrade");
@@ -310,8 +311,9 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
       moves.set(c, `work:${pick.id}`);
       continue;
     }
-    const rank = (k: OpKind): number =>
-      k === "build" ? 0 : k === "upgrade" ? 1 : k === "haul" ? 2 : k === "mine" ? 3 : 4;
+    const producer = !surplus && Boolean(c.memory.job?.startsWith("work:"));
+    const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
+    const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
     const best = plan.ops
       .filter(op => {
         if (op.kind === "link" || op.kind === "spawn" || haveOf(op.id) >= op.target) return false;
