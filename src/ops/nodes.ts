@@ -141,7 +141,7 @@ function near<T extends { pos: RoomPosition }>(items: T[], x: number, y: number,
 const roomXYCache = new Map<string, { rx: number; ry: number }>();
 const roadPathCache = new Map<string, number[]>();
 
-function roomNameToXY(name: string): { rx: number; ry: number } {
+export function roomNameToXY(name: string): { rx: number; ry: number } {
   const cached = roomXYCache.get(name);
   if (cached) return cached;
   const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);

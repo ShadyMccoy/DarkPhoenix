@@ -1,6 +1,6 @@
 # World plan: one op graph across rooms
 
-Status: draft for owner review. No code changed yet.
+Status: draft for owner review. Steps 0–2 in progress on this branch.
 
 ## Problem
 
@@ -113,6 +113,21 @@ single-room result identical until the step that changes it.
 2. **Replace the home filter.** Each `graph.roomName` check becomes D1's
    ownership rule. Single-room plans still identical; a new two-room test
    checks that a remote source is crewed by the cheaper spawn.
+   *Done (uncommitted):* the spike's `isHome` was wrong. It made every owned
+   room's sources "home" to every other owned room, so each source was planned
+   twice (seen in the two-room log: sources 2, 3 and 6 in both rooms). The
+   spike's nine checks are back to the original same-room tests. A separate
+   rule, `mineable(graph)`, decides which sources a room may mine: a source
+   belongs to its own room if that room is owned, otherwise to the nearest
+   owned room by room coordinates (ties to the lower name). This is a change
+   from D1's "cheapest walk": room distance is used because it needs no
+   pathing and every room's plan computes the same answer. Checks: the
+   two-room test "mines each source from one owned room only" (red before,
+   green after); the single-room log with an unowned remote room matches the
+   previous commit once CPU timings are removed; unit suite 149 passing, the
+   same pre-existing `ops build` failure.
+   Not yet done: `sites.ts` still iterates every source, so remote roads and
+   relays could still be planned by two rooms.
 3. **One world plan.** `planRoom` becomes `worldPlan`; `Memory.opsPlans` gets
    one key; replan triggers become one function.
 4. **One run loop.** Links and spawn leave their special blocks and go into

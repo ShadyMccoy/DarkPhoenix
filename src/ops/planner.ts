@@ -32,7 +32,8 @@ import { makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
 import { bestSite, findClosestExitTile, propose, siteId } from "./sites";
-import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder } from "./types";
+import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
+import { roomNameToXY } from "./nodes";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -44,7 +45,29 @@ const FILLER_MIN_EXTENSIONS = 5;
 /** Typical walk from the bank out to the extensions being filled. */
 const FILLER_TRIP = 6;
 
-const isHome = (graph: NodeGraph, room: string): boolean => graph.ownedRooms.includes(room);
+/** The owned room whose plan mines a source: its own room when owned, else the nearest owned room.
+ * Ties go to the lower name, so every room's plan reaches the same answer. */
+function miningRoom(graph: NodeGraph, room: string): string {
+  if (graph.ownedRooms.includes(room)) return room;
+  const at = roomNameToXY(room);
+  const gap = (other: string): number => {
+    const o = roomNameToXY(other);
+    return Math.max(Math.abs(o.rx - at.rx), Math.abs(o.ry - at.ry));
+  };
+  return [...graph.ownedRooms].sort((a, b) => gap(a) - gap(b) || (a < b ? -1 : 1))[0] ?? room;
+}
+
+const mineableCache = new WeakMap<NodeGraph, WorldNode[]>();
+
+/** The sources this room's plan may mine: each source is mined by one owned room only. */
+function mineable(graph: NodeGraph): WorldNode[] {
+  let out = mineableCache.get(graph);
+  if (!out) {
+    out = graph.sourceNodes.filter(s => miningRoom(graph, s.room) === graph.roomName);
+    mineableCache.set(graph, out);
+  }
+  return out;
+}
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -170,7 +193,7 @@ function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
     const job = c.memory.job ?? "";
     if (c.spawning || !job.startsWith("work:") || ops.some(o => o.id === job)) continue;
     const source = graph.nodes[job.slice(5)];
-    if (source?.kind !== "source" || !isHome(graph, source.room)) continue;
+    if (source?.kind !== "source" || source.room !== graph.roomName) continue;
     bySource.set(source.id, [...(bySource.get(source.id) ?? []), c]);
   }
   const carried: Op[] = [];
@@ -206,7 +229,7 @@ export function feedsSpawn(graph: NodeGraph, ops: Op[]): boolean {
   const working = graph.rooms[graph.roomName].creeps.some(
     c =>
       !c.spawning &&
-      isHome(graph, c.room.name) &&
+      c.room.name === graph.roomName &&
       (c.memory.job ?? "").startsWith("work:") &&
       c.getActiveBodyparts(WORK) > 0
   );
@@ -248,11 +271,11 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const hasCarry = c.getActiveBodyparts(CARRY) > 0;
     const hasClaim = c.getActiveBodyparts(CLAIM) > 0;
     if (hasClaim && !hasWork && !hasCarry) continue;
-    if (hasWork && hasCarry && !fed && graph.sourceNodes.length > 0) {
+    if (hasWork && hasCarry && !fed && mineable(graph).length > 0) {
       const existing = c.memory.job?.startsWith("work:") ? graph.nodes[c.memory.job.slice(5)] : undefined;
-      if (existing?.kind === "source" && isHome(graph, existing.room)) continue;
-      const home = graph.sourceNodes.filter(s => isHome(graph, s.room));
-      const pool = home.length > 0 ? home : graph.sourceNodes;
+      if (existing?.kind === "source" && existing.room === graph.roomName) continue;
+      const home = mineable(graph).filter(s => s.room === graph.roomName);
+      const pool = home.length > 0 ? home : mineable(graph);
       const hub = graph.spawnNode;
       const pick = hub
         ? [...pool].sort((a, b) => (a.edges[hub.id]?.dist ?? Infinity) - (b.edges[hub.id]?.dist ?? Infinity))[0]
@@ -303,7 +326,7 @@ function standingSite(graph: NodeGraph, standing: ConstructionSite, prior?: OpPl
   for (const op of prior?.ops ?? []) if (op.kind === "build" && op.inputs.site.id === id) return op.inputs.site;
   return propose(graph.roomName, {
     ...at,
-    forNodeId: graph.sourceNodes.find(n => n.room === room)?.id ?? graph.spawnNode?.id ?? "",
+    forNodeId: mineable(graph).find(n => n.room === room)?.id ?? graph.spawnNode?.id ?? "",
     gainEt: 0,
     why: "standing site",
     cost: standing.progressTotal
@@ -314,7 +337,7 @@ function standingSite(graph: NodeGraph, standing: ConstructionSite, prior?: OpPl
 export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
-  if (!spawnNode || !ctrlNode || graph.sourceNodes.length === 0) {
+  if (!spawnNode || !ctrlNode || mineable(graph).length === 0) {
     return {
       tick: graph.tick,
       room: graph.roomName,
@@ -336,8 +359,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // direct source->controller workman sprint beats the 5-creep specialized chain
   // by ~2x because spawn starts at 300e and regenerates +1 e/t for free while < 300e.
   if (graph.rooms[graph.roomName].rcl === 1 && graph.rooms[graph.roomName].energyCapacityAvailable === 300) {
-    const homeSources = graph.sourceNodes.filter(s => isHome(graph, s.room));
-    const pool = homeSources.length > 0 ? homeSources : graph.sourceNodes;
+    const homeSources = mineable(graph).filter(s => s.room === graph.roomName);
+    const pool = homeSources.length > 0 ? homeSources : mineable(graph);
     const bestSrc = [...pool].sort((a, b) => {
       const da = edgeDist(graph, spawnNode.id, a.id) + edgeDist(graph, a.id, ctrlNode.id);
       const db = edgeDist(graph, spawnNode.id, b.id) + edgeDist(graph, b.id, ctrlNode.id);
@@ -345,7 +368,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     })[0];
     const srcCtrlDist = Math.max(1, edgeDist(graph, bestSrc.id, ctrlNode.id));
     const walkSteps = walkTo(graph, bestSrc.id);
-    const liveOrSpawning = graph.rooms[graph.roomName].creeps.filter(c => isHome(graph, c.room.name)).length;
+    const liveOrSpawning = graph.rooms[graph.roomName].creeps.filter(c => c.room.name === graph.roomName).length;
     // Direct 50e round-trip ticks (edgeDist uses targetRange=3 at controller):
     // WWCM = 38 + 5*d vs WCM = 75 + 3*d; factoring in 2nd WCM spawning at t=101
     // from regen vs t=201 favors WCM beyond ~15 steps from upgrade range.
@@ -397,7 +420,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const recoveryBody = workmanBody(Math.max(graph.rooms[graph.roomName].energyAvailable, PART_COST.work + PART_COST.carry + PART_COST.move));
     if (recoveryBody) {
       // Pick closest source by real BFS walk cost.
-      const nearest = [...graph.sourceNodes].sort(
+      const nearest = [...mineable(graph)].sort(
         (a, b) => edgeDist(graph, spawnNode.id, a.id) - edgeDist(graph, spawnNode.id, b.id)
       )[0];
       const walkSteps = walkTo(graph, nearest.id);
@@ -437,7 +460,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (sc?.owned || budget >= 650) return SOURCE_RATE;
     return s.sourceCapEt ?? 5;
   };
-  const orderedSources = [...graph.sourceNodes].sort((a, b) => {
+  const orderedSources = [...mineable(graph)].sort((a, b) => {
     const ra = estSourceRate(a);
     const rb = estSourceRate(b);
     // Rough efficiency score: e/t divided by (base + distance penalty).
@@ -823,7 +846,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       ops.push(miners, mine);
       const mined = flowOf(mine.score, "energy");
 
-      const srcTag = isHome(graph, src.room) ? `src${sIdx}` : `src${sIdx}@${src.room}`;
+      const srcTag = src.room === graph.roomName ? `src${sIdx}` : `src${sIdx}@${src.room}`;
       if (chain.leg.kind === "link") {
         ops.push(
           makeOp(
@@ -924,7 +947,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         if (!isHaulLike(op)) continue;
         const fromN = graph.nodes[op.inputs.supply.at];
         const destN = graph.nodes[op.inputs.toNodeId];
-        if (!fromN || !destN || isHome(graph, fromN.room) || !isHome(graph, destN.room)) continue;
+        if (!fromN || !destN || fromN.room === graph.roomName || destN.room !== graph.roomName) continue;
         if (!destN.link || (destN.id !== ctrlNode.id && destN.id !== spawnNode.id)) continue;
         const exitDir = homeRoom.findExitTo(fromN.room);
         if (exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS) continue;
@@ -1280,7 +1303,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     if (site) {
       // A remote site is built from the source beside it, not hauled out to from home.
-      const beside = isHome(graph, site.room) ? undefined : graph.nodes[site.forNodeId];
+      const beside = site.room === graph.roomName ? undefined : graph.nodes[site.forNodeId];
       const distToSpawn = Math.max(1, Math.max(Math.abs(site.x - spawnNode.x), Math.abs(site.y - spawnNode.y)));
       const distToCtrl = Math.max(1, Math.max(Math.abs(site.x - ctrlNode.x), Math.abs(site.y - ctrlNode.y)));
       const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);

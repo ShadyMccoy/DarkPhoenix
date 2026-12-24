@@ -35,10 +35,12 @@ describe("ops: one account owns two rooms (step 0 of WORLD_PLAN)", function () {
     rmdirSync(tempDir);
   });
 
-  it("runs a spawn and a controller in each owned room", () => {
-    const sim = new FastSim({ botFile, logConsole: false });
-    const home = "W1N1";
-    const second = "W2N1";
+  const home = "W1N1";
+  const second = "W2N1";
+
+  /** Run the two-room world; return the sim and the bot's console lines. */
+  function runTwoRooms(): { sim: any; lines: string[] } {
+    const sim = new FastSim({ botFile, logConsole: true });
     sim.addRoom(home, terrain, [
       { type: "controller", x: 25, y: 10, owned: true, level: 1, progress: 0 },
       { type: "source", x: 10, y: 10 },
@@ -50,9 +52,21 @@ describe("ops: one account owns two rooms (step 0 of WORLD_PLAN)", function () {
       { type: "source", x: 10, y: 40 },
       { type: "spawn", name: "Spawn2", x: 25, y: 25, energy: 300 },
     ]);
+    const lines: string[] = [];
+    const realLog = console.log;
+    console.log = (...a: unknown[]) => {
+      lines.push(a.map(String).join(" "));
+    };
+    try {
+      sim.run(TICKS);
+    } finally {
+      console.log = realLog;
+    }
+    return { sim, lines };
+  }
 
-    sim.run(TICKS);
-
+  it("runs a spawn and a controller in each owned room", () => {
+    const { sim } = runTwoRooms();
     const objects = Object.values(sim.roomObjects).filter(Boolean) as any[];
     for (const room of [home, second]) {
       const controller = objects.find(o => o.room === room && o.type === "controller");
@@ -61,5 +75,27 @@ describe("ops: one account owns two rooms (step 0 of WORLD_PLAN)", function () {
       assert.isAbove(controller.progress, 0, `${room} controller gained progress`);
       assert.isAbove(creeps.length, 0, `${room} has creeps`);
     }
+  });
+
+  it("mines each source from one owned room only", () => {
+    const { lines } = runTwoRooms();
+    const minedBy = (room: string): Set<string> => {
+      const ids = new Set<string>();
+      for (const l of lines) {
+        if (!l.includes("[RECON]") || !l.includes(` ${room} RCL`)) continue;
+        const re = /mine:(src:[0-9a-f]+)/g;
+        let m = re.exec(l);
+        while (m) {
+          ids.add(m[1]);
+          m = re.exec(l);
+        }
+      }
+      return ids;
+    };
+    const a = minedBy(home);
+    const b = minedBy(second);
+    assert.isAbove(a.size, 0, `${home} mines a source`);
+    assert.isAbove(b.size, 0, `${second} mines a source`);
+    assert.deepEqual([...a].filter(id => b.has(id)), [], "no source is mined by both rooms");
   });
 });
