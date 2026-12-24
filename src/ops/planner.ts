@@ -330,7 +330,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (job.startsWith("mine:") || job.startsWith("work:")) return c.getActiveBodyparts(WORK) > 0;
     return false;
   });
-  const budget = hasLiveInflow ? graph.energyCapacityAvailable : graph.energyAvailable;
+  const refilled = hasLiveInflow && hasLiveHaul(graph, prior?.ops ?? []);
+  const budget = refilled
+    ? graph.energyCapacityAvailable
+    : hasLiveInflow
+    ? Math.min(graph.energyCapacityAvailable, Math.max(graph.energyAvailable, SPAWN_ENERGY_CAPACITY))
+    : graph.energyAvailable;
 
   // Survival heartbeat: if nobody is alive to bring energy, emit one affordable
   // recovery work op right now so the spawn can never lock itself out.
@@ -1388,8 +1393,8 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan): Op | null {
         graph.creeps,
         op.id,
         op.replaceLead,
-        op.kind === "upgrade" ? Math.ceil(op.body.work * 0.75) : 0,
-        op.kind === "mine" ? op.body.carry : 0
+        op.kind === "upgrade" || op.kind === "mine" ? Math.ceil(op.body.work * 0.75) : 0,
+        op.kind === "mine" ? op.body.carry : isHaulLike(op) ? Math.ceil(op.body.carry * 0.75) : 0
       )
     }))
     .filter(x => x.have < x.op.target);

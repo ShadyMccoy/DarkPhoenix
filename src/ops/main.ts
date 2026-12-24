@@ -64,8 +64,6 @@ export const loop = (): void => {
       const graph = buildNodeGraph(room);
       const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
       if (graph.spawnNode) {
-      const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
-      if (graph.spawnNode) {
         const spot = placement?.storage;
         const blocks = (type: string) => (OBSTACLE_OBJECT_TYPES as string[]).includes(type);
         const blocked =
@@ -76,7 +74,6 @@ export const loop = (): void => {
         graph.spawnNode.filler = graph.creeps.some(
           c => !c.spawning && (c.memory.job?.startsWith("fill:") ?? false) && c.getActiveBodyparts(CARRY) > 0
         );
-      }
       }
       const cached = plans[roomName];
       const hasLiveInflow = graph.creeps.some(c => {
