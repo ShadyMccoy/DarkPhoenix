@@ -949,6 +949,15 @@ class FastSim {
     bulkUsers.execute();
     bulkFlags.execute();
 
+    // The engine scribbles per-tick scratch on objects as _keys; a real server drops
+    // them by reloading from the DB, so drop them here too (_id is the DB key).
+    for (const id in this.roomObjects) {
+      const o = this.roomObjects[id];
+      for (const key in o) {
+        if (key[0] === "_" && key !== "_id") delete o[key];
+      }
+    }
+
     // Commit cross-room creep border transitions (interRoom set by creeps/tick.js)
     for (let ci = 0; ci < allCreeps.length; ci++) {
       const o = allCreeps[ci];
