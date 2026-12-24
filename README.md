@@ -11,7 +11,8 @@ promised with what happened.
 
 Everything older (v1, the v2 spine, the grid, the lab, the fiscal archive, the
 specs) was removed in one cut. It is all in commit `b137c63`
-(`git show b137c63:<path>`). The live v1 bot still runs from `master`.
+(`git show b137c63:<path>`). v1's code survives on older branches,
+such as `claude/income-statement-budget-feedback-pt0iil`.
 
 ## Quickstart
 

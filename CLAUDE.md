@@ -8,13 +8,14 @@ the lab, the fiscal archive, every spec) is commit `b137c63`: look there with
 REBOOT.md (at `b137c63:docs/REBOOT.md`) is the constitution — the why, the
 architecture bet, the milestone ladder. OPS_VISION.md (at `b137c63:docs/OPS_VISION.md`)
 is the ops design. When a formula a past version hardened is needed, port it
-from `b137c63` (or `master:src/economy/primitives.ts`) and pin it with a test
+from `b137c63` (or v1's `src/economy/primitives.ts`, on branch
+`claude/income-statement-budget-feedback-pt0iil`) and pin it with a test
 named for its lesson; the lesson's story lands in REBOOT.md's ledger, never in
 src (owner 2026-08-24, queue ruling A6: no-comments style — code clear enough
 to need none; a lesson lives once). Never re-derive from memory what a past
 version already paid to verify.
 
-The live v1 bot still runs on `master`; nothing from this branch deploys.
+`master` is this ops line. v1 is not on it. Nothing from here deploys.
 
 ## The law (structural, not checklist)
 
