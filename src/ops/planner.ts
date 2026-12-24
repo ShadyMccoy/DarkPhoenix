@@ -33,7 +33,7 @@ import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
 import { bestSite, findClosestExitTile, propose, siteId } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
-import { roomNameToXY } from "./nodes";
+import { roomXY } from "./paths";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -56,9 +56,9 @@ const FILLER_TRIP = 6;
  * Ties go to the lower name, so every room's plan reaches the same answer. */
 function miningRoom(graph: NodeGraph, room: string): string {
   if (graph.ownedRooms.includes(room)) return room;
-  const at = roomNameToXY(room);
+  const at = roomXY(room);
   const gap = (other: string): number => {
-    const o = roomNameToXY(other);
+    const o = roomXY(other);
     return Math.max(Math.abs(o.rx - at.rx), Math.abs(o.ry - at.ry));
   };
   return [...graph.ownedRooms].sort((a, b) => gap(a) - gap(b) || (a < b ? -1 : 1))[0] ?? room;
@@ -78,12 +78,12 @@ function mineable(graph: NodeGraph): WorldNode[] {
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
-  return from?.edges[toId]?.dist ?? 20;
+  return from?.edges[toId]?.dist ?? Infinity;
 }
 
 function edgeSteps(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
-  return from?.edges[toId]?.steps ?? 20;
+  return from?.edges[toId]?.steps ?? Infinity;
 }
 
 /** Steps from the spawn that will hire for `nodeId`: the nearest one. */
@@ -520,7 +520,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   ): ScoredLeg | null => {
     if (flowEt <= 0.1) return null;
     const edge = fromNode.edges[toNode.id];
-    const dist = Math.max(1, edge?.dist ?? 20);
+    if (!edge) return null;
+    const dist = Math.max(1, edge.dist);
     // Account for real round-trip turnaround ticks (1 withdraw + 1 deposit = +1 each way).
     const effDist = dist + 1;
     let best: ScoredLeg | null = null;
