@@ -1,0 +1,8 @@
+# Investigation: generic
+# Generated: 2026-12-24T06:41:23.300Z
+
+scenarios:
+  - distance: 25
+    rcl: 2
+    energy: 0
+    ticks: 10

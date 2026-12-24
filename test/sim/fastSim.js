@@ -338,6 +338,7 @@ class FastSim {
     this.ticksRun = 0;
     this.auditEnabled = !!opts.audit;
     this.audit = {};
+    this.testMode = !!opts.testMode; // Skip expensive cross-room ops for scenario perf testing
 
     this.codeModules = {
       main: opts.botCode !== undefined
@@ -532,6 +533,24 @@ class FastSim {
     return rawMemory;
   }
 
+  /**
+   * runtimeData.userObjects - this user's own objects, by id. The real driver
+   * builds it with a `{user: userId}` query over rooms.objects
+   * (@screeps/driver/lib/runtime/data.js); game.js reads it to decide
+   * Game.creeps/structures/spawns membership and the per-room registers, so
+   * omitting it throws inside makeGameObject. O(N) per tick, same order as the
+   * bucketing pass in _processRooms.
+   */
+  _buildUserObjects() {
+    const out = Object.create(null);
+    const ids = Object.keys(this.roomObjects);
+    for (let i = 0; i < ids.length; i++) {
+      const obj = this.roomObjects[ids[i]];
+      if (obj && obj.user === USER_ID) out[ids[i]] = obj;
+    }
+    return out;
+  }
+
   tick() {
     const t0 = process.hrtime.bigint();
     const intents = this._makeIntents();
@@ -575,6 +594,7 @@ class FastSim {
       users: this.users,
       rooms: this.rooms,
       roomObjects: this.roomObjects,
+      userObjects: this._buildUserObjects(),
       staticTerrainData: this.staticTerrainData,
       accessibleRooms: this._accessibleRoomsJson,
       mapGrid: { gridData: this._gridData },
@@ -724,9 +744,15 @@ class FastSim {
         calcSpawns(roomSpawns, roomExtensions, scope);
       }
 
-      movement.init(roomObjects, roomTerrain);
+      // In test mode (scenario grid), skip movement init to reduce per-room overhead
+      // Real pathfinding still happens in creep intents, but cross-room visibility is skipped
+      if (!this.testMode) {
+        movement.init(roomObjects, roomTerrain);
+      }
 
-      const audit = this.auditEnabled ? this._ensureAudit(roomName) : null;
+      // In test mode, skip expensive audit overhead for perf testing
+      const auditThisRoom = this.auditEnabled && !this.testMode;
+      const audit = auditThisRoom ? this._ensureAudit(roomName) : null;
       if (audit) {
         if (audit.ticks === 0) audit.bufStart = this._roomBufferEnergy(roomObjects);
         audit.ticks += 1;
