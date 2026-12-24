@@ -1,7 +1,7 @@
 const path = require('path');
 
 module.exports = {
-  entry: './src/main.ts', // Your entry point
+  entry: './src/ops/main.ts', // Your entry point
   output: {
     filename: 'main.js', // Output file
     path: path.resolve(__dirname, 'dist'), // Output directory
