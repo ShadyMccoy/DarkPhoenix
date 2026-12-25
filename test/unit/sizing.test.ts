@@ -7,6 +7,7 @@ import {
   carryingMinerBody,
   fillerBody,
   fillerCount,
+  guardCrew,
   haulerBody,
   haulerBodyFor,
   hubServiceBody,
@@ -24,6 +25,19 @@ import {
  * Named regressions ride along: #148's route law and the 24-CARRY hauler.
  */
 describe("sizing", () => {
+  it("sizes guards: the smallest that wins alone, else the biggest in turn, else none", () => {
+    const melee = { hits: 1000, shots: 10, heal: 0 };
+    const ranged = { hits: 1000, shots: 30, heal: 0 };
+    const pairs = (n: number) => ({ work: 0, carry: 0, move: n, ranged: n });
+    assert.deepEqual(guardCrew(5000, melee, 2), { body: pairs(3), count: 1 });
+    assert.deepEqual(guardCrew(5000, ranged, 2), { body: pairs(4), count: 1 });
+    assert.deepEqual(guardCrew(600, ranged, 2), { body: pairs(3), count: 2 }, "two in turn");
+    assert.isNull(guardCrew(500, ranged, 2), "a remote is not worth four guards");
+    assert.deepEqual(guardCrew(500, ranged, 8), { body: pairs(2), count: 2 }, "home is");
+    assert.isNull(guardCrew(300, melee, 8), "single pairs never win");
+    assert.isNull(guardCrew(800, { ...melee, heal: 60 }, 8), "healing that outruns the bite");
+  });
+
   it("sizes workman bodies: survival floor at 200, units of 250, cap at 5", () => {
     assert.isNull(workmanBody(199), "below the floor nothing is buyable");
     assert.deepEqual(workmanBody(200), { work: 1, carry: 1, move: 1 });

@@ -5,12 +5,12 @@
  * real terrain-BFS edge distances (cached per room) and attaches the live game
  * objects directly to each node so ops never have to fish through Game.*.
  */
-import type { ObservedNode } from "./ambient";
+import type { ObservedNode, ObservedRoom, Raid } from "./ambient";
 import { Land, sponsorColonies } from "./colonies";
-import { Flood, Place, TerrainOf } from "./paths";
+import { Flood, Place, TerrainOf, closeRooms, closedKey, isClosed } from "./paths";
 import { corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
-import { Colony, NodeEdge, NodeGraph, WorldNode } from "./types";
+import { Colony, NodeEdge, NodeGraph, Refill, WorldNode } from "./types";
 
 interface CachedRoomTopology {
   spots: Record<string, number>;
@@ -37,6 +37,7 @@ const masks = new Map<string, Uint8Array>();
 
 /** Reads a room's terrain once: a walk asks for the same tiles thousands of times. */
 const terrainOf: TerrainOf = name => {
+  if (isClosed(name)) return undefined;
   let mask = masks.get(name);
   if (!mask) {
     try {
@@ -231,9 +232,13 @@ const isActive = (s: Structure): boolean => typeof s.isActive !== "function" || 
 /** Which owned room mines each source. A source in an owned room that has a spawn is that room's own.
  * A source in a room being settled is mined by the room settling it.
  * Any other source goes to the owned spawn with the cheapest walk to it (walkPath, through room exits).
- * A source no owned spawn can walk to has no owner. Ties go to the lower room name. Every room reads
+ * A source no owned spawn can walk to, or in a room another player holds, has no owner. Ties go to the lower room name. Every room reads
  * the same owned spawns and sources, so every room's graph reaches the same answer. */
-function miningOwners(sources: ObservedNode[], spawnsAt: Place[]): Record<string, string> {
+function miningOwners(
+  sources: ObservedNode[],
+  spawnsAt: Place[],
+  offLimits: (s: ObservedNode) => boolean
+): Record<string, string> {
   const owners: Record<string, string> = {};
   for (const src of sources) {
     const own = spawnsAt.find(s => s.room === src.room);
@@ -241,6 +246,7 @@ function miningOwners(sources: ObservedNode[], spawnsAt: Place[]): Record<string
       owners[src.id] = own.room;
       continue;
     }
+    if (offLimits(src)) continue;
     let best: { room: string; d: number } | null = null;
     for (const s of spawnsAt) {
       const d = spawnWalk(s, src);
@@ -250,6 +256,100 @@ function miningOwners(sources: ObservedNode[], spawnsAt: Place[]): Record<string
     if (best) owners[src.id] = best.room;
   }
   return owners;
+}
+
+const KEEPER = "Source Keeper";
+const INVADER = "Invader";
+/** Keepers and strongholds stay; another player's room may be given up. */
+const CLOSED_FOR_GOOD = 1e9;
+const CLOSED_BY_PLAYER = 20000;
+/** Exits a scout goes out from an owned room, and how old a look may get. */
+const SCOUT_REACH = 2;
+const LOOK_AGAIN = 5000;
+/** How long a scout may take to a room before it is given up, and until the next one tries. */
+const SCOUT_PATIENCE = 500;
+const TRY_AGAIN = 2000;
+
+const roomFacts = (): Record<string, ObservedRoom> => Memory.opsRooms ?? (Memory.opsRooms = {});
+
+function raidOn(room: string): Raid | undefined {
+  const raid = roomFacts()[room]?.raid;
+  return raid && raid.until > Game.time ? raid : undefined;
+}
+
+function hostilesIn(room: Room): Creep[] {
+  return room.find(FIND_HOSTILE_CREEPS).filter(c => c.owner.username !== KEEPER);
+}
+
+function readRaid(hostiles: Creep[]): Raid | undefined {
+  const armed = hostiles.filter(c => [ATTACK, RANGED_ATTACK, HEAL].some(p => c.getActiveBodyparts(p) > 0));
+  if (armed.length === 0) return undefined;
+  const sum = (of: (c: Creep) => number): number => armed.reduce((n, c) => n + of(c), 0);
+  return {
+    until: Game.time + Math.max(...armed.map(c => c.ticksToLive ?? CREEP_LIFE_TIME)),
+    hits: sum(c => c.hits),
+    shots: sum(c => c.getActiveBodyparts(RANGED_ATTACK) * RANGED_ATTACK_POWER),
+    heal: sum(c => c.getActiveBodyparts(HEAL) * HEAL_POWER),
+    npc: armed.every(c => c.owner.username === INVADER)
+  };
+}
+
+function lookAt(room: Room): void {
+  const rooms = roomFacts();
+  const held = room
+    .find(FIND_STRUCTURES)
+    .some(
+      s =>
+        s.structureType === STRUCTURE_KEEPER_LAIR || (s.structureType === STRUCTURE_INVADER_CORE && (s.level ?? 0) > 0)
+    );
+  const theirs = Boolean(room.controller?.owner && !room.controller.my);
+  rooms[room.name] = {
+    seen: Game.time,
+    closedUntil: held ? Game.time + CLOSED_FOR_GOOD : theirs ? Game.time + CLOSED_BY_PLAYER : undefined,
+    raid: readRaid(hostilesIn(room))
+  };
+}
+
+/** Closed rooms count as unwalkable, so every walk measured across one is measured again. */
+function shutRooms(): void {
+  const rooms = roomFacts();
+  if (!closeRooms(Object.keys(rooms).filter(r => (rooms[r].closedUntil ?? 0) > Game.time))) return;
+  for (const cache of [topologyCache, floods, pathCache, spawnWalks, measured]) cache.clear();
+}
+
+const reaches = new Map<string, string[]>();
+
+/** Rooms a scout from `home` can walk to, nearest first. */
+function scoutReach(home: Place): string[] {
+  const status = (room: string): string => Game.map.getRoomStatus(room).status;
+  const found = new Set([home.room]);
+  let edge = [home.room];
+  for (let hop = 0; hop < SCOUT_REACH; hop++) {
+    const next = new Set<string>();
+    for (const r of edge) for (const exit of Object.values(Game.map.describeExits(r) ?? {})) next.add(exit as string);
+    edge = [...next].filter(r => !found.has(r) && !isClosed(r) && status(r) === status(home.room));
+    edge.forEach(r => found.add(r));
+  }
+  found.delete(home.room);
+  return [...found].filter(room => walkFrom(home, { room, x: 25, y: 25 }, 23) !== null);
+}
+
+function roomsToSee(home: Place): string[] {
+  const rooms = roomFacts();
+  for (const c of Object.values(Game.creeps)) {
+    const { look } = c.memory;
+    if (look && rooms[look]?.scout !== c.name) rooms[look] = { ...rooms[look], scout: c.name, tried: Game.time };
+  }
+  const key = `${home.room}:${home.x},${home.y}|${closedKey()}`;
+  let reach = reaches.get(key);
+  if (!reach) reaches.set(key, (reach = scoutReach(home)));
+  return reach.filter(name => {
+    if (Game.rooms[name]) return false;
+    const { seen, scout, tried } = rooms[name] ?? {};
+    if (seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
+    if (tried === undefined || Game.time - tried >= TRY_AGAIN) return true;
+    return Game.time - tried < SCOUT_PATIENCE && Game.creeps[scout ?? ""]?.memory.look === name;
+  });
 }
 
 /** What every owned room must agree on, read once a tick. */
@@ -279,6 +379,7 @@ function readRealm(worldCache: Record<string, ObservedNode>): Realm {
   const sources = known.filter(o => o.kind === "source");
   const lands: Land[] = known
     .filter(o => o.kind === "controller" && !o.taken && !hubs.some(h => h.room === o.room))
+    .filter(o => o.owned || !raidOn(o.room))
     .map(o => ({
       room: o.room,
       controllerNodeId: o.id,
@@ -292,7 +393,7 @@ function readRealm(worldCache: Record<string, ObservedNode>): Realm {
   const sponsored = sponsorColonies(
     hubs.map(h => ({ room: h.room, budget: Game.rooms[h.room].energyCapacityAvailable })),
     lands,
-    Memory.claimRooms === true ? Game.gcl.level - owned : 0,
+    Memory.claimRooms === false ? 0 : Game.gcl.level - owned,
     (home, land) => {
       const from = hubs.find(h => h.room === home);
       return from ? spawnWalk(from, worldCache[land.controllerNodeId]) : null;
@@ -307,7 +408,9 @@ function readRealm(worldCache: Record<string, ObservedNode>): Realm {
       .find(s => s.structureType === STRUCTURE_SPAWN);
     colonies[home] = { room, controllerNodeId, owned: ours, site };
   }
-  const miningRoomOf = miningOwners(sources, hubs);
+  const miningRoomOf = miningOwners(sources, hubs, s =>
+    Boolean(isClosed(s.room) || (s.controllerNodeId && worldCache[s.controllerNodeId]?.taken))
+  );
   for (const home of Object.keys(colonies)) {
     const { room, owned: ours } = colonies[home];
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
@@ -339,7 +442,11 @@ function builderOf(site: ConstructionSite, sources: ObservedNode[], { miningRoom
 
 /** The sources a room's plan may mine: those whose owner is this room. Shared by planner and sites. */
 export function mineableSources(graph: NodeGraph): WorldNode[] {
-  return graph.sourceNodes.filter(s => graph.miningRoomOf[s.id] === graph.roomName);
+  return mineableIn(graph.sourceNodes, graph.miningRoomOf, graph.roomName);
+}
+
+function mineableIn(sources: WorldNode[], miningRoomOf: Record<string, string>, room: string): WorldNode[] {
+  return sources.filter(s => miningRoomOf[s.id] === room);
 }
 
 const myName = (): string | undefined => Object.values(Game.spawns)[0]?.owner.username;
@@ -349,6 +456,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   // 1. Refresh Memory.opsWorld from EVERY currently visible room, once a tick.
   const fresh = realm?.tick === Game.time;
+  if (!fresh) {
+    Object.values(Game.rooms).forEach(lookAt);
+    shutRooms();
+  }
   for (const rName of fresh ? [] : Object.keys(Game.rooms)) {
     const r = Game.rooms[rName];
     const terrain = Game.map.getRoomTerrain(rName);
@@ -414,12 +525,18 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
     return best;
   };
-  const refills = myStructures.filter(
-    s =>
-      (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
-      isActive(s) &&
-      (s as StructureSpawn | StructureExtension).store.getFreeCapacity(RESOURCE_ENERGY) > 0
-  ) as (StructureSpawn | StructureExtension)[];
+  const towers = myStructures.filter(s => s.structureType === STRUCTURE_TOWER && isActive(s)) as StructureTower[];
+  const lowTower = (t: StructureTower): boolean =>
+    t.store[RESOURCE_ENERGY] < (raidOn(room.name) ? TOWER_CAPACITY : TOWER_CAPACITY / 2);
+  const refills: Refill[] = [
+    ...(myStructures.filter(
+      s =>
+        (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
+        isActive(s) &&
+        (s as StructureSpawn | StructureExtension).store.getFreeCapacity(RESOURCE_ENERGY) > 0
+    ) as (StructureSpawn | StructureExtension)[]),
+    ...towers.filter(lowTower)
+  ];
 
   const primarySpawn = spawns[0] ?? null;
   const spawnNodeId = primarySpawn ? `spawn:${room.name}` : null;
@@ -733,6 +850,17 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (homeOf(c, realmNow) === room.name) creeps.push(c);
   }
 
+  const ours = new Set(mineableIn(sourceNodes, realmNow.miningRoomOf, room.name).map(s => s.room));
+  ours.add(room.name);
+  if (colony) ours.add(colony.room);
+  const raids: Record<string, Raid> = {};
+  for (const name of ours) {
+    const raid = raidOn(name);
+    if (raid) raids[name] = raid;
+  }
+  const hostiles: Record<string, Creep[]> = {};
+  for (const name of Object.keys(Game.rooms)) hostiles[name] = hostilesIn(Game.rooms[name]);
+
   // Home sites first, then those in the remote rooms we mine.
   const openSites = room.find(FIND_MY_CONSTRUCTION_SITES);
   const remoteRooms = new Set(sourceNodes.map(s => s.room).filter(r => r !== room.name));
@@ -771,6 +899,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
     roomName: room.name,
     miningRoomOf: realmNow.miningRoomOf,
     colony,
+    raids,
+    hostiles,
+    towers,
+    unseen: primarySpawn ? roomsToSee({ room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }) : [],
     rooms: {
       [room.name]: {
         rcl: controller?.level ?? 0,

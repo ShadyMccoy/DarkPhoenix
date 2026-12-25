@@ -29,24 +29,25 @@ export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
 import type { OpOf } from "./contract";
-import { OpScore, OpsBodyShape, WorldNode } from "./types";
-import { roomXY } from "./paths";
+import { OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
+import { closedKey, isClosed, roomXY } from "./paths";
 
 const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
 
 export function opsPartCount(body: OpsBodyShape): number {
-  return body.work + body.carry + body.move + (body.claim ?? 0);
+  return body.work + body.carry + body.move + (body.claim ?? 0) + (body.ranged ?? 0);
 }
 
 export function opsBodyCost(body: OpsBodyShape): number {
-  return body.work * 100 + body.carry * 50 + body.move * 50 + (body.claim ?? 0) * 600;
+  return body.work * 100 + body.carry * 50 + body.move * 50 + (body.claim ?? 0) * 600 + (body.ranged ?? 0) * 150;
 }
 
 export function opsBodyList(body: OpsBodyShape): BodyPartConstant[] {
   const out = bodyList(body) as BodyPartConstant[];
   const claims = body.claim ?? 0;
   for (let i = 0; i < claims; i++) out.push(CLAIM);
+  for (let i = 0; i < (body.ranged ?? 0); i++) out.push(RANGED_ATTACK);
   return out;
 }
 
@@ -80,12 +81,19 @@ function claimHarvest(src: Source, want: number): number {
 }
 
 const routeCache = new Map<string, ExitConstant | null>();
+let routedPast = "";
 
 function nextExitToward(fromRoom: string, toRoom: string): ExitConstant | null {
+  if (routedPast !== closedKey()) {
+    routedPast = closedKey();
+    routeCache.clear();
+  }
   const key = `${fromRoom}->${toRoom}`;
   const cached = routeCache.get(key);
   if (cached !== undefined) return cached;
-  const route = Game.map.findRoute(fromRoom, toRoom);
+  const route = Game.map.findRoute(fromRoom, toRoom, {
+    routeCallback: name => (isClosed(name) && name !== toRoom ? Infinity : 1)
+  });
   const exit = Array.isArray(route) && route.length > 0 ? route[0].exit : null;
   routeCache.set(key, exit);
   return exit;
@@ -655,7 +663,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   // Heartbeat rule: at the spawn/hub node, ALWAYS refill spawn/extensions first.
   const refills = toRefills;
   if (refills && refills.length > 0) {
-    let adj: StructureSpawn | StructureExtension | undefined;
+    let adj: Refill | undefined;
     for (let i = 0; i < refills.length; i++) {
       if (range(creep.pos.x, creep.pos.y, refills[i].pos.x, refills[i].pos.y) <= 1) {
         adj = refills[i];
@@ -1211,6 +1219,119 @@ export function runClaim(controllerNode: WorldNode, creep: Creep): Report<"room"
 }
 
 // =========================================================================
+// 11. scout — walks into rooms nobody sees
+// =========================================================================
+export function runScout(home: WorldNode, unseen: string[], creep: Creep): Report<"sight"> {
+  const c0 = nowCpu();
+  const { memory } = creep;
+  let seen = 0;
+  if (memory.look === creep.room.name) {
+    memory.look = undefined;
+    memory.arrived = true;
+    seen = 1;
+  }
+  if (!memory.look || !unseen.includes(memory.look)) {
+    const hops = (room: string): number => Game.map.getRoomLinearDistance(creep.room.name, room);
+    memory.look = unseen.length > 0 ? unseen.reduce((best, r) => (hops(r) < hops(best) ? r : best)) : undefined;
+  }
+  // With nothing left to see, off the border and out of the way.
+  moveToward(creep, { x: 25, y: 25, room: memory.look ?? creep.room.name }, 20);
+  return { gave: [amount("sight", home.id, seen)], cpu: nowCpu() - c0 };
+}
+
+// =========================================================================
+// 12. defence — guards and towers
+// =========================================================================
+const SHOT = 10;
+
+function stepAway(creep: Creep, foes: Creep[]): void {
+  const { room } = creep;
+  const { path } = PathFinder.search(
+    creep.pos,
+    foes.map(h => ({ pos: h.pos, range: 6 })),
+    {
+      flee: true,
+      maxRooms: 1,
+      plainCost: 1,
+      swampCost: 5,
+      roomCallback: () => {
+        const costs = new PathFinder.CostMatrix();
+        for (let i = 0; i < 50; i++) for (const [x, y] of [[0, i], [49, i], [i, 0], [i, 49]]) costs.set(x, y, 255);
+        const blocks = (s: Structure): boolean => (OBSTACLE_OBJECT_TYPES as string[]).includes(s.structureType);
+        for (const s of room.find(FIND_STRUCTURES).filter(blocks)) costs.set(s.pos.x, s.pos.y, 255);
+        for (const c of room.find(FIND_CREEPS)) costs.set(c.pos.x, c.pos.y, 255);
+        return costs;
+      }
+    }
+  );
+  if (path.length > 0) creep.move(creep.pos.getDirectionTo(path[0]));
+}
+
+/** Shoots from range 3 and backs off from anything closer. */
+export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  if (creep.room.name !== room) {
+    moveToward(creep, { x: 25, y: 25, room }, 20);
+  } else {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const away = (h: Creep): number => range(creep.pos.x, creep.pos.y, h.pos.x, h.pos.y);
+    const foes = hostiles.filter(h => away(h) <= 3).sort((a, b) => a.hits - b.hits);
+    if (foes.length > 0) {
+      if (creep.rangedAttack(foes[0]) === OK) output = SHOT * creep.getActiveBodyparts(RANGED_ATTACK);
+      if (foes.some(h => away(h) < 3)) stepAway(creep, foes);
+    } else if (hostiles.length > 0) {
+      const { x, y } = hostiles.reduce((best, h) => (away(h) < away(best) ? h : best)).pos;
+      moveToward(creep, { x, y, room }, 3, { reusePath: 2 });
+    } else {
+      moveToward(creep, { x: 25, y: 25, room }, 20);
+    }
+  }
+  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+/** Out of a raided room, and off its border. */
+export function runRetreat(home: WorldNode, raided: string, creep: Creep): void {
+  const { x, y } = creep.pos;
+  creep.memory.arrived = false;
+  if (creep.room.name === raided || Math.min(x, y, 49 - x, 49 - y) < 4) moveToward(creep, home, 3);
+}
+
+/** Damage of one tower shot at a distance. */
+export function towerPower(dist: number): number {
+  const fall = Math.min(1, Math.max(0, (dist - TOWER_OPTIMAL_RANGE) / (TOWER_FALLOFF_RANGE - TOWER_OPTIMAL_RANGE)));
+  return Math.floor(TOWER_POWER_ATTACK * (1 - TOWER_FALLOFF * fall));
+}
+
+/** Every loaded tower shoots the hostile they hurt most, unless it is healed faster than that. */
+export function runTowers(room: string, towers: StructureTower[], hostiles: Creep[]): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  const loaded = towers.filter(t => t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST);
+  const hurt = (h: Creep): number => {
+    const dealt = loaded.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0);
+    const healed = hostiles
+      .filter(o => range(o.pos.x, o.pos.y, h.pos.x, h.pos.y) <= 1)
+      .reduce((n, o) => n + HEAL_POWER * o.getActiveBodyparts(HEAL), 0);
+    return dealt - healed;
+  };
+  const target = hostiles
+    .map(h => ({ h, worth: hurt(h) }))
+    .filter(t => t.worth > 0)
+    .sort((a, b) => b.worth - a.worth || a.h.hits - b.h.hits)[0]?.h;
+  if (target) {
+    for (const t of loaded) {
+      if (t.attack(target) === OK) output += towerPower(range(t.pos.x, t.pos.y, target.pos.x, target.pos.y));
+    }
+  }
+  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0 };
+}
+
+// =========================================================================
 // Hub/storage link keeper — parked at spawn/storage with a paired hub link:
 //   1. Refills spawn/extensions FIRST (heartbeat safety).
 //   2. Feeds spawn.link from storage/container when controllerLink needs energy
@@ -1325,8 +1446,6 @@ const STEPS: Record<string, DirectionConstant> = {
   "-1,0": 7,
   "-1,-1": 8
 };
-
-type Refill = StructureSpawn | StructureExtension;
 
 /** One step along the sac path toward `path[goal]`; pathfinds only when off it. */
 function followPath(creep: Creep, sac: Sac, goal: number, blocked: Set<number>, room: string): void {

@@ -24,6 +24,28 @@ export interface ObservedNode {
   energyCapacity?: number;
 }
 
+/** Armed hostiles in a room. It lasts until the oldest age the last look promised them. */
+export interface Raid {
+  until: number;
+  hits: number;
+  /** Damage a tick at range, and healing a tick. */
+  shots: number;
+  heal: number;
+  /** Invaders only: no player is among them. */
+  npc: boolean;
+}
+
+export interface ObservedRoom {
+  /** Last tick it was visible. */
+  seen?: number;
+  /** Not to be entered before this tick: keepers, a stronghold or another player's room. */
+  closedUntil?: number;
+  raid?: Raid;
+  /** The last scout sent, and when. */
+  scout?: string;
+  tried?: number;
+}
+
 declare global {
   interface CreepMemory {
     job?: string;
@@ -34,6 +56,8 @@ declare global {
     arrived?: boolean;
     /** Filler: committed to the walk to the spawn. */
     toSpawn?: boolean;
+    /** Scout: the room it is on its way to. */
+    look?: string;
     /** Last packed tile (x * 50 + y) and room name for idle / traffic-jam tracking. */
     lp?: number;
     lr?: string;
@@ -43,13 +67,14 @@ declare global {
   }
 
   interface Memory {
-    /** Set by hand: `true` lets the bot claim new rooms. A room already claimed is settled either way. */
+    /** Set by hand: `false` stops the bot claiming new rooms. A room already claimed is settled either way. */
     claimRooms?: boolean;
     opsPlans?: Record<string, OpPlan>;
     opsLedger?: Record<string, RoomLedger>;
     /** Last closed window per room. */
     opsVariance?: Record<string, Variance[]>;
     opsWorld?: Record<string, ObservedNode>;
+    opsRooms?: Record<string, ObservedRoom>;
     /** Last spawn choice per room and why; overwritten, never read by the bot. */
     opsSpawn?: Record<string, SpawnReport>;
   }

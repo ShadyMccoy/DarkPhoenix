@@ -12,7 +12,7 @@
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
 import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
-import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, fillerCount, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
+import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, fillerCount, guardCrew, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
   scoreBuild,
@@ -27,6 +27,7 @@ import {
   scoreUpgrade,
   scoreWork
 } from "./ops";
+import type { Raid } from "./ambient";
 import type { Hire, Inputs, Site, OpKind, OpOf } from "./contract";
 import { makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
@@ -46,6 +47,9 @@ const SETTLE_SOURCES = 4;
 /** Builders on one site at once. */
 const MAX_BUILDERS = 3;
 const BUILD_SITE_WINDOW = 50;
+/** Guards that may be spent on one raid: home is worth a long fight, a remote is waited out. */
+const GUARDS_FOR_HOME = 8;
+const GUARDS_FOR_REMOTE = 2;
 /** Below this many ticks to downgrade the upgrade sink goes first again: any
  * upgrade restores the timer, so a short spell tops it back up. */
 const DOWNGRADE_GUARD = 5000;
@@ -345,7 +349,9 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
     const best = plan.ops
       .filter(op => {
-        if (op.kind === "link" || op.kind === "spawn" || haveOf(op.id) >= op.target) return false;
+        if (op.kind === "link" || op.kind === "spawn" || op.kind === "tower" || haveOf(op.id) >= op.target) return false;
+        if (op.kind === "guard") return c.getActiveBodyparts(RANGED_ATTACK) > 0;
+        if (op.kind === "scout") return c.body.every(p => p.type === MOVE);
         if (op.kind === "reserve" || op.kind === "claim") return hasClaim;
         if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
           return hasWork && hasCarry;
@@ -1721,6 +1727,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   if (!urgentRepair) planRepair();
 
   ops.push(...carriedWorkers(graph, ops));
+  chains.push(...planDefence(graph, spawnNode, ops), ...planScout(graph, spawnNode, ops));
 
   // Add any cp from fallback work ops.
   for (const op of ops) {
@@ -1739,6 +1746,83 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     expectedSpawnLoad: spawnUsed,
     expectedCpuPerTick
   };
+}
+
+const crewOn = (graph: NodeGraph, job: string): boolean =>
+  graph.rooms[graph.roomName].creeps.some(c => c.memory.job === job);
+
+/** One scout while a room in reach needs a look. A living one keeps its job until it dies. */
+function planScout(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
+  const wanted = graph.unseen.length > 0;
+  if (!wanted && !crewOn(graph, `scout:${graph.roomName}`)) return [];
+  ops.push(
+    ...makeCrewedOp(
+      "scout",
+      graph.roomName,
+      {
+        spawnNodeId: spawnNode.id,
+        homeNodeId: spawnNode.id,
+        body: { work: 0, carry: 0, move: 1 },
+        count: wanted ? 1 : 0,
+        walk: 0
+      },
+      { priority: 390, replaceLead: 0 }
+    )
+  );
+  return wanted ? [`scout(${graph.unseen.length} rooms)`] : [];
+}
+
+/** Towers shoot at home. Elsewhere, and at home before the first tower, invaders are met by guards. */
+function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
+  const { roomName, raids, towers } = graph;
+  const notes: string[] = [];
+  if (towers.length > 0) {
+    ops.push(
+      makeOp(
+        "tower",
+        roomName,
+        { room: roomName, count: towers.length, raided: Boolean(raids[roomName]) },
+        { priority: 600, replaceLead: 0 }
+      )
+    );
+  }
+  const guarded = graph.rooms[roomName].creeps
+    .map(c => c.memory.job ?? "")
+    .filter(job => job.startsWith("guard:"))
+    .map(job => job.slice(6));
+  for (const room of new Set([...Object.keys(raids), ...guarded])) {
+    const raid: Raid | undefined = raids[room];
+    const walks = graph.sourceNodes.filter(s => s.room === room).map(s => walkTo(graph, s.id));
+    const walk = room === roomName || walks.length === 0 ? 0 : Math.min(...walks);
+    const crew =
+      raid?.npc && (room !== roomName || towers.length === 0)
+        ? guardCrew(graph.rooms[roomName].energyCapacityAvailable, raid, room === roomName ? GUARDS_FOR_HOME : GUARDS_FOR_REMOTE)
+        : null;
+    const inTime = crew && raid.until - graph.tick > (scoreSpawn(crew.body, walk).deliveryTicks ?? 0) + 50;
+    if (!inTime && !crewOn(graph, `guard:${room}`)) continue;
+    const body = crew?.body ?? { work: 0, carry: 0, move: 1, ranged: 1 };
+    ops.push(
+      ...makeCrewedOp(
+        "guard",
+        roomName,
+        { spawnNodeId: spawnNode.id, room, body, count: inTime ? crew.count : 0, walk },
+        { priority: 600, replaceLead: 0 }
+      )
+    );
+    if (inTime) notes.push(`guard(${room}): ${crew.count}x${crew.body.ranged}R`);
+  }
+  return notes;
+}
+
+/** The raided room, other than home, this op sends its creeps into. */
+export function raidedRoom(graph: NodeGraph, op: Op): string | undefined {
+  if (op.kind === "guard" || op.kind === "scout" || op.kind === "spawn") return undefined;
+  const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
+    supply?: { at: string };
+    site?: { room: string };
+  };
+  const rooms = [at.sourceNodeId, at.controllerNodeId, at.toNodeId, at.supply?.at].map(id => graph.nodes[id ?? ""]?.room);
+  return [...rooms, at.site?.room].find(r => r !== undefined && r !== graph.roomName && graph.raids[r]);
 }
 
 /** Pick the single next spawn order using one headcount and chain-first priority:
@@ -1824,7 +1908,12 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     ((op.kind === "upgrade" && !ctrlFedApart) || isCtrlHaul(op)) &&
     (spawnNode?.bufferedEnergy ?? 0) < opsBodyCost(op.body);
   const staffed = plan.ops.filter(
-    op => op.kind !== "link" && op.kind !== "spawn" && !idleReservation(op) && !unfedBuild(op) && !sinkWaitsForBuild(op)
+    op =>
+      op.kind !== "link" &&
+      op.kind !== "tower" &&
+      op.kind !== "spawn" &&
+      !raidedRoom(graph, op) &&
+      !idleReservation(op) && !unfedBuild(op) && !sinkWaitsForBuild(op)
   );
   const incomplete = staffed.map(op => ({ op, have: staffOf(op, op.replaceLead) })).filter(x => x.have < x.op.target);
 
@@ -1863,12 +1952,17 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     if (cost <= graph.rooms[graph.roomName].energyAvailable) return spawnPick(filler.op, true, "filler", [filler], 0);
     if (cost <= graph.rooms[graph.roomName].energyCapacityAvailable) return spawnPick(filler.op, false, "filler", [filler], 0);
   }
+  const guard = incomplete.find(x => x.op.kind === "guard");
+  if (guard && (graph.raids[graph.roomName] || !primaryIncomplete.some(x => x.have === 0))) {
+    const ready = opsBodyCost(guard.op.body) <= graph.rooms[graph.roomName].energyAvailable;
+    return spawnPick(guard.op, ready, "guard", [guard], 0);
+  }
   const kindRank = (op: Op): number =>
     op.heartbeat
       ? 0
       : op.kind === "mine"
       ? 1
-      : op.kind === "reserve" || op.kind === "claim"
+      : op.kind === "reserve" || op.kind === "claim" || op.kind === "scout"
       ? 2
       : op.kind === "build" || op.kind === "repair"
       ? 4
@@ -1969,8 +2063,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const mustHave = incomplete.filter(
       x =>
         x.have === 0 &&
-        (surplus || x.op.kind === "reserve" || settles(x.op)) &&
+        (surplus || x.op.kind === "reserve" || x.op.kind === "scout" || settles(x.op)) &&
         (settles(x.op) ||
+          x.op.kind === "scout" ||
           x.op.kind === "build" ||
           x.op.kind === "repair" ||
           isCtrlHaul(x.op) ||
@@ -2010,7 +2105,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
               const ci = chainIdxOf(op);
               if (ci < 999) return ci;
               if (op.kind === "fill") return 1;
-              if (op.kind === "reserve" || op.kind === "claim") return 50;
+              if (op.kind === "reserve" || op.kind === "claim" || op.kind === "scout") return 50;
               if (isCtrlHaul(op)) return 1000;
               if (op.kind === "upgrade") return 1100;
               return 1200;

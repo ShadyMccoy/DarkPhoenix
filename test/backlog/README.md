@@ -81,16 +81,16 @@ bank, waiting for one filler to refill the extensions. (**Fixed**: `Filler-idle`
 
 ## Expansion (`node scripts/expand.js 3x3~1 20000 9`)
 
-Claiming is off unless `Memory.claimRooms = true` (owner 2026-12-25: testing
-generally goes on without it). A room already claimed is settled either way.
+Claiming is on (owner 2026-12-25). `Memory.claimRooms = false` turns it off, and
+the grid worlds set that unless a test asks for claims. A room already claimed is settled either way.
 None of these has a failing test yet; write it first.
 
-Before claiming goes live:
+Open for live claiming:
 
 | Id | Gap | Seen |
 |---|---|---|
-| X01 | No scout. The bot only knows rooms it can see, and the live server shows only rooms holding something of ours. The simulator shows every room | By design of the sim; a scout op is needed before live claiming |
-| X02 | A target is ranked by sources and walk alone. Hostiles, towers, and a neighbour's reservation or remote mines do not count, and a new colony has no defence. Only controllers another player owns are skipped | Read in code; the sim has no other players |
+| X01 | Done: the `scout` op sees every room within two exits (`ops-scout.test.ts`). `new FastSim({ fog: true })` shows the bot only what the live server would | Fogged 3x3, 6,000 ticks: 182k CP + construction against 120k without a scout |
+| X02 | Partly done: keeper rooms, strongholds, rooms another player holds and raided rooms are never mined, claimed or walked through; invaders are met by towers and guards (`ops-defense.test.ts`). Still open: a target is ranked by sources and walk alone, safe mode is never used, and guards do not fight players | Fogged 3x3 with 7 raids in 10,000 ticks: 327k against 366k without raids |
 | X03 | CPU: the bot took 40-80 ms a tick at 9 rooms and 75-155 ms at 16 | Wall time on a busy PC, other races running. Measure alone, then against the account's limit |
 | X04 | Every race seeds the GCL to own the whole map. Nobody has raced with a GCL that starts at 1 and is earned | Assumption in `expand.js`; it decides whether upgrading or claiming should come first |
 

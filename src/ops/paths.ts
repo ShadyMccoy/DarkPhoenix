@@ -38,6 +38,21 @@ export function roomXY(name: string): { rx: number; ry: number } {
     : { rx: 0, ry: 0 };
 }
 
+let closedRooms = new Set<string>();
+let closedStamp = "";
+
+/** Rooms no creep may enter. Returns whether the set changed: every walk measured before is then void. */
+export function closeRooms(names: string[]): boolean {
+  const stamp = [...names].sort().join();
+  if (stamp === closedStamp) return false;
+  closedStamp = stamp;
+  closedRooms = new Set(names);
+  return true;
+}
+
+export const isClosed = (room: string): boolean => closedRooms.has(room);
+export const closedKey = (): string => closedStamp;
+
 const roomAt = (rx: number, ry: number): string =>
   `${rx < 0 ? `W${-rx - 1}` : `E${rx}`}${ry < 0 ? `N${-ry - 1}` : `S${ry}`}`;
 

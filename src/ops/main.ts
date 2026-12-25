@@ -14,8 +14,8 @@ import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import { opsBodyCost, runCreepSpawning } from "./ops";
-import { assignCreeps, describeOpPlan, feedsSpawn, pickSpawn, planRoom, spawnShortfall } from "./planner";
+import { opsBodyCost, runCreepSpawning, runRetreat } from "./ops";
+import { assignCreeps, describeOpPlan, feedsSpawn, pickSpawn, planRoom, raidedRoom, spawnShortfall } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 
@@ -123,6 +123,11 @@ export const loop = (): void => {
         if (c.spawning || !c.memory.job) continue;
         const op = opsById.get(c.memory.job);
         if (!op) continue;
+        const raided = raidedRoom(graph, op);
+        if (raided && graph.spawnNode && !(c.memory.d && c.room.name !== raided)) {
+          runRetreat(graph.spawnNode, raided, c);
+          continue;
+        }
         const res = runOp(op, ctx, c);
         if (!res) continue;
         const posKey = c.pos.x * 50 + c.pos.y;
@@ -145,7 +150,7 @@ export const loop = (): void => {
       const onStation = new Map<string, OpsBodyShape[]>();
       for (const c of graph.rooms[graph.roomName].creeps) {
         if (c.spawning || !c.memory.job || !c.memory.arrived) continue;
-        const body = { work: c.getActiveBodyparts(WORK), carry: c.getActiveBodyparts(CARRY), move: c.getActiveBodyparts(MOVE), claim: c.getActiveBodyparts(CLAIM) };
+        const body = { work: c.getActiveBodyparts(WORK), carry: c.getActiveBodyparts(CARRY), move: c.getActiveBodyparts(MOVE), claim: c.getActiveBodyparts(CLAIM), ranged: c.getActiveBodyparts(RANGED_ATTACK) };
         onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
       }
       const stock: Record<string, number> = {};
@@ -153,7 +158,7 @@ export const loop = (): void => {
       if (graph.spawnNode) stock[graph.spawnNode.id] += graph.rooms[graph.roomName].energyAvailable;
       bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation, stock);
       for (const op of plan.ops) {
-        const res = op.kind === "spawn" ? runOp(op, { ...ctx, onStation }) : null;
+        const res = op.kind === "spawn" || op.kind === "tower" ? runOp(op, { ...ctx, onStation }) : null;
         if (res) bookRun(ledger, op, res);
       }
 

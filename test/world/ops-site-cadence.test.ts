@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
-import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, runFor } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, runFor, towers } from "../sim/opsWorld";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
 
@@ -23,6 +23,7 @@ function colony(botFile: string, extra: object[] = [], extraCreeps: Record<strin
     { _id: "s0", type: "source", ...SOURCE },
     { type: "spawn", name: "Spawn0", ...SPAWN, energy: 300 },
     ...extensions(20, { level: 4, energy: 50 }),
+    ...towers(4),
     { type: "container", ...MINER_AT, energy: 500, freezeDecay: true },
     { type: "creep", name: "m0", body: bodyOf(5, 1, 1), ...MINER_AT },
     { type: "creep", name: "h0", body: bodyOf(0, 8, 8), x: 25, y: 28 },

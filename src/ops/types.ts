@@ -5,13 +5,18 @@
  * the live game objects for the current tick. The op contract is contract.ts.
  */
 import type { BodyShape } from "../sizing";
+import type { Raid } from "./ambient";
 import type { Op } from "./contract";
 
 export type { Op, OpKind } from "./contract";
 
 export interface OpsBodyShape extends BodyShape {
   claim?: number;
+  ranged?: number;
 }
+
+/** What energy is carried to around the spawn. */
+export type Refill = StructureSpawn | StructureExtension | StructureTower;
 
 export type NodeKind = "spawn" | "source" | "controller" | "relay";
 
@@ -54,8 +59,8 @@ export interface WorldNode {
   source?: Source;
   controller?: StructureController;
   spawns?: StructureSpawn[];
-  /** Spawns & extensions with free capacity (heartbeat targets). */
-  refills?: (StructureSpawn | StructureExtension)[];
+  /** Spawns & extensions with free capacity, and towers running low (heartbeat targets). */
+  refills?: Refill[];
   /** Ground energy piles at/near this node. */
   piles?: Resource<RESOURCE_ENERGY>[];
   /** Containers/storage at/near this node. */
@@ -101,6 +106,13 @@ export interface NodeGraph {
   /** The owned room that mines each source (by source node id). */
   miningRoomOf: Record<string, string>;
   colony?: Colony;
+  /** Raids on this room and on the rooms it mines or settles. */
+  raids: Record<string, Raid>;
+  /** Hostile creeps in sight, by room. */
+  hostiles: Record<string, Creep[]>;
+  towers: StructureTower[];
+  /** Rooms in scouting reach that need a look. */
+  unseen: string[];
   rooms: Record<string, RoomFacts>;
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;

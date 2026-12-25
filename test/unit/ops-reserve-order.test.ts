@@ -48,6 +48,7 @@ function ask(ops: any[], creeps: any[], energy: number): string | undefined {
     roomName: "W0N0",
     rooms: { W0N0: { creeps, energyAvailable: energy, energyCapacityAvailable: 1300 } },
     relayNodes: [],
+    raids: {},
     nodes: {
       home: { kind: "source", room: "W0N0" },
       home2: { kind: "source", room: "W0N0" },

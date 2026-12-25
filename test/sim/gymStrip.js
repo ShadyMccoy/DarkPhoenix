@@ -18,6 +18,12 @@ const roomName = i => `W${i}N0`;
 const many = (n, part) => Array(n).fill(part);
 const body = (work, carry, move) => [...many(work, "work"), ...many(carry, "carry"), ...many(move, "move")];
 
+/** Every tower the level allows, loaded, in a far corner: a finished room has nothing left to defend itself with. */
+function towers(level) {
+  const count = [0, 0, 0, 1, 1, 2, 2, 3, 6][level];
+  return Array.from({ length: count }, (_, i) => ({ type: "tower", x: 45, y: 4 + 2 * i, energy: 1000 }));
+}
+
 /** Rows of extensions two apart, off the lanes between source, spawn and controller. */
 function extensions(count, level, opts = {}) {
   const size = EXTENSION_SIZE[level] || 50;
@@ -180,6 +186,7 @@ module.exports = {
   many,
   body,
   extensions,
+  towers,
   capacityOf,
   runGymStrip,
   printTable,

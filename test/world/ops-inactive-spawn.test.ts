@@ -101,6 +101,9 @@ describe("ops inactive spawns and structures", function () {
       STRUCTURE_CONTAINER: "container",
       STRUCTURE_STORAGE: "storage",
       STRUCTURE_LINK: "link",
+      STRUCTURE_TOWER: "tower",
+      STRUCTURE_KEEPER_LAIR: "keeperLair",
+      STRUCTURE_INVADER_CORE: "invaderCore",
       STRUCTURE_ROAD: "road",
       STRUCTURE_RAMPART: "rampart",
       TERRAIN_MASK_WALL: 1
@@ -207,7 +210,10 @@ describe("ops inactive spawns and structures", function () {
         time: 10,
         rooms: { W9N9: room, W9N8: remoteRoom },
         creeps: {},
+        gcl: { level: 1 },
         map: {
+          describeExits: () => ({}),
+          getRoomStatus: () => ({ status: "normal" }),
           getRoomTerrain: () => ({
             get: (x: number, y: number) => (x === 0 || x === 49 || y === 0 || y === 49 ? 1 : 0)
           })

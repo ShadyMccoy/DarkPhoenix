@@ -142,6 +142,8 @@ const roomIntents = require("@screeps/engine/src/processor/intents/room/intents"
 const creepIntents = require("@screeps/engine/src/processor/intents/creeps/intents");
 const spawnIntents = require("@screeps/engine/src/processor/intents/spawns/intents");
 const linkIntents = require("@screeps/engine/src/processor/intents/links/intents");
+const towerIntents = require("@screeps/engine/src/processor/intents/towers/intents");
+const invaderPretick = require("@screeps/engine/src/processor/intents/creeps/invaders/pretick");
 const terminalSend = require("@screeps/engine/src/processor/intents/terminal/send");
 const controllerUnclaim = require("@screeps/engine/src/processor/intents/controllers/unclaim");
 const controllerSafeMode = require("@screeps/engine/src/processor/intents/controllers/activateSafeMode");
@@ -155,6 +157,7 @@ const tickHandlers = {
   road: require("@screeps/engine/src/processor/intents/roads/tick"),
   constructionSite: require("@screeps/engine/src/processor/intents/construction-sites/tick"),
   link: require("@screeps/engine/src/processor/intents/links/tick"),
+  tower: require("@screeps/engine/src/processor/intents/towers/tick"),
   controller: require("@screeps/engine/src/processor/intents/controllers/tick"),
   container: require("@screeps/engine/src/processor/intents/containers/tick"),
   terminal: require("@screeps/engine/src/processor/intents/terminal/tick"),
@@ -163,6 +166,9 @@ const tickHandlers = {
 };
 
 const USER_ID = "bot";
+/** The engine's own ids: creeps of user "2" are run by its invader AI. */
+const INVADER_ID = "2";
+const KEEPER_ID = "3";
 const FREE_METHODS = { say: true, pull: true };
 const INTENT_CPU = 0.2;
 
@@ -271,6 +277,16 @@ function makeRoomObject(roomName, spec, gameTime, userId) {
         cooldown: 0,
         notifyWhenAttacked: true
       };
+    case "tower":
+      return {
+        ...base,
+        user: spec.user || userId,
+        hits: C.TOWER_HITS,
+        hitsMax: C.TOWER_HITS,
+        store: { energy: spec.energy !== undefined ? spec.energy : 0 },
+        storeCapacityResource: { energy: C.TOWER_CAPACITY },
+        notifyWhenAttacked: true
+      };
     case "terminal":
       return {
         ...base,
@@ -337,12 +353,14 @@ class FastSim {
    * @param {string} [opts.botCode] Raw JS code string (alternative to botFile)
    * @param {boolean} [opts.strictMemory=false] Enable JSON round-trip of Memory each tick
    * @param {boolean} [opts.logConsole=false] Forward bot console.log to stdout
+   * @param {boolean} [opts.fog=false] Show the bot only rooms holding something of its own, as the live server does
    */
   constructor(opts = {}) {
     fastDriver.resetIds();
     this.gameTime = 1;
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;
+    this.fog = !!opts.fog;
     this.consoleLines = [];
     this.errors = [];
     this.intentCpuTotal = 0;
@@ -367,7 +385,11 @@ class FastSim {
       power: 0,
       resources: {}
     };
-    this.users = { [USER_ID]: this.user };
+    this.users = {
+      [USER_ID]: this.user,
+      [INVADER_ID]: { _id: INVADER_ID, username: "Invader" },
+      [KEEPER_ID]: { _id: KEEPER_ID, username: "Source Keeper" }
+    };
     this.rooms = {};
     this.roomObjects = {};
     this.staticTerrainData = {};
@@ -447,6 +469,15 @@ class FastSim {
     }
     fastDriver.setTerrainMap(this.staticTerrainData);
     return added;
+  }
+
+  /** Put more objects into a standing room. */
+  addRoomObjects(roomName, objects) {
+    return objects.map(spec => {
+      const obj = makeRoomObject(roomName, spec, this.gameTime, USER_ID);
+      this.roomObjects[obj._id] = obj;
+      return obj;
+    });
   }
 
   /** Load a test/integration/scenario/Scenario object directly into FastSim. */
@@ -563,6 +594,17 @@ class FastSim {
     return out;
   }
 
+  /** What the bot may see this tick. */
+  _view() {
+    if (!this.fog) return { rooms: this.rooms, roomObjects: this.roomObjects };
+    const rooms = {};
+    const all = Object.values(this.roomObjects);
+    for (const o of all) if (o && o.user === USER_ID && this.rooms[o.room]) rooms[o.room] = this.rooms[o.room];
+    const roomObjects = {};
+    for (const o of all) if (o && rooms[o.room]) roomObjects[o._id] = o;
+    return { rooms, roomObjects };
+  }
+
   tick() {
     const t0 = process.hrtime.bigint();
     const intents = this._makeIntents();
@@ -604,12 +646,12 @@ class FastSim {
       cpuBucket: 10000,
       user: this.user,
       users: this.users,
-      rooms: this.rooms,
-      roomObjects: this.roomObjects,
+      ...this._view(),
       userObjects: this._buildUserObjects(),
       staticTerrainData: this.staticTerrainData,
       accessibleRooms: this._accessibleRoomsJson,
       mapGrid: { gridData: this._gridData },
+      roomStatusData: { closed: {}, novice: {}, respawn: {} },
       flags: [],
       userPowerCreeps: {},
       userCodeTimestamp: this.codeTimestamp,
@@ -732,6 +774,9 @@ class FastSim {
         } else if (obj.type === "link") {
           obj._actionLog = obj.actionLog;
           obj.actionLog = { transferEnergy: null };
+        } else if (obj.type === "tower") {
+          obj._actionLog = obj.actionLog;
+          obj.actionLog = { attack: null, heal: null, repair: null };
         }
       }
 
@@ -795,6 +840,13 @@ class FastSim {
           }
         }
         if (Object.keys(filtered).length > 0) roomIntents(USER_ID, filtered, scope);
+      }
+
+      for (const id of roomObjIds) {
+        const invader = roomObjects[id];
+        if (!invader || invader.type !== "creep" || invader.user !== INVADER_ID) continue;
+        const orders = invaderPretick(invader, scope);
+        for (const actor of Object.keys(orders)) creepIntents(roomObjects[actor], orders[actor], scope);
       }
 
       const roomIntentIds = intentsByRoom[roomName];
@@ -868,7 +920,8 @@ class FastSim {
           } else {
             linkIntents(obj, objIntents, scope);
           }
-        } else if (obj.type === "terminal" && objIntents.send) terminalSend(obj, objIntents.send, scope);
+        } else if (obj.type === "tower") towerIntents(obj, objIntents, scope);
+        else if (obj.type === "terminal" && objIntents.send) terminalSend(obj, objIntents.send, scope);
         else if (obj.type === "controller") {
           if (objIntents.unclaim) controllerUnclaim(obj, objIntents.unclaim, scope);
           if (objIntents.activateSafeMode) controllerSafeMode(obj, objIntents.activateSafeMode, scope);

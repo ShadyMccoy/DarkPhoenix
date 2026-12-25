@@ -1,0 +1,121 @@
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
+import { assert } from "chai";
+import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, runFor, runUntil } from "../sim/opsWorld";
+const { FastSim } = require("../sim/fastSim");
+const { setGcl } = require("../sim/gridWorld");
+
+const HOME = "W1N1";
+const OPEN = BORDERED_TERRAIN.map((row, y) => (y === 0 || y === 49 ? row : `.${row.slice(1, 49)}.`));
+
+const jobOf = (sim: any, c: any): string => String(sim.memoryData.creeps?.[c.name]?.job ?? "");
+const crew = (sim: any, kind: string): any[] =>
+  objects(sim).filter(o => o.type === "creep" && jobOf(sim, o).startsWith(`${kind}:`));
+
+/** A row of rooms under fog, home in the second from the left. */
+function row(botFile: string, others: Record<string, object[]>, level = 4) {
+  const sim = new FastSim({ botFile, logConsole: false, fog: true });
+  sim.addRoom(HOME, OPEN, [
+    { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
+    { type: "source", _id: "home", x: 15, y: 25 },
+    { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
+    ...extensions(level >= 4 ? 20 : 5, { energy: 50, level })
+  ]);
+  for (const [name, things] of Object.entries(others)) sim.addRoom(name, OPEN, things);
+  return sim;
+}
+
+const wild = (id: string): object[] => [
+  { type: "controller", x: 25, y: 10 },
+  { type: "source", _id: id, x: 35, y: 25 }
+];
+
+const LOOP_ERRORS = (sim: any): string[] => sim.consoleLines.filter((l: string) => l.includes("LOOP ERROR"));
+
+/** Keeps the spawn stocked: the only limit on hiring is what the bot wants. */
+const stock = (sim: any): void => {
+  for (const o of objects(sim)) {
+    if (o.type === "spawn") o.store.energy = 300;
+    if (o.type === "extension") o.store.energy = 50;
+  }
+};
+
+describe("ops scout", function () {
+  this.timeout(120000);
+  const bot = opsBot("ops-scout");
+
+  it("one MOVE-only scout sees every reachable room within two exits, then no more are hired", () => {
+    const sim = row(bot.file, { W2N1: wild("a"), W0N1: wild("b"), W3N1: wild("c") });
+    const hired = new Set<string>();
+    const bodies = new Set<string>();
+    const watch = (): void => {
+      stock(sim);
+      for (const c of crew(sim, "scout")) {
+        hired.add(c.name);
+        bodies.add(c.body.map((p: any) => p.type).join());
+      }
+    };
+    const seen = (): boolean => ["W2N1", "W0N1", "W3N1"].every(r => sim.memoryData.opsRooms?.[r]?.seen > 0);
+    assert.isTrue(
+      runUntil(sim, 900, () => (watch(), seen())),
+      `seen: ${JSON.stringify(sim.memoryData.opsRooms)}`
+    );
+    runFor(sim, 200, watch);
+    assert.deepEqual([...bodies], ["move"]);
+    assert.equal(hired.size, 1, "scouts hired");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
+
+  it("a room nobody could see is mined once the scout has found its source", () => {
+    const sim = row(bot.file, { W2N1: wild("remote") });
+    assert.isTrue(
+      runUntil(sim, 900, () => (stock(sim), crew(sim, "mine").some(c => jobOf(sim, c) === "mine:src:remote"))),
+      "remote source never mined"
+    );
+  });
+
+  it("a scout that dies on the way is not rehired for the same room at once", () => {
+    const sim = row(bot.file, { W2N1: wild("a") });
+    const hired = new Set<string>();
+    runFor(sim, 600, () => {
+      stock(sim);
+      for (const c of crew(sim, "scout")) {
+        hired.add(c.name);
+        if (c.x < 10) delete sim.roomObjects[c._id];
+      }
+    });
+    assert.isAtLeast(hired.size, 1);
+    assert.isAtMost(hired.size, 2, "scouts thrown away");
+  });
+
+  it("nothing is mined, reserved or claimed in a keeper room, another player's room, or one they reserved", () => {
+    const keepers = [
+      { type: "source", _id: "keeper", x: 35, y: 25 },
+      { type: "keeperLair", x: 38, y: 25, user: "3", hits: 1, hitsMax: 1 }
+    ];
+    const theirs = [
+      { type: "controller", x: 25, y: 10, user: "foe", level: 3 },
+      { type: "source", _id: "theirs", x: 10, y: 25 }
+    ];
+    const sim = row(bot.file, { W2N1: keepers, W0N1: theirs });
+    sim.users.foe = { _id: "foe", username: "foe" };
+    setGcl(sim, 3);
+    const jobs = new Set<string>();
+    runFor(sim, 900, () => {
+      stock(sim);
+      for (const op of plan(sim, HOME)?.ops ?? []) if (/keeper|theirs|ctrl:/.test(op.id) && !/upgrade|spawn:/.test(op.id)) jobs.add(op.id);
+    });
+    assert.isAbove(sim.memoryData.opsRooms?.W2N1?.seen ?? 0, 0, "keeper room never scouted");
+    assert.isAbove(sim.memoryData.opsRooms?.W0N1?.seen ?? 0, 0, "their room never scouted");
+    const strayed = [...jobs].filter(j => !j.includes("->ctrl:") && !j.startsWith("haul:src:home"));
+    assert.deepEqual(strayed, []);
+  });
+
+  it("with GCL to spare, a neighbour is scouted and then claimed without any switch", () => {
+    const sim = row(bot.file, { W2N1: wild("a") });
+    setGcl(sim, 2);
+    assert.isTrue(
+      runUntil(sim, 1500, () => (stock(sim), objects(sim).some(o => o.type === "controller" && o.room === "W2N1" && o.user))),
+      "never claimed"
+    );
+  });
+});

@@ -72,7 +72,7 @@ export function installTraffic(): void {
         const out = matrix.clone();
         for (const other of room.find(FIND_CREEPS)) {
           if (other.id === this.id) continue;
-          const cost = anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
+          const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
           out.set(other.pos.x, other.pos.y, cost);
         }
         return out;

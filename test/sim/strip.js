@@ -5,7 +5,7 @@
  */
 "use strict";
 
-const { BORDERED_TERRAIN, roomName, body, extensions, runGymStrip } = require("./gymStrip");
+const { BORDERED_TERRAIN, roomName, body, extensions, towers, runGymStrip } = require("./gymStrip");
 
 const LIFE = 1500;
 const SPAWN = { x: 25, y: 25 };
@@ -71,6 +71,7 @@ function roomObjects(c, i) {
     { type: "spawn", name: `Spawn${i}`, ...SPAWN, energy: 300 },
     ...bank,
     ...extensions(c.exts, c.rcl),
+    ...(c.site === "tower" ? [] : towers(c.rcl)),
     ...lane,
     ...(wiredSource
       ? [{ type: "link", x: SOURCE.x - 2, y: SOURCE.y - 2 }]

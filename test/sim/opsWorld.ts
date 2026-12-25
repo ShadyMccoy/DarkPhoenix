@@ -125,6 +125,10 @@ export const extensions = (
     ...(opts.level === undefined ? {} : { level: opts.level })
   }));
 
+/** Every tower the level allows, loaded: without them a grown room buys towers in the middle of a measurement. */
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+export const towers: (level: number) => Record<string, unknown>[] = require("./gymStrip").towers;
+
 /** The room's op plan as the bot last wrote it — for asserting on decisions, not just outcomes. */
 export function plan(sim: any, room: string): any {
   return sim.memoryData.opsPlans?.[room];

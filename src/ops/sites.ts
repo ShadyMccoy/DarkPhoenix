@@ -34,7 +34,8 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   link: 5000,
   storage: 30000,
   road: 300,
-  spawn: 15000
+  spawn: 15000,
+  tower: 5000
 };
 const SWAMP_ROAD_COST = 1500;
 
@@ -192,6 +193,22 @@ const storage: Strategy = ({ graph, placement }) => {
   return [{ ...bank, gainEt: 1.5, why: "bank" }];
 };
 
+/** A raid comes every INVADERS_ENERGY_GOAL mined and stops the room's work until its creeps die of age. */
+const towers: Strategy = ({ graph, placement, ops }) => {
+  const { rcl } = graph.rooms[graph.roomName];
+  const standing = graph.built.tower ?? 0;
+  const growing = (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension[rcl] ?? 0);
+  if (growing && !graph.raids[graph.roomName]) return [];
+  const spot = placement.towers.find(s => !graph.occupiedPositions.has(tile(s)));
+  if (!spot) return [];
+  const income = ops.reduce(
+    (sum, op) => (op.kind === "mine" || op.kind === "work" ? sum + rateOf(op.score, "energy") : sum),
+    0
+  );
+  const raided = Math.min(1, (CREEP_LIFE_TIME * income) / INVADERS_ENERGY_GOAL);
+  return [{ ...spot, gainEt: (income * raided) / (1 + 4 * standing), why: "raids end sooner" }];
+};
+
 export function roadGoal(node: NodeGraph["nodes"][string]): { x: number; y: number } {
   if (node.kind !== "spawn") return node;
   const store =
@@ -245,7 +262,13 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if (budget < 550) return [];
   const terrain = Game.map.getRoomTerrain(graph.roomName);
   const kept = new Set(placement.extensions.map(tile));
-  for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+  for (const t of [
+    placement.storage,
+    placement.spawnLink,
+    placement.tellerPost,
+    placement.terminal,
+    ...placement.towers.slice(0, CONTROLLER_STRUCTURES.tower[8])
+  ]) {
     if (t) kept.add(tile(t));
   }
   const offers: Offer[] = [];
@@ -326,6 +349,7 @@ export const STRATEGIES: Strategy[] = [
   controllerContainer,
   links,
   storage,
+  towers,
   roads,
   remoteRoads
 ];

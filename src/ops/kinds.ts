@@ -5,14 +5,17 @@ import {
   opsPartCount,
   runBuilding,
   runClaim,
+  runGuard,
   runFilling,
   runHauling,
   runHubKeeper,
   runLink,
   runRepair,
   runReserve,
+  runScout,
   runSourceMining,
   runTeller,
+  runTowers,
   runUpgrading,
   runWork,
   scoreBuild,
@@ -25,7 +28,8 @@ import {
   scoreRoadHaul,
   scoreSpawn,
   scoreUpgrade,
-  scoreWork
+  scoreWork,
+  towerPower
 } from "./ops";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 
@@ -339,6 +343,46 @@ export const OP_TYPES: OpTypes = {
       const ctrl = graph.nodes[i.controllerNodeId];
       return ctrl ? runClaim(ctrl, creep) : null;
     }
+  },
+  scout: {
+    actor: "creep",
+    station: i => i.homeNodeId,
+    id: (_, room) => `scout:${room}`,
+    // A room is fifty steps across.
+    score: i => ({
+      gives: [flow("sight", i.homeNodeId, i.crew.rate / 50)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0.2
+    }),
+    run: ({ graph }, i, creep) => {
+      const home = graph.nodes[i.homeNodeId];
+      return home ? runScout(home, graph.unseen, creep) : null;
+    }
+  },
+  guard: {
+    actor: "creep",
+    station: i => i.room,
+    id: i => `guard:${i.room}`,
+    score: i => ({
+      gives: [flow("damage", i.room, 10 * (i.crew.body.ranged ?? 0) * i.crew.rate)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0.4
+    }),
+    run: ({ graph }, i, creep) => runGuard(i.room, graph.hostiles[i.room] ?? [], creep)
+  },
+  tower: {
+    actor: "structure",
+    id: i => `tower:${i.room}`,
+    // Promised at the far end of the room, where a raid comes in.
+    score: i => ({
+      gives: [flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0.2 * i.count
+    }),
+    run: ({ graph }, i) => runTowers(i.room, graph.towers, graph.hostiles[i.room] ?? [])
   }
 };
 
@@ -397,7 +441,7 @@ export function makeOp<K extends OpKind>(
 }
 
 const sameBody = (a: OpsBodyShape, b: OpsBodyShape): boolean =>
-  a.work === b.work && a.carry === b.carry && a.move === b.move && (a.claim ?? 0) === (b.claim ?? 0);
+  a.work === b.work && a.carry === b.carry && a.move === b.move && (a.claim ?? 0) === (b.claim ?? 0) && (a.ranged ?? 0) === (b.ranged ?? 0);
 
 /** The op's score at the bodies on station, each counted as the share of a design body its own body yields. */
 export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
@@ -413,7 +457,7 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
   return at({ ...hands, rate: worth });
 }
 
-export type CrewedKind =Exclude<OpKind, "spawn" | "link">;
+export type CrewedKind =Exclude<OpKind, "spawn" | "link" | "tower">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

@@ -58,6 +58,29 @@ export function carryingMinerBody(budget: number): BodyShape | null {
   return rest && { ...rest, carry: 1 };
 }
 
+/**
+ * Guards against a raid: RANGED_ATTACK with as many MOVE, MOVE taking the hits first.
+ * The guard keeps its distance, so only the raid's shots count. The smallest body that
+ * wins alone; else the biggest, sent one after another, as wounds without a healer stay.
+ * Null when that takes more than `most` guards, or only single pairs, which never win.
+ */
+export function guardCrew(
+  budget: number,
+  foe: { hits: number; shots: number; heal: number },
+  most: number
+): { body: BodyShape & { ranged: number }; count: number } | null {
+  const biggest = Math.min(25, Math.floor(budget / 200));
+  for (let ranged = 2; ranged <= biggest; ranged++) {
+    const bite = 10 * ranged - foe.heal;
+    const lasts = foe.shots > 0 ? (200 * ranged) / foe.shots : Infinity;
+    const needed = bite > 0 ? Math.ceil(foe.hits / (bite * lasts)) : Infinity;
+    if (needed <= 1 || (ranged === biggest && needed <= most)) {
+      return { body: { work: 0, carry: 0, move: ranged, ranged }, count: Math.min(2, Math.max(1, needed)) };
+    }
+  }
+  return null;
+}
+
 /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */
 export function repairerBody(budget: number): BodyShape | null {
   if (budget >= 500) return { work: 2, carry: 2, move: 4 };

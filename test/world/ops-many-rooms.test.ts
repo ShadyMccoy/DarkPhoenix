@@ -100,9 +100,9 @@ describe("ops: many owned rooms", function () {
     assert.isEmpty(claimersOf(1, () => undefined, true));
   });
 
-  it("with GCL to spare, no claimer is hired until claiming is switched on", () => {
-    assert.isEmpty(claimersOf(2, sim => delete sim.memoryData.claimRooms, false), "claims without being told to");
-    assert.isNotEmpty(claimersOf(2, () => undefined, true), "claims nothing when told to");
+  it("with GCL to spare a claimer is hired, unless claiming is switched off", () => {
+    assert.isNotEmpty(claimersOf(2, sim => delete sim.memoryData.claimRooms, false), "claims nothing by itself");
+    assert.isEmpty(claimersOf(2, () => undefined, false), "claims although switched off");
   });
 
   it("a room with GCL to spare claims its neighbour, builds it a spawn, and the new room levels itself", () => {
