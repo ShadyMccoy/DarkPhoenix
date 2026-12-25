@@ -8,14 +8,24 @@ Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<s
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction, thousands)"
-    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904"]
+    x-axis ["b40bb00", "690889e", "52b5f34", "e2dd2e1", "76b38af", "84bf930", "135d198", "c72a6b4", "7aa0ed5", "6efab73", "e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904"]
     y-axis "CP + B (k)" 0 --> 1023
-    bar [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883]
-    line [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883]
+    bar [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883]
+    line [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883]
 ```
 
 | Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
 |---|---|---:|---:|---:|---|
+| `b40bb00` | 2026-12-22 | 218,336 | 10.9 | 16.6 | Rung 1: Nodes & Ops (score/run/reconcile) + FastSim in-proce |
+| `690889e` | 2026-12-22 | 374,068 | 18.7 | 11.4 | Rung 3a: brute-force 50x50 placement + build op (RCL3, 9 str |
+| `52b5f34` | 2026-12-22 | 679,390 | 34.0 | 14.7 | Rung 4i: nearest fed supply node for build + unblock >=75%-f |
+| `e2dd2e1` | 2026-12-22 | 727,923 | 36.4 | 15.1 | Rung 5g: cross-room road coverage check for remote roadHaul  |
+| `76b38af` | 2026-12-24 | 723,524 | 36.2 | 14.7 | Score upgrader count and size together |
+| `84bf930` | 2026-12-24 | 696,890 | 34.8 | 15.9 | ops: lay extensions as diagonal sacs off the core bank |
+| `135d198` | 2026-12-24 | 247,673 | 12.4 | 8.0 | docs: site placement is an accepted exception to the op cont |
+| `c72a6b4` | 2026-12-24 | 299,597 | 15.0 | 9.6 | test: tier-1 scenarios for upgrader staffing (existence, bod |
+| `7aa0ed5` | 2026-12-24 | 115,956 | 5.8 | 40.6 | ops: builder bodies move into sizing; a spawning hauler is i |
+| `6efab73` | 2026-12-24 | 429,548 | 21.5 | 20.8 | audit: fix the variance section's missing comma |
 | `e4780c6` | 2026-12-24 | 520,510 | 26.0 | — | backlog baseline (test/backlog/README.md) |
 | `eccaffc` | 2026-12-25 | 658,164 | 32.9 | 18.9 | Wave 1 baseline (stock gyms merged) |
 | `5be3560` | 2026-12-25 | 658,164 | 32.9 | 18.9 | Merge K02/K03 + M0 telemetry |
