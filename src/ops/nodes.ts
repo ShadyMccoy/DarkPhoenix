@@ -7,7 +7,7 @@
  */
 import type { ObservedNode } from "./ambient";
 import { Land, sponsorColonies } from "./colonies";
-import { Place, TerrainOf, walkPath } from "./paths";
+import { Flood, Place, TerrainOf } from "./paths";
 import { Colony, NodeEdge, NodeGraph, WorldNode } from "./types";
 
 interface CachedRoomTopology {
@@ -51,11 +51,24 @@ const terrainOf: TerrainOf = name => {
   return (x, y) => known[x * 50 + y];
 };
 
+const FLOODS_KEPT = 8;
+const floods = new Map<string, Flood>();
+
+/** Walks from one place share a flood; only the last few places asked about keep theirs. */
+function walkFrom(from: Place, to: Place, range: number): { dist: number; steps: number } | null {
+  const key = `${from.room}:${from.x},${from.y}`;
+  const flood = floods.get(key) ?? new Flood(terrainOf, from);
+  floods.delete(key);
+  floods.set(key, flood);
+  if (floods.size > FLOODS_KEPT) floods.delete(floods.keys().next().value as string);
+  return flood.walk(to, range);
+}
+
 /** How close a creep must get to use a node: a controller is worked from 3 away. */
 const reachOf = (kind: string): number => (kind === "controller" ? 3 : 1);
 
 function edgeTo(from: Place, to: Place & { id: string }, range: number): NodeEdge | null {
-  const path = walkPath(terrainOf, from, to, range);
+  const path = walkFrom(from, to, range);
   return path && { to: to.id, ...path };
 }
 
@@ -167,7 +180,7 @@ function spawnWalk(from: Place, to: Place & { id: string; kind: string }): numbe
   const key = `${from.room}:${from.x},${from.y}>${to.id}`;
   let dist = spawnWalks.get(key);
   if (dist === undefined) {
-    dist = walkPath(terrainOf, from, to, reachOf(to.kind))?.dist ?? null;
+    dist = walkFrom(from, to, reachOf(to.kind))?.dist ?? null;
     spawnWalks.set(key, dist);
   }
   return dist;
