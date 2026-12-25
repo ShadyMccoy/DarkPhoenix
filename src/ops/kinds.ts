@@ -48,6 +48,74 @@ function crewed<G extends Exclude<Good, "crew">>(
 
 const haulPath = (i: { supply: { at: string }; toNodeId: string }): string => `${i.supply.at}->${i.toNodeId}`;
 
+const STEP_DIRS: [DirectionConstant, number, number][] = [
+  [1, 0, -1],
+  [2, 1, -1],
+  [3, 1, 0],
+  [4, 1, 1],
+  [5, 0, 1],
+  [6, -1, 1],
+  [7, -1, 0],
+  [8, -1, -1]
+];
+
+const isObstacleType = (type: string): boolean => (OBSTACLE_OBJECT_TYPES as string[]).includes(type);
+
+function clearSiteTile(room: Room, site: { x: number; y: number }): void {
+  const blockers = room
+    .lookForAt(LOOK_CREEPS, site.x, site.y)
+    .filter(c => c.my && !c.spawning && c.fatigue === 0 && c.getActiveBodyparts(MOVE) > 0);
+  if (blockers.length === 0) return;
+  const terrain = room.getTerrain();
+  const ctrl = room.controller;
+  const supplies = blockers.some(c => c.memory.job?.startsWith("upgrade:"))
+    ? room.find(FIND_STRUCTURES, {
+        filter: s =>
+          s.structureType === STRUCTURE_CONTAINER ||
+          s.structureType === STRUCTURE_STORAGE ||
+          s.structureType === STRUCTURE_LINK
+      })
+    : [];
+  for (const creep of blockers) {
+    const upgrading = creep.memory.job?.startsWith("upgrade:") ?? false;
+    let bestDir: DirectionConstant | undefined;
+    let bestScore = -Infinity;
+    for (const [dir, dx, dy] of STEP_DIRS) {
+      const nx = site.x + dx;
+      const ny = site.y + dy;
+      if (nx <= 0 || nx >= 49 || ny <= 0 || ny >= 49) continue;
+      const t = terrain.get(nx, ny);
+      if (t === TERRAIN_MASK_WALL) continue;
+      const structs = room.lookForAt(LOOK_STRUCTURES, nx, ny);
+      if (structs.some(s => isObstacleType(s.structureType))) continue;
+      if (room.lookForAt(LOOK_CONSTRUCTION_SITES, nx, ny).some(cs => isObstacleType(cs.structureType))) continue;
+      const occupants = room.lookForAt(LOOK_CREEPS, nx, ny);
+      if (
+        occupants.some(
+          o => !o.my || o.spawning || o.getActiveBodyparts(MOVE) === 0 || (o.memory.job?.startsWith("mine:") ?? false)
+        )
+      ) {
+        continue;
+      }
+      const hasRoad = structs.some(s => s.structureType === STRUCTURE_ROAD);
+      const hasContainer = structs.some(s => s.structureType === STRUCTURE_CONTAINER);
+      let score = occupants.length === 0 ? 1000 : 0;
+      if (hasRoad) score += 20;
+      else if (t !== TERRAIN_MASK_SWAMP) score += 10;
+      if (!hasContainer) score += 5;
+      if (upgrading && ctrl) {
+        if (Math.max(Math.abs(nx - ctrl.pos.x), Math.abs(ny - ctrl.pos.y)) <= 3) score += 100;
+        if (supplies.some(s => Math.max(Math.abs(s.pos.x - nx), Math.abs(s.pos.y - ny)) <= 1)) score += 50;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestDir = dir;
+      }
+    }
+    if (bestDir !== undefined) creep.move(bestDir);
+  }
+}
+
 export const OP_TYPES: OpTypes = {
   spawn: {
     actor: "structure",
@@ -167,7 +235,20 @@ export const OP_TYPES: OpTypes = {
     score: i => crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
     prepare: ({ graph }, { site }) => {
       const room = Game.rooms[site.room];
-      if (!room || graph.openSites.length > 0) return;
+      if (!room) return;
+      const obstacle = isObstacleType(site.structureType);
+      const standing = graph.openSites.some(
+        s =>
+          s.pos.roomName === site.room &&
+          s.pos.x === site.x &&
+          s.pos.y === site.y &&
+          s.structureType === site.structureType
+      );
+      if (standing) {
+        if (obstacle) clearSiteTile(room, site);
+        return;
+      }
+      if (graph.openSites.length > 0) return;
       if (site.structureType === STRUCTURE_STORAGE) {
         const inTheWay = room
           .lookForAt(LOOK_STRUCTURES, site.x, site.y)
@@ -178,6 +259,7 @@ export const OP_TYPES: OpTypes = {
           return;
         }
       }
+      if (obstacle) clearSiteTile(room, site);
       room.createConstructionSite(site.x, site.y, site.structureType);
     },
     run: ({ graph }, i, creep) => {

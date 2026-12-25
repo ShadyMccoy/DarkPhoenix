@@ -8,10 +8,10 @@ Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<s
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction, thousands)"
-    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904"]
-    y-axis "CP + B (k)" 0 --> 1023
-    bar [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883]
-    line [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883]
+    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904", "0191083", "647a554"]
+    y-axis "CP + B (k)" 0 --> 1025
+    bar [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890]
+    line [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890]
 ```
 
 | Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
@@ -31,16 +31,18 @@ xychart-beta
 | `8b6427e` | 2026-12-25 | 819,386 | 41.0 | 14.8 | Merge parked-take-energy (adjacent withdraw + storeRingFull) |
 | `787e3f4` | 2026-12-25 | 888,989 | 44.5 | 13.0 | Merge cross-room-exit (optimal exit scoring) |
 | `0516904` | 2026-12-25 | 883,042 | 44.1 | 13.5 | Merge road-build-overkill v2 (road buildersFirst fix) |
+| `0191083` | 2026-12-25 | 883,042 | 44.1 | 13.5 | Merge replan-site-chain (fix failed-site replan storm) |
+| `647a554` | 2026-12-25 | 890,464 | 44.5 | 13.4 | Merge obstacle-site-clear (step creeps off obstacle sites) |
 
 ## decay-11w-12k
 
 ```mermaid
 xychart-beta
     title "decay-11w-12k Champion Profit (CP + Construction, thousands)"
-    x-axis ["b41187f", "5072882", "64d794d", "4487549", "26116a6", "e3623ea"]
-    y-axis "CP + B (k)" 0 --> 1860
-    bar [949, 1405, 1579, 1588, 1595, 1617]
-    line [949, 1405, 1579, 1588, 1595, 1617]
+    x-axis ["b41187f", "5072882", "64d794d", "4487549", "26116a6", "e3623ea", "0516904"]
+    y-axis "CP + B (k)" 0 --> 2074
+    bar [949, 1405, 1579, 1588, 1595, 1617, 1803]
+    line [949, 1405, 1579, 1588, 1595, 1617, 1803]
 ```
 
 | Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
@@ -51,3 +53,4 @@ xychart-beta
 | `4487549` | 2026-12-24 | 1,588,185 | — | — | backlog fixes (live bot cut) |
 | `26116a6` | 2026-12-25 | 1,595,328 | — | — | G1 reserver-without-miner gate |
 | `e3623ea` | 2026-12-25 | 1,616,640 | — | — | chain hiring baseline (DECAY_LOG.md) |
+| `0516904` | 2026-12-25 | 1,802,632 | 21.5 | 5.6 | Wave 2-4 champion (road-build v2) |

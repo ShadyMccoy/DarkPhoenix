@@ -78,13 +78,18 @@ export const loop = (): void => {
       const cached = plans[roomName];
       const hasLiveInflow = feedsSpawn(graph, cached?.ops ?? []);
       // Replan immediately on cadence, survival flip, or when open sites change.
-      const cachedHasSite = cached ? cached.ops.some(o => o.kind === "build") : false;
+      const cachedBuilds = cached?.ops.filter((o): o is OpOf<"build"> => o.kind === "build") ?? [];
+      const cachedHasSite = cachedBuilds.length > 0;
       const worldHasSite = graph.openSites.length > 0;
+      const cachedSiteDone = cachedBuilds.some(o => {
+        const { room: sr, x, y, structureType } = o.inputs.site;
+        return Game.rooms[sr]?.lookForAt(LOOK_STRUCTURES, x, y).some(st => st.structureType === structureType) ?? false;
+      });
       const needsReplan =
         !cached ||
         Game.time - cached.tick >= PLAN_INTERVAL ||
         (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
-        cachedHasSite !== worldHasSite;
+        (worldHasSite ? !cachedHasSite : cachedSiteDone);
 
       const plan: OpPlan = needsReplan ? planRoom(graph, cached) : cached;
       if (needsReplan) {
