@@ -1,6 +1,6 @@
 # World plan: one op graph across rooms
 
-Status: draft for owner review. Steps 0–2 done; step 3's search is built but not wired in.
+Status: draft for owner review. Steps 0–2 done; step 3's search is built and read real rooms, but is not wired in.
 
 ## Problem
 
@@ -194,6 +194,48 @@ every node, so most branches died, and with several rooms it lost to the greedy 
 **Not covered yet.** Build and repair sinks, filler and teller, relay links,
 the RCL1 sprint and recovery, ramp-up staffing, and keeping a plan stable
 between replans.
+
+### On real rooms
+
+`src/ops/world.ts` reads the bot's own room graphs into the plain-data world.
+The search was compared with the sources `planRoom` picks, paper scores, same
+sinks, on captured rooms (shard1 W42-44 N22-24, shard3 W1-3 N4-6; 7 setups at
+RCL 3, 4 and 6):
+
+- Same CPU: about 10% more on average (range -1% to +38%). Far less than on
+  the made-up maps.
+- Build, repair and filler are not in the comparison.
+
+**The plan is not what holds these rooms back; hiring is.** From a cold start
+W43N23 planned 63 e/t and mined 9.4: all its reservers (1,300 energy each) were
+bought before the miners of the rooms they reserve.
+
+### Hiring one chain at a time
+
+A reserver now belongs to its source's chain: miner, first hauler, reserver,
+then the haulers its doubling needs. Four real rooms at RCL4, 4,000 ticks from a
+cold start, one draw each; progress is upgrading plus building, e/t:
+
+| room | mined, before > after | progress, before > after |
+|---|---|---|
+| W43N23 | 9.4 > 33.1 | 0.4 > 11.7 |
+| W1N4 | 7.5 > 13.9 | 1.3 > 3.9 |
+| W3N5 | 8.3 > 12.9 | 0.5 > 2.1 |
+| W2N6 | 23.7 > 25.5 | 6.7 > 7.8 |
+
+The 11 worlds of `scripts/decay-board.js`, 3 draws on the grids and
+1 on the rest: grids +0.9% productive (7 of 9 draws up), pile decay -4.2%; the
+single-room worlds are identical, as they have nothing to reserve.
+
+Tried and dropped:
+
+- Finishing every started chain before hiring any builder or upgrader. Less
+  progress on the real rooms (20.3 against 21.5 e/t summed); not raced alone on
+  the grids.
+- Opening the next chain when a sink is too dear to pay for. On the grids it
+  cost 6-8% of productive energy, the same lesson as backlog Q01: waiting wins.
+  On the real rooms it helped W1N4 and W3N5 (mined 14 > 32 and 13 > 21), so a
+  room that waits a long time for a builder is still an open problem.
 
 ## Step 3, joint version: outline
 
