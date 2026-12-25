@@ -158,4 +158,60 @@ describe("ops hybrid link: a long controller wire plus a supplemental bridge hau
     assert.isFalse(wired, "expected no link op while only the controller link stands");
     assert.isAtLeast(deposits, 2, `haulers bypassed the unfed controller link (${deposits} deposits)`);
   });
+
+  it("when a source link feeds the controller without a core wire, direct haulers still buffer into the controller link", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    sim.addRoom("W0N0", BORDERED_TERRAIN, [
+      { _id: "c0", type: "controller", x: 25, y: 10, owned: true, level: 5, progress: 0 },
+      { type: "link", x: 25, y: 12 },
+      { _id: "s0", type: "source", x: 40, y: 12 },
+      { type: "link", x: 38, y: 12 },
+      { _id: "s1", type: "source", x: 12, y: 10 },
+      { type: "container", x: 13, y: 10, energy: 800, freezeDecay: true },
+      { _id: "s2", type: "source", x: 25, y: 40 },
+      { type: "container", x: 25, y: 39, energy: 500, freezeDecay: true },
+      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
+      { type: "storage", x: 25, y: 23, energy: 20000 },
+      ...extensions(30, { level: 5, energy: 50 }),
+      { type: "creep", name: "m0", body: [...Array(5).fill("work"), "carry", "move"], x: 39, y: 12, ttl: 1400 },
+      { type: "creep", name: "m1", body: [...Array(5).fill("work"), "move"], x: 13, y: 10, ttl: 1400 },
+      { type: "creep", name: "h1", body: [...Array(8).fill("carry"), ...Array(8).fill("move")], x: 14, y: 10, ttl: 1400 },
+      { type: "creep", name: "m2", body: [...Array(5).fill("work"), "move"], x: 25, y: 39, ttl: 1400 },
+      { type: "creep", name: "h2", body: [...Array(8).fill("carry"), ...Array(8).fill("move")], x: 25, y: 30, ttl: 1400 },
+      { type: "creep", name: "f0", body: [...Array(8).fill("carry"), ...Array(8).fill("move")], x: 24, y: 23, ttl: 1400 },
+      { type: "creep", name: "u0", body: [...Array(12).fill("work"), "carry", "move"], x: 24, y: 12, ttl: 1400 },
+      { type: "creep", name: "u1", body: [...Array(12).fill("work"), "carry", "move"], x: 26, y: 12, ttl: 1400 }
+    ]);
+    sim.memoryData.creeps = {
+      m0: { job: "mine:src:s0", arrived: true },
+      m1: { job: "mine:src:s1", arrived: true },
+      h1: { job: "haul:src:s1->ctrl:c0", arrived: true },
+      m2: { job: "mine:src:s2", arrived: true },
+      h2: { job: "haul:src:s2->spawn:W0N0", arrived: true },
+      f0: { job: "fill:spawn:W0N0", arrived: true },
+      u0: { job: "upgrade:ctrl:c0", arrived: true },
+      u1: { job: "upgrade:ctrl:c0", arrived: true }
+    };
+    let deposits = 0;
+    let prev = 0;
+    let srcWired = false;
+    for (let t = 0; t < 200; t++) {
+      for (const [id, o] of Object.entries<any>(sim.roomObjects)) {
+        if (o && o.type === "constructionSite") delete sim.roomObjects[id];
+      }
+      sim.tick();
+      if ((plan(sim, "W0N0")?.ops ?? []).some((o: any) => o.kind === "link" && o.inputs?.supply?.at === "src:s0")) {
+        srcWired = true;
+      }
+      const srcLink = objects(sim).find(o => o.type === "link" && o.x === 38 && o.y === 12);
+      const ctrlLink = objects(sim).find(o => o.type === "link" && o.x === 25 && o.y === 12);
+      const now = ctrlLink?.store?.energy ?? 0;
+      const fired = Boolean(srcLink?.actionLog?.transferEnergy);
+      if (!fired && now > prev) deposits++;
+      prev = now;
+    }
+    assert.deepEqual(sim.errors, []);
+    assert.isTrue(srcWired, "expected source->ctrl link op");
+    assert.isAtLeast(deposits, 2, `direct hauler bypassed controller link under source->ctrl wire (${deposits} deposits)`);
+  });
 });

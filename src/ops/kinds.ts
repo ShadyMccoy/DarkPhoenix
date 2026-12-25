@@ -188,8 +188,9 @@ export const OP_TYPES: OpTypes = {
       };
     },
     prepare: ({ graph }, i) => {
+      const from = graph.nodes[i.supply.at];
       const to = graph.nodes[i.toNodeId];
-      if (to) to.linkFed = true;
+      if (from?.kind === "spawn" && to) to.linkFed = true;
     },
     run: ({ graph }, i) => {
       const from = graph.nodes[i.supply.at];

@@ -158,6 +158,7 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
   const besideLink =
+    Boolean(node.linkFed) &&
     node.link !== undefined &&
     node.link.store[RESOURCE_ENERGY] >= Math.max(1, threshold) &&
     range(creep.pos.x, creep.pos.y, node.link.pos.x, node.link.pos.y) <= 1;
