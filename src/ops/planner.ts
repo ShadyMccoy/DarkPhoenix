@@ -593,10 +593,17 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const dist = Math.max(1, edge.dist);
     // Account for real round-trip turnaround ticks (1 withdraw + 1 deposit = +1 each way).
     const effDist = dist + 1;
+    const bufferedSource =
+      Boolean(edge.roaded) &&
+      fromNode.kind === "source" &&
+      fromNode.room === graph.roomName &&
+      ((fromNode.stores?.some(st => st.structureType === STRUCTURE_CONTAINER) ?? false) ||
+        fromNode.bufferedEnergy >= 200);
+    const sizeDist = bufferedSource ? effDist + 1 : effDist;
     const cands: ScoredLeg[] = [];
 
     // Candidate 1: haul(from -> to) using real terrain-BFS distance
-    const hBody = haulerBodyFor(flowEt, effDist, budget, false, false);
+    const hBody = haulerBodyFor(flowEt, sizeDist, budget, false, false);
     if (hBody) {
       const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
       const hScore = scoreHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt);
@@ -632,7 +639,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     // Candidate 2: roadHaul(from -> to) — own score & requirement (paved corridor + 2C:1M)!
     if (edge?.roaded) {
-      const rBody = haulerBodyFor(flowEt, effDist, budget, true, false);
+      const rBody = haulerBodyFor(flowEt, sizeDist, budget, true, false);
       if (rBody) {
         const rSpawn = scoreSpawn(rBody, fromSpawnSteps);
         const rScore = scoreRoadHaul(rBody, effDist, rSpawn.arrivalTtl ?? 0, flowEt, true, edge.steps);
