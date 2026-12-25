@@ -1,7 +1,10 @@
 import type { Op, Site } from "./contract";
-import { rateOf } from "./flow";
 import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
+import { haulerBodyFor, upgraderBody } from "../sizing";
+import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
+import { rateOf } from "./flow";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -32,12 +35,19 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   extension: 3000,
   container: 5000,
   link: 5000,
+  spawn: 15000,
   storage: 30000,
   road: 300
 };
 const SWAMP_ROAD_COST = 1500;
+const SPAWN_SATURATION = 0.7;
+const SPAWN_FULL = 0.85;
 
 const tile = (p: { x: number; y: number }): number => p.x * 50 + p.y;
+
+export const spawnName = (room: string, k: number): string => `${room}-spawn${k}`;
+
+export const builtSpawn = (room: string, name: string): boolean => name.startsWith(`${room}-spawn`);
 
 export const siteId = (room: string, s: { x: number; y: number; structureType: string }): string =>
   `${room}:${s.x},${s.y}:${s.structureType}`;
@@ -247,6 +257,9 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
   for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
     if (t) kept.add(tile(t));
   }
+  if ((CONTROLLER_STRUCTURES.spawn[graph.rooms[graph.roomName].rcl] ?? 0) > 1) {
+    for (const t of placement.spawns ?? []) kept.add(tile(t));
+  }
   const offers: Offer[] = [];
   for (const op of ops) {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
@@ -318,6 +331,89 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
   return offers;
 };
 
+function rcl8Hold(graph: NodeGraph, budget: number, excess: number): number {
+  if (excess <= 0 || budget <= 0 || !graph.spawnNode || !graph.controllerNode) return 0;
+  const ctrl = graph.controllerNode;
+  const spawn = graph.spawnNode;
+  const walk = spawn.edges?.[ctrl.id]?.dist ?? Math.max(Math.abs(ctrl.x - spawn.x), Math.abs(ctrl.y - spawn.y));
+  const uBody = upgraderBody(budget);
+  const uSpawn = uBody ? scoreSpawn(uBody, walk) : null;
+  const uScore = uBody && uSpawn ? scoreUpgrade(uBody, 0, uSpawn.arrivalTtl ?? 0, 100) : null;
+  const upPerEt = uScore && uScore.ok && uScore.cpEt > 0 ? uScore.consumes.spawnPartsEt / uScore.cpEt : 0;
+  const hasStore = Boolean(
+    spawn.stores?.some(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_CONTAINER)
+  );
+  const wired = Boolean(spawn.link && ctrl.link && hasStore && budget >= 600);
+  const hBody = !wired && walk >= 4 ? haulerBodyFor(SOURCE_RATE, walk + 1, budget, false, false) : null;
+  const hSpawn = hBody ? scoreSpawn(hBody, 0) : null;
+  const hScore = hBody && hSpawn ? scoreHaul(hBody, walk + 1, hSpawn.arrivalTtl ?? 0, SOURCE_RATE) : null;
+  const brPerEt = hScore && hScore.ok && hScore.outputEt > 0 ? hScore.consumes.spawnPartsEt / hScore.outputEt : 0;
+  return excess * (upPerEt + brPerEt);
+}
+
+export function spawnGainEt(graph: NodeGraph, ops: Op[], budget = 0): number {
+  const live = graph.spawnNode?.spawns?.length ?? 0;
+  if (live === 0) return 0;
+  const sinkIds = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === "upgrade") sinkIds.add(`spawn:${op.id}`);
+    if (
+      (op.kind === "haul" || op.kind === "roadHaul") &&
+      op.inputs.supply.at === graph.spawnNode?.id &&
+      op.inputs.toNodeId === graph.controllerNode?.id
+    ) {
+      sinkIds.add(`spawn:${op.id}`);
+    }
+  }
+  let harvestLoad = 0;
+  let sinkLoad = 0;
+  let mined = 0;
+  let harvestBodies = 0;
+  let sinkBodies = 0;
+  let control = 0;
+  const worked = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === "build" || op.id.startsWith("spawn:build:")) continue;
+    if (sinkIds.has(op.id)) {
+      sinkLoad += op.score.spawnPartsEt;
+      if (op.kind === "spawn") sinkBodies += op.score.energyEt;
+    } else {
+      harvestLoad += op.score.spawnPartsEt;
+      if (op.kind === "spawn") harvestBodies += op.score.energyEt;
+    }
+    if (op.kind === "mine" || op.kind === "work") {
+      mined += rateOf(op.score, "energy");
+      worked.add(op.inputs.sourceNodeId);
+    }
+    if (op.kind === "upgrade" || op.kind === "work") control += rateOf(op.score, "control");
+  }
+  if (mined <= 0) return 0;
+  const idle = graph.sourceNodes
+    .filter(s => graph.miningRoomOf[s.id] === graph.roomName && !worked.has(s.id))
+    .reduce((sum, s) => sum + (s.sourceCapEt ?? SOURCE_RATE), 0);
+  const grossNet = Math.max(0, mined - harvestBodies);
+  const sinkScale = idle === 0 && control > grossNet && control > 0 ? grossNet / control : 1;
+  const load = harvestLoad + sinkLoad * sinkScale;
+  const net = Math.max(0, grossNet - sinkBodies * sinkScale);
+  const rcl = graph.rooms[graph.roomName].rcl;
+  const held = rcl === 8 && idle > 0 ? rcl8Hold(graph, budget, Math.max(0, net - 15)) : 0;
+  const effLoad = load + held;
+  const busy = effLoad / (live * SPAWN_RATE);
+  if (busy < SPAWN_SATURATION || effLoad <= 0) return 0;
+  const unburned = rcl < 8 ? Math.max(0, net - control) : 0;
+  const demand = (idle * net) / mined + unburned + (busy - SPAWN_SATURATION) * net;
+  const ramp = Math.min(1, (busy - SPAWN_SATURATION) / (SPAWN_FULL - SPAWN_SATURATION));
+  return ramp * Math.min((SPAWN_RATE * net) / effLoad, demand);
+}
+
+const spawns: Strategy = ({ graph, placement, ops, budget }) => {
+  if (!graph.spawnNode) return [];
+  const spot = (placement.spawns ?? []).find(s => !graph.occupiedPositions.has(tile(s)));
+  if (!spot) return [];
+  const gainEt = spawnGainEt(graph, ops, budget);
+  return gainEt > 0 ? [{ ...spot, gainEt, why: "spawns saturated" }] : [];
+};
+
 export const STRATEGIES: Strategy[] = [
   extensions,
   bankContainer,
@@ -325,6 +421,7 @@ export const STRATEGIES: Strategy[] = [
   controllerContainer,
   links,
   storage,
+  spawns,
   roads,
   remoteRoads
 ];
