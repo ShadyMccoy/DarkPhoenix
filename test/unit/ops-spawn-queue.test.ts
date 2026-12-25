@@ -175,3 +175,39 @@ describe("ops spawn queue while a site stands", () => {
   });
 });
 
+
+/** Both chains haul home with energy banked; the controller's crew is of an older, smaller design. */
+function askGrownDesign(living: Body[]): string | undefined {
+  const upgrade = op("upgrade:ctrl", { work: 3, carry: 1, move: 1 }, {
+    target: 3,
+    inputs: { supply: { at: "ctrl" } },
+    score: { gives: [{ good: "control", at: "ctrl", rate: 9 }] }
+  });
+  const creeps = [
+    ...["a", "b"].map(src => creep(`mine:${src}`, { work: 5, carry: 0, move: 1 })),
+    ...["a", "b"].map(src => creep(`haul:${src}->spawn`, HAULER)),
+    ...living.map(body => creep("upgrade:ctrl", body))
+  ];
+  const graph: any = {
+    roomName: "W0N0",
+    rooms: { W0N0: { creeps, energyAvailable: 400, energyCapacityAvailable: 400 } },
+    relayNodes: [],
+    nodes: { a: { kind: "source", room: "W0N0" }, b: { kind: "source", room: "W0N0" } },
+    spawnNode: { id: "spawn", bufferedEnergy: 400 },
+    controllerNode: { id: "ctrl" }
+  };
+  const pick = pickSpawn(graph, { ops: [...chain("a", 0), ...chain("b", 1), upgrade] } as any);
+  return pick?.ready ? pick.op?.id : undefined;
+}
+
+describe("ops spawn queue when the upgrader design grows", () => {
+  const OLD: Body = { work: 2, carry: 1, move: 1 };
+
+  it("a crew within half a design body of the target's WORK buys no upgrader that would overshoot it further", () => {
+    assert.isUndefined(askGrownDesign([OLD, OLD, OLD, OLD]), "8 WORK of 9 planned, and a 3 WORK body takes it to 11");
+  });
+
+  it("a crew a whole design body short of the target's WORK buys one", () => {
+    assert.equal(askGrownDesign([OLD, OLD, OLD]), "upgrade:ctrl");
+  });
+});

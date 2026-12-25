@@ -108,7 +108,7 @@ function sinkBurn(graph: NodeGraph, ops: Op[]): number {
 
 /** Upgraders counted in today's bodies: a bigger design must not write off the living. */
 function upgradeStaff(creeps: Creep[], op: OpOf<"upgrade">, replaceLead: number): number {
-  return Math.floor(staffedWork(creeps, op.id, replaceLead) / Math.max(1, op.body.work));
+  return Math.round(staffedWork(creeps, op.id, replaceLead) / Math.max(1, op.body.work));
 }
 
 /** Miners and haulers counted in today's design bodies: one near the design is
