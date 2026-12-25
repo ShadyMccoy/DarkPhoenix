@@ -45,6 +45,12 @@ xychart-beta
 | `647a554` | 2026-12-25 | 890,464 | 44.5 | 13.4 | Merge obstacle-site-clear (step creeps off obstacle sites) |
 | `df5d13b` | 2026-12-25 | 883,185 | 44.2 | 13.0 | Merge planner-w5 (alcove spot cap + vital-early) |
 
+## 3x3-rcl5-8
+
+| Commit | Date | Eff RCL5->8 CP/t | Proj 0->RCL8 (k ticks) | RCL5/6/7/8 sust | Rot/t | Note |
+|---|---|---:|---:|---|---:|---|
+| `b50083b` | 2026-12-25 | 51.5 | 326.5 | 57.0 / 58.9 / 48.6 / 17.5 | 20.96 | Baseline RCL5-8 rung-warp (df5d13b) |
+
 ## decay-11w-12k
 
 ```mermaid

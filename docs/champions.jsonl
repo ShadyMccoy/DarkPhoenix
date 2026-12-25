@@ -33,3 +33,4 @@
 {"bench":"3x3-20k","commit":"0191083","date":"2026-12-25","label":"Merge replan-site-chain (fix failed-site replan storm)","ticks":20000,"cp":725382,"built":157660,"cpb":883042,"cpbPerTick":44.15,"rotPerTick":13.47,"rcl":5}
 {"bench":"3x3-20k","commit":"647a554","date":"2026-12-25","label":"Merge obstacle-site-clear (step creeps off obstacle sites)","ticks":20000,"cp":725679,"built":164785,"cpb":890464,"cpbPerTick":44.52,"rotPerTick":13.37,"rcl":5}
 {"bench":"3x3-20k","commit":"df5d13b","date":"2026-12-25","label":"Merge planner-w5 (alcove spot cap + vital-early)","ticks":20000,"cp":718094,"built":165091,"cpb":883185,"cpbPerTick":44.16,"rotPerTick":13.01,"rcl":5}
+{"bench":"3x3-rcl5-8","commit":"b50083b","date":"2026-12-25","label":"Baseline RCL5-8 rung-warp (df5d13b)","effCpPerTick":51.53,"effRemainingCpPerTick":51.09,"tProj5to8":306532,"tProj0to8":326532,"rclSust":[57.01,58.94,48.59,17.47],"rotPerTick":20.96}
