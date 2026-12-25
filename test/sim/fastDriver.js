@@ -142,8 +142,109 @@ function posKey(x, y) {
   return x * 50 + y;
 }
 
-// Pure-JS single-room PathFinder (matches Screeps RoomPosition costs & options).
-// Multi-room stepping falls back to direct single-room goal truncation if needed.
+function roomOrigin(roomName) {
+  const [, we, x, ns, y] = /^([WE])(\d+)([NS])(\d+)$/.exec(roomName);
+  return { x: (we === "W" ? -Number(x) - 1 : Number(x)) * 50, y: (ns === "N" ? -Number(y) - 1 : Number(y)) * 50 };
+}
+
+function roomAt(wx, wy) {
+  const rx = Math.floor(wx / 50);
+  const ry = Math.floor(wy / 50);
+  return `${rx < 0 ? "W" + (-rx - 1) : "E" + rx}${ry < 0 ? "N" + (-ry - 1) : "S" + ry}`;
+}
+
+// A search whose goals all lie in other rooms: one A* over world coordinates. A border is
+// crossed straight, from an edge tile to the tile facing it.
+function searchAcrossRooms(origin, goals, opts) {
+  const plainCost = opts.plainCost !== undefined ? opts.plainCost : 1;
+  const swampCost = opts.swampCost !== undefined ? opts.swampCost : 5;
+  const maxOps = opts.maxOps !== undefined ? opts.maxOps : 20000;
+  const weight = opts.heuristicWeight !== undefined ? opts.heuristicWeight : 1.2;
+
+  const rooms = new Map();
+  const roomData = name => {
+    if (!rooms.has(name)) {
+      let data = null;
+      const terrain = terrainByRoom.get(name);
+      if (terrain) {
+        const cb = opts.roomCallback ? opts.roomCallback(name) : null;
+        if (cb !== false) data = { terrain, matrix: cb && cb._bits };
+      }
+      rooms.set(name, data);
+    }
+    return rooms.get(name);
+  };
+  const tileCost = (wx, wy) => {
+    const data = roomData(roomAt(wx, wy));
+    if (!data) return 255;
+    const x = ((wx % 50) + 50) % 50;
+    const y = ((wy % 50) + 50) % 50;
+    const override = data.matrix ? data.matrix[x * 50 + y] : 0;
+    if (override > 0) return override;
+    const t = data.terrain[y * 50 + x];
+    if (t & C.TERRAIN_MASK_WALL) return 255;
+    return t & C.TERRAIN_MASK_SWAMP ? swampCost : plainCost;
+  };
+
+  const targets = goals.map(g => {
+    const o = roomOrigin(g.roomName);
+    return { x: o.x + g.x, y: o.y + g.y, range: g.range, roomName: g.roomName };
+  });
+  const h = (x, y) => Math.min(...targets.map(g => Math.max(0, cheb(x, y, g.x, g.y) - g.range))) * weight;
+  const isGoal = (x, y) => targets.some(g => cheb(x, y, g.x, g.y) <= g.range && roomAt(x, y) === g.roomName);
+
+  const start = roomOrigin(origin.roomName);
+  const first = { x: start.x + origin.x, y: start.y + origin.y, g: 0, parent: null };
+  const nodes = new Map([[`${first.x},${first.y}`, first]]);
+  const heap = new MinHeap();
+  heap.push(first, h(first.x, first.y));
+  let ops = 0;
+  let best = first;
+  let found = null;
+
+  while (heap.size > 0 && ops < maxOps) {
+    const cur = heap.pop();
+    if (cur.closed) continue;
+    cur.closed = true;
+    ops++;
+    if (isGoal(cur.x, cur.y)) {
+      found = cur;
+      break;
+    }
+    if (h(cur.x, cur.y) < h(best.x, best.y)) best = cur;
+    for (const [dx, dy] of DIRS) {
+      const x = cur.x + dx;
+      const y = cur.y + dy;
+      const crossesX = Math.floor(x / 50) !== Math.floor(cur.x / 50);
+      const crossesY = Math.floor(y / 50) !== Math.floor(cur.y / 50);
+      if ((crossesX && dy !== 0) || (crossesY && dx !== 0)) continue;
+      const cost = tileCost(x, y);
+      if (cost >= 255) continue;
+      const key = `${x},${y}`;
+      const g = cur.g + cost;
+      const seen = nodes.get(key);
+      if (seen && (seen.closed || seen.g <= g)) continue;
+      const next = { x, y, g, parent: cur };
+      nodes.set(key, next);
+      heap.push(next, g + h(x, y));
+    }
+  }
+
+  const end = found || best;
+  const path = [];
+  for (let n = end; n !== first; n = n.parent) {
+    const x = ((n.x % 50) + 50) % 50;
+    const y = ((n.y % 50) + 50) % 50;
+    const roomName = roomAt(n.x, n.y);
+    path.push(
+      pfGlobals && pfGlobals.RoomPosition ? new pfGlobals.RoomPosition(x, y, roomName) : { x, y, roomName }
+    );
+  }
+  path.reverse();
+  return { path, ops, cost: end.g, incomplete: !found };
+}
+
+// Pure-JS PathFinder (matches Screeps RoomPosition costs & options).
 let pfGlobals = null;
 exports.pathFinder = {
   make(globals) {
@@ -161,16 +262,16 @@ exports.pathFinder = {
     const heuristicWeight = opts.heuristicWeight !== undefined ? opts.heuristicWeight : 1.2;
 
     const rawGoals = Array.isArray(goal) ? goal : [goal];
-    const goals = rawGoals
-      .map(g => {
-        const p = g.pos ? g.pos : g;
-        const range = g.range !== undefined ? g.range : 0;
-        return { x: p.x, y: p.y, roomName: p.roomName, range };
-      })
-      .filter(g => g.roomName === roomName);
+    const allGoals = rawGoals.map(g => {
+      const p = g.pos ? g.pos : g;
+      const range = g.range !== undefined ? g.range : 0;
+      return { x: p.x, y: p.y, roomName: p.roomName, range };
+    });
+    const goals = allGoals.filter(g => g.roomName === roomName);
 
     if (goals.length === 0) {
-      return { path: [], ops: 0, cost: 0, incomplete: true };
+      if (flee || allGoals.length === 0) return { path: [], ops: 0, cost: 0, incomplete: true };
+      return searchAcrossRooms(origin, allGoals, opts);
     }
 
     let costMatrix = null;
