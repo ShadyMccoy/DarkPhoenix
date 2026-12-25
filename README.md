@@ -45,6 +45,6 @@ node scripts/real-rooms.js # 20s: dist/ops-main.js from a cold start in four cap
 
 ## The live rule
 
-The ops bot is live since 2026-12-24, in room E7S17 on shard0. Run `push-*`
-only when the owner asks for that push. The live code is the Screeps branch
+The ops bot is live since 2026-12-24, and in room W8S26 on shard0 since the
+respawn of 2026-12-25 (before that, E7S17). Run `push-*` only when the owner asks for that push. The live code is the Screeps branch
 `main`; to roll back, make the Screeps branch `master` (the old bot) active.
