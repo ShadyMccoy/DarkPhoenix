@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { assignCreeps } from "../../src/ops/planner";
+import { assignCreeps, feedsSpawn } from "../../src/ops/planner";
 
 type Body = { work?: number; carry?: number; move?: number };
 
@@ -66,5 +66,15 @@ describe("ops haul supply", () => {
     const hauler = creep("haul:mined->spawn", HAULER);
     const moves = assignCreeps(room([creep("mine:mined", MINER), hauler], 500), PLAN);
     assert.equal(moves.get(hauler), "haul:near->spawn");
+  });
+
+  it("a hauler at a source nobody mines and with nothing lying there does not feed the spawn", () => {
+    const graph = room([creep("mine:mined", MINER), creep("haul:near->spawn", HAULER)]);
+    assert.isFalse(feedsSpawn(graph, []), "the heartbeat stays silent while nothing can reach the spawn");
+  });
+
+  it("a hauler at the mined source feeds the spawn", () => {
+    const graph = room([creep("mine:mined", MINER), creep("haul:mined->spawn", HAULER)]);
+    assert.isTrue(feedsSpawn(graph, []));
   });
 });

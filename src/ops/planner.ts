@@ -207,7 +207,7 @@ function staffedInflow({ rooms, roomName, relayNodes }: NodeGraph, ops: Op[]): M
 function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
-  if (!spawnNode || !ctrlNode || hasLiveHaul(graph, ops)) return [];
+  if (!spawnNode || !ctrlNode || hasLiveHaul(graph, ops, false)) return [];
   const bySource = new Map<string, Creep[]>();
   for (const c of graph.rooms[graph.roomName].creeps) {
     const job = c.memory.job ?? "";
@@ -256,7 +256,7 @@ export function feedsSpawn(graph: NodeGraph, ops: Op[]): boolean {
   return working || hasLiveHaul(graph, ops);
 }
 
-function hasLiveHaul(graph: NodeGraph, ops: Op[]): boolean {
+function hasLiveHaul(graph: NodeGraph, ops: Op[], onlySupplied = true): boolean {
   const linkFed = ops.some(
     o =>
       o.kind === "link" &&
@@ -272,7 +272,8 @@ function hasLiveHaul(graph: NodeGraph, ops: Op[]): boolean {
         c.getActiveBodyparts(MOVE) > 0 &&
         c.memory.job !== undefined &&
         (c.memory.job.startsWith("haul:") || c.memory.job.startsWith("roadHaul:")) &&
-        !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`)
+        !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`) &&
+        (!onlySupplied || haulSupplied(graph, c.memory.job.slice(c.memory.job.indexOf(":") + 1, c.memory.job.indexOf("->")), j => j.memory.job))
     )
   );
 }
@@ -291,7 +292,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
   const ids = new Set(plan.ops.map(op => op.id));
   const jobOf = (c: Creep): string | undefined => moves.get(c) ?? c.memory.job;
   const haveOf = (id: string): number => graph.rooms[graph.roomName].creeps.filter(c => jobOf(c) === id).length;
-  const fed = hasLiveHaul(graph, plan.ops);
+  const fed = hasLiveHaul(graph, plan.ops, false);
   const surplus = (graph.spawnNode?.bufferedEnergy ?? 0) > 0;
   // A bridge the sink needs nothing from waits for the pile to drain: it keeps its job.
   const wired = plan.ops.some(o => o.kind === "link" && o.inputs.supply.at === graph.spawnNode?.id);
