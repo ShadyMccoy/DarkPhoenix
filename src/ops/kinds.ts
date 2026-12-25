@@ -25,6 +25,7 @@ import {
   scoreUpgrade,
   scoreWork
 } from "./ops";
+import { spawnName } from "./sites";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 
 const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
@@ -264,7 +265,14 @@ export const OP_TYPES: OpTypes = {
         }
       }
       if (obstacle) clearSiteTile(room, site);
-      room.createConstructionSite(site.x, site.y, site.structureType);
+      if (site.structureType === STRUCTURE_SPAWN) {
+        const taken = (n: string): boolean =>
+          Boolean(Game.spawns[n]) ||
+          Object.values(Game.constructionSites).some(s => (s as { name?: string }).name === n);
+        let k = 2;
+        while (taken(spawnName(room.name, k))) k++;
+        room.createConstructionSite(site.x, site.y, STRUCTURE_SPAWN, spawnName(room.name, k));
+      } else room.createConstructionSite(site.x, site.y, site.structureType);
     },
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
