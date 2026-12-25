@@ -30,6 +30,8 @@ claims (B01–B04, Q01–Q05). Check it before opening a gym.
 | 35567ae | D2 | 1,381,303 > 1,302,816 | 800,729 > 863,524 |
 | aecbf14 | D3 | 1,579,295 > 1,567,896 | 676,134 > 698,542 |
 | 4487549 | G1 | 1,588,185 > 1,595,328 | 680,094 > 666,254 |
+| 4487549 | D2 A, remote containers only (`6f4bf55`) | 1,588,185 > 1,219,223 | 680,094 > 1,043,435 |
+| 4487549 | D2 A+B (`b6a52f5`) | 1,588,185 > 1,229,367 | 680,094 > 1,015,682 |
 
 ## Retrospective: b41187f to 4487549
 
@@ -51,7 +53,7 @@ structure-limit work, 1,579k with D1, 1,588k with their backlog fixes.
 | id | what | state |
 |---|---|---|
 | D1 | controller pile: deliveries exceed burn | **merged** `64d794d`: productive +14.3%, decay -16% |
-| D2 | source and bank containers priced from decay | `gym/d2` raced -6% productive, decay +8%; back to agent |
+| D2 | source and bank containers priced from decay | not merged; offering remote-source containers alone loses 23% in 3x3, cause unknown |
 | D4 | haulers die of old age carrying | not merged: -1% productive, tombstone energy falls but buys nothing |
 | D3 | spawn-side pile | `gym/d3` not merged: productive -0.7%, decay +3% |
 | D5 | stall: mining goes on, productive flat | queued, needs a saved world |
