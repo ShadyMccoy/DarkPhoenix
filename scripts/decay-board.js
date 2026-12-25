@@ -35,23 +35,23 @@ function run(out, bot) {
   return Promise.all([next(), next(), next()]).then(() => fs.writeFileSync(out, JSON.stringify(results)));
 }
 
-function mean(R, w, key) {
-  return Math.round(DRAWS.reduce((a, d) => a + R[w + d][key], 0) / DRAWS.length);
+function mean(R, w, key, fallback) {
+  return Math.round(DRAWS.reduce((a, d) => a + (R[w + d][key] ?? R[w + d][fallback] ?? 0), 0) / DRAWS.length);
 }
 
 function diff(a, b) {
   const A = JSON.parse(fs.readFileSync(a));
   const B = JSON.parse(fs.readFileSync(b));
   const total = [0, 0, 0, 0];
-  console.log("world (mean of 3) productive          pileDecay           draws up  errors");
+  console.log("world (mean of 3) profit              pileDecay           draws up  errors");
   for (const [w] of WORLDS) {
-    const v = [mean(A, w, "productive"), mean(B, w, "productive"), mean(A, w, "pileDecay"), mean(B, w, "pileDecay")];
+    const v = [mean(A, w, "profit", "productive"), mean(B, w, "profit", "productive"), mean(A, w, "pileDecay"), mean(B, w, "pileDecay")];
     v.forEach((n, i) => (total[i] += n));
-    const up = DRAWS.filter(d => B[w + d].productive > A[w + d].productive).length;
+    const up = DRAWS.filter(d => (B[w + d].profit ?? B[w + d].productive) > (A[w + d].profit ?? A[w + d].productive)).length;
     const errors = DRAWS.reduce((n, d) => n + B[w + d].errors, 0);
     console.log(`${w.padEnd(17)} ${`${v[0]} > ${v[1]}`.padEnd(19)} ${`${v[2]} > ${v[3]}`.padEnd(19)} ${up}/3       ${errors}`);
   }
-  console.log(`TOTAL productive ${total[0]} > ${total[1]}   decay ${total[2]} > ${total[3]}`);
+  console.log(`TOTAL profit ${total[0]} > ${total[1]}   decay ${total[2]} > ${total[3]}`);
 }
 
 const [cmd, x, y] = process.argv.slice(2);

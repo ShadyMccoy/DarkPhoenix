@@ -5,13 +5,13 @@
 import {
   Measured,
   WindowName,
-  cpbPerTick,
   delivered,
+  profitPerTick,
   rot,
   spawnBusy,
   staffed,
   timeLost,
-  worstHundred
+  worstHundredProfit
 } from "./windows";
 
 export interface Claim {
@@ -32,8 +32,8 @@ type Spec = [string, (m: Measured) => number, "atLeast" | "atMost", number];
 
 /** Asked of every busy stretch. */
 const EACH: Spec[] = [
-  ["CP + construction a tick", cpbPerTick, "atLeast", 25],
-  ["CP + construction a tick in the worst 100 ticks", worstHundred, "atLeast", 10],
+  ["CP + construction + bank a tick", profitPerTick, "atLeast", 25],
+  ["CP + construction + bank a tick in the worst 100 ticks", worstHundredProfit, "atLeast", 10],
   ["energy rotting a tick, everywhere", m => rot(m), "atMost", 10],
   ["energy rotting a tick at the home controller", m => rot(m, controller), "atMost", 2],
   ["energy rotting a tick by the spawn", m => rot(m, spawn), "atMost", 1],
@@ -59,7 +59,7 @@ const EACH: Spec[] = [
 ];
 
 const OPENING: Spec[] = [
-  ["CP + construction a tick over the first 2000", cpbPerTick, "atLeast", 10],
+  ["CP + construction + bank a tick over the first 2000", profitPerTick, "atLeast", 10],
   ["tick the first extension stands", m => m.firstExtension, "atMost", 1500],
   ["energy rotting a tick while starting up", m => rot(m), "atMost", 3],
   ["share of promised mining delivered", m => delivered(m, "mine", "energy"), "atLeast", 0.7],

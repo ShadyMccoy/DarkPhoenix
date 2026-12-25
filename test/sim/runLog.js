@@ -5,6 +5,7 @@
 "use strict";
 
 const C = require("@screeps/common/lib/constants");
+const { bankEnergyOf } = require("./profit");
 
 const WINDOW = 100;
 
@@ -61,21 +62,12 @@ function openRunLog(sim, home) {
     const buildings = {};
     const sites = [];
     let creeps = 0;
-    let bankEnergy = 0;
-    let spawnPos = null;
+    const bankEnergy = bankEnergyOf(sim.roomObjects, home);
     for (const o of Object.values(sim.roomObjects)) {
       if (!o) continue;
-      if (o.type === "spawn" && o.room === home && !spawnPos) spawnPos = o;
       if (o.type === "creep") creeps++;
       else if (o.type === "constructionSite") sites.push({ type: o.structureType, progress: o.progress || 0 });
       else if (C.CONSTRUCTION_COST[o.type]) buildings[o.type] = (buildings[o.type] || 0) + 1;
-      if (o.room === home && o.type === "storage") bankEnergy += o.store?.energy || 0;
-    }
-    if (spawnPos && bankEnergy === 0) {
-      for (const o of Object.values(sim.roomObjects)) {
-        if (!o || o.room !== home || o.type !== "container") continue;
-        if (Math.max(Math.abs(o.x - spawnPos.x), Math.abs(o.y - spawnPos.y)) <= 3) bankEnergy += o.store?.energy || 0;
-      }
     }
     const ops = {};
     const variances = sim.memoryData.opsVariance?.[home];

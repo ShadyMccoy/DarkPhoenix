@@ -17,6 +17,7 @@ const { execSync } = require("child_process");
 const { FastSim } = require("../test/sim/fastSim");
 const { openRunLog, varianceTables } = require("../test/sim/runLog");
 const { add3x3, HOME } = require("../test/sim/world3x3");
+const { bankEnergyOf, bankCredit, profitScore } = require("../test/sim/profit");
 
 const BOT = path.resolve(process.argv[2] || path.resolve(__dirname, "../dist/ops-main.js"));
 require("./stale-bundle")(BOT);
@@ -29,8 +30,10 @@ const sim = new FastSim({ botFile: BOT, logConsole: false, audit: true });
 const rooms = add3x3(sim);
 
 const log = openRunLog(sim, HOME);
+const bankStart = bankEnergyOf(sim.roomObjects, HOME);
 const windows = [];
 let cp = sim.roomSummary(HOME).totalCp;
+let prevBank = bankStart;
 for (let done = 0; done < TICKS; ) {
   const ticks = Math.min(done < FINE_UNTIL ? FINE : WINDOW, TICKS - done);
   sim.resetAudit();
@@ -48,6 +51,7 @@ for (let done = 0; done < TICKS; ) {
   }
   const all = Object.values(sim.roomObjects).filter(Boolean);
   const summary = sim.roomSummary(HOME);
+  const bank = bankEnergyOf(sim.roomObjects, HOME);
   const w = {
     tick: done,
     ticks,
@@ -56,11 +60,14 @@ for (let done = 0; done < TICKS; ) {
     cpPerTick: (summary.totalCp - cp) / ticks,
     creeps: all.filter(o => o.type === "creep").length,
     extensions: all.filter(o => o.room === HOME && o.type === "extension").length,
+    bank,
+    bankPrev: prevBank,
     energy
   };
   cp = summary.totalCp;
+  prevBank = bank;
   windows.push(w);
-  console.log(`t=${w.tick} RCL${w.rcl} CP=${w.totalCp} CP/t=${w.cpPerTick.toFixed(2)} creeps=${w.creeps}`);
+  console.log(`t=${w.tick} RCL${w.rcl} CP=${w.totalCp} CP/t=${w.cpPerTick.toFixed(2)} bank=${bank} creeps=${w.creeps}`);
 }
 
 const git = cmd => execSync(`git ${cmd}`).toString().trim();
@@ -83,9 +90,13 @@ let points = 0;
 const assets = windows.map(w => {
   const built = w.energy.built || 0;
   const cp = w.cpPerTick * w.ticks;
+  const bCred = Math.round(bankCredit(w.bankPrev, w.bank, w.rcl));
   points += built;
-  return `| ${w.tick} | ${w.totalCp} | ${points} | ${w.totalCp + points} | ${((cp + built) / w.ticks).toFixed(1)} |`;
+  const wProfit = cp + built + bCred;
+  return `| ${w.tick} | ${w.totalCp} | ${points} | ${w.bank} | ${w.totalCp + points} | ${(wProfit / w.ticks).toFixed(1)} |`;
 });
+const bankCred = Math.round(bankCredit(bankStart, last.bank, last.rcl));
+const totalProfit = Math.round(profitScore({ cp: last.totalCp, built: points, bankStart, bankEnd: last.bank, rcl: last.rcl }));
 const logged = log.close();
 const report = [
   `# 3x3 world, ${TICKS} ticks (${version})`,
@@ -94,11 +105,13 @@ const report = [
   `- CP per tick: **${(last.totalCp / TICKS).toFixed(1)}** average, ${last.cpPerTick.toFixed(1)} in the last window`,
   `- Construction points: **${points}**`,
   `- CP + construction: **${last.totalCp + points}**, ${((last.totalCp + points) / TICKS).toFixed(1)} per tick`,
+  `- Bank: **${last.bank}** (credit ${bankCred >= 0 ? "+" : ""}${bankCred})`,
+  `- Profit (CP + B + Bank): **${totalProfit}**, ${(totalProfit / TICKS).toFixed(1)} per tick`,
   `- Script errors: ${sim.errors.length}`,
   `- Energy residual: ${total("residual")}`,
   "",
-  "| Tick | CP | Construction | CP + B | (CP + B)/tick |",
-  "|---|---|---|---|---|",
+  "| Tick | CP | Construction | Bank | CP + B | Profit/tick |",
+  "|---|---|---|---|---|---|",
   ...assets,
   "",
   "| Use | e/tick | Share of income |",
@@ -118,6 +131,6 @@ const report = [
 fs.mkdirSync(OUT, { recursive: true });
 const file = path.join(OUT, `3x3-${version}.md`);
 fs.writeFileSync(file, report);
-const rows = [{ type: "run", version, ticks: TICKS, home: HOME }, ...logged];
+const rows = [{ type: "run", version, ticks: TICKS, home: HOME, bankStart }, ...logged];
 fs.writeFileSync(path.join(OUT, `3x3-${version}.jsonl`), rows.map(r => JSON.stringify(r)).join("\n") + "\n");
 console.log(`wrote ${path.relative(process.cwd(), file)}`);

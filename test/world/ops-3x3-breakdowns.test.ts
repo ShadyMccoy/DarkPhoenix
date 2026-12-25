@@ -3,6 +3,8 @@ import * as path from "path";
 import { opsBot } from "../sim/opsWorld";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { bankEnergyOf, profitScore } = require("../sim/profit");
 
 const HOME = "W1N1";
 const LEAD = 200;
@@ -13,7 +15,7 @@ const BREAKDOWNS = [
   { name: "upgraders outgrown by their own design", from: 2401, ticks: 1800 }
 ];
 
-describe("ops 3x3 breakdowns: CP + construction points a tick", function () {
+describe("ops 3x3 breakdowns: profit (CP + construction + bank) a tick", function () {
   this.timeout(300000);
   const bot = opsBot("ops-3x3-breakdowns");
 
@@ -28,10 +30,18 @@ describe("ops 3x3 breakdowns: CP + construction points a tick", function () {
         if (action === "build") built -= delta;
       };
       const cp = sim.roomSummary(HOME).totalCp;
+      const bankStart = bankEnergyOf(sim.roomObjects, HOME);
       sim.run(c.ticks);
-      const upgraded = sim.roomSummary(HOME).totalCp - cp;
+      const summary = sim.roomSummary(HOME);
+      const upgraded = summary.totalCp - cp;
+      const bankEnd = bankEnergyOf(sim.roomObjects, HOME);
+      const profit = profitScore({ cp: upgraded, built, bankStart, bankEnd, rcl: summary.rcl });
       assert.equal(sim.errors.length, 0);
-      assert.isAtLeast((upgraded + built) / c.ticks, FLOOR, `CP ${upgraded} + construction ${built}`);
+      assert.isAtLeast(
+        profit / c.ticks,
+        FLOOR,
+        `CP ${upgraded} + construction ${built} + bank (${bankStart} -> ${bankEnd})`
+      );
     });
   }
 });

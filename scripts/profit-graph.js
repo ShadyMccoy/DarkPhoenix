@@ -9,6 +9,7 @@
 const fs = require("fs");
 const path = require("path");
 const { execSync } = require("child_process");
+const { bankCredit, profitScore } = require("../test/sim/profit");
 
 const DATA = path.resolve(__dirname, "../docs/champions.jsonl");
 const DOC = path.resolve(__dirname, "../docs/CHAMPIONS.md");
@@ -60,7 +61,11 @@ function recordFromJsonl(file, label) {
     // commit not in local git; keep fallback
   }
 
+  const bankStart = meta.bankStart || 0;
+  const bankEnd = last.bankEnergy || 0;
+  const bank = Math.round(bankCredit(bankStart, bankEnd, last.rcl));
   const cpb = Math.round(last.cp + built);
+  const profit = Math.round(profitScore({ cp: last.cp, built, bankStart, bankEnd, rcl: last.rcl }));
   const entry = {
     bench: `3x3-${Math.round(ticks / 1000)}k`,
     commit,
@@ -71,6 +76,10 @@ function recordFromJsonl(file, label) {
     built: Math.round(built),
     cpb,
     cpbPerTick: Number((cpb / ticks).toFixed(2)),
+    bank: Math.round(bankEnd),
+    bankCredit: bank,
+    profit,
+    profitPerTick: Number((profit / ticks).toFixed(2)),
     rotPerTick: Number((rot / ticks).toFixed(2)),
     rcl: last.rcl
   };
@@ -78,20 +87,28 @@ function recordFromJsonl(file, label) {
   const entries = loadEntries().filter(e => !(e.bench === entry.bench && e.commit === entry.commit));
   entries.push(entry);
   saveEntries(entries);
-  console.log(`recorded ${entry.bench} ${entry.commit}: CP+B=${entry.cpb.toLocaleString()} (${entry.cpbPerTick}/t)`);
+  console.log(
+    `recorded ${entry.bench} ${entry.commit}: Profit=${entry.profit.toLocaleString()} (${entry.profitPerTick}/t, ` +
+      `CP+B=${entry.cpb.toLocaleString()}, bank=${entry.bankCredit >= 0 ? "+" : ""}${entry.bankCredit})`
+  );
   return entries;
 }
 
+const profitOf = p => (p.profit != null ? p.profit : p.cpb);
+const profitRateOf = p => (p.profitPerTick != null ? p.profitPerTick : p.cpbPerTick);
+
 function asciiChart(title, points) {
   if (!points.length) return "";
-  const max = Math.max(...points.map(p => p.cpb), 1);
+  const max = Math.max(...points.map(profitOf), 1);
   const width = 36;
   const lines = [`\n${title}`];
   for (const p of points) {
-    const barLen = Math.max(1, Math.round((p.cpb / max) * width));
+    const valNum = profitOf(p);
+    const barLen = Math.max(1, Math.round((valNum / max) * width));
     const bar = "█".repeat(barLen).padEnd(width);
-    const val = `${Math.round(p.cpb / 1000)}k`.padStart(6);
-    const rate = p.cpbPerTick ? ` (${p.cpbPerTick.toFixed(1)}/t)` : "";
+    const val = `${Math.round(valNum / 1000)}k`.padStart(6);
+    const r = profitRateOf(p);
+    const rate = r ? ` (${r.toFixed(1)}/t)` : "";
     lines.push(`  ${p.commit.padEnd(8)} ${bar} ${val}${rate.padEnd(10)} ${p.label}`);
   }
   return lines.join("\n");
@@ -102,9 +119,9 @@ function renderMarkdown(entries) {
   for (const e of entries) (byBench[e.bench] ??= []).push(e);
 
   const sections = [
-    "# Champion Profit History (CP + Construction)",
+    "# Champion Profit History (CP + Construction + Bank)",
     "",
-    "Sparse history of champion `CP + B` across commits, showing the overall thrust of the bot at a glance.",
+    "Sparse history of champion `Profit` (`CP + B + BankCredit`, falling back to `CP + B` for legacy entries) across commits.",
     "Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl \"<short note>\"`.",
     ""
   ];
@@ -112,28 +129,30 @@ function renderMarkdown(entries) {
   const order = Object.keys(byBench).sort((a, b) => (a.startsWith("3x3") ? -1 : b.startsWith("3x3") ? 1 : a.localeCompare(b)));
   for (const bench of order) {
     const pts = byBench[bench];
-    const maxK = Math.ceil(Math.max(...pts.map(p => p.cpb / 1000)) * 1.15);
+    const maxK = Math.ceil(Math.max(...pts.map(p => profitOf(p) / 1000)) * 1.15);
     sections.push(`## ${bench}`);
     sections.push("");
     if (pts.length >= 2) {
       const xs = pts.map(p => `"${p.commit}"`).join(", ");
-      const ys = pts.map(p => Math.round(p.cpb / 1000)).join(", ");
+      const ys = pts.map(p => Math.round(profitOf(p) / 1000)).join(", ");
       sections.push("```mermaid");
       sections.push("xychart-beta");
-      sections.push(`    title "${bench} Champion Profit (CP + Construction, thousands)"`);
+      sections.push(`    title "${bench} Champion Profit (CP + Construction + Bank, thousands)"`);
       sections.push(`    x-axis [${xs}]`);
-      sections.push(`    y-axis "CP + B (k)" 0 --> ${maxK}`);
+      sections.push(`    y-axis "Profit (k)" 0 --> ${maxK}`);
       sections.push(`    bar [${ys}]`);
       sections.push(`    line [${ys}]`);
       sections.push("```");
       sections.push("");
     }
-    sections.push("| Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |");
-    sections.push("|---|---|---:|---:|---:|---|");
+    sections.push("| Commit | Date | Profit | Profit / tick | CP + B | Bank credit | Rot / tick | Note |");
+    sections.push("|---|---|---:|---:|---:|---:|---:|---|");
     for (const p of pts) {
-      const rate = p.cpbPerTick != null ? p.cpbPerTick.toFixed(1) : "—";
+      const prof = profitOf(p).toLocaleString();
+      const rate = profitRateOf(p) != null ? profitRateOf(p).toFixed(1) : "—";
+      const bank = p.bankCredit != null ? `${p.bankCredit >= 0 ? "+" : ""}${p.bankCredit.toLocaleString()}` : "—";
       const rot = p.rotPerTick != null ? p.rotPerTick.toFixed(1) : "—";
-      sections.push(`| \`${p.commit}\` | ${p.date} | ${p.cpb.toLocaleString()} | ${rate} | ${rot} | ${p.label} |`);
+      sections.push(`| \`${p.commit}\` | ${p.date} | ${prof} | ${rate} | ${p.cpb.toLocaleString()} | ${bank} | ${rot} | ${p.label} |`);
     }
     sections.push("");
   }

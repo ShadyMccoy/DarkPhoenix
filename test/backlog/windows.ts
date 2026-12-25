@@ -6,6 +6,8 @@ const { FastSim } = require("../sim/fastSim");
 const { openRunLog } = require("../sim/runLog");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { add3x3, HOME } = require("../sim/world3x3");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { bankEnergyOf, bankCredit, profitScore } = require("../sim/profit");
 
 export const WINDOWS = {
   opening: { snapshot: 0, lead: 0, ticks: 2000 },
@@ -19,6 +21,9 @@ export interface Measured {
   ticks: number;
   cp: number;
   built: number;
+  bankStart: number;
+  bankEnd: number;
+  rcl: number;
   errors: number;
   firstExtension: number;
 }
@@ -46,6 +51,7 @@ export function measure(name: WindowName, botFile: string): Measured {
     record(creep, action, delta);
   };
   const cp = sim.roomSummary(HOME).totalCp;
+  const bankStart = bankEnergyOf(sim.roomObjects, HOME);
   for (let i = 0; i < w.ticks; i++) {
     sim.tick();
     log.observe();
@@ -54,11 +60,15 @@ export function measure(name: WindowName, botFile: string): Measured {
       if (standing) firstExtension = i + 1;
     }
   }
+  const summary = sim.roomSummary(HOME);
   return (cache[name] = {
     rows: log.close(),
     ticks: w.ticks,
-    cp: sim.roomSummary(HOME).totalCp - cp,
+    cp: summary.totalCp - cp,
     built,
+    bankStart,
+    bankEnd: bankEnergyOf(sim.roomObjects, HOME),
+    rcl: summary.rcl,
     errors: sim.errors.length,
     firstExtension
   });
@@ -80,6 +90,9 @@ function opLines(m: Measured, kind: string): any[] {
 const total = (list: any[], of: (x: any) => number): number => list.reduce((s, x) => s + (of(x) || 0), 0);
 
 export const cpbPerTick = (m: Measured): number => (m.cp + m.built) / m.ticks;
+
+export const profitPerTick = (m: Measured): number =>
+  profitScore({ cp: m.cp, built: m.built, bankStart: m.bankStart, bankEnd: m.bankEnd, rcl: m.rcl }) / m.ticks;
 
 export function delivered(m: Measured, kind: string, good: string): number {
   const lines = opLines(m, kind)
@@ -119,6 +132,24 @@ export function worstHundred(m: Measured): number {
     const build = total(Object.keys(w.ops), id => -((w.ops[id].by || {}).build || 0));
     if (before >= 0) worst = Math.min(worst, (w.cp - before + build) / 100);
     before = w.cp;
+  }
+  return worst;
+}
+
+/** The worst 100 ticks of bank-adjusted profit, per tick. */
+export function worstHundredProfit(m: Measured): number {
+  let beforeCp = -1;
+  let beforeBank = m.bankStart;
+  let worst = Infinity;
+  for (const w of windowsOf(m)) {
+    const build = total(Object.keys(w.ops), id => -((w.ops[id].by || {}).build || 0));
+    const bankNow = w.bankEnergy || 0;
+    if (beforeCp >= 0) {
+      const cred = bankCredit(beforeBank, bankNow, w.rcl);
+      worst = Math.min(worst, (w.cp - beforeCp + build + cred) / 100);
+    }
+    beforeCp = w.cp;
+    beforeBank = bankNow;
   }
   return worst;
 }
