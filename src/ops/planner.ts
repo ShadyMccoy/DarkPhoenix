@@ -914,9 +914,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     // active construction, and wave headroom (never starve spawn/build!).
     const spawnBodyNeedEt = Math.max(totalBodyEnergyEt, Math.max(0, activePriorSpawnBillEt - bankedEt));
     const spawnReserveTarget =
-      Math.max(totalBodyEnergyEt + 6, Math.max(0, activePriorSpawnBillEt - bankedEt) + 2) +
-      (graph.openSites.length > 0 ? 14 : 0) +
-      dueShortfallEt;
+      (graph.openSites.length > 0
+        ? spawnBodyNeedEt + 14
+        : Math.max(totalBodyEnergyEt + 6, Math.max(0, activePriorSpawnBillEt - bankedEt) + 2)) + dueShortfallEt;
     const remUpCap = Math.max(0, rclUpgradeCap - usedUpDemandEt);
     const wasMining = Boolean(prior?.ops.some(o => o.kind === "mine" && o.inputs.sourceNodeId === src.id));
     const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
