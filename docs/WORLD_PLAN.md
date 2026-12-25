@@ -212,30 +212,28 @@ bought before the miners of the rooms they reserve.
 
 ### Hiring one chain at a time
 
-A reserver now belongs to its source's chain: miner, first hauler, reserver,
-then the haulers its doubling needs. Four real rooms at RCL4, 4,000 ticks from a
-cold start, one draw each; progress is upgrading plus building, e/t:
+Master's G1 ("buy no reserver until a miner works its room") fixes this, and with
+the rules already there it gives the whole order: miner, first hauler, reserver,
+then the haulers its doubling needs, one chain before the next
+(`test/unit/ops-spawn-queue.test.ts`, `test/world/ops-chain-order.test.ts`). Four
+real rooms at RCL4, 4,000 ticks from a cold start, one draw each, master before G1
+(`5f80fb3`) against after; progress is upgrading plus building, e/t:
 
-| room | mined, before > after | progress, before > after |
+| room | mined | progress |
 |---|---|---|
 | W43N23 | 9.4 > 33.1 | 0.4 > 11.7 |
 | W1N4 | 7.5 > 13.9 | 1.3 > 3.9 |
 | W3N5 | 8.3 > 12.9 | 0.5 > 2.1 |
 | W2N6 | 23.7 > 25.5 | 6.7 > 7.8 |
 
-The 11 worlds of `scripts/decay-board.js`, 3 draws on the grids and
-1 on the rest: grids +0.9% productive (7 of 9 draws up), pile decay -4.2%; the
-single-room worlds are identical, as they have nothing to reserve.
+A separate rule putting the reserver in its source's chain was written and dropped:
+the same results in those rooms, and +0.2% productive over the nine 3x3 draws of
+`scripts/decay-board.js`, with single draws swinging both ways by 7-9%.
 
-Tried and dropped:
-
-- Finishing every started chain before hiring any builder or upgrader. Less
-  progress on the real rooms (20.3 against 21.5 e/t summed); not raced alone on
-  the grids.
-- Opening the next chain when a sink is too dear to pay for. On the grids it
-  cost 6-8% of productive energy, the same lesson as backlog Q01: waiting wins.
-  On the real rooms it helped W1N4 and W3N5 (mined 14 > 32 and 13 > 21), so a
-  room that waits a long time for a builder is still an open problem.
+Also tried and dropped: opening the next chain when a sink is too dear to pay for.
+It cost 6-8% of productive energy on the 3x3 grids, the same lesson as backlog
+Q01: waiting wins. In W1N4 and W3N5 it mined more (14 > 32, 13 > 21), so a room
+that waits a long time for a builder is still an open problem.
 
 ## Step 3, joint version: outline
 

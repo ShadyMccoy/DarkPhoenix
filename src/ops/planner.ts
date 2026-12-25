@@ -1497,6 +1497,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
 }
 
+/** Pick the single next spawn order using one headcount and chain-first priority:
+ *   1. Heartbeat (emergency recovery)
+ *   2. First body (have === 0) of each op in priority order so a complete
+ *      mine -> haul -> upgrade chain turns on immediately instead of buying
+ *      6 miners with 0 haulers waiting on +1 e/t spawn regen.
+ *   3. Remaining bodies in priority order (mines, then hauls, then upgraders). */
 /** The choice and what it was made from, so a run log can say why. */
 export interface SpawnPick {
   op: Op | null;
@@ -1521,13 +1527,7 @@ function spawnPick(
   return { op, ready, rule, queue, savings };
 }
 
-/** Pick the single next spawn order from one headcount:
- *   1. Heartbeat (emergency recovery), then the filler
- *   2. The first source chain, then whatever keeps working producers producing
- *   3. One of each sink and the reservers of working chains
- *   4. Sinks to match the energy arriving
- *   5. The next source chain, whole: miner, hauler, reserver, remaining haulers
- * `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
+/** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
 export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): SpawnPick | null {
   const staffOf = (op: Op, lead: number): number =>
     op.kind === "upgrade"
@@ -1570,18 +1570,8 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     (isHaulLike(op) && op.inputs.supply.at === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
 
   // Chain index derived directly from priority (0 for src0, 1 for src1, ...).
-  // A reserver belongs to the first chain it doubles.
   const chainIdxOf = (op: Op): number => {
     if (op.kind === "mine") return Math.max(0, Math.round((500 - op.priority) / 10));
-    if (op.kind === "reserve") {
-      const { controllerNodeId } = op.inputs;
-      return Math.min(
-        999,
-        ...plan.ops
-          .filter(o => o.kind === "mine" && graph.nodes[o.inputs.sourceNodeId]?.controllerNodeId === controllerNodeId)
-          .map(chainIdxOf)
-      );
-    }
     if (isHaulLike(op) && !isCtrlHaul(op) && op.inputs.supply.at !== op.inputs.toNodeId) {
       return Math.max(0, Math.round((400 - op.priority) / 10));
     }
@@ -1619,9 +1609,6 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const aSrc = chainIdxOf(a.op);
     const bSrc = chainIdxOf(b.op);
     if (aSrc !== bSrc) return aSrc - bSrc;
-    // The reserver comes once the source is mined and hauled, before the haulers its doubling needs.
-    if (a.op.kind === "reserve") return b.have === 0 ? 1 : -1;
-    if (b.op.kind === "reserve") return a.have === 0 ? -1 : 1;
     // Within one source chain, ensure at least 1 miner before any hauler, then
     // keep hauls matched to active miner fraction (ceil(mineFrac * haulTarget)).
     const af = a.have / a.op.target;
@@ -1689,9 +1676,6 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       (producing(x.op) && staffOf(x.op, 0) > x.have)
   );
 
-  const working = (chain: number): boolean =>
-    staffed.every(op => op.kind === "reserve" || chainIdxOf(op) !== chain || staffOf(op, 0) > 0);
-
   let rule = "expand";
   let pickList = incomplete;
   if (primaryIncomplete.length > 0) {
@@ -1702,7 +1686,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     rule = "keep-producers-alive";
     pickList = unhauled.sort(pairedOrder);
   } else {
-    // 2. Keep active build + bridge + first upgrader + the reservers of working chains alive.
+    // 2. Keep active build + bridge + first upgrader + active reserve ops alive.
     const mustHave = incomplete.filter(
       x =>
         x.have === 0 &&
@@ -1710,7 +1694,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
           x.op.kind === "repair" ||
           isCtrlHaul(x.op) ||
           x.op.kind === "upgrade" ||
-          (x.op.kind === "reserve" && working(chainIdxOf(x.op))))
+          x.op.kind === "reserve")
     );
     if (mustHave.length > 0) {
       rule = "one-of-each-sink";
@@ -1741,6 +1725,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
             const tier = (op: Op): number => {
               const ci = chainIdxOf(op);
               if (ci < 999) return ci;
+              if (op.kind === "reserve") return 50;
               if (isCtrlHaul(op)) return 1000;
               if (op.kind === "upgrade") return 1100;
               return 1200;
