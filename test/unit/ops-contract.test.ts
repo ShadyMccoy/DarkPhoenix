@@ -2,10 +2,11 @@ import { assert } from "chai";
 import { OpOf, Yields } from "../../src/ops/contract";
 import { Report, amount, flowOf } from "../../src/ops/flow";
 import { OP_TYPES, makeCrewedOp } from "../../src/ops/kinds";
+import { opsBodyCost } from "../../src/ops/ops";
 import { Survey, bestSite, paybackTicks, propose } from "../../src/ops/sites";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { CONTROLLER_STRUCTURES } = require("@screeps/common/lib/constants");
-import { bookPlan, bookRun, openLedger, reconcile } from "../../src/ops/ledger";
+import { bookPlan, bookRun, bookSpawn, openLedger, reconcile } from "../../src/ops/ledger";
 import { HARVEST_POWER } from "../../src/primitives";
 
 
@@ -48,6 +49,15 @@ describe("ops contract", () => {
     const [born] = reconcile(ledger);
     assert.deepInclude(born, { good: "crew", at: "src", planned: 1, actual: 0 });
     assert.isAbove(born.plannedEnergy, 0);
+  });
+
+  it("a spawn op books the energy of the body it bought", () => {
+    const [hire, op] = miners();
+    const ledger = openLedger(0, 3, 0);
+    bookPlan(ledger, [hire, op], 0, new Map());
+    bookSpawn(ledger, hire);
+    const [born] = reconcile(ledger);
+    assert.equal(born.spentEnergy, opsBodyCost(op.body));
   });
 
   it("a replan or a dropped op never rewrites what was promised", () => {

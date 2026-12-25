@@ -1,4 +1,4 @@
-import type { Op, OpKind } from "./contract";
+import type { Op, OpKind, OpOf } from "./contract";
 import type { Good, Report } from "./flow";
 import { scoreAt, typeOf } from "./kinds";
 import { opsBodyCost, opsPartCount } from "./ops";
@@ -117,10 +117,10 @@ export function bookRun(ledger: RoomLedger, op: Op, res: Report): void {
   }
 }
 
-export function bookSpawn(ledger: RoomLedger, op: Op): void {
+export function bookSpawn(ledger: RoomLedger, op: OpOf<"spawn">): void {
   const r = row(ledger, op.id, op.kind);
-  r.spentEnergy += opsBodyCost(op.body);
-  r.spentParts += opsPartCount(op.body);
+  r.spentEnergy += opsBodyCost(op.inputs.body);
+  r.spentParts += opsPartCount(op.inputs.body);
 }
 
 export function reconcile(ledger: RoomLedger): Variance[] {
