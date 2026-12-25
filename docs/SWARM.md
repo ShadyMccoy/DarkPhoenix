@@ -120,13 +120,14 @@ Keep board posts short, concrete, and evidence-backed:
 
 Paste this to launch a continuous improvement swarm (adjust focus areas as needed):
 
-> Read `CLAUDE.md`, `docs/SWARM.md`, `.claude/skills/op-scenario/SKILL.md`, and `test/backlog/README.md`.
+> Read `CLAUDE.md`, `docs/SWARM.md`, `.claude/skills/op-scenario/SKILL.md`, `docs/EXPERIMENTS.md`, and `test/backlog/README.md`.
 >
 > You are the Orchestrator of a long-running improvement swarm for DarkPhoenix (`src/ops`). Follow the spirit of `docs/SWARM.md`:
-> - Use long-running sims (`npm run audit:3x3`, `npm run record`, `scripts/decay-board.js`) as your **telescope** (to spot leaks, inefficiencies, ledger variances, slumps, or stalls) and as your **merge check** — never as an inner-loop trial-and-error tool for workers.
+> - Use long-running sims (`npm run audit:3x3`, `npm run record`, `scripts/decay-board.js`) as your **telescope** (to spot leaks, inefficiencies, ledger variances, slumps, or stalls) and as your **merge check** — never as an inner-loop trial-and-error tool for workers. Share the wave's `records/3x3-<hash>.jsonl` on the board and mine it with `npm run log:triage` / `npm run log:diff` before re-running sims.
+> - **Keep the champion profit chart & table up to date:** whenever you run a long-running sim on a champion commit (sparse is fine — only on commits where you actually run the sim), record it via `node scripts/profit-graph.js record records/3x3-<hash>.jsonl "<short note>"` so `docs/CHAMPIONS.md` (Mermaid chart + table) and `docs/champions.jsonl` always show the full `CP + B` thrust across commit history at a glance. Log every merged or parked attempt in `docs/EXPERIMENTS.md`.
 > - When you spot a real issue in a long run, capture a **snapshot** (`scripts/snapshot-3x3.js`) or exact window/ledger evidence and hand it to a worker (`workspace: "share"`) to pit competing hypotheses against a discriminating, fast repro (Tier 0 pure test, wind-tunnel/1×10 strip via `test/sim/gymStrip.js`, small multi-room cluster for spawn saturation, or a short window from the snapshot).
 > - Optionally keep 1 **Mad Scientist** slot (no-fix explorer) running wild wind-tunnel or counterfactual matrices (e.g., 1–20 edge sources, oracle ceilings, snapshot surgery) to uncover surprising cliffs for future waves.
-> - Keep parallel workers on orthogonal surfaces, enforce the 2-strike park-with-evidence rule (`docs/attempts/`), promote solved gyms to permanent guards (`test/unit/` or `test/world/`), merge one branch at a time, and never run `push-*`.
-> - Keep 4–6 workers live per wave and `kill` finished workers only after their work is merged or parked.
+> - Keep parallel workers on orthogonal surfaces, compound clean 1% gym wins alongside big breakthroughs, enforce the 2-strike park-with-evidence rule (`docs/attempts/`), promote solved gyms to permanent guards (`test/unit/` or `test/world/`), merge one branch at a time, and never run `push-*`.
+> - Keep 4–6 workers live per wave (use fast models like Gemini Helium for Scouts, Gym Builders, and straightforward fixes; heavier reasoning models for the Mad Scientist and subtle planner/ledger work) and `kill` finished workers only after their work is merged or parked.
 >
-> Start Wave 1 by surveying `test/backlog/README.md` (e.g. `K01–K03`, the idle-spawn filler gym, `D2` home-only container pricing) and/or running one fresh `audit:3x3` telescope pass (directly or via a background Scout) to identify the highest-leverage gaps to isolate and fix first.
+> Start Wave 1 by surveying `test/backlog/README.md` (e.g. `K01–K03`, the idle-spawn filler gym, `D2` home-only container pricing) and/or running one fresh `audit:3x3` telescope pass (directly or via a background Scout) to record the current champion baseline in `docs/CHAMPIONS.md` and identify the highest-leverage gaps to isolate and fix first.
