@@ -12,7 +12,6 @@
 
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
 const CREEP_COST = 4;
-const FILLER_COST = 20;
 const WORK_RANGE = { harvest: 1, upgradeController: 3, build: 3, repair: 3, withdraw: 1, pickup: 1, transfer: 1 } as const;
 const DIRECTIONS: Record<number, [number, number]> = {
   1: [0, -1],
@@ -30,7 +29,6 @@ let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
 const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:");
-const isFiller = (c: Creep): boolean => jobOf(c).startsWith("fill:");
 const anchored = (c: Creep): boolean => (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
 const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
 
@@ -71,9 +69,7 @@ export function installTraffic(): void {
         if (!room) return matrix;
         const out = matrix.clone();
         for (const other of room.find(FIND_CREEPS)) {
-          if (other.id === this.id) continue;
-          const cost = anchored(other) ? 255 : isFiller(other) ? FILLER_COST : CREEP_COST;
-          out.set(other.pos.x, other.pos.y, cost);
+          if (other.id !== this.id) out.set(other.pos.x, other.pos.y, anchored(other) ? 255 : CREEP_COST);
         }
         return out;
       }
@@ -104,7 +100,6 @@ export function resolveTraffic(): void {
     const [dx, dy] = DIRECTIONS[direction];
     const blocker = occupant.get(key(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
     if (!blocker) continue;
-    if (!isFiller(mover) && isFiller(blocker)) continue;
     const pushes = hauler(mover) && !hauler(blocker) && !isMiner(blocker);
     if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;

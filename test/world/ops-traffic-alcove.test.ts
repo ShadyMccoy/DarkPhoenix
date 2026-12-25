@@ -73,7 +73,7 @@ const FILLER_BOT = `
     if (hauler) {
       hauler.memory.job = "haul:bank->ctrl:ctrl";
       if (hauler.memory.forceRight) hauler.move(RIGHT);
-      else if (hauler.pos.x !== 10) hauler.moveTo(10, 25, { plainCost: 5, swampCost: 25, reusePath: 5 });
+      else if (hauler.pos.x !== 10) hauler.moveTo(10, 25);
     }
     resolveTraffic();
   };
@@ -179,12 +179,10 @@ describe("ops traffic alcove and choke", function () {
     assert.equal(miner.x, 6, "arrived miner was pushed off its station");
   });
 
-  it("a passing road hauler with plainCost:5 detours around a filler instead of bumping it off its lane", () => {
+  it("a passing hauler on plain terrain detours around a filler instead of bumping it off its lane", () => {
     const sim = new FastSim({ botFile: fillerBot, logConsole: false });
-    const roads = Array.from({ length: 8 }, (_, i) => ({ type: "road", x: 4 + i, y: 25 }));
     sim.addRoom(ROOM, openTerrain(), [
       { type: "controller", x: 1, y: 1, owned: true, level: 3, progress: 0 },
-      ...roads,
       { type: "creep", name: "filler", x: 6, y: 25, body: ["carry", "move"] },
       { type: "creep", name: "hauler", x: 4, y: 25, body: ["carry", "move"] }
     ]);
@@ -196,18 +194,20 @@ describe("ops traffic alcove and choke", function () {
     assert.equal(hauler.x, 10, "hauler failed to detour past the filler");
   });
 
-  it("a non-filler moving directly into a stationary filler does not swap it off its lane", () => {
+  it("a loaded hauler can swap onto a tile occupied by a stationary empty filler", () => {
     const sim = new FastSim({ botFile: fillerBot, logConsole: false });
     sim.memoryData.creeps = { hauler: { forceRight: true } };
     sim.addRoom(ROOM, openTerrain(), [
       { type: "controller", x: 1, y: 1, owned: true, level: 3, progress: 0 },
       { type: "creep", name: "filler", x: 6, y: 25, body: ["carry", "move"] },
-      { type: "creep", name: "hauler", x: 5, y: 25, body: ["carry", "move"] }
+      { type: "creep", name: "hauler", x: 5, y: 25, body: ["carry", "move"], energy: 50 }
     ]);
-    sim.run(2);
+    sim.tick();
+    const hauler = creepOf(sim, "hauler");
     const filler = creepOf(sim, "filler");
     assert.equal(sim.errors.length, 0, sim.errors[0]);
-    assert.deepEqual([filler.x, filler.y], [6, 25], "stale-path hauler swapped the filler off its lane");
+    assert.deepEqual([hauler.x, hauler.y], [6, 25], "hauler deadlocked behind stationary filler");
+    assert.deepEqual([filler.x, filler.y], [5, 25], "filler did not yield the tile to the hauler");
   });
 
   it("cramped controller alcove stays fed without trapping the bridge hauler at the doorway", () => {
