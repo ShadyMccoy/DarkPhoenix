@@ -85,11 +85,22 @@ export interface RoomFacts {
   creeps: Creep[];
 }
 
+/** The room this one is settling. */
+export interface Colony {
+  room: string;
+  controllerNodeId: string;
+  /** Claimed: what is missing is its spawn. */
+  owned: boolean;
+  /** Its spawn, once placed. */
+  site?: ConstructionSite;
+}
+
 export interface NodeGraph {
   tick: number;
   roomName: string;
   /** The owned room that mines each source (by source node id). */
   miningRoomOf: Record<string, string>;
+  colony?: Colony;
   rooms: Record<string, RoomFacts>;
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;

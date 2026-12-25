@@ -60,6 +60,7 @@ export const loop = (): void => {
     for (const roomName of Object.keys(Game.rooms)) {
       const room = Game.rooms[roomName];
       if (!room.controller || !room.controller.my) continue;
+      if (room.find(FIND_MY_SPAWNS).length === 0) continue;
 
       const graph = buildNodeGraph(room);
       const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
@@ -102,6 +103,7 @@ export const loop = (): void => {
           c.memory.d = c.store.getFreeCapacity(RESOURCE_ENERGY) === 0;
         }
         c.memory.job = job;
+        c.memory.opRoom = roomName;
         c.memory.arrived = false;
       }
 

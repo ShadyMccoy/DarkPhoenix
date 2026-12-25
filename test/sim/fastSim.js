@@ -27,10 +27,22 @@ const DRIVER_PATH = path.resolve(__dirname, "fastDriver.js");
 process.env.DRIVER_MODULE = DRIVER_PATH;
 
 // Route @screeps/engine's internal `require('~runtime-driver')` to fastDriver.js
+// and remember what the engine's own per-tick require() calls resolve to (a quarter of a run).
 const origResolve = Module._resolveFilename;
+const ENGINE_DIR = path.dirname(require.resolve("@screeps/engine/package.json"));
+const engineResolved = new Map();
 Module._resolveFilename = function (request, parent, isMain, options) {
   if (request === "~runtime-driver") return DRIVER_PATH;
-  return origResolve.call(this, request, parent, isMain, options);
+  if (options || !parent || !parent.filename || !parent.filename.startsWith(ENGINE_DIR)) {
+    return origResolve.call(this, request, parent, isMain, options);
+  }
+  const key = `${path.dirname(parent.filename)}|${request}`;
+  let file = engineResolved.get(key);
+  if (file === undefined) {
+    file = origResolve.call(this, request, parent, isMain, options);
+    engineResolved.set(key, file);
+  }
+  return file;
 };
 
 const fastDriver = require(DRIVER_PATH);

@@ -1,6 +1,6 @@
 import type { Op, Site } from "./contract";
 import { rateOf } from "./flow";
-import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
 import type { NodeGraph } from "./types";
 
 /** What every strategy must state to get a site built. */
@@ -33,7 +33,8 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   container: 5000,
   link: 5000,
   storage: 30000,
-  road: 300
+  road: 300,
+  spawn: 15000
 };
 const SWAMP_ROAD_COST = 1500;
 
@@ -283,6 +284,27 @@ export const STRATEGIES: Strategy[] = [
   roads,
   remoteRoads
 ];
+
+/** The first spawn of the room being settled: worth what the room's own sources give. */
+export function colonySite(graph: NodeGraph): Site | null {
+  const { colony } = graph;
+  const ctrl = colony && graph.nodes[colony.controllerNodeId];
+  if (!colony || !ctrl) return null;
+  const sources = graph.sourceNodes.filter(s => s.room === colony.room);
+  const spot = colony.site ? colony.site.pos : planSpawnSpot(colony.room, [ctrl, ...sources]);
+  if (!spot || sources.length === 0) return null;
+  const reach = (s: { x: number; y: number }): number => Math.max(Math.abs(s.x - spot.x), Math.abs(s.y - spot.y));
+  const nearest = sources.reduce((best, s) => (reach(s) < reach(best) ? s : best));
+  return propose(graph.roomName, {
+    structureType: STRUCTURE_SPAWN,
+    x: spot.x,
+    y: spot.y,
+    room: colony.room,
+    forNodeId: nearest.id,
+    gainEt: (sources.length * SOURCE_ENERGY_CAPACITY) / ENERGY_REGEN_TIME,
+    why: "first spawn of a new room"
+  });
+}
 
 function levelAllows(graph: NodeGraph, site: Site): boolean {
   if (site.room !== graph.roomName) return true;

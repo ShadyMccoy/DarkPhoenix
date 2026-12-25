@@ -18,6 +18,8 @@ export interface ObservedNode {
   spots: number;
   controllerNodeId?: string;
   owned?: boolean;
+  /** Controller held or reserved by another player. */
+  taken?: boolean;
   reservedUntil?: number;
   energyCapacity?: number;
 }

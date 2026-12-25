@@ -4,6 +4,7 @@ import {
   opsBodyCost,
   opsPartCount,
   runBuilding,
+  runClaim,
   runFilling,
   runHauling,
   runHubKeeper,
@@ -15,6 +16,7 @@ import {
   runUpgrading,
   runWork,
   scoreBuild,
+  scoreClaim,
   scoreHaul,
   scoreLink,
   scoreMine,
@@ -167,7 +169,7 @@ export const OP_TYPES: OpTypes = {
     score: i => crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
     prepare: ({ graph }, { site }) => {
       const room = Game.rooms[site.room];
-      if (!room || graph.openSites.length > 0) return;
+      if (!room || (site.room === graph.colony?.room ? graph.colony.site : graph.openSites.length > 0)) return;
       if (site.structureType === STRUCTURE_STORAGE) {
         const inTheWay = room
           .lookForAt(LOOK_STRUCTURES, site.x, site.y)
@@ -182,7 +184,7 @@ export const OP_TYPES: OpTypes = {
     },
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
-      const standing = graph.openSites.find(
+      const standing = [...graph.openSites, ...(graph.colony?.site ? [graph.colony.site] : [])].find(
         s =>
           s.pos.roomName === i.site.room &&
           s.pos.x === i.site.x &&
@@ -227,6 +229,16 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph, sacs }, i, creep) => {
       const hub = graph.nodes[i.supply.at];
       return hub ? runFilling(hub, sacs, graph.obstaclePositions, creep) : null;
+    }
+  },
+  claim: {
+    actor: "creep",
+    station: i => i.controllerNodeId,
+    id: i => `claim:${i.controllerNodeId}`,
+    score: i => crewed("room", i.controllerNodeId, i.crew, () => scoreClaim(i.crew.body, i.crew.walk)),
+    run: ({ graph }, i, creep) => {
+      const ctrl = graph.nodes[i.controllerNodeId];
+      return ctrl ? runClaim(ctrl, creep) : null;
     }
   }
 };

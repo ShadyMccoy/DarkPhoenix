@@ -82,6 +82,7 @@ export interface Inputs {
   repair: Fed;
   reserve: Crewed & { controllerNodeId: string; sources: number };
   fill: Fed;
+  claim: Crewed & { controllerNodeId: string };
 }
 
 export type OpKind = keyof Inputs;
@@ -99,6 +100,7 @@ export interface Yields {
   repair: "upkeep";
   reserve: "claim";
   fill: "energy";
+  claim: "room";
 }
 
 declare const scored: unique symbol;

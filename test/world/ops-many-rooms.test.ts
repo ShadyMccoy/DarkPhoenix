@@ -1,0 +1,95 @@
+/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
+import { assert } from "chai";
+import { BORDERED_TERRAIN, extensions, objects, opsBot, runFor } from "../sim/opsWorld";
+const { FastSim } = require("../sim/fastSim");
+const { addGrid } = require("../sim/gridWorld");
+
+const WEST = "W1N1";
+const EAST = "W0N1";
+
+const OPEN = BORDERED_TERRAIN.map((row, y) => (y === 0 || y === 49 ? row : `.${row.slice(1, 49)}.`));
+
+/** Two neighbours, both owned, both with a spawn. */
+function twoHomes(botFile: string, eastExtra: object[] = [], westExtra: object[] = []) {
+  const sim = new FastSim({ botFile, logConsole: false });
+  for (const [room, spawn, extra] of [
+    [WEST, "SpawnW", westExtra],
+    [EAST, "SpawnE", eastExtra]
+  ] as [string, string, object[]][]) {
+    sim.addRoom(room, OPEN, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 2, progress: 0 },
+      { type: "source", _id: `${room}a`, x: 15, y: 25 },
+      { type: "source", _id: `${room}b`, x: 35, y: 25 },
+      { type: "spawn", name: spawn, x: 25, y: 25, energy: 300 },
+      ...extra
+    ]);
+  }
+  return sim;
+}
+
+describe("ops: many owned rooms", function () {
+  this.timeout(120000);
+  const bot = opsBot("ops-many-rooms");
+
+  it("a creep standing in another owned room keeps its own room's job", () => {
+    const hauler = { type: "creep", name: "h", body: ["carry", "carry", "move", "move"], x: 5, y: 25 };
+    const miner = { type: "creep", name: "m", body: ["work", "work", "move"], x: 14, y: 25 };
+    const sim = twoHomes(bot.file, [hauler], [miner]);
+    const job = `haul:src:${WEST}a->spawn:${WEST}`;
+    sim.memoryData.creeps = {
+      h: { job, opRoom: WEST },
+      m: { job: `mine:src:${WEST}a`, opRoom: WEST, arrived: true }
+    };
+    runFor(sim, 5, () => assert.equal(sim.memoryData.creeps.h.job, job));
+  });
+
+  it("an owned room with a spawn builds its own sites, and no other room does", () => {
+    const site = { type: "constructionSite", structureType: "extension", x: 30, y: 30 };
+    const sim = twoHomes(bot.file, [site]);
+    const builtFrom = new Set<string>();
+    runFor(sim, 700, () => {
+      for (const room of [WEST, EAST]) {
+        for (const op of sim.memoryData.opsPlans?.[room]?.ops ?? []) {
+          if (op.kind === "build" && op.inputs.site.room === EAST) builtFrom.add(room);
+        }
+      }
+    });
+    assert.deepEqual([...builtFrom], [EAST]);
+  });
+
+  it("a room at its GCL hires no claimer", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    addGrid(sim, 2, 1, { home: "W1N0", gcl: 1, level: 4, extra: extensions(20, { energy: 50, level: 4 }) });
+    const claimers = new Set<string>();
+    runFor(sim, 600, () => {
+      for (const c of objects(sim)) {
+        if (c.type === "creep" && String(sim.memoryData.creeps?.[c.name]?.job).startsWith("claim:")) claimers.add(c.name);
+      }
+    });
+    assert.equal(claimers.size, 0);
+    assert.equal(sim.errors.length, 0);
+  });
+
+  it("a room with GCL to spare claims its neighbour, builds it a spawn, and the new room levels itself", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    addGrid(sim, 2, 1, { home: "W1N0", gcl: 2, level: 4, extra: extensions(20, { energy: 50, level: 4 }) });
+    const at: Record<string, number> = {};
+    const mark = (what: string, done: boolean): void => {
+      if (done && at[what] === undefined) at[what] = sim.gameTime;
+    };
+    for (let t = 0; t < 5000 && at.levelled === undefined; t++) {
+      sim.tick();
+      const child = objects(sim).filter(o => o.room === "W0N0");
+      const ctrl = child.find(o => o.type === "controller")!;
+      mark("claimed", Boolean(ctrl.user));
+      mark("spawn", child.some(o => o.type === "spawn"));
+      mark("levelled", ctrl.level >= 2);
+    }
+    const seen = JSON.stringify(at);
+    assert.isBelow(at.claimed ?? Infinity, 1500, `claimed late: ${seen}`);
+    assert.isBelow(at.spawn ?? Infinity, 4000, `spawn late: ${seen}`);
+    assert.isBelow(at.levelled ?? Infinity, 4500, `child stalls: ${seen}`);
+    const loopErrors = sim.consoleLines.filter((l: string) => l.includes("LOOP ERROR"));
+    assert.deepEqual(loopErrors.slice(0, 1), []);
+  });
+});

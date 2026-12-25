@@ -94,6 +94,31 @@ function bfsFrom(terrain: RoomTerrain, sx: number, sy: number): Float32Array {
   return dist;
 }
 
+const spawnSpots = new Map<string, Tile | null>();
+
+/** Where a room without a spawn should get its first: the least total walk to its sources and
+ * controller, with open ground around it for the core and the extensions. */
+export function planSpawnSpot(room: string, points: Tile[]): Tile | null {
+  const cached = spawnSpots.get(room);
+  if (cached !== undefined) return cached;
+  const terrain = Game.map.getRoomTerrain(room);
+  const walks = points.map(p => bfsFrom(terrain, p.x, p.y));
+  let best: (Tile & { score: number }) | null = null;
+  for (let x = 6; x < 44; x++) {
+    for (let y = 6; y < 44; y++) {
+      if (!isBuildable(terrain, x, y, new Set())) continue;
+      if (points.some(p => cheb(x, y, p.x, p.y) < 5)) continue;
+      let walls = 0;
+      for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) if (!isWalkable(terrain, x + i, y + j)) walls++;
+      const score = walks.reduce((sum, w) => sum + w[x * 50 + y], 0) + 2 * walls;
+      if (Number.isFinite(score) && (!best || score < best.score)) best = { x, y, score };
+    }
+  }
+  const spot = best && { x: best.x, y: best.y };
+  spawnSpots.set(room, spot);
+  return spot;
+}
+
 /** Score every tile in the room for containers and links, then lay the sacs (cached forever). */
 type Core = Pick<RoomPlacement, "storage" | "spawnLink" | "tellerPost" | "terminal">;
 

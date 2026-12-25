@@ -1,5 +1,5 @@
 /** What ops hand each other. A score promises Flows; a run reports Amounts. */
-export type Good = "energy" | "control" | "progress" | "upkeep" | "claim" | "crew";
+export type Good = "energy" | "control" | "progress" | "upkeep" | "claim" | "crew" | "room";
 
 /** A promised rate of `good` landing at a node or site. */
 export interface Flow<G extends Good = Good> {
