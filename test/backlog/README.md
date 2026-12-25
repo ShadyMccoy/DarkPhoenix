@@ -1,13 +1,23 @@
 # Backlog: failing tests to farm out
 
 Every test here is red on purpose. Take one, make it pass, leave the normal
-suites green, and check the long run (`npm run audit:3x3`; at the time of
-writing 520,510 CP + construction at 20,000 ticks).
+suites green, and check the long run (`npm run audit:3x3`; 520,510 CP + construction when written; 883,185–890,464 CP + construction, RCL5 @ t=17,000, 12.48 e/t pile decay after Wave 5 at `a89c4fd`; 1,802,632 productive / 469,175 pile decay on `decay-11w-12k`).
 
     npm run test:backlog -- -g Q01
 
 Goals are proposals, not agreed acceptance criteria. All runs are single
 deterministic draws, and small changes can swing a 3x3 window a lot.
+
+## Wave 6 Leads (start here next)
+
+| Id | Lead | Mechanism & Exact Seam | How sure |
+|---|---|---|---|
+| W6-1 | **Hybrid `link + supplemental bridge haul` at RCL5–7** | At long link range (`r=20`, `20t` cooldown), one core->ctrl link wires only `38.8 e/t`, stranding storage surplus when 1 spawn can burn `60+ cp/t`. Wave 5 proved hybrid `link + bridge haul` lifts `RCL5 100k` (`43.1 -> 45.5 cp/t`) and `RCL5 300k r=20` (`58.7 -> 63.4 cp/t`, rot `5.2 -> 0.6`), **except** `ctrlLink` froze at `800/800` (`0` fires after `t=1200`) once a pile formed: supplemental haulers transfer into `toNode.link` (`depositLink` in `src/ops/ops.ts:679-695`) and drop overflow on the ground, then `pileRotsAtController` (`src/ops/ops.ts:160-169`) makes every upgrader skip `node.link`. **Fix:** never `depositLink` into a destination `controller` link from a hauler, let link-adjacent upgraders drain `ctrlNode.link` when `link.store.energy >= 400` even with a ground pile, and allow supplemental `haul`/`roadHaul` for `spawnResidualEt - link.outputEt` in `planRoom` (`src/ops/planner.ts:1409-1454`). | Verified in Wave 5 ablation (`#109`) |
+| W6-2 | **Pre-storage bare-bank builder raid & scrap-load filler trips** | In `3x3-20k` RCL4 (`t=9,889..9,983`, `95t` spawn stall, `24.0/t` dip), before `storage` stands, `spawnNode` has only a bare ground pile. Waiting builders raid `1,700e` (`57%` of spawn inflow), stripping the bank to `0`, and `400e`-capacity fillers walk extension sacs carrying `38e`/`82e` scraps; empty-bank `fill` also logs `67% jam`. **Seam:** (a) `runBuilding` (`src/ops/ops.ts:970-985`) checks `supplyNode.bufferedEnergy <= refillNeed` independently per builder on the same tick so 3 builders grab one `300e` drop simultaneously; (b) `runFilling` (`src/ops/ops.ts:1453`) sets `(!pile && !store && carried > 0) -> d = true`, and `walkToRefill` (`src/ops/ops.ts:1333-1366`) detours 4t off-sac for `2e` spawn top-ups; (c) `loop` (`src/ops/main.ts:132-135`) classifies `!c.memory.d` empty-bank `fill` ticks as `jam` instead of `wait`. | Verified in `3x3` drill (`#105`) |
+| W6-3 | **Hauler end-of-life tombstone strand (`50.8k` born on haulers)** | In the 11-world `decay-board.js` audit (`469,175` pile decay), `tombstone @ home:road` is `25.1k` (`5.4%`) with `tombBorn.haul = 50,793` energy dropped mid-road when loaded haulers expire. **Seam:** `runHauling` (`src/ops/ops.ts`) starts a new pickup leg even when `ticksToLive` cannot complete pickup + delivery. | Measured on `decay-11w-12k` (`#106`) |
+| W6-4 | **Home-source container decay (`40.8%` of 11-world rot; skip normal remotes)** | `mine:no-container @ home:source` is `191.5k` (`40.8%`) of remaining 11-world decay (`remote:source` `25.0%`, `drop:haul @ home:ctrl` `14.2%`). **Proven traps to avoid:** (1) Do **not** build containers on normal well-hauled remotes — post-`CROSS-ROOM-EXIT` (`787e3f4`), remote sources rot `0.56–0.96 e/t` vs a `0.68 e/t` container upkeep+body floor (`18,000t..inf` payback; remote containers only pay back with `>=6W` miners like `6W1C3M` when sustained pile `> 1,700e`). (2) Home-source containers gated after `550e` (`docs/attempts/d2-sym.patch`) must avoid obstructing extension sac paths (`test/world/ops-filler.test.ts:134`). | Measured (`#105`, `#106`) |
+| W6-5 | **RCL5 -> RCL7 telescope horizon extension (`>20,000` ticks)** | `3x3-20k` now reaches **RCL5 at `t=17,000`** and finishes the controller link at `t=19,430` (`647a554`), cutting off ~570 ticks after links activate. Add a `t=17,000` RCL5 snapshot fixture (`scripts/snapshot-3x3.js`) or an optional `30,000`-tick telescope checkpoint to exercise RCL5->RCL7 core-link, teller, source-link, and relay transitions. | Verified on `647a554` / `df5d13b` |
+| W6-6 | **Size-budget simplification pass (`src/ops/planner.ts`, `src/ops/ops.ts`)** | `src/` is ~`7,670` lines (`planner.ts` `2,016`, `ops.ts` `1,543`). Dedicate one behavior-preserving deduplication branch (e.g. unifying leg-scoring and `haul<->roadHaul` route-migration helpers in `planner.ts`) with zero metric regression (`CLAUDE.md` Law #6). | Codebase health |
 
 ## Isolated (start here)
 
@@ -56,7 +66,7 @@ container sat within 4 of the spawn, so it was the spawn's store too. K03 (now
 upgrade strip now lets the bot's own sites stand.
 
 Next gym: late in the 3x3 the spawn stands idle 28% of the time with a stocked
-bank, waiting for one filler to refill the extensions.
+bank, waiting for one filler to refill the extensions. (**Fixed**: `Filler-idle`, `PLANNER-MS12` `42dec26`, `FILLER-PINGPONG` `d1b1637`; see `W6-2` for remaining pre-storage bare-bank raid.)
 
 ## Window claims (`claims.ts`)
 

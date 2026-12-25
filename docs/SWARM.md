@@ -67,6 +67,9 @@ Keep the structure light. Roles describe **phases of work**, not rigid silos —
 3. **2-Strike Stop Rule.** If two grounded hypotheses fail to solve an issue (or keep regressing the macro gate), stop, save `git diff > docs/attempts/<name>.patch` with what was measured, and move on to the next high-leverage gap.
 4. **Orthogonal parallelism.** Parallelize across independent surfaces (`src/ops/stock.ts`, `src/ops/sites.ts`, `src/ops/ledger.ts`, `src/ops/traffic.ts`, `src/primitives.ts`, `src/sizing.ts`) rather than stacking workers on the same file.
 5. **Live Rule.** Never run `npm run push-*` unless the owner explicitly asks for a live deploy.
+6. **Per-worker git worktrees on shared VMs.** When `workspace: "share"` shares the repository checkout, isolate each author worker in `/home/antigravity/worktrees/<worker>` (`git worktree add -b <branch> /home/antigravity/worktrees/<worker> master && ln -s <repo>/node_modules /home/antigravity/worktrees/<worker>/node_modules`) so `master` stays clean and parallel builds never collide.
+7. **Full 43-file `test/world` sweep in 3 shards.** Run `test/world/*.test.ts` in 3 Mocha shards (~14–15 files each) before merging so cross-system guards (`ops-stock`, `ops-relay-link`, `ops-traffic-alcove`, `ops-filler`) all run without single-process timeouts.
+8. **Preserve recorded commit SHAs (`--no-ff`, never rebase).** Once a commit hash is recorded in `docs/CHAMPIONS.md` / `docs/champions.jsonl`, always integrate upstream updates with `git merge --no-ff origin/master` rather than `git pull --rebase`. Bootstrap fresh npm 12 VMs with `npm_config_allow_git=all npm ci --ignore-scripts --no-audit --no-fund`.
 
 ---
 
@@ -130,4 +133,4 @@ Paste this to launch a continuous improvement swarm (adjust focus areas as neede
 > - Keep parallel workers on orthogonal surfaces, compound clean 1% gym wins alongside big breakthroughs, enforce the 2-strike park-with-evidence rule (`docs/attempts/`), promote solved gyms to permanent guards (`test/unit/` or `test/world/`), merge one branch at a time, and never run `push-*`.
 > - Keep 4–6 workers live per wave (use fast models like Gemini Helium for Scouts, Gym Builders, and straightforward fixes; heavier reasoning models for the Mad Scientist and subtle planner/ledger work) and `kill` finished workers only after their work is merged or parked.
 >
-> Start Wave 1 by surveying `test/backlog/README.md` (e.g. `K01–K03`, the idle-spawn filler gym, `D2` home-only container pricing) and/or running one fresh `audit:3x3` telescope pass (directly or via a background Scout) to record the current champion baseline in `docs/CHAMPIONS.md` and identify the highest-leverage gaps to isolate and fix first.
+> Start Wave 6 from `W6-1..W6-6` in `test/backlog/README.md` (hybrid link+bridge haul, pre-storage bare-bank builder raid, hauler EOL tombstone strand, home-source containers without touching normal remotes, RCL5->RCL7 horizon snapshot/checkpoint, and a size-budget simplification pass) alongside a fresh `audit:3x3` baseline check against `docs/CHAMPIONS.md`.
