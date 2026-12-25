@@ -3,9 +3,10 @@ import { OpOf, Yields } from "../../src/ops/contract";
 import { Report, amount, flow, flowOf } from "../../src/ops/flow";
 import { OP_TYPES, makeCrewedOp, scoreAt } from "../../src/ops/kinds";
 import { opsBodyCost } from "../../src/ops/ops";
+import { computeBestRelaySpot } from "../../src/ops/placement";
 import { Survey, bestSite, paybackTicks, propose } from "../../src/ops/sites";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { CONTROLLER_STRUCTURES } = require("@screeps/common/lib/constants");
+const { CONTROLLER_STRUCTURES, ERR_INVALID_ARGS, SOURCE_ENERGY_CAPACITY } = require("@screeps/common/lib/constants");
 import { bookPlan, bookRun, bookSpawn, openLedger, reconcile } from "../../src/ops/ledger";
 import { HARVEST_POWER } from "../../src/primitives";
 
@@ -203,5 +204,106 @@ describe("ops sites", () => {
     const site = { room: { name: "W0N0" }, structureType: "container" };
     assert.isNull(bestSite(atLimit({ container: limit - 1 }, [site])), "an open site takes the last slot");
   });
+
+  it("offers a relay link only for cross-room hauls, never for a home-room haul", () => {
+    (global as any).CONTROLLER_STRUCTURES = CONTROLLER_STRUCTURES;
+    (global as any).ERR_INVALID_ARGS = ERR_INVALID_ARGS;
+    (global as any).SOURCE_ENERGY_CAPACITY = SOURCE_ENERGY_CAPACITY;
+    const prevRooms = Game.rooms;
+    (Game as any).rooms = {
+      W0N0: {
+        findExitTo: () => 7,
+        find: () => [{ x: 0, y: 40 } as RoomPosition]
+      }
+    };
+    try {
+      const surveyFor = (fromRoom: string): Survey => {
+        const [hire, haul] = makeCrewedOp(
+          "haul",
+          "W0N0",
+          {
+            spawnNodeId: "spawn",
+            supply: flow("energy", "src", 10),
+            toNodeId: "ctrl",
+            dist: 30,
+            count: 1,
+            body: { work: 0, carry: 11, move: 11 },
+            walk: 0
+          },
+          { priority: 1, replaceLead: 0 }
+        );
+        const src = { id: "src", kind: "source", room: fromRoom, x: 43, y: 36, link: { pos: { x: 41, y: 34 } } };
+        const ctrl = { id: "ctrl", kind: "controller", room: "W0N0", x: 25, y: 8, link: { pos: { x: 23, y: 10 } } };
+        const spawn = { id: "spawn", kind: "spawn", room: "W0N0", x: 25, y: 24, link: { pos: { x: 27, y: 24 } } };
+        return {
+          graph: {
+            roomName: "W0N0",
+            rooms: { W0N0: { rcl: 7, energyCapacityAvailable: 5600 } },
+            built: { link: 3, storage: 1 },
+            openSites: [],
+            nodes: { src, ctrl, spawn },
+            sourceNodes: fromRoom === "W0N0" ? [src] : [],
+            controllerNode: ctrl,
+            spawnNode: spawn,
+            hasStorage: true,
+            containerPositions: new Set(),
+            occupiedPositions: new Set()
+          },
+          placement: {
+            extensions: [],
+            sourceContainers: {},
+            controllerContainer: null,
+            controllerLink: null,
+            sourceLinks: {},
+            spawnLink: null,
+            storage: null
+          },
+          ops: [hire, haul],
+          budget: 500
+        } as unknown as Survey;
+      };
+
+      assert.isNull(bestSite(surveyFor("W0N0")), "home-room haul must not trigger a relay link");
+      const remoteSite = bestSite(surveyFor("W1N0"));
+      assert.equal(remoteSite?.structureType, "link");
+      assert.equal(remoteSite?.why, "relay shortens remote hauls");
+    } finally {
+      (Game as any).rooms = prevRooms;
+    }
+  });
+
+  it("keeps relay links outside the link-attachment radius of home sources, spawn, and controller", () => {
+    const homeSrc = { id: "src", kind: "source", room: "W0N0", x: 3, y: 25 };
+    const spawn = { id: "spawn", kind: "spawn", room: "W0N0", x: 25, y: 24 };
+    const ctrl = { id: "ctrl", kind: "controller", room: "W0N0", x: 25, y: 8 };
+    const graph = {
+      roomName: "W0N0",
+      occupiedPositions: new Set<number>(),
+      spawnNode: spawn,
+      controllerNode: ctrl,
+      sourceNodes: [homeSrc]
+    } as any;
+    const spot = computeBestRelaySpot(graph, [
+      {
+        entryX: 0,
+        entryY: 25,
+        destId: "ctrl",
+        destX: 25,
+        destY: 8,
+        destLinkX: 25,
+        destLinkY: 10,
+        flowEt: 10
+      }
+    ]);
+    assert.isNotNull(spot);
+    assert.isAbove(
+      Math.max(Math.abs(spot!.x - homeSrc.x), Math.abs(spot!.y - homeSrc.y)),
+      2,
+      "relay link inside range 2 of a home source would attach as src.link instead of graph.relayNodes"
+    );
+    assert.isAbove(Math.max(Math.abs(spot!.x - spawn.x), Math.abs(spot!.y - spawn.y)), 3);
+    assert.isAbove(Math.max(Math.abs(spot!.x - ctrl.x), Math.abs(spot!.y - ctrl.y)), 3);
+  });
 });
+
 

@@ -366,6 +366,7 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): Report<"en
       }
       // Walk to a walkable tile adjacent to BOTH source and link.
       const terrain = Game.map.getRoomTerrain(sourceNode.room);
+      const blocks = (t: string): boolean => (OBSTACLE_OBJECT_TYPES as string[]).includes(t);
       let bestX = -1;
       let bestY = -1;
       let bestD = Infinity;
@@ -375,6 +376,12 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): Report<"en
           const ty = src.pos.y + dy;
           if (tx <= 0 || tx >= 49 || ty <= 0 || ty >= 49) continue;
           if (terrain.get(tx, ty) === TERRAIN_MASK_WALL) continue;
+          if (
+            creep.room.lookForAt(LOOK_STRUCTURES, tx, ty).some(st => blocks(st.structureType)) ||
+            creep.room.lookForAt(LOOK_CONSTRUCTION_SITES, tx, ty).some(cs => blocks(cs.structureType))
+          ) {
+            continue;
+          }
           if (range(tx, ty, link.pos.x, link.pos.y) <= 1 && range(tx, ty, src.pos.x, src.pos.y) <= 1) {
             const d = range(creep.pos.x, creep.pos.y, tx, ty);
             if (d < bestD) {
