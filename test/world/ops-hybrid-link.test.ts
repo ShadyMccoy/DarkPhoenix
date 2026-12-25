@@ -1,7 +1,9 @@
 import { assert } from "chai";
 import { LINK_CAPACITY } from "../../src/primitives";
 import { scoreLink } from "../../src/ops/ops";
-import { opsBot, rangeTo } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, rangeTo } from "../sim/opsWorld";
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { FastSim } = require("../sim/fastSim");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { runStrip, roomName } = require("../sim/strip");
 
@@ -111,5 +113,49 @@ describe("ops hybrid link: a long controller wire plus a supplemental bridge hau
   it("RCL5 100k r=20: what leaves the bank becomes control points", () => {
     const { cpEt, stock, drawn } = room(MID);
     assert.isAtLeast((cpEt * TICKS) / (stock * drawn), 0.85);
+  });
+
+  it("when the controller link stands alone with no link op feeding it, haulers still buffer into it", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    sim.addRoom("W0N0", BORDERED_TERRAIN, [
+      { _id: "c0", type: "controller", x: 25, y: 10, owned: true, level: 5, progress: 0 },
+      { type: "link", x: 25, y: 12 },
+      { _id: "s0", type: "source", x: 25, y: 40 },
+      { type: "container", x: 25, y: 39, energy: 500, freezeDecay: true },
+      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
+      { type: "storage", x: 25, y: 23, energy: 20000 },
+      ...extensions(30, { level: 5, energy: 50 }),
+      { type: "creep", name: "m0", body: [...Array(5).fill("work"), "carry", "move"], x: 25, y: 39, ttl: 1400 },
+      { type: "creep", name: "h0", body: [...Array(8).fill("carry"), ...Array(8).fill("move")], x: 25, y: 30, ttl: 1400 },
+      { type: "creep", name: "f0", body: [...Array(8).fill("carry"), ...Array(8).fill("move")], x: 24, y: 23, ttl: 1400 },
+      { type: "creep", name: "b0", body: [...Array(12).fill("carry"), ...Array(12).fill("move")], x: 25, y: 22, ttl: 1400 },
+      { type: "creep", name: "u0", body: [...Array(12).fill("work"), "carry", "move"], x: 24, y: 12, ttl: 1400 },
+      { type: "creep", name: "u1", body: [...Array(12).fill("work"), "carry", "move"], x: 26, y: 12, ttl: 1400 }
+    ]);
+    sim.memoryData.creeps = {
+      m0: { job: "mine:src:s0", arrived: true },
+      h0: { job: "haul:src:s0->spawn:W0N0", arrived: true },
+      f0: { job: "fill:spawn:W0N0", arrived: true },
+      b0: { job: "haul:spawn:W0N0->ctrl:c0", arrived: true },
+      u0: { job: "upgrade:ctrl:c0", arrived: true },
+      u1: { job: "upgrade:ctrl:c0", arrived: true }
+    };
+    let deposits = 0;
+    let prev = 0;
+    let wired = false;
+    for (let t = 0; t < 150; t++) {
+      for (const [id, o] of Object.entries<any>(sim.roomObjects)) {
+        if (o && o.type === "constructionSite") delete sim.roomObjects[id];
+      }
+      sim.tick();
+      if ((plan(sim, "W0N0")?.ops ?? []).some((o: any) => o.kind === "link")) wired = true;
+      const lk = objects(sim).find(o => o.type === "link" && o.x === 25 && o.y === 12);
+      const now = lk?.store?.energy ?? 0;
+      if (now > prev) deposits++;
+      prev = now;
+    }
+    assert.deepEqual(sim.errors, []);
+    assert.isFalse(wired, "expected no link op while only the controller link stands");
+    assert.isAtLeast(deposits, 2, `haulers bypassed the unfed controller link (${deposits} deposits)`);
   });
 });

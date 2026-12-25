@@ -681,7 +681,11 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     // All refills unreachable right now: fall through to stores/storage instead of deadlocking!
   }
 
-  const depositLink = toNode.kind === "relay" ? toNode.link : undefined;
+  const depositLink =
+    toNode.kind === "relay" ||
+    (toNode.kind === "controller" && !toNode.linkFed && (toNode.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0) > 0)
+      ? toNode.link
+      : undefined;
   if (depositLink) {
     const lk = depositLink;
     if (range(creep.pos.x, creep.pos.y, lk.pos.x, lk.pos.y) > 1) {
