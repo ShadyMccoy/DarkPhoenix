@@ -11,7 +11,7 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
-import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
+import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, LINK_CAPACITY, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
 import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, fillerCount, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
@@ -298,14 +298,30 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
   const fed = hasLiveHaul(graph, plan.ops, false);
   const surplus = (graph.spawnNode?.bufferedEnergy ?? 0) > 0;
   // A bridge the sink needs nothing from waits for the pile to drain: it keeps its job.
-  const wired = plan.ops.some(o => o.kind === "link" && o.inputs.supply.at === graph.spawnNode?.id);
+  const wire = plan.ops.find(
+    (o): o is OpOf<"link"> =>
+      o.kind === "link" && o.inputs.supply.at === graph.spawnNode?.id && o.inputs.toNodeId === graph.controllerNode?.id
+  );
+  const ctrlUpgrade = plan.ops.find(
+    (o): o is OpOf<"upgrade"> => o.kind === "upgrade" && o.inputs.supply.at === graph.controllerNode?.id
+  );
+  const directCtrl = plan.ops.reduce(
+    (s, o) =>
+      o !== wire && toNodeOf(o) === graph.controllerNode?.id && fromNodeOf(o) !== graph.spawnNode?.id
+        ? s + rateOf(o.score, "energy")
+        : s,
+    0
+  );
+  const pureWire = Boolean(
+    wire && (!ctrlUpgrade || ctrlUpgrade.inputs.supply.rate <= directCtrl + rateOf(wire.score, "energy") + 1e-6)
+  );
   const upgrading = plan.ops.some(o => o.kind === "upgrade");
   const bridgeRoute = `:${graph.spawnNode?.id}->${graph.controllerNode?.id}`;
   const starved = (op: Op): boolean => isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, jobOf);
 
   for (const c of graph.rooms[graph.roomName].creeps) {
     // A teller cannot walk to another job.
-    if (c.spawning || c.getActiveBodyparts(MOVE) === 0) continue;
+    if (!c.spawning && c.getActiveBodyparts(MOVE) === 0) continue;
     if (c.memory.job && ids.has(c.memory.job)) continue;
     const haulRoute =
       c.memory.job && /^(haul|roadHaul):/.test(c.memory.job)
@@ -313,15 +329,16 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
         : undefined;
     if (haulRoute) {
       const sameRoute = plan.ops.find(o => isHaulLike(o) && o.id.endsWith(haulRoute));
-      if (upgrading && !wired && haulRoute === bridgeRoute) {
+      if (upgrading && (!pureWire || sameRoute) && haulRoute === bridgeRoute) {
         if (sameRoute) moves.set(c, sameRoute.id);
         continue;
       }
-      if (sameRoute && c.getActiveBodyparts(CARRY) > 0 && haveOf(sameRoute.id) < sameRoute.target) {
+      if (sameRoute && (c.spawning || c.getActiveBodyparts(CARRY) > 0) && haveOf(sameRoute.id) < sameRoute.target) {
         moves.set(c, sameRoute.id);
         continue;
       }
     }
+    if (c.spawning) continue;
     const hasWork = c.getActiveBodyparts(WORK) > 0;
     const hasCarry = c.getActiveBodyparts(CARRY) > 0;
     const hasClaim = c.getActiveBodyparts(CLAIM) > 0;
@@ -546,6 +563,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     fromId: string;
     toId: string;
     outputEt: number;
+    eachOutputEt: number;
     bodyCostEt: number;
     spawnPartsEt: number;
     cpuPerTick: number;
@@ -598,6 +616,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             fromId: fromNode.id,
             toId: toNode.id,
             outputEt,
+            eachOutputEt: hScore.outputEt,
             bodyCostEt,
             spawnPartsEt,
             cpuPerTick: count * hScore.consumes.cpuPerTick,
@@ -633,6 +652,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               fromId: fromNode.id,
               toId: toNode.id,
               outputEt,
+              eachOutputEt: rScore.outputEt,
               bodyCostEt,
               spawnPartsEt,
               cpuPerTick: count * rScore.consumes.cpuPerTick,
@@ -664,6 +684,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           fromId: fromNode.id,
           toId: toNode.id,
           outputEt: lScore.outputEt,
+          eachOutputEt: lScore.outputEt,
           bodyCostEt: 0, // 3% link loss is already baked into outputEt!
           spawnPartsEt: 0,
           cpuPerTick: lScore.consumes.cpuPerTick,
@@ -1407,10 +1428,31 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     // Evaluate bridging spawnResidualEt -> ctrlNode via haul(spawn->ctrl).
     // (When directCtrlEt > 0, upgraders MUST stay parked at ctrlNode!)
     let bridgeHaulLeg: ScoredLeg | null = null;
+    let bridgeTopUp: ScoredLeg | null = null;
     let bridgeNet = -Infinity;
     if (spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
       const allowBridgeLink = spawnCanFeedCtrlLink;
+      const upPartsPerCp = singleParked.consumes.spawnPartsEt / Math.max(singleParked.cpEt, 0.1);
+      const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number): number => {
+        const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, outputEt - bodyCostEt));
+        const upMaxBySpawn = Math.min(
+          upSpots,
+          Math.floor(Math.max(0, spareSpawn - spawnPartsEt) / Math.max(singleParked.consumes.spawnPartsEt, 0.001))
+        );
+        const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, Math.max(1, upMaxBySpawn));
+        const upWanted =
+          upPlan?.count ?? Math.max(1, Math.min(Math.ceil(availAtCtrl / singleParked.cpEt), Math.max(1, upMaxBySpawn)));
+        const upEach = upPlan?.each ?? singleParked;
+        return Math.min(availAtCtrl, upWanted * upEach.cpEt) - upWanted * (upEach.consumes.energyEt - upEach.cpEt);
+      };
+      const bridgeCands: { leg: ScoredLeg; top: ScoredLeg | null; net: number }[] = [];
       // Carry no more than the spawn can staff at both ends of the bridge.
+      const sized = (sample: ScoredLeg, flowEt: number, partsLeft: number): number =>
+        Math.min(
+          flowEt,
+          Math.max(SOURCE_RATE, partsLeft / (sample.spawnPartsEt / sample.outputEt + upPartsPerCp)),
+          Math.max(1, rclUpgradeCap - directCtrlEt)
+        );
       for (const sample of scoreEnergyLegs(
         spawnNode,
         ctrlNode,
@@ -1419,35 +1461,61 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         allowBridgeLink,
         0
       )) {
-        const partsPerEt =
-          sample.spawnPartsEt / sample.outputEt + singleParked.consumes.spawnPartsEt / Math.max(singleParked.cpEt, 0.1);
-        const bridgeable = Math.min(
-          spawnResidualEt,
-          Math.max(SOURCE_RATE, spareSpawn / partsPerEt),
-          Math.max(1, rclUpgradeCap - directCtrlEt)
-        );
+        const bridgeable = sized(sample, spawnResidualEt, spareSpawn);
         const leg = scoreEnergyLegs(spawnNode, ctrlNode, bridgeable, spareSpawn, allowBridgeLink, 0).find(
           l => l.kind === sample.kind
         );
         if (!leg) continue;
-        const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, leg.outputEt - leg.bodyCostEt));
-        const upMaxBySpawn = Math.min(
-          upSpots,
-          Math.floor(Math.max(0, spareSpawn - leg.spawnPartsEt) / Math.max(singleParked.consumes.spawnPartsEt, 0.001))
-        );
-        const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, Math.max(1, upMaxBySpawn));
-        const upWanted =
-          upPlan?.count ?? Math.max(1, Math.min(Math.ceil(availAtCtrl / singleParked.cpEt), Math.max(1, upMaxBySpawn)));
-        const upEach = upPlan?.each ?? singleParked;
-        const upBodyCost = upWanted * (upEach.consumes.energyEt - upEach.cpEt);
-        const net = Math.min(availAtCtrl, upWanted * upEach.cpEt) - upBodyCost;
+        bridgeCands.push({ leg, top: null, net: netAtCtrl(leg.outputEt, leg.bodyCostEt, leg.spawnPartsEt) });
+        if (leg.kind !== "link") continue;
+        const sent = Math.min(leg.flow, LINK_CAPACITY / Math.max(1, leg.linkRange ?? 1));
+        const left = Math.min(spawnResidualEt - sent, rclUpgradeCap - directCtrlEt - leg.outputEt);
+        if (left <= 0.5) continue;
+        for (const topSample of scoreEnergyLegs(
+          spawnNode,
+          ctrlNode,
+          Math.min(left, SOURCE_RATE),
+          spareSpawn,
+          false,
+          0
+        )) {
+          const topFlow = sized(topSample, left, Math.max(0, spareSpawn - leg.outputEt * upPartsPerCp));
+          const top = scoreEnergyLegs(spawnNode, ctrlNode, topFlow, spareSpawn, false, 0).find(
+            l => l.kind === topSample.kind
+          );
+          if (!top) continue;
+          bridgeCands.push({ leg, top, net: netAtCtrl(leg.outputEt + top.outputEt, top.bodyCostEt, top.spawnPartsEt) });
+          if (top.count > 1) {
+            const trim = scoreEnergyLegs(
+              spawnNode,
+              ctrlNode,
+              Math.min(left, (top.count - 1) * top.eachOutputEt),
+              spareSpawn,
+              false,
+              0
+            ).find(l => l.kind === topSample.kind);
+            if (trim) {
+              bridgeCands.push({
+                leg,
+                top: trim,
+                net: netAtCtrl(leg.outputEt + trim.outputEt, trim.bodyCostEt, trim.spawnPartsEt)
+              });
+            }
+          }
+        }
+      }
+      for (const { leg, top, net } of bridgeCands) {
+        const wire = leg.kind === "link" && !top;
+        const parts = leg.spawnPartsEt + (top?.spawnPartsEt ?? 0);
+        const held = (bridgeHaulLeg?.spawnPartsEt ?? 0) + (bridgeTopUp?.spawnPartsEt ?? 0);
         const beats =
           !bridgeHaulLeg ||
-          net > bridgeNet + (leg.kind === "link" ? 0.01 : 0.05) ||
-          (leg.kind === "link" && Math.abs(net - bridgeNet) <= 0.01 && leg.cpuPerTick < bridgeHaulLeg.cpuPerTick) ||
-          (Math.abs(net - bridgeNet) <= 0.1 && leg.spawnPartsEt < bridgeHaulLeg.spawnPartsEt - 0.0005);
+          net > bridgeNet + (wire ? 0.01 : 0.05) ||
+          (wire && Math.abs(net - bridgeNet) <= 0.01 && leg.cpuPerTick < bridgeHaulLeg.cpuPerTick) ||
+          (Math.abs(net - bridgeNet) <= 0.1 && parts < held - 0.0005);
         if (beats) {
           bridgeHaulLeg = leg;
+          bridgeTopUp = top;
           bridgeNet = net;
         }
       }
@@ -1502,13 +1570,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       let bridgedEt = 0;
       let usedByBridgeSpawn = 0;
       if (useBridge && bridgeHaulLeg) {
+        const haulLeg: ScoredLeg | null = bridgeHaulLeg.kind === "link" ? bridgeTopUp : bridgeHaulLeg;
+        let haulResidualEt = spawnResidualEt;
+        let wireSentEt = 0;
         if (bridgeHaulLeg.kind === "link") {
+          const sent = bridgeTopUp
+            ? Math.min(bridgeHaulLeg.flow, LINK_CAPACITY / Math.max(1, bridgeHaulLeg.linkRange ?? 1))
+            : bridgeHaulLeg.flow;
           ops.push(
             makeOp(
               "link",
               graph.roomName,
               {
-                supply: flow("energy", spawnNode.id, bridgeHaulLeg.flow),
+                supply: flow("energy", spawnNode.id, sent),
                 toNodeId: ctrlNode.id,
                 range: bridgeHaulLeg.linkRange ?? 1
               },
@@ -1516,21 +1590,26 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             )
           );
           bridgedEt = bridgeHaulLeg.outputEt;
+          wireSentEt = sent;
+          haulResidualEt = Math.max(0, spawnResidualEt - sent);
           chains.push(`bridge(WIRE): link(r=${bridgeHaulLeg.linkRange}) -> ctrl => ${bridgedEt.toFixed(1)} e/t`);
-        } else {
-          const chKind = bridgeHaulLeg.kind === "roadHaul" ? "roadHaul" : "haul";
-          const maxChByStaffed = Math.ceil(
-            Math.max(staffedSpawnDeliveredEt, bridgeHaulLeg.outputEt / bridgeHaulLeg.count) /
-              Math.max(bridgeHaulLeg.outputEt / bridgeHaulLeg.count, 0.1)
-          );
-          const chTarget = graph.rooms[graph.roomName].rcl === 1 ? 1 : Math.max(1, Math.min(bridgeHaulLeg.count, maxChByStaffed));
-          const each = haulRate(bridgeHaulLeg.body.carry, bridgeHaulLeg.dist);
-          const chOut = Math.min(spawnResidualEt, chTarget * (bridgeHaulLeg.outputEt / bridgeHaulLeg.count));
-          const chSpawn = chTarget * (bridgeHaulLeg.spawnPartsEt / bridgeHaulLeg.count);
+        }
+        if (haulLeg) {
+          const wiredEt = bridgedEt;
+          const chKind = haulLeg.kind === "roadHaul" ? "roadHaul" : "haul";
+          const perHauler = haulLeg.outputEt / haulLeg.count;
+          const staffedHaulEt = Math.max(0, staffedSpawnDeliveredEt - wireSentEt);
+          const maxChByStaffed = Math.ceil(Math.max(staffedHaulEt, perHauler) / Math.max(perHauler, 0.1));
+          const chTarget = graph.rooms[graph.roomName].rcl === 1 ? 1 : Math.max(1, Math.min(haulLeg.count, maxChByStaffed));
+          const each = haulRate(haulLeg.body.carry, haulLeg.dist);
+          const chOut = Math.min(haulResidualEt, chTarget * perHauler);
+          const chSpawn = chTarget * (haulLeg.spawnPartsEt / haulLeg.count);
           if (chSpawn <= maxPhysSpawn) {
             const burn = sinkBurn(graph, ops);
-            const covered = covers(haulHorizon(bridgeHaulLeg.body, bridgeHaulLeg.dist), burn);
-            const bought = covered ? 0 : Math.min(chTarget, Math.ceil(Math.max(0, burn - staffedDirectCtrlEt) / each));
+            const covered = covers(haulHorizon(haulLeg.body, haulLeg.dist), Math.max(0, burn - wiredEt));
+            const bought = covered
+              ? 0
+              : Math.min(chTarget, Math.ceil(Math.max(0, burn - staffedDirectCtrlEt - wiredEt) / each));
             if (bought > 0) {
               ops.push(
                 ...makeHaul(
@@ -1538,23 +1617,23 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   graph.roomName,
                   {
                     spawnNodeId: spawnNode.id,
-                    supply: flow("energy", spawnNode.id, spawnResidualEt),
+                    supply: flow("energy", spawnNode.id, haulResidualEt),
                     toNodeId: ctrlNode.id,
-                    body: bridgeHaulLeg.body,
+                    body: haulLeg.body,
                     count: bought,
-                    walk: bridgeHaulLeg.walk,
-                    dist: bridgeHaulLeg.dist
+                    walk: haulLeg.walk,
+                    dist: haulLeg.dist
                   },
-                  bridgeHaulLeg.tiles,
-                  { priority: 200, replaceLead: (bridgeHaulLeg.deliveryTicks ?? 0) + 10 }
+                  haulLeg.tiles,
+                  { priority: 200, replaceLead: (haulLeg.deliveryTicks ?? 0) + 10 }
                 )
               );
             }
-            bridgedEt = Math.max(0, chOut - chTarget * (bridgeHaulLeg.bodyCostEt / bridgeHaulLeg.count));
+            bridgedEt = wiredEt + Math.max(0, chOut - chTarget * (haulLeg.bodyCostEt / haulLeg.count));
             usedByBridgeSpawn = chSpawn;
             spawnUsed += chSpawn * (bought / chTarget);
             chains.push(
-              `bridge: ${bought}/${chTarget}xH(${bridgeHaulLeg.body.carry}C @ d=${ctrlDist.toFixed(
+              `bridge: ${bought}/${chTarget}xH(${haulLeg.body.carry}C @ d=${ctrlDist.toFixed(
                 0
               )}) -> ctrl => ${chOut.toFixed(1)} e/t`
             );

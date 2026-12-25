@@ -117,7 +117,7 @@ function estateObjects(lay: RoomPlacement, rcl: number, sources: { x: number; y:
   ];
 }
 
-function runRcl7Stress(botFile: string, blockExtraSpawns: boolean, ticks = 2400, steadyFrom = 1500): RunMetrics {
+function runRcl7Stress(botFile: string, blockExtraSpawns: boolean, ticks = 2400, steadyFrom = 900): RunMetrics {
   const room = "W0N0";
   const lay = layoutFor(`rcl7-layout-${blockExtraSpawns}`, BORDERED_TERRAIN, RCL7_SOURCES);
   const sim = new FastSim({ botFile, logConsole: false });

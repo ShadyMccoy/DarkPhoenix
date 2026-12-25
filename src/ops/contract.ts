@@ -129,14 +129,14 @@ export interface RunContext {
 interface Common<K extends OpKind> {
   id(inputs: Inputs[K], room: string): string;
   score(inputs: Inputs[K]): Score<Yields[K]>;
+  /** Once a tick per planned op, before its crew runs. */
+  prepare?: (ctx: RunContext, inputs: Inputs[K]) => void;
 }
 
 export interface CreepOpType<K extends OpKind> extends Common<K> {
   actor: "creep";
   /** Where the crew this op takes is to be delivered. */
   station: (inputs: Inputs[K]) => string;
-  /** Once a tick per planned op, before its crew runs. */
-  prepare?: (ctx: RunContext, inputs: Inputs[K]) => void;
   /** null when the world no longer holds what the inputs name. */
   run(ctx: RunContext, inputs: Inputs[K], creep: Creep): Report<Yields[K]> | null;
 }

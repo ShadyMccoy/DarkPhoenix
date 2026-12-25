@@ -187,6 +187,11 @@ export const OP_TYPES: OpTypes = {
         cpuPerBody: wire.consumes.cpuPerTick
       };
     },
+    prepare: ({ graph }, i) => {
+      const from = graph.nodes[i.supply.at];
+      const to = graph.nodes[i.toNodeId];
+      if (from?.kind === "spawn" && to) to.linkFed = true;
+    },
     run: ({ graph }, i) => {
       const from = graph.nodes[i.supply.at];
       const to = graph.nodes[i.toNodeId];
@@ -363,8 +368,7 @@ export function runOp(op: Op, ctx: RunContext, creep?: Creep): Report<Yields[OpK
 }
 
 export function prepareOp(op: Op, ctx: RunContext): void {
-  const type = typeOf(op.kind);
-  if (type.actor === "creep") type.prepare?.(ctx, op.inputs);
+  typeOf(op.kind).prepare?.(ctx, op.inputs);
 }
 
 export function makeOp<K extends OpKind>(
