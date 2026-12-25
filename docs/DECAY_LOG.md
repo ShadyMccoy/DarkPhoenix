@@ -36,6 +36,8 @@ claims (B01–B04, Q01–Q05). Check it before opening a gym.
 | 26116a6 | cross-room build fix alone | 1,595,328 > 1,592,379 | 666,254 > 652,830 |
 | `e3696fc` sim | master bot, old sim > fixed sim | 1,595,328 > 1,608,010 | 666,254 > 650,581 |
 | fixed sim | remote containers + build fix | 1,608,010 > 1,361,148 | 650,581 > 880,871 |
+| with chain hiring | miner builds, no repair (`45f09a5`) | 1,616,640 > 1,661,564 | 690,999 > 631,558 |
+| with chain hiring | miner builds and repairs (`gym/remote-container-2`) | 1,616,640 > 1,622,947 | 690,999 > 602,398 |
 
 ## Retrospective: b41187f to 4487549
 
@@ -52,6 +54,20 @@ Single rooms (RCL2-5, 6,000 ticks) are flat, within about 2% at every checkpoint
 All 11 worlds: about 956k before, 1,381k after other sessions' remote-source and
 structure-limit work, 1,579k with D1, 1,588k with their backlog fixes.
 
+## 3x3 to 30,000 ticks: miner-built containers (mean per draw, three grids summed)
+
+| | master | containers |
+|---|---|---|
+| CP+B | 2,631k | 2,500k |
+| upgraded | 2,089k | 1,879k |
+| pile decay | 1,733k | 1,319k |
+| harvested | 6,870k | 6,511k |
+| source regen unmined | 954k | 1,198k |
+
+Ahead at 15,000, behind from 22,500. Decay is saved but less is mined, and more
+ends up unused. Suspects, not measured: the 7 WORK builder walks on 1 MOVE;
+haulers leave containers full (`mine:on-container` piles).
+
 ## Gyms (targeted micro-behaviours)
 
 | id | what | state |
@@ -65,7 +81,7 @@ structure-limit work, 1,579k with D1, 1,588k with their backlog fixes.
 | G2 | spawn throughput rows 8–10 fail on master | to triage |
 | G3 | `drop:upgrade @ home:ctrl` 128k in grid-a: the label is "creep adjacent at birth", so it may be D1's pile | to triage |
 | S1 | FastSim `PathFinder` searched one room only | **fixed** `e3696fc` |
-| S2 | remote containers: owner ruling, the miner builds it from its own source, offered over a 1,000 pile; periodic CARRY miner repairs | agent |
+| S2 | remote containers built by their miner | `gym/remote-container-2` not merged: -5% CP+B at 30,000 |
 
 ## Backlog gyms (`test/backlog`, second orchestrator, one agent at a time)
 
