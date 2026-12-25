@@ -13,6 +13,7 @@ import {
   BUILD_POWER,
   CREEP_LIFE,
   HARVEST_POWER,
+  ROAD_WEAR_ET_PER_PART,
   SOURCE_RATE,
   SPAWN_TICKS_PER_PART,
   UPGRADE_POWER,
@@ -528,7 +529,7 @@ export function scoreHaul(body: BodyShape, dist: number, arrivalTtl: number, max
 
 /** Road-haul op: 2C:1M bodies over a paved corridor (TRANSPORT_NETWORK.md §4.1).
  * Own requirements: edge must be roaded, body must keep <= 2 non-MOVE parts per MOVE.
- * Own costs: amortized body + road wear (0.01 e/t/part) + plain decay upkeep (0.001 e/t/tile).
+ * Own costs: amortized body + road wear (0.001 e/t/part) + plain decay upkeep (0.001 e/t/tile).
  * Wins on spawn parts (-25%) and CPU on plains, and 3x on energy across swamps. */
 export function scoreRoadHaul(
   body: BodyShape,
@@ -561,7 +562,7 @@ export function scoreRoadHaul(
   const gross = Math.min(haulRate(body.carry, Math.max(dist, 1)), maxFlow);
   const parts = partCount(body);
   const cost = body.work * 100 + body.carry * 50 + body.move * 50;
-  const wearEt = parts * 0.01;
+  const wearEt = parts * ROAD_WEAR_ET_PER_PART;
   const decayUpkeepEt = Math.max(0, tileCount) * (100 / 1000 / 100);
   const energyEt = cost / arrivalTtl + wearEt + decayUpkeepEt;
   const spawnPartsEt = parts / arrivalTtl;

@@ -79,6 +79,7 @@ export const STORAGE_COST = 30000;
  * tiles. */
 export const ROAD_COST_PER_TILE = 300;
 export const ROAD_UPKEEP_ET_PER_TILE = 100 / 1000 / 100;
+export const ROAD_WEAR_ET_PER_PART = ROAD_UPKEEP_ET_PER_TILE;
 
 export type BankBranchKind = "pile" | "container" | "storage";
 
