@@ -1681,7 +1681,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     pickList = unhauled.sort(pairedOrder);
   } else {
     // 2. Keep active build + bridge + first upgrader + active reserve ops alive.
-    const surplus = (graph.spawnNode?.bufferedEnergy ?? 0) > 0;
+    const surplus = (graph.spawnNode?.bufferedEnergy ?? 0) > 0 || !incomplete.some(x => producing(x.op));
     const mustHave = incomplete.filter(
       x =>
         x.have === 0 &&
