@@ -70,6 +70,7 @@ function watchLife(sim: any, ticks: number) {
   let last = 0;
   let job = "";
   let moves = 0;
+  let minX = Infinity;
   let prevX = -1;
   let prevY = -1;
   runUntil(sim, ticks, () => {
@@ -78,12 +79,13 @@ function watchLife(sim: any, ticks: number) {
     if (prevX >= 0 && (h.x !== prevX || h.y !== prevY)) moves++;
     prevX = h.x;
     prevY = h.y;
+    minX = Math.min(minX, h.x);
     last = h.store.energy;
     peak = Math.max(peak, last);
     job = sim.memoryData.creeps?.h1?.job ?? job;
     return false;
   });
-  return { peak, buried: last, job, moves };
+  return { peak, buried: last, job, moves, minX };
 }
 
 describe("ops hauler end-of-life trip guard", function () {
@@ -97,16 +99,27 @@ describe("ops hauler end-of-life trip guard", function () {
     assert.equal(loadedTripTicks(0, 6, 6, 29, true), 31, "1C:1M on road pays no off-road fatigue");
   });
 
-  it("skips loading and retires quietly clear of the source when TTL cannot complete delivery", () => {
+  it("skips loading and retires near the source without marching home empty when TTL cannot complete delivery", () => {
     const steps = rangeTo(SOURCE, SPAWN) - 1;
     const needed = loadedTripTicks(0, 6, 3, steps, false);
     const sim = singleTripWorld(bot.file, { body: HEAVY, ttl: 40 });
     assert.isBelow(40, needed);
-    const { peak, buried, job, moves } = watchLife(sim, 55);
+    const { peak, buried, job, minX } = watchLife(sim, 55);
     assert.match(job, /^haul:.*->spawn:/, "assigned to spawn haul");
     assert.equal(peak, 0, "loaded energy it could not deliver");
     assert.equal(buried, 0);
-    assert.isAtMost(moves, 4, "stepped clear of source pickup ring without marching all the way home empty");
+    assert.isAtLeast(minX, SOURCE.x - 4, "marched all the way back to spawn empty");
+    assert.equal(sim.errors.length, 0);
+  });
+
+  it("does not freeze an empty hauler at spawnNode before it reaches the source pickup ring", () => {
+    const steps = rangeTo(SOURCE, SPAWN) - 1;
+    const needed = loadedTripTicks(0, 6, 6, steps, false);
+    const sim = singleTripWorld(bot.file, { body: LIGHT, ttl: needed - 5, x: SPAWN.x + 1, y: SPAWN.y });
+    const { peak, buried, moves } = watchLife(sim, needed);
+    assert.isAbove(moves, 10, "empty hauler froze at spawnNode instead of clearing the hub");
+    assert.equal(peak, 0, "loaded energy once at source without enough TTL to return");
+    assert.equal(buried, 0);
     assert.equal(sim.errors.length, 0);
   });
 

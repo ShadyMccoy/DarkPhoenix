@@ -604,25 +604,12 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
     if ((toNode.short ?? 0) > 0 && carried >= toNode.short!) creep.memory.d = true;
   }
 
-  if (!creep.memory.d && !localTender && tripTicks > 0) {
+  if (!creep.memory.d && !localTender && lastTrip) {
     if (carried > 0) {
-      if (lastTrip) creep.memory.d = true;
-    } else {
-      let distToFrom = range(creep.pos.x, creep.pos.y, fromNode.x, fromNode.y);
-      if (creep.room.name !== fromNode.room) {
-        const a = roomXY(creep.room.name);
-        const b = roomXY(fromNode.room);
-        distToFrom = Math.max(
-          Math.abs(49 * (b.rx - a.rx) + fromNode.x - creep.pos.x),
-          Math.abs(49 * (b.ry - a.ry) + fromNode.y - creep.pos.y)
-        );
-      }
-      const lead = Math.max(0, distToFrom - 2);
-      const margin = lead > 0 ? (needsUrgentRefill ? 7 : 2) : 0;
-      if (ttl <= Math.max(tripTicks, lead + tripTicks - margin)) {
-        if (creep.room.name === fromNode.room && distToFrom <= 2) moveToward(creep, toNode, 3);
-        return done();
-      }
+      creep.memory.d = true;
+    } else if (creep.room.name === fromNode.room && nodeRange(creep, fromNode) <= 2) {
+      moveToward(creep, toNode, 3);
+      return done();
     }
   }
   if (!creep.memory.d) {
