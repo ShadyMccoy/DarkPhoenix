@@ -2,6 +2,7 @@ import type { Op, OpKind } from "./contract";
 import type { Good, Report } from "./flow";
 import { scoreAt, typeOf } from "./kinds";
 import { opsBodyCost, opsPartCount } from "./ops";
+import type { OpsBodyShape } from "./types";
 
 /** Planned columns integrate the score in force on each tick, so a replan never
  * rewrites what was already promised. A creep op is scored at its crew on station:
@@ -89,12 +90,12 @@ function add(into: Record<string, number>, k: string, n: number): void {
   into[k] = (into[k] ?? 0) + n;
 }
 
-export function bookPlan(ledger: RoomLedger, ops: Op[], plannedCp: number, onStation: Map<string, number>): void {
+export function bookPlan(ledger: RoomLedger, ops: Op[], plannedCp: number, onStation: Map<string, OpsBodyShape[]>): void {
   ledger.ticks += 1;
   ledger.plannedCp += plannedCp;
   for (const op of ops) {
     const r = row(ledger, op.id, op.kind);
-    const given = typeOf(op.kind).actor === "creep" ? scoreAt(op, onStation.get(op.id) ?? 0) : op.score;
+    const given = typeOf(op.kind).actor === "creep" ? scoreAt(op, onStation.get(op.id) ?? []) : op.score;
     for (const f of given.gives) add(r.promised, key(f.good, f.at), f.rate);
     r.plannedEnergy += op.score.energyEt;
     r.plannedCpu += op.score.cpuPerBody * op.target;

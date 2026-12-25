@@ -123,7 +123,7 @@ export type Op = { [K in OpKind]: OpOf<K> }[OpKind];
 export interface RunContext {
   graph: NodeGraph;
   sacs: Sac[];
-  onStation: Map<string, number>;
+  onStation: Map<string, OpsBodyShape[]>;
 }
 
 interface Common<K extends OpKind> {

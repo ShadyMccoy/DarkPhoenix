@@ -6,6 +6,7 @@ import { Survey, bestSite, paybackTicks, propose } from "../../src/ops/sites";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { CONTROLLER_STRUCTURES } = require("@screeps/common/lib/constants");
 import { bookPlan, bookRun, openLedger, reconcile } from "../../src/ops/ledger";
+import { HARVEST_POWER } from "../../src/primitives";
 
 
 const miners = () =>
@@ -22,12 +23,20 @@ describe("ops contract", () => {
     const ledger = openLedger(0, 3, 0);
     const [hire, op] = miners();
     for (let t = 0; t < 50; t++) bookPlan(ledger, [hire, op], 0, new Map());
-    for (let t = 0; t < 50; t++) bookPlan(ledger, [hire, op], 0, new Map([[op.id, 1]]));
+    for (let t = 0; t < 50; t++) bookPlan(ledger, [hire, op], 0, new Map([[op.id, [op.body]]]));
     const [born, v] = reconcile(ledger);
     assert.deepInclude(born, { good: "crew", planned: 1 });
     assert.equal(v.planned, 5);
     assert.equal(v.good, "energy");
     assert.equal(v.wantedBodies, 1);
+  });
+
+  it("a body smaller than the design is promised what its own parts yield", () => {
+    const ledger = openLedger(0, 3, 0);
+    const op = mine();
+    bookPlan(ledger, [op], 0, new Map([[op.id, [{ work: 2, carry: 0, move: 1 }]]]));
+    const [v] = reconcile(ledger);
+    assert.equal(v.planned, 2 * HARVEST_POWER);
   });
 
   it("a creep op comes with the spawn op that owes it a crew and pays for it", () => {
@@ -45,7 +54,7 @@ describe("ops contract", () => {
     const ledger = openLedger(0, 3, 0);
     const op = mine();
     for (let t = 0; t < 50; t++) {
-      bookPlan(ledger, [op], 0, new Map([[op.id, 1]]));
+      bookPlan(ledger, [op], 0, new Map([[op.id, [op.body]]]));
       bookRun(ledger, op, { gave: [amount("energy", "src", 10)], cpu: 0 });
     }
     for (let t = 0; t < 50; t++) bookPlan(ledger, [], 0, new Map());
@@ -65,7 +74,7 @@ describe("ops goods", () => {
       { priority: 1, replaceLead: 0 }
     );
     assert.equal(haul.inputs.supply.at, "src");
-    bookPlan(ledger, [haul], 0, new Map([[haul.id, 1]]));
+    bookPlan(ledger, [haul], 0, new Map([[haul.id, [haul.body]]]));
     bookRun(ledger, haul, { gave: [amount("energy", "src", 50)], cpu: 0 });
     const [v] = reconcile(ledger);
     assert.equal(v.at, "hub");

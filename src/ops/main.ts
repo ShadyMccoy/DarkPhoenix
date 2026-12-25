@@ -17,7 +17,7 @@ import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile }
 import { opsBodyCost, runCreepSpawning } from "./ops";
 import { assignCreeps, describeOpPlan, feedsSpawn, pickSpawn, planRoom, spawnShortfall } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
-import { Op, OpPlan, WorldNode } from "./types";
+import { Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 
 const PLAN_INTERVAL = 25;
 const RECONCILE_WINDOW = 100;
@@ -107,9 +107,11 @@ export const loop = (): void => {
 
       const ledgers = Memory.opsLedger ?? (Memory.opsLedger = {});
       const ledger = ledgers[roomName] ?? (ledgers[roomName] = openLedger(Game.time, graph.rooms[graph.roomName].rcl, graph.rooms[graph.roomName].rclProgress));
-      const onStation = new Map<string, number>();
+      const onStation = new Map<string, OpsBodyShape[]>();
       for (const c of graph.rooms[graph.roomName].creeps) {
-        if (!c.spawning && c.memory.job && c.memory.arrived) onStation.set(c.memory.job, (onStation.get(c.memory.job) ?? 0) + 1);
+        if (c.spawning || !c.memory.job || !c.memory.arrived) continue;
+        const body = { work: c.getActiveBodyparts(WORK), carry: c.getActiveBodyparts(CARRY), move: c.getActiveBodyparts(MOVE), claim: c.getActiveBodyparts(CLAIM) };
+        onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
       }
       const ctx: RunContext = { graph, sacs: placement?.sacs ?? [], onStation };
       bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation);

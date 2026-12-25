@@ -71,7 +71,7 @@ export const OP_TYPES: OpTypes = {
         cpuPerBody: 0
       };
     },
-    run: ({ onStation }, i) => ({ gave: [amount("crew", i.at, onStation.get(i.forId) ?? 0)], cpu: 0 })
+    run: ({ onStation }, i) => ({ gave: [amount("crew", i.at, onStation.get(i.forId)?.length ?? 0)], cpu: 0 })
   },
   mine: {
     actor: "creep",
@@ -285,10 +285,21 @@ export function makeOp<K extends OpKind>(
   } as unknown as OpOf<K>;
 }
 
-export function scoreAt(op: Op, onStation: number): Score {
+const sameBody = (a: OpsBodyShape, b: OpsBodyShape): boolean =>
+  a.work === b.work && a.carry === b.carry && a.move === b.move && (a.claim ?? 0) === (b.claim ?? 0);
+
+/** The op's score at the bodies on station, each counted as the share of a design body its own body yields. */
+export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
   const hands = (op.inputs as { crew?: Crew }).crew;
-  if (!hands || hands.rate === onStation) return op.score as Score;
-  return typeOf(op.kind).score({ ...op.inputs, crew: { ...hands, rate: onStation } } as never) as Score;
+  if (!hands) return op.score as Score;
+  if (onStation.length === hands.rate && onStation.every(b => sameBody(b, hands.body))) return op.score as Score;
+  const at = (crew: Crew): Score => typeOf(op.kind).score({ ...op.inputs, crew } as never) as Score;
+  const design = at({ ...hands, rate: 1 }).gives[0].rate;
+  const worth = onStation.reduce(
+    (n, body) => n + (sameBody(body, hands.body) || design <= 0 ? 1 : at({ ...hands, body, rate: 1 }).gives[0].rate / design),
+    0
+  );
+  return at({ ...hands, rate: worth });
 }
 
 export type CrewedKind =Exclude<OpKind, "spawn" | "link">;
