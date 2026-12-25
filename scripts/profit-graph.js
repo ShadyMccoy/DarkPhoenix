@@ -171,8 +171,8 @@ function renderMarkdownText(entries) {
   const sections = [
     "# Champion Profit History (CP + Construction)",
     "",
-    "Sparse history of champion `CP + B` across commits, showing the overall thrust of the bot at a glance.",
-    "Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl \"<short note>\"`.",
+    "Sparse history of champion `CP + B` (`3x3-20k`, `decay-11w-12k`) and sustainable high-RCL throughput (`3x3-rcl5-8`: `Eff RCL5->8 CP/t` + per-rung `RCL5/6/7/8 cp_sust`).",
+    "Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl \"<short note>\"` and `node scripts/profit-graph.js record-rungs records/rungs-<version>.json \"<short note>\"`.",
     ""
   ];
 

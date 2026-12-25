@@ -40,3 +40,5 @@
 {"bench":"3x3-20k","commit":"9b99e98","date":"2026-12-25","label":"Merge w6-hybrid-link v3 (core wire + haul)","ticks":20000,"cp":741285,"built":152955,"cpb":894240,"cpbPerTick":44.71,"rotPerTick":12.39,"rcl":5}
 {"bench":"3x3-20k","commit":"3aa9d66","date":"2026-12-25","label":"Merge w6-hauler-ttl v2 (EOL retire at source)","ticks":20000,"cp":743963,"built":161481,"cpb":905444,"cpbPerTick":45.27,"rotPerTick":11.78,"rcl":5}
 {"bench":"3x3-20k","commit":"0d30313","date":"2026-12-25","label":"Merge w7-source-stock (MS-ROADHAUL-4 +1 turn)","ticks":20000,"cp":741302,"built":166400,"cpb":907702,"cpbPerTick":45.39,"rotPerTick":11.59,"rcl":5}
+{"bench":"3x3-20k","commit":"7b661b2","date":"2026-12-25","label":"Merge w7-rcl78-planner (RCL7-8 routing/banking/relay cap)","ticks":20000,"cp":746393,"built":175880,"cpb":922273,"cpbPerTick":46.11,"rotPerTick":10.99,"rcl":5}
+{"bench":"3x3-rcl5-8","commit":"7b661b2","date":"2026-12-25","label":"Merge w7-rcl78-planner (RCL7-8 routing/banking/relay cap)","effCpPerTick":72.79,"effRemainingCpPerTick":72.18,"tProj5to8":216983,"tProj0to8":236983,"rclSust":[60,60.73,79.67,137.34],"rotPerTick":14.39}
