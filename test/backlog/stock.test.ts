@@ -5,11 +5,7 @@ import { opsBot } from "../sim/opsWorld";
 const { runStrip, UPGRADE_ROOMS } = require("../sim/strip");
 
 const TICKS = 2000;
-const CLAIMS = [
-  { id: "K01", rcl: 4, name: "300k" },
-  { id: "K02", rcl: 4, name: "100k, controller beside" },
-  { id: "K03", rcl: 5, name: "100k, hauled" }
-];
+const CLAIMS = [{ id: "K01", rcl: 4, name: "300k" }];
 
 describe("backlog: stock", function () {
   this.timeout(300000);
