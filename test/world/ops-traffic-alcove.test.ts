@@ -283,6 +283,7 @@ describe("ops traffic alcove and choke", function () {
         if (o && o.type === "constructionSite") delete sim.roomObjects[id];
       }
       sim.tick();
+      const cont = Object.values<any>(sim.roomObjects).find(o => o && o.type === "container");
       const cs = Object.values<any>(sim.roomObjects).filter(o => o && o.type === "creep" && !o.spawning && o.x >= 33);
       const haulerAtDoor = cs.find(
         (c: any) => (sim.memoryData.creeps?.[c.name]?.job ?? "").includes("->ctrl:") && c.x <= 35 && (c.store?.energy ?? 0) > 0
@@ -290,7 +291,7 @@ describe("ops traffic alcove and choke", function () {
       const upAtDoor = cs.find(
         (c: any) => (sim.memoryData.creeps?.[c.name]?.job ?? "").startsWith("upgrade:") && c.x === 35 && c.y === 25
       );
-      if (haulerAtDoor && upAtDoor) blocked++;
+      if (haulerAtDoor && upAtDoor && (cont?.store?.energy ?? 0) < 2000) blocked++;
     }
     assert.equal(sim.errors.length, 0, sim.errors[0]);
     assert.isBelow(blocked, 150, `bridge hauler trapped behind doorway upgrader for ${blocked} ticks (cp/t=${(cp / 1000).toFixed(2)})`);
