@@ -1,6 +1,7 @@
 # World plan: one op graph across rooms
 
 Status: draft for owner review. Steps 0–2 done; step 3's search is built and read real rooms, but is not wired in.
+What is left is under [Open work](#open-work).
 
 ## Problem
 
@@ -234,7 +235,8 @@ Also tried and dropped: opening the next chain whenever a sink is too dear to pa
 for. It cost 6-8% of productive energy on the 3x3 grids, the same lesson as backlog
 Q01: waiting wins. Master's `bebafb0` (a sink waits only while a source is left to
 open and nothing is banked) is a narrower form of the same idea; not raced here
-on the grids. With it (`132a5e0`), progress in the four rooms is 15.8, 4.5, 0.1 and 8.3.
+on the grids. With it (`132a5e0`), progress in the four rooms is 15.8, 4.4, 0.1 and 8.3
+(`node scripts/real-rooms.js`, 20 seconds).
 
 **Open: W3N5 stalls on `132a5e0`** (progress 2.1 > 0.1). At tick 503 its only
 delivering hauler is moved to a source nobody mines, and the spawn waits for a miner
@@ -328,9 +330,42 @@ Uncommitted on `claude/nifty-johnson-k2yw6h`:
   - `homeRoom = Game.rooms[graph.roomName]` (the relay exit lookup) needs the room that owns the op, not the graph's room.
   - About 20 op tags use `graph.roomName`. They become the op's own room in step 3.
 
-## Open questions
+## Open work
 
-1. Does the mockup run two owned bots at once? (Step 0 answers it.)
-2. What CPU cap fraction should D2 use?
-3. Is D1's "cheapest walk" the right owner rule, or should ownership be
-   sticky so crews do not switch spawns?
+As of 2026-12-25. In the order I would take it: hiring first, because it moved the
+real rooms far more than the plan did.
+
+### Hiring
+
+| # | What | Known | Done when |
+|---|---|---|---|
+| H1 | **B07**: the only hauler is sent to a source nobody mines and the room stops dead | Cause verified, small repro. Two candidate fixes: `assignCreeps` gives a hauler only a source that has a miner; or `hasLiveHaul` counts only haulers whose source is mined, so the heartbeat fires. The first prevents the stall, the second recovers from it. Neither is tried | B07 green, W3N5 moves in `scripts/real-rooms.js`, no loss on `scripts/decay-board.js` |
+| H2 | W43N23 still mines 42 of the 63 e/t it plans | Cold start over 4,000 ticks, so part of the gap is ramp-up. How much is not measured | The gap is split into ramp-up and loss |
+| H3 | 5 to 8.5 e/t rots on the ground in all four real rooms | Measured, not investigated. May overlap decay gyms D2 and S2 | Attributed to a place and a cause |
+| H4 | `bebafb0` (sinks wait while a source is unopened) was not raced here on the 3x3 grids | The wider form of the idea cost 6-8% there | Three draws a grid against its parent |
+
+### Wiring in the search (step 3)
+
+| # | What | Known |
+|---|---|---|
+| W1 | Turn a search `Plan` into ops | Nothing calls `src/ops/search.ts` yet. The hard part is taking source choice out of `planRoom` |
+| W2 | Cover what the search leaves out: build and repair, filler and teller, relay links, RCL1 sprint and recovery | Until then its worth is an upper bound on what a room would get |
+| W3 | Keep a plan stable between replans | B07 is what a flip costs: one replan moved one hauler and stopped the room |
+| W4 | CPU cost in game | 5 to 20 ms a room in a dev container, up to 58 ms on the real rooms; never measured in game |
+| W5 | Race it against the champion | Only paper scores so far: about +10%. The script behind that figure was a throwaway and is not in the repo |
+
+### Tests and tools
+
+- Spawn throughput row 8 (RCL6 total wipe) fails on master. Rows 9 and 10 passed at
+  `5f80fb3` and since, so decay gym G2 is down to one row.
+- The mock server path is still unverified for two owned rooms (step 0). FastSim covers it.
+- `scripts/real-rooms.js` takes one draw a room. It needs jittered draws, as
+  `decay-board.js` has, before a small difference there means anything.
+
+### For the owner
+
+1. What CPU cap fraction should D2 use? W1 needs it.
+2. Is a unit of control in a remote room worth the same as one at home?
+3. Should ownership (D1) be sticky, so crews do not switch spawns?
+4. The size budget says about 3k lines. `src` is about 7,200, 431 of them the unwired
+   search. Is the budget still the rule, and should the search stay in `src` until W1?

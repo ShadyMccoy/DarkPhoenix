@@ -26,6 +26,7 @@ npm run test:central     # handcrafted worlds (test/world), run centrally, ~100s
 npm run setup:test-env   # fresh sandbox: the mockup's native/webpack artifacts
 npm run probe:mockup     # 30s: prove the mockup executes bot scripts
 npm run test-integration # build + mockup milestones
+node scripts/real-rooms.js # 20s: dist/ops-main.js from a cold start in four captured real rooms
 ```
 
 ## Layout
