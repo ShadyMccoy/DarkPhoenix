@@ -22,6 +22,8 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 | B02 | About 13,700 energy piles up beside the spawn in the slump | Unknown. Suspect the bridge haulers are bought too late | Not investigated |
 | B03 | About 9,600 stays piled at the controller | Partly B01 (phantom builders take energy out of the upgrade plan) | Guess |
 | B04 | The slump: 7.6 CP + construction a tick over ticks 7801-8801, against 25 | Likely the sum of B01-B03 | Guess |
+| B05 | With the first chain alive at RCL2, the first extension stands ~780 ticks after placement against the 270 its build op promises (`opening.test.ts`) | The planned build rate is the steady-state residual; while the spawn still buys the second chain, upgraders and a bridge, the builders share a trickle | Measured in the small room; the rest unknown |
+| B06 | A builder at that extension gains 42% of the progress promised it over 600 ticks, waiting empty two thirds of the time | As B05: it draws only what the spawn cannot spend, split with the other builders, bridges and upgraders | Measured (master 40%) |
 
 B01 is the best first pick: it is verified, and it distorts both the promise
 and the upgrader target. B02 and B03 may turn green once it is fixed.
@@ -39,4 +41,4 @@ are guards. Many share a cause, so two workers may collide:
 | Upgrading short | S14-S16, L16 | B01, B02 |
 | Mining and hauling short | O04, O05, S08, S10, S11, L08, L09, L11, L13 | replacement timing; Q03, Q04 |
 | Spawn and reserve | S21-S23, L21-L23 | Q01, Q02 |
-| Slow opening | O01-O03, O06-O09 | **Agent working O01-O09** (Opus orchestrator) |
+| Slow opening | O01-O03, O06-O09 | O01, O02 fixed (opening gates); rest open. **Agent working B05/B06** (Opus orchestrator). Note for the decay lane: L04 went 1.18 -> 2.08 after the reserver gate merged with the opening gates |
