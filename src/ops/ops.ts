@@ -1526,8 +1526,8 @@ export function runFilling(
   if (left === 0) goHome();
   else if (rest.length === 0) {
     creep.memory.toSpawn = false;
-    const home = sacs.length > 0 ? sacs[slot % sacs.length] : undefined;
-    if (home && !adjacent) followPath(creep, home, 0, blocked, hub.room);
+    const home = sacs[0];
+    if (home && !adjacent) followPath(creep, home, home.mouth, blocked, hub.room);
   } else if (!rest.some(r => range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y) <= 1)) {
     walkToRefill(creep, hub, sacs, blocked, rest, slot, peers);
   }
