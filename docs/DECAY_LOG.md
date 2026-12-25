@@ -32,6 +32,8 @@ claims (B01–B04, Q01–Q05). Check it before opening a gym.
 | 4487549 | G1 | 1,588,185 > 1,595,328 | 680,094 > 666,254 |
 | 4487549 | D2 A, remote containers only (`6f4bf55`) | 1,588,185 > 1,219,223 | 680,094 > 1,043,435 |
 | 4487549 | D2 A+B (`b6a52f5`) | 1,588,185 > 1,229,367 | 680,094 > 1,015,682 |
+| 26116a6 | remote containers + cross-room build fix (`3167e2e`) | 1,595,328 > 1,369,516 | 666,254 > 875,132 |
+| 26116a6 | cross-room build fix alone | 1,595,328 > 1,592,379 | 666,254 > 652,830 |
 
 ## Retrospective: b41187f to 4487549
 
@@ -60,6 +62,8 @@ structure-limit work, 1,579k with D1, 1,588k with their backlog fixes.
 | G1 | 3x3 leaves a quarter of source regen unmined | **merged** `b733283` (owner): +0.4% productive, decay -2% |
 | G2 | spawn throughput rows 8–10 fail on master | to triage |
 | G3 | `drop:upgrade @ home:ctrl` 128k in grid-a: the label is "creep adjacent at birth", so it may be D1's pile | to triage |
+| S1 | FastSim `PathFinder` searches one room, so a direct cross-room `moveTo` fails with no error (`test/sim/fastDriver.js`); the real engine does not | open; skews any remote-room result |
+| S2 | remote containers: the stuck builder explained only a little of the loss (-23% to -21% in 3x3); one site slot held by a 5,000 build is the next suspect | open |
 
 ## Backlog gyms (`test/backlog`, second orchestrator, one agent at a time)
 
