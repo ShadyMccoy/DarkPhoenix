@@ -232,8 +232,15 @@ export const OP_TYPES: OpTypes = {
         .sort((a, b) => a.name.localeCompare(b.name));
       const slot = Math.max(0, crew.findIndex(c => c.id === creep.id));
       const peers = crew
-        .filter(c => c.id !== creep.id)
-        .map(c => ({ x: c.pos.x, y: c.pos.y, energy: c.store[RESOURCE_ENERGY] }));
+        .map((c, idx) => ({ c, idx }))
+        .filter(p => p.c.id !== creep.id)
+        .map(({ c, idx }) => ({
+          x: c.pos.x,
+          y: c.pos.y,
+          energy: c.store[RESOURCE_ENERGY],
+          slot: idx,
+          toSpawn: Boolean(c.memory.toSpawn)
+        }));
       return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
     }
   }
