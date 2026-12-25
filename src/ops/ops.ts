@@ -30,6 +30,7 @@ import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
 import type { OpOf } from "./contract";
 import { OpScore, OpsBodyShape, WorldNode } from "./types";
+import { roomXY } from "./paths";
 
 const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
@@ -98,6 +99,35 @@ function roadMoveOpts(creep: Creep, reusePath: number): MoveToOpts {
   return { reusePath };
 }
 
+function bestExitToward(
+  creep: Creep,
+  exitDir: ExitConstant,
+  target: { x: number; y: number; room: string }
+): RoomPosition | null {
+  const exits = creep.room.find(exitDir);
+  if (exits.length === 0) return null;
+  const from = roomXY(creep.room.name);
+  const to = roomXY(target.room);
+  const destX = (to.rx - from.rx) * 50 + target.x;
+  const destY = (to.ry - from.ry) * 50 + target.y;
+  let best = exits[0];
+  let bestTotal = Infinity;
+  let bestThere = Infinity;
+  for (const e of exits) {
+    const ex = e.x === 0 && exitDir === FIND_EXIT_LEFT ? -1 : e.x === 49 && exitDir === FIND_EXIT_RIGHT ? 50 : e.x;
+    const ey = e.y === 0 && exitDir === FIND_EXIT_TOP ? -1 : e.y === 49 && exitDir === FIND_EXIT_BOTTOM ? 50 : e.y;
+    const dHere = range(creep.pos.x, creep.pos.y, e.x, e.y);
+    const dThere = range(ex, ey, destX, destY);
+    const total = dHere + dThere;
+    if (total < bestTotal || (total === bestTotal && dThere < bestThere)) {
+      best = e;
+      bestTotal = total;
+      bestThere = dThere;
+    }
+  }
+  return best;
+}
+
 /** Move helper using only the creep + target node position (cross-room safe!). */
 function moveToward(
   creep: Creep,
@@ -109,9 +139,8 @@ function moveToward(
   if (creep.room.name !== target.room) {
     const exitDir = nextExitToward(creep.room.name, target.room);
     if (exitDir !== null) {
-      const exit = creep.pos.findClosestByRange(exitDir);
-      if (exit) {
-        creep.moveTo(exit, opts);
+      const exit = bestExitToward(creep, exitDir, target);
+      if (exit && creep.moveTo(exit, opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 }) !== ERR_NO_PATH) {
         return false;
       }
     }
