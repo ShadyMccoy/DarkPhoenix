@@ -40,9 +40,19 @@ mark are guards in `test/world/ops-stock.test.ts`; these do not yet:
 
 | Id | Room | Spent in 2,000 ticks | Seen |
 |---|---|---|---|
-| K01 | RCL4, 300k | 38% | The spawn is busy 68%; the crew it can keep alive is the limit |
-| K02 | RCL4, 100k, controller beside | 53% | 40 small upgraders (3-5 WORK) walk to the bank instead of a few big ones parked by it |
-| K03 | RCL5, 100k, hauled | 75% | Six builders are bought for the controller link the strip never lets stand |
+| K01 | RCL4, 300k | 38% | Not the spawn: it idles 32%. At t1200 the controller container is full with 3.6k rotting beside it while 9 of the 13 planned 12W upgraders stand; bridge and upgrader hires wait on each other's staffed rate |
+
+K01's bar sits above one spawn's reach. The planned crew (13 x 12W1C1M parked,
+7 x 13C13M bridge, 141 cp/t) is 364 parts, 1,092 spawn ticks a life. Hired
+back to back from tick 0 it drains about 0.5 x 141 x 1,092 + 141 x 908 + bodies
+(~26k) - source (~20k) = ~211k, 70% of the bank. A real target is ~70%; the 38%
+is the ratchet, not physics.
+
+K02 (now 85%) walked 1-CARRY upgraders because the bridge was only scored 4+
+tiles from the spawn, and a bridge 3 tiles long hauled in a loop: the controller
+container sat within 4 of the spawn, so it was the spawn's store too. K03 (now
+84%) bought builders for a controller link the strip deleted every tick; the
+upgrade strip now lets the bot's own sites stand.
 
 Next gym: late in the 3x3 the spawn stands idle 28% of the time with a stocked
 bank, waiting for one filler to refill the extensions.

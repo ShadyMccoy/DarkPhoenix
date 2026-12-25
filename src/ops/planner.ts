@@ -1322,7 +1322,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     // (When directCtrlEt > 0, upgraders MUST stay parked at ctrlNode!)
     let bridgeHaulLeg: ScoredLeg | null = null;
     let bridgeNet = -Infinity;
-    if (spawnResidualEt > 0.5 && (ctrlDist >= 4 || directCtrlEt > 0.5)) {
+    if (spawnResidualEt > 0.5) {
       const allowBridgeLink = spawnCanFeedCtrlLink && (Boolean(spawnNode.post) || !spawnLinkIncoming);
       // Carry no more than the spawn can staff at both ends of the bridge.
       const sample = scoreEnergyLeg(spawnNode, ctrlNode, Math.min(spawnResidualEt, SOURCE_RATE), spareSpawn, allowBridgeLink, 0);

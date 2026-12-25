@@ -48,7 +48,11 @@ const BUILD_ROOMS = [
   { name: "terminal, 300k", rcl: 6, exts: 40, stock: 300000, site: "terminal", at: 6 }
 ];
 
-/** A finished estate, so the plan has nothing of its own to build. */
+/**
+ * A finished estate, so the plan has little of its own to build. In the upgrade
+ * strip what the bot still builds (the RCL5 hauled room's controller wire) stands
+ * and is paid from the bank; the build strip keeps only its given site.
+ */
 function roomObjects(c, i) {
   const ctrl = { x: SPAWN.x, y: SPAWN.y - (c.ctrl || 15) };
   const wiredSource = c.links && c.rcl >= 6;
@@ -97,7 +101,7 @@ function runStrip(botFile, cases, ticks, watch) {
     terrain: BORDERED_TERRAIN,
     buildRoom: roomObjects,
     initMemory: (_, i) => ({ creeps: jobsOf(i) }),
-    keepSites: given,
+    keepSites: cases.some(c => c.site) ? given : undefined,
     onTick: (sim, t, state, indexOf) => {
       for (const o of Object.values(sim.roomObjects)) {
         if (!o || o.type !== "creep" || o.spawning) continue;
