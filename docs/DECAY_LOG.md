@@ -55,7 +55,7 @@ structure-limit work, 1,579k with D1, 1,588k with their backlog fixes.
 | D4 | haulers die of old age carrying | not merged: -1% productive, tombstone energy falls but buys nothing |
 | D3 | spawn-side pile | `gym/d3` not merged: productive -0.7%, decay +3% |
 | D5 | stall: mining goes on, productive flat | queued, needs a saved world |
-| G1 | 3x3 leaves a quarter of source regen unmined | `gym/g1` marginal (+0.4%), not merged, owner to call |
+| G1 | 3x3 leaves a quarter of source regen unmined | **merged** `b733283` (owner): +0.4% productive, decay -2% |
 | G2 | spawn throughput rows 8–10 fail on master | to triage |
 | G3 | `drop:upgrade @ home:ctrl` 128k in grid-a: the label is "creep adjacent at birth", so it may be D1's pile | to triage |
 
