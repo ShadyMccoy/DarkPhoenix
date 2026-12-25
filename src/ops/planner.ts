@@ -466,11 +466,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const bankedEt = bankFlow(graph);
   const fBody = fillerBody(budget, graph.rooms[graph.roomName].energyCapacityAvailable);
   // From a stocked bank one filler restarts the room, sooner than any miner can.
-  const bankRestarts =
-    fBody !== null &&
-    bankedEt > 0 &&
-    (Boolean(spawnNode.post) || !spawnNode.link) &&
-    (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS;
+  const bankRestarts = fBody !== null && bankedEt > 0 && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS;
 
   // Survival heartbeat: if nobody is alive to bring energy, emit one affordable
   // recovery work op right now so the spawn can never lock itself out.
@@ -785,13 +781,34 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     return best;
   };
 
-  // Pre-estimate marginal upgrader spawn parts per net CP/t so large worlds
-  // (e.g. 36 sources on 1 spawn) stop admitting sources BEFORE starving upgraders!
+  const ctrlSteps = walkTo(graph, ctrlNode.id);
   const estUpBody = upgraderBody(budget);
+  const estUpSpawn = estUpBody ? scoreSpawn(estUpBody, ctrlSteps) : null;
+  const estUpScore = estUpBody && estUpSpawn ? scoreUpgrade(estUpBody, 0, estUpSpawn.arrivalTtl ?? 0, 100) : null;
   const upSpawnPerEt =
-    estUpBody && estUpBody.work > 0 ? (estUpBody.work + estUpBody.carry + estUpBody.move) / (estUpBody.work * 1475) : 0;
-  // Banked energy is already mined and home, so it takes spawn time ahead of any new source.
-  let reservedUpSpawn = Math.min(bankedEt * upSpawnPerEt, spawnCapPartsEt / 2);
+    estUpScore && estUpScore.ok && estUpScore.cpEt > 0 ? estUpScore.consumes.spawnPartsEt / estUpScore.cpEt : 0;
+  const estBridge =
+    edgeDist(graph, spawnNode.id, ctrlNode.id) >= 4
+      ? scoreEnergyLeg(spawnNode, ctrlNode, SOURCE_RATE, Infinity, spawnCanFeedCtrlLink, 0)
+      : null;
+  const bridgeSpawnPerEt = estBridge && estBridge.outputEt > 0 ? estBridge.spawnPartsEt / estBridge.outputEt : 0;
+  const extCap = graph.rooms[graph.roomName].rcl >= 8 ? 200 : graph.rooms[graph.roomName].rcl >= 7 ? 100 : 50;
+  const fCount = fBody
+    ? fillerCount(
+        fBody,
+        graph.rooms[graph.roomName].energyCapacityAvailable,
+        spawnNode.spawns?.length ?? 1,
+        extCap,
+        FILLER_TRIP
+      )
+    : 0;
+  const fSpawn = fBody ? scoreSpawn(fBody, 1) : null;
+  const estFillSpawn =
+    fBody && fSpawn && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS
+      ? scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, 1).consumes.spawnPartsEt * fCount
+      : 0;
+  const bankedForUp = Math.min(bankedEt, graph.rooms[graph.roomName].rcl === 8 ? 15 : Infinity);
+  let reservedUpSpawn = Math.min(bankedForUp * upSpawnPerEt, spawnCapPartsEt / 2) + estFillSpawn;
 
   // Decide once per unowned controller node whether reserving doubles its sources profitably.
   const reserveDecision = new Map<
@@ -818,7 +835,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   }
 
-  const replacing = dueBill(graph) > graph.rooms[graph.roomName].energyAvailable;
+  const dueShortfallEt =
+    Math.max(0, dueBill(graph) - graph.rooms[graph.roomName].energyAvailable - (spawnNode.bufferedEnergy ?? 0)) /
+    REPLACE_HORIZON;
   let totalMinedEt = 0;
   let spawnDeliveredEt = 0;
   let directCtrlEt = 0;
@@ -843,12 +862,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     // Prioritize spawn-feeding until spawn has enough inflow for ALL body costs,
     // active construction, and wave headroom (never starve spawn/build!).
     const viaSpawn = evalSourceChain(src, spawnNode, walkSteps, maxSpawnLeft, true, sourceRate);
-    const spawnReserveTarget = totalBodyEnergyEt + (graph.openSites.length > 0 ? 14 : 6);
+    const spawnReserveTarget = totalBodyEnergyEt + (graph.openSites.length > 0 ? 14 : 6) + dueShortfallEt;
     const hasLinkToCtrl = Boolean(src.link && ctrlNode.link && !spawnNode.link && budget >= 600);
-    const allowDirectCtrl = (sIdx > 0 && spawnDeliveredEt > spawnReserveTarget && !replacing) ||
+    const allowDirectCtrl =
+      (sIdx > 0 && spawnDeliveredEt > spawnReserveTarget) ||
       (hasLinkToCtrl &&
         (spawnDeliveredEt + bankedEt > totalBodyEnergyEt || orderedSources.slice(sIdx + 1).some(s => !s.link)));
-    const viaCore = Boolean(src.link && spawnNode.post) && spawnCanFeedCtrlLink;
+    const viaCore = Boolean(src.link) && spawnCanFeedCtrlLink;
     const viaCtrl =
       allowDirectCtrl && !viaCore ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
 
@@ -872,9 +892,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     if (chosen && specializedWins) {
       const { chain, dest } = chosen;
-      // Reserve marginal upgrader spawn share before admitting another source!
       const netForUp = Math.max(0, chain.leg.outputEt - chain.totalBodyCost);
-      const extraUpSpawn = netForUp * upSpawnPerEt;
+      const needsBridge = dest.id === spawnNode.id && spawnDeliveredEt > totalBodyEnergyEt;
+      const extraUpSpawn = netForUp * (upSpawnPerEt + (needsBridge ? bridgeSpawnPerEt : 0));
       if (sIdx > 0 && spawnUsed + reservedUpSpawn + resExtraSpawn + chain.totalSpawn + extraUpSpawn > spawnCapPartsEt) {
         continue;
       }
@@ -1142,17 +1162,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- Extension filler: worth hiring once the first five extensions stand and energy reaches the bank ---
   const feedsBank = bankedEt > 0 || ops.some(o => toNodeOf(o) === spawnNode.id);
-  const keeperFills = !spawnNode.post && (spawnLinkIncoming || spawnCanFeedCtrlLink);
-  if (fBody && !keeperFills && (hasLiveInflow || mined || bankRestarts) && feedsBank && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS) {
-    const extCap = graph.rooms[graph.roomName].rcl >= 8 ? 200 : graph.rooms[graph.roomName].rcl >= 7 ? 100 : 50;
-    const fCount = fillerCount(
-      fBody,
-      graph.rooms[graph.roomName].energyCapacityAvailable,
-      spawnNode.spawns?.length ?? 1,
-      extCap,
-      FILLER_TRIP
-    );
-    const fSpawn = scoreSpawn(fBody, 1);
+  if (
+    fBody &&
+    fSpawn &&
+    (hasLiveInflow || mined || bankRestarts) &&
+    feedsBank &&
+    (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS
+  ) {
     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
     ops.push(
       ...makeCrewedOp(
@@ -1318,7 +1334,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
-  const ctrlSteps = walkTo(graph, ctrlNode.id);
   const uBody: BodyShape | null = upgraderBody(budget);
   const rclUpgradeCap = graph.rooms[graph.roomName].rcl === 8 ? 15 : Infinity;
   let expectedCpEt = 0;
@@ -1351,7 +1366,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     let bridgeHaulLeg: ScoredLeg | null = null;
     let bridgeNet = -Infinity;
     if (spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
-      const allowBridgeLink = spawnCanFeedCtrlLink && (Boolean(spawnNode.post) || !spawnLinkIncoming);
+      const allowBridgeLink = spawnCanFeedCtrlLink;
       // Carry no more than the spawn can staff at both ends of the bridge.
       for (const sample of scoreEnergyLegs(
         spawnNode,
@@ -1814,6 +1829,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     if (mustHave.length > 0) {
       rule = "one-of-each-sink";
       pickList = mustHave.sort((a, b) => kindRank(a.op) - kindRank(b.op));
+    } else if (filler) {
+      rule = "filler";
+      pickList = [filler];
     } else {
       // 3. Match upgraders to energy already arriving DIRECTLY at ctrlNode,
       //    and keep active build ops staffed fast (never trickled!) ahead of extra sinks.
@@ -1840,6 +1858,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
             const tier = (op: Op): number => {
               const ci = chainIdxOf(op);
               if (ci < 999) return ci;
+              if (op.kind === "fill") return 1;
               if (op.kind === "reserve") return 50;
               if (isCtrlHaul(op)) return 1000;
               if (op.kind === "upgrade") return 1100;
@@ -1884,7 +1903,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const held = Math.max(0, Math.min(reserve, graph.rooms[graph.roomName].energyCapacityAvailable - cost));
     if (cost <= graph.rooms[graph.roomName].energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
       return spawnPick(op, true, rule, pickList, reserve);
-    if (op.kind === "mine" || (isHaulLike(op) && !isCtrlHaul(op)) || op.heartbeat) {
+    if (producing(op) || op.heartbeat) {
       if (cost <= graph.rooms[graph.roomName].energyCapacityAvailable) return spawnPick(op, false, rule, pickList, reserve);
     }
   }
