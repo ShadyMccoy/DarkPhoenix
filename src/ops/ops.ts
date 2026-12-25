@@ -1269,6 +1269,8 @@ interface FillerPeer {
   x: number;
   y: number;
   energy: number;
+  slot?: number;
+  toSpawn?: boolean;
 }
 
 /** Head for the next refill: the spawn, then sac by sac from the mouth out, then strays. */
@@ -1283,8 +1285,25 @@ function walkToRefill(
 ): void {
   const spawn = needy.find(r => r.structureType === STRUCTURE_SPAWN);
   if (spawn) {
-    const myD = range(creep.pos.x, creep.pos.y, spawn.pos.x, spawn.pos.y);
-    const peerCloser = peers.some(p => p.energy > 0 && range(p.x, p.y, spawn.pos.x, spawn.pos.y) < myD);
+    const spawnDist = (x: number, y: number, toSpawn: boolean): number => {
+      if (!toSpawn) {
+        for (const s of sacs) {
+          const idx = s.path.findIndex(t => t.x === x && t.y === y);
+          if (idx > 0) return idx + range(s.path[0].x, s.path[0].y, spawn.pos.x, spawn.pos.y);
+        }
+      }
+      return range(x, y, spawn.pos.x, spawn.pos.y);
+    };
+    const myCommitted = Boolean(creep.memory.toSpawn);
+    const myD = spawnDist(creep.pos.x, creep.pos.y, myCommitted);
+    const peerCloser = peers.some(p => {
+      if (p.energy <= 0) return false;
+      const peerCommitted = Boolean(p.toSpawn);
+      const pd = spawnDist(p.x, p.y, peerCommitted);
+      if (pd !== myD) return pd < myD;
+      if (peerCommitted !== myCommitted) return peerCommitted;
+      return (p.slot ?? Infinity) < slot;
+    });
     if (!peerCloser) {
       // Out on a spine, come back down it first. Once the leg to the spawn has
       // started it is kept, or a route over another sac's path would flip it back.
@@ -1401,6 +1420,7 @@ export function runFilling(
 
   // Loading; an idle filler also tops up here.
   if (!creep.memory.d || (needy.length === 0 && free > 0 && (pile || store))) {
+    creep.memory.toSpawn = false;
     if (!atBank) goHome();
     else if (pile && range(creep.pos.x, creep.pos.y, pile.pos.x, pile.pos.y) <= 1) creep.pickup(pile);
     else if (store && range(creep.pos.x, creep.pos.y, store.pos.x, store.pos.y) <= 1) creep.withdraw(store, RESOURCE_ENERGY);
@@ -1419,6 +1439,7 @@ export function runFilling(
   // Transfer and move share a tick: step on as soon as nothing else is in reach.
   if (left === 0) goHome();
   else if (rest.length === 0) {
+    creep.memory.toSpawn = false;
     // Wait at the first mouth, ready to go out.
     const home = sacs.length > 0 ? sacs[slot % sacs.length] : undefined;
     if (home && !adjacent) followPath(creep, home, home.mouth, blocked, hub.room);
