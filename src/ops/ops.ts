@@ -99,20 +99,25 @@ function roadMoveOpts(creep: Creep, reusePath: number): MoveToOpts {
 }
 
 /** Move helper using only the creep + target node position (cross-room safe!). */
-function moveToward(creep: Creep, target: { x: number; y: number; room: string }, stopRange: number): boolean {
+function moveToward(
+  creep: Creep,
+  target: { x: number; y: number; room: string },
+  stopRange: number,
+  opts: MoveToOpts = { reusePath: 10 }
+): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
   if (creep.room.name !== target.room) {
     const exitDir = nextExitToward(creep.room.name, target.room);
     if (exitDir !== null) {
       const exit = creep.pos.findClosestByRange(exitDir);
       if (exit) {
-        creep.moveTo(exit, roadMoveOpts(creep, 10));
+        creep.moveTo(exit, opts);
         return false;
       }
     }
   }
   const pos = new RoomPosition(target.x, target.y, target.room);
-  creep.moveTo(pos, roadMoveOpts(creep, 10));
+  creep.moveTo(pos, opts);
   return false;
 }
 
@@ -672,7 +677,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   const bank = toNode.bank;
   if (bank && bank.room === creep.room.name) {
     if (range(creep.pos.x, creep.pos.y, bank.x, bank.y) > 0) {
-      moveToward(creep, bank, 0);
+      moveToward(creep, bank, 0, roadMoveOpts(creep, 10));
     } else if (creep.drop(RESOURCE_ENERGY) === OK) {
       output = carried;
     }
@@ -681,7 +686,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
 
   // No empty refill, store or bank: drop right beside toNode.
   if (nodeRange(creep, toNode) > 2) {
-    moveToward(creep, toNode, 2);
+    moveToward(creep, toNode, 2, roadMoveOpts(creep, 10));
   } else {
     const rc = creep.drop(RESOURCE_ENERGY);
     if (rc === OK) output = carried;
