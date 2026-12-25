@@ -1,11 +1,12 @@
 import { assert } from "chai";
 import { OpOf, Yields } from "../../src/ops/contract";
-import { Report, amount, flowOf } from "../../src/ops/flow";
-import { OP_TYPES, makeCrewedOp } from "../../src/ops/kinds";
+import { Report, amount, flow, flowOf } from "../../src/ops/flow";
+import { OP_TYPES, makeCrewedOp, scoreAt } from "../../src/ops/kinds";
+import { opsBodyCost } from "../../src/ops/ops";
 import { Survey, bestSite, paybackTicks, propose } from "../../src/ops/sites";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { CONTROLLER_STRUCTURES } = require("@screeps/common/lib/constants");
-import { bookPlan, bookRun, openLedger, reconcile } from "../../src/ops/ledger";
+import { bookPlan, bookRun, bookSpawn, openLedger, reconcile } from "../../src/ops/ledger";
 import { HARVEST_POWER } from "../../src/primitives";
 
 
@@ -50,6 +51,15 @@ describe("ops contract", () => {
     assert.isAbove(born.plannedEnergy, 0);
   });
 
+  it("a spawn op books the energy of the body it bought", () => {
+    const [hire, op] = miners();
+    const ledger = openLedger(0, 3, 0);
+    bookPlan(ledger, [hire, op], 0, new Map());
+    bookSpawn(ledger, hire);
+    const [born] = reconcile(ledger);
+    assert.equal(born.spentEnergy, opsBodyCost(op.body));
+  });
+
   it("a replan or a dropped op never rewrites what was promised", () => {
     const ledger = openLedger(0, 3, 0);
     const op = mine();
@@ -80,6 +90,66 @@ describe("ops goods", () => {
     assert.equal(v.at, "hub");
     assert.equal(v.actual, 0);
     assert.deepInclude(v.also, { good: "energy", at: "src", planned: 0, actual: 50 });
+  });
+
+  /** A spawn hub fed by one hauler, drawn on by the spawn, a builder ranked above the bridge, and the bridge. */
+  function bridgeAtHub(inflowEach: number, stock: [number, number]) {
+    const hauler = { work: 0, carry: 3, move: 3 };
+    const [, inflow] = makeCrewedOp(
+      "haul",
+      "W0N0",
+      { spawnNodeId: "hub", supply: flowOf(mine().score, "energy"), toNodeId: "hub", body: hauler, count: 1, walk: 5, dist: 10 },
+      { priority: 400, replaceLead: 0 }
+    );
+    const [, bridge] = makeCrewedOp(
+      "haul",
+      "W0N0",
+      { spawnNodeId: "hub", supply: flow("energy", "hub", 20), toNodeId: "ctrl", body: hauler, count: 1, walk: 5, dist: 12 },
+      { priority: 200, replaceLead: 0 }
+    );
+    const site = propose("W0N0", { structureType: "extension" as BuildableStructureConstant, x: 1, y: 1, forNodeId: "hub", gainEt: 1, why: "" });
+    const [, build] = makeCrewedOp(
+      "build",
+      "W0N0",
+      { spawnNodeId: "hub", supply: flow("energy", "hub", 20), site, body: { work: 1, carry: 1, move: 2 }, count: 1, walk: 5, dist: 5 },
+      { priority: 220, replaceLead: 0 }
+    );
+    const [hire] = makeCrewedOp(
+      "haul",
+      "W0N0",
+      { spawnNodeId: "hub", supply: flow("energy", "hub", 20), toNodeId: "far", body: hauler, count: 1, walk: 5, dist: 12 },
+      { priority: 300, replaceLead: 0 }
+    );
+    const ops = [inflow, bridge, build, hire];
+    const ledger = openLedger(0, 3, 0);
+    const onStation = new Map(ops.map(op => [op.id, [op.body]]));
+    for (let t = 0; t < 100; t++) {
+      bookPlan(ledger, ops, 0, onStation, { hub: stock[0] + ((stock[1] - stock[0]) * t) / 99 });
+      bookRun(ledger, inflow, { gave: [amount("energy", "hub", inflowEach)], cpu: 0 });
+      bookRun(ledger, build, { gave: [amount("progress", site.id, 2)], cpu: 0 });
+      bookRun(ledger, bridge, { gave: [amount("energy", "ctrl", 4)], cpu: 0 });
+    }
+    bookSpawn(ledger, hire);
+    return {
+      v: reconcile(ledger).find(r => r.id === bridge.id)!,
+      atCrew: scoreAt(bridge, [bridge.body]).gives[0].rate,
+      spentEach: opsBodyCost(hauler) / 100
+    };
+  }
+
+  it("an op drawing at a place is promised only what reached it there, after the spawn and the ops ranked ahead took theirs", () => {
+    const { v, atCrew, spentEach } = bridgeAtHub(10, [0, 0]);
+    const left = 10 - 2 - spentEach;
+    assert.isAbove(atCrew, left, "the bridge's own crew could carry more than reached");
+    assert.closeTo(v.planned, left, 1e-9);
+    assert.closeTo(v.ratio, 4 / left, 1e-9);
+  });
+
+  it("a stock drawn down at the place is supply too, and a stock filled there is not", () => {
+    const drawn = bridgeAtHub(5, [300, 0]);
+    assert.closeTo(drawn.v.planned, 5 - 2 - drawn.spentEach + 3, 1e-9);
+    const filled = bridgeAtHub(10, [0, 200]);
+    assert.closeTo(filled.v.planned, 10 - 2 - filled.spentEach - 2, 1e-9);
   });
 
   it("a kind cannot report a good it does not yield", () => {

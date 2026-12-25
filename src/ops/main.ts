@@ -141,7 +141,10 @@ export const loop = (): void => {
         const body = { work: c.getActiveBodyparts(WORK), carry: c.getActiveBodyparts(CARRY), move: c.getActiveBodyparts(MOVE), claim: c.getActiveBodyparts(CLAIM) };
         onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
       }
-      bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation);
+      const stock: Record<string, number> = {};
+      for (const node of Object.values(graph.nodes)) stock[node.id] = node.bufferedEnergy;
+      if (graph.spawnNode) stock[graph.spawnNode.id] += graph.rooms[graph.roomName].energyAvailable;
+      bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation, stock);
       for (const op of plan.ops) {
         const res = op.kind === "spawn" ? runOp(op, { ...ctx, onStation }) : null;
         if (res) bookRun(ledger, op, res);
