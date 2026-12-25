@@ -34,10 +34,12 @@ Keep the structure light. Roles describe **phases of work**, not rigid silos —
 - Useful when the Coordinator wants a long sim (`audit:3x3`, multi-draw `decay-board.js`) or a tick-by-tick `drill-3x3.js` trace run asynchronously without stalling coordination.
 - Never edits `src/`. Reports concrete symptoms, ledger gaps, and snapshot ticks back to the board.
 
-### Optional Mad Scientist (`workspace: inherit`, no-fix explorer)
+### Optional Mad Scientist (`workspace: inherit`, no-fix explorer — burst, not always-on)
 - Has **zero pressure to merge code** — exists to break realism bias and discover surprising cliffs.
 - Treats FastSim as a **wind tunnel**, not a Screeps map: builds absurd or extreme stress rooms (20 sources on the rim, 500k bank, 3 spawns vs. 1 extension, 1-tile choke corridors, oracle rooms with magic auto-refilling extensions or immortal creeps, or snapshot surgery mutating one object in `3x3-t*.json`).
 - Measures the bot against **physics ceilings** (e.g., 500 parts / 1,500 ticks per spawn, 10 e/t per source, 15 CP/t at RCL8), maps a temporary matrix to find the sharpest inflection point, and hands the cliff + evidence back to the Coordinator for the next wave.
+- **When to spawn (1-wave burst):** Spawn only when **(a) Lead queue is thin** (`< 3` verified, ready-to-fix seams in `test/backlog/README.md` / active board), **(b) Progress plateaus** (recent waves stall or hit repeated 2-strike parks), **(c) A new regime opens** (new RCL rung, multi-spawn, or telescope horizon not yet probed), or **(d) Capex pre-mortem** (10-minute physics payback check before assigning an author worker to a high-cost or previously parked bet).
+- **When to stay off / kill:** Keep off while `>= 3` verified seams are already queued against shared merge surfaces (`planner.ts`, `ops.ts`). After a burst records **2–3 physics-bounded leads** (ceiling gap + cliff repro + suspect seam) and any **"do-not-chase" negative payback proofs** into `test/backlog/README.md`, `kill` the slot and put worker capacity back on Mechanics.
 
 ### Investigator / Gym Builder (`workspace: share`)
 - Checks `docs/EXPERIMENTS.md` first so it doesn't repeat a falsified approach, then takes a snapshot, cliff, or symptom from the Coordinator and **isolates the root cause** into the cheapest repro that faithfully captures the dynamic:
@@ -67,10 +69,36 @@ Keep the structure light. Roles describe **phases of work**, not rigid silos —
 3. **2-Strike Stop Rule.** If two grounded hypotheses fail to solve an issue (or keep regressing the macro gate), stop, save `git diff > docs/attempts/<name>.patch` with what was measured, and move on to the next high-leverage gap.
 4. **Orthogonal parallelism.** Parallelize across independent surfaces (`src/ops/stock.ts`, `src/ops/sites.ts`, `src/ops/ledger.ts`, `src/ops/traffic.ts`, `src/primitives.ts`, `src/sizing.ts`) rather than stacking workers on the same file.
 5. **Live Rule.** Never run `npm run push-*` unless the owner explicitly asks for a live deploy.
+6. **Per-worker git worktrees on shared VMs.** When `workspace: "share"` shares the repository checkout, isolate each author worker in `/home/antigravity/worktrees/<worker>` (`git worktree add -b <branch> /home/antigravity/worktrees/<worker> master && ln -s <repo>/node_modules /home/antigravity/worktrees/<worker>/node_modules`) so `master` stays clean and parallel builds never collide.
+7. **Full 43-file `test/world` sweep in 3 shards.** Run `test/world/*.test.ts` in 3 Mocha shards (~14–15 files each) before merging so cross-system guards (`ops-stock`, `ops-relay-link`, `ops-traffic-alcove`, `ops-filler`) all run without single-process timeouts.
+8. **Preserve recorded commit SHAs (`--no-ff`, never rebase).** Once a commit hash is recorded in `docs/CHAMPIONS.md` / `docs/champions.jsonl`, always integrate upstream updates with `git merge --no-ff origin/master` rather than `git pull --rebase`. Bootstrap fresh npm 12 VMs with `npm_config_allow_git=all npm ci --ignore-scripts --no-audit --no-fund`.
 
 ---
 
-## 3. Troubleshooting & creative experiment toolkit
+## 3. High-RCL Telescope: Rung-Warp + 5,000-Tick Steady-State Projection
+
+Raw 20,000-tick runs stop scaling as a telescope once the early game is fast: `0 -> RCL5` requires `585,200` CP (reached by `t=17,000` in `audit:3x3`), while `RCL5 -> RCL8` requires **`15,795,000` CP** (`1.215M` at RCL5 + `3.645M` at RCL6 + `10.935M` at RCL7 — 27× early game), over 90% of which is repetitive steady-state grinding.
+
+Instead of simulating millions of middle ticks, grade RCL 5–8 with a **Rung-Warp + Steady-State Projection** runner (`scripts/audit-rungs.js`, tracked as `W6-5` in `test/backlog/README.md`) starting from a saved RCL5 snapshot (`test/fixtures/3x3-t20000.json`):
+
+1. **Two windows per rung (`L = 5, 6, 7, 8`):**
+   - **Transition window (`2,500–3,000` ticks after crossing into RCL `L`):** let the bot organically place and build RCL `L`'s structures (`sites.ts` extensions, terminal, 2nd/3rd spawn, links/relays) and turn over creep body sizes. Record actual transition CP, build, and ticks `T_trans_L`.
+   - **Steady-state window (`5,000` ticks — never `1,500`):** most ops have `< 1,500` useful on-station TTL once spawn time and walk time are pre-spawned (`~1,280–1,460t`), and `CLAIM` reservers cycle every `~500–550t` (`600t` lifetime). Those mismatched lifetimes beat against each other in multi-thousand-tick spawn/haul replacement waves (alongside slow container/road decay drift). A `5,000`-tick window averages across ~3.5–4 work/haul generations and ~9–10 reserver cycles while staying well below the `1.215M` / `3.645M` / `10.935M` level-up bars.
+2. **Anti-mirage sustainable rate & RCL8 rule:**
+   Measure `harvest_ss`, `cp_ss`, `rot_ss`, `spawn_ss`, `repaired_ss`, and `bufDelta_ss` across the `5,000`-tick steady-state window.
+   - **RCL 5–7:** `cp_sust = cp_ss + min(0, bufDelta_ss)`. Draining pre-existing `Storage` cannot inflate long-horizon projected `CP/t`, and `bufDelta_ss > 0` gets `0` credit because unburned storage is unfinished work.
+   - **RCL 8 (`15 cp/t` upgrade cap):** `min(15, cp_ss) + max(0, bufDelta_ss)` (sustained `15 cp/t` cap plus net banked surplus `e/t`).
+3. **Projection, organic warp & saved checkpoints:**
+   - Project `T_proj_L = T_trans_L + 5000 + max(0, remCP_L) / cp_sust_L`.
+   - Warp `controller.progress = CONTROLLER_LEVELS[L] - 100` so the next ticks cross organically into RCL `L+1` with the real built 3×3 estate intact.
+   - Save `test/fixtures/3x3-rcl{5,6,7,8}.json` checkpoints so workers can drill any single RCL transition directly without replaying earlier rungs.
+   - Track **Effective RCL5→8 CP/t** (`15,795,000 / T_proj_5_to_8`) and **Projected Ticks `0 -> RCL8`** as a separate benchmark track in `scripts/profit-graph.js` / `docs/CHAMPIONS.md` alongside `3x3-20k` and `decay-11w-12k`.
+4. **Phased gate for new buildings, ops & multi-room expansion:**
+   Add a new building strategy or op kind only when existing ops hold `>90%` ledger parity **and** the colony hits a hard Screeps physics ceiling (`1`-spawn `0.333 parts/t` cap, `15 cp/t` RCL8 cap, `GCL > ownedRooms`, or live NPC invaders). Run **Phase 1 (~2 swarm sessions: single-colony RCL1→8 incl. `Spawn2`/`Spawn3` in `sites.ts`)** before **Phase 2 (2–5 swarm sessions: GCL2+ `claim`, spawnless `Spawn1` `bootstrap` + remote de-confliction, `terminal` transfers, and a GCL-enabled `4x4`/`5x5` empire telescope)** — see `test/backlog/README.md` (`W6-7` & Phased Roadmap).
+
+---
+
+## 4. Troubleshooting & creative experiment toolkit
 
 When a result is confusing, a gym won't budge, or a macro check regresses, reach for these concrete moves instead of guessing and re-running 20k-tick sims:
 
@@ -101,7 +129,7 @@ When a result is confusing, a gym won't budge, or a macro check regresses, reach
 
 ---
 
-## 4. Compact board handoffs
+## 5. Compact board handoffs
 
 Keep board posts short, concrete, and evidence-backed:
 
@@ -116,7 +144,7 @@ Keep board posts short, concrete, and evidence-backed:
 
 ---
 
-## 5. Flexible `/swarm` kickoff prompt
+## 6. Flexible `/swarm` kickoff prompt
 
 Paste this to launch a continuous improvement swarm (adjust focus areas as needed):
 
@@ -126,8 +154,9 @@ Paste this to launch a continuous improvement swarm (adjust focus areas as neede
 > - Use long-running sims (`npm run audit:3x3`, `npm run record`, `scripts/decay-board.js`) as your **telescope** (to spot leaks, inefficiencies, ledger variances, slumps, or stalls) and as your **merge check** — never as an inner-loop trial-and-error tool for workers. Share the wave's `records/3x3-<hash>.jsonl` on the board and mine it with `npm run log:triage` / `npm run log:diff` before re-running sims.
 > - **Keep the champion profit chart & table up to date:** whenever you run a long-running sim on a champion commit (sparse is fine — only on commits where you actually run the sim), record it via `node scripts/profit-graph.js record records/3x3-<hash>.jsonl "<short note>"` so `docs/CHAMPIONS.md` (Mermaid chart + table) and `docs/champions.jsonl` always show the full `CP + B` thrust across commit history at a glance. Log every merged or parked attempt in `docs/EXPERIMENTS.md`.
 > - When you spot a real issue in a long run, capture a **snapshot** (`scripts/snapshot-3x3.js`) or exact window/ledger evidence and hand it to a worker (`workspace: "share"`) to pit competing hypotheses against a discriminating, fast repro (Tier 0 pure test, wind-tunnel/1×10 strip via `test/sim/gymStrip.js`, small multi-room cluster for spawn saturation, or a short window from the snapshot).
-> - Optionally keep 1 **Mad Scientist** slot (no-fix explorer) running wild wind-tunnel or counterfactual matrices (e.g., 1–20 edge sources, oracle ceilings, snapshot surgery) to uncover surprising cliffs for future waves.
+> - **Burst-mode Mad Scientist (no-fix explorer):** Do not run continuously while `>= 3` verified seams are queued. Spawn 1 Mad Scientist for a single-wave burst when verified leads in `test/backlog/README.md` drop `< 3`, progress plateaus, a new RCL/benchmark regime opens, or a risky capex idea needs a physics payback check; persist its leads and "do-not-chase" negative proofs to `test/backlog/README.md`, then `kill` the slot.
+> - **Guardrails (§2):** Isolate author workers in git worktrees (`/home/antigravity/worktrees/<worker>` with symlinked `node_modules`), run `test/world/*.test.ts` in 3 Mocha shards alongside `typecheck` / `eslint` / `test:fast`, always integrate upstream with `git merge --no-ff origin/master` (never rebase recorded SHAs in `docs/CHAMPIONS.md` / `docs/champions.jsonl`), and bootstrap fresh npm 12 VMs with `npm_config_allow_git=all npm ci --ignore-scripts --no-audit --no-fund`.
 > - Keep parallel workers on orthogonal surfaces, compound clean 1% gym wins alongside big breakthroughs, enforce the 2-strike park-with-evidence rule (`docs/attempts/`), promote solved gyms to permanent guards (`test/unit/` or `test/world/`), merge one branch at a time, and never run `push-*`.
 > - Keep 4–6 workers live per wave (use fast models like Gemini Helium for Scouts, Gym Builders, and straightforward fixes; heavier reasoning models for the Mad Scientist and subtle planner/ledger work) and `kill` finished workers only after their work is merged or parked.
 >
-> Start Wave 1 by surveying `test/backlog/README.md` (e.g. `K01–K03`, the idle-spawn filler gym, `D2` home-only container pricing) and/or running one fresh `audit:3x3` telescope pass (directly or via a background Scout) to record the current champion baseline in `docs/CHAMPIONS.md` and identify the highest-leverage gaps to isolate and fix first.
+> Start by checking `docs/CHAMPIONS.md` (running a fresh `audit:3x3` baseline pass only if `HEAD` has unrecorded `src/` changes) and launching orthogonal workers on the top open leads in `test/backlog/README.md`, applying the Mad Scientist burst rule above based on current backlog depth.

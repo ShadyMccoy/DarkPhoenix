@@ -30,6 +30,7 @@ import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
 import type { OpOf } from "./contract";
 import { OpScore, OpsBodyShape, WorldNode } from "./types";
+import { roomXY } from "./paths";
 
 const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
@@ -90,21 +91,62 @@ function nextExitToward(fromRoom: string, toRoom: string): ExitConstant | null {
   return exit;
 }
 
+function roadMoveOpts(creep: Creep, reusePath: number): MoveToOpts {
+  const used = Math.ceil((creep.store[RESOURCE_ENERGY] ?? 0) / 50);
+  if (creep.getActiveBodyparts(WORK) + used > creep.getActiveBodyparts(MOVE)) {
+    return { reusePath, plainCost: 5, swampCost: 25 };
+  }
+  return { reusePath };
+}
+
+function bestExitToward(
+  creep: Creep,
+  exitDir: ExitConstant,
+  target: { x: number; y: number; room: string }
+): RoomPosition | null {
+  const exits = creep.room.find(exitDir);
+  if (exits.length === 0) return null;
+  const from = roomXY(creep.room.name);
+  const to = roomXY(target.room);
+  const destX = (to.rx - from.rx) * 50 + target.x;
+  const destY = (to.ry - from.ry) * 50 + target.y;
+  let best = exits[0];
+  let bestTotal = Infinity;
+  let bestThere = Infinity;
+  for (const e of exits) {
+    const ex = e.x === 0 && exitDir === FIND_EXIT_LEFT ? -1 : e.x === 49 && exitDir === FIND_EXIT_RIGHT ? 50 : e.x;
+    const ey = e.y === 0 && exitDir === FIND_EXIT_TOP ? -1 : e.y === 49 && exitDir === FIND_EXIT_BOTTOM ? 50 : e.y;
+    const dHere = range(creep.pos.x, creep.pos.y, e.x, e.y);
+    const dThere = range(ex, ey, destX, destY);
+    const total = dHere + dThere;
+    if (total < bestTotal || (total === bestTotal && dThere < bestThere)) {
+      best = e;
+      bestTotal = total;
+      bestThere = dThere;
+    }
+  }
+  return best;
+}
+
 /** Move helper using only the creep + target node position (cross-room safe!). */
-function moveToward(creep: Creep, target: { x: number; y: number; room: string }, stopRange: number): boolean {
+function moveToward(
+  creep: Creep,
+  target: { x: number; y: number; room: string },
+  stopRange: number,
+  opts: MoveToOpts = { reusePath: 10 }
+): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
   if (creep.room.name !== target.room) {
     const exitDir = nextExitToward(creep.room.name, target.room);
     if (exitDir !== null) {
-      const exit = creep.pos.findClosestByRange(exitDir);
-      if (exit) {
-        creep.moveTo(exit, { reusePath: 10 });
+      const exit = bestExitToward(creep, exitDir, target);
+      if (exit && creep.moveTo(exit, opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 }) !== ERR_NO_PATH) {
         return false;
       }
     }
   }
   const pos = new RoomPosition(target.x, target.y, target.room);
-  creep.moveTo(pos, { reusePath: 10 });
+  creep.moveTo(pos, opts);
   return false;
 }
 
@@ -125,23 +167,33 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
     }
     return true;
   }
-  // Prefer decaying ground piles BEFORE non-decaying containers/storage
-  // so overflowing containers never leave piles rotting at 1+ e/t!
-  // Drain an already-adjacent >= 20e pile right away unless a huge >= 100e pile exists.
   const piles = node.piles;
+  const stores = node.stores;
+  const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
   if (piles && piles.length > 0) {
-    let bigPile: Resource<RESOURCE_ENERGY> | null = null;
     let adjPile: Resource<RESOURCE_ENERGY> | null = null;
-    const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
     for (const p of piles) {
-      if (p.amount >= threshold && (!bigPile || p.amount > bigPile.amount)) bigPile = p;
       if (p.amount >= adjMin && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1) {
         if (!adjPile || p.amount > adjPile.amount) adjPile = p;
       }
     }
-    if (adjPile && (adjPile.amount >= Math.min(free, 50) || !bigPile || bigPile.amount < 100)) {
+    if (adjPile) {
       creep.pickup(adjPile);
       return true;
+    }
+  }
+  if (stores && stores.length > 0) {
+    for (const st of stores) {
+      if (st.store[RESOURCE_ENERGY] >= threshold && range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) <= 1) {
+        creep.withdraw(st, RESOURCE_ENERGY);
+        return true;
+      }
+    }
+  }
+  if (piles && piles.length > 0) {
+    let bigPile: Resource<RESOURCE_ENERGY> | null = null;
+    for (const p of piles) {
+      if (p.amount >= threshold && (!bigPile || p.amount > bigPile.amount)) bigPile = p;
     }
     if (bigPile) {
       if (range(creep.pos.x, creep.pos.y, bigPile.pos.x, bigPile.pos.y) > 1) {
@@ -152,7 +204,6 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
       return true;
     }
   }
-  const stores = node.stores;
   if (stores && stores.length > 0) {
     for (const st of stores) {
       if (st.store[RESOURCE_ENERGY] >= threshold) {
@@ -166,20 +217,6 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
     }
   }
   if (piles && piles.length > 0) {
-    // 1. If we are ALREADY adjacent to a decent pile (>= 20e, or >= 15e when leaving soon),
-    //    grab it immediately instead of walking around while tiny piles decay 1 e/t!
-    let adjBest: Resource<RESOURCE_ENERGY> | null = null;
-    const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
-    for (const p of piles) {
-      if (p.amount >= adjMin && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1) {
-        if (!adjBest || p.amount > adjBest.amount) adjBest = p;
-      }
-    }
-    if (adjBest) {
-      creep.pickup(adjBest);
-      return true;
-    }
-    // 2. Otherwise pick the largest pile overall (or move adjacent to wait for >= waitMin).
     let best: Resource<RESOURCE_ENERGY> | null = null;
     for (const p of piles) {
       if (p.amount > 0 && (!best || p.amount > best.amount)) best = p;
@@ -201,6 +238,23 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
     }
   }
   return false;
+}
+
+function storeRingFull(room: Room, st: StructureContainer | StructureStorage): boolean {
+  const terrain = Game.map.getRoomTerrain(room.name);
+  const blocks = (t: string): boolean => (OBSTACLE_OBJECT_TYPES as string[]).includes(t);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      if (dx === 0 && dy === 0) continue;
+      const x = st.pos.x + dx;
+      const y = st.pos.y + dy;
+      if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+      if (room.lookForAt(LOOK_STRUCTURES, x, y).some(s => blocks(s.structureType))) continue;
+      if (room.lookForAt(LOOK_CREEPS, x, y).length === 0) return false;
+    }
+  }
+  return true;
 }
 
 const storageOf = (node: WorldNode): StructureStorage | undefined =>
@@ -616,7 +670,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     }
     const reachable = creep.pos.findClosestByPath(refills);
     if (reachable) {
-      creep.moveTo(reachable, { reusePath: 4 });
+      creep.moveTo(reachable, roadMoveOpts(creep, 4));
       return done();
     }
     // All refills unreachable right now: fall through to stores/storage instead of deadlocking!
@@ -630,7 +684,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   if (depositLink) {
     const lk = depositLink;
     if (range(creep.pos.x, creep.pos.y, lk.pos.x, lk.pos.y) > 1) {
-      creep.moveTo(lk, { reusePath: 8 });
+      creep.moveTo(lk, roadMoveOpts(creep, 8));
     } else {
       const free = lk.store.getFreeCapacity(RESOURCE_ENERGY);
       if (free > 0 && creep.transfer(lk, RESOURCE_ENERGY) === OK) {
@@ -649,9 +703,15 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
       : toNode.stores;
   if (stores && stores.length > 0) {
     const st = stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
-    if (st) {
+    const ringFull =
+      st !== undefined &&
+      toNode.kind === "controller" &&
+      range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) > 1 &&
+      range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) <= 2 &&
+      storeRingFull(creep.room, st);
+    if (st && !ringFull) {
       if (range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) > 1) {
-        creep.moveTo(st, { reusePath: 8 });
+        creep.moveTo(st, roadMoveOpts(creep, 8));
       } else {
         const free = st.store.getFreeCapacity(RESOURCE_ENERGY);
         const rc = creep.transfer(st, RESOURCE_ENERGY);
@@ -664,7 +724,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   const bank = toNode.bank;
   if (bank && bank.room === creep.room.name) {
     if (range(creep.pos.x, creep.pos.y, bank.x, bank.y) > 0) {
-      moveToward(creep, bank, 0);
+      moveToward(creep, bank, 0, roadMoveOpts(creep, 10));
     } else if (creep.drop(RESOURCE_ENERGY) === OK) {
       output = carried;
     }
@@ -673,7 +733,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
 
   // No empty refill, store or bank: drop right beside toNode.
   if (nodeRange(creep, toNode) > 2) {
-    moveToward(creep, toNode, 2);
+    moveToward(creep, toNode, 2, roadMoveOpts(creep, 10));
   } else {
     const rc = creep.drop(RESOURCE_ENERGY);
     if (rc === OK) output = carried;
@@ -1288,6 +1348,8 @@ interface FillerPeer {
   x: number;
   y: number;
   energy: number;
+  slot?: number;
+  toSpawn?: boolean;
 }
 
 /** Head for the next refill: the spawn, then sac by sac from the mouth out, then strays. */
@@ -1302,8 +1364,25 @@ function walkToRefill(
 ): void {
   const spawn = needy.find(r => r.structureType === STRUCTURE_SPAWN);
   if (spawn) {
-    const myD = range(creep.pos.x, creep.pos.y, spawn.pos.x, spawn.pos.y);
-    const peerCloser = peers.some(p => p.energy > 0 && range(p.x, p.y, spawn.pos.x, spawn.pos.y) < myD);
+    const spawnDist = (x: number, y: number, toSpawn: boolean): number => {
+      if (!toSpawn) {
+        for (const s of sacs) {
+          const idx = s.path.findIndex(t => t.x === x && t.y === y);
+          if (idx > 0) return idx + range(s.path[0].x, s.path[0].y, spawn.pos.x, spawn.pos.y);
+        }
+      }
+      return range(x, y, spawn.pos.x, spawn.pos.y);
+    };
+    const myCommitted = Boolean(creep.memory.toSpawn);
+    const myD = spawnDist(creep.pos.x, creep.pos.y, myCommitted);
+    const peerCloser = peers.some(p => {
+      if (p.energy <= 0) return false;
+      const peerCommitted = Boolean(p.toSpawn);
+      const pd = spawnDist(p.x, p.y, peerCommitted);
+      if (pd !== myD) return pd < myD;
+      if (peerCommitted !== myCommitted) return peerCommitted;
+      return (p.slot ?? Infinity) < slot;
+    });
     if (!peerCloser) {
       // Out on a spine, come back down it first. Once the leg to the spawn has
       // started it is kept, or a route over another sac's path would flip it back.
@@ -1420,6 +1499,7 @@ export function runFilling(
 
   // Loading; an idle filler also tops up here.
   if (!creep.memory.d || (needy.length === 0 && free > 0 && (pile || store))) {
+    creep.memory.toSpawn = false;
     if (!atBank) goHome();
     else if (pile && range(creep.pos.x, creep.pos.y, pile.pos.x, pile.pos.y) <= 1) creep.pickup(pile);
     else if (store && range(creep.pos.x, creep.pos.y, store.pos.x, store.pos.y) <= 1) creep.withdraw(store, RESOURCE_ENERGY);
@@ -1438,6 +1518,7 @@ export function runFilling(
   // Transfer and move share a tick: step on as soon as nothing else is in reach.
   if (left === 0) goHome();
   else if (rest.length === 0) {
+    creep.memory.toSpawn = false;
     // Wait at the first mouth, ready to go out.
     const home = sacs.length > 0 ? sacs[slot % sacs.length] : undefined;
     if (home && !adjacent) followPath(creep, home, home.mouth, blocked, hub.room);

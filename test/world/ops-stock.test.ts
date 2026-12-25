@@ -21,6 +21,7 @@ const SPENT_ROOMS = [
   pick(5, "100k, hauled")
 ];
 const EMPTY = pick(4, "empty bank");
+const HEAVY = pick(4, "300k");
 const CAPPED = pick(8, "100k, linked, capped at 15");
 
 describe("ops stock: banked energy is spent on the controller", function () {
@@ -30,7 +31,7 @@ describe("ops stock: banked energy is spent on the controller", function () {
   const room = (c: any): any => result.rooms.find((r: any) => r.rcl === c.rcl && r.name === c.name);
 
   before(() => {
-    result = runStrip(bot.file, [EMPTY, ...SPENT_ROOMS, CAPPED], TICKS);
+    result = runStrip(bot.file, [EMPTY, ...SPENT_ROOMS, HEAVY, CAPPED], TICKS);
   });
 
   it("runs without errors", () => assert.deepEqual(result.errors, []));
@@ -40,6 +41,19 @@ describe("ops stock: banked energy is spent on the controller", function () {
       assert.isAtLeast(room(c).drawn, SPENT, `${room(c).stockLeft} of ${c.stock} still banked`);
     });
   }
+
+  it(`RCL4 300k: spends at least 62% of the bank on one spawn and turns it into CP`, () => {
+    const { drawn, stockLeft, stock, cpEt, bodies } = room(HEAVY);
+    assert.isAtLeast(drawn, 0.62, `${stockLeft} of ${stock} still banked`);
+    assert.isAtLeast(cpEt, 75, `only ${cpEt.toFixed(1)} cp/t`);
+    assert.isAtLeast((cpEt * TICKS) / (stock * drawn), 0.8, `low CP yield per drained energy`);
+    const bridgeKinds = new Set(
+      Object.values<string>(bodies)
+        .filter(b => /^(haul|roadHaul) 0W(1[0-9]|2[0-5])C/.test(b))
+        .map(b => b.split(" ")[0])
+    );
+    assert.deepEqual([...bridgeKinds], ["roadHaul"], `bridge flipped kinds: ${[...bridgeKinds].join(", ")}`);
+  });
 
   it("a bigger bank buys a bigger crew", () => {
     const [none, some, lots] = [EMPTY, SPENT_ROOMS[0], SPENT_ROOMS[1]].map(c => room(c).meanWork);

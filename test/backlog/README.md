@@ -1,13 +1,34 @@
 # Backlog: failing tests to farm out
 
 Every test here is red on purpose. Take one, make it pass, leave the normal
-suites green, and check the long run (`npm run audit:3x3`; at the time of
-writing 520,510 CP + construction at 20,000 ticks).
+suites green, and check the long run (`npm run audit:3x3`; 520,510 CP + construction when written; 883,185–890,464 CP + construction, RCL5 @ t=17,000, 12.48 e/t pile decay after Wave 5 at `a89c4fd`; 1,802,632 productive / 469,175 pile decay on `decay-11w-12k`).
 
     npm run test:backlog -- -g Q01
 
 Goals are proposals, not agreed acceptance criteria. All runs are single
 deterministic draws, and small changes can swing a 3x3 window a lot.
+
+## Wave 6 Leads (start here next)
+
+| Id | Lead | Mechanism & Exact Seam | How sure |
+|---|---|---|---|
+| W6-1 | **Hybrid `link + supplemental bridge haul` at RCL5–7** | At long link range (`r=20`, `20t` cooldown), one core->ctrl link wires only `38.8 e/t`, stranding storage surplus when 1 spawn can burn `60+ cp/t`. Wave 5 proved hybrid `link + bridge haul` lifts `RCL5 100k` (`43.1 -> 45.5 cp/t`) and `RCL5 300k r=20` (`58.7 -> 63.4 cp/t`, rot `5.2 -> 0.6`), **except** `ctrlLink` froze at `800/800` (`0` fires after `t=1200`) once a pile formed: supplemental haulers transfer into `toNode.link` (`depositLink` in `src/ops/ops.ts:679-695`) and drop overflow on the ground, then `pileRotsAtController` (`src/ops/ops.ts:160-169`) makes every upgrader skip `node.link`. **Fix:** never `depositLink` into a destination `controller` link from a hauler, let link-adjacent upgraders drain `ctrlNode.link` when `link.store.energy >= 400` even with a ground pile, and allow supplemental `haul`/`roadHaul` for `spawnResidualEt - link.outputEt` in `planRoom` (`src/ops/planner.ts:1409-1454`). | Verified in Wave 5 ablation (`#109`) |
+| W6-2 | **Pre-storage bare-bank builder raid & scrap-load filler trips** | In `3x3-20k` RCL4 (`t=9,889..9,983`, `95t` spawn stall, `24.0/t` dip), before `storage` stands, `spawnNode` has only a bare ground pile. Waiting builders raid `1,700e` (`57%` of spawn inflow), stripping the bank to `0`, and `400e`-capacity fillers walk extension sacs carrying `38e`/`82e` scraps; empty-bank `fill` also logs `67% jam`. **Seam:** (a) `runBuilding` (`src/ops/ops.ts:970-985`) checks `supplyNode.bufferedEnergy <= refillNeed` independently per builder on the same tick so 3 builders grab one `300e` drop simultaneously; (b) `runFilling` (`src/ops/ops.ts:1453`) sets `(!pile && !store && carried > 0) -> d = true`, and `walkToRefill` (`src/ops/ops.ts:1333-1366`) detours 4t off-sac for `2e` spawn top-ups; (c) `loop` (`src/ops/main.ts:132-135`) classifies `!c.memory.d` empty-bank `fill` ticks as `jam` instead of `wait`. | Verified in `3x3` drill (`#105`) |
+| W6-3 | **Hauler end-of-life tombstone strand (`50.8k` born on haulers)** | In the 11-world `decay-board.js` audit (`469,175` pile decay), `tombstone @ home:road` is `25.1k` (`5.4%`) with `tombBorn.haul = 50,793` energy dropped mid-road when loaded haulers expire. **Seam:** `runHauling` (`src/ops/ops.ts`) starts a new pickup leg even when `ticksToLive` cannot complete pickup + delivery. | Measured on `decay-11w-12k` (`#106`) |
+| W6-4 | **Home-source container decay (`40.8%` of 11-world rot; skip normal remotes)** | `mine:no-container @ home:source` is `191.5k` (`40.8%`) of remaining 11-world decay (`remote:source` `25.0%`, `drop:haul @ home:ctrl` `14.2%`). **Proven traps to avoid:** (1) Do **not** build containers on normal well-hauled remotes — post-`CROSS-ROOM-EXIT` (`787e3f4`), remote sources rot `0.56–0.96 e/t` vs a `0.68 e/t` container upkeep+body floor (`18,000t..inf` payback; remote containers only pay back with `>=6W` miners like `6W1C3M` when sustained pile `> 1,700e`). (2) Home-source containers gated after `550e` (`docs/attempts/d2-sym.patch`) must avoid obstructing extension sac paths (`test/world/ops-filler.test.ts:134`). | Measured (`#105`, `#106`) |
+| W6-5 | **RCL5 -> RCL8 Rung-Warp + 5,000t Steady-State Projection benchmark** | `3x3-20k` reaches **RCL5 at `t=17,000`** and finishes the controller link at `t=19,430` (`647a554`), cutting off ~570t after links activate, while RCL5→8 takes `15.8M` CP (27× early game). Build `scripts/audit-rungs.js` starting from a saved RCL5 snapshot (`test/fixtures/3x3-t20000.json`): for each rung `L=5..8`, run a `2,500–3,000t` organic transition window (real builds/sites/body resize) + a **`5,000t` steady-state window** (NOT `1,500t`: pre-spawned ops have `<1,500t` useful on-station TTL and `600t` reservers beat against `1,280–1,460t` work/haul cycles, causing multi-thousand-tick replacement waves plus slow container/road decay drift). Measure `harvest_ss`, `cp_ss`, `rot_ss`, `spawn_ss`, `repaired_ss`, and `bufDelta_ss`; clamp against bank-drain mirages with `cp_sust = cp_ss + min(0, bufDelta_ss)` (`0` credit for `bufDelta_ss > 0` at RCL5–7; RCL8: `min(15, cp_ss) + max(0, bufDelta_ss)`). Project `T_proj_L = T_trans_L + 5000 + max(0, remCP_L) / cp_sust`, warp `controller.progress = CONTROLLER_LEVELS[L] - 100` to enter `L+1` organically, save `test/fixtures/3x3-rcl{5,6,7,8}.json` checkpoints, and wire a separate high-RCL track into `scripts/profit-graph.js` / `docs/CHAMPIONS.md`. See `docs/SWARM.md` §3. | Verified on `647a554` / `df5d13b` |
+| W6-6 | **Size-budget simplification pass (`src/ops/planner.ts`, `src/ops/ops.ts`)** | `src/` is ~`7,670` lines (`planner.ts` `2,016`, `ops.ts` `1,543`). Dedicate one behavior-preserving deduplication branch (e.g. unifying leg-scoring and `haul<->roadHaul` route-migration helpers in `planner.ts`) with zero metric regression (`CLAUDE.md` Law #6). | Codebase health |
+| W6-7 | **`STRUCTURE_SPAWN` #2 (RCL7) & #3 (RCL8) placement & payback strategy** | `planner.ts` and `nodes.ts` already scale `spawnCapPartsEt` across multiple spawns, **but `STRATEGIES` in `src/ops/sites.ts:321-330` never offers `STRUCTURE_SPAWN`**, trapping RCL7–8 colonies at 1 spawn (`0.333 parts/t`). Once `W6-5` (`audit-rungs.js`) opens RCL7–8, reserve sac/core-safe `Spawn2`/`Spawn3` spots in `src/ops/placement.ts` and offer them in `src/ops/sites.ts` (`cost: 15000`, priced by `paybackTicks` when `expectedSpawnLoad` saturates active spawns) to unlock `2x`/`3x` spawn throughput (`8 -> 18+` mined sources). | Verified in `sites.ts` |
+
+### Phased Roadmap: New Buildings, Ops & Multi-Room Expansion
+
+- **Trigger rule for new buildings/ops (`CLAUDE.md` op contract):** Add a new building strategy or op kind only when **(1)** existing ops hold `>90%` ledger parity (so new mechanics don't mask leaks) AND **(2)** the colony hits a hard Screeps physics ceiling (`1`-spawn `0.333 parts/t` cap, `15 cp/t` RCL8 controller cap, `GCL > ownedRooms`, or live NPC invaders).
+- **Phase 1 (~2 swarm sessions — Single-Colony RCL1 → RCL8 Mastery):** Land `W6-1..W6-7` with the `5,000t` Rung-Warp RCL5→8 benchmark: unlock `Spawn2`/`Spawn3`, multi-spawn sac refilling, 4–6 link/teller/relay networks, and RCL8's `15 cp/t` cap transition (banking surplus / shedding marginal high-loss remotes). *(Optional live-server guard for `W8S26`: 1 home `STRUCTURE_TOWER` + minimal invader fire.)* Finish single-colony RCL1→8 before expanding because `src/ops/main.ts:60-66` runs every owned room through the same single-colony planner once `Spawn1` stands.
+- **Phase 2 (Next 2–5 swarm sessions — Multi-Room Expansion, GCL 2+):** Unlocks around `~1M` cumulative CP (mid-RCL6); `src/ops/main.ts:65` already tolerates a spawnless claimed room:
+  1. *Colony scoring + `claim` op (`src/ops/kinds.ts`):* dispatch `1 CLAIM` when `GCL > ownedRooms` and mother room is RCL5+ stable.
+  2. *Spawnless-room `bootstrap` + empire remote de-confliction:* mother room funds pioneer `work`/`build` into the claimed room only until `Spawn1` (`15,000e`) stands (then `main.ts` takes over natively), with shared remote assignment so adjacent owned rooms don't contest border remotes.
+  3. *`STRUCTURE_TERMINAL` (RCL6+) + `terminalSend` op:* `RoomPlacement.terminal` is already reserved on the teller diamond (`src/ops/placement.ts:36`); lets RCL8 capped rooms beam surplus energy into RCL6+ sister rooms.
+  4. *Expansion telescope:* `4x4`/`5x5` multi-colony FastSim world with `GCL` progression enabled, grading **Total Empire CP/t + Colony Count**.
 
 ## Isolated (start here)
 
@@ -40,13 +61,14 @@ mark are guards in `test/world/ops-stock.test.ts`; these do not yet:
 
 | Id | Room | Spent in 2,000 ticks | Seen |
 |---|---|---|---|
-| K01 | RCL4, 300k | 38% | Not the spawn: it idles 32%. At t1200 the controller container is full with 3.6k rotting beside it while 9 of the 13 planned 12W upgraders stand; bridge and upgrader hires wait on each other's staffed rate |
+| K01 | RCL4, 300k | 64% (was 38%, 54% after filler-idle) | **Planner fixed** (`fix/k01-ratchet`, guarded in `ops-stock.test.ts` at >=62%, >=75 cp/t, >=80% CP yield): three planner bugs — `assignCreeps` orphaned living bridge haulers on `haul<->roadHaul` flips, bridge mode selection ignored shared `spareSpawn` (picking 7x13C13M `haul` over 6x16C8M `roadHaul` and capping upgraders at 12), and bridge `bought` divided flow-capped `outputEt/count` instead of `haulRate`. Now 64.3% spent, 82.2 cp/t, 85.3% CP/drained, 93% spawn busy through ramp-up. Kept red at 80% in `stock.test.ts` for owner ruling (80% exceeds 1-spawn reach; remaining ~6pp to ~70% ceiling is single-container crowding + `ops.ts:takeEnergyAt` pulling 12W1C1M upgraders off a full container toward ground piles) |
 
-K01's bar sits above one spawn's reach. The planned crew (13 x 12W1C1M parked,
-7 x 13C13M bridge, 141 cp/t) is 364 parts, 1,092 spawn ticks a life. Hired
-back to back from tick 0 it drains about 0.5 x 141 x 1,092 + 141 x 908 + bodies
-(~26k) - source (~20k) = ~211k, 70% of the bank. A real target is ~70%; the 38%
-is the ratchet, not physics.
+K01's bar sits above one spawn's reach. The planned crew (15 x 12W1C1M parked,
+6 x 16C8M roadHaul bridge) hits ~93% spawn utilization through the t1-1070
+ramp-up and drains 64.3% (193k, 82.2 cp/t, 85.3% CP/drained) over 2,000 ticks;
+a 1-spawn back-of-the-envelope upper bound ignoring 72t upgrader walk time and
+single-container crowding is ~70% (~211k). The 80% claim stays in `stock.test.ts`
+for owner ruling.
 
 K02 (now 85%) walked 1-CARRY upgraders because the bridge was only scored 4+
 tiles from the spawn, and a bridge 3 tiles long hauled in a loop: the controller
@@ -55,7 +77,7 @@ container sat within 4 of the spawn, so it was the spawn's store too. K03 (now
 upgrade strip now lets the bot's own sites stand.
 
 Next gym: late in the 3x3 the spawn stands idle 28% of the time with a stocked
-bank, waiting for one filler to refill the extensions.
+bank, waiting for one filler to refill the extensions. (**Fixed**: `Filler-idle`, `PLANNER-MS12` `42dec26`, `FILLER-PINGPONG` `d1b1637`; see `W6-2` for remaining pre-storage bare-bank raid.)
 
 ## Expansion (`node scripts/expand.js 3x3~1 20000 9`)
 

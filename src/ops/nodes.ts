@@ -8,6 +8,7 @@
 import type { ObservedNode } from "./ambient";
 import { Land, sponsorColonies } from "./colonies";
 import { Flood, Place, TerrainOf } from "./paths";
+import { corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
 import { Colony, NodeEdge, NodeGraph, WorldNode } from "./types";
 
@@ -154,7 +155,7 @@ function roadsOf(name: string): Roads | null {
   return roads;
 }
 
-/** Edges with their road cover, measured again only when the roads at either end change. */
+/** Edges with their road cover, measured again only when the roads, the obstacles or the road ends change. */
 const measured = new Map<string, { roads: string; edge: NodeEdge | null }>();
 
 const pathCache = new Map<string, NodeEdge | null>();
@@ -225,6 +226,8 @@ function spawnWalk(from: Place, to: Place & { id: string; kind: string }): numbe
   return dist;
 }
 
+const isActive = (s: Structure): boolean => typeof s.isActive !== "function" || s.isActive();
+
 /** Which owned room mines each source. A source in an owned room that has a spawn is that room's own.
  * A source in a room being settled is mined by the room settling it.
  * Any other source goes to the owned spawn with the cheapest walk to it (walkPath, through room exits).
@@ -269,7 +272,7 @@ function readRealm(worldCache: Record<string, ObservedNode>): Realm {
     const r = Game.rooms[name];
     if (!r.controller?.my) continue;
     owned++;
-    const spawn = r.find(FIND_MY_SPAWNS)[0];
+    const spawn = r.find(FIND_MY_SPAWNS).find(isActive);
     if (spawn) hubs.push({ room: name, x: spawn.pos.x, y: spawn.pos.y });
   }
   const known = Object.values(worldCache);
@@ -387,7 +390,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
 
   // 2. Gather live objects for the anchor (owned) room.
-  const spawns = room.find(FIND_MY_SPAWNS);
+  const spawns = room.find(FIND_MY_SPAWNS).filter(isActive);
   const sources = room.find(FIND_SOURCES);
   const controller = room.controller ?? null;
   const myStructures = room.find(FIND_MY_STRUCTURES);
@@ -397,7 +400,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }) as Resource<RESOURCE_ENERGY>[];
   const containers = allStructures.filter(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer[];
   const storages = myStructures.filter(s => s.structureType === STRUCTURE_STORAGE) as StructureStorage[];
-  const links = myStructures.filter(s => s.structureType === STRUCTURE_LINK) as StructureLink[];
+  const links = myStructures.filter(s => s.structureType === STRUCTURE_LINK && isActive(s)) as StructureLink[];
   const stores: (StructureContainer | StructureStorage)[] = [...containers, ...storages];
   const findLink = (list: StructureLink[], x: number, y: number, maxRange: number): StructureLink | undefined => {
     let best: StructureLink | undefined;
@@ -414,6 +417,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const refills = myStructures.filter(
     s =>
       (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
+      isActive(s) &&
       (s as StructureSpawn | StructureExtension).store.getFreeCapacity(RESOURCE_ENERGY) > 0
   ) as (StructureSpawn | StructureExtension)[];
 
@@ -456,7 +460,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
         ...(all.filter(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer[]),
         ...(mine.filter(s => s.structureType === STRUCTURE_STORAGE) as StructureStorage[])
       ];
-      roomLinks[rName] = mine.filter(s => s.structureType === STRUCTURE_LINK) as StructureLink[];
+      roomLinks[rName] = mine.filter(s => s.structureType === STRUCTURE_LINK && isActive(s)) as StructureLink[];
     }
     const map: Record<string, Source> = {};
     for (const s of r.find(FIND_SOURCES)) map[`src:${s.id}`] = s;
@@ -615,6 +619,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
     return { hits, total };
   };
+  const obstaclePositions = new Set<number>();
+  let obsSum = 0;
+  for (const s of allStructures) {
+    if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_RAMPART) continue;
+    const key = s.pos.x * 50 + s.pos.y;
+    obstaclePositions.add(key);
+    obsSum += key;
+  }
+  const obsSig = `${obstaclePositions.size}:${obsSum}`;
   const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
     if (a.id === b.id) return edge;
     if (a.room !== room.name || b.room !== room.name) {
@@ -640,21 +653,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
       return { ...edge, roaded: cov >= 0.8, roadCoverage: cov };
     }
     if (roadPositions.size === 0) return edge;
-    const key = `${room.name}:${a.id}->${b.id}`;
+    const start = roadGoal(a);
+    const goal = roadGoal(b);
+    const key = `${room.name}:${start.x},${start.y}->${goal.x},${goal.y}|${obsSig}|${roadPositions.size}`;
     let tiles = roadPathCache.get(key);
     if (!tiles) {
-      // Trace straight Chebyshev corridor between endpoints (fast, zero-CPU) when roads exist;
-      // fall back to findPath only if roads aren't directly along the line.
-      tiles = [];
-      let cx = a.x;
-      let cy = a.y;
-      const maxSteps = Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y));
-      for (let step = 1; step < maxSteps; step++) {
-        cx += Math.sign(b.x - cx);
-        cy += Math.sign(b.y - cy);
-        if (Math.max(Math.abs(cx - b.x), Math.abs(cy - b.y)) <= 1) break;
-        tiles.push(cx * 50 + cy);
-      }
+      tiles = corridorTiles(room.name, start, goal, obstaclePositions)
+        .filter(t => Math.max(Math.abs(t.x - goal.x), Math.abs(t.y - goal.y)) > 1)
+        .map(t => t.x * 50 + t.y);
       roadPathCache.set(key, tiles);
     }
     if (tiles.length === 0) return { ...edge, roaded: false, roadCoverage: 0 };
@@ -672,7 +678,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
   keyTargets.push(...relayNodes);
   const connect = (a: WorldNode, b: WorldNode): void => {
     const key = `${a.id}>${b.id}`;
-    const roads = `${roadsOf(a.room)?.stamp ?? ""}|${roadsOf(b.room)?.stamp ?? ""}|${a.x},${a.y},${b.x},${b.y}`;
+    const start = roadGoal(a);
+    const goal = roadGoal(b);
+    const ends = `${a.x},${a.y},${b.x},${b.y}|${start.x},${start.y},${goal.x},${goal.y}`;
+    const roads = `${roadsOf(a.room)?.stamp ?? ""}|${roadsOf(b.room)?.stamp ?? ""}|${room.name}:${obsSig}|${ends}`;
     let known = measured.get(key);
     if (!known || known.roads !== roads) {
       const edge = edgeBetween(a, b, reachOf(b.kind), topo);
@@ -708,7 +717,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       const steps: Record<string, number> = {};
       for (const n of Object.values(nodes)) {
         const edge = edgeBetween(from, n, reachOf(n.kind), topo);
-        if (edge) steps[n.id] = edge.steps;
+        if (edge) steps[n.id] = edge.dist;
       }
       walks[s.name] = steps;
     }
@@ -747,12 +756,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
   // Sources are not in FIND_STRUCTURES; mark them occupied so placement never targets a source tile.
   for (const s of sourceNodes) {
     if (s.room === room.name) occupiedPositions.add(s.x * 50 + s.y);
-  }
-
-  const obstaclePositions = new Set<number>();
-  for (const s of allStructures) {
-    if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_RAMPART) continue;
-    obstaclePositions.add(s.pos.x * 50 + s.pos.y);
   }
 
   const damagedRoads: StructureRoad[] = [];
