@@ -297,8 +297,9 @@ const myName = (): string | undefined => Object.values(Game.spawns)[0]?.owner.us
 export function buildNodeGraph(room: Room): NodeGraph {
   const worldCache = Memory.opsWorld ?? (Memory.opsWorld = {});
 
-  // 1. Refresh Memory.opsWorld from EVERY currently visible room.
-  for (const rName of Object.keys(Game.rooms)) {
+  // 1. Refresh Memory.opsWorld from EVERY currently visible room, once a tick.
+  const fresh = realm?.tick === Game.time;
+  for (const rName of fresh ? [] : Object.keys(Game.rooms)) {
     const r = Game.rooms[rName];
     const terrain = Game.map.getRoomTerrain(rName);
     const ctrl = r.controller ?? null;

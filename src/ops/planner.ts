@@ -1650,14 +1650,16 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const crewOf = (id: string): number =>
     countOpStaff(graph.rooms[graph.roomName].creeps, id, 0) + (hired?.get(id) ?? 0);
   const minersOf = (op: Op): Op | undefined =>
-    op.kind === "build" ? plan.ops.find(m => m.kind === "mine" && m.inputs.sourceNodeId === op.inputs.supply.at) : undefined;
+    op.kind === "build" ? plan.ops.find(m => m.kind === "mine" && m.inputs.sourceNodeId === op.inputs.supply?.at) : undefined;
   // Builders fed by a miner wait for one.
   const unfedBuild = (op: Op): boolean => {
     const miners = minersOf(op);
     return miners !== undefined && crewOf(miners.id) === 0;
   };
   const settlers = new Set(
-    plan.ops.filter(op => op.kind === "build" && op.inputs.site.room === graph.colony?.room).map(op => minersOf(op)?.id)
+    graph.colony
+      ? plan.ops.filter(op => op.kind === "build" && op.inputs.site.room === graph.colony?.room).map(op => minersOf(op)?.id)
+      : []
   );
   const settles = (op: Op): boolean => op.kind === "claim" || settlers.has(op.id);
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
