@@ -211,6 +211,12 @@ export function walkPace(s: WorkmanShape & { claim?: number }): number {
   return Math.max(1, Math.ceil((s.work + (s.claim ?? 0)) / s.move));
 }
 
+export function loadedTripTicks(work: number, carry: number, move: number, steps: number, roaded: boolean): number {
+  const pace = move <= 0 ? 1 : Math.max(1, Math.ceil((work + carry) / (move * (roaded ? 2 : 1))));
+  const offRoad = roaded && work + carry > move ? 3 : 0;
+  return Math.max(steps, 0) * pace + 2 + offRoad;
+}
+
 /** Build progress a builder sustains per tick on a site `dist` tiles from its
  * energy: one load burned, then the walk back empty and out loaded. */
 export function buildRate(s: WorkmanShape, dist: number): number {

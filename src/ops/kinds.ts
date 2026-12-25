@@ -27,6 +27,7 @@ import {
 } from "./ops";
 import { spawnName } from "./sites";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
+import { loadedTripTicks } from "../primitives";
 
 const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
 
@@ -159,7 +160,7 @@ export const OP_TYPES: OpTypes = {
     id: i => `haul:${haulPath(i)}`,
     score: i =>
       crewed("energy", i.toNodeId, i.crew, ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
-    run: ({ graph }, i, creep) => haulRun(graph, i, creep)
+    run: ({ graph }, i, creep) => haulRun(graph, i, creep, false, 0)
   },
   roadHaul: {
     actor: "creep",
@@ -173,7 +174,7 @@ export const OP_TYPES: OpTypes = {
         ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles),
         i.supply.rate
       ),
-    run: ({ graph }, i, creep) => haulRun(graph, i, creep)
+    run: ({ graph }, i, creep) => haulRun(graph, i, creep, true, i.tiles)
   },
   link: {
     actor: "structure",
@@ -343,8 +344,10 @@ export const OP_TYPES: OpTypes = {
 
 function haulRun(
   graph: NodeGraph,
-  i: { supply: { at: string }; toNodeId: string },
-  creep: Creep
+  i: { supply: { at: string }; toNodeId: string; dist: number },
+  creep: Creep,
+  roaded: boolean,
+  tiles: number
 ): Report<"energy"> | null {
   const from = graph.nodes[i.supply.at];
   const to = graph.nodes[i.toNodeId];
@@ -353,7 +356,12 @@ function haulRun(
     const ctrl = graph.controllerNode ?? undefined;
     return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);
   }
-  return runHauling(from, to, creep);
+  const steps = roaded && tiles > 0 ? tiles : Math.max(1, i.dist - 1);
+  const move = creep.getActiveBodyparts(MOVE);
+  const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
+  const tripTicks =
+    wait + loadedTripTicks(creep.getActiveBodyparts(WORK), creep.getActiveBodyparts(CARRY), move, steps, roaded);
+  return runHauling(from, to, creep, tripTicks);
 }
 
 export function typeOf<K extends OpKind>(kind: K): OpType<K> {

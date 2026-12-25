@@ -583,7 +583,7 @@ export function scoreRoadHaul(
   };
 }
 
-export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep): Report<"energy"> {
+export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep, tripTicks = 0): Report<"energy"> {
   const c0 = nowCpu();
   const done = (): Report<"energy"> => ({
     gave: [amount("energy", toNode.id, output), amount("energy", fromNode.id, refilled)],
@@ -594,16 +594,30 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   let refilled = 0;
   let deliveredTtl: number | undefined;
 
-  if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
-  if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
-  if (!creep.memory.d && (toNode.short ?? 0) > 0 && creep.store[RESOURCE_ENERGY] >= toNode.short!) creep.memory.d = true;
-
   const carried = creep.store[RESOURCE_ENERGY];
   // A live filler serves the spawn and extensions; haulers only feed its bank.
   const toRefills = toNode.filler ? undefined : toNode.refills;
   const needsUrgentRefill = Boolean(toRefills && toRefills.length > 0);
   const fromRefillNeed = fromNode.kind === "spawn" ? refillNeed(fromNode) : 0;
   const fromHasSurplus = fromNode.bufferedEnergy > fromRefillNeed;
+  const localTender = creep.room.name === fromNode.room && fromRefillNeed > 0 && !fromHasSurplus && !fromNode.filler;
+  const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
+  const lastTrip = tripTicks > 0 && ttl <= tripTicks;
+
+  if (creep.memory.d && carried === 0) creep.memory.d = false;
+  if (!creep.memory.d && !(localTender && lastTrip)) {
+    if (creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
+    if ((toNode.short ?? 0) > 0 && carried >= toNode.short!) creep.memory.d = true;
+  }
+
+  if (!creep.memory.d && !localTender && lastTrip) {
+    if (carried > 0) {
+      creep.memory.d = true;
+    } else if (creep.room.name === fromNode.room && nodeRange(creep, fromNode) <= 2) {
+      moveToward(creep, toNode, 3);
+      return done();
+    }
+  }
   if (!creep.memory.d) {
     if (creep.room.name !== fromNode.room) {
       moveToward(creep, fromNode, 2);
