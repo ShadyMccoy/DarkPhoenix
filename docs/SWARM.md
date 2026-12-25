@@ -75,7 +75,28 @@ Keep the structure light. Roles describe **phases of work**, not rigid silos —
 
 ---
 
-## 3. Troubleshooting & creative experiment toolkit
+## 3. High-RCL Telescope: Rung-Warp + 5,000-Tick Steady-State Projection
+
+Raw 20,000-tick runs stop scaling as a telescope once the early game is fast: `0 -> RCL5` requires `585,200` CP (reached by `t=17,000` in `audit:3x3`), while `RCL5 -> RCL8` requires **`15,795,000` CP** (`1.215M` at RCL5 + `3.645M` at RCL6 + `10.935M` at RCL7 — 27× early game), over 90% of which is repetitive steady-state grinding.
+
+Instead of simulating millions of middle ticks, grade RCL 5–8 with a **Rung-Warp + Steady-State Projection** runner (`scripts/audit-rungs.js`, tracked as `W6-5` in `test/backlog/README.md`) starting from a saved RCL5 snapshot (`test/fixtures/3x3-t20000.json`):
+
+1. **Two windows per rung (`L = 5, 6, 7, 8`):**
+   - **Transition window (`2,500–3,000` ticks after crossing into RCL `L`):** let the bot organically place and build RCL `L`'s structures (`sites.ts` extensions, terminal, 2nd/3rd spawn, links/relays) and turn over creep body sizes. Record actual transition CP, build, and ticks `T_trans_L`.
+   - **Steady-state window (`5,000` ticks — never `1,500`):** most ops have `< 1,500` useful on-station TTL once spawn time and walk time are pre-spawned (`~1,280–1,460t`), and `CLAIM` reservers cycle every `~500–550t` (`600t` lifetime). Those mismatched lifetimes beat against each other in multi-thousand-tick spawn/haul replacement waves (alongside slow container/road decay drift). A `5,000`-tick window averages across ~3.5–4 work/haul generations and ~9–10 reserver cycles while staying well below the `1.215M` / `3.645M` / `10.935M` level-up bars.
+2. **Anti-mirage sustainable rate & RCL8 rule:**
+   Measure `harvest_ss`, `cp_ss`, `rot_ss`, `spawn_ss`, `repaired_ss`, and `bufDelta_ss` across the `5,000`-tick steady-state window.
+   - **RCL 5–7:** `cp_sust = cp_ss + min(0, bufDelta_ss)`. Draining pre-existing `Storage` cannot inflate long-horizon projected `CP/t`, and `bufDelta_ss > 0` gets `0` credit because unburned storage is unfinished work.
+   - **RCL 8 (`15 cp/t` upgrade cap):** `min(15, cp_ss) + max(0, bufDelta_ss)` (sustained `15 cp/t` cap plus net banked surplus `e/t`).
+3. **Projection, organic warp & saved checkpoints:**
+   - Project `T_proj_L = T_trans_L + 5000 + max(0, remCP_L) / cp_sust_L`.
+   - Warp `controller.progress = CONTROLLER_LEVELS[L] - 100` so the next ticks cross organically into RCL `L+1` with the real built 3×3 estate intact.
+   - Save `test/fixtures/3x3-rcl{5,6,7,8}.json` checkpoints so workers can drill any single RCL transition directly without replaying earlier rungs.
+   - Track **Effective RCL5→8 CP/t** (`15,795,000 / T_proj_5_to_8`) and **Projected Ticks `0 -> RCL8`** as a separate benchmark track in `scripts/profit-graph.js` / `docs/CHAMPIONS.md` alongside `3x3-20k` and `decay-11w-12k`.
+
+---
+
+## 4. Troubleshooting & creative experiment toolkit
 
 When a result is confusing, a gym won't budge, or a macro check regresses, reach for these concrete moves instead of guessing and re-running 20k-tick sims:
 
@@ -106,7 +127,7 @@ When a result is confusing, a gym won't budge, or a macro check regresses, reach
 
 ---
 
-## 4. Compact board handoffs
+## 5. Compact board handoffs
 
 Keep board posts short, concrete, and evidence-backed:
 
@@ -121,7 +142,7 @@ Keep board posts short, concrete, and evidence-backed:
 
 ---
 
-## 5. Flexible `/swarm` kickoff prompt
+## 6. Flexible `/swarm` kickoff prompt
 
 Paste this to launch a continuous improvement swarm (adjust focus areas as needed):
 
