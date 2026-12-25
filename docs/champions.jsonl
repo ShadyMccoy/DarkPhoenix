@@ -14,3 +14,4 @@
 {"bench":"3x3-20k","commit":"1df1ecf","date":"2026-12-25","label":"Merge swamp-walks (terrain-weighted spawnNode.walks)","ticks":20000,"cp":564951,"built":139800,"cpb":704751,"cpbPerTick":35.24,"rotPerTick":18.08,"rcl":4}
 {"bench":"3x3-20k","commit":"42dec26","date":"2026-12-25","label":"Merge planner-ms12-fillers (MS-W3-1/MS-1/MS-2)","ticks":20000,"cp":573409,"built":136800,"cpb":710209,"cpbPerTick":35.51,"rotPerTick":14.73,"rcl":4}
 {"bench":"3x3-20k","commit":"fb37f1b","date":"2026-12-25","label":"Merge roadhaul-offroad v3 (shared storage corridor + roadMov","ticks":20000,"cp":635637,"built":151874,"cpb":787511,"cpbPerTick":39.38,"rotPerTick":14.99,"rcl":5}
+{"bench":"3x3-20k","commit":"bf554e9","date":"2026-12-25","label":"Merge traffic-alcove (heavy-worker detour + doorway push)","ticks":20000,"cp":655967,"built":161290,"cpb":817257,"cpbPerTick":40.86,"rotPerTick":15.31,"rcl":5}
