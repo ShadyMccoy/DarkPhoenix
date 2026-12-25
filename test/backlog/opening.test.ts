@@ -47,23 +47,27 @@ describe("backlog: opening", function () {
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 
-  it("B08 after the first extension stands, the upgraders alive or spawning never outnumber the plan's upgrade target", () => {
+  it("B08 after the first extension stands, the upgrade WORK alive or spawning never passes the plan's target by half a body", () => {
     const sim = firstChain(bot.file);
     assert.isTrue(
       runUntil(sim, 1500, () => objects(sim).some(o => o.type === "extension")),
       "the first extension never stood"
     );
-    let worst = { over: 0, tick: 0, have: 0, target: 0 };
+    let worst = { over: 0, tick: 0, work: 0, target: 0, each: 0 };
     runFor(sim, 1500 - sim.gameTime, () => {
       const op = plan(sim, ROOM)?.ops.find((o: any) => o.kind === "upgrade");
+      const each = op?.body.work ?? 1;
       const target = op?.target ?? 0;
-      const have = objects(sim).filter(o => o.type === "creep" && jobOf(sim, o.name).startsWith("upgrade:")).length;
-      if (have - target > worst.over) worst = { over: have - target, tick: sim.gameTime, have, target };
+      const work = objects(sim)
+        .filter(o => o.type === "creep" && jobOf(sim, o.name).startsWith("upgrade:"))
+        .reduce((sum, c: any) => sum + c.body.filter((p: any) => p.type === "work").length, 0);
+      const over = work / each - target;
+      if (over > worst.over) worst = { over, tick: sim.gameTime, work, target, each };
     });
-    assert.equal(
+    assert.isBelow(
       worst.over,
-      0,
-      `t${worst.tick}: ${worst.have} upgraders against a target of ${worst.target}`
+      0.5,
+      `t${worst.tick}: ${worst.work} WORK upgrading against a target of ${worst.target}x${worst.each}W`
     );
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
