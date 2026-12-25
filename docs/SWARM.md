@@ -26,7 +26,7 @@ Keep the structure light. Roles describe **phases of work**, not rigid silos —
 
 ### Coordinator (Orchestrator)
 - **Runs the telescope** (`npm run audit:3x3`, `npm run record`, `scripts/decay-board.js`, or `scripts/drill-3x3.js`) — directly or via an optional background **Scout** worker — to spot leaks, ledger gaps, slumps, stalls, or inefficiencies.
-- **Mines and shares the log:** posts the wave's `records/3x3-<hash>.jsonl` path to the board and runs `npm run log:triage -- records/3x3-<hash>.jsonl` so workers inspect rot hotspots, longest spawn waits, ledger gaps, and slump windows in `<50ms` without re-running the 20k-tick sim.
+- **Mines and shares the log:** posts the wave's `records/3x3-<hash>.jsonl` path to the board and runs `npm run log:triage -- records/3x3-<hash>.jsonl` (or `node scripts/log-query.js op <file> <pattern>`) so workers inspect rot hotspots, longest spawn waits, ledger gaps, op timelines, and slump windows in `<50ms` without re-running the 20k-tick sim.
 - **Captures the scene:** when something looks off at tick `T`, freezes a snapshot (`node scripts/snapshot-3x3.js <T>`) or notes the exact window/ledger lines, and hands that snapshot + symptom to a worker.
 - **Keeps waves orthogonal and clean:** avoids having two workers edit the same decision surface at once (e.g. two workers rewriting `src/ops/planner.ts` spawn order simultaneously), keeps 4–6 workers active per wave (well under `/swarm`'s 20-worker cap), and `kill`s finished workers only after their branch is merged or parked.
 
@@ -40,7 +40,7 @@ Keep the structure light. Roles describe **phases of work**, not rigid silos —
 - Measures the bot against **physics ceilings** (e.g., 500 parts / 1,500 ticks per spawn, 10 e/t per source, 15 CP/t at RCL8), maps a temporary matrix to find the sharpest inflection point, and hands the cliff + evidence back to the Coordinator for the next wave.
 
 ### Investigator / Gym Builder (`workspace: share`)
-- Takes a snapshot, cliff, or symptom from the Coordinator and **isolates the root cause** into the cheapest repro that faithfully captures the dynamic:
+- Checks `docs/EXPERIMENTS.md` first so it doesn't repeat a falsified approach, then takes a snapshot, cliff, or symptom from the Coordinator and **isolates the root cause** into the cheapest repro that faithfully captures the dynamic:
   - **Tier 0 (`<1ms`)**: pure scoring, sizing, pricing, or plan-selection test (`test/unit/`).
   - **Tier 1 (`1–5s`)**: handcrafted FastSim room (`test/sim/opsWorld.ts`), a 1×10 diagnostic strip (`test/sim/gymStrip.js`), a small multi-room cluster (for spawn saturation / cross-room routing), or a **short window on a saved snapshot** (`test/fixtures/3x3-t*.json`).
 - Posts **2–3 competing hypotheses** and designs a **discriminating experiment** that separates them before writing fix code.
@@ -56,7 +56,7 @@ Keep the structure light. Roles describe **phases of work**, not rigid silos —
 - Merges one winning branch at a time into `master` so `src/ops/planner.ts` changes don't collide.
 - Promotes newly passing gyms from `test/backlog/` into permanent guards (`test/world/` or `test/unit/`).
 - Runs the merge gate (`typecheck`, `lint`, `test:fast`, `test:central`, and a macro sanity check such as `audit:3x3`); uses `npm run log:diff -- <before.jsonl> <after.jsonl>` to pinpoint any first-divergence window.
-- Updates the champion profit graph (`node scripts/profit-graph.js record records/3x3-<hash>.jsonl "<short note>"`), which appends to `docs/champions.jsonl` and refreshes `docs/CHAMPIONS.md`.
+- Appends one row to `docs/EXPERIMENTS.md` (merged or parked) and updates the champion profit graph (`node scripts/profit-graph.js record records/3x3-<hash>.jsonl "<short note>"`), refreshing `docs/champions.jsonl` and `docs/CHAMPIONS.md`.
 
 ---
 

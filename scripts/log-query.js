@@ -73,7 +73,7 @@ function triage(file) {
         entry.peakAvg = p.avg;
         entry.peakTick = w.tick;
       }
-      if (entry.onset === null && (p.rot || 0) >= 1) entry.onset = w.tick;
+      if (entry.onset === null && (p.rot || 0) > 0) entry.onset = w.tick;
     }
   }
   console.log("\nTop rot hotspots (onset tick -> peak):");
@@ -146,6 +146,26 @@ function triage(file) {
   }
 }
 
+function opTimeline(file, pattern) {
+  const { meta, windows } = readLog(file);
+  console.log(`=== OP TIMELINE: "${pattern}" in ${file} (${meta.version || "?"}) ===`);
+  let matched = 0;
+  for (const w of windows) {
+    const hits = Object.entries(w.ops || {}).filter(([id]) => id.includes(pattern));
+    for (const [id, op] of hits) {
+      if (op.planned === undefined && !op.took && !op.put) continue;
+      matched++;
+      const plan = op.planned !== undefined ? `${(op.actual || 0).toFixed(1)}/${op.planned.toFixed(1)}` : "-";
+      const crew = op.bodies !== undefined ? `${op.bodies}/${op.wantedBodies}` : "-";
+      const idle = op.idlePct !== undefined ? `${op.idlePct}%` : "-";
+      console.log(
+        `  t=${String(w.tick).padStart(5)}  ${id.padEnd(32)}  act/plan=${plan.padStart(9)}  crew=${crew.padStart(5)}  idle=${idle.padStart(4)}  took=${String(op.took || 0).padStart(5)}  put=${String(op.put || 0).padStart(5)}`
+      );
+    }
+  }
+  if (!matched) console.log("  (no matching ops)");
+}
+
 function diff(fileA, fileB) {
   const a = readLog(fileA);
   const b = readLog(fileB);
@@ -191,7 +211,10 @@ function diff(fileA, fileB) {
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === "triage" && rest[0]) triage(rest[0]);
 else if (cmd === "diff" && rest[0] && rest[1]) diff(rest[0], rest[1]);
+else if (cmd === "op" && rest[0] && rest[1]) opTimeline(rest[0], rest[1]);
 else {
-  console.error("Usage:\n  node scripts/log-query.js triage <records/3x3-*.jsonl>\n  node scripts/log-query.js diff <a.jsonl> <b.jsonl>");
+  console.error(
+    "Usage:\n  node scripts/log-query.js triage <records/3x3-*.jsonl>\n  node scripts/log-query.js diff <a.jsonl> <b.jsonl>\n  node scripts/log-query.js op <records/3x3-*.jsonl> <substring>"
+  );
   process.exit(1);
 }
