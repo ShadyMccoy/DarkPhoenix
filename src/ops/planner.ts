@@ -322,6 +322,8 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
           return hasWork && hasCarry;
         if (isHaulLike(op)) return hasCarry;
         if (op.kind === "fill") return hasCarry && !hasWork;
+        if (op.kind === "mine" && producer)
+          return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
         return hasWork;
       })
       .sort((a, b) => {
