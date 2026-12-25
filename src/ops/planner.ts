@@ -277,6 +277,14 @@ function hasLiveHaul(graph: NodeGraph, ops: Op[]): boolean {
   );
 }
 
+function haulSupplied(graph: NodeGraph, at: string, jobOf: (c: Creep) => string | undefined): boolean {
+  const node = graph.nodes[at];
+  if (node?.kind !== "source" || node.bufferedEnergy > 0) return true;
+  return graph.rooms[graph.roomName].creeps.some(
+    c => jobOf(c) === `mine:${at}` && (c.spawning || c.getActiveBodyparts(WORK) > 0)
+  );
+}
+
 /** Which creep changes job: the plan's staffing, never the loop's choice. */
 export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string> {
   const moves = new Map<Creep, string>();
@@ -289,6 +297,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
   const wired = plan.ops.some(o => o.kind === "link" && o.inputs.supply.at === graph.spawnNode?.id);
   const upgrading = plan.ops.some(o => o.kind === "upgrade");
   const bridgeRoute = `:${graph.spawnNode?.id}->${graph.controllerNode?.id}`;
+  const starved = (op: Op): boolean => isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, jobOf);
 
   for (const c of graph.rooms[graph.roomName].creeps) {
     // A teller cannot walk to another job.
@@ -327,6 +336,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
         return hasWork;
       })
       .sort((a, b) => {
+        if (starved(a) !== starved(b)) return starved(a) ? 1 : -1;
         if (hasWork && hasCarry && rank(a.kind) !== rank(b.kind)) return rank(a.kind) - rank(b.kind);
         return b.priority - a.priority;
       })[0];
