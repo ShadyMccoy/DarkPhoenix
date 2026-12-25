@@ -236,11 +236,9 @@ Q01: waiting wins. Master's `bebafb0` (a sink waits only while a source is left 
 open and nothing is banked) is a narrower form of the same idea; not raced here
 on the grids. With it (`132a5e0`), progress in the four rooms is 15.8, 4.5, 0.1 and 8.3.
 
-**Open: W3N5 stalls on `132a5e0`** (progress 2.1 > 0.1). Its job log at ticks
-750-1000 has three miners at three sources and one hauler, which serves a fourth
-source nobody mines. The spawn stays near 25 energy until the crew dies around tick
-2000. Suspect: a workman who joins a mine op (`b157167`, `bae9aca`) opens a chain
-that has no hauler. Not verified.
+**Open: W3N5 stalls on `132a5e0`** (progress 2.1 > 0.1). At tick 503 its only
+delivering hauler is moved to a source nobody mines, and the spawn waits for a miner
+it can never afford. Small repro and cause: backlog B07 (`test/backlog/stall.test.ts`).
 
 ## Step 3, joint version: outline
 
