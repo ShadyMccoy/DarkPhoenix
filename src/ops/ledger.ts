@@ -6,9 +6,13 @@ import type { OpsBodyShape } from "./types";
 
 /** Planned columns integrate the score in force on each tick, so a replan never
  * rewrites what was already promised. A creep op is scored at its crew on station:
- * crew not yet there is its spawn op's shortfall, not the op's. */
+ * crew not yet there is its spawn op's shortfall, not the op's. A fed op is promised
+ * no more than reached its supply place, less what the spawn and the ops ranked
+ * above it took there: energy upstream never gave is upstream's shortfall. */
 export interface LedgerRow {
   kind: OpKind;
+  from?: string;
+  priority: number;
   /** Sums keyed "good@place"; the first promised key is the headline. */
   promised: Record<string, number>;
   gave: Record<string, number>;
@@ -33,6 +37,8 @@ export interface RoomLedger {
   rcl0: number;
   plannedCp: number;
   rows: Record<string, LedgerRow>;
+  stockFrom?: Record<string, number>;
+  stockTo?: Record<string, number>;
 }
 
 export interface Variance {
@@ -66,6 +72,7 @@ function row(ledger: RoomLedger, id: string, kind: OpKind): LedgerRow {
     ledger.rows[id] ??
     (ledger.rows[id] = {
       kind,
+      priority: 0,
       promised: {},
       gave: {},
       plannedEnergy: 0,
@@ -90,11 +97,22 @@ function add(into: Record<string, number>, k: string, n: number): void {
   into[k] = (into[k] ?? 0) + n;
 }
 
-export function bookPlan(ledger: RoomLedger, ops: Op[], plannedCp: number, onStation: Map<string, OpsBodyShape[]>): void {
+export function bookPlan(
+  ledger: RoomLedger,
+  ops: Op[],
+  plannedCp: number,
+  onStation: Map<string, OpsBodyShape[]>,
+  stock: Record<string, number> = {}
+): void {
   ledger.ticks += 1;
   ledger.plannedCp += plannedCp;
+  const from = ledger.stockFrom ?? (ledger.stockFrom = {});
+  for (const place of Object.keys(stock)) if (from[place] === undefined) from[place] = stock[place];
+  ledger.stockTo = { ...ledger.stockTo, ...stock };
   for (const op of ops) {
     const r = row(ledger, op.id, op.kind);
+    r.from = op.kind === "spawn" ? op.inputs.spawnNodeId : (op.inputs as { supply?: { at: string } }).supply?.at;
+    r.priority = op.priority;
     const given = typeOf(op.kind).actor === "creep" ? scoreAt(op, onStation.get(op.id) ?? []) : op.score;
     for (const f of given.gives) add(r.promised, key(f.good, f.at), f.rate);
     r.plannedEnergy += op.score.energyEt;
@@ -123,14 +141,42 @@ export function bookSpawn(ledger: RoomLedger, op: OpOf<"spawn">): void {
   r.spentParts += opsPartCount(op.inputs.body);
 }
 
+const DRAWN: Good[] = ["energy", "control", "progress", "upkeep"];
+
+function drawn(r: LedgerRow, place: string): number {
+  return Object.entries(r.gave).reduce((n, [k, v]) => {
+    const [good, at] = k.split("@") as [Good, string];
+    return DRAWN.includes(good) && !(good === "energy" && at === place) ? n + v : n;
+  }, 0);
+}
+
+function leftFor(ledger: RoomLedger, rows: LedgerRow[], r: LedgerRow, place: string): number | undefined {
+  const k = key("energy", place);
+  const upstream = rows.filter(s => s.from !== place && (s.promised[k] ?? 0) > 0);
+  if (upstream.length === 0) return undefined;
+  const reached = upstream.reduce((n, s) => n + (s.gave[k] ?? 0), 0);
+  const ahead = rows
+    .filter(s => s !== r && s.from === place)
+    .reduce((n, s) => n + (s.kind === "spawn" ? s.spentEnergy : s.priority > r.priority ? drawn(s, place) : 0), 0);
+  const drawnDown = (ledger.stockFrom?.[place] ?? 0) - (ledger.stockTo?.[place] ?? 0);
+  return Math.max(0, reached - ahead + drawnDown);
+}
+
 export function reconcile(ledger: RoomLedger): Variance[] {
   const t = Math.max(1, ledger.ticks);
+  const all = Object.values(ledger.rows);
   return Object.entries(ledger.rows).map(([id, r]) => {
     const keys = [...new Set([...Object.keys(r.promised), ...Object.keys(r.gave)])];
     const lines = keys.map(k => {
       const [good, at] = k.split("@") as [Good, string];
       return { good, at, planned: (r.promised[k] ?? 0) / t, actual: (r.gave[k] ?? 0) / t };
     });
+    const fedAt = r.kind === "spawn" ? undefined : r.from;
+    const left =
+      fedAt && lines[0] && !(lines[0].good === "energy" && lines[0].at === fedAt)
+        ? leftFor(ledger, all, r, fedAt)
+        : undefined;
+    if (left !== undefined) lines[0] = { ...lines[0], planned: Math.min(lines[0].planned, left / t) };
     const [head, ...also] = lines;
     const { planned, actual } = head;
     return {
