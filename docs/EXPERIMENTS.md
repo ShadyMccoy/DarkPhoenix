@@ -1,6 +1,6 @@
 # Swarm Experiment Journal
 
-Append-only record across swarm waves so later waves don't repeat falsified hypotheses. Check this file (and `docs/DECAY_ATTEMPTS.md`) before starting a new experiment on the same surface.
+Append-only record across swarm runs so later workers don't repeat falsified hypotheses. Check this file (and `docs/DECAY_ATTEMPTS.md`) before starting a new experiment on the same surface.
 
 | Date | Id | Surface | Hypothesis / Change | Gym signal | Macro check | Verdict |
 |---|---|---|---|---|---|---|
