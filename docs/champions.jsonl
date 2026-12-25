@@ -19,3 +19,4 @@
 {"bench":"3x3-20k","commit":"8b6427e","date":"2026-12-25","label":"Merge parked-take-energy (adjacent withdraw + storeRingFull)","ticks":20000,"cp":656076,"built":163310,"cpb":819386,"cpbPerTick":40.97,"rotPerTick":14.79,"rcl":5}
 {"bench":"3x3-20k","commit":"787e3f4","date":"2026-12-25","label":"Merge cross-room-exit (optimal exit scoring)","ticks":20000,"cp":722848,"built":166141,"cpb":888989,"cpbPerTick":44.45,"rotPerTick":13.03,"rcl":5}
 {"bench":"3x3-20k","commit":"0516904","date":"2026-12-25","label":"Merge road-build-overkill v2 (road buildersFirst fix)","ticks":20000,"cp":725382,"built":157660,"cpb":883042,"cpbPerTick":44.15,"rotPerTick":13.47,"rcl":5}
+{"bench":"decay-11w-12k","commit":"0516904","date":"2026-12-25","label":"Wave 2-4 champion (road-build v2)","ticks":84000,"cp":1330644,"built":471988,"cpb":1802632,"cpbPerTick":21.46,"rotPerTick":5.59}
