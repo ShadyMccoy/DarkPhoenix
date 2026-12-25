@@ -17,7 +17,7 @@ export interface Land {
 }
 
 /**
- * One new room per home at a time. Rooms already claimed come first, then rooms a claimer is
+ * One new room per home at a time, and only for homes that could hire a claimer. Rooms already claimed come first, then rooms a claimer is
  * walking to, then as many open rooms as GCL has slots left, best source energy per walk first.
  */
 export function sponsorColonies(
@@ -47,14 +47,15 @@ export function sponsorColonies(
     return taken.size;
   };
 
-  settle(homes, lands.filter(l => l.owned), Infinity);
+  const able = homes.filter(h => h.budget >= CLAIMER_COST);
+  settle(able, lands.filter(l => l.owned), Infinity);
   const open = lands.filter(l => !l.owned && l.sources > 0);
   let left = Math.max(0, slots);
   for (const land of open) {
-    const home = homes.find(h => h.room === underway[land.controllerNodeId]);
+    const home = able.find(h => h.room === underway[land.controllerNodeId]);
     if (home && left > 0) left -= settle([home], [land], 1);
   }
   const chosen = new Set(Object.values(sponsored).map(l => l.room));
-  settle(homes.filter(h => h.budget >= CLAIMER_COST), open.filter(l => !chosen.has(l.room)), left);
+  settle(able, open.filter(l => !chosen.has(l.room)), left);
   return sponsored;
 }

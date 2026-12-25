@@ -120,13 +120,18 @@ export function planSacs(input: SacInput): Sac[] {
   for (const t of input.taken) lanes.add(key(t.x, t.y));
   const spines = new Set<number>();
 
+  /** Ground an extension could ever stand on, whatever is claimed later. */
+  const ground = new Uint8Array(2500);
+  for (let x = 2; x <= 47; x++) {
+    for (let y = 2; y <= 47; y++) {
+      const t = { x, y };
+      const kept = cheb(t, bank) <= 2 || cheb(t, spawn) <= 1 || cheb(t, controller) <= 3;
+      if (!kept && terrain.get(x, y) !== WALL && !sources.some(s => cheb(t, s) <= 2)) ground[key(x, y)] = 1;
+    }
+  }
   const buildable = (x: number, y: number): boolean => {
-    if (x < 2 || x > 47 || y < 2 || y > 47) return false;
     const k = key(x, y);
-    if (terrain.get(x, y) === WALL || blocked.has(k) || lanes.has(k) || spines.has(k)) return false;
-    const t = { x, y };
-    if (cheb(t, bank) <= 2 || cheb(t, spawn) <= 1 || cheb(t, controller) <= 3) return false;
-    return !sources.some(s => cheb(t, s) <= 2);
+    return ground[k] === 1 && !blocked.has(k) && !lanes.has(k) && !spines.has(k);
   };
 
   const sacs: Sac[] = [];
