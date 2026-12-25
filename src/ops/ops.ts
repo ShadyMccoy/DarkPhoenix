@@ -157,7 +157,12 @@ function moveToward(
 function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
-  const pileRotsAtController = node.kind === "controller" && Boolean(node.piles?.some(p => p.amount >= threshold));
+  const besideLink =
+    node.link !== undefined &&
+    node.link.store[RESOURCE_ENERGY] >= Math.max(1, threshold) &&
+    range(creep.pos.x, creep.pos.y, node.link.pos.x, node.link.pos.y) <= 1;
+  const pileRotsAtController =
+    node.kind === "controller" && !besideLink && Boolean(node.piles?.some(p => p.amount >= threshold));
   // Where a teller post exists the core link is the teller's; walkers use the bank.
   if (!pileRotsAtController && node.kind !== "source" && !node.post && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
     if (range(creep.pos.x, creep.pos.y, node.link.pos.x, node.link.pos.y) > 1) {
@@ -676,11 +681,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     // All refills unreachable right now: fall through to stores/storage instead of deadlocking!
   }
 
-  const depositLink =
-    toNode.kind === "relay" ||
-    (toNode.kind === "controller" && (toNode.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0) > 0)
-      ? toNode.link
-      : undefined;
+  const depositLink = toNode.kind === "relay" ? toNode.link : undefined;
   if (depositLink) {
     const lk = depositLink;
     if (range(creep.pos.x, creep.pos.y, lk.pos.x, lk.pos.y) > 1) {
