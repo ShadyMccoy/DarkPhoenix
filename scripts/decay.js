@@ -10,6 +10,7 @@ const path = require("path");
 const { FastSim } = require(path.resolve(__dirname, "../test/sim/fastSim"));
 const args = process.argv.slice(2);
 const [bot, world, ticksArg] = args.length === 3 ? args : [path.resolve(__dirname, "../dist/ops-main.js"), ...args];
+require("./stale-bundle")(path.resolve(bot));
 const TICKS = +ticksArg;
 const [layoutName, draw = "0"] = world.split("~");
 const jitter = ([x, y], i) => [x + ((+draw * (i + 1)) % 3) - (+draw ? 1 : 0), y + ((+draw + i) % 3) - (+draw ? 1 : 0)];

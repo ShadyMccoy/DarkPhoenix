@@ -1,6 +1,10 @@
 # Decay: causes and work prompts
 
-Measured 2026-12-24 on master `6db311e` with `scripts/decay.js`. Each world is one
+Measured 2026-12-24 with `scripts/decay.js`. Correction: the bundle measured was
+a stale `dist/ops-main.js` from earlier that day, not `6db311e` (`npm run build`
+does not write it; `npm run build:ops` does). The causes and their ranking hold
+as a hypothesis list; re-measure the shares before racing. On `63d617c` with a
+fresh bundle, the 30k 3x3 audit rots 27% of income (20.8 e/t). Each world is one
 deterministic draw. Decay is energy lost from piles on the ground. Tombstone
 decay and link tax were zero or small in every run.
 

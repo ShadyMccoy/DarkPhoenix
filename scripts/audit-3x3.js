@@ -3,8 +3,11 @@
  * centre) and report control points and where the energy went.
  *
  *   npm run audit:3x3                        build, run 20000 ticks
- *   node scripts/audit-3x3.js [bot] [ticks]  writes records/3x3-<version>.md
- *                                            and .jsonl, the run log
+ *   node scripts/audit-3x3.js [bot] [ticks] [grain:until]
+ *                                            writes records/3x3-<version>.md
+ *                                            and .jsonl, the run log; windows are
+ *                                            1000 ticks, or `grain` until `until`
+ *                                            (e.g. 100:3000)
  */
 "use strict";
 
@@ -16,8 +19,10 @@ const { openRunLog, varianceTables } = require("../test/sim/runLog");
 const { add3x3, HOME } = require("../test/sim/world3x3");
 
 const BOT = path.resolve(process.argv[2] || path.resolve(__dirname, "../dist/ops-main.js"));
+require("./stale-bundle")(BOT);
 const TICKS = Number(process.argv[3] || 20000);
 const WINDOW = 1000;
+const [FINE, FINE_UNTIL] = (process.argv[4] || `${WINDOW}:0`).split(":").map(Number);
 const OUT = path.resolve(__dirname, "../records");
 
 const sim = new FastSim({ botFile: BOT, logConsole: false, audit: true });
@@ -27,7 +32,7 @@ const log = openRunLog(sim, HOME);
 const windows = [];
 let cp = sim.roomSummary(HOME).totalCp;
 for (let done = 0; done < TICKS; ) {
-  const ticks = Math.min(WINDOW, TICKS - done);
+  const ticks = Math.min(done < FINE_UNTIL ? FINE : WINDOW, TICKS - done);
   sim.resetAudit();
   for (let i = 0; i < ticks; i++) {
     sim.tick();

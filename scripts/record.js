@@ -107,6 +107,7 @@ if (args[0] === "--diff") {
   diff(args[1], args[2]);
 } else {
   const botFile = path.resolve(args[0] || path.resolve(__dirname, "../dist/ops-main.js"));
+  require("./stale-bundle")(botFile);
   const git = cmd => execSync(`git ${cmd}`).toString().trim();
   const version = args[1] || git("rev-parse --short HEAD") + (git("status --porcelain -- src") ? "-dirty" : "");
   const worlds = {};
