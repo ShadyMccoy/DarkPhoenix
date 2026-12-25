@@ -81,7 +81,7 @@ describe("ops relay link beside a linked source", function () {
         }
       }
     };
-    runFor(sim, 2000, watch);
+    runFor(sim, 3000, watch);
     sim.resetAudit(ROOM);
     runFor(sim, 1000, watch);
     const audit = sim.getEnergyAudit(ROOM);

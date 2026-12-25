@@ -1,17 +1,17 @@
 # Champion Profit History (CP + Construction + Bank)
 
-Sparse history of champion `Profit` (`CP + B + BankCredit`, falling back to `CP + B` for legacy entries) across commits.
-Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<short note>"`.
+Sparse history of champion `Profit` (`CP + B + BankCredit`, falling back to `CP + B` for legacy entries) across commits and sustainable high-RCL throughput (`3x3-rcl5-8`: `Eff RCL5->8 CP/t` + per-rung `RCL5/6/7/8 cp_sust`).
+Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<short note>"` and `node scripts/profit-graph.js record-rungs records/rungs-<version>.json "<short note>"`.
 
 ## 3x3-20k
 
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction + Bank, thousands)"
-    x-axis ["b40bb00", "690889e", "52b5f34", "e2dd2e1", "76b38af", "84bf930", "135d198", "c72a6b4", "7aa0ed5", "6efab73", "e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904", "0191083", "647a554", "df5d13b"]
-    y-axis "Profit (k)" 0 --> 1025
-    bar [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883]
-    line [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883]
+    x-axis ["b40bb00", "690889e", "52b5f34", "e2dd2e1", "76b38af", "84bf930", "135d198", "c72a6b4", "7aa0ed5", "6efab73", "e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904", "0191083", "647a554", "df5d13b", "6ce849c", "73bafed", "9b99e98", "3aa9d66", "0d30313", "7b661b2"]
+    y-axis "Profit (k)" 0 --> 1061
+    bar [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922]
+    line [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922]
 ```
 
 | Commit | Date | Profit | Profit / tick | CP + B | Bank credit | Rot / tick | Note |
@@ -44,6 +44,29 @@ xychart-beta
 | `0191083` | 2026-12-25 | 883,042 | 44.1 | 883,042 | — | 13.5 | Merge replan-site-chain (fix failed-site replan storm) |
 | `647a554` | 2026-12-25 | 890,464 | 44.5 | 890,464 | — | 13.4 | Merge obstacle-site-clear (step creeps off obstacle sites) |
 | `df5d13b` | 2026-12-25 | 883,185 | 44.2 | 883,185 | — | 13.0 | Merge planner-w5 (alcove spot cap + vital-early) |
+| `6ce849c` | 2026-12-25 | 894,240 | 44.7 | 894,240 | — | 12.4 | Merge w6-bare-bank v2 (raid/scrap/wait) |
+| `73bafed` | 2026-12-25 | 894,240 | 44.7 | 894,240 | — | 12.4 | Merge w6-spawn-sites (Spawn2/Spawn3 payback) |
+| `9b99e98` | 2026-12-25 | 894,240 | 44.7 | 894,240 | — | 12.4 | Merge w6-hybrid-link v3 (core wire + haul) |
+| `3aa9d66` | 2026-12-25 | 905,444 | 45.3 | 905,444 | — | 11.8 | Merge w6-hauler-ttl v2 (EOL retire at source) |
+| `0d30313` | 2026-12-25 | 907,702 | 45.4 | 907,702 | — | 11.6 | Merge w7-source-stock (MS-ROADHAUL-4 +1 turn) |
+| `7b661b2` | 2026-12-25 | 922,273 | 46.1 | 922,273 | — | 11.0 | Merge w7-rcl78-planner (RCL7-8 routing/banking/relay cap) |
+
+## 3x3-rcl5-8
+
+```mermaid
+xychart-beta
+    title "3x3-rcl5-8 Effective RCL5->8 CP/t"
+    x-axis ["b50083b", "73bafed", "7b661b2"]
+    y-axis "Eff CP/t" 0 --> 84
+    bar [51.5, 57.1, 72.8]
+    line [51.5, 57.1, 72.8]
+```
+
+| Commit | Date | Eff RCL5->8 CP/t | Proj 0->RCL8 (k ticks) | RCL5/6/7/8 sust | Rot/t | Note |
+|---|---|---:|---:|---|---:|---|
+| `b50083b` | 2026-12-25 | 51.5 | 326.5 | 57.0 / 58.9 / 48.6 / 17.5 | 20.96 | Baseline RCL5-8 rung-warp (df5d13b) |
+| `73bafed` | 2026-12-25 | 57.1 | 296.6 | 56.7 / 57.1 / 56.8 / 17.8 | 39.00 | Merge w6-spawn-sites (Spawn2/Spawn3) |
+| `7b661b2` | 2026-12-25 | 72.8 | 237.0 | 60.0 / 60.7 / 79.7 / 137.3 | 14.39 | Merge w7-rcl78-planner (RCL7-8 routing/banking/relay cap) |
 
 ## decay-11w-12k
 
