@@ -161,6 +161,8 @@ function spawnWalk(from: Place, to: WorldNode): number | null {
   return dist;
 }
 
+const isActive = (s: Structure): boolean => typeof s.isActive !== "function" || s.isActive();
+
 /** Which owned room mines each source. A source in an owned room that has a spawn is that room's own.
  * Any other source goes to the owned spawn with the cheapest walk to it (walkPath, through room exits).
  * A source no owned spawn can walk to has no owner. Ties go to the lower room name. Every room reads
@@ -170,7 +172,7 @@ function miningOwners(sources: WorldNode[]): Record<string, string> {
   for (const name of Object.keys(Game.rooms)) {
     const r = Game.rooms[name];
     if (!r.controller?.my) continue;
-    const spawn = r.find(FIND_MY_SPAWNS)[0];
+    const spawn = r.find(FIND_MY_SPAWNS).find(isActive);
     if (spawn) spawnsAt.push({ room: name, x: spawn.pos.x, y: spawn.pos.y });
   }
   const owners: Record<string, string> = {};
@@ -240,7 +242,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
 
   // 2. Gather live objects for the anchor (owned) room.
-  const spawns = room.find(FIND_MY_SPAWNS);
+  const spawns = room.find(FIND_MY_SPAWNS).filter(isActive);
   const sources = room.find(FIND_SOURCES);
   const controller = room.controller ?? null;
   const myStructures = room.find(FIND_MY_STRUCTURES);
@@ -250,7 +252,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }) as Resource<RESOURCE_ENERGY>[];
   const containers = allStructures.filter(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer[];
   const storages = myStructures.filter(s => s.structureType === STRUCTURE_STORAGE) as StructureStorage[];
-  const links = myStructures.filter(s => s.structureType === STRUCTURE_LINK) as StructureLink[];
+  const links = myStructures.filter(s => s.structureType === STRUCTURE_LINK && isActive(s)) as StructureLink[];
   const stores: (StructureContainer | StructureStorage)[] = [...containers, ...storages];
   const findLink = (list: StructureLink[], x: number, y: number, maxRange: number): StructureLink | undefined => {
     let best: StructureLink | undefined;
@@ -267,6 +269,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const refills = myStructures.filter(
     s =>
       (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
+      isActive(s) &&
       (s as StructureSpawn | StructureExtension).store.getFreeCapacity(RESOURCE_ENERGY) > 0
   ) as (StructureSpawn | StructureExtension)[];
 
@@ -309,7 +312,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
         ...(all.filter(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer[]),
         ...(mine.filter(s => s.structureType === STRUCTURE_STORAGE) as StructureStorage[])
       ];
-      roomLinks[rName] = mine.filter(s => s.structureType === STRUCTURE_LINK) as StructureLink[];
+      roomLinks[rName] = mine.filter(s => s.structureType === STRUCTURE_LINK && isActive(s)) as StructureLink[];
     }
     const map: Record<string, Source> = {};
     for (const s of r.find(FIND_SOURCES)) map[`src:${s.id}`] = s;
