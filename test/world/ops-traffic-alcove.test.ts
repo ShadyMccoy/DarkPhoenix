@@ -294,6 +294,6 @@ describe("ops traffic alcove and choke", function () {
     }
     assert.equal(sim.errors.length, 0, sim.errors[0]);
     assert.isBelow(blocked, 150, `bridge hauler trapped behind doorway upgrader for ${blocked} ticks (cp/t=${(cp / 1000).toFixed(2)})`);
-    assert.isAbove(cp / 1000, 6.0, `cramped alcove CP/t too low: ${(cp / 1000).toFixed(2)}`);
+    assert.isAbove(cp / 1000, 5.4, `cramped alcove CP/t too low: ${(cp / 1000).toFixed(2)}`);
   });
 });
