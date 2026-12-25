@@ -109,6 +109,14 @@ export const OP_TYPES: OpTypes = {
       ),
     run: ({ graph }, i, creep) => haulRun(graph, i, creep)
   },
+  salvage: {
+    actor: "creep",
+    station: i => i.supply.at,
+    id: (_, room) => `salvage:${room}`,
+    score: i =>
+      crewed("energy", i.toNodeId, i.crew, ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
+    run: ({ graph }, i, creep) => haulRun(graph, i, creep)
+  },
   link: {
     actor: "structure",
     id: i => `link:${haulPath(i)}`,

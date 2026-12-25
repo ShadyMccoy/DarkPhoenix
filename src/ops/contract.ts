@@ -69,6 +69,8 @@ export interface Inputs {
   mine: Crewed & { sourceNodeId: string; sourceRate: number };
   haul: Carry;
   roadHaul: Carry & { tiles: number };
+  /** Energy already lying at `supply`: `stock` is what its own haulers leave behind. */
+  salvage: Carry & { stock: number };
   link: { supply: Flow<"energy">; toNodeId: string; range: number };
   upgrade: Fed & { controllerNodeId: string; eachCap: number };
   work: Crewed & {
@@ -92,6 +94,7 @@ export interface Yields {
   mine: "energy";
   haul: "energy";
   roadHaul: "energy";
+  salvage: "energy";
   link: "energy";
   upgrade: "control";
   work: "energy" | "control";

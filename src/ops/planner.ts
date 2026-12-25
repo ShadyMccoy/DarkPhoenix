@@ -11,7 +11,7 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
-import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
+import { BUILD_POWER, CARRY_CAP, ENERGY_DECAY_DIVISOR, HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
 import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
@@ -51,6 +51,10 @@ const REPLACE_HORIZON = 100;
 const FILLER_MIN_EXTENSIONS = 5;
 /** Typical walk from the bank out to the extensions being filled. */
 const FILLER_TRIP = 6;
+/** A crew is hired for a pile worth this many times its body. */
+const SALVAGE_PAYBACK = 2;
+/** Ticks a salvage crew is sized to clear its pile in. */
+const SALVAGE_DRAIN = 300;
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -130,7 +134,7 @@ function designStaff(creeps: Creep[], op: Op, replaceLead: number): number {
   return whole + Math.floor(pooled + 1e-9);
 }
 
-type HaulOp = OpOf<"haul"> | OpOf<"roadHaul">;
+type HaulOp = OpOf<"haul"> | OpOf<"roadHaul"> | OpOf<"salvage">;
 
 /** What replacing the producing bodies that come due within the horizon will cost:
  * a miner, filler or spawn-bound hauler whose replacement must leave soon and has
@@ -158,7 +162,7 @@ function dueBill(graph: NodeGraph): number {
 }
 
 function isHaulLike(op: Op): op is HaulOp {
-  return op.kind === "haul" || op.kind === "roadHaul";
+  return op.kind === "haul" || op.kind === "roadHaul" || op.kind === "salvage";
 }
 
 const fromNodeOf = (op: Op): string | undefined =>
@@ -362,6 +366,45 @@ function standingSite(graph: NodeGraph, standing: ConstructionSite, prior?: OpPl
     why: "standing site",
     cost: standing.progressTotal
   });
+}
+
+/** Energy on the ground at a source beyond what its own haul crew lifts in one visit. */
+function leftBehind(node: WorldNode, ops: Op[]): number {
+  const lying = (node.piles ?? []).reduce((sum, p) => sum + p.amount, 0);
+  const lift = ops.reduce(
+    (sum, op) => (isHaulLike(op) && op.inputs.supply.at === node.id ? sum + op.target * op.body.carry * CARRY_CAP : sum),
+    0
+  );
+  return Math.max(0, lying - lift);
+}
+
+/** One crew for the richest pile per step, hired only while the hub could spend what it brings. */
+function planSalvage(graph: NodeGraph, hub: WorldNode, ops: Op[], budget: number, spawnLeft: number, prior?: OpPlan): [OpOf<"spawn">, Op] | [] {
+  const { creeps, energyCapacityAvailable } = graph.rooms[graph.roomName];
+  const crewed = creeps.find(c => c.memory.job === `salvage:${graph.roomName}`);
+  if (!crewed && hub.bufferedEnergy >= energyCapacityAvailable) return [];
+  const current = prior?.ops.find((op): op is OpOf<"salvage"> => op.kind === "salvage")?.inputs.supply.at;
+  const piles = mineableSources(graph)
+    .map(node => ({ node, stock: leftBehind(node, ops), dist: Math.max(1, edgeDist(graph, node.id, hub.id)) + 1 }))
+    .filter(p => p.stock > 0 && Number.isFinite(p.dist))
+    .sort((a, b) => Number(b.node.id === current) - Number(a.node.id === current) || b.stock / b.dist - a.stock / a.dist);
+  for (const { node, stock, dist } of piles) {
+    const rate = stock / SALVAGE_DRAIN;
+    const body = crewed
+      ? { work: 0, carry: crewed.getActiveBodyparts(CARRY), move: crewed.getActiveBodyparts(MOVE) }
+      : haulerBodyFor(rate, dist, budget, false, false);
+    if (!body) continue;
+    const walk = walkTo(graph, node.id);
+    const each = scoreHaul(body, dist, scoreSpawn(body, walk).arrivalTtl ?? 0, rate);
+    if (!each.ok || (!crewed && (stock < Math.max(ENERGY_DECAY_DIVISOR, SALVAGE_PAYBACK * opsBodyCost(body)) || each.consumes.spawnPartsEt > spawnLeft))) continue;
+    return makeCrewedOp(
+      "salvage",
+      graph.roomName,
+      { spawnNodeId: hub.id, supply: flow("energy", node.id, rate), toNodeId: hub.id, stock, body, count: 1, walk, dist },
+      { priority: 395, replaceLead: 0 }
+    );
+  }
+  return [];
 }
 
 /** Pure planner: NodeGraph in -> OpPlan out. */
@@ -980,7 +1023,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const relayFlow = new Map<string, { relay: typeof spawnNode; dest: typeof spawnNode; flowEt: number }>();
     if (homeRoom) {
       for (const [at, op] of ops.entries()) {
-        if (!isHaulLike(op)) continue;
+        if (!isHaulLike(op) || op.kind === "salvage") continue;
         const fromN = graph.nodes[op.inputs.supply.at];
         const destN = graph.nodes[op.inputs.toNodeId];
         if (!fromN || !destN || fromN.room === graph.roomName || destN.room !== graph.roomName) continue;
@@ -1120,6 +1163,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     spawnUsed += fScore.consumes.spawnPartsEt;
     totalBodyEnergyEt += fScore.consumes.energyEt;
     chains.push(`filler: 1xF(${fBody.carry}C) bank -> sacs`);
+  }
+
+  const [cleaners, salvage] = planSalvage(graph, spawnNode, ops, budget, spawnCapPartsEt - spawnUsed, prior);
+  if (cleaners && salvage) {
+    ops.push(cleaners, salvage);
+    spawnUsed += cleaners.score.spawnPartsEt;
+    totalBodyEnergyEt += cleaners.score.energyEt;
+    chains.push(`salvage: ${rateOf(salvage.score, "energy").toFixed(1)} e/t from ${fromNodeOf(salvage)}`);
   }
 
   // --- Capital formation: the build op takes the best-paying site. The sink
@@ -1320,7 +1371,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     // A haul straight into the controller buys nobody while the pile there covers it.
     const burnNow = sinkBurn(graph, ops);
     for (const [at, op] of ops.entries()) {
-      if (!isHaulLike(op) || op.inputs.toNodeId !== ctrlNode.id || op.inputs.supply.at === spawnNode.id) continue;
+      if (!isHaulLike(op) || op.kind === "salvage" || op.inputs.toNodeId !== ctrlNode.id || op.inputs.supply.at === spawnNode.id) continue;
       const { crew, ...route } = op.inputs;
       if (!covers(haulHorizon(crew.body, route.dist), burnNow)) continue;
       const living = countOpStaff(graph.rooms[graph.roomName].creeps, op.id, op.replaceLead);

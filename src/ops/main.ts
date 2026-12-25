@@ -124,7 +124,7 @@ export const loop = (): void => {
         c.memory.lp = posKey;
         c.memory.lr = c.room.name;
         if (sameTile && res.gave.every(a => a.amount === 0)) {
-          const isHaul = op.kind === "haul" || op.kind === "roadHaul";
+          const isHaul = op.kind === "haul" || op.kind === "roadHaul" || op.kind === "salvage";
           const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
           if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
           else if (isHaul && !c.memory.d && c.fatigue === 0) res.wait = true;
