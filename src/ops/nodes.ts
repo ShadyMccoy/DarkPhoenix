@@ -274,12 +274,14 @@ function readRealm(worldCache: Record<string, ObservedNode>): Realm {
   return realm;
 }
 
-/** The owned room a creep works for. Whoever works a source works for the room that mines it, so a
- * crew passes to a new room along with its sources. */
+/** The owned room a creep works for. Whoever works a source works for the room that mines it, and
+ * whoever built a room's spawn stays there, so a new room starts with the crew that settled it. */
 function homeOf(c: Creep, { hubs, miningRoomOf }: Realm): string {
   const source = /^(?:mine|work|haul|roadHaul):(src:[^-]+)/.exec(c.memory.job ?? "")?.[1];
   const miner = source && miningRoomOf[source];
   if (miner) return miner;
+  const site = /^build:([^:]+):/.exec(c.memory.job ?? "")?.[1];
+  if (site && hubs.some(h => h.room === site)) return site;
   const { opRoom } = c.memory;
   return opRoom && hubs.some(h => h.room === opRoom) ? opRoom : c.room.name;
 }

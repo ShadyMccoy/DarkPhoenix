@@ -40,6 +40,8 @@ import { mineableSources } from "./nodes";
 const SPAWN_HEADROOM = 0.85;
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
+/** Sources of a new room that feed the building of its spawn, one team of builders each. */
+const SETTLE_SOURCES = 4;
 /** Builders on one site at once. */
 const MAX_BUILDERS = 3;
 /** Below this many ticks to downgrade the upgrade sink goes first again: any
@@ -814,49 +816,57 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
     chains.push(`claim(${colony.room})`);
   }
-  if (founding) {
-    const src = graph.nodes[founding.forNodeId];
+  const reachOfSite = (s: WorldNode): number =>
+    founding ? Math.max(1, Math.max(Math.abs(founding.x - s.x), Math.abs(founding.y - s.y))) : Infinity;
+  const feeders = founding
+    ? graph.sourceNodes
+        .filter(s => s.room === founding.room)
+        .sort((a, b) => reachOfSite(a) - reachOfSite(b))
+        .slice(0, SETTLE_SOURCES)
+    : [];
+  for (const src of feeders) {
     const walk = walkTo(graph, src.id);
     const mBody = minerBody(budget);
     const mScore = mBody && scoreMine(mBody, scoreSpawn(mBody, walk).arrivalTtl ?? 0, SOURCE_RATE);
-    const dist = Math.max(1, Math.max(Math.abs(founding.x - src.x), Math.abs(founding.y - src.y)));
+    const dist = reachOfSite(src);
     const bBody = builderBodyFor(budget, dist, SOURCE_RATE, walk);
-    if (mBody && mScore?.ok && bBody) {
-      const lead = (body: BodyShape): number => (scoreSpawn(body, walk).deliveryTicks ?? 0) + 10;
-      const [miners, mine] = makeCrewedOp(
-        "mine",
-        graph.roomName,
-        {
-          spawnNodeId: spawnNode.id,
-          sourceNodeId: src.id,
-          body: mBody,
-          count: Math.min(src.spots, Math.ceil(SOURCE_RATE / mScore.outputEt)),
-          walk,
-          sourceRate: SOURCE_RATE
-        },
-        { priority: 385, replaceLead: lead(mBody) }
-      );
-      const each = scoreBuild(bBody, dist, scoreSpawn(bBody, walk).arrivalTtl ?? 0, SOURCE_RATE).outputEt;
-      const [hands, build] = makeCrewedOp(
-        "build",
-        graph.roomName,
-        {
-          spawnNodeId: spawnNode.id,
-          supply: flowOf(mine.score, "energy"),
-          site: founding,
-          body: bBody,
-          count: Math.min(MAX_BUILDERS, Math.ceil(SOURCE_RATE / Math.max(each, 0.1))),
-          walk,
-          dist
-        },
-        { priority: 225, replaceLead: lead(bBody) }
-      );
-      ops.push(miners, mine, hands, build);
-      spawnUsed += miners.score.spawnPartsEt + hands.score.spawnPartsEt;
-      totalBodyEnergyEt += miners.score.energyEt + hands.score.energyEt;
-      totalMinedEt += rateOf(mine.score, "energy");
-      chains.push(`settle(${colony!.room}): ${build.target}xB(${bBody.work}W${bBody.carry}C) ~${rateOf(build.score, "progress").toFixed(1)} p/t`);
-    }
+    if (!founding || !mBody || !mScore?.ok || !bBody) continue;
+    const lead = (body: BodyShape): number => (scoreSpawn(body, walk).deliveryTicks ?? 0) + 10;
+    const [miners, mine] = makeCrewedOp(
+      "mine",
+      graph.roomName,
+      {
+        spawnNodeId: spawnNode.id,
+        sourceNodeId: src.id,
+        body: mBody,
+        count: Math.min(src.spots, Math.ceil(SOURCE_RATE / mScore.outputEt)),
+        walk,
+        sourceRate: SOURCE_RATE
+      },
+      { priority: 385, replaceLead: lead(mBody) }
+    );
+    const each = scoreBuild(bBody, dist, scoreSpawn(bBody, walk).arrivalTtl ?? 0, SOURCE_RATE).outputEt;
+    const [hands, build] = makeCrewedOp(
+      "build",
+      graph.roomName,
+      {
+        spawnNodeId: spawnNode.id,
+        supply: flowOf(mine.score, "energy"),
+        site: founding,
+        body: bBody,
+        count: Math.min(MAX_BUILDERS, Math.ceil(SOURCE_RATE / Math.max(each, 0.1))),
+        walk,
+        dist
+      },
+      { priority: 225, replaceLead: lead(bBody) }
+    );
+    ops.push(miners, mine, hands, build);
+    spawnUsed += miners.score.spawnPartsEt + hands.score.spawnPartsEt;
+    totalBodyEnergyEt += miners.score.energyEt + hands.score.energyEt;
+    totalMinedEt += rateOf(mine.score, "energy");
+    chains.push(
+      `settle(${founding.room}): ${build.target}xB(${bBody.work}W${bBody.carry}C) ~${rateOf(build.score, "progress").toFixed(1)} p/t`
+    );
   }
 
   // --- Evaluate & fund source chains across ALL world sources equally! ---
@@ -865,7 +875,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     // spawn energy needed for the 200 CP sprint to RCL2.
     if (graph.rooms[graph.roomName].rcl === 1 && sIdx > 0) break;
     const src = orderedSources[sIdx];
-    if (src.id === founding?.forNodeId) continue;
+    if (feeders.includes(src)) continue;
     const dist = Math.max(1, edgeDist(graph, src.id, spawnNode.id));
     const walkSteps = walkTo(graph, src.id);
     const srcCtrl = src.controllerNodeId ? graph.nodes[src.controllerNodeId] : undefined;

@@ -3,6 +3,7 @@
  *
  *   node scripts/expand.js [bot.js] <cols>x<rows>[~draw] <ticks> [gcl] [trace-every]
  *
+ * SNAP=<dir> saves the world every 2000 ticks, for FastSim.loadSnapshot.
  * gcl is how many rooms the account may own (default: all of them). Prints a line per 1000 ticks
  * and ends with one JSON line. CP + B is control points plus construction, over every room.
  */
@@ -59,6 +60,7 @@ for (let t = 1; t <= TICKS; t++) {
     const w = { t, claimed: count("claimed"), spawns: count("spawn"), cpEt: per("upgraded"), buildEt: per("built"), minedEt: per("harvested"), botMs: per("bot"), sum: now.upgraded + now.built };
     windows.push(w);
     before = now;
+    if (process.env.SNAP && t % 2000 === 0) sim.saveSnapshot(path.join(process.env.SNAP, `${args[0]}-g${GCL}-${t}.json`));
     console.log(`t=${t} rooms ${w.claimed} spawns ${w.spawns} | mined ${w.minedEt} cp ${w.cpEt} build ${w.buildEt} e/t | CP+B ${w.sum} | bot ${w.botMs} ms/t`);
   }
 }
