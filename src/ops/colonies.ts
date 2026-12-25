@@ -48,7 +48,11 @@ export function sponsorColonies(
   };
 
   const able = homes.filter(h => h.budget >= CLAIMER_COST);
-  settle(able, lands.filter(l => l.owned), Infinity);
+  settle(
+    able,
+    lands.filter(l => l.owned),
+    Infinity
+  );
   const open = lands.filter(l => !l.owned && l.sources > 0);
   let left = Math.max(0, slots);
   for (const land of open) {
@@ -56,6 +60,10 @@ export function sponsorColonies(
     if (home && left > 0) left -= settle([home], [land], 1);
   }
   const chosen = new Set(Object.values(sponsored).map(l => l.room));
-  settle(able, open.filter(l => !chosen.has(l.room)), left);
+  settle(
+    able,
+    open.filter(l => !chosen.has(l.room)),
+    left
+  );
   return sponsored;
 }

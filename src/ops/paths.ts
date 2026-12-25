@@ -59,7 +59,7 @@ export class Flood {
   private readonly rx: number;
   private readonly ry: number;
 
-  constructor(private readonly terrainOf: TerrainOf, from: Place) {
+  public constructor(private readonly terrainOf: TerrainOf, from: Place) {
     const { rx, ry } = roomXY(from.room);
     this.rx = rx - MAX_ROOMS_APART - DETOUR;
     this.ry = ry - MAX_ROOMS_APART - DETOUR;
@@ -68,7 +68,7 @@ export class Flood {
     this.buckets = [[start]];
   }
 
-  walk(to: Place, range: number): { dist: number; steps: number } | null {
+  public walk(to: Place, range: number): { dist: number; steps: number } | null {
     const { rx, ry } = roomXY(to.room);
     const col = rx - this.rx;
     const row = ry - this.ry;
