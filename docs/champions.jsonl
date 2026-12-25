@@ -16,3 +16,4 @@
 {"bench":"3x3-20k","commit":"fb37f1b","date":"2026-12-25","label":"Merge roadhaul-offroad v3 (shared storage corridor + roadMov","ticks":20000,"cp":635637,"built":151874,"cpb":787511,"cpbPerTick":39.38,"rotPerTick":14.99,"rcl":5}
 {"bench":"3x3-20k","commit":"bf554e9","date":"2026-12-25","label":"Merge traffic-alcove (heavy-worker detour + doorway push)","ticks":20000,"cp":655967,"built":161290,"cpb":817257,"cpbPerTick":40.86,"rotPerTick":15.31,"rcl":5}
 {"bench":"3x3-20k","commit":"d1b1637","date":"2026-12-25","label":"Merge filler-pingpong (eliminate sac-exit livelock)","ticks":20000,"cp":651362,"built":164597,"cpb":815959,"cpbPerTick":40.8,"rotPerTick":15.82,"rcl":5}
+{"bench":"3x3-20k","commit":"8b6427e","date":"2026-12-25","label":"Merge parked-take-energy (adjacent withdraw + storeRingFull)","ticks":20000,"cp":656076,"built":163310,"cpb":819386,"cpbPerTick":40.97,"rotPerTick":14.79,"rcl":5}

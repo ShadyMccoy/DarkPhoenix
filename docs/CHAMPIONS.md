@@ -8,10 +8,10 @@ Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<s
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction, thousands)"
-    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637"]
-    y-axis "CP + B (k)" 0 --> 940
-    bar [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816]
-    line [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816]
+    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e"]
+    y-axis "CP + B (k)" 0 --> 943
+    bar [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819]
+    line [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819]
 ```
 
 | Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
@@ -28,6 +28,7 @@ xychart-beta
 | `fb37f1b` | 2026-12-25 | 787,511 | 39.4 | 15.0 | Merge roadhaul-offroad v3 (shared storage corridor + roadMov |
 | `bf554e9` | 2026-12-25 | 817,257 | 40.9 | 15.3 | Merge traffic-alcove (heavy-worker detour + doorway push) |
 | `d1b1637` | 2026-12-25 | 815,959 | 40.8 | 15.8 | Merge filler-pingpong (eliminate sac-exit livelock) |
+| `8b6427e` | 2026-12-25 | 819,386 | 41.0 | 14.8 | Merge parked-take-energy (adjacent withdraw + storeRingFull) |
 
 ## decay-11w-12k
 
