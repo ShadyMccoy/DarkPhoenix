@@ -43,4 +43,4 @@ are guards. Many share a cause, so two workers may collide:
 | Upgrading short | S14-S16, L16 | B01, B02 |
 | Mining and hauling short | O04, O05, S08, S10, S11, L08, L09, L11, L13 | replacement timing; Q03, Q04 |
 | Spawn and reserve | S21-S23, L21-L23 | Q01, Q02 |
-| Slow opening | O01-O03, O06-O09 | O01, O02 fixed (opening gates); rest open. **Agent working B05/B06** (Opus orchestrator). Chain-first hiring and the reserver chain turned S08, S21, S22, S23 red (measured on master without the B05 fix). Note for the decay lane: L04 went 1.18 -> 2.08 after the reserver gate merged with the opening gates |
+| Slow opening | O01-O03, O06-O09 | O01, O02 fixed (opening gates); B05-B08 fixed. **Agent working O04/O05** (Opus orchestrator: opening mining and hauling promises). Chain-first hiring and the reserver chain turned S08, S21, S22, S23 red (measured on master without the B05 fix). Note for the decay lane: L04 went 1.18 -> 2.08 after the reserver gate merged with the opening gates |
