@@ -1690,7 +1690,12 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const buildersFirst =
     Boolean(spawnNode) &&
     (ctrlNode?.controller?.ticksToDowngrade ?? Infinity) >= DOWNGRADE_GUARD &&
-    plan.ops.some(op => op.kind === "build" && op.inputs.supply?.at === spawnNode?.id);
+    plan.ops.some(
+      op =>
+        op.kind === "build" &&
+        op.inputs.supply?.at === spawnNode?.id &&
+        op.inputs.site?.structureType !== STRUCTURE_ROAD
+    );
   const ctrlFedApart = plan.ops.some(op => toNodeOf(op) === ctrlNode?.id && fromNodeOf(op) !== spawnNode?.id);
   const sinkWaitsForBuild = (op: Op): boolean =>
     buildersFirst &&
