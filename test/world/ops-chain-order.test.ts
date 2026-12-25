@@ -28,6 +28,8 @@ function hires(botFile: string, ticks: number) {
     ]);
   }
   const jobs: string[] = [];
+  /** Every job held at the moment each body was hired: a creep may join a chain it was not born for. */
+  const held: string[][] = [];
   const known = new Set<string>();
   runFor(sim, ticks, () => {
     for (const o of objects(sim)) {
@@ -37,16 +39,18 @@ function hires(botFile: string, ticks: number) {
       if (!job) continue;
       known.add(o.name);
       jobs.push(job);
+      held.push(objects(sim).filter(c => c.type === "creep").map(c => sim.memoryData.creeps?.[c.name]?.job ?? ""));
     }
   });
   assert.equal(sim.errors.length, 0, sim.errors[0]);
-  return { jobs, ops: plan(sim, HOME).ops as any[] };
+  return { jobs, held, ops: plan(sim, HOME).ops as any[] };
 }
 
 describe("ops hiring order: one whole chain, then the next", function () {
   this.timeout(120000);
   const bot = opsBot("ops-chain-order");
   let jobs: string[];
+  let held: string[][];
   let ops: any[];
   const serves = (job: string, name: string): boolean =>
     new RegExp(`^(mine|haul|roadHaul):src:${name}(->|$)|^reserve:ctrl:${name}Ctrl$`).test(job);
@@ -57,7 +61,7 @@ describe("ops hiring order: one whole chain, then the next", function () {
       // A reserver whose claim is banked is wanted by nobody, but it was hired.
       .reduce((n, o) => n + (o.kind === "reserve" ? 1 : o.target), 0);
 
-  before(() => ({ jobs, ops } = hires(bot.file, 900)));
+  before(() => ({ jobs, held, ops } = hires(bot.file, 900)));
 
   it("both neighbours get a miner, haulers and a reserver", () => {
     for (const name of Object.keys(REMOTES)) assert.isAtLeast(when(name).length, 3, `${name}: ${jobs.join(", ")}`);
@@ -65,9 +69,8 @@ describe("ops hiring order: one whole chain, then the next", function () {
 
   for (const name of Object.keys(REMOTES)) {
     it(`the ${name} room is mined and hauled before anyone is sent to reserve it`, () => {
-      const kinds = when(name).map(i => jobs[i].split(":")[0]);
-      const reserved = kinds.indexOf("reserve");
-      assert.sameMembers(kinds.slice(0, reserved), ["mine", "haul"], `hired in order: ${kinds.join(", ")}`);
+      const kinds = held[jobs.indexOf(`reserve:ctrl:${name}Ctrl`)].filter(j => serves(j, name)).map(j => j.split(":")[0]);
+      assert.includeMembers(kinds, ["mine", "haul"], `at work when the reserver was hired: ${kinds.join(", ")}`);
     });
   }
 

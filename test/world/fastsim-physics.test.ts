@@ -5,9 +5,9 @@ const { FastSim } = require("../sim/fastSim");
 
 const parts = (type: string, n: number): string[] => Array(n).fill(type);
 
-function world(loop: string, level: number, creep: object) {
+function world(loop: string, level: number, creep: object, terrain = BORDERED_TERRAIN) {
   const sim = new FastSim({ botCode: `module.exports.loop = () => { ${loop} };` });
-  sim.addRoom("W0N0", BORDERED_TERRAIN, [
+  sim.addRoom("W0N0", terrain, [
     { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
     { type: "creep", name: "c", energy: 500, ...creep }
   ]);
@@ -38,6 +38,24 @@ describe("fastSim physics: per-tick engine scratch values do not carry over", ()
     });
     runFor(sim, 20);
     assert.equal(500 - creepIn(sim).store.energy, 200, "energy upgraded at 10 a tick");
+    assert.equal(sim.errors.length, 0);
+  });
+});
+
+describe("fastSim physics: moveTo reaches a target in another room, as the engine does", () => {
+  it("walks out of its room and stops in range of the target", () => {
+    const open = Array(50).fill(".".repeat(50));
+    const sim = world(
+      "Game.creeps.c.moveTo(new RoomPosition(10, 25, 'W1N0'), { range: 1 });",
+      4,
+      { x: 5, y: 25, body: ["carry", "move"] },
+      open
+    );
+    sim.addRoom("W1N0", open, []);
+    runFor(sim, 80);
+    const c: any = creepIn(sim);
+    assert.equal(c.room, "W1N0");
+    assert.isAtMost(Math.max(Math.abs(c.x - 10), Math.abs(c.y - 25)), 1);
     assert.equal(sim.errors.length, 0);
   });
 });

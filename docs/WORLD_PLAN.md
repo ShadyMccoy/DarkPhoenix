@@ -230,10 +230,17 @@ A separate rule putting the reserver in its source's chain was written and dropp
 the same results in those rooms, and +0.2% productive over the nine 3x3 draws of
 `scripts/decay-board.js`, with single draws swinging both ways by 7-9%.
 
-Also tried and dropped: opening the next chain when a sink is too dear to pay for.
-It cost 6-8% of productive energy on the 3x3 grids, the same lesson as backlog
-Q01: waiting wins. In W1N4 and W3N5 it mined more (14 > 32, 13 > 21), so a room
-that waits a long time for a builder is still an open problem.
+Also tried and dropped: opening the next chain whenever a sink is too dear to pay
+for. It cost 6-8% of productive energy on the 3x3 grids, the same lesson as backlog
+Q01: waiting wins. Master's `bebafb0` (a sink waits only while a source is left to
+open and nothing is banked) is a narrower form of the same idea; not raced here
+on the grids. With it (`132a5e0`), progress in the four rooms is 15.8, 4.5, 0.1 and 8.3.
+
+**Open: W3N5 stalls on `132a5e0`** (progress 2.1 > 0.1). Its job log at ticks
+750-1000 has three miners at three sources and one hauler, which serves a fourth
+source nobody mines. The spawn stays near 25 energy until the crew dies around tick
+2000. Suspect: a workman who joins a mine op (`b157167`, `bae9aca`) opens a chain
+that has no hauler. Not verified.
 
 ## Step 3, joint version: outline
 
