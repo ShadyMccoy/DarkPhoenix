@@ -8,10 +8,10 @@ Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<s
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction, thousands)"
-    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904"]
+    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904", "0191083"]
     y-axis "CP + B (k)" 0 --> 1023
-    bar [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883]
-    line [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883]
+    bar [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883]
+    line [521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883]
 ```
 
 | Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
@@ -31,6 +31,7 @@ xychart-beta
 | `8b6427e` | 2026-12-25 | 819,386 | 41.0 | 14.8 | Merge parked-take-energy (adjacent withdraw + storeRingFull) |
 | `787e3f4` | 2026-12-25 | 888,989 | 44.5 | 13.0 | Merge cross-room-exit (optimal exit scoring) |
 | `0516904` | 2026-12-25 | 883,042 | 44.1 | 13.5 | Merge road-build-overkill v2 (road buildersFirst fix) |
+| `0191083` | 2026-12-25 | 883,042 | 44.1 | 13.5 | Merge replan-site-chain (fix failed-site replan storm) |
 
 ## decay-11w-12k
 
