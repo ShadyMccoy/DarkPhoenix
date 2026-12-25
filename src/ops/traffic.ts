@@ -12,6 +12,7 @@
 
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
 const CREEP_COST = 4;
+const HEAVY_WORKER_COST = 24;
 const WORK_RANGE = { harvest: 1, upgradeController: 3, build: 3, repair: 3, withdraw: 1, pickup: 1, transfer: 1 } as const;
 const DIRECTIONS: Record<number, [number, number]> = {
   1: [0, -1],
@@ -30,6 +31,7 @@ let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 const jobOf = (c: Creep): string => c.memory.job ?? "";
 const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:");
 const anchored = (c: Creep): boolean => (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
+const heavyWorker = (c: Creep): boolean => c.getActiveBodyparts(WORK) > c.getActiveBodyparts(MOVE);
 const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
 
 function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): boolean {
@@ -69,7 +71,9 @@ export function installTraffic(): void {
         if (!room) return matrix;
         const out = matrix.clone();
         for (const other of room.find(FIND_CREEPS)) {
-          if (other.id !== this.id) out.set(other.pos.x, other.pos.y, anchored(other) ? 255 : CREEP_COST);
+          if (other.id === this.id) continue;
+          const cost = anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
+          out.set(other.pos.x, other.pos.y, cost);
         }
         return out;
       }

@@ -41,6 +41,30 @@ const DOORWAY_BOT = `
   };
 `;
 
+const OPEN_HEAVY_BOT = `
+  import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
+  installTraffic();
+  export const loop = (): void => {
+    beginTraffic();
+    const ctrl = Game.rooms["W0N0"].controller!;
+    const cont = Game.rooms["W0N0"].find(FIND_STRUCTURES).find(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer | undefined;
+    for (const name of ["up1", "up2", "up3"]) {
+      const up = Game.creeps[name];
+      if (!up) continue;
+      up.memory.job = "upgrade:ctrl";
+      up.memory.arrived = true;
+      up.upgradeController(ctrl);
+      if (cont && up.pos.isNearTo(cont)) up.withdraw(cont, RESOURCE_ENERGY);
+    }
+    const hauler = Game.creeps["hauler"];
+    if (hauler) {
+      hauler.memory.job = "haul:bank->ctrl:ctrl";
+      if (hauler.pos.x !== 36 || hauler.pos.y !== 25) hauler.moveTo(36, 25);
+    }
+    resolveTraffic();
+  };
+`;
+
 const MINER_BOT = `
   import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
   installTraffic();
@@ -114,6 +138,7 @@ describe("ops traffic alcove and choke", function () {
   this.timeout(60000);
   let dir: string;
   let doorwayBot: string;
+  let openHeavyBot: string;
   let minerBot: string;
   let fillerBot: string;
   const fullBot = opsBot("ops-traffic-alcove");
@@ -121,12 +146,13 @@ describe("ops traffic alcove and choke", function () {
   before(() => {
     dir = mkdtempSync(path.join(tmpdir(), "ops-traffic-alcove-"));
     doorwayBot = compileInline(dir, "doorway", DOORWAY_BOT);
+    openHeavyBot = compileInline(dir, "open-heavy", OPEN_HEAVY_BOT);
     minerBot = compileInline(dir, "miner", MINER_BOT);
     fillerBot = compileInline(dir, "filler", FILLER_BOT);
   });
 
   after(() => {
-    for (const f of [doorwayBot, minerBot, fillerBot]) unlinkSync(f);
+    for (const f of [doorwayBot, openHeavyBot, minerBot, fillerBot]) unlinkSync(f);
     rmdirSync(dir);
   });
 
@@ -208,6 +234,30 @@ describe("ops traffic alcove and choke", function () {
     assert.equal(sim.errors.length, 0, sim.errors[0]);
     assert.deepEqual([hauler.x, hauler.y], [6, 25], "hauler deadlocked behind stationary filler");
     assert.deepEqual([filler.x, filler.y], [5, 25], "filler did not yield the tile to the hauler");
+  });
+
+  it("a hauler detours around parked 12W1C1M upgraders in open space with zero displacements", () => {
+    const heavy = [...Array(12).fill("work"), "carry", "move"];
+    const sim = new FastSim({ botFile: openHeavyBot, logConsole: false });
+    sim.addRoom(ROOM, openTerrain(), [
+      { type: "controller", x: 38, y: 25, owned: true, level: 4, progress: 0 },
+      { type: "container", x: 36, y: 25, energy: 1000, freezeDecay: true },
+      { type: "creep", name: "up1", x: 35, y: 24, body: heavy, energy: 50 },
+      { type: "creep", name: "up2", x: 35, y: 25, body: heavy, energy: 50 },
+      { type: "creep", name: "up3", x: 35, y: 26, body: heavy, energy: 50 },
+      { type: "creep", name: "hauler", x: 34, y: 25, body: ["carry", "carry", "move", "move"], energy: 100 }
+    ]);
+    const home: Record<string, [number, number]> = { up1: [35, 24], up2: [35, 25], up3: [35, 26] };
+    for (let t = 0; t < 10; t++) {
+      sim.tick();
+      for (const [name, pos] of Object.entries(home)) {
+        const up = creepOf(sim, name);
+        assert.deepEqual([up.x, up.y], pos, `${name} was displaced out of WORK_RANGE despite open detour at t=${t + 1}`);
+      }
+    }
+    const hauler = creepOf(sim, "hauler");
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+    assert.deepEqual([hauler.x, hauler.y], [36, 25], "hauler failed to detour around heavy upgraders");
   });
 
   it("cramped controller alcove stays fed without trapping the bridge hauler at the doorway", () => {
