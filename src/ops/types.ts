@@ -62,6 +62,7 @@ export interface WorldNode {
   stores?: (StructureContainer | StructureStorage)[];
   /** Standing link structure attached to this node (if built). */
   link?: StructureLink;
+  linkFed?: boolean;
   /** Spawn node only: the one tile the core's energy is kept on. */
   bank?: { x: number; y: number; room: string };
   /** Spawn node only: a live filler is serving the extensions. */

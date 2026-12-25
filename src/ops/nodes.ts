@@ -6,7 +6,7 @@
  * objects directly to each node so ops never have to fish through Game.*.
  */
 import { Place, TerrainOf, walkPath } from "./paths";
-import { corridorTiles, roadGoal } from "./sites";
+import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
 import { NodeEdge, NodeGraph, WorldNode } from "./types";
 
@@ -243,7 +243,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
 
   // 2. Gather live objects for the anchor (owned) room.
-  const spawns = room.find(FIND_MY_SPAWNS).filter(isActive);
+  const spawns = room
+    .find(FIND_MY_SPAWNS)
+    .filter(isActive)
+    .sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)));
   const sources = room.find(FIND_SOURCES);
   const controller = room.controller ?? null;
   const myStructures = room.find(FIND_MY_STRUCTURES);

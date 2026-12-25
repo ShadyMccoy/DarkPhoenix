@@ -131,7 +131,7 @@ export const loop = (): void => {
           const isHaul = op.kind === "haul" || op.kind === "roadHaul";
           const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
           if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
-          else if (isHaul && !c.memory.d && c.fatigue === 0) res.wait = true;
+          else if ((isHaul || op.kind === "fill") && !c.memory.d && c.fatigue === 0) res.wait = true;
           else if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
           else res.idle = true;
         }
