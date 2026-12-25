@@ -9,3 +9,4 @@
 {"bench":"3x3-20k","commit":"5be3560","date":"2026-12-25","label":"Merge K02/K03 + M0 telemetry","ticks":20000,"cp":518064,"built":140100,"cpb":658164,"cpbPerTick":32.91,"rotPerTick":18.86,"rcl":4}
 {"bench":"3x3-20k","commit":"b8c2574","date":"2026-12-25","label":"Merge filler-idle (multi-filler + blocksVital)","ticks":20000,"cp":528153,"built":140100,"cpb":668253,"cpbPerTick":33.41,"rotPerTick":18.33,"rcl":4}
 {"bench":"3x3-20k","commit":"a9871e9","date":"2026-12-25","label":"Merge B09 (no home relay links + skip obstacles)","ticks":20000,"cp":528153,"built":140100,"cpb":668253,"cpbPerTick":33.41,"rotPerTick":18.33,"rcl":4}
+{"bench":"3x3-20k","commit":"dff443a","date":"2026-12-25","label":"Merge MS-3 (filter inactive spawns/structures)","ticks":20000,"cp":528153,"built":140100,"cpb":668253,"cpbPerTick":33.41,"rotPerTick":18.33,"rcl":4}
