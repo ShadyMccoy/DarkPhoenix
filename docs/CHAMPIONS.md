@@ -8,10 +8,10 @@ Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<s
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction, thousands)"
-    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26"]
-    y-axis "CP + B (k)" 0 --> 817
-    bar [521, 658, 658, 668, 668, 668, 705, 705, 710]
-    line [521, 658, 658, 668, 668, 668, 705, 705, 710]
+    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b"]
+    y-axis "CP + B (k)" 0 --> 906
+    bar [521, 658, 658, 668, 668, 668, 705, 705, 710, 788]
+    line [521, 658, 658, 668, 668, 668, 705, 705, 710, 788]
 ```
 
 | Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
@@ -25,6 +25,7 @@ xychart-beta
 | `299f46b` | 2026-12-25 | 704,751 | 35.2 | 18.1 | Merge K01 (bridge migration + joint bridgeNet) |
 | `1df1ecf` | 2026-12-25 | 704,751 | 35.2 | 18.1 | Merge swamp-walks (terrain-weighted spawnNode.walks) |
 | `42dec26` | 2026-12-25 | 710,209 | 35.5 | 14.7 | Merge planner-ms12-fillers (MS-W3-1/MS-1/MS-2) |
+| `fb37f1b` | 2026-12-25 | 787,511 | 39.4 | 15.0 | Merge roadhaul-offroad v3 (shared storage corridor + roadMov |
 
 ## decay-11w-12k
 
