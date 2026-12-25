@@ -118,6 +118,44 @@ function near<T extends { pos: RoomPosition }>(items: T[], x: number, y: number,
 
 const roadPathCache = new Map<string, number[]>();
 
+interface Roads {
+  tiles: Set<number>;
+  /** Differs whenever the tiles do. */
+  stamp: string;
+}
+
+let roadsTick = -1;
+const roadsSeen = new Map<string, Roads | null>();
+
+/** The standing roads of a visible room, read once a tick. */
+function roadsOf(name: string): Roads | null {
+  if (roadsTick !== Game.time) {
+    roadsTick = Game.time;
+    roadsSeen.clear();
+  }
+  let roads = roadsSeen.get(name);
+  if (roads === undefined) {
+    const room = Game.rooms[name];
+    roads = null;
+    if (room) {
+      const tiles = new Set<number>();
+      let sum = 0;
+      for (const s of room.find(FIND_STRUCTURES)) {
+        if (s.structureType !== STRUCTURE_ROAD) continue;
+        const tile = s.pos.x * 50 + s.pos.y;
+        tiles.add(tile);
+        sum += tile * tile * tile;
+      }
+      roads = { tiles, stamp: `${tiles.size}:${sum}` };
+    }
+    roadsSeen.set(name, roads);
+  }
+  return roads;
+}
+
+/** Edges with their road cover, measured again only when the roads at either end change. */
+const measured = new Map<string, { roads: string; edge: NodeEdge | null }>();
+
 const pathCache = new Map<string, NodeEdge | null>();
 
 /** The edge from `a` to `b`, or null when nothing can walk it. Cached: terrain never changes. */
@@ -549,24 +587,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   // 6. Wire edges between spawnNode, controllerNode, and EVERY source/controller node.
   //    (Same-room edges use cached Dijkstra; cross-room edges use world-tile distance.)
-  const roadPositions = new Set<number>();
-  for (const s of allStructures) {
-    if (s.structureType === STRUCTURE_ROAD) roadPositions.add(s.pos.x * 50 + s.pos.y);
-  }
-  const roadSets = new Map<string, Set<number>>();
-  roadSets.set(room.name, roadPositions);
-  const getRoomRoads = (rn: string): Set<number> | null => {
-    const existing = roadSets.get(rn);
-    if (existing) return existing;
-    const r = Game.rooms[rn];
-    if (!r) return null;
-    const set = new Set<number>();
-    for (const s of r.find(FIND_STRUCTURES)) {
-      if (s.structureType === STRUCTURE_ROAD) set.add(s.pos.x * 50 + s.pos.y);
-    }
-    roadSets.set(rn, set);
-    return set;
-  };
+  const roadPositions = roadsOf(room.name)?.tiles ?? new Set<number>();
+  const getRoomRoads = (rn: string): Set<number> | null => roadsOf(rn)?.tiles ?? null;
   const countLineRoads = (
     x0: number,
     y0: number,
@@ -645,8 +667,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
   if (controllerNode) keyTargets.push(controllerNode);
   keyTargets.push(...relayNodes);
   const connect = (a: WorldNode, b: WorldNode): void => {
-    const edge = edgeBetween(a, b, reachOf(b.kind), topo);
-    if (edge) a.edges[b.id] = measureRoad(a, b, edge);
+    const key = `${a.id}>${b.id}`;
+    const roads = `${roadsOf(a.room)?.stamp ?? ""}|${roadsOf(b.room)?.stamp ?? ""}|${a.x},${a.y},${b.x},${b.y}`;
+    let known = measured.get(key);
+    if (!known || known.roads !== roads) {
+      const edge = edgeBetween(a, b, reachOf(b.kind), topo);
+      known = { roads, edge: edge && measureRoad(a, b, edge) };
+      measured.set(key, known);
+    }
+    if (known.edge) a.edges[b.id] = known.edge;
   };
   for (const n of Object.values(nodes)) {
     for (const t of keyTargets) {
