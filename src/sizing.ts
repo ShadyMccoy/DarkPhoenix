@@ -19,6 +19,7 @@ import {
   bodyCost,
   buildRate,
   effectiveLife,
+  partCount,
   walkPace
 } from "./primitives";
 
@@ -212,6 +213,7 @@ export function builderBodyFor(budget: number, dist: number, energyEt: number, w
       }
     }
   }
+  candidates.sort((a, b) => bodyCost(a) - bodyCost(b) || partCount(a) - partCount(b));
   let best: BodyShape | null = null;
   let bestRate = 0;
   for (const body of candidates) {
