@@ -93,6 +93,8 @@ Instead of simulating millions of middle ticks, grade RCL 5–8 with a **Rung-Wa
    - Warp `controller.progress = CONTROLLER_LEVELS[L] - 100` so the next ticks cross organically into RCL `L+1` with the real built 3×3 estate intact.
    - Save `test/fixtures/3x3-rcl{5,6,7,8}.json` checkpoints so workers can drill any single RCL transition directly without replaying earlier rungs.
    - Track **Effective RCL5→8 CP/t** (`15,795,000 / T_proj_5_to_8`) and **Projected Ticks `0 -> RCL8`** as a separate benchmark track in `scripts/profit-graph.js` / `docs/CHAMPIONS.md` alongside `3x3-20k` and `decay-11w-12k`.
+4. **Phased gate for new buildings, ops & multi-room expansion:**
+   Add a new building strategy or op kind only when existing ops hold `>90%` ledger parity **and** the colony hits a hard Screeps physics ceiling (`1`-spawn `0.333 parts/t` cap, `15 cp/t` RCL8 cap, `GCL > ownedRooms`, or live NPC invaders). Run **Phase 1 (~2 swarm sessions: single-colony RCL1→8 incl. `Spawn2`/`Spawn3` in `sites.ts`)** before **Phase 2 (2–5 swarm sessions: GCL2+ `claim`, spawnless `Spawn1` `bootstrap` + remote de-confliction, `terminal` transfers, and a GCL-enabled `4x4`/`5x5` empire telescope)** — see `test/backlog/README.md` (`W6-7` & Phased Roadmap).
 
 ---
 
