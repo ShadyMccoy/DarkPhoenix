@@ -8,10 +8,10 @@ Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<s
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction, thousands)"
-    x-axis ["e4780c6", "eccaffc", "5be3560"]
-    y-axis "CP + B (k)" 0 --> 757
-    bar [521, 658, 658]
-    line [521, 658, 658]
+    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574"]
+    y-axis "CP + B (k)" 0 --> 769
+    bar [521, 658, 658, 668]
+    line [521, 658, 658, 668]
 ```
 
 | Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
@@ -19,6 +19,7 @@ xychart-beta
 | `e4780c6` | 2026-12-24 | 520,510 | 26.0 | — | backlog baseline (test/backlog/README.md) |
 | `eccaffc` | 2026-12-25 | 658,164 | 32.9 | 18.9 | Wave 1 baseline (stock gyms merged) |
 | `5be3560` | 2026-12-25 | 658,164 | 32.9 | 18.9 | Merge K02/K03 + M0 telemetry |
+| `b8c2574` | 2026-12-25 | 668,253 | 33.4 | 18.3 | Merge filler-idle (multi-filler + blocksVital) |
 
 ## decay-11w-12k
 

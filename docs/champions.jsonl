@@ -7,3 +7,4 @@
 {"bench":"decay-11w-12k","commit":"e3623ea","date":"2026-12-25","label":"chain hiring baseline (DECAY_LOG.md)","cpb":1616640}
 {"bench":"3x3-20k","commit":"eccaffc","date":"2026-12-25","label":"Wave 1 baseline (stock gyms merged)","ticks":20000,"cp":518064,"built":140100,"cpb":658164,"cpbPerTick":32.91,"rotPerTick":18.86,"rcl":4}
 {"bench":"3x3-20k","commit":"5be3560","date":"2026-12-25","label":"Merge K02/K03 + M0 telemetry","ticks":20000,"cp":518064,"built":140100,"cpb":658164,"cpbPerTick":32.91,"rotPerTick":18.86,"rcl":4}
+{"bench":"3x3-20k","commit":"b8c2574","date":"2026-12-25","label":"Merge filler-idle (multi-filler + blocksVital)","ticks":20000,"cp":528153,"built":140100,"cpb":668253,"cpbPerTick":33.41,"rotPerTick":18.33,"rcl":4}
