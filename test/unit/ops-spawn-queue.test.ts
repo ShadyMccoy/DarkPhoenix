@@ -51,9 +51,25 @@ function ask(ops: any[], staffed: any[], energy: number): SpawnPick {
 describe("ops spawn queue and source chains", () => {
   const working = [...chain(0), ...chain(1)];
 
-  it("finishes a started chain with its reserver before the next chain", () => {
-    const pick = ask([...working, reserve, ...chain(2), upgrade], working, 1300);
-    assert.equal(pick.ready && pick.op?.id, reserve.id);
+  it("a room is mined and hauled before anyone is sent to reserve it", () => {
+    const ops = [...working, reserve];
+    assert.equal(ask(ops, chain(0), 1300).op?.id, "mine:s1");
+    assert.equal(ask(ops, [...chain(0), chain(1)[0]], 1300).op?.id, "haul:s1->hub");
+    assert.equal(ask(ops, working, 1300).op?.id, reserve.id);
+  });
+
+  it("the reserver comes before the haulers its doubling needs", () => {
+    const [mine, haul] = chain(1);
+    const pick = ask([...chain(0), mine, { ...haul, target: 3 }, reserve], working, 1300);
+    assert.equal(pick.op?.id, reserve.id);
+  });
+
+  it("finishes a chain, its reserver too, before opening the next", () => {
+    const [mine, haul] = chain(1);
+    const ops = [...chain(0), mine, { ...haul, target: 2 }, reserve, ...chain(2)];
+    assert.equal(ask(ops, working, 1300).op?.id, reserve.id);
+    assert.equal(ask(ops, [...working, reserve], 1300).op?.id, haul.id);
+    assert.equal(ask(ops, [...working, haul, reserve], 1300).op?.id, "mine:s2");
   });
 
   it("a reserver too dear right now does not stop an affordable upgrader", () => {
@@ -64,11 +80,5 @@ describe("ops spawn queue and source chains", () => {
   it("a builder too dear right now is waited for, not swapped for a cheaper sink", () => {
     const pick = ask([...working, build, { ...upgrade, target: 2 }], [...working, upgrade], 450);
     assert.isFalse(pick.ready);
-  });
-
-  it("the choice is always one of the queue it reports", () => {
-    const pick = ask([...working, build, ...chain(2)], working, 560);
-    assert.equal(pick.ready && pick.op?.id, "mine:s2");
-    assert.include(pick.queue.map(q => q.id), "mine:s2");
   });
 });
