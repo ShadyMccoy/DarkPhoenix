@@ -1,0 +1,7 @@
+{"bench":"3x3-20k","commit":"e4780c6","date":"2026-12-24","label":"backlog baseline (test/backlog/README.md)","ticks":20000,"cpb":520510,"cpbPerTick":26.03}
+{"bench":"decay-11w-12k","commit":"b41187f","date":"2026-12-24","label":"pre-remote-source baseline (DECAY_LOG.md)","cpb":948849}
+{"bench":"decay-11w-12k","commit":"5072882","date":"2026-12-24","label":"remote-source + structure-limit","cpb":1404873}
+{"bench":"decay-11w-12k","commit":"64d794d","date":"2026-12-24","label":"D1 controller pile capped by staffed burn","cpb":1579295}
+{"bench":"decay-11w-12k","commit":"4487549","date":"2026-12-24","label":"backlog fixes (live bot cut)","cpb":1588185}
+{"bench":"decay-11w-12k","commit":"26116a6","date":"2026-12-25","label":"G1 reserver-without-miner gate","cpb":1595328}
+{"bench":"decay-11w-12k","commit":"e3623ea","date":"2026-12-25","label":"chain hiring baseline (DECAY_LOG.md)","cpb":1616640}

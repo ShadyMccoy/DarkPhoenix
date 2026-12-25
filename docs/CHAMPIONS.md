@@ -1,0 +1,30 @@
+# Champion Profit History (CP + Construction)
+
+Sparse history of champion `CP + B` across commits, showing the overall thrust of the bot at a glance.
+Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<short note>"`.
+
+## 3x3-20k
+
+| Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
+|---|---|---:|---:|---:|---|
+| `e4780c6` | 2026-12-24 | 520,510 | 26.0 | — | backlog baseline (test/backlog/README.md) |
+
+## decay-11w-12k
+
+```mermaid
+xychart-beta
+    title "decay-11w-12k Champion Profit (CP + Construction, thousands)"
+    x-axis ["b41187f", "5072882", "64d794d", "4487549", "26116a6", "e3623ea"]
+    y-axis "CP + B (k)" 0 --> 1860
+    bar [949, 1405, 1579, 1588, 1595, 1617]
+    line [949, 1405, 1579, 1588, 1595, 1617]
+```
+
+| Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
+|---|---|---:|---:|---:|---|
+| `b41187f` | 2026-12-24 | 948,849 | — | — | pre-remote-source baseline (DECAY_LOG.md) |
+| `5072882` | 2026-12-24 | 1,404,873 | — | — | remote-source + structure-limit |
+| `64d794d` | 2026-12-24 | 1,579,295 | — | — | D1 controller pile capped by staffed burn |
+| `4487549` | 2026-12-24 | 1,588,185 | — | — | backlog fixes (live bot cut) |
+| `26116a6` | 2026-12-25 | 1,595,328 | — | — | G1 reserver-without-miner gate |
+| `e3623ea` | 2026-12-25 | 1,616,640 | — | — | chain hiring baseline (DECAY_LOG.md) |
