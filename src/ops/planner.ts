@@ -1710,7 +1710,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         const sinkIncomplete = incomplete.filter(
           x => (needMoreBridge && isCtrlHaul(x.op) && !idleBridge(x)) || (needMoreSink && x.op.kind === "upgrade")
         );
-        if (sinkIncomplete.length > 0) {
+        if (sinkIncomplete.length > 0 && surplus) {
           // 4. Scale bridge / upgrade to absorb energy already arriving BEFORE opening more sources!
           rule = "more-sink";
           pickList = sinkIncomplete.sort((a, b) => kindRank(a.op) - kindRank(b.op));

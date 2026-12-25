@@ -37,15 +37,23 @@ const chain = (src: string, index: number): any[] => [
   })
 ];
 
-/** The first chain is staffed and hauls home; a second source waits; a site stands. */
-function ask(banked: number): string | undefined {
+const UPGRADER: Body = { work: 1, carry: 1, move: 1 };
+
+/** The first chain is staffed and hauls home; a second source waits; a sink wants hands. */
+function ask(banked: number, sink: "build" | "upgrade"): string | undefined {
   const build = op("build:site", BUILDER, {
     priority: 220,
     inputs: { supply: { at: "spawn" } },
     score: { gives: [{ good: "progress", at: "site", rate: 5 }] }
   });
-  const ops = [...chain("a", 0), ...chain("b", 1), build];
+  const upgrade = op("upgrade:ctrl", UPGRADER, {
+    target: 4,
+    inputs: { supply: { at: "ctrl" } },
+    score: { gives: [{ good: "control", at: "ctrl", rate: 4 }] }
+  });
+  const ops = [...chain("a", 0), ...chain("b", 1), sink === "build" ? build : upgrade];
   const creeps = [creep("mine:a", { work: 5, carry: 0, move: 1 }), creep("haul:a->spawn", HAULER)];
+  if (sink === "upgrade") creeps.push(creep("upgrade:ctrl", UPGRADER));
   const graph: any = {
     roomName: "W0N0",
     rooms: { W0N0: { creeps, energyAvailable: 300, energyCapacityAvailable: 300 } },
@@ -60,10 +68,18 @@ function ask(banked: number): string | undefined {
 
 describe("ops spawn queue", () => {
   it("while the spawn spends all it is brought, the next source's miner comes before a builder", () => {
-    assert.equal(ask(0), "mine:b", "a builder bought now waits empty at the spawn");
+    assert.equal(ask(0, "build"), "mine:b", "a builder bought now waits empty at the spawn");
   });
 
   it("once energy lies banked beside the spawn, the builder is bought", () => {
-    assert.equal(ask(200), "build:site");
+    assert.equal(ask(200, "build"), "build:site");
+  });
+
+  it("while the spawn spends all it is brought, the next source's miner comes before another upgrader", () => {
+    assert.equal(ask(0, "upgrade"), "mine:b", "an upgrader bought now waits for energy the spawn eats");
+  });
+
+  it("once energy lies banked beside the spawn, more upgraders are bought to burn it", () => {
+    assert.equal(ask(200, "upgrade"), "upgrade:ctrl");
   });
 });
