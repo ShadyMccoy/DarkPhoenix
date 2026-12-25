@@ -37,3 +37,4 @@
 {"bench":"3x3-20k","commit":"6ce849c","date":"2026-12-25","label":"Merge w6-bare-bank v2 (raid/scrap/wait)","ticks":20000,"cp":741285,"built":152955,"cpb":894240,"cpbPerTick":44.71,"rotPerTick":12.39,"rcl":5}
 {"bench":"3x3-20k","commit":"73bafed","date":"2026-12-25","label":"Merge w6-spawn-sites (Spawn2/Spawn3 payback)","ticks":20000,"cp":741285,"built":152955,"cpb":894240,"cpbPerTick":44.71,"rotPerTick":12.39,"rcl":5}
 {"bench":"3x3-rcl5-8","commit":"73bafed","date":"2026-12-25","label":"Merge w6-spawn-sites (Spawn2/Spawn3)","effCpPerTick":57.1,"effRemainingCpPerTick":56.62,"tProj5to8":276627,"tProj0to8":296627,"rclSust":[56.72,57.08,56.83,17.81],"rotPerTick":39}
+{"bench":"3x3-20k","commit":"9b99e98","date":"2026-12-25","label":"Merge w6-hybrid-link v3 (core wire + haul)","ticks":20000,"cp":741285,"built":152955,"cpb":894240,"cpbPerTick":44.71,"rotPerTick":12.39,"rcl":5}
