@@ -46,4 +46,29 @@ describe("backlog: opening", function () {
     assert.isAtLeast(gained, promised / 2, `gained ${gained} of ${promised.toFixed(0)} promised`);
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
+
+  it("B08 after the first extension stands, the upgrade WORK alive or spawning never passes the plan's target by half a body", () => {
+    const sim = firstChain(bot.file);
+    assert.isTrue(
+      runUntil(sim, 1500, () => objects(sim).some(o => o.type === "extension")),
+      "the first extension never stood"
+    );
+    let worst = { over: 0, tick: 0, work: 0, target: 0, each: 0 };
+    runFor(sim, 1500 - sim.gameTime, () => {
+      const op = plan(sim, ROOM)?.ops.find((o: any) => o.kind === "upgrade");
+      const each = op?.body.work ?? 1;
+      const target = op?.target ?? 0;
+      const work = objects(sim)
+        .filter(o => o.type === "creep" && jobOf(sim, o.name).startsWith("upgrade:"))
+        .reduce((sum, c: any) => sum + c.body.filter((p: any) => p.type === "work").length, 0);
+      const over = work / each - target;
+      if (over > worst.over) worst = { over, tick: sim.gameTime, work, target, each };
+    });
+    assert.isBelow(
+      worst.over,
+      0.5,
+      `t${worst.tick}: ${worst.work} WORK upgrading against a target of ${worst.target}x${worst.each}W`
+    );
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
 });

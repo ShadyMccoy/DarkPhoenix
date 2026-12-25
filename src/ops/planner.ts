@@ -108,7 +108,7 @@ function sinkBurn(graph: NodeGraph, ops: Op[]): number {
 
 /** Upgraders counted in today's bodies: a bigger design must not write off the living. */
 function upgradeStaff(creeps: Creep[], op: OpOf<"upgrade">, replaceLead: number): number {
-  return Math.floor(staffedWork(creeps, op.id, replaceLead) / Math.max(1, op.body.work));
+  return Math.round(staffedWork(creeps, op.id, replaceLead) / Math.max(1, op.body.work));
 }
 
 /** Miners and haulers counted in today's design bodies: one near the design is
@@ -1176,6 +1176,23 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const bySpawn = Math.floor(capexSpawnLimit / Math.max(bScore.consumes.spawnPartsEt, 0.001));
           const bTarget = Math.max(1, Math.min(MAX_BUILDERS, byRate, bySite, bySpawn));
           if (bScore.ok && bTarget * bScore.consumes.spawnPartsEt <= capexSpawnLimit) {
+            const replaceLead = (bSpawn.deliveryTicks ?? 0) + 10;
+            const crew = graph.rooms[graph.roomName].creeps
+              .filter(c => c.memory.job === `build:${site.id}` && (c.spawning || (c.ticksToLive ?? 0) > replaceLead))
+              .slice(0, bTarget);
+            const crewEt = crew.reduce(
+              (sum, c) =>
+                sum +
+                (c.spawning
+                  ? bScore.outputEt
+                  : scoreBuild(
+                      { work: c.getActiveBodyparts(WORK), carry: c.getActiveBodyparts(CARRY), move: c.getActiveBodyparts(MOVE) },
+                      siteDist,
+                      bSpawn.arrivalTtl ?? 0,
+                      residualEnergyEt
+                    ).outputEt),
+              (bTarget - crew.length) * bScore.outputEt
+            );
             ops.push(
               ...makeCrewedOp(
                 "build",
@@ -1189,11 +1206,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   walk,
                   dist: siteDist
                 },
-                { priority: 220, replaceLead: (bSpawn.deliveryTicks ?? 0) + 10 }
+                { priority: 220, replaceLead }
               )
             );
             spawnUsed += bTarget * bScore.consumes.spawnPartsEt;
-            const draw = Math.min(bTarget * bScore.outputEt, residualEnergyEt);
+            const draw = Math.min(crewEt, residualEnergyEt);
             if (buildFromNode === spawnNode) spawnResidualEt = Math.max(0, spawnResidualEt - draw);
             else if (buildFromNode === ctrlNode) directCtrlEt = Math.max(0, directCtrlEt - draw);
             chains.push(
