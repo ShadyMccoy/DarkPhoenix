@@ -1,0 +1,52 @@
+# Decay work log
+
+The orchestrator's record. Prompts live in DECAY_PROMPTS.md. Score with
+`node scripts/decay-board.js run <out.json> <bot.js>` then `diff` (~2 min, deterministic).
+
+## Baseline (master 5072882, after the remote-source change)
+
+Productive 1,404,873. Pile decay 766,272. No bot errors.
+
+| world | productive | pile decay |
+|---|---|---|
+| grid-a | 311,592 | 237,902 |
+| grid-b | 299,957 | 299,973 |
+| grid-c | 274,830 | 173,487 |
+| rcl2–5 (8 worlds) | 59–70k each | 4.7–11k each |
+
+Previous (b41187f): productive 948,849, decay 1,019,327. The gain is all 3×3.
+
+Gate: fast 52/52. Central 125 pass, 3 fail before any change
+(`ops spawn throughput` rows 8, 9, 10).
+
+Other sessions also push to master, and `test/backlog/README.md` holds their
+claims (B01–B04, Q01–Q05). Check it before opening a gym.
+
+## Races (11 worlds x 3 jittered draws)
+
+| master | candidate | productive | pile decay |
+|---|---|---|---|
+| 35567ae | D1 | 1,381,303 > 1,579,295 | 800,729 > 676,134 |
+| 35567ae | D2 | 1,381,303 > 1,302,816 | 800,729 > 863,524 |
+| aecbf14 | D3 | 1,579,295 > 1,567,896 | 676,134 > 698,542 |
+
+## Gyms (targeted micro-behaviours)
+
+| id | what | state |
+|---|---|---|
+| D1 | controller pile: deliveries exceed burn | **merged** `64d794d`: productive +14.3%, decay -16% |
+| D2 | source and bank containers priced from decay | `gym/d2` raced -6% productive, decay +8%; back to agent |
+| D4 | haulers die of old age carrying | not merged: -1% productive, tombstone energy falls but buys nothing |
+| D3 | spawn-side pile | `gym/d3` not merged: productive -0.7%, decay +3% |
+| D5 | stall: mining goes on, productive flat | queued, needs a saved world |
+| G1 | 3x3 leaves 170-210k of source regen unmined (a quarter of harvest) | agent, wave 3 |
+| G2 | spawn throughput rows 8–10 fail on master | to triage |
+| G3 | `drop:upgrade @ home:ctrl` 128k in grid-a: the label is "creep adjacent at birth", so it may be D1's pile | to triage |
+
+## Backlog gyms (`test/backlog`, second orchestrator, one agent at a time)
+
+| id | what | state |
+|---|---|---|
+| B01 | plan asks for a structure the level does not allow | agent |
+| Q01–Q05 | spawn-queue picks (pure) | queued |
+| O02 | no extension stands in the first 2000 ticks | queued |

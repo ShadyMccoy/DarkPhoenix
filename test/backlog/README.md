@@ -1,0 +1,42 @@
+# Backlog: failing tests to farm out
+
+Every test here is red on purpose. Take one, make it pass, leave the normal
+suites green, and check the long run (`npm run audit:3x3`; at the time of
+writing 520,510 CP + construction at 20,000 ticks).
+
+    npm run test:backlog -- -g Q01
+
+Goals are proposals, not agreed acceptance criteria. All runs are single
+deterministic draws, and small changes can swing a 3x3 window a lot.
+
+## Isolated (start here)
+
+| Id | Gap | Cause | How sure |
+|---|---|---|---|
+| B01 | Plan asks for a 6th container at RCL3, which allows 5. `createConstructionSite` returns -14 every tick and the job stays, with a promise and 3 wanted builders | `bestSite` / `planBuild` do not check the level's structure limit; `prepare` ignores the return code | Verified in the run. **Fixed** (master, gym merge): late 4.4 -> 33.8 CP+construction a tick |
+| Q01 | An unaffordable zero-staffed sink blocks every other sink | The "one of each sink" rule offers only the zero-staffed ones | Verified in code and test. **Kept red (owner call):** skipping the dear builder starves late building (L01 33.8 -> 14.2), so waiting wins; the gym's goal may be wrong |
+| Q02 | Waiting to afford a reserver blocks an affordable upgrader | `reserve` is in the wait list | Verified; whether to wait is a design call. **Fixed** |
+| Q03 | Living haulers smaller than a new design count as none | 75% carry filter, same shape as the upgrader bug already fixed | Verified in test; effect on runs unmeasured. **Fixed** |
+| Q04 | Same for miners | 75% work filter | Same. **Fixed** |
+| Q05 | A bridge hauler is bought while the living one stands empty | `needMoreBridge` reads planned inflow, not what is there | Test verified; link to the 76% idle reading is a guess. **Fixed** |
+| B02 | About 13,700 energy piles up beside the spawn in the slump | Unknown. Suspect the bridge haulers are bought too late | Not investigated |
+| B03 | About 9,600 stays piled at the controller | Partly B01 (phantom builders take energy out of the upgrade plan) | Guess |
+| B04 | The slump: 7.6 CP + construction a tick over ticks 7801-8801, against 25 | Likely the sum of B01-B03 | Guess |
+
+B01 is the best first pick: it is verified, and it distorts both the promise
+and the upgrader target. B02 and B03 may turn green once it is fixed.
+
+## Window claims (`claims.ts`)
+
+57 narrow measures over three stretches: `O` opening (ticks 0-2000), `S` slump
+(7801-8801), `L` late (13201-15201). 42 were red when written; the green ones
+are guards. Many share a cause, so two workers may collide:
+
+| Theme | Ids | Likely root |
+|---|---|---|
+| Building promised, not done | S17, L17, S18, L18 | B01 |
+| Energy rotting | S03-S05, L03, L04, L06 | B02, B03 |
+| Upgrading short | S14-S16, L16 | B01, B02 |
+| Mining and hauling short | O04, O05, S08, S10, S11, L08, L09, L11, L13 | replacement timing; Q03, Q04 |
+| Spawn and reserve | S21-S23, L21-L23 | Q01, Q02 |
+| Slow opening | O01-O03, O06-O09 | **Agent working O01-O09** (Opus orchestrator) |

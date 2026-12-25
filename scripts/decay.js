@@ -1,7 +1,7 @@
 /**
  * Decay anatomy: attribute every unit of pile decay to where the pile sat and how it began.
  *
- *   node scripts/decay.js [bot.js] <world> <ticks>     world = rcl<2-5>-<mid|far> | grid-<a|b|c>
+ *   node scripts/decay.js [bot.js] <world> <ticks>     world = rcl<2-5>-<mid|far> | grid-<a|b|c>, then ~1 or ~2 for a jittered draw
  *
  * Prints one JSON line. A pile keeps the label of how it began, so later drops onto the
  * same tile count under the first label: read "tombstone @ home:ctrl" as the controller pile.
@@ -11,12 +11,14 @@ const { FastSim } = require(path.resolve(__dirname, "../test/sim/fastSim"));
 const args = process.argv.slice(2);
 const [bot, world, ticksArg] = args.length === 3 ? args : [path.resolve(__dirname, "../dist/ops-main.js"), ...args];
 const TICKS = +ticksArg;
+const [layoutName, draw = "0"] = world.split("~");
+const jitter = ([x, y], i) => [x + ((+draw * (i + 1)) % 3) - (+draw ? 1 : 0), y + ((+draw + i) % 3) - (+draw ? 1 : 0)];
 const sim = new FastSim({ botFile: path.resolve(bot), logConsole: false, audit: true });
 let rooms, home;
-if (world.startsWith("rcl")) {
-  const [, lvl, layout] = world.match(/rcl(\d)-(\w+)/);
+if (layoutName.startsWith("rcl")) {
+  const [, lvl, layout] = layoutName.match(/rcl(\d)-(\w+)/);
   const T = Array.from({ length: 50 }, (_, y) => Array.from({ length: 50 }, (_, x) => (x % 49 === 0 || y % 49 === 0 ? "#" : ".")).join(""));
-  const SRC = layout === "far" ? [{ x: 44, y: 10 }, { x: 8, y: 40 }] : [{ x: 40, y: 25 }, { x: 10, y: 25 }];
+  const SRC = (layout === "far" ? [[44, 10], [8, 40]] : [[40, 25], [10, 25]]).map(jitter).map(([x, y]) => ({ x, y }));
   const nExt = { 1: 0, 2: 5, 3: 10, 4: 20, 5: 30 }[lvl];
   const exts = Array.from({ length: nExt }, (_, i) => ({ type: "extension", x: 14 + (i % 10) * 2, y: 33 + Math.floor(i / 10) * 2, level: +lvl }));
   sim.addRoom("W0N0", T, [{ type: "controller", x: 25, y: 10, owned: true, level: +lvl, progress: 0 }, ...SRC.map(s => ({ type: "source", ...s })), { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 }, ...exts]);
@@ -28,7 +30,7 @@ if (world.startsWith("rcl")) {
   home = "W1N1";
   for (const name of rooms) {
     const h = name === home;
-    const objects = [{ type: "controller", x: 25, y: 10, owned: h, level: h ? 1 : 0, progress: 0 }, ...LAYOUTS[world.split("-")[1]].map(([x, y]) => ({ type: "source", x, y }))];
+    const objects = [{ type: "controller", x: 25, y: 10, owned: h, level: h ? 1 : 0, progress: 0 }, ...LAYOUTS[layoutName.split("-")[1]].map(jitter).map(([x, y]) => ({ type: "source", x, y }))];
     if (h) objects.push({ type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 });
     sim.addRoom(name, terrain, objects);
   }

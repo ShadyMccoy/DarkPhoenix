@@ -103,8 +103,7 @@ export interface NodeGraph {
   /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
   sitesById: Record<string, ConstructionSite>;
-  extensionCount: number;
-  linkCount: number;
+  built: Partial<Record<StructureConstant, number>>;
   hasStorage: boolean;
   containerPositions: Set<number>;
   occupiedPositions: Set<number>;

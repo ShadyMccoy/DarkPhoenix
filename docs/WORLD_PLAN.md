@@ -266,7 +266,7 @@ Without hysteresis, creeps switch jobs often.
 - Placement geometry (stays per room).
 - Any change to sizing (the sizing module stays the one site).
 - Tuning from variance (owner ruling 2026-12-24: the bot does not tune itself).
-- Pushing to any remote (CLAUDE.md: no `push-*` from this branch).
+- Pushing to any remote (CLAUDE.md: `push-*` only when the owner asks).
 
 ## Spike result (step 2, mechanics only)
 
