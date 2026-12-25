@@ -4,6 +4,7 @@
  *   node scripts/route-table.js            the whole grid as markdown
  *   node scripts/route-table.js --brief    the summary cuts
  */
+const BUILD_HORIZON = 50000;
 const LENGTHS = [25, 50, 75, 100];
 const GROUND = {
   plain: { swamp: 0, road: false },
@@ -81,8 +82,8 @@ function route(d, ground, reserver, strategy) {
 }
 
 const n = v => (v ? v.toFixed(2) : "–");
-const HEAD = ["Tiles", "Ground", "Reserver", "Strategy", "Miner", "Haulers", "Mined", "Decay", "Miner cost", "Hauler cost", "Reserver cost", "Road", "Container", "**Net**", "Spawn", "Net per spawn", "CPU", "Build"];
-const row = r => [r.d, r.ground, r.reserver, r.strategy, r.miner, `${r.count} × ${r.hauler}`, r.rate, n(r.cost.decay), n(r.cost.miner), n(r.cost.haulers), n(r.cost.reserver), n(r.cost.road), n(r.cost.container), `**${r.net.toFixed(2)}**`, `${(100 * r.spawn).toFixed(1)}%`, Math.round(r.net / r.spawn), r.cpu.toFixed(2), r.build || "–"];
+const HEAD = ["Tiles", "Ground", "Reserver", "Strategy", "Miner", "Haulers", "Mined", "Decay", "Miner cost", "Hauler cost", "Reserver cost", "Road", "Container", "**Net**", "Spawn", "Net per spawn", "CPU", "Build", "**Net after build**"];
+const row = r => [r.d, r.ground, r.reserver, r.strategy, r.miner, `${r.count} × ${r.hauler}`, r.rate, n(r.cost.decay), n(r.cost.miner), n(r.cost.haulers), n(r.cost.reserver), n(r.cost.road), n(r.cost.container), `**${r.net.toFixed(2)}**`, `${(100 * r.spawn).toFixed(1)}%`, Math.round(r.net / r.spawn), r.cpu.toFixed(2), r.build || "–", `**${(r.net - r.build / BUILD_HORIZON).toFixed(2)}**`];
 const table = rows => [HEAD, HEAD.map(() => "---"), ...rows.map(row)].map(c => `| ${c.join(" | ")} |`).join("\n");
 const cut = (ds, gs, rs, ss) => ds.flatMap(d => gs.flatMap(g => rs.flatMap(r => ss.map(s => route(d, g, r, s))))).filter(Boolean);
 const all = { d: LENGTHS, g: Object.keys(GROUND), r: Object.keys(RESERVER), s: Object.keys(STRATEGY) };
