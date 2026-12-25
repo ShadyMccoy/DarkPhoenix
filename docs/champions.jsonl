@@ -10,3 +10,6 @@
 {"bench":"3x3-20k","commit":"b8c2574","date":"2026-12-25","label":"Merge filler-idle (multi-filler + blocksVital)","ticks":20000,"cp":528153,"built":140100,"cpb":668253,"cpbPerTick":33.41,"rotPerTick":18.33,"rcl":4}
 {"bench":"3x3-20k","commit":"a9871e9","date":"2026-12-25","label":"Merge B09 (no home relay links + skip obstacles)","ticks":20000,"cp":528153,"built":140100,"cpb":668253,"cpbPerTick":33.41,"rotPerTick":18.33,"rcl":4}
 {"bench":"3x3-20k","commit":"dff443a","date":"2026-12-25","label":"Merge MS-3 (filter inactive spawns/structures)","ticks":20000,"cp":528153,"built":140100,"cpb":668253,"cpbPerTick":33.41,"rotPerTick":18.33,"rcl":4}
+{"bench":"3x3-20k","commit":"299f46b","date":"2026-12-25","label":"Merge K01 (bridge migration + joint bridgeNet)","ticks":20000,"cp":564951,"built":139800,"cpb":704751,"cpbPerTick":35.24,"rotPerTick":18.08,"rcl":4}
+{"bench":"3x3-20k","commit":"1df1ecf","date":"2026-12-25","label":"Merge swamp-walks (terrain-weighted spawnNode.walks)","ticks":20000,"cp":564951,"built":139800,"cpb":704751,"cpbPerTick":35.24,"rotPerTick":18.08,"rcl":4}
+{"bench":"3x3-20k","commit":"42dec26","date":"2026-12-25","label":"Merge planner-ms12-fillers (MS-W3-1/MS-1/MS-2)","ticks":20000,"cp":573409,"built":136800,"cpb":710209,"cpbPerTick":35.51,"rotPerTick":14.73,"rcl":4}
