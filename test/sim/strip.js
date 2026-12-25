@@ -5,35 +5,14 @@
  */
 "use strict";
 
-const { FastSim } = require("./fastSim");
+const { BORDERED_TERRAIN, roomName, body, extensions, runGymStrip } = require("./gymStrip");
 
 const LIFE = 1500;
-const TERRAIN = Array.from({ length: 50 }, (_, y) =>
-  Array.from({ length: 50 }, (__, x) => (x % 49 === 0 || y % 49 === 0 ? "#" : ".")).join("")
-);
 const SPAWN = { x: 25, y: 25 };
 const POST = { x: 26, y: 24 };
 const BANK = { x: 25, y: 23 };
 const CORE_LINK = { x: 27, y: 25 };
 const SOURCE = { x: 25, y: 40 };
-const EXTENSION_SIZE = { 7: 100, 8: 200 };
-
-const many = (n, part) => Array(n).fill(part);
-const body = (work, carry, move) => [...many(work, "work"), ...many(carry, "carry"), ...many(move, "move")];
-
-/** Rows of extensions two apart, off the lanes between source, spawn and controller. */
-function extensions(count, level) {
-  const size = EXTENSION_SIZE[level] || 50;
-  const spots = [];
-  for (let y = 29; y <= 37; y += 2) {
-    for (let x = 5; x <= 21; x += 2) spots.push({ x, y });
-    for (let x = 29; x <= 45; x += 2) spots.push({ x, y });
-  }
-  spots.sort((a, b) => Math.abs(a.x - 25) + a.y - (Math.abs(b.x - 25) + b.y));
-  return spots.slice(0, count).map(s => ({ type: "extension", ...s, level, energy: size }));
-}
-
-const capacityOf = c => 300 + c.exts * (EXTENSION_SIZE[c.rcl] || 50);
 
 /**
  * One room of the strip.
@@ -68,8 +47,6 @@ const BUILD_ROOMS = [
   { name: "terminal, 100k", rcl: 6, exts: 40, stock: 100000, site: "terminal", at: 6 },
   { name: "terminal, 300k", rcl: 6, exts: 40, stock: 300000, site: "terminal", at: 6 }
 ];
-
-const roomName = i => `W${i}N0`;
 
 /** A finished estate, so the plan has nothing of its own to build. */
 function roomObjects(c, i) {
@@ -112,69 +89,43 @@ const jobsOf = i => ({
 
 /** Run every room of a strip for `ticks` and report what each did with its stock. */
 function runStrip(botFile, cases, ticks, watch) {
-  const sim = new FastSim({ botFile, logConsole: false, audit: true });
-  sim.memoryData.creeps = {};
-  cases.forEach((c, i) => {
-    sim.addRoom(roomName(i), TERRAIN, roomObjects(c, i));
-    Object.assign(sim.memoryData.creeps, jobsOf(i));
-  });
   const given = new Set(cases.map((_, i) => `site${i}`));
-  const seen = cases.map(() => ({ busy: 0, doneAt: null, work: 0, first: null, bodies: {}, burned: 0, built: 0 }));
-  const indexOf = o => Number(/^W(\d+)N0$/.exec(o.room)[1]);
-  // Counted from the creeps: at RCL8 the controller itself stops counting.
-  sim.onCreepAction = (creep, action, delta) => {
-    if (action === "upgradeController") seen[indexOf(creep)].burned -= delta;
-    if (action === "build") seen[indexOf(creep)].built -= delta;
-  };
-
-  for (let t = 1; t <= ticks; t++) {
-    // The estate is finished: a site the bot adds would be a second question.
-    for (const [id, o] of Object.entries(sim.roomObjects)) {
-      if (o && o.type === "constructionSite" && !given.has(id)) delete sim.roomObjects[id];
-    }
-    sim.tick();
-    const all = Object.values(sim.roomObjects).filter(Boolean);
-    for (const o of all) {
-      const i = indexOf(o);
-      const room = seen[i];
-      if (o.type === "spawn" && o.spawning) room.busy++;
-      if (o.type !== "creep") continue;
-      const job = (sim.memoryData.creeps[o.name] || {}).job || "";
-      const parts = p => o.body.filter(b => b.type === p).length;
-      if (job.startsWith("upgrade:") && !o.spawning) {
-        room.work += parts("work");
-        if (room.first === null) room.first = t;
+  return runGymStrip({
+    botFile,
+    cases,
+    ticks,
+    terrain: BORDERED_TERRAIN,
+    buildRoom: roomObjects,
+    initMemory: (_, i) => ({ creeps: jobsOf(i) }),
+    keepSites: given,
+    onTick: (sim, t, state, indexOf) => {
+      for (const o of Object.values(sim.roomObjects)) {
+        if (!o || o.type !== "creep" || o.spawning) continue;
+        const job = (sim.memoryData.creeps[o.name] || {}).job || "";
+        if (!job.startsWith("upgrade:")) continue;
+        const extra = state[indexOf(o)].extra;
+        extra.work = (extra.work || 0) + o.body.filter(b => b.type === "work").length;
+        if (extra.first === undefined) extra.first = t;
       }
-      if (!room.bodies[o.name]) room.bodies[o.name] = `${job.split(":")[0]} ${parts("work")}W${parts("carry")}C${parts("move")}M`;
+      cases.forEach((c, i) => {
+        const extra = state[i].extra;
+        if (c.site && extra.doneAt === undefined && !sim.roomObjects[`site${i}`]) extra.doneAt = t;
+      });
+      if (watch) watch(sim, t);
+    },
+    summarize: (c, i, _base, roomState, sim) => {
+      const left = Object.values(sim.roomObjects)
+        .filter(o => o && o.room === roomName(i) && o.x === BANK.x && o.y === BANK.y && o.type !== "creep")
+        .reduce((sum, o) => sum + (o.type === "energy" ? o.energy : (o.store || {}).energy || 0), 0);
+      return {
+        stockLeft: left,
+        drawn: c.stock ? 1 - left / c.stock : 0,
+        meanWork: (roomState.extra.work || 0) / ticks,
+        firstUpgrader: roomState.extra.first === undefined ? null : roomState.extra.first,
+        siteDoneAt: roomState.extra.doneAt === undefined ? null : roomState.extra.doneAt
+      };
     }
-    cases.forEach((c, i) => {
-      if (c.site && seen[i].doneAt === null && !sim.roomObjects[`site${i}`]) seen[i].doneAt = t;
-    });
-    if (watch) watch(sim, t);
-  }
-
-  const rooms = cases.map((c, i) => {
-    const e = sim.getEnergyAudit(roomName(i));
-    const left = Object.values(sim.roomObjects)
-      .filter(o => o && o.room === roomName(i) && o.x === BANK.x && o.y === BANK.y && o.type !== "creep")
-      .reduce((sum, o) => sum + (o.type === "energy" ? o.energy : (o.store || {}).energy || 0), 0);
-    return {
-      ...c,
-      label: `RCL${c.rcl} ${c.name}`,
-      capacity: capacityOf(c),
-      cpEt: seen[i].burned / ticks,
-      built: seen[i].built,
-      stockLeft: left,
-      drawn: c.stock ? 1 - left / c.stock : 0,
-      meanWork: seen[i].work / ticks,
-      firstUpgrader: seen[i].first,
-      spawnBusy: seen[i].busy / ticks,
-      rot: e.pileDecay / ticks,
-      siteDoneAt: seen[i].doneAt,
-      bodies: seen[i].bodies
-    };
   });
-  return { rooms, errors: sim.errors, sim };
 }
 
 module.exports = { runStrip, UPGRADE_ROOMS, BUILD_ROOMS, LIFE, roomName, POST };

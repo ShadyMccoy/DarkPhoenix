@@ -1,0 +1,130 @@
+# DarkPhoenix — Long-Running Swarm Playbook
+
+How to run a continuous `/swarm` that steadily improves the ops bot across every dimension without getting bogged down in slow macro-sim hill climbing.
+
+## The core spirit
+
+Repo history gave us a clear contrast:
+
+- **Long-sim hill climbing** (`docs/DECAY_LOG.md`, 11 worlds × 12k–30k ticks): 4 of 6 attempts failed to merge, and even after minutes of simulation still ended with *"cause unknown"* (`D2`) or *"suspects, not measured"* (`remote-container-2`).
+- **Isolate-then-fix** (`test/backlog/README.md`, `test/sim/strip.js`, `test/fixtures/3x3-t*.json`): 6+ consecutive clean merges (`B01`, `Q02–Q05`, `B05/B06`, `B07`, `B08`, `O04–O07`, `1x10 stock gyms`), each pinning a concrete root cause.
+
+**The spirit, stated plainly:**
+1. **Use long sims as a telescope and a merge check, not as an edit-and-pray inner loop.** Run them to *discover* leaks, inefficiencies, ledger variances, slumps, or stalls — and to verify that landed fixes don't regress the whole colony.
+2. **Isolate at the smallest, fastest scale that faithfully reproduces the dynamic.** Prefer `<1ms` pure tests (`test/unit/`) and fast synthetic rooms or 1×10 strips (`test/sim/gymStrip.js`) when they capture the mechanism — **and get creative with synthetic setups or bend the "1 room" rule whenever the dynamic needs more:**
+   - *Synthetic stress rooms (break map-gen limits):* a single-source room rarely saturates a spawn, so put **1–20 sources along the edge of one room**, or seed a 300k bank (`K01`), to push spawn time, filler throughput, and turnover to their limits in seconds without needing a 3×3 world.
+   - *Multi-room & snapshot windows:* when cross-room mechanics themselves matter, use a small 2–3 room cluster or **start from a frozen 3×3 snapshot** (`scripts/snapshot-3x3.js`) and run just the 300–1,500 ticks where the bottleneck occurs instead of replaying from tick 0.
+   - *Parameterized discovery matrices (temporary, for learning):* once you have a fast repro or stress axis (e.g., `1..20` sources, or a 2D matrix of `sources × distance` or `sources × RCL`), parameterize it with `test/sim/gymStrip.js` (`runGymStrip` + `printTable` / `printMatrix`) to **map the curve and find inflection points / cliffs** — where marginal CP/t flattens or drops, `rot` spikes, or spawn stalls. **Harvest only the inflection-point cases** into permanent guards (`test/unit/` or `test/world/`); keep the broad matrix as an ephemeral learning/evidence tool, not permanent test bloat.
+3. **Reason from physics and the ledger before editing.** Look at `plan(sim, room).ops`, ledger promised-vs-actual, and `src/primitives.ts` / `src/sizing.ts` so every change tests a real hypothesis rather than tweaking constants against single-draw noise (±20–30%).
+4. **Compound 1% wins alongside big breakthroughs.** A single 3×3 draw swings ±20–30%, so macro sims *cannot* reliably measure a real 1% improvement — **fast, deterministic, information-rich gyms can.** One hundred clean 1% improvements compound to ~2.7×. When a change proves a real, deterministic gain in a fast gym (less walk waste, tighter cover, fewer idle ticks, less rot, cleaner sizing) and does **not** regress the merge gate, land it — don't require every fix to move `audit:3x3` by 10% on its own.
+
+---
+
+## 1. How the swarm is organized (flexible roles)
+
+Keep the structure light. Roles describe **phases of work**, not rigid silos — the Coordinator can absorb scouting directly or delegate it when it wants a long run to happen in the background.
+
+### Coordinator (Orchestrator)
+- **Runs the telescope** (`npm run audit:3x3`, `npm run record`, `scripts/decay-board.js`, or `scripts/drill-3x3.js`) — directly or via an optional background **Scout** worker — to spot leaks, ledger gaps, slumps, stalls, or inefficiencies.
+- **Captures the scene:** when something looks off at tick `T`, freezes a snapshot (`node scripts/snapshot-3x3.js <T>`) or notes the exact window/ledger lines, and hands that snapshot + symptom to a worker.
+- **Keeps waves orthogonal and clean:** avoids having two workers edit the same decision surface at once (e.g. two workers rewriting `src/ops/planner.ts` spawn order simultaneously), keeps 4–6 workers active per wave (well under `/swarm`'s 20-worker cap), and `kill`s finished workers only after their branch is merged or parked.
+
+### Optional Scout (`workspace: inherit`, read-only)
+- Useful when the Coordinator wants a long sim (`audit:3x3`, multi-draw `decay-board.js`) or a tick-by-tick `drill-3x3.js` trace run asynchronously without stalling coordination.
+- Never edits `src/`. Reports concrete symptoms, ledger gaps, and snapshot ticks back to the board.
+
+### Optional Mad Scientist (`workspace: inherit`, no-fix explorer)
+- Has **zero pressure to merge code** — exists to break realism bias and discover surprising cliffs.
+- Treats FastSim as a **wind tunnel**, not a Screeps map: builds absurd or extreme stress rooms (20 sources on the rim, 500k bank, 3 spawns vs. 1 extension, 1-tile choke corridors, oracle rooms with magic auto-refilling extensions or immortal creeps, or snapshot surgery mutating one object in `3x3-t*.json`).
+- Measures the bot against **physics ceilings** (e.g., 500 parts / 1,500 ticks per spawn, 10 e/t per source, 15 CP/t at RCL8), maps a temporary matrix to find the sharpest inflection point, and hands the cliff + evidence back to the Coordinator for the next wave.
+
+### Investigator / Gym Builder (`workspace: share`)
+- Takes a snapshot, cliff, or symptom from the Coordinator and **isolates the root cause** into the cheapest repro that faithfully captures the dynamic:
+  - **Tier 0 (`<1ms`)**: pure scoring, sizing, pricing, or plan-selection test (`test/unit/`).
+  - **Tier 1 (`1–5s`)**: handcrafted FastSim room (`test/sim/opsWorld.ts`), a 1×10 diagnostic strip (`test/sim/gymStrip.js`), a small multi-room cluster (for spawn saturation / cross-room routing), or a **short window on a saved snapshot** (`test/fixtures/3x3-t*.json`).
+- Posts **2–3 competing hypotheses** and designs a **discriminating experiment** that separates them before writing fix code.
+- Confirms the repro fails *for the right reason* (not a crash or timeout) and surfaces diagnostic metrics (`plan`, `bodies`, `spawnBusy`, `spawnIdleFull`, `rot`, ledger gap).
+- Can either hand off the failing gym or continue directly into fixing it if the root cause is clear and isolated.
+
+### Mechanic (`workspace: share`)
+- Fixes the root cause in `src/` against the isolated repro + `npm run test:fast` + `npm run test:central`.
+- Obeys `CLAUDE.md`: fix in the plan/primitives/contract (never a runner valve), recompute expected values from the bot's own modules, keep `src/` lean and comment-free, and rebuild with `npm run build:ops` before any script run.
+- Avoids iterating on full 20k–30k-tick sims; if a new dynamic appears, expands the fast gym or snapshot window instead.
+
+### Gatekeeper (Coordinator or dedicated merge worker, `workspace: inherit`)
+- Merges one winning branch at a time into `master` so `src/ops/planner.ts` changes don't collide.
+- Promotes newly passing gyms from `test/backlog/` into permanent guards (`test/world/` or `test/unit/`).
+- Runs the merge gate (`typecheck`, `lint`, `test:fast`, `test:central`, and a macro sanity check such as `audit:3x3`).
+
+---
+
+## 2. Guardrails that keep it compounding
+
+1. **Isolate before you iterate.** Don't tune code against a 20,000-tick run. Get a fast repro first (Tier 0 unit test, synthetic room/strip, or a 300–1,500-tick snapshot window).
+2. **When a macro check regresses, isolate the regression too.** If a fix passes its gym but hurts `audit:3x3`, don't blindly tweak constants and re-run 3×3. Snapshot the tick where the regression starts, drill it, and add a fast repro for the side effect — or park the patch in `docs/attempts/` with the evidence.
+3. **2-Strike Stop Rule.** If two grounded hypotheses fail to solve an issue (or keep regressing the macro gate), stop, save `git diff > docs/attempts/<name>.patch` with what was measured, and move on to the next high-leverage gap.
+4. **Orthogonal parallelism.** Parallelize across independent surfaces (`src/ops/stock.ts`, `src/ops/sites.ts`, `src/ops/ledger.ts`, `src/ops/traffic.ts`, `src/primitives.ts`, `src/sizing.ts`) rather than stacking workers on the same file.
+5. **Live Rule.** Never run `npm run push-*` unless the owner explicitly asks for a live deploy.
+
+---
+
+## 3. Troubleshooting & creative experiment toolkit
+
+When a result is confusing, a gym won't budge, or a macro check regresses, reach for these concrete moves instead of guessing and re-running 20k-tick sims:
+
+1. **Pit 2–3 competing hypotheses against one discriminating experiment.**
+   Don't try to confirm your first guess. Ask: *"What single fast experiment predicts X under Hypothesis A and Y under Hypothesis B?"* (e.g., if topping up extensions every tick jumps CP/t, it's filler lag; if it doesn't move, it's spawn time).
+2. **Use FastSim as a wind tunnel (break realism).**
+   - *Overdrive:* 1–20 sources on the rim, 500k bank, or multiple spawns to hit saturation cliffs in seconds.
+   - *Oracle / counterfactual:* magic auto-refilling extensions, zero walk distance, frozen decay, or immortal creeps — the gap between the oracle world and the normal world measures the exact cost of a subsystem against its **physics ceiling**.
+   - *Snapshot surgery:* load a frozen `3x3-t*.json`, mutate one thing (delete a pile, add a filler, remove a remote source), and run 500 ticks to see if the slump disappears.
+   - *Adversarial geometry:* 1-tile choke corridors, cramped corners, or asymmetric two-spawn tug-of-wars.
+3. **Read the plan before watching creeps (`plan(sim, room).ops`).**
+   Separate *planner intent* from *runner execution*. Dump `sim.memoryData.opsPlans[room]` at the suspect tick: did the planner even ask for the op/body/site, or did it ask and the crew failed to carry it out?
+4. **Trace the ledger backward along `Flow` edges.**
+   Read promised vs. actual (`npm run record` or the `audit:3x3` run log). Work upstream: `upgrade/build` short → was `haul` short? → was `mine` short? → was `spawn` short on crew on station? Fix the first broken seam upstream, never a valve downstream.
+5. **Freeze and drill the inflection tick.**
+   Never guess from 20k-tick totals. Find the first window where CP/t flattens or rot jumps, freeze right before it (`node scripts/snapshot-3x3.js <tick>`), and run `node scripts/drill-3x3.js --from <T> --to <T+500>` to see tick-by-tick who died, who spawned, and where energy went.
+6. **Ablate by pinning dependencies.**
+   When several things look broken at once, pin everything *except* the mechanism under test: top up extensions every tick (like `ops-teller.test.ts`), freeze decay + keep a finished estate (`keepSites` in `test/sim/gymStrip.js`), or pre-seed a 5,000e pile. If pinning X makes the symptom vanish, X is the real culprit.
+7. **Sweep one axis to locate the cliff (`BODIES=1`).**
+   If a bug only appears under load or at certain distances/RCLs, run a quick 1D strip or 2D matrix with `test/sim/gymStrip.js` (`runGymStrip` + `printTable` / `printMatrix`) — e.g. `1..20` edge sources or `sources × distance` — and inspect the exact adjacent pair where the curve bends, with `BODIES=1` to catch body-sizing or headcount shifts.
+8. **Check for measurement & simulator mirages before blaming the bot.**
+   - *Stale bundle:* `npm run build` does **not** update `dist/ops-main.js`; always use `npm run build:ops`.
+   - *Metric mirage:* Check `upgraded`, `built`, `harvested`, `pileDecay`, and `unmined regen` separately (e.g. un-repaired containers decaying and being rebuilt inflated `built` in `45f09a5`).
+   - *Single-draw noise:* One 3×3 draw swings ±20–30%; don't chase small macro deltas without a deterministic gym proving the mechanism.
+   - *Sim fidelity:* If physics look impossible, suspect `FastSim` and check `test/world/fastsim-physics.test.ts` or `scripts/probe-fidelity.js` (a FastSim cross-room pathfinding bug distorted several early remote-container races).
+9. **Split bundled changes.**
+   If a multi-part change regresses (like `D2` bundling home, remote, bank, and controller containers), isolate each sub-claim on its own so a flaw in one part doesn't mask a win in another.
+
+---
+
+## 4. Compact board handoffs
+
+Keep board posts short, concrete, and evidence-backed:
+
+- **Finding / Handoff (Coordinator, Scout, or Mad Scientist → Worker):**
+  `ISSUE <id> | SURFACE: <file/area> | SNAPSHOT/CMD: <fixture or command> | SYMPTOM: <exact ledger gap / cliff / tick>`
+- **Isolated Repro:**
+  `REPRO <id> | HYPOTHESES: <A vs B> | CMD: <fast command> | RED: <exact failing claim + key diagnostics>`
+- **Fix Ready:**
+  `FIX <id> | BRANCH: <branch> | CAUSE: <1 sentence> | CHECKS: <gym before->after, test:fast, test:central>`
+- **Landed / Parked:**
+  `LANDED <id> (<hash>)` or `PARKED <id> (docs/attempts/<name>.patch) | MACRO CHECK: <delta> | NEXT: <new signal>`
+
+---
+
+## 5. Flexible `/swarm` kickoff prompt
+
+Paste this to launch a continuous improvement swarm (adjust focus areas as needed):
+
+> Read `CLAUDE.md`, `docs/SWARM.md`, `.claude/skills/op-scenario/SKILL.md`, and `test/backlog/README.md`.
+>
+> You are the Orchestrator of a long-running improvement swarm for DarkPhoenix (`src/ops`). Follow the spirit of `docs/SWARM.md`:
+> - Use long-running sims (`npm run audit:3x3`, `npm run record`, `scripts/decay-board.js`) as your **telescope** (to spot leaks, inefficiencies, ledger variances, slumps, or stalls) and as your **merge check** — never as an inner-loop trial-and-error tool for workers.
+> - When you spot a real issue in a long run, capture a **snapshot** (`scripts/snapshot-3x3.js`) or exact window/ledger evidence and hand it to a worker (`workspace: "share"`) to pit competing hypotheses against a discriminating, fast repro (Tier 0 pure test, wind-tunnel/1×10 strip via `test/sim/gymStrip.js`, small multi-room cluster for spawn saturation, or a short window from the snapshot).
+> - Optionally keep 1 **Mad Scientist** slot (no-fix explorer) running wild wind-tunnel or counterfactual matrices (e.g., 1–20 edge sources, oracle ceilings, snapshot surgery) to uncover surprising cliffs for future waves.
+> - Keep parallel workers on orthogonal surfaces, enforce the 2-strike park-with-evidence rule (`docs/attempts/`), promote solved gyms to permanent guards (`test/unit/` or `test/world/`), merge one branch at a time, and never run `push-*`.
+> - Keep 4–6 workers live per wave and `kill` finished workers only after their work is merged or parked.
+>
+> Start Wave 1 by surveying `test/backlog/README.md` (e.g. `K01–K03`, the idle-spawn filler gym, `D2` home-only container pricing) and/or running one fresh `audit:3x3` telescope pass (directly or via a background Scout) to identify the highest-leverage gaps to isolate and fix first.
