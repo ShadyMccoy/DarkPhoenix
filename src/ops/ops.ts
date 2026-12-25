@@ -90,6 +90,14 @@ function nextExitToward(fromRoom: string, toRoom: string): ExitConstant | null {
   return exit;
 }
 
+function roadMoveOpts(creep: Creep, reusePath: number): MoveToOpts {
+  const used = Math.ceil((creep.store[RESOURCE_ENERGY] ?? 0) / 50);
+  if (creep.getActiveBodyparts(WORK) + used > creep.getActiveBodyparts(MOVE)) {
+    return { reusePath, plainCost: 5, swampCost: 25 };
+  }
+  return { reusePath };
+}
+
 /** Move helper using only the creep + target node position (cross-room safe!). */
 function moveToward(creep: Creep, target: { x: number; y: number; room: string }, stopRange: number): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
@@ -98,13 +106,13 @@ function moveToward(creep: Creep, target: { x: number; y: number; room: string }
     if (exitDir !== null) {
       const exit = creep.pos.findClosestByRange(exitDir);
       if (exit) {
-        creep.moveTo(exit, { reusePath: 10 });
+        creep.moveTo(exit, roadMoveOpts(creep, 10));
         return false;
       }
     }
   }
   const pos = new RoomPosition(target.x, target.y, target.room);
-  creep.moveTo(pos, { reusePath: 10 });
+  creep.moveTo(pos, roadMoveOpts(creep, 10));
   return false;
 }
 
@@ -616,7 +624,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     }
     const reachable = creep.pos.findClosestByPath(refills);
     if (reachable) {
-      creep.moveTo(reachable, { reusePath: 4 });
+      creep.moveTo(reachable, roadMoveOpts(creep, 4));
       return done();
     }
     // All refills unreachable right now: fall through to stores/storage instead of deadlocking!
@@ -630,7 +638,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
   if (depositLink) {
     const lk = depositLink;
     if (range(creep.pos.x, creep.pos.y, lk.pos.x, lk.pos.y) > 1) {
-      creep.moveTo(lk, { reusePath: 8 });
+      creep.moveTo(lk, roadMoveOpts(creep, 8));
     } else {
       const free = lk.store.getFreeCapacity(RESOURCE_ENERGY);
       if (free > 0 && creep.transfer(lk, RESOURCE_ENERGY) === OK) {
@@ -651,7 +659,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
     const st = stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
     if (st) {
       if (range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) > 1) {
-        creep.moveTo(st, { reusePath: 8 });
+        creep.moveTo(st, roadMoveOpts(creep, 8));
       } else {
         const free = st.store.getFreeCapacity(RESOURCE_ENERGY);
         const rc = creep.transfer(st, RESOURCE_ENERGY);
