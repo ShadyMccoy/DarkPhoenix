@@ -62,6 +62,11 @@ const pileAtCtrl = (sim: any): number =>
     .filter(o => o.type === "energy" && rangeTo(o, CTRL) <= 3)
     .reduce((sum, o) => sum + (o.energy ?? o.amount ?? 0), 0);
 
+const upgradeWork = (sim: any): number =>
+  objects(sim)
+    .filter(o => o.type === "creep" && jobOf(sim, o.name).startsWith("upgrade:"))
+    .reduce((sum, o) => sum + o.body.filter((p: any) => p.type === "work").length, 0);
+
 /** The bridge hauler's horizon, from the body and leg the plan itself chose. */
 function bridgeHorizon(sim: any): number | undefined {
   const op = plan(sim, ROOM)?.ops.find((o: any) => o.id === "haul:spawn:W0N0->ctrl:c1");
@@ -92,21 +97,21 @@ describe("ops sink burn", function () {
   it("a 5000 pile at the controller is supply: no bridge hauler until it drains to the horizon", () => {
     const sim = world(bot.file, 5000);
     const seen = new Set(["h1"]);
-    const bought: number[] = [];
+    const bought: { pile: number; work: number }[] = [];
     let horizon = 0;
     runFor(sim, 1400, () => {
       horizon = Math.max(horizon, bridgeHorizon(sim) ?? 0);
       for (const c of objects(sim)) {
         if (c.type !== "creep" || seen.has(c.name) || !jobOf(sim, c.name).includes("->ctrl:")) continue;
         seen.add(c.name);
-        bought.push(pileAtCtrl(sim));
+        bought.push({ pile: pileAtCtrl(sim), work: upgradeWork(sim) });
       }
     });
     assert.deepEqual(sim.errors, []);
     assert.isAbove(bought.length, 0, "the bridge was never bought once the pile drained");
     // The burn the plan saw includes upgraders bought meanwhile.
-    const peak = BURN * 3 * horizon;
-    assert.deepEqual(bought.filter(p => p > peak), [], "bought a bridge hauler over a standing pile");
+    const early = bought.filter(b => b.pile > b.work * UPGRADE_POWER * horizon);
+    assert.deepEqual(early, [], "bought a bridge hauler over a standing pile");
   });
 
   it("a standing pile buys no hauler straight from a source into the controller either", () => {
