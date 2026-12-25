@@ -138,23 +138,33 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
     }
     return true;
   }
-  // Prefer decaying ground piles BEFORE non-decaying containers/storage
-  // so overflowing containers never leave piles rotting at 1+ e/t!
-  // Drain an already-adjacent >= 20e pile right away unless a huge >= 100e pile exists.
   const piles = node.piles;
+  const stores = node.stores;
+  const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
   if (piles && piles.length > 0) {
-    let bigPile: Resource<RESOURCE_ENERGY> | null = null;
     let adjPile: Resource<RESOURCE_ENERGY> | null = null;
-    const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
     for (const p of piles) {
-      if (p.amount >= threshold && (!bigPile || p.amount > bigPile.amount)) bigPile = p;
       if (p.amount >= adjMin && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1) {
         if (!adjPile || p.amount > adjPile.amount) adjPile = p;
       }
     }
-    if (adjPile && (adjPile.amount >= Math.min(free, 50) || !bigPile || bigPile.amount < 100)) {
+    if (adjPile) {
       creep.pickup(adjPile);
       return true;
+    }
+  }
+  if (stores && stores.length > 0) {
+    for (const st of stores) {
+      if (st.store[RESOURCE_ENERGY] >= threshold && range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) <= 1) {
+        creep.withdraw(st, RESOURCE_ENERGY);
+        return true;
+      }
+    }
+  }
+  if (piles && piles.length > 0) {
+    let bigPile: Resource<RESOURCE_ENERGY> | null = null;
+    for (const p of piles) {
+      if (p.amount >= threshold && (!bigPile || p.amount > bigPile.amount)) bigPile = p;
     }
     if (bigPile) {
       if (range(creep.pos.x, creep.pos.y, bigPile.pos.x, bigPile.pos.y) > 1) {
@@ -165,7 +175,6 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
       return true;
     }
   }
-  const stores = node.stores;
   if (stores && stores.length > 0) {
     for (const st of stores) {
       if (st.store[RESOURCE_ENERGY] >= threshold) {
@@ -179,20 +188,6 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
     }
   }
   if (piles && piles.length > 0) {
-    // 1. If we are ALREADY adjacent to a decent pile (>= 20e, or >= 15e when leaving soon),
-    //    grab it immediately instead of walking around while tiny piles decay 1 e/t!
-    let adjBest: Resource<RESOURCE_ENERGY> | null = null;
-    const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
-    for (const p of piles) {
-      if (p.amount >= adjMin && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1) {
-        if (!adjBest || p.amount > adjBest.amount) adjBest = p;
-      }
-    }
-    if (adjBest) {
-      creep.pickup(adjBest);
-      return true;
-    }
-    // 2. Otherwise pick the largest pile overall (or move adjacent to wait for >= waitMin).
     let best: Resource<RESOURCE_ENERGY> | null = null;
     for (const p of piles) {
       if (p.amount > 0 && (!best || p.amount > best.amount)) best = p;
@@ -214,6 +209,23 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
     }
   }
   return false;
+}
+
+function storeRingFull(room: Room, st: StructureContainer | StructureStorage): boolean {
+  const terrain = Game.map.getRoomTerrain(room.name);
+  const blocks = (t: string): boolean => (OBSTACLE_OBJECT_TYPES as string[]).includes(t);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      if (dx === 0 && dy === 0) continue;
+      const x = st.pos.x + dx;
+      const y = st.pos.y + dy;
+      if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+      if (room.lookForAt(LOOK_STRUCTURES, x, y).some(s => blocks(s.structureType))) continue;
+      if (room.lookForAt(LOOK_CREEPS, x, y).length === 0) return false;
+    }
+  }
+  return true;
 }
 
 const storageOf = (node: WorldNode): StructureStorage | undefined =>
@@ -662,7 +674,13 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
       : toNode.stores;
   if (stores && stores.length > 0) {
     const st = stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
-    if (st) {
+    const ringFull =
+      st !== undefined &&
+      toNode.kind === "controller" &&
+      range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) > 1 &&
+      range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) <= 2 &&
+      storeRingFull(creep.room, st);
+    if (st && !ringFull) {
       if (range(creep.pos.x, creep.pos.y, st.pos.x, st.pos.y) > 1) {
         creep.moveTo(st, roadMoveOpts(creep, 8));
       } else {
