@@ -107,8 +107,12 @@ export const loop = (): void => {
 
       const ledgers = Memory.opsLedger ?? (Memory.opsLedger = {});
       const ledger = ledgers[roomName] ?? (ledgers[roomName] = openLedger(Game.time, graph.rooms[graph.roomName].rcl, graph.rooms[graph.roomName].rclProgress));
-      bookPlan(ledger, plan.ops, plan.expectedCpEt);
-      const ctx: RunContext = { graph, sacs: placement?.sacs ?? [] };
+      const onStation = new Map<string, number>();
+      for (const c of graph.rooms[graph.roomName].creeps) {
+        if (!c.spawning && c.memory.job && c.memory.arrived) onStation.set(c.memory.job, (onStation.get(c.memory.job) ?? 0) + 1);
+      }
+      const ctx: RunContext = { graph, sacs: placement?.sacs ?? [], onStation };
+      bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation);
 
       if (graph.spawnNode) graph.spawnNode.short = spawnShortfall(graph, plan);
       for (const op of plan.ops) prepareOp(op, ctx);

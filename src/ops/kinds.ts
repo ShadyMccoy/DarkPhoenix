@@ -71,10 +71,7 @@ export const OP_TYPES: OpTypes = {
         cpuPerBody: 0
       };
     },
-    run: ({ graph }, i) => {
-      const onStation = graph.rooms[graph.roomName].creeps.filter(c => !c.spawning && c.memory.job === i.forId && c.memory.arrived).length;
-      return { gave: [amount("crew", i.at, onStation)], cpu: 0 };
-    }
+    run: ({ onStation }, i) => ({ gave: [amount("crew", i.at, onStation.get(i.forId) ?? 0)], cpu: 0 })
   },
   mine: {
     actor: "creep",
@@ -288,7 +285,13 @@ export function makeOp<K extends OpKind>(
   } as unknown as OpOf<K>;
 }
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link">;
+export function scoreAt(op: Op, onStation: number): Score {
+  const hands = (op.inputs as { crew?: Crew }).crew;
+  if (!hands || hands.rate === onStation) return op.score as Score;
+  return typeOf(op.kind).score({ ...op.inputs, crew: { ...hands, rate: onStation } } as never) as Score;
+}
+
+export type CrewedKind =Exclude<OpKind, "spawn" | "link">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

@@ -18,17 +18,16 @@ const miners = () =>
 const mine = () => miners()[1];
 
 describe("ops contract", () => {
-  it("an op nobody staffs is reported as a full miss", () => {
+  it("an op promises at the crew on station: a crew never delivered is its spawn op's miss, not the op's", () => {
     const ledger = openLedger(0, 3, 0);
-    const op = mine();
-    for (let t = 0; t < 100; t++) bookPlan(ledger, [op], 0);
-    const [v] = reconcile(ledger);
-    assert.equal(v.planned, 10);
+    const [hire, op] = miners();
+    for (let t = 0; t < 50; t++) bookPlan(ledger, [hire, op], 0, new Map());
+    for (let t = 0; t < 50; t++) bookPlan(ledger, [hire, op], 0, new Map([[op.id, 1]]));
+    const [born, v] = reconcile(ledger);
+    assert.deepInclude(born, { good: "crew", planned: 1 });
+    assert.equal(v.planned, 5);
     assert.equal(v.good, "energy");
-    assert.equal(v.actual, 0);
-    assert.equal(v.ratio, 0);
     assert.equal(v.wantedBodies, 1);
-    assert.equal(v.bodies, 0);
   });
 
   it("a creep op comes with the spawn op that owes it a crew and pays for it", () => {
@@ -36,7 +35,7 @@ describe("ops contract", () => {
     assert.equal(hire.id, `spawn:${op.id}`);
     assert.equal(op.inputs.crew, hire.score.gives[0]);
     const ledger = openLedger(0, 3, 0);
-    for (let t = 0; t < 100; t++) bookPlan(ledger, [hire, op], 0);
+    for (let t = 0; t < 100; t++) bookPlan(ledger, [hire, op], 0, new Map());
     const [born] = reconcile(ledger);
     assert.deepInclude(born, { good: "crew", at: "src", planned: 1, actual: 0 });
     assert.isAbove(born.plannedEnergy, 0);
@@ -46,10 +45,10 @@ describe("ops contract", () => {
     const ledger = openLedger(0, 3, 0);
     const op = mine();
     for (let t = 0; t < 50; t++) {
-      bookPlan(ledger, [op], 0);
+      bookPlan(ledger, [op], 0, new Map([[op.id, 1]]));
       bookRun(ledger, op, { gave: [amount("energy", "src", 10)], cpu: 0 });
     }
-    for (let t = 0; t < 50; t++) bookPlan(ledger, [], 0);
+    for (let t = 0; t < 50; t++) bookPlan(ledger, [], 0, new Map());
     const [v] = reconcile(ledger);
     assert.equal(v.planned, 5);
     assert.equal(v.actual, 5);
@@ -66,7 +65,7 @@ describe("ops goods", () => {
       { priority: 1, replaceLead: 0 }
     );
     assert.equal(haul.inputs.supply.at, "src");
-    bookPlan(ledger, [haul], 0);
+    bookPlan(ledger, [haul], 0, new Map([[haul.id, 1]]));
     bookRun(ledger, haul, { gave: [amount("energy", "src", 50)], cpu: 0 });
     const [v] = reconcile(ledger);
     assert.equal(v.at, "hub");
