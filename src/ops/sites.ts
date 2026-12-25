@@ -191,27 +191,38 @@ const storage: Strategy = ({ graph, placement }) => {
   return [{ ...bank, gainEt: 1.5, why: "bank" }];
 };
 
-function corridorTiles(
-  graph: NodeGraph,
+export function roadGoal(node: NodeGraph["nodes"][string]): { x: number; y: number } {
+  if (node.kind !== "spawn") return node;
+  const store =
+    node.stores?.find(s => s.structureType === STRUCTURE_STORAGE) ??
+    node.stores?.find(s => s.structureType === STRUCTURE_CONTAINER);
+  return store?.pos ?? node;
+}
+
+export function corridorTiles(
+  roomName: string,
   from: { x: number; y: number },
   to: { x: number; y: number },
-  kept: Set<number>
+  blocked?: Set<number>
 ): { x: number; y: number }[] {
-  const home = Game.rooms[graph.roomName];
+  const home = Game.rooms[roomName];
   if (home && typeof home.findPath === "function") {
-    const start = new RoomPosition(from.x, from.y, graph.roomName);
-    const goal = new RoomPosition(to.x, to.y, graph.roomName);
+    const start = new RoomPosition(from.x, from.y, roomName);
+    const goal = new RoomPosition(to.x, to.y, roomName);
     const path = home.findPath(start, goal, {
       ignoreCreeps: true,
       range: 1,
-      costCallback: (roomName, matrix) => {
-        if (roomName !== graph.roomName) return matrix;
-        const out = matrix.clone();
-        for (const key of kept) {
-          out.set(Math.floor(key / 50), key % 50, 255);
-        }
-        return out;
-      }
+      costCallback:
+        blocked && blocked.size > 0
+          ? (name, matrix) => {
+              if (name !== roomName) return matrix;
+              const out = matrix.clone();
+              for (const key of blocked) {
+                out.set(Math.floor(key / 50), key % 50, 255);
+              }
+              return out;
+            }
+          : undefined
     });
     if (path.length > 0) return path;
   }
@@ -242,13 +253,10 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
     const from = graph.nodes[op.inputs.supply.at];
     const to = graph.nodes[op.inputs.toNodeId];
     if (!from || !to || from === to || from.room !== graph.roomName || to.room !== graph.roomName) continue;
-    const bank =
-      to.kind === "spawn"
-        ? to.stores?.find(s => s.structureType === STRUCTURE_STORAGE)?.pos ?? placement.storage
-        : undefined;
-    const goal = bank ?? to;
-    const path = corridorTiles(graph, from, goal, kept);
-    const length = Math.max(path.length, Math.abs(goal.x - from.x), Math.abs(goal.y - from.y));
+    const start = roadGoal(from);
+    const goal = roadGoal(to);
+    const path = corridorTiles(graph.roomName, start, goal, kept);
+    const length = Math.max(path.length, Math.abs(goal.x - start.x), Math.abs(goal.y - start.y));
     const perTile = (0.25 * haulCost(ops, l => l.from === from.id && l.to === to.id)) / Math.max(1, length);
     for (const step of path) {
       const key = step.x * 50 + step.y;

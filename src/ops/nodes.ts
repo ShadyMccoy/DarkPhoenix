@@ -6,6 +6,7 @@
  * objects directly to each node so ops never have to fish through Game.*.
  */
 import { Place, TerrainOf, walkPath } from "./paths";
+import { corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
 import { NodeEdge, NodeGraph, WorldNode } from "./types";
 
@@ -487,6 +488,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
     return { hits, total };
   };
+  const obstaclePositions = new Set<number>();
+  let obsSum = 0;
+  for (const s of allStructures) {
+    if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_RAMPART) continue;
+    const key = s.pos.x * 50 + s.pos.y;
+    obstaclePositions.add(key);
+    obsSum += key;
+  }
+  const obsSig = `${obstaclePositions.size}:${obsSum}`;
   const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
     if (a.id === b.id) return edge;
     if (a.room !== room.name || b.room !== room.name) {
@@ -512,21 +522,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
       return { ...edge, roaded: cov >= 0.8, roadCoverage: cov };
     }
     if (roadPositions.size === 0) return edge;
-    const key = `${room.name}:${a.id}->${b.id}`;
+    const start = roadGoal(a);
+    const goal = roadGoal(b);
+    const key = `${room.name}:${start.x},${start.y}->${goal.x},${goal.y}|${obsSig}|${roadPositions.size}`;
     let tiles = roadPathCache.get(key);
     if (!tiles) {
-      // Trace straight Chebyshev corridor between endpoints (fast, zero-CPU) when roads exist;
-      // fall back to findPath only if roads aren't directly along the line.
-      tiles = [];
-      let cx = a.x;
-      let cy = a.y;
-      const maxSteps = Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y));
-      for (let step = 1; step < maxSteps; step++) {
-        cx += Math.sign(b.x - cx);
-        cy += Math.sign(b.y - cy);
-        if (Math.max(Math.abs(cx - b.x), Math.abs(cy - b.y)) <= 1) break;
-        tiles.push(cx * 50 + cy);
-      }
+      tiles = corridorTiles(room.name, start, goal, obstaclePositions)
+        .filter(t => Math.max(Math.abs(t.x - goal.x), Math.abs(t.y - goal.y)) > 1)
+        .map(t => t.x * 50 + t.y);
       roadPathCache.set(key, tiles);
     }
     if (tiles.length === 0) return { ...edge, roaded: false, roadCoverage: 0 };
@@ -606,12 +609,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
   // Sources are not in FIND_STRUCTURES; mark them occupied so placement never targets a source tile.
   for (const s of sourceNodes) {
     if (s.room === room.name) occupiedPositions.add(s.x * 50 + s.y);
-  }
-
-  const obstaclePositions = new Set<number>();
-  for (const s of allStructures) {
-    if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_RAMPART) continue;
-    obstaclePositions.add(s.pos.x * 50 + s.pos.y);
   }
 
   const damagedRoads: StructureRoad[] = [];

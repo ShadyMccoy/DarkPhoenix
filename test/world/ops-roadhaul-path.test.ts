@@ -192,4 +192,28 @@ describe("ops roadHaul corridor paving and road hugging", function () {
     assert.deepEqual(fatStalls, [], `loaded roadHaul generated fatigue stalls on paved route: ${fatStalls.join(" ")}`);
     assert.equal(sim.errors.length, 0);
   });
+
+  it("promotes a detoured storage corridor around blocked (21,21) to roadHaul when straight Chebyshev coverage is <80%", () => {
+    const detour = [
+      ...lineTo(SOURCE, { x: 21, y: 21 }, false),
+      { x: 21, y: 20 },
+      { x: 22, y: 20 },
+      { x: 23, y: 21 },
+      { x: 24, y: 22 }
+    ];
+    const sim = makeWorld(bot.file, W1N1_EXTS, detour);
+    keepFed(sim);
+
+    const promoted = runUntil(sim, 30, () => {
+      keepFed(sim);
+      const ops = sim.memoryData.opsPlans?.[ROOM]?.ops ?? [];
+      return ops.some((op: any) => op.kind === "roadHaul" && /^roadHaul:src:.*->spawn:/.test(op.id));
+    });
+
+    const haulOps = (sim.memoryData.opsPlans?.[ROOM]?.ops ?? [])
+      .filter((op: any) => op.kind === "haul" || op.kind === "roadHaul")
+      .map((op: any) => op.id);
+    assert.isTrue(promoted, `expected roadHaul promotion along detoured storage corridor; got [${haulOps.join(", ")}]`);
+    assert.equal(sim.errors.length, 0);
+  });
 });
