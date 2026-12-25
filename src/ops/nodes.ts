@@ -289,7 +289,7 @@ function readRealm(worldCache: Record<string, ObservedNode>): Realm {
   const sponsored = sponsorColonies(
     hubs.map(h => ({ room: h.room, budget: Game.rooms[h.room].energyCapacityAvailable })),
     lands,
-    Game.gcl.level - owned,
+    Memory.claimRooms === true ? Game.gcl.level - owned : 0,
     (home, land) => {
       const from = hubs.find(h => h.room === home);
       return from ? spawnWalk(from, worldCache[land.controllerNodeId]) : null;

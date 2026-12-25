@@ -23,7 +23,7 @@ const TRACE = Number(args[3] || 0);
 const WINDOW = 1000;
 
 const sim = new FastSim({ botFile: bot, logConsole: false, audit: true });
-const { rooms, home } = addGrid(sim, +cols, +rows, { gcl: GCL, draw: +draw });
+const { rooms, home } = addGrid(sim, +cols, +rows, { gcl: GCL, draw: +draw, claim: true });
 const milestones = Object.fromEntries(rooms.map(r => [r, {}]));
 const mark = (room, what) => (milestones[room][what] ??= sim.gameTime);
 const total = key => rooms.reduce((n, r) => n + (sim.audit[r]?.[key] || 0), 0);

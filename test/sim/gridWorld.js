@@ -15,8 +15,8 @@ const setGcl = (sim, level) => {
   sim.user.gcl = C.GCL_MULTIPLY * Math.pow(level - 1, C.GCL_POW);
 };
 
-/** `draw` 0 is the plain layout; 1 and 2 nudge every source by a tile. */
-function addGrid(sim, cols, rows, { home = middle(cols, rows), gcl = 1, draw = 0, level = 1, extra = [] } = {}) {
+/** `claim` turns on the bot's switch for claiming rooms. `draw` 0 is the plain layout; 1 and 2 nudge every source by a tile. */
+function addGrid(sim, cols, rows, { home = middle(cols, rows), gcl = 1, draw = 0, level = 1, extra = [], claim = false } = {}) {
   const nudge = (v, i) => (draw ? v + ((draw * (i + 1)) % 3) - 1 : v);
   const rooms = [];
   for (let rx = 0; rx < cols; rx++) {
@@ -32,6 +32,7 @@ function addGrid(sim, cols, rows, { home = middle(cols, rows), gcl = 1, draw = 0
     }
   }
   setGcl(sim, gcl);
+  sim.memoryData.claimRooms = claim;
   return { rooms, home };
 }
 

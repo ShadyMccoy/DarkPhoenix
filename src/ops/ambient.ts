@@ -43,6 +43,8 @@ declare global {
   }
 
   interface Memory {
+    /** Set by hand: `true` lets the bot claim new rooms. A room already claimed is settled either way. */
+    claimRooms?: boolean;
     opsPlans?: Record<string, OpPlan>;
     opsLedger?: Record<string, RoomLedger>;
     /** Last closed window per room. */

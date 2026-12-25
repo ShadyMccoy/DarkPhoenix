@@ -82,22 +82,32 @@ describe("ops: many owned rooms", function () {
     assert.isAtMost(settlers.size, 2 * 2, `miners hired for two sources in 1200 ticks: ${settlers.size}`);
   });
 
-  it("a room at its GCL hires no claimer", () => {
+  const claimersOf = (gcl: number, setup: (sim: any) => void, claim: boolean): string[] => {
     const sim = new FastSim({ botFile: bot.file, logConsole: false });
-    addGrid(sim, 2, 1, { home: "W1N0", gcl: 1, level: 4, extra: extensions(20, { energy: 50, level: 4 }) });
+    addGrid(sim, 2, 1, { home: "W1N0", gcl, claim, level: 4, extra: extensions(20, { energy: 50, level: 4 }) });
+    setup(sim);
     const claimers = new Set<string>();
-    runFor(sim, 600, () => {
+    runFor(sim, 1000, () => {
       for (const c of objects(sim)) {
         if (c.type === "creep" && String(sim.memoryData.creeps?.[c.name]?.job).startsWith("claim:")) claimers.add(c.name);
       }
     });
-    assert.equal(claimers.size, 0);
     assert.equal(sim.errors.length, 0);
+    return [...claimers];
+  };
+
+  it("a room at its GCL hires no claimer", () => {
+    assert.isEmpty(claimersOf(1, () => undefined, true));
+  });
+
+  it("with GCL to spare, no claimer is hired until claiming is switched on", () => {
+    assert.isEmpty(claimersOf(2, sim => delete sim.memoryData.claimRooms, false), "claims without being told to");
+    assert.isNotEmpty(claimersOf(2, () => undefined, true), "claims nothing when told to");
   });
 
   it("a room with GCL to spare claims its neighbour, builds it a spawn, and the new room levels itself", () => {
     const sim = new FastSim({ botFile: bot.file, logConsole: false });
-    addGrid(sim, 2, 1, { home: "W1N0", gcl: 2, level: 4, extra: extensions(20, { energy: 50, level: 4 }) });
+    addGrid(sim, 2, 1, { home: "W1N0", gcl: 2, claim: true, level: 4, extra: extensions(20, { energy: 50, level: 4 }) });
     const at: Record<string, number> = {};
     const mark = (what: string, done: boolean): void => {
       if (done && at[what] === undefined) at[what] = sim.gameTime;

@@ -57,6 +57,34 @@ upgrade strip now lets the bot's own sites stand.
 Next gym: late in the 3x3 the spawn stands idle 28% of the time with a stocked
 bank, waiting for one filler to refill the extensions.
 
+## Expansion (`node scripts/expand.js 3x3~1 20000 9`)
+
+Claiming is off unless `Memory.claimRooms = true` (owner 2026-12-25: testing
+generally goes on without it). A room already claimed is settled either way.
+None of these has a failing test yet; write it first.
+
+Before claiming goes live:
+
+| Id | Gap | Seen |
+|---|---|---|
+| X01 | No scout. The bot only knows rooms it can see, and the live server shows only rooms holding something of ours. The simulator shows every room | By design of the sim; a scout op is needed before live claiming |
+| X02 | A target is ranked by sources and walk alone. Hostiles, towers, and a neighbour's reservation or remote mines do not count, and a new colony has no defence. Only controllers another player owns are skipped | Read in code; the sim has no other players |
+| X03 | CPU: the bot took 40-80 ms a tick at 9 rooms and 75-155 ms at 16 | Wall time on a busy PC, other races running. Measure alone, then against the account's limit |
+| X04 | Every race seeds the GCL to own the whole map. Nobody has raced with a GCL that starts at 1 and is earned | Assumption in `expand.js`; it decides whether upgrading or claiming should come first |
+
+Faster and richer:
+
+| Id | Gap | Seen |
+|---|---|---|
+| X05 | The first claim comes at tick 3,921-5,081. The home needs RCL3 (~2,950) and then 650 energy capacity | Three 3x3 draws. Everything after waits for it |
+| X06 | 14-15% of mined energy rots on the ground over 20,000 ticks | Three 3x3 draws (631k-703k) and one 4x4 (1.11M) |
+| X07 | Each home settles one room at a time | Tried two: rooms claimed sooner, CP + construction over 8,000 ticks +6%, +11%, -17% against one; three was clearly worse over 3,000. A tie, so not merged: `docs/attempts/several-colonies.patch`, base `f9d83ce` |
+| X08 | Feeding a new spawn from up to four sources, and bot time per tick, have no test that would catch a step back | Raced only: first new spawn up at 4,881 against 5,771 on the plain draw |
+
+Where it stands (ticks 0-20,000, before the merge with `179685c`): 9 of 9 rooms with a spawn by
+11,661-12,541 and 2.63-2.77M CP + construction on three 3x3 draws; 16 of 16 by
+12,871 and 4.41M on one 4x4 draw.
+
 ## Window claims (`claims.ts`)
 
 57 narrow measures over three stretches: `O` opening (ticks 0-2000), `S` slump
