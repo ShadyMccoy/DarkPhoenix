@@ -107,14 +107,7 @@ export const loop = (): void => {
 
       const ledgers = Memory.opsLedger ?? (Memory.opsLedger = {});
       const ledger = ledgers[roomName] ?? (ledgers[roomName] = openLedger(Game.time, graph.rooms[graph.roomName].rcl, graph.rooms[graph.roomName].rclProgress));
-      const onStation = new Map<string, OpsBodyShape[]>();
-      for (const c of graph.rooms[graph.roomName].creeps) {
-        if (c.spawning || !c.memory.job || !c.memory.arrived) continue;
-        const body = { work: c.getActiveBodyparts(WORK), carry: c.getActiveBodyparts(CARRY), move: c.getActiveBodyparts(MOVE), claim: c.getActiveBodyparts(CLAIM) };
-        onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
-      }
-      const ctx: RunContext = { graph, sacs: placement?.sacs ?? [], onStation };
-      bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation);
+      const ctx: RunContext = { graph, sacs: placement?.sacs ?? [], onStation: new Map() };
 
       if (graph.spawnNode) graph.spawnNode.short = spawnShortfall(graph, plan);
       for (const op of plan.ops) prepareOp(op, ctx);
@@ -142,8 +135,15 @@ export const loop = (): void => {
 
       clearPost(room, graph.spawnNode);
 
+      const onStation = new Map<string, OpsBodyShape[]>();
+      for (const c of graph.rooms[graph.roomName].creeps) {
+        if (c.spawning || !c.memory.job || !c.memory.arrived) continue;
+        const body = { work: c.getActiveBodyparts(WORK), carry: c.getActiveBodyparts(CARRY), move: c.getActiveBodyparts(MOVE), claim: c.getActiveBodyparts(CLAIM) };
+        onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
+      }
+      bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation);
       for (const op of plan.ops) {
-        const res = op.kind === "spawn" ? runOp(op, ctx) : null;
+        const res = op.kind === "spawn" ? runOp(op, { ...ctx, onStation }) : null;
         if (res) bookRun(ledger, op, res);
       }
 
