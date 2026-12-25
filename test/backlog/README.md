@@ -40,13 +40,14 @@ mark are guards in `test/world/ops-stock.test.ts`; these do not yet:
 
 | Id | Room | Spent in 2,000 ticks | Seen |
 |---|---|---|---|
-| K01 | RCL4, 300k | 38% | Not the spawn: it idles 32%. At t1200 the controller container is full with 3.6k rotting beside it while 9 of the 13 planned 12W upgraders stand; bridge and upgrader hires wait on each other's staffed rate |
+| K01 | RCL4, 300k | 64% (was 38%, 54% after filler-idle) | **Planner fixed** (`fix/k01-ratchet`, guarded in `ops-stock.test.ts` at >=62%, >=75 cp/t, >=80% CP yield): three planner bugs — `assignCreeps` orphaned living bridge haulers on `haul<->roadHaul` flips, bridge mode selection ignored shared `spareSpawn` (picking 7x13C13M `haul` over 6x16C8M `roadHaul` and capping upgraders at 12), and bridge `bought` divided flow-capped `outputEt/count` instead of `haulRate`. Now 64.3% spent, 82.2 cp/t, 85.3% CP/drained, 93% spawn busy through ramp-up. Kept red at 80% in `stock.test.ts` for owner ruling (80% exceeds 1-spawn reach; remaining ~6pp to ~70% ceiling is single-container crowding + `ops.ts:takeEnergyAt` pulling 12W1C1M upgraders off a full container toward ground piles) |
 
-K01's bar sits above one spawn's reach. The planned crew (13 x 12W1C1M parked,
-7 x 13C13M bridge, 141 cp/t) is 364 parts, 1,092 spawn ticks a life. Hired
-back to back from tick 0 it drains about 0.5 x 141 x 1,092 + 141 x 908 + bodies
-(~26k) - source (~20k) = ~211k, 70% of the bank. A real target is ~70%; the 38%
-is the ratchet, not physics.
+K01's bar sits above one spawn's reach. The planned crew (15 x 12W1C1M parked,
+6 x 16C8M roadHaul bridge) hits ~93% spawn utilization through the t1-1070
+ramp-up and drains 64.3% (193k, 82.2 cp/t, 85.3% CP/drained) over 2,000 ticks;
+a 1-spawn back-of-the-envelope upper bound ignoring 72t upgrader walk time and
+single-container crowding is ~70% (~211k). The 80% claim stays in `stock.test.ts`
+for owner ruling.
 
 K02 (now 85%) walked 1-CARRY upgraders because the bridge was only scored 4+
 tiles from the spawn, and a bridge 3 tiles long hauled in a loop: the controller
