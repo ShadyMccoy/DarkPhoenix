@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "record": "npm run build:ops && node scripts/record.js",
     "audit:3x3": "npm run build:ops && node scripts/audit-3x3.js",
+    "gym:stock": "npm run build:ops && node scripts/gym-stock.js",
     "push-main": "rollup -c --environment DEST:main",
     "push-pserver": "rollup -c --environment DEST:pserver",
     "push-season": "rollup -c --environment DEST:season",

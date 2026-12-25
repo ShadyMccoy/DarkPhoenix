@@ -30,6 +30,22 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 B01 is the best first pick: it is verified, and it distorts both the promise
 and the upgrader target. B02 and B03 may turn green once it is fixed.
 
+## Stock (`stock.test.ts`, `npm run gym:stock`)
+
+Storage is unfinished work (owner 2026-12-25): a crew is sized to spend the
+bank, or 80% of it, in one creep life. `test/sim/strip.js` holds two 1x10
+strips, ten rooms for upgrading and ten for building. The rooms that meet the
+mark are guards in `test/world/ops-stock.test.ts`; these do not yet:
+
+| Id | Room | Spent in 2,000 ticks | Seen |
+|---|---|---|---|
+| K01 | RCL4, 300k | 38% | The spawn is busy 68%; the crew it can keep alive is the limit |
+| K02 | RCL4, 100k, controller beside | 53% | 40 small upgraders (3-5 WORK) walk to the bank instead of a few big ones parked by it |
+| K03 | RCL5, 100k, hauled | 75% | Six builders are bought for the controller link the strip never lets stand |
+
+Next gym: late in the 3x3 the spawn stands idle 28% of the time with a stocked
+bank, waiting for one filler to refill the extensions.
+
 ## Window claims (`claims.ts`)
 
 57 narrow measures over three stretches: `O` opening (ticks 0-2000), `S` slump

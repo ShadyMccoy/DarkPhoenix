@@ -53,13 +53,13 @@ const bought = (sim: any): any[] => upgraders(sim).filter(o => o.name.startsWith
 
 
 /** What the scoring module picks for the flow, walk and lifetime the bot planned on. */
-function moduleChoice(op: any, capacity: number) {
+function moduleChoice(op: any, capacity: number, maxCount = Number.MAX_SAFE_INTEGER) {
   const best = planUpgraders(
     op.inputs.supply.rate,
     capacity,
     op.inputs.dist,
     op.inputs.crew.arrivalTtl,
-    Number.MAX_SAFE_INTEGER
+    maxCount
   );
   assert.isNotNull(best, "the module would staff nobody on this flow");
   return best!;
@@ -107,7 +107,9 @@ describe("ops upgrader staffing", function () {
       it("builds it as the body the sizing module derives", () => {
         const { body, op } = firstUpgrader();
         const capacity = capacityOf(c);
-        const { work } = moduleChoice(op, capacity).body;
+        // A big bank asks for more upgraders than one spawn can keep alive: size for the count it can.
+        const count = Math.round(op.inputs.supply.rate / op.inputs.eachCap);
+        const { work } = moduleChoice(op, capacity, count).body;
         assert.deepEqual(body, upgraderBody(capacity, work));
       });
     });
@@ -122,7 +124,8 @@ describe("ops upgrader staffing", function () {
       if (!op || bought(sim).length === 0) return false;
       // A hauler between lives drops the flow for a moment; only judge at full flow.
       peakFlow = Math.max(peakFlow, op.inputs.supply.rate);
-      if (op.inputs.supply.rate < peakFlow) return false;
+      // What lies in the bank is part of the flow, so it drifts a little under its peak.
+      if (op.inputs.supply.rate < peakFlow * 0.95) return false;
       const { count } = moduleChoice(op, capacityOf(c));
       return op.target === count && bought(sim).filter(u => !u.spawning).length === count;
     });
