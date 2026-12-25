@@ -13,6 +13,7 @@ function openRunLog(sim, home) {
   let moved = {};
   let rot = {};
   let busy = 0;
+  let idleFull = 0;
   let ticks = 0;
   let ledgerStart;
   let choice = null;
@@ -60,11 +61,21 @@ function openRunLog(sim, home) {
     const buildings = {};
     const sites = [];
     let creeps = 0;
+    let bankEnergy = 0;
+    let spawnPos = null;
     for (const o of Object.values(sim.roomObjects)) {
       if (!o) continue;
+      if (o.type === "spawn" && o.room === home && !spawnPos) spawnPos = o;
       if (o.type === "creep") creeps++;
       else if (o.type === "constructionSite") sites.push({ type: o.structureType, progress: o.progress || 0 });
       else if (C.CONSTRUCTION_COST[o.type]) buildings[o.type] = (buildings[o.type] || 0) + 1;
+      if (o.room === home && o.type === "storage") bankEnergy += o.store?.energy || 0;
+    }
+    if (spawnPos && bankEnergy === 0) {
+      for (const o of Object.values(sim.roomObjects)) {
+        if (!o || o.room !== home || o.type !== "container") continue;
+        if (Math.max(Math.abs(o.x - spawnPos.x), Math.abs(o.y - spawnPos.y)) <= 3) bankEnergy += o.store?.energy || 0;
+      }
     }
     const ops = {};
     const variances = sim.memoryData.opsVariance?.[home];
@@ -85,6 +96,8 @@ function openRunLog(sim, home) {
       rcl: summary.rcl,
       creeps,
       spawnBusy: busy / ticks,
+      spawnIdleFull: idleFull / ticks,
+      bankEnergy,
       buildings,
       sites,
       piles: Object.fromEntries(
@@ -95,21 +108,36 @@ function openRunLog(sim, home) {
     moved = {};
     rot = {};
     busy = 0;
+    idleFull = 0;
     ticks = 0;
   };
 
   return {
     observe() {
       ticks++;
+      let spawning = false;
+      let energyNow = 0;
+      let energyCap = 0;
+      const rcl = sim.roomSummary(home).rcl || 1;
+      const extCap = rcl >= 8 ? 200 : rcl >= 7 ? 100 : 50;
       for (const o of Object.values(sim.roomObjects)) {
         if (!o) continue;
-        if (o.type === "spawn" && o.room === home && o.spawning) busy++;
+        if (o.room === home && o.type === "spawn") {
+          if (o.spawning) spawning = true;
+          energyNow += o.store?.energy || 0;
+          energyCap += 300;
+        } else if (o.room === home && o.type === "extension") {
+          energyNow += o.store?.energy || 0;
+          energyCap += o.energyCapacity || extCap;
+        }
         if (o.type === "energy" && o.energy > 0) {
           const at = (rot[place(o)] ??= { rot: 0, size: 0 });
           at.rot += Math.ceil(o.energy / C.ENERGY_DECAY);
           at.size += o.energy;
         }
       }
+      if (spawning) busy++;
+      else if (energyCap > 0 && energyNow >= energyCap) idleFull++;
       noteChoice();
       if (ticks === WINDOW) closeWindow();
     },

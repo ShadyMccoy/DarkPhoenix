@@ -228,7 +228,15 @@ export const OP_TYPES: OpTypes = {
       crewed("energy", i.supply.at, i.crew, ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
     run: ({ graph, sacs }, i, creep) => {
       const hub = graph.nodes[i.supply.at];
-      return hub ? runFilling(hub, sacs, graph.obstaclePositions, creep) : null;
+      if (!hub) return null;
+      const crew = graph.rooms[graph.roomName].creeps
+        .filter(c => !c.spawning && c.memory.job === creep.memory.job)
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const slot = Math.max(0, crew.findIndex(c => c.id === creep.id));
+      const peers = crew
+        .filter(c => c.id !== creep.id)
+        .map(c => ({ x: c.pos.x, y: c.pos.y, energy: c.store[RESOURCE_ENERGY] }));
+      return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
     }
   },
   claim: {

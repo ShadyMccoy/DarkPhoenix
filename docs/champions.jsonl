@@ -1,0 +1,11 @@
+{"bench":"3x3-20k","commit":"e4780c6","date":"2026-12-24","label":"backlog baseline (test/backlog/README.md)","ticks":20000,"cpb":520510,"cpbPerTick":26.03}
+{"bench":"decay-11w-12k","commit":"b41187f","date":"2026-12-24","label":"pre-remote-source baseline (DECAY_LOG.md)","cpb":948849}
+{"bench":"decay-11w-12k","commit":"5072882","date":"2026-12-24","label":"remote-source + structure-limit","cpb":1404873}
+{"bench":"decay-11w-12k","commit":"64d794d","date":"2026-12-24","label":"D1 controller pile capped by staffed burn","cpb":1579295}
+{"bench":"decay-11w-12k","commit":"4487549","date":"2026-12-24","label":"backlog fixes (live bot cut)","cpb":1588185}
+{"bench":"decay-11w-12k","commit":"26116a6","date":"2026-12-25","label":"G1 reserver-without-miner gate","cpb":1595328}
+{"bench":"decay-11w-12k","commit":"e3623ea","date":"2026-12-25","label":"chain hiring baseline (DECAY_LOG.md)","cpb":1616640}
+{"bench":"3x3-20k","commit":"eccaffc","date":"2026-12-25","label":"Wave 1 baseline (stock gyms merged)","ticks":20000,"cp":518064,"built":140100,"cpb":658164,"cpbPerTick":32.91,"rotPerTick":18.86,"rcl":4}
+{"bench":"3x3-20k","commit":"5be3560","date":"2026-12-25","label":"Merge K02/K03 + M0 telemetry","ticks":20000,"cp":518064,"built":140100,"cpb":658164,"cpbPerTick":32.91,"rotPerTick":18.86,"rcl":4}
+{"bench":"3x3-20k","commit":"b8c2574","date":"2026-12-25","label":"Merge filler-idle (multi-filler + blocksVital)","ticks":20000,"cp":528153,"built":140100,"cpb":668253,"cpbPerTick":33.41,"rotPerTick":18.33,"rcl":4}
+{"bench":"3x3-20k","commit":"a9871e9","date":"2026-12-25","label":"Merge B09 (no home relay links + skip obstacles)","ticks":20000,"cp":528153,"built":140100,"cpb":668253,"cpbPerTick":33.41,"rotPerTick":18.33,"rcl":4}

@@ -1,0 +1,77 @@
+diff --git a/src/ops/sites.ts b/src/ops/sites.ts
+index 1d52654..3342b24 100644
+--- a/src/ops/sites.ts
++++ b/src/ops/sites.ts
+@@ -1,7 +1,8 @@
++import { CONTAINER_HOLD_ET, containerSavedEt, dropPileSavedEt } from "../primitives";
+ import type { Op, Site } from "./contract";
+ import { rateOf } from "./flow";
+ import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+-import type { NodeGraph } from "./types";
++import type { NodeGraph, WorldNode } from "./types";
+ 
+ /** What every strategy must state to get a site built. */
+ export interface Offer {
+@@ -82,14 +83,35 @@ const bankContainer: Strategy = ({ graph, placement }) => {
+   return [{ ...bank, structureType: STRUCTURE_CONTAINER, gainEt: 1, why: "no decay at the core" }];
+ };
+ 
+-const sourceContainers: Strategy = ({ graph, placement }) => {
++function dropMiningSavedEt(ops: Op[], src: WorldNode): number {
++  let hasMiner = false;
++  let rate = 0;
++  let haulers = 0;
++  let dist = 0;
++  for (const op of ops) {
++    if (op.kind === "mine" && op.inputs.sourceNodeId === src.id) {
++      hasMiner = op.target > 0;
++      rate = op.inputs.sourceRate;
++    } else if ((op.kind === "haul" || op.kind === "roadHaul") && op.inputs.supply.at === src.id) {
++      haulers += op.target;
++      dist = Math.max(dist, op.inputs.dist);
++    }
++  }
++  if (!hasMiner || haulers === 0) return 0;
++  const standing = (src.piles ?? []).reduce((sum, p) => sum + containerSavedEt(p.amount), 0);
++  return Math.max(standing, dropPileSavedEt(rate, (2 * dist) / haulers, 1));
++}
++
++const sourceContainers: Strategy = ({ graph, placement, ops }) => {
+   const offers: Offer[] = [];
+   for (const src of graph.sourceNodes) {
+     if (src.room !== graph.roomName || src.link) continue;
+     if (src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) continue;
+     const spot = placement.sourceContainers[src.id];
+     if (spot && !graph.containerPositions.has(tile(spot))) {
+-      offers.push({ ...spot, gainEt: 1, why: "no decay at the source" });
++      const saved = dropMiningSavedEt(ops, src);
++      const gainEt = saved > 0 ? saved - CONTAINER_HOLD_ET : 1;
++      offers.push({ ...spot, gainEt, why: "no decay at the source" });
+     }
+   }
+   return offers;
+diff --git a/src/primitives.ts b/src/primitives.ts
+index a0ae7ea..32d5510 100644
+--- a/src/primitives.ts
++++ b/src/primitives.ts
+@@ -80,6 +80,20 @@ export const STORAGE_COST = 30000;
+ export const ROAD_COST_PER_TILE = 300;
+ export const ROAD_UPKEEP_ET_PER_TILE = 100 / 1000 / 100;
+ 
++export function containerSavedEt(pile: number): number {
++  return pileDecayRate(pile) - pileDecayRate(pile - CONTAINER_CAP);
++}
++
++export function dropPileSavedEt(rate: number, cadence: number, piles: number): number {
++  const ticks = Math.max(1, Math.ceil(cadence));
++  const count = Math.max(1, piles);
++  let sum = 0;
++  for (let t = 1; t <= ticks; t++) {
++    sum += count * pileDecayRate((rate * t) / count) - pileDecayRate(rate * t - CONTAINER_CAP);
++  }
++  return sum / ticks;
++}
++
+ export type BankBranchKind = "pile" | "container" | "storage";
+ 
+ /**

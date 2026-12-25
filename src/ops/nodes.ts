@@ -8,6 +8,7 @@
 import type { ObservedNode } from "./ambient";
 import { Land, sponsorColonies } from "./colonies";
 import { Flood, Place, TerrainOf } from "./paths";
+import { nearer } from "./stock";
 import { Colony, NodeEdge, NodeGraph, WorldNode } from "./types";
 
 interface CachedRoomTopology {
@@ -466,8 +467,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
   // 3. Instantiate spawnNode.
   let spawnNode: WorldNode | null = null;
   if (primarySpawn && spawnNodeId) {
-    const pilesHere = near(dropped, primarySpawn.pos.x, primarySpawn.pos.y, 4);
-    const storesHere = near(stores, primarySpawn.pos.x, primarySpawn.pos.y, 4);
+    const ctrlPos = controller?.pos ?? null;
+    const pilesHere = nearer(near(dropped, primarySpawn.pos.x, primarySpawn.pos.y, 4), primarySpawn.pos, ctrlPos, true);
+    const storesHere = nearer(near(stores, primarySpawn.pos.x, primarySpawn.pos.y, 4), primarySpawn.pos, ctrlPos, true);
     const buffered =
       pilesHere.reduce((s, p) => s + p.amount, 0) +
       storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
@@ -494,12 +496,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
   // 4. Instantiate ALL known controllerNodes (owned and unowned alike!).
   const controllerNodes: WorldNode[] = [];
   let controllerNode: WorldNode | null = null;
+  const hub = primarySpawn?.pos ?? null;
   for (const obs of Object.values(worldCache)) {
     if (obs.kind !== "controller") continue;
     const isLive = Boolean(Game.rooms[obs.room]);
     const liveCtrl = isLive ? roomControllers[obs.room] : undefined;
-    const pilesHere = isLive ? near(roomDrops[obs.room] ?? [], obs.x, obs.y, 3) : [];
-    const storesHere = isLive ? near(roomStores[obs.room] ?? [], obs.x, obs.y, 3) : [];
+    const here = { x: obs.x, y: obs.y, roomName: obs.room };
+    const pilesHere = isLive ? nearer(near(roomDrops[obs.room] ?? [], obs.x, obs.y, 3), here, hub, false) : [];
+    const storesHere = isLive ? nearer(near(roomStores[obs.room] ?? [], obs.x, obs.y, 3), here, hub, false) : [];
     const buffered =
       pilesHere.reduce((s, p) => s + p.amount, 0) +
       storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);

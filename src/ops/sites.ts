@@ -133,12 +133,11 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     const dest = graph.nodes[op.inputs.toNodeId];
-    if (!from || !dest?.link || (dest !== graph.controllerNode && dest !== graph.spawnNode)) continue;
-    let entry: { x: number; y: number } | null = from;
-    if (from.room !== graph.roomName) {
-      const dir = home.findExitTo(from.room);
-      entry = dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS ? null : findClosestExitTile(home, dir, dest.x, dest.y);
-    }
+    if (!from || from.room === graph.roomName || !dest?.link) continue;
+    if (dest !== graph.controllerNode && dest !== graph.spawnNode) continue;
+    const dir = home.findExitTo(from.room);
+    const entry =
+      dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS ? null : findClosestExitTile(home, dir, dest.x, dest.y);
     if (!entry) continue;
     legs.push({
       entryX: entry.x,

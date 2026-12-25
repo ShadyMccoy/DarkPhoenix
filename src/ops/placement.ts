@@ -436,9 +436,9 @@ export function computeBestRelaySpot(
       if (blocked.has(key)) continue;
       if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
       // Avoid crowding spawn or controller ring, and never sit on a source tile.
-      if (spawn && cheb(x, y, spawn.x, spawn.y) <= 2) continue;
-      if (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 2) continue;
-      if (homeSources.some(s => s.x === x && s.y === y)) continue;
+      if (spawn && cheb(x, y, spawn.x, spawn.y) <= 3) continue;
+      if (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 3) continue;
+      if (homeSources.some(s => cheb(x, y, s.x, s.y) <= 2)) continue;
       const swampPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.05 : 0;
 
       for (const destId of destIds) {

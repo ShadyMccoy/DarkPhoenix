@@ -221,6 +221,34 @@ situation rather than at boilerplate:
 
 Grow this vocabulary when a third scenario needs the same piece — not before.
 
+## 9. 1×10 diagnostic strips (multiple variations in one run)
+
+When a question has 5–10 semantic variations (e.g., bank sizes, extension counts,
+link vs. haul, filler saturation), pack them into a single FastSim world with
+`test/sim/gymStrip.js` instead of reaching for `audit:3x3` or `decay.js`:
+
+- Each case gets its own walled room (`W0N0`..`W9N0`), pre-seeded with a
+  finished estate so the strip measures **one** dynamic.
+- `runGymStrip` automatically tracks `cpEt`, `built`, `harvestedEt`, `spawnBusy`,
+  `spawnIdleFull`, `rot`, `tombstoneDecay`, and `bodies` per room.
+- Use `printTable` (with `BODIES=1` support) for a `<5s` CLI diagnostic script
+  (`scripts/gym-<topic>.js`), then promote passing rooms into `test/world/`
+  and leave failing ones in `test/backlog/`.
+- Reference implementation: `test/sim/strip.js` + `scripts/gym-stock.js`.
+- **Synthetic stress & when 1 room isn't enough** (e.g., spawn saturation or
+  cross-room pressure): FastSim does not enforce map-gen limits — you can place
+  **1–20 sources along a room's edge** or seed a 300k bank (`K01`) to stress
+  spawn/filler/turnover dynamics in one fast room. When cross-room mechanics
+  themselves matter, use a small 2–3 room cluster or a short 300–1,500-tick
+  window from a frozen snapshot (`scripts/snapshot-3x3.js`).
+- **Parameterize to find inflection points (ephemeral):** once you have a fast
+  repro, sweep one or two axes (e.g. `1..20` sources, or `sources × distance`
+  printed via `printMatrix` in `test/sim/gymStrip.js`) to gather evidence and
+  spot the exact cliff where performance breaks down. Harvest only the cliff
+  cases into permanent guards — don't keep giant discovery matrices in the
+  permanent test suite forever.
+- In a multi-agent swarm, follow `docs/SWARM.md`.
+
 ## Where things live
 
 | | |
@@ -228,6 +256,8 @@ Grow this vocabulary when a third scenario needs the same piece — not before.
 | handcrafted scenarios | `test/world/ops-<aspect>.test.ts` (run by `npm run test:central`) |
 | pure-tier tests | `test/unit/{sizing,primitives,upgrade-score,ops-contract}.test.ts` (run by `npm run test:fast`) |
 | shared vocabulary | `test/sim/opsWorld.ts` |
+| 1×10 diagnostic strips | `test/sim/gymStrip.js` (reusable runner), `test/sim/strip.js` (stock), `scripts/gym-*.js` |
 | sweep machinery | `scripts/scenario-kit/`, `scripts/investigate.js` |
 | sweep data | `test/scenarios/<topic>/*.yaml` |
+| swarm operating playbook | `docs/SWARM.md` |
 | gate | `npm run test:fast` (tiers 0 and 2), `npm run test:central` (tier 1, central), `npm run test-integration` (tier 3) |
