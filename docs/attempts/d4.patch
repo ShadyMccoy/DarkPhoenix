@@ -1,0 +1,217 @@
+diff --git a/src/ops/kinds.ts b/src/ops/kinds.ts
+index e12f76d..4f20676 100644
+--- a/src/ops/kinds.ts
++++ b/src/ops/kinds.ts
+@@ -1,5 +1,6 @@
+ import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
+ import { Good, Report, amount, flow } from "./flow";
++import { loadedTripTicks } from "../primitives";
+ import {
+   opsBodyCost,
+   opsPartCount,
+@@ -93,7 +94,7 @@ export const OP_TYPES: OpTypes = {
+     id: i => `haul:${haulPath(i)}`,
+     score: i =>
+       crewed("energy", i.toNodeId, i.crew, ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
+-    run: ({ graph }, i, creep) => haulRun(graph, i, creep)
++    run: ({ graph }, i, creep) => haulRun(graph, i, creep, false)
+   },
+   roadHaul: {
+     actor: "creep",
+@@ -107,7 +108,7 @@ export const OP_TYPES: OpTypes = {
+         ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles),
+         i.supply.rate
+       ),
+-    run: ({ graph }, i, creep) => haulRun(graph, i, creep)
++    run: ({ graph }, i, creep) => haulRun(graph, i, creep, true)
+   },
+   link: {
+     actor: "structure",
+@@ -236,8 +237,9 @@ export const OP_TYPES: OpTypes = {
+ 
+ function haulRun(
+   graph: NodeGraph,
+-  i: { supply: { at: string }; toNodeId: string },
+-  creep: Creep
++  i: { supply: { at: string }; toNodeId: string; dist: number },
++  creep: Creep,
++  roaded: boolean
+ ): Report<"energy"> | null {
+   const from = graph.nodes[i.supply.at];
+   const to = graph.nodes[i.toNodeId];
+@@ -246,7 +248,13 @@ function haulRun(
+     const ctrl = graph.controllerNode ?? undefined;
+     return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);
+   }
+-  return runHauling(from, to, creep);
++  const shape = {
++    work: creep.getActiveBodyparts(WORK),
++    carry: creep.getActiveBodyparts(CARRY),
++    move: creep.getActiveBodyparts(MOVE)
++  };
++  const lastTrip = (creep.ticksToLive ?? CREEP_LIFE_TIME) <= loadedTripTicks(shape, i.dist, roaded);
++  return runHauling(from, to, creep, lastTrip);
+ }
+ 
+ export function typeOf<K extends OpKind>(kind: K): OpType<K> {
+diff --git a/src/ops/ops.ts b/src/ops/ops.ts
+index 0db7e96..9334d6a 100644
+--- a/src/ops/ops.ts
++++ b/src/ops/ops.ts
+@@ -516,7 +516,12 @@ export function scoreRoadHaul(
+   };
+ }
+ 
+-export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep): Report<"energy"> {
++export function runHauling(
++  fromNode: WorldNode,
++  toNode: WorldNode,
++  creep: Creep,
++  lastTrip = false
++): Report<"energy"> {
+   const c0 = nowCpu();
+   const done = (): Report<"energy"> => ({
+     gave: [amount("energy", toNode.id, output), amount("energy", fromNode.id, refilled)],
+@@ -530,6 +535,13 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep)
+   if (creep.memory.d && creep.store[RESOURCE_ENERGY] === 0) creep.memory.d = false;
+   if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
+   if (!creep.memory.d && (toNode.short ?? 0) > 0 && creep.store[RESOURCE_ENERGY] >= toNode.short!) creep.memory.d = true;
++  if (!creep.memory.d && lastTrip) {
++    if (creep.store[RESOURCE_ENERGY] === 0) {
++      moveToward(creep, toNode, 3);
++      return done();
++    }
++    creep.memory.d = true;
++  }
+ 
+   const carried = creep.store[RESOURCE_ENERGY];
+   // A live filler serves the spawn and extensions; haulers only feed its bank.
+diff --git a/src/primitives.ts b/src/primitives.ts
+index a0ae7ea..8f71fe2 100644
+--- a/src/primitives.ts
++++ b/src/primitives.ts
+@@ -211,6 +211,13 @@ export function walkPace(s: WorkmanShape & { claim?: number }): number {
+   return Math.max(1, Math.ceil((s.work + (s.claim ?? 0)) / s.move));
+ }
+ 
++const LAST_TRIP_SLACK = 5;
++
++export function loadedTripTicks(s: WorkmanShape, dist: number, roaded: boolean): number {
++  const pace = s.move <= 0 ? 1 : Math.max(1, Math.ceil((s.work + s.carry) / (s.move * (roaded ? 2 : 1))));
++  return Math.max(dist, 0) * pace + LAST_TRIP_SLACK;
++}
++
+ /** Build progress a builder sustains per tick on a site `dist` tiles from its
+  * energy: one load burned, then the walk back empty and out loaded. */
+ export function buildRate(s: WorkmanShape, dist: number): number {
+diff --git a/test/world/ops-last-trip.test.ts b/test/world/ops-last-trip.test.ts
+new file mode 100644
+index 0000000..c99d017
+--- /dev/null
++++ b/test/world/ops-last-trip.test.ts
+@@ -0,0 +1,105 @@
++import { assert } from "chai";
++import { BORDERED_TERRAIN, SimObject, objects, opsBot, plan, runFor, runUntil } from "../sim/opsWorld";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++const ROOM = "W0N0";
++const SPAWN = { x: 10, y: 25 };
++const SOURCE = { x: 40, y: 25 };
++const MINER = ["work", "work", "work", "work", "work", "carry", "move"];
++const LIGHT = [...Array(6).fill("carry"), ...Array(6).fill("move")];
++const HEAVY = [...Array(6).fill("carry"), ...Array(3).fill("move")];
++
++interface Hauler {
++  body: string[];
++  ttl: number;
++  energy?: number;
++}
++
++function world(botFile: string, hauler: Hauler, pile = 1500) {
++  const sim = new FastSim({ botFile, logConsole: false });
++  sim.addRoom(ROOM, BORDERED_TERRAIN, [
++    { type: "controller", x: 25, y: 10, owned: true, level: 2, progress: 0 },
++    { type: "source", ...SOURCE },
++    { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
++    { type: "creep", name: "m1", body: MINER, x: SOURCE.x - 1, y: SOURCE.y },
++    { type: "creep", name: "h1", x: SOURCE.x - 2, y: SOURCE.y, ...hauler },
++    { type: "energy", x: SOURCE.x - 1, y: SOURCE.y + 1, energy: pile, resourceType: "energy" }
++  ]);
++  return sim;
++}
++
++const creep = (sim: any, name: string): SimObject | undefined =>
++  objects(sim).find(o => o.type === "creep" && o.name === name);
++
++/** Ticks `h1` lives, the most it ever carried and what it took into its tombstone. */
++function life(sim: any, ticks: number) {
++  let peak = 0;
++  let last = 0;
++  let job = "";
++  runUntil(sim, ticks, () => {
++    const h = creep(sim, "h1");
++    if (!h) return true;
++    last = h.store.energy;
++    peak = Math.max(peak, last);
++    job = sim.memoryData.creeps?.h1?.job ?? job;
++    return false;
++  });
++  return { peak, buried: last, job };
++}
++
++describe("ops last trip: no hauler dies with energy", function () {
++  this.timeout(120000);
++  const bot = opsBot("ops-last-trip");
++
++  it("a hauler with 40 ticks left and a longer walk home does not load", () => {
++    const sim = world(bot.file, { body: HEAVY, ttl: 40 });
++    const { peak, job } = life(sim, 60);
++    assert.match(job, /^haul:.*->spawn:/, "not on the spawn haul");
++    assert.equal(peak, 0, "loaded energy it could not deliver");
++  });
++
++  it("a hauler with life for the trip does still load and deliver", () => {
++    const sim = world(bot.file, { body: LIGHT, ttl: 45 });
++    const { peak, buried, job } = life(sim, 60);
++    assert.match(job, /^haul:.*->spawn:/, "not on the spawn haul");
++    assert.isAtLeast(peak, 300, "threw away a trip it had time for");
++    assert.equal(buried, 0, "died carrying");
++  });
++
++  it("a part-loaded hauler leaves while it can still make it", () => {
++    const sim = world(bot.file, { body: HEAVY, ttl: 100, energy: 100 }, 0);
++    const { buried } = life(sim, 110);
++    assert.equal(buried, 0, "waited at the source for a full load until it died");
++  });
++
++  it("over two hauler generations no haul creep buries energy", () => {
++    const sim = new FastSim({ botFile: bot.file, logConsole: false });
++    sim.addRoom(ROOM, BORDERED_TERRAIN, [
++      { type: "controller", x: 25, y: 10, owned: true, level: 2, progress: 0 },
++      { type: "source", ...SOURCE },
++      { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 }
++    ]);
++    const carried = new Map<string, number>();
++    let buried = 0;
++    let dead = 0;
++    runFor(sim, 3000, () => {
++      const alive = new Set<string>();
++      for (const o of objects(sim)) {
++        if (o.type !== "creep" || !/^(haul|roadHaul):/.test(sim.memoryData.creeps?.[o.name]?.job ?? "")) continue;
++        alive.add(o.name);
++        carried.set(o.name, o.store.energy);
++      }
++      for (const [name, energy] of [...carried]) {
++        if (alive.has(name) || creep(sim, name)) continue;
++        buried += energy;
++        dead++;
++        carried.delete(name);
++      }
++    });
++    assert.isDefined(plan(sim, ROOM));
++    assert.isAbove(dead, 0, "no hauler ever died");
++    assert.equal(buried, 0, "haul tombstones carried energy");
++    assert.equal(sim.errors.length, 0);
++  });
++});

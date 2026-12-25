@@ -1,5 +1,7 @@
 # Decay work log
 
+Unmerged attempts, their patches and what to try next: DECAY_ATTEMPTS.md.
+
 The orchestrator's record. Prompts live in DECAY_PROMPTS.md. Score with
 `node scripts/decay-board.js run <out.json> <bot.js>` then `diff` (~2 min, deterministic).
 

@@ -1,0 +1,177 @@
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index 87b73c3..b0a318c 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -109,6 +109,19 @@ function sinkBurn(graph: NodeGraph, ops: Op[]): number {
+   );
+ }
+ 
++/** What the crew alive or spawning takes from the spawn's buffer each tick, the spawn's own orders aside. */
++function spawnDraw(graph: NodeGraph, ops: Op[]): number {
++  const { creeps } = graph.rooms[graph.roomName];
++  const at = graph.spawnNode?.id;
++  const perWork: Partial<Record<OpKind, number>> = { build: BUILD_POWER, upgrade: UPGRADE_POWER, repair: 1 };
++  const staffed = staffedInflow(graph, ops);
++  return ops.reduce((draw, op) => {
++    if (fromNodeOf(op) === at && toNodeOf(op) !== at) return draw + (staffed.get(op.id) ?? 0);
++    if (op.kind !== "build" && op.kind !== "upgrade" && op.kind !== "repair") return draw;
++    return op.inputs.supply.at === at ? draw + staffedWork(creeps, op.id, 0) * (perWork[op.kind] ?? 0) : draw;
++  }, 0);
++}
++
+ /** Upgraders counted in today's bodies: a bigger design must not write off the living. */
+ function upgradeStaff(creeps: Creep[], op: OpOf<"upgrade">, replaceLead: number): number {
+   return Math.floor(staffedWork(creeps, op.id, replaceLead) / Math.max(1, op.body.work));
+@@ -1238,6 +1251,26 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+   const covers = (horizon: number, burn: number): boolean =>
+     ctrlNode.bufferedEnergy > 0 && ctrlNode.bufferedEnergy >= burn * horizon;
+ 
++  /** A haul into a covered sink buys no more crew than it has alive. */
++  const holdHauls = (sinkId: string, covered: (horizon: number) => boolean): void => {
++    for (const [at, op] of ops.entries()) {
++      if (!isHaulLike(op) || op.inputs.toNodeId !== sinkId || op.inputs.supply.at === spawnNode.id) continue;
++      const { crew, ...route } = op.inputs;
++      if (!covered(haulHorizon(crew.body, route.dist))) continue;
++      const living = countOpStaff(graph.rooms[graph.roomName].creeps, op.id, op.replaceLead);
++      if (living >= op.target) continue;
++      const [rehired, held] = makeHaul(
++        op.kind,
++        graph.roomName,
++        { ...route, body: crew.body, count: living, walk: crew.walk, spawnNodeId: crew.spawnNodeId },
++        op.kind === "roadHaul" ? op.inputs.tiles : 0,
++        { priority: op.priority, replaceLead: op.replaceLead }
++      );
++      ops[ops.findIndex(o => o.id === `spawn:${op.id}`)] = rehired;
++      ops[at] = held;
++    }
++  };
++
+   if (uBody && (spawnResidualEt > 0.5 || directCtrlEt > 0.5)) {
+     const spareSpawn = Math.max(0, spawnCapPartsEt - spawnUsed);
+     const maxPhysSpawn = Math.max(0, (spawnNode.spawns?.length ?? 1) * SPAWN_RATE - spawnUsed);
+@@ -1299,22 +1332,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+ 
+     // A haul straight into the controller buys nobody while the pile there covers it.
+     const burnNow = sinkBurn(graph, ops);
+-    for (const [at, op] of ops.entries()) {
+-      if (!isHaulLike(op) || op.inputs.toNodeId !== ctrlNode.id || op.inputs.supply.at === spawnNode.id) continue;
+-      const { crew, ...route } = op.inputs;
+-      if (!covers(haulHorizon(crew.body, route.dist), burnNow)) continue;
+-      const living = countOpStaff(graph.rooms[graph.roomName].creeps, op.id, op.replaceLead);
+-      if (living >= op.target) continue;
+-      const [rehired, held] = makeHaul(
+-        op.kind,
+-        graph.roomName,
+-        { ...route, body: crew.body, count: living, walk: crew.walk, spawnNodeId: crew.spawnNodeId },
+-        op.kind === "roadHaul" ? op.inputs.tiles : 0,
+-        { priority: op.priority, replaceLead: op.replaceLead }
+-      );
+-      ops[ops.findIndex(o => o.id === `spawn:${op.id}`)] = rehired;
+-      ops[at] = held;
+-    }
++    holdHauls(ctrlNode.id, horizon => covers(horizon, burnNow));
+ 
+     const useBridge = bridgeHaulLeg !== null && (directCtrlEt > 0.5 || bridgeNet > directNet);
+ 
+@@ -1460,6 +1478,22 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+   if (!buildFirst) planBuild();
+   if (!urgentRepair) planRepair();
+ 
++  // A pile at the spawn rots: while it covers what is drawn there, no more is hauled in.
++  const piled = (spawnNode.piles ?? []).reduce((sum, p) => sum + p.amount, 0);
++  const staying = ops.some(
++    op =>
++      isHaulLike(op) &&
++      op.inputs.toNodeId === spawnNode.id &&
++      op.inputs.supply.at !== spawnNode.id &&
++      countOpStaff(graph.rooms[graph.roomName].creeps, op.id, op.replaceLead) > 0
++  );
++  if (piled > 0 && staying) {
++    const room = graph.rooms[graph.roomName];
++    const owed = room.energyCapacityAvailable - room.energyAvailable;
++    const draw = totalBodyEnergyEt + spawnDraw(graph, ops);
++    holdHauls(spawnNode.id, horizon => piled >= owed + draw * horizon);
++  }
++
+   ops.push(...carriedWorkers(graph, ops));
+ 
+   // Add any cp from fallback work ops.
+diff --git a/test/world/ops-spawn-pile.test.ts b/test/world/ops-spawn-pile.test.ts
+new file mode 100644
+index 0000000..68d4fee
+--- /dev/null
++++ b/test/world/ops-spawn-pile.test.ts
+@@ -0,0 +1,73 @@
++import { assert } from "chai";
++import { BORDERED_TERRAIN, extensions, opsBot, plan, runFor, runUntil } from "../sim/opsWorld";
++
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++const ROOM = "W0N0";
++const MINER = ["work", "work", "work", "work", "work", "move"];
++const HAULER = [...Array(5).fill("carry"), ...Array(5).fill("move")];
++
++function world(botFile: string, pile: number, haulers = 1, ttl = 1500) {
++  const sim = new FastSim({ botFile, logConsole: false });
++  sim.addRoom(ROOM, BORDERED_TERRAIN, [
++    { _id: "c1", type: "controller", x: 25, y: 10, owned: true, level: 2, progress: 0 },
++    { _id: "s1", type: "source", x: 40, y: 25 },
++    { _id: "s2", type: "source", x: 10, y: 25 },
++    { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
++    ...extensions(5, { level: 2, energy: 50 }),
++    { type: "container", x: 25, y: 23, energy: 2000 },
++    { type: "container", x: 39, y: 24, energy: 2000 },
++    { type: "container", x: 11, y: 24, energy: 2000 },
++    { type: "creep", name: "m1", body: MINER, x: 39, y: 25, ttl: 1500 },
++    { type: "creep", name: "m2", body: MINER, x: 11, y: 25, ttl: 1500 },
++    ...(haulers ? [{ type: "creep", name: "h1", body: HAULER, x: 28, y: 25, ttl }] : []),
++    ...(pile ? [{ type: "energy", resourceType: "energy", x: 25, y: 23, energy: pile }] : [])
++  ]);
++  sim.memoryData.creeps = {
++    m1: { job: "mine:src:s1", arrived: true },
++    m2: { job: "mine:src:s2", arrived: true },
++    ...(haulers ? { h1: { job: "haul:src:s1->spawn:W0N0", arrived: true } } : {})
++  };
++  return sim;
++}
++
++const intoSpawn = (sim: any): any[] =>
++  (plan(sim, ROOM)?.ops ?? []).filter((o: any) => /^(haul|roadHaul):src:\w+->spawn:/.test(o.id));
++const wanted = (sim: any): number => intoSpawn(sim).reduce((n, o) => n + o.target, 0);
++
++describe("ops spawn pile", function () {
++  this.timeout(120000);
++  const bot = opsBot("ops-spawn-pile");
++
++  it("with nothing piled at the bank, both sources are hauled", () => {
++    const sim = world(bot.file, 0);
++    runFor(sim, 1);
++    assert.isAtLeast(wanted(sim), 2);
++  });
++
++  it("a standing pile at the bank is supply: no more haul into the spawn than what already lives", () => {
++    const sim = world(bot.file, 8000);
++    runFor(sim, 1);
++    assert.isAbove(intoSpawn(sim).length, 0, "no haul into the spawn was planned");
++    assert.equal(wanted(sim), 1, JSON.stringify(intoSpawn(sim).map(o => [o.id, o.target])));
++  });
++
++  it("the second hauler is bought once the pile drains", () => {
++    const sim = world(bot.file, 2000);
++    assert.isTrue(runUntil(sim, 800, () => wanted(sim) >= 2), "the haul stayed held");
++    assert.deepEqual(sim.errors, []);
++  });
++
++  it("with no hauler alive the pile holds nothing back", () => {
++    const sim = world(bot.file, 8000, 0);
++    runFor(sim, 1);
++    assert.isAtLeast(wanted(sim), 1, "a held route left the spawn with nobody to fill it");
++  });
++
++  it("a hauler about to die holds nothing back: its replacement is still ordered", () => {
++    const sim = world(bot.file, 8000, 1, 20);
++    runFor(sim, 1);
++    assert.isAtLeast(wanted(sim), 2);
++  });
++});

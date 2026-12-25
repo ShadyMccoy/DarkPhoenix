@@ -1,0 +1,644 @@
+diff --git a/src/ops/contract.ts b/src/ops/contract.ts
+index 91f6d55..e1faf4a 100644
+--- a/src/ops/contract.ts
++++ b/src/ops/contract.ts
+@@ -66,7 +66,7 @@ interface Carry extends Fed {
+ 
+ export interface Inputs {
+   spawn: Hire & { at: string; forId: string };
+-  mine: Crewed & { sourceNodeId: string; sourceRate: number };
++  mine: Crewed & { sourceNodeId: string; sourceRate: number; build?: boolean; site?: Site };
+   haul: Carry;
+   roadHaul: Carry & { tiles: number };
+   link: { supply: Flow<"energy">; toNodeId: string; range: number };
+diff --git a/src/ops/kinds.ts b/src/ops/kinds.ts
+index e12f76d..4c79533 100644
+--- a/src/ops/kinds.ts
++++ b/src/ops/kinds.ts
+@@ -1,4 +1,4 @@
+-import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
++import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Site, Yields } from "./contract";
+ import { Good, Report, amount, flow } from "./flow";
+ import {
+   opsBodyCost,
+@@ -25,7 +25,8 @@ import {
+   scoreUpgrade,
+   scoreWork
+ } from "./ops";
+-import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
++import { homeSites, selfBuilt } from "./sites";
++import type { NodeGraph, OpScore, OpsBodyShape, WorldNode } from "./types";
+ 
+ const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
+ 
+@@ -82,9 +83,14 @@ export const OP_TYPES: OpTypes = {
+     id: i => `mine:${i.sourceNodeId}`,
+     score: i =>
+       crewed("energy", i.sourceNodeId, i.crew, ttl => scoreMine(i.crew.body, ttl, i.sourceRate), i.sourceRate),
++    prepare: ({ graph }, { site }) => {
++      if (site && !containerSiteAt(graph, graph.nodes[site.forNodeId])) placeSite(site);
++    },
+     run: ({ graph }, i, creep) => {
+       const source = graph.nodes[i.sourceNodeId];
+-      return source ? runSourceMining(source, creep) : null;
++      return source
++        ? runSourceMining(source, creep, containerSiteAt(graph, source), remoteContainerAt(graph, source))
++        : null;
+     }
+   },
+   haul: {
+@@ -170,7 +176,7 @@ export const OP_TYPES: OpTypes = {
+     score: i => crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
+     prepare: ({ graph }, { site }) => {
+       const room = Game.rooms[site.room];
+-      if (!room || graph.openSites.length > 0) return;
++      if (!room || homeSites(graph).length > 0) return;
+       if (site.structureType === STRUCTURE_STORAGE) {
+         const inTheWay = room
+           .lookForAt(LOOK_STRUCTURES, site.x, site.y)
+@@ -181,7 +187,7 @@ export const OP_TYPES: OpTypes = {
+           return;
+         }
+       }
+-      room.createConstructionSite(site.x, site.y, site.structureType);
++      placeSite(site);
+     },
+     run: ({ graph }, i, creep) => {
+       const from = graph.nodes[i.supply.at];
+@@ -234,6 +240,27 @@ export const OP_TYPES: OpTypes = {
+   }
+ };
+ 
++function placeSite(site: Site): void {
++  Game.rooms[site.room]?.createConstructionSite(site.x, site.y, site.structureType);
++}
++
++/** The container site the miners of a remote source build. */
++function containerSiteAt(graph: NodeGraph, source: WorldNode | undefined): ConstructionSite | undefined {
++  if (!source) return undefined;
++  return graph.openSites.find(
++    s =>
++      selfBuilt(graph.roomName, s) &&
++      s.pos.roomName === source.room &&
++      Math.max(Math.abs(s.pos.x - source.x), Math.abs(s.pos.y - source.y)) <= 1
++  );
++}
++
++/** The standing container of a remote source, which its own miner repairs. */
++function remoteContainerAt(graph: NodeGraph, source: WorldNode): StructureContainer | undefined {
++  if (source.room === graph.roomName) return undefined;
++  return source.stores?.find((s): s is StructureContainer => s.structureType === STRUCTURE_CONTAINER);
++}
++
+ function haulRun(
+   graph: NodeGraph,
+   i: { supply: { at: string }; toNodeId: string },
+diff --git a/src/ops/main.ts b/src/ops/main.ts
+index 7864e25..32f44ac 100644
+--- a/src/ops/main.ts
++++ b/src/ops/main.ts
+@@ -9,6 +9,7 @@
+  *   5. Accumulate actuals + CPU per op and reconcile against recorded predictions
+  */
+ import "./ambient";
++import { homeSites } from "./sites";
+ import { buildNodeGraph } from "./nodes";
+ import { computeRoomPlacement } from "./placement";
+ import { OpOf, RunContext } from "./contract";
+@@ -79,7 +80,7 @@ export const loop = (): void => {
+       const hasLiveInflow = feedsSpawn(graph, cached?.ops ?? []);
+       // Replan immediately on cadence, survival flip, or when open sites change.
+       const cachedHasSite = cached ? cached.ops.some(o => o.kind === "build") : false;
+-      const worldHasSite = graph.openSites.length > 0;
++      const worldHasSite = homeSites(graph).length > 0;
+       const needsReplan =
+         !cached ||
+         Game.time - cached.tick >= PLAN_INTERVAL ||
+diff --git a/src/ops/ops.ts b/src/ops/ops.ts
+index 0db7e96..13e6487 100644
+--- a/src/ops/ops.ts
++++ b/src/ops/ops.ts
+@@ -305,7 +305,7 @@ export function scoreMine(body: BodyShape, arrivalTtl: number, maxRate = SOURCE_
+   };
+ }
+ 
+-export function runSourceMining(sourceNode: WorldNode, creep: Creep): Report<"energy"> {
++export function runSourceMining(sourceNode: WorldNode, creep: Creep, site?: ConstructionSite, worn?: StructureContainer): Report<"energy"> {
+   const c0 = nowCpu();
+   const done = (): Report<"energy"> => ({
+     gave: [amount("energy", sourceNode.id, output)],
+@@ -412,7 +412,11 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): Report<"en
+       // If this miner has CARRY (no link): transfer to adjacent container (0% decay!)
+       // or chunk-drop at full capacity before harvesting (Screeps runs drop/transfer
+       // BEFORE harvest with no conflict -> 100% uptime, far fewer decaying trickle piles!).
+-      if (creep.getActiveBodyparts(CARRY) > 0) {
++      const job = site ?? (worn && worn.hitsMax - worn.hits >= workParts * REPAIR_POWER ? worn : undefined);
++      if (job && creep.getActiveBodyparts(CARRY) > 0) {
++        if (park && job === worn && range(creep.pos.x, creep.pos.y, park.pos.x, park.pos.y) > 1) moveToward(creep, { ...park.pos, room: park.pos.roomName }, 1);
++        if (spendHarvest(sourceNode, src, job, creep, workParts)) return done();
++      } else if (creep.getActiveBodyparts(CARRY) > 0) {
+         const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+         if (free <= workParts * HARVEST_POWER) {
+           if (park && park.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && range(creep.pos.x, creep.pos.y, park.pos.x, park.pos.y) <= 1) {
+@@ -433,6 +437,32 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): Report<"en
+   return done();
+ }
+ 
++const buildAt = (creep: Creep, site: ConstructionSite): ScreepsReturnCode => creep.build(site);
++const mend = (creep: Creep, target: Structure): ScreepsReturnCode => creep.repair(target);
++
++/** One tick of a miner's own construction or upkeep: true when the tick went to it. Harvest
++ * shares a tick slot with build and repair, so it alternates: a full build intent's worth
++ * held is spent, else it harvests. An empty source leaves whatever is held, or lying beside
++ * it, for the job. */
++function spendHarvest(
++  sourceNode: WorldNode,
++  src: Source,
++  job: ConstructionSite | StructureContainer,
++  creep: Creep,
++  work: number
++): boolean {
++  const held = creep.store[RESOURCE_ENERGY];
++  const load = work * BUILD_POWER;
++  if (src.energy === 0 && held < load) {
++    const pile = sourceNode.piles?.find(p => p.amount > 0 && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1);
++    if (pile) creep.pickup(pile);
++  }
++  if (held === 0 || (src.energy > 0 && held < load)) return false;
++  if ("progressTotal" in job) buildAt(creep, job);
++  else mend(creep, job);
++  return true;
++}
++
+ // =========================================================================
+ // 3. hauling — moves energy fromNode -> toNode (spawn refills first!)
+ // =========================================================================
+@@ -912,19 +942,20 @@ export function runBuilding(supplyNode: WorldNode, site: ConstructionSite,
+         return done();
+       }
+     }
+-    const found = takeEnergyAt(creep, supplyNode, 25);
++    const found = creep.room.name === supplyNode.room && takeEnergyAt(creep, supplyNode, 25);
+     if (!found) moveToward(creep, supplyNode, 2);
+     return done();
+   }
+ 
+-  if (creep.room.name !== site.pos.roomName || range(creep.pos.x, creep.pos.y, site.pos.x, site.pos.y) > 3) {
+-    creep.moveTo(site, { reusePath: 8 });
++  const spot = { x: site.pos.x, y: site.pos.y, room: site.pos.roomName };
++  if (nodeRange(creep, spot) > 3) {
++    moveToward(creep, spot, 3);
+   } else {
+     if (!creep.memory.arrived) {
+       creep.memory.arrived = true;
+       deliveredTtl = creep.ticksToLive ?? 0;
+     }
+-    const rc = creep.build(site);
++    const rc = buildAt(creep, site);
+     if (rc === OK) {
+       const burned = Math.min(creep.getActiveBodyparts(WORK) * BUILD_POWER, creep.store[RESOURCE_ENERGY]);
+       output = burned;
+@@ -1000,7 +1031,7 @@ export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: C
+     deliveredTtl = creep.ticksToLive ?? 0;
+   }
+   const energyBefore = creep.store[RESOURCE_ENERGY];
+-  if (creep.repair(target) === OK) {
++  if (mend(creep, target) === OK) {
+     output = Math.min(energyBefore, creep.getActiveBodyparts(WORK));
+   }
+   return done();
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index e08b01f..c1b1d3f 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -12,7 +12,7 @@
+  *   - One headcount: live creeps outside their replaceLead + spawning creeps
+  */
+ import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
+-import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
++import { BodyShape, builderBodyFor, builderMinerBody, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
+ import {
+   opsBodyCost,
+   scoreBuild,
+@@ -31,7 +31,7 @@ import type { Hire, Inputs, Site, OpKind, OpOf } from "./contract";
+ import { makeCrewedOp, makeOp } from "./kinds";
+ import { flow, flowOf, rateOf } from "./flow";
+ import { computeRoomPlacement } from "./placement";
+-import { bestSite, findClosestExitTile, propose, siteId } from "./sites";
++import { bestSite, findClosestExitTile, homeSites, propose, remoteContainerDue, remoteContainerSite, siteId } from "./sites";
+ import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
+ import { mineableSources } from "./nodes";
+ 
+@@ -658,6 +658,18 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     return best;
+   };
+ 
++  /** A remote source whose container is due and not yet standing. */
++  const unboxed = (src: WorldNode): boolean =>
++    src.room !== graph.roomName &&
++    graph.rooms[graph.roomName].rcl >= 2 &&
++    !src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER) &&
++    remoteContainerDue(graph, src);
++
++  /** A remote container under half: the next miner hired for it carries, to repair it. */
++  const worn = (src: WorldNode): boolean =>
++    src.room !== graph.roomName &&
++    Boolean(src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER && st.hits < st.hitsMax / 2));
++
+   // Helper to evaluate a complete source chain targeting `destNode` (spawn or ctrl).
+   const evalSourceChain = (
+     src: typeof spawnNode,
+@@ -697,8 +709,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+ 
+     for (const withLinkMiner of tryModes) {
+       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
+-      const mBody: BodyShape | null =
+-        withLinkMiner || (src.link && budget >= 600) || (!hasContainer && budget >= 300 && budget < 550)
++      const mBody: BodyShape | null = unboxed(src) || worn(src)
++        ? builderMinerBody(budget, sourceRate)
++        : withLinkMiner || (src.link && budget >= 600) || (!hasContainer && budget >= 300 && budget < 550)
+           ? carryingMinerBody(budget)
+           : minerBody(budget);
+       if (!mBody) continue;
+@@ -800,7 +813,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     // Prioritize spawn-feeding until spawn has enough inflow for ALL body costs,
+     // active construction, and wave headroom (never starve spawn/build!).
+     const viaSpawn = evalSourceChain(src, spawnNode, walkSteps, maxSpawnLeft, true, sourceRate);
+-    const spawnReserveTarget = totalBodyEnergyEt + (graph.openSites.length > 0 ? 14 : 6);
++    const spawnReserveTarget = totalBodyEnergyEt + (homeSites(graph).length > 0 ? 14 : 6);
+     const hasLinkToCtrl = Boolean(src.link && ctrlNode.link && !spawnNode.link && budget >= 600);
+     const allowDirectCtrl = (sIdx > 0 && spawnDeliveredEt > spawnReserveTarget && !replacing) || hasLinkToCtrl;
+     const viaCore = Boolean(src.link && spawnNode.post) && spawnCanFeedCtrlLink;
+@@ -875,7 +888,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+           body: chain.mineBody,
+           count: chain.minersWanted,
+           walk: walkSteps,
+-          sourceRate
++          sourceRate,
++          ...(unboxed(src) ? { build: true, site: remoteContainerSite(graph, src) ?? undefined } : {})
+         },
+         { priority: 500 - sIdx * 10, replaceLead: (chain.mSpawn.deliveryTicks ?? 0) + (budget >= 550 ? 35 : 10) }
+       );
+@@ -1133,7 +1147,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+   const planBuild = (): void => {
+     const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
+     if (graph.rooms[graph.roomName].rcl >= 2 && hasStaffedSource && residualEnergyEt > 0.5) {
+-      const standing = graph.openSites[0];
++      const standing = homeSites(graph)[0];
+       const site: Site | null = standing
+         ? standingSite(graph, standing, prior)
+         : bestSite({ graph, placement: computeRoomPlacement(graph), ops, budget });
+@@ -1244,7 +1258,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+   };
+   if (urgentRepair) planRepair();
+   const downgrading = (ctrlNode.controller?.ticksToDowngrade ?? Infinity) < DOWNGRADE_GUARD;
+-  const buildFirst = graph.openSites.length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade && !downgrading;
++  const buildFirst = homeSites(graph).length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade && !downgrading;
+   if (buildFirst) planBuild();
+ 
+   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
+@@ -1536,7 +1550,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
+   const staffOf = (op: Op, lead: number): number =>
+     op.kind === "upgrade"
+       ? upgradeStaff(graph.rooms[graph.roomName].creeps, op, lead) + (hired?.get(op.id) ?? 0)
+-      : op.kind === "mine" && staffedWork(graph.rooms[graph.roomName].creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
++      : op.kind === "mine" && !op.inputs.build && staffedWork(graph.rooms[graph.roomName].creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
+       ? op.target
+       : (op.kind === "mine" || isHaulLike(op)
+           ? designStaff(graph.rooms[graph.roomName].creeps, op, lead)
+diff --git a/src/ops/sites.ts b/src/ops/sites.ts
+index 1d52654..a6cc143 100644
+--- a/src/ops/sites.ts
++++ b/src/ops/sites.ts
+@@ -1,7 +1,8 @@
++import { CONTAINER_HOLD_ET, REMOTE_CONTAINER_HOLD_ET, pileDecayRate } from "../primitives";
+ import type { Op, Site } from "./contract";
+ import { rateOf } from "./flow";
+ import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+-import type { NodeGraph } from "./types";
++import type { NodeGraph, WorldNode } from "./types";
+ 
+ /** What every strategy must state to get a site built. */
+ export interface Offer {
+@@ -82,6 +83,30 @@ const bankContainer: Strategy = ({ graph, placement }) => {
+   return [{ ...bank, structureType: STRUCTURE_CONTAINER, gainEt: 1, why: "no decay at the core" }];
+ };
+ 
++/** The tile beside a remote source nearest the way home. */
++function remoteSpot(home: string, src: WorldNode): { x: number; y: number } | null {
++  const room = Game.rooms[src.room];
++  const dir = room?.findExitTo(home);
++  if (!room || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) return null;
++  const exit = findClosestExitTile(room, dir, src.x, src.y);
++  if (!exit) return null;
++  const terrain = Game.map.getRoomTerrain(src.room);
++  let best: { x: number; y: number } | null = null;
++  let bestD = Infinity;
++  for (let x = src.x - 1; x <= src.x + 1; x++) {
++    for (let y = src.y - 1; y <= src.y + 1; y++) {
++      if ((x === src.x && y === src.y) || x < 1 || x > 48 || y < 1 || y > 48) continue;
++      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
++      const d = Math.hypot(exit.x - x, exit.y - y);
++      if (d < bestD) {
++        best = { x, y };
++        bestD = d;
++      }
++    }
++  }
++  return best;
++}
++
+ const sourceContainers: Strategy = ({ graph, placement }) => {
+   const offers: Offer[] = [];
+   for (const src of graph.sourceNodes) {
+@@ -95,6 +120,44 @@ const sourceContainers: Strategy = ({ graph, placement }) => {
+   return offers;
+ };
+ 
++/** A container outside the home room is built by its own source's miner. */
++export const selfBuilt = (home: string, s: ConstructionSite): boolean =>
++  s.structureType === STRUCTURE_CONTAINER && s.pos.roomName !== home;
++
++/** Sites the home builders work on. */
++export const homeSites = (graph: NodeGraph): ConstructionSite[] =>
++  graph.openSites.filter(s => !selfBuilt(graph.roomName, s));
++
++/** Under this a source pile loses no more than one a tick, too little to repay a container. */
++const REMOTE_PILE_DUE = 1000;
++
++const piled = (src: WorldNode): number => (src.piles ?? []).reduce((sum, p) => sum + p.amount, 0);
++
++/** A remote source is owed a container once its pile is big, and stays owed while one is being built. */
++export const remoteContainerDue = (graph: NodeGraph, src: WorldNode): boolean =>
++  piled(src) > REMOTE_PILE_DUE ||
++  graph.openSites.some(
++    s =>
++      selfBuilt(graph.roomName, s) &&
++      s.pos.roomName === src.room &&
++      Math.max(Math.abs(s.pos.x - src.x), Math.abs(s.pos.y - src.y)) <= 1
++  );
++
++export function remoteContainerSite(graph: NodeGraph, src: WorldNode): Site | null {
++  if (piled(src) <= REMOTE_PILE_DUE) return null;
++  const spot = remoteSpot(graph.roomName, src);
++  if (!spot) return null;
++  const rotting = (src.piles ?? []).reduce((sum, p) => sum + pileDecayRate(p.amount), 0);
++  return propose(graph.roomName, {
++    structureType: STRUCTURE_CONTAINER,
++    ...spot,
++    room: src.room,
++    forNodeId: src.id,
++    gainEt: rotting - REMOTE_CONTAINER_HOLD_ET,
++    why: "no decay at the source"
++  });
++}
++
+ const controllerContainer: Strategy = ({ graph, placement }) => {
+   const ctrl = graph.controllerNode;
+   const spot = placement.controllerContainer;
+diff --git a/src/primitives.ts b/src/primitives.ts
+index a0ae7ea..f524748 100644
+--- a/src/primitives.ts
++++ b/src/primitives.ts
+@@ -63,6 +63,7 @@ export function pileDecayRate(amount: number): number {
+ export const CONTAINER_CAP = 2000;
+ export const CONTAINER_COST = 5000;
+ export const CONTAINER_HOLD_ET = 5000 / 500 / 100;
++export const REMOTE_CONTAINER_HOLD_ET = 5000 / 100 / 100;
+ 
+ /** Storage: 30000e to build, no decay, a warchest-sized store. Its value
+  * in the model is CAPACITY — the holding it saves is the overflow decay
+diff --git a/src/sizing.ts b/src/sizing.ts
+index 1435234..5340da7 100644
+--- a/src/sizing.ts
++++ b/src/sizing.ts
+@@ -8,7 +8,9 @@
+  * affordable right now) — and its unit suite is the exhaustive one.
+  */
+ import {
++  BUILD_POWER,
+   CARRY_CAP,
++  HARVEST_POWER,
+   CORE_SERVICE_CARRY_PER_SENDER,
+   LINK_PAYLOAD_CARRY,
+   CREEP_LIFE,
+@@ -56,6 +58,21 @@ export function carryingMinerBody(budget: number): BodyShape | null {
+   return rest && { ...rest, carry: 1 };
+ }
+ 
++/** A miner that also builds from what it harvests. Harvest and build cannot share a tick, so
++ * draining a source and spending all of it takes rate * (1/HARVEST_POWER + 1/BUILD_POWER) WORK.
++ * CARRY holds the largest load short of one full build intent plus one more harvest. */
++export function builderMinerBody(budget: number, sourceRate: number): BodyShape | null {
++  const needed = Math.ceil(sourceRate * (1 / HARVEST_POWER + 1 / BUILD_POWER));
++  for (let work = needed; work >= 1; work--) {
++    const carry = Math.ceil(((BUILD_POWER + HARVEST_POWER - 1) * work) / CARRY_CAP);
++    const left = budget - work * PART_COST.work - carry * PART_COST.carry;
++    if (left >= PART_COST.move) {
++      return { work, carry, move: Math.min(Math.ceil(work / 2), Math.floor(left / PART_COST.move)) };
++    }
++  }
++  return null;
++}
++
+ /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */
+ export function repairerBody(budget: number): BodyShape | null {
+   if (budget >= 500) return { work: 2, carry: 2, move: 4 };
+diff --git a/test/unit/sizing.test.ts b/test/unit/sizing.test.ts
+index 0cc68e1..6912947 100644
+--- a/test/unit/sizing.test.ts
++++ b/test/unit/sizing.test.ts
+@@ -3,6 +3,7 @@ import { bodyCost, buildRate } from "../../src/primitives";
+ import {
+   builderBody,
+   builderBodyFor,
++  builderMinerBody,
+   carryPartsFor,
+   carryingMinerBody,
+   fillerBody,
+@@ -40,6 +41,19 @@ describe("sizing", () => {
+     assert.deepEqual(minerBody(9999), { work: 5, carry: 0, move: 1 }, "a sixth WORK mines nothing");
+   });
+ 
++  it("sizes a building miner to drain and spend a source within one regen, on one CARRY", () => {
++    assert.isNull(builderMinerBody(150, 10));
++    assert.equal(builderMinerBody(800, 10)!.work, 7, "reserved: 10 e/t * (1/2 + 1/5)");
++    assert.equal(builderMinerBody(800, 5)!.work, 4, "unreserved: 5 e/t * (1/2 + 1/5)");
++    assert.equal(builderMinerBody(550, 10)!.work, 4, "the largest affordable");
++    for (const budget of [200, 300, 550, 800, 1300]) {
++      const body = builderMinerBody(budget, 10)!;
++      assert.equal(body.carry, 1);
++      assert.isAtMost(bodyCost(body), budget);
++      assert.isAtMost(5 * body.work - 1 + 2 * body.work, 50, "a harvest never overflows the load");
++    }
++  });
++
+   it("sizes a carrying miner: one CARRY, the rest of the budget on WORK up to saturation", () => {
+     assert.isNull(carryingMinerBody(199));
+     assert.deepEqual(carryingMinerBody(300), { work: 2, carry: 1, move: 1 });
+diff --git a/test/world/ops-source-container.test.ts b/test/world/ops-source-container.test.ts
+new file mode 100644
+index 0000000..b7a16eb
+--- /dev/null
++++ b/test/world/ops-source-container.test.ts
+@@ -0,0 +1,160 @@
++import { assert } from "chai";
++import { SimObject, extensions, objects, opsBot, rangeTo, runUntil } from "../sim/opsWorld";
++import { builderMinerBody } from "../../src/sizing";
++import { BUILD_POWER, CONTAINER_COST, HARVEST_POWER, SOURCE_RATE, SOURCE_REGEN_TICKS } from "../../src/primitives";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++const HOME = "W1N1";
++const REMOTE = "W2N1";
++const OPEN = Array.from({ length: 50 }, (_, y) =>
++  Array.from({ length: 50 }, (__, x) => ((x === 0 || x === 49) && (y === 0 || y === 49) ? "#" : ".")).join("")
++);
++const AT = { x: 40, y: 25 };
++
++const inRemote = (sim: any, standing: (o: SimObject) => boolean): SimObject | undefined =>
++  objects(sim).find(o => o.room === REMOTE && standing(o));
++const siteOf = (sim: any) => inRemote(sim, o => o.type === "constructionSite" && o.structureType === "container");
++const boxOf = (sim: any) => inRemote(sim, o => o.type === "container");
++
++describe("ops source container: a remote source's miner builds it from its own harvest", function () {
++  this.timeout(300000);
++  const bot = opsBot("ops-source-container");
++
++  const remoteWorld = (level: number, exts: number) => {
++    const sim = new FastSim({ botFile: bot.file, logConsole: false });
++    sim.addRoom(HOME, OPEN, [
++      { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
++      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
++      { type: "container", x: 25, y: 23, energy: 0 },
++      { type: "source", x: 20, y: 25 },
++      { type: "source", x: 25, y: 31 },
++      ...extensions(exts, { level })
++    ]);
++    sim.addRoom(REMOTE, OPEN, [
++      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
++      { type: "source", ...AT }
++    ]);
++    return sim;
++  };
++  const heap = (sim: any, energy: number) =>
++    sim.addRoom(REMOTE, OPEN, [{ type: "energy", resourceType: "energy", x: AT.x - 1, y: AT.y, energy }]);
++  const minedRemote = (sim: any) =>
++    runUntil(sim, 2500, () => creeps(sim).some(c => c.room === REMOTE && jobOf(sim, c).startsWith("mine:")));
++  const sited = (sim: any): boolean => {
++    if (!minedRemote(sim)) return false;
++    heap(sim, 1500);
++    return runUntil(sim, 100, () => siteOf(sim));
++  };
++  const creeps = (sim: any) => objects(sim).filter(o => o.type === "creep");
++  const jobOf = (sim: any, c: SimObject): string => sim.memoryData.creeps?.[c.name]?.job ?? "";
++  const parts = (c: SimObject, type: string): number => c.body.filter((p: any) => p.type === type).length;
++
++  it("no site is offered while the pile at the source stays under 1000", () => {
++    const sim = remoteWorld(3, 10);
++    assert.isTrue(minedRemote(sim), "never mined the remote source");
++    for (let i = 0; i < 300; i++) {
++      sim.tick();
++      for (const o of objects(sim)) {
++        if (o.room === REMOTE && o.type === "energy") o.energy = Math.min(o.energy, 900);
++      }
++      assert.isUndefined(siteOf(sim), "offered a container for a small pile");
++    }
++  });
++
++  it("a pile over 1000 at a mined remote source gets a container site beside it", () => {
++    const sim = remoteWorld(3, 10);
++    assert.isTrue(sited(sim), "no remote container site");
++    assert.equal(rangeTo(siteOf(sim)!, AT), 1);
++    assert.equal(sim.errors.length, 0);
++  });
++
++  it("the miner finishes it within the time its share of the source allows, with no builder and without leaving", () => {
++    const sim = remoteWorld(3, 10);
++    assert.isTrue(sited(sim), "no remote container site");
++    const builders = new Set<string>();
++    const stationed = new Set<string>();
++    let started = 0;
++    let work = 0;
++    let beside = 0;
++    const done = runUntil(sim, 2500, () => {
++      for (const c of creeps(sim)) {
++        const job = jobOf(sim, c);
++        if (job.startsWith(`build:${REMOTE}`)) builders.add(c.name);
++        if (job.startsWith("mine:") && parts(c, "carry") === 0 && c.room === REMOTE && started) {
++          beside = Math.max(beside, parts(c, "work"));
++        }
++        if (!job.startsWith("mine:") || parts(c, "carry") === 0) continue;
++        if (c.room === REMOTE && rangeTo(c as any, AT) === 1) {
++          stationed.add(c.name);
++          work = Math.max(work, parts(c, "work"));
++          if (siteOf(sim)) started = started || sim.gameTime;
++        }
++        if (stationed.has(c.name)) assert.equal(c.room, REMOTE, "the miner left its room before finishing");
++      }
++      return boxOf(sim);
++    });
++    assert.isTrue(done, `the site stood at ${siteOf(sim)?.progress}/${siteOf(sim)?.progressTotal}`);
++    assert.equal(builders.size, 0);
++    const body = builderMinerBody(800, 10)!;
++    assert.equal(work, body.work);
++    const alone = 1 / (1 / (work * HARVEST_POWER) + 1 / (work * BUILD_POWER));
++    const share = (SOURCE_RATE * work) / (work + beside);
++    const rate = Math.min(alone, share);
++    const bound = CONTAINER_COST / rate + SOURCE_REGEN_TICKS;
++    assert.isAtMost(sim.gameTime - started, bound);
++    assert.equal(sim.errors.length, 0);
++  });
++
++  it("home extensions are placed and built while the remote container is open", () => {
++    const sim = remoteWorld(4, 10);
++    assert.isTrue(minedRemote(sim), "never mined the remote source");
++    heap(sim, 1500);
++    const home = () => objects(sim).find(o => o.room === HOME && o.type === "constructionSite");
++    let both = false;
++    assert.isTrue(
++      runUntil(sim, 3000, () => {
++        both = both || Boolean(siteOf(sim) && home() && home()!.progress > 0);
++        return both;
++      }),
++      "no home building while the remote site stood"
++    );
++  });
++
++  it("a miner born without CARRY does not stop the container being built", () => {
++    const sim = remoteWorld(3, 10);
++    const miner = () => creeps(sim).find(c => c.room === REMOTE && jobOf(sim, c).startsWith("mine:"));
++    assert.isTrue(sited(sim) && runUntil(sim, 1500, () => miner()), "no remote miner beside an open site");
++    const job = jobOf(sim, miner()!);
++    for (const c of creeps(sim)) {
++      if (jobOf(sim, c) !== job) continue;
++      c.body = c.body.filter((p: any) => p.type !== "carry");
++      c.store = { energy: 0 };
++      c.storeCapacity = 0;
++    }
++    assert.isTrue(runUntil(sim, 1500, () => boxOf(sim)), `the site stood at ${siteOf(sim)?.progress}`);
++    assert.equal(sim.errors.length, 0);
++  });
++
++  const boxed = (hits: number) => {
++    const sim = remoteWorld(3, 10);
++    sim.addRoom(REMOTE, OPEN, [{ type: "container", x: AT.x - 1, y: AT.y, energy: 0 }]);
++    boxOf(sim)!.hits = hits;
++    return sim;
++  };
++  const remoteMiner = (sim: any) => creeps(sim).find(c => c.room === REMOTE && jobOf(sim, c).startsWith("mine:"));
++
++  it("a sound remote container gets an ordinary miner with no CARRY", () => {
++    const sim = boxed(250000);
++    assert.isTrue(runUntil(sim, 2500, () => remoteMiner(sim)), "never mined the remote source");
++    assert.equal(parts(remoteMiner(sim)!, "carry"), 0);
++  });
++
++  it("a remote container under half gets a CARRY miner that repairs it from the source", () => {
++    const sim = boxed(100000);
++    assert.isTrue(runUntil(sim, 2500, () => remoteMiner(sim)), "never mined the remote source");
++    assert.equal(parts(remoteMiner(sim)!, "carry"), 1);
++    assert.isTrue(runUntil(sim, 1200, () => boxOf(sim)!.hits > 240000), `container at ${boxOf(sim)!.hits}`);
++    assert.equal(sim.errors.length, 0);
++  });
++});

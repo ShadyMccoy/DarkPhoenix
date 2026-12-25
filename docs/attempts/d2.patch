@@ -1,0 +1,231 @@
+diff --git a/src/ops/sites.ts b/src/ops/sites.ts
+index 1d52654..9596d66 100644
+--- a/src/ops/sites.ts
++++ b/src/ops/sites.ts
+@@ -1,7 +1,13 @@
++import {
++  CONTAINER_HOLD_ET,
++  REMOTE_CONTAINER_HOLD_ET,
++  containerSavedEt,
++  dropPileSavedEt
++} from "../primitives";
+ import type { Op, Site } from "./contract";
+ import { rateOf } from "./flow";
+ import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+-import type { NodeGraph } from "./types";
++import type { NodeGraph, WorldNode } from "./types";
+ 
+ /** What every strategy must state to get a site built. */
+ export interface Offer {
+@@ -82,16 +88,75 @@ const bankContainer: Strategy = ({ graph, placement }) => {
+   return [{ ...bank, structureType: STRUCTURE_CONTAINER, gainEt: 1, why: "no decay at the core" }];
+ };
+ 
+-const sourceContainers: Strategy = ({ graph, placement }) => {
++function dropMiningSavedEt(ops: Op[], src: WorldNode): number {
++  let piles = 0;
++  let rate = 0;
++  let haulers = 0;
++  let dist = 0;
++  for (const op of ops) {
++    if (op.kind === "mine" && op.inputs.sourceNodeId === src.id) {
++      piles = op.target;
++      rate = op.inputs.sourceRate;
++    } else if ((op.kind === "haul" || op.kind === "roadHaul") && op.inputs.supply.at === src.id) {
++      haulers += op.target;
++      dist = Math.max(dist, op.inputs.dist);
++    }
++  }
++  if (piles === 0 || haulers === 0) return 0;
++  const standing = (src.piles ?? []).reduce((sum, p) => sum + containerSavedEt(p.amount), 0);
++  return Math.max(standing, dropPileSavedEt(rate, (2 * dist) / haulers, piles));
++}
++
++/** The tile beside a remote source nearest the way home. */
++function remoteSpot(home: string, src: WorldNode): { x: number; y: number } | null {
++  const room = Game.rooms[src.room];
++  const dir = room?.findExitTo(home);
++  if (!room || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) return null;
++  const exit = findClosestExitTile(room, dir, src.x, src.y);
++  if (!exit) return null;
++  const terrain = Game.map.getRoomTerrain(src.room);
++  let best: { x: number; y: number } | null = null;
++  let bestD = Infinity;
++  for (let x = src.x - 1; x <= src.x + 1; x++) {
++    for (let y = src.y - 1; y <= src.y + 1; y++) {
++      if ((x === src.x && y === src.y) || x < 1 || x > 48 || y < 1 || y > 48) continue;
++      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
++      const d = Math.hypot(exit.x - x, exit.y - y);
++      if (d < bestD) {
++        best = { x, y };
++        bestD = d;
++      }
++    }
++  }
++  return best;
++}
++
++const sourceContainers: Strategy = ({ graph, placement, ops }) => {
+   const offers: Offer[] = [];
+   for (const src of graph.sourceNodes) {
+     if (src.room !== graph.roomName || src.link) continue;
+     if (src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) continue;
+     const spot = placement.sourceContainers[src.id];
+     if (spot && !graph.containerPositions.has(tile(spot))) {
+-      offers.push({ ...spot, gainEt: 1, why: "no decay at the source" });
++      const gainEt = Math.max(1, dropMiningSavedEt(ops, src) - CONTAINER_HOLD_ET);
++      offers.push({ ...spot, gainEt, why: "no decay at the source" });
+     }
+   }
++  for (const src of graph.sourceNodes) {
++    if (src.room === graph.roomName || src.link) continue;
++    if (src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) continue;
++    const saved = dropMiningSavedEt(ops, src);
++    const spot = saved > 0 ? remoteSpot(graph.roomName, src) : null;
++    if (!spot) continue;
++    offers.push({
++      structureType: STRUCTURE_CONTAINER,
++      ...spot,
++      room: src.room,
++      forNodeId: src.id,
++      gainEt: saved - REMOTE_CONTAINER_HOLD_ET,
++      why: "no decay at the source"
++    });
++  }
+   return offers;
+ };
+ 
+diff --git a/src/primitives.ts b/src/primitives.ts
+index a0ae7ea..492dba9 100644
+--- a/src/primitives.ts
++++ b/src/primitives.ts
+@@ -63,6 +63,7 @@ export function pileDecayRate(amount: number): number {
+ export const CONTAINER_CAP = 2000;
+ export const CONTAINER_COST = 5000;
+ export const CONTAINER_HOLD_ET = 5000 / 500 / 100;
++export const REMOTE_CONTAINER_HOLD_ET = 5000 / 100 / 100;
+ 
+ /** Storage: 30000e to build, no decay, a warchest-sized store. Its value
+  * in the model is CAPACITY — the holding it saves is the overflow decay
+@@ -80,6 +81,20 @@ export const STORAGE_COST = 30000;
+ export const ROAD_COST_PER_TILE = 300;
+ export const ROAD_UPKEEP_ET_PER_TILE = 100 / 1000 / 100;
+ 
++export function containerSavedEt(pile: number): number {
++  return pileDecayRate(pile) - pileDecayRate(pile - CONTAINER_CAP);
++}
++
++export function dropPileSavedEt(rate: number, cadence: number, piles: number): number {
++  const ticks = Math.max(1, Math.ceil(cadence));
++  const count = Math.max(1, piles);
++  let sum = 0;
++  for (let t = 1; t <= ticks; t++) {
++    sum += count * pileDecayRate((rate * t) / count) - pileDecayRate(rate * t - CONTAINER_CAP);
++  }
++  return sum / ticks;
++}
++
+ export type BankBranchKind = "pile" | "container" | "storage";
+ 
+ /**
+diff --git a/test/unit/primitives.test.ts b/test/unit/primitives.test.ts
+index 1b8f82a..a528da3 100644
+--- a/test/unit/primitives.test.ts
++++ b/test/unit/primitives.test.ts
+@@ -7,6 +7,13 @@ import {
+   bodyCost,
+   bodyList,
+   buildRate,
++  CONTAINER_COST,
++  CONTAINER_HOLD_ET,
++  EXTENSION_CAPACITY,
++  EXTENSION_COST,
++  ROAD_COST_PER_TILE,
++  containerSavedEt,
++  dropPileSavedEt,
+   haulRate,
+   spawnTimeEt,
+   upkeepEt,
+@@ -36,6 +43,21 @@ describe("primitives", () => {
+     assert.closeTo(haulRate(4, 10), 10, 1e-9);
+   });
+ 
++  it("a drop pile rots at least one energy a tick per miner, so the container beside it pays for itself", () => {
++    assert.equal(dropPileSavedEt(SOURCE_RATE, 30, 1), 1);
++    assert.equal(dropPileSavedEt(SOURCE_RATE, 30, 3), 3);
++    assert.equal(dropPileSavedEt(SOURCE_RATE, 200, 1), 1.5);
++    assert.equal(containerSavedEt(0), 0);
++    assert.equal(containerSavedEt(13700), 2);
++
++    const miners = 3;
++    const container = CONTAINER_COST / (dropPileSavedEt(SOURCE_RATE, 30, miners) - CONTAINER_HOLD_ET);
++    const extension = EXTENSION_COST / ((SOURCE_RATE * EXTENSION_CAPACITY) / 300);
++    const road = ROAD_COST_PER_TILE / (0.25 * 0.2);
++    assert.isBelow(container, extension);
++    assert.isBelow(container, road);
++  });
++
+   it("prices bodies and lists parts", () => {
+     const unit = { work: 1, carry: 1, move: 2 };
+     assert.equal(bodyCost(unit), 250);
+diff --git a/test/world/ops-source-container.test.ts b/test/world/ops-source-container.test.ts
+new file mode 100644
+index 0000000..c8990d7
+--- /dev/null
++++ b/test/world/ops-source-container.test.ts
+@@ -0,0 +1,55 @@
++import { assert } from "chai";
++import { SimObject, extensions, objects, opsBot, rangeTo, runUntil } from "../sim/opsWorld";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++const HOME = "W1N1";
++const REMOTE = "W2N1";
++const OPEN = Array.from({ length: 50 }, (_, y) =>
++  Array.from({ length: 50 }, (__, x) => ((x === 0 || x === 49) && (y === 0 || y === 49) ? "#" : ".")).join("")
++);
++
++const containers = (sim: any): SimObject[] =>
++  objects(sim).filter(o => o.structureType === "container" || o.type === "container");
++
++describe("ops source container: priced from the drop-pile decay it stops", function () {
++  this.timeout(120000);
++  const bot = opsBot("ops-source-container");
++
++  it("a mined remote source gets a container site beside it", () => {
++    const sim = new FastSim({ botFile: bot.file, logConsole: false });
++    sim.addRoom(HOME, OPEN, [
++      { type: "controller", x: 25, y: 10, owned: true, level: 3, progress: 0 },
++      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
++      { type: "container", x: 22, y: 13, energy: 0 },
++      { type: "container", x: 25, y: 23, energy: 0 },
++      ...extensions(10, { level: 3 })
++    ]);
++    const at = { x: 10, y: 25 };
++    sim.addRoom(REMOTE, OPEN, [
++      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
++      { type: "source", ...at }
++    ]);
++    const remote = (): SimObject | undefined => containers(sim).find(c => c.room === REMOTE);
++    assert.isTrue(runUntil(sim, 2500, remote), "no remote container site");
++    assert.equal(rangeTo(remote()!, at), 1);
++    assert.equal(sim.errors.length, 0);
++  });
++
++  it("with three small miners dropping three piles, the source container goes up before an extension", () => {
++    const source = { x: 40, y: 25 };
++    const sim = new FastSim({ botFile: bot.file, logConsole: false });
++    sim.addRoom(HOME, OPEN, [
++      { type: "controller", x: 25, y: 10, owned: true, level: 2, progress: 0 },
++      { type: "source", ...source },
++      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
++      { type: "container", x: 25, y: 23, energy: 0 },
++      { type: "container", x: 22, y: 13, energy: 0 }
++    ]);
++    const site = (): SimObject | undefined => objects(sim).find(o => o.type === "constructionSite");
++    assert.isTrue(runUntil(sim, 1500, site), "no site at all");
++    assert.equal((site() as any).structureType, "container");
++    assert.equal(rangeTo(site()!, source), 1);
++    assert.equal(sim.errors.length, 0);
++  });
++});
