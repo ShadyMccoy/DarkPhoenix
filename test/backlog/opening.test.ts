@@ -46,4 +46,25 @@ describe("backlog: opening", function () {
     assert.isAtLeast(gained, promised / 2, `gained ${gained} of ${promised.toFixed(0)} promised`);
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
+
+  it("B08 after the first extension stands, the upgraders alive or spawning never outnumber the plan's upgrade target", () => {
+    const sim = firstChain(bot.file);
+    assert.isTrue(
+      runUntil(sim, 1500, () => objects(sim).some(o => o.type === "extension")),
+      "the first extension never stood"
+    );
+    let worst = { over: 0, tick: 0, have: 0, target: 0 };
+    runFor(sim, 1500 - sim.gameTime, () => {
+      const op = plan(sim, ROOM)?.ops.find((o: any) => o.kind === "upgrade");
+      const target = op?.target ?? 0;
+      const have = objects(sim).filter(o => o.type === "creep" && jobOf(sim, o.name).startsWith("upgrade:")).length;
+      if (have - target > worst.over) worst = { over: have - target, tick: sim.gameTime, have, target };
+    });
+    assert.equal(
+      worst.over,
+      0,
+      `t${worst.tick}: ${worst.have} upgraders against a target of ${worst.target}`
+    );
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
 });
