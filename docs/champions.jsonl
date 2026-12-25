@@ -5,3 +5,4 @@
 {"bench":"decay-11w-12k","commit":"4487549","date":"2026-12-24","label":"backlog fixes (live bot cut)","cpb":1588185}
 {"bench":"decay-11w-12k","commit":"26116a6","date":"2026-12-25","label":"G1 reserver-without-miner gate","cpb":1595328}
 {"bench":"decay-11w-12k","commit":"e3623ea","date":"2026-12-25","label":"chain hiring baseline (DECAY_LOG.md)","cpb":1616640}
+{"bench":"3x3-20k","commit":"eccaffc","date":"2026-12-25","label":"Wave 1 baseline (stock gyms merged)","ticks":20000,"cp":518064,"built":140100,"cpb":658164,"cpbPerTick":32.91,"rotPerTick":18.86,"rcl":4}
