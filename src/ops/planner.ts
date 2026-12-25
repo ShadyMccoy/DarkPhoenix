@@ -1356,6 +1356,29 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
   const uBody: BodyShape | null = upgraderBody(budget);
   const rclUpgradeCap = graph.rooms[graph.roomName].rcl === 8 ? 15 : Infinity;
+  const ctrlUpgradeSpots = (): number => {
+    let terrain: RoomTerrain | undefined;
+    try {
+      terrain = typeof Game !== "undefined" ? Game.map?.getRoomTerrain(ctrlNode.room) : undefined;
+    } catch {
+      return Infinity;
+    }
+    if (!terrain) return Infinity;
+    let spots = 0;
+    for (let dx = -3; dx <= 3; dx++) {
+      for (let dy = -3; dy <= 3; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const x = ctrlNode.x + dx;
+        const y = ctrlNode.y + dy;
+        if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+        if (terrain.get(x, y) === 1) continue;
+        if (graph.obstaclePositions.has(x * 50 + y)) continue;
+        spots++;
+      }
+    }
+    return Math.max(1, spots);
+  };
+  const upSpots = ctrlUpgradeSpots();
   let expectedCpEt = 0;
 
   /** The pile at the controller is supply: it covers a horizon of what is burnt there. */
@@ -1408,8 +1431,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         );
         if (!leg) continue;
         const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, leg.outputEt - leg.bodyCostEt));
-        const upMaxBySpawn = Math.floor(
-          Math.max(0, spareSpawn - leg.spawnPartsEt) / Math.max(singleParked.consumes.spawnPartsEt, 0.001)
+        const upMaxBySpawn = Math.min(
+          upSpots,
+          Math.floor(Math.max(0, spareSpawn - leg.spawnPartsEt) / Math.max(singleParked.consumes.spawnPartsEt, 0.001))
         );
         const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, Math.max(1, upMaxBySpawn));
         const upWanted =
@@ -1435,7 +1459,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     let directCp = 0;
     if (directCtrlEt <= 0.5 && singleDirect.ok && singleDirect.cpEt > 0) {
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
-      const directMaxBySpawn = Math.floor(spareSpawn / Math.max(singleDirect.consumes.spawnPartsEt, 0.001));
+      const directMaxBySpawn = Math.min(
+        upSpots,
+        Math.floor(spareSpawn / Math.max(singleDirect.consumes.spawnPartsEt, 0.001))
+      );
       const best = planUpgraders(
         cappedRes,
         budget,
@@ -1541,14 +1568,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         staffedDirectCtrlEt +
           (useBridge && bridgeHaulLeg ? Math.max(0, Math.min(staffedSpawnDeliveredEt, bridgedEt)) : 0)
       );
-      const upMaxBySpawn = Math.floor(
-        Math.max(0, spareSpawn - usedByBridgeSpawn) / Math.max(singleParked.consumes.spawnPartsEt, 0.001)
+      const upMaxBySpawn = Math.min(
+        upSpots,
+        Math.floor(Math.max(0, spareSpawn - usedByBridgeSpawn) / Math.max(singleParked.consumes.spawnPartsEt, 0.001))
       );
       const best = planUpgraders(combinedCtrlEt, budget, 0, uSpawnDirect.arrivalTtl ?? 0, Math.max(1, upMaxBySpawn));
       const fitBody = best?.body ?? uBody;
       const fit = best?.each ?? singleParked;
       const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, fit.cpEt) / fit.cpEt));
-      const upTarget = graph.rooms[graph.roomName].rcl === 1 ? 1 : Math.min(best?.count ?? 1, upMaxByStaffed);
+      const upTarget = graph.rooms[graph.roomName].rcl === 1 ? 1 : Math.min(best?.count ?? 1, upMaxByStaffed, upSpots);
       const cpRate = Math.min(combinedCtrlEt, upTarget * fit.cpEt);
       const upSpawnLoad = upTarget * fit.consumes.spawnPartsEt;
 
@@ -1580,7 +1608,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const { body: dBody, each } = direct;
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
       const maxByStaffed = Math.ceil(Math.max(staffedSpawnDeliveredEt, each.cpEt) / each.cpEt);
-      const wanted = graph.rooms[graph.roomName].rcl === 1 ? 1 : Math.max(1, Math.min(direct.count, maxByStaffed));
+      const wanted =
+        graph.rooms[graph.roomName].rcl === 1 ? 1 : Math.max(1, Math.min(direct.count, maxByStaffed, upSpots));
       const cpRate = Math.min(cappedRes, wanted * each.cpEt);
       const uSpawnLoad = wanted * each.consumes.spawnPartsEt;
       if (uSpawnLoad <= maxPhysSpawn) {
@@ -1917,15 +1946,32 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   );
   // With one spawn, nothing else may still be in it when the core crew needs replacing.
   const vital = staffed.filter(op => op.kind === "fill" || isPrimaryFeedMine(op) || isPrimaryFeedHaul(op));
-  const blocksVital = (op: Op): boolean => {
-    if (op.heartbeat || vital.includes(op) || (spawnNode?.spawns?.length ?? 1) > 1) return false;
+  const imminentVital = (op: Op): { op: Op; slack: number } | null => {
+    if (op.heartbeat || vital.includes(op) || (spawnNode?.spawns?.length ?? 1) > 1) return null;
     const { work, carry, move, claim } = op.body;
     const ticks = (work + carry + move + (claim ?? 0)) * SPAWN_TICKS_PER_PART;
-    return vital.some(v => staffOf(v, v.replaceLead) >= 1 && staffOf(v, v.replaceLead + ticks) < 1);
+    let best: { op: Op; slack: number } | null = null;
+    for (const v of vital) {
+      if (staffOf(v, v.replaceLead) < 1 || staffOf(v, v.replaceLead + ticks) >= 1) continue;
+      let slack = Infinity;
+      for (const c of graph.rooms[graph.roomName].creeps) {
+        if (c.memory.job === v.id && !c.spawning && (c.ticksToLive ?? 0) > v.replaceLead) {
+          slack = Math.min(slack, (c.ticksToLive ?? 0) - v.replaceLead);
+        }
+      }
+      if (!best || slack < best.slack) best = { op: v, slack };
+    }
+    return best;
   };
+  let earlyVital: { op: Op; slack: number } | null = null;
   for (const x of pickList) {
     const { op } = x;
-    if (idleBridge(x) || blocksVital(op)) continue;
+    if (idleBridge(x)) continue;
+    const blocker = imminentVital(op);
+    if (blocker) {
+      if (blocker.op.body.move > 0 && (!earlyVital || blocker.slack < earlyVital.slack)) earlyVital = blocker;
+      continue;
+    }
     const cost = opsBodyCost(op.body);
     // Never hold back more than the room can store on top of this body.
     const held = Math.max(0, Math.min(reserve, graph.rooms[graph.roomName].energyCapacityAvailable - cost));
@@ -1934,6 +1980,10 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     if (producing(op) || op.heartbeat) {
       if (cost <= graph.rooms[graph.roomName].energyCapacityAvailable) return spawnPick(op, false, rule, pickList, reserve);
     }
+  }
+  const { energyAvailable, energyCapacityAvailable } = graph.rooms[graph.roomName];
+  if (earlyVital && energyAvailable >= energyCapacityAvailable && opsBodyCost(earlyVital.op.body) <= energyAvailable) {
+    return spawnPick(earlyVital.op, true, "vital-early", pickList, reserve);
   }
   return spawnPick(null, false, rule, pickList, reserve);
 }
