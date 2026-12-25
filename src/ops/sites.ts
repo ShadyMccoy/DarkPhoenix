@@ -191,6 +191,54 @@ const storage: Strategy = ({ graph, placement }) => {
   return [{ ...bank, gainEt: 1.5, why: "bank" }];
 };
 
+export function roadGoal(node: NodeGraph["nodes"][string]): { x: number; y: number } {
+  if (node.kind !== "spawn") return node;
+  const store =
+    node.stores?.find(s => s.structureType === STRUCTURE_STORAGE) ??
+    node.stores?.find(s => s.structureType === STRUCTURE_CONTAINER);
+  return store?.pos ?? node;
+}
+
+export function corridorTiles(
+  roomName: string,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  blocked?: Set<number>
+): { x: number; y: number }[] {
+  const home = Game.rooms[roomName];
+  if (home && typeof home.findPath === "function") {
+    const start = new RoomPosition(from.x, from.y, roomName);
+    const goal = new RoomPosition(to.x, to.y, roomName);
+    const path = home.findPath(start, goal, {
+      ignoreCreeps: true,
+      range: 1,
+      costCallback:
+        blocked && blocked.size > 0
+          ? (name, matrix) => {
+              if (name !== roomName) return matrix;
+              const out = matrix.clone();
+              for (const key of blocked) {
+                out.set(Math.floor(key / 50), key % 50, 255);
+              }
+              return out;
+            }
+          : undefined
+    });
+    if (path.length > 0) return path;
+  }
+  const tiles: { x: number; y: number }[] = [];
+  const length = Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y));
+  let cx = from.x;
+  let cy = from.y;
+  for (let step = 1; step < length; step++) {
+    cx += Math.sign(to.x - cx);
+    cy += Math.sign(to.y - cy);
+    if (cx === to.x && cy === to.y) break;
+    tiles.push({ x: cx, y: cy });
+  }
+  return tiles;
+}
+
 /** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
 const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if (budget < 550) return [];
@@ -201,27 +249,25 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
   }
   const offers: Offer[] = [];
   for (const op of ops) {
-    if (op.kind !== "haul") continue;
+    if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     const to = graph.nodes[op.inputs.toNodeId];
     if (!from || !to || from === to || from.room !== graph.roomName || to.room !== graph.roomName) continue;
-    const length = Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y));
+    const start = roadGoal(from);
+    const goal = roadGoal(to);
+    const path = corridorTiles(graph.roomName, start, goal, kept);
+    const length = Math.max(path.length, Math.abs(goal.x - start.x), Math.abs(goal.y - start.y));
     const perTile = (0.25 * haulCost(ops, l => l.from === from.id && l.to === to.id)) / Math.max(1, length);
-    let cx = from.x;
-    let cy = from.y;
-    for (let step = 1; step < length; step++) {
-      cx += Math.sign(to.x - cx);
-      cy += Math.sign(to.y - cy);
-      if (Math.max(Math.abs(cx - to.x), Math.abs(cy - to.y)) <= 1) break;
-      const key = cx * 50 + cy;
+    for (const step of path) {
+      const key = step.x * 50 + step.y;
       if (graph.roadPositions.has(key) || graph.occupiedPositions.has(key) || kept.has(key)) continue;
-      const t = terrain.get(cx, cy);
+      const t = terrain.get(step.x, step.y);
       if (t === TERRAIN_MASK_WALL) continue;
       const swamp = t === TERRAIN_MASK_SWAMP;
       offers.push({
         structureType: STRUCTURE_ROAD,
-        x: cx,
-        y: cy,
+        x: step.x,
+        y: step.y,
         forNodeId: from.id,
         gainEt: swamp ? perTile * 6 : perTile,
         why: swamp ? "swamp on a haul route" : "haul route",
