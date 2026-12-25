@@ -57,6 +57,31 @@ describe("ops: many owned rooms", function () {
     assert.deepEqual([...builtFrom], [EAST]);
   });
 
+  it("a colony nearer to a young neighbour is still mined and built by the room settling it, with one crew", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    const room = (name: string, extra: object[], level: number) =>
+      sim.addRoom(name, OPEN, [
+        { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
+        { type: "source", _id: `${name}a`, x: 15, y: 25 },
+        { type: "source", _id: `${name}b`, x: 35, y: 25 },
+        ...extra
+      ]);
+    room("W2N1", [{ type: "spawn", name: "Old", x: 25, y: 25, energy: 300 }, ...extensions(20, { energy: 50, level: 4 })], 4);
+    room("W1N1", [{ type: "spawn", name: "Young", x: 25, y: 25, energy: 300 }], 2);
+    room("W0N1", [], 1);
+    const settlers = new Set<string>();
+    runFor(sim, 1200, () => {
+      for (const o of objects(sim)) {
+        // Endless energy: the only limit on hiring is the headcount.
+        if (o.room === "W2N1" && (o.type === "spawn" || o.type === "extension")) o.store.energy = o.type === "spawn" ? 300 : 50;
+        const job: string = (o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job) || "";
+        if (job.startsWith("mine:src:W0N1") && o.name.endsWith("Old")) settlers.add(o.name);
+      }
+    });
+    assert.isAtLeast(settlers.size, 1, "nobody mines for the new spawn");
+    assert.isAtMost(settlers.size, 2 * 2, `miners hired for two sources in 1200 ticks: ${settlers.size}`);
+  });
+
   it("a room at its GCL hires no claimer", () => {
     const sim = new FastSim({ botFile: bot.file, logConsole: false });
     addGrid(sim, 2, 1, { home: "W1N0", gcl: 1, level: 4, extra: extensions(20, { energy: 50, level: 4 }) });

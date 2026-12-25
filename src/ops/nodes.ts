@@ -187,6 +187,7 @@ function spawnWalk(from: Place, to: Place & { id: string; kind: string }): numbe
 }
 
 /** Which owned room mines each source. A source in an owned room that has a spawn is that room's own.
+ * A source in a room being settled is mined by the room settling it.
  * Any other source goes to the owned spawn with the cheapest walk to it (walkPath, through room exits).
  * A source no owned spawn can walk to has no owner. Ties go to the lower room name. Every room reads
  * the same owned spawns and sources, so every room's graph reaches the same answer. */
@@ -264,7 +265,12 @@ function readRealm(worldCache: Record<string, ObservedNode>): Realm {
       .find(s => s.structureType === STRUCTURE_SPAWN);
     colonies[home] = { room, controllerNodeId, owned: ours, site };
   }
-  realm = { tick: Game.time, hubs, miningRoomOf: miningOwners(sources, hubs), colonies };
+  const miningRoomOf = miningOwners(sources, hubs);
+  for (const home of Object.keys(colonies)) {
+    const { room, owned: ours } = colonies[home];
+    for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
+  }
+  realm = { tick: Game.time, hubs, miningRoomOf, colonies };
   return realm;
 }
 
