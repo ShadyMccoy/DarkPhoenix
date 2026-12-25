@@ -1551,7 +1551,21 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       mines.every(op => countOpStaff(graph.rooms[graph.roomName].creeps, op.id, 0) + (hired?.get(op.id) ?? 0) === 0)
     );
   };
-  const staffed = plan.ops.filter(op => op.kind !== "link" && op.kind !== "spawn" && !idleReservation(op));
+  const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
+  const spawnNode = graph.spawnNode;
+  const ctrlNode = graph.controllerNode;
+  const buildersFirst =
+    Boolean(spawnNode) &&
+    (ctrlNode?.controller?.ticksToDowngrade ?? Infinity) >= DOWNGRADE_GUARD &&
+    plan.ops.some(op => op.kind === "build" && op.inputs.supply?.at === spawnNode?.id);
+  const ctrlFedApart = plan.ops.some(op => toNodeOf(op) === ctrlNode?.id && fromNodeOf(op) !== spawnNode?.id);
+  const sinkWaitsForBuild = (op: Op): boolean =>
+    buildersFirst &&
+    ((op.kind === "upgrade" && !ctrlFedApart) || isCtrlHaul(op)) &&
+    (spawnNode?.bufferedEnergy ?? 0) < opsBodyCost(op.body);
+  const staffed = plan.ops.filter(
+    op => op.kind !== "link" && op.kind !== "spawn" && !idleReservation(op) && !sinkWaitsForBuild(op)
+  );
   const incomplete = staffed.map(op => ({ op, have: staffOf(op, op.replaceLead) })).filter(x => x.have < x.op.target);
 
   if (incomplete.length === 0) return null;
@@ -1560,7 +1574,6 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const hb = incomplete.find(x => x.op.heartbeat);
   if (hb && opsBodyCost(hb.op.body) <= graph.rooms[graph.roomName].energyAvailable) return spawnPick(hb.op, true, "heartbeat", [hb], 0);
 
-  const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const idleBridge = ({ op, have }: { op: Op; have: number }): boolean =>
     isCtrlHaul(op) && have > 0 && (graph.nodes[fromNodeOf(op) ?? ""]?.bufferedEnergy ?? 0) < op.body.carry * CARRY_CAP;
   const isSpawnFeed = (op: Op): boolean =>

@@ -83,3 +83,95 @@ describe("ops spawn queue", () => {
     assert.equal(ask(200, "upgrade"), "upgrade:ctrl");
   });
 });
+
+type Situation = {
+  banked?: number;
+  builders?: number;
+  upgraders?: number;
+  energy?: number;
+  ticksToDowngrade?: number;
+  bridge?: boolean;
+  fedFromSource?: boolean;
+};
+
+/** Both chains haul home and builders work a site the spawn supplies; the controller wants more hands. */
+function askWhileBuilding(s: Situation = {}): string | undefined {
+  const { banked = 0, builders = 3, upgraders = 1, energy = 300, ticksToDowngrade = 20000 } = s;
+  const build = op("build:site", BUILDER, {
+    target: 3,
+    priority: 220,
+    inputs: { supply: { at: "spawn" } },
+    score: { gives: [{ good: "progress", at: "site", rate: 11 }] }
+  });
+  const upgrade = op("upgrade:ctrl", UPGRADER, {
+    target: 4,
+    inputs: { supply: { at: "ctrl" } },
+    score: { gives: [{ good: "control", at: "ctrl", rate: 4 }] }
+  });
+  const bridge = op("haul:spawn->ctrl", HAULER, {
+    priority: 200,
+    inputs: { supply: { at: "spawn" }, toNodeId: "ctrl" },
+    score: { gives: [{ good: "energy", at: "ctrl", rate: 6 }] }
+  });
+  const direct = op("haul:c->ctrl", HAULER, {
+    priority: 380,
+    inputs: { supply: { at: "c" }, toNodeId: "ctrl" },
+    score: { gives: [{ good: "energy", at: "ctrl", rate: 10 }] }
+  });
+  const ops = [
+    ...chain("a", 0),
+    ...chain("b", 1),
+    build,
+    ...(s.bridge ? [bridge] : [upgrade]),
+    ...(s.fedFromSource ? [direct] : [])
+  ];
+  const creeps = [
+    ...["a", "b"].map(src => creep(`mine:${src}`, { work: 5, carry: 0, move: 1 })),
+    ...["a", "b"].map(src => creep(`haul:${src}->spawn`, HAULER)),
+    ...Array.from({ length: builders }, () => creep("build:site", BUILDER)),
+    ...Array.from({ length: upgraders }, () => creep("upgrade:ctrl", UPGRADER)),
+    ...(s.fedFromSource ? [creep("haul:c->ctrl", HAULER)] : [])
+  ];
+  const graph: any = {
+    roomName: "W0N0",
+    rooms: { W0N0: { creeps, energyAvailable: energy, energyCapacityAvailable: 300 } },
+    relayNodes: [],
+    nodes: {
+      a: { kind: "source", room: "W0N0" },
+      b: { kind: "source", room: "W0N0" },
+      c: { kind: "source", room: "W0N1" },
+      spawn: { kind: "spawn", room: "W0N0", bufferedEnergy: banked }
+    },
+    spawnNode: { id: "spawn", bufferedEnergy: banked },
+    controllerNode: { id: "ctrl", controller: { ticksToDowngrade } }
+  };
+  const pick = pickSpawn(graph, { ops } as any);
+  return pick?.ready ? pick.op?.id : undefined;
+}
+
+describe("ops spawn queue while a site stands", () => {
+  it("the energy the spawn is brought goes to the builders, not into another upgrader", () => {
+    assert.isUndefined(askWhileBuilding(), "an upgrader bought now is paid with the builders' energy");
+  });
+
+  it("the energy the spawn is brought goes to the builders, not into a bridge to the controller", () => {
+    assert.isUndefined(askWhileBuilding({ bridge: true, upgraders: 0 }), "a bridge carries off the builders' energy");
+  });
+
+  it("while a builder is still wanted, the spawn saves for it instead of buying a cheaper first upgrader", () => {
+    assert.isUndefined(askWhileBuilding({ builders: 2, upgraders: 0, energy: 250 }));
+  });
+
+  it("energy the builders leave banked beside the spawn buys another upgrader", () => {
+    assert.equal(askWhileBuilding({ banked: 400 }), "upgrade:ctrl");
+  });
+
+  it("a controller near downgrade gets its upgrader while the site stands", () => {
+    assert.equal(askWhileBuilding({ ticksToDowngrade: 1000 }), "upgrade:ctrl");
+  });
+
+  it("a controller hauled to straight from a source gets its upgrader: builders cannot use that energy", () => {
+    assert.equal(askWhileBuilding({ fedFromSource: true }), "upgrade:ctrl");
+  });
+});
+
