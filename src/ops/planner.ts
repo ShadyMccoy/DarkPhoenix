@@ -12,7 +12,7 @@
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
 import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
-import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
+import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, fillerCount, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
   scoreBuild,
@@ -333,7 +333,8 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
         if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
           return hasWork && hasCarry;
         if (isHaulLike(op)) return hasCarry;
-        if (op.kind === "fill") return hasCarry && !hasWork;
+        if (op.kind === "fill")
+          return hasCarry && !hasWork && (haveOf(op.id) === 0 || !/^(haul|roadHaul):/.test(c.memory.job ?? ""));
         if (op.kind === "mine" && producer)
           return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
         return hasWork;
@@ -1124,6 +1125,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const feedsBank = bankedEt > 0 || ops.some(o => toNodeOf(o) === spawnNode.id);
   const keeperFills = !spawnNode.post && (spawnLinkIncoming || spawnCanFeedCtrlLink);
   if (fBody && !keeperFills && (hasLiveInflow || mined || bankRestarts) && feedsBank && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS) {
+    const extCap = graph.rooms[graph.roomName].rcl >= 8 ? 200 : graph.rooms[graph.roomName].rcl >= 7 ? 100 : 50;
+    const fCount = fillerCount(
+      fBody,
+      graph.rooms[graph.roomName].energyCapacityAvailable,
+      spawnNode.spawns?.length ?? 1,
+      extCap,
+      FILLER_TRIP
+    );
     const fSpawn = scoreSpawn(fBody, 1);
     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
     ops.push(
@@ -1134,16 +1143,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           spawnNodeId: spawnNode.id,
           supply: flow("energy", spawnNode.id, Math.max(1, totalBodyEnergyEt)),
           body: fBody,
-          count: 1,
+          count: fCount,
           walk: 1,
           dist: FILLER_TRIP
         },
         { priority: 480, replaceLead: (fSpawn.deliveryTicks ?? 0) + 10 }
       )
     );
-    spawnUsed += fScore.consumes.spawnPartsEt;
-    totalBodyEnergyEt += fScore.consumes.energyEt;
-    chains.push(`filler: 1xF(${fBody.carry}C) bank -> sacs`);
+    spawnUsed += fScore.consumes.spawnPartsEt * fCount;
+    totalBodyEnergyEt += fScore.consumes.energyEt * fCount;
+    chains.push(`filler: ${fCount}xF(${fBody.carry}C) bank -> sacs`);
   }
 
   // --- Capital formation: the build op takes the best-paying site. The sink
@@ -1649,7 +1658,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
 
   // A missing filler comes right after the first miner and hauler, and before them when the bank can feed it.
   const filler = incomplete.find(x => x.op.kind === "fill");
-  if (filler && (bankFlow(graph) > 0 || !primaryIncomplete.some(x => x.have === 0))) {
+  if (filler && filler.have === 0 && (bankFlow(graph) > 0 || !primaryIncomplete.some(x => x.have === 0))) {
     const cost = opsBodyCost(filler.op.body);
     if (cost <= graph.rooms[graph.roomName].energyAvailable) return spawnPick(filler.op, true, "filler", [filler], 0);
     if (cost <= graph.rooms[graph.roomName].energyCapacityAvailable) return spawnPick(filler.op, false, "filler", [filler], 0);
@@ -1830,7 +1839,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     if (op.heartbeat || vital.includes(op) || (spawnNode?.spawns?.length ?? 1) > 1) return false;
     const { work, carry, move, claim } = op.body;
     const ticks = (work + carry + move + (claim ?? 0)) * SPAWN_TICKS_PER_PART;
-    return vital.some(v => staffOf(v, v.replaceLead) >= v.target && staffOf(v, v.replaceLead + ticks) < v.target);
+    return vital.some(v => staffOf(v, v.replaceLead) >= 1 && staffOf(v, v.replaceLead + ticks) < 1);
   };
   for (const x of pickList) {
     const { op } = x;

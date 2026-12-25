@@ -14,6 +14,7 @@ import {
   CREEP_LIFE,
   PART_COST,
   SOURCE_SATURATION_WORK,
+  SPAWN_TICKS_PER_PART,
   WorkmanShape,
   bodyCost,
   buildRate,
@@ -155,6 +156,15 @@ export function fillerBody(budget: number, estate: number): BodyShape | null {
   if (budget < unitCost) return null;
   const units = Math.max(1, Math.min(8, Math.floor(budget / unitCost), Math.ceil(estate / (2 * CARRY_CAP))));
   return { work: 0, carry: units, move: units };
+}
+
+export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap = 50, dist = 6): number {
+  const tripEnergy = Math.max(CARRY_CAP, body.carry * CARRY_CAP);
+  if (spawns <= 1 && estate <= 2 * tripEnergy) return 1;
+  const transfers = Math.max(1, Math.ceil(tripEnergy / Math.max(1, extCap)));
+  const perFillerEt = tripEnergy / (2 * dist + 1 + transfers);
+  const demandEt = Math.max(1, spawns) * (PART_COST.work / SPAWN_TICKS_PER_PART);
+  return Math.max(1, Math.min(4, Math.ceil(demandEt / perFillerEt)));
 }
 
 /**
