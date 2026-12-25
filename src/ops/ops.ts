@@ -967,12 +967,36 @@ export function runBuilding(supplyNode: WorldNode, site: ConstructionSite,
   if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
 
   if (!creep.memory.d) {
-    // Heartbeat rule: don't starve waiting spawn refills while building.
-    const refillNeed =
-      supplyNode.kind === "spawn" && supplyNode.refills
-        ? supplyNode.refills.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0)
-        : 0;
-    if (refillNeed > 0 && supplyNode.bufferedEnergy <= refillNeed) {
+    const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+    const need = supplyNode.kind === "spawn" ? refillNeed(supplyNode) : 0;
+    const draw = ((): number => {
+      if (free <= 0) return 0;
+      if (
+        supplyNode.kind !== "source" &&
+        !supplyNode.post &&
+        supplyNode.link &&
+        supplyNode.link.store[RESOURCE_ENERGY] > 0
+      ) {
+        return range(creep.pos.x, creep.pos.y, supplyNode.link.pos.x, supplyNode.link.pos.y) <= 1
+          ? Math.min(free, supplyNode.link.store[RESOURCE_ENERGY])
+          : 0;
+      }
+      const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
+      let adjPile: Resource<RESOURCE_ENERGY> | undefined;
+      for (const p of supplyNode.piles ?? []) {
+        if (p.amount >= adjMin && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 1) {
+          if (!adjPile || p.amount > adjPile.amount) adjPile = p;
+        }
+      }
+      if (adjPile) return Math.min(free, adjPile.amount);
+      const threshold = Math.min(25, free);
+      const adjStore = supplyNode.stores?.find(
+        s => s.store[RESOURCE_ENERGY] >= threshold && range(creep.pos.x, creep.pos.y, s.pos.x, s.pos.y) <= 1
+      );
+      if (adjStore) return Math.min(free, adjStore.store[RESOURCE_ENERGY]);
+      return 0;
+    })();
+    if (need > 0 && (supplyNode.bufferedEnergy <= need || (draw > 0 && supplyNode.bufferedEnergy - draw < need))) {
       if (creep.store[RESOURCE_ENERGY] >= creep.store.getCapacity(RESOURCE_ENERGY) * 0.75) {
         creep.memory.d = true;
       } else {
@@ -981,6 +1005,7 @@ export function runBuilding(supplyNode: WorldNode, site: ConstructionSite,
       }
     }
     const found = takeEnergyAt(creep, supplyNode, 25);
+    if (found && draw > 0) supplyNode.bufferedEnergy = Math.max(0, supplyNode.bufferedEnergy - draw);
     if (!found) moveToward(creep, supplyNode, 2);
     return done();
   }
@@ -1331,7 +1356,10 @@ function walkToRefill(
   slot: number,
   peers: FillerPeer[]
 ): void {
-  const spawn = needy.find(r => r.structureType === STRUCTURE_SPAWN);
+  const hasExt = needy.some(r => r.structureType === STRUCTURE_EXTENSION);
+  const spawn = needy.find(
+    r => r.structureType === STRUCTURE_SPAWN && (!hasExt || r.store.getFreeCapacity(RESOURCE_ENERGY) >= 50)
+  );
   if (spawn) {
     const spawnDist = (x: number, y: number, toSpawn: boolean): number => {
       if (!toSpawn) {
@@ -1447,11 +1475,22 @@ export function runFilling(
   const { pile, store, at } = fillerSupply(hub, creep);
 
   const carried = creep.store[RESOURCE_ENERGY];
+  const cap = creep.store.getCapacity(RESOURCE_ENERGY);
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const needy = hub.refills ?? [];
+  const need = refillNeed(hub);
+  const minLoad = Math.min(cap, Math.max(50, Math.ceil(cap / 2)));
+  const urgentSpawn = needy.some(
+    r => r.structureType === STRUCTURE_SPAWN && r.store.getFreeCapacity(RESOURCE_ENERGY) >= 50
+  );
 
   if (carried === 0) creep.memory.d = false;
-  if (free === 0 || (!pile && !store && carried > 0)) creep.memory.d = true;
+  if (
+    free === 0 ||
+    (need > 0 && (carried >= need || (!pile && !store && (carried >= minLoad || (urgentSpawn && carried >= 50)))))
+  ) {
+    creep.memory.d = true;
+  }
 
   const atBank = range(creep.pos.x, creep.pos.y, at.x, at.y) <= 1;
   if (atBank && !creep.memory.arrived) {
@@ -1488,8 +1527,7 @@ export function runFilling(
   if (left === 0) goHome();
   else if (rest.length === 0) {
     creep.memory.toSpawn = false;
-    // Wait at the first mouth, ready to go out.
-    const home = sacs.length > 0 ? sacs[slot % sacs.length] : undefined;
+    const home = sacs[0];
     if (home && !adjacent) followPath(creep, home, home.mouth, blocked, hub.room);
   } else if (!rest.some(r => range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y) <= 1)) {
     walkToRefill(creep, hub, sacs, blocked, rest, slot, peers);

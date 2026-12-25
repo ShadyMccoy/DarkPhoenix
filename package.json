@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "record": "npm run build:ops && node scripts/record.js",
     "audit:3x3": "npm run build:ops && node scripts/audit-3x3.js",
+    "audit:rungs": "npm run build:ops && node scripts/audit-rungs.js",
     "gym:stock": "npm run build:ops && node scripts/gym-stock.js",
     "log:triage": "node scripts/log-query.js triage",
     "log:diff": "node scripts/log-query.js diff",
