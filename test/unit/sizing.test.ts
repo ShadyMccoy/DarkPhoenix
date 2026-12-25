@@ -6,6 +6,7 @@ import {
   carryPartsFor,
   carryingMinerBody,
   fillerBody,
+  fillerCount,
   haulerBody,
   haulerBodyFor,
   hubServiceBody,
@@ -114,6 +115,18 @@ describe("sizing", () => {
     assert.deepEqual(fillerBody(550, 800), { work: 0, carry: 5, move: 5 }, "budget bound");
     assert.deepEqual(fillerBody(9999, 12900), { work: 0, carry: 8, move: 8 });
     assert.deepEqual(fillerBody(100, 300), { work: 0, carry: 1, move: 1 });
+  });
+
+  it("scales filler headcount with extension estate and spawn count, keeping one at RCL2-3", () => {
+    const f8 = fillerBody(9999, 1300)!;
+    assert.equal(fillerCount(f8, 550, 1, 50), 1, "RCL2 5 exts");
+    assert.equal(fillerCount(f8, 800, 1, 50), 1, "RCL3 10 exts");
+    assert.equal(fillerCount(f8, 1300, 1, 50), 2, "RCL4 20 exts");
+    assert.equal(fillerCount(f8, 2300, 1, 50), 2, "RCL6 40 exts");
+    assert.equal(fillerCount(f8, 5300, 1, 100), 2, "RCL7 1 spawn");
+    assert.equal(fillerCount(f8, 5300, 2, 100), 3, "RCL7 2 spawns");
+    assert.equal(fillerCount(f8, 12300, 1, 200), 2, "RCL8 1 spawn");
+    assert.equal(fillerCount(f8, 12300, 3, 200), 4, "RCL8 3 spawns, capped at 4");
   });
 
   it("every derived body fits its budget", () => {
