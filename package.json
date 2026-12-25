@@ -15,6 +15,7 @@
     "log:triage": "node scripts/log-query.js triage",
     "log:diff": "node scripts/log-query.js diff",
     "profit:graph": "node scripts/profit-graph.js",
+    "push-live": "node scripts/push-live.js",
     "push-main": "rollup -c --environment DEST:main",
     "push-pserver": "rollup -c --environment DEST:pserver",
     "push-season": "rollup -c --environment DEST:season",

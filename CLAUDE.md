@@ -110,6 +110,9 @@ it against the champion; a winner becomes the new live bot.
   owner put the ops bot live on 2026-12-24 (`4487549`), into the existing room
   E7S17 (shard0) rather than by M7's respawn. The owner respawned on
   2026-12-25, so the live room is now W8S26 (shard0); `179685c` was pushed
-  there the same day. The live code is the Screeps branch `main`; the old bot is still on the Screeps branch `master`, so
-  making that one active rolls back. `capture:rooms` reads the live map and
-  is safe.
+  there the same day. The live code is the Screeps branch `main`; the old bot
+  is still on the Screeps branch `master`. `capture:rooms` reads the live map
+  and is safe.
+- **How to push live:** `npm run push-live` (README.md, "Push to live", has the
+  steps, the dry run and the rollback). Not `push-main` in a cloud session: it
+  cannot get through the proxy.

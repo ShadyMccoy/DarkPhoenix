@@ -46,5 +46,33 @@ node scripts/real-rooms.js # 20s: dist/ops-main.js from a cold start in four cap
 ## The live rule
 
 The ops bot is live since 2026-12-24, and in room W8S26 on shard0 since the
-respawn of 2026-12-25 (before that, E7S17). Run `push-*` only when the owner asks for that push. The live code is the Screeps branch
-`main`; to roll back, make the Screeps branch `master` (the old bot) active.
+respawn of 2026-12-25 (before that, E7S17). Run `push-*` only when the owner
+asks for that push. The live code is the Screeps branch `main`; the Screeps
+branch `master` holds the old bot.
+
+## Push to live
+
+Needs `SCREEPS_TOKEN` in the environment. From a fresh clone, about a minute:
+
+```bash
+npm ci --ignore-scripts      # 6s; the full npm ci compiles the mockup for 2+ minutes
+npm run test:fast            # 17s
+npm run push-live -- --dry   # 3s: builds, says whether live differs, uploads nothing
+npm run push-live            # 40s: uploads, reads the code back, checks the bot ticks
+```
+
+- `push-live` uploads the commit you are on, and refuses if anything is
+  uncommitted. For the latest bot, be on an up-to-date `master` first.
+- The full gate (`npm run test-integration`) needs the full `npm ci`.
+- `ticking: W8S26` at the end means the bot ran on the server after the push. It
+  says nothing about how well it plays.
+- `push-main` uploads the same build, but fails in a Claude cloud session: its
+  old axios cannot use the proxy there. It also needs a `screeps.json`.
+
+To roll back, put the last good source on top and push that:
+
+```bash
+git checkout <good commit> -- src
+git commit -m "roll back src to <good commit>"
+npm run push-live
+```
