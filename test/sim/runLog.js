@@ -124,10 +124,10 @@ function openRunLog(sim, home) {
         if (!o) continue;
         if (o.room === home && o.type === "spawn") {
           if (o.spawning) spawning = true;
-          energyNow += o.energy || 0;
+          energyNow += o.store?.energy || 0;
           energyCap += 300;
         } else if (o.room === home && o.type === "extension") {
-          energyNow += o.energy || 0;
+          energyNow += o.store?.energy || 0;
           energyCap += o.energyCapacity || extCap;
         }
         if (o.type === "energy" && o.energy > 0) {

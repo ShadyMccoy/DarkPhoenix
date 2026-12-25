@@ -99,10 +99,10 @@ function runGymStrip(opts) {
       if (Number.isNaN(i)) continue;
       if (o.type === "spawn") {
         if (o.spawning) spawnBusyThisTick[i] = true;
-        energyNow[i] += o.energy || 0;
+        energyNow[i] += o.store?.energy || 0;
         energyCap[i] += 300;
       } else if (o.type === "extension") {
-        energyNow[i] += o.energy || 0;
+        energyNow[i] += o.store?.energy || 0;
         energyCap[i] += EXTENSION_SIZE[o.level] || 50;
       } else if (o.type === "creep") {
         const room = state[i];
