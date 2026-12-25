@@ -573,7 +573,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       const steps: Record<string, number> = {};
       for (const n of Object.values(nodes)) {
         const edge = edgeBetween(from, n, reachOf(n.kind), topo);
-        if (edge) steps[n.id] = edge.steps;
+        if (edge) steps[n.id] = edge.dist;
       }
       walks[s.name] = steps;
     }

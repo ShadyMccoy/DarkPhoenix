@@ -8,10 +8,10 @@ Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<s
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction, thousands)"
-    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9"]
-    y-axis "CP + B (k)" 0 --> 769
-    bar [521, 658, 658, 668, 668]
-    line [521, 658, 658, 668, 668]
+    x-axis ["e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf"]
+    y-axis "CP + B (k)" 0 --> 811
+    bar [521, 658, 658, 668, 668, 668, 705, 705]
+    line [521, 658, 658, 668, 668, 668, 705, 705]
 ```
 
 | Commit | Date | CP + B | CP+B / tick | Rot / tick | Note |
@@ -21,6 +21,9 @@ xychart-beta
 | `5be3560` | 2026-12-25 | 658,164 | 32.9 | 18.9 | Merge K02/K03 + M0 telemetry |
 | `b8c2574` | 2026-12-25 | 668,253 | 33.4 | 18.3 | Merge filler-idle (multi-filler + blocksVital) |
 | `a9871e9` | 2026-12-25 | 668,253 | 33.4 | 18.3 | Merge B09 (no home relay links + skip obstacles) |
+| `dff443a` | 2026-12-25 | 668,253 | 33.4 | 18.3 | Merge MS-3 (filter inactive spawns/structures) |
+| `299f46b` | 2026-12-25 | 704,751 | 35.2 | 18.1 | Merge K01 (bridge migration + joint bridgeNet) |
+| `1df1ecf` | 2026-12-25 | 704,751 | 35.2 | 18.1 | Merge swamp-walks (terrain-weighted spawnNode.walks) |
 
 ## decay-11w-12k
 

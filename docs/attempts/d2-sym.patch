@@ -1,0 +1,450 @@
+diff --git a/scripts/gym-containers.js b/scripts/gym-containers.js
+new file mode 100644
+index 0000000..8fa63cf
+--- /dev/null
++++ b/scripts/gym-containers.js
+@@ -0,0 +1,146 @@
++"use strict";
++
++const path = require("path");
++const { extensions, printTable, runGymStrip } = require("../test/sim/gymStrip");
++
++const TICKS = Number(process.argv[2] || 3000);
++const BOT = path.join(__dirname, "..", "dist", "ops-main.js");
++const SPAWN = { x: 25, y: 25 };
++const CTRL = { x: 25, y: 10 };
++const SRC_R = { x: 40, y: 25 };
++const SRC_L = { x: 10, y: 25 };
++const SRC_FAR = { x: 45, y: 25 };
++
++const cheb = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
++
++const CASES = [
++  { name: "1src-open", rcl: 2, exts: 0, sources: [SRC_R] },
++  { name: "2src-open", rcl: 2, exts: 0, sources: [SRC_R, SRC_L] },
++  { name: "2src-5ext", rcl: 2, exts: 5, sources: [SRC_R, SRC_L] },
++  { name: "rcl3-10ext", rcl: 3, exts: 10, sources: [SRC_R, SRC_L] },
++  {
++    name: "rcl4-pile4k",
++    rcl: 4,
++    exts: 20,
++    sources: [SRC_R, SRC_L],
++    extra: [
++      { type: "container", x: 25, y: 23, energy: 0 },
++      { type: "container", x: 22, y: 13, energy: 0 },
++      { type: "energy", resourceType: "energy", x: 39, y: 25, energy: 4000 }
++    ]
++  },
++  {
++    name: "rcl4-ctrl4k",
++    rcl: 4,
++    exts: 20,
++    sources: [SRC_R, SRC_L],
++    extra: [
++      { type: "container", x: 25, y: 23, energy: 0 },
++      { type: "energy", resourceType: "energy", x: 25, y: 12, energy: 4000 }
++    ]
++  },
++  {
++    name: "rcl3-bank4k",
++    rcl: 3,
++    exts: 10,
++    sources: [SRC_R, SRC_L],
++    extra: [{ type: "energy", resourceType: "energy", x: 26, y: 25, energy: 4000 }]
++  },
++  {
++    name: "rcl4-stor-ctrl",
++    rcl: 4,
++    exts: 20,
++    sources: [SRC_R, SRC_L],
++    extra: [
++      { type: "storage", x: 25, y: 23, energy: 2000 },
++      { type: "energy", resourceType: "energy", x: 25, y: 12, energy: 3000 }
++    ]
++  },
++  {
++    name: "rcl4-no-cont",
++    rcl: 4,
++    exts: 20,
++    sources: [SRC_R, SRC_L]
++  },
++  {
++    name: "1src-far-open",
++    rcl: 2,
++    exts: 0,
++    sources: [SRC_FAR]
++  }
++];
++
++function kindOfContainer(o, c) {
++  if (cheb(o, SPAWN) <= 3) return "bank";
++  if (cheb(o, CTRL) <= 3) return "ctrl";
++  if (c.sources.some(s => cheb(o, s) <= 2)) return "src";
++  return "other";
++}
++
++const t0 = Date.now();
++const { rooms, errors } = runGymStrip({
++  botFile: BOT,
++  cases: CASES,
++  ticks: TICKS,
++  buildRoom: c => [
++    { type: "controller", ...CTRL, owned: true, level: c.rcl, progress: 0 },
++    ...c.sources.map(s => ({ type: "source", ...s })),
++    { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
++    ...extensions(c.exts, c.rcl, { energy: 0 }),
++    ...(c.extra || [])
++  ],
++  onTick: (sim, t, state, indexOf) => {
++    const extCount = CASES.map(() => 0);
++    for (const o of Object.values(sim.roomObjects)) {
++      if (!o) continue;
++      const i = indexOf(o);
++      if (Number.isNaN(i)) continue;
++      const ex = state[i].extra;
++      if (o.type === "extension") {
++        extCount[i]++;
++      } else if (o.type === "constructionSite" && o.structureType === "container") {
++        if (!ex.seen) ex.seen = new Set();
++        const k = `${o.x},${o.y}`;
++        if (!ex.seen.has(k)) {
++          ex.seen.add(k);
++          if (!ex.order) ex.order = [];
++          ex.order.push(`${kindOfContainer(o, CASES[i])}@${t}`);
++        }
++      }
++    }
++    for (let i = 0; i < CASES.length; i++) {
++      if (state[i].extra.ext5 === undefined && extCount[i] >= 5) {
++        state[i].extra.ext5 = t;
++      }
++    }
++  },
++  summarize: (c, i, base, st) => ({
++    cpB: base.cpEt + base.built / TICKS,
++    ext5: st.extra.ext5 !== undefined ? `${st.extra.ext5}` : "-",
++    order: (st.extra.order || []).slice(0, 3).join(",") || "-"
++  })
++});
++const elapsed = Date.now() - t0;
++
++const totCpB = rooms.reduce((s, r) => s + r.cpB, 0);
++const totRot = rooms.reduce((s, r) => s + r.rot, 0);
++const totHarv = rooms.reduce((s, r) => s + r.harvestedEt, 0);
++
++printTable(
++  `container strip (${TICKS}t, ${elapsed}ms, errs=${errors.length})`,
++  [
++    { header: "room", width: 16, value: r => r.name },
++    { header: "cp/t", width: 5, value: r => r.cpEt.toFixed(1) },
++    { header: "bld", width: 6, value: r => Math.round(r.built) },
++    { header: "cp+b", width: 5, value: r => r.cpB.toFixed(1) },
++    { header: "harv", width: 5, value: r => r.harvestedEt.toFixed(1) },
++    { header: "rot", width: 5, value: r => r.rot.toFixed(2) },
++    { header: "busy", width: 5, value: r => `${Math.round(100 * r.spawnBusy)}%` },
++    { header: "ext5", width: 5, value: r => r.ext5 },
++    { header: "containers", width: 32, value: r => r.order }
++  ],
++  rooms,
++  { showBodies: Boolean(process.env.BODIES) }
++);
++console.log(`TOTAL cp+b=${totCpB.toFixed(1)} harv=${totHarv.toFixed(1)} rot=${totRot.toFixed(2)}`);
++if (errors.length) console.log("ERRORS:", errors.slice(0, 5));
+diff --git a/src/ops/sites.ts b/src/ops/sites.ts
+index b7726b8..424f364 100644
+--- a/src/ops/sites.ts
++++ b/src/ops/sites.ts
+@@ -1,7 +1,8 @@
++import { CONTAINER_HOLD_ET, dropPileSavedEt, pilesSavedEt } from "../primitives";
+ import type { Op, Site } from "./contract";
+ import { rateOf } from "./flow";
+ import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+-import type { NodeGraph } from "./types";
++import type { NodeGraph, WorldNode } from "./types";
+ 
+ /** What every strategy must state to get a site built. */
+ export interface Offer {
+@@ -76,31 +77,62 @@ const extensions: Strategy = ({ graph, placement, ops }) => {
+ 
+ const storageCap = (graph: NodeGraph): number => CONTROLLER_STRUCTURES.storage[graph.rooms[graph.roomName].rcl] ?? 0;
+ 
++function dropMiningSavedEt(ops: Op[], src: WorldNode): number {
++  const standing = pilesSavedEt(src.piles ?? []);
++  let hasMiner = false;
++  let rate = 0;
++  let haulers = 0;
++  let dist = 0;
++  for (const op of ops) {
++    if (op.kind === "mine" && op.inputs.sourceNodeId === src.id) {
++      hasMiner = op.target > 0;
++      rate = op.inputs.sourceRate;
++    } else if ((op.kind === "haul" || op.kind === "roadHaul") && op.inputs.supply.at === src.id) {
++      haulers += op.target;
++      dist = Math.max(dist, op.inputs.dist);
++    }
++  }
++  if (!hasMiner || haulers === 0) return standing;
++  return Math.max(standing, dropPileSavedEt(rate, (2 * dist) / haulers, 1));
++}
++
++function containerGainEt(saved: number): number {
++  return Math.max(1, saved) - CONTAINER_HOLD_ET;
++}
++
++const hasMinerPool = (graph: NodeGraph): boolean => graph.rooms[graph.roomName].energyCapacityAvailable >= 550;
++
+ const bankContainer: Strategy = ({ graph, placement }) => {
++  if (!hasMinerPool(graph)) return [];
+   const bank = placement.storage;
+   if (!bank || storageCap(graph) > 0 || graph.containerPositions.has(tile(bank))) return [];
+-  return [{ ...bank, structureType: STRUCTURE_CONTAINER, gainEt: 1, why: "no decay at the core" }];
++  const saved = pilesSavedEt(graph.spawnNode?.piles ?? []);
++  return [{ ...bank, structureType: STRUCTURE_CONTAINER, gainEt: containerGainEt(saved), why: "no decay at the core" }];
+ };
+ 
+-const sourceContainers: Strategy = ({ graph, placement }) => {
++const sourceContainers: Strategy = ({ graph, placement, ops }) => {
++  if (!hasMinerPool(graph)) return [];
+   const offers: Offer[] = [];
+   for (const src of graph.sourceNodes) {
+     if (src.room !== graph.roomName || src.link) continue;
+     if (src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) continue;
+     const spot = placement.sourceContainers[src.id];
+     if (spot && !graph.containerPositions.has(tile(spot))) {
+-      offers.push({ ...spot, gainEt: 1, why: "no decay at the source" });
++      const gainEt = containerGainEt(dropMiningSavedEt(ops, src));
++      offers.push({ ...spot, gainEt, why: "no decay at the source" });
+     }
+   }
+   return offers;
+ };
+ 
+ const controllerContainer: Strategy = ({ graph, placement }) => {
++  if (!hasMinerPool(graph)) return [];
+   const ctrl = graph.controllerNode;
+   const spot = placement.controllerContainer;
+   if (!ctrl || !spot || ctrl.link || graph.containerPositions.has(tile(spot))) return [];
+   if (ctrl.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) return [];
+-  return [{ ...spot, gainEt: 1, why: "no decay at the controller" }];
++  const saved = pilesSavedEt(ctrl.piles ?? []);
++  return [{ ...spot, gainEt: containerGainEt(saved), why: "no decay at the controller" }];
+ };
+ 
+ /** Find the exit tile for `dir` closest to `(fromX, fromY)` by Chebyshev range,
+diff --git a/src/primitives.ts b/src/primitives.ts
+index a0ae7ea..38754bf 100644
+--- a/src/primitives.ts
++++ b/src/primitives.ts
+@@ -64,6 +64,31 @@ export const CONTAINER_CAP = 2000;
+ export const CONTAINER_COST = 5000;
+ export const CONTAINER_HOLD_ET = 5000 / 500 / 100;
+ 
++export function containerSavedEt(pile: number): number {
++  return pileDecayRate(pile) - pileDecayRate(pile - CONTAINER_CAP);
++}
++
++export function pilesSavedEt(piles: readonly { amount: number }[]): number {
++  if (piles.length === 0) return 0;
++  let total = 0;
++  let rotNow = 0;
++  for (const p of piles) {
++    total += p.amount;
++    rotNow += pileDecayRate(p.amount);
++  }
++  return Math.max(0, rotNow - pileDecayRate(total - CONTAINER_CAP));
++}
++
++export function dropPileSavedEt(rate: number, cadence: number, piles: number): number {
++  const ticks = Math.max(1, Math.ceil(cadence));
++  const count = Math.max(1, piles);
++  let sum = 0;
++  for (let t = 1; t <= ticks; t++) {
++    sum += count * pileDecayRate((rate * t) / count) - pileDecayRate(rate * t - CONTAINER_CAP);
++  }
++  return sum / ticks;
++}
++
+ /** Storage: 30000e to build, no decay, a warchest-sized store. Its value
+  * in the model is CAPACITY — the holding it saves is the overflow decay
+  * above the container cap, which only exists once the warchest wants
+diff --git a/test/unit/container-pricing.test.ts b/test/unit/container-pricing.test.ts
+new file mode 100644
+index 0000000..5a19465
+--- /dev/null
++++ b/test/unit/container-pricing.test.ts
+@@ -0,0 +1,175 @@
++import { assert } from "chai";
++import { makeCrewedOp } from "../../src/ops/kinds";
++import { Survey, bestSite } from "../../src/ops/sites";
++import {
++  CONTAINER_HOLD_ET,
++  SOURCE_RATE,
++  containerSavedEt,
++  dropPileSavedEt,
++  pilesSavedEt
++} from "../../src/primitives";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { CONTROLLER_STRUCTURES, STRUCTURE_CONTAINER } = require("@screeps/common/lib/constants");
++
++function surveyWith(opts: {
++  rcl: number;
++  cap: number;
++  budget?: number;
++  bankPile?: number;
++  ctrlPile?: number;
++  srcPile?: number;
++  hasExt?: boolean;
++  withMining?: boolean;
++  withStorageCap?: boolean;
++}): Survey {
++  const src = {
++    id: "src:1",
++    kind: "source",
++    room: "W0N0",
++    x: 40,
++    y: 25,
++    piles: opts.srcPile ? [{ amount: opts.srcPile }] : [],
++    stores: []
++  };
++  const ctrl = {
++    id: "ctrl:1",
++    kind: "controller",
++    room: "W0N0",
++    x: 25,
++    y: 10,
++    piles: opts.ctrlPile ? [{ amount: opts.ctrlPile }] : [],
++    stores: []
++  };
++  const spawn = {
++    id: "spawn:W0N0",
++    kind: "spawn",
++    room: "W0N0",
++    x: 25,
++    y: 25,
++    piles: opts.bankPile ? [{ amount: opts.bankPile }] : [],
++    stores: []
++  };
++  const ops = opts.withMining
++    ? [
++        ...makeCrewedOp(
++          "mine",
++          "W0N0",
++          {
++            spawnNodeId: spawn.id,
++            sourceNodeId: src.id,
++            body: { work: 5, carry: 0, move: 1 },
++            count: 1,
++            walk: 15,
++            sourceRate: SOURCE_RATE
++          },
++          { priority: 1, replaceLead: 0 }
++        ),
++        ...makeCrewedOp(
++          "haul",
++          "W0N0",
++          {
++            spawnNodeId: spawn.id,
++            supply: { good: "energy", at: src.id, rate: SOURCE_RATE },
++            toNodeId: spawn.id,
++            body: { work: 0, carry: 4, move: 4 },
++            count: 1,
++            walk: 15,
++            dist: 15
++          },
++          { priority: 1, replaceLead: 0 }
++        )
++      ]
++    : [];
++  return {
++    graph: {
++      roomName: "W0N0",
++      rooms: { W0N0: { rcl: opts.rcl, energyCapacityAvailable: opts.cap } },
++      built: { container: 0, extension: opts.hasExt ? 0 : Math.floor((opts.cap - 300) / 50) },
++      openSites: [],
++      nodes: { [src.id]: src, [ctrl.id]: ctrl, [spawn.id]: spawn },
++      sourceNodes: [src],
++      controllerNode: ctrl,
++      spawnNode: spawn,
++      hasStorage: false,
++      containerPositions: new Set(),
++      occupiedPositions: new Set(),
++      roadPositions: new Set()
++    },
++    placement: {
++      extensions: opts.hasExt ? [{ structureType: "extension", x: 20, y: 30, score: 1, forNodeId: spawn.id }] : [],
++      storage: opts.withStorageCap
++        ? null
++        : { structureType: "storage", x: 25, y: 23, score: 1, forNodeId: spawn.id },
++      sourceContainers: {
++        [src.id]: { structureType: "container", x: 39, y: 25, score: 1, forNodeId: src.id }
++      },
++      controllerContainer: { structureType: "container", x: 22, y: 13, score: 1, forNodeId: ctrl.id },
++      controllerLink: null,
++      sourceLinks: {},
++      spawnLink: null
++    },
++    ops,
++    budget: opts.budget ?? opts.cap
++  } as unknown as Survey;
++}
++
++describe("container decay pricing", () => {
++  let prevGame: any;
++
++  before(() => {
++    prevGame = (global as any).Game;
++    (global as any).Game = { map: { getRoomTerrain: () => ({ get: () => 0 }) } };
++    (global as any).CONTROLLER_STRUCTURES = CONTROLLER_STRUCTURES;
++    (global as any).STRUCTURE_CONTAINER = STRUCTURE_CONTAINER;
++    (global as any).STRUCTURE_ROAD = "road";
++    (global as any).TERRAIN_MASK_WALL = 1;
++    (global as any).TERRAIN_MASK_SWAMP = 2;
++    (global as any).EXTENSION_ENERGY_CAPACITY = { 0: 50 };
++  });
++
++  after(() => {
++    (global as any).Game = prevGame;
++  });
++
++  it("computes decay saved for single piles, multiple piles capped at container size, and drop cadence", () => {
++    assert.equal(containerSavedEt(0), 0);
++    assert.equal(containerSavedEt(1000), 1);
++    assert.equal(containerSavedEt(1001), 2);
++    assert.equal(containerSavedEt(4000), 2);
++    assert.equal(pilesSavedEt([]), 0);
++    assert.equal(pilesSavedEt([{ amount: 1500 }, { amount: 1500 }]), 3);
++    assert.equal(dropPileSavedEt(SOURCE_RATE, 30, 1), 1);
++    assert.equal(dropPileSavedEt(SOURCE_RATE, 30, 3), 3);
++    assert.equal(dropPileSavedEt(SOURCE_RATE, 200, 1), 1.5);
++  });
++
++  it("defers all three home containers until the 550e miner-consolidation pool exists", () => {
++    const withHugeSrcPile = surveyWith({ rcl: 2, cap: 500, srcPile: 4000, withMining: true, hasExt: true });
++    assert.equal(bestSite(withHugeSrcPile)?.structureType, "extension");
++
++    const noExt = surveyWith({ rcl: 2, cap: 500, bankPile: 4000, ctrlPile: 4000, srcPile: 4000, withMining: true });
++    assert.isNull(bestSite(noExt));
++  });
++
++  it("prices bank, source, and controller containers symmetrically once the 550e pool stands", () => {
++    const tied = surveyWith({ rcl: 2, cap: 550, withMining: true });
++    const tiedSite = bestSite(tied);
++    assert.equal(tiedSite?.why, "no decay at the core");
++    assert.closeTo(tiedSite!.gainEt, 1 - CONTAINER_HOLD_ET, 1e-9);
++
++    const dippedBudget = surveyWith({ rcl: 3, cap: 800, budget: 300, ctrlPile: 4000, withMining: true });
++    assert.equal(bestSite(dippedBudget)?.why, "no decay at the controller");
++
++    const bankHot = surveyWith({ rcl: 3, cap: 800, bankPile: 4000, withMining: true });
++    assert.equal(bestSite(bankHot)?.why, "no decay at the core");
++    assert.closeTo(bestSite(bankHot)!.gainEt, 2 - CONTAINER_HOLD_ET, 1e-9);
++
++    const ctrlHot = surveyWith({ rcl: 3, cap: 800, ctrlPile: 4000, withMining: true });
++    assert.equal(bestSite(ctrlHot)?.why, "no decay at the controller");
++    assert.closeTo(bestSite(ctrlHot)!.gainEt, 2 - CONTAINER_HOLD_ET, 1e-9);
++
++    const srcHot = surveyWith({ rcl: 3, cap: 800, srcPile: 4000, withMining: true });
++    assert.equal(bestSite(srcHot)?.why, "no decay at the source");
++    assert.closeTo(bestSite(srcHot)!.gainEt, 2 - CONTAINER_HOLD_ET, 1e-9);
++  });
++});
