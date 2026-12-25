@@ -35,6 +35,16 @@ claims (B01–B04, Q01–Q05). Check it before opening a gym.
 | 26116a6 | remote containers + cross-room build fix (`3167e2e`) | 1,595,328 > 1,369,516 | 666,254 > 875,132 |
 | 26116a6 | cross-room build fix alone | 1,595,328 > 1,592,379 | 666,254 > 652,830 |
 
+Salvage (`9f0c5d4`, a cleanup crew for source piles) against 132a5e0, sums over draws, not means:
+
+| variant | draws | productive | pile decay |
+|---|---|---|---|
+| A: pile over 1,000 and twice the body cost, hub hungry | 9 of 3x3 | +0.8% (5 of 9 up) | -1.5% |
+| A | 24 single rooms | +0.1% (23 unchanged) | -1.2% |
+| B: as A, but hired after the sinks | 9 of 3x3 | +0.3% | 0.0% |
+| C: pile over 500 and the body cost | 9 of 3x3 | -2.7% | +1.7% |
+| D: as C, hub hungry or not | 9 of 3x3 | -5.8% | +12.5% |
+
 ## Retrospective: b41187f to 4487549
 
 Cumulative CP+B (upgraded + built) per world, mean of three draws.
@@ -58,6 +68,7 @@ structure-limit work, 1,579k with D1, 1,588k with their backlog fixes.
 | D2 | source and bank containers priced from decay | not merged; offering remote-source containers alone loses 23% in 3x3, cause unknown |
 | D4 | haulers die of old age carrying | not merged: -1% productive, tombstone energy falls but buys nothing |
 | D3 | spawn-side pile | `gym/d3` not merged: productive -0.7%, decay +3% |
+| D6 | salvage op: haul energy already on the ground, no miner | `9f0c5d4` prototype, neutral; 62% of 3x3 decay is in piles under 500, too small to send a crew for |
 | D5 | stall: mining goes on, productive flat | queued, needs a saved world |
 | G1 | 3x3 leaves a quarter of source regen unmined | **merged** `b733283` (owner): +0.4% productive, decay -2% |
 | G2 | spawn throughput rows 8–10 fail on master | to triage |
