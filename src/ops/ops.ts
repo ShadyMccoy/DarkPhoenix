@@ -261,7 +261,8 @@ function moveToward(
 }
 
 /** True when friendly creeps sharing this job beside `link` lack enough WORK to keep a relay draining. */
-function linkUnderstaffed(link: StructureLink, self: Creep): boolean {
+function linkUnderstaffed(link: StructureLink, self: Creep, inflowEt?: number): boolean {
+  const needWork = Math.max(30, Math.ceil((inflowEt ?? 30) * 1.15));
   const { x, y } = link.pos;
   const entries = link.room.lookForAtArea(
     LOOK_CREEPS,
@@ -276,10 +277,10 @@ function linkUnderstaffed(link: StructureLink, self: Creep): boolean {
     const c = e.creep;
     if (c.id !== self.id && c.my && c.memory.job === self.memory.job) {
       work += c.getActiveBodyparts(WORK);
-      if (work >= 30) return false;
+      if (work >= needWork) return false;
     }
   }
-  return true;
+  return !storeRingFull(link.room, link);
 }
 
 /** Pick the best energy source at a node (stores first, else dropped piles).
@@ -295,7 +296,7 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1, opts?: MoveT
     ((Boolean(node.linkFed) && near(creep, node.link)) ||
       (Boolean(node.linkWired) &&
         node.link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN &&
-        (near(creep, node.link) || linkUnderstaffed(node.link, creep))));
+        (near(creep, node.link) || linkUnderstaffed(node.link, creep, node.linkInflowEt))));
   const pileRotsAtController =
     node.kind === "controller" && !besideLink && Boolean(node.piles?.some(p => p.amount >= threshold));
   // Where a teller post exists the core link is the teller's; walkers use the bank.
@@ -351,7 +352,7 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1, opts?: MoveT
   return false;
 }
 
-function storeRingFull(room: Room, st: StructureContainer | StructureStorage): boolean {
+function storeRingFull(room: Room, st: Structure): boolean {
   const terrain = Game.map.getRoomTerrain(room.name);
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) {
