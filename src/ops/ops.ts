@@ -38,6 +38,7 @@ import { roomXY } from "./paths";
 
 const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
+const RELAY_SHOT_MIN = 600;
 
 export function opsPartCount(body: OpsBodyShape): number {
   return partCount(body) + (body.claim ?? 0);
@@ -267,10 +268,10 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1, opts?: MoveT
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
   const besideLink =
-    Boolean(node.linkFed) &&
     node.link !== undefined &&
     node.link.store[RESOURCE_ENERGY] >= Math.max(1, threshold) &&
-    near(creep, node.link);
+    ((Boolean(node.linkFed) && near(creep, node.link)) ||
+      (Boolean(node.linkWired) && node.link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN));
   const pileRotsAtController =
     node.kind === "controller" && !besideLink && Boolean(node.piles?.some(p => p.amount >= threshold));
   // Where a teller post exists the core link is the teller's; walkers use the bank.
@@ -1139,7 +1140,8 @@ export function runLink(fromNode: WorldNode, toNode: WorldNode): Report<"energy"
     // One source volley lands 776e in the core link. That counts as full there:
     // with an empty bank nothing would ever top up the last 24.
     const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
-    if (free > 0 && (coreReady || have >= cap || (free < cap && have >= free && free >= 400))) {
+    const minFree = fromNode.kind === "relay" ? RELAY_SHOT_MIN : 1;
+    if (free >= minFree && (coreReady || have >= cap || (free < cap && have >= free && free >= 400))) {
       const sent = Math.min(have, free);
       if (from.transferEnergy(to, sent) === OK) {
         output = sent - Math.ceil(sent * 0.03);
