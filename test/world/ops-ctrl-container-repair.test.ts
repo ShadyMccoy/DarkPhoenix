@@ -25,7 +25,7 @@ const HOME_ROADS = [
   [24, 11], [25, 11], [25, 12]
 ];
 
-function homeContainerWorld(botFile: string, homeWear: number, remoteWear?: number) {
+function homeContainerWorld(botFile: string, homeWear: number, remoteWear?: number, extraHome: object[] = []) {
   const sim = new FastSim({ botFile, logConsole: false });
   sim.addRoom(HOME, openTerrain(), [
     { _id: "ctrl0", type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
@@ -42,7 +42,8 @@ function homeContainerWorld(botFile: string, homeWear: number, remoteWear?: numb
     { type: "creep", name: "m2", body: MINER, x: 11, y: 25 },
     { type: "creep", name: "h1", body: HAULER, x: 35, y: 30 },
     { type: "creep", name: "h2", body: HAULER, x: 15, y: 20 },
-    { type: "creep", name: "f1", body: FILLER, x: 26, y: 26 }
+    { type: "creep", name: "f1", body: FILLER, x: 26, y: 26 },
+    ...extraHome
   ]);
   const mem: Record<string, object> = {
     m1: { job: "mine:src:s1", opRoom: HOME, arrived: true },
@@ -110,6 +111,31 @@ describe("ops home container repair and consolidated controller drops", function
     });
     assert.isFalse(hired, "hired a repairer for a damaged remote container");
     assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  it("yields a 35% home container to a standing build site while a 10% container preempts it", () => {
+    const site = [{ _id: "site_tower", type: "constructionSite", structureType: "tower", x: 27, y: 25, progress: 0, progressTotal: 5000 }];
+    const yielding = homeContainerWorld(bot.file, 0.35, undefined, site);
+    let sawBuild = false;
+    let sawRepairAt35 = false;
+    runFor(yielding, 50, () => {
+      const ops = plan(yielding, HOME)?.ops ?? [];
+      if (ops.some((o: any) => o.kind === "build")) sawBuild = true;
+      if (ops.some((o: any) => o.kind === "repair")) sawRepairAt35 = true;
+    });
+    assert.isTrue(sawBuild, "expected standing build site to be planned while container is at 35%");
+    assert.isFalse(sawRepairAt35, "35% container should yield to a standing build site");
+    assert.equal(yielding.errors.length, 0, yielding.errors[0]);
+
+    const urgent = homeContainerWorld(bot.file, 0.1, undefined, site);
+    const preempted = runUntil(urgent, 50, () => {
+      const ops = plan(urgent, HOME)?.ops ?? [];
+      const rep = ops.find((o: any) => o.kind === "repair");
+      const bld = ops.find((o: any) => o.kind === "build");
+      return Boolean(rep && (!bld || (rep.priority ?? 0) > (bld.priority ?? 0)));
+    });
+    assert.isTrue(preempted, "10% container should preempt a standing build site");
+    assert.equal(urgent.errors.length, 0, urgent.errors[0]);
   });
 
   it("consolidates controller overflow drops onto a single tile instead of scattering across range<=2", () => {
