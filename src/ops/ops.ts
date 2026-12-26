@@ -98,17 +98,17 @@ function biggestPile(
   return best;
 }
 
-function moveOrPickup(creep: Creep, pile: Resource<RESOURCE_ENERGY>, reusePath = 5): void {
-  if (!near(creep, pile)) creep.moveTo(pile, { reusePath });
+function moveOrPickup(creep: Creep, pile: Resource<RESOURCE_ENERGY>, opts: MoveToOpts | number = 5): void {
+  if (!near(creep, pile)) creep.moveTo(pile, typeof opts === "number" ? { reusePath: opts } : opts);
   else creep.pickup(pile);
 }
 
 function moveOrWithdraw(
   creep: Creep,
   target: StructureLink | StructureContainer | StructureStorage,
-  reusePath: number
+  opts: MoveToOpts | number
 ): void {
-  if (!near(creep, target)) creep.moveTo(target, { reusePath });
+  if (!near(creep, target)) creep.moveTo(target, typeof opts === "number" ? { reusePath: opts } : opts);
   else creep.withdraw(target, RESOURCE_ENERGY);
 }
 
@@ -195,8 +195,13 @@ function nextExitToward(fromRoom: string, toRoom: string): ExitConstant | null {
 
 function roadMoveOpts(creep: Creep, reusePath: number): MoveToOpts {
   const used = Math.ceil((creep.store[RESOURCE_ENERGY] ?? 0) / 50);
-  if (creep.getActiveBodyparts(WORK) + used > creep.getActiveBodyparts(MOVE)) {
+  const work = creep.getActiveBodyparts(WORK);
+  const move = creep.getActiveBodyparts(MOVE);
+  if (work + used > move) {
     return { reusePath, plainCost: 5, swampCost: 25 };
+  }
+  if (used === 0 && move > 0 && work * 5 <= move) {
+    return { reusePath, ignoreRoads: true, plainCost: 2, swampCost: 2 };
   }
   return { reusePath };
 }
@@ -256,7 +261,7 @@ function moveToward(
  * Batching piles until `minAmount` (or creep freeCapacity) avoids the Screeps
  * `ceil(amount/1000)` decay trap: picking up 4e/tick loses 25% instantly AND
  * wastes 15x more intent CPU than grabbing 50e+ chunks. */
-function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
+function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1, opts?: MoveToOpts): boolean {
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
   const besideLink =
@@ -268,7 +273,7 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
     node.kind === "controller" && !besideLink && Boolean(node.piles?.some(p => p.amount >= threshold));
   // Where a teller post exists the core link is the teller's; walkers use the bank.
   if (!pileRotsAtController && node.kind !== "source" && !node.post && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
-    moveOrWithdraw(creep, node.link, 5);
+    moveOrWithdraw(creep, node.link, opts ?? 5);
     return true;
   }
   const piles = node.piles;
@@ -289,13 +294,13 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
   }
   const bigPile = biggestPile(piles, p => p.amount >= threshold);
   if (bigPile) {
-    moveOrPickup(creep, bigPile);
+    moveOrPickup(creep, bigPile, opts ?? 5);
     return true;
   }
   if (stores && stores.length > 0) {
     for (const st of stores) {
       if (st.store[RESOURCE_ENERGY] >= threshold) {
-        moveOrWithdraw(creep, st, 5);
+        moveOrWithdraw(creep, st, opts ?? 5);
         return true;
       }
     }
@@ -304,10 +309,10 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
   if (best) {
     const waitMin = Math.min(threshold, 40);
     if (best.amount < waitMin) {
-      if (!near(creep, best)) creep.moveTo(best, { reusePath: 5 });
+      if (!near(creep, best)) creep.moveTo(best, opts ?? { reusePath: 5 });
       return true;
     }
-    moveOrPickup(creep, best);
+    moveOrPickup(creep, best, opts ?? 5);
     return true;
   }
   return false;
@@ -627,13 +632,13 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
     if (carried > 0) {
       creep.memory.d = true;
     } else if (creep.room.name === fromNode.room && nodeRange(creep, fromNode) <= 2) {
-      moveToward(creep, toNode, 3);
+      moveToward(creep, toNode, 3, roadMoveOpts(creep, 10));
       return done();
     }
   }
   if (!creep.memory.d) {
     if (creep.room.name !== fromNode.room) {
-      moveToward(creep, fromNode, 2);
+      moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
       return done();
     }
     // Heartbeat rule: protect waiting spawn/extension refill capacity FIRST,
@@ -642,21 +647,23 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
       if (fromNode.filler) {
         // The bank is the filler's until the extensions are full.
         if (carried >= 50) creep.memory.d = true;
-        else moveToward(creep, fromNode, 2);
+        else moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
       } else if (carried > 0 && fromNode.refills && fromNode.refills.length > 0) {
         refilled = moveOrTransfer(creep, nearest(creep, fromNode.refills)!.item, carried, { reusePath: 8 });
       } else {
         // Actively grab energy sitting at spawnNode to tender the spawn faster!
-        if (!takeEnergyAt(creep, fromNode, 1)) moveToward(creep, fromNode, 2);
+        if (!takeEnergyAt(creep, fromNode, 1, roadMoveOpts(creep, 5))) {
+          moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+        }
       }
       return done();
     }
-    const found = takeEnergyAt(creep, fromNode, 50);
+    const found = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5));
     if (!found) {
       if ((needsUrgentRefill || fromNode.kind === "spawn") && carried >= 50) {
         creep.memory.d = true;
       } else {
-        moveToward(creep, fromNode, 2);
+        moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
       }
     } else if (!creep.memory.arrived && nodeRange(creep, fromNode) <= 2) {
       deliveredTtl = markArrived(creep);
