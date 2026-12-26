@@ -796,7 +796,14 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
 
   const bank = toNode.bank;
   if (bank && bank.room === creep.room.name) {
-    if (range(creep.pos.x, creep.pos.y, bank.x, bank.y) > 0) {
+    const dist = range(creep.pos.x, creep.pos.y, bank.x, bank.y);
+    const blocker = !toNode.filler && dist === 1 ? creep.room.lookForAt(LOOK_CREEPS, bank.x, bank.y)[0] : undefined;
+    const blocked =
+      blocker !== undefined &&
+      (blocker.fatigue > 0 ||
+        blocker.getActiveBodyparts(MOVE) === 0 ||
+        (Boolean(blocker.memory.arrived) && Boolean(blocker.memory.job?.startsWith("mine:"))));
+    if (dist > 0 && !blocked) {
       moveToward(creep, bank, 0, roadMoveOpts(creep, 10));
     } else if (creep.drop(RESOURCE_ENERGY) === OK) {
       output = carried;
@@ -1141,7 +1148,14 @@ export function runLink(fromNode: WorldNode, toNode: WorldNode): Report<"energy"
     // with an empty bank nothing would ever top up the last 24.
     const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
     const minFree = fromNode.kind === "relay" ? RELAY_SHOT_MIN : 1;
-    if (free >= minFree && (coreReady || have >= cap || (free < cap && have >= free && free >= 400))) {
+    const fitsController =
+      toNode.kind === "controller" &&
+      have >= cap / 2 &&
+      (to.store[RESOURCE_ENERGY] === 0 || (fromNode.kind !== "relay" && have <= free));
+    if (
+      free >= minFree &&
+      (coreReady || have >= cap || fitsController || (free < cap && have >= free && free >= 400))
+    ) {
       const sent = Math.min(have, free);
       if (from.transferEnergy(to, sent) === OK) {
         output = sent - Math.ceil(sent * 0.03);
