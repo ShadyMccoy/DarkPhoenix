@@ -44,6 +44,7 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
 const SWAMP_ROAD_COST = 1500;
 const SPAWN_SATURATION = 0.7;
 const SPAWN_FULL = 0.85;
+const SOURCE_CONTAINER_RCL = 4;
 
 const tile = (p: { x: number; y: number }): number => p.x * 50 + p.y;
 
@@ -97,6 +98,7 @@ const bankContainer: Strategy = ({ graph, placement }) => {
 
 const sourceContainers: Strategy = ({ graph, placement }) => {
   const offers: Offer[] = [];
+  if (graph.rooms[graph.roomName].rcl < SOURCE_CONTAINER_RCL) return offers;
   for (const src of graph.sourceNodes) {
     if (src.room !== graph.roomName || src.link) continue;
     if (src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) continue;
