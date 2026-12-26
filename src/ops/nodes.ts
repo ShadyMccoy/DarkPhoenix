@@ -614,9 +614,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (s.room === room.name) occupiedPositions.add(s.x * 50 + s.y);
   }
 
+  const repairCeiling = creeps.some(c => c.memory.job === `repair:${room.name}`) ? 0.95 : 0.5;
   const damagedRoads: StructureRoad[] = [];
   for (const s of allStructures) {
-    if (s.structureType === STRUCTURE_ROAD && s.hits < s.hitsMax * 0.5) {
+    if (s.structureType === STRUCTURE_ROAD && s.hits < s.hitsMax * repairCeiling) {
       damagedRoads.push(s as StructureRoad);
     }
   }
