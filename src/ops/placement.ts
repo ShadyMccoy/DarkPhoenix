@@ -390,7 +390,19 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   // 2. Controller container spot: score every tile at range 2..3 of controller,
   //    minimizing distance to spawn (maximizes park room for upgraders!).
   let controllerContainer: PlacedSpot | null = null;
-  if (ctrl) {
+  const builtCtrlCont = ctrl?.stores?.find(
+    s => s.structureType === STRUCTURE_CONTAINER && !blocked.has(s.pos.x * 50 + s.pos.y)
+  );
+  if (ctrl && builtCtrlCont) {
+    controllerContainer = {
+      structureType: STRUCTURE_CONTAINER,
+      x: builtCtrlCont.pos.x,
+      y: builtCtrlCont.pos.y,
+      score: 0,
+      forNodeId: ctrl.id
+    };
+    blocked.add(builtCtrlCont.pos.x * 50 + builtCtrlCont.pos.y);
+  } else if (ctrl) {
     for (let dx = -3; dx <= 3; dx++) {
       for (let dy = -3; dy <= 3; dy++) {
         const r = Math.max(Math.abs(dx), Math.abs(dy));
@@ -400,10 +412,19 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
         if (!isBuildable(terrain, x, y, blocked)) continue;
         const d = spawnDist[x * 50 + y];
         if (!Number.isFinite(d)) continue;
-        // Prefer range 2 (more adjacent tiles inside range 3 of controller).
-        const rangeBonus = r === 2 ? 0.5 : 0;
+        let parkSlots = 0;
+        for (let ax = -1; ax <= 1; ax++) {
+          for (let ay = -1; ay <= 1; ay++) {
+            if (ax === 0 && ay === 0) continue;
+            const nx = x + ax;
+            const ny = y + ay;
+            if (!isWalkable(terrain, nx, ny) || blocked.has(nx * 50 + ny)) continue;
+            if (cheb(nx, ny, ctrl.x, ctrl.y) <= 3) parkSlots++;
+          }
+        }
         const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.5 : 0;
-        const score = -d + rangeBonus - swPenalty;
+        const euclidTie = spawn ? Math.hypot(x - spawn.x, y - spawn.y) * 0.005 : 0;
+        const score = parkSlots * 2 - d - swPenalty - euclidTie;
         if (!controllerContainer || score > controllerContainer.score) {
           controllerContainer = { structureType: STRUCTURE_CONTAINER, x, y, score, forNodeId: ctrl.id };
         }
@@ -427,7 +448,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
         const d = spawnDist[x * 50 + y];
         if (!Number.isFinite(d)) continue;
         const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.5 : 0;
-        const adjCont = controllerContainer && cheb(x, y, controllerContainer.x, controllerContainer.y) <= 1 ? 1.5 : 0;
+        const adjCont = controllerContainer && cheb(x, y, controllerContainer.x, controllerContainer.y) === 2 ? 1.5 : 0;
         const score = -d + adjCont - swPenalty;
         if (!controllerLink || score > controllerLink.score) {
           controllerLink = { structureType: STRUCTURE_LINK, x, y, score, forNodeId: ctrl.id };
