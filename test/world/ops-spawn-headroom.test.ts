@@ -132,4 +132,20 @@ describe("ops spawn headroom (W6-18): RCL5-6 high spawn utilization without upgr
     assert.isAtLeast(r6.upWork, 82, `RCL6 upgrader WORK ${r6.upWork.toFixed(1)}`);
     assert.isAtLeast(r6.cpEt, 53, `RCL6 achieved ${r6.cpEt.toFixed(2)} cp/t`);
   });
+
+  it("3x3-rcl8: a full spawn still plans the crew that upgrades at the 15 cp/t cap", () => {
+    const snapshot = path.join(__dirname, "../fixtures/3x3-rcl8.json");
+    const sim = FastSim.loadSnapshot(snapshot, { botFile: bot.file, logConsole: false, audit: false });
+    const planned = new Map<number, number>();
+    for (let t = 0; t < 600; t++) {
+      sim.tick();
+      const plan = sim.memoryData.opsPlans?.[HOME];
+      const upgrade = plan?.ops.find(o => o.kind === "upgrade");
+      if (plan) planned.set(plan.tick, upgrade ? upgrade.score.gives[0].rate : 0);
+    }
+    const short = [...planned.values()].filter(rate => rate < 13);
+    assert.deepEqual(sim.errors, []);
+    assert.isAbove(planned.size, 10);
+    assert.isEmpty(short.map(r => r.toFixed(1)), `${short.length} of ${planned.size} plans fell short of the cap`);
+  });
 });
