@@ -15,6 +15,7 @@ import {
   HARVEST_POWER,
   ROAD_WEAR_ET_PER_PART,
   SOURCE_RATE,
+  SOURCE_REGEN_TICKS,
   SPAWN_TICKS_PER_PART,
   UPGRADE_POWER,
   bodyCost,
@@ -416,6 +417,23 @@ export function scoreMine(body: BodyShape, arrivalTtl: number, maxRate = SOURCE_
     consumes: { energyEt, spawnPartsEt, cpuPerTick },
     value: gross - energyEt,
     note: `${body.work}W yields ${gross.toFixed(1)} e/t (body ${energyEt.toFixed(2)} e/t @ ttl ${arrivalTtl})`
+  };
+}
+
+/** One miner emptying several sources each refill: it saves the intents of the miners it stands in for. */
+export function scoreMineRound(body: BodyShape, arrivalTtl: number, energy: number, lap: number): OpScore {
+  if (arrivalTtl <= 0 || body.work <= 0) return invalidScore("no arrival ttl or WORK");
+  const busy = energy / (body.work * HARVEST_POWER) + lap;
+  const gross = energy / Math.max(SOURCE_REGEN_TICKS, busy);
+  const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
+  return {
+    ok: gross > energyEt,
+    outputEt: gross,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick: INTENT_CPU * Math.min(1, busy / SOURCE_REGEN_TICKS) + 0.05 },
+    value: gross - energyEt,
+    note: `${body.work}W empties ${energy} on a ${lap}-tick lap (${gross.toFixed(1)} e/t)`
   };
 }
 

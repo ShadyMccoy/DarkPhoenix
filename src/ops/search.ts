@@ -35,6 +35,8 @@ export interface Plan {
   picks: Record<string, string>;
   worth: number;
   cpu: number;
+  /** What the last CPU of the allowance earned: the going price of one. */
+  cpuPrice: number;
 }
 
 export interface Grid {
@@ -139,10 +141,12 @@ export function solve(rooms: RoomProblem[], cpu: number, tune: Partial<Grid> = {
     });
   }
   const { worth, took } = shared[shared.length - 1];
+  const back = Math.min(shared.length - 1, Math.round(1 / grid.cpu));
+  const cpuPrice = back > 0 ? (worth - shared[shared.length - 1 - back].worth) / (back * grid.cpu) : 0;
   const picks: Record<string, string> = {};
   took.forEach(({ end, sink }, i) => {
     if (sink) picks[rooms[i].id] = sink.id;
     for (let s: Step | null = end; s; s = s.back) if (s.took) picks[s.took.choice] = s.took.offer;
   });
-  return { picks, worth, cpu: took.reduce((n, f) => n + f.cpu, 0) };
+  return { picks, worth, cpu: took.reduce((n, f) => n + f.cpu, 0), cpuPrice };
 }
