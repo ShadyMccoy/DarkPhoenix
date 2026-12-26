@@ -21,7 +21,7 @@ export const BORDERED_TERRAIN = Array.from({ length: 50 }, (_, y) =>
 );
 
 /**
- * Bundles src/ops/main.ts for the enclosing suite and tears it down after.
+ * Bundles src/ops/main.ts (or another `entry`) for the enclosing suite and tears it down after.
  * Call at describe scope, read `.file` inside the tests (it is empty until
  * mocha runs the before hook):
  *
@@ -30,7 +30,7 @@ export const BORDERED_TERRAIN = Array.from({ length: 50 }, (_, y) =>
  *     it("...", () => { const sim = world(bot.file); });
  *   });
  */
-export function opsBot(label = "ops"): { readonly file: string } {
+export function opsBot(label = "ops", entry = "src/ops/main.ts"): { readonly file: string } {
   let dir = "";
   let file = "";
 
@@ -38,7 +38,7 @@ export function opsBot(label = "ops"): { readonly file: string } {
     dir = mkdtempSync(path.join(tmpdir(), `${label}-`));
     file = path.join(dir, "ops-main.js");
     buildSync({
-      entryPoints: ["src/ops/main.ts"],
+      entryPoints: [entry],
       bundle: true,
       platform: "node",
       format: "cjs",

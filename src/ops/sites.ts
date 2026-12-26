@@ -4,6 +4,8 @@ import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
 import { haulerBodyFor, upgraderBody } from "../sizing";
 import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
+import type { Tile } from "./sacs";
+import { computeLabSite } from "./labSite";
 import { rateOf } from "./flow";
 
 /** What every strategy must state to get a site built. */
@@ -227,7 +229,8 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
   }
   if (ctrl.link || spawn.link) {
     const relay = computeBestRelaySpot(graph, relayLegs(graph, ops));
-    const taken = new Set(placement.extensions.map(tile));
+    const site = labTiles(graph, placement);
+    const taken = new Set([...placement.extensions, ...site.built, ...site.walked].map(tile));
     if (relay && relay.score > 0.25 && !taken.has(tile(relay))) {
       offers.push({ ...relay, gainEt: relay.score, why: "relay shortens remote hauls" });
     }
@@ -311,11 +314,19 @@ function addRoadOffer(byTile: Map<string, Offer>, home: string, offer: Offer): v
   else byTile.set(key, offer);
 }
 
+/** The labs' ground, once the room is old enough to build on it. */
+function labTiles(graph: NodeGraph, placement: RoomPlacement): { built: Tile[]; walked: Tile[] } {
+  const mayBuild = (CONTROLLER_STRUCTURES.terminal?.[graph.rooms[graph.roomName].rcl] ?? 0) > 0;
+  const site = mayBuild ? computeLabSite(graph, placement) : null;
+  if (!site) return { built: [], walked: [] };
+  return { built: [site.terminal, ...site.labs, ...site.posts], walked: site.access };
+}
+
 /** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
 const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if (budget < 550) return [];
   const terrain = Game.map.getRoomTerrain(graph.roomName);
-  const kept = new Set(placement.extensions.map(tile));
+  const kept = new Set([...placement.extensions, ...labTiles(graph, placement).built].map(tile));
   for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
     if (t) kept.add(tile(t));
   }

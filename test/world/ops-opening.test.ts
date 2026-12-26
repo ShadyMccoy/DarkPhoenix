@@ -1,18 +1,20 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
 import { ROOM, crewOf, room } from "../sim/openingWorld";
-import { opsBot, plan, runUntil } from "../sim/opsWorld";
+import { opsBot, plan, runFor, runUntil } from "../sim/opsWorld";
 
 describe("ops opening", function () {
   this.timeout(120000);
   const bot = opsBot("ops-opening");
 
-  it("a fresh RCL1 room reaches RCL2 within 360 ticks", () => {
+  it("a fresh RCL1 room buys income before RCL2: RCL2 within 600 ticks and ten sprints' worth of CP by 1000", () => {
     const sim = room(bot.file, 1, 300);
     assert.isTrue(
-      runUntil(sim, 360, () => sim.roomSummary(ROOM).rcl >= 2),
-      "still RCL1 after 360 ticks"
+      runUntil(sim, 600, () => sim.roomSummary(ROOM).rcl >= 2),
+      "still RCL1 after 600 ticks"
     );
+    runFor(sim, 1000 - sim.gameTime);
+    assert.isAtLeast(sim.roomSummary(ROOM).totalCp, 2000);
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 

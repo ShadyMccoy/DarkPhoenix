@@ -149,6 +149,24 @@ function findTellerPost(
   return undefined;
 }
 
+/** Open tiles touching both the spawn and a source. */
+function sharedTiles(
+  terrain: RoomTerrain,
+  spawn: RoomPosition,
+  source: { x: number; y: number },
+  taken: Set<number>
+): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = [];
+  for (let x = spawn.x - 1; x <= spawn.x + 1; x++) {
+    for (let y = spawn.y - 1; y <= spawn.y + 1; y++) {
+      if (Math.max(Math.abs(x - source.x), Math.abs(y - source.y)) !== 1) continue;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL || taken.has(x * 50 + y)) continue;
+      out.push({ x, y });
+    }
+  }
+  return out;
+}
+
 const spawnWalks = new Map<string, number | null>();
 
 /** Walking distance from a spawn to a source, or null when no walk reaches it. Cached: terrain never changes. */
@@ -601,6 +619,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
     spawnNode.walks = walks;
   }
 
+  if (primarySpawn) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const taken = new Set([...obstaclePositions, ...sources.map(s => s.pos.x * 50 + s.pos.y)]);
+    for (const n of sourceNodes) {
+      if (n.room === room.name) n.posts = sharedTiles(terrain, primarySpawn.pos, n, taken);
+    }
+  }
+
   // 7. Collect all creeps operating for this spawn (regardless of which room they currently stand in!).
   const creeps: Creep[] = [];
   for (const name of Object.keys(Game.creeps)) {
@@ -619,6 +645,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   const built: Partial<Record<StructureConstant, number>> = {};
   for (const s of allStructures) built[s.structureType] = (built[s.structureType] ?? 0) + 1;
+  const labPositions = myStructures
+    .filter(s => s.structureType === STRUCTURE_LAB)
+    .map(s => ({ x: s.pos.x, y: s.pos.y }));
+  const terminal = myStructures.find(s => s.structureType === STRUCTURE_TERMINAL);
+  const terminalPosition = terminal && { x: terminal.pos.x, y: terminal.pos.y };
   const hasStorage = myStructures.some(s => s.structureType === STRUCTURE_STORAGE);
   const containerPositions = new Set<number>();
   for (const c of containers) containerPositions.add(c.pos.x * 50 + c.pos.y);
@@ -670,6 +701,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     built,
     hasStorage,
     containerPositions,
+    labPositions,
+    terminalPosition,
     occupiedPositions,
     obstaclePositions,
     roadPositions,

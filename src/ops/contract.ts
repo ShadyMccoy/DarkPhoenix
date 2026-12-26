@@ -1,4 +1,4 @@
-import type { Sac } from "./sacs";
+import type { Sac, Tile } from "./sacs";
 import type { Flow, Good, Report } from "./flow";
 import type { NodeGraph, OpsBodyShape } from "./types";
 
@@ -19,6 +19,8 @@ export interface Hire {
   count: number;
   /** Spawn-to-post walk, paid out of the body's lifetime. */
   walk: number;
+  /** Tiles beside the spawn a body without MOVE may be born onto. */
+  posts?: Tile[];
 }
 
 declare const mustered: unique symbol;
@@ -66,7 +68,8 @@ interface Carry extends Fed {
 
 export interface Inputs {
   spawn: Hire & { at: string; forId: string };
-  mine: Crewed & { sourceNodeId: string; sourceRate: number };
+  /** With `handTo` the crew stands beside that node and puts what it mines straight into it. */
+  mine: Crewed & { sourceNodeId: string; sourceRate: number; handTo?: string };
   haul: Carry;
   roadHaul: Carry & { tiles: number; swampTiles?: number };
   link: { supply: Flow<"energy">; toNodeId: string; range: number };

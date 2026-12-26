@@ -8,6 +8,10 @@
  * its own is ordered into the tile its mover is leaving. A hauler outranks a
  * working creep and moves it even off its own move: workers swapping among
  * themselves otherwise win that tile every tick and never let it through.
+ *
+ * The engine gives a contested tile to the creep with the longest queue behind
+ * it, so a ring of loaded and empty haulers in a narrow pass can freeze for
+ * good. A loaded hauler that has stood still for STUCK_TICKS moves an empty one back.
  */
 
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
@@ -27,6 +31,9 @@ const DIRECTIONS: Record<number, [number, number]> = {
 
 let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
+
+let stuck = new Map<string, { x: number; y: number; ticks: number }>();
+const STUCK_TICKS = 10;
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
 const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:");
@@ -84,6 +91,15 @@ export function installTraffic(): void {
 
 /** Call before any creep acts. */
 export function beginTraffic(): void {
+  const still = new Map<string, { x: number; y: number; ticks: number }>();
+  for (const name of intents.keys()) {
+    const c = Game.creeps[name];
+    if (!c || c.fatigue > 0) continue;
+    const was = stuck.get(name);
+    const same = was !== undefined && was.x === c.pos.x && was.y === c.pos.y;
+    still.set(name, { x: c.pos.x, y: c.pos.y, ticks: same ? was!.ticks + 1 : 0 });
+  }
+  stuck = still;
   intents = new Map();
   working = new Map();
 }
@@ -104,7 +120,12 @@ export function resolveTraffic(): void {
     const [dx, dy] = DIRECTIONS[direction];
     const blocker = occupant.get(key(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
     if (!blocker) continue;
-    const pushes = hauler(mover) && !hauler(blocker) && !isMiner(blocker);
+    const passesEmpty =
+      Boolean(mover.memory.d) &&
+      !blocker.memory.d &&
+      blocker.store[RESOURCE_ENERGY] === 0 &&
+      (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
+    const pushes = hauler(mover) && (hauler(blocker) ? passesEmpty : !isMiner(blocker));
     if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;
     const back = (((direction + 3) % 8) + 1) as DirectionConstant;

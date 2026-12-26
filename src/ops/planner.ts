@@ -11,8 +11,8 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
-import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, LINK_CAPACITY, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
-import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, fillerCount, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
+import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, LINK_CAPACITY, PART_COST, SOURCE_RATE, SOURCE_SATURATION_WORK, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
+import { BodyShape, builderBodyFor, carryingMinerBody, postMinerBody, fillerBody, fillerCount, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
 import {
   opsBodyCost,
   scoreBuild,
@@ -53,6 +53,11 @@ const REPLACE_HORIZON = 100;
 const FILLER_MIN_EXTENSIONS = 5;
 /** Typical walk from the bank out to the extensions being filled. */
 const FILLER_TRIP = 6;
+/** Longest wait for a hauler while the room has no extensions. */
+const SAVE_TICKS = 30;
+const UPGRADE_RANGE = 3;
+/** From here one miner saturates a source and the bank must be stocked for the filler, so a hauler carries. */
+const HAND_FEED_BELOW = 550;
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -148,13 +153,15 @@ function upgradeStaff(creeps: Creep[], op: OpOf<"upgrade">, replaceLead: number)
 function designStaff(creeps: Creep[], op: Op, replaceLead: number): number {
   let whole = 0;
   let pooled = 0;
+  // Only a link needs the miner's CARRY, and only a saturating miner feeds one.
+  const minesWithoutCarry = op.kind === "mine" && op.body.work < SOURCE_SATURATION_WORK;
   for (const c of creeps) {
     if (c.memory.job !== op.id || !isAlive(c, replaceLead)) continue;
     const share = c.spawning
       ? 1
       : Math.min(
           op.body.work > 0 ? c.getActiveBodyparts(WORK) / op.body.work : 1,
-          op.body.carry > 0 ? c.getActiveBodyparts(CARRY) / op.body.carry : 1
+          op.body.carry > 0 && !minesWithoutCarry ? c.getActiveBodyparts(CARRY) / op.body.carry : 1
         );
     if (share >= 0.75) whole++;
     else pooled += share;
@@ -192,9 +199,13 @@ function isHaulLike(op: Op): op is HaulOp {
 }
 
 const fromNodeOf = (op: Op): string | undefined =>
-  isHaulLike(op) || op.kind === "link" ? op.inputs.supply.at : undefined;
+  isHaulLike(op) || op.kind === "link"
+    ? op.inputs.supply.at
+    : op.kind === "mine" && op.inputs.handTo
+    ? op.inputs.sourceNodeId
+    : undefined;
 const toNodeOf = (op: Op): string | undefined =>
-  isHaulLike(op) || op.kind === "link" ? op.inputs.toNodeId : undefined;
+  isHaulLike(op) || op.kind === "link" ? op.inputs.toNodeId : op.kind === "mine" ? op.inputs.handTo : undefined;
 
 function makeHaul(
   kind: "haul" | "roadHaul",
@@ -238,7 +249,7 @@ function replaceOp(ops: Op[], at: number, opId: string, [rehired, moved]: [OpOf<
   ops[at] = moved;
 }
 
-/** Energy each staffed haul or link is moving now. A relay link is fed by the
+/** Energy each staffed haul, link or hand-feeding miner is moving now. A relay link is fed by the
  * hauls that end at it; any other link by the miner standing on it. */
 function staffedInflow({ rooms, roomName, relayNodes }: NodeGraph, ops: Op[]): Map<string, number> {
   const { creeps } = rooms[roomName];
@@ -246,11 +257,12 @@ function staffedInflow({ rooms, roomName, relayNodes }: NodeGraph, ops: Op[]): M
   const out = new Map<string, number>();
   const intoNode = new Map<string, number>();
   for (const op of ops) {
-    if (!isHaulLike(op)) continue;
+    if (!isHaulLike(op) && !(op.kind === "mine" && op.inputs.handTo)) continue;
     const full = rateOf(op.score, "energy");
     const rate = Math.min(full, (countOpStaff(creeps, op.id, op.replaceLead) * full) / Math.max(1, op.target));
     out.set(op.id, rate);
-    intoNode.set(op.inputs.toNodeId, (intoNode.get(op.inputs.toNodeId) ?? 0) + rate);
+    const to = toNodeOf(op) ?? "";
+    intoNode.set(to, (intoNode.get(to) ?? 0) + rate);
   }
   for (const op of ops) {
     if (op.kind !== "link") continue;
@@ -260,6 +272,17 @@ function staffedInflow({ rooms, roomName, relayNodes }: NodeGraph, ops: Op[]): M
     out.set(op.id, relays.has(from) ? Math.min(full, intoNode.get(from) ?? 0) : mined ? full : 0);
   }
   return out;
+}
+
+/** What the spawn can put aside within SAVE_TICKS at the income it has now: at least one CARRY and its MOVE. */
+function openingHaulBudget(graph: NodeGraph, ops: Op[]): number {
+  const at = graph.spawnNode?.id;
+  let income = 1;
+  for (const [id, rate] of staffedInflow(graph, ops)) {
+    const op = ops.find(o => o.id === id);
+    if (op && toNodeOf(op) === at && fromNodeOf(op) !== at) income += rate;
+  }
+  return Math.max(PART_COST.carry + PART_COST.move, SAVE_TICKS * income);
 }
 
 /** Workmen who outlived their op keep working while nothing hauls for them: an
@@ -323,8 +346,12 @@ function hasLiveHaul(graph: NodeGraph, ops: Op[], onlySupplied = true): boolean 
       o.inputs.toNodeId === graph.spawnNode?.id &&
       creeps.some(c => !c.spawning && c.memory.job === `mine:${o.inputs.supply.at}` && c.getActiveBodyparts(CARRY) > 0)
   );
+  const handFed = graph.rooms[graph.roomName].creeps.some(
+    c => (c.memory.job ?? "").startsWith("mine:") && c.getActiveBodyparts(CARRY) > 0 && c.getActiveBodyparts(MOVE) === 0
+  );
   return (
     linkFed ||
+    handFed ||
     creeps.some(
       c =>
         c.getActiveBodyparts(MOVE) > 0 &&
@@ -519,45 +546,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     return pair;
   };
 
-  // At RCL1 (only 200 CP needed to reach RCL2 and unlock extensions), a fused
-  // direct source->controller workman sprint beats the 5-creep specialized chain
-  // by ~2x because spawn starts at 300e and regenerates +1 e/t for free while < 300e.
-  if (rcl === 1 && energyCapacityAvailable === 300) {
-    const pool = homeSourcePool(graph);
-    const bestSrc = [...pool].sort((a, b) => {
-      const da = edgeDist(graph, spawnNode.id, a.id) + edgeDist(graph, a.id, ctrlNode.id);
-      const db = edgeDist(graph, spawnNode.id, b.id) + edgeDist(graph, b.id, ctrlNode.id);
-      return da - db;
-    })[0];
-    const srcCtrlDist = Math.max(1, edgeDist(graph, bestSrc.id, ctrlNode.id));
-    const walkSteps = walkTo(graph, bestSrc.id);
-    const liveOrSpawning = creeps.filter(c => c.room.name === roomName).length;
-    // Direct 50e round-trip ticks (edgeDist uses targetRange=3 at controller):
-    // WWCM = 38 + 5*d vs WCM = 75 + 3*d; factoring in 2nd WCM spawning at t=101
-    // from regen vs t=201 favors WCM beyond ~15 steps from upgrade range.
-    const useWWCM = liveOrSpawning === 0 && srcCtrlDist <= 15 && energyAvailable >= 300;
-    const wBody: BodyShape = useWWCM ? { work: 2, carry: 1, move: 1 } : { work: 1, carry: 1, move: 1 };
-    const target = 2;
-    const [hands, sprint] = pushWork(
-      { sourceNodeId: bestSrc.id, body: wBody, count: target, walk: walkSteps, dist: srcCtrlDist, feedSpawn: false },
-      { priority: 1000, replaceLead: 0, heartbeat: liveOrSpawning === 0 }
-    );
-    return {
-      tick: graph.tick,
-      room: roomName,
-      ops,
-      chains: [`rcl1-sprint: ${target}xWork(${wBody.work}W${wBody.carry}C${wBody.move}M d=${srcCtrlDist}) -> ctrl`],
-      expectedCpEt: rateOf(sprint.score, "control"),
-      expectedMinedEt: rateOf(sprint.score, "energy"),
-      expectedSpawnLoad: hands.score.spawnPartsEt,
-      expectedCpuPerTick: sprint.score.cpuPerBody * target
-    };
-  }
-
   const hasLiveInflow = feedsSpawn(graph, prior?.ops ?? []);
   const mined = creeps.some(c => !c.spawning && (c.memory.job ?? "").startsWith("mine:") && c.getActiveBodyparts(WORK) > 0);
+  // No extensions yet: the spawn refills itself to all it can hold, so waiting always pays for the next body.
+  const opening = energyCapacityAvailable <= SPAWN_ENERGY_CAPACITY;
   const budget =
-    mined && hasLiveHaul(graph, prior?.ops ?? [])
+    opening || (mined && hasLiveHaul(graph, prior?.ops ?? []))
       ? energyCapacityAvailable
       : hasLiveInflow
       ? Math.min(energyCapacityAvailable, Math.max(energyAvailable, SPAWN_ENERGY_CAPACITY))
@@ -570,7 +564,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // Survival heartbeat: if nobody is alive to bring energy, emit one affordable
   // recovery work op right now so the spawn can never lock itself out.
-  if (!hasLiveInflow && !bankRestarts) {
+  if (!hasLiveInflow && !bankRestarts && !opening) {
     const recoveryBody = workmanBody(Math.max(energyAvailable, PART_COST.work + PART_COST.carry + PART_COST.move));
     if (recoveryBody) {
       // Pick closest source by real BFS walk cost.
@@ -587,16 +581,27 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   }
 
+  // While income is a trickle, saving up costs more than small bodies do: buy what a short wait pays for.
+  const haulBudget = opening ? Math.min(budget, openingHaulBudget(graph, prior?.ops ?? [])) : budget;
+
   // With a core link that can forward, every source link fires into it.
   const spawnHasStore = Boolean(
     spawnNode.stores?.some(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_CONTAINER)
   );
+  // Upgraders can stand beside the bank and still reach the controller: a pile dropped between them is one pile.
+  const bankAt = spawnNode.bank ?? spawnNode;
+  const bankInReach =
+    !ctrlNode.link &&
+    !ctrlNode.stores?.length &&
+    Math.max(Math.abs(bankAt.x - ctrlNode.x), Math.abs(bankAt.y - ctrlNode.y)) <= UPGRADE_RANGE + 1;
   const spawnCanFeedCtrlLink = Boolean(spawnNode.link && ctrlNode.link && spawnHasStore && budget >= 600);
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
   // zero "home" vs "remote" split and path-independent once reserving is affordable!
   const hubDist = (s: WorldNode): number =>
-    Math.min(edgeDist(graph, s.id, spawnNode.id), edgeDist(graph, s.id, ctrlNode.id));
+    opening
+      ? edgeDist(graph, s.id, spawnNode.id)
+      : Math.min(edgeDist(graph, s.id, spawnNode.id), edgeDist(graph, s.id, ctrlNode.id));
   const estSourceRate = (s: WorldNode): number => {
     const sc = s.controllerNodeId ? graph.nodes[s.controllerNodeId] : undefined;
     if (sc?.owned || budget >= 650) return SOURCE_RATE;
@@ -619,7 +624,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- Unified route-leg scorer: competes haul(A->B) vs roadHaul(A->B) vs link(A->B) directly! ---
   interface ScoredLeg {
-    kind: "haul" | "roadHaul" | "link";
+    kind: "haul" | "roadHaul" | "link" | "hand";
     fromId: string;
     toId: string;
     outputEt: number;
@@ -686,7 +691,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const sizeDist = bufferedSource ? effDist + 1 : effDist;
     const cands: ScoredLeg[] = [];
     const pushHaulCand = (kind: "haul" | "roadHaul", tiles: number, swampTiles = 0): void => {
-      const hBody = haulerBodyFor(flowEt, sizeDist, budget, kind === "roadHaul", false);
+      const hBody = haulerBodyFor(flowEt, sizeDist, kind === "haul" ? haulBudget : budget, kind === "roadHaul", false);
       if (!hBody) return;
       const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
       const hScore =
@@ -792,6 +797,48 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     return best;
   };
 
+  /** A source beside the spawn needs no hauler: its miners stand on the shared tiles and feed the spawn themselves.
+   * Miners without MOVE are born onto those tiles; once they are taken the next one walks and hands to a mate. */
+  const handFeeding = (src: typeof spawnNode, destNode: typeof spawnNode) => {
+    const posts = src.posts ?? [];
+    if (destNode.id !== spawnNode.id || posts.length === 0 || src.link || budget >= HAND_FEED_BELOW) return null;
+    const settled = graph.rooms[graph.roomName].creeps.filter(
+      c =>
+        c.memory.job === `mine:${src.id}` &&
+        c.getActiveBodyparts(MOVE) === 0 &&
+        (c.spawning || (c.ticksToLive ?? 0) > c.body.length * SPAWN_TICKS_PER_PART + 2)
+    ).length;
+    const still = settled < posts.length;
+    const mineBody = still ? postMinerBody(budget) : carryingMinerBody(budget);
+    if (!mineBody) return null;
+    const mSpawn = scoreSpawn(mineBody, still ? 0 : walkTo(graph, src.id));
+    const mScore = scoreMine(mineBody, mSpawn.arrivalTtl ?? 0, SOURCE_RATE);
+    if (!mScore.ok) return null;
+    const minersWanted = Math.min(src.spots, Math.ceil(SOURCE_RATE / mScore.outputEt));
+    const minedRate = Math.min(SOURCE_RATE, minersWanted * mScore.outputEt);
+    const totalBodyCost = minersWanted * mScore.consumes.energyEt;
+    const leg: ScoredLeg = {
+      kind: "hand",
+      fromId: src.id,
+      toId: destNode.id,
+      outputEt: minedRate,
+      eachOutputEt: mScore.outputEt,
+      bodyCostEt: 0,
+      spawnPartsEt: 0,
+      cpuPerTick: 0,
+      netEt: minedRate,
+      count: 0,
+      body: { work: 0, carry: 0, move: 0 },
+      flow: minedRate,
+      dist: 0,
+      walk: 0,
+      tiles: 0,
+      swampTiles: 0
+    };
+    const totalSpawn = minersWanted * mScore.consumes.spawnPartsEt;
+    return { mineBody, minersWanted, minedRate, mSpawn, mScore, leg, totalSpawn, totalBodyCost, netEt: minedRate - totalBodyCost };
+  };
+
   // Helper to evaluate a complete source chain targeting `destNode` (spawn or ctrl).
   const evalSourceChain = (
     src: WorldNode,
@@ -807,12 +854,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const spotHeld = creeps.some(c => !c.spawning && c.memory.job === `mine:${src.id}` && c.getActiveBodyparts(CARRY) === 0);
     const linkPossible = allowLink && Boolean(src.link && destNode.link && budget >= 600) && !spotHeld;
     const tryModes = linkPossible ? [true, false] : [false];
+    const atPost = handFeeding(src, destNode);
+    if (atPost) return atPost;
     let best: SourceChain | null = null;
 
     for (const withLinkMiner of tryModes) {
       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
       const mBody: BodyShape | null =
-        withLinkMiner || (src.link && budget >= 600) || (!hasContainer && budget >= 300 && budget < 550)
+        withLinkMiner || (src.link && budget >= 600) || (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550)
           ? carryingMinerBody(budget)
           : minerBody(budget);
       if (!mBody) continue;
@@ -820,7 +869,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
       if (!mScore.ok || mScore.outputEt <= 0) continue;
       const minersWanted =
-        withLinkMiner || rcl === 1 ? 1 : Math.min(src.spots, Math.ceil(sourceRate / mScore.outputEt));
+        withLinkMiner ? 1 : Math.min(src.spots, Math.ceil(sourceRate / mScore.outputEt));
       const minedRate = Math.min(sourceRate, minersWanted * mScore.outputEt);
       const mSpawnTotal = minersWanted * mScore.consumes.spawnPartsEt;
       if (mSpawnTotal >= maxSpawnLeft) continue;
@@ -919,9 +968,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
-    // At RCL1 (only 200 CP to unlock extensions), opening extra sources drains
-    // spawn energy needed for the 200 CP sprint to RCL2.
-    if (rcl === 1 && sIdx > 0) break;
     const src = orderedSources[sIdx];
     const dist = Math.max(1, edgeDist(graph, src.id, spawnNode.id));
     const walkSteps = walkTo(graph, src.id);
@@ -970,6 +1016,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const hasLinkToCtrl = Boolean(src.link && ctrlNode.link && !spawnNode.link && budget >= 600);
     const rcl8CtrlFull = rcl === 8 && (spawnCanFeedCtrlLink || directCtrlEt + sourceRate * 0.97 > rclUpgradeCap);
     const allowDirectCtrl =
+      !bankInReach &&
       !rcl8CtrlFull &&
       ((sIdx > 0 && spawnDeliveredEt > spawnReserveTarget) ||
         (hasLinkToCtrl &&
@@ -1043,6 +1090,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         );
       }
 
+      const handFed = chain.leg.kind === "hand";
       const [miners, mine] = makeCrewedOp(
         "mine",
         roomName,
@@ -1051,8 +1099,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           sourceNodeId: src.id,
           body: chain.mineBody,
           count: chain.minersWanted,
-          walk: walkSteps,
-          sourceRate
+          walk: handFed && chain.mineBody.move === 0 ? 0 : walkSteps,
+          sourceRate,
+          ...(handFed ? { handTo: spawnNode.id } : {}),
+          ...(handFed && chain.mineBody.move === 0 ? { posts: src.posts } : {})
         },
         { priority: 500 - sIdx * 10, replaceLead: (chain.mSpawn.deliveryTicks ?? 0) + (budget >= 550 ? 35 : 10) }
       );
@@ -1066,6 +1116,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           `${srcTag}(WIRE): 1xM(5W1C) -> link(r=${chain.leg.linkRange})->${dest.kind} => ${chain.leg.outputEt.toFixed(
             1
           )} e/t net ${(chain.leg.outputEt - chain.totalBodyCost).toFixed(1)}`
+        );
+      } else if (chain.leg.kind === "hand") {
+        chains.push(
+          `${srcTag}: ${chain.minersWanted}xM(${chain.mineBody.work}W) at the spawn => ${chain.leg.outputEt.toFixed(1)} e/t net ${chain.netEt.toFixed(1)}`
         );
       } else {
         const legKind = chain.leg.kind;
@@ -1228,6 +1282,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             body: tBody,
             count: 1,
             walk: spawnNode.post ? 0 : 1,
+            ...(spawnNode.post ? { posts: [spawnNode.post] } : {}),
             dist: 2
           },
           // The successor cannot leave the spawn until the post is free.
@@ -1274,7 +1329,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // worth more claims the surplus first; a new site is proposed after the
   // upgrade sink, priced against the hauls it adds. ---
   let spawnResidualEt = Math.max(0, spawnDeliveredEt + bankedEt - totalBodyEnergyEt);
-  const hasStaffedSource = ops.some(
+  const handFedNow = ops.some(
+    op => op.kind === "mine" && op.inputs.handTo && countOpStaff(graph.rooms[graph.roomName].creeps, op.id, 0) > 0
+  );
+  const hasStaffedSource = handFedNow || ops.some(
     op =>
       isHaulLike(op) &&
       op.priority >= 300 &&
@@ -1463,7 +1521,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     let bridgeHaulLeg: ScoredLeg | null = null;
     let bridgeTopUp: ScoredLeg | null = null;
     let bridgeNet = -Infinity;
-    if (spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
+    if (!bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
       const allowBridgeLink = spawnCanFeedCtrlLink;
       const upPartsPerCp = singleParked.consumes.spawnPartsEt / Math.max(singleParked.cpEt, 0.1);
       const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number): number => {
@@ -1626,7 +1684,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const perHauler = haulLeg.outputEt / haulLeg.count;
           const staffedHaulEt = Math.max(0, staffedSpawnDeliveredEt - wireSentEt);
           const maxChByStaffed = Math.ceil(Math.max(staffedHaulEt, perHauler) / Math.max(perHauler, 0.1));
-          const chTarget = rcl === 1 ? 1 : Math.max(1, Math.min(haulLeg.count, maxChByStaffed));
+          const chTarget = Math.max(1, Math.min(haulLeg.count, maxChByStaffed));
           const each = haulRate(haulLeg.body.carry, haulLeg.dist);
           const chOut = Math.min(haulResidualEt, chTarget * perHauler);
           const chSpawn = chTarget * (haulLeg.spawnPartsEt / haulLeg.count);
@@ -1675,7 +1733,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const fitBody = best?.body ?? uBody;
       const fit = best?.each ?? singleParked;
       const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, fit.cpEt) / fit.cpEt));
-      const upTarget = rcl === 1 ? 1 : Math.min(best?.count ?? 1, upMaxByStaffed, upSpots);
+      const upTarget = Math.min(best?.count ?? 1, upMaxByStaffed, upSpots);
       emitUpgrade(
         ctrlNode.id,
         combinedCtrlEt,
@@ -1691,7 +1749,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const { body: dBody, each } = direct;
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
       const maxByStaffed = Math.ceil(Math.max(staffedSpawnDeliveredEt, each.cpEt) / each.cpEt);
-      const wanted = rcl === 1 ? 1 : Math.max(1, Math.min(direct.count, maxByStaffed, upSpots));
+      const wanted = Math.max(1, Math.min(direct.count, maxByStaffed, upSpots));
       emitUpgrade(
         spawnNode.id,
         cappedRes,

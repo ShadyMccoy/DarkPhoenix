@@ -8,12 +8,15 @@
  * affordable right now) — and its unit suite is the exhaustive one.
  */
 import {
+  BODY_PART_LIMIT,
   CARRY_CAP,
   CORE_SERVICE_CARRY_PER_SENDER,
-  LINK_PAYLOAD_CARRY,
   CREEP_LIFE,
+  HARVEST_POWER,
+  LINK_PAYLOAD_CARRY,
   PART_COST,
-  SOURCE_SATURATION_WORK,
+  SOURCE_RATE,
+  SOURCE_REGEN_TICKS,
   SPAWN_TICKS_PER_PART,
   WorkmanShape,
   bodyCost,
@@ -46,16 +49,34 @@ export function workmanBody(budget: number): BodyShape | null {
  * Floor [1W,1M] at 150; WORK capped at saturation (5) because a sixth WORK
  * on a source mines nothing. Returns null below the floor.
  */
-export function minerBody(budget: number): BodyShape | null {
+export function minerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
   if (budget < PART_COST.work + PART_COST.move) return null;
-  const work = Math.min(SOURCE_SATURATION_WORK, Math.floor((budget - PART_COST.move) / PART_COST.work));
+  const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor((budget - PART_COST.move) / PART_COST.work));
   return { work, carry: 0, move: 1 };
 }
 
+/**
+ * Miner that works several sources in turn: WORK to dig `energy`, one refill of them all, in what
+ * walking the `lap` leaves of a refill period, and MOVE for a tile a tick. Null when that cannot be bought.
+ */
+export function roundMinerBody(budget: number, energy: number, lap: number, roaded: boolean): BodyShape | null {
+  const digging = SOURCE_REGEN_TICKS - lap;
+  if (digging <= 0) return null;
+  const work = Math.ceil(energy / (HARVEST_POWER * digging));
+  const body = { work, carry: 0, move: roaded ? Math.ceil(work / 2) : work };
+  return bodyCost(body) <= budget && partCount(body) <= BODY_PART_LIMIT ? body : null;
+}
+
 /** A miner that holds what it mines (no container under it, or a link beside it): one CARRY, the rest as minerBody. */
-export function carryingMinerBody(budget: number): BodyShape | null {
-  const rest = minerBody(budget - PART_COST.carry);
+export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
+  const rest = minerBody(budget - PART_COST.carry, sourceRate);
   return rest && { ...rest, carry: 1 };
+}
+
+/** A miner born on a tile touching both spawn and source: it never walks, so it buys no MOVE. */
+export function postMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
+  const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor((budget - PART_COST.carry) / PART_COST.work));
+  return work > 0 ? { work, carry: 1, move: 0 } : null;
 }
 
 /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */

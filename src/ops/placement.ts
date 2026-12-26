@@ -122,6 +122,8 @@ function planCore(
     Boolean(spawn.stores?.some(s => s.structureType === STRUCTURE_STORAGE && is(s, x, y)));
   const bankable = (x: number, y: number): boolean =>
     empty(x, y) || storageAt(x, y) || (free(x, y) && graph.containerPositions.has(x * 50 + y));
+  const terminalAt = (x: number, y: number): boolean =>
+    graph.terminalPosition?.x === x && graph.terminalPosition?.y === y;
   const linkable = (x: number, y: number): boolean => empty(x, y) || is(spawn.link, x, y);
   let best: Core | null = null;
   let bestScore = -Infinity;
@@ -136,7 +138,7 @@ function planCore(
       const far = { x: spawn.x + 2 * dx, y: spawn.y + 2 * dy };
       for (const [bank, link] of [sides, [sides[1], sides[0]]]) {
         if (!bankable(bank.x, bank.y) || !linkable(link.x, link.y)) continue;
-        const terminal = empty(far.x, far.y);
+        const terminal = empty(far.x, far.y) || terminalAt(far.x, far.y);
         const dCtrl = ctrl ? cheb(bank.x, bank.y, ctrl.x, ctrl.y) : 10;
         const swamp = terrain.get(bank.x, bank.y) === TERRAIN_MASK_SWAMP ? 1 : 0;
         const kept = (storageAt(bank.x, bank.y) ? 1000 : 0) + (is(spawn.link, link.x, link.y) ? 1000 : 0);
