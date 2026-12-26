@@ -31,7 +31,7 @@ import type { Hire, Inputs, Site, OpKind, OpOf } from "./contract";
 import { makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
-import { bestSite, findClosestExitTile, propose, siteId } from "./sites";
+import { bestSite, offeredSites, findClosestExitTile, holdsTile, propose, siteId, Survey, tilesLeft } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
 import { bankFlow } from "./stock";
@@ -44,6 +44,11 @@ const SINK_WORTH = { build: 2, upgrade: 1 };
 /** Builders on one site at once. */
 const MAX_BUILDERS = 3;
 const BUILD_SITE_WINDOW = 50;
+/** Ticks to pave a long route in, never slower than one tile alone. Raced at 50-1500:
+ * from 300 up a road holds back the sites behind it. */
+const ROAD_WINDOW = 150;
+/** A road crew this close to the pace wanted is enough of a crew. */
+const CREW_COVERS = 0.9;
 /** Below this many ticks to downgrade the upgrade sink goes first again: any
  * upgrade restores the timer, so a short spell tops it back up. */
 const DOWNGRADE_GUARD = 5000;
@@ -479,7 +484,10 @@ function standingSite(graph: NodeGraph, standing: ConstructionSite, prior?: OpPl
   const room = standing.pos.roomName;
   const at = { x: standing.pos.x, y: standing.pos.y, structureType: standing.structureType, room };
   const id = siteId(room, at);
-  for (const op of prior?.ops ?? []) if (op.kind === "build" && op.inputs.site.id === id) return op.inputs.site;
+  for (const op of prior?.ops ?? []) {
+    if (op.kind !== "build") continue;
+    if (op.inputs.site.id === id || holdsTile(op.inputs.site, room, at)) return op.inputs.site;
+  }
   return propose(graph.roomName, {
     ...at,
     forNodeId: mineableSources(graph).find(n => n.room === room)?.id ?? graph.spawnNode?.id ?? "",
@@ -487,6 +495,34 @@ function standingSite(graph: NodeGraph, standing: ConstructionSite, prior?: OpPl
     why: "standing site",
     cost: standing.progressTotal
   });
+}
+
+/** What to build now. A standing site is finished first, except that an open route
+ * is weighed again beside every other site. */
+function nextSite(survey: Survey, prior?: OpPlan): Site | null {
+  const { graph } = survey;
+  const other = graph.openSites.find(s => s.structureType !== STRUCTURE_ROAD);
+  if (other) return standingSite(graph, other, prior);
+  const sites = offeredSites(survey);
+  const stray = graph.openSites.find(s => !sites.some(site => holdsTile(site, s.pos.roomName, s.pos)));
+  return stray ? standingSite(graph, stray, prior) : bestSite(survey, sites);
+}
+
+/** Energy a site still takes, the pace to build it at, and how far that work lies from `from` on average. */
+function workLeft(graph: NodeGraph, site: Site, from: WorldNode): { energy: number; paceEt: number; dist: number } {
+  const at = { x: site.x, y: site.y };
+  const open = graph.openSites.find(
+    s =>
+      s.pos.roomName === site.room && s.pos.x === at.x && s.pos.y === at.y && s.structureType === site.structureType
+  );
+  const tiles = site.tiles
+    ? tilesLeft(graph, site.room, site.tiles)
+    : [{ ...at, cost: open ? Math.max(0, open.progressTotal - open.progress) : site.cost }];
+  const energy = tiles.reduce((sum, t) => sum + t.cost, 0);
+  const reach = tiles.reduce((sum, t) => sum + t.cost * cheb(t, from), 0);
+  const largest = tiles.reduce((most, t) => Math.max(most, t.cost), 1);
+  const paceEt = Math.max(largest / BUILD_SITE_WINDOW, energy / ROAD_WINDOW);
+  return { energy, paceEt, dist: Math.max(1, energy > 0 ? Math.round(reach / energy) : cheb(at, from)) };
 }
 
 /** Pure planner: NodeGraph in -> OpPlan out. */
@@ -1343,42 +1379,42 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const planBuild = (): void => {
     const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
     if (rcl >= 2 && hasStaffedSource && residualEnergyEt > 0.5) {
-      const standing = graph.openSites[0];
-      const site: Site | null = standing
-        ? standingSite(graph, standing, prior)
-        : bestSite({ graph, placement: computeRoomPlacement(graph), ops, budget });
+      const site = nextSite({ graph, placement: computeRoomPlacement(graph), ops, budget }, prior);
 
       if (site) {
         // A remote site is built from the source beside it, not hauled out to from home.
         const beside = site.room === roomName ? undefined : graph.nodes[site.forNodeId];
-        const distToSpawn = Math.max(1, cheb(site, spawnNode));
-        const distToCtrl = Math.max(1, cheb(site, ctrlNode));
+        const distToSpawn = workLeft(graph, site, spawnNode).dist;
+        const distToCtrl = workLeft(graph, site, ctrlNode).dist;
         const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);
         const buildFromNode = beside ?? (useCtrlSupply ? ctrlNode : spawnNode);
-        const siteDist = beside ? Math.max(1, cheb(site, beside)) : useCtrlSupply ? distToCtrl : distToSpawn;
+        const siteDist = beside ? workLeft(graph, site, beside).dist : useCtrlSupply ? distToCtrl : distToSpawn;
         const walk = beside ? beside.edges[spawnNode.id]?.dist ?? 50 : siteDist;
-        const remProg = standing ? Math.max(0, standing.progressTotal - standing.progress) : site.cost;
-        const buildEnergyEt = Math.min(residualEnergyEt, Math.max(1, remProg) / BUILD_SITE_WINDOW);
-        const bBody = builderBodyFor(budget, siteDist, buildEnergyEt, walk);
+        const { energy: remProg, paceEt } = workLeft(graph, site, buildFromNode);
+        const needEt = Math.min(residualEnergyEt, paceEt);
+        const bBody = builderBodyFor(budget, siteDist, needEt, walk);
         const bSpawn = bBody ? scoreSpawn(bBody, walk) : null;
-        const bScore = bBody && bSpawn ? scoreBuild(bBody, siteDist, bSpawn.arrivalTtl ?? 0, buildEnergyEt) : null;
+        const bScore = bBody && bSpawn ? scoreBuild(bBody, siteDist, bSpawn.arrivalTtl ?? 0, needEt) : null;
         if (bBody && bSpawn && bScore) {
+          const replaceLead = (bSpawn.deliveryTicks ?? 0) + 10;
+          const alive = creeps.filter(c => c.memory.job === `build:${site.id}` && isAlive(c, replaceLead));
+          const rateFor = (c: Creep, most: number): number =>
+            c.spawning ? bScore.outputEt : scoreBuild(creepBody(c), siteDist, bSpawn.arrivalTtl ?? 0, most).outputEt;
+          // A route shrinks as it is paved; the crew hired for the whole of it sees it through.
+          const hired = site.tiles ? alive.reduce((sum, c) => sum + rateFor(c, Infinity), 0) : 0;
+          const covered = hired > 0 && hired >= needEt * CREW_COVERS;
+          const buildEnergyEt = covered ? Math.min(residualEnergyEt, hired) : needEt;
           // A standing site is finished fast: builders enough to burn the whole
           // surplus, but never more than the work left gives each a full load.
           const capexSpawnLimit = Math.max(maxPhysSpawn(), spawnCount * SPAWN_RATE * 0.5);
-          const byRate = Math.ceil(buildEnergyEt / Math.max(bScore.outputEt, 0.1));
+          const byRate = Math.ceil((buildEnergyEt / Math.max(bScore.outputEt, 0.1)) * (site.tiles ? CREW_COVERS : 1));
           const bySite = Math.ceil(remProg / (bBody.carry * CARRY_CAP));
           const bySpawn = Math.floor(capexSpawnLimit / Math.max(bScore.consumes.spawnPartsEt, 0.001));
-          const bTarget = Math.max(1, Math.min(MAX_BUILDERS, byRate, bySite, bySpawn));
-          if (bScore.ok && bTarget * bScore.consumes.spawnPartsEt <= capexSpawnLimit) {
-            const replaceLead = (bSpawn.deliveryTicks ?? 0) + 10;
-            const crew = creeps.filter(c => c.memory.job === `build:${site.id}` && isAlive(c, replaceLead)).slice(0, bTarget);
+          const bTarget = covered ? alive.length : Math.max(1, Math.min(MAX_BUILDERS, byRate, bySite, bySpawn));
+          if (bScore.ok && (covered || bTarget * bScore.consumes.spawnPartsEt <= capexSpawnLimit)) {
+            const crew = alive.slice(0, bTarget);
             const crewEt = crew.reduce(
-              (sum, c) =>
-                sum +
-                (c.spawning
-                  ? bScore.outputEt
-                  : scoreBuild(creepBody(c), siteDist, bSpawn.arrivalTtl ?? 0, buildEnergyEt).outputEt),
+              (sum, c) => sum + rateFor(c, buildEnergyEt),
               (bTarget - crew.length) * bScore.outputEt
             );
             ops.push(
@@ -1389,7 +1425,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   spawnNodeId: spawnNode.id,
                   supply: flow("energy", buildFromNode.id, buildEnergyEt),
                   site,
-                  body: bBody,
+                  body: covered ? creepBody(alive[0]) : bBody,
                   count: bTarget,
                   walk,
                   dist: siteDist

@@ -1,4 +1,4 @@
-import type { Op, Site } from "./contract";
+import type { Op, RoadTile, Site } from "./contract";
 import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
 import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
 import { haulerBodyFor, upgraderBody } from "../sizing";
@@ -21,6 +21,9 @@ export interface Offer {
   room?: string;
   /** Overrides the usual price of the structure. */
   cost?: number;
+  /** What a road route still has to pave, in build order. `id` then names the route. */
+  tiles?: RoadTile[];
+  id?: string;
 }
 
 export interface Survey {
@@ -56,8 +59,10 @@ export const siteId = (room: string, s: { x: number; y: number; structureType: s
 
 /** The one way to make a Site. */
 export function propose(home: string, offer: Offer): Site {
-  const { room = home, structureType, x, y, forNodeId, gainEt, why, cost = COST[structureType] ?? 5000 } = offer;
-  return { id: siteId(room, offer), room, structureType, x, y, forNodeId, cost, gainEt, why } as unknown as Site;
+  const { room = home, structureType, x, y, forNodeId, gainEt, why, tiles } = offer;
+  const { id = siteId(room, offer), cost = COST[structureType] ?? 5000 } = offer;
+  const site = { id, room, structureType, x, y, forNodeId, cost, gainEt, why, ...(tiles ? { tiles } : {}) };
+  return site as unknown as Site;
 }
 
 export const paybackTicks = (site: { cost: number; gainEt: number }): number =>
@@ -307,11 +312,92 @@ function opHaulCost(ops: Op[], op: Op): number {
   return ops.find(o => o.id === `spawn:${op.id}`)?.score.energyEt ?? 0;
 }
 
-function addRoadOffer(byTile: Map<string, Offer>, home: string, offer: Offer): void {
-  const key = `${offer.room ?? home}:${offer.x},${offer.y}`;
-  const prev = byTile.get(key);
-  if (prev) prev.gainEt += offer.gainEt;
-  else byTile.set(key, offer);
+const ROAD_SAVES = 0.25;
+const SWAMP_SAVES = 6;
+
+interface Route {
+  id: string;
+  room: string;
+  forNodeId: string;
+  /** Every tile the route walks, from the end where its energy is. */
+  path: Tile[];
+  length: number;
+  crewEt: number;
+  /** Road hauler bodies already run here, so only missing tiles still pay. */
+  roaded: boolean;
+  swampOnly?: boolean;
+  why: string;
+}
+
+const pavedAt = (graph: NodeGraph, room: string, t: Tile): boolean =>
+  room === graph.roomName
+    ? graph.roadPositions.has(tile(t))
+    : Boolean(Game.rooms[room]?.lookForAt(LOOK_STRUCTURES, t.x, t.y).some(s => s.structureType === STRUCTURE_ROAD));
+
+const openRoadAt = (graph: NodeGraph, room: string, t: Tile): ConstructionSite | undefined =>
+  graph.openSites.find(
+    s => s.structureType === STRUCTURE_ROAD && s.pos.roomName === room && s.pos.x === t.x && s.pos.y === t.y
+  );
+
+/** The tiles of a road site still unpaved, at what each has left to build. */
+export function tilesLeft(graph: NodeGraph, room: string, tiles: RoadTile[]): RoadTile[] {
+  return tiles
+    .filter(t => !pavedAt(graph, room, t))
+    .map(t => {
+      const open = openRoadAt(graph, room, t);
+      return open ? { ...t, cost: open.progressTotal - open.progress } : t;
+    });
+}
+
+const perTileEt = (route: Route): number => (ROAD_SAVES * route.crewEt) / Math.max(1, route.length);
+
+/** One route, one project. Plain ground pays once the route is whole, since only then do
+ * road bodies run it, so plain tiles already down still count until that day. A tile
+ * other routes also walk is paid for once and worth its saving on each. */
+function routeOffer(graph: NodeGraph, route: Route, others: Route[], blocked: (t: Tile) => boolean): Offer | null {
+  const terrain = Game.map.getRoomTerrain(route.room);
+  const own = perTileEt(route);
+  const seen = new Set<number>();
+  const missing: RoadTile[] = [];
+  let gainEt = 0;
+  for (const { x, y } of route.path) {
+    const key = tile({ x, y });
+    const ground = terrain.get(x, y);
+    if (seen.has(key) || ground === TERRAIN_MASK_WALL) continue;
+    seen.add(key);
+    const swamp = ground === TERRAIN_MASK_SWAMP;
+    if (route.swampOnly && !swamp) continue;
+    if (pavedAt(graph, route.room, { x, y })) {
+      if (!swamp && !route.roaded) gainEt += own;
+      continue;
+    }
+    if (blocked({ x, y })) continue;
+    missing.push({ x, y, cost: swamp ? SWAMP_ROAD_COST : COST.road ?? 300 });
+    const shared = others.filter(o => o.room === route.room && o.path.some(t => tile(t) === key));
+    gainEt += shared.reduce((sum, o) => sum + perTileEt(o), own) * (swamp ? SWAMP_SAVES : 1);
+  }
+  if (missing.length === 0) return null;
+  const tiles = tilesLeft(graph, route.room, missing);
+  return {
+    structureType: STRUCTURE_ROAD,
+    x: tiles[0].x,
+    y: tiles[0].y,
+    room: route.room,
+    id: route.id,
+    forNodeId: route.forNodeId,
+    gainEt,
+    why: `${route.why}, ${tiles.length} tiles`,
+    cost: tiles.reduce((sum, t) => sum + t.cost, 0),
+    tiles
+  };
+}
+
+function routeOffers(graph: NodeGraph, routes: Route[], blocked: (t: Tile) => boolean): Offer[] {
+  return routes.reduce<Offer[]>((offers, route) => {
+    const others = routes.filter(o => o !== route);
+    const offer = routeOffer(graph, route, others, blocked);
+    return offer ? offers.concat(offer) : offers;
+  }, []);
 }
 
 /** The labs' ground, once the room is old enough to build on it. */
@@ -325,7 +411,6 @@ function labTiles(graph: NodeGraph, placement: RoomPlacement): { built: Tile[]; 
 /** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
 const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if (budget < 550) return [];
-  const terrain = Game.map.getRoomTerrain(graph.roomName);
   const kept = new Set([...placement.extensions, ...labTiles(graph, placement).built].map(tile));
   for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
     if (t) kept.add(tile(t));
@@ -333,84 +418,81 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if ((CONTROLLER_STRUCTURES.spawn[graph.rooms[graph.roomName].rcl] ?? 0) > 1) {
     for (const t of placement.spawns ?? []) kept.add(tile(t));
   }
-  const byTile = new Map<string, Offer>();
+  const routes = new Map<string, Route>();
   for (const op of ops) {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     const to = graph.nodes[op.inputs.toNodeId];
     if (!from || !to || from === to || from.room !== graph.roomName || to.room !== graph.roomName) continue;
-    const cost = opHaulCost(ops, op);
-    if (cost <= 0) continue;
+    const crewEt = opHaulCost(ops, op);
+    if (crewEt <= 0) continue;
+    const id = `${graph.roomName}:${from.id}->${to.id}:road`;
+    const known = routes.get(id);
+    if (known) {
+      known.crewEt += crewEt;
+      continue;
+    }
     const start = roadGoal(from);
     const goal = roadGoal(to);
     const path = corridorTiles(graph.roomName, start, goal, kept);
-    const length = Math.max(path.length, Math.abs(goal.x - start.x), Math.abs(goal.y - start.y));
-    const perTile = (0.25 * cost) / Math.max(1, length);
-    const seen = new Set<number>();
-    for (const step of path) {
-      const key = step.x * 50 + step.y;
-      if (seen.has(key) || graph.roadPositions.has(key) || graph.occupiedPositions.has(key) || kept.has(key)) continue;
-      seen.add(key);
-      const t = terrain.get(step.x, step.y);
-      if (t === TERRAIN_MASK_WALL) continue;
-      const swamp = t === TERRAIN_MASK_SWAMP;
-      addRoadOffer(byTile, graph.roomName, {
-        structureType: STRUCTURE_ROAD,
-        x: step.x,
-        y: step.y,
-        forNodeId: from.id,
-        gainEt: swamp ? perTile * 6 : perTile,
-        why: swamp ? "swamp on a haul route" : "haul route",
-        cost: swamp ? SWAMP_ROAD_COST : undefined
-      });
-    }
+    routes.set(id, {
+      id,
+      room: graph.roomName,
+      forNodeId: from.id,
+      path: to.kind === "spawn" ? [...path].reverse() : path,
+      length: Math.max(path.length, Math.abs(goal.x - start.x), Math.abs(goal.y - start.y)),
+      crewEt,
+      roaded: Boolean(from.edges?.[to.id]?.roaded),
+      why: "haul route"
+    });
   }
-  return Array.from(byTile.values());
+  const blocked = (t: Tile): boolean => graph.occupiedPositions.has(tile(t)) || kept.has(tile(t));
+  return routeOffers(graph, [...routes.values()], blocked);
 };
 
 /** Swamp on the way out of a remote room, where its haulers head for the exit home. */
 const remoteRoads: Strategy = ({ graph, ops, budget }) => {
   if (budget < 550) return [];
-  const byTile = new Map<string, Offer>();
+  const routes = new Map<string, Route>();
   for (const op of ops) {
     if (op.kind !== "haul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     if (!from || from.room === graph.roomName) continue;
-    const cost = opHaulCost(ops, op);
-    if (cost <= 0) continue;
+    const crewEt = opHaulCost(ops, op);
+    if (crewEt <= 0) continue;
+    const id = `${from.room}:${from.id}->${graph.roomName}:road`;
+    const known = routes.get(id);
+    if (known) {
+      known.crewEt += crewEt;
+      continue;
+    }
     const remote = Game.rooms[from.room];
     const dir = remote?.findExitTo(graph.roomName);
     if (!remote || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
     const exit = findClosestExitTile(remote, dir, from.x, from.y);
     if (!exit) continue;
+    const path: Tile[] = [];
     const length = Math.max(Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
-    const perTile = (0.25 * cost) / Math.max(1, length);
-    const terrain = Game.map.getRoomTerrain(from.room);
-    const seen = new Set<number>();
-    let cx = from.x;
-    let cy = from.y;
+    let { x, y } = from;
     for (let step = 1; step < length; step++) {
-      cx += Math.sign(exit.x - cx);
-      cy += Math.sign(exit.y - cy);
-      if (cx <= 0 || cx >= 49 || cy <= 0 || cy >= 49) break;
-      const key = cx * 50 + cy;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (terrain.get(cx, cy) !== TERRAIN_MASK_SWAMP) continue;
-      if (remote.lookForAt(LOOK_STRUCTURES, cx, cy).some(s => s.structureType === STRUCTURE_ROAD)) continue;
-      addRoadOffer(byTile, graph.roomName, {
-        structureType: STRUCTURE_ROAD,
-        x: cx,
-        y: cy,
-        room: from.room,
-        forNodeId: from.id,
-        gainEt: perTile * 6,
-        why: "swamp on a remote haul route",
-        cost: SWAMP_ROAD_COST
-      });
+      x += Math.sign(exit.x - x);
+      y += Math.sign(exit.y - y);
+      if (x <= 0 || x >= 49 || y <= 0 || y >= 49) break;
+      path.push({ x, y });
     }
+    routes.set(id, {
+      id,
+      room: from.room,
+      forNodeId: from.id,
+      path,
+      length,
+      crewEt,
+      roaded: false,
+      swampOnly: true,
+      why: "swamp on a remote haul route"
+    });
   }
-  return Array.from(byTile.values());
+  return routeOffers(graph, [...routes.values()], () => false);
 };
 
 function rcl8Hold(graph: NodeGraph, budget: number, excess: number): number {
@@ -515,26 +597,40 @@ function levelAllows(graph: NodeGraph, site: Site): boolean {
   return (graph.built[site.structureType] ?? 0) + open < limit;
 }
 
-/** The shortest payback wins; ties go to the earlier strategy. */
-export function bestSite(survey: Survey): Site | null {
-  let best: Site | null = null;
-  const roadsById = new Map<string, Site>();
-  const consider = (site: Site): void => {
-    if (!levelAllows(survey.graph, site)) return;
-    if (paybackTicks(site) < Infinity && (!best || paybackTicks(site) < paybackTicks(best))) best = site;
-  };
-  for (const strategy of STRATEGIES) {
-    for (const offer of strategy(survey)) {
-      const site = propose(survey.graph.roomName, offer);
-      if (site.structureType === STRUCTURE_ROAD) {
-        const prev = roadsById.get(site.id);
-        if (prev) prev.gainEt += site.gainEt;
-        else roadsById.set(site.id, site);
-        continue;
-      }
-      consider(site);
+export const holdsTile = (site: Site, room: string, t: Tile): boolean =>
+  site.room === room && Boolean(site.tiles?.some(own => own.x === t.x && own.y === t.y));
+
+/** Tiles of a route kept laid out ahead of its builders. */
+const LAID_AHEAD = 5;
+
+export function layRoad(graph: NodeGraph, site: Site, tiles: RoadTile[]): void {
+  const room = Game.rooms[site.room];
+  let laid = 0;
+  for (const t of room ? tilesLeft(graph, site.room, tiles) : []) {
+    if (laid >= LAID_AHEAD) return;
+    if (!openRoadAt(graph, site.room, t)) {
+      const rc = room.createConstructionSite(t.x, t.y, STRUCTURE_ROAD);
+      if (rc === ERR_FULL) return;
+      if (rc !== OK) continue;
     }
+    laid++;
   }
-  for (const site of roadsById.values()) consider(site);
-  return best;
+}
+
+export function offeredSites(survey: Survey): Site[] {
+  return STRATEGIES.reduce<Offer[]>((list, strategy) => list.concat(strategy(survey)), [])
+    .map(offer => propose(survey.graph.roomName, offer))
+    .filter(site => levelAllows(survey.graph, site) && paybackTicks(site) < Infinity);
+}
+
+/** The shortest payback wins; ties go to the earlier strategy. A route under way keeps
+ * its turn among roads, so none is left half paved for another. */
+export function bestSite(survey: Survey, all = offeredSites(survey)): Site | null {
+  const { graph } = survey;
+  const laid = (site: Site): boolean =>
+    graph.openSites.some(s => s.structureType === STRUCTURE_ROAD && holdsTile(site, s.pos.roomName, s.pos));
+  const anyLaid = all.some(laid);
+  return all
+    .filter(site => !anyLaid || site.structureType !== STRUCTURE_ROAD || laid(site))
+    .reduce<Site | null>((best, site) => (!best || paybackTicks(site) < paybackTicks(best) ? site : best), null);
 }

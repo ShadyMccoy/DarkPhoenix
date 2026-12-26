@@ -18,6 +18,7 @@ import { birthDirections, opsBodyCost, runCreepSpawning } from "./ops";
 import { assignCreeps, describeOpPlan, feedsSpawn, pickSpawn, planRoom, spawnShortfall } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
+import { tilesLeft } from "./sites";
 import { Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 
 const PLAN_INTERVAL = 25;
@@ -83,14 +84,16 @@ export const loop = (): void => {
       const cachedHasSite = cachedBuilds.length > 0;
       const worldHasSite = graph.openSites.length > 0;
       const cachedSiteDone = cachedBuilds.some(o => {
-        const { room: sr, x, y, structureType } = o.inputs.site;
+        const { room: sr, x, y, structureType, tiles } = o.inputs.site;
+        if (tiles) return tilesLeft(graph, sr, tiles).length === 0;
         return Game.rooms[sr]?.lookForAt(LOOK_STRUCTURES, x, y).some(st => st.structureType === structureType) ?? false;
       });
       const needsReplan =
         !cached ||
         Game.time - cached.tick >= PLAN_INTERVAL ||
         (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
-        (worldHasSite ? !cachedHasSite : cachedSiteDone);
+        cachedSiteDone ||
+        (worldHasSite && !cachedHasSite);
 
       const plan: OpPlan = needsReplan ? planRoom(graph, cached) : cached;
       if (needsReplan) {

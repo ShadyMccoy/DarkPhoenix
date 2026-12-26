@@ -3,7 +3,7 @@ import { assert } from "chai";
 import { Op } from "../../src/ops/contract";
 import { flow } from "../../src/ops/flow";
 import { makeCrewedOp } from "../../src/ops/kinds";
-import { STRATEGIES, Survey, bestSite, paybackTicks } from "../../src/ops/sites";
+import { Survey, bestSite, paybackTicks } from "../../src/ops/sites";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const C = require("@screeps/common/lib/constants");
 
@@ -113,43 +113,32 @@ function homeSurvey(ops: Op[], builtRoads: Set<number> = new Set(), extPaybackGa
 }
 
 describe("shared road tile pricing (W6-16)", () => {
-  it("paves every shared trunk tile between two home sources before either branch", () => {
+  it("paves the trunk two home sources share first, and charges the second route only for its branch", () => {
     const restore = setupGlobals({ W0N0: () => 0 });
     try {
       const c1 = 1.2;
       const c2 = 1.0;
       const ops = [...makeHaulOps("haul", "s1", "spawn", c1), ...makeHaulOps("haul", "s2", "spawn", c2)];
-      const builtRoads = new Set<number>();
-      const expectedTrunkGain = (0.25 * c1) / 15 + (0.25 * c2) / 15;
-      const picks: { x: number; y: number; gainEt: number }[] = [];
+      const first = bestSite(homeSurvey(ops))!;
+      const tiles = first.tiles!;
+      const trunk = tiles.filter(t => t.y === 25);
+      assert.equal(trunk.length, 10);
+      assert.deepEqual(tiles.slice(0, trunk.length), trunk, "a branch tile comes before the shared trunk");
+      assert.closeTo(first.gainEt, (0.25 * (c1 * tiles.length + c2 * trunk.length)) / 15, 1e-9);
 
-      for (let i = 0; i < 10; i++) {
-        const site = bestSite(homeSurvey(ops, builtRoads));
-        assert.isNotNull(site, `expected shared trunk site #${i + 1}`);
-        assert.equal(site!.structureType, C.STRUCTURE_ROAD);
-        picks.push({ x: site!.x, y: site!.y, gainEt: site!.gainEt });
-        builtRoads.add(site!.x * 50 + site!.y);
-      }
-
-      for (const p of picks) {
-        assert.equal(p.y, 25, `picked branch tile (${p.x},${p.y}) before shared trunk y=25`);
-        assert.isAtLeast(p.x, 15);
-        assert.isAtMost(p.x, 24);
-        assert.closeTo(p.gainEt, expectedTrunkGain, 1e-9);
-      }
-
-      const next = bestSite(homeSurvey(ops, builtRoads))!;
-      assert.notEqual(next.y, 25, "expected a branch tile once all shared trunk tiles are paved");
-      assert.closeTo(next.gainEt, (0.25 * c1) / 15, 1e-9);
+      const second = bestSite(homeSurvey(ops, new Set(tiles.map(t => t.x * 50 + t.y))))!;
+      assert.notEqual(second.id, first.id);
+      assert.isTrue(second.tiles!.every(t => t.y !== 25), "the shared trunk was charged twice");
+      assert.equal(second.cost, 300 * (tiles.length - trunk.length));
     } finally {
       restore();
     }
   });
 
-  it("lets a shared trunk tile beat a competing structure when neither route alone can", () => {
+  it("lets a route with a shared trunk beat a competing structure when neither route alone can", () => {
     const restore = setupGlobals({ W0N0: () => 0 });
     try {
-      const c = 1.2;
+      const c = 1.5;
       const singleGain = (0.25 * c) / 15;
       const mine = {
         kind: "mine",
@@ -166,12 +155,10 @@ describe("shared road tile pricing (W6-16)", () => {
       assert.equal(extSite1.structureType, C.STRUCTURE_EXTENSION, "single route s1 should lose to extension");
       assert.equal(extSite2.structureType, C.STRUCTURE_EXTENSION, "single route s2 should lose to extension");
       assert.isAbove(300 / singleGain, paybackTicks(extSite1));
-      assert.isBelow(300 / (2 * singleGain), paybackTicks(extSite1));
 
       const sharedSite = bestSite(homeSurvey(opsBoth, new Set(), true))!;
       assert.equal(sharedSite.structureType, C.STRUCTURE_ROAD, "shared trunk should beat extension");
-      assert.equal(sharedSite.y, 25);
-      assert.closeTo(sharedSite.gainEt, 2 * singleGain, 1e-9);
+      assert.closeTo(sharedSite.gainEt, (sharedSite.tiles!.length + 10) * singleGain, 1e-9);
     } finally {
       restore();
     }
@@ -227,11 +214,11 @@ describe("shared road tile pricing (W6-16)", () => {
       const site = bestSite(survey)!;
       assert.equal(site.room, "W1N0");
       assert.equal(site.structureType, C.STRUCTURE_ROAD);
-      assert.equal(site.cost, 1500);
-      assert.equal(site.y, 25, `picked remote branch (${site.x},${site.y}) instead of shared trunk y=25`);
-      assert.isAtLeast(site.x, 39);
-      assert.isAtMost(site.x, 48);
-      assert.closeTo(site.gainEt, ((0.25 * c1) / 15) * 6 + ((0.25 * c2) / 15) * 6, 1e-9);
+      const tiles = site.tiles!;
+      const trunk = tiles.filter(t => t.y === 25);
+      assert.isAbove(trunk.length, 0);
+      assert.equal(site.cost, 1500 * tiles.length);
+      assert.closeTo(site.gainEt, ((0.25 * (c1 * tiles.length + c2 * trunk.length)) / 15) * 6, 1e-9);
     } finally {
       restore();
     }
@@ -245,7 +232,7 @@ describe("shared road tile pricing (W6-16)", () => {
       const ops = [...makeHaulOps("haul", "s1", "spawn", c1), ...makeHaulOps("roadHaul", "s1", "spawn", c2)];
       const site = bestSite(homeSurvey(ops))!;
       assert.equal(site.structureType, C.STRUCTURE_ROAD);
-      assert.closeTo(site.gainEt, (0.25 * (c1 + c2)) / 15, 1e-9);
+      assert.closeTo(site.gainEt, (site.tiles!.length * 0.25 * (c1 + c2)) / 15, 1e-9);
     } finally {
       restore();
     }
@@ -260,40 +247,15 @@ describe("shared road tile pricing (W6-16)", () => {
       const ops = makeHaulOps("haul", "s1", "spawn", c);
       const site = bestSite(homeSurvey(ops))!;
       assert.equal(site.structureType, C.STRUCTURE_ROAD);
-      assert.deepEqual([site.x, site.y], [15, 25]);
-      assert.equal(site.cost, 1500);
-      assert.closeTo(site.gainEt, ((0.25 * c) / 15) * 6, 1e-9);
+      const plainTiles = site.tiles!.length - 1;
+      assert.equal(site.cost, 1500 + 300 * plainTiles);
+      assert.closeTo(site.gainEt, ((0.25 * c) / 15) * (6 + plainTiles), 1e-9);
 
       const built = new Set([15 * 50 + 25]);
       const plain = bestSite(homeSurvey(ops, built))!;
-      assert.equal(plain.cost, 300);
-      assert.closeTo(plain.gainEt, (0.25 * c) / 15, 1e-9);
+      assert.equal(plain.cost, 300 * plainTiles);
+      assert.closeTo(plain.gainEt, ((0.25 * c) / 15) * plainTiles, 1e-9);
     } finally {
-      restore();
-    }
-  });
-
-  it("aggregates road offers emitted by different strategies for the same room and tile", () => {
-    const restore = setupGlobals({ W0N0: () => 0 });
-    const extra = () => [
-      {
-        structureType: C.STRUCTURE_ROAD,
-        x: 20,
-        y: 25,
-        forNodeId: "ext-route",
-        gainEt: 0.05,
-        why: "second strategy route"
-      }
-    ];
-    STRATEGIES.push(extra);
-    try {
-      const c = 1.2;
-      const ops = makeHaulOps("haul", "s1", "spawn", c);
-      const site = bestSite(homeSurvey(ops))!;
-      assert.deepEqual([site.x, site.y], [20, 25]);
-      assert.closeTo(site.gainEt, (0.25 * c) / 15 + 0.05, 1e-9);
-    } finally {
-      STRATEGIES.pop();
       restore();
     }
   });
