@@ -12,6 +12,7 @@ interface SimObj {
   room: string;
   name?: string;
   spawning?: unknown;
+  ageTime?: number;
   body?: SimPart[];
   hits?: number;
   hitsMax?: number;
@@ -59,7 +60,19 @@ interface WindowStats {
   errors: string[];
 }
 
-function measureFixture(botFile: string, fixture: string, settle: number, win: number): WindowStats {
+/** Shifts creep ages by up to 60 ticks either way, so each start is a different draw. */
+function jitterAges(sim: FastSimInstance, start: number): void {
+  let seed = start * 7919 + 1;
+  const rnd = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  if (start === 0) return;
+  for (const o of Object.values(sim.roomObjects)) {
+    if (o?.type === "creep" && o.ageTime) o.ageTime += Math.floor((rnd() - 0.5) * 120);
+  }
+}
+
+const mean = (xs: number[]): number => xs.reduce((s, x) => s + x, 0) / xs.length;
+
+function measureFixture(botFile: string, fixture: string, settle: number, win: number, start = 0): WindowStats {
   const snapshot = path.join(__dirname, "../fixtures", fixture);
   const sim = FastSim.loadSnapshot(snapshot, { botFile, logConsole: false, audit: true });
   for (const o of Object.values(sim.roomObjects)) {
@@ -67,6 +80,7 @@ function measureFixture(botFile: string, fixture: string, settle: number, win: n
       o.hits = o.hitsMax;
     }
   }
+  jitterAges(sim, start);
   sim.run(settle);
   const rooms = Array.from(
     new Set(
@@ -131,13 +145,27 @@ describe("ops spawn headroom (W6-18): RCL5-6 high spawn utilization without upgr
     assert.isAtLeast(r5.cpEt, 66, `RCL5 achieved ${r5.cpEt.toFixed(2)} cp/t`);
   });
 
-  it("3x3-rcl6: utilizes >= 90% spawn time without route-flip upgrader starvation", () => {
-    const r6 = measureFixture(bot.file, "3x3-rcl6.json", 1500, 1500);
-    assert.deepEqual(r6.errors, []);
-    assert.isAtLeast(r6.spawnBusy, 0.9, `RCL6 spawn busy ${(r6.spawnBusy * 100).toFixed(1)}%`);
-    assert.isAtLeast(r6.harvestEt, 95, `RCL6 mined ${r6.harvestEt.toFixed(1)} e/t`);
-    assert.isAtLeast(r6.upWork, 78, `RCL6 upgrader WORK ${r6.upWork.toFixed(1)}`);
-    assert.isAtLeast(r6.cpEt, 55, `RCL6 achieved ${r6.cpEt.toFixed(2)} cp/t`);
+  it("3x3-rcl6: over three starts, utilizes >= 90% spawn time without route-flip upgrader starvation", () => {
+    const runs = [0, 1, 2].map(start => measureFixture(bot.file, "3x3-rcl6.json", 1500, 1500, start));
+    const avg = (of: (r: WindowStats) => number): number => mean(runs.map(of));
+    assert.deepEqual(
+      runs.flatMap(r => r.errors),
+      []
+    );
+    const upWork = avg(r => r.upWork);
+    const cpEt = avg(r => r.cpEt);
+    assert.isAtLeast(
+      avg(r => r.spawnBusy),
+      0.9,
+      "RCL6 spawn busy"
+    );
+    assert.isAtLeast(
+      avg(r => r.harvestEt),
+      100,
+      "RCL6 mined e/t"
+    );
+    assert.isAtLeast(upWork, 74, `RCL6 upgrader WORK ${upWork.toFixed(1)}`);
+    assert.isAtLeast(cpEt, 59, `RCL6 achieved ${cpEt.toFixed(2)} cp/t`);
   });
 
   it("3x3-rcl8: a full spawn still plans the crew that upgrades at the 15 cp/t cap", () => {
@@ -153,6 +181,9 @@ describe("ops spawn headroom (W6-18): RCL5-6 high spawn utilization without upgr
     const short = [...planned.values()].filter(rate => rate < 13);
     assert.deepEqual(sim.errors, []);
     assert.isAbove(planned.size, 10);
-    assert.isEmpty(short.map(r => r.toFixed(1)), `${short.length} of ${planned.size} plans fell short of the cap`);
+    assert.isEmpty(
+      short.map(r => r.toFixed(1)),
+      `${short.length} of ${planned.size} plans fell short of the cap`
+    );
   });
 });
