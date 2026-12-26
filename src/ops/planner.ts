@@ -2476,6 +2476,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       const needDeadMine =
         energyCapacityAvailable >= 550 &&
         !buildingSpawn &&
+        bankedEt === 0 &&
         staffedInEt < plan.expectedMinedEt - 1 &&
         incomplete.some(x => x.op.kind === "mine" && x.have === 0);
       // 3. Match upgraders to energy already arriving DIRECTLY at ctrlNode,
