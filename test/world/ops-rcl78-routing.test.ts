@@ -405,8 +405,7 @@ describe("ops RCL7-8 upstream routing, storage banking, and relay link caps", fu
     assert.lengthOf(lockWires, 1, "expected exactly one relay link op");
     const lockedDestKind = String(lockWires[0].inputs.toNodeId).split(":")[0];
     const relayChainDests = (lockPlan?.chains ?? [])
-      .filter((c: string) => c.startsWith("relay("))
-      .map((c: string) => /-> (spawn|controller) /.exec(c)?.[1])
+      .map((c: string) => /->relay\([^)]*\)->(spawn|controller) /.exec(c)?.[1])
       .filter(Boolean);
     assert.isAbove(relayChainDests.length, 0);
     for (const d of relayChainDests) {
