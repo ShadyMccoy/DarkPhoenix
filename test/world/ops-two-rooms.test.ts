@@ -1,8 +1,5 @@
 import { assert } from "chai";
-import { mkdtempSync, rmdirSync, unlinkSync } from "fs";
-import { tmpdir } from "os";
-import * as path from "path";
-import { buildSync } from "esbuild";
+import { opsBot } from "../sim/opsWorld";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
@@ -15,32 +12,15 @@ const terrain = Array.from({ length: 50 }, (_, y) =>
 
 describe("ops: one account owns two rooms (step 0 of WORLD_PLAN)", function () {
   this.timeout(120000);
-  let botFile: string;
-  let tempDir: string;
-
-  before(() => {
-    tempDir = mkdtempSync(path.join(tmpdir(), "ops-two-rooms-"));
-    botFile = path.join(tempDir, "bot.js");
-    buildSync({
-      entryPoints: ["src/ops/main.ts"],
-      bundle: true,
-      platform: "node",
-      format: "cjs",
-      outfile: botFile,
-    });
-  });
-
-  after(() => {
-    unlinkSync(botFile);
-    rmdirSync(tempDir);
-  });
+  const bot = opsBot("ops-two-rooms");
+  let twoRoomRun: { sim: any; lines: string[] };
 
   const home = "W1N1";
   const second = "W2N1";
 
   /** Run the two-room world; return the sim and the bot's console lines. */
   function runTwoRooms(): { sim: any; lines: string[] } {
-    const sim = new FastSim({ botFile, logConsole: true });
+    const sim = new FastSim({ botFile: bot.file, logConsole: true });
     sim.addRoom(home, terrain, [
       { type: "controller", x: 25, y: 10, owned: true, level: 1, progress: 0 },
       { type: "source", x: 10, y: 10 },
@@ -65,8 +45,12 @@ describe("ops: one account owns two rooms (step 0 of WORLD_PLAN)", function () {
     return { sim, lines };
   }
 
+  before(() => {
+    twoRoomRun = runTwoRooms();
+  });
+
   it("runs a spawn and a controller in each owned room", () => {
-    const { sim } = runTwoRooms();
+    const { sim } = twoRoomRun;
     const objects = Object.values(sim.roomObjects).filter(Boolean) as any[];
     for (const room of [home, second]) {
       const controller = objects.find(o => o.room === room && o.type === "controller");
@@ -78,7 +62,7 @@ describe("ops: one account owns two rooms (step 0 of WORLD_PLAN)", function () {
   });
 
   it("mines each source from one owned room only", () => {
-    const { lines } = runTwoRooms();
+    const { lines } = twoRoomRun;
     const minedBy = (room: string): Set<string> => {
       const ids = new Set<string>();
       for (const l of lines) {
@@ -103,7 +87,7 @@ describe("ops: one account owns two rooms (step 0 of WORLD_PLAN)", function () {
     const west = "W1N1";
     const remote = "W2N1";
     const east = "W3N1";
-    const sim = new FastSim({ botFile, logConsole: true });
+    const sim = new FastSim({ botFile: bot.file, logConsole: true });
     sim.addRoom(west, terrain, [
       { type: "controller", x: 25, y: 10, owned: true, level: 1, progress: 0 },
       { type: "source", x: 10, y: 10 },

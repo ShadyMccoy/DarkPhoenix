@@ -8,6 +8,7 @@
 "use strict";
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { FastSim } = require("../test/sim/fastSim");
 
@@ -18,9 +19,8 @@ const arg = (flag, dflt) => {
 const AT = Number(arg("--at", 8050));
 const PAD = Number(arg("--pad", 20));
 const BOT = path.resolve(arg("--bot", path.resolve(__dirname, "../dist/ops-main.js")));
-const SCRATCH = path.join(process.env.TEMP || "/tmp",
-  "claude/d--repo-DarkPhoenix/1f036c89-b6d6-4c55-b5fd-5316a2216c0e/scratchpad");
-const SNAP = path.join(SCRATCH, "3x3-t7500.json");
+const DEFAULT_DIR = path.resolve(arg("--dir", path.join(os.tmpdir(), "darkphoenix-drill")));
+const SNAP = path.resolve(arg("--snap", path.join(DEFAULT_DIR, "3x3-t7500.json")));
 const HOME = "W1N1";
 
 if (!fs.existsSync(SNAP)) throw new Error(`no snapshot at ${SNAP} — run drill-3x3.js first`);
@@ -31,8 +31,14 @@ const spawnOf = () => homeObjs().find(o => o.type === "spawn");
 const store = () => {
   let e = 0, cap = 0;
   for (const o of homeObjs()) {
-    if (o.type === "spawn") { e += o.energy || 0; cap += 300; }
-    if (o.type === "extension") { e += o.energy || 0; cap += o.energyCapacity || 50; }
+    if (o.type === "spawn") {
+      e += (o.store && o.store.energy) || o.energy || 0;
+      cap += (o.storeCapacityResource && o.storeCapacityResource.energy) || 300;
+    }
+    if (o.type === "extension") {
+      e += (o.store && o.store.energy) || o.energy || 0;
+      cap += (o.storeCapacityResource && o.storeCapacityResource.energy) || o.energyCapacity || 50;
+    }
   }
   return { e, cap };
 };

@@ -5,18 +5,28 @@
 "use strict";
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { FastSim } = require("../test/sim/fastSim");
 
-const SCRATCH = path.join(process.env.TEMP || "/tmp",
-  "claude/d--repo-DarkPhoenix/1f036c89-b6d6-4c55-b5fd-5316a2216c0e/scratchpad");
-const rows = JSON.parse(fs.readFileSync(path.join(SCRATCH, "drill-7500-11500.json"), "utf8"));
-const byTick = new Map(rows.map(r => [r.tick, r]));
-const BOT = path.resolve(__dirname, "../dist/ops-main.js");
-const TO = Number(process.argv[2] || 9200);
+const arg = (flag, dflt) => {
+  const i = process.argv.indexOf(flag);
+  return i === -1 ? dflt : process.argv[i + 1];
+};
+const positionalTo = process.argv.slice(2).find((a, idx, arr) => !a.startsWith("--") && (idx === 0 || !arr[idx - 1].startsWith("--")));
+const SCRATCH = path.resolve(arg("--dir", path.join(os.tmpdir(), "darkphoenix-drill")));
+const DRILL = path.resolve(arg("--drill", path.join(SCRATCH, "drill-7500-11500.json")));
+const SNAP = path.resolve(arg("--snap", path.join(SCRATCH, "3x3-t7500.json")));
+const BOT = path.resolve(arg("--bot", path.resolve(__dirname, "../dist/ops-main.js")));
+const TO = Number(arg("--to", positionalTo || 9200));
 
-const sim = FastSim.loadSnapshot(path.join(SCRATCH, "3x3-t7500.json"),
-  { botFile: BOT, logConsole: false, audit: true });
+if (!fs.existsSync(DRILL)) throw new Error(`no drill output at ${DRILL} — run drill-3x3.js first`);
+if (!fs.existsSync(SNAP)) throw new Error(`no snapshot at ${SNAP} — run drill-3x3.js first`);
+
+const rows = JSON.parse(fs.readFileSync(DRILL, "utf8"));
+const byTick = new Map(rows.map(r => [r.tick, r]));
+
+const sim = FastSim.loadSnapshot(SNAP, { botFile: BOT, logConsole: false, audit: true });
 
 const creeps = () => Object.values(sim.roomObjects).filter(o => o && o.type === "creep").length;
 console.log(`start t=${sim.gameTime} creeps=${creeps()}`);

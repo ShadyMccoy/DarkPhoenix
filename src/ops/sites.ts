@@ -87,7 +87,8 @@ const extensions: Strategy = ({ graph, placement, ops }) => {
     (sum, op) => (op.kind === "mine" || op.kind === "work" ? sum + rateOf(op.score, "energy") : sum),
     0
   );
-  const gainEt = (income * EXTENSION_ENERGY_CAPACITY[0]) / Math.max(300, graph.rooms[graph.roomName].energyCapacityAvailable);
+  const gainEt =
+    (income * EXTENSION_ENERGY_CAPACITY[0]) / Math.max(300, graph.rooms[graph.roomName].energyCapacityAvailable);
   return [{ ...spot, gainEt, why: "bigger bodies" }];
 };
 

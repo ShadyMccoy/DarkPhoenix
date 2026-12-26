@@ -40,9 +40,13 @@ sim.run(FROM);
 
 const homeObjs = () => Object.values(sim.roomObjects).filter(o => o && o.room === HOME);
 const avail = () => homeObjs().reduce((s, o) =>
-  s + (o.type === "spawn" || o.type === "extension" ? o.energy || 0 : 0), 0);
+  s + (o.type === "spawn" || o.type === "extension" ? (o.store && o.store.energy) || o.energy || 0 : 0), 0);
 const capacity = () => homeObjs().reduce((s, o) =>
-  s + (o.type === "spawn" ? 300 : o.type === "extension" ? o.energyCapacity || 50 : 0), 0);
+  s + (o.type === "spawn"
+    ? (o.storeCapacityResource && o.storeCapacityResource.energy) || 300
+    : o.type === "extension"
+      ? (o.storeCapacityResource && o.storeCapacityResource.energy) || o.energyCapacity || 50
+      : 0), 0);
 
 let stallTicks = 0, predicateTicks = 0, bothTicks = 0;
 const liveFor = id => Object.values(sim.roomObjects).filter(o => {
