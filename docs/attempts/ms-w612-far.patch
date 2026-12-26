@@ -1,0 +1,396 @@
+diff --git a/src/ops/ops.ts b/src/ops/ops.ts
+index b931ad8..494cd78 100644
+--- a/src/ops/ops.ts
++++ b/src/ops/ops.ts
+@@ -527,9 +527,26 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): Report<"en
+       // If this miner has CARRY (no link): transfer to adjacent container (0% decay!)
+       // or chunk-drop at full capacity before harvesting (Screeps runs drop/transfer
+       // BEFORE harvest with no conflict -> 100% uptime, far fewer decaying trickle piles!).
+-      if (creep.getActiveBodyparts(CARRY) > 0) {
++      const carryParts = creep.getActiveBodyparts(CARRY);
++      if (carryParts > 0) {
+         const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+-        if (free <= workParts * HARVEST_POWER) {
++        const stored = creep.store[RESOURCE_ENERGY];
++        let handedOff = false;
++        if (!park && carryParts > 1 && stored > 0) {
++          const hauler = creep.room.find(FIND_MY_CREEPS).find(c => {
++            if (c.name === creep.name || !near(creep, c)) return false;
++            const job = c.memory.job ?? "";
++            return (
++              (job.startsWith(`haul:${sourceNode.id}->`) || job.startsWith(`roadHaul:${sourceNode.id}->`)) &&
++              c.store.getFreeCapacity(RESOURCE_ENERGY) > 0
++            );
++          });
++          if (hauler) {
++            creep.transfer(hauler, RESOURCE_ENERGY);
++            handedOff = true;
++          }
++        }
++        if (!handedOff && free <= workParts * HARVEST_POWER) {
+           if (park && park.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && near(creep, park)) {
+             creep.transfer(park, RESOURCE_ENERGY);
+           } else {
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index 006b768..8c9ff7f 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -12,7 +12,7 @@
+  *   - One headcount: live creeps outside their replaceLead + spawning creeps
+  */
+ import { BUILD_POWER, CARRY_CAP, HARVEST_POWER, LINK_CAPACITY, PART_COST, SOURCE_RATE, SPAWN_RATE, SPAWN_TICKS_PER_PART, haulRate, walkPace, UPGRADE_POWER } from "../primitives";
+-import { BodyShape, builderBodyFor, carryingMinerBody, fillerBody, fillerCount, repairerBody, haulerBodyFor, minerBody, upgraderBody, workmanBody } from "../sizing";
++import { BodyShape, REMOTE_CARRY_MINER_PARTS, builderBodyFor, carryPartsFor, carryingMinerBody, fillerBody, fillerCount, repairerBody, haulerBodyFor, minerBody, minerBodyFor, upgraderBody, workmanBody } from "../sizing";
+ import {
+   opsBodyCost,
+   scoreBuild,
+@@ -658,7 +658,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     flowEt: number,
+     maxSpawnLeft: number,
+     allowLink: boolean,
+-    fromSpawnSteps: number
++    fromSpawnSteps: number,
++    maxHaulerCarry?: number
+   ): ScoredLeg[] => {
+     if (flowEt <= 0.1) return [];
+     const edge = fromNode.edges[toNode.id];
+@@ -686,7 +687,17 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     const sizeDist = bufferedSource ? effDist + 1 : effDist;
+     const cands: ScoredLeg[] = [];
+     const pushHaulCand = (kind: "haul" | "roadHaul", tiles: number, swampTiles = 0): void => {
+-      const hBody = haulerBodyFor(flowEt, sizeDist, budget, kind === "roadHaul", false);
++      const splitCount = maxHaulerCarry
++        ? Math.max(1, Math.ceil(carryPartsFor(flowEt, sizeDist) / maxHaulerCarry))
++        : 1;
++      const hBody = haulerBodyFor(
++        flowEt / splitCount,
++        sizeDist,
++        budget,
++        kind === "roadHaul",
++        false,
++        maxHaulerCarry
++      );
+       if (!hBody) return;
+       const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
+       const hScore =
+@@ -769,10 +780,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     flowEt: number,
+     maxSpawnLeft: number,
+     allowLink: boolean,
+-    fromSpawnSteps: number
++    fromSpawnSteps: number,
++    maxHaulerCarry?: number
+   ): ScoredLeg | null => {
+     let best: ScoredLeg | null = null;
+-    for (const cand of scoreEnergyLegs(fromNode, toNode, flowEt, maxSpawnLeft, allowLink, fromSpawnSteps)) {
++    for (const cand of scoreEnergyLegs(
++      fromNode,
++      toNode,
++      flowEt,
++      maxSpawnLeft,
++      allowLink,
++      fromSpawnSteps,
++      maxHaulerCarry
++    )) {
+       if (!best) {
+         best = cand;
+       } else if (cand.kind === "link") {
+@@ -807,14 +827,25 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     const spotHeld = creeps.some(c => !c.spawning && c.memory.job === `mine:${src.id}` && c.getActiveBodyparts(CARRY) === 0);
+     const linkPossible = allowLink && Boolean(src.link && destNode.link && budget >= 600) && !spotHeld;
+     const tryModes = linkPossible ? [true, false] : [false];
++    const srcDist = edgeDist(graph, src.id, destNode.id);
++    const remoteCarryBudget = PART_COST.work * 5 + PART_COST.move + REMOTE_CARRY_MINER_PARTS * PART_COST.carry;
+     let best: SourceChain | null = null;
+ 
+     for (const withLinkMiner of tryModes) {
+-      const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
+-      const mBody: BodyShape | null =
+-        withLinkMiner || (src.link && budget >= 600) || (!hasContainer && budget >= 300 && budget < 550)
+-          ? carryingMinerBody(budget)
+-          : minerBody(budget);
++      const hasContainer = Boolean(src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER));
++      const remoteCarryMiner =
++        !withLinkMiner &&
++        src.room !== roomName &&
++        !hasContainer &&
++        !src.link &&
++        spawnCount >= 2 &&
++        budget >= remoteCarryBudget &&
++        srcDist >= 25;
++      const mBody: BodyShape | null = remoteCarryMiner
++        ? minerBodyFor(budget, REMOTE_CARRY_MINER_PARTS)
++        : withLinkMiner || (src.link && budget >= 600) || (!hasContainer && budget >= 300 && budget < 550)
++        ? carryingMinerBody(budget)
++        : minerBody(budget);
+       if (!mBody) continue;
+       const mSpawn = scoreSpawn(mBody, walkSteps);
+       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
+@@ -825,7 +856,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+       const mSpawnTotal = minersWanted * mScore.consumes.spawnPartsEt;
+       if (mSpawnTotal >= maxSpawnLeft) continue;
+ 
+-      const leg = scoreEnergyLeg(src, destNode, minedRate, maxSpawnLeft - mSpawnTotal, withLinkMiner, walkSteps);
++      const leg = scoreEnergyLeg(
++        src,
++        destNode,
++        minedRate,
++        maxSpawnLeft - mSpawnTotal,
++        withLinkMiner,
++        walkSteps,
++        remoteCarryMiner ? REMOTE_CARRY_MINER_PARTS : undefined
++      );
+       if (!leg) continue;
+       // Only keep the 5W1C miner mode when the leg actually chose the link.
+       if (withLinkMiner && leg.kind !== "link") continue;
+diff --git a/src/sizing.ts b/src/sizing.ts
+index d6c2a65..39f4a7c 100644
+--- a/src/sizing.ts
++++ b/src/sizing.ts
+@@ -58,6 +58,13 @@ export function carryingMinerBody(budget: number): BodyShape | null {
+   return rest && { ...rest, carry: 1 };
+ }
+ 
++export const REMOTE_CARRY_MINER_PARTS = 6;
++
++export function minerBodyFor(budget: number, carryParts = 0): BodyShape | null {
++  const rest = minerBody(budget - carryParts * PART_COST.carry);
++  return rest && { ...rest, carry: carryParts };
++}
++
+ /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */
+ export function repairerBody(budget: number): BodyShape | null {
+   if (budget >= 500) return { work: 2, carry: 2, move: 4 };
+@@ -95,23 +102,25 @@ export function haulerBodyFor(
+   dist: number,
+   budget: number,
+   roaded = false,
+-  linkFed = false
++  linkFed = false,
++  maxCarry?: number
+ ): BodyShape | null {
+   if (flow <= 0) return null;
+   const need = Math.max(carryPartsFor(flow, dist), 1);
++  const carryCap = maxCarry ?? (linkFed ? LINK_PAYLOAD_CARRY : roaded ? 32 : 25);
+   if (roaded) {
+     const roadUnitCost = 2 * PART_COST.carry + PART_COST.move;
+     if (budget < roadUnitCost) return null;
+     const roadUnits = Math.min(
+       Math.ceil(need / 2),
+       Math.floor(budget / roadUnitCost),
+-      linkFed ? LINK_PAYLOAD_CARRY / 2 : 16
++      Math.max(1, Math.floor(carryCap / 2))
+     );
+     return { work: 0, carry: 2 * roadUnits, move: roadUnits };
+   }
+   const unitCost = PART_COST.carry + PART_COST.move;
+   if (budget < unitCost) return null;
+-  const units = Math.min(need, Math.floor(budget / unitCost), linkFed ? LINK_PAYLOAD_CARRY : 25);
++  const units = Math.min(need, Math.floor(budget / unitCost), carryCap);
+   return { work: 0, carry: units, move: units };
+ }
+ 
+diff --git a/test/unit/sizing.test.ts b/test/unit/sizing.test.ts
+index 5dd1c6d..fa1658e 100644
+--- a/test/unit/sizing.test.ts
++++ b/test/unit/sizing.test.ts
+@@ -10,7 +10,9 @@ import {
+   haulerBody,
+   haulerBodyFor,
+   hubServiceBody,
++  REMOTE_CARRY_MINER_PARTS,
+   minerBody,
++  minerBodyFor,
+   portTenderBody,
+   repairerBody,
+   tenderBody,
+@@ -49,6 +51,23 @@ describe("sizing", () => {
+     assert.deepEqual(carryingMinerBody(9999), { work: 5, carry: 1, move: 1 });
+   });
+ 
++  it("sizes miners with arbitrary CARRY via minerBodyFor and splits haulers via maxCarry", () => {
++    assert.deepEqual(minerBodyFor(550), { work: 5, carry: 0, move: 1 });
++    assert.isNull(minerBodyFor(449, REMOTE_CARRY_MINER_PARTS));
++    assert.deepEqual(minerBodyFor(850, REMOTE_CARRY_MINER_PARTS), { work: 5, carry: 6, move: 1 });
++    assert.deepEqual(minerBodyFor(5600, REMOTE_CARRY_MINER_PARTS), { work: 5, carry: 6, move: 1 });
++    assert.deepEqual(haulerBodyFor(10, 26, 5600, false, false, REMOTE_CARRY_MINER_PARTS), {
++      work: 0,
++      carry: 6,
++      move: 6
++    });
++    assert.deepEqual(haulerBodyFor(10, 41, 5600, true, false, REMOTE_CARRY_MINER_PARTS), {
++      work: 0,
++      carry: 6,
++      move: 3
++    });
++  });
++
+   it("sizes haulers: paired C+M, floor at 100, 25-pair part cap", () => {
+     assert.isNull(haulerBody(99));
+     assert.deepEqual(haulerBody(100), { work: 0, carry: 1, move: 1 });
+diff --git a/test/world/ops-remote-carry-miner.test.ts b/test/world/ops-remote-carry-miner.test.ts
+new file mode 100644
+index 0000000..ae0606d
+--- /dev/null
++++ b/test/world/ops-remote-carry-miner.test.ts
+@@ -0,0 +1,160 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import { objects, opsBot, runFor, runUntil } from "../sim/opsWorld";
++
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++const HOME = "W1N0";
++const REMOTE = "W0N0";
++const FILLER = [...Array(8).fill("carry"), ...Array(8).fill("move")];
++
++function terrainWithEastExit(): string[] {
++  return Array.from({ length: 50 }, (_, y) =>
++    Array.from({ length: 50 }, (_, x) => {
++      if (y === 0 || y === 49 || x === 0) return "#";
++      if (x === 49) return y >= 20 && y <= 30 ? "." : "#";
++      return ".";
++    }).join("")
++  );
++}
++
++function terrainWithWestExit(): string[] {
++  return Array.from({ length: 50 }, (_, y) =>
++    Array.from({ length: 50 }, (_, x) => {
++      if (y === 0 || y === 49 || x === 49) return "#";
++      if (x === 0) return y >= 20 && y <= 30 ? "." : "#";
++      return ".";
++    }).join("")
++  );
++}
++
++function extGrid(count: number, level: number, energy: number) {
++  const out: object[] = [];
++  for (let i = 0; i < count; i++) {
++    out.push({ type: "extension", x: 5 + (i % 10), y: 2 + Math.floor(i / 10), level, energy });
++  }
++  return out;
++}
++
++function remoteCarryWorld(
++  botFile: string,
++  opts: { spawns: 1 | 2; spawnX: number; remoteSrcX: number; container?: boolean }
++) {
++  const sim = new FastSim({ botFile, logConsole: false });
++  const spawns = [{ type: "spawn", name: "Spawn1", x: opts.spawnX, y: 25, energy: 300 }];
++  if (opts.spawns === 2) {
++    spawns.push({ type: "spawn", name: "Spawn2", x: opts.spawnX - 2, y: 25, energy: 300 });
++  }
++  sim.addRoom(HOME, terrainWithEastExit(), [
++    { type: "controller", x: opts.spawnX, y: 10, owned: true, level: 7, progress: 0 },
++    { type: "storage", x: opts.spawnX - 1, y: 23, energy: 50000 },
++    ...spawns,
++    ...extGrid(50, 7, 100),
++    { type: "creep", name: "f1", body: FILLER, x: opts.spawnX - 1, y: 24, ttl: 1500 }
++  ]);
++  const remoteObjs: object[] = [
++    { type: "controller", x: 25, y: 10, owned: false, level: 0 },
++    { type: "source", _id: "rs1", x: opts.remoteSrcX, y: 25 },
++    { type: "creep", name: "res1", body: ["claim", "claim", "move", "move"], x: 25, y: 11, ttl: 600 }
++  ];
++  if (opts.container) {
++    remoteObjs.push({ type: "container", x: opts.remoteSrcX - 1, y: 25, energy: 0 });
++  }
++  sim.addRoom(REMOTE, terrainWithWestExit(), remoteObjs);
++  sim.memoryData.creeps = {
++    f1: { job: `fill:spawn:${HOME}`, opRoom: HOME, arrived: true },
++    res1: { job: `reserve:ctrl:${REMOTE}`, opRoom: HOME, arrived: true }
++  };
++  return sim;
++}
++
++function countPart(body: any[], type: string): number {
++  return body.filter(p => (typeof p === "string" ? p : p.type) === type).length;
++}
++
++function remoteMiner(sim: any): any | undefined {
++  const mem = sim.memoryData.creeps ?? {};
++  return objects(sim).find(o => o.type === "creep" && mem[o.name]?.job === "mine:src:rs1");
++}
++
++function remoteHaulers(sim: any): any[] {
++  const mem = sim.memoryData.creeps ?? {};
++  return objects(sim).filter(
++    o => o.type === "creep" && /^(haul|roadHaul):src:rs1->/.test(mem[o.name]?.job ?? "")
++  );
++}
++
++describe("ops remote carrying miner (MS-W612-FAR)", function () {
++  this.timeout(120000);
++  const bot = opsBot("ops-remote-carry-miner");
++
++  it("Case A (spawns=2, d=40, uncontainerized remote): hires carrying miner (>=5W, >=6C), transfers to hauler, cuts ground rot", () => {
++    const sim = remoteCarryWorld(bot.file, { spawns: 2, spawnX: 25, remoteSrcX: 15 });
++    const hired = runUntil(sim, 400, () => Boolean(remoteMiner(sim)));
++    assert.isTrue(hired, "never hired a remote miner for src:rs1");
++    const miner = remoteMiner(sim)!;
++    assert.isAtLeast(countPart(miner.body, "work"), 5, "remote miner should have >=5 WORK");
++    assert.isAtLeast(countPart(miner.body, "carry"), 6, "remote miner at spawns=2, d=40 should have >=6 CARRY");
++
++    let groundPileSum = 0;
++    let maxPile = 0;
++    let measuredTicks = 0;
++    let rotEnergy = 0;
++
++    runFor(sim, 1600, t => {
++      if (t < 400) return;
++      measuredTicks++;
++      let tickSum = 0;
++      for (const o of objects(sim)) {
++        if (o.room === REMOTE && o.type === "energy") {
++          const amt = o.energy ?? o.amount ?? 0;
++          tickSum += amt;
++        }
++      }
++      groundPileSum += tickSum;
++      if (tickSum > maxPile) maxPile = tickSum;
++      rotEnergy += Math.ceil(tickSum / 1000);
++    });
++
++    const avgPile = groundPileSum / Math.max(1, measuredTicks);
++    const rotEt = rotEnergy / Math.max(1, measuredTicks);
++    assert.isBelow(
++      rotEt,
++      0.5,
++      `expected carrying remote miner to sharply reduce ground rot (<0.5 e/t), got ${rotEt.toFixed(2)} e/t (avgPile=${avgPile.toFixed(0)}, maxPile=${maxPile})`
++    );
++    assert.isAbove(remoteHaulers(sim).length, 0, "expected haulers serving src:rs1");
++    assert.equal(sim.errors.length, 0, sim.errors[0]);
++  });
++
++  it("Case B (spawns=1, d=40, uncontainerized remote): keeps plain drop miner (carry === 0)", () => {
++    const sim = remoteCarryWorld(bot.file, { spawns: 1, spawnX: 25, remoteSrcX: 15 });
++    const hired = runUntil(sim, 400, () => Boolean(remoteMiner(sim)));
++    assert.isTrue(hired, "never hired a remote miner for src:rs1");
++    const miner = remoteMiner(sim)!;
++    assert.equal(countPart(miner.body, "work"), 5, "single-spawn remote miner should keep 5 WORK");
++    assert.equal(countPart(miner.body, "carry"), 0, "single-spawn colony must keep plain drop miner (0 CARRY)");
++    assert.equal(sim.errors.length, 0, sim.errors[0]);
++  });
++
++  it("Case C (spawns=2, d=15, uncontainerized remote): keeps plain drop miner (carry === 0)", () => {
++    const sim = remoteCarryWorld(bot.file, { spawns: 2, spawnX: 40, remoteSrcX: 5 });
++    const hired = runUntil(sim, 400, () => Boolean(remoteMiner(sim)));
++    assert.isTrue(hired, "never hired a remote miner for src:rs1");
++    const miner = remoteMiner(sim)!;
++    assert.equal(countPart(miner.body, "work"), 5, "short-distance remote miner should keep 5 WORK");
++    assert.equal(countPart(miner.body, "carry"), 0, "d=15 remote source must keep plain drop miner (0 CARRY)");
++    assert.equal(sim.errors.length, 0, sim.errors[0]);
++  });
++
++  it("Case D (spawns=2, d=40, containerized remote): keeps plain drop miner (carry === 0)", () => {
++    const sim = remoteCarryWorld(bot.file, { spawns: 2, spawnX: 25, remoteSrcX: 15, container: true });
++    const hired = runUntil(sim, 400, () => Boolean(remoteMiner(sim)));
++    assert.isTrue(hired, "never hired a remote miner for src:rs1");
++    const miner = remoteMiner(sim)!;
++    assert.equal(countPart(miner.body, "work"), 5, "containerized remote miner should keep 5 WORK");
++    assert.equal(countPart(miner.body, "carry"), 0, "containerized remote source must keep plain drop miner (0 CARRY)");
++    assert.equal(sim.errors.length, 0, sim.errors[0]);
++  });
++});
