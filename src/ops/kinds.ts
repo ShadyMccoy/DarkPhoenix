@@ -171,7 +171,7 @@ export const OP_TYPES: OpTypes = {
         "energy",
         i.toNodeId,
         i.crew,
-        ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles),
+        ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles, i.swampTiles ?? 0, i.crew.rate),
         i.supply.rate
       ),
     run: ({ graph }, i, creep) => haulRun(graph, i, creep, true, i.tiles)

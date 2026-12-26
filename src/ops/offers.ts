@@ -17,6 +17,7 @@ export interface Leg {
   dist: number;
   steps: number;
   roaded?: boolean;
+  swampTiles?: number;
   /** Links stand at both ends, this many tiles apart. */
   wire?: number;
 }
@@ -100,13 +101,17 @@ function trips(budget: number, leg: Leg, flow: number, walk: number): Trip[] {
     const body = haulerBodyFor(flow, dist, budget, roaded);
     if (!body) continue;
     const ttl = scoreSpawn(body, walk).arrivalTtl ?? 0;
-    const one = roaded ? scoreRoadHaul(body, dist, ttl, flow, true, leg.steps) : scoreHaul(body, dist, ttl, flow);
-    if (!one.ok) continue;
-    const wear = Math.max(0, one.consumes.energyEt - opsBodyCost(body) / ttl);
+    const one = roaded
+      ? scoreRoadHaul(body, dist, ttl, flow, true, leg.steps, leg.swampTiles ?? 0)
+      : scoreHaul(body, dist, ttl, flow);
+    if (one.outputEt <= 0) continue;
     const full = Math.ceil(flow / one.outputEt);
     for (const count of full > 1 ? [full, full - 1] : [full]) {
-      const cost = crew(`${roaded ? "roadHaul" : "haul"}${body.carry}C`, body, count, walk, one.consumes.cpuPerTick);
-      out.push({ cost: { ...cost, hub: cost.hub - count * wear }, lands: Math.min(flow, count * one.outputEt) });
+      const each = roaded ? scoreRoadHaul(body, dist, ttl, flow, true, leg.steps, leg.swampTiles ?? 0, count) : one;
+      if (!each.ok) continue;
+      const wear = Math.max(0, each.consumes.energyEt - opsBodyCost(body) / ttl);
+      const cost = crew(`${roaded ? "roadHaul" : "haul"}${body.carry}C`, body, count, walk, each.consumes.cpuPerTick);
+      out.push({ cost: { ...cost, hub: cost.hub - count * wear }, lands: Math.min(flow, count * each.outputEt) });
     }
   }
   return out;

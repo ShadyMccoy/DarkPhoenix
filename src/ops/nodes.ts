@@ -477,12 +477,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
     x1: number,
     y1: number,
     roads: Set<number>,
+    terrain: ((x: number, y: number) => number) | undefined,
     stopAdj: boolean
-  ): { hits: number; total: number } => {
+  ): { hits: number; total: number; swamps: number } => {
     let cx = x0;
     let cy = y0;
     let hits = 0;
     let total = 0;
+    let swamps = 0;
     const maxSteps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
     for (let step = 1; step < maxSteps; step++) {
       cx += Math.sign(x1 - cx);
@@ -490,8 +492,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
       if (stopAdj && Math.max(Math.abs(cx - x1), Math.abs(cy - y1)) <= 1) break;
       total++;
       if (roads.has(cx * 50 + cy)) hits++;
+      if (terrain && terrain(cx, cy) === TERRAIN_MASK_SWAMP) swamps++;
     }
-    return { hits, total };
+    return { hits, total, swamps };
   };
   const obstaclePositions = new Set<number>();
   let obsSum = 0;
@@ -519,12 +522,17 @@ export function buildNodeGraph(room: Room): NodeGraph {
       const exitA = new RoomPosition(a.x, a.y, a.room).findClosestByRange(exitDirA);
       const exitB = new RoomPosition(b.x, b.y, b.room).findClosestByRange(exitDirB);
       if (!exitA || !exitB) return edge;
-      const legA = countLineRoads(a.x, a.y, exitA.x, exitA.y, fromRoads, false);
-      const legB = countLineRoads(exitB.x, exitB.y, b.x, b.y, toRoads, true);
+      const legA = countLineRoads(a.x, a.y, exitA.x, exitA.y, fromRoads, terrainOf(a.room), false);
+      const legB = countLineRoads(exitB.x, exitB.y, b.x, b.y, toRoads, terrainOf(b.room), true);
       const total = legA.total + legB.total;
-      if (total === 0) return { ...edge, roaded: false, roadCoverage: 0 };
+      if (total === 0) return { ...edge, roaded: false, roadCoverage: 0, swampTiles: 0 };
       const cov = (legA.hits + legB.hits) / total;
-      return { ...edge, roaded: cov >= 0.8, roadCoverage: cov };
+      return {
+        ...edge,
+        roaded: cov >= 0.8,
+        roadCoverage: cov,
+        swampTiles: Math.round(((legA.swamps + legB.swamps) / total) * edge.steps)
+      };
     }
     if (roadPositions.size === 0) return edge;
     const start = roadGoal(a);
@@ -537,13 +545,18 @@ export function buildNodeGraph(room: Room): NodeGraph {
         .map(t => t.x * 50 + t.y);
       roadPathCache.set(key, tiles);
     }
-    if (tiles.length === 0) return { ...edge, roaded: false, roadCoverage: 0 };
+    if (tiles.length === 0) return { ...edge, roaded: false, roadCoverage: 0, swampTiles: 0 };
+    const terrain = terrainOf(room.name);
     let hits = 0;
+    let swamps = 0;
     for (let i = 0; i < tiles.length; i++) {
-      if (roadPositions.has(tiles[i])) hits++;
+      const t = tiles[i];
+      if (roadPositions.has(t)) hits++;
+      if (terrain && terrain(Math.floor(t / 50), t % 50) === TERRAIN_MASK_SWAMP) swamps++;
     }
     const cov = hits / tiles.length;
-    return { ...edge, roaded: cov >= 0.8, roadCoverage: cov };
+    const swampTiles = Math.round((swamps / tiles.length) * edge.steps);
+    return { ...edge, roaded: cov >= 0.8, roadCoverage: cov, swampTiles };
   };
 
   const keyTargets: WorldNode[] = [];

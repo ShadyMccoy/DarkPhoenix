@@ -201,17 +201,18 @@ function makeHaul(
   room: string,
   inputs: Omit<Inputs["haul"], "crew"> & Hire,
   tiles: number,
-  order: { priority: number; replaceLead: number }
+  order: { priority: number; replaceLead: number },
+  swampTiles?: number
 ): [OpOf<"spawn">, Op] {
   return kind === "haul"
     ? makeCrewedOp("haul", room, inputs, order)
-    : makeCrewedOp("roadHaul", room, { ...inputs, tiles }, order);
+    : makeCrewedOp("roadHaul", room, { ...inputs, tiles, ...(swampTiles ? { swampTiles } : {}) }, order);
 }
 
 function rehireHaul(
   op: HaulOp,
   room: string,
-  patch: { toNodeId?: string; dist?: number; count: number; tiles: number }
+  patch: { toNodeId?: string; dist?: number; count: number; tiles: number; swampTiles?: number }
 ): [OpOf<"spawn">, Op] {
   const { crew, ...route } = op.inputs;
   return makeHaul(
@@ -227,7 +228,8 @@ function rehireHaul(
       spawnNodeId: crew.spawnNodeId
     },
     patch.tiles,
-    { priority: op.priority, replaceLead: op.replaceLead }
+    { priority: op.priority, replaceLead: op.replaceLead },
+    patch.swampTiles
   );
 }
 
@@ -494,9 +496,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     inputs: Omit<Inputs["haul"], "crew" | "spawnNodeId"> & Omit<Hire, "spawnNodeId">,
     tiles: number,
     priority: number,
-    deliveryTicks = 0
+    deliveryTicks = 0,
+    swampTiles = 0
   ): void => {
-    ops.push(...makeHaul(kind, roomName, { spawnNodeId: spawnNode.id, ...inputs }, tiles, { priority, replaceLead: deliveryTicks + 10 }));
+    ops.push(
+      ...makeHaul(
+        kind,
+        roomName,
+        { spawnNodeId: spawnNode.id, ...inputs },
+        tiles,
+        { priority, replaceLead: deliveryTicks + 10 },
+        swampTiles
+      )
+    );
   };
   const pushWork = (
     inputs: Omit<Inputs["work"], "crew" | "spawnNodeId" | "controllerNodeId"> & Omit<Hire, "spawnNodeId">,
@@ -625,6 +637,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     dist: number;
     walk: number;
     tiles: number;
+    swampTiles: number;
   }
 
   interface SourceChain {
@@ -672,19 +685,24 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       (Boolean(srcCont) || (Boolean(edge.roaded) && fromNode.bufferedEnergy >= 200));
     const sizeDist = bufferedSource ? effDist + 1 : effDist;
     const cands: ScoredLeg[] = [];
-    const pushHaulCand = (kind: "haul" | "roadHaul", tiles: number): void => {
+    const pushHaulCand = (kind: "haul" | "roadHaul", tiles: number, swampTiles = 0): void => {
       const hBody = haulerBodyFor(flowEt, sizeDist, budget, kind === "roadHaul", false);
       if (!hBody) return;
       const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
       const hScore =
         kind === "haul"
           ? scoreHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt)
-          : scoreRoadHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles);
-      if (!hScore.ok || hScore.outputEt <= 0) return;
+          : scoreRoadHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles);
+      if (hScore.outputEt <= 0) return;
       const count = Math.max(1, Math.ceil(flowEt / hScore.outputEt));
-      const outputEt = Math.min(flowEt, count * hScore.outputEt);
-      const bodyCostEt = count * hScore.consumes.energyEt;
-      const spawnPartsEt = count * hScore.consumes.spawnPartsEt;
+      const each =
+        kind === "roadHaul" && count > 1
+          ? scoreRoadHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles, count)
+          : hScore;
+      if (!each.ok) return;
+      const outputEt = Math.min(flowEt, count * each.outputEt);
+      const bodyCostEt = count * each.consumes.energyEt;
+      const spawnPartsEt = count * each.consumes.spawnPartsEt;
       const netEt = outputEt - bodyCostEt;
       if (netEt > 0 && spawnPartsEt <= maxSpawnLeft) {
         cands.push({
@@ -693,13 +711,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           dist: effDist,
           walk: fromSpawnSteps,
           tiles,
+          swampTiles,
           fromId: fromNode.id,
           toId: toNode.id,
           outputEt,
-          eachOutputEt: hScore.outputEt,
+          eachOutputEt: each.outputEt,
           bodyCostEt,
           spawnPartsEt,
-          cpuPerTick: count * hScore.consumes.cpuPerTick,
+          cpuPerTick: count * each.consumes.cpuPerTick,
           netEt,
           count,
           body: hBody,
@@ -712,7 +731,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     // Candidate 1: haul(from -> to) using real terrain-BFS distance
     pushHaulCand("haul", 0);
     // Candidate 2: roadHaul(from -> to) — own score & requirement (paved corridor + 2C:1M)!
-    if (edge.roaded) pushHaulCand("roadHaul", edge.steps);
+    if (edge.roaded) pushHaulCand("roadHaul", edge.steps, edge.swampTiles ?? 0);
 
     // Candidate 2: link(from -> to) if standing links exist on both nodes
     if (allowLink && fromNode.link && toNode.link && budget >= 600) {
@@ -725,6 +744,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           dist: 0,
           walk: 0,
           tiles: 0,
+          swampTiles: 0,
           fromId: fromNode.id,
           toId: toNode.id,
           outputEt: lScore.outputEt,
@@ -1054,7 +1074,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           { supply: minedFlow, toNodeId: dest.id, body: chain.leg.body, count: chain.leg.count, walk: chain.leg.walk, dist: chain.leg.dist },
           chain.leg.tiles,
           400 - sIdx * 10,
-          chain.leg.deliveryTicks
+          chain.leg.deliveryTicks,
+          chain.leg.swampTiles
         );
         const legTag =
           legKind === "roadHaul"
@@ -1145,7 +1166,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             toNodeId: rn.id,
             dist,
             count,
-            tiles: op.kind === "roadHaul" ? edgeSteps(graph, fromN.id, rn.id) : 0
+            tiles: op.kind === "roadHaul" ? edgeSteps(graph, fromN.id, rn.id) : 0,
+            swampTiles: op.kind === "roadHaul" ? graph.nodes[fromN.id]?.edges[rn.id]?.swampTiles : undefined
           });
           const legFlowEt = rateOf(moved.score, "energy");
           if (legFlowEt <= 0 || (prev?.flowEt ?? 0) + legFlowEt > maxRelayEt + 1e-9) continue;
@@ -1534,7 +1556,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         ops,
         at,
         op.id,
-        rehireHaul(op, roomName, { count: living, tiles: op.kind === "roadHaul" ? op.inputs.tiles : 0 })
+        rehireHaul(op, roomName, {
+          count: living,
+          tiles: op.kind === "roadHaul" ? op.inputs.tiles : 0,
+          swampTiles: op.kind === "roadHaul" ? op.inputs.swampTiles : undefined
+        })
       );
     }
 
@@ -1623,7 +1649,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                 },
                 haulLeg.tiles,
                 200,
-                haulLeg.deliveryTicks
+                haulLeg.deliveryTicks,
+                haulLeg.swampTiles
               );
             }
             bridgedEt = wiredEt + Math.max(0, chOut - chTarget * (haulLeg.bodyCostEt / haulLeg.count));
