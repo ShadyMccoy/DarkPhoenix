@@ -19,12 +19,12 @@ const DETOUR = 1;
 
 const DIRS = [
   [0, -1],
-  [1, -1],
   [1, 0],
-  [1, 1],
   [0, 1],
-  [-1, 1],
   [-1, 0],
+  [1, -1],
+  [1, 1],
+  [-1, 1],
   [-1, -1]
 ];
 
@@ -44,6 +44,7 @@ const roomAt = (rx: number, ry: number): string =>
 let distBuf = new Float64Array(0);
 let stepsBuf = new Uint32Array(0);
 let stampBuf = new Uint32Array(0);
+let parentBuf = new Int32Array(0);
 let stampGen = 0;
 
 export function walkPath(
@@ -52,6 +53,21 @@ export function walkPath(
   to: Place,
   range: number
 ): { dist: number; steps: number } | null {
+  const found = searchPath(terrainOf, from, to, range, false);
+  return found && { dist: found.dist, steps: found.steps };
+}
+
+export function walkTiles(terrainOf: TerrainOf, from: Place, to: Place, range: number): Place[] | null {
+  return searchPath(terrainOf, from, to, range, true)?.tiles ?? null;
+}
+
+function searchPath(
+  terrainOf: TerrainOf,
+  from: Place,
+  to: Place,
+  range: number,
+  withTiles: boolean
+): { dist: number; steps: number; tiles?: Place[] } | null {
   const a = roomXY(from.room);
   const b = roomXY(to.room);
   if (Math.max(Math.abs(a.rx - b.rx), Math.abs(a.ry - b.ry)) > MAX_ROOMS_APART) return null;
@@ -169,6 +185,9 @@ export function walkPath(
     stampBuf = new Uint32Array(size);
     stampGen = 0;
   }
+  if (withTiles && parentBuf.length < size) {
+    parentBuf = new Int32Array(size);
+  }
   stampGen += 1;
   if (stampGen > 0xffffffff) {
     stampBuf.fill(0);
@@ -186,12 +205,14 @@ export function walkPath(
   stamp[start] = gen;
   dist[start] = 0;
   steps[start] = 0;
+  if (withTiles) parentBuf[start] = -1;
 
-  const reach = (tile: number, d: number, s: number): void => {
+  const reach = (tile: number, d: number, s: number, via: number): void => {
     if (stamp[tile] === gen && d >= dist[tile]) return;
     stamp[tile] = gen;
     dist[tile] = d;
     steps[tile] = s;
+    if (withTiles) parentBuf[tile] = via;
     (buckets[d] ?? (buckets[d] = [])).push(tile);
   };
 
@@ -206,22 +227,34 @@ export function walkPath(
       if (dist[tile] !== d) continue;
       const wx = tile % width;
       const wy = Math.floor(tile / width);
-      if (Math.max(Math.abs(wx - goalX), Math.abs(wy - goalY)) <= range) return { dist: d, steps: steps[tile] };
+      if (Math.max(Math.abs(wx - goalX), Math.abs(wy - goalY)) <= range) {
+        if (!withTiles) return { dist: d, steps: steps[tile] };
+        const tiles: Place[] = [];
+        for (let t = tile; parentBuf[t] >= 0; t = parentBuf[t]) {
+          const px = t % width;
+          const py = (t - px) / width;
+          const rx = px % 50;
+          const ry = py % 50;
+          if (rx === 0 || rx === 49 || ry === 0 || ry === 49) continue;
+          tiles.push({ room: roomAt(minX + Math.floor(px / 50), minY + Math.floor(py / 50)), x: rx, y: ry });
+        }
+        return { dist: d, steps: steps[tile], tiles: tiles.reverse() };
+      }
 
       // An exit tile and its twin across the border are one place.
       const x = wx % 50;
       const y = wy % 50;
       const tx = x === 0 ? wx - 1 : x === 49 ? wx + 1 : wx;
       const ty = y === 0 ? wy - 1 : y === 49 ? wy + 1 : wy;
-      if (tx !== wx && tx >= 0 && tx < width && open(tx, wy)) reach(wy * width + tx, d, steps[tile]);
-      if (ty !== wy && ty >= 0 && ty < height && open(wx, ty)) reach(ty * width + wx, d, steps[tile]);
+      if (tx !== wx && tx >= 0 && tx < width && open(tx, wy)) reach(wy * width + tx, d, steps[tile], tile);
+      if (ty !== wy && ty >= 0 && ty < height && open(wx, ty)) reach(ty * width + wx, d, steps[tile], tile);
 
       const roomX = wx - x;
       const roomY = wy - y;
       for (const [dx, dy] of DIRS) {
         if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
         const cost = open(roomX + x + dx, roomY + y + dy);
-        if (cost) reach((wy + dy) * width + wx + dx, d + cost, steps[tile] + 1);
+        if (cost) reach((wy + dy) * width + wx + dx, d + cost, steps[tile] + 1, tile);
       }
     }
   }

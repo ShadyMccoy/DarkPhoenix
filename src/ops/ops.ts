@@ -1328,16 +1328,38 @@ const STEPS: Record<string, DirectionConstant> = {
 
 type Refill = StructureSpawn | StructureExtension;
 
+function tileBlocked(room: Room, x: number, y: number, blocked: Set<number>): boolean {
+  if (blocked.has(x * 50 + y)) return true;
+  return room
+    .lookForAt(LOOK_CREEPS, x, y)
+    .some(
+      c =>
+        c.my &&
+        (c.getActiveBodyparts(MOVE) === 0 || (Boolean(c.memory.arrived) && Boolean(c.memory.job?.startsWith("mine:"))))
+    );
+}
+
 /** One step along the sac path toward `path[goal]`; pathfinds only when off it. */
-function followPath(creep: Creep, sac: Sac, goal: number, blocked: Set<number>, room: string): void {
+function followPath(
+  creep: Creep,
+  sac: Sac,
+  goal: number,
+  blocked: Set<number>,
+  room: string,
+  fallback?: { x: number; y: number; room: string }
+): void {
   const here = sac.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y);
   if (here === goal) return;
   if (here >= 0) {
     const next = sac.path[here + Math.sign(goal - here)];
-    if (!blocked.has(next.x * 50 + next.y)) {
+    if (!tileBlocked(creep.room, next.x, next.y, blocked)) {
       creep.move(STEPS[`${next.x - creep.pos.x},${next.y - creep.pos.y}`]);
       return;
     }
+  }
+  if (fallback) {
+    moveToward(creep, fallback, 1, { reusePath: 5 });
+    return;
   }
   // Off the circuit: rejoin it at the bank end.
   const join = here < 0 ? 0 : goal;
@@ -1392,7 +1414,7 @@ function walkToRefill(
       const out = creep.memory.toSpawn
         ? undefined
         : sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
-      if (out) followPath(creep, out, 0, blocked, hub.room);
+      if (out) followPath(creep, out, 0, blocked, hub.room, { x: spawn.pos.x, y: spawn.pos.y, room: hub.room });
       else {
         creep.memory.toSpawn = true;
         creep.moveTo(spawn, { reusePath: 5 });
@@ -1411,7 +1433,7 @@ function walkToRefill(
         const ext = byTile.get(t.x * 50 + t.y);
         if (!ext || (!allowBusy && peerBusyAt(t))) continue;
         const goal = sac.path.findIndex(p => range(p.x, p.y, t.x, t.y) <= 1);
-        const open = goal >= 0 && sac.path.slice(0, goal + 1).every(p => !blocked.has(p.x * 50 + p.y));
+        const open = goal >= 0 && sac.path.slice(0, goal + 1).every(p => !tileBlocked(creep.room, p.x, p.y, blocked));
         if (open) followPath(creep, sac, goal, blocked, hub.room);
         else creep.moveTo(ext, { reusePath: 5 });
         return;
@@ -1438,12 +1460,21 @@ function fillerSupply(hub: WorldNode, creep: Creep) {
   const onBank = (p: { pos: RoomPosition }): boolean => !bank || (p.pos.x === bank.x && p.pos.y === bank.y);
   const closest = <T extends { pos: RoomPosition }>(items: T[]): T | undefined =>
     items.sort((a, b) => creep.pos.getRangeTo(a.pos) - creep.pos.getRangeTo(b.pos))[0];
-  const pile = storage ? undefined : closest((hub.piles ?? []).filter(p => onBank(p) && p.amount > 0));
-  const store =
+  const bankPile = storage ? undefined : closest((hub.piles ?? []).filter(p => onBank(p) && p.amount > 0));
+  const bankStore =
     storage && storage.store[RESOURCE_ENERGY] > 0
       ? storage
       : closest((hub.stores ?? []).filter(s => onBank(s) && s.store[RESOURCE_ENERGY] > 0));
-  const at: { x: number; y: number } = storage?.pos ?? bank ?? pile?.pos ?? store?.pos ?? hub;
+  const fallbackPile =
+    !storage && !bankPile && !bankStore ? closest((hub.piles ?? []).filter(p => p.amount > 0)) : undefined;
+  const fallbackStore =
+    !storage && !bankPile && !bankStore && !fallbackPile
+      ? closest((hub.stores ?? []).filter(s => s.store[RESOURCE_ENERGY] > 0))
+      : undefined;
+  const pile = bankPile ?? fallbackPile;
+  const store = bankStore ?? fallbackStore;
+  const at: { x: number; y: number } =
+    storage?.pos ?? fallbackPile?.pos ?? fallbackStore?.pos ?? bank ?? pile?.pos ?? store?.pos ?? hub;
   return { pile, store, at };
 }
 
@@ -1492,9 +1523,10 @@ export function runFilling(
 
   const goHome = (): void => {
     if (atBank) return;
+    const homeTarget = { x: at.x, y: at.y, room: hub.room };
     const sac = sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
-    if (sac) followPath(creep, sac, 0, blocked, hub.room);
-    else moveToward(creep, { x: at.x, y: at.y, room: hub.room }, 1);
+    if (sac) followPath(creep, sac, 0, blocked, hub.room, homeTarget);
+    else moveToward(creep, homeTarget, 1);
   };
 
   // Loading; an idle filler also tops up here.
