@@ -25,6 +25,33 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 6. **`OPEN-7` (pre-live gate):** `v2-cold-start` fails on the real engine (RCL1, 44 progress at tick 600). Find out why before any `push-*`; see its row below.
 7. **Watchlist / parked patches (do not blindly re-apply):** `docs/attempts/l1-dropedge.patch` (`-20.6k` `7C→9C` spawn contention), `docs/attempts/l2-corridor.patch` (`-5.5k` / `-1.65 eff`), `docs/attempts/perf6-filler-spread.patch` (`-9.79 cp/t` RCL6, `-5.75 cp/t` RCL5; fix slot/goHome without starving RCL5–6 upgraders if revisited).
 
+## Plan vs reality leads (measured on `8f63534`, 2026-12-26)
+
+**Goal (owner 2026-12-26):** upgrading and building is the only goal; everything else is there to support it.
+
+Per tick, one run per window. *Possible* is what the plan mines less its bodies; *real* is upgraded + built.
+
+| World | Ticks | Possible | Real | Rot at hub | Upgraders staffed | Spawn booked / busy |
+|---|---|---:|---:|---:|---:|---:|
+| `W43N23` | 2,000-4,000 | 41 | 17 | 13 | 61% | 102% / 89% |
+| `W43N23` | 5,000-8,000 | 46 | **6** | **27** | **10%** | 99% / 77% |
+| `W3N5` | 2,000-4,000 | 35 | 13 | 6 | 73% | 98% / 89% |
+| `W3N5` | 5,000-8,000 | 36 | 23 | 1 | 78% | 95% / 81% |
+| 3x3, 4 stages (`t7601`, `t13001`, `rcl5`, `rcl6`) | +1,500-4,500 | 81 | 66 | 0-3 | 78-94% | 94-98% / 86-91% |
+
+Miners are 94-100% staffed everywhere. Upgraders and builders get what spawn time is left.
+Judge real rooms on several starts: over four, two equal bots differed by up to 13 on the four-room total at 8,000 ticks.
+
+| Id | Lead | Mechanism & seam | How sure |
+|---|---|---|---|
+| SINK-HIRE | **Hire who spends the pile before who adds to it** | `pickSpawn` (`src/ops/planner.ts`) ranks replacing producers above new builders and upgraders, so in `W43N23` energy piles up at the hub while the crew to spend it waits. **Idea:** while the hub holds more than one refill (`bankFlow > 0`), the next hire is a builder or upgrader the plan wants, and a producer's replacement waits. Changes who is hired next, not the plan. Overlaps HIRE-1 and W6-18b: same function, same spawn time; do not run them in parallel. **Proposed checks:** a failing `W43N23` case first; real rooms better over 4 starts; `3x3-20k` no worse over 4 starts | Gap measured; fix not tried |
+| PLAN-OPT | **Draft the whole plan per number of sources and keep the one that upgrades and builds most** | Tried on the old base in `ccfdeb0`, reverted in `3c53dae` (`3x3-20k` 1,006k against 1,031k, mean of 4 starts). It picked the right number of sources (9-10 at `3x3-t13001`), but the plans promised about 72 e/t where 56 arrived. Retry once creeps follow the plan (SINK-HIRE). Red test: `plan-balance.test.ts`, plans book 101% of the spawn | Tried once; needs porting |
+| MS-RCL78-1b | **`MS-RCL78-1` is red again** | `ops-rcl78-routing`: 2 new extensions in 2,000 ticks, needs 3. Red on `76db8f6` too; green in `8649c3b`, which held master up to `622e204`. So it came in with JOB-LOCK-1 or RELAY-CTRL-DRAIN | Reproduced; commit not isolated |
+
+**DO-NOT-CHASE:**
+- **Reserving the builders' spawn time while energy is banked:** real rooms gained (4,000 ticks: 38.2 against 31.6), but `3x3-20k` lost 3.5% (mean of 4 starts), and it broke `ops-multi-spawn` and `ops-spawn-headroom`.
+- **Lowering `SPAWN_HEADROOM` for small rooms:** real rooms gained, `3x3-20k` lost about 3.5%.
+
 ## Wave 10 Leads (from `ms-post-w618` burst on `0498601`, 2026-12-26)
 
 Regime summary: RCL5 (`69.8`, 66.2% yield), RCL6 (`70.4`, 66.8%), RCL8 (`147.5`, 64.1%) are tight; **RCL7 (`99.8`, 54.0% yield, `rot=25.73/t`, `build=6.62/t`)** is the lone leaky rung. Finish this final surgical Phase 1 wave (`3x3-20k > 1M`, `RCL5-8 eff ~95-100`, `0->RCL8 ~180k`), then evaluate pivoting to Phase 2 (GCL2+ `claim`/`bootstrap`/`STRUCTURE_TERMINAL`+`terminalSend` + `4x4` empire telescope).
