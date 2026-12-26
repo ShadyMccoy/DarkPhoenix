@@ -1542,7 +1542,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const byRate = Math.ceil(buildEnergyEt / Math.max(bScore.outputEt, 0.1));
           const byStaffed = Math.max(
             1,
-            (staffedFrac < 0.9 ? Math.round : Math.ceil)(staffedBuildEt / Math.max(bScore.outputEt, 0.1))
+            (!storage && staffedFrac < 0.9 ? Math.round : Math.ceil)(staffedBuildEt / Math.max(bScore.outputEt, 0.1))
           );
           const bySite = Math.ceil(queuedProg / (bBody.carry * CARRY_CAP));
           const bySpawn = Math.floor(capexSpawnLimit / Math.max(bScore.consumes.spawnPartsEt, 0.001));
