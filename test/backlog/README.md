@@ -8,6 +8,27 @@ suites green, and check the long run (`npm run audit:3x3`; 520,510 CP + construc
 Goals are proposals, not agreed acceptance criteria. All runs are single
 deterministic draws, and small changes can swing a 3x3 window a lot.
 
+## Opening leads (RCL1-2, from the `OPENING` work, 2026-12-26)
+
+Measured with `scripts/opening.js` and per-job body counts: home sources only,
+one draw a room, spawn on the `best` tile of `scripts/spawn-spots.js`.
+Four rooms traced to tick 7,000: W37N29, W43N24, W23N3, W21N9.
+
+| Id | Lead | Mechanism & seam | How sure |
+|---|---|---|---|
+| OPEN-1 | **W21N9 jams at the spawn: 34% of what it mines rots** | Spawn, controller and near source stand within 3 tiles in a small pocket. By tick 7,000, 43,188 of 128,094 mined rotted. In ticks 3,000-4,000 loaded haulers of the far source (10 planned) stood on the tiles round the spawn, builders stood empty beside their site, and about 3,200 lay at the far source. **Suspects, not separated:** haulers wait for a full spawn instead of dropping; builders cannot reach the energy the haulers hold; the plan hires for a flow the spot cannot unload; `spawn-spots.js` should charge for a cramped pocket. **Claim to write first:** under 15% of mined energy rots by tick 4,000 | Jam and rot measured; cause not isolated |
+| OPEN-2 | **Three fillers for five to ten extensions** | In three rooms 2.5-2.9 fillers lived on average over ticks 2,000-7,000, each standing still about 37% of the time, for 4,500-5,500e of bodies (about 1 e/t). Seam: `fillerCount` (`src/sizing.ts`). `Filler-idle` raised the count for big estates: keep its F01-F10 strip green | Counts measured; one filler not tried |
+| OPEN-3 | **Upgraders stand still about half the time at RCL2** | 13-14 bought in ticks 2,000-7,000 in the same three rooms (about 6,000e), still 42-52% of it. Either too many for the energy that arrives, or it arrives in bursts. Builders are similar (38-67%) | Idle time measured; cause a guess |
+| OPEN-4 | **Hand-feeding stops at five extensions** | `HAND_FEED_BELOW = 550` (`src/ops/planner.ts`). Prototype without the limit, used energy at tick 6,000: W37N29 +3%, W12N42 +5%, W13N8 +3%, W43N24 **-15%**; bodies 750-2,750e cheaper in all four. Find what breaks W43N24 first | Measured, four rooms, one draw each; W43N24 not explained |
+| OPEN-5 | **Rooms with far sources start slowly** | Energy used by tick 1,000: W3N5 746, W23N3 about 2,000, W7N3 2,672, W2N6 2,773, against 5,720 on average. RCL2 at tick 558-905. `scripts/opening-bound.js` has not been run on these rooms, so how much is reachable is unknown: do that first | Gap to the average measured; gap to the ceiling not |
+| OPEN-6 | **The ceiling is 27% away at tick 1,000** | `opening-bound.js` finds 11,488 against 8,353 reached, mean of six rooms. It ignores jams, decay and extensions, so part is out of reach. Compare its purchase order with the bot's | Both measured; the split is unknown |
+| OPEN-7 | **No test of the opening on the real engine** | All of `OPENING` was measured in FastSim. Run `npm run setup:test-env`, then `npm run test-integration` before it goes live | Not run |
+
+**DO-NOT-CHASE (opening):**
+- **Building less at RCL2 for an earlier RCL3:** RCL3 comes at tick 3,896 instead of 7,276 with nothing built, but 3x3-20k loses 6.7%. Owner 2026-12-26: RCL3 is not a goal for its own sake.
+- **Upgraders without MOVE at the spawn:** under 2% in the ceiling model, beside a source.
+- **`STUCK_TICKS` at 2 or 4 (`src/ops/traffic.ts`):** 2 costs `K01` 9 of 82 cp/t, 4 costs 1.4; 6 costs nothing and still frees W3N5.
+
 ## Wave 7 Leads (from `ms-rcl58` RCL5-8 Mad Scientist burst, `#31`)
 
 | Id | Lead | Mechanism & Exact Seam | How sure |
