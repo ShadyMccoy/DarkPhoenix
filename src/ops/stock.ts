@@ -8,7 +8,12 @@ export function stockFlow(stored: number, float: number): number {
 
 /** Energy banked beside the spawn, as a flow. One refill of the spawn and extensions stays behind. */
 export function bankFlow(graph: NodeGraph): number {
-  return stockFlow(graph.spawnNode?.bufferedEnergy ?? 0, graph.rooms[graph.roomName].energyCapacityAvailable);
+  const spawn = graph.spawnNode;
+  const storage = spawn?.stores?.find(s => s.structureType === "storage");
+  return stockFlow(
+    storage?.store ? storage.store.energy : spawn?.bufferedEnergy ?? 0,
+    graph.rooms[graph.roomName].energyCapacityAvailable
+  );
 }
 
 interface Spot {

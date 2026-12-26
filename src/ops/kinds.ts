@@ -304,8 +304,20 @@ export const OP_TYPES: OpTypes = {
     score: i => crewed("upkeep", i.supply.at, i.crew, ttl => scoreRepair(i.crew.body, i.dist, ttl, i.supply.rate)),
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
-      const road = graph.damagedRoads[0];
-      return from && road ? runRepair(from, road, creep) : null;
+      const damaged = graph.damagedRoads;
+      if (!from || damaged.length === 0) return null;
+      const first = damaged[0];
+      if (first.structureType === STRUCTURE_CONTAINER && first.hits < first.hitsMax * 0.5) {
+        const local = damaged.find(
+          r =>
+            r.structureType === STRUCTURE_CONTAINER &&
+            r.hits < r.hitsMax * 0.5 &&
+            r.pos.roomName === creep.room.name &&
+            creep.pos.getRangeTo(r.pos) <= 3
+        );
+        return runRepair(from, local ?? first, creep);
+      }
+      return runRepair(from, first, creep);
     }
   },
   reserve: {

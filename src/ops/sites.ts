@@ -7,6 +7,7 @@ import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
 import { rateOf } from "./flow";
+import { TerrainOf, walkTiles } from "./paths";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -137,6 +138,55 @@ export function findClosestExitTile(room: Room, dir: ExitConstant, fromX: number
   return best;
 }
 
+let multiHopEntryCacheMap: unknown;
+const multiHopEntryCache = new Map<string, { x: number; y: number }>();
+
+const safeTerrainOf: TerrainOf = name => {
+  try {
+    const t = Game.map?.getRoomTerrain?.(name);
+    return t && ((x, y) => t.get(x, y));
+  } catch {
+    return undefined;
+  }
+};
+
+function multiHopEntryTile(
+  home: Room,
+  homeRoomName: string,
+  from: NodeGraph["nodes"][string],
+  dest: NodeGraph["nodes"][string]
+): { x: number; y: number } | null {
+  if (Game.map !== multiHopEntryCacheMap) {
+    multiHopEntryCacheMap = Game.map;
+    multiHopEntryCache.clear();
+  }
+  const key = `${from.room}:${from.x},${from.y}->${homeRoomName}:${dest.x},${dest.y}`;
+  const cached = multiHopEntryCache.get(key);
+  if (cached) return cached;
+  if (typeof Game.map?.getRoomTerrain === "function") {
+    const walked = walkTiles(
+      safeTerrainOf,
+      { room: from.room, x: from.x, y: from.y },
+      { room: homeRoomName, x: dest.x, y: dest.y },
+      1
+    );
+    const first = walked?.find(t => t.room === homeRoomName);
+    if (first) {
+      const entry = { x: first.x, y: first.y };
+      multiHopEntryCache.set(key, entry);
+      return entry;
+    }
+  }
+  if (typeof Game.map?.findRoute === "function") {
+    const route = Game.map.findRoute(homeRoomName, from.room);
+    if (Array.isArray(route) && route.length > 0) {
+      const exit = findClosestExitTile(home, route[0].exit, dest.x, dest.y);
+      if (exit) return { x: exit.x, y: exit.y };
+    }
+  }
+  return null;
+}
+
 function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
   const home = Game.rooms[graph.roomName];
   const legs: RelayCandidateLeg[] = [];
@@ -149,7 +199,9 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
     if (dest !== graph.controllerNode && dest !== graph.spawnNode) continue;
     const dir = home.findExitTo(from.room);
     const entry =
-      dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS ? null : findClosestExitTile(home, dir, dest.x, dest.y);
+      dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
+        ? multiHopEntryTile(home, graph.roomName, from, dest)
+        : findClosestExitTile(home, dir, dest.x, dest.y);
     if (!entry) continue;
     legs.push({
       entryX: entry.x,
@@ -188,7 +240,8 @@ function spawnLinkGainEt(
   const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
   const hasBank = graph.hasStorage || (spawn.stores?.length ?? 0) > 0;
   const hasLinkedSrc = homeSources.some(s => Boolean(s.link));
-  if (!hasBank || (!ctrl.link && !hasLinkedSrc)) return 0.3;
+  if (!hasBank) return 0;
+  if (!ctrl.link && !hasLinkedSrc) return 0.3;
   const liveBridge = haulCost(ops, l => l.from === spawn.id && l.to === ctrl.id);
   const bridge = ctrl.link
     ? liveBridge > 0
@@ -218,7 +271,14 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
   const ctrl = graph.controllerNode;
   const spawn = graph.spawnNode;
   if (!ctrl || !spawn) return [];
-  const free = (s: { x: number; y: number }): boolean => !graph.occupiedPositions.has(tile(s));
+  const free = (s: { x: number; y: number }): boolean => {
+    const k = tile(s);
+    if (!graph.occupiedPositions.has(k)) return true;
+    if (!graph.roadPositions.has(k)) return false;
+    const room = Game.rooms[graph.roomName];
+    if (!room || typeof room.lookForAt !== "function") return false;
+    return !room.lookForAt(LOOK_STRUCTURES, s.x, s.y).some(st => st.structureType !== STRUCTURE_ROAD);
+  };
   const offers: Offer[] = [];
   const ctrlSpot = placement.controllerLink;
   if (ctrlSpot && !ctrl.link && free(ctrlSpot)) {
@@ -239,7 +299,7 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
   for (const src of graph.sourceNodes) {
     const spot = placement.sourceLinks[src.id];
     if (src.room !== graph.roomName || src.link || !spot || !free(spot)) continue;
-    const gainEt = Math.max(0.4, haulCost(ops, l => l.from === src.id) - SOURCE_ENERGY_CAPACITY / 300 / 33);
+    const gainEt = haulCost(ops, l => l.from === src.id) - SOURCE_ENERGY_CAPACITY / 300 / 33;
     offers.push({ ...spot, gainEt, why: "no haulers from this source" });
   }
   const hub = placement.spawnLink;
@@ -334,6 +394,10 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if ((CONTROLLER_STRUCTURES.spawn[graph.rooms[graph.roomName].rcl] ?? 0) > 1) {
     for (const t of placement.spawns ?? []) kept.add(tile(t));
   }
+  const linkSpots = new Set<number>();
+  for (const t of [placement.controllerLink, ...Object.values(placement.sourceLinks)]) {
+    if (t) linkSpots.add(tile(t));
+  }
   const byTile = new Map<string, Offer>();
   for (const op of ops) {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
@@ -350,7 +414,15 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
     const seen = new Set<number>();
     for (const step of path) {
       const key = step.x * 50 + step.y;
-      if (seen.has(key) || graph.roadPositions.has(key) || graph.occupiedPositions.has(key) || kept.has(key)) continue;
+      if (
+        seen.has(key) ||
+        graph.roadPositions.has(key) ||
+        graph.occupiedPositions.has(key) ||
+        kept.has(key) ||
+        linkSpots.has(key)
+      ) {
+        continue;
+      }
       seen.add(key);
       const t = terrain.get(step.x, step.y);
       if (t === TERRAIN_MASK_WALL) continue;
