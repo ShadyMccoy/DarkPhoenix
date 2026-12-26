@@ -299,6 +299,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const nodes: Record<string, WorldNode> = {};
 
   // Per-visible-room live structure/drop caches so ops in any room receive live handles.
+  const roomStructures: Record<string, Structure[]> = { [room.name]: allStructures };
   const roomDrops: Record<string, Resource<RESOURCE_ENERGY>[]> = { [room.name]: dropped };
   const roomStores: Record<string, (StructureContainer | StructureStorage)[]> = { [room.name]: stores };
   const roomLinks: Record<string, StructureLink[]> = { [room.name]: links };
@@ -311,6 +312,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
         filter: d => d.resourceType === RESOURCE_ENERGY && d.amount > 0
       }) as Resource<RESOURCE_ENERGY>[];
       const all = r.find(FIND_STRUCTURES);
+      roomStructures[rName] = all;
       const mine = r.find(FIND_MY_STRUCTURES);
       roomStores[rName] = [
         ...(all.filter(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer[]),
@@ -616,10 +618,17 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   const repairCeiling = creeps.some(c => c.memory.job === `repair:${room.name}`) ? 0.95 : 0.5;
   const damagedRoads: StructureRoad[] = [];
-  for (const s of allStructures) {
-    if (s.structureType === STRUCTURE_ROAD && s.hits < s.hitsMax * repairCeiling) {
-      damagedRoads.push(s as StructureRoad);
+  const collectDamagedRoads = (structures: Structure[]): void => {
+    for (const s of structures) {
+      if (s.structureType === STRUCTURE_ROAD && s.hits < s.hitsMax * repairCeiling) {
+        damagedRoads.push(s as StructureRoad);
+      }
     }
+  };
+  collectDamagedRoads(allStructures);
+  for (const name of Array.from(remoteRooms)) {
+    const remoteStructures = roomStructures[name];
+    if (remoteStructures) collectDamagedRoads(remoteStructures);
   }
   damagedRoads.sort((a, b) => a.hits / a.hitsMax - b.hits / b.hitsMax);
 
