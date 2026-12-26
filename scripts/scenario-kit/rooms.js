@@ -59,26 +59,28 @@ function makeEconomicRoom({ distance, rcl, energy = 0 }) {
  * `sim.memoryData.creeps[...]` themselves after addRoom; use
  * `trafficMemoryFor` below to do that consistently.
  */
-function makeTrafficRoom({ workers, corridorWidth, corridorY, haulerX }) {
-  const terrain = borderedTerrainArray();
+function makeTrafficRoom({ workers, corridorWidth, corridorY, haulerX }, roomName = "") {
+  const terrain = Array(2500).fill("#");
 
   const corridorStart = Math.max(1, corridorY - Math.floor(corridorWidth / 2));
-  const corridorEnd = corridorStart + corridorWidth - 1;
+  const corridorEnd = Math.min(48, corridorStart + corridorWidth - 1);
   for (let y = corridorStart; y <= corridorEnd; y++) {
-    for (let x = 1; x <= 45; x++) {
+    for (let x = 1; x <= 48; x++) {
       terrain[y * 50 + x] = ".";
     }
   }
+  terrain[24 * 50 + 25] = ".";
 
+  const prefix = roomName ? `${roomName}_` : "";
   const objects = [{ type: "controller", x: 25, y: 24, level: 7, owned: true }];
 
   const spacing = Math.floor(35 / (workers + 1));
   for (let i = 0; i < workers; i++) {
     const x = 10 + (i + 1) * spacing;
-    objects.push({ type: "creep", name: `worker${i}`, x, y: corridorY, body: ["work", "move"] });
+    objects.push({ type: "creep", name: `${prefix}worker${i}`, x, y: corridorY, body: ["work", "move"] });
   }
 
-  objects.push({ type: "creep", name: "hauler", x: haulerX, y: corridorY, body: ["carry", "move"] });
+  objects.push({ type: "creep", name: `${prefix}hauler`, x: haulerX, y: corridorY, body: ["carry", "move"] });
 
   return { terrain: terrain.join(""), objects };
 }
@@ -86,9 +88,10 @@ function makeTrafficRoom({ workers, corridorWidth, corridorY, haulerX }) {
 /** Memory entries (for sim.memoryData.creeps) matching a makeTrafficRoom room added as `roomName`. */
 function trafficMemoryFor({ workers, corridorY }, roomName) {
   const goal = { x: 45, y: corridorY };
+  const prefix = roomName ? `${roomName}_` : "";
   const creeps = {};
-  for (let i = 0; i < workers; i++) creeps[`worker${i}`] = { moveGoal: goal, goalRoom: roomName };
-  creeps.hauler = { moveGoal: goal, goalRoom: roomName };
+  for (let i = 0; i < workers; i++) creeps[`${prefix}worker${i}`] = { moveGoal: goal, goalRoom: roomName };
+  creeps[`${prefix}hauler`] = { moveGoal: goal, goalRoom: roomName };
   return creeps;
 }
 

@@ -33,7 +33,7 @@ const TOPICS = {
     key: (s) => `d${s.distance}-rcl${s.rcl}`,
   },
   traffic: {
-    buildRoom: makeTrafficRoom,
+    buildRoom: (scenario, roomName) => makeTrafficRoom(scenario, roomName),
     setupMemory(sim, scenario, roomName) {
       sim.memoryData.creeps = sim.memoryData.creeps || {};
       Object.assign(sim.memoryData.creeps, trafficMemoryFor(scenario, roomName));

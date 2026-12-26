@@ -7,7 +7,7 @@ import { buildSync } from "esbuild";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { loadScenarioDir, runBatched, TOPICS, topicConfig } = require("../../scripts/scenario-kit");
 
-const SCENARIOS_ROOT = path.resolve(__dirname, "../scenarios");
+const SCENARIOS_ROOT = __dirname;
 
 /** Topic directories under test/scenarios/ that are registered in scenario-kit/topics.js. */
 function registeredTopics(): string[] {
