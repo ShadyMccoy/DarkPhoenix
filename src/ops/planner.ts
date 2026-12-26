@@ -437,25 +437,30 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const producer = !surplus && Boolean(c.memory.job?.startsWith("work:"));
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
     const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
-    const best = plan.ops
-      .filter(op => {
-        if (op.kind === "link" || op.kind === "spawn" || haveOf(op.id) >= op.target) return false;
-        if (op.kind === "reserve") return hasClaim;
-        if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
-          return hasWork && hasCarry;
-        if (isHaulLike(op)) return hasCarry;
-        if (op.kind === "fill")
-          return hasCarry && !hasWork && (haveOf(op.id) === 0 || !isHaulJob(c.memory.job ?? ""));
-        if (op.kind === "mine" && producer)
-          return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
-        return hasWork;
-      })
-      .sort((a, b) => {
-        if (starved(a) !== starved(b)) return starved(a) ? 1 : -1;
-        if (hasWork && hasCarry && rank(a.kind) !== rank(b.kind)) return rank(a.kind) - rank(b.kind);
-        return b.priority - a.priority;
-      })[0];
-    if (best) moves.set(c, best.id);
+    const fits = (op: Op): boolean => {
+      if (op.kind === "link" || op.kind === "spawn") return false;
+      if (op.kind === "reserve") return hasClaim;
+      if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair") return hasWork && hasCarry;
+      if (isHaulLike(op)) return hasCarry;
+      if (op.kind === "fill") return hasCarry && !hasWork && (haveOf(op.id) === 0 || !isHaulJob(c.memory.job ?? ""));
+      if (op.kind === "mine" && producer) return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
+      return hasWork;
+    };
+    const byFit = (a: Op, b: Op): number => {
+      if (starved(a) !== starved(b)) return starved(a) ? 1 : -1;
+      if (hasWork && hasCarry && rank(a.kind) !== rank(b.kind)) return rank(a.kind) - rank(b.kind);
+      return b.priority - a.priority;
+    };
+    const best = plan.ops.filter(op => haveOf(op.id) < op.target && fits(op)).sort(byFit)[0];
+    if (best) {
+      moves.set(c, best.id);
+      continue;
+    }
+    if (hasWork || !hasCarry) continue;
+    const crowded = plan.ops
+      .filter(op => isHaulLike(op) && fits(op))
+      .sort((a, b) => haveOf(a.id) - a.target - (haveOf(b.id) - b.target) || byFit(a, b))[0];
+    if (crowded) moves.set(c, crowded.id);
   }
 
   // Borrow surviving builder-shaped creeps back from upgrading when a site opens.
