@@ -130,6 +130,7 @@ const roomIntents = require("@screeps/engine/src/processor/intents/room/intents"
 const creepIntents = require("@screeps/engine/src/processor/intents/creeps/intents");
 const spawnIntents = require("@screeps/engine/src/processor/intents/spawns/intents");
 const linkIntents = require("@screeps/engine/src/processor/intents/links/intents");
+const labIntents = require("@screeps/engine/src/processor/intents/labs/intents");
 const terminalSend = require("@screeps/engine/src/processor/intents/terminal/send");
 const controllerUnclaim = require("@screeps/engine/src/processor/intents/controllers/unclaim");
 const controllerSafeMode = require("@screeps/engine/src/processor/intents/controllers/activateSafeMode");
@@ -146,6 +147,7 @@ const tickHandlers = {
   controller: require("@screeps/engine/src/processor/intents/controllers/tick"),
   container: require("@screeps/engine/src/processor/intents/containers/tick"),
   terminal: require("@screeps/engine/src/processor/intents/terminal/tick"),
+  lab: require("@screeps/engine/src/processor/intents/labs/tick"),
   tombstone: require("@screeps/engine/src/processor/intents/tombstones/tick"),
   ruin: require("@screeps/engine/src/processor/intents/ruins/tick")
 };
@@ -265,10 +267,27 @@ function makeRoomObject(roomName, spec, gameTime, userId) {
         user: spec.user || userId,
         hits: C.TERMINAL_HITS,
         hitsMax: C.TERMINAL_HITS,
-        store: { energy: spec.energy !== undefined ? spec.energy : 0 },
+        store: { energy: spec.energy !== undefined ? spec.energy : 0, ...spec.store },
         storeCapacity: C.TERMINAL_CAPACITY,
         notifyWhenAttacked: true
       };
+    case "lab": {
+      const mineral = Object.keys(spec.store || {}).find(r => r !== "energy" && spec.store[r] > 0);
+      return {
+        ...base,
+        user: spec.user || userId,
+        hits: C.LAB_HITS,
+        hitsMax: C.LAB_HITS,
+        store: { energy: 0, ...spec.store },
+        storeCapacity: mineral ? null : C.LAB_ENERGY_CAPACITY + C.LAB_MINERAL_CAPACITY,
+        storeCapacityResource: {
+          energy: C.LAB_ENERGY_CAPACITY,
+          ...(mineral ? { [mineral]: C.LAB_MINERAL_CAPACITY } : {})
+        },
+        cooldownTime: 0,
+        notifyWhenAttacked: true
+      };
+    }
     case "road":
       return {
         ...base,
@@ -720,6 +739,9 @@ class FastSim {
         } else if (obj.type === "link") {
           obj._actionLog = obj.actionLog;
           obj.actionLog = { transferEnergy: null };
+        } else if (obj.type === "lab") {
+          obj._actionLog = obj.actionLog;
+          obj.actionLog = { runReaction: null, reverseReaction: null };
         }
       }
 
@@ -856,7 +878,8 @@ class FastSim {
           } else {
             linkIntents(obj, objIntents, scope);
           }
-        } else if (obj.type === "terminal" && objIntents.send) terminalSend(obj, objIntents.send, scope);
+        } else if (obj.type === "lab") labIntents(obj, objIntents, scope);
+        else if (obj.type === "terminal" && objIntents.send) terminalSend(obj, objIntents.send, scope);
         else if (obj.type === "controller") {
           if (objIntents.unclaim) controllerUnclaim(obj, objIntents.unclaim, scope);
           if (objIntents.activateSafeMode) controllerSafeMode(obj, objIntents.activateSafeMode, scope);
