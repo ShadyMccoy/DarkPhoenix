@@ -8,10 +8,10 @@ Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<s
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction + Bank, thousands)"
-    x-axis ["b40bb00", "690889e", "52b5f34", "e2dd2e1", "76b38af", "84bf930", "135d198", "c72a6b4", "7aa0ed5", "6efab73", "e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904", "0191083", "647a554", "df5d13b", "6ce849c", "73bafed", "9b99e98", "3aa9d66", "0d30313", "7b661b2"]
+    x-axis ["b40bb00", "690889e", "52b5f34", "e2dd2e1", "76b38af", "84bf930", "135d198", "c72a6b4", "7aa0ed5", "6efab73", "e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904", "0191083", "647a554", "df5d13b", "6ce849c", "73bafed", "9b99e98", "3aa9d66", "0d30313", "7b661b2", "fbeac9e"]
     y-axis "Profit (k)" 0 --> 1061
-    bar [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922]
-    line [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922]
+    bar [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922, 922]
+    line [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922, 922]
 ```
 
 | Commit | Date | Profit | Profit / tick | CP + B | Bank credit | Rot / tick | Note |
@@ -50,16 +50,17 @@ xychart-beta
 | `3aa9d66` | 2026-12-25 | 905,444 | 45.3 | 905,444 | — | 11.8 | Merge w6-hauler-ttl v2 (EOL retire at source) |
 | `0d30313` | 2026-12-25 | 907,702 | 45.4 | 907,702 | — | 11.6 | Merge w7-source-stock (MS-ROADHAUL-4 +1 turn) |
 | `7b661b2` | 2026-12-25 | 922,273 | 46.1 | 922,273 | — | 11.0 | Merge w7-rcl78-planner (RCL7-8 routing/banking/relay cap) |
+| `fbeac9e` | 2026-12-25 | 921,584 | 46.1 | 921,584 | +0 | 11.1 | Baseline bounded-bank profit + 0.001 road wear |
 
 ## 3x3-rcl5-8
 
 ```mermaid
 xychart-beta
     title "3x3-rcl5-8 Effective RCL5->8 CP/t"
-    x-axis ["b50083b", "73bafed", "7b661b2"]
+    x-axis ["b50083b", "73bafed", "7b661b2", "fbeac9e"]
     y-axis "Eff CP/t" 0 --> 84
-    bar [51.5, 57.1, 72.8]
-    line [51.5, 57.1, 72.8]
+    bar [51.5, 57.1, 72.8, 69.2]
+    line [51.5, 57.1, 72.8, 69.2]
 ```
 
 | Commit | Date | Eff RCL5->8 CP/t | Proj 0->RCL8 (k ticks) | RCL5/6/7/8 sust | Rot/t | Note |
@@ -67,6 +68,7 @@ xychart-beta
 | `b50083b` | 2026-12-25 | 51.5 | 326.5 | 57.0 / 58.9 / 48.6 / 17.5 | 20.96 | Baseline RCL5-8 rung-warp (df5d13b) |
 | `73bafed` | 2026-12-25 | 57.1 | 296.6 | 56.7 / 57.1 / 56.8 / 17.8 | 39.00 | Merge w6-spawn-sites (Spawn2/Spawn3) |
 | `7b661b2` | 2026-12-25 | 72.8 | 237.0 | 60.0 / 60.7 / 79.7 / 137.3 | 14.39 | Merge w7-rcl78-planner (RCL7-8 routing/banking/relay cap) |
+| `fbeac9e` | 2026-12-25 | 69.2 | 248.3 | 60.4 / 59.9 / 74.0 / 136.5 | 15.11 | Baseline bounded-bank profit + 0.001 road wear |
 
 ## decay-11w-12k
 
