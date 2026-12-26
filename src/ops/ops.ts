@@ -260,6 +260,28 @@ function moveToward(
   return false;
 }
 
+/** True when friendly creeps sharing this job beside `link` lack enough WORK to keep a relay draining. */
+function linkUnderstaffed(link: StructureLink, self: Creep): boolean {
+  const { x, y } = link.pos;
+  const entries = link.room.lookForAtArea(
+    LOOK_CREEPS,
+    Math.max(0, y - 1),
+    Math.max(0, x - 1),
+    Math.min(49, y + 1),
+    Math.min(49, x + 1),
+    true
+  );
+  let work = 0;
+  for (const e of entries) {
+    const c = e.creep;
+    if (c.id !== self.id && c.my && c.memory.job === self.memory.job) {
+      work += c.getActiveBodyparts(WORK);
+      if (work >= 30) return false;
+    }
+  }
+  return true;
+}
+
 /** Pick the best energy source at a node (stores first, else dropped piles).
  * Batching piles until `minAmount` (or creep freeCapacity) avoids the Screeps
  * `ceil(amount/1000)` decay trap: picking up 4e/tick loses 25% instantly AND
@@ -271,7 +293,9 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1, opts?: MoveT
     node.link !== undefined &&
     node.link.store[RESOURCE_ENERGY] >= Math.max(1, threshold) &&
     ((Boolean(node.linkFed) && near(creep, node.link)) ||
-      (Boolean(node.linkWired) && node.link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN));
+      (Boolean(node.linkWired) &&
+        node.link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN &&
+        (near(creep, node.link) || linkUnderstaffed(node.link, creep))));
   const pileRotsAtController =
     node.kind === "controller" && !besideLink && Boolean(node.piles?.some(p => p.amount >= threshold));
   // Where a teller post exists the core link is the teller's; walkers use the bank.
@@ -796,7 +820,14 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
 
   const bank = toNode.bank;
   if (bank && bank.room === creep.room.name) {
-    if (range(creep.pos.x, creep.pos.y, bank.x, bank.y) > 0) {
+    const dist = range(creep.pos.x, creep.pos.y, bank.x, bank.y);
+    const blocker = !toNode.filler && dist === 1 ? creep.room.lookForAt(LOOK_CREEPS, bank.x, bank.y)[0] : undefined;
+    const blocked =
+      blocker !== undefined &&
+      (blocker.fatigue > 0 ||
+        blocker.getActiveBodyparts(MOVE) === 0 ||
+        (Boolean(blocker.memory.arrived) && Boolean(blocker.memory.job?.startsWith("mine:"))));
+    if (dist > 0 && !blocked) {
       moveToward(creep, bank, 0, roadMoveOpts(creep, 10));
     } else if (creep.drop(RESOURCE_ENERGY) === OK) {
       output = carried;
@@ -1141,7 +1172,14 @@ export function runLink(fromNode: WorldNode, toNode: WorldNode): Report<"energy"
     // with an empty bank nothing would ever top up the last 24.
     const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
     const minFree = fromNode.kind === "relay" ? RELAY_SHOT_MIN : 1;
-    if (free >= minFree && (coreReady || have >= cap || (free < cap && have >= free && free >= 400))) {
+    const fitsController =
+      toNode.kind === "controller" &&
+      have >= cap / 2 &&
+      (to.store[RESOURCE_ENERGY] === 0 || (fromNode.kind !== "relay" && have <= free));
+    if (
+      free >= minFree &&
+      (coreReady || have >= cap || fitsController || (free < cap && have >= free && free >= 400))
+    ) {
       const sent = Math.min(have, free);
       if (from.transferEnergy(to, sent) === OK) {
         output = sent - Math.ceil(sent * 0.03);
