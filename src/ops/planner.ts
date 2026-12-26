@@ -1405,7 +1405,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   // --- Road repair: an urgent road is kept before anything is built, the rest
   // waits for building to finish. ---
-  const urgentRepair = graph.damagedRoads.some(r => r.hits < r.hitsMax * 0.3);
+  const hasRepairer = graph.rooms[graph.roomName].creeps.some(c => c.memory.job === `repair:${graph.roomName}`);
+  const urgentRepair = graph.damagedRoads.some(r => r.hits < r.hitsMax * (hasRepairer ? 0.5 : 0.3));
   const planRepair = (): void => {
     const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
     const urgent = urgentRepair;
@@ -1886,8 +1887,11 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     buildersFirst &&
     ((op.kind === "upgrade" && !ctrlFedApart) || isCtrlHaul(op)) &&
     (spawnNode?.bufferedEnergy ?? 0) < opsBodyCost(op.body);
+  const repairUnneeded = (op: Op): boolean =>
+    op.kind === "repair" && !graph.damagedRoads.some(r => r.hits < r.hitsMax * 0.5);
   const staffed = plan.ops.filter(
-    op => op.kind !== "link" && op.kind !== "spawn" && !idleReservation(op) && !sinkWaitsForBuild(op)
+    op =>
+      op.kind !== "link" && op.kind !== "spawn" && !idleReservation(op) && !sinkWaitsForBuild(op) && !repairUnneeded(op)
   );
   const incomplete = staffed.map(op => ({ op, have: staffOf(op, op.replaceLead) })).filter(x => x.have < x.op.target);
 
