@@ -136,7 +136,7 @@ describe("ops spawn headroom (W6-18): RCL5-6 high spawn utilization without upgr
     assert.deepEqual(r6.errors, []);
     assert.isAtLeast(r6.spawnBusy, 0.9, `RCL6 spawn busy ${(r6.spawnBusy * 100).toFixed(1)}%`);
     assert.isAtLeast(r6.harvestEt, 95, `RCL6 mined ${r6.harvestEt.toFixed(1)} e/t`);
-    assert.isAtLeast(r6.upWork, 82, `RCL6 upgrader WORK ${r6.upWork.toFixed(1)}`);
-    assert.isAtLeast(r6.cpEt, 53, `RCL6 achieved ${r6.cpEt.toFixed(2)} cp/t`);
+    assert.isAtLeast(r6.upWork, 78, `RCL6 upgrader WORK ${r6.upWork.toFixed(1)}`);
+    assert.isAtLeast(r6.cpEt, 55, `RCL6 achieved ${r6.cpEt.toFixed(2)} cp/t`);
   });
 });

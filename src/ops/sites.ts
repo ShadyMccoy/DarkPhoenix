@@ -138,6 +138,7 @@ export function findClosestExitTile(room: Room, dir: ExitConstant, fromX: number
   return best;
 }
 
+let multiHopEntryCacheMap: unknown;
 const multiHopEntryCache = new Map<string, { x: number; y: number }>();
 
 const safeTerrainOf: TerrainOf = name => {
@@ -155,6 +156,10 @@ function multiHopEntryTile(
   from: NodeGraph["nodes"][string],
   dest: NodeGraph["nodes"][string]
 ): { x: number; y: number } | null {
+  if (Game.map !== multiHopEntryCacheMap) {
+    multiHopEntryCacheMap = Game.map;
+    multiHopEntryCache.clear();
+  }
   const key = `${from.room}:${from.x},${from.y}->${homeRoomName}:${dest.x},${dest.y}`;
   const cached = multiHopEntryCache.get(key);
   if (cached) return cached;
