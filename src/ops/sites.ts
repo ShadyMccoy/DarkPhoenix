@@ -300,6 +300,17 @@ export function corridorTiles(
   return tiles;
 }
 
+function opHaulCost(ops: Op[], op: Op): number {
+  return ops.find(o => o.id === `spawn:${op.id}`)?.score.energyEt ?? 0;
+}
+
+function addRoadOffer(byTile: Map<string, Offer>, home: string, offer: Offer): void {
+  const key = `${offer.room ?? home}:${offer.x},${offer.y}`;
+  const prev = byTile.get(key);
+  if (prev) prev.gainEt += offer.gainEt;
+  else byTile.set(key, offer);
+}
+
 /** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
 const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if (budget < 550) return [];
@@ -311,24 +322,28 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if ((CONTROLLER_STRUCTURES.spawn[graph.rooms[graph.roomName].rcl] ?? 0) > 1) {
     for (const t of placement.spawns ?? []) kept.add(tile(t));
   }
-  const offers: Offer[] = [];
+  const byTile = new Map<string, Offer>();
   for (const op of ops) {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     const to = graph.nodes[op.inputs.toNodeId];
     if (!from || !to || from === to || from.room !== graph.roomName || to.room !== graph.roomName) continue;
+    const cost = opHaulCost(ops, op);
+    if (cost <= 0) continue;
     const start = roadGoal(from);
     const goal = roadGoal(to);
     const path = corridorTiles(graph.roomName, start, goal, kept);
     const length = Math.max(path.length, Math.abs(goal.x - start.x), Math.abs(goal.y - start.y));
-    const perTile = (0.25 * haulCost(ops, l => l.from === from.id && l.to === to.id)) / Math.max(1, length);
+    const perTile = (0.25 * cost) / Math.max(1, length);
+    const seen = new Set<number>();
     for (const step of path) {
       const key = step.x * 50 + step.y;
-      if (graph.roadPositions.has(key) || graph.occupiedPositions.has(key) || kept.has(key)) continue;
+      if (seen.has(key) || graph.roadPositions.has(key) || graph.occupiedPositions.has(key) || kept.has(key)) continue;
+      seen.add(key);
       const t = terrain.get(step.x, step.y);
       if (t === TERRAIN_MASK_WALL) continue;
       const swamp = t === TERRAIN_MASK_SWAMP;
-      offers.push({
+      addRoadOffer(byTile, graph.roomName, {
         structureType: STRUCTURE_ROAD,
         x: step.x,
         y: step.y,
@@ -339,35 +354,40 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
       });
     }
   }
-  return offers;
+  return Array.from(byTile.values());
 };
 
 /** Swamp on the way out of a remote room, where its haulers head for the exit home. */
 const remoteRoads: Strategy = ({ graph, ops, budget }) => {
-  const offers: Offer[] = [];
-  if (budget < 550) return offers;
+  if (budget < 550) return [];
+  const byTile = new Map<string, Offer>();
   for (const op of ops) {
     if (op.kind !== "haul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     if (!from || from.room === graph.roomName) continue;
+    const cost = opHaulCost(ops, op);
+    if (cost <= 0) continue;
     const remote = Game.rooms[from.room];
     const dir = remote?.findExitTo(graph.roomName);
     if (!remote || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
     const exit = findClosestExitTile(remote, dir, from.x, from.y);
     if (!exit) continue;
     const length = Math.max(Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
-    const perTile =
-      (0.25 * haulCost(ops, l => l.from === from.id && l.to === op.inputs.toNodeId)) / Math.max(1, length);
+    const perTile = (0.25 * cost) / Math.max(1, length);
     const terrain = Game.map.getRoomTerrain(from.room);
+    const seen = new Set<number>();
     let cx = from.x;
     let cy = from.y;
     for (let step = 1; step < length; step++) {
       cx += Math.sign(exit.x - cx);
       cy += Math.sign(exit.y - cy);
       if (cx <= 0 || cx >= 49 || cy <= 0 || cy >= 49) break;
+      const key = cx * 50 + cy;
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (terrain.get(cx, cy) !== TERRAIN_MASK_SWAMP) continue;
       if (remote.lookForAt(LOOK_STRUCTURES, cx, cy).some(s => s.structureType === STRUCTURE_ROAD)) continue;
-      offers.push({
+      addRoadOffer(byTile, graph.roomName, {
         structureType: STRUCTURE_ROAD,
         x: cx,
         y: cy,
@@ -379,7 +399,7 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
       });
     }
   }
-  return offers;
+  return Array.from(byTile.values());
 };
 
 function rcl8Hold(graph: NodeGraph, budget: number, excess: number): number {
@@ -487,12 +507,23 @@ function levelAllows(graph: NodeGraph, site: Site): boolean {
 /** The shortest payback wins; ties go to the earlier strategy. */
 export function bestSite(survey: Survey): Site | null {
   let best: Site | null = null;
+  const roadsById = new Map<string, Site>();
+  const consider = (site: Site): void => {
+    if (!levelAllows(survey.graph, site)) return;
+    if (paybackTicks(site) < Infinity && (!best || paybackTicks(site) < paybackTicks(best))) best = site;
+  };
   for (const strategy of STRATEGIES) {
     for (const offer of strategy(survey)) {
       const site = propose(survey.graph.roomName, offer);
-      if (!levelAllows(survey.graph, site)) continue;
-      if (paybackTicks(site) < Infinity && (!best || paybackTicks(site) < paybackTicks(best))) best = site;
+      if (site.structureType === STRUCTURE_ROAD) {
+        const prev = roadsById.get(site.id);
+        if (prev) prev.gainEt += site.gainEt;
+        else roadsById.set(site.id, site);
+        continue;
+      }
+      consider(site);
     }
   }
+  for (const site of roadsById.values()) consider(site);
   return best;
 }
