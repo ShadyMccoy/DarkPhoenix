@@ -21,6 +21,20 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 - **Removing OR early-promoting `W6-4` home-source containers (or normal remote containers):** Removing `sourceContainers` regressed `3x3-20k` **`894,240 -> 881,990` (`-12,250`)**, pre-RCL4 promotion (`d2-home`/`d2-sym`) loses `-17%` on opening extensions, and non-relayed remotes rot `0.70–1.14 e/t` (`>15,000t` payback on `5,000e` + `0.68 e/t` upkeep).
 - **Global `carryPartsFor(dist + 2)` across unroaded remote hauls:** Blew spawn/extension capacity and regressed RCL6 (`56.1 -> 39.1 cp/t`) and RCL7 (`57.5 -> 35.6 cp/t`). Scope turnaround margin strictly to `roadHaul` (`MS-ROADHAUL-4`).
 
+## Wave 8 Leads (from `ms-burst` Mad Scientist burst, `#12`)
+
+| Id | Lead | Mechanism & Exact Seam | How sure |
+|---|---|---|---|
+| MS-STORE-DIST | **`edge.dist` uses `source->spawn` instead of `roadGoal(a)->roadGoal(b)` (`~2.2 e/t` RCL4–5 rot)** | `src/ops/nodes.ts:552` computes `edge.dist` from `source->spawn` instead of `container->storage` (`measureRoad` `nodes.ts:528-529` already uses `roadGoal`), AND `MS-ROADHAUL-4` (`src/ops/planner.ts:596-602`) gated `bufferedSource` (`sizeDist = effDist + 1`) on `Boolean(edge.roaded)`. In `W1N1` (`Spawn1=(25,25)`, `storage=(25,23)`), all 4 home sources price at `d=14` (`6C=10.00 e/t`) while actual `cont->storage` is `15/14/16/17` (`0018`: `8.82`, `0019`: `8.33`); unroaded `0018`/`0019` rot jumped `0.03->1.02/1.18 e/t` (`t18001-20000`), and all 4 home containers sit `2000/2000` full in `3x3-rcl5.json`. | Verified (`3x3-fbeac9e.jsonl`, `3x3-rcl5.json`) |
+| MS-W612-FAR | **`5W+6C+1M` carrying remote miner (strictly `spawns>=2` & `d>=25` ONLY)** | FastSim `[500,3500]` proves `5W6C1M` beats `5W1M` by **`+0.59 e/t` at `d=25`** (`8.62` vs `8.03`, `rot 0.88->0.07`, `spP 5.6%->7.2%`, `n/sp 143->120`, `cpu 0.38->0.60`) and **`+1.03 e/t` at `d=40`** (`8.03` vs `7.00`, `rot 0.99->0.25`, `spP 8.0%->9.6%`, `n/sp 88->84`, `cpu 0.39->0.80`). Matches `3x3` RCL5's 5 remotes rotting `5.26 e/t` (55% of RCL5 rot). Gate strictly on `spawns >= 2` (or spare spawn headroom) and `d >= 25`. | Verified in FastSim wind tunnel |
+| MS-REPAIR-WAIT | **`runRepair` bare-bank stall (`ops.ts:1001-1008`, low `3x3` impact)** | `takeEnergyAt(creep, supplyNode, 50)` has no reserve/priority over fillers/builders/upgraders and parks `r1@(25,24) e=0` for 15+ ticks when `stores<50` (with `pile=30`, repairs immediately). Only ran once in `3x3-fbeac9e.jsonl` (`t=19419..19501`, `took=100, put=16`). | Verified (repro'd; low impact) |
+
+**DO-NOT-CHASE (from `ms-burst` negative payback proofs, `#12`):**
+- **`W6-12` at `d <= 15` or `spawns === 1` / RCL1–6:** At `d=15`, `5W8C1M` wins only `+0.29 e/t` while cutting `n/sp` `212->146 (-31%)` (`spP 4.0%->6.0%`); `rung-5/6-fbeac9e.json` is already `80.4%–83.6%` spawn-busy (`cpSust 60.44->59.88` on 1 spawn).
+- **`W6-15` (wall tunnels) for `3x3` / near-term:** `3x3` has `0` interior walls & `0` swamp across all 9 rooms (`wall=4` corners only). Payback on 1 wall tile (`45k` + `0.15` age + `0.09/src` wear) vs plain-road detour is negative at `1src/10t`, `112k t` (`1src/25t`), `33k t` (`1src/50t`), clearing `<10k t` only at `4src/50t` (`8.2k t`), `2src/100t` (`3.8k t`), or unroaded swamp (`1src/100t`: `5.8k t`).
+- **Pre-link `W1N1 controller` rot (`63.7k`, 28.8% of 20k):** Already collapsed `3.17->0.06->0.00->0.01 e/t` at `t=19001` once `links>=1` built (covered by `MS-LINK-3a` `33e3496`).
+
+
 ## Wave 6 Leads (start here next)
 
 | Id | Lead | Mechanism & Exact Seam | How sure |
