@@ -650,15 +650,26 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (flowEt <= 0.1) return [];
     const edge = fromNode.edges[toNode.id];
     if (!edge) return [];
-    const dist = Math.max(1, edge.dist);
+    const srcCont =
+      fromNode.kind === "source" && fromNode.room === roomName
+        ? fromNode.stores?.find(st => st.structureType === STRUCTURE_CONTAINER)
+        : undefined;
+    const dstStore =
+      srcCont && toNode.kind === "spawn"
+        ? toNode.stores?.find(st => st.structureType === STRUCTURE_STORAGE) ??
+          toNode.stores?.find(st => st.structureType === STRUCTURE_CONTAINER)
+        : undefined;
+    const storeExcess =
+      srcCont && dstStore
+        ? Math.max(0, Math.max(1, cheb(srcCont.pos, dstStore.pos) - 1) - Math.max(1, cheb(fromNode, toNode) - 1))
+        : 0;
+    const dist = Math.max(1, edge.dist + storeExcess);
     // Account for real round-trip turnaround ticks (1 withdraw + 1 deposit = +1 each way).
     const effDist = dist + 1;
     const bufferedSource =
-      Boolean(edge.roaded) &&
       fromNode.kind === "source" &&
       fromNode.room === roomName &&
-      ((fromNode.stores?.some(st => st.structureType === STRUCTURE_CONTAINER) ?? false) ||
-        fromNode.bufferedEnergy >= 200);
+      (Boolean(srcCont) || (Boolean(edge.roaded) && fromNode.bufferedEnergy >= 200));
     const sizeDist = bufferedSource ? effDist + 1 : effDist;
     const cands: ScoredLeg[] = [];
     const pushHaulCand = (kind: "haul" | "roadHaul", tiles: number): void => {
