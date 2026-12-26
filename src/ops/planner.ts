@@ -952,10 +952,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       // Score downstream hop & receiver tender using the REAL op scorers (zero shadow formulas!).
       let downstreamCost = 0;
       if (destNode.id === spawnNode.id) {
-        if (leg.kind === "link") {
-          const tBody = haulerBodyFor(sourceRate, 2, Math.min(budget, 400), false, false);
+        if (
+          leg.kind === "link" &&
+          !spawnCanFeedCtrlLink &&
+          !ops.some(o => o.kind === "link" && o.inputs.toNodeId === spawnNode.id)
+        ) {
+          const tBody = spawnNode.post
+            ? { work: 0, carry: 6, move: 0 }
+            : haulerBodyFor(sourceRate, 2, Math.min(budget, 400), false, false);
           if (tBody) {
-            const tSpawn = scoreSpawn(tBody, 1);
+            const tSpawn = scoreSpawn(tBody, spawnNode.post ? 0 : 1);
             downstreamCost += scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, leg.outputEt).consumes.energyEt;
           }
         }
@@ -968,7 +974,17 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
       const netEt = leg.outputEt - totalBodyCost - downstreamCost;
 
-      if (!best || netEt > best.netEt + 0.01) {
+      const better =
+        !best ||
+        (Math.abs(netEt - best.netEt) <= 0.1 && totalSpawn < best.totalSpawn - 0.0005) ||
+        netEt >
+          best.netEt +
+            (leg.kind === "link"
+              ? 0.01
+              : best.leg.kind === "link" && totalSpawn > best.totalSpawn + 0.0005
+              ? 0.1
+              : 0.05);
+      if (better) {
         best = { mineBody: mBody, minersWanted, minedRate, mSpawn, mScore, leg, totalSpawn, totalBodyCost, netEt };
       }
     }
@@ -977,6 +993,41 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   const ctrlSteps = walkTo(graph, ctrlNode.id);
   const estUpBody = upgraderBody(budget);
+  const ctrlLinkSpots = (): number => {
+    if (!ctrlNode.link) return 0;
+    let terrain: RoomTerrain | undefined;
+    try {
+      terrain = typeof Game !== "undefined" ? Game.map?.getRoomTerrain(ctrlNode.room) : undefined;
+    } catch {
+      return 8;
+    }
+    if (!terrain) return 8;
+    let spots = 0;
+    const lp = ctrlNode.link.pos;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const x = lp.x + dx;
+        const y = lp.y + dy;
+        if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+        if (cheb({ x, y }, ctrlNode) > UPGRADE_RANGE) continue;
+        if (terrain.get(x, y) === 1) continue;
+        if (graph.obstaclePositions.has(x * 50 + y)) continue;
+        spots++;
+      }
+    }
+    return Math.max(1, spots);
+  };
+  const upWorkEt = (estUpBody?.work ?? 0) * UPGRADE_POWER;
+  const ctrlLinkSpotsN = ctrlLinkSpots();
+  const ctrlLinkMaxDrainEt = ctrlNode.link
+    ? Math.min(rclUpgradeCap / 0.97, Math.max(SOURCE_RATE, ctrlLinkSpotsN * upWorkEt))
+    : 0;
+  const ctrlLinkSharedCapEt = ctrlNode.link
+    ? Math.min(ctrlLinkMaxDrainEt, Math.max(SOURCE_RATE, Math.min(ctrlLinkSpotsN, 4) * upWorkEt))
+    : 0;
+  const ctrlLinkInflowEt = (): number =>
+    ops.reduce((s, o) => (o.kind === "link" && o.inputs.toNodeId === ctrlNode.id ? s + o.inputs.supply.rate : s), 0);
   const estUpSpawn = estUpBody ? scoreSpawn(estUpBody, ctrlSteps) : null;
   const estUpScore = estUpBody && estUpSpawn ? scoreUpgrade(estUpBody, 0, estUpSpawn.arrivalTtl ?? 0, 100) : null;
   const upSpawnPerEt =
@@ -1052,7 +1103,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     Boolean(priorSite && priorSite.room === roomName && graph.obstaclePositions.has(priorSite.x * 50 + priorSite.y)) &&
     (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0);
   const buildingSites =
-    graph.openSites.length > 0 ||
+    graph.openSites.some(s => s.structureType !== STRUCTURE_ROAD) ||
     justFinishedExt ||
     (priorSiteBuilt && !storage && priorSite?.structureType !== STRUCTURE_ROAD);
   let totalMinedEt = 0;
@@ -1093,10 +1144,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           (o.inputs.toNodeId === ctrlNode.id || relaysToCtrl.has(o.inputs.toNodeId))
       )
     );
-    const directCtrlTarget =
-      wasDirectCtrl && !buildingSites && bankedEt < 2
-        ? Math.max(totalBodyEnergyEt + 6 + dueShortfallEt, Math.max(0, activePriorSpawnBillEt - bankedEt))
-        : spawnReserveTarget;
+    const directCtrlTarget = wasDirectCtrl
+      ? Math.max(spawnBodyNeedEt + dueShortfallEt, spawnReserveTarget - 4)
+      : spawnReserveTarget;
     const remUpCap = Math.max(0, rclUpgradeCap - usedUpDemandEt);
     const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
     if (
@@ -1132,8 +1182,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         (hasLinkToCtrl &&
           (spawnDeliveredEt + bankedEt > spawnBodyNeedEt || orderedSources.slice(sIdx + 1).some(s => !s.link))));
     const viaCore = Boolean(src.link) && spawnCanFeedCtrlLink;
+    const allowSrcCtrlLink = ctrlLinkInflowEt() + sourceRate <= ctrlLinkSharedCapEt + 1e-6;
     const viaCtrl =
-      allowDirectCtrl && !viaCore ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, true, sourceRate) : null;
+      allowDirectCtrl && !viaCore
+        ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, allowSrcCtrlLink, sourceRate)
+        : null;
 
     const chosen =
       viaCtrl && (!viaSpawn || viaCtrl.netEt > viaSpawn.netEt + 0.01)
@@ -1304,6 +1357,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   if (graph.relayNodes.length > 0 && budget >= 600) {
     const homeRoom = Game.rooms[roomName];
     const relayFlow = new Map<string, { relay: WorldNode; dest: WorldNode; flowEt: number }>();
+    const ctrlLinkRelayCapEt = spawnCanFeedCtrlLink ? ctrlLinkSharedCapEt * 0.5 : ctrlLinkSharedCapEt;
+    let ctrlLinkUsedEt = ctrlLinkInflowEt();
     if (homeRoom) {
       for (const [at, op] of ops.entries()) {
         if (!isHaulLike(op)) continue;
@@ -1347,7 +1402,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             swampTiles: op.kind === "roadHaul" ? graph.nodes[fromN.id]?.edges[rn.id]?.swampTiles : undefined
           });
           const legFlowEt = rateOf(moved.score, "energy");
-          if (legFlowEt <= 0 || (prev?.flowEt ?? 0) + legFlowEt > maxRelayEt + 1e-9) continue;
+          if (
+            legFlowEt <= 0 ||
+            (prev?.flowEt ?? 0) + legFlowEt > maxRelayEt + 1e-9 ||
+            (destN.id === ctrlNode.id && ctrlLinkUsedEt + legFlowEt > ctrlLinkRelayCapEt + 1e-9)
+          ) {
+            continue;
+          }
           bestPick = { relay: rn, rehired, moved, legFlowEt, dExit };
           bestRelayD = dExit;
         }
@@ -1358,6 +1419,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const prev = relayFlow.get(bestRelay.id);
           if (prev) prev.flowEt += legFlowEt;
           else relayFlow.set(bestRelay.id, { relay: bestRelay, dest: destN, flowEt: legFlowEt });
+          if (destN.id === ctrlNode.id) ctrlLinkUsedEt += legFlowEt;
           chains.push(
             `relay(${fromN.room}): ${fromN.id.slice(-4)} -> relay(${bestRelay.x},${bestRelay.y}) -> ${
               destN.kind
@@ -1694,8 +1756,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     let bridgeHaulLeg: ScoredLeg | null = null;
     let bridgeTopUp: ScoredLeg | null = null;
     let bridgeNet = -Infinity;
+    const existingCtrlLinkInEt = ctrlLinkInflowEt();
+    const ctrlLinkTotalCapEt = existingCtrlLinkInEt > 0 ? ctrlLinkSharedCapEt : ctrlLinkMaxDrainEt;
+    const spawnLinkRemEt = Math.max(0, ctrlLinkTotalCapEt - existingCtrlLinkInEt);
     if (!bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
-      const allowBridgeLink = spawnCanFeedCtrlLink;
+      const allowBridgeLink = spawnCanFeedCtrlLink && spawnLinkRemEt > 0.5;
       const upPartsPerCp = singleParked.consumes.spawnPartsEt / Math.max(singleParked.cpEt, 0.1);
       const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number): number => {
         const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, outputEt - bodyCostEt));
@@ -1729,11 +1794,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           Math.max(1, (rclUpgradeCap - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1))
         );
       for (const sample of bridgeLegs(Math.min(spawnResidualEt, SOURCE_RATE), allowBridgeLink)) {
-        const leg = legFor(sample.kind, sized(sample, spawnResidualEt, spareSpawn), allowBridgeLink);
+        const targetFlow = sized(sample, spawnResidualEt, spareSpawn);
+        const leg = legFor(
+          sample.kind,
+          sample.kind === "link" ? Math.min(targetFlow, spawnLinkRemEt) : targetFlow,
+          allowBridgeLink
+        );
         if (!leg) continue;
         pushCand(leg, null);
         if (leg.kind !== "link") continue;
-        const sent = Math.min(leg.flow, LINK_CAPACITY / Math.max(1, leg.linkRange ?? 1));
+        const sent = Math.min(leg.flow, LINK_CAPACITY / Math.max(1, leg.linkRange ?? 1), spawnLinkRemEt);
         const left = Math.min(spawnResidualEt - sent, rclUpgradeCap - directCtrlEt - leg.outputEt);
         if (left <= 0.5) continue;
         for (const topSample of bridgeLegs(Math.min(left, SOURCE_RATE), false)) {
@@ -1863,8 +1933,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         let wireSentEt = 0;
         if (bridgeHaulLeg.kind === "link") {
           const sent = bridgeTopUp
-            ? Math.min(bridgeHaulLeg.flow, LINK_CAPACITY / Math.max(1, bridgeHaulLeg.linkRange ?? 1))
-            : bridgeHaulLeg.flow;
+            ? Math.min(bridgeHaulLeg.flow, LINK_CAPACITY / Math.max(1, bridgeHaulLeg.linkRange ?? 1), spawnLinkRemEt)
+            : Math.min(bridgeHaulLeg.flow, spawnLinkRemEt);
           pushLink(flow("energy", spawnNode.id, sent), ctrlNode.id, bridgeHaulLeg.linkRange ?? 1, 200);
           bridgedEt = bridgeHaulLeg.outputEt;
           wireSentEt = sent;
