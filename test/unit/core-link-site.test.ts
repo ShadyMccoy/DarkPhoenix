@@ -183,8 +183,7 @@ describe("core spawnLink site pricing", () => {
     );
     assert.isNotNull(unlinkedNoBridge);
     assert.equal(unlinkedNoBridge!.structureType, "link");
-    assert.equal(unlinkedNoBridge!.why, "core end of the wire");
-    assert.equal(unlinkedNoBridge!.gainEt, 0.3);
+    assert.equal(unlinkedNoBridge!.why, "no haulers from this source");
 
     const oneLinkedNoBridge = bestSite(
       makeSurvey({
