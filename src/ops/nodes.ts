@@ -5,8 +5,8 @@
  * real terrain-BFS edge distances (cached per room) and attaches the live game
  * objects directly to each node so ops never have to fish through Game.*.
  */
-import { Place, TerrainOf, walkPath } from "./paths";
-import { builtSpawn, corridorTiles, roadGoal } from "./sites";
+import { Place, walkPath } from "./paths";
+import { builtSpawn, corridorTiles, gameTerrain, roadGoal, roadPlace, walkedCorridor } from "./sites";
 import { nearer } from "./stock";
 import { NodeEdge, NodeGraph, WorldNode } from "./types";
 
@@ -31,14 +31,7 @@ function countSpots(terrain: RoomTerrain, x: number, y: number): number {
   return n;
 }
 
-const terrainOf: TerrainOf = name => {
-  try {
-    const terrain = Game.map.getRoomTerrain(name);
-    return terrain && ((x, y) => terrain.get(x, y));
-  } catch {
-    return undefined;
-  }
-};
+const terrainOf = gameTerrain;
 
 /** How close a creep must get to use a node: a controller is worked from 3 away. */
 const reachOf = (kind: string): number => (kind === "controller" ? 3 : 1);
@@ -489,35 +482,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
     roadSets.set(rn, set);
     return set;
   };
-  const countLineRoads = (
-    x0: number,
-    y0: number,
-    x1: number,
-    y1: number,
-    roads: Set<number>,
-    terrain: ((x: number, y: number) => number) | undefined,
-    stopAdj: boolean
-  ): { hits: number; total: number; swamps: number } => {
-    let cx = x0;
-    let cy = y0;
-    let hits = 0;
-    let total = 0;
-    let swamps = 0;
-    const maxSteps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
-    for (let step = 1; step < maxSteps; step++) {
-      cx += Math.sign(x1 - cx);
-      cy += Math.sign(y1 - cy);
-      if (stopAdj && Math.max(Math.abs(cx - x1), Math.abs(cy - y1)) <= 1) break;
-      total++;
-      if (roads.has(cx * 50 + cy)) hits++;
-      if (terrain && terrain(cx, cy) === TERRAIN_MASK_SWAMP) swamps++;
-    }
-    return { hits, total, swamps };
-  };
   const obstaclePositions = new Set<number>();
   let obsSum = 0;
   for (const s of allStructures) {
-    if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_RAMPART) continue;
+    if (
+      s.structureType === STRUCTURE_ROAD ||
+      s.structureType === STRUCTURE_CONTAINER ||
+      s.structureType === STRUCTURE_RAMPART
+    )
+      continue;
     const key = s.pos.x * 50 + s.pos.y;
     obstaclePositions.add(key);
     obsSum += key;
@@ -526,30 +499,25 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
     if (a.id === b.id) return edge;
     if (a.room !== room.name || b.room !== room.name) {
-      // Cross-room road check for visible adjacent rooms (enables remote roadHaul 2C:1M!).
-      const fromRoom = Game.rooms[a.room];
-      const toRoom = Game.rooms[b.room];
-      if (!fromRoom || !toRoom) return edge;
-      const fromRoads = getRoomRoads(a.room);
-      const toRoads = getRoomRoads(b.room);
-      if (!fromRoads || !toRoads || (fromRoads.size === 0 && toRoads.size === 0)) return edge;
-      const exitDirA = fromRoom.findExitTo(b.room);
-      const exitDirB = toRoom.findExitTo(a.room);
-      if (exitDirA === ERR_NO_PATH || exitDirA === ERR_INVALID_ARGS) return edge;
-      if (exitDirB === ERR_NO_PATH || exitDirB === ERR_INVALID_ARGS) return edge;
-      const exitA = new RoomPosition(a.x, a.y, a.room).findClosestByRange(exitDirA);
-      const exitB = new RoomPosition(b.x, b.y, b.room).findClosestByRange(exitDirB);
-      if (!exitA || !exitB) return edge;
-      const legA = countLineRoads(a.x, a.y, exitA.x, exitA.y, fromRoads, terrainOf(a.room), false);
-      const legB = countLineRoads(exitB.x, exitB.y, b.x, b.y, toRoads, terrainOf(b.room), true);
-      const total = legA.total + legB.total;
-      if (total === 0) return { ...edge, roaded: false, roadCoverage: 0, swampTiles: 0 };
-      const cov = (legA.hits + legB.hits) / total;
+      const walked = walkedCorridor(roadPlace(a), roadPlace(b));
+      if (!walked) return edge;
+      let walkedHits = 0;
+      let walkedSwamps = 0;
+      let paved = 0;
+      for (const t of walked) {
+        const roads = getRoomRoads(t.room);
+        if (!roads) return edge;
+        paved += roads.size;
+        if (roads.has(t.x * 50 + t.y)) walkedHits++;
+        if (terrainOf(t.room)?.(t.x, t.y) === TERRAIN_MASK_SWAMP) walkedSwamps++;
+      }
+      if (paved === 0) return edge;
+      const walkedCov = walkedHits / walked.length;
       return {
         ...edge,
-        roaded: cov >= 0.8,
-        roadCoverage: cov,
-        swampTiles: Math.round(((legA.swamps + legB.swamps) / total) * edge.steps)
+        roaded: walkedCov >= 0.8,
+        roadCoverage: walkedCov,
+        swampTiles: Math.round((walkedSwamps / walked.length) * edge.steps)
       };
     }
     if (roadPositions.size === 0) return edge;
