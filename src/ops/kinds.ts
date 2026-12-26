@@ -148,10 +148,17 @@ export const OP_TYPES: OpTypes = {
     station: i => i.sourceNodeId,
     id: i => `mine:${i.sourceNodeId}`,
     score: i =>
-      crewed("energy", i.sourceNodeId, i.crew, ttl => scoreMine(i.crew.body, ttl, i.sourceRate), i.sourceRate),
+      crewed(
+        "energy",
+        i.handTo ?? i.sourceNodeId,
+        i.crew,
+        ttl => scoreMine(i.crew.body, ttl, i.sourceRate),
+        i.sourceRate
+      ),
     run: ({ graph }, i, creep) => {
       const source = graph.nodes[i.sourceNodeId];
-      return source ? runSourceMining(source, creep) : null;
+      const crew = graph.rooms[graph.roomName].creeps.filter(c => !c.spawning);
+      return source ? runSourceMining(source, creep, crew, graph.spawnNode?.refills, i.handTo) : null;
     }
   },
   haul: {
@@ -239,7 +246,8 @@ export const OP_TYPES: OpTypes = {
     actor: "creep",
     station: i => i.site.id,
     id: i => `build:${i.site.id}`,
-    score: i => crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
+    score: i =>
+      crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
     prepare: ({ graph }, { site }) => {
       const room = Game.rooms[site.room];
       if (!room) return;
@@ -326,7 +334,10 @@ export const OP_TYPES: OpTypes = {
       const crew = graph.rooms[graph.roomName].creeps
         .filter(c => !c.spawning && c.memory.job === creep.memory.job)
         .sort((a, b) => a.name.localeCompare(b.name));
-      const slot = Math.max(0, crew.findIndex(c => c.id === creep.id));
+      const slot = Math.max(
+        0,
+        crew.findIndex(c => c.id === creep.id)
+      );
       const peers = crew
         .map((c, idx) => ({ c, idx }))
         .filter(p => p.c.id !== creep.id)
@@ -413,13 +424,14 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
   const at = (crew: Crew): Score => typeOf(op.kind).score({ ...op.inputs, crew } as never) as Score;
   const design = at({ ...hands, rate: 1 }).gives[0].rate;
   const worth = onStation.reduce(
-    (n, body) => n + (sameBody(body, hands.body) || design <= 0 ? 1 : at({ ...hands, body, rate: 1 }).gives[0].rate / design),
+    (n, body) =>
+      n + (sameBody(body, hands.body) || design <= 0 ? 1 : at({ ...hands, body, rate: 1 }).gives[0].rate / design),
     0
   );
   return at({ ...hands, rate: worth });
 }
 
-export type CrewedKind =Exclude<OpKind, "spawn" | "link">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(
@@ -428,14 +440,22 @@ export function makeCrewedOp<K extends CrewedKind>(
   ordered: Omit<Inputs[K], "crew"> & Hire,
   order: Parameters<typeof makeOp>[3]
 ): [OpOf<"spawn">, OpOf<K>] {
-  const { spawnNodeId, body, count, walk, ...rest } = ordered;
+  const { spawnNodeId, body, count, walk, posts, ...rest } = ordered;
   const type = typeOf(kind);
   if (type.actor !== "creep") throw new Error(`${kind} takes no crew`);
   const partial = rest as unknown as Inputs[K];
   const hire = makeOp(
     "spawn",
     room,
-    { spawnNodeId, body, count, walk, at: type.station(partial), forId: type.id(partial, room) },
+    {
+      spawnNodeId,
+      body,
+      count,
+      walk,
+      ...(posts ? { posts } : {}),
+      at: type.station(partial),
+      forId: type.id(partial, room)
+    },
     { priority: order.priority, replaceLead: 0 }
   );
   const inputs = { ...partial, crew: hire.score.gives[0], ...(kind === "work" ? { spawnNodeId } : {}) };

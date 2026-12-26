@@ -71,6 +71,8 @@ export interface WorldNode {
   short?: number;
   /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
   post?: { x: number; y: number };
+  /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking. */
+  posts?: { x: number; y: number }[];
   /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
   walks?: Record<string, Record<string, number>>;
 }
@@ -136,7 +138,6 @@ export interface OpScore {
   value: number;
   note: string;
 }
-
 
 export interface PlaceSiteOrder {
   structureType: BuildableStructureConstant;

@@ -58,6 +58,12 @@ export function carryingMinerBody(budget: number): BodyShape | null {
   return rest && { ...rest, carry: 1 };
 }
 
+/** A miner born on a tile touching both spawn and source: it never walks, so it buys no MOVE. */
+export function postMinerBody(budget: number): BodyShape | null {
+  const work = Math.min(SOURCE_SATURATION_WORK, Math.floor((budget - PART_COST.carry) / PART_COST.work));
+  return work > 0 ? { work, carry: 1, move: 0 } : null;
+}
+
 /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */
 export function repairerBody(budget: number): BodyShape | null {
   if (budget >= 500) return { work: 2, carry: 2, move: 4 };

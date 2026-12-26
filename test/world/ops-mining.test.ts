@@ -80,7 +80,7 @@ describe("ops mining: the miner body spawned in a room", function () {
   const carrying = (budget: number): BodyShape => ({ ...minerBody(budget - PART_COST.carry)!, carry: 1 });
 
   const CASES: (Situation & { name: string; expected: (budget: number) => BodyShape })[] = [
-    { name: "no container, budget 300", rcl: 2, exts: 0, expected: carrying },
+    { name: "a bare spawn's first miner buys no CARRY, budget 300", rcl: 2, exts: 0, expected: sized },
     { name: "no container, budget 500", rcl: 2, exts: 4, expected: carrying },
     { name: "no container, budget 550 leaves the window", rcl: 2, exts: 5, expected: sized },
     { name: "container, budget 300", rcl: 2, exts: 0, container: true, expected: sized },

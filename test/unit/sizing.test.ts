@@ -5,6 +5,7 @@ import {
   builderBodyFor,
   carryPartsFor,
   carryingMinerBody,
+  postMinerBody,
   fillerBody,
   fillerCount,
   haulerBody,
@@ -47,6 +48,13 @@ describe("sizing", () => {
     assert.deepEqual(carryingMinerBody(500), { work: 4, carry: 1, move: 1 }, "a no-container miner spends on WORK");
     assert.deepEqual(carryingMinerBody(650), { work: 5, carry: 1, move: 1 }, "the link miner");
     assert.deepEqual(carryingMinerBody(9999), { work: 5, carry: 1, move: 1 });
+  });
+
+  it("sizes a post miner: born where it stands, so no MOVE; one CARRY to hand over with", () => {
+    assert.deepEqual(postMinerBody(300), { work: 2, carry: 1, move: 0 });
+    assert.deepEqual(postMinerBody(550), { work: 5, carry: 1, move: 0 });
+    assert.deepEqual(postMinerBody(2000), { work: 5, carry: 1, move: 0 }, "a source needs no more than five");
+    assert.isNull(postMinerBody(100));
   });
 
   it("sizes haulers: paired C+M, floor at 100, 25-pair part cap", () => {

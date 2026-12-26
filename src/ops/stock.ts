@@ -17,10 +17,17 @@ interface Spot {
   roomName: string;
 }
 
-export function nearer<T extends { pos: Spot }>(items: T[], mine: Spot, other: Spot | null, ties: boolean): T[] {
+/** How close to the spawn energy is the spawn's, whoever else is near. The bank tile lies within it. */
+export const BANK_RANGE = 2;
+
+/** Items that belong to `mine` rather than `other`. The spawn's own ring stays the spawn's:
+ * a bank between a spawn and a close controller is what builders and upgraders draw on. */
+export function nearer<T extends { pos: Spot }>(items: T[], mine: Spot, other: Spot | null, mineIsSpawn: boolean): T[] {
   if (!other || items.length === 0) return items;
   const at = (a: Spot, b: Spot): number =>
     a.roomName !== b.roomName ? Infinity : Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
-  const kept = items.filter(i => (ties ? at(i.pos, mine) <= at(i.pos, other) : at(i.pos, mine) < at(i.pos, other)));
+  const [spawn, rival] = mineIsSpawn ? [mine, other] : [other, mine];
+  const spawnOwns = (p: Spot): boolean => at(p, spawn) <= BANK_RANGE || at(p, spawn) <= at(p, rival);
+  const kept = items.filter(i => spawnOwns(i.pos) === mineIsSpawn);
   return kept.length === items.length ? items : kept;
 }

@@ -1046,6 +1046,10 @@ class FastSim {
     const settle = () => {
       const now = stored();
       if (action && now !== before) this.onCreepAction(obj, action, now - before);
+      if (action === "transfer" && now < before) {
+        const taker = this.roomObjects[objIntents.transfer.id];
+        if (taker && taker.type === "creep") this.onCreepAction(taker, "receive", before - now);
+      }
       before = now;
     };
     creepIntents(
