@@ -260,6 +260,28 @@ function moveToward(
   return false;
 }
 
+/** True when friendly creeps sharing this job beside `link` lack enough WORK to keep a relay draining. */
+function linkUnderstaffed(link: StructureLink, self: Creep): boolean {
+  const { x, y } = link.pos;
+  const entries = link.room.lookForAtArea(
+    LOOK_CREEPS,
+    Math.max(0, y - 1),
+    Math.max(0, x - 1),
+    Math.min(49, y + 1),
+    Math.min(49, x + 1),
+    true
+  );
+  let work = 0;
+  for (const e of entries) {
+    const c = e.creep;
+    if (c.id !== self.id && c.my && c.memory.job === self.memory.job) {
+      work += c.getActiveBodyparts(WORK);
+      if (work >= 30) return false;
+    }
+  }
+  return true;
+}
+
 /** Pick the best energy source at a node (stores first, else dropped piles).
  * Batching piles until `minAmount` (or creep freeCapacity) avoids the Screeps
  * `ceil(amount/1000)` decay trap: picking up 4e/tick loses 25% instantly AND
@@ -271,7 +293,9 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1, opts?: MoveT
     node.link !== undefined &&
     node.link.store[RESOURCE_ENERGY] >= Math.max(1, threshold) &&
     ((Boolean(node.linkFed) && near(creep, node.link)) ||
-      (Boolean(node.linkWired) && node.link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN));
+      (Boolean(node.linkWired) &&
+        node.link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN &&
+        (near(creep, node.link) || linkUnderstaffed(node.link, creep))));
   const pileRotsAtController =
     node.kind === "controller" && !besideLink && Boolean(node.piles?.some(p => p.amount >= threshold));
   // Where a teller post exists the core link is the teller's; walkers use the bank.
