@@ -1103,7 +1103,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     Boolean(priorSite && priorSite.room === roomName && graph.obstaclePositions.has(priorSite.x * 50 + priorSite.y)) &&
     (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0);
   const buildingSites =
-    graph.openSites.some(s => s.structureType !== STRUCTURE_ROAD) ||
+    graph.openSites.length > 0 ||
     justFinishedExt ||
     (priorSiteBuilt && !storage && priorSite?.structureType !== STRUCTURE_ROAD);
   let totalMinedEt = 0;
@@ -1144,9 +1144,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           (o.inputs.toNodeId === ctrlNode.id || relaysToCtrl.has(o.inputs.toNodeId))
       )
     );
-    const directCtrlTarget = wasDirectCtrl
-      ? Math.max(spawnBodyNeedEt + dueShortfallEt, spawnReserveTarget - 4)
-      : spawnReserveTarget;
+    const directCtrlTarget =
+      wasDirectCtrl && !buildingSites
+        ? Math.max(totalBodyEnergyEt + 6 + dueShortfallEt, Math.max(0, activePriorSpawnBillEt - bankedEt))
+        : spawnReserveTarget;
     const remUpCap = Math.max(0, rclUpgradeCap - usedUpDemandEt);
     const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
     if (

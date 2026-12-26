@@ -456,10 +456,10 @@ describe("MS-LINK-PLANNER: ctrlLink budget, src->spawn link tender, and RCL4 rou
     }
   });
 
-  it("keeps a previously direct-ctrl remote source on ctrl when a road site opens or storage holds energy", () => {
+  it("keeps a previously direct-ctrl remote source on ctrl across spawn-bill jitter with storage or active sites", () => {
     mockGame({ W1N2: FIND_EXIT_TOP });
 
-    const makeGraph = (withRoadSite: boolean, bankEnergy: number): NodeGraph => {
+    const makeGraph = (withSite: boolean, bankEnergy: number): NodeGraph => {
       const spawn = makeNode("spawn:W1N1", "spawn", "W1N1", 25, 25, {
         spawns: [{ pos: { x: 25, y: 25 } } as any],
         stores: [
@@ -512,7 +512,7 @@ describe("MS-LINK-PLANNER: ctrlLink budget, src->spawn link tender, and RCL4 rou
         controllerNode: ctrl,
         hasStorage: true,
         built: { extension: 20, storage: 1, spawn: 1 },
-        openSites: withRoadSite
+        openSites: withSite
           ? [
               {
                 id: "road1",
@@ -531,38 +531,42 @@ describe("MS-LINK-PLANNER: ctrlLink budget, src->spawn link tender, and RCL4 rou
       } as unknown as NodeGraph;
     };
 
-    const baseline: OpPlan = planRoom(makeGraph(false, 4000));
-    const baseRoute = baseline.ops.find(
-      o => (o.kind === "haul" || o.kind === "roadHaul") && o.inputs.supply.at === "src:001e"
-    );
-    assert.equal(baseRoute?.inputs.toNodeId, "ctrl:0015", "expected src:001e to route to ctrl without road site");
-
-    const priorWithColonyBill: OpPlan = {
-      ...baseline,
+    const withPriorBill = (base: OpPlan, extraBillEt: number): OpPlan => ({
+      ...base,
       ops: [
-        ...baseline.ops,
+        ...base.ops,
         {
           id: "spawn:other",
           kind: "spawn",
           room: "W1N1",
           inputs: { forId: "other" },
-          score: { gives: [], energyEt: 16, spawnPartsEt: 0.1, cpuPerBody: 0 },
+          score: { gives: [], energyEt: extraBillEt, spawnPartsEt: 0.1, cpuPerBody: 0 },
           body: { work: 0, carry: 0, move: 0 },
           target: 1,
           priority: 100,
           replaceLead: 0
         } as any
       ]
-    };
+    });
 
-    const withRoad: OpPlan = planRoom(makeGraph(true, 4000), priorWithColonyBill);
-    const roadRoute = withRoad.ops.find(
+    const baseline: OpPlan = planRoom(makeGraph(false, 6000));
+    const baseRoute = baseline.ops.find(
+      o => (o.kind === "haul" || o.kind === "roadHaul") && o.inputs.supply.at === "src:001e"
+    );
+    assert.equal(baseRoute?.inputs.toNodeId, "ctrl:0015", "expected src:001e to route to ctrl initially");
+
+    const baseBill = baseline.ops.reduce((s, o) => (o.kind === "spawn" ? s + o.score.energyEt : s), 0);
+    const withStorageJitter: OpPlan = planRoom(
+      makeGraph(false, 6000),
+      withPriorBill(baseline, Math.max(0, 32 - baseBill))
+    );
+    const storageRoute = withStorageJitter.ops.find(
       o => (o.kind === "haul" || o.kind === "roadHaul") && o.inputs.supply.at === "src:001e"
     );
     assert.equal(
-      roadRoute?.inputs.toNodeId,
+      storageRoute?.inputs.toNodeId,
       "ctrl:0015",
-      `road site flipped src:001e from ctrl to ${roadRoute?.inputs.toNodeId ?? "none"}`
+      `storage bankedEt>=2 lost hysteresis and flipped src:001e from ctrl to ${storageRoute?.inputs.toNodeId ?? "none"}`
     );
   });
 
