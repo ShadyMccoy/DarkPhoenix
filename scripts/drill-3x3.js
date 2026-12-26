@@ -11,6 +11,7 @@
 "use strict";
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { FastSim } = require("../test/sim/fastSim");
 
@@ -22,8 +23,8 @@ const FROM = Number(arg("--from", 7500));
 const TO = Number(arg("--to", 11500));
 const FRESH = process.argv.includes("--fresh");
 const BOT = path.resolve(arg("--bot", path.resolve(__dirname, "../dist/ops-main.js")));
-const SNAP = path.resolve(arg("--snap", path.join(
-  process.env.TEMP || "/tmp", "claude/d--repo-DarkPhoenix/1f036c89-b6d6-4c55-b5fd-5316a2216c0e/scratchpad", `3x3-t${FROM}.json`)));
+const DEFAULT_DIR = path.resolve(arg("--dir", path.join(os.tmpdir(), "darkphoenix-drill")));
+const SNAP = path.resolve(arg("--snap", path.join(DEFAULT_DIR, `3x3-t${FROM}.json`)));
 const HOME = "W1N1";
 
 const terrain = Array.from({ length: 50 }, (_, y) =>
@@ -55,6 +56,7 @@ if (!FRESH && fs.existsSync(SNAP)) {
   console.log(`[drill] replaying 0 -> ${FROM} (one time)`);
   sim = buildWorld();
   sim.run(FROM);
+  fs.mkdirSync(path.dirname(SNAP), { recursive: true });
   sim.saveSnapshot(SNAP);
   console.log(`[drill] snapshot written: ${SNAP}`);
 }
@@ -71,8 +73,14 @@ const spawnEnergy = () => {
   let e = 0, cap = 0;
   for (const o of Object.values(sim.roomObjects)) {
     if (!o || o.room !== HOME) continue;
-    if (o.type === "spawn") { e += o.energy || 0; cap += 300; }
-    if (o.type === "extension") { e += o.energy || 0; cap += o.energyCapacity || 50; }
+    if (o.type === "spawn") {
+      e += (o.store && o.store.energy) || o.energy || 0;
+      cap += (o.storeCapacityResource && o.storeCapacityResource.energy) || 300;
+    }
+    if (o.type === "extension") {
+      e += (o.store && o.store.energy) || o.energy || 0;
+      cap += (o.storeCapacityResource && o.storeCapacityResource.energy) || o.energyCapacity || 50;
+    }
   }
   return { e, cap };
 };
