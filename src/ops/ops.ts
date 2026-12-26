@@ -1006,6 +1006,10 @@ export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: C
   syncDelivery(creep);
 
   if (!creep.memory.d) {
+    if (creep.room.name !== supplyNode.room) {
+      moveToward(creep, supplyNode, 2);
+      return done();
+    }
     const found = takeEnergyAt(creep, supplyNode, 50);
     if (!found) {
       if (creep.store[RESOURCE_ENERGY] > 0) creep.memory.d = true;
@@ -1014,8 +1018,7 @@ export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: C
     return done();
   }
 
-  if (!near(creep, target, 3)) {
-    creep.moveTo(target, { reusePath: 8 });
+  if (!moveToward(creep, { x: target.pos.x, y: target.pos.y, room: target.pos.roomName }, 3, { reusePath: 8 })) {
     return done();
   }
   deliveredTtl = markArrived(creep);
