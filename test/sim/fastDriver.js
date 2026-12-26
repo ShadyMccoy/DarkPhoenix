@@ -322,10 +322,9 @@ exports.pathFinder = {
       return false;
     };
 
-    const makePos = (x, y) =>
-      pfGlobals && pfGlobals.RoomPosition
-        ? new pfGlobals.RoomPosition(x, y, roomName)
-        : { x, y, roomName };
+    // The invader AI asks with the engine's own position class and packs what it gets back.
+    const Pos = typeof origin.sPackLocal === "function" ? origin.constructor : pfGlobals && pfGlobals.RoomPosition;
+    const makePos = (x, y) => (Pos ? new Pos(x, y, roomName) : { x, y, roomName });
 
     if (isGoal(ox, oy)) {
       return { path: [], ops: 0, cost: 0, incomplete: false };
