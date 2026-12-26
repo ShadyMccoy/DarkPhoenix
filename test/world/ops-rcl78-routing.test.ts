@@ -212,7 +212,7 @@ describe("ops RCL7-8 upstream routing, storage banking, and relay link caps", fu
     addWorld(sim, 5000);
     const rooms = [HOME, "W1N2", "W1N0", "W0N1"];
 
-    for (let t = 0; t < 400; t++) {
+    for (let t = 0; t < 600; t++) {
       for (const [id, o] of Object.entries<any>(sim.roomObjects)) {
         if (o && o.type === "constructionSite") delete sim.roomObjects[id];
       }

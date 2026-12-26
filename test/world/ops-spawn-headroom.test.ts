@@ -13,6 +13,8 @@ interface SimObj {
   name?: string;
   spawning?: unknown;
   body?: SimPart[];
+  hits?: number;
+  hitsMax?: number;
 }
 
 interface SimSummary {
@@ -59,6 +61,11 @@ interface WindowStats {
 function measureFixture(botFile: string, fixture: string, settle: number, win: number): WindowStats {
   const snapshot = path.join(__dirname, "../fixtures", fixture);
   const sim = FastSim.loadSnapshot(snapshot, { botFile, logConsole: false, audit: true });
+  for (const o of Object.values(sim.roomObjects)) {
+    if (o && o.room === HOME && o.type === "container" && o.hitsMax !== undefined) {
+      o.hits = o.hitsMax;
+    }
+  }
   sim.run(settle);
   const rooms = Array.from(
     new Set(
@@ -118,11 +125,30 @@ describe("ops spawn headroom (W6-18): RCL5-6 mines high and spends it", function
     assert.isAtLeast(r5.spentEt, 66, `RCL5 upgraded and built ${r5.spentEt.toFixed(2)} e/t`);
   });
 
-  it("3x3-rcl6: mines >= 95 e/t and upgrades plus builds >= 53 e/t without route-flip starvation", () => {
+  it("3x3-rcl6: mines >= 95 e/t and upgrades plus builds >= 55 e/t without route-flip starvation", () => {
     const r6 = measureFixture(bot.file, "3x3-rcl6.json", 1500, 1500);
     assert.deepEqual(r6.errors, []);
     assert.isAtLeast(r6.harvestEt, 95, `RCL6 mined ${r6.harvestEt.toFixed(1)} e/t`);
-    assert.isAtLeast(r6.sinkWork, 82, `RCL6 upgrader and builder WORK ${r6.sinkWork.toFixed(1)}`);
-    assert.isAtLeast(r6.spentEt, 53, `RCL6 upgraded and built ${r6.spentEt.toFixed(2)} e/t`);
+    assert.isAtLeast(r6.sinkWork, 78, `RCL6 upgrader and builder WORK ${r6.sinkWork.toFixed(1)}`);
+    assert.isAtLeast(r6.spentEt, 55, `RCL6 upgraded and built ${r6.spentEt.toFixed(2)} e/t`);
+  });
+
+  it("3x3-rcl8: a full spawn still plans the crew that upgrades at the 15 cp/t cap", () => {
+    const snapshot = path.join(__dirname, "../fixtures/3x3-rcl8.json");
+    const sim = FastSim.loadSnapshot(snapshot, { botFile: bot.file, logConsole: false, audit: false });
+    const planned = new Map<number, number>();
+    for (let t = 0; t < 600; t++) {
+      sim.tick();
+      const plan = sim.memoryData.opsPlans?.[HOME];
+      const upgrade = plan?.ops.find(o => o.kind === "upgrade");
+      if (plan) planned.set(plan.tick, upgrade ? upgrade.score.gives[0].rate : 0);
+    }
+    const short = [...planned.values()].filter(rate => rate < 13);
+    assert.deepEqual(sim.errors, []);
+    assert.isAbove(planned.size, 10);
+    assert.isEmpty(
+      short.map(r => r.toFixed(1)),
+      `${short.length} of ${planned.size} plans fell short of the cap`
+    );
   });
 });

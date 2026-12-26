@@ -12,7 +12,7 @@ const total = (ops: any[], of: (op: any) => number): number => ops.reduce((sum, 
 
 describe("ops plans balance", function () {
   this.timeout(120000);
-  const bot = opsBot("ops-plan-balance");
+  const bot = opsBot("plan-balance");
 
   it("a room mid-build plans a use for what it mines, and no more bodies than its spawn can make", () => {
     const snapshot = path.join(__dirname, "../fixtures/w43n23-t2000.json");
