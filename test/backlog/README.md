@@ -58,6 +58,12 @@ Regime summary: `3x3-20k` **`1,080,195`** (CP `900,095`, rot `11.5/t`), `3x3-rcl
 - **Larger RCL7 `resBody` (`4C4M` vs `2C2M`):** Energy & parts per reserve-tick are strictly linear in `CLAIM` (`650/arrivalTtl`), saving `0.0 e/t`.
 - **RCL5 dip `69.59->67.51`:** Caused by `CTRL-SPOT-2` container repair (`repairedSs +0.28`, `1.6%` spawn -> `harv -1.12`) + `bufDeltaSs -0.62` (`storageStart 0 vs 2062`), needed to stop RCL6-7 container decay.
 
+## Explorations / Spikes
+
+| Id | Surface | Idea & Hypotheses to Test | Status |
+|---|---|---|---|
+| MS-SOURCE-ROT | `src/ops/{nodes,planner,sites,main}.ts` (`spike/source-rot-history`) | **User idea (2026-12-26):** Track per-source historical energy rot rates over time (e.g. rolling / EWMA `~15,000`-tick average of `ceil(pile.amount / 1000)` at each source while room is visible) and feed it into source mine operations / planning: **(A1)** penalize chronic high-rot sources in `evalSourceChain` `netEt` ranking; **(A2)** add haul slack when rot exceeds bare physics floor; **(B)** price `sourceLinks` / `sourceContainers` capex using measured rot; **(C)** deduct measured source rot from downstream delivered energy (`emitUpgrade`/`spawnDeliveredEt`/`directCtrlEt`) without shrinking the source's own haulers (avoiding death spirals); **(D)** compare window lengths (`1,500t` vs `5,000t` vs `15,000t` + topology-change reset when a container/link appears). | Active spike (`ms-source-rot`) |
+
 ## Runtime, Harness & Swarm Hygiene Leads (`PERF-1..PERF-7`, 2026-12-26)
 
 Full surface-locked worker briefs, wave order, and `9224c64` V8/runtime baselines live in [`docs/PERF_SWARM_PLAN.md`](../../docs/PERF_SWARM_PLAN.md). Wave 1 (`PERF-1..PERF-4`) is 100% file-disjoint for parallel `/swarm` or `/teamwork` execution; Wave 2 (`PERF-5..PERF-7`) runs after Wave 1 merges to local `master` (one commit per workstream).
