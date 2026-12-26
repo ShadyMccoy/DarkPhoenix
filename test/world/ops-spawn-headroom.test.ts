@@ -13,6 +13,8 @@ interface SimObj {
   name?: string;
   spawning?: unknown;
   body?: SimPart[];
+  hits?: number;
+  hitsMax?: number;
 }
 
 interface SimSummary {
@@ -60,6 +62,11 @@ interface WindowStats {
 function measureFixture(botFile: string, fixture: string, settle: number, win: number): WindowStats {
   const snapshot = path.join(__dirname, "../fixtures", fixture);
   const sim = FastSim.loadSnapshot(snapshot, { botFile, logConsole: false, audit: true });
+  for (const o of Object.values(sim.roomObjects)) {
+    if (o && o.room === HOME && o.type === "container" && o.hitsMax !== undefined) {
+      o.hits = o.hitsMax;
+    }
+  }
   sim.run(settle);
   const rooms = Array.from(
     new Set(
