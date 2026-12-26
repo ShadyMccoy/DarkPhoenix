@@ -151,6 +151,22 @@ function staffedWork(creeps: Creep[], opId: string, replaceLead: number): number
   return work;
 }
 
+function staffedCarry(creeps: Creep[], op: HaulOp, replaceLead: number): number {
+  let carry = 0;
+  for (const c of creeps) {
+    if (c.memory.job !== op.id || !isAlive(c, replaceLead)) continue;
+    if (c.spawning) {
+      carry += op.body.carry;
+    } else {
+      const parts = c.getActiveBodyparts(CARRY);
+      const move = c.getActiveBodyparts(MOVE);
+      const pace = op.kind === "haul" && move > 0 && parts > move ? Math.ceil(parts / move) : 1;
+      carry += (parts * 2) / (pace + 1);
+    }
+  }
+  return carry;
+}
+
 /** Ticks until a hauler ordered now makes its first delivery. */
 export function haulHorizon(body: OpsBodyShape, dist: number): number {
   return (scoreSpawn(body, 0).deliveryTicks ?? 0) + dist;
@@ -363,10 +379,16 @@ function staffedInflow({ rooms, roomName, relayNodes }: NodeGraph, ops: Op[], li
 /** What the spawn can put aside within SAVE_TICKS at the income it has now: at least one CARRY and its MOVE. */
 function openingHaulBudget(graph: NodeGraph, ops: Op[]): number {
   const at = graph.spawnNode?.id;
+  const { creeps } = graph.rooms[graph.roomName];
   let income = 1;
   for (const [id, rate] of staffedInflow(graph, ops)) {
     const op = ops.find(o => o.id === id);
-    if (op && toNodeOf(op) === at && fromNodeOf(op) !== at) income += rate;
+    if (!op || toNodeOf(op) !== at || fromNodeOf(op) === at) continue;
+    const full = rateOf(op.score, "energy");
+    income +=
+      isHaulLike(op) && op.inputs.dist > 0
+        ? Math.min(full, haulRate(staffedCarry(creeps, op, op.replaceLead), op.inputs.dist))
+        : rate;
   }
   return Math.max(PART_COST.carry + PART_COST.move, SAVE_TICKS * income);
 }
@@ -2224,10 +2246,23 @@ function spawnPick(
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
 export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): SpawnPick | null {
   const { creeps, energyAvailable, energyCapacityAvailable } = graph.rooms[graph.roomName];
+  const haulSaturated = (op: HaulOp, lead: number): boolean => {
+    const dist = op.inputs.dist;
+    const need = rateOf(op.score, "energy");
+    if (op.target <= 1 || !(dist > 0) || !(need > 0)) return false;
+    const hasSmaller = creeps.some(
+      c => c.memory.job === op.id && !c.spawning && isAlive(c, lead) && c.getActiveBodyparts(CARRY) < op.body.carry
+    );
+    if (!hasSmaller) return false;
+    const liveCarry = staffedCarry(creeps, op, lead) + (hired?.get(op.id) ?? 0) * op.body.carry;
+    return liveCarry > 0 && haulRate(liveCarry, dist) >= need - 1e-6;
+  };
   const staffOf = (op: Op, lead: number): number =>
     op.kind === "upgrade"
       ? upgradeStaff(creeps, op, lead) + (hired?.get(op.id) ?? 0)
       : op.kind === "mine" && staffedWork(creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
+      ? op.target
+      : isHaulLike(op) && haulSaturated(op, lead)
       ? op.target
       : (op.kind === "mine" || op.kind === "fill" || isHaulLike(op)
           ? designStaff(creeps, op, lead)
