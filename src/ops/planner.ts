@@ -74,8 +74,6 @@ const BUILD_SITE_WINDOW = 50;
 const ROAD_WINDOW = 150;
 /** A route half paved changes where it is fed from only for this much more. */
 const SUPPLY_STICKS = 1.15;
-/** A plan with another number of sources replaces the running one only if it is worth this much more. */
-const PLAN_STICKS = 1.05;
 /** Steps a relay must cut from a haul to be worth a stop. */
 const RELAY_SAVES = 6;
 /** Income the spawn keeps beyond its bodies' bill, so a wave of replacements is still paid. */
@@ -579,31 +577,12 @@ function landsAt(graph: NodeGraph, ops: Op[], id: string): string {
   return wire ? wire.inputs.toNodeId : id;
 }
 
-/** A plan and what it is worth: the energy it builds and upgrades with, after the bodies that do it. */
-interface Draft {
-  plan: OpPlan;
-  sources: number;
-  worthEt: number;
-}
-
-/** Pure planner: NodeGraph in -> the OpPlan that builds and upgrades most. */
+/** Pure planner: NodeGraph in -> OpPlan out. */
 export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
-  const running = prior?.ops.filter(op => op.kind === "mine" || op.kind === "work").length ?? 0;
-  const worth = (d: Draft): number => d.worthEt * (d.sources === running ? PLAN_STICKS : 1);
-  let best = draftPlan(graph, prior, Infinity);
-  for (let sources = best.sources - 1; sources > 0; sources--) {
-    const draft = draftPlan(graph, prior, sources);
-    if (worth(draft) > worth(best) + 1e-6) best = draft;
-  }
-  return best.plan;
-}
-
-/** The whole plan when the room works its first `sourcesAllowed` sources, or fewer if the spawn has no time for more. */
-function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: number): Draft {
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
   if (!spawnNode || !ctrlNode || mineableSources(graph).length === 0) {
-    const idle = {
+    return {
       tick: graph.tick,
       room: graph.roomName,
       ops: [],
@@ -613,7 +592,6 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
       expectedSpawnLoad: 0,
       expectedCpuPerTick: 0
     };
-    return { plan: idle, sources: 0, worthEt: 0 };
   }
 
   const roomName = graph.roomName;
@@ -1078,10 +1056,29 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
   };
 
   const ctrlSteps = walkTo(graph, ctrlNode.id);
+  const estUpBody = upgraderBody(budget);
+  const estUpSpawn = estUpBody ? scoreSpawn(estUpBody, ctrlSteps) : null;
+  const estUpScore = estUpBody && estUpSpawn ? scoreUpgrade(estUpBody, 0, estUpSpawn.arrivalTtl ?? 0, 100) : null;
+  const upSpawnPerEt =
+    estUpScore && estUpScore.ok && estUpScore.cpEt > 0 ? estUpScore.consumes.spawnPartsEt / estUpScore.cpEt : 0;
+  const estBridge =
+    edgeDist(graph, spawnNode.id, ctrlNode.id) >= 4
+      ? scoreEnergyLeg(spawnNode, ctrlNode, SOURCE_RATE, Infinity, spawnCanFeedCtrlLink, 0)
+      : null;
+  const bridgeSpawnPerEt = estBridge && estBridge.outputEt > 0 ? estBridge.spawnPartsEt / estBridge.outputEt : 0;
   const extCap = rcl >= 8 ? 200 : rcl >= 7 ? 100 : 50;
   const fCount = fBody ? fillerCount(fBody, energyCapacityAvailable, spawnCount, extCap, FILLER_TRIP) : 0;
   const fSpawn = fBody ? scoreSpawn(fBody, 1) : null;
+  const estFillSpawn =
+    fBody && fSpawn && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS
+      ? scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, 1).consumes.spawnPartsEt * fCount
+      : 0;
   const bankedForUp = Math.min(bankedEt, rclUpgradeCap);
+  const buildSpawn = (prior?.ops ?? []).reduce(
+    (sum, op) => (op.kind === "spawn" && op.inputs.forId.startsWith("build:") ? sum + op.score.spawnPartsEt : sum),
+    0
+  );
+  let reservedUpSpawn = Math.min(bankedForUp * upSpawnPerEt, spawnCapPartsEt / 2) + estFillSpawn + (bankedEt > 0 ? buildSpawn : 0);
 
   // Decide once per unowned controller node whether reserving doubles its sources profitably.
   const reserveDecision = new Map<
@@ -1130,12 +1127,10 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
   let spawnDeliveredEt = 0;
   let directCtrlEt = 0;
   let totalBodyEnergyEt = 0;
-  let sources = 0;
-  let worthEt = 0;
-  let unhiredSpawn = 0;
+  let usedUpDemandEt = bankedForUp;
 
   // --- Evaluate & fund source chains across ALL world sources equally! ---
-  for (let sIdx = 0; sIdx < orderedSources.length && sources < sourcesAllowed; sIdx++) {
+  for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
     const src = orderedSources[sIdx];
     const dist = Math.max(1, edgeDist(graph, src.id, spawnNode.id));
     const walkSteps = walkTo(graph, src.id);
@@ -1145,7 +1140,10 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
     const resExtraSpawn =
       resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id) ? resPlan.score.consumes.spawnPartsEt : 0;
     const wasMining = Boolean(prior?.ops.some(o => o.kind === "mine" && o.inputs.sourceNodeId === src.id));
-    const maxSpawnLeft = Math.max(0, spawnCapPartsEt - spawnUsed - resExtraSpawn);
+    const admitSpawnCap = wasMining
+      ? Math.min(spawnCount * SPAWN_RATE * 0.985, spawnCapPartsEt + spawnCount * SPAWN_RATE * 0.025)
+      : spawnCapPartsEt;
+    const maxSpawnLeft = Math.max(0, admitSpawnCap - spawnUsed - reservedUpSpawn - resExtraSpawn);
     if (maxSpawnLeft <= 0.005) continue;
 
     // Prioritize spawn-feeding until spawn has enough inflow for ALL body costs,
@@ -1168,6 +1166,7 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
       wasDirectCtrl && !buildingSites && bankedEt < 2
         ? Math.max(totalBodyEnergyEt + SPAWN_SLACK_ET + dueShortfallEt, Math.max(0, activePriorSpawnBillEt - bankedEt))
         : spawnReserveTarget;
+    const remUpCap = Math.max(0, rclUpgradeCap - usedUpDemandEt);
     const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
     if (
       rcl === 8 &&
@@ -1225,7 +1224,20 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
 
     if (chosen && specializedWins) {
       const { chain, dest } = chosen;
-      if (sIdx > 0 && chain.totalSpawn > maxSpawnLeft) continue;
+      const netForUp = Math.max(0, chain.leg.outputEt - chain.totalBodyCost);
+      const upFlowEt = Math.min(netForUp, remUpCap);
+      const afterBodyNeedEt = Math.max(
+        0,
+        spawnDeliveredEt +
+          chain.leg.outputEt -
+          Math.max(totalBodyEnergyEt + chain.totalBodyCost, activePriorSpawnBillEt)
+      );
+      const bridgeFlowEt =
+        dest.id === spawnNode.id && spawnDeliveredEt > totalBodyEnergyEt ? Math.min(upFlowEt, afterBodyNeedEt) : 0;
+      const extraUpSpawn = upFlowEt * upSpawnPerEt + bridgeFlowEt * bridgeSpawnPerEt;
+      if (sIdx > 0 && spawnUsed + reservedUpSpawn + resExtraSpawn + chain.totalSpawn + extraUpSpawn > admitSpawnCap) {
+        continue;
+      }
 
       // Emit the shared reserve op for this source's unowned controller (if winning!).
       if (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id)) {
@@ -1331,7 +1343,8 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
       }
 
       spawnUsed += chain.totalSpawn;
-      sources++;
+      reservedUpSpawn += extraUpSpawn;
+      usedUpDemandEt += upFlowEt;
       totalMinedEt += chain.minedRate;
       if (dest.id === ctrlNode.id) directCtrlEt += chain.leg.outputEt;
       else spawnDeliveredEt += chain.leg.outputEt;
@@ -1339,12 +1352,14 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
       continue;
     }
 
-    // If specialized didn't fit or didn't beat work, fall back to workmen on this source.
+    // If specialized didn't fit or didn't beat work, fall back to workmen on this source
+    // (still respecting reservedUpSpawn so we never steal spawn from upgraders!).
     if (wBody && wSpawn && wScore && wScore.ok) {
       const wanted = Math.min(2, src.spots);
       const needParts = wanted * wScore.consumes.spawnPartsEt;
-      if (needParts <= maxSpawnLeft) {
-        sources++;
+      const workNetEt = wanted * Math.max(0, wScore.outputEt - wScore.consumes.energyEt);
+      const workUpParts = rcl !== 1 ? Math.min(remUpCap, workNetEt) * upSpawnPerEt : 0;
+      if (spawnUsed + reservedUpSpawn + resExtraSpawn + needParts + workUpParts <= spawnCapPartsEt) {
         pushWork(
           { sourceNodeId: src.id, body: wBody, count: wanted, walk: walkSteps, dist, feedSpawn: rcl !== 1 },
           { priority: 300 - sIdx * 10, replaceLead: (wSpawn.deliveryTicks ?? 0) + 10 }
@@ -1521,12 +1536,12 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
           const buildEnergyEt = covered ? Math.min(residualEnergyEt, availEt, hired) : needEt;
           // A standing site is finished fast: builders enough to burn the whole
           // surplus, but never more than the work left gives each a full load.
-          const spare = Math.max(maxPhysSpawn(), spawnCount * SPAWN_RATE * 0.5);
+          const capexSpawnLimit = Math.max(maxPhysSpawn(), spawnCount * SPAWN_RATE * 0.5);
           const byRate = Math.ceil((buildEnergyEt / Math.max(bScore.outputEt, 0.1)) * (site.tiles ? CREW_COVERS : 1));
           const bySite = Math.ceil(remProg / (bBody.carry * CARRY_CAP));
-          const bySpawn = Math.floor(spare / Math.max(bScore.consumes.spawnPartsEt, 0.001));
+          const bySpawn = Math.floor(capexSpawnLimit / Math.max(bScore.consumes.spawnPartsEt, 0.001));
           const bTarget = covered ? alive.length : Math.max(1, Math.min(MAX_BUILDERS, byRate, bySite, bySpawn));
-          if (bScore.ok) {
+          if (bScore.ok && (covered || bTarget * bScore.consumes.spawnPartsEt <= capexSpawnLimit)) {
             const crew = alive.slice(0, bTarget);
             const crewEt = crew.reduce(
               (sum, c) => sum + rateFor(c, buildEnergyEt),
@@ -1550,7 +1565,6 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
             );
             spawnUsed += bTarget * bScore.consumes.spawnPartsEt;
             const draw = Math.min(crewEt, buildEnergyEt);
-            worthEt += draw - bTarget * (bScore.outputEt - bScore.value);
             if (tap) {
               const { priority, replaceLead: lead, heartbeat, inputs, kind } = tap;
               const rest = { ...inputs, supply: flow("energy", buildFromNode.id, inputs.supply.rate - buildEnergyEt) };
@@ -1840,17 +1854,6 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
       chains.push(`${label} => ${cpRate.toFixed(1)} cp/t`);
     };
 
-    /** What the full crew upgrades counts toward the plan's worth, though it is hired only as its energy arrives. */
-    const countUpgrade = (
-      full: number,
-      hired: number,
-      each: { cpEt: number; consumes: { spawnPartsEt: number; energyEt: number } },
-      supplyEt: number
-    ): void => {
-      worthEt += Math.min(supplyEt, full * each.cpEt) - full * (each.consumes.energyEt - each.cpEt);
-      unhiredSpawn += Math.max(0, full - hired) * each.consumes.spawnPartsEt;
-    };
-
     const useBridge = bridgeHaulLeg !== null && (directCtrlEt > 0.5 || bridgeNet > directNet);
 
     if ((useBridge || directCtrlEt > 0.5) && singleParked.ok && singleParked.cpEt > 0) {
@@ -1934,7 +1937,6 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
       const fit = best?.each ?? singleParked;
       const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, fit.cpEt) / fit.cpEt));
       const upTarget = Math.min(best?.count ?? 1, upMaxByStaffed, upSpots);
-      countUpgrade(best?.count ?? 1, upTarget, fit, combinedCtrlEt);
       emitUpgrade(
         ctrlNode.id,
         combinedCtrlEt,
@@ -1951,7 +1953,6 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
       const maxByStaffed = Math.ceil(Math.max(staffedSpawnDeliveredEt, each.cpEt) / each.cpEt);
       const wanted = Math.max(1, Math.min(direct.count, maxByStaffed, upSpots));
-      countUpgrade(direct.count, wanted, each, cappedRes);
       emitUpgrade(
         spawnNode.id,
         cappedRes,
@@ -1973,15 +1974,12 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
 
   // Add any cp from fallback work ops.
   for (const op of ops) {
-    if (op.kind === "work") {
-      expectedCpEt += rateOf(op.score, "control");
-      worthEt += rateOf(op.score, "control");
-    }
+    if (op.kind === "work") expectedCpEt += rateOf(op.score, "control");
   }
 
   const expectedCpuPerTick = ops.reduce((s, o) => s + o.score.cpuPerBody * o.target, 0);
 
-  const plan = {
+  return {
     tick: graph.tick,
     room: roomName,
     ops,
@@ -1991,9 +1989,6 @@ function draftPlan(graph: NodeGraph, prior: OpPlan | undefined, sourcesAllowed: 
     expectedSpawnLoad: spawnUsed,
     expectedCpuPerTick
   };
-  // A plan the spawn cannot staff delivers only the share it can.
-  const staffable = Math.min(1, (spawnCount * SPAWN_RATE) / Math.max(spawnUsed + unhiredSpawn, 1e-6));
-  return { plan, sources, worthEt: worthEt * staffable };
 }
 
 /** Pick the single next spawn order using one headcount and chain-first priority:
