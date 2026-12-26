@@ -15,13 +15,14 @@ import {
   HARVEST_POWER,
   ROAD_WEAR_ET_PER_PART,
   SOURCE_RATE,
+  SOURCE_REGEN_TICKS,
   SPAWN_TICKS_PER_PART,
   UPGRADE_POWER,
   bodyCost,
   bodyList,
   buildRate,
-  partCount,
   haulRate,
+  partCount,
   walkPace,
   workmanCycleRate
 } from "../primitives";
@@ -267,7 +268,13 @@ function takeEnergyAt(creep: Creep, node: WorldNode, minAmount = 1): boolean {
   const pileRotsAtController =
     node.kind === "controller" && !besideLink && Boolean(node.piles?.some(p => p.amount >= threshold));
   // Where a teller post exists the core link is the teller's; walkers use the bank.
-  if (!pileRotsAtController && node.kind !== "source" && !node.post && node.link && node.link.store[RESOURCE_ENERGY] > 0) {
+  if (
+    !pileRotsAtController &&
+    node.kind !== "source" &&
+    !node.post &&
+    node.link &&
+    node.link.store[RESOURCE_ENERGY] > 0
+  ) {
     moveOrWithdraw(creep, node.link, 5);
     return true;
   }
@@ -364,27 +371,36 @@ export function scoreSpawn(body: OpsBodyShape, walkDist: number): OpScore {
   };
 }
 
+/** Directions a body may be born in, or null when it cannot be born now. Without MOVE only a free post will do; the rest keep off the posts. */
+export function birthDirections(
+  spawn: StructureSpawn,
+  hire: OpOf<"spawn">["inputs"],
+  reserved: { x: number; y: number }[]
+): DirectionConstant[] | undefined | null {
+  const beside = (tiles: { x: number; y: number }[]) =>
+    tiles.filter(t => range(spawn.pos.x, spawn.pos.y, t.x, t.y) === 1);
+  const toward = (t: { x: number; y: number }): DirectionConstant => spawn.pos.getDirectionTo(t.x, t.y);
+  if (hire.body.move === 0) {
+    const buildTicks = opsPartCount(hire.body) * SPAWN_TICKS_PER_PART;
+    const stays = (c: Creep): boolean => c.getActiveBodyparts(MOVE) === 0 && (c.ticksToLive ?? 0) > buildTicks + 2;
+    const free = beside(hire.posts ?? []).filter(t => !spawn.room.lookForAt(LOOK_CREEPS, t.x, t.y).some(stays));
+    return free.length > 0 ? free.map(toward) : null;
+  }
+  const kept = beside(reserved).map(toward);
+  const open = ([1, 2, 3, 4, 5, 6, 7, 8] as DirectionConstant[]).filter(d => !kept.includes(d));
+  return kept.length > 0 && open.length > 0 ? open : undefined;
+}
+
 export function runCreepSpawning(
   spawn: StructureSpawn,
   op: OpOf<"spawn">,
   tick: number,
-  post?: { x: number; y: number }
+  reserved: { x: number; y: number }[] = []
 ): { spawned: boolean; name?: string; cpu: number } {
   const c0 = nowCpu();
   if (spawn.spawning) return { spawned: false, cpu: nowCpu() - c0 };
-  const toPost =
-    post && range(spawn.pos.x, spawn.pos.y, post.x, post.y) === 1
-      ? spawn.pos.getDirectionTo(post.x, post.y)
-      : undefined;
-  // A body without MOVE can only be born straight onto its post; nobody else may be.
-  const stationary = op.inputs.body.move === 0;
-  if (stationary && toPost === undefined) return { spawned: false, cpu: nowCpu() - c0 };
-  const directions =
-    toPost === undefined
-      ? undefined
-      : stationary
-        ? [toPost]
-        : ([1, 2, 3, 4, 5, 6, 7, 8] as DirectionConstant[]).filter(d => d !== toPost);
+  const directions = birthDirections(spawn, op.inputs, reserved);
+  if (directions === null) return { spawned: false, cpu: nowCpu() - c0 };
   const name = `${op.inputs.forId.split(":")[0]}_${tick}_${spawn.name}`;
   const parts = opsBodyList(op.inputs.body);
   const rc = spawn.spawnCreep(parts, name, {
@@ -419,10 +435,47 @@ export function scoreMine(body: BodyShape, arrivalTtl: number, maxRate = SOURCE_
   };
 }
 
-export function runSourceMining(sourceNode: WorldNode, creep: Creep): Report<"energy"> {
+/** One miner emptying several sources each refill: it saves the intents of the miners it stands in for. */
+export function scoreMineRound(body: BodyShape, arrivalTtl: number, energy: number, lap: number): OpScore {
+  if (arrivalTtl <= 0 || body.work <= 0) return invalidScore("no arrival ttl or WORK");
+  const busy = energy / (body.work * HARVEST_POWER) + lap;
+  const gross = energy / Math.max(SOURCE_REGEN_TICKS, busy);
+  const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
+  return {
+    ok: gross > energyEt,
+    outputEt: gross,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick: INTENT_CPU * Math.min(1, busy / SOURCE_REGEN_TICKS) + 0.05 },
+    value: gross - energyEt,
+    note: `${body.work}W empties ${energy} on a ${lap}-tick lap (${gross.toFixed(1)} e/t)`
+  };
+}
+
+/** Who beside a full miner can take its load, so it never lies on the ground: a spawn or extension with room,
+ * a hauler loading here, else the one crew mate that drops for all (a pile loses 1 e/t however small it is). */
+function besideMiner(creep: Creep, crew: Creep[], refills: (StructureSpawn | StructureExtension)[]) {
+  const refill = refills.find(r => near(creep, r) && r.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
+  if (refill) return refill;
+  const loading = /^(haul|roadHaul):(src|spawn):/;
+  const close = crew.filter(c => c !== creep && near(creep, c) && c.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
+  const hauler = close.find(c => loading.test(c.memory.job ?? "") && !c.memory.d && !c.memory.retired);
+  if (hauler) return hauler;
+  return close.find(
+    c => c.memory.job === creep.memory.job && c.memory.arrived && c.getActiveBodyparts(CARRY) > 0 && c.name < creep.name
+  );
+}
+
+export function runSourceMining(
+  sourceNode: WorldNode,
+  creep: Creep,
+  crew: Creep[] = [],
+  refills: (StructureSpawn | StructureExtension)[] = [],
+  handTo = sourceNode.id
+): Report<"energy"> {
   const c0 = nowCpu();
   const done = (): Report<"energy"> => ({
-    gave: [amount("energy", sourceNode.id, output)],
+    gave: [amount("energy", handTo, output)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
@@ -527,7 +580,9 @@ export function runSourceMining(sourceNode: WorldNode, creep: Creep): Report<"en
           if (park && park.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && near(creep, park)) {
             creep.transfer(park, RESOURCE_ENERGY);
           } else {
-            creep.drop(RESOURCE_ENERGY);
+            const taker = besideMiner(creep, crew, refills);
+            if (taker) creep.transfer(taker, RESOURCE_ENERGY);
+            else creep.drop(RESOURCE_ENERGY);
           }
         }
       }
@@ -592,7 +647,9 @@ export function scoreRoadHaul(
     cpEt: 0,
     consumes: { energyEt, spawnPartsEt, cpuPerTick },
     value: gross - energyEt,
-    note: `roadHaul ${body.carry}C:${body.move}M @ d=${dist} yields ${gross.toFixed(1)} e/t (body+wear ${energyEt.toFixed(2)} e/t)`
+    note: `roadHaul ${body.carry}C:${body.move}M @ d=${dist} yields ${gross.toFixed(
+      1
+    )} e/t (body+wear ${energyEt.toFixed(2)} e/t)`
   };
 }
 
@@ -616,6 +673,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
   const localTender = creep.room.name === fromNode.room && fromRefillNeed > 0 && !fromHasSurplus && !fromNode.filler;
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
   const lastTrip = tripTicks > 0 && ttl <= tripTicks;
+  if (lastTrip && carried === 0) creep.memory.retired = true;
 
   if (creep.memory.d && carried === 0) creep.memory.d = false;
   if (!creep.memory.d && !(localTender && lastTrip)) {
@@ -758,7 +816,11 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
   // Fast path: when parked beside a fed controllerNode, Screeps executes
   // withdraw/pickup BEFORE upgradeController on the same tick — so keep
   // upgrading non-stop at 100% WORK utilization instead of losing 20% to pauses!
-  if (supplyNode.id === controllerNode.id && ctrl && near(creep, ctrl, 3)) {
+  const besideSupply =
+    !supplyNode.filler &&
+    (supplyNode.piles?.some(p => p.amount > 0 && near(creep, p)) ||
+      supplyNode.stores?.some(s => s.store[RESOURCE_ENERGY] > 0 && near(creep, s)));
+  if ((supplyNode.id === controllerNode.id || besideSupply) && ctrl && near(creep, ctrl, 3)) {
     deliveredTtl = markArrived(creep);
     const low = carryEnergy <= workParts * UPGRADE_POWER * 2;
     if (low) {
@@ -900,9 +962,12 @@ export function scoreBuild(body: BodyShape, supplyDist: number, arrivalTtl: numb
   };
 }
 
-export function runBuilding(supplyNode: WorldNode, site: ConstructionSite,
+export function runBuilding(
+  supplyNode: WorldNode,
+  site: ConstructionSite,
   at: string,
-  creep: Creep): Report<"progress"> {
+  creep: Creep
+): Report<"progress"> {
   const c0 = nowCpu();
   const done = (): Report<"progress"> => ({
     gave: [amount("progress", at, output)],
@@ -1143,9 +1208,7 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
     hubNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE) ??
     hubNode.stores?.find(s => s.structureType === STRUCTURE_CONTAINER);
   // A live filler owns the extensions.
-  const refills = hubNode.filler
-    ? hubNode.refills?.filter(r => r.structureType === STRUCTURE_SPAWN)
-    : hubNode.refills;
+  const refills = hubNode.filler ? hubNode.refills?.filter(r => r.structureType === STRUCTURE_SPAWN) : hubNode.refills;
 
   // 1. Always keep spawn & extensions topped off.
   if (refills && refills.length > 0) {
@@ -1157,9 +1220,7 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
     return done();
   }
 
-  const ctrlLinkNeeds = Boolean(
-    link && ctrlNode?.link && ctrlNode.link.store.getFreeCapacity(RESOURCE_ENERGY) >= 400
-  );
+  const ctrlLinkNeeds = Boolean(link && ctrlNode?.link && ctrlNode.link.store.getFreeCapacity(RESOURCE_ENERGY) >= 400);
 
   // 2. Demand mode: feed hub link from storage/container to shoot to controllerLink.
   //    Do NOT fall through to drain mode when link is full — wait for runLink to fire!
@@ -1283,7 +1344,8 @@ function walkToRefill(
   }
   creep.memory.toSpawn = false;
   const byTile = new Map(needy.map(r => [r.pos.x * 50 + r.pos.y, r]));
-  const peerBusyAt = (t: { x: number; y: number }): boolean => peers.some(p => p.energy > 0 && range(p.x, p.y, t.x, t.y) <= 1);
+  const peerBusyAt = (t: { x: number; y: number }): boolean =>
+    peers.some(p => p.energy > 0 && range(p.x, p.y, t.x, t.y) <= 1);
   for (const allowBusy of [false, true]) {
     for (let k = 0; k < sacs.length; k++) {
       const sac = sacs[(k + slot) % sacs.length];

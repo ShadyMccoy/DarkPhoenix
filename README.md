@@ -40,7 +40,7 @@ node scripts/real-rooms.js # 20s: dist/ops-main.js from a cold start in four cap
 | `test/integration/` | mockup harness and milestone tests (runs `dist/main.js`) |
 | `test/sim/` | FastSim, the in-process driver the ops units use |
 | `test/fixtures/` | captured real rooms (`real-rooms/`) and the simple-mining layout |
-| `scripts/` | `record.js` (promised vs given), `audit-3x3.js` (20k-tick CP and energy audit), `gym-stock.js` (1x10 strips: what banked energy becomes), mockup probe and setup, `capture-rooms.ts` |
+| `scripts/` | `record.js` (promised vs given), `audit-3x3.js` (20k-tick CP and energy audit), `gym-stock.js` (1x10 strips: what banked energy becomes), `opening.js` (cold start in the captured rooms, per spawn placement), `opening-bound.js` (the ceiling for that start), `spawn-spots.js` (where to put the first spawn), mockup probe and setup, `capture-rooms.ts` |
 | `docs/` | empty; the constitution and the ops design are at `b137c63:docs/` |
 
 ## The live rule

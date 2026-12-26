@@ -149,6 +149,24 @@ function findTellerPost(
   return undefined;
 }
 
+/** Open tiles touching both the spawn and a source. */
+function sharedTiles(
+  terrain: RoomTerrain,
+  spawn: RoomPosition,
+  source: { x: number; y: number },
+  taken: Set<number>
+): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = [];
+  for (let x = spawn.x - 1; x <= spawn.x + 1; x++) {
+    for (let y = spawn.y - 1; y <= spawn.y + 1; y++) {
+      if (Math.max(Math.abs(x - source.x), Math.abs(y - source.y)) !== 1) continue;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL || taken.has(x * 50 + y)) continue;
+      out.push({ x, y });
+    }
+  }
+  return out;
+}
+
 const spawnWalks = new Map<string, number | null>();
 
 /** Walking distance from a spawn to a source, or null when no walk reaches it. Cached: terrain never changes. */
@@ -584,6 +602,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
       walks[s.name] = steps;
     }
     spawnNode.walks = walks;
+  }
+
+  if (primarySpawn) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const taken = new Set([...obstaclePositions, ...sources.map(s => s.pos.x * 50 + s.pos.y)]);
+    for (const n of sourceNodes) {
+      if (n.room === room.name) n.posts = sharedTiles(terrain, primarySpawn.pos, n, taken);
+    }
   }
 
   // 7. Collect all creeps operating for this spawn (regardless of which room they currently stand in!).

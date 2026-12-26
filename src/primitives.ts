@@ -34,6 +34,7 @@ export const BUILD_POWER = 5;
 export const PROJECT_RATE_WINDOW = 300;
 
 export const CREEP_LIFE = 1500;
+export const BODY_PART_LIMIT = 50;
 export const CARRY_CAP = 50;
 
 /** A spawn builds 1 part per 3 ticks: its machine-time capacity is 1/3
