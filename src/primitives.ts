@@ -34,6 +34,7 @@ export const BUILD_POWER = 5;
 export const PROJECT_RATE_WINDOW = 300;
 
 export const CREEP_LIFE = 1500;
+export const BODY_PART_LIMIT = 50;
 export const CARRY_CAP = 50;
 
 /** A spawn builds 1 part per 3 ticks: its machine-time capacity is 1/3
@@ -79,6 +80,7 @@ export const STORAGE_COST = 30000;
  * tiles. */
 export const ROAD_COST_PER_TILE = 300;
 export const ROAD_UPKEEP_ET_PER_TILE = 100 / 1000 / 100;
+export const ROAD_WEAR_ET_PER_PART = ROAD_UPKEEP_ET_PER_TILE;
 
 export type BankBranchKind = "pile" | "container" | "storage";
 
@@ -209,6 +211,12 @@ export function partCount(s: WorkmanShape): number {
 export function walkPace(s: WorkmanShape & { claim?: number }): number {
   if (s.move <= 0) return 1;
   return Math.max(1, Math.ceil((s.work + (s.claim ?? 0)) / s.move));
+}
+
+export function loadedTripTicks(work: number, carry: number, move: number, steps: number, roaded: boolean): number {
+  const pace = move <= 0 ? 1 : Math.max(1, Math.ceil((work + carry) / (move * (roaded ? 2 : 1))));
+  const offRoad = roaded && work + carry > move ? 3 : 0;
+  return Math.max(steps, 0) * pace + 2 + offRoad;
 }
 
 /** Build progress a builder sustains per tick on a site `dist` tiles from its

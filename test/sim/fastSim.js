@@ -54,8 +54,22 @@ const C = fastDriver.constants;
 //   2. Copy Screeps constants `C` onto `globals` once per VM instead of JSON.parse(JSON.stringify(C)) every tick.
 {
   const gamePath = require.resolve("@screeps/engine/src/game/game");
+  const creepTickPath = require.resolve("@screeps/engine/src/processor/intents/creeps/tick");
   const origCompile = Module.prototype._compile;
   Module.prototype._compile = function (content, filename) {
+    if (filename === creepTickPath) {
+      let patched = content;
+      const addFatigueCall = "require('./_add-fatigue')(object, -2*moves, scope);";
+      const recalcBodyCall = "require('./_recalc-body')(object);";
+      if (patched.includes(addFatigueCall) || patched.includes(recalcBodyCall)) {
+        patched =
+          "const _addFatigue = require('./_add-fatigue');\nconst _recalcBody = require('./_recalc-body');\n" +
+          patched
+            .replace(addFatigueCall, "_addFatigue(object, -2*moves, scope);")
+            .replace(recalcBodyCall, "_recalcBody(object);");
+      }
+      return origCompile.call(this, patched, filename);
+    }
     if (filename === gamePath) {
       let patched = content;
       if (patched.includes("reg.spatial[i] = new Array(2500);")) {
@@ -144,6 +158,8 @@ const spawnIntents = require("@screeps/engine/src/processor/intents/spawns/inten
 const linkIntents = require("@screeps/engine/src/processor/intents/links/intents");
 const towerIntents = require("@screeps/engine/src/processor/intents/towers/intents");
 const invaderPretick = require("@screeps/engine/src/processor/intents/creeps/invaders/pretick");
+const labIntents = require("@screeps/engine/src/processor/intents/labs/intents");
+const keeperPretick = require("@screeps/engine/src/processor/intents/creeps/keepers/pretick");
 const terminalSend = require("@screeps/engine/src/processor/intents/terminal/send");
 const controllerUnclaim = require("@screeps/engine/src/processor/intents/controllers/unclaim");
 const controllerSafeMode = require("@screeps/engine/src/processor/intents/controllers/activateSafeMode");
@@ -159,8 +175,10 @@ const tickHandlers = {
   link: require("@screeps/engine/src/processor/intents/links/tick"),
   tower: require("@screeps/engine/src/processor/intents/towers/tick"),
   controller: require("@screeps/engine/src/processor/intents/controllers/tick"),
+  keeperLair: require("@screeps/engine/src/processor/intents/keeper-lairs/tick"),
   container: require("@screeps/engine/src/processor/intents/containers/tick"),
   terminal: require("@screeps/engine/src/processor/intents/terminal/tick"),
+  lab: require("@screeps/engine/src/processor/intents/labs/tick"),
   tombstone: require("@screeps/engine/src/processor/intents/tombstones/tick"),
   ruin: require("@screeps/engine/src/processor/intents/ruins/tick")
 };
@@ -198,7 +216,7 @@ function terrainToString(arr) {
   return out;
 }
 
-function makeRoomObject(roomName, spec, gameTime, userId) {
+function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
   const id = spec._id || fastDriver.makeId();
   const base = { _id: id, room: roomName, x: spec.x, y: spec.y, type: spec.type };
   switch (spec.type) {
@@ -293,17 +311,42 @@ function makeRoomObject(roomName, spec, gameTime, userId) {
         user: spec.user || userId,
         hits: C.TERMINAL_HITS,
         hitsMax: C.TERMINAL_HITS,
-        store: { energy: spec.energy !== undefined ? spec.energy : 0 },
+        store: { energy: spec.energy !== undefined ? spec.energy : 0, ...spec.store },
         storeCapacity: C.TERMINAL_CAPACITY,
         notifyWhenAttacked: true
       };
-    case "road":
+    case "lab": {
+      const mineral = Object.keys(spec.store || {}).find(r => r !== "energy" && spec.store[r] > 0);
       return {
         ...base,
-        hits: C.ROAD_HITS,
-        hitsMax: C.ROAD_HITS,
+        user: spec.user || userId,
+        hits: C.LAB_HITS,
+        hitsMax: C.LAB_HITS,
+        store: { energy: 0, ...spec.store },
+        storeCapacity: mineral ? null : C.LAB_ENERGY_CAPACITY + C.LAB_MINERAL_CAPACITY,
+        storeCapacityResource: {
+          energy: C.LAB_ENERGY_CAPACITY,
+          ...(mineral ? { [mineral]: C.LAB_MINERAL_CAPACITY } : {})
+        },
+        cooldownTime: 0,
+        notifyWhenAttacked: true
+      };
+    }
+    case "road": {
+      let defaultHitsMax = C.ROAD_HITS;
+      if (terrain) {
+        const code = terrain[spec.y * 50 + spec.x];
+        if (code & C.TERRAIN_MASK_SWAMP) defaultHitsMax *= C.CONSTRUCTION_COST_ROAD_SWAMP_RATIO;
+        if (code & C.TERRAIN_MASK_WALL) defaultHitsMax *= C.CONSTRUCTION_COST_ROAD_WALL_RATIO;
+      }
+      const hitsMax = spec.hitsMax !== undefined ? spec.hitsMax : defaultHitsMax;
+      return {
+        ...base,
+        hits: spec.hits !== undefined ? spec.hits : hitsMax,
+        hitsMax,
         nextDecayTime: gameTime + C.ROAD_DECAY_TIME
       };
+    }
     case "energy":
       return {
         ...base,
@@ -463,7 +506,7 @@ class FastSim {
 
     const added = [];
     for (const spec of objects) {
-      const obj = makeRoomObject(roomName, spec, this.gameTime, USER_ID);
+      const obj = makeRoomObject(roomName, spec, this.gameTime, USER_ID, arr);
       this.roomObjects[obj._id] = obj;
       added.push(obj);
     }
@@ -777,6 +820,9 @@ class FastSim {
         } else if (obj.type === "tower") {
           obj._actionLog = obj.actionLog;
           obj.actionLog = { attack: null, heal: null, repair: null };
+        } else if (obj.type === "lab") {
+          obj._actionLog = obj.actionLog;
+          obj.actionLog = { runReaction: null, reverseReaction: null };
         }
       }
 
@@ -846,6 +892,13 @@ class FastSim {
         const invader = roomObjects[id];
         if (!invader || invader.type !== "creep" || invader.user !== INVADER_ID) continue;
         const orders = invaderPretick(invader, scope);
+        for (const actor of Object.keys(orders)) creepIntents(roomObjects[actor], orders[actor], scope);
+      }
+
+      for (const id of roomObjIds) {
+        const keeper = roomObjects[id];
+        if (!keeper || keeper.type !== "creep" || keeper.user !== KEEPER_ID) continue;
+        const orders = keeperPretick(keeper, scope);
         for (const actor of Object.keys(orders)) creepIntents(roomObjects[actor], orders[actor], scope);
       }
 
@@ -921,6 +974,7 @@ class FastSim {
             linkIntents(obj, objIntents, scope);
           }
         } else if (obj.type === "tower") towerIntents(obj, objIntents, scope);
+        else if (obj.type === "lab") labIntents(obj, objIntents, scope);
         else if (obj.type === "terminal" && objIntents.send) terminalSend(obj, objIntents.send, scope);
         else if (obj.type === "controller") {
           if (objIntents.unclaim) controllerUnclaim(obj, objIntents.unclaim, scope);
@@ -1005,7 +1059,7 @@ class FastSim {
 
       if (audit) {
         // Tombstones/piles inserted via bulk during this tick are now visible in this.roomObjects after bulk.execute().
-        audit._pendingRoom = roomName;
+        audit._bufDirty = true;
       }
     }
 
@@ -1034,20 +1088,6 @@ class FastSim {
           o.y = dest.y;
         }
         delete o.interRoom;
-      }
-    }
-
-    if (this.auditEnabled) {
-      for (const roomName of Object.keys(this.audit)) {
-        const audit = this.audit[roomName];
-        if (!audit._pendingRoom) continue;
-        delete audit._pendingRoom;
-        const ro = {};
-        for (const id of Object.keys(this.roomObjects)) {
-          const o = this.roomObjects[id];
-          if (o && o.room === roomName) ro[id] = o;
-        }
-        audit.bufEnd = this._roomBufferEnergy(ro);
       }
     }
   }
@@ -1084,11 +1124,11 @@ class FastSim {
     return s;
   }
 
-  _roomBufferEnergy(roomObjects) {
+  _roomBufferEnergy(roomObjects, roomName) {
     let s = 0;
     for (const id of Object.keys(roomObjects)) {
       const o = roomObjects[id];
-      if (!o) continue;
+      if (!o || (roomName !== undefined && o.room !== roomName)) continue;
       if (o.type === "energy") s += o.energy || 0;
       else if (
         o.type === "spawn" || o.type === "extension" || o.type === "storage" ||
@@ -1111,6 +1151,10 @@ class FastSim {
     const settle = () => {
       const now = stored();
       if (action && now !== before) this.onCreepAction(obj, action, now - before);
+      if (action === "transfer" && now < before) {
+        const taker = this.roomObjects[objIntents.transfer.id];
+        if (taker && taker.type === "creep") this.onCreepAction(taker, "receive", before - now);
+      }
       before = now;
     };
     creepIntents(
@@ -1177,6 +1221,10 @@ class FastSim {
 
   getEnergyAudit(roomName) {
     const a = this._ensureAudit(roomName);
+    if (a._bufDirty) {
+      delete a._bufDirty;
+      a.bufEnd = this._roomBufferEnergy(this.roomObjects, roomName);
+    }
     const sources = Object.values(this.roomObjects).filter(o => o && o.room === roomName && o.type === "source").length;
     const potential = sources * 10 * a.ticks;
     const bufDelta = a.bufEnd - a.bufStart;

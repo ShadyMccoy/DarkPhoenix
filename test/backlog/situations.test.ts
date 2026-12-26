@@ -5,6 +5,8 @@ import { opsBot } from "../sim/opsWorld";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+const { bankEnergyOf, profitScore } = require("../sim/profit");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 const C = require("@screeps/common/lib/constants");
 
 const HOME = "W1N1";
@@ -48,7 +50,7 @@ describe("backlog: situations", function () {
     assert.isBelow(pileNear(sim, 25, 10, 4), 3000);
   });
 
-  it("B04 the slump after the tenth extension: at least 25 CP + construction a tick over ticks 7801-8801", () => {
+  it("B04 the slump after the tenth extension: at least 25 profit a tick over ticks 7801-8801", () => {
     const sim = load(7601);
     sim.run(200);
     let built = 0;
@@ -56,8 +58,17 @@ describe("backlog: situations", function () {
       if (action === "build") built -= delta;
     };
     const cp = sim.roomSummary(HOME).totalCp;
+    const bankStart = bankEnergyOf(sim.roomObjects, HOME);
     sim.run(1000);
-    assert.isAtLeast((sim.roomSummary(HOME).totalCp - cp + built) / 1000, 25);
+    const summary = sim.roomSummary(HOME);
+    const profit = profitScore({
+      cp: summary.totalCp - cp,
+      built,
+      bankStart,
+      bankEnd: bankEnergyOf(sim.roomObjects, HOME),
+      rcl: summary.rcl
+    });
+    assert.isAtLeast(profit / 1000, 25);
   });
 
 });

@@ -4,27 +4,27 @@
 
 ## Quick Start
 
-### Investigation Loop (1 second, 1-2 cores)
+### Investigation Loop (single world, 1-2 cores)
 
 ```bash
-npm run investigate link-send -- --grid 1x10
+npm run investigate -- --topic generic --grid 1x10
 ```
 
-**Output**: 10 scenarios in ~105ms per world
-- 1 world, 10 isolated rooms
-- Each room = one scenario with unique (distance, rcl) combo
+**Output**: 10 scenarios in 1 world (10 isolated rooms)
+- Each room = one scenario with unique parameter combination
 - Results not saved (iteration mode)
+- Default `--ticks 10` keeps single-world checks quick; multi-room cost depends on `testMode` and tick count
 
-### Confidence Run (5 seconds, 6 cores)
+### Confidence Run (parallel, `--save`)
 
 ```bash
-npm run investigate link-send -- --grid 1x10 --worlds 47 --save
+npm run investigate -- --topic generic --grid 1x10 --worlds 47 --save
 ```
 
-**Output**: 470 scenarios tested, saved to `test/scenarios/link-send/*.yaml`
-- 47 worlds × 10 rooms = 470 scenarios
+**Output**: Up to 470 scenarios tested, saved to `test/scenarios/generic/*.yaml`
+- 47 worlds × 10 rooms = 470 scenario slots
 - Results persisted for regression testing
-- ~94 scenarios/second throughput
+- Baseline throughput on `9224c64` (4-vCPU VM): `npm run test:scenarios` runs **516 scenarios in 28.0s** (4.9s build + 23.0s run, ~22 scenarios/s)
 
 ### Regression Suite (merge gate)
 
@@ -33,53 +33,48 @@ npm run test:scenarios
 ```
 
 **Output**: Runs all accumulated scenarios from all investigations
-- Loads `test/scenarios/**/*.yaml`
-- Runs in parallel across 6 cores
-- ~5 seconds for typical suite (200-300 scenarios)
-- Exit code 1 if any scenario fails
+- Loads `test/scenarios/**/*.yaml` (topics registered in `scripts/scenario-kit/topics.js`: currently `generic` and `traffic`)
+- Runs in parallel across available cores (`defaultJobs()`)
+- Baseline on `9224c64` (4-vCPU VM): **28.0s** for 516 scenarios (4.9s build + 23.0s run)
+- Exit code 1 if any topic falls below its `minPassRate`
 
 ## Usage Examples
 
-### Quick test of link-send behavior
+### Quick test of `generic` economic rooms
 
 ```bash
-npm run investigate link-send -- \
+npm run investigate -- --topic generic \
   --distance 5,10,20,50 \
   --rcl 1-8
 # 4 distances × 8 rcl levels = 32 scenarios
-# ~300ms on 1 core, or 1.5s across 6 cores
 ```
 
-### Hauling mechanics (various distances, container states)
+### Hauling / distance sweep (`generic`, saved)
 
 ```bash
-npm run investigate hauling -- \
-  --distance 5,15,25 \
-  --rcl 2,3,4
-# 3 × 3 = 9 scenarios
-# Save for regression:
-npm run investigate hauling -- \
+npm run investigate -- --topic generic \
   --distance 5,15,25 \
   --rcl 2,3,4 \
   --save
 ```
 
-### Spawn priority at high RCL
+### Traffic corridor sweep (`traffic`)
 
 ```bash
-npm run investigate spawn-priority -- \
-  --grid 1x20 \
-  --rcl 7,8 \
+npm run investigate -- --topic traffic \
+  --workers 1-5 \
+  --corridor-width 1-3 \
+  --grid 1x10 \
   --save
-# 20 rooms/world, test at rcl 7-8 only
+# Runs with testMode disabled (cross-room/movement mechanics active)
 ```
 
 ## Scenario Format
 
-Scenarios are saved as YAML in `test/scenarios/{topic}/*.yaml`:
+Scenarios are saved as YAML in `test/scenarios/{topic}/*.yaml` (only topics registered in `scripts/scenario-kit/topics.js` are accepted):
 
 ```yaml
-# Investigation: link-send
+# Investigation: generic
 # Generated: 2026-12-23T...
 
 scenarios:
@@ -99,11 +94,13 @@ scenarios:
 
 ### Scenario Parameters
 
-- `distance`: Steps from spawn to storage (5-50)
-- `rcl`: Room control level (1-8)
-- `energy`: Initial energy in storage (0, 1000, 3000)
-- `ticks`: Ticks to run per scenario (default 10)
-- `crossRoom`: Set to `true` if scenario needs cross-room visibility (disables testMode optimization)
+Registered `generic` parameters (see `scripts/scenario-kit/topics.js` for `traffic` too):
+
+- `distance`: Steps from spawn to storage (`--distance`, default `10,20,50`)
+- `rcl`: Room control level (`--rcl`, default `1,3,5,7`)
+- `energy`: Initial energy in storage (`--energy`, default `0`)
+- `ticks`: Ticks to run per scenario (`--ticks`, default `10`)
+- `crossRoom`: Set to `true` if scenario needs cross-room visibility (disables `testMode` optimization)
 
 ## Grid Specifications
 
@@ -111,30 +108,28 @@ Grid specifies rooms-per-world layout. Format: `WxH` (width × height).
 
 **Common choices:**
 
-| Grid | Rooms | Per-world Time | Throughput | Use |
-|------|-------|----------------|-----------|-----|
-| `1x5` | 5 | 85ms | 59 s/s | Tiny quick check |
-| `1x10` | 10 | 105ms | **94 s/s** | **Standard (1-5s investigations)** |
-| `1x20` | 20 | 225ms | 89 s/s | Medium investigation |
-| `1x50` | 50 | 715ms | 70 s/s | Large investigation |
+| Grid | Rooms | Use |
+|------|-------|-----|
+| `1x5` | 5 | Tiny quick check |
+| `1x10` | 10 | Standard batch size |
+| `1x20` | 20 | Medium investigation |
+| `1x50` | 50 | Large investigation |
 
-**Recommendation**: Use `1x10` for most work. It's the efficiency sweet spot.
+**Note on multi-room scaling (`9224c64` baseline):** Without `testMode`, a 200-tick upgrade strip scaled super-linearly before graph/placement caching: 1 room = 1.91s, 5 rooms = 10.59s (5.6×), 10 rooms = 29.37s (15.4×). Keep `--grid 1x5` or `1x10` and short `--ticks` for fast iteration.
 
-- `--grid 1x10` (default): Quick iterations, standard investigations
-- `--grid 1x5`: 300ms per world, faster feedback
-- `--grid 1x20`: 225ms per world, more coverage
-- `--grid 1x50`: 715ms per world, very broad sweep
+- `--grid 1x10` (default): Standard investigations
+- `--grid 1x5`: Fewer rooms per world, faster feedback
+- `--grid 1x20`: More rooms per world, broader coverage
+- `--grid 1x50`: Large sweep (use sparingly when `testMode` is off)
 
 ## testMode Optimization
 
-By default, scenarios run in `testMode=true`, which disables expensive cross-room operations:
+By default, `generic` scenarios run in `testMode=true`, which disables expensive cross-room operations:
 
 - Skips `movement.init()` (pathfinding cross-room visibility)
 - Skips audit collection overhead
 
-**Result**: 94 scenarios/second throughput (vs ~20 without optimization).
-
-For scenarios that **need cross-room mechanics** (inter-room transfers, multi-room visibility), add `crossRoom: true` to disable testMode:
+Topics like `traffic` set `testMode: false` in `scripts/scenario-kit/topics.js`. For individual `generic` scenarios that **need cross-room mechanics** (inter-room transfers, multi-room visibility), add `crossRoom: true` to disable `testMode`:
 
 ```yaml
 scenarios:
@@ -145,29 +140,30 @@ scenarios:
     crossRoom: true  # ← disables testMode for this scenario
 ```
 
-## Performance Targets
+## Measured Baselines (`9224c64`, 4-vCPU VM)
 
-| Task | Cores | Time | Throughput |
-|------|-------|------|-----------|
-| Quick iteration | 1 | ~1s | 1 world (10-100 scenarios) |
-| Investigation | 6 | ~5s | 470 scenarios |
-| Merge gate (all tests) | 6 | ~15s | test-unit + test:scenarios + audit-all |
+| Task | Cores | Time | Notes |
+|------|-------|------|-------|
+| `npm run investigate` (single world) | 1 | quick | Default `--ticks 10`; scales with rooms and `testMode` |
+| `npm run test:scenarios` (516 scenarios) | 4 | **28.0s** | 4.9s build + 23.0s run (~22 scenarios/s) |
+| `npm run test:world` (56 files, LPT runner) | 4 | **530.2s** | Baseline before Wave 1 perf fixes; use `npm run test:world:fast` for quick checks |
+| Full Stage 1 gate | 4 | — | `npm run typecheck && npm run lint && npm run test:fast && npm run test:scenarios && npm run test:world` |
 
 ## Workflow
 
-1. **Spike on a decision surface** (e.g., link-send timing):
+1. **Spike on a decision surface** (e.g., `generic` distance/RCL sweep):
    ```bash
-   npm run investigate link-send -- --distance 5-50 --rcl 1-8
+   npm run investigate -- --topic generic --distance 5-50 --rcl 1-8
    ```
 
-2. **Iterate on planner** (re-run in <1s):
+2. **Iterate quickly** (use `npm run build:ops:fast` for ~25ms inner-loop rebuilds when running `node scripts/investigate.js` directly):
    ```bash
-   npm run investigate link-send -- --grid 1x10
+   npm run build:ops:fast && node scripts/investigate.js --topic generic --grid 1x10
    ```
 
 3. **Validate** and save investigation:
    ```bash
-   npm run investigate link-send -- --distance 5-50 --rcl 1-8 --save
+   npm run investigate -- --topic generic --distance 5-50 --rcl 1-8 --save
    ```
 
 4. **Before PR**: Regression check:
@@ -175,27 +171,24 @@ scenarios:
    npm run test:scenarios
    ```
 
-5. **Merge gate**: Full validation:
+5. **Merge gate**: Full validation (on a 4-vCPU VM, run `npm run test:world` via `evaluator` rather than concurrently across workers):
    ```bash
-   npm run test:scenarios && npm run audit-all --jobs 8
+   npm run typecheck && npm run lint && npm run test:fast && npm run test:scenarios && npm run test:world
    ```
 
 ## Troubleshooting
 
-**"Bot produces zero console output"**: Missing runtime.bundle.js. Run:
+**"Bot produces zero console output"**: Missing `runtime.bundle.js`. Run:
 ```bash
 bash scripts/setup-test-env.sh
 ```
 
-**Scenario file parse error**: Check YAML format. Each scenario must have `distance`, `rcl`, and optional `energy`, `ticks`, `crossRoom`.
+**Scenario file parse error**: Check YAML format. Each scenario must match its topic's fields in `scripts/scenario-kit/topics.js` (for `generic`: `distance`, `rcl`, and optional `energy`, `ticks`, `crossRoom`).
 
-**Slow investigation**: Use smaller grid:
-```bash
-npm run investigate foo -- --grid 1x5  # faster feedback
-```
+**Slow investigation**: Use a smaller grid (`--grid 1x5`) or fewer `--ticks`.
 
 ## References
 
 - **Performance tuning**: See `test/sim/fastSim.js` for `testMode` optimization
-- **GridCell assertions**: See `test/grid/GridCell.ts` for assertion patterns (eventually, always, atWindow)
-- **Scenario builder**: See `scripts/investigate.js` for room setup
+- **Topic & room definitions**: See `scripts/scenario-kit/topics.js` and `scripts/scenario-kit/rooms.js`
+- **Scenario runners**: See `scripts/investigate.js` and `scripts/test-scenarios.js`

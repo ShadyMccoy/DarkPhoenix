@@ -7,6 +7,7 @@
 "use strict";
 
 const fs = require("fs");
+const { bankCredit, profitScore } = require("../test/sim/profit");
 
 function readLog(file) {
   const rows = fs
@@ -21,9 +22,10 @@ function readLog(file) {
   return { meta, windows, spawns };
 }
 
-function windowMetrics(windows) {
+function windowMetrics(windows, initialBank = 0) {
   let prevCp = 0;
   let prevTick = 0;
+  let prevBank = initialBank;
   return windows.map(w => {
     const span = Math.max(1, w.tick - prevTick);
     const cpGain = w.cp - prevCp;
@@ -31,19 +33,24 @@ function windowMetrics(windows) {
     for (const op of Object.values(w.ops || {})) built -= (op.by && op.by.build) || 0;
     let rot = 0;
     for (const p of Object.values(w.piles || {})) rot += p.rot || 0;
+    const bankEnergy = w.bankEnergy || 0;
+    const bankCred = bankCredit(prevBank, bankEnergy, w.rcl);
     prevCp = w.cp;
     prevTick = w.tick;
+    prevBank = bankEnergy;
     return {
       tick: w.tick,
       span,
       rcl: w.rcl,
       cpbEt: (cpGain + built) / span,
+      profitEt: (cpGain + built + bankCred) / span,
       cpEt: cpGain / span,
       builtEt: built / span,
+      bankCred,
       rot,
       spawnBusy: w.spawnBusy || 0,
       spawnIdleFull: w.spawnIdleFull || 0,
-      bankEnergy: w.bankEnergy || 0,
+      bankEnergy,
       raw: w
     };
   });
@@ -51,15 +58,21 @@ function windowMetrics(windows) {
 
 function triage(file) {
   const { meta, windows, spawns } = readLog(file);
-  const wm = windowMetrics(windows);
-  const last = windows[windows.length - 1] || { tick: 0, cp: 0, rcl: 0 };
+  const bankStart = meta.bankStart || 0;
+  const wm = windowMetrics(windows, bankStart);
+  const last = windows[windows.length - 1] || { tick: 0, cp: 0, rcl: 0, bankEnergy: 0 };
   const totalBuilt = wm.reduce((s, w) => s + w.builtEt * w.span, 0);
   const totalRot = wm.reduce((s, w) => s + w.rot * w.span, 0);
   const totalTicks = last.tick || 1;
+  const bankEnd = last.bankEnergy || 0;
+  const totalProfit = profitScore({ cp: last.cp, built: totalBuilt, bankStart, bankEnd, rcl: last.rcl });
+  const totalBankCred = bankCredit(bankStart, bankEnd, last.rcl);
 
   console.log(`=== TRIAGE: ${file} (${meta.version || "?"}, ${totalTicks} ticks, RCL${last.rcl}) ===`);
   console.log(
-    `CP+B=${Math.round(last.cp + totalBuilt)} (${((last.cp + totalBuilt) / totalTicks).toFixed(1)}/t)  ` +
+    `Profit=${Math.round(totalProfit)} (${(totalProfit / totalTicks).toFixed(1)}/t)  ` +
+      `CP+B=${Math.round(last.cp + totalBuilt)} (${((last.cp + totalBuilt) / totalTicks).toFixed(1)}/t)  ` +
+      `Bank=${bankEnd} (${totalBankCred >= 0 ? "+" : ""}${Math.round(totalBankCred)})  ` +
       `CP=${last.cp}  Built=${Math.round(totalBuilt)}  Rot=${Math.round(totalRot)} (${(totalRot / totalTicks).toFixed(1)}/t)`
   );
 
@@ -129,17 +142,17 @@ function triage(file) {
       );
     });
 
-  // 4. Worst CP+B slump windows (after t=2000 opening)
+  // 4. Worst Profit slump windows (after t=2000 opening)
   const mature = wm.filter(w => w.tick >= 2000);
   if (mature.length) {
-    console.log("\nWorst 100-tick CP+B windows (t >= 2000):");
+    console.log("\nWorst 100-tick Profit windows (t >= 2000):");
     mature
       .slice()
-      .sort((a, b) => a.cpbEt - b.cpbEt)
+      .sort((a, b) => a.profitEt - b.profitEt)
       .slice(0, 5)
       .forEach(w => {
         console.log(
-          `  t=${String(w.tick).padStart(5)} RCL${w.rcl}  CP+B=${w.cpbEt.toFixed(1)}/t  rot=${w.rot.toFixed(1)}/t  ` +
+          `  t=${String(w.tick).padStart(5)} RCL${w.rcl}  Profit=${w.profitEt.toFixed(1)}/t  CP+B=${w.cpbEt.toFixed(1)}/t  rot=${w.rot.toFixed(1)}/t  ` +
             `spawnBusy=${Math.round(100 * w.spawnBusy)}%  idleFull=${Math.round(100 * w.spawnIdleFull)}%  bank=${w.bankEnergy}`
         );
       });
@@ -169,39 +182,39 @@ function opTimeline(file, pattern) {
 function diff(fileA, fileB) {
   const a = readLog(fileA);
   const b = readLog(fileB);
-  const wa = windowMetrics(a.windows);
-  const wb = windowMetrics(b.windows);
+  const wa = windowMetrics(a.windows, a.meta.bankStart || 0);
+  const wb = windowMetrics(b.windows, b.meta.bankStart || 0);
   const n = Math.min(wa.length, wb.length);
 
   console.log(`=== DIFF: ${a.meta.version || fileA} -> ${b.meta.version || fileB} (${n} windows) ===`);
   let firstDiv = null;
   const biggest = [];
   for (let i = 0; i < n; i++) {
-    const dCpb = wb[i].cpbEt - wa[i].cpbEt;
+    const dProfit = wb[i].profitEt - wa[i].profitEt;
     const dRot = wb[i].rot - wa[i].rot;
-    if (firstDiv === null && (Math.abs(dCpb) >= 2 || Math.abs(dRot) >= 2)) firstDiv = { i, a: wa[i], b: wb[i], dCpb, dRot };
-    biggest.push({ tick: wa[i].tick, a: wa[i], b: wb[i], dCpb, dRot });
+    if (firstDiv === null && (Math.abs(dProfit) >= 2 || Math.abs(dRot) >= 2)) firstDiv = { i, a: wa[i], b: wb[i], dProfit, dRot };
+    biggest.push({ tick: wa[i].tick, a: wa[i], b: wb[i], dProfit, dRot });
   }
 
   if (firstDiv) {
-    const { a: x, b: y, dCpb, dRot } = firstDiv;
+    const { a: x, b: y, dProfit, dRot } = firstDiv;
     console.log(
       `\nFirst divergence at t=${x.tick} (snapshot at t=${Math.max(1, x.tick - 200)}): ` +
-        `CP+B ${x.cpbEt.toFixed(1)} -> ${y.cpbEt.toFixed(1)} (${dCpb >= 0 ? "+" : ""}${dCpb.toFixed(1)}/t), ` +
+        `Profit ${x.profitEt.toFixed(1)} -> ${y.profitEt.toFixed(1)} (${dProfit >= 0 ? "+" : ""}${dProfit.toFixed(1)}/t), ` +
         `rot ${x.rot.toFixed(1)} -> ${y.rot.toFixed(1)} (${dRot >= 0 ? "+" : ""}${dRot.toFixed(1)}/t)`
     );
   } else {
-    console.log("\nNo window diverged by >= 2 e/t in CP+B or rot.");
+    console.log("\nNo window diverged by >= 2 e/t in Profit or rot.");
   }
 
-  console.log("\nLargest CP+B window swings:");
+  console.log("\nLargest Profit window swings:");
   biggest
-    .sort((x, y) => Math.abs(y.dCpb) - Math.abs(x.dCpb))
+    .sort((x, y) => Math.abs(y.dProfit) - Math.abs(x.dProfit))
     .slice(0, 8)
     .forEach(w => {
       console.log(
-        `  t=${String(w.tick).padStart(5)}  CP+B ${w.a.cpbEt.toFixed(1).padStart(5)} -> ${w.b.cpbEt.toFixed(1).padStart(5)} ` +
-          `(${(w.dCpb >= 0 ? "+" : "") + w.dCpb.toFixed(1).padStart(5)})  ` +
+        `  t=${String(w.tick).padStart(5)}  Profit ${w.a.profitEt.toFixed(1).padStart(5)} -> ${w.b.profitEt.toFixed(1).padStart(5)} ` +
+          `(${(w.dProfit >= 0 ? "+" : "") + w.dProfit.toFixed(1).padStart(5)})  ` +
           `rot ${w.a.rot.toFixed(1).padStart(5)} -> ${w.b.rot.toFixed(1).padStart(5)}  ` +
           `spawn ${Math.round(100 * w.a.spawnBusy)}% -> ${Math.round(100 * w.b.spawnBusy)}%`
       );

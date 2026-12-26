@@ -5,6 +5,7 @@
 "use strict";
 
 const C = require("@screeps/common/lib/constants");
+const { bankEnergyOf } = require("./profit");
 
 const WINDOW = 100;
 
@@ -27,15 +28,17 @@ function openRunLog(sim, home) {
     op.by[action] = (op.by[action] || 0) + delta;
   };
 
-  const place = pile => {
+  const placeWith = (pile, landmarks) => {
     let best = "open";
     let reach = 4;
-    for (const o of Object.values(sim.roomObjects)) {
-      if (!o || o.room !== pile.room || !["source", "controller", "spawn"].includes(o.type)) continue;
-      const d = Math.max(Math.abs(o.x - pile.x), Math.abs(o.y - pile.y));
-      if (d < reach) {
-        reach = d;
-        best = o.type === "source" ? `source ${o.x},${o.y}` : o.type;
+    if (landmarks) {
+      for (let i = 0; i < landmarks.length; i++) {
+        const o = landmarks[i];
+        const d = Math.max(Math.abs(o.x - pile.x), Math.abs(o.y - pile.y));
+        if (d < reach) {
+          reach = d;
+          best = o.type === "source" ? `source ${o.x},${o.y}` : o.type;
+        }
       }
     }
     return `${pile.room} ${best}`;
@@ -61,21 +64,12 @@ function openRunLog(sim, home) {
     const buildings = {};
     const sites = [];
     let creeps = 0;
-    let bankEnergy = 0;
-    let spawnPos = null;
+    const bankEnergy = bankEnergyOf(sim.roomObjects, home);
     for (const o of Object.values(sim.roomObjects)) {
       if (!o) continue;
-      if (o.type === "spawn" && o.room === home && !spawnPos) spawnPos = o;
       if (o.type === "creep") creeps++;
       else if (o.type === "constructionSite") sites.push({ type: o.structureType, progress: o.progress || 0 });
       else if (C.CONSTRUCTION_COST[o.type]) buildings[o.type] = (buildings[o.type] || 0) + 1;
-      if (o.room === home && o.type === "storage") bankEnergy += o.store?.energy || 0;
-    }
-    if (spawnPos && bankEnergy === 0) {
-      for (const o of Object.values(sim.roomObjects)) {
-        if (!o || o.room !== home || o.type !== "container") continue;
-        if (Math.max(Math.abs(o.x - spawnPos.x), Math.abs(o.y - spawnPos.y)) <= 3) bankEnergy += o.store?.energy || 0;
-      }
     }
     const ops = {};
     const variances = sim.memoryData.opsVariance?.[home];
@@ -120,6 +114,8 @@ function openRunLog(sim, home) {
       let energyCap = 0;
       const rcl = sim.roomSummary(home).rcl || 1;
       const extCap = rcl >= 8 ? 200 : rcl >= 7 ? 100 : 50;
+      const piles = [];
+      const landmarksByRoom = new Map();
       for (const o of Object.values(sim.roomObjects)) {
         if (!o) continue;
         if (o.room === home && o.type === "spawn") {
@@ -131,10 +127,21 @@ function openRunLog(sim, home) {
           energyCap += o.energyCapacity || extCap;
         }
         if (o.type === "energy" && o.energy > 0) {
-          const at = (rot[place(o)] ??= { rot: 0, size: 0 });
-          at.rot += Math.ceil(o.energy / C.ENERGY_DECAY);
-          at.size += o.energy;
+          piles.push(o);
+        } else if (o.type === "source" || o.type === "controller" || o.type === "spawn") {
+          let list = landmarksByRoom.get(o.room);
+          if (!list) {
+            list = [];
+            landmarksByRoom.set(o.room, list);
+          }
+          list.push(o);
         }
+      }
+      for (let i = 0; i < piles.length; i++) {
+        const pile = piles[i];
+        const at = (rot[placeWith(pile, landmarksByRoom.get(pile.room))] ??= { rot: 0, size: 0 });
+        at.rot += Math.ceil(pile.energy / C.ENERGY_DECAY);
+        at.size += pile.energy;
       }
       if (spawning) busy++;
       else if (energyCap > 0 && energyNow >= energyCap) idleFull++;

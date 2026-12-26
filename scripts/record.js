@@ -11,6 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const { execSync } = require("child_process");
 const { FastSim } = require("../test/sim/fastSim");
+const { bankEnergyOf, bankCredit, profitScore } = require("../test/sim/profit");
 
 const TICKS = 3000;
 const OUT = path.resolve(__dirname, "../records");
@@ -31,6 +32,7 @@ const WORLDS = {
 function run(botFile, objects) {
   const sim = new FastSim({ botFile, logConsole: false, audit: true });
   sim.addRoom("W0N0", open, JSON.parse(JSON.stringify(objects)));
+  const bankStart = bankEnergyOf(sim.roomObjects, "W0N0");
   const windows = [];
   let start;
   for (let tick = 0; tick < TICKS; tick++) {
@@ -45,20 +47,27 @@ function run(botFile, objects) {
     }
     start = now;
   }
+  const bankEnd = bankEnergyOf(sim.roomObjects, "W0N0");
+  const summary = sim.roomSummary("W0N0");
   return {
-    controlPoints: sim.roomSummary("W0N0").totalCp,
-    energy: energyOf(sim.audit.W0N0),
+    controlPoints: summary.totalCp,
+    energy: energyOf(sim.audit.W0N0, bankStart, bankEnd, summary.rcl),
     errors: sim.errors.slice(0, 5),
     windows
   };
 }
 
 /** Where the mined energy went. Upgrading and building count alike as productive
- * (owner 2026-12-24); decay, link tax and what dies with a creep are waste. */
-function energyOf(a) {
+ * (owner 2026-12-24); profit also includes bounded bank changes; decay, link tax and what dies with a creep are waste. */
+function energyOf(a, bankStart = 0, bankEnd = 0, rcl = 1) {
+  const bCred = Math.round(bankCredit(bankStart, bankEnd, rcl));
   return {
     harvested: a.harvested,
     productive: a.upgraded + a.built,
+    profit: Math.round(profitScore({ cp: a.upgraded, built: a.built, bankStart, bankEnd, rcl })),
+    bankStart,
+    bankEnd,
+    bankCredit: bCred,
     upgraded: a.upgraded,
     built: a.built,
     repaired: a.repaired,
@@ -90,8 +99,10 @@ function diff(a, b) {
     console.log(`\n${name}: control points ${was.worlds[name].controlPoints} -> ${now.worlds[name].controlPoints}`);
     const [e0, e1] = [was.worlds[name].energy, now.worlds[name].energy];
     if (e0 && e1) {
-      for (const k of ["productive", "wasted", "harvested"]) {
-        console.log(`  energy ${k.padEnd(13)} ${String(e0[k]).padStart(6)} -> ${e1[k]}`);
+      for (const k of ["profit", "productive", "wasted", "harvested"]) {
+        const v0 = e0[k] ?? (k === "profit" ? e0.productive : 0);
+        const v1 = e1[k] ?? (k === "profit" ? e1.productive : 0);
+        console.log(`  energy ${k.padEnd(13)} ${String(v0).padStart(6)} -> ${v1}`);
       }
     }
     const [x, y] = [totals(was.worlds[name]), totals(now.worlds[name])];
@@ -115,8 +126,8 @@ if (args[0] === "--diff") {
     worlds[name] = run(botFile, objects);
     const e = worlds[name].energy;
     console.log(
-      `${name}: control points ${worlds[name].controlPoints}, productive ${e.productive} ` +
-        `(upgraded ${e.upgraded}, built ${e.built}), wasted ${e.wasted}, ${worlds[name].windows.length} windows`
+      `${name}: control points ${worlds[name].controlPoints}, profit ${e.profit} (productive ${e.productive}: ` +
+        `upgraded ${e.upgraded}, built ${e.built}, bank ${e.bankCredit >= 0 ? "+" : ""}${e.bankCredit}), wasted ${e.wasted}, ${worlds[name].windows.length} windows`
     );
   }
   fs.mkdirSync(OUT, { recursive: true });

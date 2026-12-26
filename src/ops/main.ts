@@ -14,25 +14,26 @@ import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import { opsBodyCost, runCreepSpawning, runRetreat } from "./ops";
+import { birthDirections, opsBodyCost, runCreepSpawning, runRetreat } from "./ops";
 import { assignCreeps, describeOpPlan, feedsSpawn, pickSpawn, planRoom, raidedRoom, spawnShortfall } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
+import { Tile } from "./sacs";
 import { Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 
 const PLAN_INTERVAL = 25;
 const RECONCILE_WINDOW = 100;
 
-/** A creep parked on the post would keep a newborn teller inside the spawn for good. */
-function clearPost(room: Room, spawnNode: WorldNode | null): void {
-  const post = spawnNode?.post;
-  if (!post) return;
-  const due = spawnNode.spawns?.some(s => {
+/** A creep parked on the last open post would keep a newborn without MOVE inside the spawn for good. */
+function clearPosts(room: Room, spawnNode: WorldNode | null, plan: OpPlan): void {
+  for (const s of spawnNode?.spawns ?? []) {
     const born = s.spawning && s.spawning.remainingTime <= 2 ? Game.creeps[s.spawning.name] : undefined;
-    return born && born.getActiveBodyparts(MOVE) === 0;
-  });
-  if (!due) return;
-  for (const c of room.lookForAt(LOOK_CREEPS, post.x, post.y)) {
-    if (c.my && !c.spawning && room.controller) c.moveTo(room.controller);
+    if (!born || born.getActiveBodyparts(MOVE) > 0) continue;
+    const hire = plan.ops.find((o): o is OpOf<"spawn"> => o.kind === "spawn" && o.inputs.forId === born.memory.job);
+    for (const t of hire?.inputs.posts ?? []) {
+      for (const c of room.lookForAt(LOOK_CREEPS, t.x, t.y)) {
+        if (c.my && !c.spawning && c.getActiveBodyparts(MOVE) > 0 && room.controller) c.moveTo(room.controller);
+      }
+    }
   }
 }
 
@@ -113,7 +114,13 @@ export const loop = (): void => {
       }
 
       const ledgers = Memory.opsLedger ?? (Memory.opsLedger = {});
-      const ledger = ledgers[roomName] ?? (ledgers[roomName] = openLedger(Game.time, graph.rooms[graph.roomName].rcl, graph.rooms[graph.roomName].rclProgress));
+      const ledger =
+        ledgers[roomName] ??
+        (ledgers[roomName] = openLedger(
+          Game.time,
+          graph.rooms[graph.roomName].rcl,
+          graph.rooms[graph.roomName].rclProgress
+        ));
       const ctx: RunContext = { graph, sacs: placement?.sacs ?? [], onStation: new Map() };
 
       if (graph.spawnNode) graph.spawnNode.short = spawnShortfall(graph, plan);
@@ -138,19 +145,25 @@ export const loop = (): void => {
           const isHaul = op.kind === "haul" || op.kind === "roadHaul";
           const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
           if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
-          else if (isHaul && !c.memory.d && c.fatigue === 0) res.wait = true;
+          else if ((isHaul || op.kind === "fill") && !c.memory.d && c.fatigue === 0) res.wait = true;
           else if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
           else res.idle = true;
         }
         bookRun(ledger, op, res);
       }
 
-      clearPost(room, graph.spawnNode);
+      clearPosts(room, graph.spawnNode, plan);
 
       const onStation = new Map<string, OpsBodyShape[]>();
       for (const c of graph.rooms[graph.roomName].creeps) {
         if (c.spawning || !c.memory.job || !c.memory.arrived) continue;
-        const body = { work: c.getActiveBodyparts(WORK), carry: c.getActiveBodyparts(CARRY), move: c.getActiveBodyparts(MOVE), claim: c.getActiveBodyparts(CLAIM), ranged: c.getActiveBodyparts(RANGED_ATTACK) };
+        const body = {
+          work: c.getActiveBodyparts(WORK),
+          carry: c.getActiveBodyparts(CARRY),
+          move: c.getActiveBodyparts(MOVE),
+          claim: c.getActiveBodyparts(CLAIM),
+          ranged: c.getActiveBodyparts(RANGED_ATTACK)
+        };
         onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
       }
       const stock: Record<string, number> = {};
@@ -181,7 +194,10 @@ export const loop = (): void => {
 
       // --- Spawn op: one strict priority queue, each order to the nearest idle spawn ---
       if (graph.spawnNode && graph.spawnNode.spawns) {
-        const post = graph.spawnNode.post;
+        const reserved = plan.ops.reduce<Tile[]>(
+          (tiles, o) => (o.kind === "spawn" ? tiles.concat(o.inputs.posts ?? []) : tiles),
+          []
+        );
         const walks = graph.spawnNode.walks ?? {};
         const idle = graph.spawnNode.spawns.filter(s => !s.spawning);
         const hired = new Map<string, number>();
@@ -201,15 +217,19 @@ export const loop = (): void => {
           const order = pick?.ready ? pick.op : null;
           if (!order) break;
           const hire = opsById.get(`spawn:${order.id}`);
-          // Only a spawn touching the post can build the teller.
-          const able = idle.filter(s => order.body.move > 0 || (post && s.pos.isNearTo(post.x, post.y)));
-          if (hire?.kind !== "spawn" || able.length === 0) {
+          if (hire?.kind !== "spawn") {
+            queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
+            continue;
+          }
+          // Only a spawn touching a free post can build a body without MOVE.
+          const able = idle.filter(s => birthDirections(s, hire.inputs, reserved) !== null);
+          if (able.length === 0) {
             queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
             continue;
           }
           const steps = (s: StructureSpawn) => walks[s.name]?.[hire.inputs.at] ?? Infinity;
           const spawn = able.reduce((best, s) => (steps(s) < steps(best) ? s : best));
-          if (!runCreepSpawning(spawn, hire, Game.time, post).spawned) break;
+          if (!runCreepSpawning(spawn, hire, Game.time, reserved).spawned) break;
           bookSpawn(ledger, hire);
           hired.set(order.id, (hired.get(order.id) ?? 0) + 1);
           graph.rooms[graph.roomName].energyAvailable -= opsBodyCost(order.body);
@@ -220,13 +240,22 @@ export const loop = (): void => {
       if (ledger.ticks >= RECONCILE_WINDOW) {
         const variances = reconcile(ledger);
         (Memory.opsVariance ?? (Memory.opsVariance = {}))[roomName] = variances;
-        const gained = graph.rooms[graph.roomName].rcl === ledger.rcl0 ? (graph.rooms[graph.roomName].rclProgress - ledger.progress0) / ledger.ticks : undefined;
+        const gained =
+          graph.rooms[graph.roomName].rcl === ledger.rcl0
+            ? (graph.rooms[graph.roomName].rclProgress - ledger.progress0) / ledger.ticks
+            : undefined;
         console.log(
-          `[RECON] t${Game.time} ${roomName} RCL${graph.rooms[graph.roomName].rcl} ${graph.rooms[graph.roomName].rclProgress}/${graph.rooms[graph.roomName].rclProgressTotal} ` +
+          `[RECON] t${Game.time} ${roomName} RCL${graph.rooms[graph.roomName].rcl} ${
+            graph.rooms[graph.roomName].rclProgress
+          }/${graph.rooms[graph.roomName].rclProgressTotal} ` +
             `cp ${gained === undefined ? "?" : gained.toFixed(2)}/${(ledger.plannedCp / ledger.ticks).toFixed(2)} | ` +
             variances.map(describeVariance).join(" | ")
         );
-        ledgers[roomName] = openLedger(Game.time, graph.rooms[graph.roomName].rcl, graph.rooms[graph.roomName].rclProgress);
+        ledgers[roomName] = openLedger(
+          Game.time,
+          graph.rooms[graph.roomName].rcl,
+          graph.rooms[graph.roomName].rclProgress
+        );
       }
     }
 

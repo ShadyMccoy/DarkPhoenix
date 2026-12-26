@@ -8,12 +8,24 @@
  * its own is ordered into the tile its mover is leaving. A hauler outranks a
  * working creep and moves it even off its own move: workers swapping among
  * themselves otherwise win that tile every tick and never let it through.
+ *
+ * The engine gives a contested tile to the creep with the longest queue behind
+ * it, so a ring of loaded and empty haulers in a narrow pass can freeze for
+ * good. A loaded hauler that has stood still for STUCK_TICKS moves an empty one back.
  */
 
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
 const CREEP_COST = 4;
 const HEAVY_WORKER_COST = 24;
-const WORK_RANGE = { harvest: 1, upgradeController: 3, build: 3, repair: 3, withdraw: 1, pickup: 1, transfer: 1 } as const;
+const WORK_RANGE = {
+  harvest: 1,
+  upgradeController: 3,
+  build: 3,
+  repair: 3,
+  withdraw: 1,
+  pickup: 1,
+  transfer: 1
+} as const;
 const DIRECTIONS: Record<number, [number, number]> = {
   1: [0, -1],
   2: [1, -1],
@@ -27,6 +39,9 @@ const DIRECTIONS: Record<number, [number, number]> = {
 
 let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
+
+let stuck = new Map<string, { x: number; y: number; ticks: number }>();
+const STUCK_TICKS = 10;
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
 const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:");
@@ -42,18 +57,31 @@ function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): b
   );
 }
 
+type WorkVerb = keyof typeof WORK_RANGE;
+type MoveFn = (this: Creep, target: DirectionConstant | Creep) => ScreepsReturnCode;
+type WorkFn = (this: Creep, target: { pos: RoomPosition }, ...rest: unknown[]) => ScreepsReturnCode;
+type MoveToFn = (
+  this: Creep,
+  a: number | RoomPosition | { pos: RoomPosition },
+  b?: number | MoveToOpts,
+  c?: MoveToOpts
+) => ScreepsReturnCode;
+
 export function installTraffic(): void {
-  const proto = Creep.prototype as any;
+  const proto = Creep.prototype as unknown as {
+    move: MoveFn;
+    moveTo: MoveToFn;
+  } & Record<WorkVerb, WorkFn>;
   const move = proto.move;
-  proto.move = function (this: Creep, target: DirectionConstant | Creep) {
+  proto.move = function (this: Creep, target: DirectionConstant | Creep): ScreepsReturnCode {
     const rc = move.call(this, target);
     if (rc === OK && typeof target === "number") intents.set(this.name, target);
     return rc;
   };
 
-  for (const [verb, range] of Object.entries(WORK_RANGE)) {
+  for (const [verb, range] of Object.entries(WORK_RANGE) as [WorkVerb, number][]) {
     const act = proto[verb];
-    proto[verb] = function (this: Creep, target: { pos: RoomPosition }, ...rest: unknown[]) {
+    proto[verb] = function (this: Creep, target: { pos: RoomPosition }, ...rest: unknown[]): ScreepsReturnCode {
       const rc = act.call(this, target, ...rest);
       if (rc === OK) working.set(this.name, [...(working.get(this.name) ?? []), { pos: target.pos, range }]);
       return rc;
@@ -61,7 +89,12 @@ export function installTraffic(): void {
   }
 
   const moveTo = proto.moveTo;
-  proto.moveTo = function (this: Creep, a: number | RoomPosition | { pos: RoomPosition }, b?: any, c?: any) {
+  proto.moveTo = function (
+    this: Creep,
+    a: number | RoomPosition | { pos: RoomPosition },
+    b?: number | MoveToOpts,
+    c?: MoveToOpts
+  ): ScreepsReturnCode {
     const byXY = typeof a === "number";
     const opts: MoveToOpts = {
       ...((byXY ? c : b) as MoveToOpts | undefined),
@@ -84,6 +117,15 @@ export function installTraffic(): void {
 
 /** Call before any creep acts. */
 export function beginTraffic(): void {
+  const still = new Map<string, { x: number; y: number; ticks: number }>();
+  for (const name of intents.keys()) {
+    const c = Game.creeps[name];
+    if (!c || c.fatigue > 0) continue;
+    const was = stuck.get(name);
+    const same = was !== undefined && was.x === c.pos.x && was.y === c.pos.y;
+    still.set(name, { x: c.pos.x, y: c.pos.y, ticks: same ? was!.ticks + 1 : 0 });
+  }
+  stuck = still;
   intents = new Map();
   working = new Map();
 }
@@ -97,14 +139,19 @@ export function resolveTraffic(): void {
 
   // Blockers ordered here join the queue, so a whole column shuffles forward.
   const queue = [...intents.keys()];
-  for (let i = 0; i < queue.length; i++) {
-    const mover = Game.creeps[queue[i]];
-    const direction = intents.get(queue[i]);
+  for (const name of queue) {
+    const mover = Game.creeps[name];
+    const direction = intents.get(name);
     if (!mover || !direction || mover.fatigue > 0) continue;
     const [dx, dy] = DIRECTIONS[direction];
     const blocker = occupant.get(key(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
     if (!blocker) continue;
-    const pushes = hauler(mover) && !hauler(blocker) && !isMiner(blocker);
+    const passesEmpty =
+      Boolean(mover.memory.d) &&
+      !blocker.memory.d &&
+      blocker.store[RESOURCE_ENERGY] === 0 &&
+      (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
+    const pushes = hauler(mover) && (hauler(blocker) ? passesEmpty : !isMiner(blocker));
     if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;
     const back = (((direction + 3) % 8) + 1) as DirectionConstant;

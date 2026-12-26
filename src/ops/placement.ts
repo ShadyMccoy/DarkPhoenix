@@ -6,7 +6,7 @@
  * heuristics. Results are cached per room so the one-time CPU burst pays back
  * over the entire life of the colony.
  */
-import { Tile, planSacs, Sac } from "./sacs";
+import { Sac, Tile, planSacs } from "./sacs";
 import { NodeGraph, WorldNode } from "./types";
 
 export interface PlacedSpot {
@@ -40,6 +40,7 @@ export interface RoomPlacement {
   terminal: PlacedSpot | null;
   /** Tower tiles near the spawn, best first, with spares. */
   towers: PlacedSpot[];
+  spawns: PlacedSpot[];
   /** Measured CPU cost of the one-time brute-force scoring pass. */
   computeCpu: number;
 }
@@ -64,8 +65,17 @@ function isBuildable(terrain: RoomTerrain, x: number, y: number, blocked: Set<nu
   return true;
 }
 
+function readTerrainGrid(terrain: RoomTerrain): Uint8Array {
+  const grid = new Uint8Array(2500);
+  for (let x = 0; x < 50; x++) {
+    const base = x * 50;
+    for (let y = 0; y < 50; y++) grid[base + y] = terrain.get(x, y);
+  }
+  return grid;
+}
+
 /** BFS distances from (sx, sy) to every reachable tile in the 50x50 room. */
-function bfsFrom(terrain: RoomTerrain, sx: number, sy: number): Float32Array {
+function bfsFrom(terrainGrid: Uint8Array, sx: number, sy: number): Float32Array {
   const dist = new Float32Array(2500);
   dist.fill(Infinity);
   const qx = new Int16Array(2500);
@@ -82,15 +92,17 @@ function bfsFrom(terrain: RoomTerrain, sx: number, sy: number): Float32Array {
     const cy = qy[head];
     head++;
     const cd = dist[cx * 50 + cy];
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        if (dx === 0 && dy === 0) continue;
-        const nx = cx + dx;
-        const ny = cy + dy;
-        if (!isWalkable(terrain, nx, ny)) continue;
-        const idx = nx * 50 + ny;
-        if (dist[idx] <= cd + 1) continue;
-        dist[idx] = cd + 1;
+    const nextD = cd + 1;
+    const x0 = cx > 1 ? cx - 1 : 1;
+    const x1 = cx < 48 ? cx + 1 : 48;
+    const y0 = cy > 1 ? cy - 1 : 1;
+    const y1 = cy < 48 ? cy + 1 : 48;
+    for (let nx = x0; nx <= x1; nx++) {
+      const base = nx * 50;
+      for (let ny = y0; ny <= y1; ny++) {
+        const idx = base + ny;
+        if (terrainGrid[idx] === TERRAIN_MASK_WALL || dist[idx] <= nextD) continue;
+        dist[idx] = nextD;
         qx[tail] = nx;
         qy[tail] = ny;
         tail++;
@@ -108,7 +120,8 @@ export function planSpawnSpot(room: string, points: Tile[]): Tile | null {
   const cached = spawnSpots.get(room);
   if (cached !== undefined) return cached;
   const terrain = Game.map.getRoomTerrain(room);
-  const walks = points.map(p => bfsFrom(terrain, p.x, p.y));
+  const terrainGrid = readTerrainGrid(terrain);
+  const walks = points.map(p => bfsFrom(terrainGrid, p.x, p.y));
   let best: (Tile & { score: number }) | null = null;
   for (let x = 6; x < 44; x++) {
     for (let y = 6; y < 44; y++) {
@@ -152,6 +165,8 @@ function planCore(
     Boolean(spawn.stores?.some(s => s.structureType === STRUCTURE_STORAGE && is(s, x, y)));
   const bankable = (x: number, y: number): boolean =>
     empty(x, y) || storageAt(x, y) || (free(x, y) && graph.containerPositions.has(x * 50 + y));
+  const terminalAt = (x: number, y: number): boolean =>
+    graph.terminalPosition?.x === x && graph.terminalPosition?.y === y;
   const linkable = (x: number, y: number): boolean => empty(x, y) || is(spawn.link, x, y);
   let best: Core | null = null;
   let bestScore = -Infinity;
@@ -166,7 +181,7 @@ function planCore(
       const far = { x: spawn.x + 2 * dx, y: spawn.y + 2 * dy };
       for (const [bank, link] of [sides, [sides[1], sides[0]]]) {
         if (!bankable(bank.x, bank.y) || !linkable(link.x, link.y)) continue;
-        const terminal = empty(far.x, far.y);
+        const terminal = empty(far.x, far.y) || terminalAt(far.x, far.y);
         const dCtrl = ctrl ? cheb(bank.x, bank.y, ctrl.x, ctrl.y) : 10;
         const swamp = terrain.get(bank.x, bank.y) === TERRAIN_MASK_SWAMP ? 1 : 0;
         const kept = (storageAt(bank.x, bank.y) ? 1000 : 0) + (is(spawn.link, link.x, link.y) ? 1000 : 0);
@@ -185,6 +200,157 @@ function planCore(
   return best;
 }
 
+const SPAWN_SPOTS = 2;
+const SPAWN_EXITS = 3;
+const RING = [
+  [-1, -1],
+  [0, -1],
+  [1, -1],
+  [1, 0],
+  [1, 1],
+  [0, 1],
+  [-1, 1],
+  [-1, 0]
+];
+
+const RING_DK = [-51, -1, 49, 50, 51, 1, -49, -50];
+const RING_OPEN = new Uint8Array(8);
+const RING_SEEN = new Uint8Array(8);
+const RING_QUEUE = new Uint8Array(8);
+const RING_ADJ = new Uint8Array(64);
+for (let i = 0; i < 8; i++) {
+  for (let j = 0; j < 8; j++) {
+    RING_ADJ[i * 8 + j] = cheb(RING[i][0], RING[i][1], RING[j][0], RING[j][1]) <= 1 ? 1 : 0;
+  }
+}
+
+function openRing(terrainGrid: Uint8Array, centerKey: number, solidGrid: Uint8Array): number | null {
+  let openCount = 0;
+  let first = -1;
+  for (let i = 0; i < 8; i++) {
+    const k = centerKey + RING_DK[i];
+    if (terrainGrid[k] !== TERRAIN_MASK_WALL && !solidGrid[k]) {
+      RING_OPEN[i] = 1;
+      if (first < 0) first = i;
+      openCount++;
+    } else {
+      RING_OPEN[i] = 0;
+    }
+  }
+  if (openCount < SPAWN_EXITS) return null;
+  RING_SEEN.fill(0);
+  RING_SEEN[first] = 1;
+  let head = 0;
+  let tail = 0;
+  RING_QUEUE[tail++] = first;
+  while (head < tail) {
+    const i = RING_QUEUE[head++];
+    const row = i * 8;
+    for (let j = 0; j < 8; j++) {
+      if (RING_OPEN[j] && !RING_SEEN[j] && RING_ADJ[row + j]) {
+        RING_SEEN[j] = 1;
+        RING_QUEUE[tail++] = j;
+      }
+    }
+  }
+  return tail === openCount ? openCount : null;
+}
+
+function planSpawns(
+  graph: NodeGraph,
+  terrainGrid: Uint8Array,
+  spawn: WorldNode,
+  ctrl: WorldNode | null,
+  bank: { x: number; y: number },
+  blocked: Set<number>,
+  sacs: Sac[],
+  walkable: Tile[]
+): PlacedSpot[] {
+  const spot = (x: number, y: number, score: number): PlacedSpot => ({
+    structureType: STRUCTURE_SPAWN,
+    x,
+    y,
+    score,
+    forNodeId: spawn.id
+  });
+  const standing = [
+    ...(spawn.spawns ?? []).map(s => s.pos).filter(p => p.x !== spawn.x || p.y !== spawn.y),
+    ...(graph.openSites ?? [])
+      .filter(s => s.structureType === STRUCTURE_SPAWN && s.pos.roomName === graph.roomName)
+      .map(s => s.pos)
+  ];
+  const spots = standing.slice(0, SPAWN_SPOTS).map(p => spot(p.x, p.y, 0));
+  const solidGrid = new Uint8Array(2500);
+  const blockedGrid = new Uint8Array(2500);
+  for (const k of blocked) {
+    solidGrid[k] = 1;
+    blockedGrid[k] = 1;
+  }
+  for (const t of walkable) solidGrid[t.x * 50 + t.y] = 0;
+  for (const sac of sacs) for (const t of sac.extensions) solidGrid[t.x * 50 + t.y] = 1;
+  for (const k of graph.obstaclePositions ?? []) solidGrid[k] = 1;
+  const lanesGrid = new Uint8Array(2500);
+  for (const sac of sacs) for (const t of sac.path) lanesGrid[t.x * 50 + t.y] = 1;
+  const keepClearGrid = new Uint8Array(2500);
+  const markKeepClear = (tx: number, ty: number, r: number): void => {
+    const x0 = Math.max(0, tx - r);
+    const x1 = Math.min(49, tx + r);
+    const y0 = Math.max(0, ty - r);
+    const y1 = Math.min(49, ty + r);
+    for (let x = x0; x <= x1; x++) {
+      const base = x * 50;
+      for (let y = y0; y <= y1; y++) keepClearGrid[base + y] = 1;
+    }
+  };
+  markKeepClear(spawn.x, spawn.y, 1);
+  markKeepClear(bank.x, bank.y, 1);
+  for (const s of graph.sourceNodes) {
+    if (s.room === graph.roomName) markKeepClear(s.x, s.y, 2);
+  }
+  if (ctrl) markKeepClear(ctrl.x, ctrl.y, 3);
+  for (const s of spots) {
+    solidGrid[s.x * 50 + s.y] = 1;
+    markKeepClear(s.x, s.y, 1);
+  }
+  const bankDist = bfsFrom(terrainGrid, bank.x, bank.y);
+  while (spots.length < SPAWN_SPOTS) {
+    let best: PlacedSpot | null = null;
+    for (let x = 2; x <= 47; x++) {
+      const base = x * 50;
+      for (let y = 2; y <= 47; y++) {
+        const key = base + y;
+        if (
+          terrainGrid[key] === TERRAIN_MASK_WALL ||
+          solidGrid[key] ||
+          lanesGrid[key] ||
+          blockedGrid[key] ||
+          keepClearGrid[key]
+        ) {
+          continue;
+        }
+        const d = bankDist[key];
+        if (!Number.isFinite(d)) continue;
+        const exits = openRing(terrainGrid, key, solidGrid);
+        if (exits === null) continue;
+        let beside = 0;
+        for (const dk of RING_DK) {
+          if (lanesGrid[key + dk]) {
+            beside = 0.5;
+            break;
+          }
+        }
+        const score = -d + beside;
+        if (!best || score > best.score) best = spot(x, y, score);
+      }
+    }
+    if (!best) break;
+    spots.push(best);
+    solidGrid[best.x * 50 + best.y] = 1;
+    markKeepClear(best.x, best.y, 1);
+  }
+  return spots;
+}
+
 /** Score every tile in the room for containers and extensions (cached forever). */
 export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   const cached = placementCache.get(graph.roomName);
@@ -192,6 +358,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
 
   const c0 = Game.cpu.getUsed();
   const terrain = Game.map.getRoomTerrain(graph.roomName);
+  const terrainGrid = readTerrainGrid(terrain);
   const spawn = graph.spawnNode;
   const ctrl = graph.controllerNode;
 
@@ -201,7 +368,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
   for (const s of homeSources) blocked.add(s.x * 50 + s.y);
 
-  const spawnDist = spawn ? bfsFrom(terrain, spawn.x, spawn.y) : new Float32Array(2500);
+  const spawnDist = spawn ? bfsFrom(terrainGrid, spawn.x, spawn.y) : new Float32Array(2500);
 
   // 1. Source container spots: score every adjacent tile, pick closest walkable to spawn.
   const sourceContainers: Record<string, PlacedSpot> = {};
@@ -343,7 +510,13 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
 
   // 7. Spawn/hub link (range 1 of storage and range <= 3 of spawn, preferring plain tile toward controller).
   if (spawn && !core && spawn.link) {
-    spawnLink = { structureType: STRUCTURE_LINK, x: spawn.link.pos.x, y: spawn.link.pos.y, score: 0, forNodeId: spawn.id };
+    spawnLink = {
+      structureType: STRUCTURE_LINK,
+      x: spawn.link.pos.x,
+      y: spawn.link.pos.y,
+      score: 0,
+      forNodeId: spawn.id
+    };
     blocked.add(spawn.link.pos.x * 50 + spawn.link.pos.y);
   } else if (spawn && !core) {
     const anchorX = storage ? storage.x : spawn.x;
@@ -376,7 +549,9 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
           bank: storage ?? spawn,
           controller: ctrl,
           sources: graph.sourceNodes.filter(s => s.room === graph.roomName),
-          obstacles: [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(t => t !== null) as Tile[],
+          obstacles: [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(
+            t => t !== null
+          ) as Tile[],
           taken: [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null),
           count: EXTENSION_SPOTS
         })
@@ -384,9 +559,29 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   const extensions: PlacedSpot[] = [];
   for (const sac of sacs) {
     for (const t of sac.extensions) {
-      extensions.push({ structureType: STRUCTURE_EXTENSION, x: t.x, y: t.y, score: -extensions.length, forNodeId: spawn!.id });
+      extensions.push({
+        structureType: STRUCTURE_EXTENSION,
+        x: t.x,
+        y: t.y,
+        score: -extensions.length,
+        forNodeId: spawn!.id
+      });
     }
   }
+
+  const spawns =
+    spawn && ctrl
+      ? planSpawns(
+          graph,
+          terrainGrid,
+          spawn,
+          ctrl,
+          storage ?? spawn,
+          blocked,
+          sacs,
+          [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null)
+        )
+      : [];
 
   // 9. Towers: near the filler, on open ground, off everything planned above and apart from each other.
   const towers: PlacedSpot[] = [];
@@ -394,6 +589,8 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     const planned = new Set(blocked);
     for (const t of extensions) planned.add(t.x * 50 + t.y);
     for (const sac of sacs) for (const t of sac.path) planned.add(t.x * 50 + t.y);
+    for (const s of spawns)
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) planned.add((s.x + dx) * 50 + s.y + dy);
     const spots: PlacedSpot[] = [];
     for (let x = spawn.x - TOWER_REACH; x <= spawn.x + TOWER_REACH; x++) {
       for (let y = spawn.y - TOWER_REACH; y <= spawn.y + TOWER_REACH; y++) {
@@ -423,6 +620,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     tellerPost,
     terminal,
     towers,
+    spawns,
     computeCpu: Game.cpu.getUsed() - c0
   };
   placementCache.set(graph.roomName, placement);
@@ -446,10 +644,7 @@ export interface RelayCandidateLeg {
 /** Brute-force what-if over every open buildable tile in the 50x50 room to find
  *  the single relay link position that maximizes net saved hauling energy
  *  (accounting for rerouted legs, link cooldown cap 800/range, and 3% link tax). */
-export function computeBestRelaySpot(
-  graph: NodeGraph,
-  legs: RelayCandidateLeg[]
-): PlacedSpot | null {
+export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]): PlacedSpot | null {
   if (legs.length === 0) return null;
   const terrain = Game.map.getRoomTerrain(graph.roomName);
   const blocked = graph.occupiedPositions;
@@ -479,8 +674,7 @@ export function computeBestRelaySpot(
         let linkY = y;
         let served = 0;
 
-        for (let i = 0; i < legs.length; i++) {
-          const l = legs[i];
+        for (const l of legs) {
           if (l.destId !== destId) continue;
           linkX = l.destLinkX;
           linkY = l.destLinkY;

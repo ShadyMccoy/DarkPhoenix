@@ -1,7 +1,12 @@
 import type { Op, Site } from "./contract";
-import { rateOf } from "./flow";
 import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
+import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
+import { haulerBodyFor, upgraderBody } from "../sizing";
+import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
+import type { Tile } from "./sacs";
+import { computeLabSite } from "./labSite";
+import { rateOf } from "./flow";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -32,14 +37,20 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   extension: 3000,
   container: 5000,
   link: 5000,
+  spawn: 15000,
   storage: 30000,
   road: 300,
-  spawn: 15000,
   tower: 5000
 };
 const SWAMP_ROAD_COST = 1500;
+const SPAWN_SATURATION = 0.7;
+const SPAWN_FULL = 0.85;
 
 const tile = (p: { x: number; y: number }): number => p.x * 50 + p.y;
+
+export const spawnName = (room: string, k: number): string => `${room}-spawn${k}`;
+
+export const builtSpawn = (room: string, name: string): boolean => name.startsWith(`${room}-spawn`);
 
 export const siteId = (room: string, s: { x: number; y: number; structureType: string }): string =>
   `${room}:${s.x},${s.y}:${s.structureType}`;
@@ -72,7 +83,8 @@ const extensions: Strategy = ({ graph, placement, ops }) => {
     (sum, op) => (op.kind === "mine" || op.kind === "work" ? sum + rateOf(op.score, "energy") : sum),
     0
   );
-  const gainEt = (income * EXTENSION_ENERGY_CAPACITY[0]) / Math.max(300, graph.rooms[graph.roomName].energyCapacityAvailable);
+  const gainEt =
+    (income * EXTENSION_ENERGY_CAPACITY[0]) / Math.max(300, graph.rooms[graph.roomName].energyCapacityAvailable);
   return [{ ...spot, gainEt, why: "bigger bodies" }];
 };
 
@@ -154,7 +166,56 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
   return legs;
 }
 
-const links: Strategy = ({ graph, placement, ops }) => {
+const nodeDist = (from: NodeGraph["nodes"][string], to: NodeGraph["nodes"][string]): number =>
+  from.edges?.[to.id]?.dist ?? Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y));
+
+function haulCostFor(flow: number, walk: number, budget: number): number {
+  if (flow <= 0 || walk < 4 || budget <= 0) return 0;
+  const hBody = haulerBodyFor(flow, walk + 1, budget, false, false);
+  if (!hBody) return 0;
+  const hSpawn = scoreSpawn(hBody, 0);
+  const hScore = scoreHaul(hBody, walk + 1, hSpawn.arrivalTtl ?? 0, flow);
+  if (!hScore.ok || hScore.outputEt <= 0) return 0;
+  return Math.max(1, Math.ceil(flow / hScore.outputEt)) * hScore.consumes.energyEt;
+}
+
+function spawnLinkGainEt(
+  graph: NodeGraph,
+  ops: Op[],
+  budget: number,
+  spawn: NodeGraph["nodes"][string],
+  ctrl: NodeGraph["nodes"][string]
+): number {
+  const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
+  const hasBank = graph.hasStorage || (spawn.stores?.length ?? 0) > 0;
+  const hasLinkedSrc = homeSources.some(s => Boolean(s.link));
+  if (!hasBank || (!ctrl.link && !hasLinkedSrc)) return 0.3;
+  const liveBridge = haulCost(ops, l => l.from === spawn.id && l.to === ctrl.id);
+  const bridge = ctrl.link
+    ? liveBridge > 0
+      ? liveBridge
+      : haulCostFor(SOURCE_RATE, nodeDist(spawn, ctrl), budget)
+    : 0;
+  let wiredSources = 0;
+  for (const src of homeSources) {
+    if (!src.link) continue;
+    const liveSrc = haulCost(ops, l => l.from === src.id && l.to === spawn.id);
+    wiredSources += liveSrc > 0 ? liveSrc : haulCostFor(src.sourceCapEt ?? SOURCE_RATE, nodeDist(src, spawn), budget);
+  }
+  const tBody = spawn.post
+    ? { work: 0, carry: 6, move: 0 }
+    : ctrl.link && budget >= 600
+    ? { work: 0, carry: 8, move: 4 }
+    : ctrl.link && budget >= 300
+    ? { work: 0, carry: 4, move: 2 }
+    : haulerBodyFor(SOURCE_RATE, 2, Math.min(budget, 400), false, false);
+  const tSpawn = tBody ? scoreSpawn(tBody, spawn.post ? 0 : 1) : null;
+  const tScore = tBody && tSpawn ? scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, SOURCE_RATE) : null;
+  const teller = tScore?.ok ? tScore.consumes.energyEt : 0;
+  return Math.max(0.3, bridge + wiredSources - teller);
+}
+
+const links: Strategy = ({ graph, placement, ops, budget }) => {
   const ctrl = graph.controllerNode;
   const spawn = graph.spawnNode;
   if (!ctrl || !spawn) return [];
@@ -170,7 +231,8 @@ const links: Strategy = ({ graph, placement, ops }) => {
   }
   if (ctrl.link || spawn.link) {
     const relay = computeBestRelaySpot(graph, relayLegs(graph, ops));
-    const taken = new Set(placement.extensions.map(tile));
+    const site = labTiles(graph, placement);
+    const taken = new Set([...placement.extensions, ...site.built, ...site.walked].map(tile));
     if (relay && relay.score > 0.25 && !taken.has(tile(relay))) {
       offers.push({ ...relay, gainEt: relay.score, why: "relay shortens remote hauls" });
     }
@@ -182,7 +244,9 @@ const links: Strategy = ({ graph, placement, ops }) => {
     offers.push({ ...spot, gainEt, why: "no haulers from this source" });
   }
   const hub = placement.spawnLink;
-  if (hub && !spawn.link && free(hub)) offers.push({ ...hub, gainEt: 0.3, why: "core end of the wire" });
+  if (hub && !spawn.link && free(hub)) {
+    offers.push({ ...hub, gainEt: spawnLinkGainEt(graph, ops, budget, spawn, ctrl), why: "core end of the wire" });
+  }
   return offers;
 };
 
@@ -257,11 +321,30 @@ export function corridorTiles(
   return tiles;
 }
 
+function opHaulCost(ops: Op[], op: Op): number {
+  return ops.find(o => o.id === `spawn:${op.id}`)?.score.energyEt ?? 0;
+}
+
+function addRoadOffer(byTile: Map<string, Offer>, home: string, offer: Offer): void {
+  const key = `${offer.room ?? home}:${offer.x},${offer.y}`;
+  const prev = byTile.get(key);
+  if (prev) prev.gainEt += offer.gainEt;
+  else byTile.set(key, offer);
+}
+
+/** The labs' ground, once the room is old enough to build on it. */
+function labTiles(graph: NodeGraph, placement: RoomPlacement): { built: Tile[]; walked: Tile[] } {
+  const mayBuild = (CONTROLLER_STRUCTURES.terminal?.[graph.rooms[graph.roomName].rcl] ?? 0) > 0;
+  const site = mayBuild ? computeLabSite(graph, placement) : null;
+  if (!site) return { built: [], walked: [] };
+  return { built: [site.terminal, ...site.labs, ...site.posts], walked: site.access };
+}
+
 /** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
 const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if (budget < 550) return [];
   const terrain = Game.map.getRoomTerrain(graph.roomName);
-  const kept = new Set(placement.extensions.map(tile));
+  const kept = new Set([...placement.extensions, ...labTiles(graph, placement).built].map(tile));
   for (const t of [
     placement.storage,
     placement.spawnLink,
@@ -271,24 +354,31 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
   ]) {
     if (t) kept.add(tile(t));
   }
-  const offers: Offer[] = [];
+  if ((CONTROLLER_STRUCTURES.spawn[graph.rooms[graph.roomName].rcl] ?? 0) > 1) {
+    for (const t of placement.spawns ?? []) kept.add(tile(t));
+  }
+  const byTile = new Map<string, Offer>();
   for (const op of ops) {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     const to = graph.nodes[op.inputs.toNodeId];
     if (!from || !to || from === to || from.room !== graph.roomName || to.room !== graph.roomName) continue;
+    const cost = opHaulCost(ops, op);
+    if (cost <= 0) continue;
     const start = roadGoal(from);
     const goal = roadGoal(to);
     const path = corridorTiles(graph.roomName, start, goal, kept);
     const length = Math.max(path.length, Math.abs(goal.x - start.x), Math.abs(goal.y - start.y));
-    const perTile = (0.25 * haulCost(ops, l => l.from === from.id && l.to === to.id)) / Math.max(1, length);
+    const perTile = (0.25 * cost) / Math.max(1, length);
+    const seen = new Set<number>();
     for (const step of path) {
       const key = step.x * 50 + step.y;
-      if (graph.roadPositions.has(key) || graph.occupiedPositions.has(key) || kept.has(key)) continue;
+      if (seen.has(key) || graph.roadPositions.has(key) || graph.occupiedPositions.has(key) || kept.has(key)) continue;
+      seen.add(key);
       const t = terrain.get(step.x, step.y);
       if (t === TERRAIN_MASK_WALL) continue;
       const swamp = t === TERRAIN_MASK_SWAMP;
-      offers.push({
+      addRoadOffer(byTile, graph.roomName, {
         structureType: STRUCTURE_ROAD,
         x: step.x,
         y: step.y,
@@ -299,35 +389,40 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
       });
     }
   }
-  return offers;
+  return Array.from(byTile.values());
 };
 
 /** Swamp on the way out of a remote room, where its haulers head for the exit home. */
 const remoteRoads: Strategy = ({ graph, ops, budget }) => {
-  const offers: Offer[] = [];
-  if (budget < 550) return offers;
+  if (budget < 550) return [];
+  const byTile = new Map<string, Offer>();
   for (const op of ops) {
     if (op.kind !== "haul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     if (!from || from.room === graph.roomName) continue;
+    const cost = opHaulCost(ops, op);
+    if (cost <= 0) continue;
     const remote = Game.rooms[from.room];
     const dir = remote?.findExitTo(graph.roomName);
     if (!remote || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
     const exit = findClosestExitTile(remote, dir, from.x, from.y);
     if (!exit) continue;
     const length = Math.max(Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
-    const perTile =
-      (0.25 * haulCost(ops, l => l.from === from.id && l.to === op.inputs.toNodeId)) / Math.max(1, length);
+    const perTile = (0.25 * cost) / Math.max(1, length);
     const terrain = Game.map.getRoomTerrain(from.room);
+    const seen = new Set<number>();
     let cx = from.x;
     let cy = from.y;
     for (let step = 1; step < length; step++) {
       cx += Math.sign(exit.x - cx);
       cy += Math.sign(exit.y - cy);
       if (cx <= 0 || cx >= 49 || cy <= 0 || cy >= 49) break;
+      const key = cx * 50 + cy;
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (terrain.get(cx, cy) !== TERRAIN_MASK_SWAMP) continue;
       if (remote.lookForAt(LOOK_STRUCTURES, cx, cy).some(s => s.structureType === STRUCTURE_ROAD)) continue;
-      offers.push({
+      addRoadOffer(byTile, graph.roomName, {
         structureType: STRUCTURE_ROAD,
         x: cx,
         y: cy,
@@ -339,7 +434,90 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
       });
     }
   }
-  return offers;
+  return Array.from(byTile.values());
+};
+
+function rcl8Hold(graph: NodeGraph, budget: number, excess: number): number {
+  if (excess <= 0 || budget <= 0 || !graph.spawnNode || !graph.controllerNode) return 0;
+  const ctrl = graph.controllerNode;
+  const spawn = graph.spawnNode;
+  const walk = spawn.edges?.[ctrl.id]?.dist ?? Math.max(Math.abs(ctrl.x - spawn.x), Math.abs(ctrl.y - spawn.y));
+  const uBody = upgraderBody(budget);
+  const uSpawn = uBody ? scoreSpawn(uBody, walk) : null;
+  const uScore = uBody && uSpawn ? scoreUpgrade(uBody, 0, uSpawn.arrivalTtl ?? 0, 100) : null;
+  const upPerEt = uScore && uScore.ok && uScore.cpEt > 0 ? uScore.consumes.spawnPartsEt / uScore.cpEt : 0;
+  const hasStore = Boolean(
+    spawn.stores?.some(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_CONTAINER)
+  );
+  const wired = Boolean(spawn.link && ctrl.link && hasStore && budget >= 600);
+  const hBody = !wired && walk >= 4 ? haulerBodyFor(SOURCE_RATE, walk + 1, budget, false, false) : null;
+  const hSpawn = hBody ? scoreSpawn(hBody, 0) : null;
+  const hScore = hBody && hSpawn ? scoreHaul(hBody, walk + 1, hSpawn.arrivalTtl ?? 0, SOURCE_RATE) : null;
+  const brPerEt = hScore && hScore.ok && hScore.outputEt > 0 ? hScore.consumes.spawnPartsEt / hScore.outputEt : 0;
+  return excess * (upPerEt + brPerEt);
+}
+
+export function spawnGainEt(graph: NodeGraph, ops: Op[], budget = 0): number {
+  const live = graph.spawnNode?.spawns?.length ?? 0;
+  if (live === 0) return 0;
+  const sinkIds = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === "upgrade") sinkIds.add(`spawn:${op.id}`);
+    if (
+      (op.kind === "haul" || op.kind === "roadHaul") &&
+      op.inputs.supply.at === graph.spawnNode?.id &&
+      op.inputs.toNodeId === graph.controllerNode?.id
+    ) {
+      sinkIds.add(`spawn:${op.id}`);
+    }
+  }
+  let harvestLoad = 0;
+  let sinkLoad = 0;
+  let mined = 0;
+  let harvestBodies = 0;
+  let sinkBodies = 0;
+  let control = 0;
+  const worked = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === "build" || op.id.startsWith("spawn:build:")) continue;
+    if (sinkIds.has(op.id)) {
+      sinkLoad += op.score.spawnPartsEt;
+      if (op.kind === "spawn") sinkBodies += op.score.energyEt;
+    } else {
+      harvestLoad += op.score.spawnPartsEt;
+      if (op.kind === "spawn") harvestBodies += op.score.energyEt;
+    }
+    if (op.kind === "mine" || op.kind === "work") {
+      mined += rateOf(op.score, "energy");
+      worked.add(op.inputs.sourceNodeId);
+    }
+    if (op.kind === "upgrade" || op.kind === "work") control += rateOf(op.score, "control");
+  }
+  if (mined <= 0) return 0;
+  const idle = graph.sourceNodes
+    .filter(s => graph.miningRoomOf[s.id] === graph.roomName && !worked.has(s.id))
+    .reduce((sum, s) => sum + (s.sourceCapEt ?? SOURCE_RATE), 0);
+  const grossNet = Math.max(0, mined - harvestBodies);
+  const sinkScale = idle === 0 && control > grossNet && control > 0 ? grossNet / control : 1;
+  const load = harvestLoad + sinkLoad * sinkScale;
+  const net = Math.max(0, grossNet - sinkBodies * sinkScale);
+  const rcl = graph.rooms[graph.roomName].rcl;
+  const held = rcl === 8 && idle > 0 ? rcl8Hold(graph, budget, Math.max(0, net - 15)) : 0;
+  const effLoad = load + held;
+  const busy = effLoad / (live * SPAWN_RATE);
+  if (busy < SPAWN_SATURATION || effLoad <= 0) return 0;
+  const unburned = rcl < 8 ? Math.max(0, net - control) : 0;
+  const demand = (idle * net) / mined + unburned + (busy - SPAWN_SATURATION) * net;
+  const ramp = Math.min(1, (busy - SPAWN_SATURATION) / (SPAWN_FULL - SPAWN_SATURATION));
+  return ramp * Math.min((SPAWN_RATE * net) / effLoad, demand);
+}
+
+const spawns: Strategy = ({ graph, placement, ops, budget }) => {
+  if (!graph.spawnNode) return [];
+  const spot = (placement.spawns ?? []).find(s => !graph.occupiedPositions.has(tile(s)));
+  if (!spot) return [];
+  const gainEt = spawnGainEt(graph, ops, budget);
+  return gainEt > 0 ? [{ ...spot, gainEt, why: "spawns saturated" }] : [];
 };
 
 export const STRATEGIES: Strategy[] = [
@@ -349,6 +527,7 @@ export const STRATEGIES: Strategy[] = [
   controllerContainer,
   links,
   storage,
+  spawns,
   towers,
   roads,
   remoteRoads
@@ -385,12 +564,23 @@ function levelAllows(graph: NodeGraph, site: Site): boolean {
 /** The shortest payback wins; ties go to the earlier strategy. */
 export function bestSite(survey: Survey): Site | null {
   let best: Site | null = null;
+  const roadsById = new Map<string, Site>();
+  const consider = (site: Site): void => {
+    if (!levelAllows(survey.graph, site)) return;
+    if (paybackTicks(site) < Infinity && (!best || paybackTicks(site) < paybackTicks(best))) best = site;
+  };
   for (const strategy of STRATEGIES) {
     for (const offer of strategy(survey)) {
       const site = propose(survey.graph.roomName, offer);
-      if (!levelAllows(survey.graph, site)) continue;
-      if (paybackTicks(site) < Infinity && (!best || paybackTicks(site) < paybackTicks(best))) best = site;
+      if (site.structureType === STRUCTURE_ROAD) {
+        const prev = roadsById.get(site.id);
+        if (prev) prev.gainEt += site.gainEt;
+        else roadsById.set(site.id, site);
+        continue;
+      }
+      consider(site);
     }
   }
+  for (const site of roadsById.values()) consider(site);
   return best;
 }

@@ -210,6 +210,7 @@ describe("ops inactive spawns and structures", function () {
         time: 10,
         rooms: { W9N9: room, W9N8: remoteRoom },
         creeps: {},
+        spawns: {},
         gcl: { level: 1 },
         map: {
           describeExits: () => ({}),

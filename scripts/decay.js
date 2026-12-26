@@ -8,6 +8,7 @@
  */
 const path = require("path");
 const { FastSim } = require(path.resolve(__dirname, "../test/sim/fastSim"));
+const { bankEnergyOf, bankCredit, profitScore } = require(path.resolve(__dirname, "../test/sim/profit"));
 const args = process.argv.slice(2);
 const [bot, world, ticksArg] = args.length === 3 ? args : [path.resolve(__dirname, "../dist/ops-main.js"), ...args];
 require("./stale-bundle")(path.resolve(bot));
@@ -64,6 +65,7 @@ function place(o, L) {
 }
 
 const t0 = Date.now();
+const bankStart = bankEnergyOf(sim.roomObjects, home);
 let L = landmarks(Object.values(sim.roomObjects));
 sim.onPileDecay = (o, before, loss) => {
   const lbl = origin[o._id] || "unknown";
@@ -112,11 +114,16 @@ for (let t = 1; t <= TICKS; t++) {
   }
 }
 const sum = k => rooms.reduce((a, r) => a + ((sim.audit[r] || {})[k] || 0), 0);
+const bankEnd = bankEnergyOf(sim.roomObjects, home);
+const rcl = sim.roomSummary(home).rcl;
+const bCred = Math.round(bankCredit(bankStart, bankEnd, rcl));
+const profit = Math.round(profitScore({ cp: sum("upgraded"), built: sum("built"), bankStart, bankEnd, rcl }));
 const bucket = [0, 0, 0, 0];
 for (const [b, l] of decayPileSize) bucket[b < 100 ? 0 : b < 500 ? 1 : b < 2000 ? 2 : 3] += l;
 console.log(JSON.stringify({
   world, ticks: TICKS, secs: Math.round((Date.now() - t0) / 1000),
-  harvested: sum("harvested"), productive: sum("upgraded") + sum("built"), upgraded: sum("upgraded"), built: sum("built"),
+  harvested: sum("harvested"), productive: sum("upgraded") + sum("built"), profit,
+  bankStart, bankEnd, bankCredit: bCred, upgraded: sum("upgraded"), built: sum("built"),
   pileDecay: sum("pileDecay"), tombstoneDecay: sum("tombstoneDecay"), tombstoneToPile: sum("tombstoneToPile"), linkTax: sum("linkTax"),
   spawned: sum("spawnedTotal"), unminedRegen: sum("unminedRegen"),
   decayBy: Object.fromEntries(Object.entries(decayBy).sort((a, b) => b[1] - a[1])),

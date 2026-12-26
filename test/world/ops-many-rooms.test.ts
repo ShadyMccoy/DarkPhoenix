@@ -120,6 +120,8 @@ describe("ops: many owned rooms", function () {
       mark("spawn", child.some(o => o.type === "spawn"));
       mark("levelled", ctrl.level >= 2);
     }
+    const first = objects(sim).find(o => o.room === "W0N0" && o.type === "spawn");
+    assert.notMatch(String(first?.name), /^W0N0-spawn/, "the first spawn is named as an extra one");
     const seen = JSON.stringify(at);
     assert.isBelow(at.claimed ?? Infinity, 1500, `claimed late: ${seen}`);
     assert.isBelow(at.spawn ?? Infinity, 4000, `spawn late: ${seen}`);

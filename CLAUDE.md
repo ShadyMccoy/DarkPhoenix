@@ -48,9 +48,10 @@ one `Game.*` reader is `src/ops/nodes.ts`, and the ops loop in
 5. **Sizing is solved once** (owner 2026-08-18). Bodies are derived by ONE
    pure module that every job kind calls; a second sizing site anywhere is
    the v1 thrash coming back. Its unit suite is the exhaustive one.
-6. **Size budget:** src stays under ~3k lines until the grid ratchet
-   (M6) says otherwise. Grow the planner's vocabulary, not new mechanisms.
-   A change that needs a trap-list entry to be safe is the wrong change.
+6. **Size budget:** the original ~3k-line v2 budget is stale (`src/**/*.ts`
+   is now ~9.1k lines — 9,105 lines at `7fecdcd`). Keep growing the planner's
+   vocabulary, not new mechanisms. A change that needs a trap-list entry to be
+   safe is the wrong change.
 7. **Tests assert outcomes WITH an economic oracle** — survival alone is
    the v1 failure (wrong bodies don't fail, they waste). Milestone cells
    also assert: no body exceeding what the sizing module derives for its
@@ -86,8 +87,12 @@ it against the champion; a winner becomes the new live bot.
 
 ## Workflow
 
-- **ALWAYS `npm run build` before any mockup/integration run** — they
-  measure `dist/main.js`, not your working tree.
+- **ALWAYS rebuild the right bundle before running tests/scripts:**
+  - `npm run build:ops` (`tsc --noEmit` + `esbuild` → `dist/ops-main.js`) or
+    `npm run build:ops:fast` (~25ms `esbuild`-only inner loop) before FastSim
+    CLI scripts and scenario runs.
+  - `npm run build` (`webpack` → `dist/main.js`) before mockup/integration
+    runs — it does **not** update `dist/ops-main.js`.
 - **Fresh clone/sandbox: `npm run setup:test-env` first**, then
   `npm run probe:mockup` (30s). If bots produce zero console output and
   cells time out, the driver's `runtime.bundle.js` is missing — a broken

@@ -87,6 +87,7 @@ global.STRUCTURE_TOWER = 'tower';
 global.STRUCTURE_RAMPART = 'rampart';
 global.STRUCTURE_WALL = 'constructedWall';
 global.STRUCTURE_TERMINAL = 'terminal';
+global.STRUCTURE_LAB = 'lab';
 global.STRUCTURE_INVADER_CORE = 'invaderCore';
 
 // Look constants

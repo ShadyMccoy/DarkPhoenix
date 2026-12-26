@@ -26,6 +26,12 @@ describe("ops stock: a store within reach of spawn and controller has one owner"
     assert.equal(atSpawn.length + atCtrl.length, all.length);
   });
 
+  it("a controller right beside the bank does not take the spawn's own ring", () => {
+    const close = spot(25, 22);
+    assert.deepEqual(nearer([bank], spawn, close, true), [bank]);
+    assert.isEmpty(nearer([bank], close, spawn, false));
+  });
+
   it("another room's anchor takes nothing", () => {
     assert.deepEqual(nearer([bank, ctrlBox], spawn, spot(25, 21, "W1N0"), true), [bank, ctrlBox]);
     assert.deepEqual(nearer([bank], spawn, null, true), [bank]);

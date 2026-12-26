@@ -54,6 +54,8 @@ declare global {
     opRoom?: string;
     spawnedAt?: number;
     arrived?: boolean;
+    /** Hauler: too old to deliver another load, so nobody hands it one. */
+    retired?: boolean;
     /** Filler: committed to the walk to the spawn. */
     toSpawn?: boolean;
     /** Scout: the room it is on its way to. */

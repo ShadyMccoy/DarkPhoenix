@@ -31,7 +31,9 @@ import {
   scoreWork,
   towerPower
 } from "./ops";
+import { spawnName } from "./sites";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
+import { loadedTripTicks } from "../primitives";
 
 const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
 
@@ -152,10 +154,17 @@ export const OP_TYPES: OpTypes = {
     station: i => i.sourceNodeId,
     id: i => `mine:${i.sourceNodeId}`,
     score: i =>
-      crewed("energy", i.sourceNodeId, i.crew, ttl => scoreMine(i.crew.body, ttl, i.sourceRate), i.sourceRate),
+      crewed(
+        "energy",
+        i.handTo ?? i.sourceNodeId,
+        i.crew,
+        ttl => scoreMine(i.crew.body, ttl, i.sourceRate),
+        i.sourceRate
+      ),
     run: ({ graph }, i, creep) => {
       const source = graph.nodes[i.sourceNodeId];
-      return source ? runSourceMining(source, creep) : null;
+      const crew = graph.rooms[graph.roomName].creeps.filter(c => !c.spawning);
+      return source ? runSourceMining(source, creep, crew, graph.spawnNode?.refills, i.handTo) : null;
     }
   },
   haul: {
@@ -164,7 +173,7 @@ export const OP_TYPES: OpTypes = {
     id: i => `haul:${haulPath(i)}`,
     score: i =>
       crewed("energy", i.toNodeId, i.crew, ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
-    run: ({ graph }, i, creep) => haulRun(graph, i, creep)
+    run: ({ graph }, i, creep) => haulRun(graph, i, creep, false, 0)
   },
   roadHaul: {
     actor: "creep",
@@ -175,10 +184,10 @@ export const OP_TYPES: OpTypes = {
         "energy",
         i.toNodeId,
         i.crew,
-        ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles),
+        ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles, i.swampTiles ?? 0, i.crew.rate),
         i.supply.rate
       ),
-    run: ({ graph }, i, creep) => haulRun(graph, i, creep)
+    run: ({ graph }, i, creep) => haulRun(graph, i, creep, true, i.tiles)
   },
   link: {
     actor: "structure",
@@ -191,6 +200,11 @@ export const OP_TYPES: OpTypes = {
         spawnPartsEt: 0,
         cpuPerBody: wire.consumes.cpuPerTick
       };
+    },
+    prepare: ({ graph }, i) => {
+      const from = graph.nodes[i.supply.at];
+      const to = graph.nodes[i.toNodeId];
+      if (from?.kind === "spawn" && to) to.linkFed = true;
     },
     run: ({ graph }, i) => {
       const from = graph.nodes[i.supply.at];
@@ -237,8 +251,11 @@ export const OP_TYPES: OpTypes = {
   build: {
     actor: "creep",
     station: i => i.site.id,
-    id: i => `build:${i.site.id}${i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
-    score: i => crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
+    // The builders of a new room's spawn are fed by its sources, one team each.
+    id: (i, room) =>
+      `build:${i.site.id}${i.site.room !== room && i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
+    score: i =>
+      crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
     prepare: ({ graph }, { site }) => {
       const room = Game.rooms[site.room];
       if (!room) return;
@@ -268,7 +285,15 @@ export const OP_TYPES: OpTypes = {
         }
       }
       if (obstacle) clearSiteTile(room, site);
-      room.createConstructionSite(site.x, site.y, site.structureType);
+      // A room's first spawn keeps the game's own name: the names given here mark the extra ones.
+      if (site.structureType === STRUCTURE_SPAWN && !settling) {
+        const taken = (n: string): boolean =>
+          Boolean(Game.spawns[n]) ||
+          Object.values(Game.constructionSites).some(s => (s as { name?: string }).name === n);
+        let k = 2;
+        while (taken(spawnName(room.name, k))) k++;
+        room.createConstructionSite(site.x, site.y, STRUCTURE_SPAWN, spawnName(room.name, k));
+      } else room.createConstructionSite(site.x, site.y, site.structureType);
     },
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
@@ -320,7 +345,10 @@ export const OP_TYPES: OpTypes = {
       const crew = graph.rooms[graph.roomName].creeps
         .filter(c => !c.spawning && c.memory.job === creep.memory.job)
         .sort((a, b) => a.name.localeCompare(b.name));
-      const slot = Math.max(0, crew.findIndex(c => c.id === creep.id));
+      const slot = Math.max(
+        0,
+        crew.findIndex(c => c.id === creep.id)
+      );
       const peers = crew
         .map((c, idx) => ({ c, idx }))
         .filter(p => p.c.id !== creep.id)
@@ -388,8 +416,10 @@ export const OP_TYPES: OpTypes = {
 
 function haulRun(
   graph: NodeGraph,
-  i: { supply: { at: string }; toNodeId: string },
-  creep: Creep
+  i: { supply: { at: string }; toNodeId: string; dist: number },
+  creep: Creep,
+  roaded: boolean,
+  tiles: number
 ): Report<"energy"> | null {
   const from = graph.nodes[i.supply.at];
   const to = graph.nodes[i.toNodeId];
@@ -398,7 +428,12 @@ function haulRun(
     const ctrl = graph.controllerNode ?? undefined;
     return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);
   }
-  return runHauling(from, to, creep);
+  const steps = roaded && tiles > 0 ? tiles : Math.max(1, i.dist - 1);
+  const move = creep.getActiveBodyparts(MOVE);
+  const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
+  const tripTicks =
+    wait + loadedTripTicks(creep.getActiveBodyparts(WORK), creep.getActiveBodyparts(CARRY), move, steps, roaded);
+  return runHauling(from, to, creep, tripTicks);
 }
 
 export function typeOf<K extends OpKind>(kind: K): OpType<K> {
@@ -413,8 +448,7 @@ export function runOp(op: Op, ctx: RunContext, creep?: Creep): Report<Yields[OpK
 }
 
 export function prepareOp(op: Op, ctx: RunContext): void {
-  const type = typeOf(op.kind);
-  if (type.actor === "creep") type.prepare?.(ctx, op.inputs);
+  typeOf(op.kind).prepare?.(ctx, op.inputs);
 }
 
 export function makeOp<K extends OpKind>(
@@ -441,7 +475,11 @@ export function makeOp<K extends OpKind>(
 }
 
 const sameBody = (a: OpsBodyShape, b: OpsBodyShape): boolean =>
-  a.work === b.work && a.carry === b.carry && a.move === b.move && (a.claim ?? 0) === (b.claim ?? 0) && (a.ranged ?? 0) === (b.ranged ?? 0);
+  a.work === b.work &&
+  a.carry === b.carry &&
+  a.move === b.move &&
+  (a.claim ?? 0) === (b.claim ?? 0) &&
+  (a.ranged ?? 0) === (b.ranged ?? 0);
 
 /** The op's score at the bodies on station, each counted as the share of a design body its own body yields. */
 export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
@@ -451,13 +489,14 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
   const at = (crew: Crew): Score => typeOf(op.kind).score({ ...op.inputs, crew } as never) as Score;
   const design = at({ ...hands, rate: 1 }).gives[0].rate;
   const worth = onStation.reduce(
-    (n, body) => n + (sameBody(body, hands.body) || design <= 0 ? 1 : at({ ...hands, body, rate: 1 }).gives[0].rate / design),
+    (n, body) =>
+      n + (sameBody(body, hands.body) || design <= 0 ? 1 : at({ ...hands, body, rate: 1 }).gives[0].rate / design),
     0
   );
   return at({ ...hands, rate: worth });
 }
 
-export type CrewedKind =Exclude<OpKind, "spawn" | "link" | "tower">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "tower">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(
@@ -466,14 +505,22 @@ export function makeCrewedOp<K extends CrewedKind>(
   ordered: Omit<Inputs[K], "crew"> & Hire,
   order: Parameters<typeof makeOp>[3]
 ): [OpOf<"spawn">, OpOf<K>] {
-  const { spawnNodeId, body, count, walk, ...rest } = ordered;
+  const { spawnNodeId, body, count, walk, posts, ...rest } = ordered;
   const type = typeOf(kind);
   if (type.actor !== "creep") throw new Error(`${kind} takes no crew`);
   const partial = rest as unknown as Inputs[K];
   const hire = makeOp(
     "spawn",
     room,
-    { spawnNodeId, body, count, walk, at: type.station(partial), forId: type.id(partial, room) },
+    {
+      spawnNodeId,
+      body,
+      count,
+      walk,
+      ...(posts ? { posts } : {}),
+      at: type.station(partial),
+      forId: type.id(partial, room)
+    },
     { priority: order.priority, replaceLead: 0 }
   );
   const inputs = { ...partial, crew: hire.score.gives[0], ...(kind === "work" ? { spawnNodeId } : {}) };
