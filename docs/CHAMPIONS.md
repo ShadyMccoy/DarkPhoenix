@@ -8,10 +8,10 @@ Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<s
 ```mermaid
 xychart-beta
     title "3x3-20k Champion Profit (CP + Construction + Bank, thousands)"
-    x-axis ["b40bb00", "690889e", "52b5f34", "e2dd2e1", "76b38af", "84bf930", "135d198", "c72a6b4", "7aa0ed5", "6efab73", "e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904", "0191083", "647a554", "df5d13b", "6ce849c", "73bafed", "9b99e98", "3aa9d66", "0d30313", "7b661b2", "fbeac9e", "33e3496", "44a7be9"]
-    y-axis "Profit (k)" 0 --> 1076
-    bar [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922, 922, 922, 935]
-    line [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922, 922, 922, 935]
+    x-axis ["b40bb00", "690889e", "52b5f34", "e2dd2e1", "76b38af", "84bf930", "135d198", "c72a6b4", "7aa0ed5", "6efab73", "e4780c6", "eccaffc", "5be3560", "b8c2574", "a9871e9", "dff443a", "299f46b", "1df1ecf", "42dec26", "fb37f1b", "bf554e9", "d1b1637", "8b6427e", "787e3f4", "0516904", "0191083", "647a554", "df5d13b", "6ce849c", "73bafed", "9b99e98", "3aa9d66", "0d30313", "7b661b2", "fbeac9e", "33e3496", "44a7be9", "bccca6d"]
+    y-axis "Profit (k)" 0 --> 1077
+    bar [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922, 922, 922, 935, 936]
+    line [218, 374, 679, 728, 724, 697, 248, 300, 116, 430, 521, 658, 658, 668, 668, 668, 705, 705, 710, 788, 817, 816, 819, 889, 883, 883, 890, 883, 894, 894, 894, 905, 908, 922, 922, 922, 935, 936]
 ```
 
 | Commit | Date | Profit | Profit / tick | CP + B | Bank credit | Rot / tick | Note |
@@ -53,16 +53,17 @@ xychart-beta
 | `fbeac9e` | 2026-12-25 | 921,584 | 46.1 | 921,584 | +0 | 11.1 | Baseline bounded-bank profit + 0.001 road wear |
 | `33e3496` | 2026-12-26 | 921,584 | 46.1 | 921,584 | +0 | 11.1 | Merge MS-LINK-3a (core spawnLink payback) |
 | `44a7be9` | 2026-12-26 | 935,086 | 46.8 | 934,964 | +122 | 10.9 | Merge W6-8/W6-11/W6-6p2/W6-16 (repair/offroad/slim/roads) |
+| `bccca6d` | 2026-12-26 | 935,689 | 46.8 | 934,273 | +1,416 | 10.9 | Merge W6-9/MS-STORE-DIST (remote repair + container dist) |
 
 ## 3x3-rcl5-8
 
 ```mermaid
 xychart-beta
     title "3x3-rcl5-8 Effective RCL5->8 CP/t"
-    x-axis ["b50083b", "73bafed", "7b661b2", "fbeac9e", "33e3496", "44a7be9"]
+    x-axis ["b50083b", "73bafed", "7b661b2", "fbeac9e", "33e3496", "44a7be9", "bccca6d"]
     y-axis "Eff CP/t" 0 --> 94
-    bar [51.5, 57.1, 72.8, 69.2, 78.8, 81.6]
-    line [51.5, 57.1, 72.8, 69.2, 78.8, 81.6]
+    bar [51.5, 57.1, 72.8, 69.2, 78.8, 81.6, 80.7]
+    line [51.5, 57.1, 72.8, 69.2, 78.8, 81.6, 80.7]
 ```
 
 | Commit | Date | Eff RCL5->8 CP/t | Proj 0->RCL8 (k ticks) | RCL5/6/7/8 sust | Rot/t | Note |
@@ -73,6 +74,7 @@ xychart-beta
 | `fbeac9e` | 2026-12-25 | 69.2 | 248.3 | 60.4 / 59.9 / 74.0 / 136.5 | 15.11 | Baseline bounded-bank profit + 0.001 road wear |
 | `33e3496` | 2026-12-26 | 78.8 | 220.4 | 60.4 / 59.9 / 91.5 / 135.4 | 12.63 | Merge MS-LINK-3a (core spawnLink payback) |
 | `44a7be9` | 2026-12-26 | 81.6 | 213.7 | 60.7 / 61.3 / 95.9 / 135.4 | 12.57 | Merge W6-8/W6-11/W6-6p2/W6-16 (repair/offroad/slim/roads) |
+| `bccca6d` | 2026-12-26 | 80.7 | 215.8 | 61.1 / 59.1 / 95.8 / 136.7 | 12.49 | Merge W6-9/MS-STORE-DIST (remote repair + container dist) |
 
 ## decay-11w-12k
 
