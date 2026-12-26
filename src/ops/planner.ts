@@ -1666,7 +1666,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // --- Road repair: an urgent road is kept before anything is built, the rest
   // waits for building to finish. ---
   const hasRepairer = creeps.some(c => c.memory.job === `repair:${roomName}`);
-  const urgentRepair = graph.damagedRoads.some(r => r.hits < r.hitsMax * (hasRepairer ? 0.5 : 0.3));
+  const urgentRepair = graph.damagedRoads.some(r =>
+    r.structureType === STRUCTURE_CONTAINER
+      ? r.hits < r.hitsMax * (hasRepairer ? 0.25 : 0.15)
+      : r.hits < r.hitsMax * (hasRepairer ? 0.5 : 0.3)
+  );
   const planRepair = (): void => {
     const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
     const urgent = urgentRepair;

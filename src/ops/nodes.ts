@@ -877,18 +877,21 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
 
   const repairCeiling = creeps.some(c => c.memory.job === `repair:${room.name}`) ? 0.95 : 0.5;
-  const damagedRoads: StructureRoad[] = [];
-  const collectDamagedRoads = (structures: Structure[]): void => {
+  const damagedRoads: (StructureRoad | StructureContainer)[] = [];
+  const collectDamagedRoads = (structures: Structure[], includeContainers: boolean): void => {
     for (const s of structures) {
-      if (s.structureType === STRUCTURE_ROAD && s.hits < s.hitsMax * repairCeiling) {
-        damagedRoads.push(s as StructureRoad);
+      if (
+        (s.structureType === STRUCTURE_ROAD || (includeContainers && s.structureType === STRUCTURE_CONTAINER)) &&
+        s.hits < s.hitsMax * repairCeiling
+      ) {
+        damagedRoads.push(s as StructureRoad | StructureContainer);
       }
     }
   };
-  collectDamagedRoads(allStructures);
+  collectDamagedRoads(allStructures, true);
   for (const name of Array.from(remoteRooms)) {
     const remoteScan = cache.rooms.get(name);
-    if (remoteScan) collectDamagedRoads(remoteScan.allStructures);
+    if (remoteScan) collectDamagedRoads(remoteScan.allStructures, false);
   }
   damagedRoads.sort((a, b) => a.hits / a.hitsMax - b.hits / b.hitsMax);
 
