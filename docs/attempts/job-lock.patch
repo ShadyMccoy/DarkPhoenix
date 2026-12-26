@@ -1,0 +1,151 @@
+diff --git a/src/ops/contract.ts b/src/ops/contract.ts
+index b9e4c62..a63d0f2 100644
+--- a/src/ops/contract.ts
++++ b/src/ops/contract.ts
+@@ -119,6 +119,8 @@ export interface OpOf<K extends OpKind> {
+   priority: number;
+   replaceLead: number;
+   heartbeat?: boolean;
++  /** Off the plan, but its living crew finishes here: never rehired. */
++  retiring?: boolean;
+ }
+ 
+ export type Op = { [K in OpKind]: OpOf<K> }[OpKind];
+diff --git a/src/ops/main.ts b/src/ops/main.ts
+index 2bd8376..cf9ccba 100644
+--- a/src/ops/main.ts
++++ b/src/ops/main.ts
+@@ -15,12 +15,13 @@ import { OpOf, RunContext } from "./contract";
+ import { prepareOp, runOp } from "./kinds";
+ import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
+ import { birthDirections, opsBodyCost, runCreepSpawning, runHauling } from "./ops";
+-import { assignCreeps, describeOpPlan, feedsSpawn, pickSpawn, planRoom, spawnShortfall } from "./planner";
++import { assignCreeps, describeOpPlan, feedsSpawn, keepCrews, pickSpawn, planRoom, spawnShortfall } from "./planner";
+ import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
+ import { Tile } from "./sacs";
+ import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
+ 
+-const PLAN_INTERVAL = 25;
++declare const EVERY: number;
++const PLAN_INTERVAL = EVERY;
+ const RECONCILE_WINDOW = 100;
+ const ORPHAN_GRACE = 30;
+ 
+@@ -108,7 +109,7 @@ export const loop = (): void => {
+         (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
+         (worldHasSite ? !cachedHasSite : cachedSiteDone);
+ 
+-      const plan: OpPlan = needsReplan ? planRoom(graph, cached) : cached;
++      const plan: OpPlan = needsReplan ? keepCrews(graph, planRoom(graph, cached), cached) : cached;
+       if (needsReplan) {
+         plans[roomName] = plan;
+         if (Game.time === 1 || Game.time % 100 === 1) {
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index e101390..474dec1 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -408,6 +408,44 @@ function haulSupplied(graph: NodeGraph, at: string, jobOf: (c: Creep) => string
+ }
+ 
+ /** Which creep changes job: the plan's staffing, never the loop's choice. */
++declare const LOCK: string;
++
++/** Crews hired for an op that left the plan keep it until they die. */
++export function keepCrews(graph: NodeGraph, plan: OpPlan, prior: OpPlan | undefined): OpPlan {
++  if (LOCK === "0" || !prior || plan.ops.length === 0) return plan;
++  const { creeps } = graph.rooms[graph.roomName];
++  const ids = new Set(plan.ops.map(o => o.id));
++  const kinds = LOCK === "mine" ? ["mine"] : LOCK === "nohaul" ? ["mine", "reserve"] : ["mine", "haul", "roadHaul", "reserve"];
++  const kept: Op[] = [];
++  const bridge = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
++  for (const op of prior.ops) {
++    if (ids.has(op.id) || !kinds.includes(op.kind)) continue;
++    const living = creeps.filter(c => c.memory.job === op.id).length;
++    if (living === 0) continue;
++    if (isHaulLike(op)) {
++      const route = routeOf(op.id);
++      if (route === bridge || plan.ops.some(o => isHaulLike(o) && routeOf(o.id) === route)) continue;
++      if ((LOCK === "chain" || LOCK === "source") && plan.ops.some(o => isHaulLike(o) && o.inputs.supply.at === op.inputs.supply.at)) continue;
++    }
++    kept.push({ ...op, target: living, retiring: true });
++    if (op.kind === "mine") {
++      for (const l of prior.ops) {
++        if (l.kind === "link" && l.inputs.supply.at === op.inputs.sourceNodeId && !ids.has(l.id)) kept.push({ ...l, retiring: true });
++      }
++    }
++    if ((LOCK === "chain" || LOCK === "source") && op.kind === "mine") {
++      for (const h of prior.ops) {
++        if (isHaulLike(h) && h.inputs.supply.at === op.inputs.sourceNodeId && !ids.has(h.id) && !kept.some(k => k.id === h.id)) {
++          const crew = creeps.filter(c => c.memory.job === h.id).length;
++          if (crew > 0) kept.push({ ...h, target: crew, retiring: true });
++        }
++      }
++    }
++  }
++  const once = new Map(kept.map(o => [o.id, o] as [string, Op]));
++  return once.size ? { ...plan, ops: [...plan.ops, ...once.values()] } : plan;
++}
++
+ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string> {
+   const { creeps } = graph.rooms[graph.roomName];
+   const moves = new Map<Creep, string>();
+@@ -454,6 +492,16 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
+         continue;
+       }
+     }
++    if (LOCK === "source" && haulRoute && c.getActiveBodyparts(CARRY) > 0) {
++      const at = haulRoute.slice(1).split("->")[0];
++      const onward = plan.ops
++        .filter(o => isHaulLike(o) && o.inputs.supply.at === at && graph.nodes[at]?.kind === "source")
++        .sort((a, b) => haveOf(a.id) / a.target - haveOf(b.id) / b.target)[0];
++      if (onward) {
++        moves.set(c, onward.id);
++        continue;
++      }
++    }
+     if (c.spawning) continue;
+     const hasWork = c.getActiveBodyparts(WORK) > 0;
+     const hasCarry = c.getActiveBodyparts(CARRY) > 0;
+@@ -495,7 +543,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
+     }
+     if (hasWork || !hasCarry) continue;
+     const crowded = plan.ops
+-      .filter(op => isHaulLike(op) && fits(op))
++      .filter(op => isHaulLike(op) && !op.retiring && fits(op))
+       .sort((a, b) => haveOf(a.id) - a.target - (haveOf(b.id) - b.target) || byFit(a, b))[0];
+     if (crowded) moves.set(c, crowded.id);
+   }
+@@ -1056,7 +1104,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     const sourceRate = srcCtrl?.owned || resPlan ? SOURCE_RATE : src.sourceCapEt ?? SOURCE_RATE;
+     const resExtraSpawn =
+       resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id) ? resPlan.score.consumes.spawnPartsEt : 0;
+-    const wasMining = Boolean(prior?.ops.some(o => o.kind === "mine" && o.inputs.sourceNodeId === src.id));
++    const wasMining = Boolean(prior?.ops.some(o => o.kind === "mine" && !o.retiring && o.inputs.sourceNodeId === src.id));
+     const admitSpawnCap = wasMining
+       ? Math.min(spawnCount * SPAWN_RATE * 0.985, spawnCapPartsEt + spawnCount * SPAWN_RATE * 0.025)
+       : spawnCapPartsEt;
+@@ -1961,6 +2009,15 @@ function spawnPick(
+ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): SpawnPick | null {
+   const { creeps, energyAvailable, energyCapacityAvailable } = graph.rooms[graph.roomName];
+   const staffOf = (op: Op, lead: number): number =>
++    ownStaff(op, lead) +
++    (isHaulLike(op)
++      ? plan.ops.reduce(
++          (n, o) =>
++            o.retiring && isHaulLike(o) && o.inputs.supply.at === op.inputs.supply.at ? n + ownStaff(o, lead) : n,
++          0
++        )
++      : 0);
++  const ownStaff = (op: Op, lead: number): number =>
+     op.kind === "upgrade"
+       ? upgradeStaff(creeps, op, lead) + (hired?.get(op.id) ?? 0)
+       : op.kind === "mine" && staffedWork(creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
+@@ -1996,7 +2053,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
+     op.kind === "repair" && !graph.damagedRoads.some(r => r.hits < r.hitsMax * 0.5);
+   const staffed = plan.ops.filter(
+     op =>
+-      op.kind !== "link" && op.kind !== "spawn" && !idleReservation(op) && !sinkWaitsForBuild(op) && !repairUnneeded(op)
++      !op.retiring && op.kind !== "link" && op.kind !== "spawn" && !idleReservation(op) && !sinkWaitsForBuild(op) && !repairUnneeded(op)
+   );
+   const incomplete = staffed.map(op => ({ op, have: staffOf(op, op.replaceLead) })).filter(x => x.have < x.op.target);
+ 
