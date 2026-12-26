@@ -64,6 +64,8 @@ import { bankFlow } from "./stock";
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
 export const SPAWN_HEADROOM = 0.98;
+/** Of all spawn time, the least the controller's upgraders and their haulers may count on. */
+const CONTROLLER_SHARE = 0.04;
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
 /** Builders on one site at once. */
@@ -1854,7 +1856,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   const planUpgrade = (): void => {
     if (!uBody || (spawnResidualEt <= 0.5 && directCtrlEt <= 0.5)) return;
-    const physLeft = maxPhysSpawn();
+    const physLeft = Math.max(maxPhysSpawn(), spawnCount * SPAWN_RATE * CONTROLLER_SHARE);
     const spareSpawn = rcl === 8 ? physLeft : Math.max(0, spawnCapPartsEt - spawnUsed);
     const maxUpgraders = (spare: number, single: { consumes: { spawnPartsEt: number } }): number =>
       Math.max(1, Math.min(upSpots, Math.floor(Math.max(0, spare) / Math.max(single.consumes.spawnPartsEt, 0.001))));
