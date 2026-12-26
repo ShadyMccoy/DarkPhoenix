@@ -68,7 +68,7 @@ export interface Inputs {
   spawn: Hire & { at: string; forId: string };
   mine: Crewed & { sourceNodeId: string; sourceRate: number };
   haul: Carry;
-  roadHaul: Carry & { tiles: number };
+  roadHaul: Carry & { tiles: number; swampTiles?: number };
   link: { supply: Flow<"energy">; toNodeId: string; range: number };
   upgrade: Fed & { controllerNodeId: string; eachCap: number };
   work: Crewed & {

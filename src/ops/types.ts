@@ -25,6 +25,7 @@ export interface NodeEdge {
   roaded?: boolean;
   /** Fraction [0..1] of corridor tiles covered by standing roads. */
   roadCoverage?: number;
+  swampTiles?: number;
 }
 
 export interface WorldNode {

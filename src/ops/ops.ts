@@ -13,6 +13,7 @@ import {
   BUILD_POWER,
   CREEP_LIFE,
   HARVEST_POWER,
+  ROAD_UPKEEP_ET_PER_TILE,
   ROAD_WEAR_ET_PER_PART,
   SOURCE_RATE,
   SPAWN_TICKS_PER_PART,
@@ -567,6 +568,8 @@ export function scoreHaul(body: BodyShape, dist: number, arrivalTtl: number, max
   };
 }
 
+const ROAD_SWAMP_RATIO = 5;
+
 /** Road-haul op: 2C:1M bodies over a paved corridor (TRANSPORT_NETWORK.md §4.1).
  * Own requirements: edge must be roaded, body must keep <= 2 non-MOVE parts per MOVE.
  * Own costs: amortized body + road wear (0.001 e/t/part) + plain decay upkeep (0.001 e/t/tile).
@@ -577,7 +580,9 @@ export function scoreRoadHaul(
   arrivalTtl: number,
   maxFlow: number,
   roaded: boolean,
-  tileCount: number
+  tileCount: number,
+  swampTiles = 0,
+  upkeepCount = 1
 ): OpScore {
   if (!roaded) return invalidScore("requires paved road corridor");
   if (arrivalTtl <= 0 || body.carry <= 0 || body.move <= 0 || body.work + body.carry > body.move * 2) {
@@ -585,8 +590,13 @@ export function scoreRoadHaul(
   }
   const gross = Math.min(haulRate(body.carry, Math.max(dist, 1)), maxFlow);
   const parts = partCount(body);
-  const wearEt = parts * ROAD_WEAR_ET_PER_PART;
-  const decayUpkeepEt = Math.max(0, tileCount) * (100 / 1000 / 100);
+  const tiles = Math.max(0, tileCount);
+  const swamps = Math.min(tiles, Math.max(0, swampTiles));
+  const weightedTiles = tiles + swamps * (ROAD_SWAMP_RATIO - 1);
+  const wearScale = tiles > 0 ? weightedTiles / tiles : 1;
+  const wearEt = parts * ROAD_WEAR_ET_PER_PART * wearScale;
+  const share = upkeepCount > 0 ? 1 / upkeepCount : 1;
+  const decayUpkeepEt = weightedTiles * ROAD_UPKEEP_ET_PER_TILE * share;
   const energyEt = bodyCost(body) / arrivalTtl + wearEt + decayUpkeepEt;
   const spawnPartsEt = parts / arrivalTtl;
   const cpuPerTick = INTENT_CPU + 0.05;
