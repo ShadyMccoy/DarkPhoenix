@@ -19,6 +19,20 @@ the room is in recovery. Tests: `test/world/ops-job-lock.test.ts`, `test/unit/op
 
 Four captured real rooms, 4,000 ticks, one start each: level or slightly better.
 
+RCL5-8 benchmark (`audit:rungs`), one full climb each, plus three jittered starts at RCL6 and RCL7.
+Points per tick once settled:
+
+| Level | Master | Source lock |
+|---|---:|---:|
+| RCL5, one run | 69.8 | 65.9 |
+| RCL6, mean of 4 | 67.1 (64.5 - 70.4) | 70.2 (69.2 - 71.1) |
+| RCL7, mean of 4 | 107.3 (99.8 - 112.2) | 113.9 (111.7 - 115.6) |
+| RCL8, one run, with banked surplus | 148.4 | 147.9 |
+| Full climb, RCL5 to RCL8 | 179,324 ticks | 165,589 ticks |
+
+Master's full climb drew its worst RCL7 run. With the means above for RCL6 and RCL7 the gain is
+about 4%, not 8%.
+
 Tried and dropped: locking the destination too, with a way out when the spawn needs money
 (a new spawn, or a generation coming due). It scored +11% from a cold start but lost 8% at
 RCL6: haulers could turn to the spawn and never back.
@@ -71,7 +85,7 @@ From saved worlds, 2,500 ticks, four starts each, points + construction + stored
 
 ## Not checked
 
-The full RCL5-8 benchmark, and the lock with two owned rooms beyond the existing tests.
+The lock with two owned rooms beyond the existing tests.
 
 ## Proposed design
 
