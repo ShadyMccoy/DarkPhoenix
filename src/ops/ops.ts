@@ -726,6 +726,14 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
       }
       return done();
     }
+    const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+    if ((fromNode.owed ?? 0) > 0) {
+      if (fromNode.bufferedEnergy < fromNode.owed! + free) {
+        moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+        return done();
+      }
+      if (nodeRange(creep, fromNode) <= 2) fromNode.bufferedEnergy -= free;
+    }
     const found = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5));
     if (!found) {
       if ((needsUrgentRefill || fromNode.kind === "spawn") && carried >= 50) {

@@ -248,7 +248,14 @@ export const OP_TYPES: OpTypes = {
     id: i => `build:${i.site.id}`,
     score: i =>
       crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
-    prepare: ({ graph }, { site }) => {
+    prepare: ({ graph }, { site, supply }) => {
+      const from = graph.nodes[supply.at];
+      if (from?.kind === "source") {
+        const crew = graph.rooms[graph.roomName].creeps.filter(
+          c => c.memory.job === `build:${site.id}` && !c.spawning && c.room.name === from.room
+        );
+        from.owed = crew.reduce((sum, c) => sum + c.store.getCapacity(RESOURCE_ENERGY), 0);
+      }
       const room = Game.rooms[site.room];
       if (!room) return;
       if (site.tiles) return layRoad(graph, site, site.tiles);

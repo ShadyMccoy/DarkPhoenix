@@ -47,6 +47,10 @@ const BUILD_SITE_WINDOW = 50;
 /** Ticks to pave a long route in, never slower than one tile alone. Raced at 50-1500:
  * from 300 up a road holds back the sites behind it. */
 const ROAD_WINDOW = 150;
+/** A route half paved changes where it is fed from only for this much more. */
+const SUPPLY_STICKS = 1.15;
+/** Income the spawn keeps beyond its bodies' bill, so a wave of replacements is still paid. */
+const SPAWN_SLACK_ET = 6;
 /** A road crew this close to the pace wanted is enough of a crew. */
 const CREW_COVERS = 0.9;
 /** Below this many ticks to downgrade the upgrade sink goes first again: any
@@ -523,6 +527,13 @@ function workLeft(graph: NodeGraph, site: Site, from: WorldNode): { energy: numb
   const largest = tiles.reduce((most, t) => Math.max(most, t.cost), 1);
   const paceEt = Math.max(largest / BUILD_SITE_WINDOW, energy / ROAD_WINDOW);
   return { energy, paceEt, dist: Math.max(1, energy > 0 ? Math.round(reach / energy) : cheb(at, from)) };
+}
+
+/** The node a haul's energy ends up at, through a relay's link if it lands on one. */
+function landsAt(graph: NodeGraph, ops: Op[], id: string): string {
+  if (!graph.relayNodes.some(relay => relay.id === id)) return id;
+  const wire = ops.find((op): op is OpOf<"link"> => op.kind === "link" && op.inputs.supply.at === id);
+  return wire ? wire.inputs.toNodeId : id;
 }
 
 /** Pure planner: NodeGraph in -> OpPlan out. */
@@ -1021,7 +1032,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const spawnReserveTarget =
       (graph.openSites.length > 0
         ? spawnBodyNeedEt + 14
-        : Math.max(totalBodyEnergyEt + 6, Math.max(0, activePriorSpawnBillEt - bankedEt) + 2)) + dueShortfallEt;
+        : Math.max(totalBodyEnergyEt + SPAWN_SLACK_ET, Math.max(0, activePriorSpawnBillEt - bankedEt) + 2)) + dueShortfallEt;
     const remUpCap = Math.max(0, rclUpgradeCap - usedUpDemandEt);
     const wasMining = Boolean(prior?.ops.some(o => o.kind === "mine" && o.inputs.sourceNodeId === src.id));
     const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
@@ -1376,26 +1387,66 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         countOpStaff(creeps, `${op.kind === "haul" ? "roadHaul" : "haul"}${routeOf(op.id)}`, op.replaceLead) > 0)
   );
 
+  /** One way to feed a site: the crew it takes, and what it builds beyond that crew's own cost. */
+  const feedFrom = (
+    site: Site,
+    from: WorldNode,
+    residualEt: number,
+    tap?: HaulOp,
+    availEt = tap ? tap.inputs.supply.rate : Infinity
+  ) => {
+    const { energy, paceEt, dist } = workLeft(graph, site, from);
+    const walk = from.kind === "source" ? from.edges[spawnNode.id]?.dist ?? 50 : dist;
+    const needEt = Math.min(residualEt, paceEt, availEt);
+    const body = builderBodyFor(budget, dist, needEt, walk);
+    if (!body) return null;
+    const spawn = scoreSpawn(body, walk);
+    const score = scoreBuild(body, dist, spawn.arrivalTtl ?? 0, needEt);
+    const count = Math.min(MAX_BUILDERS, Math.ceil(needEt / Math.max(score.outputEt, 0.1)));
+    const netEt = Math.min(needEt, count * score.outputEt) - count * (score.outputEt - score.value);
+    return { from, tap, dist, walk, energy, availEt, needEt, body, spawn, score, netEt };
+  };
+
+  /** The place a site is best built from: the core, or a source whose miner's energy still waits for a hauler. */
+  const buildSupply = (site: Site, residualEt: number): ReturnType<typeof feedFrom> => {
+    const tapOf = (id: string): HaulOp | undefined =>
+      ops.find((op): op is HaulOp => isHaulLike(op) && op.inputs.supply.at === id);
+    if (site.room !== roomName) {
+      // A remote site is built from the source beside it, not hauled out to from home.
+      const beside = graph.nodes[site.forNodeId];
+      if (beside && beside !== spawnNode) return feedFrom(site, beside, residualEt, tapOf(beside.id));
+    }
+    const distToSpawn = workLeft(graph, site, spawnNode).dist;
+    const distToCtrl = workLeft(graph, site, ctrlNode).dist;
+    const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);
+    const feeds = [feedFrom(site, useCtrlSupply ? ctrlNode : spawnNode, residualEt)];
+    for (const src of site.room === roomName ? graph.sourceNodes : []) {
+      const tap = src.room === roomName ? tapOf(src.id) : undefined;
+      if (!tap || countOpStaff(creeps, `mine:${src.id}`, 0) === 0) continue;
+      const spareEt = spawnDeliveredEt + bankedEt - totalBodyEnergyEt - SPAWN_SLACK_ET;
+      const rate = tap.inputs.supply.rate;
+      const availEt = landsAt(graph, ops, tap.inputs.toNodeId) === spawnNode.id ? Math.min(rate, spareEt) : rate;
+      if (availEt > 0) feeds.push(feedFrom(site, src, residualEt, tap, availEt));
+    }
+    const before = prior?.ops.find(op => op.kind === "build" && op.inputs.site.id === site.id);
+    const kept = before?.kind === "build" ? before.inputs.supply.at : undefined;
+    const begun = site.tiles ? undefined : feeds.find(f => f?.from.id === kept);
+    if (begun) return begun;
+    const worth = (f: NonNullable<ReturnType<typeof feedFrom>>): number =>
+      f.netEt * (f.from.id === kept ? SUPPLY_STICKS : 1);
+    return feeds.reduce((best, f) => (f && (!best || worth(f) > worth(best) + 1e-6) ? f : best), null);
+  };
+
   const planBuild = (): void => {
     const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
     if (rcl >= 2 && hasStaffedSource && residualEnergyEt > 0.5) {
       const site = nextSite({ graph, placement: computeRoomPlacement(graph), ops, budget }, prior);
 
       if (site) {
-        // A remote site is built from the source beside it, not hauled out to from home.
-        const beside = site.room === roomName ? undefined : graph.nodes[site.forNodeId];
-        const distToSpawn = workLeft(graph, site, spawnNode).dist;
-        const distToCtrl = workLeft(graph, site, ctrlNode).dist;
-        const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);
-        const buildFromNode = beside ?? (useCtrlSupply ? ctrlNode : spawnNode);
-        const siteDist = beside ? workLeft(graph, site, beside).dist : useCtrlSupply ? distToCtrl : distToSpawn;
-        const walk = beside ? beside.edges[spawnNode.id]?.dist ?? 50 : siteDist;
-        const { energy: remProg, paceEt } = workLeft(graph, site, buildFromNode);
-        const needEt = Math.min(residualEnergyEt, paceEt);
-        const bBody = builderBodyFor(budget, siteDist, needEt, walk);
-        const bSpawn = bBody ? scoreSpawn(bBody, walk) : null;
-        const bScore = bBody && bSpawn ? scoreBuild(bBody, siteDist, bSpawn.arrivalTtl ?? 0, needEt) : null;
-        if (bBody && bSpawn && bScore) {
+        const supply = buildSupply(site, residualEnergyEt);
+        if (supply) {
+          const { from: buildFromNode, tap, dist: siteDist, walk, energy: remProg, availEt } = supply;
+          const { needEt, body: bBody, spawn: bSpawn, score: bScore } = supply;
           const replaceLead = (bSpawn.deliveryTicks ?? 0) + 10;
           const alive = creeps.filter(c => c.memory.job === `build:${site.id}` && isAlive(c, replaceLead));
           const rateFor = (c: Creep, most: number): number =>
@@ -1403,7 +1454,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           // A route shrinks as it is paved; the crew hired for the whole of it sees it through.
           const hired = site.tiles ? alive.reduce((sum, c) => sum + rateFor(c, Infinity), 0) : 0;
           const covered = hired > 0 && hired >= needEt * CREW_COVERS;
-          const buildEnergyEt = covered ? Math.min(residualEnergyEt, hired) : needEt;
+          const buildEnergyEt = covered ? Math.min(residualEnergyEt, availEt, hired) : needEt;
           // A standing site is finished fast: builders enough to burn the whole
           // surplus, but never more than the work left gives each a full load.
           const capexSpawnLimit = Math.max(maxPhysSpawn(), spawnCount * SPAWN_RATE * 0.5);
@@ -1435,8 +1486,18 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             );
             spawnUsed += bTarget * bScore.consumes.spawnPartsEt;
             const draw = Math.min(crewEt, buildEnergyEt);
-            if (buildFromNode === spawnNode) spawnResidualEt = Math.max(0, spawnResidualEt - draw);
-            else if (buildFromNode === ctrlNode) directCtrlEt = Math.max(0, directCtrlEt - draw);
+            if (tap) {
+              const { priority, replaceLead: lead, heartbeat, inputs, kind } = tap;
+              const rest = { ...inputs, supply: flow("energy", buildFromNode.id, inputs.supply.rate - buildEnergyEt) };
+              ops[ops.indexOf(tap)] = makeOp(kind, roomName, rest as Inputs[typeof kind], {
+                priority,
+                replaceLead: lead,
+                heartbeat
+              }) as HaulOp;
+            }
+            const pays = tap ? landsAt(graph, ops, tap.inputs.toNodeId) : buildFromNode.id;
+            if (pays === ctrlNode.id) directCtrlEt = Math.max(0, directCtrlEt - draw);
+            else spawnResidualEt = Math.max(0, spawnResidualEt - draw);
             chains.push(
               `site: ${site.structureType}@(${site.x},${site.y}) cost ${site.cost} gain ${site.gainEt.toFixed(2)} e/t (${
                 site.why

@@ -70,6 +70,8 @@ export interface WorldNode {
   filler?: boolean;
   /** Spawn node only: the load a hauler loading for the spawn leaves with while the spawn waits on energy. */
   short?: number;
+  /** Source node only: a load for the builders fed here, which haulers leave behind. */
+  owed?: number;
   /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
   post?: { x: number; y: number };
   /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking. */
