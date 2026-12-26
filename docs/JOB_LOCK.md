@@ -6,32 +6,35 @@ The spike it came from is `docs/attempts/job-lock.patch`; the design below is no
 ## What is in the code
 
 **A crew keeps its source until it dies; the plan decides where the energy goes.** The lock
-opens when the source is gone, when a hauler's source has no miner and no energy, or when
-the room is in recovery. Tests: `test/world/ops-job-lock.test.ts`, `test/unit/ops-haul-supply.test.ts`.
+opens when the source is gone, when a hauler's source has no miner and no energy, when the
+room is in recovery, or when a build has nobody at all: then one dropped miner that can
+carry becomes the first builder. Tests: `test/world/ops-job-lock.test.ts`,
+`test/unit/ops-haul-supply.test.ts`.
+
+Against master `622e204`, same starts for both:
 
 | Check | Master | Source lock |
 |---|---:|---:|
-| 20,000 ticks from a cold start, mean of 3 | 993,649 | 1,070,508 (+7.7%) |
-| RCL5, points per tick, mean of 5 | 66.7 | 65.1 (noise: 60.7 - 68.9) |
-| RCL6, points per tick, mean of 5 | 52.8 | 54.7 |
-| RCL8, 12 sources, 3 spawns: mined per tick, ticks 1,100 - 2,400 | 88.9 | 83.5 |
-| the same, ticks 1,100 - 4,100 | 105.5 | 103.7 (9% less spawn time) |
+| 20,000 ticks from a cold start, mean of 5 | 1,141,667 | 1,171,792 (+2.6%) |
+| RCL6 settled, points per tick, mean of 4 | 69.8 | 71.9 |
+| RCL7 settled, points per tick, mean of 4 | 108.3 (95.2 - 121.2) | 115.8 (103.3 - 121.3) |
+| RCL8 with banked surplus, one run | 153.5 | 162.1 |
+| Full climb RCL5 to RCL8, one run | 160,409 ticks | 159,032 ticks |
+| RCL7 fixture: second spawn built, mean of 5 | tick 1,158 | tick 1,254 |
+| the same, points per tick over 3,500 ticks | 57.3 | 62.7 |
 
-Four captured real rooms, 4,000 ticks, one start each: level or slightly better.
+Against the older master `991b040` the cold start gained 7.7%: the lock and the newer
+planner fixes overlap.
 
-RCL5-8 benchmark (`audit:rungs`), one full climb each, plus three jittered starts at RCL6 and RCL7.
-Points per tick once settled:
+Without the first-builder exception the second spawn came at tick 1,438: master turns a
+laid-off miner into the builder, and the lock kept that miner at its source.
 
-| Level | Master | Source lock |
-|---|---:|---:|
-| RCL5, one run | 69.8 | 65.9 |
-| RCL6, mean of 4 | 67.1 (64.5 - 70.4) | 70.2 (69.2 - 71.1) |
-| RCL7, mean of 4 | 107.3 (99.8 - 112.2) | 113.9 (111.7 - 115.6) |
-| RCL8, one run, with banked surplus | 148.4 | 147.9 |
-| Full climb, RCL5 to RCL8 | 179,324 ticks | 165,589 ticks |
-
-Master's full climb drew its worst RCL7 run. With the means above for RCL6 and RCL7 the gain is
-about 4%, not 8%.
+Two world floors fail on this branch and pass on master, each on its single start:
+- `ops-rcl78-routing`: extension 43 lands at tick 2,001 and the test stops at 2,000. Four
+  other starts pass, and all 50 extensions take 3,558 ticks against 3,517 (mean of 5).
+- `ops-spawn-headroom` RCL6: 70.5 upgrader WORK against a floor of 78. Over 5 starts the
+  mean is 77.1 with the lock, 69.8 on master. Master passes this start at 78.0 and
+  fails the other four.
 
 Tried and dropped: locking the destination too, with a way out when the spawn needs money
 (a new spawn, or a generation coming due). It scored +11% from a cold start but lost 8% at

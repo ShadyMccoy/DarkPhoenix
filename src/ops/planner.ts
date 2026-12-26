@@ -453,12 +453,14 @@ function stands(graph: NodeGraph, op: Op): boolean {
   return places.every(id => id !== undefined && graph.nodes[id] !== undefined);
 }
 
-/** A crew whose source left the plan works it until it dies, unless its place is gone or the room is in recovery.
+/** A crew whose source left the plan works it until it dies, unless its place is gone, the room is
+ * in recovery, or a build has nobody at all: then one miner that can carry is let go to be the first builder.
  * Where a haul delivers stays the plan's to choose: the spawn's bills change faster than a creep's life. */
 export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPlan {
   if (!prior || plan.ops.length === 0 || plan.ops.some(o => o.heartbeat)) return plan;
   const ids = new Set(plan.ops.map(o => o.id));
-  const crewed = new Set(graph.rooms[graph.roomName].creeps.map(c => c.memory.job));
+  const { creeps } = graph.rooms[graph.roomName];
+  const crewed = new Set(creeps.map(c => c.memory.job));
   const bridge = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
   const rerouted = (op: HaulOp): boolean =>
     routeOf(op.id) === bridge || plan.ops.some(o => isHaulLike(o) && o.inputs.supply.at === op.inputs.supply.at);
@@ -470,6 +472,11 @@ export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPla
       stands(graph, op) &&
       !(isHaulLike(op) && rerouted(op))
   );
+  const unbuilt = plan.ops.some(op => op.kind === "build" && !crewed.has(op.id));
+  const builds = (op: Op): boolean =>
+    op.kind === "mine" && creeps.some(c => c.memory.job === op.id && c.getActiveBodyparts(CARRY) > 0);
+  const builder = unbuilt ? kept.findIndex(builds) : -1;
+  if (builder >= 0) kept.splice(builder, 1);
   const mined = new Set(kept.map(op => (op.kind === "mine" ? op.inputs.sourceNodeId : "")));
   const wires = prior.ops.filter(op => op.kind === "link" && !ids.has(op.id) && mined.has(op.inputs.supply.at));
   return { ...plan, ops: [...plan.ops, ...[...kept, ...wires].map(op => ({ ...op, retiring: true }))] };

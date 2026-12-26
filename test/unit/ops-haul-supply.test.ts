@@ -109,6 +109,25 @@ describe("ops haul supply", () => {
     });
   });
 
+  describe("a mine the plan dropped", () => {
+    const BUILDER: Body = { work: 5, carry: 1, move: 1 };
+    const dropped = op("mine:mined", 490, { sourceNodeId: "mined" });
+    const kept = (creeps: any[]): string[] =>
+      keepCrews(room(creeps), { ops: [op("build:site", 220)] } as any, { ops: [dropped] } as any)
+        .ops.filter(o => o.retiring)
+        .map(o => o.id);
+
+    it("lets its miner go to be the first builder", () => {
+      const miner = creep(dropped.id, BUILDER);
+      assert.deepEqual(kept([miner]), []);
+    });
+
+    it("keeps its miner when someone already builds, or when the miner cannot carry", () => {
+      assert.deepEqual(kept([creep(dropped.id, BUILDER), creep("build:site", BUILDER)]), [dropped.id]);
+      assert.deepEqual(kept([creep(dropped.id, MINER)]), [dropped.id]);
+    });
+  });
+
   it("a hauler at a source nobody mines and with nothing lying there does not feed the spawn", () => {
     const graph = room([creep("mine:mined", MINER), creep("haul:near->spawn", HAULER)]);
     assert.isFalse(feedsSpawn(graph, []), "the heartbeat stays silent while nothing can reach the spawn");
