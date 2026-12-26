@@ -353,6 +353,9 @@ real rooms far more than the plan did.
 | W3 | Keep a plan stable between replans | B07 is what a flip costs: one replan moved one hauler and stopped the room |
 | W4 | CPU cost in game | 5 to 20 ms a room in a dev container, up to 58 ms on the real rooms; never measured in game |
 | W5 | Race it against the champion | Only paper scores so far: about +10%. The script behind that figure was a throwaway and is not in the repo |
+| W6 | Shadow mode: the live bot feeds the search real numbers and logs `cpuPrice` and what it would pick, without acting on it | Parked by the owner 2026-12-26. `src/ops/cpu.ts` turns the ledger's measured CPU into `World.cpuRatios` and the CPU left for ops; nothing calls it yet. Answers W4 too. Going live needs a push the owner asks for |
+| W7 | Mining rounds in real rooms: one miner for up to three sources | `offers.ts` offers them (`test/unit/ops-rounds.test.ts`). Missing: source-to-source edges in `nodes.ts`, and a runner that walks the round |
+| W8 | Keeper rooms as offers | `worldOf` leaves their sources out, and no offer pays for the killer. Test world: `test/sim/keeperWorld.ts` |
 
 ### Tests and tools
 
