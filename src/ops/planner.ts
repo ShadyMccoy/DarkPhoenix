@@ -82,8 +82,6 @@ const FILLER_TRIP = 6;
 /** Longest wait for a hauler while the room has no extensions. */
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
-/** From here one miner saturates a source and the bank must be stocked for the filler, so a hauler carries. */
-const HAND_FEED_BELOW = 550;
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -426,7 +424,7 @@ export function feedsSpawn(graph: NodeGraph, ops: Op[]): boolean {
   return working || filling || hasLiveHaul(graph, ops);
 }
 
-function hasLiveHaul(graph: NodeGraph, ops: Op[], onlySupplied = true): boolean {
+function hasLiveHaul(graph: NodeGraph, ops: Op[], onlySupplied = true, includeHand = true): boolean {
   const { creeps } = graph.rooms[graph.roomName];
   const linkFed = ops.some(
     o =>
@@ -434,9 +432,12 @@ function hasLiveHaul(graph: NodeGraph, ops: Op[], onlySupplied = true): boolean 
       o.inputs.toNodeId === graph.spawnNode?.id &&
       creeps.some(c => !c.spawning && c.memory.job === `mine:${o.inputs.supply.at}` && c.getActiveBodyparts(CARRY) > 0)
   );
-  const handFed = graph.rooms[graph.roomName].creeps.some(
-    c => (c.memory.job ?? "").startsWith("mine:") && c.getActiveBodyparts(CARRY) > 0 && c.getActiveBodyparts(MOVE) === 0
-  );
+  const handFed =
+    includeHand &&
+    graph.rooms[graph.roomName].creeps.some(
+      c =>
+        (c.memory.job ?? "").startsWith("mine:") && c.getActiveBodyparts(CARRY) > 0 && c.getActiveBodyparts(MOVE) === 0
+    );
   return (
     linkFed ||
     handFed ||
@@ -654,10 +655,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const mined = creeps.some(
     c => !c.spawning && (c.memory.job ?? "").startsWith("mine:") && c.getActiveBodyparts(WORK) > 0
   );
+  const hasLiveFill = creeps.some(c => (c.memory.job ?? "").startsWith("fill:") && c.getActiveBodyparts(CARRY) > 0);
+  const canFillExtensions = hasLiveFill || hasLiveHaul(graph, prior?.ops ?? [], true, false);
   // No extensions yet: the spawn refills itself to all it can hold, so waiting always pays for the next body.
   const opening = energyCapacityAvailable <= SPAWN_ENERGY_CAPACITY;
   const budget =
-    opening || (mined && hasLiveHaul(graph, prior?.ops ?? []))
+    opening || (mined && canFillExtensions)
       ? energyCapacityAvailable
       : hasLiveInflow
       ? Math.min(energyCapacityAvailable, Math.max(energyAvailable, SPAWN_ENERGY_CAPACITY))
@@ -914,15 +917,23 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
    * Miners without MOVE are born onto those tiles; once they are taken the next one walks and hands to a mate. */
   const handFeeding = (src: typeof spawnNode, destNode: typeof spawnNode) => {
     const posts = src.posts ?? [];
-    if (destNode.id !== spawnNode.id || posts.length === 0 || src.link || budget >= HAND_FEED_BELOW) return null;
+    if (
+      destNode.id !== spawnNode.id ||
+      posts.length === 0 ||
+      src.link ||
+      spawnNode.stores?.some(s => s.structureType === STRUCTURE_STORAGE)
+    ) {
+      return null;
+    }
+    const postBody = postMinerBody(budget);
     const settled = graph.rooms[graph.roomName].creeps.filter(
       c =>
         c.memory.job === `mine:${src.id}` &&
-        c.getActiveBodyparts(MOVE) === 0 &&
+        (c.getActiveBodyparts(MOVE) === 0 || posts.some(p => c.pos.x === p.x && c.pos.y === p.y)) &&
         (c.spawning || (c.ticksToLive ?? 0) > c.body.length * SPAWN_TICKS_PER_PART + 2)
     ).length;
-    const still = settled < posts.length;
-    const mineBody = still ? postMinerBody(budget) : carryingMinerBody(budget);
+    const still = Boolean(postBody && postBody.work * HARVEST_POWER >= SOURCE_RATE) || settled < posts.length;
+    const mineBody = still ? postBody : carryingMinerBody(budget);
     if (!mineBody) return null;
     const mSpawn = scoreSpawn(mineBody, still ? 0 : walkTo(graph, src.id));
     const mScore = scoreMine(mineBody, mSpawn.arrivalTtl ?? 0, SOURCE_RATE);
@@ -1328,7 +1339,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           ...(handFed ? { handTo: spawnNode.id } : {}),
           ...(handFed && chain.mineBody.move === 0 ? { posts: src.posts } : {})
         },
-        { priority: 500 - sIdx * 10, replaceLead: (chain.mSpawn.deliveryTicks ?? 0) + (budget >= 550 ? 35 : 10) }
+        {
+          priority: 500 - sIdx * 10,
+          replaceLead:
+            (chain.mSpawn.deliveryTicks ?? 0) +
+            (budget >= 550 ? (handFed && chain.mineBody.move === 0 && (src.posts?.length ?? 0) <= 1 ? 2 : 35) : 10)
+        }
       );
       ops.push(miners, mine);
       const minedFlow = flowOf(mine.score, "energy");
