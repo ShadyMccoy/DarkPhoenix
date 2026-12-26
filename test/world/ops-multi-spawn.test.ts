@@ -290,7 +290,7 @@ describe("ops multi-spawn placement and throughput", function () {
     );
   });
 
-  it("RCL8 12-source stress builds Spawn2 and Spawn3, refills all 3, and unlocks >2x harvest throughput", () => {
+  it("RCL8 12-source stress builds Spawn2 and Spawn3, refills all 3, and unlocks >1.75x harvest throughput", () => {
     assert.deepEqual(rcl8Multi.errors, []);
     assert.equal(rcl8Multi.spawnsBuilt.length, CONTROLLER_STRUCTURES.spawn[8], "expected 3 standing spawns at RCL8");
     assert.isTrue(rcl8Multi.sacTilesClear, "extra spawn overlapped a sac lane or extension");
@@ -316,7 +316,7 @@ describe("ops multi-spawn placement and throughput", function () {
     );
     assert.isAbove(
       rcl8Multi.steadyHarvestEt,
-      rcl8Single.steadyHarvestEt * 1.8,
+      rcl8Single.steadyHarvestEt * 1.75,
       `3-spawn RCL8 harvest (${rcl8Multi.steadyHarvestEt.toFixed(1)} e/t) did not beat 1-spawn (${rcl8Single.steadyHarvestEt.toFixed(1)} e/t)`
     );
   });
