@@ -56,10 +56,9 @@ import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
-import { bestSite, findClosestExitTile, propose, siteId } from "./sites";
+import { bestSite, propose, siteId } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
-import { TerrainOf, walkTiles } from "./paths";
 import { bankFlow } from "./stock";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
@@ -262,55 +261,6 @@ function makeHaul(
   return kind === "haul"
     ? makeCrewedOp("haul", room, inputs, order)
     : makeCrewedOp("roadHaul", room, { ...inputs, tiles, ...(swampTiles ? { swampTiles } : {}) }, order);
-}
-
-let relayEntryCacheMap: unknown;
-const relayEntryCache = new Map<string, { x: number; y: number }>();
-
-const safeTerrainOf: TerrainOf = name => {
-  try {
-    const t = Game.map?.getRoomTerrain?.(name);
-    return t && ((x, y) => t.get(x, y));
-  } catch {
-    return undefined;
-  }
-};
-
-function multiHopEntryTile(
-  home: Room,
-  homeRoomName: string,
-  from: WorldNode,
-  dest: WorldNode
-): { x: number; y: number } | null {
-  if (Game.map !== relayEntryCacheMap) {
-    relayEntryCacheMap = Game.map;
-    relayEntryCache.clear();
-  }
-  const key = `${from.room}:${from.x},${from.y}->${homeRoomName}:${dest.x},${dest.y}`;
-  const cached = relayEntryCache.get(key);
-  if (cached) return cached;
-  if (typeof Game.map?.getRoomTerrain === "function") {
-    const walked = walkTiles(
-      safeTerrainOf,
-      { room: from.room, x: from.x, y: from.y },
-      { room: homeRoomName, x: dest.x, y: dest.y },
-      1
-    );
-    const first = walked?.find(t => t.room === homeRoomName);
-    if (first) {
-      const entry = { x: first.x, y: first.y };
-      relayEntryCache.set(key, entry);
-      return entry;
-    }
-  }
-  if (typeof Game.map?.findRoute === "function") {
-    const route = Game.map.findRoute(homeRoomName, from.room);
-    if (Array.isArray(route) && route.length > 0) {
-      const exit = findClosestExitTile(home, route[0].exit, dest.x, dest.y);
-      if (exit) return { x: exit.x, y: exit.y };
-    }
-  }
-  return null;
 }
 
 function rehireHaul(
@@ -781,6 +731,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     walk: number;
     tiles: number;
     swampTiles: number;
+    relay?: WorldNode;
+    relayFlowEt?: number;
   }
 
   interface SourceChain {
@@ -995,6 +947,152 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     };
   };
 
+  const ctrlSteps = walkTo(graph, ctrlNode.id);
+  const estUpBody = upgraderBody(budget);
+  const ctrlLinkSpots = (): number => {
+    if (!ctrlNode.link) return 0;
+    let terrain: RoomTerrain | undefined;
+    try {
+      terrain = typeof Game !== "undefined" ? Game.map?.getRoomTerrain(ctrlNode.room) : undefined;
+    } catch {
+      return 8;
+    }
+    if (!terrain) return 8;
+    let spots = 0;
+    const lp = ctrlNode.link.pos;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const x = lp.x + dx;
+        const y = lp.y + dy;
+        if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+        if (cheb({ x, y }, ctrlNode) > UPGRADE_RANGE) continue;
+        if (terrain.get(x, y) === 1) continue;
+        if (graph.obstaclePositions.has(x * 50 + y)) continue;
+        spots++;
+      }
+    }
+    return Math.max(1, spots);
+  };
+  const upWorkEt = (estUpBody?.work ?? 0) * UPGRADE_POWER;
+  const ctrlLinkSpotsN = ctrlLinkSpots();
+  const ctrlLinkMaxDrainEt = ctrlNode.link
+    ? Math.min(rclUpgradeCap / 0.97, Math.max(SOURCE_RATE, ctrlLinkSpotsN * upWorkEt))
+    : 0;
+  const ctrlLinkSharedCapEt = ctrlNode.link
+    ? Math.min(ctrlLinkMaxDrainEt, Math.max(SOURCE_RATE, Math.min(ctrlLinkSpotsN, 4) * upWorkEt))
+    : 0;
+  const ctrlLinkInflowEt = (): number =>
+    ops.reduce((s, o) => (o.kind === "link" && o.inputs.toNodeId === ctrlNode.id ? s + o.inputs.supply.rate : s), 0);
+  const relayFlow = new Map<string, { relay: WorldNode; dest: WorldNode; flowEt: number }>();
+  const ctrlLinkRelayCapEt = spawnCanFeedCtrlLink
+    ? Math.max(0, ctrlLinkSharedCapEt - SOURCE_RATE)
+    : ctrlLinkSharedCapEt;
+  let ctrlLinkRelayUsedEt = 0;
+
+  const scoreRelayLeg = (
+    src: WorldNode,
+    destNode: WorldNode,
+    flowEt: number,
+    maxSpawnLeft: number,
+    fromSpawnSteps: number,
+    directLeg: ScoredLeg | null
+  ): ScoredLeg | null => {
+    if (graph.relayNodes.length === 0 || budget < 600) return null;
+    if (src.room === roomName || destNode.room !== roomName) return null;
+    if (
+      !destNode.link ||
+      (destNode.id !== ctrlNode.id && (destNode.id !== spawnNode.id || (ctrlNode.link && rcl < 8)))
+    ) {
+      return null;
+    }
+    const directDist = directLeg ? directLeg.dist : Math.max(1, edgeDist(graph, src.id, destNode.id)) + 1;
+    if (!Number.isFinite(directDist)) return null;
+    const ctrlLinkUsedEt = ctrlLinkInflowEt() + ctrlLinkRelayUsedEt;
+    let best: ScoredLeg | null = null;
+    for (const rn of graph.relayNodes) {
+      if (!rn.link) continue;
+      const prev = relayFlow.get(rn.id);
+      if (prev && prev.dest.id !== destNode.id) continue;
+      const edge = src.edges[rn.id];
+      if (!edge || !Number.isFinite(edge.dist)) continue;
+      const dist = Math.max(1, edge.dist) + 1;
+      if (directDist - dist < 6) continue;
+      const linkRange = linkRangeOf(rn.link, destNode.link);
+      const maxRelayEt = Math.min(
+        0.8 * (LINK_CAPACITY / linkRange),
+        destNode.id === ctrlNode.id ? rclUpgradeCap : Infinity
+      );
+      const sizeDist = Math.min(directDist, dist + 3);
+      const tryKind = (kind: "haul" | "roadHaul", tiles: number, swampTiles = 0): void => {
+        const hBody = haulerBodyFor(flowEt, sizeDist, budget, kind === "roadHaul", false);
+        if (!hBody) return;
+        const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
+        const hScore =
+          kind === "haul"
+            ? scoreHaul(hBody, dist, hSpawn.arrivalTtl ?? 0, flowEt)
+            : scoreRoadHaul(hBody, dist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles);
+        if (hScore.outputEt <= 0) return;
+        const each = haulRate(hBody.carry, dist);
+        const count = Math.max(1, Math.ceil(flowEt / Math.max(each, 0.01)));
+        const scored =
+          kind === "roadHaul" && count > 1
+            ? scoreRoadHaul(hBody, dist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles, count)
+            : hScore;
+        if (!scored.ok) return;
+        const legFlowEt = Math.min(flowEt, count * scored.outputEt);
+        if (
+          legFlowEt <= 0 ||
+          (prev?.flowEt ?? 0) + legFlowEt > maxRelayEt + 1e-9 ||
+          (destNode.id === ctrlNode.id && ctrlLinkUsedEt + legFlowEt > ctrlLinkRelayCapEt + 1e-9)
+        ) {
+          return;
+        }
+        const lScore = scoreLink(legFlowEt, linkRange);
+        if (!lScore.ok || lScore.outputEt <= 0) return;
+        const bodyCostEt = count * scored.consumes.energyEt;
+        const spawnPartsEt = count * scored.consumes.spawnPartsEt;
+        if (spawnPartsEt > maxSpawnLeft) return;
+        if (directLeg && spawnPartsEt >= directLeg.spawnPartsEt - 1e-6) return;
+        const netEt = lScore.outputEt - bodyCostEt;
+        if (netEt <= 0) return;
+        const cand: ScoredLeg = {
+          kind,
+          flow: flowEt,
+          dist,
+          walk: fromSpawnSteps,
+          tiles,
+          swampTiles,
+          fromId: src.id,
+          toId: rn.id,
+          outputEt: lScore.outputEt,
+          eachOutputEt: scored.outputEt,
+          bodyCostEt,
+          spawnPartsEt,
+          cpuPerTick: count * scored.consumes.cpuPerTick + lScore.consumes.cpuPerTick,
+          netEt,
+          count,
+          body: hBody,
+          arrivalTtl: hSpawn.arrivalTtl,
+          deliveryTicks: hSpawn.deliveryTicks,
+          linkRange,
+          relay: rn,
+          relayFlowEt: legFlowEt
+        };
+        if (
+          !best ||
+          cand.spawnPartsEt < best.spawnPartsEt - 0.0005 ||
+          (Math.abs(cand.spawnPartsEt - best.spawnPartsEt) <= 0.0005 && cand.netEt > best.netEt + 0.01)
+        ) {
+          best = cand;
+        }
+      };
+      tryKind("haul", 0);
+      if (edge.roaded) tryKind("roadHaul", edge.steps, edge.swampTiles ?? 0);
+    }
+    return best;
+  };
+
   // Helper to evaluate a complete source chain targeting `destNode` (spawn or ctrl).
   const evalSourceChain = (
     src: WorldNode,
@@ -1033,7 +1131,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const mSpawnTotal = minersWanted * mScore.consumes.spawnPartsEt;
       if (mSpawnTotal >= maxSpawnLeft) continue;
 
-      const leg = scoreEnergyLeg(src, destNode, minedRate, maxSpawnLeft - mSpawnTotal, withLinkMiner, walkSteps);
+      const directLeg = scoreEnergyLeg(src, destNode, minedRate, maxSpawnLeft - mSpawnTotal, withLinkMiner, walkSteps);
+      const relayLeg = !withLinkMiner
+        ? scoreRelayLeg(src, destNode, minedRate, maxSpawnLeft - mSpawnTotal, walkSteps, directLeg)
+        : null;
+      const leg = relayLeg ?? directLeg;
       if (!leg) continue;
       // Only keep the 5W1C miner mode when the leg actually chose the link.
       if (withLinkMiner && leg.kind !== "link") continue;
@@ -1081,44 +1183,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
     return best;
   };
-
-  const ctrlSteps = walkTo(graph, ctrlNode.id);
-  const estUpBody = upgraderBody(budget);
-  const ctrlLinkSpots = (): number => {
-    if (!ctrlNode.link) return 0;
-    let terrain: RoomTerrain | undefined;
-    try {
-      terrain = typeof Game !== "undefined" ? Game.map?.getRoomTerrain(ctrlNode.room) : undefined;
-    } catch {
-      return 8;
-    }
-    if (!terrain) return 8;
-    let spots = 0;
-    const lp = ctrlNode.link.pos;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        if (dx === 0 && dy === 0) continue;
-        const x = lp.x + dx;
-        const y = lp.y + dy;
-        if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
-        if (cheb({ x, y }, ctrlNode) > UPGRADE_RANGE) continue;
-        if (terrain.get(x, y) === 1) continue;
-        if (graph.obstaclePositions.has(x * 50 + y)) continue;
-        spots++;
-      }
-    }
-    return Math.max(1, spots);
-  };
-  const upWorkEt = (estUpBody?.work ?? 0) * UPGRADE_POWER;
-  const ctrlLinkSpotsN = ctrlLinkSpots();
-  const ctrlLinkMaxDrainEt = ctrlNode.link
-    ? Math.min(rclUpgradeCap / 0.97, Math.max(SOURCE_RATE, ctrlLinkSpotsN * upWorkEt))
-    : 0;
-  const ctrlLinkSharedCapEt = ctrlNode.link
-    ? Math.min(ctrlLinkMaxDrainEt, Math.max(SOURCE_RATE, Math.min(ctrlLinkSpotsN, 4) * upWorkEt))
-    : 0;
-  const ctrlLinkInflowEt = (): number =>
-    ops.reduce((s, o) => (o.kind === "link" && o.inputs.toNodeId === ctrlNode.id ? s + o.inputs.supply.rate : s), 0);
   const estUpSpawn = estUpBody ? scoreSpawn(estUpBody, ctrlSteps) : null;
   const estUpScore = estUpBody && estUpSpawn ? scoreUpgrade(estUpBody, 0, estUpSpawn.arrivalTtl ?? 0, 100) : null;
   const upSpawnPerEt =
@@ -1397,7 +1461,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           legKind,
           {
             supply: minedFlow,
-            toNodeId: dest.id,
+            toNodeId: chain.leg.toId,
             body: chain.leg.body,
             count: chain.leg.count,
             walk: chain.leg.walk,
@@ -1412,15 +1476,31 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           legKind === "roadHaul"
             ? `${chain.leg.count}xRH(${chain.leg.body.carry}C:${chain.leg.body.move}M`
             : `${chain.leg.count}xH(${chain.leg.body.carry}C`;
+        const destTag = chain.leg.relay ? `relay(${chain.leg.relay.x},${chain.leg.relay.y})->${dest.kind}` : dest.kind;
         chains.push(
           `${srcTag}: ${chain.minersWanted}xM(${chain.mineBody.work}W) -> ${legTag} @ d=${edgeDist(
             graph,
             src.id,
-            dest.id
-          ).toFixed(0)})->${dest.kind} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(
+            chain.leg.toId
+          ).toFixed(0)})->${destTag} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(
             chain.leg.outputEt - chain.totalBodyCost
           ).toFixed(1)}`
         );
+        if (chain.leg.relay && chain.leg.relayFlowEt) {
+          const prev = relayFlow.get(chain.leg.relay.id);
+          if (prev) prev.flowEt += chain.leg.relayFlowEt;
+          else relayFlow.set(chain.leg.relay.id, { relay: chain.leg.relay, dest, flowEt: chain.leg.relayFlowEt });
+          if (dest.id === ctrlNode.id) ctrlLinkRelayUsedEt += chain.leg.relayFlowEt;
+          const saved = Math.max(
+            0,
+            Math.round(edgeDist(graph, src.id, dest.id) - edgeDist(graph, src.id, chain.leg.relay.id))
+          );
+          chains.push(
+            `relay(${src.room}): ${src.id.slice(-4)} -> relay(${chain.leg.relay.x},${chain.leg.relay.y}) -> ${
+              dest.kind
+            } (saved ${saved}t/leg)`
+          );
+        }
       }
 
       spawnUsed += chain.totalSpawn;
@@ -1457,110 +1537,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // --- Mid-path link relays ("link abuse"): redirect converging cross-room haulers
   //     into a standing free-standing relay link near the home border exit, then
   //     teleport straight to ctrlNode.link (or spawnNode.link) in one hop! ---
-  if (graph.relayNodes.length > 0 && budget >= 600) {
-    const homeRoom = Game.rooms[roomName];
-    const relayFlow = new Map<string, { relay: WorldNode; dest: WorldNode; flowEt: number }>();
-    const ctrlLinkRelayCapEt = spawnCanFeedCtrlLink ? ctrlLinkSharedCapEt * 0.5 : ctrlLinkSharedCapEt;
-    let ctrlLinkUsedEt = ctrlLinkInflowEt();
-    if (homeRoom) {
-      for (const [at, op] of ops.entries()) {
-        if (!isHaulLike(op)) continue;
-        const fromN = graph.nodes[op.inputs.supply.at];
-        const destN = graph.nodes[op.inputs.toNodeId];
-        if (!fromN || !destN || fromN.room === roomName || destN.room !== roomName) continue;
-        if (!destN.link || (destN.id !== ctrlNode.id && destN.id !== spawnNode.id)) continue;
-        const exitDir = homeRoom.findExitTo(fromN.room);
-        const exitTile =
-          exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS
-            ? multiHopEntryTile(homeRoom, roomName, fromN, destN)
-            : findClosestExitTile(homeRoom, exitDir, destN.x, destN.y);
-        if (!exitTile) continue;
-        const directCheb = cheb(exitTile, destN);
-        const { crew, ...route } = op.inputs;
-        let bestPick: {
-          relay: WorldNode;
-          rehired: OpOf<"spawn">;
-          moved: Op;
-          legFlowEt: number;
-          dExit: number;
-        } | null = null;
-        let bestRelayD = directCheb - 6; // require >= 6 home tiles saved (12 round-trip!)
-        for (const rn of graph.relayNodes) {
-          if (!rn.link) continue;
-          const prev = relayFlow.get(rn.id);
-          if (prev && prev.dest.id !== destN.id) continue;
-          const dExit = cheb(exitTile, rn);
-          if (dExit > bestRelayD) continue;
-          const rawDist = edgeDist(graph, fromN.id, rn.id);
-          if (!Number.isFinite(rawDist)) continue;
-          const dist = Math.max(1, rawDist) + 1;
-          if (dist >= route.dist) continue;
-          const linkRange = linkRangeOf(rn.link, destN.link);
-          const maxRelayEt = Math.min(
-            0.8 * (LINK_CAPACITY / linkRange),
-            destN.id === ctrlNode.id ? rclUpgradeCap : Infinity
-          );
-          const sizeDist = Math.min(route.dist, dist + 3);
-          const body = haulerBodyFor(route.supply.rate, sizeDist, budget, op.kind === "roadHaul", false) ?? crew.body;
-          const each = haulRate(body.carry, dist);
-          const count = Math.max(1, Math.min(crew.rate, Math.ceil(route.supply.rate / Math.max(each, 0.01))));
-          const replaceLead = Math.max(op.replaceLead, (scoreSpawn(body, crew.walk).deliveryTicks ?? 0) + 10);
-          const [rehired, moved] = rehireHaul(op, roomName, {
-            toNodeId: rn.id,
-            dist,
-            count,
-            tiles: op.kind === "roadHaul" ? edgeSteps(graph, fromN.id, rn.id) : 0,
-            swampTiles: op.kind === "roadHaul" ? graph.nodes[fromN.id]?.edges[rn.id]?.swampTiles : undefined,
-            body,
-            replaceLead
-          });
-          const legFlowEt = rateOf(moved.score, "energy");
-          if (
-            legFlowEt <= 0 ||
-            (prev?.flowEt ?? 0) + legFlowEt > maxRelayEt + 1e-9 ||
-            (destN.id === ctrlNode.id && ctrlLinkUsedEt + legFlowEt > ctrlLinkRelayCapEt + 1e-9)
-          ) {
-            continue;
-          }
-          bestPick = { relay: rn, rehired, moved, legFlowEt, dExit };
-          bestRelayD = dExit;
-        }
-        if (bestPick) {
-          // Shorter trip: the fleet and its promise are rescored, never relabelled.
-          const { relay: bestRelay, rehired, moved, legFlowEt, dExit } = bestPick;
-          const oldSpawn = ops.find((o): o is OpOf<"spawn"> => o.kind === "spawn" && o.id === `spawn:${op.id}`);
-          const oldFlowEt = rateOf(op.score, "energy");
-          replaceOp(ops, at, op.id, [rehired, moved]);
-          if (oldSpawn) {
-            spawnUsed = Math.max(0, spawnUsed - (oldSpawn.score.spawnPartsEt - rehired.score.spawnPartsEt));
-            totalBodyEnergyEt = Math.max(0, totalBodyEnergyEt - (oldSpawn.score.energyEt - rehired.score.energyEt));
-          }
-          if (destN.id === ctrlNode.id) directCtrlEt = Math.max(0, directCtrlEt + (legFlowEt - oldFlowEt));
-          else if (destN.id === spawnNode.id) {
-            spawnDeliveredEt = Math.max(0, spawnDeliveredEt + (legFlowEt - oldFlowEt));
-          }
-          const prev = relayFlow.get(bestRelay.id);
-          if (prev) prev.flowEt += legFlowEt;
-          else relayFlow.set(bestRelay.id, { relay: bestRelay, dest: destN, flowEt: legFlowEt });
-          if (destN.id === ctrlNode.id) ctrlLinkUsedEt += legFlowEt;
-          chains.push(
-            `relay(${fromN.room}): ${fromN.id.slice(-4)} -> relay(${bestRelay.x},${bestRelay.y}) -> ${
-              destN.kind
-            } (saved ${directCheb - dExit}t/leg)`
-          );
-        }
-      }
-      for (const { relay, dest, flowEt } of relayFlow.values()) {
-        if (!relay.link || !dest.link) continue;
-        const linkRange = linkRangeOf(relay.link, dest.link);
-        const lScore = scoreLink(flowEt, linkRange);
-        if (lScore.ok && lScore.outputEt > 0) {
-          pushLink(flow("energy", relay.id, flowEt), dest.id, linkRange, 440);
-          const linkLossEt = Math.max(0, flowEt - lScore.outputEt);
-          if (dest.id === ctrlNode.id) directCtrlEt = Math.max(0, directCtrlEt - linkLossEt);
-          else if (dest.id === spawnNode.id) spawnDeliveredEt = Math.max(0, spawnDeliveredEt - linkLossEt);
-        }
-      }
+  for (const { relay, dest, flowEt } of relayFlow.values()) {
+    if (!relay.link || !dest.link) continue;
+    const linkRange = linkRangeOf(relay.link, dest.link);
+    const lScore = scoreLink(flowEt, linkRange);
+    if (lScore.ok && lScore.outputEt > 0) {
+      pushLink(flow("energy", relay.id, flowEt), dest.id, linkRange, 440);
     }
   }
 
