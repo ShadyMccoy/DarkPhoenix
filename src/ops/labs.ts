@@ -56,13 +56,6 @@ export interface LabPlan {
   orders: TenderOrder[];
 }
 
-export interface LabStamp {
-  labs: Spot[];
-  terminal: Spot;
-  posts: Spot[];
-  entrance: Spot;
-}
-
 const FIRE = 5;
 const REACH = 2;
 const LAB_CAP = 3000;
@@ -76,17 +69,6 @@ const CLOSING_ROUNDS = 2;
 const range = (a: Spot, b: Spot): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 const sameSpot = (a: Spot, b: Spot): boolean => a.x === b.x && a.y === b.y;
 const sum = (goods: Goods): number => Object.values(goods).reduce((total, n) => total + (n || 0), 0);
-
-export function labStamp(count: number, origin: Spot): LabStamp {
-  const at = (x: number, y: number): Spot => ({ x: origin.x + x, y: origin.y + y });
-  const labs = [at(1, 0), at(2, 0), at(1, 2), at(0, 0), at(0, 1), at(0, 2), at(3, 0), at(3, 2)];
-  return {
-    labs: labs.slice(0, count),
-    terminal: at(2, 2),
-    posts: [at(1, 1), at(2, 1)],
-    entrance: at(3, 1)
-  };
-}
 
 export function recipeOf(product: string): [string, string] | null {
   const table = REACTIONS as Record<string, Record<string, string>>;
@@ -147,7 +129,8 @@ interface Roles {
 function pickRing(world: LabWorld, size: number): LabView[] {
   const reach = (lab: LabView): number => world.labs.filter(o => range(o, lab) <= REACH).length;
   const ring: LabView[] = [];
-  for (const lab of [...world.labs].sort((a, b) => reach(b) - reach(a))) {
+  const home = world.posts[0];
+  for (const lab of [...world.labs].sort((a, b) => reach(b) - reach(a) || range(a, home) - range(b, home))) {
     if (ring.length < size && ring.every(o => range(o, lab) <= REACH)) ring.push(lab);
   }
   return ring;
@@ -287,11 +270,19 @@ function orderFor(world: LabWorld, tender: TenderView, withdraws: Task[], transf
   return order;
 }
 
+/** A worn-out tender banks its cargo, or hands it to its relief, before it goes. */
 function retireOrder(world: LabWorld, tender: TenderView): TenderOrder {
   const cargo = Object.keys(tender.store).find(r => tender.store[r] > 0);
   if (!cargo) return { tender: tender.id, retire: true };
-  const amount = tender.store[cargo];
-  return { tender: tender.id, transfer: { target: world.terminal.id, resource: cargo, amount } };
+  const give = (target: string, fits: number): TenderOrder => {
+    const amount = Math.min(tender.store[cargo], fits);
+    return { tender: tender.id, transfer: { target, resource: cargo, amount } };
+  };
+  if (range(tender, world.terminal) <= 1) return give(world.terminal.id, Infinity);
+  const room = (t: TenderView): number => t.capacity - sum(t.store);
+  const relief = world.tenders.find(t => t.ttl > RETIRE_TTL && range(t, tender) <= 1 && room(t) > 0);
+  if (relief) return give(relief.id, room(relief));
+  return { tender: tender.id, goTo: world.posts.find(p => range(p, world.terminal) <= 1) };
 }
 
 export function planLabs(world: LabWorld, goal: LabGoal, making: string | null): LabPlan {

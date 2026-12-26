@@ -35,13 +35,13 @@ const bundle = (entry, name) => {
   return outfile;
 };
 const botFile = bundle("test/sim/labBot.ts", "bot.js");
-const { labStamp, recipeChain, firingPeriod } = require(bundle("src/ops/labs.ts", "labs.js"));
-const { labWorld, runLabs, ORIGIN } = require("../test/sim/labWorld");
+const { recipeChain, firingPeriod } = require(bundle("src/ops/labs.ts", "labs.js"));
+const { labWorld, runLabs, labStamp } = require("../test/sim/labWorld");
 
 console.log("target   labs   busy   limit  made/1k  ofMax  cycles  cpu/t  rejected errors");
 for (const target of targets) {
   for (const count of counts) {
-    const world = labWorld({ botFile, stamp: labStamp(count, ORIGIN), count, target, batch, carry });
+    const world = labWorld({ botFile, stamp: labStamp(count), count, target, batch, carry });
     const chain = recipeChain(target);
     const ideal = chain.reduce((s, p) => s + C.REACTION_TIME[p], 0);
     const real = chain.reduce((s, p) => s + firingPeriod(count, C.REACTION_TIME[p]), 0);

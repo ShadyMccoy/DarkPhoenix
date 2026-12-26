@@ -112,6 +112,8 @@ export interface NodeGraph {
   obstaclePositions: Set<number>;
   roadPositions: Set<number>;
   damagedRoads: StructureRoad[];
+  labPositions?: { x: number; y: number }[];
+  terminalPosition?: { x: number; y: number };
 }
 
 export interface OpResources {

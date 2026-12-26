@@ -604,6 +604,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   const built: Partial<Record<StructureConstant, number>> = {};
   for (const s of allStructures) built[s.structureType] = (built[s.structureType] ?? 0) + 1;
+  const labPositions = myStructures
+    .filter(s => s.structureType === STRUCTURE_LAB)
+    .map(s => ({ x: s.pos.x, y: s.pos.y }));
+  const terminal = myStructures.find(s => s.structureType === STRUCTURE_TERMINAL);
+  const terminalPosition = terminal && { x: terminal.pos.x, y: terminal.pos.y };
   const hasStorage = myStructures.some(s => s.structureType === STRUCTURE_STORAGE);
   const containerPositions = new Set<number>();
   for (const c of containers) containerPositions.add(c.pos.x * 50 + c.pos.y);
@@ -647,6 +652,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     built,
     hasStorage,
     containerPositions,
+    labPositions,
+    terminalPosition,
     occupiedPositions,
     obstaclePositions,
     roadPositions,

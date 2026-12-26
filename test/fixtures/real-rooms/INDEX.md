@@ -33,3 +33,5 @@ are staging targets, not homes.
 | shard3-W6N12 | 31 | 18 | 2 | y | 0 | 38,30 | 11/26 | 4 | maze swampy |
 | shard3-W7N3 | 31 | 11 | 2 | y | 0 | 5,23 | 5/17 | 26 | swampy |
 | shard3-W8N2 | 27 | 39 | 1 | y | 0 | 33,33 | 9 | 9 | swampy open |
+
+`shard0-W8S26` (the live room, captured 2026-12-26) and the shard1 block are not in the table.

@@ -1,4 +1,4 @@
-import { LabWorld, labStamp, planLabs } from "../../src/ops/labs";
+import { LabWorld, planLabs } from "../../src/ops/labs";
 
 declare const Memory: any;
 
@@ -6,10 +6,9 @@ const TICKS_PER_PART = 3;
 const WALK_AND_RETIRE = 40;
 
 export function loop(): void {
-  const { target, batch, count, origin, body } = Memory.lab;
+  const { target, batch, posts, body } = Memory.lab;
   const spawn = Object.values(Game.spawns)[0];
   const room = spawn.room;
-  const stamp = labStamp(count, origin);
   const structures = room.find(FIND_MY_STRUCTURES);
   const terminal = structures.find(s => s.structureType === STRUCTURE_TERMINAL) as StructureTerminal;
   const labs = structures.filter(s => s.structureType === STRUCTURE_LAB) as StructureLab[];
@@ -32,7 +31,7 @@ export function loop(): void {
       capacity: c.store.getCapacity(),
       store: { ...c.store } as any
     })),
-    posts: stamp.posts
+    posts
   };
   const check = (what: string, code: number): void => {
     if (code !== OK) console.log(`FAIL ${what} ${code}`);

@@ -1,8 +1,8 @@
 import { assert } from "chai";
-import { firingPeriod, labStamp, recipeChain } from "../../src/ops/labs";
+import { firingPeriod, recipeChain } from "../../src/ops/labs";
 import { opsBot } from "../sim/opsWorld";
 /* eslint-disable @typescript-eslint/no-var-requires */
-const { labWorld, runLabs, ORIGIN } = require("../sim/labWorld");
+const { labWorld, runLabs, labStamp } = require("../sim/labWorld");
 const C = require("@screeps/common/lib/constants");
 
 const LABS = [3, 4, 5, 6, 7, 8];
@@ -18,7 +18,7 @@ describe("ops labs: every lab keeps reacting", function () {
   after(() => Object.assign(scope, saved));
 
   const world = (count: number, target: string, batch: number) =>
-    labWorld({ botFile: bot.file, stamp: labStamp(count, ORIGIN), count, target, batch });
+    labWorld({ botFile: bot.file, stamp: labStamp(count), count, target, batch });
   const clean = (w: any, r: any): void => {
     assert.deepEqual(r.failures.slice(0, 3), [], "the engine rejected an action");
     assert.deepEqual(w.sim.errors.slice(0, 1), []);
@@ -82,19 +82,4 @@ describe("ops labs: every lab keeps reacting", function () {
     clean(w, r);
     assert.isAbove(r.busy, 0.97);
   });
-});
-
-describe("ops labs: the stamp", () => {
-  const range = (a: any, b: any): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
-
-  for (const count of LABS) {
-    it(`${count} labs: a tender on the two posts reaches everything, and can walk in`, () => {
-      const { labs, terminal, posts, entrance } = labStamp(count, ORIGIN);
-      const built = [...labs, terminal];
-      assert.equal(new Set([...built, ...posts, entrance].map(s => `${s.x},${s.y}`)).size, count + 4);
-      for (const s of built) assert.isTrue(posts.some(p => range(p, s) <= 1));
-      assert.isTrue(posts.every(p => range(p, terminal) <= 1));
-      assert.isTrue(posts.some(p => range(p, entrance) <= 1));
-    });
-  }
 });
