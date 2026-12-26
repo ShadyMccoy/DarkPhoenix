@@ -65,6 +65,10 @@ function isBuildable(terrain: RoomTerrain, x: number, y: number, blocked: Set<nu
   return true;
 }
 
+function isNearHomeSource(graph: NodeGraph, x: number, y: number): boolean {
+  return graph.sourceNodes.some(s => s.room === graph.roomName && cheb(x, y, s.x, s.y) <= 1);
+}
+
 function readTerrainGrid(terrain: RoomTerrain): Uint8Array {
   const grid = new Uint8Array(2500);
   for (let x = 0; x < 50; x++) {
@@ -181,6 +185,7 @@ function planCore(
       const far = { x: spawn.x + 2 * dx, y: spawn.y + 2 * dy };
       for (const [bank, link] of [sides, [sides[1], sides[0]]]) {
         if (!bankable(bank.x, bank.y) || !linkable(link.x, link.y)) continue;
+        if (!storageAt(bank.x, bank.y) && isNearHomeSource(graph, bank.x, bank.y)) continue;
         const terminal = empty(far.x, far.y) || terminalAt(far.x, far.y);
         const dCtrl = ctrl ? cheb(bank.x, bank.y, ctrl.x, ctrl.y) : 10;
         const swamp = terrain.get(bank.x, bank.y) === TERRAIN_MASK_SWAMP ? 1 : 0;
@@ -490,6 +495,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     storage = { structureType: STRUCTURE_STORAGE, x: built.pos.x, y: built.pos.y, score: 0, forNodeId: spawn.id };
     blocked.add(built.pos.x * 50 + built.pos.y);
   } else if (spawn && !core) {
+    let fallback: PlacedSpot | null = null;
     for (let dx = -2; dx <= 2; dx++) {
       for (let dy = -2; dy <= 2; dy++) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
@@ -500,11 +506,15 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
         const dCtrl = ctrl ? cheb(x, y, ctrl.x, ctrl.y) : 10;
         const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 1 : 0;
         const score = -dCtrl - swPenalty;
-        if (!storage || score > storage.score) {
-          storage = { structureType: STRUCTURE_STORAGE, x, y, score, forNodeId: spawn.id };
+        const spot: PlacedSpot = { structureType: STRUCTURE_STORAGE, x, y, score, forNodeId: spawn.id };
+        if (isNearHomeSource(graph, x, y)) {
+          if (!fallback || score > fallback.score) fallback = spot;
+        } else if (!storage || score > storage.score) {
+          storage = spot;
         }
       }
     }
+    storage = storage ?? fallback;
     if (storage) blocked.add(storage.x * 50 + storage.y);
   }
 

@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { SPAWN_HEADROOM } from "../../src/ops/planner";
 import { SPAWN_RATE } from "../../src/primitives";
 import { fillerBody, fillerCount } from "../../src/sizing";
 import { BORDERED_TERRAIN, extensions, objects, opsBot, plan } from "../sim/opsWorld";
@@ -23,7 +24,9 @@ const RIM_SOURCES = [
   { x: 3, y: 30 },
   { x: 46, y: 30 },
   { x: 3, y: 42 },
-  { x: 46, y: 42 }
+  { x: 46, y: 42 },
+  { x: 14, y: 46 },
+  { x: 36, y: 46 }
 ];
 
 const bodyOf = (w: number, c: number, m: number): string[] => [
@@ -180,8 +183,9 @@ describe("ops planner admission, multi-filler priority, and non-post core", func
 
     const p = plan(sim, ROOM);
     const admitted = p.ops.filter((o: any) => o.kind === "mine").length;
-    assert.isAtMost(admitted, 10, `over-admitted ${admitted} rim sources on 1 spawn`);
-    assert.isAtMost(p.expectedSpawnLoad / SPAWN_RATE, 0.85, "expected spawn load exceeded headroom");
+    assert.isBelow(admitted, RIM_SOURCES.length, `admitted all ${admitted} rim sources despite headroom cap`);
+    assert.isAtMost(admitted, 12, `over-admitted ${admitted} rim sources on 1 spawn`);
+    assert.isAtMost(p.expectedSpawnLoad / SPAWN_RATE, SPAWN_HEADROOM, "expected spawn load exceeded headroom");
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 });

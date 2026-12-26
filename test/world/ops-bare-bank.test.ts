@@ -378,4 +378,30 @@ describe("ops bare-bank builder raid, scrap-load filler, and wait classification
     assert.equal(row.jamTicks, 0, `empty-bank fill ticks were classified as jam (jam=${row.jamTicks}, wait=${row.waitTicks})`);
     assert.isAtLeast(row.waitTicks, 15, `expected waiting fill ticks to count as wait (wait=${row.waitTicks}, jam=${row.jamTicks})`);
   });
+
+  it("a hauler unloads beside the bank tile when another player's creep stands on it", () => {
+    const bank = layout().storage!;
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    sim.addRoom(ROOM, BORDERED_TERRAIN, [
+      { type: "controller", ...CTRL, owned: true, level: 2, progress: 0 },
+      { _id: "s0", type: "source", ...SOURCES[0] },
+      { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
+      { type: "creep", name: "m0", x: SOURCES[0].x - 1, y: SOURCES[0].y, body: bodyOf({ work: 2, move: 1 }) },
+      { type: "creep", name: "h0", x: bank.x, y: bank.y - 1, body: bodyOf({ carry: 4, move: 4 }), energy: 200 }
+    ]);
+    sim.memoryData.creeps = {
+      m0: { job: "mine:src:s0", opRoom: ROOM, arrived: true },
+      h0: { job: `haul:src:s0->spawn:${ROOM}`, opRoom: ROOM, arrived: true, d: true }
+    };
+    sim.users.foe = { _id: "foe", username: "foe" };
+    sim.addRoomObjects(ROOM, [{ type: "creep", name: "stranger", ...bank, body: ["move"], user: "foe" }]);
+
+    for (let t = 0; t < 5; t++) sim.tick();
+
+    assert.deepEqual(
+      sim.consoleLines.filter((l: string) => l.includes("LOOP ERROR")),
+      []
+    );
+    assert.isBelow(findCreep(sim, "h0")?.store.energy ?? 0, 200, "the hauler waits for the stranger");
+  });
 });

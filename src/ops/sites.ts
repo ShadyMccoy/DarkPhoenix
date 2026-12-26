@@ -350,7 +350,7 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
     placement.spawnLink,
     placement.tellerPost,
     placement.terminal,
-    ...placement.towers.slice(0, CONTROLLER_STRUCTURES.tower[8])
+    ...placement.towers.slice(0, CONTROLLER_STRUCTURES.tower[graph.rooms[graph.roomName].rcl] ?? 0)
   ]) {
     if (t) kept.add(tile(t));
   }

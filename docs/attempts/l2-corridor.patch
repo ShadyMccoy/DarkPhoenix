@@ -1,0 +1,674 @@
+commit e23e831a38434057af883de9c3bbe7b47c69b2c6
+Author: Antigravity <noreply@github.com>
+Date:   Sat Dec 26 04:51:17 2026 +0000
+
+    fix(ops): measure and pave cross-room corridors on the walked path (L2)
+
+diff --git a/src/ops/nodes.ts b/src/ops/nodes.ts
+index 8ba69bf..8fb158c 100644
+--- a/src/ops/nodes.ts
++++ b/src/ops/nodes.ts
+@@ -5,8 +5,8 @@
+  * real terrain-BFS edge distances (cached per room) and attaches the live game
+  * objects directly to each node so ops never have to fish through Game.*.
+  */
+-import { Place, TerrainOf, walkPath } from "./paths";
+-import { builtSpawn, corridorTiles, roadGoal } from "./sites";
++import { Place, walkPath } from "./paths";
++import { builtSpawn, corridorTiles, gameTerrain, roadGoal, roadPlace, walkedCorridor } from "./sites";
+ import { nearer } from "./stock";
+ import { NodeEdge, NodeGraph, WorldNode } from "./types";
+ 
+@@ -31,14 +31,7 @@ function countSpots(terrain: RoomTerrain, x: number, y: number): number {
+   return n;
+ }
+ 
+-const terrainOf: TerrainOf = name => {
+-  try {
+-    const terrain = Game.map.getRoomTerrain(name);
+-    return terrain && ((x, y) => terrain.get(x, y));
+-  } catch {
+-    return undefined;
+-  }
+-};
++const terrainOf = gameTerrain;
+ 
+ /** How close a creep must get to use a node: a controller is worked from 3 away. */
+ const reachOf = (kind: string): number => (kind === "controller" ? 3 : 1);
+@@ -489,35 +482,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
+     roadSets.set(rn, set);
+     return set;
+   };
+-  const countLineRoads = (
+-    x0: number,
+-    y0: number,
+-    x1: number,
+-    y1: number,
+-    roads: Set<number>,
+-    terrain: ((x: number, y: number) => number) | undefined,
+-    stopAdj: boolean
+-  ): { hits: number; total: number; swamps: number } => {
+-    let cx = x0;
+-    let cy = y0;
+-    let hits = 0;
+-    let total = 0;
+-    let swamps = 0;
+-    const maxSteps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+-    for (let step = 1; step < maxSteps; step++) {
+-      cx += Math.sign(x1 - cx);
+-      cy += Math.sign(y1 - cy);
+-      if (stopAdj && Math.max(Math.abs(cx - x1), Math.abs(cy - y1)) <= 1) break;
+-      total++;
+-      if (roads.has(cx * 50 + cy)) hits++;
+-      if (terrain && terrain(cx, cy) === TERRAIN_MASK_SWAMP) swamps++;
+-    }
+-    return { hits, total, swamps };
+-  };
+   const obstaclePositions = new Set<number>();
+   let obsSum = 0;
+   for (const s of allStructures) {
+-    if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_RAMPART) continue;
++    if (
++      s.structureType === STRUCTURE_ROAD ||
++      s.structureType === STRUCTURE_CONTAINER ||
++      s.structureType === STRUCTURE_RAMPART
++    )
++      continue;
+     const key = s.pos.x * 50 + s.pos.y;
+     obstaclePositions.add(key);
+     obsSum += key;
+@@ -526,30 +499,25 @@ export function buildNodeGraph(room: Room): NodeGraph {
+   const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
+     if (a.id === b.id) return edge;
+     if (a.room !== room.name || b.room !== room.name) {
+-      // Cross-room road check for visible adjacent rooms (enables remote roadHaul 2C:1M!).
+-      const fromRoom = Game.rooms[a.room];
+-      const toRoom = Game.rooms[b.room];
+-      if (!fromRoom || !toRoom) return edge;
+-      const fromRoads = getRoomRoads(a.room);
+-      const toRoads = getRoomRoads(b.room);
+-      if (!fromRoads || !toRoads || (fromRoads.size === 0 && toRoads.size === 0)) return edge;
+-      const exitDirA = fromRoom.findExitTo(b.room);
+-      const exitDirB = toRoom.findExitTo(a.room);
+-      if (exitDirA === ERR_NO_PATH || exitDirA === ERR_INVALID_ARGS) return edge;
+-      if (exitDirB === ERR_NO_PATH || exitDirB === ERR_INVALID_ARGS) return edge;
+-      const exitA = new RoomPosition(a.x, a.y, a.room).findClosestByRange(exitDirA);
+-      const exitB = new RoomPosition(b.x, b.y, b.room).findClosestByRange(exitDirB);
+-      if (!exitA || !exitB) return edge;
+-      const legA = countLineRoads(a.x, a.y, exitA.x, exitA.y, fromRoads, terrainOf(a.room), false);
+-      const legB = countLineRoads(exitB.x, exitB.y, b.x, b.y, toRoads, terrainOf(b.room), true);
+-      const total = legA.total + legB.total;
+-      if (total === 0) return { ...edge, roaded: false, roadCoverage: 0, swampTiles: 0 };
+-      const cov = (legA.hits + legB.hits) / total;
++      const walked = walkedCorridor(roadPlace(a), roadPlace(b));
++      if (!walked) return edge;
++      let walkedHits = 0;
++      let walkedSwamps = 0;
++      let paved = 0;
++      for (const t of walked) {
++        const roads = getRoomRoads(t.room);
++        if (!roads) return edge;
++        paved += roads.size;
++        if (roads.has(t.x * 50 + t.y)) walkedHits++;
++        if (terrainOf(t.room)?.(t.x, t.y) === TERRAIN_MASK_SWAMP) walkedSwamps++;
++      }
++      if (paved === 0) return edge;
++      const walkedCov = walkedHits / walked.length;
+       return {
+         ...edge,
+-        roaded: cov >= 0.8,
+-        roadCoverage: cov,
+-        swampTiles: Math.round(((legA.swamps + legB.swamps) / total) * edge.steps)
++        roaded: walkedCov >= 0.8,
++        roadCoverage: walkedCov,
++        swampTiles: Math.round((walkedSwamps / walked.length) * edge.steps)
+       };
+     }
+     if (roadPositions.size === 0) return edge;
+diff --git a/src/ops/paths.ts b/src/ops/paths.ts
+index e5d49f1..ced1f19 100644
+--- a/src/ops/paths.ts
++++ b/src/ops/paths.ts
+@@ -47,6 +47,20 @@ export function walkPath(
+   to: Place,
+   range: number
+ ): { dist: number; steps: number } | null {
++  const found = search(terrainOf, from, to, range);
++  return found && { dist: found.dist, steps: found.steps };
++}
++
++export function walkTiles(terrainOf: TerrainOf, from: Place, to: Place, range: number): Place[] | null {
++  return search(terrainOf, from, to, range)?.tiles ?? null;
++}
++
++function search(
++  terrainOf: TerrainOf,
++  from: Place,
++  to: Place,
++  range: number
++): { dist: number; steps: number; tiles: Place[] } | null {
+   const a = roomXY(from.room);
+   const b = roomXY(to.room);
+   if (Math.max(Math.abs(a.rx - b.rx), Math.abs(a.ry - b.ry)) > MAX_ROOMS_APART) return null;
+@@ -72,13 +86,15 @@ export function walkPath(
+   const start = ((a.ry - minY) * 50 + from.y) * width + (a.rx - minX) * 50 + from.x;
+   const dist = new Float64Array(width * height).fill(Infinity);
+   const steps = new Uint32Array(width * height);
++  const parent = new Int32Array(width * height).fill(-1);
+   const buckets: number[][] = [[start]];
+   dist[start] = 0;
+ 
+-  const reach = (tile: number, d: number, s: number): void => {
++  const reach = (tile: number, d: number, s: number, via: number): void => {
+     if (d >= dist[tile]) return;
+     dist[tile] = d;
+     steps[tile] = s;
++    parent[tile] = via;
+     (buckets[d] ?? (buckets[d] = [])).push(tile);
+   };
+ 
+@@ -93,22 +109,31 @@ export function walkPath(
+       if (dist[tile] !== d) continue;
+       const wx = tile % width;
+       const wy = Math.floor(tile / width);
+-      if (Math.max(Math.abs(wx - goalX), Math.abs(wy - goalY)) <= range) return { dist: d, steps: steps[tile] };
++      if (Math.max(Math.abs(wx - goalX), Math.abs(wy - goalY)) <= range) {
++        const tiles: Place[] = [];
++        for (let t = tile; parent[t] >= 0; t = parent[t]) {
++          const px = t % width;
++          const py = Math.floor(t / width);
++          if (px % 50 === 0 || px % 50 === 49 || py % 50 === 0 || py % 50 === 49) continue;
++          tiles.push({ room: roomAt(minX + Math.floor(px / 50), minY + Math.floor(py / 50)), x: px % 50, y: py % 50 });
++        }
++        return { dist: d, steps: steps[tile], tiles: tiles.reverse() };
++      }
+ 
+       // An exit tile and its twin across the border are one place.
+       const x = wx % 50;
+       const y = wy % 50;
+       const tx = x === 0 ? wx - 1 : x === 49 ? wx + 1 : wx;
+       const ty = y === 0 ? wy - 1 : y === 49 ? wy + 1 : wy;
+-      if (tx !== wx && tx >= 0 && tx < width && open(tx, wy)) reach(wy * width + tx, d, steps[tile]);
+-      if (ty !== wy && ty >= 0 && ty < height && open(wx, ty)) reach(ty * width + wx, d, steps[tile]);
++      if (tx !== wx && tx >= 0 && tx < width && open(tx, wy)) reach(wy * width + tx, d, steps[tile], tile);
++      if (ty !== wy && ty >= 0 && ty < height && open(wx, ty)) reach(ty * width + wx, d, steps[tile], tile);
+ 
+       const roomX = wx - x;
+       const roomY = wy - y;
+       for (const [dx, dy] of DIRS) {
+         if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
+         const cost = open(roomX + x + dx, roomY + y + dy);
+-        if (cost) reach((wy + dy) * width + wx + dx, d + cost, steps[tile] + 1);
++        if (cost) reach((wy + dy) * width + wx + dx, d + cost, steps[tile] + 1, tile);
+       }
+     }
+   }
+diff --git a/src/ops/sites.ts b/src/ops/sites.ts
+index 702a5b5..53970bd 100644
+--- a/src/ops/sites.ts
++++ b/src/ops/sites.ts
+@@ -1,4 +1,5 @@
+ import type { Op, Site } from "./contract";
++import { Place, TerrainOf, walkTiles } from "./paths";
+ import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+ import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
+ import { haulerBodyFor, upgraderBody } from "../sizing";
+@@ -44,6 +45,7 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
+ const SWAMP_ROAD_COST = 1500;
+ const SPAWN_SATURATION = 0.7;
+ const SPAWN_FULL = 0.85;
++const CORRIDOR_PAYBACK = 20000;
+ 
+ const tile = (p: { x: number; y: number }): number => p.x * 50 + p.y;
+ 
+@@ -307,6 +309,34 @@ function opHaulCost(ops: Op[], op: Op): number {
+   return ops.find(o => o.id === `spawn:${op.id}`)?.score.energyEt ?? 0;
+ }
+ 
++export const gameTerrain: TerrainOf = name => {
++  try {
++    const terrain = Game.map.getRoomTerrain(name);
++    return terrain && ((x, y) => terrain.get(x, y));
++  } catch {
++    return undefined;
++  }
++};
++
++export function roadPlace(node: NodeGraph["nodes"][string]): Place {
++  const { x, y } = roadGoal(node);
++  return { room: node.room, x, y };
++}
++
++const walkedCache = new Map<string, Place[] | null>();
++
++const placeKey = (p: Place): string => `${p.room}:${p.x},${p.y}`;
++
++export function walkedCorridor(a: Place, b: Place): Place[] | null {
++  const [from, to] = placeKey(a) <= placeKey(b) ? [a, b] : [b, a];
++  const key = `${placeKey(from)}->${placeKey(to)}`;
++  const cached = walkedCache.get(key);
++  if (cached !== undefined) return cached;
++  const tiles = walkTiles(gameTerrain, from, to, 1);
++  walkedCache.set(key, tiles);
++  return tiles;
++}
++
+ function addRoadOffer(byTile: Map<string, Offer>, home: string, offer: Offer): void {
+   const key = `${offer.room ?? home}:${offer.x},${offer.y}`;
+   const prev = byTile.get(key);
+@@ -322,10 +352,7 @@ function labTiles(graph: NodeGraph, placement: RoomPlacement): { built: Tile[];
+   return { built: [site.terminal, ...site.labs, ...site.posts], walked: site.access };
+ }
+ 
+-/** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
+-const roads: Strategy = ({ graph, placement, ops, budget }) => {
+-  if (budget < 550) return [];
+-  const terrain = Game.map.getRoomTerrain(graph.roomName);
++function keptTiles(graph: NodeGraph, placement: RoomPlacement): Set<number> {
+   const kept = new Set([...placement.extensions, ...labTiles(graph, placement).built].map(tile));
+   for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+     if (t) kept.add(tile(t));
+@@ -333,6 +360,14 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
+   if ((CONTROLLER_STRUCTURES.spawn[graph.rooms[graph.roomName].rcl] ?? 0) > 1) {
+     for (const t of placement.spawns ?? []) kept.add(tile(t));
+   }
++  return kept;
++}
++
++/** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
++const roads: Strategy = ({ graph, placement, ops, budget }) => {
++  if (budget < 550) return [];
++  const terrain = Game.map.getRoomTerrain(graph.roomName);
++  const kept = keptTiles(graph, placement);
+   const byTile = new Map<string, Offer>();
+   for (const op of ops) {
+     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
+@@ -369,9 +404,8 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
+ };
+ 
+ /** Swamp on the way out of a remote room, where its haulers head for the exit home. */
+-const remoteRoads: Strategy = ({ graph, ops, budget }) => {
+-  if (budget < 550) return [];
+-  const byTile = new Map<string, Offer>();
++const remoteSwamp = (graph: NodeGraph, ops: Op[], byTile: Map<string, Offer>): Set<string> => {
++  const offered = new Set<string>();
+   for (const op of ops) {
+     if (op.kind !== "haul") continue;
+     const from = graph.nodes[op.inputs.supply.at];
+@@ -398,6 +432,7 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
+       seen.add(key);
+       if (terrain.get(cx, cy) !== TERRAIN_MASK_SWAMP) continue;
+       if (remote.lookForAt(LOOK_STRUCTURES, cx, cy).some(s => s.structureType === STRUCTURE_ROAD)) continue;
++      offered.add(`${op.id}|${from.room}:${cx},${cy}`);
+       addRoadOffer(byTile, graph.roomName, {
+         structureType: STRUCTURE_ROAD,
+         x: cx,
+@@ -410,6 +445,62 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
+       });
+     }
+   }
++  return offered;
++};
++
++const corridorOpen = (graph: NodeGraph): boolean => {
++  const rcl = graph.rooms[graph.roomName].rcl;
++  const cap = CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0;
++  const oneSpawn = (CONTROLLER_STRUCTURES[STRUCTURE_SPAWN]?.[rcl] ?? 0) <= 1;
++  return cap > 0 && oneSpawn && (graph.built[STRUCTURE_EXTENSION] ?? 0) >= cap;
++};
++
++const remoteRoads: Strategy = ({ graph, placement, ops, budget }) => {
++  if (budget < 550) return [];
++  const byTile = new Map<string, Offer>();
++  const swamped = remoteSwamp(graph, ops, byTile);
++  if (!corridorOpen(graph)) return Array.from(byTile.values());
++  const kept = keptTiles(graph, placement);
++  for (const op of ops) {
++    if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
++    const from = graph.nodes[op.inputs.supply.at];
++    const to = graph.nodes[op.inputs.toNodeId];
++    if (!from || !to || from.room === graph.roomName || to.room !== graph.roomName) continue;
++    const cost = opHaulCost(ops, op);
++    const remote = Game.rooms[from.room];
++    if (cost <= 0 || !remote) continue;
++    const path = walkedCorridor(roadPlace(from), roadPlace(to));
++    if (!path || path.some(t => t.room !== from.room && t.room !== graph.roomName)) continue;
++    const perTile = (0.25 * cost) / Math.max(1, path.length);
++    const terrain = {
++      [from.room]: Game.map.getRoomTerrain(from.room),
++      [graph.roomName]: Game.map.getRoomTerrain(graph.roomName)
++    };
++    const unpaved: { x: number; y: number; room: string; swamp: boolean }[] = [];
++    for (const step of path) {
++      const key = step.x * 50 + step.y;
++      const home = step.room === graph.roomName;
++      const built = home
++        ? graph.roadPositions.has(key) || graph.occupiedPositions.has(key) || kept.has(key)
++        : remote.lookForAt(LOOK_STRUCTURES, step.x, step.y).some(s => s.structureType === STRUCTURE_ROAD);
++      if (built || swamped.has(`${op.id}|${step.room}:${step.x},${step.y}`)) continue;
++      unpaved.push({ ...step, swamp: terrain[step.room].get(step.x, step.y) === TERRAIN_MASK_SWAMP });
++    }
++    const outlay = unpaved.reduce((sum, t) => sum + (t.swamp ? SWAMP_ROAD_COST : COST.road ?? 300), 0);
++    if (outlay > CORRIDOR_PAYBACK * 0.25 * cost) continue;
++    for (const step of unpaved) {
++      addRoadOffer(byTile, graph.roomName, {
++        structureType: STRUCTURE_ROAD,
++        x: step.x,
++        y: step.y,
++        ...(step.room === graph.roomName ? {} : { room: step.room }),
++        forNodeId: from.id,
++        gainEt: step.swamp ? perTile * 6 : perTile,
++        why: step.swamp ? "swamp on a walked corridor" : "walked corridor",
++        cost: step.swamp ? SWAMP_ROAD_COST : undefined
++      });
++    }
++  }
+   return Array.from(byTile.values());
+ };
+ 
+diff --git a/test/unit/walked-corridor.test.ts b/test/unit/walked-corridor.test.ts
+new file mode 100644
+index 0000000..8526d6b
+--- /dev/null
++++ b/test/unit/walked-corridor.test.ts
+@@ -0,0 +1,184 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import { Op } from "../../src/ops/contract";
++import { flow } from "../../src/ops/flow";
++import { makeCrewedOp } from "../../src/ops/kinds";
++import { Offer, STRATEGIES, Survey, walkedCorridor } from "../../src/ops/sites";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const C = require("@screeps/common/lib/constants");
++
++const HOME = "W9N9";
++const REMOTE = "W10N9";
++
++const rim = (x: number, y: number): number => (y === 0 || y === 49 ? C.TERRAIN_MASK_WALL : 0);
++
++function setupGlobals(extra: (room: string, x: number, y: number) => number = () => 0) {
++  const terrain = (room: string, x: number, y: number): number => rim(x, y) || extra(room, x, y);
++  const g = global as any;
++  const names = [
++    "Game",
++    "CONTROLLER_STRUCTURES",
++    "STRUCTURE_ROAD",
++    "STRUCTURE_EXTENSION",
++    "STRUCTURE_SPAWN",
++    "STRUCTURE_CONTAINER",
++    "STRUCTURE_STORAGE",
++    "TERRAIN_MASK_WALL",
++    "TERRAIN_MASK_SWAMP",
++    "ERR_NO_PATH",
++    "ERR_INVALID_ARGS",
++    "LOOK_STRUCTURES"
++  ];
++  const saved: Record<string, any> = {};
++  for (const n of names) saved[n] = g[n];
++  for (const n of names.slice(1)) g[n] = C[n];
++  const remote = {
++    findExitTo: () => C.FIND_EXIT_RIGHT,
++    find: () => Array.from({ length: 48 }, (_, i) => ({ x: 49, y: i + 1 })),
++    lookForAt: () => []
++  };
++  g.Game = {
++    rooms: { [REMOTE]: remote },
++    map: { getRoomTerrain: (room: string) => ({ get: (x: number, y: number) => terrain(room, x, y) }) }
++  };
++  return () => {
++    for (const n of names) g[n] = saved[n];
++  };
++}
++
++function haulOps(spawnEnergyEt: number): Op[] {
++  const [hire, op] = makeCrewedOp(
++    "haul",
++    HOME,
++    {
++      spawnNodeId: "spawn",
++      supply: flow("energy", "rs", 10),
++      toNodeId: "spawn",
++      body: { work: 0, carry: 6, move: 6 },
++      count: 1,
++      walk: 0,
++      dist: 60
++    },
++    { priority: 1, replaceLead: 0 }
++  );
++  (hire as any).score = { ...hire.score, energyEt: spawnEnergyEt };
++  return [hire, op];
++}
++
++function survey(rcl: number, extensions: number, haulEt = 4): Survey {
++  const spawn = { id: "spawn", kind: "spawn", room: HOME, x: 25, y: 25, stores: [], spawns: [{}] };
++  const rs = { id: "rs", kind: "source", room: REMOTE, x: 10, y: 25 };
++  return {
++    graph: {
++      roomName: HOME,
++      rooms: { [HOME]: { rcl, energyCapacityAvailable: 1300 } },
++      built: { road: 0, extension: extensions, container: 5, storage: 1, spawn: 1, link: 2 },
++      openSites: [],
++      nodes: { spawn, rs },
++      sourceNodes: [rs],
++      controllerNode: undefined,
++      spawnNode: spawn,
++      hasStorage: true,
++      roadPositions: new Set<number>(),
++      containerPositions: new Set<number>(),
++      occupiedPositions: new Set<number>()
++    },
++    placement: {
++      extensions: [],
++      sourceContainers: {},
++      controllerContainer: null,
++      controllerLink: null,
++      sourceLinks: {},
++      spawnLink: null,
++      storage: null,
++      spawns: []
++    },
++    ops: haulOps(haulEt),
++    budget: 800
++  } as unknown as Survey;
++}
++
++const corridorOffers = (s: Survey): Offer[] =>
++  STRATEGIES.reduce<Offer[]>((all, strategy) => all.concat(strategy(s)), []).filter(o =>
++    o.why.endsWith("walked corridor")
++  );
++
++describe("walked cross-room corridor (L2)", () => {
++  it("walks the same tiles whichever end it starts from, across the border and off the exits", () => {
++    const restore = setupGlobals();
++    try {
++      const a = { room: REMOTE, x: 10, y: 25 };
++      const b = { room: HOME, x: 25, y: 25 };
++      const there = walkedCorridor(a, b)!;
++      const back = walkedCorridor(b, a)!;
++      assert.deepEqual(there, back);
++      assert.isAtLeast(there.length, 55);
++      assert.isTrue(there.some(t => t.room === REMOTE) && there.some(t => t.room === HOME));
++      for (const t of there) {
++        assert.isAbove(t.x, 0);
++        assert.isBelow(t.x, 49);
++        assert.isAbove(t.y, 0);
++        assert.isBelow(t.y, 49);
++      }
++    } finally {
++      restore();
++    }
++  });
++
++  it("follows the walk, not a line to the nearest exit, when the exit lies off the way", () => {
++    const restore = setupGlobals((room, x, y) => (room === REMOTE && x > 30 && y > 30 ? C.TERRAIN_MASK_WALL : 0));
++    try {
++      const path = walkedCorridor({ room: REMOTE, x: 10, y: 45 }, { room: HOME, x: 25, y: 10 })!;
++      assert.isAbove(path.length, 0);
++      assert.isFalse(path.some(t => t.room === REMOTE && t.x > 30 && t.y > 30));
++      assert.isTrue(path.some(t => t.room === REMOTE && t.y < 45 && t.x > 10));
++    } finally {
++      restore();
++    }
++  });
++
++  it("offers no plain remote or home tile while an extension is still unbuilt", () => {
++    const restore = setupGlobals();
++    try {
++      assert.lengthOf(corridorOffers(survey(4, 19)), 0);
++    } finally {
++      restore();
++    }
++  });
++
++  it("offers no corridor at all for a room with several spawns", () => {
++    const restore = setupGlobals();
++    try {
++      assert.lengthOf(corridorOffers(survey(7, C.CONTROLLER_STRUCTURES.extension[7])), 0);
++    } finally {
++      restore();
++    }
++  });
++
++  it("offers nothing for a corridor that takes longer than the payback window to repay", () => {
++    const restore = setupGlobals();
++    try {
++      assert.lengthOf(corridorOffers(survey(4, C.CONTROLLER_STRUCTURES.extension[4], 1.5)), 0);
++    } finally {
++      restore();
++    }
++  });
++
++  it("offers the whole walked path, remote and home legs, once every extension stands", () => {
++    const restore = setupGlobals();
++    try {
++      const s = survey(4, C.CONTROLLER_STRUCTURES.extension[4]);
++      const offers = corridorOffers(s);
++      const path = walkedCorridor({ room: REMOTE, x: 10, y: 25 }, { room: HOME, x: 25, y: 25 })!;
++      const walked = new Set(path.map(t => `${t.room}:${t.x},${t.y}`));
++      assert.isAtLeast(path.length, 25);
++      assert.equal(offers.length, path.length);
++      for (const o of offers) assert.isTrue(walked.has(`${o.room ?? HOME}:${o.x},${o.y}`));
++      assert.isAbove(offers.filter(o => o.room === REMOTE).length, 10);
++      assert.isAbove(offers.filter(o => o.room === undefined).length, 10);
++      assert.closeTo(offers[0].gainEt, (0.25 * 4) / path.length, 1e-9);
++    } finally {
++      restore();
++    }
++  });
++});
+diff --git a/test/world/ops-walked-corridor.test.ts b/test/world/ops-walked-corridor.test.ts
+new file mode 100644
+index 0000000..bd09e47
+--- /dev/null
++++ b/test/world/ops-walked-corridor.test.ts
+@@ -0,0 +1,110 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import { walkedCorridor } from "../../src/ops/sites";
++import { extensions, opsBot, plan, runUntil } from "../sim/opsWorld";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++const HOME = "W0N0";
++const REMOTE = "W1N0";
++const MINER = ["work", "work", "work", "work", "work", "move"];
++const HAULER = [...Array(6).fill("carry"), ...Array(6).fill("move")];
++const FILLER = [...Array(8).fill("carry"), ...Array(8).fill("move")];
++
++const TERRAIN = Array.from({ length: 50 }, (_, y) =>
++  Array.from({ length: 50 }, (_, x) => (y === 0 || y === 49 ? "#" : ".")).join("")
++);
++
++interface Tile {
++  room: string;
++  x: number;
++  y: number;
++}
++
++const SPAWN = { x: 4, y: 25 };
++const STORAGE = { x: 4, y: 27 };
++const SOURCE = { x: 10, y: 40 };
++
++function world(botFile: string, roads: Tile[]) {
++  const sim = new FastSim({ botFile, logConsole: false });
++  const at = (room: string) => roads.filter(t => t.room === room).map(t => ({ type: "road", x: t.x, y: t.y }));
++  sim.addRoom(HOME, TERRAIN, [
++    { type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
++    { type: "source", _id: "s1", x: 40, y: 25 },
++    { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
++    ...extensions(20, { level: 4, energy: 50 }),
++    { type: "storage", ...STORAGE, energy: 5000 },
++    { type: "container", x: 39, y: 25, energy: 500 },
++    { type: "container", x: 25, y: 12, energy: 500 },
++    ...at(HOME),
++    { type: "creep", name: "m1", body: MINER, x: 39, y: 25 },
++    { type: "creep", name: "h1", body: HAULER, x: 32, y: 25 },
++    { type: "creep", name: "f1", body: FILLER, x: SPAWN.x + 1, y: SPAWN.y + 1 }
++  ]);
++  sim.addRoom(REMOTE, TERRAIN, [
++    { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
++    { type: "source", _id: "rs1", ...SOURCE },
++    { type: "container", x: SOURCE.x + 1, y: SOURCE.y, energy: 1000 },
++    ...at(REMOTE),
++    { type: "creep", name: "rm1", body: MINER, x: SOURCE.x + 1, y: SOURCE.y },
++    { type: "creep", name: "rh1", body: HAULER, x: SOURCE.x + 2, y: SOURCE.y }
++  ]);
++  sim.memoryData.creeps = {
++    m1: { job: "mine:src:s1", opRoom: HOME, arrived: true },
++    h1: { job: "haul:src:s1->spawn:W0N0", opRoom: HOME, arrived: true },
++    f1: { job: "fill:spawn:W0N0", opRoom: HOME, arrived: true },
++    rm1: { job: "mine:src:rs1", opRoom: HOME, arrived: true },
++    rh1: { job: "haul:src:rs1->spawn:W0N0", opRoom: HOME, arrived: true }
++  };
++  return sim;
++}
++
++const withTerrain = <T>(fn: () => T): T => {
++  const g = global as any;
++  const saved = g.Game;
++  g.Game = { map: { getRoomTerrain: () => ({ get: (x: number, y: number) => (TERRAIN[y][x] === "#" ? 1 : 0) }) } };
++  try {
++    return fn();
++  } finally {
++    g.Game = saved;
++  }
++};
++
++const remoteHauls = (sim: any): any[] =>
++  (plan(sim, HOME)?.ops ?? []).filter(
++    (op: any) => (op.kind === "haul" || op.kind === "roadHaul") && op.inputs?.supply?.at?.includes("rs1")
++  );
++
++describe("ops walked cross-room corridor (L2)", function () {
++  this.timeout(120000);
++  const bot = opsBot("ops-walked-corridor");
++
++  it("does not call a remote corridor roaded because the stretch near the exits is paved", () => {
++    const nearExits: Tile[] = [];
++    for (let x = 12; x < 49; x++) nearExits.push({ room: REMOTE, x, y: SOURCE.y });
++    const sim = world(bot.file, nearExits);
++    runUntil(sim, 150, () => false);
++    const ops = remoteHauls(sim);
++    assert.isAbove(ops.length, 0, "no haul planned for the remote source");
++    assert.isFalse(
++      ops.some(op => op.kind === "roadHaul"),
++      `unpaved walk planned as roadHaul: ${ops.map(op => op.id).join(", ")}`
++    );
++    assert.equal(sim.errors.length, 0, sim.errors[0]);
++  });
++
++  it("promotes the remote haul to roadHaul once the walked path itself is paved on both legs", () => {
++    const walked = withTerrain(() => walkedCorridor({ room: REMOTE, ...SOURCE }, { room: HOME, ...STORAGE }))!;
++    const tiles = walked.filter(t => !(t.room === REMOTE && t.x === SOURCE.x + 1 && t.y === SOURCE.y));
++    assert.isTrue(tiles.some(t => t.room === REMOTE) && tiles.some(t => t.room === HOME));
++    const sim = world(bot.file, tiles);
++    const promoted = runUntil(sim, 60, () => remoteHauls(sim).some(op => op.kind === "roadHaul"));
++    assert.isTrue(
++      promoted,
++      `paved walked path never counted as roaded: ${remoteHauls(sim)
++        .map(op => op.id)
++        .join(", ")}`
++    );
++    assert.equal(sim.errors.length, 0, sim.errors[0]);
++  });
++});

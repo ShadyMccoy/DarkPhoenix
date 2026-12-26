@@ -14,14 +14,17 @@ import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import { birthDirections, opsBodyCost, runCreepSpawning, runRetreat } from "./ops";
+import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat } from "./ops";
 import { assignCreeps, describeOpPlan, feedsSpawn, pickSpawn, planRoom, raidedRoom, spawnShortfall } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
-import { Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
+import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 
 const PLAN_INTERVAL = 25;
 const RECONCILE_WINDOW = 100;
+const ORPHAN_GRACE = 30;
+
+const orphanSince = new Map<string, number>();
 
 /** A creep parked on the last open post would keep a newborn without MOVE inside the spawn for good. */
 function clearPosts(room: Room, spawnNode: WorldNode | null, plan: OpPlan): void {
@@ -35,6 +38,19 @@ function clearPosts(room: Room, spawnNode: WorldNode | null, plan: OpPlan): void
       }
     }
   }
+}
+
+function finishLoad(c: Creep, graph: NodeGraph): void {
+  const since = orphanSince.get(c.name) ?? Game.time;
+  orphanSince.set(c.name, since);
+  if (Game.time - since < ORPHAN_GRACE) return;
+  const route = /^(?:haul|roadHaul):(.+)->(.+)$/.exec(c.memory.job ?? "");
+  if (!route || c.store[RESOURCE_ENERGY] === 0 || c.getActiveBodyparts(MOVE) === 0) return;
+  const from = graph.nodes[route[1]];
+  const to = graph.nodes[route[2]];
+  if (!from || !to || from.id === to.id) return;
+  c.memory.d = true;
+  runHauling(from, to, c);
 }
 
 installTraffic();
@@ -129,7 +145,11 @@ export const loop = (): void => {
       for (const c of graph.rooms[graph.roomName].creeps) {
         if (c.spawning || !c.memory.job) continue;
         const op = opsById.get(c.memory.job);
-        if (!op) continue;
+        if (!op) {
+          finishLoad(c, graph);
+          continue;
+        }
+        orphanSince.delete(c.name);
         const raided = raidedRoom(graph, op);
         if (raided && graph.spawnNode && !(c.memory.d && c.room.name !== raided)) {
           runRetreat(graph.spawnNode, raided, c);

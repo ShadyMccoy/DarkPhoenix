@@ -103,6 +103,8 @@ describe("ops extension filler", function () {
     const exts = plan.extensions.slice(0, 10);
     const bank = plan.storage!;
     const sim = world(botFile, exts, bank);
+    const [tower] = plan.towers;
+    sim.addRoomObjects(ROOM, [{ type: "tower", x: tower.x, y: tower.y, energy: 1000 }]);
     const lanes = new Set<string>();
     for (const sac of plan.sacs) for (const t of sac.path) lanes.add(at(t));
 
