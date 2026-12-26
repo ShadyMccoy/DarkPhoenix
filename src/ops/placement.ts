@@ -63,6 +63,26 @@ function isNearHomeSource(graph: NodeGraph, x: number, y: number): boolean {
   return graph.sourceNodes.some(s => s.room === graph.roomName && cheb(x, y, s.x, s.y) <= 1);
 }
 
+function sourcePosts(terrain: RoomTerrain, spawn: Tile, sources: WorldNode[]): Tile[] {
+  const out: Tile[] = [];
+  for (const s of sources) {
+    if (s.posts !== undefined) {
+      out.push(...s.posts);
+      continue;
+    }
+    if (cheb(spawn.x, spawn.y, s.x, s.y) > 2) continue;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const x = spawn.x + dx;
+        const y = spawn.y + dy;
+        if (isWalkable(terrain, x, y) && cheb(x, y, s.x, s.y) === 1) out.push({ x, y });
+      }
+    }
+  }
+  return out;
+}
+
 function readTerrainGrid(terrain: RoomTerrain): Uint8Array {
   const grid = new Uint8Array(2500);
   for (let x = 0; x < 50; x++) {
@@ -518,21 +538,30 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   }
 
   // 8. Extension sacs, laid around everything decided above.
-  const sacs =
-    spawn && ctrl
-      ? planSacs({
-          terrain,
-          spawn,
-          bank: storage ?? spawn,
-          controller: ctrl,
-          sources: graph.sourceNodes.filter(s => s.room === graph.roomName),
-          obstacles: [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(
-            t => t !== null
-          ) as Tile[],
-          taken: [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null),
-          count: EXTENSION_SPOTS
-        })
-      : [];
+  const countExtensions = (planned: Sac[]): number => planned.reduce((n, s) => n + s.extensions.length, 0);
+  let sacs: Sac[] = [];
+  if (spawn && ctrl) {
+    const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
+    const baseObstacles = [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(
+      (t): t is Tile => t !== null
+    );
+    const taken = [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null);
+    const posts = sourcePosts(terrain, spawn, homeSources);
+    const sacInput = {
+      terrain,
+      spawn,
+      bank: storage ?? spawn,
+      controller: ctrl,
+      sources: homeSources,
+      taken,
+      count: EXTENSION_SPOTS
+    };
+    sacs = planSacs({ ...sacInput, obstacles: posts.length > 0 ? [...baseObstacles, ...posts] : baseObstacles });
+    if (posts.length > 0 && countExtensions(sacs) < EXTENSION_SPOTS) {
+      const fallback = planSacs({ ...sacInput, obstacles: baseObstacles });
+      if (countExtensions(fallback) > countExtensions(sacs)) sacs = fallback;
+    }
+  }
   const extensions: PlacedSpot[] = [];
   for (const sac of sacs) {
     for (const t of sac.extensions) {
