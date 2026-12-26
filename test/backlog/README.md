@@ -21,7 +21,7 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 2. **`EB-3` (`OPEN-3b`, `src/ops/planner.ts`):** add hysteresis on `build ⇄ upgrade` sink flips (`0.96 ↔ 12.5 e/t` in 500t) and tighten builder cap (`3–7×` fed energy). *(Do NOT halve RCL2 upgrader count — falsified.)*
 3. **`OPEN-6a` / `OPEN-6b` (`src/ops/planner.ts`):** fix `openingHaulBudget` (`SAVE_TICKS=30`) `1C1M` micro-hauler strings + `designStaff` `Math.floor` remainder drops; check post-`t1000` payback before throttling `3×2W/src` pre-upgrader saturation.
 4. **`OPEN-4` (`src/ops/planner.ts`):** explain why removing `HAND_FEED_BELOW = 550` regressed `W43N24` (`-15%`) while helping 3 other rooms (`+3..5%`, `750–2,750e` cheaper bodies), then fix cleanly.
-5. **`L2` measure-only (`src/ops/nodes.ts`, `src/ops/paths.ts`):** retry walked-path cross-room `measureRoad` *without* plain-corridor paving (paving regressed `-5.5k` / `-1.65 eff`; parked at `docs/attempts/l2-corridor.patch`).
+5. **`L2` measure-only (`src/ops/nodes.ts`, `src/ops/paths.ts`):** **Merged (`82194cd`)** without plain-corridor paving (`3x3-20k` `996,974`, 0/200 diverged; `61/61` world suites pass; `sites.ts` paving stays parked at `docs/attempts/l2-corridor.patch`).
 6. **`OPEN-7` (pre-live gate):** run `npm run setup:test-env` && `npm run test-integration` on the real Screeps engine before any `push-*`.
 7. **Watchlist / parked patches (do not blindly re-apply):** `docs/attempts/l1-dropedge.patch` (`-20.6k` `7C→9C` spawn contention), `docs/attempts/l2-corridor.patch` (`-5.5k` / `-1.65 eff`), `docs/attempts/perf6-filler-spread.patch` (`-9.79 cp/t` RCL6, `-5.75 cp/t` RCL5; fix slot/goHome without starving RCL5–6 upgraders if revisited).
 
