@@ -116,8 +116,9 @@ export function bookPlan(
     const given = typeOf(op.kind).actor === "creep" ? scoreAt(op, onStation.get(op.id) ?? []) : op.score;
     for (const f of given.gives) add(r.promised, key(f.good, f.at), f.rate);
     r.plannedEnergy += op.score.energyEt;
-    r.plannedCpu += op.score.cpuPerBody * op.target;
-    if (typeOf(op.kind).actor === "creep") r.wantedBodyTicks += op.target;
+    const wanted = op.retiring ? onStation.get(op.id)?.length ?? 0 : op.target;
+    r.plannedCpu += op.score.cpuPerBody * wanted;
+    if (typeOf(op.kind).actor === "creep") r.wantedBodyTicks += wanted;
   }
 }
 

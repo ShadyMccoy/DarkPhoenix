@@ -15,7 +15,7 @@ import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { birthDirections, opsBodyCost, runCreepSpawning, runHauling } from "./ops";
-import { assignCreeps, describeOpPlan, feedsSpawn, pickSpawn, planRoom, spawnShortfall } from "./planner";
+import { assignCreeps, describeOpPlan, feedsSpawn, keepCrews, pickSpawn, planRoom, spawnShortfall } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
@@ -111,7 +111,7 @@ export const loop = (): void => {
         cachedSiteDone ||
         (worldHasSite && !cachedHasSite);
 
-      const plan: OpPlan = needsReplan ? planRoom(graph, cached) : cached;
+      const plan: OpPlan = needsReplan ? keepCrews(graph, planRoom(graph, cached), cached) : cached;
       if (needsReplan) {
         plans[roomName] = plan;
         if (Game.time === 1 || Game.time % 100 === 1) {

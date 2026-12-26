@@ -126,6 +126,8 @@ export interface OpOf<K extends OpKind> {
   priority: number;
   replaceLead: number;
   heartbeat?: boolean;
+  /** Off the plan, but its living crew finishes here: never rehired. */
+  retiring?: boolean;
 }
 
 export type Op = { [K in OpKind]: OpOf<K> }[OpKind];

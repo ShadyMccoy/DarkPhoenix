@@ -198,8 +198,12 @@ export const OP_TYPES: OpTypes = {
     prepare: ({ graph }, i) => {
       const from = graph.nodes[i.supply.at];
       const to = graph.nodes[i.toNodeId];
-      if (from?.kind === "spawn" && to) to.linkFed = true;
-      else if (from?.kind === "relay" && to) to.linkWired = true;
+      if (!from || !to) return;
+      if (from.kind === "spawn") to.linkFed = true;
+      else if (from.kind === "relay") to.linkWired = true;
+      if (from.kind === "spawn" || from.kind === "relay") {
+        to.linkInflowEt = (to.linkInflowEt ?? 0) + scoreLink(i.supply.rate, i.range).outputEt;
+      }
     },
     run: ({ graph }, i) => {
       const from = graph.nodes[i.supply.at];
