@@ -79,10 +79,10 @@ function nearest<T extends { pos: { x: number; y: number } }>(
 ): { item: T; dist: number } | undefined {
   let best: T | undefined;
   let bestD = Infinity;
-  for (let i = 0; i < items.length; i++) {
-    const d = range(creep.pos.x, creep.pos.y, items[i].pos.x, items[i].pos.y);
+  for (const item of items) {
+    const d = range(creep.pos.x, creep.pos.y, item.pos.x, item.pos.y);
     if (d < bestD) {
-      best = items[i];
+      best = item;
       bestD = d;
     }
   }
@@ -505,13 +505,13 @@ export function runSourceMining(
   handTo = sourceNode.id
 ): Report<"energy"> {
   const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
   const done = (): Report<"energy"> => ({
     gave: [amount("energy", handTo, output)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
-  let output = 0;
-  let deliveredTtl: number | undefined;
   const src = sourceNode.source;
   if (!src || creep.room.name !== sourceNode.room) {
     moveToward(creep, sourceNode, 1);
@@ -695,14 +695,14 @@ export function scoreRoadHaul(
 
 export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep, tripTicks = 0): Report<"energy"> {
   const c0 = nowCpu();
+  let output = 0;
+  let refilled = 0;
+  let deliveredTtl: number | undefined;
   const done = (): Report<"energy"> => ({
     gave: [amount("energy", toNode.id, output), amount("energy", fromNode.id, refilled)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
-  let output = 0;
-  let refilled = 0;
-  let deliveredTtl: number | undefined;
 
   const carried = creep.store[RESOURCE_ENERGY];
   // A live filler serves the spawn and extensions; haulers only feed its bank.
@@ -850,13 +850,13 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
 // =========================================================================
 export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, creep: Creep): Report<"control"> {
   const c0 = nowCpu();
+  let cp = 0;
+  let deliveredTtl: number | undefined;
   const done = (): Report<"control"> => ({
     gave: [amount("control", controllerNode.id, cp)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
-  let cp = 0;
-  let deliveredTtl: number | undefined;
 
   const ctrl = controllerNode.controller;
   const workParts = creep.getActiveBodyparts(WORK);
@@ -929,14 +929,14 @@ export function runWork(
   creep: Creep
 ): Report<"energy" | "control"> {
   const c0 = nowCpu();
+  let output = 0;
+  let cp = 0;
+  let deliveredTtl: number | undefined;
   const done = (): Report<"energy" | "control"> => ({
     gave: [amount("energy", sourceNode.id, output), amount("control", controllerNode.id, cp)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
-  let output = 0;
-  let cp = 0;
-  let deliveredTtl: number | undefined;
 
   syncDelivery(creep);
 
@@ -1018,13 +1018,13 @@ export function runBuilding(
   creep: Creep
 ): Report<"progress"> {
   const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
   const done = (): Report<"progress"> => ({
     gave: [amount("progress", at, output)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
-  let output = 0;
-  let deliveredTtl: number | undefined;
 
   syncDelivery(creep);
 
@@ -1102,13 +1102,12 @@ export function scoreRepair(body: BodyShape, supplyDist: number, arrivalTtl: num
 
 export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: Creep): Report<"upkeep"> {
   const c0 = nowCpu();
-  const done = (): Report<"upkeep"> => ({
+  let output = 0;
+  const done = (ttl?: number): Report<"upkeep"> => ({
     gave: [amount("upkeep", supplyNode.id, output)],
     cpu: nowCpu() - c0,
-    deliveredTtl
+    deliveredTtl: ttl
   });
-  let output = 0;
-  let deliveredTtl: number | undefined;
 
   syncDelivery(creep);
 
@@ -1128,12 +1127,12 @@ export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: C
   if (!moveToward(creep, { x: target.pos.x, y: target.pos.y, room: target.pos.roomName }, 3, { reusePath: 8 })) {
     return done();
   }
-  deliveredTtl = markArrived(creep);
+  const deliveredTtl = markArrived(creep);
   const energyBefore = creep.store[RESOURCE_ENERGY];
   if (creep.repair(target) === OK) {
     output = Math.min(energyBefore, creep.getActiveBodyparts(WORK));
   }
-  return done();
+  return done(deliveredTtl);
 }
 
 // =========================================================================
@@ -1158,8 +1157,8 @@ export function scoreLink(flowEt: number, linkRange: number): OpScore {
 
 export function runLink(fromNode: WorldNode, toNode: WorldNode): Report<"energy"> {
   const c0 = nowCpu();
-  const done = (): Report<"energy"> => ({ gave: [amount("energy", toNode.id, output)], cpu: nowCpu() - c0 });
   let output = 0;
+  const done = (): Report<"energy"> => ({ gave: [amount("energy", toNode.id, output)], cpu: nowCpu() - c0 });
   const from = fromNode.link;
   const to = toNode.link;
   if (from && to && from.cooldown === 0) {
@@ -1218,23 +1217,22 @@ export function scoreReserve(body: OpsBodyShape, walkDist: number, numSources: n
 
 export function runReserve(controllerNode: WorldNode, creep: Creep): Report<"claim"> {
   const c0 = nowCpu();
-  const done = (): Report<"claim"> => ({
+  let output = 0;
+  const done = (ttl?: number): Report<"claim"> => ({
     gave: [amount("claim", controllerNode.id, output)],
     cpu: nowCpu() - c0,
-    deliveredTtl
+    deliveredTtl: ttl
   });
-  let output = 0;
-  let deliveredTtl: number | undefined;
   const ctrl = controllerNode.controller;
   if (!ctrl || creep.room.name !== controllerNode.room || nodeRange(creep, controllerNode) > 1) {
     moveToward(creep, controllerNode, 1);
     return done();
   }
-  deliveredTtl = markArrived(creep);
+  const deliveredTtl = markArrived(creep);
   if (creep.reserveController(ctrl) === OK) {
     output = creep.getActiveBodyparts(CLAIM);
   }
-  return done();
+  return done(deliveredTtl);
 }
 
 // =========================================================================
@@ -1246,13 +1244,13 @@ export function runReserve(controllerNode: WorldNode, creep: Creep): Report<"cla
 // =========================================================================
 export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined, creep: Creep): Report<"energy"> {
   const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
   const done = (): Report<"energy"> => ({
     gave: [amount("energy", hubNode.id, output)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
-  let output = 0;
-  let deliveredTtl: number | undefined;
   if (creep.room.name !== hubNode.room) {
     moveToward(creep, hubNode, 2);
     return done();
@@ -1438,13 +1436,13 @@ function fillerSupply(hub: WorldNode, creep: Creep) {
   const bank = hub.bank;
   const storage = storageOf(hub);
   const onBank = (p: { pos: RoomPosition }): boolean => !bank || (p.pos.x === bank.x && p.pos.y === bank.y);
-  const nearest = <T extends { pos: RoomPosition }>(items: T[]): T | undefined =>
+  const closest = <T extends { pos: RoomPosition }>(items: T[]): T | undefined =>
     items.sort((a, b) => creep.pos.getRangeTo(a.pos) - creep.pos.getRangeTo(b.pos))[0];
-  const pile = storage ? undefined : nearest((hub.piles ?? []).filter(p => onBank(p) && p.amount > 0));
+  const pile = storage ? undefined : closest((hub.piles ?? []).filter(p => onBank(p) && p.amount > 0));
   const store =
     storage && storage.store[RESOURCE_ENERGY] > 0
       ? storage
-      : nearest((hub.stores ?? []).filter(s => onBank(s) && s.store[RESOURCE_ENERGY] > 0));
+      : closest((hub.stores ?? []).filter(s => onBank(s) && s.store[RESOURCE_ENERGY] > 0));
   const at: { x: number; y: number } = storage?.pos ?? bank ?? pile?.pos ?? store?.pos ?? hub;
   return { pile, store, at };
 }
@@ -1458,13 +1456,13 @@ export function runFilling(
   peers: FillerPeer[] = []
 ): Report<"energy"> {
   const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
   const done = (): Report<"energy"> => ({
     gave: [amount("energy", hub.id, output)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
-  let output = 0;
-  let deliveredTtl: number | undefined;
   if (creep.room.name !== hub.room) {
     moveToward(creep, hub, 2);
     return done();
@@ -1494,9 +1492,15 @@ export function runFilling(
 
   const goHome = (): void => {
     if (atBank) return;
-    const sac = sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
-    if (sac) followPath(creep, sac, 0, blocked, hub.room);
-    else moveToward(creep, { x: at.x, y: at.y, room: hub.room }, 1);
+    for (const sac of sacs) {
+      const here = sac.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y);
+      if (here <= 0) continue;
+      const next = sac.path[here - 1];
+      if (!pile && !store && here === 1 && peers.some(p => p.x === next.x && p.y === next.y)) return;
+      followPath(creep, sac, 0, blocked, hub.room);
+      return;
+    }
+    moveToward(creep, { x: at.x, y: at.y, room: hub.room }, 1);
   };
 
   // Loading; an idle filler also tops up here.
@@ -1521,8 +1525,14 @@ export function runFilling(
   if (left === 0) goHome();
   else if (rest.length === 0) {
     creep.memory.toSpawn = false;
-    const home = sacs[0];
-    if (home && !adjacent) followPath(creep, home, home.mouth, blocked, hub.room);
+    const home = sacs.length > 0 ? sacs[slot % sacs.length] : undefined;
+    if (home && home.path.length > 0 && !adjacent) {
+      const goal = Math.min(home.path.length - 1, home.mouth + Math.floor(slot / sacs.length));
+      const park = home.path[goal];
+      if (!peers.some(p => p.x === park.x && p.y === park.y)) {
+        followPath(creep, home, goal, blocked, hub.room);
+      }
+    }
   } else if (!rest.some(r => near(creep, r))) {
     walkToRefill(creep, hub, sacs, blocked, rest, slot, peers);
   }
@@ -1537,13 +1547,13 @@ export function runFilling(
 // =========================================================================
 export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, creep: Creep): Report<"energy"> {
   const c0 = nowCpu();
+  let output = 0;
+  const deliveredTtl = markArrived(creep);
   const done = (): Report<"energy"> => ({
     gave: [amount("energy", hubNode.id, output)],
     cpu: nowCpu() - c0,
     deliveredTtl
   });
-  let output = 0;
-  const deliveredTtl = markArrived(creep);
   const link = hubNode.link && near(creep, hubNode.link) ? hubNode.link : undefined;
   const bank =
     hubNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE && near(creep, s)) ??

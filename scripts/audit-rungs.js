@@ -3,9 +3,15 @@
  *
  *   npm run audit:rungs                     build, run from test/fixtures/3x3-t20000.json
  *   node scripts/audit-rungs.js [bot]       run with an explicit bundle path
+ *   node scripts/audit-rungs.js --rung 5    run one rung (5 starts from 3x3-t20000.json)
+ *   node scripts/audit-rungs.js --from <p>  start from an explicit snapshot path
+ *   node scripts/audit-rungs.js --update-fixtures
+ *                                           write test/fixtures/3x3-rcl{5,6,7,8}.json instead of records/
+ *   node scripts/audit-rungs.js --help      show usage and exit
  *
- * Saves checkpoints test/fixtures/3x3-rcl{5,6,7,8}.json and writes
- * records/rungs-<version>.md and records/rungs-<version>.json.
+ * By default saves per-run checkpoints to records/rungs-<version>-rcl{5,6,7,8}.json
+ * (never mutating git-tracked test/fixtures/3x3-rcl*.json unless --update-fixtures
+ * is passed) and writes records/rungs-<version>.md and records/rungs-<version>.json.
  */
 "use strict";
 
@@ -257,10 +263,37 @@ function getVersion() {
   return git("rev-parse --short HEAD") + (git("status --porcelain -- src") ? "-dirty" : "");
 }
 
-function runSingleRung(sim, rooms, level, { saveEntry = true, saveNext = true } = {}) {
+function checkpointPath(level, version, updateFixtures = false) {
+  if (updateFixtures) {
+    return path.join(FIXTURES_DIR, `3x3-rcl${level}.json`);
+  }
+  return path.join(RECORDS_DIR, `rungs-${version}-rcl${level}.json`);
+}
+
+function resolveSrcPath(onlyRung, version, fromArg = null, warn = console.warn) {
+  const t20kPath = path.join(FIXTURES_DIR, "3x3-t20000.json");
+  if (fromArg) return path.resolve(fromArg);
+  if (onlyRung === 5) return t20kPath;
+  const runCkpt = path.join(RECORDS_DIR, `rungs-${version}-rcl${onlyRung}.json`);
+  if (fs.existsSync(runCkpt)) return runCkpt;
+  const fixtureCkpt = path.join(FIXTURES_DIR, `3x3-rcl${onlyRung}.json`);
+  warn(
+    `warning: ${path.relative(process.cwd(), runCkpt)} not found; falling back to committed fixture ${path.relative(process.cwd(), fixtureCkpt)}`
+  );
+  return fixtureCkpt;
+}
+
+function runSingleRung(
+  sim,
+  rooms,
+  level,
+  { saveEntry = true, saveNext = true, version = "dev", updateFixtures = false, srcPath = null } = {}
+) {
   const ctrl = getHomeController(sim);
-  const ckptPath = path.join(FIXTURES_DIR, `3x3-rcl${level}.json`);
+  const ckptPath = checkpointPath(level, version, updateFixtures);
+  const entryCkptPath = saveEntry ? ckptPath : srcPath || ckptPath;
   if (saveEntry) {
+    fs.mkdirSync(path.dirname(ckptPath), { recursive: true });
     sim.saveSnapshot(ckptPath);
     console.log(
       `\n=== RCL${level} (t=${sim.gameTime}, progress=${ctrl.progress}) -> saved ${path.relative(process.cwd(), ckptPath)} ===`
@@ -326,7 +359,8 @@ function runSingleRung(sim, rooms, level, { saveEntry = true, saveNext = true } 
       } else {
         console.log(`  warp   reached RCL${afterWarp.level} organically in ${warpTicks}t (t=${sim.gameTime})`);
         if (saveNext) {
-          const nextPath = path.join(FIXTURES_DIR, `3x3-rcl${afterWarp.level}.json`);
+          const nextPath = checkpointPath(afterWarp.level, version, updateFixtures);
+          fs.mkdirSync(path.dirname(nextPath), { recursive: true });
           sim.saveSnapshot(nextPath);
           console.log(`  saved  ${path.relative(process.cwd(), nextPath)}`);
         }
@@ -336,7 +370,7 @@ function runSingleRung(sim, rooms, level, { saveEntry = true, saveNext = true } 
 
   return {
     level,
-    checkpoint: path.relative(path.resolve(__dirname, ".."), ckptPath),
+    checkpoint: path.relative(path.resolve(__dirname, ".."), entryCkptPath),
     tTrans: T_TRANS,
     tSteady: T_STEADY,
     harvestSs: Number(ss.harvestRate.toFixed(2)),
@@ -389,7 +423,7 @@ function runSingleRung(sim, rooms, level, { saveEntry = true, saveNext = true } 
   };
 }
 
-function writeAggregateReport(rungs, t20kProgress, capCheck, version) {
+function writeAggregateReport(rungs, t20kProgress, capCheck, version, startLabel = "test/fixtures/3x3-t20000.json") {
   const summary = summarizeProjection(rungs, t20kProgress, T_START);
   const date = new Date().toISOString().slice(0, 10);
 
@@ -414,7 +448,7 @@ function writeAggregateReport(rungs, t20kProgress, capCheck, version) {
   const md = [
     `# 3x3 RCL5 -> RCL8 Rung-Warp Projection (${version})`,
     "",
-    `- Start snapshot: \`test/fixtures/3x3-t20000.json\` (t=${T_START}, RCL5 progress=${t20kProgress.toLocaleString()})`,
+    `- Start snapshot: \`${startLabel}\` (t=${T_START}, RCL5 progress=${t20kProgress.toLocaleString()})`,
     `- Windows per rung: ${T_TRANS}t transition + ${T_STEADY}t steady-state`,
     `- RCL5->8 bar: **${RCL5_TO_8_CP.toLocaleString()}** CP (${summary.remainingFromT20k.toLocaleString()} remaining from t=${T_START})`,
     `- Effective RCL5->8 CP/t (full 15,795,000 / T_proj_5_to_8): **${payload.effCpPerTick.toFixed(2)}**`,
@@ -458,17 +492,48 @@ function writeAggregateReport(rungs, t20kProgress, capCheck, version) {
   console.log(`wrote ${path.relative(process.cwd(), jsonFile)}`);
 }
 
+function printUsage() {
+  console.log(`Usage: node scripts/audit-rungs.js [bot] [options]
+
+Options:
+  --rung <5|6|7|8>    Run a single rung and write records/rung-<L>-<version>.json
+                      (--rung 5 starts from test/fixtures/3x3-t20000.json unless --from is set;
+                       --rung 6/7/8 load records/rungs-<version>-rcl<L>.json first, falling back
+                       to test/fixtures/3x3-rcl<L>.json with a warning)
+  --from <path>       Override the starting snapshot path
+  --update-fixtures   Write checkpoints to test/fixtures/3x3-rcl{5,6,7,8}.json instead of
+                      records/rungs-<version>-rcl{5,6,7,8}.json
+  --no-save-next      Skip saving the warped next-rung entry snapshot in --rung mode
+  --merge             Merge records/rung-{5,6,7,8}-<version>.json into records/rungs-<version>.{md,json}
+  -h, --help          Show this help message and exit`);
+}
+
 function main() {
   const args = process.argv.slice(2);
   let botArg = null;
   let onlyRung = null;
   let mergeMode = false;
   let noSaveNext = false;
+  let fromArg = null;
+  let updateFixtures = false;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--rung") onlyRung = Number(args[++i]);
+    if (args[i] === "--help" || args[i] === "-h") {
+      printUsage();
+      return;
+    } else if (args[i] === "--rung") {
+      if (i + 1 >= args.length) throw new Error("Missing level for --rung");
+      onlyRung = Number(args[++i]);
+    } else if (args[i] === "--from") {
+      if (i + 1 >= args.length) throw new Error("Missing path for --from");
+      fromArg = args[++i];
+    } else if (args[i] === "--update-fixtures") updateFixtures = true;
     else if (args[i] === "--merge") mergeMode = true;
     else if (args[i] === "--no-save-next") noSaveNext = true;
     else if (!args[i].startsWith("--") && !botArg) botArg = args[i];
+  }
+
+  if (onlyRung !== null && !LEVELS.includes(onlyRung)) {
+    throw new Error(`Invalid --rung value: ${onlyRung} (expected one of ${LEVELS.join(", ")})`);
   }
 
   const version = getVersion();
@@ -478,12 +543,15 @@ function main() {
   );
 
   const t20kPath = path.join(FIXTURES_DIR, "3x3-t20000.json");
+  const startPath = fromArg ? path.resolve(fromArg) : t20kPath;
+  const startLabel = path.relative(path.resolve(__dirname, ".."), startPath);
+
   if (mergeMode) {
-    const t20kSnap = JSON.parse(fs.readFileSync(t20kPath, "utf8"));
+    const t20kSnap = JSON.parse(fs.readFileSync(startPath, "utf8"));
     const t20kCtrl = Object.values(t20kSnap.roomObjects).find(o => o && o.room === HOME && o.type === "controller");
     const t20kProgress = t20kCtrl && t20kCtrl.level === 5 ? t20kCtrl.progress : 0;
     const rungs = LEVELS.map(l => JSON.parse(fs.readFileSync(path.join(RECORDS_DIR, `rung-${l}-${version}.json`), "utf8")));
-    writeAggregateReport(rungs, t20kProgress, capCheck, version);
+    writeAggregateReport(rungs, t20kProgress, capCheck, version, startLabel);
     return;
   }
 
@@ -491,16 +559,19 @@ function main() {
   require("./stale-bundle")(botPath);
 
   if (onlyRung !== null) {
-    const srcPath =
-      onlyRung === 5 && !fs.existsSync(path.join(FIXTURES_DIR, "3x3-rcl5.json"))
-        ? t20kPath
-        : path.join(FIXTURES_DIR, `3x3-rcl${onlyRung}.json`);
+    const srcPath = resolveSrcPath(onlyRung, version, fromArg);
     const sim = FastSim.loadSnapshot(srcPath, { botFile: botPath, logConsole: false, audit: true });
     const rooms = Object.keys(sim.rooms);
     const ctrl = getHomeController(sim);
     if (!ctrl) throw new Error(`No controller found in ${HOME}`);
     console.log(`loaded ${path.relative(process.cwd(), srcPath)} at t=${sim.gameTime} RCL${ctrl.level} progress=${ctrl.progress}`);
-    const entry = runSingleRung(sim, rooms, onlyRung, { saveEntry: onlyRung === 5, saveNext: !noSaveNext });
+    const entry = runSingleRung(sim, rooms, onlyRung, {
+      saveEntry: onlyRung === 5,
+      saveNext: !noSaveNext,
+      version,
+      updateFixtures,
+      srcPath
+    });
     fs.mkdirSync(RECORDS_DIR, { recursive: true });
     const out = path.join(RECORDS_DIR, `rung-${onlyRung}-${version}.json`);
     fs.writeFileSync(out, JSON.stringify(entry, null, 2) + "\n");
@@ -508,7 +579,7 @@ function main() {
     return;
   }
 
-  if (!fs.existsSync(t20kPath)) {
+  if (!fromArg && !fs.existsSync(t20kPath)) {
     console.log(`missing ${path.relative(process.cwd(), t20kPath)}, generating from add3x3 (${T_START} ticks)...`);
     const gen = new FastSim({ botFile: botPath, logConsole: false });
     add3x3(gen);
@@ -517,11 +588,11 @@ function main() {
     console.log(`wrote ${path.relative(process.cwd(), t20kPath)}`);
   }
 
-  const sim = FastSim.loadSnapshot(t20kPath, { botFile: botPath, logConsole: false, audit: true });
+  const sim = FastSim.loadSnapshot(startPath, { botFile: botPath, logConsole: false, audit: true });
   const rooms = Object.keys(sim.rooms);
   const startCtrl = getHomeController(sim);
   if (!startCtrl) throw new Error(`No controller found in ${HOME}`);
-  console.log(`loaded ${path.relative(process.cwd(), t20kPath)} at t=${sim.gameTime} RCL${startCtrl.level} progress=${startCtrl.progress}`);
+  console.log(`loaded ${path.relative(process.cwd(), startPath)} at t=${sim.gameTime} RCL${startCtrl.level} progress=${startCtrl.progress}`);
   if (startCtrl.level !== 5) {
     console.warn(`warning: expected RCL5 at t=${T_START}, got RCL${startCtrl.level}`);
   }
@@ -529,10 +600,16 @@ function main() {
 
   const rungs = [];
   for (const level of LEVELS) {
-    const entry = runSingleRung(sim, rooms, level, { saveEntry: true, saveNext: false });
+    const entry = runSingleRung(sim, rooms, level, {
+      saveEntry: true,
+      saveNext: false,
+      version,
+      updateFixtures,
+      srcPath: startPath
+    });
     rungs.push(entry);
   }
-  writeAggregateReport(rungs, t20kProgress, capCheck, version);
+  writeAggregateReport(rungs, t20kProgress, capCheck, version, startLabel);
 }
 
 module.exports = {
@@ -542,7 +619,9 @@ module.exports = {
   projectRung,
   summarizeProjection,
   verifyRcl8Cap,
-  getUserGcl
+  getUserGcl,
+  checkpointPath,
+  resolveSrcPath
 };
 
 if (require.main === module) {

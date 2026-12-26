@@ -17,6 +17,51 @@ interface CachedRoomTopology {
 
 const topologyCache = new Map<string, CachedRoomTopology>();
 
+interface RoomScan {
+  room: Room;
+  terrain: RoomTerrain | undefined;
+  allStructures: Structure[];
+  myStructures: AnyOwnedStructure[];
+  dropped: Resource<RESOURCE_ENERGY>[];
+  containers: StructureContainer[];
+  storages: StructureStorage[];
+  stores: (StructureContainer | StructureStorage)[];
+  links: StructureLink[];
+  sources: Source[];
+  sourcesById: Record<string, Source>;
+  controller: StructureController | null;
+  activeSpawns?: StructureSpawn[];
+  mySites?: ConstructionSite[];
+  roadPositions: Set<number>;
+  roadSig: string;
+  obstaclePositions?: Set<number>;
+  obsSig?: string;
+}
+
+interface TickWorldCache {
+  tick: number;
+  gameRooms: typeof Game.rooms;
+  gameCreeps: typeof Game.creeps;
+  memory: Memory;
+  worldCache: NonNullable<Memory["opsWorld"]>;
+  rooms: Map<string, RoomScan>;
+  terrainFns: Map<string, ((x: number, y: number) => number) | undefined>;
+  ownedSpawns: Place[];
+  ownedSpawnRooms: Set<string>;
+  miningOwnerById: Map<string, string | null>;
+  creepsByRoom: Map<string, Creep[]>;
+}
+
+let tickCache: TickWorldCache | null = null;
+
+function safeGetTerrain(name: string): RoomTerrain | undefined {
+  try {
+    return Game.map.getRoomTerrain(name);
+  } catch {
+    return undefined;
+  }
+}
+
 function countSpots(terrain: RoomTerrain, x: number, y: number): number {
   let n = 0;
   for (let dx = -1; dx <= 1; dx++) {
@@ -32,12 +77,11 @@ function countSpots(terrain: RoomTerrain, x: number, y: number): number {
 }
 
 const terrainOf: TerrainOf = name => {
-  try {
-    const terrain = Game.map.getRoomTerrain(name);
-    return terrain && ((x, y) => terrain.get(x, y));
-  } catch {
-    return undefined;
-  }
+  if (tickCache && tickCache.terrainFns.has(name)) return tickCache.terrainFns.get(name);
+  const terrain = safeGetTerrain(name);
+  const fn = terrain && ((x: number, y: number) => terrain.get(x, y));
+  if (tickCache) tickCache.terrainFns.set(name, fn);
+  return fn;
 };
 
 /** How close a creep must get to use a node: a controller is worked from 3 away. */
@@ -83,8 +127,7 @@ const EMPTY_ITEMS: never[] = [];
 function near<T extends { pos: RoomPosition }>(items: T[], x: number, y: number, r: number): T[] {
   if (items.length === 0) return EMPTY_ITEMS;
   const out: T[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
+  for (const item of items) {
     if (Math.max(Math.abs(item.pos.x - x), Math.abs(item.pos.y - y)) <= r) {
       out.push(item);
     }
@@ -92,7 +135,55 @@ function near<T extends { pos: RoomPosition }>(items: T[], x: number, y: number,
   return out.length === 0 ? EMPTY_ITEMS : out;
 }
 
-const roadPathCache = new Map<string, number[]>();
+interface SameRoadGeom {
+  obsSig: string;
+  roadSig: string;
+  tiles: number[];
+  swamps: number;
+  edgeSteps: number;
+  roaded: boolean;
+  roadCoverage: number;
+  swampTiles: number;
+}
+
+interface CrossRoadGeom {
+  legATiles: number[];
+  legBTiles: number[];
+  swamps: number;
+  total: number;
+  fromRoadSig: string;
+  toRoadSig: string;
+  edgeSteps: number;
+  roaded: boolean;
+  roadCoverage: number;
+  swampTiles: number;
+}
+
+const roadPathCache = new Map<string, SameRoadGeom>();
+const crossRoadGeomCache = new Map<string, CrossRoadGeom | null>();
+
+function lineGeometry(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  terrain: ((x: number, y: number) => number) | undefined,
+  stopAdj: boolean
+): { tiles: number[]; swamps: number } {
+  let cx = x0;
+  let cy = y0;
+  const tiles: number[] = [];
+  let swamps = 0;
+  const maxSteps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+  for (let step = 1; step < maxSteps; step++) {
+    cx += Math.sign(x1 - cx);
+    cy += Math.sign(y1 - cy);
+    if (stopAdj && Math.max(Math.abs(cx - x1), Math.abs(cy - y1)) <= 1) break;
+    tiles.push(cx * 50 + cy);
+    if (terrain && terrain(cx, cy) === TERRAIN_MASK_SWAMP) swamps++;
+  }
+  return { tiles, swamps };
+}
 
 const pathCache = new Map<string, NodeEdge | null>();
 
@@ -133,15 +224,29 @@ function findTellerPost(
 ): { x: number; y: number } | undefined {
   if (!link) return undefined;
   const terrain = Game.map.getRoomTerrain(roomName);
-  const touches = (x: number, y: number, p: RoomPosition): boolean => Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) === 1;
-  const offsets = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [-1, 0], [1, 0], [0, 1]];
+  const touches = (x: number, y: number, p: RoomPosition): boolean =>
+    Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) === 1;
+  const offsets = [
+    [-1, -1],
+    [1, -1],
+    [-1, 1],
+    [1, 1],
+    [0, -1],
+    [-1, 0],
+    [1, 0],
+    [0, 1]
+  ];
   for (const type of [STRUCTURE_STORAGE, STRUCTURE_CONTAINER]) {
     for (const [dx, dy] of offsets) {
       const x = spawn.pos.x + dx;
       const y = spawn.pos.y + dy;
       if (terrain.get(x, y) === TERRAIN_MASK_WALL || !touches(x, y, link.pos)) continue;
       const blocked = structures.some(
-        s => s.pos.x === x && s.pos.y === y && s.structureType !== STRUCTURE_CONTAINER && s.structureType !== STRUCTURE_ROAD
+        s =>
+          s.pos.x === x &&
+          s.pos.y === y &&
+          s.structureType !== STRUCTURE_CONTAINER &&
+          s.structureType !== STRUCTURE_ROAD
       );
       if (!blocked && stores.some(s => s.structureType === type && touches(x, y, s.pos))) return { x, y };
     }
@@ -182,32 +287,198 @@ function spawnWalk(from: Place, to: WorldNode): number | null {
 
 const isActive = (s: Structure): boolean => typeof s.isActive !== "function" || s.isActive();
 
+function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
+  const allStructures = r.find(FIND_STRUCTURES);
+  const myStructures = r.find(FIND_MY_STRUCTURES);
+  const dropped = r.find(FIND_DROPPED_RESOURCES, {
+    filter: d => d.resourceType === RESOURCE_ENERGY && d.amount > 0
+  }) as Resource<RESOURCE_ENERGY>[];
+  const sources = r.find(FIND_SOURCES);
+  const sourcesById: Record<string, Source> = {};
+  for (const s of sources) sourcesById[`src:${s.id}`] = s;
+  const containers: StructureContainer[] = [];
+  const roadPositions = new Set<number>();
+  let roadSum = 0;
+  let roadSq = 0;
+  for (const s of allStructures) {
+    if (s.structureType === STRUCTURE_ROAD) {
+      const k = s.pos.x * 50 + s.pos.y;
+      if (!roadPositions.has(k)) {
+        roadPositions.add(k);
+        roadSum += k;
+        roadSq += (k + 1) * (k + 1);
+      }
+    } else if (s.structureType === STRUCTURE_CONTAINER) {
+      containers.push(s as StructureContainer);
+    }
+  }
+  const storages: StructureStorage[] = [];
+  const links: StructureLink[] = [];
+  for (const s of myStructures) {
+    if (s.structureType === STRUCTURE_STORAGE) storages.push(s as StructureStorage);
+    else if (s.structureType === STRUCTURE_LINK && isActive(s)) links.push(s as StructureLink);
+  }
+  return {
+    room: r,
+    terrain,
+    allStructures,
+    myStructures,
+    dropped,
+    containers,
+    storages,
+    stores: [...containers, ...storages],
+    links,
+    sources,
+    sourcesById,
+    controller: r.controller ?? null,
+    roadPositions,
+    roadSig: `${roadPositions.size}:${roadSum}:${roadSq}`
+  };
+}
+
+function getRoomObstacles(scan: RoomScan): { obstaclePositions: Set<number>; obsSig: string } {
+  if (scan.obstaclePositions && scan.obsSig !== undefined) {
+    return { obstaclePositions: scan.obstaclePositions, obsSig: scan.obsSig };
+  }
+  const obstaclePositions = new Set<number>();
+  let obsSum = 0;
+  let obsSq = 0;
+  for (const s of scan.allStructures) {
+    if (
+      s.structureType === STRUCTURE_ROAD ||
+      s.structureType === STRUCTURE_CONTAINER ||
+      s.structureType === STRUCTURE_RAMPART
+    ) {
+      continue;
+    }
+    const key = s.pos.x * 50 + s.pos.y;
+    if (!obstaclePositions.has(key)) {
+      obstaclePositions.add(key);
+      obsSum += key;
+      obsSq += (key + 1) * (key + 1);
+    }
+  }
+  const obsSig = `${obstaclePositions.size}:${obsSum}:${obsSq}`;
+  scan.obstaclePositions = obstaclePositions;
+  scan.obsSig = obsSig;
+  return { obstaclePositions, obsSig };
+}
+
+function getRoomSites(scan: RoomScan): ConstructionSite[] {
+  if (!scan.mySites) scan.mySites = scan.room.find(FIND_MY_CONSTRUCTION_SITES);
+  return scan.mySites;
+}
+
+function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldCache {
+  const rooms = new Map<string, RoomScan>();
+  const terrainFns = new Map<string, ((x: number, y: number) => number) | undefined>();
+  const ownedSpawns: Place[] = [];
+  const ownedSpawnRooms = new Set<string>();
+
+  for (const rName of Object.keys(Game.rooms)) {
+    const r = Game.rooms[rName];
+    const terrain = safeGetTerrain(rName);
+    terrainFns.set(rName, terrain && ((x, y) => terrain.get(x, y)));
+    const scan = scanRoom(r, terrain);
+    rooms.set(rName, scan);
+
+    const ctrl = scan.controller;
+    const ctrlId = ctrl ? `ctrl:${ctrl.id}` : undefined;
+    if (ctrl && ctrlId) {
+      const reservedUntil =
+        ctrl.reservation && ctrl.reservation.ticksToEnd > 0 ? Game.time + ctrl.reservation.ticksToEnd : undefined;
+      const existingCtrl = worldCache[ctrlId];
+      worldCache[ctrlId] = {
+        id: ctrlId,
+        kind: "controller",
+        room: rName,
+        x: ctrl.pos.x,
+        y: ctrl.pos.y,
+        spots: existingCtrl ? existingCtrl.spots : terrain ? countSpots(terrain, ctrl.pos.x, ctrl.pos.y) : 0,
+        owned: Boolean(ctrl.my),
+        reservedUntil
+      };
+      if (ctrl.my) {
+        const spawns = r.find(FIND_MY_SPAWNS).filter(isActive);
+        scan.activeSpawns = spawns;
+        if (spawns.length > 0) {
+          ownedSpawns.push({ room: rName, x: spawns[0].pos.x, y: spawns[0].pos.y });
+          ownedSpawnRooms.add(rName);
+        }
+      }
+    }
+
+    for (const src of scan.sources) {
+      const srcId = `src:${src.id}`;
+      const existingSrc = worldCache[srcId];
+      worldCache[srcId] = {
+        id: srcId,
+        kind: "source",
+        room: rName,
+        x: src.pos.x,
+        y: src.pos.y,
+        spots: existingSrc ? existingSrc.spots : terrain ? countSpots(terrain, src.pos.x, src.pos.y) : 0,
+        controllerNodeId: ctrlId,
+        energyCapacity: src.energyCapacity
+      };
+    }
+  }
+
+  const creepsByRoom = new Map<string, Creep[]>();
+  const addCreep = (roomName: string, c: Creep): void => {
+    let list = creepsByRoom.get(roomName);
+    if (!list) {
+      list = [];
+      creepsByRoom.set(roomName, list);
+    }
+    list.push(c);
+  };
+  for (const name of Object.keys(Game.creeps)) {
+    const c = Game.creeps[name];
+    const inRoom = c.room.name;
+    addCreep(inRoom, c);
+    const opRoom = c.memory.opRoom;
+    if (opRoom && opRoom !== inRoom) addCreep(opRoom, c);
+  }
+
+  return {
+    tick: Game.time,
+    gameRooms: Game.rooms,
+    gameCreeps: Game.creeps,
+    memory: Memory,
+    worldCache,
+    rooms,
+    terrainFns,
+    ownedSpawns,
+    ownedSpawnRooms,
+    miningOwnerById: new Map(),
+    creepsByRoom
+  };
+}
+
 /** Which owned room mines each source. A source in an owned room that has a spawn is that room's own.
  * Any other source goes to the owned spawn with the cheapest walk to it (walkPath, through room exits).
  * A source no owned spawn can walk to has no owner. Ties go to the lower room name. Every room reads
  * the same owned spawns and sources, so every room's graph reaches the same answer. */
-function miningOwners(sources: WorldNode[]): Record<string, string> {
-  const spawnsAt: Place[] = [];
-  for (const name of Object.keys(Game.rooms)) {
-    const r = Game.rooms[name];
-    if (!r.controller?.my) continue;
-    const spawn = r.find(FIND_MY_SPAWNS).find(isActive);
-    if (spawn) spawnsAt.push({ room: name, x: spawn.pos.x, y: spawn.pos.y });
-  }
+function miningOwners(sources: WorldNode[], cache: TickWorldCache): Record<string, string> {
   const owners: Record<string, string> = {};
   for (const src of sources) {
-    const own = spawnsAt.find(s => s.room === src.room);
-    if (own) {
-      owners[src.id] = own.room;
-      continue;
+    let owner = cache.miningOwnerById.get(src.id);
+    if (owner === undefined) {
+      if (cache.ownedSpawnRooms.has(src.room)) {
+        owner = src.room;
+      } else {
+        let best: { room: string; d: number } | null = null;
+        for (const s of cache.ownedSpawns) {
+          const d = spawnWalk(s, src);
+          if (d === null) continue;
+          if (!best || d < best.d || (d === best.d && s.room < best.room)) best = { room: s.room, d };
+        }
+        owner = best ? best.room : null;
+      }
+      cache.miningOwnerById.set(src.id, owner);
     }
-    let best: { room: string; d: number } | null = null;
-    for (const s of spawnsAt) {
-      const d = spawnWalk(s, src);
-      if (d === null) continue;
-      if (!best || d < best.d || (d === best.d && s.room < best.room)) best = { room: s.room, d };
-    }
-    if (best) owners[src.id] = best.room;
+    if (owner !== null) owners[src.id] = owner;
   }
   return owners;
 }
@@ -220,62 +491,33 @@ export function mineableSources(graph: NodeGraph): WorldNode[] {
 export function buildNodeGraph(room: Room): NodeGraph {
   const worldCache = Memory.opsWorld ?? (Memory.opsWorld = {});
 
-  // 1. Refresh Memory.opsWorld from EVERY currently visible room.
-  for (const rName of Object.keys(Game.rooms)) {
-    const r = Game.rooms[rName];
-    const terrain = Game.map.getRoomTerrain(rName);
-    const ctrl = r.controller ?? null;
-    const ctrlId = ctrl ? `ctrl:${ctrl.id}` : undefined;
-    if (ctrl && ctrlId) {
-      const reservedUntil =
-        ctrl.reservation && ctrl.reservation.ticksToEnd > 0
-          ? Game.time + ctrl.reservation.ticksToEnd
-          : undefined;
-      const existingCtrl = worldCache[ctrlId];
-      worldCache[ctrlId] = {
-        id: ctrlId,
-        kind: "controller",
-        room: rName,
-        x: ctrl.pos.x,
-        y: ctrl.pos.y,
-        spots: existingCtrl ? existingCtrl.spots : countSpots(terrain, ctrl.pos.x, ctrl.pos.y),
-        owned: Boolean(ctrl.my),
-        reservedUntil
-      };
-    }
-    const srcs = r.find(FIND_SOURCES);
-    for (const src of srcs) {
-      const srcId = `src:${src.id}`;
-      const existingSrc = worldCache[srcId];
-      worldCache[srcId] = {
-        id: srcId,
-        kind: "source",
-        room: rName,
-        x: src.pos.x,
-        y: src.pos.y,
-        spots: existingSrc ? existingSrc.spots : countSpots(terrain, src.pos.x, src.pos.y),
-        controllerNodeId: ctrlId,
-        energyCapacity: src.energyCapacity
-      };
-    }
+  // 1. Refresh shared per-tick world scan & Memory.opsWorld once per tick.
+  if (
+    !tickCache ||
+    tickCache.tick !== Game.time ||
+    tickCache.gameRooms !== Game.rooms ||
+    tickCache.gameCreeps !== Game.creeps ||
+    tickCache.memory !== Memory ||
+    tickCache.worldCache !== worldCache
+  ) {
+    tickCache = buildTickCache(worldCache);
   }
+  const cache = tickCache;
 
-  // 2. Gather live objects for the anchor (owned) room.
-  const spawns = room
-    .find(FIND_MY_SPAWNS)
-    .filter(isActive)
+  // 2. Gather live objects for the anchor (owned) room from the per-tick scan.
+  const homeScan = cache.rooms.get(room.name) ?? scanRoom(room, safeGetTerrain(room.name));
+  const rawSpawns = homeScan.activeSpawns ?? (homeScan.activeSpawns = room.find(FIND_MY_SPAWNS).filter(isActive));
+  const spawns = rawSpawns
+    .slice()
     .sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)));
-  const sources = room.find(FIND_SOURCES);
-  const controller = room.controller ?? null;
-  const myStructures = room.find(FIND_MY_STRUCTURES);
-  const allStructures = room.find(FIND_STRUCTURES);
-  const dropped = room.find(FIND_DROPPED_RESOURCES, {
-    filter: r => r.resourceType === RESOURCE_ENERGY && r.amount > 0
-  }) as Resource<RESOURCE_ENERGY>[];
-  const containers = allStructures.filter(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer[];
-  const storages = myStructures.filter(s => s.structureType === STRUCTURE_STORAGE) as StructureStorage[];
-  const links = myStructures.filter(s => s.structureType === STRUCTURE_LINK && isActive(s)) as StructureLink[];
-  const stores: (StructureContainer | StructureStorage)[] = [...containers, ...storages];
+  const sources = homeScan.sources;
+  const controller = homeScan.controller;
+  const myStructures = homeScan.myStructures;
+  const allStructures = homeScan.allStructures;
+  const dropped = homeScan.dropped;
+  const containers = homeScan.containers;
+  const links = homeScan.links;
+  const stores = homeScan.stores;
   const findLink = (list: StructureLink[], x: number, y: number, maxRange: number): StructureLink | undefined => {
     let best: StructureLink | undefined;
     let bestD = Infinity;
@@ -316,34 +558,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const topo = getTopology(room, anchors);
   const nodes: Record<string, WorldNode> = {};
 
-  // Per-visible-room live structure/drop caches so ops in any room receive live handles.
-  const roomStructures: Record<string, Structure[]> = { [room.name]: allStructures };
-  const roomDrops: Record<string, Resource<RESOURCE_ENERGY>[]> = { [room.name]: dropped };
-  const roomStores: Record<string, (StructureContainer | StructureStorage)[]> = { [room.name]: stores };
-  const roomLinks: Record<string, StructureLink[]> = { [room.name]: links };
-  const roomSources: Record<string, Record<string, Source>> = {};
-  const roomControllers: Record<string, StructureController> = {};
-  for (const rName of Object.keys(Game.rooms)) {
-    const r = Game.rooms[rName];
-    if (rName !== room.name) {
-      roomDrops[rName] = r.find(FIND_DROPPED_RESOURCES, {
-        filter: d => d.resourceType === RESOURCE_ENERGY && d.amount > 0
-      }) as Resource<RESOURCE_ENERGY>[];
-      const all = r.find(FIND_STRUCTURES);
-      roomStructures[rName] = all;
-      const mine = r.find(FIND_MY_STRUCTURES);
-      roomStores[rName] = [
-        ...(all.filter(s => s.structureType === STRUCTURE_CONTAINER) as StructureContainer[]),
-        ...(mine.filter(s => s.structureType === STRUCTURE_STORAGE) as StructureStorage[])
-      ];
-      roomLinks[rName] = mine.filter(s => s.structureType === STRUCTURE_LINK && isActive(s)) as StructureLink[];
-    }
-    const map: Record<string, Source> = {};
-    for (const s of r.find(FIND_SOURCES)) map[`src:${s.id}`] = s;
-    roomSources[rName] = map;
-    if (r.controller) roomControllers[rName] = r.controller;
-  }
-
   // 3. Instantiate spawnNode.
   let spawnNode: WorldNode | null = null;
   if (primarySpawn && spawnNodeId) {
@@ -351,8 +565,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const pilesHere = nearer(near(dropped, primarySpawn.pos.x, primarySpawn.pos.y, 4), primarySpawn.pos, ctrlPos, true);
     const storesHere = nearer(near(stores, primarySpawn.pos.x, primarySpawn.pos.y, 4), primarySpawn.pos, ctrlPos, true);
     const buffered =
-      pilesHere.reduce((s, p) => s + p.amount, 0) +
-      storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
+      pilesHere.reduce((s, p) => s + p.amount, 0) + storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
     spawnNode = {
       id: spawnNodeId,
       kind: "spawn",
@@ -379,14 +592,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const hub = primarySpawn?.pos ?? null;
   for (const obs of Object.values(worldCache)) {
     if (obs.kind !== "controller") continue;
-    const isLive = Boolean(Game.rooms[obs.room]);
-    const liveCtrl = isLive ? roomControllers[obs.room] : undefined;
+    const scan = cache.rooms.get(obs.room);
+    const isLive = Boolean(scan);
+    const liveCtrl = scan?.controller ?? undefined;
     const here = { x: obs.x, y: obs.y, roomName: obs.room };
-    const pilesHere = isLive ? nearer(near(roomDrops[obs.room] ?? [], obs.x, obs.y, 3), here, hub, false) : [];
-    const storesHere = isLive ? nearer(near(roomStores[obs.room] ?? [], obs.x, obs.y, 3), here, hub, false) : [];
+    const pilesHere = scan ? nearer(near(scan.dropped, obs.x, obs.y, 3), here, hub, false) : [];
+    const storesHere = scan ? nearer(near(scan.stores, obs.x, obs.y, 3), here, hub, false) : [];
     const buffered =
-      pilesHere.reduce((s, p) => s + p.amount, 0) +
-      storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
+      pilesHere.reduce((s, p) => s + p.amount, 0) + storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
     const node: WorldNode = {
       id: obs.id,
       kind: "controller",
@@ -402,7 +615,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       controller: liveCtrl,
       piles: pilesHere,
       stores: storesHere,
-      link: isLive ? findLink(roomLinks[obs.room] ?? [], obs.x, obs.y, 3) : undefined
+      link: scan ? findLink(scan.links, obs.x, obs.y, 3) : undefined
     };
     nodes[obs.id] = node;
     controllerNodes.push(node);
@@ -413,13 +626,13 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const sourceNodes: WorldNode[] = [];
   for (const obs of Object.values(worldCache)) {
     if (obs.kind !== "source") continue;
-    const isLive = Boolean(Game.rooms[obs.room]);
-    const liveSrc = isLive ? roomSources[obs.room]?.[obs.id] : undefined;
-    const pilesHere = isLive ? near(roomDrops[obs.room] ?? [], obs.x, obs.y, 2) : [];
-    const storesHere = isLive ? near(roomStores[obs.room] ?? [], obs.x, obs.y, 2) : [];
+    const scan = cache.rooms.get(obs.room);
+    const isLive = Boolean(scan);
+    const liveSrc = scan ? scan.sourcesById[obs.id] : undefined;
+    const pilesHere = scan ? near(scan.dropped, obs.x, obs.y, 2) : [];
+    const storesHere = scan ? near(scan.stores, obs.x, obs.y, 2) : [];
     const buffered =
-      pilesHere.reduce((s, p) => s + p.amount, 0) +
-      storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
+      pilesHere.reduce((s, p) => s + p.amount, 0) + storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
     const ctrl = obs.controllerNodeId ? nodes[obs.controllerNodeId] : undefined;
     const isReserved = Boolean(ctrl && ctrl.reservedUntil && ctrl.reservedUntil > Game.time);
     const sourceCapEt = ctrl?.owned || isReserved ? 10 : obs.energyCapacity === 1500 ? 5 : ctrl && !ctrl.owned ? 5 : 10;
@@ -438,7 +651,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       source: liveSrc,
       piles: pilesHere,
       stores: storesHere,
-      link: isLive ? findLink(roomLinks[obs.room] ?? [], obs.x, obs.y, 2) : undefined
+      link: scan ? findLink(scan.links, obs.x, obs.y, 2) : undefined
     };
     nodes[obs.id] = node;
     sourceNodes.push(node);
@@ -471,110 +684,117 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   // 6. Wire edges between spawnNode, controllerNode, and EVERY source/controller node.
   //    (Same-room edges use cached Dijkstra; cross-room edges use world-tile distance.)
-  const roadPositions = new Set<number>();
-  for (const s of allStructures) {
-    if (s.structureType === STRUCTURE_ROAD) roadPositions.add(s.pos.x * 50 + s.pos.y);
-  }
-  const roadSets = new Map<string, Set<number>>();
-  roadSets.set(room.name, roadPositions);
-  const getRoomRoads = (rn: string): Set<number> | null => {
-    const existing = roadSets.get(rn);
-    if (existing) return existing;
-    const r = Game.rooms[rn];
-    if (!r) return null;
-    const set = new Set<number>();
-    for (const s of r.find(FIND_STRUCTURES)) {
-      if (s.structureType === STRUCTURE_ROAD) set.add(s.pos.x * 50 + s.pos.y);
-    }
-    roadSets.set(rn, set);
-    return set;
-  };
-  const countLineRoads = (
-    x0: number,
-    y0: number,
-    x1: number,
-    y1: number,
-    roads: Set<number>,
-    terrain: ((x: number, y: number) => number) | undefined,
-    stopAdj: boolean
-  ): { hits: number; total: number; swamps: number } => {
-    let cx = x0;
-    let cy = y0;
-    let hits = 0;
-    let total = 0;
-    let swamps = 0;
-    const maxSteps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
-    for (let step = 1; step < maxSteps; step++) {
-      cx += Math.sign(x1 - cx);
-      cy += Math.sign(y1 - cy);
-      if (stopAdj && Math.max(Math.abs(cx - x1), Math.abs(cy - y1)) <= 1) break;
-      total++;
-      if (roads.has(cx * 50 + cy)) hits++;
-      if (terrain && terrain(cx, cy) === TERRAIN_MASK_SWAMP) swamps++;
-    }
-    return { hits, total, swamps };
-  };
-  const obstaclePositions = new Set<number>();
-  let obsSum = 0;
-  for (const s of allStructures) {
-    if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_RAMPART) continue;
-    const key = s.pos.x * 50 + s.pos.y;
-    obstaclePositions.add(key);
-    obsSum += key;
-  }
-  const obsSig = `${obstaclePositions.size}:${obsSum}`;
+  const roadPositions = homeScan.roadPositions;
+  const roadSig = homeScan.roadSig;
+  const { obstaclePositions, obsSig } = getRoomObstacles(homeScan);
   const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
     if (a.id === b.id) return edge;
     if (a.room !== room.name || b.room !== room.name) {
       // Cross-room road check for visible adjacent rooms (enables remote roadHaul 2C:1M!).
-      const fromRoom = Game.rooms[a.room];
-      const toRoom = Game.rooms[b.room];
-      if (!fromRoom || !toRoom) return edge;
-      const fromRoads = getRoomRoads(a.room);
-      const toRoads = getRoomRoads(b.room);
-      if (!fromRoads || !toRoads || (fromRoads.size === 0 && toRoads.size === 0)) return edge;
-      const exitDirA = fromRoom.findExitTo(b.room);
-      const exitDirB = toRoom.findExitTo(a.room);
-      if (exitDirA === ERR_NO_PATH || exitDirA === ERR_INVALID_ARGS) return edge;
-      if (exitDirB === ERR_NO_PATH || exitDirB === ERR_INVALID_ARGS) return edge;
-      const exitA = new RoomPosition(a.x, a.y, a.room).findClosestByRange(exitDirA);
-      const exitB = new RoomPosition(b.x, b.y, b.room).findClosestByRange(exitDirB);
-      if (!exitA || !exitB) return edge;
-      const legA = countLineRoads(a.x, a.y, exitA.x, exitA.y, fromRoads, terrainOf(a.room), false);
-      const legB = countLineRoads(exitB.x, exitB.y, b.x, b.y, toRoads, terrainOf(b.room), true);
-      const total = legA.total + legB.total;
-      if (total === 0) return { ...edge, roaded: false, roadCoverage: 0, swampTiles: 0 };
-      const cov = (legA.hits + legB.hits) / total;
+      const fromScan = cache.rooms.get(a.room);
+      const toScan = cache.rooms.get(b.room);
+      if (!fromScan || !toScan) return edge;
+      const fromRoads = fromScan.roadPositions;
+      const toRoads = toScan.roadPositions;
+      if (fromRoads.size === 0 && toRoads.size === 0) return edge;
+      const crossKey = `${a.room}:${a.x},${a.y}>${b.room}:${b.x},${b.y}`;
+      let geom = crossRoadGeomCache.get(crossKey);
+      if (geom === undefined) {
+        const exitDirA = fromScan.room.findExitTo(b.room);
+        const exitDirB = toScan.room.findExitTo(a.room);
+        if (
+          exitDirA === ERR_NO_PATH ||
+          exitDirA === ERR_INVALID_ARGS ||
+          exitDirB === ERR_NO_PATH ||
+          exitDirB === ERR_INVALID_ARGS
+        ) {
+          crossRoadGeomCache.set(crossKey, null);
+          return edge;
+        }
+        const exitA = new RoomPosition(a.x, a.y, a.room).findClosestByRange(exitDirA);
+        const exitB = new RoomPosition(b.x, b.y, b.room).findClosestByRange(exitDirB);
+        if (!exitA || !exitB) {
+          crossRoadGeomCache.set(crossKey, null);
+          return edge;
+        }
+        const legA = lineGeometry(a.x, a.y, exitA.x, exitA.y, terrainOf(a.room), false);
+        const legB = lineGeometry(exitB.x, exitB.y, b.x, b.y, terrainOf(b.room), true);
+        geom = {
+          legATiles: legA.tiles,
+          legBTiles: legB.tiles,
+          swamps: legA.swamps + legB.swamps,
+          total: legA.tiles.length + legB.tiles.length,
+          fromRoadSig: "",
+          toRoadSig: "",
+          edgeSteps: -1,
+          roaded: false,
+          roadCoverage: 0,
+          swampTiles: 0
+        };
+        crossRoadGeomCache.set(crossKey, geom);
+      }
+      if (geom === null) return edge;
+      if (geom.total === 0) return { ...edge, roaded: false, roadCoverage: 0, swampTiles: 0 };
+      if (geom.fromRoadSig !== fromScan.roadSig || geom.toRoadSig !== toScan.roadSig) {
+        let hits = 0;
+        for (const t of geom.legATiles) if (fromRoads.has(t)) hits++;
+        for (const t of geom.legBTiles) if (toRoads.has(t)) hits++;
+        const coverage = hits / geom.total;
+        geom.fromRoadSig = fromScan.roadSig;
+        geom.toRoadSig = toScan.roadSig;
+        geom.edgeSteps = edge.steps;
+        geom.roaded = coverage >= 0.8;
+        geom.roadCoverage = coverage;
+        geom.swampTiles = Math.round((geom.swamps / geom.total) * edge.steps);
+      } else if (geom.edgeSteps !== edge.steps) {
+        geom.edgeSteps = edge.steps;
+        geom.swampTiles = Math.round((geom.swamps / geom.total) * edge.steps);
+      }
       return {
         ...edge,
-        roaded: cov >= 0.8,
-        roadCoverage: cov,
-        swampTiles: Math.round(((legA.swamps + legB.swamps) / total) * edge.steps)
+        roaded: geom.roaded,
+        roadCoverage: geom.roadCoverage,
+        swampTiles: geom.swampTiles
       };
     }
     if (roadPositions.size === 0) return edge;
     const start = roadGoal(a);
     const goal = roadGoal(b);
-    const key = `${room.name}:${start.x},${start.y}->${goal.x},${goal.y}|${obsSig}|${roadPositions.size}`;
-    let tiles = roadPathCache.get(key);
-    if (!tiles) {
-      tiles = corridorTiles(room.name, start, goal, obstaclePositions)
+    const pairKey = `${room.name}:${start.x},${start.y}->${goal.x},${goal.y}`;
+    let entry = roadPathCache.get(pairKey);
+    if (!entry || entry.obsSig !== obsSig || entry.roadSig !== roadSig) {
+      const tiles = corridorTiles(room.name, start, goal, obstaclePositions)
         .filter(t => Math.max(Math.abs(t.x - goal.x), Math.abs(t.y - goal.y)) > 1)
         .map(t => t.x * 50 + t.y);
-      roadPathCache.set(key, tiles);
+      const terrain = terrainOf(room.name);
+      let hits = 0;
+      let swamps = 0;
+      for (const t of tiles) {
+        if (roadPositions.has(t)) hits++;
+        if (terrain && terrain(Math.floor(t / 50), t % 50) === TERRAIN_MASK_SWAMP) swamps++;
+      }
+      const coverage = tiles.length === 0 ? 0 : hits / tiles.length;
+      entry = {
+        obsSig,
+        roadSig,
+        tiles,
+        swamps,
+        edgeSteps: edge.steps,
+        roaded: tiles.length > 0 && coverage >= 0.8,
+        roadCoverage: coverage,
+        swampTiles: tiles.length === 0 ? 0 : Math.round((swamps / tiles.length) * edge.steps)
+      };
+      roadPathCache.set(pairKey, entry);
+    } else if (entry.edgeSteps !== edge.steps) {
+      entry.edgeSteps = edge.steps;
+      entry.swampTiles = entry.tiles.length === 0 ? 0 : Math.round((entry.swamps / entry.tiles.length) * edge.steps);
     }
-    if (tiles.length === 0) return { ...edge, roaded: false, roadCoverage: 0, swampTiles: 0 };
-    const terrain = terrainOf(room.name);
-    let hits = 0;
-    let swamps = 0;
-    for (let i = 0; i < tiles.length; i++) {
-      const t = tiles[i];
-      if (roadPositions.has(t)) hits++;
-      if (terrain && terrain(Math.floor(t / 50), t % 50) === TERRAIN_MASK_SWAMP) swamps++;
-    }
-    const cov = hits / tiles.length;
-    const swampTiles = Math.round((swamps / tiles.length) * edge.steps);
-    return { ...edge, roaded: cov >= 0.8, roadCoverage: cov, swampTiles };
+    return {
+      ...edge,
+      roaded: entry.roaded,
+      roadCoverage: entry.roadCoverage,
+      swampTiles: entry.swampTiles
+    };
   };
 
   const keyTargets: WorldNode[] = [];
@@ -608,7 +828,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
   if (spawnNode) {
     const walks: Record<string, Record<string, number>> = {};
     for (const s of spawns) {
-      const from = s === primarySpawn ? spawnNode : { id: `spawnat:${s.name}`, room: room.name, x: s.pos.x, y: s.pos.y };
+      const from =
+        s === primarySpawn ? spawnNode : { id: `spawnat:${s.name}`, room: room.name, x: s.pos.x, y: s.pos.y };
       const steps: Record<string, number> = {};
       for (const n of Object.values(nodes)) {
         const edge = edgeBetween(from, n, reachOf(n.kind), topo);
@@ -619,26 +840,22 @@ export function buildNodeGraph(room: Room): NodeGraph {
     spawnNode.walks = walks;
   }
 
-  if (primarySpawn) {
-    const terrain = Game.map.getRoomTerrain(room.name);
+  if (primarySpawn && homeScan.terrain) {
     const taken = new Set([...obstaclePositions, ...sources.map(s => s.pos.x * 50 + s.pos.y)]);
     for (const n of sourceNodes) {
-      if (n.room === room.name) n.posts = sharedTiles(terrain, primarySpawn.pos, n, taken);
+      if (n.room === room.name) n.posts = sharedTiles(homeScan.terrain, primarySpawn.pos, n, taken);
     }
   }
 
   // 7. Collect all creeps operating for this spawn (regardless of which room they currently stand in!).
-  const creeps: Creep[] = [];
-  for (const name of Object.keys(Game.creeps)) {
-    const c = Game.creeps[name];
-    if (c.room.name === room.name || c.memory.opRoom === room.name) creeps.push(c);
-  }
+  const creeps = (cache.creepsByRoom.get(room.name) ?? EMPTY_ITEMS).slice();
 
   // Home sites first, then those in the remote rooms we mine.
-  const openSites = room.find(FIND_MY_CONSTRUCTION_SITES);
+  const openSites = getRoomSites(homeScan).slice();
   const remoteRooms = new Set(sourceNodes.map(s => s.room).filter(r => r !== room.name));
   for (const name of Array.from(remoteRooms)) {
-    openSites.push(...(Game.rooms[name]?.find(FIND_MY_CONSTRUCTION_SITES) ?? []));
+    const remoteScan = cache.rooms.get(name);
+    if (remoteScan) openSites.push(...getRoomSites(remoteScan));
   }
   const sitesById: Record<string, ConstructionSite> = {};
   for (const site of openSites) sitesById[site.id] = site;
@@ -671,15 +888,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
   };
   collectDamagedRoads(allStructures);
   for (const name of Array.from(remoteRooms)) {
-    const remoteStructures = roomStructures[name];
-    if (remoteStructures) collectDamagedRoads(remoteStructures);
+    const remoteScan = cache.rooms.get(name);
+    if (remoteScan) collectDamagedRoads(remoteScan.allStructures);
   }
   damagedRoads.sort((a, b) => a.hits / a.hitsMax - b.hits / b.hitsMax);
 
   return {
     tick: Game.time,
     roomName: room.name,
-    miningRoomOf: miningOwners(sourceNodes),
+    miningRoomOf: miningOwners(sourceNodes, cache),
     rooms: {
       [room.name]: {
         rcl: controller?.level ?? 0,

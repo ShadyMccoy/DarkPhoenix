@@ -8,6 +8,20 @@ suites green, and check the long run (`npm run audit:3x3`; 520,510 CP + construc
 Goals are proposals, not agreed acceptance criteria. All runs are single
 deterministic draws, and small changes can swing a 3x3 window a lot.
 
+## Runtime, Harness & Swarm Hygiene Leads (`PERF-1..PERF-7`, 2026-12-26)
+
+Full surface-locked worker briefs, wave order, and `9224c64` V8/runtime baselines live in [`docs/PERF_SWARM_PLAN.md`](../../docs/PERF_SWARM_PLAN.md). Wave 1 (`PERF-1..PERF-4`) is 100% file-disjoint for parallel `/swarm` or `/teamwork` execution; Wave 2 (`PERF-5..PERF-7`) runs after Wave 1 merges to local `master` (one commit per workstream).
+
+| Id | Wave | Surface Lock | Lead & Measured Impact (`9224c64`, 4-vCPU VM) | Status |
+|---|---|---|---|---|
+| PERF-1 | Wave 1 | `src/ops/nodes.ts`, `src/ops/paths.ts`, `src/ops/main.ts` | **Steady-state `measureRoad`/`countLineRoads` (46.7% of 3×3/RCL5–8) + tick-1 `walkPath` (10.5s) + `O(R²)` 10-room strips (15.4×):** cache static exit/terrain geometry, gate road rescans to planning cadence, short-circuit unreachable `walkPath` + reuse scratch buffers, hoist shared per-tick room scans. | Ready |
+| PERF-2 | Wave 1 | `src/ops/labSite.ts`, `src/ops/sacs.ts`, `src/ops/placement.ts` | **`planLabSite` (~4.5s/open RCL6+ room) + tick-1 `planSacs` (~1.0s/room):** tighten `planLabSite` branch-and-bound + anchor order (<50ms/room); sort `planSacs` tiles by ascending `dist[m]` with flat arrays (cuts unit layout tests 3.8s → ~1s & tick-1 scenarios 5–10×). | Ready |
+| PERF-3 | Wave 1 | `test/sim/{fastSim,runLog}.js`, `opsWorld.ts`, `test/mocha*.opts`, `package.json`, `scripts/run-world-tests.js`, `test/unit/ops-scenarios.test.ts`, `scripts/scenario-kit/`, `ops-spawn-throughput`, `ops-two-rooms` | **Test & sim harness bloat (`test:fast` 55.8s, 56-file `test/world` 31.6 CPU-min / >10m 3-sharded):** hoist `creeps/tick.js` `require()` (5.6% sim), lazy `audit.bufEnd`, single-pass `runLog`; `transpile-only` Mocha, `build:ops:fast`, memoized `opsBot`; decouple `ops-scenarios.test.ts` from `test:fast` & fix `makeTrafficRoom` walls + batched creep name collisions; add tiered LPT `scripts/run-world-tests.js`; fix `ops-spawn-throughput` (51 scans/tick → 1) & `ops-two-rooms` duplicate sim. | Ready |
+| PERF-4 | Wave 1 | `scripts/audit-rungs.js`, `scripts/drill-3x3.js`, `scripts/probe-*.js`, `docs/SWARM.md`, `INVESTIGATE.md`, `CLAUDE.md` | **Swarm script bugs & doc drift:** stop `audit-rungs.js` from loading stale `3x3-rcl5.json` or dirtying git-tracked fixtures (write `records/rungs-<sha>-rcl*.json`, add `--from`); fix Windows scratchpad paths & `o.store.energy` in drill/probe scripts; sync `SWARM.md` (56-file LPT tiers, 4-vCPU worker cap), `INVESTIGATE.md`, `CLAUDE.md`. | Ready |
+| PERF-5 | Wave 2 | `src/**/*.ts` (formatting/lint only) | **Restore green Stage 1 `npm run lint`:** clear 111 ESLint errors on `master` after Wave 1 merges, with zero behavioral change. | Blocked by Wave 1 |
+| PERF-6 | Wave 2 | `test/world/ops-rcl78-routing.test.ts` + root-cause seam | **Triage & fix `ops-rcl78-routing.test.ts` failure on `master`:** isolate which non-`MS-RCL78-1` assertion fails and fix at the plan/primitive seam (or flag for owner ruling). | Blocked by Wave 1 |
+| PERF-7 | Wave 2 | Read-only (`evaluator`) | **Final gate & before/after scorecard:** run `typecheck`, `lint`, `test:fast`, `test:scenarios`, full 56-file LPT `test/world` (0 fails), and `audit:3x3` / RCL5–8 spot-check vs `9224c64` baseline. | Blocked by PERF-5..6 |
+
 ## Opening leads (RCL1-2, from the `OPENING` work, 2026-12-26)
 
 Measured with `scripts/opening.js` and per-job body counts: home sources only,

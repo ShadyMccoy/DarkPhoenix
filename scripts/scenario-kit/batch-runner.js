@@ -14,7 +14,7 @@ const { FastSim } = require("../../test/sim/fastSim");
  * @param {object} opts
  * @param {Array<object>} opts.scenarios - flat scenario records (each needs a `ticks`).
  * @param {string} opts.botFile - path to the built bot bundle.
- * @param {(scenario: object) => {terrain: string, objects: object[]}} opts.buildRoom
+ * @param {(scenario: object, roomName: string) => {terrain: string, objects: object[]}} opts.buildRoom
  * @param {(sim: FastSim, scenario: object, roomName: string) => void} [opts.setupMemory] -
  *   runs after addRoom, for scenarios whose creeps need `sim.memoryData` set directly
  *   (FastSim.addRoom silently drops a `memory` field on object specs).
@@ -32,7 +32,7 @@ function runBatched({ scenarios, botFile, buildRoom, setupMemory, batchSize = 10
 
     for (let i = 0; i < batch.length; i++) {
       const roomName = "W0N" + i;
-      const room = buildRoom(batch[i]);
+      const room = buildRoom(batch[i], roomName);
       sim.addRoom(roomName, room.terrain, room.objects);
       if (setupMemory) setupMemory(sim, batch[i], roomName);
     }

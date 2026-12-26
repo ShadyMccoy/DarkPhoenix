@@ -163,22 +163,57 @@ function holdSteady(sim: any): void {
   }
 }
 
-function observe(sim: any, room: Room, log: Log): void {
-  const estate = estateOf(sim, room);
-  const creeps = creepsOf(sim, room);
-  log.full.push(estate.every(o => o.store.energy >= capOf(o, room.rcl)));
-  log.energy.push(estate.reduce((sum, o) => sum + o.store.energy, 0));
-  log.filler.push(fillersOf(sim, room).length > 0);
-  log.spawning.push(inRoom(sim, room).filter(o => o.type === "spawn" && o.spawning).length);
-  const sources = inRoom(sim, room).filter(o => o.type === "source");
-  log.unmined.push(
-    sources.filter(s => !creeps.some(c => !c.spawning && /^(mine|work):/.test(jobOf(sim, c)) && rangeTo(c, s) <= 1))
-      .length
-  );
-  const own = new Set(sources.map((s: any) => s._id));
-  for (const c of creeps) {
-    const source = /src:([^-]+)/.exec(jobOf(sim, c));
-    if (source && !own.has(source[1])) log.foreign.add(jobOf(sim, c));
+function observeAll(sim: any, rooms: Room[], logs: Log[]): void {
+  const byRoom = new Map<string, SimObject[]>();
+  for (let i = 0; i < rooms.length; i++) byRoom.set(rooms[i].name, []);
+  const all = sim.roomObjects;
+  for (const id in all) {
+    const o = all[id];
+    if (!o) continue;
+    const list = byRoom.get(o.room);
+    if (list) list.push(o);
+  }
+  for (let i = 0; i < rooms.length; i++) {
+    const room = rooms[i];
+    const log = logs[i];
+    const roomObjs = byRoom.get(room.name)!;
+    const creeps: SimObject[] = [];
+    const sources: SimObject[] = [];
+    let allFull = true;
+    let totalEnergy = 0;
+    let hasFiller = false;
+    let spawningCount = 0;
+    for (let j = 0; j < roomObjs.length; j++) {
+      const o = roomObjs[j];
+      if (o.type === "extension") {
+        const e = o.store.energy;
+        totalEnergy += e;
+        if (e < capOf(o, room.rcl)) allFull = false;
+      } else if (o.type === "spawn") {
+        const e = o.store.energy;
+        totalEnergy += e;
+        if (e < capOf(o, room.rcl)) allFull = false;
+        if (o.spawning) spawningCount++;
+      } else if (o.type === "creep") {
+        creeps.push(o);
+        if (!o.spawning && jobOf(sim, o).startsWith("fill:")) hasFiller = true;
+      } else if (o.type === "source") {
+        sources.push(o);
+      }
+    }
+    log.full.push(allFull);
+    log.energy.push(totalEnergy);
+    log.filler.push(hasFiller);
+    log.spawning.push(spawningCount);
+    log.unmined.push(
+      sources.filter(s => !creeps.some(c => !c.spawning && /^(mine|work):/.test(jobOf(sim, c)) && rangeTo(c, s) <= 1))
+        .length
+    );
+    const own = new Set(sources.map((s: any) => s._id));
+    for (const c of creeps) {
+      const source = /src:([^-]+)/.exec(jobOf(sim, c));
+      if (source && !own.has(source[1])) log.foreign.add(jobOf(sim, c));
+    }
   }
 }
 
@@ -214,7 +249,7 @@ describe("ops spawn throughput: ten rooms, energy never the limit", function () 
       if (t === EVENT) ROOMS.forEach(r => r.event && r.event(sim, r));
       holdSteady(sim);
       sim.tick();
-      ROOMS.forEach((r, i) => observe(sim, r, logs[i]));
+      observeAll(sim, ROOMS, logs);
     }
     crashes = [...sim.errors, ...sim.consoleLines.filter((l: string) => l.includes("LOOP ERROR"))];
   });

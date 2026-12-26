@@ -10,10 +10,42 @@
  * Sweeps (scripts/scenario-kit/) are the other axis: bulk parameter grids whose
  * only claim is "nothing threw". Proof lives here; sweeps gather data.
  */
+import * as fs from "fs";
 import { mkdtempSync, rmdirSync, unlinkSync } from "fs";
 import { tmpdir } from "os";
 import * as path from "path";
 import { buildSync } from "esbuild";
+
+const rmSyncCompat = (fs as unknown as {
+  rmSync?: (p: string, opts?: { recursive?: boolean; force?: boolean }) => void;
+}).rmSync;
+
+const cachedBots = new Map<string, { dir: string; file: string }>();
+let exitCleanupRegistered = false;
+
+function removeTempBot(dir: string, file: string): void {
+  try {
+    if (rmSyncCompat) {
+      rmSyncCompat(dir, { recursive: true, force: true });
+    } else {
+      unlinkSync(file);
+      rmdirSync(dir);
+    }
+  } catch {
+    // Best-effort cleanup of temp bundle directory.
+  }
+}
+
+function ensureExitCleanup(): void {
+  if (exitCleanupRegistered) return;
+  exitCleanupRegistered = true;
+  process.once("exit", () => {
+    for (const { dir, file } of cachedBots.values()) {
+      removeTempBot(dir, file);
+    }
+    cachedBots.clear();
+  });
+}
 
 /** 50x50, walled on the four edges, open inside. */
 export const BORDERED_TERRAIN = Array.from({ length: 50 }, (_, y) =>
@@ -21,7 +53,8 @@ export const BORDERED_TERRAIN = Array.from({ length: 50 }, (_, y) =>
 );
 
 /**
- * Bundles src/ops/main.ts (or another `entry`) for the enclosing suite and tears it down after.
+ * Bundles src/ops/main.ts (or another `entry`) once per process per resolved
+ * entry path and removes temp artifacts on process exit.
  * Call at describe scope, read `.file` inside the tests (it is empty until
  * mocha runs the before hook):
  *
@@ -31,24 +64,32 @@ export const BORDERED_TERRAIN = Array.from({ length: 50 }, (_, y) =>
  *   });
  */
 export function opsBot(label = "ops", entry = "src/ops/main.ts"): { readonly file: string } {
-  let dir = "";
+  const resolvedEntry = path.resolve(entry);
   let file = "";
 
   before(() => {
-    dir = mkdtempSync(path.join(tmpdir(), `${label}-`));
-    file = path.join(dir, "ops-main.js");
-    buildSync({
-      entryPoints: [entry],
-      bundle: true,
-      platform: "node",
-      format: "cjs",
-      outfile: file
-    });
-  });
-
-  after(() => {
-    unlinkSync(file);
-    rmdirSync(dir);
+    const cached = cachedBots.get(resolvedEntry);
+    if (cached) {
+      file = cached.file;
+      return;
+    }
+    ensureExitCleanup();
+    const dir = mkdtempSync(path.join(tmpdir(), `${label}-`));
+    const out = path.join(dir, "ops-main.js");
+    try {
+      buildSync({
+        entryPoints: [resolvedEntry],
+        bundle: true,
+        platform: "node",
+        format: "cjs",
+        outfile: out
+      });
+    } catch (err) {
+      removeTempBot(dir, out);
+      throw err;
+    }
+    file = out;
+    cachedBots.set(resolvedEntry, { dir, file });
   });
 
   return {

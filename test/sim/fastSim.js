@@ -42,8 +42,22 @@ const C = fastDriver.constants;
 //   2. Copy Screeps constants `C` onto `globals` once per VM instead of JSON.parse(JSON.stringify(C)) every tick.
 {
   const gamePath = require.resolve("@screeps/engine/src/game/game");
+  const creepTickPath = require.resolve("@screeps/engine/src/processor/intents/creeps/tick");
   const origCompile = Module.prototype._compile;
   Module.prototype._compile = function (content, filename) {
+    if (filename === creepTickPath) {
+      let patched = content;
+      const addFatigueCall = "require('./_add-fatigue')(object, -2*moves, scope);";
+      const recalcBodyCall = "require('./_recalc-body')(object);";
+      if (patched.includes(addFatigueCall) || patched.includes(recalcBodyCall)) {
+        patched =
+          "const _addFatigue = require('./_add-fatigue');\nconst _recalcBody = require('./_recalc-body');\n" +
+          patched
+            .replace(addFatigueCall, "_addFatigue(object, -2*moves, scope);")
+            .replace(recalcBodyCall, "_recalcBody(object);");
+      }
+      return origCompile.call(this, patched, filename);
+    }
     if (filename === gamePath) {
       let patched = content;
       if (patched.includes("reg.spatial[i] = new Array(2500);")) {
@@ -987,7 +1001,7 @@ class FastSim {
 
       if (audit) {
         // Tombstones/piles inserted via bulk during this tick are now visible in this.roomObjects after bulk.execute().
-        audit._pendingRoom = roomName;
+        audit._bufDirty = true;
       }
     }
 
@@ -1016,20 +1030,6 @@ class FastSim {
           o.y = dest.y;
         }
         delete o.interRoom;
-      }
-    }
-
-    if (this.auditEnabled) {
-      for (const roomName of Object.keys(this.audit)) {
-        const audit = this.audit[roomName];
-        if (!audit._pendingRoom) continue;
-        delete audit._pendingRoom;
-        const ro = {};
-        for (const id of Object.keys(this.roomObjects)) {
-          const o = this.roomObjects[id];
-          if (o && o.room === roomName) ro[id] = o;
-        }
-        audit.bufEnd = this._roomBufferEnergy(ro);
       }
     }
   }
@@ -1066,11 +1066,11 @@ class FastSim {
     return s;
   }
 
-  _roomBufferEnergy(roomObjects) {
+  _roomBufferEnergy(roomObjects, roomName) {
     let s = 0;
     for (const id of Object.keys(roomObjects)) {
       const o = roomObjects[id];
-      if (!o) continue;
+      if (!o || (roomName !== undefined && o.room !== roomName)) continue;
       if (o.type === "energy") s += o.energy || 0;
       else if (
         o.type === "spawn" || o.type === "extension" || o.type === "storage" ||
@@ -1163,6 +1163,10 @@ class FastSim {
 
   getEnergyAudit(roomName) {
     const a = this._ensureAudit(roomName);
+    if (a._bufDirty) {
+      delete a._bufDirty;
+      a.bufEnd = this._roomBufferEnergy(this.roomObjects, roomName);
+    }
     const sources = Object.values(this.roomObjects).filter(o => o && o.room === roomName && o.type === "source").length;
     const potential = sources * 10 * a.ticks;
     const bufDelta = a.bufEnd - a.bufStart;
