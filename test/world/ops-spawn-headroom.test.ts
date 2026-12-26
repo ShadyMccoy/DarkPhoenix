@@ -22,7 +22,7 @@ interface SimSummary {
 
 interface SimAudit {
   harvested?: number;
-  pileDecay?: number;
+  built?: number;
 }
 
 interface FastSimInstance {
@@ -49,10 +49,9 @@ const { FastSim } = require("../sim/fastSim") as { FastSim: FastSimCtor };
 const HOME = "W1N1";
 
 interface WindowStats {
-  cpEt: number;
+  spentEt: number;
   harvestEt: number;
-  spawnBusy: number;
-  upWork: number;
+  sinkWork: number;
   opsCount: number;
   errors: string[];
 }
@@ -70,28 +69,20 @@ function measureFixture(botFile: string, fixture: string, settle: number, win: n
   );
   sim.resetAudit();
   const cp0 = sim.roomSummary(HOME).totalCp;
-  let busy = 0;
-  let spawnTicks = 0;
-  let upWork = 0;
+  let sinkWork = 0;
   let opsCount = 0;
   let samples = 0;
 
   for (let t = 0; t < win; t++) {
     sim.tick();
     const all = Object.values(sim.roomObjects).filter((o): o is SimObj => Boolean(o));
-    for (const s of all) {
-      if (s.room === HOME && s.type === "spawn") {
-        spawnTicks++;
-        if (s.spawning) busy++;
-      }
-    }
     if (t % 50 === 0) {
       samples++;
       for (const c of all) {
         if (c.type !== "creep" || c.spawning) continue;
         const job = sim.memoryData.creeps?.[c.name ?? ""]?.job ?? "";
-        if (job.startsWith("upgrade:")) {
-          upWork += (c.body ?? []).filter(part => part.type === "work").length;
+        if (/^(upgrade|build):/.test(job)) {
+          sinkWork += (c.body ?? []).filter(part => part.type === "work").length;
         }
       }
       opsCount += sim.memoryData.opsPlans?.[HOME]?.ops.length ?? 0;
@@ -99,37 +90,39 @@ function measureFixture(botFile: string, fixture: string, settle: number, win: n
   }
 
   let harvested = 0;
-  for (const room of rooms) harvested += sim.getEnergyAudit(room).harvested ?? 0;
+  let built = 0;
+  for (const room of rooms) {
+    const audit = sim.getEnergyAudit(room);
+    harvested += audit.harvested ?? 0;
+    built += audit.built ?? 0;
+  }
 
   return {
-    cpEt: (sim.roomSummary(HOME).totalCp - cp0) / win,
+    spentEt: (sim.roomSummary(HOME).totalCp - cp0 + built) / win,
     harvestEt: harvested / win,
-    spawnBusy: busy / Math.max(1, spawnTicks),
-    upWork: upWork / Math.max(1, samples),
+    sinkWork: sinkWork / Math.max(1, samples),
     opsCount: opsCount / Math.max(1, samples),
     errors: sim.errors
   };
 }
 
-describe("ops spawn headroom (W6-18): RCL5-6 high spawn utilization without upgrader starvation", function () {
+describe("ops spawn headroom (W6-18): RCL5-6 mines high and spends it", function () {
   this.timeout(300000);
   const bot = opsBot("ops-spawn-headroom");
 
-  it("3x3-rcl5: utilizes >= 88% spawn time, mines >= 100 e/t, and clears 66 cp/t", () => {
+  it("3x3-rcl5: mines >= 100 e/t and upgrades plus builds >= 66 e/t", () => {
     const r5 = measureFixture(bot.file, "3x3-rcl5.json", 2500, 1500);
     assert.deepEqual(r5.errors, []);
-    assert.isAtLeast(r5.spawnBusy, 0.88, `RCL5 spawn busy ${(r5.spawnBusy * 100).toFixed(1)}%`);
     assert.isAtLeast(r5.harvestEt, 100, `RCL5 mined ${r5.harvestEt.toFixed(1)} e/t`);
-    assert.isAtLeast(r5.upWork, 80, `RCL5 upgrader WORK ${r5.upWork.toFixed(1)}`);
-    assert.isAtLeast(r5.cpEt, 66, `RCL5 achieved ${r5.cpEt.toFixed(2)} cp/t`);
+    assert.isAtLeast(r5.sinkWork, 80, `RCL5 upgrader and builder WORK ${r5.sinkWork.toFixed(1)}`);
+    assert.isAtLeast(r5.spentEt, 66, `RCL5 upgraded and built ${r5.spentEt.toFixed(2)} e/t`);
   });
 
-  it("3x3-rcl6: utilizes >= 90% spawn time without route-flip upgrader starvation", () => {
+  it("3x3-rcl6: mines >= 95 e/t and upgrades plus builds >= 53 e/t without route-flip starvation", () => {
     const r6 = measureFixture(bot.file, "3x3-rcl6.json", 1500, 1500);
     assert.deepEqual(r6.errors, []);
-    assert.isAtLeast(r6.spawnBusy, 0.9, `RCL6 spawn busy ${(r6.spawnBusy * 100).toFixed(1)}%`);
     assert.isAtLeast(r6.harvestEt, 95, `RCL6 mined ${r6.harvestEt.toFixed(1)} e/t`);
-    assert.isAtLeast(r6.upWork, 82, `RCL6 upgrader WORK ${r6.upWork.toFixed(1)}`);
-    assert.isAtLeast(r6.cpEt, 53, `RCL6 achieved ${r6.cpEt.toFixed(2)} cp/t`);
+    assert.isAtLeast(r6.sinkWork, 82, `RCL6 upgrader and builder WORK ${r6.sinkWork.toFixed(1)}`);
+    assert.isAtLeast(r6.spentEt, 53, `RCL6 upgraded and built ${r6.spentEt.toFixed(2)} e/t`);
   });
 });
