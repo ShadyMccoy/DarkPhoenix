@@ -1,0 +1,98 @@
+diff --git a/src/ops/nodes.ts b/src/ops/nodes.ts
+index 8ba69bf..aa4fd16 100644
+--- a/src/ops/nodes.ts
++++ b/src/ops/nodes.ts
+@@ -117,6 +117,21 @@ function edgeBetween(
+   return edge;
+ }
+ 
++/** Hauls into an owned controller end at its store or link, or else within 2 tiles of it: the walk ends there, not at the reach of 3 an upgrader needs. */
++function dropEdge(a: Place & { id: string }, b: WorldNode, edge: NodeEdge): NodeEdge {
++  if (a.id === b.id || b.kind !== "controller" || !b.owned) return edge;
++  const drop = b.stores?.[0]?.pos ?? b.link?.pos;
++  const target = { id: b.id, room: b.room, x: drop?.x ?? b.x, y: drop?.y ?? b.y };
++  const range = drop ? 1 : 2;
++  const key = `${a.id}@${a.room}:${a.x},${a.y}>drop:${target.x},${target.y}r${range}`;
++  let walked = pathCache.get(key);
++  if (walked === undefined) {
++    walked = edgeTo(a, target, range);
++    pathCache.set(key, walked);
++  }
++  return walked ? { ...edge, dist: walked.dist, steps: walked.steps } : edge;
++}
++
+ /** Build the unified world NodeGraph anchored at `room`'s spawn (the ONE Game.* reader).
+  *
+  * Every source & controller across all visible/previously-observed rooms enters
+@@ -583,7 +598,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
+   keyTargets.push(...relayNodes);
+   const connect = (a: WorldNode, b: WorldNode): void => {
+     const edge = edgeBetween(a, b, reachOf(b.kind), topo);
+-    if (edge) a.edges[b.id] = measureRoad(a, b, edge);
++    if (edge) a.edges[b.id] = measureRoad(a, b, dropEdge(a, b, edge));
+   };
+   for (const n of Object.values(nodes)) {
+     for (const t of keyTargets) {
+diff --git a/test/world/ops-remote-slack.test.ts b/test/world/ops-remote-slack.test.ts
+new file mode 100644
+index 0000000..c4d2d41
+--- /dev/null
++++ b/test/world/ops-remote-slack.test.ts
+@@ -0,0 +1,57 @@
++import { assert } from "chai";
++import * as path from "path";
++import { walkPath } from "../../src/ops/paths";
++import { SOURCE_RATE, haulRate } from "../../src/primitives";
++import { opsBot } from "../sim/opsWorld";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++const HOME = "W1N1";
++const SETTLE = 40;
++
++describe("ops remote haul: planned distance is the walk to the controller's drop tile", function () {
++  this.timeout(120000);
++  const bot = opsBot("ops-remote-slack");
++
++  it("every source hauling to the controller is sized for the walk to its store, not the controller's reach", () => {
++    const sim = FastSim.loadSnapshot(path.join(__dirname, "../fixtures/3x3-rcl5.json"), {
++      botFile: bot.file,
++      logConsole: false
++    });
++    sim.run(SETTLE);
++
++    const objs: any[] = Object.values(sim.roomObjects).filter(Boolean);
++    const ctrl = objs.find(o => o.type === "controller" && o.room === HOME)!;
++    const store = objs.find(
++      o =>
++        o.type === "container" &&
++        o.room === HOME &&
++        Math.max(Math.abs(o.x - ctrl.x), Math.abs(o.y - ctrl.y)) <= 3
++    )!;
++    assert.isOk(store, "fixture has no controller store");
++    const terrainOf = (room: string) => {
++      const data = sim.staticTerrainData[room];
++      return data && ((x: number, y: number) => data[y * 50 + x]);
++    };
++
++    const ops = (sim.memoryData.opsPlans[HOME].ops as any[]).filter(
++      o => o.kind === "haul" && /^haul:src:.*->ctrl:/.test(o.id)
++    );
++    const remote = ops.filter(o => objs.find(s => s._id === /^haul:src:(.*)->/.exec(o.id)![1])?.room !== HOME);
++    assert.isAtLeast(remote.length, 2, "fixture plans no remote haul to the controller");
++
++    for (const op of remote) {
++      const source = objs.find(s => s._id === /^haul:src:(.*)->/.exec(op.id)![1])!;
++      const walk = walkPath(
++        terrainOf,
++        { room: source.room, x: source.x, y: source.y },
++        { room: HOME, x: store.x, y: store.y },
++        1
++      )!.dist;
++      assert.equal(op.inputs.dist, walk + 1, `${op.id} from ${source.room} ${source.x},${source.y}`);
++      const carry = op.inputs.crew.body.carry * op.inputs.crew.rate;
++      assert.isAtLeast(haulRate(carry, op.inputs.dist), SOURCE_RATE, `${op.id} cannot carry a full source`);
++    }
++    assert.equal(sim.errors.length, 0, sim.errors[0]);
++  });
++});
