@@ -180,7 +180,7 @@ function terrainToString(arr) {
   return out;
 }
 
-function makeRoomObject(roomName, spec, gameTime, userId) {
+function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
   const id = spec._id || fastDriver.makeId();
   const base = { _id: id, room: roomName, x: spec.x, y: spec.y, type: spec.type };
   switch (spec.type) {
@@ -269,13 +269,21 @@ function makeRoomObject(roomName, spec, gameTime, userId) {
         storeCapacity: C.TERMINAL_CAPACITY,
         notifyWhenAttacked: true
       };
-    case "road":
+    case "road": {
+      let defaultHitsMax = C.ROAD_HITS;
+      if (terrain) {
+        const code = terrain[spec.y * 50 + spec.x];
+        if (code & C.TERRAIN_MASK_SWAMP) defaultHitsMax *= C.CONSTRUCTION_COST_ROAD_SWAMP_RATIO;
+        if (code & C.TERRAIN_MASK_WALL) defaultHitsMax *= C.CONSTRUCTION_COST_ROAD_WALL_RATIO;
+      }
+      const hitsMax = spec.hitsMax !== undefined ? spec.hitsMax : defaultHitsMax;
       return {
         ...base,
-        hits: C.ROAD_HITS,
-        hitsMax: C.ROAD_HITS,
+        hits: spec.hits !== undefined ? spec.hits : hitsMax,
+        hitsMax,
         nextDecayTime: gameTime + C.ROAD_DECAY_TIME
       };
+    }
     case "energy":
       return {
         ...base,
@@ -429,7 +437,7 @@ class FastSim {
 
     const added = [];
     for (const spec of objects) {
-      const obj = makeRoomObject(roomName, spec, this.gameTime, USER_ID);
+      const obj = makeRoomObject(roomName, spec, this.gameTime, USER_ID, arr);
       this.roomObjects[obj._id] = obj;
       added.push(obj);
     }
