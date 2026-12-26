@@ -1452,9 +1452,15 @@ export function runFilling(
 
   const goHome = (): void => {
     if (atBank) return;
-    const sac = sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
-    if (sac) followPath(creep, sac, 0, blocked, hub.room);
-    else moveToward(creep, { x: at.x, y: at.y, room: hub.room }, 1);
+    for (const sac of sacs) {
+      const here = sac.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y);
+      if (here <= 0) continue;
+      const next = sac.path[here - 1];
+      if (!pile && !store && here === 1 && peers.some(p => p.x === next.x && p.y === next.y)) return;
+      followPath(creep, sac, 0, blocked, hub.room);
+      return;
+    }
+    moveToward(creep, { x: at.x, y: at.y, room: hub.room }, 1);
   };
 
   // Loading; an idle filler also tops up here.
@@ -1479,8 +1485,14 @@ export function runFilling(
   if (left === 0) goHome();
   else if (rest.length === 0) {
     creep.memory.toSpawn = false;
-    const home = sacs[0];
-    if (home && !adjacent) followPath(creep, home, home.mouth, blocked, hub.room);
+    const home = sacs.length > 0 ? sacs[slot % sacs.length] : undefined;
+    if (home && home.path.length > 0 && !adjacent) {
+      const goal = Math.min(home.path.length - 1, home.mouth + Math.floor(slot / sacs.length));
+      const park = home.path[goal];
+      if (!peers.some(p => p.x === park.x && p.y === park.y)) {
+        followPath(creep, home, goal, blocked, hub.room);
+      }
+    }
   } else if (!rest.some(r => near(creep, r))) {
     walkToRefill(creep, hub, sacs, blocked, rest, slot, peers);
   }
