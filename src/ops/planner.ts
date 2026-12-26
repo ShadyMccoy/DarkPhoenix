@@ -1074,7 +1074,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       ? scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, 1).consumes.spawnPartsEt * fCount
       : 0;
   const bankedForUp = Math.min(bankedEt, rclUpgradeCap);
-  let reservedUpSpawn = Math.min(bankedForUp * upSpawnPerEt, spawnCapPartsEt / 2) + estFillSpawn;
+  const buildSpawn = (prior?.ops ?? []).reduce(
+    (sum, op) => (op.kind === "spawn" && op.inputs.forId.startsWith("build:") ? sum + op.score.spawnPartsEt : sum),
+    0
+  );
+  let reservedUpSpawn = Math.min(bankedForUp * upSpawnPerEt, spawnCapPartsEt / 2) + estFillSpawn + (bankedEt > 0 ? buildSpawn : 0);
 
   // Decide once per unowned controller node whether reserving doubles its sources profitably.
   const reserveDecision = new Map<
