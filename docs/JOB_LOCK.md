@@ -1,7 +1,29 @@
 # Job lock: spike result and design questions
 
-Status: spike done 2026-12-26 on `991b040`. Nothing is in `src`. The patch is
-`docs/attempts/job-lock.patch`; the design below is not agreed yet.
+Status: the first version (source lock) is in `src/ops/planner.ts` (`keepCrews`), 2026-12-26.
+The spike it came from is `docs/attempts/job-lock.patch`; the design below is not agreed yet.
+
+## What is in the code
+
+**A crew keeps its source until it dies; the plan decides where the energy goes.** The lock
+opens when the source is gone, when a hauler's source has no miner and no energy, or when
+the room is in recovery. Tests: `test/world/ops-job-lock.test.ts`, `test/unit/ops-haul-supply.test.ts`.
+
+| Check | Master | Source lock |
+|---|---:|---:|
+| 20,000 ticks from a cold start, mean of 3 | 993,649 | 1,070,508 (+7.7%) |
+| RCL5, points per tick, mean of 5 | 66.7 | 65.1 (noise: 60.7 - 68.9) |
+| RCL6, points per tick, mean of 5 | 52.8 | 54.7 |
+| RCL8, 12 sources, 3 spawns: mined per tick, ticks 1,100 - 2,400 | 88.9 | 83.5 |
+| the same, ticks 1,100 - 4,100 | 105.5 | 103.7 (9% less spawn time) |
+
+Four captured real rooms, 4,000 ticks, one start each: level or slightly better.
+
+Tried and dropped: locking the destination too, with a way out when the spawn needs money
+(a new spawn, or a generation coming due). It scored +11% from a cold start but lost 8% at
+RCL6: haulers could turn to the spawn and never back.
+
+# The spike
 
 **Idea (owner):** a hired creep keeps its job until it dies, so a changed plan
 cannot strand it. A dropped job with a living crew stays as `retiring`: it runs, and
@@ -49,8 +71,7 @@ From saved worlds, 2,500 ticks, four starts each, points + construction + stored
 
 ## Not checked
 
-One map, FastSim only. The spike has not been through the test suites or the full
-RCL5-8 benchmark, and no other map or two-room world.
+The full RCL5-8 benchmark, and the lock with two owned rooms beyond the existing tests.
 
 ## Proposed design
 
