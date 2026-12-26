@@ -29,6 +29,24 @@ Four rooms traced to tick 7,000: W37N29, W43N24, W23N3, W21N9.
 - **Upgraders without MOVE at the spawn:** under 2% in the ceiling model, beside a source.
 - **`STUCK_TICKS` at 2 or 4 (`src/ops/traffic.ts`):** 2 costs `K01` 9 of 82 cp/t, 4 costs 1.4; 6 costs nothing and still frees W3N5.
 
+## Wave 9 Leads (from `bodies-audit` #18 & `ms-w619` burst #26, 2026-12-26)
+
+| Id | Lead | Mechanism & Exact Seam | How sure |
+|---|---|---|---|
+| EB-1 | **Frozen orphan creeps whose op left the plan (6/37 at `3x3-t13001`, ~5.5k body e + 1.2k cargo locked)** | `src/ops/planner.ts` (`assignCreeps` `375-475`) + `src/ops/main.ts:130` (`if (!op) continue;`). Creeps sit 194-378/400t unrun and invisible to ledger (`12%` reported vs `84-89%` sampled). | Active (`eb1-orphans`) |
+| EB-2 | **Loaded fillers/haulers standing adjacent to empty upgraders/builders (`OPEN-3a`)** | `src/ops/ops.ts` `runFilling`/`runHauling` deposit gate (same family as `OPEN-1b` `:796-804`). In `W23N3`, 73% of upgrader-empty & 63% of builder-empty ticks have a loaded filler/hauler adjacent. | Queued behind `relay-w617` |
+| EB-3 | **Bursty sink inflow + `build<->upgrade` flip-flop + oversized builder cap (`OPEN-3b`)** | `src/ops/planner.ts` (`planBuild`, `emitUpgrade`). Pure `H1` (halving upgraders) **FALSIFIED** (CP -10..-26%, rot +2.3..9.0k). Planned CP swings `0.96<->12.5 e/t` in 500t; builders capped 3-7x fed energy. | Queued behind `W6-18` |
+| L1 | **`REMOTE-SLACK`: 102k remote rot in `3x3-9224c64.jsonl` (est. +35-45k Profit@20k)** | `src/ops/nodes.ts` (`effDist` / controller reach 3 vs real drop) + `planner.ts:702` (`count=ceil(flow/each)` zero slack on `10 e/t` remotes). Piles 1-2.6k at `W0N1`/`W1N2`/`W0N2` (`58.8k` in `t=12-20k`). Size factually or per-source from feedback (NOT global `dist+2`!). | Active (`l1-remote-slack`) |
+| L2 | **`W6-19` done right = walked-path corridor (both rooms, gated behind full extensions)** | `src/ops/nodes.ts:528-557` + `src/ops/sites.ts:340,372`. Rewrite cross-room `measureRoad` to use real `walkPath` tiles and pave both legs (home leg included, W6-16 pricing, RCL4-6 post-extension only; aligned long corridors ~5-8k t Profit payback). | Verified physics |
+| L3 | **RCL4 controller-pile rot (53k) & RCL3 reserver burst (`3x650e` at `t=5002-5074`)** | `t=8-16k` spawn is already 97-99% actually busy; freeing spawn parts via `L1`/`L2`/`OPEN-2`/`EB-1` converts directly into upgrader WORK. | Measured in `9224c64` |
+| MS-RCL8-2-RUNLINK | **`runLink` refuses to fire to empty `ctrlLink` (`free===800`)** | `src/ops/ops.ts:1142` (`free < cap && have >= free && free >= 400`). Latent bug exposed by `STUCK_TICKS 6->10` in `9224c64`, starving upgraders 22t (`-330 CP`, `11.73 < 12.0`). | Forwarded to `relay-w617` |
+
+**DO-NOT-CHASE (from `ms-w619` #26 & `bodies-audit` #18):**
+- **`W6-19` as written (plain tiles in `remoteRoads` only):** `nodes.ts:528-557` requires >=80% coverage across `legA + legB`, and `sites.ts:340` skips non-home sources (`29-50%` coverage -> `0%` benefit, pure cost). Also `exitA`/`exitB` are unaligned, so hauling runs off-road anyway.
+- **`W6-19` short 1-source corridors (e.g. `W1N2` `d=16`) or RCL7-8 (2-3 spawns / 15 cp/t cap):** energy-only payback is `35-90k t` (DO-NOT-CHASE even with walked-path rewrite).
+- **Halving RCL2 upgrader count (`OPEN-3` pure `H1`):** CP drops `-10%` to `-26%` (`W37N29`/`W43N24`/`W23N3`) and pile rot spikes `+2.3k` to `+9.0k`.
+
+
 ## Wave 7 Leads (from `ms-rcl58` RCL5-8 Mad Scientist burst, `#31`)
 
 | Id | Lead | Mechanism & Exact Seam | How sure |
