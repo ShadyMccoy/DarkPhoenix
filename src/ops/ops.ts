@@ -367,6 +367,49 @@ function storeRingFull(room: Room, st: StructureContainer | StructureStorage): b
   return true;
 }
 
+function isStationaryCreep(c: Creep): boolean {
+  return (
+    c.fatigue > 0 ||
+    c.getActiveBodyparts(MOVE) === 0 ||
+    (Boolean(c.memory.arrived) && Boolean(c.memory.job?.startsWith("mine:") || c.memory.job?.startsWith("upgrade:")))
+  );
+}
+
+function controllerDropSpot(
+  room: Room,
+  toNode: WorldNode,
+  creep: Creep
+): { x: number; y: number; room: string } | null {
+  const terrain = Game.map.getRoomTerrain(room.name);
+  const anchorStore = toNode.stores?.find(s => s.structureType === STRUCTURE_CONTAINER);
+  const anchor = anchorStore?.pos ?? toNode.link?.pos ?? { x: toNode.x, y: toNode.y };
+  const outerOnly = Boolean(anchorStore && storeRingFull(room, anchorStore));
+  let best: { x: number; y: number } | null = null;
+  let bestAnchorDist = Infinity;
+  let bestCtrlDist = Infinity;
+  for (let x = Math.max(1, toNode.x - 2); x <= Math.min(48, toNode.x + 2); x++) {
+    for (let y = Math.max(1, toNode.y - 2); y <= Math.min(48, toNode.y + 2); y++) {
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+      const dAnchor = range(x, y, anchor.x, anchor.y);
+      if (outerOnly && dAnchor <= 1) continue;
+      if (room.lookForAt(LOOK_STRUCTURES, x, y).some(s => isObstacle(s.structureType))) continue;
+      const occupant = room.lookForAt(LOOK_CREEPS, x, y)[0];
+      if (occupant && occupant.id !== creep.id && isStationaryCreep(occupant)) continue;
+      const dCtrl = range(x, y, toNode.x, toNode.y);
+      if (
+        dAnchor < bestAnchorDist ||
+        (dAnchor === bestAnchorDist && dCtrl < bestCtrlDist) ||
+        (dAnchor === bestAnchorDist && dCtrl === bestCtrlDist && (!best || x < best.x || (x === best.x && y < best.y)))
+      ) {
+        best = { x, y };
+        bestAnchorDist = dAnchor;
+        bestCtrlDist = dCtrl;
+      }
+    }
+  }
+  return best ? { x: best.x, y: best.y, room: room.name } : null;
+}
+
 const storageOf = (node: WorldNode): StructureStorage | undefined =>
   node.stores?.find((s): s is StructureStorage => s.structureType === STRUCTURE_STORAGE);
 
@@ -804,14 +847,15 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
           s => s.structureType === STRUCTURE_STORAGE || (s.pos.x === toNode.bank?.x && s.pos.y === toNode.bank?.y)
         )
       : toNode.stores;
+  let ringFull = false;
   if (stores && stores.length > 0) {
-    const st = stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
-    const ringFull =
-      st !== undefined &&
-      toNode.kind === "controller" &&
-      !near(creep, st) &&
-      near(creep, st, 2) &&
-      storeRingFull(creep.room, st);
+    const minFree = toNode.kind === "controller" ? Math.min(carried, 600) : 1;
+    const st = stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) >= minFree);
+    const ringCandidate =
+      toNode.kind === "controller"
+        ? stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && !near(creep, s) && near(creep, s, 2))
+        : undefined;
+    ringFull = ringCandidate !== undefined && storeRingFull(creep.room, ringCandidate);
     if (st && !ringFull) {
       output = moveOrTransfer(creep, st, carried, roadMoveOpts(creep, 8));
       return done();
@@ -833,6 +877,31 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
       output = carried;
     }
     return done();
+  }
+
+  if (toNode.kind === "controller") {
+    const anchorStore = toNode.stores?.find(s => s.structureType === STRUCTURE_CONTAINER);
+    const existingPile = ringFull
+      ? toNode.piles?.find(
+          p =>
+            p.amount > 0 &&
+            range(p.pos.x, p.pos.y, toNode.x, toNode.y) <= 2 &&
+            (!anchorStore || range(p.pos.x, p.pos.y, anchorStore.pos.x, anchorStore.pos.y) >= 2)
+        )
+      : undefined;
+    const target = ringFull
+      ? existingPile
+        ? { x: existingPile.pos.x, y: existingPile.pos.y, room: creep.room.name }
+        : null
+      : controllerDropSpot(creep.room, toNode, creep);
+    if (target) {
+      if (nodeRange(creep, target) > 0) {
+        moveToward(creep, target, 0, roadMoveOpts(creep, 10));
+      } else if (creep.drop(RESOURCE_ENERGY) === OK) {
+        output = carried;
+      }
+      return done();
+    }
   }
 
   // No empty refill, store or bank: drop right beside toNode.
@@ -1100,7 +1169,11 @@ export function scoreRepair(body: BodyShape, supplyDist: number, arrivalTtl: num
   };
 }
 
-export function runRepair(supplyNode: WorldNode, target: StructureRoad, creep: Creep): Report<"upkeep"> {
+export function runRepair(
+  supplyNode: WorldNode,
+  target: StructureRoad | StructureContainer,
+  creep: Creep
+): Report<"upkeep"> {
   const c0 = nowCpu();
   let output = 0;
   const done = (ttl?: number): Report<"upkeep"> => ({
