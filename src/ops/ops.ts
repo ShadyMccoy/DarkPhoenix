@@ -387,6 +387,7 @@ function controllerDropSpot(
   let best: { x: number; y: number } | null = null;
   let bestAnchorDist = Infinity;
   let bestCtrlDist = Infinity;
+  let bestCenterDist = Infinity;
   for (let x = Math.max(1, toNode.x - 2); x <= Math.min(48, toNode.x + 2); x++) {
     for (let y = Math.max(1, toNode.y - 2); y <= Math.min(48, toNode.y + 2); y++) {
       if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
@@ -396,14 +397,20 @@ function controllerDropSpot(
       const occupant = room.lookForAt(LOOK_CREEPS, x, y)[0];
       if (occupant && occupant.id !== creep.id && isStationaryCreep(occupant)) continue;
       const dCtrl = range(x, y, toNode.x, toNode.y);
+      const dCenter = Math.abs(x - 25) + Math.abs(y - 25);
       if (
         dAnchor < bestAnchorDist ||
         (dAnchor === bestAnchorDist && dCtrl < bestCtrlDist) ||
-        (dAnchor === bestAnchorDist && dCtrl === bestCtrlDist && (!best || x < best.x || (x === best.x && y < best.y)))
+        (dAnchor === bestAnchorDist && dCtrl === bestCtrlDist && dCenter < bestCenterDist) ||
+        (dAnchor === bestAnchorDist &&
+          dCtrl === bestCtrlDist &&
+          dCenter === bestCenterDist &&
+          (!best || x < best.x || (x === best.x && y < best.y)))
       ) {
         best = { x, y };
         bestAnchorDist = dAnchor;
         bestCtrlDist = dCtrl;
+        bestCenterDist = dCenter;
       }
     }
   }
@@ -881,19 +888,22 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
 
   if (toNode.kind === "controller") {
     const anchorStore = toNode.stores?.find(s => s.structureType === STRUCTURE_CONTAINER);
-    const existingPile = ringFull
-      ? toNode.piles?.find(
-          p =>
-            p.amount > 0 &&
-            range(p.pos.x, p.pos.y, toNode.x, toNode.y) <= 2 &&
-            (!anchorStore || range(p.pos.x, p.pos.y, anchorStore.pos.x, anchorStore.pos.y) >= 2)
-        )
-      : undefined;
+    const hasAnchor = Boolean(anchorStore || toNode.link);
+    const existingPile = toNode.piles?.find(p => {
+      if (p.amount <= 0 || range(p.pos.x, p.pos.y, toNode.x, toNode.y) > 2) return false;
+      if (ringFull && anchorStore && range(p.pos.x, p.pos.y, anchorStore.pos.x, anchorStore.pos.y) < 2) return false;
+      const occ = creep.room.lookForAt(LOOK_CREEPS, p.pos.x, p.pos.y)[0];
+      return !occ || occ.id === creep.id || !isStationaryCreep(occ);
+    });
     const target = ringFull
       ? existingPile
         ? { x: existingPile.pos.x, y: existingPile.pos.y, room: creep.room.name }
         : null
-      : controllerDropSpot(creep.room, toNode, creep);
+      : hasAnchor
+      ? controllerDropSpot(creep.room, toNode, creep)
+      : existingPile
+      ? { x: existingPile.pos.x, y: existingPile.pos.y, room: creep.room.name }
+      : null;
     if (target) {
       if (nodeRange(creep, target) > 0) {
         moveToward(creep, target, 0, roadMoveOpts(creep, 10));

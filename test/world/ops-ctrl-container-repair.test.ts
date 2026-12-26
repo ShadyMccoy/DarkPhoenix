@@ -138,7 +138,7 @@ describe("ops home container repair and consolidated controller drops", function
     assert.equal(urgent.errors.length, 0, urgent.errors[0]);
   });
 
-  it("consolidates controller overflow drops onto a single tile instead of scattering across range<=2", () => {
+  it("consolidates controller overflow drops onto a single tile when a controller link stands", () => {
     const sim = new FastSim({ botFile: bot.file, logConsole: false });
     const haulers = [
       { name: "bh1", x: 23, y: 10 },
@@ -147,10 +147,11 @@ describe("ops home container repair and consolidated controller drops", function
       { name: "bh4", x: 27, y: 12 }
     ];
     sim.addRoom(HOME, BORDERED_TERRAIN, [
-      { _id: "ctrl0", type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
+      { _id: "ctrl0", type: "controller", x: 25, y: 10, owned: true, level: 5, progress: 0 },
+      { _id: "clink", type: "link", x: 25, y: 12, store: { energy: 800 } },
       { _id: "s1", type: "source", x: 40, y: 25 },
       { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
-      ...extensions(20, { level: 4, energy: 50 }),
+      ...extensions(20, { level: 5, energy: 50 }),
       { type: "storage", x: 25, y: 27, store: { energy: 50000 } },
       { type: "container", x: 39, y: 25, store: { energy: 500 }, freezeDecay: true },
       { type: "creep", name: "m1", body: MINER, x: 39, y: 25 },
@@ -195,5 +196,58 @@ describe("ops home container repair and consolidated controller drops", function
       1,
       `controller overflow drops scattered across ${dropTiles.size} tiles: ${[...dropTiles].join(" ")}`
     );
+  });
+
+  it("consolidates bare-controller drops onto an existing open pile within range 2", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    const haulers = [
+      { name: "bh1", x: 23, y: 10 },
+      { name: "bh2", x: 27, y: 10 },
+      { name: "bh3", x: 23, y: 12 },
+      { name: "bh4", x: 27, y: 12 }
+    ];
+    sim.addRoom(HOME, BORDERED_TERRAIN, [
+      { _id: "ctrl0", type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
+      { _id: "s1", type: "source", x: 40, y: 25 },
+      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
+      ...extensions(20, { level: 4, energy: 50 }),
+      { type: "storage", x: 25, y: 27, store: { energy: 50000 } },
+      { type: "container", x: 39, y: 25, store: { energy: 500 }, freezeDecay: true },
+      { type: "energy", x: 25, y: 11, energy: 500 },
+      { type: "creep", name: "m1", body: MINER, x: 39, y: 25 },
+      { type: "creep", name: "f1", body: FILLER, x: 26, y: 26 },
+      ...haulers.map(h => ({
+        type: "creep",
+        name: h.name,
+        body: HAULER,
+        x: h.x,
+        y: h.y,
+        energy: 300
+      }))
+    ]);
+    sim.memoryData.creeps = {
+      m1: { job: "mine:src:s1", opRoom: HOME, arrived: true },
+      f1: { job: `fill:${HOME}`, opRoom: HOME, arrived: true }
+    };
+    for (const h of haulers) {
+      sim.memoryData.creeps[h.name] = { job: `haul:spawn:${HOME}->ctrl:ctrl0`, opRoom: HOME, arrived: true, d: true };
+    }
+    const tick = sim.tick.bind(sim);
+    sim.tick = () => {
+      for (const [id, o] of Object.entries<any>(sim.roomObjects)) if (o.type === "constructionSite") delete sim.roomObjects[id];
+      tick();
+    };
+
+    const dropTiles = new Set<string>();
+    runFor(sim, 25, () => {
+      for (const o of objects(sim)) {
+        if (o.type === "energy" && o.room === HOME && Math.max(Math.abs(o.x - 25), Math.abs(o.y - 10)) <= 3) {
+          dropTiles.add(`${o.x},${o.y}`);
+        }
+      }
+    });
+
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+    assert.deepEqual([...dropTiles], ["25,11"]);
   });
 });
