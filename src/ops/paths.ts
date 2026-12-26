@@ -19,12 +19,12 @@ const DETOUR = 1;
 
 const DIRS = [
   [0, -1],
-  [1, -1],
   [1, 0],
-  [1, 1],
   [0, 1],
-  [-1, 1],
   [-1, 0],
+  [1, -1],
+  [1, 1],
+  [-1, 1],
   [-1, -1]
 ];
 
@@ -84,10 +84,53 @@ export class Flood {
   }
 
   public walk(to: Place, range: number): { dist: number; steps: number } | null {
+    const end = this.arrive(to, range);
+    return end < 0 ? null : { dist: this.dist[end], steps: this.steps[end] };
+  }
+
+  /** The tiles of that walk, without the start and the room borders. */
+  public tiles(to: Place, range: number): Place[] | null {
+    const end = this.arrive(to, range);
+    if (end < 0) return null;
+    const out: Place[] = [];
+    for (let tile = end; this.rank[tile] > 1; tile = this.before(tile)) {
+      const wx = tile % SIDE;
+      const wy = Math.floor(tile / SIDE);
+      const x = wx % 50;
+      const y = wy % 50;
+      if (x === 0 || x === 49 || y === 0 || y === 49) continue;
+      out.push({ room: roomAt(this.rx + (wx - x) / 50, this.ry + (wy - y) / 50), x, y });
+    }
+    return out.reverse();
+  }
+
+  /** The tile `tile` was reached from: the first settled of those a step away at the right distance. */
+  private before(tile: number): number {
+    const wx = tile % SIDE;
+    const wy = Math.floor(tile / SIDE);
+    const x = wx % 50;
+    const y = wy % 50;
+    let best = -1;
+    const consider = (from: number, cost: number): void => {
+      if (!this.rank[from] || this.dist[from] + cost !== this.dist[tile]) return;
+      if (this.rank[from] < this.rank[tile] && (best < 0 || this.rank[from] < this.rank[best])) best = from;
+    };
+    if (x === 0 && wx > 0) consider(tile - 1, 0);
+    if (x === 49 && wx < SIDE - 1) consider(tile + 1, 0);
+    if (y === 0 && wy > 0) consider(tile - SIDE, 0);
+    if (y === 49 && wy < SIDE - 1) consider(tile + SIDE, 0);
+    for (const [dx, dy] of DIRS) {
+      if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
+      consider(tile + dy * SIDE + dx, this.cost[tile]);
+    }
+    return best;
+  }
+
+  private arrive(to: Place, range: number): number {
     const { rx, ry } = roomXY(to.room);
     const col = rx - this.rx;
     const row = ry - this.ry;
-    if (Math.min(col, row) < DETOUR || Math.max(col, row) >= SPAN - DETOUR) return null;
+    if (Math.min(col, row) < DETOUR || Math.max(col, row) >= SPAN - DETOUR) return -1;
     const goalX = col * 50 + to.x;
     const goalY = row * 50 + to.y;
     let best = -1;
@@ -99,10 +142,10 @@ export class Flood {
     }
     while (best < 0) {
       const tile = this.settle();
-      if (tile < 0) return null;
+      if (tile < 0) return -1;
       if (Math.abs((tile % SIDE) - goalX) <= range && Math.abs(Math.floor(tile / SIDE) - goalY) <= range) best = tile;
     }
-    return { dist: this.dist[best], steps: this.steps[best] };
+    return best;
   }
 
   private tile({ room, x, y }: Place): number {
@@ -288,4 +331,9 @@ export function walkPath(
 ): { dist: number; steps: number } | null {
   if (!roomsConnect(terrainOf, from.room, to.room)) return null;
   return new Flood(terrainOf, from).walk(to, range);
+}
+
+export function walkTiles(terrainOf: TerrainOf, from: Place, to: Place, range: number): Place[] | null {
+  if (!roomsConnect(terrainOf, from.room, to.room)) return null;
+  return new Flood(terrainOf, from).tiles(to, range);
 }

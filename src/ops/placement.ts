@@ -69,6 +69,26 @@ function isNearHomeSource(graph: NodeGraph, x: number, y: number): boolean {
   return graph.sourceNodes.some(s => s.room === graph.roomName && cheb(x, y, s.x, s.y) <= 1);
 }
 
+function sourcePosts(terrain: RoomTerrain, spawn: Tile, sources: WorldNode[]): Tile[] {
+  const out: Tile[] = [];
+  for (const s of sources) {
+    if (s.posts !== undefined) {
+      out.push(...s.posts);
+      continue;
+    }
+    if (cheb(spawn.x, spawn.y, s.x, s.y) > 2) continue;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const x = spawn.x + dx;
+        const y = spawn.y + dy;
+        if (isWalkable(terrain, x, y) && cheb(x, y, s.x, s.y) === 1) out.push({ x, y });
+      }
+    }
+  }
+  return out;
+}
+
 function readTerrainGrid(terrain: RoomTerrain): Uint8Array {
   const grid = new Uint8Array(2500);
   for (let x = 0; x < 50; x++) {
@@ -403,7 +423,19 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   // 2. Controller container spot: score every tile at range 2..3 of controller,
   //    minimizing distance to spawn (maximizes park room for upgraders!).
   let controllerContainer: PlacedSpot | null = null;
-  if (ctrl) {
+  const builtCtrlCont = ctrl?.stores?.find(
+    s => s.structureType === STRUCTURE_CONTAINER && !blocked.has(s.pos.x * 50 + s.pos.y)
+  );
+  if (ctrl && builtCtrlCont) {
+    controllerContainer = {
+      structureType: STRUCTURE_CONTAINER,
+      x: builtCtrlCont.pos.x,
+      y: builtCtrlCont.pos.y,
+      score: 0,
+      forNodeId: ctrl.id
+    };
+    blocked.add(builtCtrlCont.pos.x * 50 + builtCtrlCont.pos.y);
+  } else if (ctrl) {
     for (let dx = -3; dx <= 3; dx++) {
       for (let dy = -3; dy <= 3; dy++) {
         const r = Math.max(Math.abs(dx), Math.abs(dy));
@@ -413,10 +445,19 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
         if (!isBuildable(terrain, x, y, blocked)) continue;
         const d = spawnDist[x * 50 + y];
         if (!Number.isFinite(d)) continue;
-        // Prefer range 2 (more adjacent tiles inside range 3 of controller).
-        const rangeBonus = r === 2 ? 0.5 : 0;
+        let parkSlots = 0;
+        for (let ax = -1; ax <= 1; ax++) {
+          for (let ay = -1; ay <= 1; ay++) {
+            if (ax === 0 && ay === 0) continue;
+            const nx = x + ax;
+            const ny = y + ay;
+            if (!isWalkable(terrain, nx, ny) || blocked.has(nx * 50 + ny)) continue;
+            if (cheb(nx, ny, ctrl.x, ctrl.y) <= 3) parkSlots++;
+          }
+        }
         const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.5 : 0;
-        const score = -d + rangeBonus - swPenalty;
+        const euclidTie = spawn ? Math.hypot(x - spawn.x, y - spawn.y) * 0.005 : 0;
+        const score = parkSlots * 2 - d - swPenalty - euclidTie;
         if (!controllerContainer || score > controllerContainer.score) {
           controllerContainer = { structureType: STRUCTURE_CONTAINER, x, y, score, forNodeId: ctrl.id };
         }
@@ -440,7 +481,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
         const d = spawnDist[x * 50 + y];
         if (!Number.isFinite(d)) continue;
         const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.5 : 0;
-        const adjCont = controllerContainer && cheb(x, y, controllerContainer.x, controllerContainer.y) <= 1 ? 1.5 : 0;
+        const adjCont = controllerContainer && cheb(x, y, controllerContainer.x, controllerContainer.y) === 2 ? 1.5 : 0;
         const score = -d + adjCont - swPenalty;
         if (!controllerLink || score > controllerLink.score) {
           controllerLink = { structureType: STRUCTURE_LINK, x, y, score, forNodeId: ctrl.id };
@@ -551,21 +592,29 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   }
 
   // 8. Extension sacs, laid around everything decided above.
-  const sacs =
-    spawn && ctrl
-      ? planSacs({
-          terrain,
-          spawn,
-          bank: storage ?? spawn,
-          controller: ctrl,
-          sources: graph.sourceNodes.filter(s => s.room === graph.roomName),
-          obstacles: [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(
-            t => t !== null
-          ) as Tile[],
-          taken: [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null),
-          count: EXTENSION_SPOTS
-        })
-      : [];
+  const countExtensions = (planned: Sac[]): number => planned.reduce((n, s) => n + s.extensions.length, 0);
+  let sacs: Sac[] = [];
+  if (spawn && ctrl) {
+    const baseObstacles = [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(
+      (t): t is Tile => t !== null
+    );
+    const taken = [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null);
+    const posts = sourcePosts(terrain, spawn, homeSources);
+    const sacInput = {
+      terrain,
+      spawn,
+      bank: storage ?? spawn,
+      controller: ctrl,
+      sources: homeSources,
+      taken,
+      count: EXTENSION_SPOTS
+    };
+    sacs = planSacs({ ...sacInput, obstacles: posts.length > 0 ? [...baseObstacles, ...posts] : baseObstacles });
+    if (posts.length > 0 && countExtensions(sacs) < EXTENSION_SPOTS) {
+      const fallback = planSacs({ ...sacInput, obstacles: baseObstacles });
+      if (countExtensions(fallback) > countExtensions(sacs)) sacs = fallback;
+    }
+  }
   const extensions: PlacedSpot[] = [];
   for (const sac of sacs) {
     for (const t of sac.extensions) {

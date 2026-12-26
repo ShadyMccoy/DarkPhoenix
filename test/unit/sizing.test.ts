@@ -125,6 +125,19 @@ describe("sizing", () => {
     assert.isAbove(far.move / (far.work + far.carry), near.move / (near.work + near.carry));
   });
 
+  it("scales high-budget builders up to 10W10C from 5000e while capping RCL2-6 at 5W6C", () => {
+    const small = builderBodyFor(5600, 2, 1)!;
+    const rcl6 = builderBodyFor(2300, 4, 60)!;
+    const spawn2 = builderBodyFor(5600, 3, 60)!;
+    assert.isAtMost(bodyCost(small), 500, "a trickle road site stays small even at RCL7 budget");
+    assert.isAtMost(rcl6.work, 5, `RCL6 budget stays capped at 5W, got ${rcl6.work}W${rcl6.carry}C${rcl6.move}M`);
+    assert.isAtMost(rcl6.carry, 6, `RCL6 budget stays capped at 6C, got ${rcl6.work}W${rcl6.carry}C${rcl6.move}M`);
+    assert.isAtLeast(spawn2.work, 10, `expected 10W for RCL7 Spawn2, got ${spawn2.work}W${spawn2.carry}C${spawn2.move}M`);
+    assert.isAtLeast(spawn2.carry, 10, `expected 10C for RCL7 Spawn2, got ${spawn2.work}W${spawn2.carry}C${spawn2.move}M`);
+    assert.isAtMost(spawn2.work + spawn2.carry + spawn2.move, 50);
+    assert.isAtLeast(buildRate(spawn2, 3), 25, "RCL7 Spawn2 builder sustains high throughput");
+  });
+
   it("sizes tenders: paired C+M, floor at 100, capped small — the estate is compact", () => {
     assert.isNull(tenderBody(99));
     assert.deepEqual(tenderBody(100), { work: 0, carry: 1, move: 1 });

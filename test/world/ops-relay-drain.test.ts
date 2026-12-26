@@ -176,4 +176,141 @@ describe("ops relay link drain", function () {
     assert.equal(u3.y, 9, `u3 walked off pile toward ctrlLink (pos=${u3.x},${u3.y})`);
     assert.isBelow(pile?.energy ?? 0, startPile - 50, "u3 should drain the pile beside it instead of letting it rot");
   });
+
+  it("high-inflow controller link (two relays + spawnLink >= 40 e/t) recruits past 30W instead of capping drain at 30 e/t", () => {
+    const relayW = { x: 2, y: 10 };
+    const homeTerrain = openBorderTerrain({ east: true, west: true });
+    const homeSources = [{ x: 10, y: 20 }];
+    const lay = layoutFor(homeTerrain, homeSources);
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    const keep = (e: { x: number; y: number }) =>
+      !(e.x === CTRL_LINK.x && e.y === CTRL_LINK.y) &&
+      !(e.x === RELAY.x && e.y === RELAY.y) &&
+      !(e.x === relayW.x && e.y === relayW.y) &&
+      !(e.x === lay.spawnLink!.x && e.y === lay.spawnLink!.y) &&
+      !(e.x === 25 && e.y === 11) &&
+      !(e.x === 26 && e.y === 11) &&
+      !(e.x === 22 && e.y === 12) &&
+      !(e.x === 24 && e.y === 12);
+    const upBody = [...Array(15).fill("work"), "carry", "move"];
+    sim.addRoom(HOME, homeTerrain, [
+      { type: "controller", ...CTRL, owned: true, level: 7, progress: 0 },
+      ...homeSources.map(s => ({ type: "source", ...s })),
+      { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
+      { type: "storage", x: lay.storage!.x, y: lay.storage!.y, energy: 80000 },
+      { type: "link", ...CTRL_LINK, energy: 800 },
+      { type: "link", ...RELAY, energy: 800 },
+      { type: "link", ...relayW, energy: 800 },
+      { type: "link", x: lay.spawnLink!.x, y: lay.spawnLink!.y, energy: 800 },
+      { type: "energy", x: 26, y: 11, energy: 400, resourceType: "energy" },
+      { type: "creep", name: "u1", body: upBody, x: 22, y: 12, energy: 30, ttl: 1000 },
+      { type: "creep", name: "u2", body: upBody, x: 24, y: 12, energy: 30, ttl: 1000 },
+      { type: "creep", name: "u3", body: upBody, x: 25, y: 11, energy: 0, ttl: 1000 },
+      ...lay.extensions
+        .filter(keep)
+        .slice(0, 50)
+        .map(e => ({ type: "extension", x: e.x, y: e.y, level: 7, energy: 100 }))
+    ]);
+    sim.addRoom("W0N1", openBorderTerrain({ west: true }), [
+      { type: "controller", x: 25, y: 25, owned: false, level: 0, reservation: { user: "bot", endTime: 10000 } },
+      { type: "source", x: 6, y: 12 },
+      { type: "source", x: 6, y: 18 }
+    ]);
+    sim.addRoom("W2N1", openBorderTerrain({ east: true }), [
+      { type: "controller", x: 25, y: 25, owned: false, level: 0, reservation: { user: "bot", endTime: 10000 } },
+      { type: "source", x: 43, y: 12 },
+      { type: "source", x: 43, y: 18 }
+    ]);
+    const ctrlObj = objects(sim).find(o => o.type === "controller" && o.room === HOME)!;
+    const job = `upgrade:ctrl:${ctrlObj._id}`;
+    sim.memoryData.creeps = {
+      u1: { job, opRoom: HOME, arrived: true, d: false },
+      u2: { job, opRoom: HOME, arrived: true, d: false },
+      u3: { job, opRoom: HOME, arrived: true, d: false }
+    };
+    for (let t = 0; t < 20; t++) {
+      const lk = objects(sim).find(o => o.type === "link" && o.x === CTRL_LINK.x && o.y === CTRL_LINK.y);
+      if (lk && lk.store.energy < 600) lk.store.energy = 800;
+      sim.tick();
+    }
+    assert.deepEqual(sim.errors, []);
+    const u3 = objects(sim).find(o => o.type === "creep" && o.name === "u3")!;
+    const dist = Math.max(Math.abs(u3.x - CTRL_LINK.x), Math.abs(u3.y - CTRL_LINK.y));
+    assert.isAtMost(dist, 1, `u3 was not recruited beside high-inflow ctrlLink (pos=${u3.x},${u3.y}, dist=${dist})`);
+  });
+
+  it("full controller link ring does not pull a distant upgrader off a rotting pile even when inflow exceeds adjacent WORK", () => {
+    const relayW = { x: 2, y: 10 };
+    const homeTerrain = openBorderTerrain({ east: true, west: true });
+    const homeSources = [{ x: 10, y: 20 }];
+    const lay = layoutFor(homeTerrain, homeSources);
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    const ringOffsets = [
+      [-1, -1],
+      [0, -1],
+      [1, -1],
+      [-1, 0],
+      [1, 0],
+      [-1, 1],
+      [0, 1],
+      [1, 1]
+    ];
+    const ringCreeps = ringOffsets.map(([dx, dy], i) => ({
+      type: "creep",
+      name: `r${i}`,
+      body: ["work", "carry", "move"],
+      x: CTRL_LINK.x + dx,
+      y: CTRL_LINK.y + dy,
+      energy: 30,
+      ttl: 1000
+    }));
+    const upBody = [...Array(15).fill("work"), "carry", "move"];
+    sim.addRoom(HOME, homeTerrain, [
+      { type: "controller", ...CTRL, owned: true, level: 7, progress: 0 },
+      ...homeSources.map(s => ({ type: "source", ...s })),
+      { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
+      { type: "storage", x: lay.storage!.x, y: lay.storage!.y, energy: 80000 },
+      { type: "link", ...CTRL_LINK, energy: 800 },
+      { type: "link", ...RELAY, energy: 800 },
+      { type: "link", ...relayW, energy: 800 },
+      { type: "link", x: lay.spawnLink!.x, y: lay.spawnLink!.y, energy: 800 },
+      { type: "energy", x: 27, y: 8, energy: 400, resourceType: "energy" },
+      ...ringCreeps,
+      { type: "creep", name: "u3", body: upBody, x: 27, y: 9, energy: 0, ttl: 1000 },
+      ...lay.extensions
+        .filter(
+          e =>
+            !(e.x === CTRL_LINK.x && e.y === CTRL_LINK.y) &&
+            !(e.x === RELAY.x && e.y === RELAY.y) &&
+            !(e.x === relayW.x && e.y === relayW.y) &&
+            !(e.x === lay.spawnLink!.x && e.y === lay.spawnLink!.y) &&
+            Math.max(Math.abs(e.x - CTRL_LINK.x), Math.abs(e.y - CTRL_LINK.y)) > 1
+        )
+        .slice(0, 50)
+        .map(e => ({ type: "extension", x: e.x, y: e.y, level: 7, energy: 100 }))
+    ]);
+    sim.addRoom("W0N1", openBorderTerrain({ west: true }), [
+      { type: "controller", x: 25, y: 25, owned: false, level: 0, reservation: { user: "bot", endTime: 10000 } },
+      { type: "source", x: 6, y: 12 },
+      { type: "source", x: 6, y: 18 }
+    ]);
+    sim.addRoom("W2N1", openBorderTerrain({ east: true }), [
+      { type: "controller", x: 25, y: 25, owned: false, level: 0, reservation: { user: "bot", endTime: 10000 } },
+      { type: "source", x: 43, y: 12 },
+      { type: "source", x: 43, y: 18 }
+    ]);
+    const ctrlObj = objects(sim).find(o => o.type === "controller" && o.room === HOME)!;
+    const job = `upgrade:ctrl:${ctrlObj._id}`;
+    sim.memoryData.creeps = {
+      u3: { job, opRoom: HOME, arrived: true, d: false },
+      ...Object.fromEntries(ringCreeps.map(c => [c.name, { job, opRoom: HOME, arrived: true, d: false }]))
+    };
+    for (let t = 0; t < 10; t++) sim.tick();
+    assert.deepEqual(sim.errors, []);
+    const u3 = objects(sim).find(o => o.type === "creep" && o.name === "u3")!;
+    const pile = objects(sim).find(o => o.type === "energy" && o.x === 27 && o.y === 8);
+    assert.equal(u3.x, 27, `u3 walked off pile toward full ctrlLink ring (pos=${u3.x},${u3.y})`);
+    assert.equal(u3.y, 9, `u3 walked off pile toward full ctrlLink ring (pos=${u3.x},${u3.y})`);
+    assert.isBelow(pile?.energy ?? 0, 350, "u3 should keep draining its adjacent pile when ctrlLink ring is full");
+  });
 });

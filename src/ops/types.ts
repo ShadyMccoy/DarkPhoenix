@@ -70,6 +70,7 @@ export interface WorldNode {
   link?: StructureLink;
   linkFed?: boolean;
   linkWired?: boolean;
+  linkInflowEt?: number;
   /** Spawn node only: the one tile the core's energy is kept on. */
   bank?: { x: number; y: number; room: string };
   /** Spawn node only: a live filler is serving the extensions. */
@@ -138,7 +139,7 @@ export interface NodeGraph {
   /** Home-room tiles a creep cannot walk onto. */
   obstaclePositions: Set<number>;
   roadPositions: Set<number>;
-  damagedRoads: StructureRoad[];
+  damagedRoads: (StructureRoad | StructureContainer)[];
   labPositions?: { x: number; y: number }[];
   terminalPosition?: { x: number; y: number };
 }

@@ -268,6 +268,7 @@ describe("ops traffic alcove and choke", function () {
       { type: "controller", x: 38, y: 25, owned: true, level: 4, progress: 0 },
       { type: "spawn", x: 25, y: 25, name: "Sp0", energy: 300 },
       { type: "storage", x: 26, y: 24, energy: 60000 },
+      { type: "tower", x: 20, y: 35, energy: 1000 },
       { type: "container", x: 36, y: 25, energy: 0, freezeDecay: true },
       { type: "source", x: 10, y: 20, energy: 3000, energyCapacity: 3000 },
       { type: "source", x: 10, y: 30, energy: 3000, energyCapacity: 3000 },
