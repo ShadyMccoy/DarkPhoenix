@@ -222,17 +222,19 @@ export function builderBody(budget: number): BodyShape | null {
 /**
  * The builder for a site `dist` tiles from its energy, `walk` tiles from the
  * spawn: the smallest body that burns all `energyEt` on offer, else the fastest
- * builder the budget buys. Up to 5W6C, at half or full MOVE.
+ * builder the budget buys. Up to 5W6C below 5000e, 10W10C from 5000e, at half or full MOVE.
  */
 export function builderBodyFor(budget: number, dist: number, energyEt: number, walk = dist): BodyShape | null {
   const candidates: BodyShape[] = [];
   const base = builderBody(budget);
   if (base) candidates.push(base);
-  for (let work = 1; work <= 5; work++) {
-    for (let carry = 1; carry <= 6; carry++) {
+  const maxWork = budget >= 5000 ? 10 : 5;
+  const maxCarry = budget >= 5000 ? 10 : 6;
+  for (let work = 1; work <= maxWork; work++) {
+    for (let carry = 1; carry <= maxCarry; carry++) {
       for (const move of [Math.ceil((work + carry) / 2), work + carry]) {
         const body = { work, carry, move };
-        if (bodyCost(body) <= budget) candidates.push(body);
+        if (bodyCost(body) <= budget && partCount(body) <= BODY_PART_LIMIT) candidates.push(body);
       }
     }
   }
