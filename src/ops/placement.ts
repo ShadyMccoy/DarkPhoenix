@@ -579,9 +579,9 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
 }
 
 export interface RelayCandidateLeg {
-  /** Entry tile inside home room (source tile for home legs, exit tile for cross-room legs). */
-  entryX: number;
-  entryY: number;
+  /** The source, in the home room's coordinates: a neighbour's tiles run below 0 or past 49. */
+  fromX: number;
+  fromY: number;
   /** Destination node carrying a standing link (ctrlNode or spawnNode). */
   destId: string;
   destX: number;
@@ -629,13 +629,13 @@ export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]
           if (l.destId !== destId) continue;
           linkX = l.destLinkX;
           linkY = l.destLinkY;
-          const dDirect = cheb(l.entryX, l.entryY, l.destX, l.destY);
-          const dRelay = cheb(l.entryX, l.entryY, x, y);
-          // Require >= 6 tiles saved inside the home room (12 round-trip).
+          const dDirect = cheb(l.fromX, l.fromY, l.destX, l.destY);
+          const dRelay = cheb(l.fromX, l.fromY, x, y);
+          // Require >= 6 tiles saved (12 round-trip).
           if (dRelay + 6 > dDirect) continue;
           const savedDist = dDirect - dRelay;
           // Plain 1C:1M haul cost ~ 0.27% per tile (round-trip 2*d/50 * 100/1500).
-          const euclidTie = Math.hypot(l.entryX - x, l.entryY - y) * 0.0001;
+          const euclidTie = Math.hypot(l.fromX - x, l.fromY - y) * 0.0001;
           weightedSaved += l.flowEt * savedDist * 0.002667 - euclidTie;
           totalFlow += l.flowEt;
           served++;

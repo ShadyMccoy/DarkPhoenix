@@ -56,7 +56,7 @@ import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
-import { bestSite, offeredSites, findClosestExitTile, holdsTile, propose, siteId, Survey, tilesLeft } from "./sites";
+import { bestSite, offeredSites, holdsTile, propose, siteId, Survey, tilesLeft } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
 import { bankFlow } from "./stock";
@@ -74,6 +74,8 @@ const BUILD_SITE_WINDOW = 50;
 const ROAD_WINDOW = 150;
 /** A route half paved changes where it is fed from only for this much more. */
 const SUPPLY_STICKS = 1.15;
+/** Steps a relay must cut from a haul to be worth a stop. */
+const RELAY_SAVES = 6;
 /** Income the spawn keeps beyond its bodies' bill, so a wave of replacements is still paid. */
 const SPAWN_SLACK_ET = 6;
 /** A road crew this close to the pace wanted is enough of a crew. */
@@ -556,8 +558,7 @@ function nextSite(survey: Survey, prior?: OpPlan): Site | null {
 function workLeft(graph: NodeGraph, site: Site, from: WorldNode): { energy: number; paceEt: number; dist: number } {
   const at = { x: site.x, y: site.y };
   const open = graph.openSites.find(
-    s =>
-      s.pos.roomName === site.room && s.pos.x === at.x && s.pos.y === at.y && s.structureType === site.structureType
+    s => s.pos.roomName === site.room && s.pos.x === at.x && s.pos.y === at.y && s.structureType === site.structureType
   );
   const tiles = site.tiles
     ? tilesLeft(graph, site.room, site.tiles)
@@ -739,6 +740,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     arrivalTtl?: number;
     deliveryTicks?: number;
     linkRange?: number;
+    /** The leg ends at this relay, whose link sends the energy on. */
+    relay?: WorldNode;
     flow: number;
     dist: number;
     walk: number;
@@ -757,6 +760,27 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     totalBodyCost: number;
     netEt: number;
   }
+
+  const relayFlow = new Map<string, { relay: WorldNode; dest: WorldNode; flowEt: number }>();
+
+  /** The standing relay that shortens a haul home the most and still has room on its wire. */
+  const relayFor = (from: WorldNode, dest: WorldNode, flowEt: number): WorldNode | null => {
+    if (from.room === roomName || !dest.link || (dest !== ctrlNode && dest !== spawnNode) || budget < 600) return null;
+    let best: WorldNode | null = null;
+    let bestDist = edgeDist(graph, from.id, dest.id) - RELAY_SAVES;
+    for (const relay of graph.relayNodes) {
+      if (!relay.link || !from.edges[relay.id]) continue;
+      const sent = relayFlow.get(relay.id);
+      if (sent && sent.dest !== dest) continue;
+      const wireEt = 0.8 * (LINK_CAPACITY / linkRangeOf(relay.link, dest.link));
+      const capEt = dest === ctrlNode ? Math.min(wireEt, rclUpgradeCap) : wireEt;
+      const dist = edgeDist(graph, from.id, relay.id);
+      if (dist > bestDist || (sent?.flowEt ?? 0) + flowEt > capEt + 1e-9) continue;
+      best = relay;
+      bestDist = dist;
+    }
+    return best;
+  };
 
   const scoreEnergyLegs = (
     fromNode: WorldNode,
@@ -839,7 +863,17 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     // Candidate 2: roadHaul(from -> to) — own score & requirement (paved corridor + 2C:1M)!
     if (edge.roaded) pushHaulCand("roadHaul", edge.steps, edge.swampTiles ?? 0);
 
-    // Candidate 2: link(from -> to) if standing links exist on both nodes
+    // Candidate 3: haul to a relay, whose link sends it on for its toll
+    const relay = relayFor(fromNode, toNode, flowEt);
+    if (relay) {
+      const linkRange = linkRangeOf(relay.link!, toNode.link!);
+      for (const leg of scoreEnergyLegs(fromNode, relay, flowEt, maxSpawnLeft, false, fromSpawnSteps)) {
+        const { outputEt } = scoreLink(leg.outputEt, linkRange);
+        cands.push({ ...leg, relay, outputEt, netEt: outputEt - leg.bodyCostEt });
+      }
+    }
+
+    // Candidate 4: link(from -> to) if standing links exist on both nodes
     if (allowLink && fromNode.link && toNode.link && budget >= 600) {
       const linkRange = linkRangeOf(fromNode.link, toNode.link);
       const lScore = scoreLink(flowEt, linkRange);
@@ -1114,7 +1148,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const spawnReserveTarget =
       (buildingSites
         ? spawnBodyNeedEt + 14
-        : Math.max(totalBodyEnergyEt + SPAWN_SLACK_ET, Math.max(0, activePriorSpawnBillEt - bankedEt) + 2)) + dueShortfallEt;
+        : Math.max(totalBodyEnergyEt + SPAWN_SLACK_ET, Math.max(0, activePriorSpawnBillEt - bankedEt) + 2)) +
+      dueShortfallEt;
     const wasDirectCtrl = Boolean(
       prior?.ops.some(
         o =>
@@ -1271,7 +1306,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           legKind,
           {
             supply: minedFlow,
-            toNodeId: dest.id,
+            toNodeId: chain.leg.toId,
             body: chain.leg.body,
             count: chain.leg.count,
             walk: chain.leg.walk,
@@ -1282,6 +1317,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           chain.leg.deliveryTicks,
           chain.leg.swampTiles
         );
+        const { relay } = chain.leg;
+        if (relay) {
+          const sent = relayFlow.get(relay.id)?.flowEt ?? 0;
+          const brought = Math.min(chain.leg.flow, chain.leg.count * chain.leg.eachOutputEt);
+          relayFlow.set(relay.id, { relay, dest, flowEt: sent + brought });
+        }
         const legTag =
           legKind === "roadHaul"
             ? `${chain.leg.count}xRH(${chain.leg.body.carry}C:${chain.leg.body.move}M`
@@ -1290,10 +1331,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           `${srcTag}: ${chain.minersWanted}xM(${chain.mineBody.work}W) -> ${legTag} @ d=${edgeDist(
             graph,
             src.id,
-            dest.id
-          ).toFixed(0)})->${dest.kind} => ${chain.leg.outputEt.toFixed(1)} e/t net ${(
-            chain.leg.outputEt - chain.totalBodyCost
-          ).toFixed(1)}`
+            chain.leg.toId
+          ).toFixed(0)})->${relay ? `relay(${relay.x},${relay.y})->` : ""}${dest.kind} => ${chain.leg.outputEt.toFixed(
+            1
+          )} e/t net ${(chain.leg.outputEt - chain.totalBodyCost).toFixed(1)}`
         );
       }
 
@@ -1328,82 +1369,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   }
 
-  // --- Mid-path link relays ("link abuse"): redirect converging cross-room haulers
-  //     into a standing free-standing relay link near the home border exit, then
-  //     teleport straight to ctrlNode.link (or spawnNode.link) in one hop! ---
-  if (graph.relayNodes.length > 0 && budget >= 600) {
-    const homeRoom = Game.rooms[roomName];
-    const relayFlow = new Map<string, { relay: WorldNode; dest: WorldNode; flowEt: number }>();
-    if (homeRoom) {
-      for (const [at, op] of ops.entries()) {
-        if (!isHaulLike(op)) continue;
-        const fromN = graph.nodes[op.inputs.supply.at];
-        const destN = graph.nodes[op.inputs.toNodeId];
-        if (!fromN || !destN || fromN.room === roomName || destN.room !== roomName) continue;
-        if (!destN.link || (destN.id !== ctrlNode.id && destN.id !== spawnNode.id)) continue;
-        const exitDir = homeRoom.findExitTo(fromN.room);
-        if (exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS) continue;
-        const exitTile = findClosestExitTile(homeRoom, exitDir, destN.x, destN.y);
-        if (!exitTile) continue;
-        const directCheb = cheb(exitTile, destN);
-        const { crew, ...route } = op.inputs;
-        let bestPick: {
-          relay: WorldNode;
-          rehired: OpOf<"spawn">;
-          moved: Op;
-          legFlowEt: number;
-          dExit: number;
-        } | null = null;
-        let bestRelayD = directCheb - 6; // require >= 6 home tiles saved (12 round-trip!)
-        for (const rn of graph.relayNodes) {
-          if (!rn.link) continue;
-          const prev = relayFlow.get(rn.id);
-          if (prev && prev.dest.id !== destN.id) continue;
-          const dExit = cheb(exitTile, rn);
-          if (dExit > bestRelayD) continue;
-          const linkRange = linkRangeOf(rn.link, destN.link);
-          const maxRelayEt = Math.min(
-            0.8 * (LINK_CAPACITY / linkRange),
-            destN.id === ctrlNode.id ? rclUpgradeCap : Infinity
-          );
-          const dist = Math.max(1, edgeDist(graph, fromN.id, rn.id)) + 1;
-          const each = haulRate(crew.body.carry, dist);
-          const count = Math.max(1, Math.min(crew.rate, Math.ceil(route.supply.rate / Math.max(each, 0.01))));
-          const [rehired, moved] = rehireHaul(op, roomName, {
-            toNodeId: rn.id,
-            dist,
-            count,
-            tiles: op.kind === "roadHaul" ? edgeSteps(graph, fromN.id, rn.id) : 0,
-            swampTiles: op.kind === "roadHaul" ? graph.nodes[fromN.id]?.edges[rn.id]?.swampTiles : undefined
-          });
-          const legFlowEt = rateOf(moved.score, "energy");
-          if (legFlowEt <= 0 || (prev?.flowEt ?? 0) + legFlowEt > maxRelayEt + 1e-9) continue;
-          bestPick = { relay: rn, rehired, moved, legFlowEt, dExit };
-          bestRelayD = dExit;
-        }
-        if (bestPick) {
-          // Shorter trip: the fleet and its promise are rescored, never relabelled.
-          const { relay: bestRelay, rehired, moved, legFlowEt, dExit } = bestPick;
-          replaceOp(ops, at, op.id, [rehired, moved]);
-          const prev = relayFlow.get(bestRelay.id);
-          if (prev) prev.flowEt += legFlowEt;
-          else relayFlow.set(bestRelay.id, { relay: bestRelay, dest: destN, flowEt: legFlowEt });
-          chains.push(
-            `relay(${fromN.room}): ${fromN.id.slice(-4)} -> relay(${bestRelay.x},${bestRelay.y}) -> ${
-              destN.kind
-            } (saved ${directCheb - dExit}t/leg)`
-          );
-        }
-      }
-      for (const { relay, dest, flowEt } of relayFlow.values()) {
-        if (!relay.link || !dest.link) continue;
-        const linkRange = linkRangeOf(relay.link, dest.link);
-        const lScore = scoreLink(flowEt, linkRange);
-        if (lScore.ok && lScore.outputEt > 0) {
-          pushLink(flow("energy", relay.id, flowEt), dest.id, linkRange, 440);
-        }
-      }
-    }
+  for (const { relay, dest, flowEt } of relayFlow.values()) {
+    pushLink(flow("energy", relay.id, flowEt), dest.id, linkRangeOf(relay.link!, dest.link!), 440);
   }
 
   // If any link terminates at spawnNode.link, OR if spawnNode.link can feed ctrlNode.link

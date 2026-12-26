@@ -7,6 +7,7 @@ import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
 import { rateOf } from "./flow";
+import { roomXY } from "./paths";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -143,22 +144,17 @@ export function findClosestExitTile(room: Room, dir: ExitConstant, fromX: number
 }
 
 function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
-  const home = Game.rooms[graph.roomName];
+  const at = roomXY(graph.roomName);
   const legs: RelayCandidateLeg[] = [];
-  if (!home) return legs;
   for (const op of ops) {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     const dest = graph.nodes[op.inputs.toNodeId];
     if (!from || from.room === graph.roomName || !dest?.link) continue;
     if (dest !== graph.controllerNode && dest !== graph.spawnNode) continue;
-    const dir = home.findExitTo(from.room);
-    const entry =
-      dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS ? null : findClosestExitTile(home, dir, dest.x, dest.y);
-    if (!entry) continue;
     legs.push({
-      entryX: entry.x,
-      entryY: entry.y,
+      fromX: from.x + 50 * (roomXY(from.room).rx - at.rx),
+      fromY: from.y + 50 * (roomXY(from.room).ry - at.ry),
       destId: dest.id,
       destX: dest.x,
       destY: dest.y,

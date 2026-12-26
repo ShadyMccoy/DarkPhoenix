@@ -285,8 +285,8 @@ describe("ops sites", () => {
     } as any;
     const spot = computeBestRelaySpot(graph, [
       {
-        entryX: 0,
-        entryY: 25,
+        fromX: -10,
+        fromY: 25,
         destId: "ctrl",
         destX: 25,
         destY: 8,
@@ -303,6 +303,33 @@ describe("ops sites", () => {
     );
     assert.isAbove(Math.max(Math.abs(spot!.x - spawn.x), Math.abs(spot!.y - spawn.y)), 3);
     assert.isAbove(Math.max(Math.abs(spot!.x - ctrl.x), Math.abs(spot!.y - ctrl.y)), 3);
+  });
+
+  it("a relay claims no more than the walks it shortens, measured from the sources themselves", () => {
+    const graph = {
+      roomName: "W1N1",
+      occupiedPositions: new Set<number>(),
+      spawnNode: { id: "spawn", kind: "spawn", room: "W1N1", x: 25, y: 25 },
+      controllerNode: { id: "ctrl", kind: "controller", room: "W1N1", x: 25, y: 10 },
+      sourceNodes: []
+    } as any;
+    const legs = [10, 40].map(fromY => ({
+      fromX: -10,
+      fromY,
+      destId: "ctrl",
+      destX: 25,
+      destY: 10,
+      destLinkX: 23,
+      destLinkY: 12,
+      flowEt: 10
+    }));
+    const spot = computeBestRelaySpot(graph, legs)!;
+    const walk = (l: { fromX: number; fromY: number }, x: number, y: number): number =>
+      Math.max(Math.abs(l.fromX - x), Math.abs(l.fromY - y));
+    const saved = legs.map(l => walk(l, l.destX, l.destY) - walk(l, spot.x, spot.y));
+    assert.isAbove(Math.min(...saved), 5, `the relay at ${spot.x},${spot.y} leaves one haul as long as before`);
+    const bodyEt = saved.reduce((sum, d) => sum + (10 * 2 * d * 100) / 50 / 1500, 0);
+    assert.isAtMost(spot.score, bodyEt);
   });
 });
 
