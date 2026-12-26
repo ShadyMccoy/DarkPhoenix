@@ -162,7 +162,56 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
   return legs;
 }
 
-const links: Strategy = ({ graph, placement, ops }) => {
+const nodeDist = (from: NodeGraph["nodes"][string], to: NodeGraph["nodes"][string]): number =>
+  from.edges?.[to.id]?.dist ?? Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y));
+
+function haulCostFor(flow: number, walk: number, budget: number): number {
+  if (flow <= 0 || walk < 4 || budget <= 0) return 0;
+  const hBody = haulerBodyFor(flow, walk + 1, budget, false, false);
+  if (!hBody) return 0;
+  const hSpawn = scoreSpawn(hBody, 0);
+  const hScore = scoreHaul(hBody, walk + 1, hSpawn.arrivalTtl ?? 0, flow);
+  if (!hScore.ok || hScore.outputEt <= 0) return 0;
+  return Math.max(1, Math.ceil(flow / hScore.outputEt)) * hScore.consumes.energyEt;
+}
+
+function spawnLinkGainEt(
+  graph: NodeGraph,
+  ops: Op[],
+  budget: number,
+  spawn: NodeGraph["nodes"][string],
+  ctrl: NodeGraph["nodes"][string]
+): number {
+  const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
+  const hasBank = graph.hasStorage || (spawn.stores?.length ?? 0) > 0;
+  const hasLinkedSrc = homeSources.some(s => Boolean(s.link));
+  if (!hasBank || (!ctrl.link && !hasLinkedSrc)) return 0.3;
+  const liveBridge = haulCost(ops, l => l.from === spawn.id && l.to === ctrl.id);
+  const bridge = ctrl.link
+    ? liveBridge > 0
+      ? liveBridge
+      : haulCostFor(SOURCE_RATE, nodeDist(spawn, ctrl), budget)
+    : 0;
+  let wiredSources = 0;
+  for (const src of homeSources) {
+    if (!src.link) continue;
+    const liveSrc = haulCost(ops, l => l.from === src.id && l.to === spawn.id);
+    wiredSources += liveSrc > 0 ? liveSrc : haulCostFor(src.sourceCapEt ?? SOURCE_RATE, nodeDist(src, spawn), budget);
+  }
+  const tBody = spawn.post
+    ? { work: 0, carry: 6, move: 0 }
+    : ctrl.link && budget >= 600
+    ? { work: 0, carry: 8, move: 4 }
+    : ctrl.link && budget >= 300
+    ? { work: 0, carry: 4, move: 2 }
+    : haulerBodyFor(SOURCE_RATE, 2, Math.min(budget, 400), false, false);
+  const tSpawn = tBody ? scoreSpawn(tBody, spawn.post ? 0 : 1) : null;
+  const tScore = tBody && tSpawn ? scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, SOURCE_RATE) : null;
+  const teller = tScore?.ok ? tScore.consumes.energyEt : 0;
+  return Math.max(0.3, bridge + wiredSources - teller);
+}
+
+const links: Strategy = ({ graph, placement, ops, budget }) => {
   const ctrl = graph.controllerNode;
   const spawn = graph.spawnNode;
   if (!ctrl || !spawn) return [];
@@ -190,7 +239,9 @@ const links: Strategy = ({ graph, placement, ops }) => {
     offers.push({ ...spot, gainEt, why: "no haulers from this source" });
   }
   const hub = placement.spawnLink;
-  if (hub && !spawn.link && free(hub)) offers.push({ ...hub, gainEt: 0.3, why: "core end of the wire" });
+  if (hub && !spawn.link && free(hub)) {
+    offers.push({ ...hub, gainEt: spawnLinkGainEt(graph, ops, budget, spawn, ctrl), why: "core end of the wire" });
+  }
   return offers;
 };
 
