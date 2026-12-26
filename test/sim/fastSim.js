@@ -130,6 +130,7 @@ const roomIntents = require("@screeps/engine/src/processor/intents/room/intents"
 const creepIntents = require("@screeps/engine/src/processor/intents/creeps/intents");
 const spawnIntents = require("@screeps/engine/src/processor/intents/spawns/intents");
 const linkIntents = require("@screeps/engine/src/processor/intents/links/intents");
+const keeperPretick = require("@screeps/engine/src/processor/intents/creeps/keepers/pretick");
 const terminalSend = require("@screeps/engine/src/processor/intents/terminal/send");
 const controllerUnclaim = require("@screeps/engine/src/processor/intents/controllers/unclaim");
 const controllerSafeMode = require("@screeps/engine/src/processor/intents/controllers/activateSafeMode");
@@ -144,6 +145,7 @@ const tickHandlers = {
   constructionSite: require("@screeps/engine/src/processor/intents/construction-sites/tick"),
   link: require("@screeps/engine/src/processor/intents/links/tick"),
   controller: require("@screeps/engine/src/processor/intents/controllers/tick"),
+  keeperLair: require("@screeps/engine/src/processor/intents/keeper-lairs/tick"),
   container: require("@screeps/engine/src/processor/intents/containers/tick"),
   terminal: require("@screeps/engine/src/processor/intents/terminal/tick"),
   tombstone: require("@screeps/engine/src/processor/intents/tombstones/tick"),
@@ -151,6 +153,9 @@ const tickHandlers = {
 };
 
 const USER_ID = "bot";
+/** The engine's own ids: creeps of user "3" are run by its source keeper AI. */
+const INVADER_ID = "2";
+const KEEPER_ID = "3";
 const FREE_METHODS = { say: true, pull: true };
 const INTENT_CPU = 0.2;
 
@@ -355,7 +360,11 @@ class FastSim {
       power: 0,
       resources: {}
     };
-    this.users = { [USER_ID]: this.user };
+    this.users = {
+      [USER_ID]: this.user,
+      [INVADER_ID]: { _id: INVADER_ID, username: "Invader" },
+      [KEEPER_ID]: { _id: KEEPER_ID, username: "Source Keeper" }
+    };
     this.rooms = {};
     this.roomObjects = {};
     this.staticTerrainData = {};
@@ -783,6 +792,13 @@ class FastSim {
           }
         }
         if (Object.keys(filtered).length > 0) roomIntents(USER_ID, filtered, scope);
+      }
+
+      for (const id of roomObjIds) {
+        const keeper = roomObjects[id];
+        if (!keeper || keeper.type !== "creep" || keeper.user !== KEEPER_ID) continue;
+        const orders = keeperPretick(keeper, scope);
+        for (const actor of Object.keys(orders)) creepIntents(roomObjects[actor], orders[actor], scope);
       }
 
       const roomIntentIds = intentsByRoom[roomName];
