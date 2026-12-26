@@ -25,6 +25,22 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 6. **`OPEN-7` (pre-live gate):** run `npm run setup:test-env` && `npm run test-integration` on the real Screeps engine before any `push-*`.
 7. **Watchlist / parked patches (do not blindly re-apply):** `docs/attempts/l1-dropedge.patch` (`-20.6k` `7C→9C` spawn contention), `docs/attempts/l2-corridor.patch` (`-5.5k` / `-1.65 eff`), `docs/attempts/perf6-filler-spread.patch` (`-9.79 cp/t` RCL6, `-5.75 cp/t` RCL5; fix slot/goHome without starving RCL5–6 upgraders if revisited).
 
+## Wave 10 Leads (from `ms-post-w618` burst on `0498601`, 2026-12-26)
+
+Regime summary: RCL5 (`69.8`, 66.2% yield), RCL6 (`70.4`, 66.8%), RCL8 (`147.5`, 64.1%) are tight; **RCL7 (`99.8`, 54.0% yield, `rot=25.73/t`, `build=6.62/t`)** is the lone leaky rung. Finish this final surgical Phase 1 wave (`3x3-20k > 1M`, `RCL5-8 eff ~95-100`, `0->RCL8 ~180k`), then evaluate pivoting to Phase 2 (GCL2+ `claim`/`bootstrap`/`STRUCTURE_TERMINAL`+`terminalSend` + `4x4` empire telescope).
+
+| Id | Surface | Mechanism & Exact Seam | Measured Gap | Status |
+|---|---|---|---|---|
+| MS-CTRL-SPOT | `src/ops/placement.ts`, `nodes.ts`, `kinds.ts`, `ops.ts` | (1) `placement.ts:374-390` `rangeBonus=0.5 < 1.0` always loses to `-d_r3`, landing `controllerContainer` on 3-slot `r=3` corner `(22,13)` instead of 8-9 slot `r=2` `(25,12)`. (2) `nodes.ts:884`, `kinds.ts:307`, `ops.ts:1103` skip home `STRUCTURE_CONTAINER` repair (`250k->0` in RCL7 -> `15k` rebuilds + dead `controllerContainer` -> 16-tile pile scatter `6.90 e/t` = 86.5% of W1N1 rot!). (3) `ops.ts:838-845` drops overflow on any `nodeRange<=2` tile instead of one fixed tile. | **`+5..8 e/t` (`+5..7 CP/t` RCL7)**; cuts `W1N1` RCL4 rot (`4.72/t`) & `K01` crowding | Queued (post-`sacs-post`/`open4-ops`) |
+| MS-SIZING-R7 | `src/sizing.ts` | (1) `upgraderBody` (`sizing.ts:201-206`) hardcodes `1M`, so `15W1C1M` crawls `16.4%` of life (`fat=24..30`); `15W1C2M` yields `1,142 vs 1,106 CP/part` (`+3.2% CP/part`, `+5.9% CP/e` at `d=15..16`). (2) `builderBodyFor` (`sizing.ts:227-251`) caps at `5W6C` (`1,350e` of `5,600e`), taking `1,160t` for `Spawn2` & spilling `20k` into RCL7 steady state. | **`+3.4 CP/t` RCL7** + clears `~700t` `Spawn2` delay (`~24k CP`) | Active (`sizing-r7`) |
+| MS-LINK-WASTE | `src/ops/sites.ts` (+ post-`eb3-sink` `planner.ts:953-970`) | (1) `sites.ts:242` clamps `sourceLinks` `gainEt` up to `Math.max(0.4, ...)` (10x true `+0.04 e/t`), letting `src:0016` (9 parts) steal link slot #3 at RCL6 and lock out West relay `(2,25)` (106 parts) until RCL8. (2) `sites.ts:150` `home.findExitTo(from.room)` drops all 4 diagonal rooms (`146` parts at RCL7) from `relayLegs`. (3) Follow-up `planner.ts:953-970`: `evalSourceChain` charges a phantom `1C1M` tender on `link:src->spawn`, causing `src:0016` flip-flop & `0.86-1.00 e/t` rot. | **`+5..8 CP/t` RCL7** + `0.86-1.00 e/t` rot + `9` spawn parts | Queued (next slot) |
+
+**DO-NOT-CHASE (from `ms-post-w618` burst):**
+- **RCL8 1M Storage Cap Overflow (`270k->936k`):** Already solved (`planner.ts:1024,1084-1091` `canBankChain`; 400t probe at `999,500e` -> `0` bank ground piles).
+- **RCL7/8 Remote Rot (`15.76/t` RCL7, `18.37/t` RCL8):** Physics floor (`ceil(e/1000)>=1 e/t` across ~18 bare remote sources = `0.73-1.06/t` each).
+- **Reviving `W1N1(22,13)` container WITHOUT fixing `placement.ts:384`:** Falsified (`upgraded 104.60->99.96/t`, `contFullT=93%`, 3-slot `r=3` corner).
+- **`3x3-20k` `W1N2 10,40` (`001e`) `41,959` rot (`peak 6,269@t14301`):** `planner.ts` RCL4 `spawn<->ctrl` flip-flop (`t11.1k..13.8k`) + `wantedBodies=0` drops; handle inside `planner.ts` after `eb3-sink`.
+
 ## Runtime, Harness & Swarm Hygiene Leads (`PERF-1..PERF-7`, 2026-12-26)
 
 Full surface-locked worker briefs, wave order, and `9224c64` V8/runtime baselines live in [`docs/PERF_SWARM_PLAN.md`](../../docs/PERF_SWARM_PLAN.md). Wave 1 (`PERF-1..PERF-4`) is 100% file-disjoint for parallel `/swarm` or `/teamwork` execution; Wave 2 (`PERF-5..PERF-7`) runs after Wave 1 merges to local `master` (one commit per workstream).
