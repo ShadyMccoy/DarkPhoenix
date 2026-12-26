@@ -1141,7 +1141,14 @@ export function runLink(fromNode: WorldNode, toNode: WorldNode): Report<"energy"
     // with an empty bank nothing would ever top up the last 24.
     const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
     const minFree = fromNode.kind === "relay" ? RELAY_SHOT_MIN : 1;
-    if (free >= minFree && (coreReady || have >= cap || (free < cap && have >= free && free >= 400))) {
+    const fitsController =
+      toNode.kind === "controller" &&
+      have >= cap / 2 &&
+      (to.store[RESOURCE_ENERGY] === 0 || (fromNode.kind !== "relay" && have <= free));
+    if (
+      free >= minFree &&
+      (coreReady || have >= cap || fitsController || (free < cap && have >= free && free >= 400))
+    ) {
       const sent = Math.min(have, free);
       if (from.transferEnergy(to, sent) === OK) {
         output = sent - Math.ceil(sent * 0.03);
