@@ -1235,9 +1235,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           (o.inputs.toNodeId === ctrlNode.id || relaysToCtrl.has(o.inputs.toNodeId))
       )
     );
+    const closerToCtrl = edgeDist(graph, src.id, ctrlNode.id) < edgeDist(graph, src.id, spawnNode.id);
+    const lightSite =
+      graph.openSites.length > 0 &&
+      graph.openSites.every(s => s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER);
     const directCtrlTarget =
-      wasDirectCtrl && !buildingSites
-        ? Math.max(totalBodyEnergyEt + 6 + dueShortfallEt, Math.max(0, activePriorSpawnBillEt - bankedEt))
+      wasDirectCtrl && (!buildingSites || ((!storage || lightSite) && closerToCtrl))
+        ? buildingSites
+          ? spawnBodyNeedEt + 8
+          : Math.max(totalBodyEnergyEt + 6 + dueShortfallEt, Math.max(0, activePriorSpawnBillEt - bankedEt))
         : spawnReserveTarget;
     const remUpCap = Math.max(0, rclUpgradeCap - usedUpDemandEt);
     const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
@@ -2399,6 +2405,30 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
 
   const producing = (op: Op): boolean =>
     op.kind === "mine" || op.kind === "fill" || (isHaulLike(op) && !isCtrlHaul(op));
+  const sourceHasSupport = (srcId: string): boolean => {
+    const node = graph.nodes[srcId];
+    if (!node) return false;
+    if (
+      creeps.some(
+        c =>
+          isAlive(c, 0) &&
+          isHaulJob(c.memory.job ?? "") &&
+          (c.memory.job?.startsWith(`haul:${srcId}->`) || c.memory.job?.startsWith(`roadHaul:${srcId}->`))
+      )
+    ) {
+      return true;
+    }
+    const sc = node.controllerNodeId ? graph.nodes[node.controllerNodeId] : undefined;
+    if (!sc || sc.owned || !((sc.reservedUntil ?? 0) > graph.tick || countOpStaff(creeps, `reserve:${sc.id}`, 0) > 0)) {
+      return false;
+    }
+    return !plan.ops.some(
+      o =>
+        o.kind === "mine" &&
+        graph.nodes[o.inputs.sourceNodeId]?.controllerNodeId === sc.id &&
+        countOpStaff(creeps, o.id, 0) > 0
+    );
+  };
   // Keep what produces producing: a working miner nobody hauls for is mining onto
   // the ground, and a producing body about to expire is replaced before any new sink.
   const unhauled = incomplete.filter(
@@ -2407,6 +2437,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         isHaulLike(x.op) &&
         graph.nodes[x.op.inputs.supply.at]?.kind === "source" &&
         countOpStaff(creeps, `mine:${x.op.inputs.supply.at}`, 0) > 0) ||
+      (x.have === 0 && x.op.kind === "mine" && sourceHasSupport(x.op.inputs.sourceNodeId)) ||
       (producing(x.op) && staffOf(x.op, 0) > x.have)
   );
 
@@ -2439,9 +2470,17 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       rule = "filler";
       pickList = [filler];
     } else {
+      const buildingSpawn = incomplete.some(
+        x => x.op.kind === "build" && x.op.inputs.site?.structureType === STRUCTURE_SPAWN
+      );
+      const needDeadMine =
+        energyCapacityAvailable >= 550 &&
+        !buildingSpawn &&
+        staffedInEt < plan.expectedMinedEt - 1 &&
+        incomplete.some(x => x.op.kind === "mine" && x.have === 0);
       // 3. Match upgraders to energy already arriving DIRECTLY at ctrlNode,
       //    and keep active build ops staffed fast (never trickled!) ahead of extra sinks.
-      const buildIncomplete = incomplete.filter(x => x.op.kind === "build" && surplus);
+      const buildIncomplete = !needDeadMine ? incomplete.filter(x => x.op.kind === "build" && surplus) : [];
       const directUpIncomplete = needDirectCtrlUp ? incomplete.filter(x => x.op.kind === "upgrade") : [];
       if (directUpIncomplete.length > 0) {
         rule = "upgraders-for-direct-drop";
@@ -2450,9 +2489,11 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         rule = "build";
         pickList = buildIncomplete;
       } else {
-        const sinkIncomplete = incomplete.filter(
-          x => (needMoreBridge && isCtrlHaul(x.op) && !idleBridge(x)) || (needMoreSink && x.op.kind === "upgrade")
-        );
+        const sinkIncomplete = !needDeadMine
+          ? incomplete.filter(
+              x => (needMoreBridge && isCtrlHaul(x.op) && !idleBridge(x)) || (needMoreSink && x.op.kind === "upgrade")
+            )
+          : [];
         if (sinkIncomplete.length > 0 && surplus) {
           // 4. Scale bridge / upgrade to absorb energy already arriving BEFORE opening more sources!
           rule = "more-sink";
