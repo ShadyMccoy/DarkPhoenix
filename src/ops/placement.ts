@@ -6,7 +6,7 @@
  * heuristics. Results are cached per room so the one-time CPU burst pays back
  * over the entire life of the colony.
  */
-import { Tile, planSacs, Sac } from "./sacs";
+import { Sac, Tile, planSacs } from "./sacs";
 import { NodeGraph, WorldNode } from "./types";
 
 export interface PlacedSpot {
@@ -477,7 +477,13 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
 
   // 7. Spawn/hub link (range 1 of storage and range <= 3 of spawn, preferring plain tile toward controller).
   if (spawn && !core && spawn.link) {
-    spawnLink = { structureType: STRUCTURE_LINK, x: spawn.link.pos.x, y: spawn.link.pos.y, score: 0, forNodeId: spawn.id };
+    spawnLink = {
+      structureType: STRUCTURE_LINK,
+      x: spawn.link.pos.x,
+      y: spawn.link.pos.y,
+      score: 0,
+      forNodeId: spawn.id
+    };
     blocked.add(spawn.link.pos.x * 50 + spawn.link.pos.y);
   } else if (spawn && !core) {
     const anchorX = storage ? storage.x : spawn.x;
@@ -510,7 +516,9 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
           bank: storage ?? spawn,
           controller: ctrl,
           sources: graph.sourceNodes.filter(s => s.room === graph.roomName),
-          obstacles: [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(t => t !== null) as Tile[],
+          obstacles: [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(
+            t => t !== null
+          ) as Tile[],
           taken: [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null),
           count: EXTENSION_SPOTS
         })
@@ -518,7 +526,13 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   const extensions: PlacedSpot[] = [];
   for (const sac of sacs) {
     for (const t of sac.extensions) {
-      extensions.push({ structureType: STRUCTURE_EXTENSION, x: t.x, y: t.y, score: -extensions.length, forNodeId: spawn!.id });
+      extensions.push({
+        structureType: STRUCTURE_EXTENSION,
+        x: t.x,
+        y: t.y,
+        score: -extensions.length,
+        forNodeId: spawn!.id
+      });
     }
   }
 
@@ -571,10 +585,7 @@ export interface RelayCandidateLeg {
 /** Brute-force what-if over every open buildable tile in the 50x50 room to find
  *  the single relay link position that maximizes net saved hauling energy
  *  (accounting for rerouted legs, link cooldown cap 800/range, and 3% link tax). */
-export function computeBestRelaySpot(
-  graph: NodeGraph,
-  legs: RelayCandidateLeg[]
-): PlacedSpot | null {
+export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]): PlacedSpot | null {
   if (legs.length === 0) return null;
   const terrain = Game.map.getRoomTerrain(graph.roomName);
   const blocked = graph.occupiedPositions;
@@ -604,8 +615,7 @@ export function computeBestRelaySpot(
         let linkY = y;
         let served = 0;
 
-        for (let i = 0; i < legs.length; i++) {
-          const l = legs[i];
+        for (const l of legs) {
           if (l.destId !== destId) continue;
           linkX = l.destLinkX;
           linkY = l.destLinkY;

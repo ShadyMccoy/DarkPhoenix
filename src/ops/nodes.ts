@@ -127,8 +127,7 @@ const EMPTY_ITEMS: never[] = [];
 function near<T extends { pos: RoomPosition }>(items: T[], x: number, y: number, r: number): T[] {
   if (items.length === 0) return EMPTY_ITEMS;
   const out: T[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
+  for (const item of items) {
     if (Math.max(Math.abs(item.pos.x - x), Math.abs(item.pos.y - y)) <= r) {
       out.push(item);
     }
@@ -225,15 +224,29 @@ function findTellerPost(
 ): { x: number; y: number } | undefined {
   if (!link) return undefined;
   const terrain = Game.map.getRoomTerrain(roomName);
-  const touches = (x: number, y: number, p: RoomPosition): boolean => Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) === 1;
-  const offsets = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [-1, 0], [1, 0], [0, 1]];
+  const touches = (x: number, y: number, p: RoomPosition): boolean =>
+    Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) === 1;
+  const offsets = [
+    [-1, -1],
+    [1, -1],
+    [-1, 1],
+    [1, 1],
+    [0, -1],
+    [-1, 0],
+    [1, 0],
+    [0, 1]
+  ];
   for (const type of [STRUCTURE_STORAGE, STRUCTURE_CONTAINER]) {
     for (const [dx, dy] of offsets) {
       const x = spawn.pos.x + dx;
       const y = spawn.pos.y + dy;
       if (terrain.get(x, y) === TERRAIN_MASK_WALL || !touches(x, y, link.pos)) continue;
       const blocked = structures.some(
-        s => s.pos.x === x && s.pos.y === y && s.structureType !== STRUCTURE_CONTAINER && s.structureType !== STRUCTURE_ROAD
+        s =>
+          s.pos.x === x &&
+          s.pos.y === y &&
+          s.structureType !== STRUCTURE_CONTAINER &&
+          s.structureType !== STRUCTURE_ROAD
       );
       if (!blocked && stores.some(s => s.structureType === type && touches(x, y, s.pos))) return { x, y };
     }
@@ -815,7 +828,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
   if (spawnNode) {
     const walks: Record<string, Record<string, number>> = {};
     for (const s of spawns) {
-      const from = s === primarySpawn ? spawnNode : { id: `spawnat:${s.name}`, room: room.name, x: s.pos.x, y: s.pos.y };
+      const from =
+        s === primarySpawn ? spawnNode : { id: `spawnat:${s.name}`, room: room.name, x: s.pos.x, y: s.pos.y };
       const steps: Record<string, number> = {};
       for (const n of Object.values(nodes)) {
         const edge = edgeBetween(from, n, reachOf(n.kind), topo);
