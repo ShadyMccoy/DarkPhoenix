@@ -796,7 +796,14 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
 
   const bank = toNode.bank;
   if (bank && bank.room === creep.room.name) {
-    if (range(creep.pos.x, creep.pos.y, bank.x, bank.y) > 0) {
+    const dist = range(creep.pos.x, creep.pos.y, bank.x, bank.y);
+    const blocker = !toNode.filler && dist === 1 ? creep.room.lookForAt(LOOK_CREEPS, bank.x, bank.y)[0] : undefined;
+    const blocked =
+      blocker !== undefined &&
+      (blocker.fatigue > 0 ||
+        blocker.getActiveBodyparts(MOVE) === 0 ||
+        (Boolean(blocker.memory.arrived) && Boolean(blocker.memory.job?.startsWith("mine:"))));
+    if (dist > 0 && !blocked) {
       moveToward(creep, bank, 0, roadMoveOpts(creep, 10));
     } else if (creep.drop(RESOURCE_ENERGY) === OK) {
       output = carried;
