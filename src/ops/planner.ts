@@ -59,6 +59,7 @@ import { computeRoomPlacement } from "./placement";
 import { bestSite, findClosestExitTile, propose, siteId } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
+import { TerrainOf, walkTiles } from "./paths";
 import { bankFlow } from "./stock";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
@@ -249,10 +250,67 @@ function makeHaul(
     : makeCrewedOp("roadHaul", room, { ...inputs, tiles, ...(swampTiles ? { swampTiles } : {}) }, order);
 }
 
+let relayEntryCacheMap: unknown;
+const relayEntryCache = new Map<string, { x: number; y: number }>();
+
+const safeTerrainOf: TerrainOf = name => {
+  try {
+    const t = Game.map?.getRoomTerrain?.(name);
+    return t && ((x, y) => t.get(x, y));
+  } catch {
+    return undefined;
+  }
+};
+
+function multiHopEntryTile(
+  home: Room,
+  homeRoomName: string,
+  from: WorldNode,
+  dest: WorldNode
+): { x: number; y: number } | null {
+  if (Game.map !== relayEntryCacheMap) {
+    relayEntryCacheMap = Game.map;
+    relayEntryCache.clear();
+  }
+  const key = `${from.room}:${from.x},${from.y}->${homeRoomName}:${dest.x},${dest.y}`;
+  const cached = relayEntryCache.get(key);
+  if (cached) return cached;
+  if (typeof Game.map?.getRoomTerrain === "function") {
+    const walked = walkTiles(
+      safeTerrainOf,
+      { room: from.room, x: from.x, y: from.y },
+      { room: homeRoomName, x: dest.x, y: dest.y },
+      1
+    );
+    const first = walked?.find(t => t.room === homeRoomName);
+    if (first) {
+      const entry = { x: first.x, y: first.y };
+      relayEntryCache.set(key, entry);
+      return entry;
+    }
+  }
+  if (typeof Game.map?.findRoute === "function") {
+    const route = Game.map.findRoute(homeRoomName, from.room);
+    if (Array.isArray(route) && route.length > 0) {
+      const exit = findClosestExitTile(home, route[0].exit, dest.x, dest.y);
+      if (exit) return { x: exit.x, y: exit.y };
+    }
+  }
+  return null;
+}
+
 function rehireHaul(
   op: HaulOp,
   room: string,
-  patch: { toNodeId?: string; dist?: number; count: number; tiles: number; swampTiles?: number }
+  patch: {
+    toNodeId?: string;
+    dist?: number;
+    count: number;
+    tiles: number;
+    swampTiles?: number;
+    body?: BodyShape;
+    replaceLead?: number;
+  }
 ): [OpOf<"spawn">, Op] {
   const { crew, ...route } = op.inputs;
   return makeHaul(
@@ -263,12 +321,12 @@ function rehireHaul(
       toNodeId: patch.toNodeId ?? route.toNodeId,
       dist: patch.dist ?? route.dist,
       count: patch.count,
-      body: crew.body,
+      body: patch.body ?? crew.body,
       walk: crew.walk,
       spawnNodeId: crew.spawnNodeId
     },
     patch.tiles,
-    { priority: op.priority, replaceLead: op.replaceLead },
+    { priority: op.priority, replaceLead: patch.replaceLead ?? op.replaceLead },
     patch.swampTiles
   );
 }
@@ -1368,8 +1426,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         if (!fromN || !destN || fromN.room === roomName || destN.room !== roomName) continue;
         if (!destN.link || (destN.id !== ctrlNode.id && destN.id !== spawnNode.id)) continue;
         const exitDir = homeRoom.findExitTo(fromN.room);
-        if (exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS) continue;
-        const exitTile = findClosestExitTile(homeRoom, exitDir, destN.x, destN.y);
+        const exitTile =
+          exitDir === ERR_NO_PATH || exitDir === ERR_INVALID_ARGS
+            ? multiHopEntryTile(homeRoom, roomName, fromN, destN)
+            : findClosestExitTile(homeRoom, exitDir, destN.x, destN.y);
         if (!exitTile) continue;
         const directCheb = cheb(exitTile, destN);
         const { crew, ...route } = op.inputs;
@@ -1387,20 +1447,28 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           if (prev && prev.dest.id !== destN.id) continue;
           const dExit = cheb(exitTile, rn);
           if (dExit > bestRelayD) continue;
+          const rawDist = edgeDist(graph, fromN.id, rn.id);
+          if (!Number.isFinite(rawDist)) continue;
+          const dist = Math.max(1, rawDist) + 1;
+          if (dist >= route.dist) continue;
           const linkRange = linkRangeOf(rn.link, destN.link);
           const maxRelayEt = Math.min(
             0.8 * (LINK_CAPACITY / linkRange),
             destN.id === ctrlNode.id ? rclUpgradeCap : Infinity
           );
-          const dist = Math.max(1, edgeDist(graph, fromN.id, rn.id)) + 1;
-          const each = haulRate(crew.body.carry, dist);
+          const sizeDist = Math.min(route.dist, dist + 3);
+          const body = haulerBodyFor(route.supply.rate, sizeDist, budget, op.kind === "roadHaul", false) ?? crew.body;
+          const each = haulRate(body.carry, dist);
           const count = Math.max(1, Math.min(crew.rate, Math.ceil(route.supply.rate / Math.max(each, 0.01))));
+          const replaceLead = Math.max(op.replaceLead, (scoreSpawn(body, crew.walk).deliveryTicks ?? 0) + 10);
           const [rehired, moved] = rehireHaul(op, roomName, {
             toNodeId: rn.id,
             dist,
             count,
             tiles: op.kind === "roadHaul" ? edgeSteps(graph, fromN.id, rn.id) : 0,
-            swampTiles: op.kind === "roadHaul" ? graph.nodes[fromN.id]?.edges[rn.id]?.swampTiles : undefined
+            swampTiles: op.kind === "roadHaul" ? graph.nodes[fromN.id]?.edges[rn.id]?.swampTiles : undefined,
+            body,
+            replaceLead
           });
           const legFlowEt = rateOf(moved.score, "energy");
           if (
@@ -1416,7 +1484,17 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         if (bestPick) {
           // Shorter trip: the fleet and its promise are rescored, never relabelled.
           const { relay: bestRelay, rehired, moved, legFlowEt, dExit } = bestPick;
+          const oldSpawn = ops.find((o): o is OpOf<"spawn"> => o.kind === "spawn" && o.id === `spawn:${op.id}`);
+          const oldFlowEt = rateOf(op.score, "energy");
           replaceOp(ops, at, op.id, [rehired, moved]);
+          if (oldSpawn) {
+            spawnUsed = Math.max(0, spawnUsed - (oldSpawn.score.spawnPartsEt - rehired.score.spawnPartsEt));
+            totalBodyEnergyEt = Math.max(0, totalBodyEnergyEt - (oldSpawn.score.energyEt - rehired.score.energyEt));
+          }
+          if (destN.id === ctrlNode.id) directCtrlEt = Math.max(0, directCtrlEt + (legFlowEt - oldFlowEt));
+          else if (destN.id === spawnNode.id) {
+            spawnDeliveredEt = Math.max(0, spawnDeliveredEt + (legFlowEt - oldFlowEt));
+          }
           const prev = relayFlow.get(bestRelay.id);
           if (prev) prev.flowEt += legFlowEt;
           else relayFlow.set(bestRelay.id, { relay: bestRelay, dest: destN, flowEt: legFlowEt });
@@ -1434,6 +1512,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const lScore = scoreLink(flowEt, linkRange);
         if (lScore.ok && lScore.outputEt > 0) {
           pushLink(flow("energy", relay.id, flowEt), dest.id, linkRange, 440);
+          const linkLossEt = Math.max(0, flowEt - lScore.outputEt);
+          if (dest.id === ctrlNode.id) directCtrlEt = Math.max(0, directCtrlEt - linkLossEt);
+          else if (dest.id === spawnNode.id) spawnDeliveredEt = Math.max(0, spawnDeliveredEt - linkLossEt);
         }
       }
     }
@@ -1666,7 +1747,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // --- Road repair: an urgent road is kept before anything is built, the rest
   // waits for building to finish. ---
   const hasRepairer = creeps.some(c => c.memory.job === `repair:${roomName}`);
-  const urgentRepair = graph.damagedRoads.some(r => r.hits < r.hitsMax * (hasRepairer ? 0.5 : 0.3));
+  const urgentRepair = graph.damagedRoads.some(r =>
+    r.structureType === STRUCTURE_CONTAINER
+      ? r.hits < r.hitsMax * (hasRepairer ? 0.25 : 0.15)
+      : r.hits < r.hitsMax * (hasRepairer ? 0.5 : 0.3)
+  );
   const planRepair = (): void => {
     const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
     const urgent = urgentRepair;

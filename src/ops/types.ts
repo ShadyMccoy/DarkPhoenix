@@ -115,7 +115,7 @@ export interface NodeGraph {
   /** Home-room tiles a creep cannot walk onto. */
   obstaclePositions: Set<number>;
   roadPositions: Set<number>;
-  damagedRoads: StructureRoad[];
+  damagedRoads: (StructureRoad | StructureContainer)[];
   labPositions?: { x: number; y: number }[];
   terminalPosition?: { x: number; y: number };
 }
