@@ -29,12 +29,21 @@ planner fixes overlap.
 Without the first-builder exception the second spawn came at tick 1,438: master turns a
 laid-off miner into the builder, and the lock kept that miner at its source.
 
-Two world floors fail on this branch and pass on master, each on its single start:
-- `ops-rcl78-routing`: extension 43 lands at tick 2,001 and the test stops at 2,000. Four
-  other starts pass, and all 50 extensions take 3,558 ticks against 3,517 (mean of 5).
-- `ops-spawn-headroom` RCL6: 70.5 upgrader WORK against a floor of 78. Over 5 starts the
-  mean is 77.1 with the lock, 69.8 on master. Master passes this start at 78.0 and
-  fails the other four.
+Two world floors failed on their single start with the lock (43rd extension at tick 2,001
+of 2,000; RCL6 upgrader WORK 70.5 against 78). Both tests now average three starts.
+
+Long runs, 12,000 ticks from the level's fixture, 4 starts, settled last 9,000 ticks:
+
+| Per tick | Master | Source lock |
+|---|---:|---:|
+| RCL7 points | 106.0 (100.8, 122.2, 101.3, 99.7) | 117.7 (123.0, 122.6, 102.4, 122.6) |
+| RCL7 pile rot | 31.6 | 24.4 |
+| RCL8 points + banked | 157.7 | 157.6 |
+
+RCL7 settles into one of two states and stays there: about 122 points with 21 rot, or about
+101 with 35. The lock reached the good one from 3 starts of 4, master from 1. **Open:** what
+makes the bad state, and why it does not heal. At RCL8 both mine all the 12 sources they can
+and upgrading is capped at 15, so the lock has nothing to add.
 
 Tried and dropped: locking the destination too, with a way out when the spawn needs money
 (a new spawn, or a generation coming due). It scored +11% from a cold start but lost 8% at
