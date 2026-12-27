@@ -2069,11 +2069,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const chSpawn = chTarget * (haulLeg.spawnPartsEt / haulLeg.count);
           if (chSpawn <= physLeft) {
             const burn = sinkBurn(graph, ops);
-            const demand = burn > 0 ? burn : Math.min(haulResidualEt, singleParked.cpEt);
-            const covered = covers(haulHorizon(haulLeg.body, haulLeg.dist), Math.max(0, demand - wiredEt));
+            const covered = covers(haulHorizon(haulLeg.body, haulLeg.dist), Math.max(0, burn - wiredEt));
             const bought = covered
               ? 0
-              : Math.min(chTarget, Math.ceil(Math.max(0, demand - staffedDirectCtrlEt - wiredEt) / each));
+              : Math.min(chTarget, Math.ceil(Math.max(0, burn - staffedDirectCtrlEt - wiredEt) / each));
             if (bought > 0) {
               pushHaul(
                 chKind,
