@@ -2217,7 +2217,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
           const maxBuilders =
             isMineralSite ||
-            (storage && rcl < 8 && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_EXTENSION)
+            (storage &&
+              rcl < 8 &&
+              site.structureType !== STRUCTURE_SPAWN &&
+              site.structureType !== STRUCTURE_EXTENSION &&
+              site.structureType !== STRUCTURE_LINK)
               ? 1
               : MAX_BUILDERS;
           const bTarget = covered
@@ -2632,7 +2636,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
       const fitBody = best?.body ?? uBody;
       const fit = best?.each ?? singleParked;
-      const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, fit.cpEt) / fit.cpEt));
+      const fitRate = budget >= 5000 ? fitBody.work * UPGRADE_POWER : fit.cpEt;
+      const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, fitRate) / fitRate));
       const upTarget = Math.min(best?.count ?? 1, upMaxByStaffed, upSpots);
       emitUpgrade(
         ctrlNode.id,
