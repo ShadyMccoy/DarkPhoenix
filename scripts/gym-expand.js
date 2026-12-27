@@ -87,8 +87,9 @@ function main() {
       printTable(
         `gym:expand (${rows.length} cases, ${wallSec}s wall, P_cpu=${cpuPrice})`,
         [
-          { header: "case", width: 15, value: r => r.id },
+          { header: "case", width: 16, value: r => r.id },
           { header: "ticks", width: 5, value: r => r.ticks },
+          { header: "shed", width: 6, value: r => fmtTick(r.tUnclaimed) },
           { header: "claim", width: 6, value: r => fmtTick(r.tClaimed) },
           { header: "site", width: 6, value: r => fmtTick(r.tSpawnSite) },
           { header: "sp1", width: 6, value: r => fmtTick(r.tSpawnBuilt) },

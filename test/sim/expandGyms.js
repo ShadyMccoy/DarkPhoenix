@@ -68,6 +68,14 @@ function makeClusterTerrain(roomName, allRooms, opts = {}) {
       }
     }
   }
+  if (opts.verticalSwamp) {
+    const [x0, x1] = opts.verticalSwamp;
+    for (let y = 1; y <= 48; y++) {
+      for (let x = Math.max(1, x0); x <= Math.min(48, x1); x++) {
+        if (g[y][x] === ".") g[y][x] = "~";
+      }
+    }
+  }
   if (opts.walls) {
     for (const [x0, y0, x1, y1] of opts.walls) {
       for (let y = Math.max(1, y0); y <= Math.min(48, y1); y++) {
@@ -277,6 +285,59 @@ const EXPAND_CASES = [
       sim.addRoom("W1N1", makeClusterTerrain("W1N1", rooms), makeOwnedRoomObjects("W1N1", { rcl: 5, storageEnergy: 50000 }));
       sim.addRoom("W1N2", makeClusterTerrain("W1N2", rooms), makeOwnedRoomObjects("W1N2", { rcl: 1, spawns: 1, extensions: 0, storage: false, links: false, ctrlContainer: false }));
     }
+  },
+  {
+    id: "claim-shed-gcl3",
+    suite: "expand",
+    ticks: 900,
+    gclLevel: 3,
+    targetRoom: "W1N2",
+    motherRooms: ["W1N1"],
+    desc: "GCL3 (3/3 full, all 2-src): ops-scores & sheds swampy W2N1 for W1N2",
+    setup: sim => {
+      const rooms = ["W1N1", "W0N1", "W2N1", "W1N2"];
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", { rcl: 4, storageEnergy: 20000 })
+      );
+      sim.addRoom(
+        "W0N1",
+        makeClusterTerrain("W0N1", rooms),
+        makeOwnedRoomObjects("W0N1", {
+          rcl: 1,
+          spawns: 0,
+          extensions: 0,
+          storage: false,
+          links: false,
+          ctrlContainer: false,
+          sources: [[8, 20], [8, 32]],
+          controller: [14, 10]
+        })
+      );
+      sim.addRoom(
+        "W2N1",
+        makeClusterTerrain("W2N1", rooms, { verticalSwamp: [15, 44] }),
+        makeOwnedRoomObjects("W2N1", {
+          rcl: 1,
+          spawns: 0,
+          extensions: 0,
+          storage: false,
+          links: false,
+          ctrlContainer: false,
+          sources: [[8, 20], [8, 35]],
+          controller: [8, 10]
+        })
+      );
+      sim.addRoom(
+        "W1N2",
+        makeClusterTerrain("W1N2", rooms, { walls: [[1, 24, 42, 24]] }),
+        makeUnownedRoomObjects({
+          sources: [[20, 42], [30, 42]],
+          controller: [10, 8]
+        })
+      );
+    }
   }
 ];
 
@@ -404,6 +465,10 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
 
   const rooms = Object.keys(sim.rooms);
   const targetRoom = caseSpec.targetRoom;
+  const ownedStartNames = ownedRoomsOf(sim.roomObjects)
+    .map(r => r.room)
+    .sort();
+  const ownedStartSet = new Set(ownedStartNames);
   const gclStart = (sim.users.bot && sim.users.bot.gcl) || 0;
   const bankStart = colonyBankEnergyOf(sim.roomObjects);
   const stockStart = colonyNonEnergyStockOf(sim.roomObjects);
@@ -427,6 +492,7 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
   };
 
   let tClaimed = null;
+  let tUnclaimed = null;
   let tSpawnSite = null;
   let tSpawnBuilt = null;
   let tChildOwnCreep = null;
@@ -446,6 +512,9 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
       if (o.type === "creep" && o.spawning && !seenSpawned.has(o._id)) {
         seenSpawned.add(o._id);
         if (Array.isArray(o.body) && o.body.some(p => p.type === "claim")) claimerSpawns += 1;
+      }
+      if (tUnclaimed === null && o.type === "controller" && ownedStartSet.has(o.room) && o.user !== "bot") {
+        tUnclaimed = i;
       }
       if (targetRoom && o.room === targetRoom) {
         if (tClaimed === null && o.type === "controller" && o.user === "bot") tClaimed = i;
@@ -480,6 +549,9 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
 
   const targetAudit = targetRoom ? sim.getEnergyAudit(targetRoom) : {};
   const ownedEnd = ownedRoomsOf(sim.roomObjects);
+  const ownedRoomNamesEnd = ownedEnd.map(r => r.room).sort();
+  const ownedEndSet = new Set(ownedRoomNamesEnd);
+  const shedRooms = ownedStartNames.filter(r => !ownedEndSet.has(r));
   const targetMeta = ownedEnd.find(r => r.room === targetRoom) || null;
   const denom = Math.max(1, runTicks);
 
@@ -503,7 +575,11 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
     bankStart,
     bankEnd,
     bufDelta: bankEnd - bankStart,
+    ownedRoomsStart: ownedStartNames,
     ownedRoomsEnd: ownedEnd.length,
+    ownedRoomNamesEnd,
+    shedRooms,
+    tUnclaimed,
     totalSpawnsEnd: ownedEnd.reduce((s, r) => s + r.spawns, 0),
     terminalsEnd: ownedEnd.filter(r => r.hasTerminal).length,
     rclsEnd: ownedEnd.map(r => `${r.room}:R${r.level}`).join(","),

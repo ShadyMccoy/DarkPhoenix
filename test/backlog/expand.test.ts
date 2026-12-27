@@ -5,10 +5,117 @@
  * activated in src/ops. Promote individual cases into test/world/ as each capability lands.
  */
 import { assert } from "chai";
+import { Home, Leg, offers, Vein, World } from "../../src/ops/offers";
+import { Place, TerrainOf, walkPath } from "../../src/ops/paths";
+import { solve } from "../../src/ops/search";
 import { opsBot } from "../sim/opsWorld";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+const { FastSim } = require("../sim/fastSim");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 const { findCase, runClusterCase } = require("../sim/expandGyms");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { DEFAULT_CPU_PRICE } = require("../sim/profit");
+
+/**
+ * Evaluate every GCL-capped claim portfolio on `caseSpec` using the bot's own pure
+ * ops scoring & planning engine (`walkPath` + `offers` + `solve`), keeping rooms with
+ * standing spawns and varying which remote controllers hold the remaining GCL claim slots.
+ */
+function scoreGclPortfolios(caseSpec: any, cpuCap = 10, cpuPrice = DEFAULT_CPU_PRICE) {
+  const sim = new FastSim({ botCode: "module.exports.loop = () => {};", gclLevel: caseSpec.gclLevel, logConsole: false });
+  caseSpec.setup(sim);
+
+  const terrainOf: TerrainOf = (room: string) => {
+    const raw: Uint8Array | undefined = sim.staticTerrainData[room];
+    if (!raw) return undefined;
+    const fn = ((x: number, y: number) => raw[y * 50 + x] & 3) as ReturnType<TerrainOf>;
+    return fn;
+  };
+
+  const objs = Object.values(sim.roomObjects) as any[];
+  const controllers = objs.filter(o => o && o.type === "controller");
+  const sources = objs.filter(o => o && o.type === "source");
+  const spawns = objs.filter(o => o && o.type === "spawn" && o.user === "bot");
+  const exts = objs.filter(o => o && o.type === "extension" && o.user === "bot");
+
+  const places: Record<string, Place> = {};
+  const homes: Home[] = [];
+  const spawnRooms = new Set<string>();
+  const initialClaimed = controllers
+    .filter(c => c.user === "bot")
+    .map(c => c.room as string)
+    .sort();
+
+  for (const c of controllers) {
+    places[`ctrl:${c.room}`] = { room: c.room, x: c.x, y: c.y };
+  }
+  for (const sp of spawns) {
+    if (spawnRooms.has(sp.room)) continue;
+    spawnRooms.add(sp.room);
+    const roomSpawns = spawns.filter(s => s.room === sp.room);
+    const roomExts = exts.filter(e => e.room === sp.room);
+    const ctrl = controllers.find(c => c.room === sp.room);
+    const extCap = ctrl && ctrl.level >= 8 ? 200 : ctrl && ctrl.level >= 7 ? 100 : 50;
+    const budget = roomSpawns.length * 300 + roomExts.length * extCap;
+    places[`hub:${sp.room}`] = { room: sp.room, x: sp.x, y: sp.y };
+    homes.push({
+      name: sp.room,
+      hub: `hub:${sp.room}`,
+      controller: `ctrl:${sp.room}`,
+      budget,
+      spawns: roomSpawns.length
+    });
+  }
+  sources.forEach((s, idx) => {
+    places[`src:${s.room}:${idx}`] = { room: s.room, x: s.x, y: s.y };
+  });
+
+  const legs: Record<string, Record<string, Leg>> = {};
+  for (const [ia, a] of Object.entries(places)) {
+    legs[ia] = {};
+    for (const [ib, b] of Object.entries(places)) {
+      if (ia === ib) continue;
+      const w = walkPath(terrainOf, a, b, 1);
+      if (w) legs[ia][ib] = w;
+    }
+  }
+
+  const candidateRemotes = controllers.map(c => c.room as string).filter(r => !spawnRooms.has(r));
+  const remoteSlots = Math.max(0, (caseSpec.gclLevel as number) - spawnRooms.size);
+
+  const choose = (list: string[], k: number): string[][] =>
+    k === 0
+      ? [[]]
+      : list.reduce<string[][]>((all, head, i) => all.concat(choose(list.slice(i + 1), k - 1).map(rest => [head, ...rest])), []);
+
+  const portfolios = choose(candidateRemotes, remoteSlots).map(claimedRemotes => {
+    const ownedSet = new Set<string>([...spawnRooms, ...claimedRemotes]);
+    const veins: Vein[] = sources.map((s, idx) => ({
+      id: `src:${s.room}:${idx}`,
+      room: s.room,
+      spots: 3,
+      controller: `ctrl:${s.room}`,
+      unowned: !ownedSet.has(s.room)
+    }));
+    const world: World = { homes, veins, legs };
+    const plan = solve(offers(world), cpuCap);
+    const netVal = plan.worth - cpuPrice * plan.cpu;
+    return {
+      owned: [...ownedSet].sort(),
+      worth: plan.worth,
+      cpu: plan.cpu,
+      netVal
+    };
+  });
+
+  portfolios.sort((a, b) => b.netVal - a.netVal || b.worth - a.worth);
+  const best = portfolios[0];
+  const shedFromInitial = initialClaimed.filter(r => !best.owned.includes(r));
+  const sourcesByRoom = Object.fromEntries(controllers.map(c => [c.room, sources.filter(s => s.room === c.room).length]));
+
+  return { initialClaimed, sourcesByRoom, portfolios, best, shedFromInitial };
+}
 
 describe("backlog: expansion mechanics (gym:expand)", function () {
   this.timeout(180000);
@@ -78,5 +185,34 @@ describe("backlog: expansion mechanics (gym:expand)", function () {
     assert.isAtMost(r.tChildOwnCreep, 250, "child spawn begins producing creeps promptly");
     assert.isAtLeast(r.targetRclEnd, 2, "child reaches at least RCL2");
     assert.isAtLeast(r.targetHarvestEt, 10, "child harvests its own local sources");
+  });
+
+  it("claim-shed-gcl3: at GCL 3 with 3/3 claimed rooms and a better 4th room, unclaims the ops-scored weakest claim and claims the 4th", () => {
+    const spec = findCase("claim-shed-gcl3");
+    // Economic oracle from the bot's own ops planner & scorer (offers + solve):
+    // All 4 rooms have 2 sources (naive source-counting ties!), yet ops scoring uniquely picks W2N1 to shed.
+    for (const cpuCap of [4.5, 10]) {
+      const oracle = scoreGclPortfolios(spec, cpuCap);
+      assert.deepEqual(oracle.sourcesByRoom, { W1N1: 2, W0N1: 2, W2N1: 2, W1N2: 2 }, "all 4 rooms have 2 sources");
+      assert.deepEqual(oracle.initialClaimed, ["W0N1", "W1N1", "W2N1"]);
+      assert.deepEqual(oracle.best.owned, ["W0N1", "W1N1", "W1N2"], `ops scorer picks [W0N1,W1N1,W1N2] at cpu<=${cpuCap}`);
+      assert.isAbove(
+        oracle.best.netVal,
+        oracle.portfolios[1].netVal + 2.0,
+        `winning GCL-3 portfolio beats runner-up by >2 NetVal/t at cpu<=${cpuCap}`
+      );
+      assert.deepEqual(oracle.shedFromInitial, ["W2N1"]);
+    }
+
+    const oracle = scoreGclPortfolios(spec, 10);
+    const r = runClusterCase(spec, { botFile: bot.file });
+    assert.equal(r.errors, 0, "no bot errors");
+    assert.deepEqual(r.shedRooms, oracle.shedFromInitial, "unclaimed the least valuable room according to ops scoring");
+    assert.isNotNull(r.tUnclaimed, "unclaim executed to free GCL-3 slot");
+    assert.isTrue(r.claimed, "better 4th room W1N2 is claimed");
+    assert.isNotNull(r.tClaimed);
+    assert.isAtMost(r.tClaimed, 500, "W1N2 claimed within 500 ticks after shedding W2N1");
+    assert.deepEqual(r.ownedRoomNamesEnd, oracle.best.owned, "ends owning the ops-optimal GCL-3 room set");
+    assert.isAtMost(r.claimerSpawns, 2, "does not thrash or ping-pong claimers after swapping claims");
   });
 });
