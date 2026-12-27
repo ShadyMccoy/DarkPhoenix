@@ -1,6 +1,6 @@
 import type { Op, RoadTile, Site } from "./contract";
 import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
-import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
+import { LINK_CAPACITY, SOURCE_RATE, SPAWN_RATE, UPGRADE_POWER } from "../primitives";
 import { haulerBodyFor, haulerFleetFor, upgraderBody } from "../sizing";
 import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
@@ -235,12 +235,73 @@ function haulCostFor(flow: number, walk: number, budget: number): number {
   return fleet.count * hScore.consumes.energyEt;
 }
 
+const UPGRADE_RANGE = 3;
+
+function ctrlLinkSharedCapEt(graph: NodeGraph, ctrl: NodeGraph["nodes"][string], budget: number): number {
+  if (!ctrl.link) return 0;
+  let spots = 8;
+  try {
+    const terrain = typeof Game !== "undefined" ? Game.map?.getRoomTerrain?.(ctrl.room) : undefined;
+    if (terrain) {
+      let open = 0;
+      const lp = ctrl.link.pos;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          if (dx === 0 && dy === 0) continue;
+          const x = lp.x + dx;
+          const y = lp.y + dy;
+          if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+          if (Math.max(Math.abs(x - ctrl.x), Math.abs(y - ctrl.y)) > UPGRADE_RANGE) continue;
+          if (terrain.get(x, y) === 1) continue;
+          if (graph.obstaclePositions?.has(x * 50 + y)) continue;
+          open++;
+        }
+      }
+      spots = Math.max(1, open);
+    }
+  } catch {
+    spots = 8;
+  }
+  const rcl = graph.rooms[graph.roomName].rcl;
+  const rclUpgradeCap = rcl === 8 ? 15 : Infinity;
+  const upWorkEt = (upgraderBody(budget)?.work ?? 0) * UPGRADE_POWER;
+  const maxDrain = Math.min(rclUpgradeCap / 0.97, Math.max(SOURCE_RATE, spots * upWorkEt));
+  return Math.min(maxDrain, Math.max(SOURCE_RATE, Math.min(spots, 4) * upWorkEt));
+}
+
+function projectedRelayFlowEt(
+  ctrl: NodeGraph["nodes"][string],
+  relay: { x: number; y: number; forNodeId: string } | null,
+  legs: RelayCandidateLeg[]
+): number {
+  if (!ctrl.link || !relay || relay.forNodeId !== ctrl.id) return 0;
+  const cand: { savedDist: number; flowEt: number }[] = [];
+  for (const l of legs) {
+    if (l.destId !== ctrl.id) continue;
+    const dDirect = Math.max(Math.abs(l.entryX - l.destX), Math.abs(l.entryY - l.destY));
+    const dRelay = Math.max(Math.abs(l.entryX - relay.x), Math.abs(l.entryY - relay.y));
+    if (dRelay + 6 > dDirect) continue;
+    cand.push({ savedDist: dDirect - dRelay, flowEt: l.flowEt });
+  }
+  if (cand.length === 0) return 0;
+  const linkRange = Math.max(1, Math.max(Math.abs(relay.x - ctrl.link.pos.x), Math.abs(relay.y - ctrl.link.pos.y)));
+  const linkCapEt = 0.8 * (LINK_CAPACITY / linkRange);
+  cand.sort((a, b) => b.savedDist - a.savedDist || b.flowEt - a.flowEt);
+  let total = 0;
+  for (const c of cand) {
+    if (total + c.flowEt > linkCapEt + 1e-9) continue;
+    total += c.flowEt;
+  }
+  return total;
+}
+
 function spawnLinkGainEt(
   graph: NodeGraph,
   ops: Op[],
   budget: number,
   spawn: NodeGraph["nodes"][string],
-  ctrl: NodeGraph["nodes"][string]
+  ctrl: NodeGraph["nodes"][string],
+  projectedRelayCtrl = 0
 ): number {
   const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
   const hasBank = graph.hasStorage || (spawn.stores?.length ?? 0) > 0;
@@ -248,11 +309,20 @@ function spawnLinkGainEt(
   if (!hasBank) return 0;
   if (!ctrl.link && !hasLinkedSrc) return 0.3;
   const liveBridge = haulCost(ops, l => l.from === spawn.id && l.to === ctrl.id);
-  const bridge = ctrl.link
-    ? liveBridge > 0
-      ? liveBridge
-      : haulCostFor(SOURCE_RATE, nodeDist(spawn, ctrl), budget)
+  const linkToCtrl = ops.reduce(
+    (s, o) => (o.kind === "link" && o.inputs.toNodeId === ctrl.id ? s + rateOf(o.score, "energy") : s),
+    0
+  );
+  const upgradeEt = ops.reduce((s, o) => (o.kind === "upgrade" ? s + rateOf(o.score, "control") : s), 0);
+  const linkRange = ctrl.link
+    ? Math.max(1, Math.max(Math.abs(ctrl.link.pos.x - spawn.x), Math.abs(ctrl.link.pos.y - spawn.y)))
     : 0;
+  const wireCap = linkRange > 0 ? 0.8 * (LINK_CAPACITY / linkRange) : 0;
+  const unmet = Math.max(0, upgradeEt - linkToCtrl);
+  const ctrlLinkRoom = Math.max(0, ctrlLinkSharedCapEt(graph, ctrl, budget) - linkToCtrl - projectedRelayCtrl);
+  const cappedUnmet = Math.min(unmet, ctrlLinkRoom);
+  const steadyBridgeFlow = Math.max(SOURCE_RATE, wireCap > 0 ? Math.min(wireCap, cappedUnmet) : cappedUnmet);
+  const bridge = ctrl.link ? Math.max(liveBridge, haulCostFor(steadyBridgeFlow, nodeDist(spawn, ctrl), budget)) : 0;
   let wiredSources = 0;
   for (const src of homeSources) {
     if (!src.link) continue;
@@ -293,12 +363,15 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
     );
     offers.push({ ...ctrlSpot, gainEt, why: "wire to the controller" });
   }
+  let projectedRelayCtrl = 0;
   if (ctrl.link || spawn.link) {
-    const relay = computeBestRelaySpot(graph, relayLegs(graph, ops));
+    const legs = relayLegs(graph, ops);
+    const relay = computeBestRelaySpot(graph, legs);
     const site = labTiles(graph, placement);
     const taken = new Set([...placement.extensions, ...site.built, ...site.walked].map(tile));
     if (relay && relay.score > 0.25 && !taken.has(tile(relay))) {
       offers.push({ ...relay, gainEt: relay.score, why: "relay shortens remote hauls" });
+      projectedRelayCtrl = projectedRelayFlowEt(ctrl, relay, legs);
     }
   }
   for (const src of graph.sourceNodes) {
@@ -309,7 +382,11 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
   }
   const hub = placement.spawnLink;
   if (hub && !spawn.link && free(hub)) {
-    offers.push({ ...hub, gainEt: spawnLinkGainEt(graph, ops, budget, spawn, ctrl), why: "core end of the wire" });
+    offers.push({
+      ...hub,
+      gainEt: spawnLinkGainEt(graph, ops, budget, spawn, ctrl, projectedRelayCtrl),
+      why: "core end of the wire"
+    });
   }
   return offers;
 };
