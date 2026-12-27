@@ -56,7 +56,8 @@ export interface LabPlan {
   orders: TenderOrder[];
 }
 
-const FIRE = 5;
+/** Units one reaction makes. */
+export const FIRE = 5;
 const REACH = 2;
 const LAB_CAP = 3000;
 const TURNAROUND = 3;
@@ -90,6 +91,46 @@ export function recipeChain(target: string): string[] {
   return chain;
 }
 
+export interface Recipe {
+  /** What leaves the stock. */
+  uses: Goods;
+  /** What the labs must react, step by step. */
+  makes: Goods;
+}
+
+/** How `amount` of `target` comes out of `stock`, taking intermediates before making more. Null when it cannot. */
+export function planRecipe(target: string, amount: number, stock: Goods): Recipe | null {
+  const left = { ...stock };
+  const uses: Goods = {};
+  const makes: Goods = {};
+  const get = (resource: string, n: number, fromStock: boolean): boolean => {
+    const held = fromStock ? Math.min(n, left[resource] || 0) : 0;
+    if (held > 0) {
+      left[resource] -= held;
+      uses[resource] = (uses[resource] || 0) + held;
+    }
+    if (held === n) return true;
+    const recipe = recipeOf(resource);
+    if (!recipe) return false;
+    makes[resource] = (makes[resource] || 0) + n - held;
+    return recipe.every(r => get(r, n - held, true));
+  };
+  return get(target, amount, false) ? { uses, makes } : null;
+}
+
+/** The most of `target` the stock can make at once, or null when that is under `least`. */
+export function largestBatch(target: string, least: number, most: number, stock: Goods): number | null {
+  if (!planRecipe(target, least, stock)) return null;
+  let fits = least;
+  let over = most + 1;
+  while (over - fits > 1) {
+    const middle = Math.floor((fits + over) / 2);
+    if (planRecipe(target, middle, stock)) fits = middle;
+    else over = middle;
+  }
+  return fits;
+}
+
 export function ringSize(labCount: number, reactionTime: number): number {
   return reactionTime >= 3 * TURNAROUND ? 3 : Math.min(5, labCount);
 }
@@ -99,6 +140,17 @@ export function firingPeriod(labCount: number, reactionTime: number): number {
   return Math.max(reactionTime, turnaround);
 }
 
+/** With too little left for a full round of every lab, the steps of what can still be made, one after the other. */
+function chooseLastStep(goal: LabGoal, current: string | null, deepestFirst: string[], stock: Goods): string | null {
+  const batch = largestBatch(goal.target, FIRE, goal.batch, stock);
+  const recipe = batch && planRecipe(goal.target, batch, stock);
+  if (!recipe) return null;
+  const open = deepestFirst.filter(
+    p => (recipe.makes[p] || 0) >= FIRE && recipeOf(p)!.every(r => (stock[r] || 0) >= FIRE)
+  );
+  return current && open.includes(current) ? current : open[0] || null;
+}
+
 export function chooseReaction(goal: LabGoal, current: string | null, labCount: number, stock: Goods): string | null {
   const has = (resource: string): number => stock[resource] || 0;
   const wanted = (product: string, level: number): boolean => product === goal.target || has(product) < level;
@@ -106,10 +158,11 @@ export function chooseReaction(goal: LabGoal, current: string | null, labCount: 
   if (current && wanted(current, goal.batch) && recipeOf(current)?.every(r => has(r) >= floor)) return current;
   const ready = (r: string): boolean => has(r) >= (recipeOf(r) ? goal.batch / 2 : floor);
   const deepestFirst = recipeChain(goal.target).reverse();
-  return deepestFirst.find(p => wanted(p, goal.batch / 2) && recipeOf(p)!.every(ready)) || null;
+  const next = deepestFirst.find(p => wanted(p, goal.batch / 2) && recipeOf(p)!.every(ready));
+  return next || chooseLastStep(goal, current, deepestFirst, stock);
 }
 
-function totalStock(world: LabWorld): Goods {
+export function totalStock(world: LabWorld): Goods {
   const stock: Goods = { ...world.terminal.store };
   const add = (resource: string, amount: number): void => {
     stock[resource] = (stock[resource] || 0) + amount;
@@ -285,9 +338,41 @@ function retireOrder(world: LabWorld, tender: TenderView): TenderOrder {
   return { tender: tender.id, goTo: world.posts.find(p => range(p, world.terminal) <= 1) };
 }
 
-export function planLabs(world: LabWorld, goal: LabGoal, making: string | null): LabPlan {
+/** Two neighbouring tiles, the first beside the terminal, from which every lab is in reach. */
+export function findPosts(labs: Spot[], terminal: Spot, free: (x: number, y: number) => boolean): Spot[] | null {
+  const around = (s: Spot): Spot[] => {
+    const tiles: Spot[] = [];
+    for (let x = s.x - 1; x <= s.x + 1; x++)
+      for (let y = s.y - 1; y <= s.y + 1; y++) if (free(x, y)) tiles.push({ x, y });
+    return tiles;
+  };
+  for (const first of around(terminal)) {
+    for (const second of around(first)) {
+      if (sameSpot(first, second)) continue;
+      if (labs.every(l => range(l, first) <= 1 || range(l, second) <= 1)) return [first, second];
+    }
+  }
+  return null;
+}
+
+/** With nothing to make, one tender carries what the labs hold back to the terminal. */
+function clearLabs(world: LabWorld, tender: TenderView): TenderOrder {
+  const cargo = Object.keys(tender.store).filter(r => tender.store[r] > 0);
+  const free = tender.capacity - sum(tender.store);
+  const full = world.labs.filter(l => l.mineral && l.amount > 0);
+  const withdraws = full.map(l => ({ at: l, target: l.id, resource: l.mineral!, amount: Math.min(l.amount, free) }));
+  const transfers = cargo.map(r => ({
+    at: world.terminal,
+    target: world.terminal.id,
+    resource: r,
+    amount: tender.store[r]
+  }));
+  return free > 0 && full.length > 0 ? orderFor(world, tender, withdraws, []) : orderFor(world, tender, [], transfers);
+}
+
+export function planLabs(world: LabWorld, goal: LabGoal | null, making: string | null): LabPlan {
   const stock = totalStock(world);
-  const make = chooseReaction(goal, making, world.labs.length, stock);
+  const make = goal && chooseReaction(goal, making, world.labs.length, stock);
   const onPost = (t: TenderView): boolean => world.posts.some(p => sameSpot(p, t));
   const active = world.tenders.filter(t => t.ttl > RETIRE_TTL);
   const worker = active.filter(onPost).sort((a, b) => a.ttl - b.ttl)[0];
@@ -296,7 +381,8 @@ export function planLabs(world: LabWorld, goal: LabGoal, making: string | null):
     const open = world.posts.find(p => !world.tenders.some(o => sameSpot(o, p)));
     if (!onPost(t) && open) orders.push({ tender: t.id, goTo: open });
   }
-  if (!make) return { make, reactions: [], orders };
+  if (!goal && worker) orders.push(clearLabs(world, worker));
+  if (!goal || !make) return { make, reactions: [], orders };
 
   const recipe = recipeOf(make)!;
   const roles = assignRoles(world, recipe, (REACTION_TIME as Goods)[make]);

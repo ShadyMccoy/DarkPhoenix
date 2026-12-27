@@ -5,6 +5,7 @@
  * the live game objects for the current tick. The op contract is contract.ts.
  */
 import type { BodyShape } from "../sizing";
+import type { LabPlan } from "./labs";
 import type { Market } from "./worth";
 import type { Op } from "./contract";
 
@@ -14,7 +15,7 @@ export interface OpsBodyShape extends BodyShape {
   claim?: number;
 }
 
-export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral" | "terminal";
+export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral" | "terminal" | "lab";
 
 export interface NodeEdge {
   to: string;
@@ -58,6 +59,9 @@ export interface WorldNode {
   mineral?: Mineral;
   extractor?: StructureExtractor;
   terminal?: StructureTerminal;
+  labs?: StructureLab[];
+  /** This tick's work for the labs and their tenders. */
+  labPlan?: LabPlan;
   spawns?: StructureSpawn[];
   /** Spawns & extensions with free capacity (heartbeat targets). */
   refills?: (StructureSpawn | StructureExtension)[];
@@ -82,7 +86,8 @@ export interface WorldNode {
   owed?: number;
   /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
   post?: { x: number; y: number };
-  /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking. */
+  /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking.
+   * On the labs: the two tiles their tenders stand on. */
   posts?: { x: number; y: number }[];
   /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
   walks?: Record<string, Record<string, number>>;
@@ -117,6 +122,8 @@ export interface NodeGraph {
   /** The home mineral, once an extractor stands on it. */
   mineralNode: WorldNode | null;
   terminalNode: WorldNode | null;
+  /** Three or more labs and a terminal that one tender can serve. */
+  labNode: WorldNode | null;
   /** Read only when asked: orders are costly to list. Absent without a terminal. */
   market?: Market;
   /** Open construction sites in the spawn's owned room (handles attached for build op). */

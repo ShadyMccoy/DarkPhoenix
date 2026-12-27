@@ -168,8 +168,8 @@ export const loop = (): void => {
         const sameTile = c.memory.lr === c.room.name && c.memory.lp === posKey;
         c.memory.lp = posKey;
         c.memory.lr = c.room.name;
-        const digging = op.kind === "dig" && c.memory.arrived && !c.memory.d;
-        if (sameTile && !digging && res.gave.every(a => a.amount === 0)) {
+        const onPost = op.kind === "react" || (op.kind === "dig" && c.memory.arrived && !c.memory.d);
+        if (sameTile && !onPost && res.gave.every(a => a.amount === 0)) {
           const isHaul = op.kind === "haul" || op.kind === "roadHaul";
           const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
           if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;

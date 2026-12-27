@@ -9,6 +9,7 @@ import { Place, TerrainOf, walkPath, walkTiles } from "./paths";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
 import { NodeEdge, NodeGraph, WorldNode } from "./types";
+import { findPosts } from "./labs";
 import { Bid, Market, median } from "./worth";
 
 interface CachedRoomTopology {
@@ -732,6 +733,33 @@ export function buildNodeGraph(room: Room): NodeGraph {
     nodes[terminalNode.id] = terminalNode;
   }
 
+  let labNode: WorldNode | null = null;
+  const labs = myStructures.filter((s): s is StructureLab => s.structureType === STRUCTURE_LAB && isActive(s));
+  if (desk && labs.length >= 3 && homeScan.terrain) {
+    const { terrain } = homeScan;
+    const blocked = getRoomObstacles(homeScan).obstaclePositions;
+    const free = (x: number, y: number): boolean => terrain.get(x, y) !== TERRAIN_MASK_WALL && !blocked.has(x * 50 + y);
+    const spots = (s: Structure): { x: number; y: number } => ({ x: s.pos.x, y: s.pos.y });
+    const posts = findPosts(labs.map(spots), spots(desk), free);
+    if (posts) {
+      labNode = {
+        id: `lab:${desk.id}`,
+        kind: "lab",
+        room: room.name,
+        x: posts[0].x,
+        y: posts[0].y,
+        spots: 2,
+        edges: {},
+        bufferedEnergy: 0,
+        live: true,
+        terminal: desk,
+        labs,
+        posts
+      };
+      nodes[labNode.id] = labNode;
+    }
+  }
+
   // 6. Wire edges between spawnNode, controllerNode, and EVERY source/controller node.
   //    (Same-room edges use cached Dijkstra; cross-room edges use world-tile distance.)
   const roadPositions = homeScan.roadPositions;
@@ -902,6 +930,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
     mineralNode = null;
   }
 
+  if (labNode && !(spawnNode && labNode.edges[spawnNode.id])) {
+    delete nodes[labNode.id];
+    labNode = null;
+  }
+
   if (spawnNode) {
     const walks: Record<string, Record<string, number>> = {};
     for (const s of spawns) {
@@ -995,6 +1028,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     relayNodes,
     mineralNode,
     terminalNode,
+    labNode,
     ...(terminalNode ? { market: marketFor(room.name) } : {}),
     openSites,
     sitesById,

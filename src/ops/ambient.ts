@@ -34,6 +34,8 @@ declare global {
     retired?: boolean;
     /** Digger: what it is bringing from the storage to the terminal. */
     fetch?: ResourceConstant;
+    /** Lab tender: the reaction under way. */
+    make?: string;
     /** Filler: committed to the walk to the spawn. */
     toSpawn?: boolean;
     /** Last packed tile (x * 50 + y) and room name for idle / traffic-jam tracking. */

@@ -62,12 +62,19 @@ export const keepWorth = (usual: number, stock: number): number => usual * Math.
 
 /**
  * The bid that gains the most over keeping the ore, and how much of it to serve: down to the stock at which
- * keeping is worth as much, and no more than `fuel` ships. Null when keeping beats every bid.
+ * keeping is worth as much, and no more than `fuel` ships. `inUse` is what a unit is worth to the labs. Null when keeping beats every bid.
  */
-export function bestSale(ore: string, market: Market, stock: number, atTerminal: number, fuel: number): Sale | null {
+export function bestSale(
+  ore: string,
+  market: Market,
+  stock: number,
+  atTerminal: number,
+  fuel: number,
+  inUse = 0
+): Sale | null {
   const credit = creditWorth(market);
   if (credit === null) return null;
-  const usual = usualWorth(ore, market);
+  const usual = Math.max(inUse, usualWorth(ore, market));
   let best: Sale | null = null;
   let bestGain = 0;
   for (const bid of market.bids(ore)) {

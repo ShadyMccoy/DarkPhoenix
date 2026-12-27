@@ -1223,6 +1223,7 @@ class FastSim {
     if (job.startsWith("build:")) return "build";
     if (job.startsWith("work:")) return "work";
     if (job.startsWith("dig:")) return "dig";
+    if (job.startsWith("react:")) return "react";
     if (job.startsWith("haul:")) {
       const parts = job.slice(5).split("->");
       if (parts[0] === parts[1]) return "tender";

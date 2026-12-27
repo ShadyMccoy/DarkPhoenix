@@ -106,6 +106,15 @@ export function diggerBody(budget: number, dist: number, worth: number, left: nu
   return best;
 }
 
+/**
+ * The tender of `labs` labs. It stands between them and its cargo turns over all the time, so a small one keeps up:
+ * 4 CARRY hold 3 labs, 2 a lab hold more of them at 95% of their pace. One MOVE for two CARRY.
+ */
+export function labTenderBody(budget: number, labs: number): BodyShape | null {
+  const pairs = Math.min(labs <= 3 ? 2 : labs, Math.floor(budget / (2 * PART_COST.carry + PART_COST.move)));
+  return pairs > 0 ? { work: 0, carry: 2 * pairs, move: pairs } : null;
+}
+
 /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */
 export function repairerBody(budget: number): BodyShape | null {
   if (budget >= 500) return { work: 2, carry: 2, move: 4 };

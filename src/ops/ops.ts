@@ -36,6 +36,7 @@ export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
 import type { Inputs, OpOf } from "./contract";
+import { FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
 import { OpScore, OpsBodyShape, WorldNode } from "./types";
 import { MIN_LOT } from "./worth";
 import { roomXY } from "./paths";
@@ -1794,7 +1795,90 @@ export function runDigging({ mineral: node, to, hub, dist, fuel, spare }: DigPla
 }
 
 // =========================================================================
-// 12. selling — the terminal serves a standing buy order
+// 12. reacting — the labs fire on a plan, and a tender carries between them and the terminal
+// =========================================================================
+/** Two moves of goods a tick, and what planning the labs takes. */
+const TENDER_CPU = 2 * INTENT_CPU + 0.1;
+
+export function scoreReact(body: BodyShape, arrivalTtl: number, rate: number): OpScore {
+  if (arrivalTtl <= 0 || body.carry <= 0) return invalidScore("no arrival ttl or CARRY");
+  const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
+  return {
+    ok: rate > 0,
+    outputEt: rate,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick: TENDER_CPU + (INTENT_CPU * rate) / FIRE },
+    value: rate,
+    note: `${body.carry}C serves labs at ${rate.toFixed(2)}/t`
+  };
+}
+
+export function labWorld(node: WorldNode, tenders: Creep[]): LabWorld | null {
+  const { terminal, labs, posts } = node;
+  if (!terminal || !labs || !posts) return null;
+  const goods = (store: StoreDefinition): Goods => ({ ...(store as unknown as Goods) });
+  return {
+    labs: labs.map(l => ({
+      id: l.id,
+      x: l.pos.x,
+      y: l.pos.y,
+      mineral: l.mineralType ?? null,
+      amount: l.mineralType ? l.store[l.mineralType] : 0,
+      cooldown: l.cooldown
+    })),
+    terminal: { id: terminal.id, x: terminal.pos.x, y: terminal.pos.y, store: goods(terminal.store) },
+    tenders: tenders
+      .filter(c => !c.spawning)
+      .map(c => ({
+        id: c.id,
+        x: c.pos.x,
+        y: c.pos.y,
+        ttl: c.ticksToLive ?? CREEP_LIFE,
+        capacity: c.store.getCapacity(),
+        store: goods(c.store)
+      })),
+    posts
+  };
+}
+
+/** Plans the tick for labs and tenders together, and fires the labs that are ready. */
+export function prepareLabs(node: WorldNode, goal: LabGoal | null, tenders: Creep[]): void {
+  const world = labWorld(node, tenders);
+  if (!world || !node.labs) return;
+  const making = tenders.find(c => c.memory.make)?.memory.make ?? null;
+  const plan = planLabs(world, goal, making);
+  for (const c of tenders) c.memory.make = plan.make ?? undefined;
+  const byId = new Map(node.labs.map(l => [l.id as string, l]));
+  plan.reactions = plan.reactions.filter(({ lab, from }) => {
+    const [a, b] = from.map(id => byId.get(id)!);
+    return byId.get(lab)!.runReaction(a, b) === OK;
+  });
+  node.labPlan = plan;
+}
+
+export function runTending(node: WorldNode, creep: Creep): Report<"compound"> | null {
+  const c0 = nowCpu();
+  const { labPlan, terminal, labs } = node;
+  if (!labPlan || !terminal || !labs) return null;
+  const at = (id: string): StructureLab | StructureTerminal => labs.find(l => l.id === id) ?? terminal;
+  const order = labPlan.orders.find(o => o.tender === creep.id);
+  if (order) {
+    const { withdraw: w, transfer: t, goTo } = order;
+    if (w) creep.withdraw(at(w.target), w.resource as ResourceConstant, w.amount);
+    if (t) creep.transfer(at(t.target), t.resource as ResourceConstant, t.amount);
+    if (goTo) creep.moveTo(goTo.x, goTo.y);
+    if (order.retire) creep.suicide();
+  }
+  const posted = (node.posts ?? []).some(p => p.x === creep.pos.x && p.y === creep.pos.y);
+  const deliveredTtl = posted ? markArrived(creep) : undefined;
+  const made = labPlan.reactions.length * FIRE;
+  labPlan.reactions = [];
+  return { gave: [amount("compound", node.id, made)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+// =========================================================================
+// 13. selling — the terminal serves a standing buy order
 // =========================================================================
 export function runSelling(
   node: WorldNode,

@@ -3,6 +3,7 @@ import { Good, Report, amount, flow } from "./flow";
 import {
   opsBodyCost,
   opsPartCount,
+  prepareLabs,
   runBuilding,
   runDigging,
   runFilling,
@@ -14,6 +15,7 @@ import {
   runSelling,
   runSourceMining,
   runTeller,
+  runTending,
   runUpgrading,
   runWork,
   scoreBuild,
@@ -21,6 +23,7 @@ import {
   scoreHaul,
   scoreLink,
   scoreMine,
+  scoreReact,
   scoreRepair,
   scoreReserve,
   scoreRoadHaul,
@@ -394,6 +397,21 @@ export const OP_TYPES: OpTypes = {
       const hub = graph.spawnNode;
       if (!mineral || !to || !hub) return null;
       return runDigging({ mineral, to, hub, dist: i.dist, fuel: i.fuel, spare: bankSpare(graph) }, creep);
+    }
+  },
+  react: {
+    actor: "creep",
+    station: i => i.labNodeId,
+    id: i => `react:${i.labNodeId}`,
+    score: i => crewed("compound", i.labNodeId, i.crew, ttl => scoreReact(i.crew.body, ttl, i.rate), i.rate),
+    prepare: ({ graph }, i) => {
+      const node = graph.nodes[i.labNodeId];
+      const crew = graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
+      if (node) prepareLabs(node, i.goal, crew);
+    },
+    run: ({ graph }, i, creep) => {
+      const node = graph.nodes[i.labNodeId];
+      return node ? runTending(node, creep) : null;
     }
   },
   sell: {
