@@ -235,6 +235,11 @@ link vs. haul, filler saturation), pack them into a single FastSim world with
   (`scripts/gym-<topic>.js`), then promote passing rooms into `test/world/`
   and leave failing ones in `test/backlog/`.
 - Reference implementation: `test/sim/strip.js` + `scripts/gym-stock.js`.
+- **Source keepers:** `npm run gym:keeper` (`test/sim/keeperGym.js`) puts one grown
+  home beside one keeper room, a world per case (RCL6-8, near/far, energy or mineral
+  only, two live rooms). Raise `gain/t`: net value priced by `profit.js`, less that of
+  the same home with no keeper room. Differences under 1 are noise; use `DRAWS=3`.
+  Not modelled: invader raids, and the need to scout (FastSim shows every room).
 - **Synthetic stress & when 1 room isn't enough** (e.g., spawn saturation or
   cross-room pressure): FastSim does not enforce map-gen limits — you can place
   **1–20 sources along a room's edge** or seed a 300k bank (`K01`) to stress

@@ -139,6 +139,103 @@ function cpuSensitivity({ cpSust = 0, mineralCreditPerTick = 0, intentCpuPerTick
   return out;
 }
 
+/** Return sorted metadata for all rooms owned by `userId`. */
+function ownedRoomsOf(roomObjects, userId = "bot") {
+  const objs = Array.isArray(roomObjects) ? roomObjects : Object.values(roomObjects || {});
+  const byRoom = new Map();
+  for (const o of objs) {
+    if (!o || !o.room) continue;
+    if (o.type === "controller" && o.user === userId) {
+      byRoom.set(o.room, {
+        room: o.room,
+        level: o.level || 0,
+        progress: o.progress || 0,
+        spawns: 0,
+        extensions: 0,
+        links: 0,
+        hasStorage: false,
+        hasTerminal: false,
+        storageEnergy: 0,
+        terminalEnergy: 0
+      });
+    }
+  }
+  for (const o of objs) {
+    if (!o || !o.room) continue;
+    const entry = byRoom.get(o.room);
+    if (!entry) continue;
+    if (o.type === "spawn") entry.spawns += 1;
+    else if (o.type === "extension") entry.extensions += 1;
+    else if (o.type === "link") entry.links += 1;
+    else if (o.type === "storage") {
+      entry.hasStorage = true;
+      entry.storageEnergy += (o.store && o.store.energy) || 0;
+    } else if (o.type === "terminal") {
+      entry.hasTerminal = true;
+      entry.terminalEnergy += (o.store && o.store.energy) || 0;
+    }
+  }
+  return [...byRoom.values()].sort((a, b) => a.room.localeCompare(b.room));
+}
+
+/**
+ * Total banked energy across ALL owned rooms (Storage + Terminal, or core containers before Storage).
+ * Summing across all owned rooms makes inter-room terminal transfers net-zero except for real transfer tax.
+ */
+function colonyBankEnergyOf(roomObjects, userId = "bot") {
+  const objs = Array.isArray(roomObjects) ? roomObjects : Object.values(roomObjects || {});
+  const owned = ownedRoomsOf(objs, userId);
+  let total = 0;
+  for (const r of owned) {
+    total += bankEnergyOf(objs, r.room) + r.terminalEnergy;
+  }
+  return total;
+}
+
+/** Sum non-energy resource stock across Storage, Terminal, and Labs of ALL owned rooms. */
+function colonyNonEnergyStockOf(roomObjects, userId = "bot") {
+  const objs = Array.isArray(roomObjects) ? roomObjects : Object.values(roomObjects || {});
+  const ownedSet = new Set(ownedRoomsOf(objs, userId).map(r => r.room));
+  const stock = {};
+  for (const o of objs) {
+    if (!o || !ownedSet.has(o.room)) continue;
+    if (o.type !== "storage" && o.type !== "terminal" && o.type !== "lab") continue;
+    for (const [res, amt] of Object.entries(o.store || {})) {
+      if (res === "energy" || !amt) continue;
+      stock[res] = (stock[res] || 0) + amt;
+    }
+  }
+  return stock;
+}
+
+/**
+ * Anti-mirage colony sustainable GCL/t rate over a steady window.
+ * Drawdowns deduct 100%; hoarding surplus in RCL 8 storage earns 0 credit whenever any owned room
+ * is < RCL 8 or expansion rooms remain available (forcing coordination instead of hoarding).
+ */
+function colonySustainableGclRate({ gclRate = 0, bufDeltaRate = 0, allRoomsRcl8AndSaturated = false }) {
+  if (allRoomsRcl8AndSaturated) return gclRate + Math.max(0, bufDeltaRate);
+  return gclRate + Math.min(0, bufDeltaRate);
+}
+
+/** Total CPU-net colony GCL value over a window or full run. */
+function colonyNetGcl({ gclDelta = 0, mineralCredit = 0, intentCpu = 0, cpuPrice = DEFAULT_CPU_PRICE }) {
+  return gclDelta + mineralCredit - cpuPrice * intentCpu;
+}
+
+/** Evaluate colonyNetGcl (total and per-tick) across the standard CPU shadow price grid. */
+function colonyGclSensitivity({ gclDelta = 0, mineralCredit = 0, intentCpu = 0, ticks = 1 }, prices = CPU_PRICE_GRID) {
+  const denom = Math.max(1, ticks);
+  const total = {};
+  const perTick = {};
+  for (const p of prices) {
+    const net = colonyNetGcl({ gclDelta, mineralCredit, intentCpu, cpuPrice: p });
+    total[p] = Math.round(net);
+    perTick[p] = Number((net / denom).toFixed(2));
+  }
+  return { total, perTick };
+}
+
 module.exports = {
   RCL_ENERGY_CAP,
   DEFAULT_CPU_PRICE,
@@ -153,5 +250,11 @@ module.exports = {
   nonEnergyStockOf,
   resourceCredit,
   netValuePerTick,
-  cpuSensitivity
+  cpuSensitivity,
+  ownedRoomsOf,
+  colonyBankEnergyOf,
+  colonyNonEnergyStockOf,
+  colonySustainableGclRate,
+  colonyNetGcl,
+  colonyGclSensitivity
 };
