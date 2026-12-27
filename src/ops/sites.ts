@@ -205,12 +205,15 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
   const home = Game.rooms[graph.roomName];
   const legs: RelayCandidateLeg[] = [];
   if (!home) return legs;
+  const rcl = graph.rooms[graph.roomName]?.rcl ?? 0;
   for (const op of ops) {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     const dest = graph.nodes[op.inputs.toNodeId];
     if (!from || from.room === graph.roomName || !dest?.link) continue;
-    if (dest !== graph.controllerNode && dest !== graph.spawnNode) continue;
+    if (dest !== graph.controllerNode && (dest !== graph.spawnNode || (graph.controllerNode?.link && rcl < 8))) {
+      continue;
+    }
     const dir = home.findExitTo(from.room);
     const entry =
       dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
@@ -317,6 +320,7 @@ function spawnLinkGainEt(
   const hasLinkedSrc = homeSources.some(s => Boolean(s.link));
   if (!hasBank) return 0;
   if (!ctrl.link && !hasLinkedSrc) return 0.3;
+  if (graph.rooms[graph.roomName].rcl < 7 && ctrl.link && !hasLinkedSrc && projectedRelayCtrl > 0) return 0.2;
   const liveBridge = haulCost(ops, l => l.from === spawn.id && l.to === ctrl.id);
   const linkToCtrl = ops.reduce(
     (s, o) => (o.kind === "link" && o.inputs.toNodeId === ctrl.id ? s + rateOf(o.score, "energy") : s),
