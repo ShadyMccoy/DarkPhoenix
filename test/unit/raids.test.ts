@@ -74,8 +74,8 @@ describe("raid clock", () => {
     objects(sim).find(o => o.type === "source")!.invaderHarvested = mined;
     return sim;
   };
-  const run = (sim: any, ticks: number): any[] => {
-    const clock = raidClock({ every: 10 });
+  const run = (sim: any, ticks: number, rate = 1): any[] => {
+    const clock = raidClock({ every: 10, rate });
     for (let t = 0; t < ticks; t++) {
       sim.tick();
       clock.step(sim);
@@ -90,6 +90,11 @@ describe("raid clock", () => {
   });
 
   it("a room mined of less is left alone", () => assert.lengthOf(run(world(99999), 30), 0));
+
+  it("at rate 4 a quarter of the energy is enough", () => {
+    assert.lengthOf(run(world(25000), 30, 4), 1);
+    assert.lengthOf(run(world(24999), 30, 4), 0);
+  });
 
   it("no raid comes through a neighbour somebody owns or has reserved, and the count stays", () => {
     for (const next of [{ user: "foe", level: 1 }, { reservation: { user: "foe", endTime: 5000 } }]) {

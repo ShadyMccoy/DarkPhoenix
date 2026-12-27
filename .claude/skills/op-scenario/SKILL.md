@@ -235,8 +235,9 @@ link vs. haul, filler saturation), pack them into a single FastSim world with
   (`scripts/gym-<topic>.js`), then promote passing rooms into `test/world/`
   and leave failing ones in `test/backlog/`.
 - Reference implementation: `test/sim/strip.js` + `scripts/gym-stock.js`.
-- **Raids** (`npm run gym:invaders`, 30s): `test/sim/raidGym.js` grows a colony, freezes it, and runs on with and
-  without the raid, one world per case because a raid can stop the bot's whole loop. Add a case to `CASES`.
+- **Raids** (`npm run gym:invaders`, about a minute): `test/sim/raidGym.js` grows a colony, freezes it, and runs on
+  with and without the raid, one world per case because a raid can stop the bot's whole loop. Add a case to `CASES`.
+  Trust a loss only above the printed drift; use `--starts 3` before claiming a gain, `--long` for repeated raids.
   `test/sim/raids.js` holds the server's raid rules: `sendRaid` for one exact raid, `raidClock` for raids the bot's
   own mining brings on in a long run.
 - **Synthetic stress & when 1 room isn't enough** (e.g., spawn saturation or

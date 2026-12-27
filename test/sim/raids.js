@@ -128,9 +128,9 @@ function beyond(room, side) {
  * `every` stands for the server's five minutes. A room is raided once `goal` energy was mined in it,
  * no invader is there, and one of its exits leads to a room nobody owns or has reserved. Without
  * such an exit the raid waits, and the energy stays counted. The server also wants a stronghold in
- * the sector; here there always is one.
+ * the sector; here there always is one. `rate` 4 brings raids after a quarter of the energy.
  */
-function raidClock({ seed = 1, every = 100 } = {}) {
+function raidClock({ seed = 1, every = 100, rate = 1 } = {}) {
   const random = seeded(seed);
   const goals = {};
   const raids = [];
@@ -143,7 +143,7 @@ function raidClock({ seed = 1, every = 100 } = {}) {
       const here = byRoom[room] || [];
       const sources = here.filter(o => o.type === "source");
       const mined = sources.reduce((sum, s) => sum + (s.invaderHarvested || 0), 0);
-      if (mined < (goals[room] || C.INVADERS_ENERGY_GOAL)) continue;
+      if (mined * rate < (goals[room] || C.INVADERS_ENERGY_GOAL)) continue;
       if (here.some(o => o.type === "creep" && o.user === INVADER)) continue;
       const sides = Object.entries(exitsOf(sim, room)).filter(([side, tiles]) => {
         const next = controllerOf(beyond(room, side));

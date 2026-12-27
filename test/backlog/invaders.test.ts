@@ -15,20 +15,20 @@ describe("backlog: invaders", function () {
   };
 
   it("V01 the loop goes on while an invader is in sight", () => {
-    assert.equal(run("home RCL2: one melee").stopped, 0, "ticks the loop threw");
+    assert.equal(run("home RCL2: melee").stopped, 0, "ticks the loop threw");
   });
 
   it("V02 a loaded tower kills a lone raider at home, and nobody dies", () => {
-    const raid = run("home RCL3, tower given: one melee");
+    const raid = run("home RCL4: big melee");
     assert.equal(raid.end, "killed");
     assert.equal(raid.killed, 0, "creeps lost");
   });
 
   it("V03 a lone raider in a mined remote is killed", () => {
-    assert.equal(run("remote: one melee").end, "killed");
+    assert.equal(run("remote: melee").end, "killed");
   });
 
   it("V04 a raider with a healer in a mined remote is killed", () => {
-    assert.equal(run("remote: melee + healer").end, "killed");
+    assert.equal(run("remote: melee, healer").end, "killed");
   });
 });

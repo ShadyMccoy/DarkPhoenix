@@ -1,8 +1,12 @@
 /**
  * The invader gym: one handcrafted raid on one standing colony, measured against the same colony left alone.
  *
- * A colony is grown once, frozen, and then run on from that same tick with and without the raid.
- * The simulator is deterministic, so what differs between the two runs is what the raid did.
+ * A colony is grown, frozen, and then run on from that same tick with and without the raid. Two such
+ * runs also drift apart by chance, so a third run, every creep held up for a moment, shows by how much.
+ *
+ * The result is `worth`: control and construction points made, plus what the colony gained in stored
+ * energy and in the unused life of its creeps. Points alone jump with whether the next creep is bought
+ * just before or just after the last tick.
  */
 "use strict";
 
@@ -12,52 +16,69 @@ const path = require("path");
 const C = require("@screeps/common/lib/constants");
 const { FastSim } = require("./fastSim");
 const { extensions } = require("./gymStrip");
-const { INVADER, sendRaid } = require("./raids");
+const { INVADER, raidClock, sendRaid } = require("./raids");
 
 const HOME = "W1N1";
 const REMOTE = "W2N1";
+const FAR = "W3N1";
 const SPAWN = { x: 25, y: 25 };
 /** Where raiders come in: the middle of the west side. */
 const GATE = { x: 0, y: 25 };
 
-const WARM_UP = 1200;
+/** The ages of a colony at which it is raided. */
+const STARTS = [1200, 1350, 1500];
 /** A raider's whole life, so that one nobody fights is gone by the end. */
 const RAID_TICKS = 1600;
 
-const one = (kind, boosted = false) => [{ kind, boosted }];
-const melee = one("smallMelee");
-const bigMelee = one("bigMelee");
-
-/** The colonies a raid can meet. A given tower is loaded, but only the bot can fire it; it may also build its own. */
+/**
+ * The colonies a raid can meet. `towers` are given and loaded, but only the bot can fire them, and it may build its
+ * own. `remote` adds a room with two sources next door; `far` one with a single source, and two more in the room behind.
+ */
 const COLONIES = {
   rcl2: { rcl: 2, exts: 5 },
   rcl3: { rcl: 3, exts: 10 },
-  rcl3tower: { rcl: 3, exts: 10, towers: 1 },
-  rcl4tower: { rcl: 4, exts: 20, towers: 1 },
-  rcl7towers: { rcl: 7, exts: 50, towers: 3 },
-  remote: { rcl: 4, exts: 20, towers: 1, remote: true }
+  rcl4: { rcl: 4, exts: 20, towers: 1 },
+  rcl7: { rcl: 7, exts: 50, towers: 3 },
+  rcl8: { rcl: 8, exts: 60, towers: 6 },
+  remote: { rcl: 4, exts: 20, towers: 1, remote: true },
+  far: { rcl: 4, exts: 20, towers: 1, far: true }
 };
+
+const plain = (...kinds) => kinds.map(kind => ({ kind, boosted: false }));
+const boosted = (...kinds) => kinds.map(kind => ({ kind, boosted: true }));
 
 /** What comes: a `party` of raiders to `room` (home if not given), or a lesser `core` planted there. */
 const CASES = [
-  { name: "home RCL2: one melee", colony: "rcl2", party: melee },
-  { name: "home RCL3: one melee", colony: "rcl3", party: melee },
-  { name: "home RCL3, tower given: one melee", colony: "rcl3tower", party: melee },
-  { name: "home RCL3, tower given: boosted melee", colony: "rcl3tower", party: one("smallMelee", true) },
-  { name: "home RCL4, tower given: big melee", colony: "rcl4tower", party: bigMelee },
-  { name: "home RCL4, tower given: big melee + healer", colony: "rcl4tower", party: [...bigMelee, ...one("bigHealer")] },
-  { name: "home RCL7, 3 towers given: big melee, ranged, healer", colony: "rcl7towers", party: [...bigMelee, ...one("bigRanged"), ...one("bigHealer")] },
-  { name: "remote: one melee", colony: "remote", room: REMOTE, party: melee },
-  { name: "remote: boosted melee", colony: "remote", room: REMOTE, party: one("smallMelee", true) },
-  { name: "remote: melee + healer", colony: "remote", room: REMOTE, party: [...melee, ...one("smallHealer")] },
+  { name: "home RCL2: melee", colony: "rcl2", party: plain("smallMelee") },
+  { name: "home RCL3: melee", colony: "rcl3", party: plain("smallMelee") },
+  { name: "home RCL3: boosted melee", colony: "rcl3", party: boosted("smallMelee") },
+  { name: "home RCL4: big melee", colony: "rcl4", party: plain("bigMelee") },
+  { name: "home RCL4: boosted big melee", colony: "rcl4", party: boosted("bigMelee") },
+  { name: "home RCL4: big melee, healer", colony: "rcl4", party: plain("bigMelee", "bigHealer") },
+  { name: "home RCL7: boosted melee, 2 healers", colony: "rcl7", party: boosted("bigMelee", "bigHealer", "bigHealer") },
+  {
+    name: "home RCL8: boosted party of five",
+    colony: "rcl8",
+    party: boosted("bigMelee", "bigRanged", "bigHealer", "bigHealer", "bigHealer")
+  },
+  { name: "remote: melee", colony: "remote", room: REMOTE, party: plain("smallMelee") },
+  { name: "remote: boosted melee", colony: "remote", room: REMOTE, party: boosted("smallMelee") },
+  { name: "remote: melee, healer", colony: "remote", room: REMOTE, party: plain("smallMelee", "smallHealer") },
   {
     name: "remote: party of five",
     colony: "remote",
     room: REMOTE,
-    party: [...melee, ...one("smallRanged"), ...one("smallRanged"), ...one("smallHealer"), ...one("smallHealer")]
+    party: plain("smallMelee", "smallRanged", "smallRanged", "smallHealer", "smallHealer")
   },
-  { name: "remote: lesser core", colony: "remote", room: REMOTE, core: true }
+  { name: "remote: lesser core", colony: "remote", room: REMOTE, core: true },
+  { name: "far remote: melee", colony: "far", room: FAR, party: plain("smallMelee") },
+  { name: "far remote: melee in the room on the way", colony: "far", room: REMOTE, party: plain("smallMelee") }
 ];
+
+/** Raids as the colony's own mining brings them on, drawn by `seed`, but `RATE` times as often as on the server. */
+const RATE = 4;
+const SEASONS = [1, 2, 3].map(seed => ({ name: `season ${seed}`, colony: "remote", seed }));
+const SEASON_TICKS = 6000;
 
 /** Walled, with a gap in the middle of the west side and, for a remote, of the east side. */
 const terrain = gaps =>
@@ -68,7 +89,7 @@ const terrain = gaps =>
     }).join("")
   );
 
-function found({ rcl, exts, towers = 0, remote }, botFile) {
+function found({ rcl, exts, towers = 0, remote, far }, botFile) {
   const sim = new FastSim({ botFile, audit: true, fog: true });
   sim.memoryData.claimRooms = false;
   sim.addRoom(HOME, terrain([0]), [
@@ -80,18 +101,18 @@ function found({ rcl, exts, towers = 0, remote }, botFile) {
     ...Array.from({ length: towers }, (_, i) => ({ type: "tower", x: 29, y: 21 - 2 * i, energy: C.TOWER_CAPACITY })),
     ...extensions(exts, rcl)
   ]);
-  if (remote) {
-    sim.addRoom(REMOTE, terrain([0, 49]), [
-      { type: "controller", x: 25, y: 10 },
-      { type: "source", _id: "far1", x: 38, y: 18 },
-      { type: "source", _id: "far2", x: 38, y: 32 }
-    ]);
+  const single = [{ type: "source", x: 38, y: 32 }];
+  const pair = [{ type: "source", x: 38, y: 18 }, ...single];
+  const next = remote ? [[REMOTE, pair]] : far ? [[REMOTE, single], [FAR, pair]] : [];
+  next.forEach(([room, sources], i) => {
+    sim.addRoom(room, terrain([0, 49]), [{ type: "controller", x: 25, y: 10 }, ...sources]);
     // Fogged, the bot would need a scout to know of the room at all; this creep is the look.
-    sim.addRoomObjects(REMOTE, [{ type: "creep", name: "eye", body: ["move"], x: 45, y: 45 }]);
-  }
+    sim.addRoomObjects(room, [{ type: "creep", name: `${EYE}${i}`, body: ["move"], x: 45, y: 45 }]);
+  });
   return sim;
 }
 
+const EYE = "eye";
 const all = (sim, type) => Object.values(sim.roomObjects).filter(o => o && o.type === type);
 const raiders = sim => all(sim, "creep").filter(c => c.user === INVADER);
 const crew = sim => all(sim, "creep").filter(c => c.user !== INVADER);
@@ -99,25 +120,42 @@ const cost = c => c.body.reduce((sum, p) => sum + C.BODYPART_COST[p.type], 0);
 const structures = sim =>
   Object.values(sim.roomObjects).filter(o => o && o.hitsMax && !["creep", "road", "container", "invaderCore"].includes(o.type));
 
-/** The colony grown for `WARM_UP` ticks, as a file to run on from. */
-function grow(name, botFile, dir) {
+/** What the colony holds: energy anywhere but in sources, and the unused part of what its creeps cost. */
+const wealth = sim =>
+  Object.values(sim.roomObjects).reduce((sum, o) => {
+    if (!o || o.user === INVADER || o.type === "source") return sum;
+    const life = o.type === "creep" ? (o.spawning ? 1 : Math.max(0, o.ageTime - sim.gameTime) / C.CREEP_LIFE_TIME) : 0;
+    const stored = o.type === "energy" ? o.energy : (o.store && o.store.energy) || 0;
+    return sum + stored + (life && cost(o) * life);
+  }, 0);
+
+/** The colony as it stands at each age in `starts`, as files to run on from. */
+function grow(name, botFile, dir, starts = STARTS.slice(0, 1)) {
   const sim = found(COLONIES[name], botFile);
-  sim.run(WARM_UP);
-  for (const o of all(sim, "creep")) if (o.name === "eye") delete sim.roomObjects[o._id];
-  sim.resetAudit();
-  return sim.saveSnapshot(path.join(dir, `${name}.json`));
+  return starts.map(age => {
+    sim.run(age - sim.ticksRun);
+    for (const o of all(sim, "creep")) if (o.name.startsWith(EYE)) delete sim.roomObjects[o._id];
+    return sim.saveSnapshot(path.join(dir, `${name}-${age}.json`));
+  });
 }
 
 /** Runs the grown colony on, raided if `c` says so, and counts what it made and lost. */
 function play(snapshot, botFile, ticks, c) {
   const sim = FastSim.loadSnapshot(snapshot, { botFile, audit: true, fog: true });
   const room = (c && c.room) || HOME;
+  if (c && c.jolt) for (const o of all(sim, "creep")) o.fatigue += 2;
   if (c && c.party) sendRaid(sim, room, c.party, { at: GATE });
+  const clock = c && c.seed ? raidClock({ seed: c.seed, rate: RATE }) : null;
   if (c && c.core) sim.addRoomObjects(room, [{ type: "invaderCore", x: 27, y: 12 }]);
 
+  // Counted from the creeps: at RCL8 the controller itself stops counting.
+  sim.onCreepAction = (_, action, delta) => {
+    if (action === "upgradeController" || action === "build") out.made -= delta;
+  };
   const start = sim.gameTime;
+  const wealthBefore = wealth(sim);
   const threats = () => [...raiders(sim), ...all(sim, "invaderCore")];
-  const out = { killed: 0, killedEnergy: 0, guards: 0, razed: 0, stopped: 0, goneAt: null, end: "stays" };
+  const out = { made: 0, killed: 0, killedEnergy: 0, guards: 0, razed: 0, stopped: 0, goneAt: null, end: "stays" };
   let before = new Map(crew(sim).map(o => [o._id, { ...o }]));
   let standing = new Set(structures(sim).map(o => o._id));
   // A healer without a party left to heal gives up by itself; that raid was still beaten.
@@ -126,6 +164,7 @@ function play(snapshot, botFile, ticks, c) {
   for (let t = 1; t <= ticks; t++) {
     const lines = sim.consoleLines.length;
     sim.tick();
+    if (clock) clock.step(sim);
     if (sim.consoleLines.slice(lines).some(l => l.includes("LOOP ERROR"))) out.stopped++;
 
     const now = new Map(crew(sim).map(o => [o._id, { ...o }]));
@@ -152,33 +191,33 @@ function play(snapshot, botFile, ticks, c) {
     standing = still;
     foes = left;
   }
-  out.mined = 0;
-  out.made = 0;
-  for (const r of Object.keys(sim.rooms)) {
-    const a = sim.getEnergyAudit(r);
-    out.mined += a.harvested;
-    out.made += a.upgraded + a.built;
-  }
+  out.mined = Object.keys(sim.rooms).reduce((sum, r) => sum + sim.getEnergyAudit(r).harvested, 0);
+  out.raids = clock ? clock.raids : [];
+  out.worth = Math.round(out.made + wealth(sim) - wealthBefore);
   out.errors = sim.errors.length;
   return out;
 }
 
-/** Every case of one colony, sharing its growth and its undisturbed run. */
-function runColony(name, cases, botFile, ticks = RAID_TICKS) {
+/** Every case of one colony, sharing its growth and its undisturbed run. One row per case and start. */
+function runColony(name, cases, botFile, ticks = RAID_TICKS, starts) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "raid-gym-"));
   try {
-    const snapshot = grow(name, botFile, dir);
-    const calm = play(snapshot, botFile, ticks);
-    return cases
-      .filter(c => c.colony === name)
-      .map(c => {
-        const raid = play(snapshot, botFile, ticks, c);
-        return { ...c, ...raid, calm, lostMined: calm.mined - raid.mined, lostMade: calm.made - raid.made };
-      });
+    return [].concat(
+      ...grow(name, botFile, dir, starts).map(snapshot => {
+        const calm = play(snapshot, botFile, ticks);
+        const drift = Math.abs(calm.worth - play(snapshot, botFile, ticks, { jolt: true }).worth);
+        return cases
+          .filter(c => c.colony === name)
+          .map(c => {
+            const raid = play(snapshot, botFile, ticks, c);
+            return { ...c, ...raid, calm, drift, lostMined: calm.mined - raid.mined, lost: calm.worth - raid.worth };
+          });
+      })
+    );
   } finally {
     for (const f of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, f));
     fs.rmdirSync(dir);
   }
 }
 
-module.exports = { HOME, REMOTE, GATE, COLONIES, CASES, RAID_TICKS, found, grow, play, runColony, terrain };
+module.exports = { HOME, REMOTE, FAR, GATE, COLONIES, CASES, SEASONS, RAID_TICKS, SEASON_TICKS, STARTS, found, grow, play, runColony, terrain };

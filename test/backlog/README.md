@@ -233,24 +233,33 @@ and the upgrader target. B02 and B03 may turn green once it is fixed.
 
 ## Invaders (`invaders.test.ts`, `npm run gym:invaders`)
 
-Points (control + construction) lost in the 1,600 ticks after one raid, against the same colony left alone.
-Under about 3% is noise. A raid comes per ~105k energy mined in a room; nine in ten are one melee raider.
-`ops-defense-scout` is the unmerged branch with towers and guards, at `519fed7`.
+What one raid costs over the next 1,600 ticks, against the same colony left alone: points made, plus the change in
+stored energy and in the unused life of the creeps. Mean of three starts (`--starts 3`, about 3 minutes a bot).
+Over 100% means the colony ends poorer than it began. *Drift* is how far two undisturbed runs end apart, so a loss
+no bigger than that says nothing. `ops-defense-scout` is the unmerged branch with towers and guards, at `519fed7`.
 
-| Raid | master `0caafef` | `ops-defense-scout` |
-|---|---:|---:|
-| home RCL2: one melee | 7,790 (35%) | -529 (-2%) |
-| home RCL3: one melee | 14,376 (68%) | 206 (1%) |
-| home RCL3, tower given: one melee | 8,471 (39%) | -594 (-3%) |
-| home RCL3, tower given: boosted melee | 6,184 (29%) | -203 (-1%) |
-| home RCL4, tower given: big melee | 18,445 (85%) | 456 (2%) |
-| home RCL4, tower given: big melee + healer | 18,445 (85%) | 702 (3%) |
-| home RCL7, 3 towers given: big melee, ranged, healer | 11,176 (39%) | 769 (3%) |
-| remote: one melee | 30,516 (79%) | 2,814 (7%) |
-| remote: boosted melee | 29,808 (77%) | 5,075 (13%) |
-| remote: melee + healer | 30,516 (79%) | 16,662 (43%) |
-| remote: party of five | 25,722 (67%) | 16,662 (43%) |
-| remote: lesser core | 17,923 (46%) | 8,931 (23%) |
+| Raid | master `0caafef` | `ops-defense-scout` | its worst start | drift |
+|---|---:|---:|---:|---:|
+| home RCL2: melee | 81% | 4% | 5% | 1% |
+| home RCL3: melee | 100% | 0% | 1% | 2% |
+| home RCL3: boosted melee | 83% | 0% | 1% | 2% |
+| home RCL4: big melee | 88% | 3% | 7% | 6% |
+| home RCL4: boosted big melee | 85% | 2% | 4% | 6% |
+| home RCL4: big melee, healer | 88% | 10% | 18% | 6% |
+| home RCL7: boosted melee, 2 healers | 45% | 16% | 19% | 1% |
+| home RCL8: boosted party of five | 38% | 26% | 35% | 1% |
+| remote: melee | 97% | 5% | 9% | 6% |
+| remote: boosted melee | 92% | 14% | 15% | 6% |
+| remote: melee, healer | 97% | 60% | 62% | 6% |
+| remote: party of five | 84% | 60% | 62% | 6% |
+| remote: lesser core | 48% | 38% | 44% | 6% |
+| far remote: melee | 88% | 12% | 16% | 3% |
+| far remote: melee in the room on the way | 95% | 7% | 9% | 3% |
+
+`--long` runs 6,000 ticks of raids drawn as the server draws them, four times as often: master loses 59-60% to 3
+raids, the branch 8-12% to 3-4 (one start, three seeds).
+
+A raid comes per ~105k energy mined in a room; nine in ten are one melee raider, half of them boosted.
 
 | Id | Gap | Seen |
 |---|---|---|
@@ -258,7 +267,9 @@ Under about 3% is noise. A raid comes per ~105k energy mined in a room; nine in 
 | V02 | Towers are never built or fired | Fixed on the branch |
 | V03 | Nobody fights in a remote | Fixed on the branch |
 | V04 | A raider with a healer outlasts the guards, and the remote stands idle for the raid's 1,500 ticks | Red on the branch too. One remote raid in twenty brings a healer |
-| V05 | A lesser core reserves a remote and nobody can mine it until the core is destroyed and the reservation runs out. No test yet | The same 22,790 energy goes unmined with and without the branch |
+| V05 | A lesser core reserves a remote and nobody can mine it until the core is destroyed and the reservation runs out. No test yet | A third of the energy goes unmined with and without the branch |
+| V06 | One throw in the middle of a tick can stop the loop again long after its cause is gone. `bookRun` leaves a ledger row with nothing promised or given, `reconcile` (`src/ops/ledger.ts`) throws on it before the ledger is reset, and so it throws every tick | master, `home RCL4: big melee`, third start: 944 more ticks after the raider left. Same code on the branch, not seen there. No test yet |
+| V07 | Boosted groups at RCL7-8 are beaten, but at 16-26% of the colony's income. Rare: under one raid in fifty | Only a few creeps die and almost all sources stay mined, so look at tower energy first. Not investigated |
 
 ## Stock (`stock.test.ts`, `npm run gym:stock`)
 
