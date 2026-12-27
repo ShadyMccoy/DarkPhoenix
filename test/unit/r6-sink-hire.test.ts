@@ -170,6 +170,10 @@ function rcl6Scenario(opts: {
   const graph: any = {
     tick: 1000,
     roomName: "W1N1",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     rooms: { W1N1: { rcl: 6, creeps: baseCreeps, energyAvailable: 2300, energyCapacityAvailable: 2300 } },
     relayNodes: [relay],
     sourceNodes: [s0, r1],
@@ -368,6 +372,10 @@ describe("V2-R6-CTRL-LINK-JAM: backpressure sink hire and stranded relay drain",
     const graph: NodeGraph = {
       tick: 1000,
       roomName: "W1N1",
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       rooms: { W1N1: { rcl: 6, energyAvailable: 2300, energyCapacityAvailable: 2300, creeps } },
       nodes: {
         [spawn.id]: spawn,

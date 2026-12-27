@@ -150,6 +150,10 @@ function makeSurvey(opts: {
       controllerNode: ctrl,
       spawnNode: spawn,
       relayNodes: [],
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       hasStorage: true,
       containerPositions: new Set<number>(),
       occupiedPositions: new Set<number>(),
@@ -164,7 +168,8 @@ function makeSurvey(opts: {
       sourceLinks: {},
       spawnLink: opts.spawnLink ? null : { structureType: "link", x: 27, y: 25, forNodeId: "spawn", score: 1 },
       storage: null,
-      spawns: []
+      spawns: [],
+      towers: []
     },
     ops,
     budget: opts.budget

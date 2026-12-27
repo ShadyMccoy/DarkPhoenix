@@ -159,6 +159,10 @@ function makeRcl8Graph(opts: {
   return {
     tick: 48559,
     roomName: "W1N1",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     miningRoomOf: { [srcNode.id]: "W1N1", [src2Node.id]: "W1N1" },
     rooms: {
       W1N1: {

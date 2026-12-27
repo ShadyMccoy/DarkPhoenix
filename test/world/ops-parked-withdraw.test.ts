@@ -209,4 +209,120 @@ describe("ops parked withdraw guard", function () {
     assert.deepEqual(sim.errors, []);
     assert.isTrue(droppedNearCtrl, "hauler stayed blocked outside a full controller container ring instead of dropping overflow");
   });
+
+  it("W8S26 range-3 corner controller container: arriving and range-4 upgraders park on (7,19) and upgrade continuously instead of stalling at (7,20)", () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const fs = require("fs");
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const path = require("path");
+    const fixture = JSON.parse(
+      fs.readFileSync(path.join(__dirname, "../fixtures/real-rooms/shard0-W8S26.json"), "utf8")
+    );
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    sim.addRoom("W8S26", fixture.terrain, [
+      { _id: "ctrl0", type: "controller", x: 9, y: 16, owned: true, level: 4, progress: 0 },
+      { _id: "src0", type: "source", x: 39, y: 30 },
+      { _id: "src1", type: "source", x: 9, y: 33 },
+      { type: "spawn", name: "Spawn1", x: 13, y: 26, energy: 300 },
+      { type: "storage", x: 13, y: 24, energy: 50000 },
+      { _id: "cc0", type: "container", x: 6, y: 19, energy: 1500, freezeDecay: true },
+      { type: "road", x: 8, y: 17 },
+      { type: "road", x: 8, y: 18 },
+      { type: "road", x: 8, y: 19 },
+      { type: "road", x: 9, y: 20 },
+      { type: "road", x: 10, y: 21 },
+      { type: "creep", name: "up1", body: parts(11, 1, 1), x: 7, y: 18, energy: 25 },
+      { type: "creep", name: "up2", body: parts(11, 1, 1), x: 7, y: 20, energy: 50 },
+      { type: "creep", name: "up3", body: parts(11, 1, 1), x: 8, y: 21, energy: 0 },
+      { type: "creep", name: "m0", body: parts(5, 1, 1), x: 9, y: 32, energy: 0 },
+      { type: "creep", name: "h0", body: parts(0, 8, 8), x: 11, y: 28, energy: 0 },
+      { type: "creep", name: "bh0", body: parts(0, 16, 8), x: 12, y: 24, energy: 0 }
+    ]);
+    sim.memoryData.creeps = {
+      up1: { job: "upgrade:ctrl:ctrl0", arrived: true },
+      up2: { job: "upgrade:ctrl:ctrl0", arrived: false, d: true },
+      up3: { job: "upgrade:ctrl:ctrl0", arrived: false },
+      m0: { job: "mine:src:src1", arrived: true },
+      h0: { job: "haul:src:src1->spawn:W8S26", arrived: true },
+      bh0: { job: "roadHaul:spawn:W8S26->ctrl:ctrl0", arrived: true }
+    };
+
+    let up2TicksAtRange4AfterStep = 0;
+    let up3TicksAt720 = 0;
+    const ctrlObj = () => objects(sim).find(o => o._id === "ctrl0");
+    const progressBefore = ctrlObj()!.progress;
+
+    runFor(sim, 80, () => {
+      const cc = objects(sim).find(o => o._id === "cc0");
+      if (cc) cc.store.energy = 1500;
+      const up2 = findCreep(sim, "up2");
+      const up3 = findCreep(sim, "up3");
+      if (up2 && sim.gameTime > 3 && rangeTo(up2, { x: 9, y: 16 }) > 3) up2TicksAtRange4AfterStep++;
+      if (up3 && up3.x === 7 && up3.y === 20) up3TicksAt720++;
+    });
+
+    const up2End = findCreep(sim, "up2");
+    const up3End = findCreep(sim, "up3");
+    const progressGained = ctrlObj()!.progress - progressBefore;
+
+    assert.deepEqual(sim.errors, []);
+    assert.deepEqual([up2End.x, up2End.y], [7, 19], "up2 at (7,20) should step directly onto park spot (7,19)");
+    assert.equal(up2TicksAtRange4AfterStep, 0, "up2 returned to range 4 instead of staying parked on (7,19)");
+    assert.deepEqual([up3End.x, up3End.y], [6, 18], "up3 should park on the remaining range-3 container slot (6,18)");
+    assert.equal(up3TicksAt720, 0, "arriving up3 stopped on range-4 tile (7,20)");
+    assert.isAbove(progressGained, 2000, `expected all 3 upgraders to burn continuously, only gained ${progressGained} CP`);
+  });
+
+  it("surviving upgrader finishes burning its carried energy when a build temporarily removes the upgrade op", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    sim.addRoom(ROOM, BORDERED_TERRAIN, [
+      { _id: "ctrl0", type: "controller", ...CTRL, owned: true, level: 3, progress: 0 },
+      { _id: "src0", type: "source", ...SOURCE },
+      { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
+      ...extensions(5, { level: 3, energy: 50 }),
+      { type: "container", x: SOURCE.x, y: SOURCE.y - 1, energy: 200, freezeDecay: true },
+      { _id: "cc0", type: "container", ...CTRL_CONTAINER, energy: 400, freezeDecay: true },
+      {
+        _id: "site0",
+        type: "constructionSite",
+        x: SPAWN.x + 3,
+        y: SPAWN.y,
+        structureType: "storage",
+        progress: 0,
+        progressTotal: 30000
+      },
+      { type: "creep", name: "m0", body: parts(5, 1, 1), x: SOURCE.x, y: SOURCE.y - 1 },
+      { type: "creep", name: "h0", body: parts(0, 12, 12), x: SPAWN.x, y: SPAWN.y + 3 },
+      { type: "creep", name: "b0", body: parts(3, 3, 3), x: SPAWN.x + 2, y: SPAWN.y, energy: 150 },
+      { type: "creep", name: "b1", body: parts(3, 3, 3), x: SPAWN.x + 2, y: SPAWN.y + 1, energy: 150 },
+      { type: "creep", name: "b2", body: parts(3, 3, 3), x: SPAWN.x + 2, y: SPAWN.y - 1, energy: 150 },
+      { type: "creep", name: "b3", body: parts(3, 3, 3), x: SPAWN.x + 1, y: SPAWN.y - 1, energy: 150 },
+      { type: "creep", name: "up0", body: parts(5, 1, 1), ...UPGRADER_POS, energy: 50 }
+    ]);
+    sim.memoryData.creeps = {
+      m0: { job: "mine:src:src0", arrived: true },
+      h0: { job: `haul:src:src0->spawn:${ROOM}`, arrived: true },
+      up0: { job: "upgrade:ctrl:ctrl0", arrived: true }
+    };
+
+    sim.tick();
+    sim.memoryData.opsPlans[ROOM].ops = sim.memoryData.opsPlans[ROOM].ops.filter(
+      (o: { id: string }) => !o.id.includes("upgrade:")
+    );
+    const upStart = findCreep(sim, "up0");
+    upStart.store.energy = 50;
+    const before = objects(sim).find(o => o._id === "ctrl0")!.progress;
+
+    runFor(sim, 12);
+    const ctrlAfter = objects(sim).find(o => o._id === "ctrl0")!;
+    const upAfter = findCreep(sim, "up0");
+
+    assert.deepEqual(sim.errors, []);
+    assert.equal(
+      ctrlAfter.progress - before,
+      50,
+      `orphaned upgrader froze with cargo instead of upgrading (delta=${ctrlAfter.progress - before})`
+    );
+    assert.equal(upAfter.store.energy, 0, "orphaned upgrader retained carried energy");
+  });
 });

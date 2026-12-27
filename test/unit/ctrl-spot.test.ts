@@ -1,4 +1,5 @@
 import { assert } from "chai";
+import { runHauling } from "../../src/ops/ops";
 import { computeRoomPlacement, RoomPlacement } from "../../src/ops/placement";
 
 interface Tile {
@@ -165,5 +166,59 @@ describe("placement controllerContainer maximizes upgrader park slots", () => {
     assert.equal(cheb(p.controllerLink!, ctrl), 2);
     assert.equal(cheb(p.controllerLink!, built), 2);
     assert.equal(openAdjCtrlSlots(built, ctrl, [], [p.controllerLink!]), 3);
+  });
+});
+
+describe("dropping at the controller", () => {
+  it("passes over a tile where another player's creep stands", () => {
+    const g = global as any;
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    Object.assign(g, require("@screeps/common/lib/constants"));
+    const saved = { Game: g.Game, RoomPosition: g.RoomPosition };
+    const link = { x: 25, y: 12 };
+    const onTop = { id: "foe", my: false, fatigue: 0, memory: undefined, getActiveBodyparts: () => 1 };
+    const room = {
+      name: "W0N0",
+      lookForAt: (kind: string, x: number, y: number): any[] => {
+        if (x !== 25) return [];
+        if (kind === "creep") return y === 11 ? [onTop] : [];
+        return y === 10 ? [{ structureType: "controller" }] : y === link.y ? [{ structureType: "link" }] : [];
+      }
+    };
+    const pos = {
+      x: 24,
+      y: 11,
+      roomName: "W0N0",
+      getRangeTo: (x: any, y?: number) => cheb({ x: 24, y: 11 }, typeof x === "number" ? { x, y: y! } : x.pos ?? x)
+    };
+    let dropped = 0;
+    const hauler: any = {
+      id: "h0",
+      name: "h0",
+      my: true,
+      room,
+      pos,
+      memory: { d: true },
+      store: { energy: 200, getFreeCapacity: () => 0, getCapacity: () => 200, getUsedCapacity: () => 200 },
+      getActiveBodyparts: () => 4,
+      drop: () => ((dropped += 1), 0),
+      moveTo: () => 0
+    };
+    g.Game = {
+      time: 1,
+      cpu: { getUsed: () => 0 },
+      map: { getRoomTerrain: () => ({ get: () => 0 }) }
+    };
+    g.RoomPosition = function RoomPosition(this: any, x: number, y: number, roomName: string) {
+      Object.assign(this, { x, y, roomName });
+    };
+    try {
+      const at = (id: string, kind: string, x: number, y: number, extra = {}): any => ({ id, kind, room: "W0N0", x, y, edges: {}, ...extra });
+      const full = { getFreeCapacity: () => 0, energy: 800 };
+      runHauling(at("src", "source", 40, 25), at("ctrl", "controller", 25, 10, { link: { pos: link, store: full } }), hauler);
+    } finally {
+      Object.assign(g, saved);
+    }
+    assert.equal(dropped, 1);
   });
 });

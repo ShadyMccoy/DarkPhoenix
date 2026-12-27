@@ -13,7 +13,7 @@ function structure(structureType: string, x: number, y: number, energy: number, 
 }
 
 /** One tick of the teller; returns its intents as "verb target". */
-function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?: number; bank?: number }): string[] {
+function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?: number; bank?: number; wired?: boolean }): string[] {
   const g = global as any;
   const saved = g.Game;
   g.Game = { cpu: { getUsed: () => 0 } };
@@ -38,7 +38,7 @@ function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?
     move: () => (intents.push("move"), 0)
   };
   const hub = { room: "W0N0", link, stores: [bank], refills: (opts.spawn ?? 300) < 300 ? [spawn] : [] };
-  const ctrl = { link: structure("link", 25, 10, opts.ctrlLink ?? 800, 800) };
+  const ctrl = { link: structure("link", 25, 10, opts.ctrlLink ?? 800, 800), linkFed: opts.wired ?? true };
   try {
     runTeller(hub as any, ctrl as any, creep as any);
     return intents;
@@ -65,6 +65,10 @@ describe("ops teller", function () {
     assert.deepEqual(tick({ link: 800 }), ["withdraw link"]);
     assert.deepEqual(tick({ carried: 300 }), ["transfer bank"]);
     assert.deepEqual(tick({}), []);
+  });
+
+  it("empties the core link while the plan has no wire to the controller, however low that link is", () => {
+    assert.deepEqual(tick({ ctrlLink: 0, link: 800, bank: 0, wired: false }), ["withdraw link"]);
   });
 
   it("fires a core link one source volley short of full, so it cannot wedge", () => {

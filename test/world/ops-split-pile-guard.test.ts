@@ -74,7 +74,7 @@ describe("ops split-pile guard at bare sources", function () {
 
   it("does not stall when the mainPile tile is occupied by a hostile creep or obstacle structure", () => {
     for (const blocker of [
-      { type: "creep", name: "hostile0", user: "invader", body: bodyOf(0, 0, 1), ...MAIN_TILE, ttl: 100 },
+      { type: "creep", name: "hostile0", user: "2", body: bodyOf(0, 0, 1), ...MAIN_TILE, ttl: 100 },
       { type: "constructionSite", structureType: "extension", ...MAIN_TILE, progress: 0, progressTotal: 3000 }
     ]) {
       const sim = new FastSim({ botFile: bot.file, logConsole: false, audit: true });

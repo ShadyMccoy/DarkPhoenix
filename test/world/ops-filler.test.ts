@@ -85,6 +85,8 @@ describe("ops extension filler", function () {
     const exts = plan.extensions.slice(0, 10);
     const bank = plan.storage!;
     const sim = world(bot.file, exts, bank);
+    const [tower] = plan.towers;
+    sim.addRoomObjects(ROOM, [{ type: "tower", x: tower.x, y: tower.y, energy: 1000 }]);
     const lanes = new Set<string>();
     for (const sac of plan.sacs) for (const t of sac.path) lanes.add(at(t));
 
@@ -116,7 +118,7 @@ describe("ops extension filler", function () {
           if (spent > 0 && exts.some(e => cheb(e, c) === 1)) delivered += spent;
           heldFiller.set(c.name, c.store.energy);
           if (lanes.has(at(c))) onLane = true;
-          else if (onLane && cheb(c, bank) > 2 && cheb(c, SPAWN) > 1) strays.push(at(c));
+          else if (onLane && cheb(c, bank) > 3 && cheb(c, SPAWN) > 1) strays.push(at(c));
         }
         const spentAll = (heldAll.get(c.name) ?? 0) - c.store.energy;
         const haul = job.startsWith("haul:") || job.startsWith("roadHaul:");

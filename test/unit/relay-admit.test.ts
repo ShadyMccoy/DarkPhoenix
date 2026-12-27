@@ -235,7 +235,10 @@ describe("RELAY-ADMIT: relay-aware source admission, relay selectivity, and ctrl
         occupiedPositions: new Set(),
         obstaclePositions: new Set(),
         roadPositions: new Set(),
-        damagedRoads: []
+        damagedRoads: [],
+        raids: {},
+        towers: [],
+        unseen: []
       };
       return planRoom(graph);
     }
@@ -341,7 +344,10 @@ describe("RELAY-ADMIT: relay-aware source admission, relay selectivity, and ctrl
       occupiedPositions: new Set(),
       obstaclePositions: new Set(),
       roadPositions: new Set(),
-      damagedRoads: []
+      damagedRoads: [],
+      raids: {},
+      towers: [],
+      unseen: []
     };
 
     const plan = planRoom(graph);
@@ -469,7 +475,10 @@ describe("RELAY-ADMIT: relay-aware source admission, relay selectivity, and ctrl
       occupiedPositions: new Set(),
       obstaclePositions: new Set(),
       roadPositions: new Set(),
-      damagedRoads: []
+      damagedRoads: [],
+      raids: {},
+      towers: [],
+      unseen: []
     };
 
     const plan = planRoom(graph);

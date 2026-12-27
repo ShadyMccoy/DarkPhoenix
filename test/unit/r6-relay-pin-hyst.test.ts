@@ -196,6 +196,10 @@ function buildRcl6Colony(opts: {
   const graph: NodeGraph = {
     tick: 33207,
     roomName: "W1N1",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     miningRoomOf,
     rooms: {
       W1N1: {

@@ -154,6 +154,10 @@ function buildGraph(rcl: 7 | 8): NodeGraph {
   return {
     tick: 1000,
     roomName: "W1N1",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     miningRoomOf: { "src:h0": "W1N1", "src:diag": "W1N1" },
     rooms: {
       W1N1: {

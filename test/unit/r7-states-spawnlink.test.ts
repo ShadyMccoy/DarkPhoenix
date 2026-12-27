@@ -151,6 +151,10 @@ function makeR7Survey(opts: {
       controllerNode: ctrl,
       spawnNode: spawn,
       relayNodes: [],
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       hasStorage: true,
       containerPositions: new Set<number>(),
       occupiedPositions: new Set<number>(),
@@ -165,7 +169,8 @@ function makeR7Survey(opts: {
       sourceLinks: {},
       spawnLink: { structureType: "link", x: 23, y: 25, forNodeId: "spawn", score: 1 },
       storage: null,
-      spawns: []
+      spawns: [],
+      towers: []
     },
     ops,
     budget: opts.budget

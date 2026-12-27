@@ -30,6 +30,10 @@ const op = (id: string, priority: number, inputs: any = {}): any => ({
 function room(creeps: any[], nearPile = 0): any {
   return {
     roomName: "W0N0",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     tick: 1,
     rooms: { W0N0: { creeps, energyAvailable: 300, energyCapacityAvailable: 1300, rcl: 4 } },
     relayNodes: [],
@@ -112,14 +116,22 @@ describe("ops haul supply", () => {
   describe("a mine the plan dropped", () => {
     const BUILDER: Body = { work: 5, carry: 1, move: 1 };
     const dropped = op("mine:mined", 490, { sourceNodeId: "mined" });
-    const kept = (creeps: any[]): string[] =>
-      keepCrews(room(creeps), { ops: [op("build:site", 220)] } as any, { ops: [dropped] } as any)
+    const kept = (creeps: any[], siteRoom = "W0N0", colony?: any): string[] =>
+      keepCrews(
+        { ...room(creeps), colony } as any,
+        { ops: [op("build:site", 220, { site: { room: siteRoom } })] } as any,
+        { ops: [dropped] } as any
+      )
         .ops.filter(o => o.retiring)
         .map(o => o.id);
 
     it("lets its miner go to be the first builder", () => {
       const miner = creep(dropped.id, BUILDER);
       assert.deepEqual(kept([miner]), []);
+    });
+
+    it("keeps its miner when the site is the first spawn of the room being settled", () => {
+      assert.deepEqual(kept([creep(dropped.id, BUILDER)], "W1N0", { room: "W1N0" }), [dropped.id]);
     });
 
     it("keeps its miner when someone already builds, or when the miner cannot carry", () => {

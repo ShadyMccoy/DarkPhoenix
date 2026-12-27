@@ -28,6 +28,10 @@ const HEAVY_FILES = new Set([
 ]);
 
 const WEIGHTS = {
+  "ops-chain": 150,
+  "ops-react": 120,
+  "ops-dig": 160,
+  "ops-sell": 40,
   "ops-spawn-throughput": 132,
   "ops-spawn-headroom-rcl6": 123,
   "ops-multi-spawn": 102,

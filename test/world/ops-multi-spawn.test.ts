@@ -107,6 +107,7 @@ function estateObjects(lay: RoomPlacement, rcl: number, sources: { x: number; y:
     { type: "link", x: lay.controllerLink!.x, y: lay.controllerLink!.y, energy: 0 },
     { type: "link", x: lay.spawnLink!.x, y: lay.spawnLink!.y, energy: 0 },
     ...sourceLinks.map(l => ({ type: "link", x: l.x, y: l.y, energy: 0 })),
+    ...lay.towers.slice(0, CONTROLLER_STRUCTURES.tower[rcl]).map(t => ({ type: "tower", x: t.x, y: t.y, energy: 1000 })),
     ...lay.extensions.slice(0, exts).map(t => ({
       type: "extension",
       x: t.x,

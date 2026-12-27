@@ -32,9 +32,12 @@ import {
   BodyShape,
   builderBodyFor,
   carryingMinerBody,
+  diggerBody,
   fillerBody,
   fillerCount,
+  guardCrew,
   haulerBodyFor,
+  labTenderBody,
   haulerFleetFor,
   minerBody,
   mineralHaulerBody,
@@ -46,14 +49,18 @@ import {
   workmanBody
 } from "../sizing";
 import {
+  labWorld,
   opsBodyCost,
+  opsPartCount,
   planUpgraders,
   scoreBuild,
+  scoreDig,
   scoreHaul,
   scoreHaulMineral,
   scoreLink,
   scoreMine,
   scoreMineMineral,
+  scoreReact,
   scoreRepair,
   scoreReserve,
   scoreRoadHaul,
@@ -61,23 +68,42 @@ import {
   scoreUpgrade,
   scoreWork
 } from "./ops";
+import type { Raid } from "./ambient";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
-import { makeCrewedOp, makeOp } from "./kinds";
+import { BODILESS, makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
-import { Survey, bestSite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
+import {
+  Survey,
+  bestSite,
+  colonySite,
+  holdsTile,
+  minesInPair,
+  offeredSites,
+  propose,
+  siteId,
+  tilesLeft
+} from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
-import { bankFlow } from "./stock";
+import { bankFlow, bankSpare } from "./stock";
+import { LabChoice, chooseGoal } from "./chemistry";
+import { totalStock } from "./labs";
+import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
 export const SPAWN_HEADROOM = 0.98;
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
+/** Sources of a new room that feed the building of its spawn, one team of builders each. */
+const SETTLE_SOURCES = 4;
 /** Builders on one site at once. */
 const MAX_BUILDERS = 3;
 const BUILD_SITE_WINDOW = 50;
+/** Guards that may be spent on one raid: home is worth a long fight, a remote is waited out. */
+const GUARDS_FOR_HOME = 8;
+const GUARDS_FOR_REMOTE = 2;
 /** Ticks to pave a long route in, never slower than one tile alone. Raced at 50-1500:
  * from 300 up a road holds back the sites behind it. */
 const ROAD_WINDOW = 150;
@@ -102,6 +128,10 @@ const UPGRADE_RANGE = 3;
 const CLAIM_LIFE = 600;
 const RESERVE_CAP = 5000;
 const RESERVE_CUSHION = 1500;
+/** Energy kept in the terminal to ship ore with. */
+const SHIPPING_FUEL = 1000;
+/** Ticks a new lab tender has to find a free tile beside the old one. */
+const RELIEF_OVERLAP = 20;
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -516,10 +546,21 @@ function haulSupplied(graph: NodeGraph, at: string, jobOf: (c: Creep) => string 
   );
 }
 
-const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve"];
+const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve", "dig", "react"];
+
+const carriesOre = (c: Creep): boolean => /^(dig|react):/.test(c.memory.job ?? "") && c.store.getUsedCapacity() > 0;
 
 /** Every place the op works at is still in the graph, and a haul still has something to carry. */
 function stands(graph: NodeGraph, op: Op): boolean {
+  if (op.kind === "dig") {
+    const mineral = graph.nodes[op.inputs.mineralNodeId]?.mineral;
+    return Boolean(mineral && (mineral.mineralAmount > 0 || graph.rooms[graph.roomName].creeps.some(carriesOre)));
+  }
+  if (op.kind === "react") {
+    const labs = graph.nodes[op.inputs.labNodeId]?.labs;
+    const { creeps } = graph.rooms[graph.roomName];
+    return Boolean(labs && (labs.some(l => l.mineralType) || creeps.some(carriesOre)));
+  }
   const places =
     op.kind === "mine"
       ? [op.inputs.sourceNodeId]
@@ -549,14 +590,27 @@ export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPla
       stands(graph, op) &&
       !(isHaulLike(op) && rerouted(op))
   );
-  const unbuilt = plan.ops.some(op => op.kind === "build" && !crewed.has(op.id));
+  const unbuilt = plan.ops.some(
+    op => op.kind === "build" && op.inputs.site.room !== graph.colony?.room && !crewed.has(op.id)
+  );
   const builds = (op: Op): boolean =>
     op.kind === "mine" && creeps.some(c => c.memory.job === op.id && c.getActiveBodyparts(CARRY) > 0);
   const builder = unbuilt ? kept.findIndex(builds) : -1;
   if (builder >= 0) kept.splice(builder, 1);
   const mined = new Set(kept.map(op => (op.kind === "mine" ? op.inputs.sourceNodeId : "")));
   const wires = prior.ops.filter(op => op.kind === "link" && !ids.has(op.id) && mined.has(op.inputs.supply.at));
-  return { ...plan, ops: [...plan.ops, ...[...kept, ...wires].map(op => ({ ...op, retiring: true }))] };
+  return {
+    ...plan,
+    ops: [
+      ...plan.ops,
+      ...[...kept, ...wires].map(
+        (op): Op =>
+          op.kind === "react"
+            ? { ...op, inputs: { ...op.inputs, goal: null }, retiring: true }
+            : { ...op, retiring: true }
+      )
+    ]
+  };
 }
 
 /** Which creep changes job: the plan's staffing, never the loop's choice. */
@@ -623,7 +677,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
         continue;
       }
     }
-    if (c.spawning) continue;
+    if (c.spawning || carriesOre(c)) continue;
     const hasWork = c.getActiveBodyparts(WORK) > 0;
     const hasCarry = c.getActiveBodyparts(CARRY) > 0;
     const hasClaim = c.getActiveBodyparts(CLAIM) > 0;
@@ -644,8 +698,10 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
     const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
     const fits = (op: Op): boolean => {
-      if (op.kind === "link" || op.kind === "spawn") return false;
-      if (op.kind === "reserve") return hasClaim;
+      if (BODILESS.includes(op.kind) || op.kind === "dig" || op.kind === "react") return false;
+      if (op.kind === "guard") return c.getActiveBodyparts(RANGED_ATTACK) > 0;
+      if (op.kind === "scout") return c.body.every(p => p.type === MOVE);
+      if (op.kind === "reserve" || op.kind === "claim") return hasClaim;
       if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
         return hasWork && hasCarry;
       if (op.kind === "haulMineral") return hasCarry && !hasWork;
@@ -681,7 +737,9 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
   }
 
   // Borrow surviving builder-shaped creeps back from upgrading when a site opens.
-  const build = plan.ops.find(op => op.kind === "build" && haveOf(op.id) < op.target);
+  const build = plan.ops.find(
+    op => op.kind === "build" && op.inputs.site.room !== graph.colony?.room && haveOf(op.id) < op.target
+  );
   if (build) {
     let have = haveOf(build.id);
     for (const c of creeps) {
@@ -1434,7 +1492,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       .filter((o): o is OpOf<"link"> => o.kind === "link" && o.inputs.toNodeId === ctrlNode.id)
       .map(o => o.inputs.supply.at)
   );
-  const priorSite = prior?.ops.find((o): o is OpOf<"build"> => o.kind === "build")?.inputs.site;
+  const priorSite = prior?.ops.find(
+    (o): o is OpOf<"build"> =>
+      o.kind === "build" && (o.inputs.site.room === roomName || o.inputs.site.structureType !== STRUCTURE_SPAWN)
+  )?.inputs.site;
   const priorSiteBuilt = Boolean(
     priorSite &&
       (priorSite.room === roomName
@@ -1474,9 +1535,86 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   }, 0);
   const steadyPriorSpawnBillEt = Math.max(0, activePriorSpawnBillEt + priorReserveDeltaEt);
 
+  // --- The room being settled: a claimer, then builders fed by the source beside its spawn. ---
+  const { colony } = graph;
+  const founding = colony?.owned ? colonySite(graph) : null;
+  if (colony && !colony.owned) {
+    ops.push(
+      ...makeCrewedOp(
+        "claim",
+        graph.roomName,
+        {
+          spawnNodeId: spawnNode.id,
+          controllerNodeId: colony.controllerNodeId,
+          body: { work: 0, carry: 0, move: 1, claim: 1 },
+          count: 1,
+          walk: walkTo(graph, colony.controllerNodeId)
+        },
+        { priority: 385, replaceLead: 0 }
+      )
+    );
+    chains.push(`claim(${colony.room})`);
+  }
+  const reachOfSite = (s: WorldNode): number =>
+    founding ? Math.max(1, Math.max(Math.abs(founding.x - s.x), Math.abs(founding.y - s.y))) : Infinity;
+  const feeders = founding
+    ? graph.sourceNodes
+        .filter(s => s.room === founding.room)
+        .sort((a, b) => reachOfSite(a) - reachOfSite(b))
+        .slice(0, SETTLE_SOURCES)
+    : [];
+  for (const src of feeders) {
+    const walk = walkTo(graph, src.id);
+    const mBody = minerBody(budget);
+    const mScore = mBody && scoreMine(mBody, scoreSpawn(mBody, walk).arrivalTtl ?? 0, SOURCE_RATE);
+    const dist = reachOfSite(src);
+    const bBody = builderBodyFor(budget, dist, SOURCE_RATE, walk);
+    if (!founding || !mBody || !mScore?.ok || !bBody) continue;
+    const lead = (body: BodyShape): number => (scoreSpawn(body, walk).deliveryTicks ?? 0) + 10;
+    const [miners, mine] = makeCrewedOp(
+      "mine",
+      graph.roomName,
+      {
+        spawnNodeId: spawnNode.id,
+        sourceNodeId: src.id,
+        body: mBody,
+        count: Math.min(src.spots, Math.ceil(SOURCE_RATE / mScore.outputEt)),
+        walk,
+        sourceRate: SOURCE_RATE
+      },
+      { priority: 385, replaceLead: lead(mBody) }
+    );
+    const each = scoreBuild(bBody, dist, scoreSpawn(bBody, walk).arrivalTtl ?? 0, SOURCE_RATE).outputEt;
+    const [hands, build] = makeCrewedOp(
+      "build",
+      graph.roomName,
+      {
+        spawnNodeId: spawnNode.id,
+        supply: flowOf(mine.score, "energy"),
+        site: founding,
+        body: bBody,
+        count: Math.min(MAX_BUILDERS, Math.ceil(SOURCE_RATE / Math.max(each, 0.1))),
+        walk,
+        dist
+      },
+      { priority: 225, replaceLead: lead(bBody) }
+    );
+    ops.push(miners, mine, hands, build);
+    spawnUsed += miners.score.spawnPartsEt + hands.score.spawnPartsEt;
+    totalBodyEnergyEt += miners.score.energyEt + hands.score.energyEt;
+    totalMinedEt += rateOf(mine.score, "energy");
+    chains.push(
+      `settle(${founding.room}): ${build.target}xB(${bBody.work}W${bBody.carry}C) ~${rateOf(
+        build.score,
+        "progress"
+      ).toFixed(1)} p/t`
+    );
+  }
+
   // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
     const src = orderedSources[sIdx];
+    if (feeders.includes(src)) continue;
     const dist = Math.max(1, edgeDist(graph, src.id, spawnNode.id));
     const walkSteps = walkTo(graph, src.id);
     const srcCtrl = src.controllerNodeId ? graph.nodes[src.controllerNodeId] : undefined;
@@ -2518,6 +2656,150 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   };
 
+  const { terminalNode, market } = graph;
+  const oreStock = (ore: ResourceConstant): number =>
+    (storage?.store[ore] ?? 0) + (terminalNode?.terminal?.store[ore] ?? 0);
+
+  const { labNode } = graph;
+  const labCount = labNode?.labs?.length ?? 0;
+  const tender = labNode && labTenderBody(budget, labCount);
+  const tenderHire = labNode && tender && scoreSpawn(tender, walkTo(graph, labNode.id));
+  const labChoice = ((): LabChoice | null => {
+    if (!labNode || !tender || !tenderHire) return null;
+    const crew = graph.rooms[roomName].creeps.filter(c => c.memory.job === `react:${labNode.id}`);
+    const world = labWorld(labNode, crew);
+    if (!world) return null;
+    const held = totalStock(world);
+    const owned = { ...held };
+    for (const good of Object.keys(storage?.store ?? {}) as ResourceConstant[]) {
+      owned[good] = (owned[good] || 0) + (storage?.store[good] ?? 0);
+    }
+    const before = prior?.ops.find((op): op is OpOf<"react"> => op.kind === "react" && !op.retiring);
+    const { energyEt } = scoreReact(tender, tenderHire.arrivalTtl ?? 0, 1).consumes;
+    return chooseGoal(
+      labCount,
+      held,
+      owned,
+      energyEt,
+      crew.length > 0 ? 0 : opsBodyCost(tender),
+      market,
+      before?.inputs.goal?.target
+    );
+  })();
+
+  /** Some bid beats keeping it, once the terminal has the energy to ship. */
+  const wouldSell = (good: ResourceConstant): boolean => {
+    if (!market || good === RESOURCE_ENERGY || usualWorth(good, market) === 0) return false;
+    const stock = oreStock(good);
+    return bestSale(good, market, stock, stock, SHIPPING_FUEL, labChoice?.inUse[good]) !== null;
+  };
+
+  const planSale = (): void => {
+    const desk = terminalNode?.terminal;
+    if (!terminalNode || !desk || !market) return;
+    for (const ore of Object.keys(desk.store) as ResourceConstant[]) {
+      if (ore === RESOURCE_ENERGY || usualWorth(ore, market) === 0) continue;
+      const inUse = labChoice?.inUse[ore];
+      const sale = bestSale(ore, market, oreStock(ore), desk.store[ore], desk.store[RESOURCE_ENERGY], inUse);
+      if (!sale) continue;
+      const { bid, amount, leave, net } = sale;
+      ops.push(
+        makeOp(
+          "sell",
+          roomName,
+          {
+            terminalNodeId: terminalNode.id,
+            resource: ore,
+            orderId: bid.id,
+            price: bid.price,
+            amount,
+            leave,
+            shipEach: shipShare(bid.range)
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      );
+      chains.push(`sell: ${amount} ${ore} @ ${bid.price} => ${net.toFixed(2)} e each`);
+      return;
+    }
+  };
+  planSale();
+
+  /** What this costs is energy left over, and spawn time that burning the rest does not need. */
+  const leavesBurners = (energyEt: number, spawnPartsEt: number): boolean => {
+    if (!uBody) return false;
+    const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlSteps).arrivalTtl ?? 0, 100);
+    const burnt = Math.min(rclUpgradeCap, spawnResidualEt + directCtrlEt);
+    const burnParts = burn.cpEt > 0 ? (burnt * burn.consumes.spawnPartsEt) / burn.cpEt : 0;
+    return energyEt <= spawnResidualEt && spawnUsed + burnParts + spawnPartsEt <= spawnCapPartsEt;
+  };
+
+  /** Reacting turns minerals into compounds worth more, for the price of a tender. */
+  const planReact = (): void => {
+    if (!labNode || !labChoice || !tender || !tenderHire || !hasStaffedSource) return;
+    const { goal, gainEt, reactEt } = labChoice;
+    const walk = walkTo(graph, labNode.id);
+    const { energyEt, spawnPartsEt } = scoreReact(tender, tenderHire.arrivalTtl ?? 0, reactEt).consumes;
+    if (!leavesBurners(energyEt, spawnPartsEt)) return;
+    ops.push(
+      ...makeCrewedOp(
+        "react",
+        roomName,
+        { spawnNodeId: spawnNode.id, labNodeId: labNode.id, body: tender, count: 1, walk, goal, rate: reactEt },
+        { priority: 80, replaceLead: (tenderHire.deliveryTicks ?? 0) + RELIEF_OVERLAP }
+      )
+    );
+    spawnUsed += spawnPartsEt;
+    spawnResidualEt -= energyEt;
+    chains.push(`react: ${labCount} labs ${goal.batch} ${goal.target} => ${gainEt.toFixed(2)} e/t`);
+  };
+  planReact();
+
+  /** Digging buys minerals with energy. */
+  const planDig = (): void => {
+    const node = graph.mineralNode;
+    const ore = node?.mineral;
+    if (!node?.extractor || !ore || !storage || !hasStaffedSource || minesInPair(graph)) return;
+    const stock = oreStock(ore.mineralType);
+    const left = Math.min(ore.mineralAmount, ORE_CAP - stock);
+    const to = terminalNode && node.edges[terminalNode.id] ? terminalNode : spawnNode;
+    const dist = Math.max(1, edgeDist(graph, node.id, to.id));
+    const walk = walkTo(graph, node.id);
+    const worth = keepWorth(usualWorth(ore.mineralType, market), stock);
+    const goods = [ore.mineralType, ...(Object.keys(terminalNode?.terminal?.store ?? {}) as ResourceConstant[])];
+    const fuel = to === terminalNode && goods.some(wouldSell) ? SHIPPING_FUEL : 0;
+    const body = diggerBody(budget, dist, worth, left, walk);
+    if (!body) return;
+    const hire = scoreSpawn(body, walk);
+    const score = scoreDig(body, dist, hire.arrivalTtl ?? 0, left);
+    const { energyEt, spawnPartsEt } = score.consumes;
+    if (!score.ok || !leavesBurners(energyEt, spawnPartsEt)) return;
+    ops.push(
+      ...makeCrewedOp(
+        "dig",
+        roomName,
+        {
+          spawnNodeId: spawnNode.id,
+          mineralNodeId: node.id,
+          toNodeId: to.id,
+          body,
+          count: 1,
+          walk,
+          dist,
+          left,
+          fuel
+        },
+        { priority: 90, replaceLead: 0 }
+      )
+    );
+    spawnUsed += spawnPartsEt;
+    spawnResidualEt -= energyEt;
+    chains.push(
+      `dig: ${body.work}W${body.carry}C @ d=${dist.toFixed(0)} => ${score.outputEt.toFixed(2)} ${ore.mineralType}/t`
+    );
+  };
+  planDig();
+
   if (buildFirst) {
     planBuild();
     planUpgrade();
@@ -2555,7 +2837,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   const planMineral = (): void => {
     const min = graph.mineralNode;
-    if (!min || !graph.hasStorage || rcl < 6) return;
+    if (!min || !graph.hasStorage || rcl < 6 || !minesInPair(graph)) return;
     const storageEnergy = storage?.store?.[RESOURCE_ENERGY] ?? 0;
     const destFree = Math.max(storageFree, spawnNode.terminal?.store?.getFreeCapacity?.() ?? 0);
     const hasCargo = creeps.some(
@@ -2564,13 +2846,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const buffered = min.bufferedMineral ?? 0;
     const underCap = (min.mineralStock ?? 0) < RAW_MINERAL_CAP;
     const canMine =
-      Boolean(min.extractor) &&
-      (min.mineralAmount ?? 0) > 0 &&
-      underCap &&
-      storageEnergy >= 6000 &&
-      destFree >= 2000 &&
-      (rcl >= 8 ||
-        (spawnCount >= 2 && (graph.built.extension ?? 0) >= (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0)));
+      Boolean(min.extractor) && (min.mineralAmount ?? 0) > 0 && underCap && storageEnergy >= 6000 && destFree >= 2000;
 
     const dist = Math.max(1, edgeDist(graph, min.id, spawnNode.id));
     if (!Number.isFinite(dist)) return;
@@ -2656,6 +2932,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   planMineral();
 
   ops.push(...carriedWorkers(graph, ops));
+  chains.push(...planDefence(graph, spawnNode, ops), ...planScout(graph, spawnNode, ops));
 
   for (const rn of graph.relayNodes) {
     if (!rn.link || (rn.link.store?.[RESOURCE_ENERGY] ?? 0) <= 0) continue;
@@ -2694,6 +2971,89 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     expectedSpawnLoad: spawnUsed,
     expectedCpuPerTick
   };
+}
+
+const crewOn = (graph: NodeGraph, job: string): boolean =>
+  graph.rooms[graph.roomName].creeps.some(c => c.memory.job === job);
+
+/** One scout while a room in reach needs a look. A living one keeps its job until it dies. */
+function planScout(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
+  const wanted = graph.unseen.length > 0;
+  if (!wanted && !crewOn(graph, `scout:${graph.roomName}`)) return [];
+  ops.push(
+    ...makeCrewedOp(
+      "scout",
+      graph.roomName,
+      {
+        spawnNodeId: spawnNode.id,
+        homeNodeId: spawnNode.id,
+        body: { work: 0, carry: 0, move: 1 },
+        count: wanted ? 1 : 0,
+        walk: 0
+      },
+      { priority: 390, replaceLead: 0 }
+    )
+  );
+  return wanted ? [`scout(${graph.unseen.length} rooms)`] : [];
+}
+
+/** Towers shoot at home. Elsewhere, and at home before the first tower, invaders are met by guards. */
+function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
+  const { roomName, raids, towers } = graph;
+  const notes: string[] = [];
+  if (towers.length > 0) {
+    ops.push(
+      makeOp(
+        "tower",
+        roomName,
+        { room: roomName, count: towers.length, raided: Boolean(raids[roomName]) },
+        { priority: 600, replaceLead: 0 }
+      )
+    );
+  }
+  const guarded = graph.rooms[roomName].creeps
+    .map(c => c.memory.job ?? "")
+    .filter(job => job.startsWith("guard:"))
+    .map(job => job.slice(6));
+  for (const room of new Set([...Object.keys(raids), ...guarded])) {
+    const raid: Raid | undefined = raids[room];
+    const walks = graph.sourceNodes.filter(s => s.room === room).map(s => walkTo(graph, s.id));
+    const walk = room === roomName || walks.length === 0 ? 0 : Math.min(...walks);
+    const crew =
+      raid?.npc && (room !== roomName || towers.length === 0)
+        ? guardCrew(
+            graph.rooms[roomName].energyCapacityAvailable,
+            raid,
+            room === roomName ? GUARDS_FOR_HOME : GUARDS_FOR_REMOTE
+          )
+        : null;
+    const inTime = crew && raid.until - graph.tick > (scoreSpawn(crew.body, walk).deliveryTicks ?? 0) + 50;
+    if (!inTime && !crewOn(graph, `guard:${room}`)) continue;
+    const body = crew?.body ?? { work: 0, carry: 0, move: 1, ranged: 1 };
+    ops.push(
+      ...makeCrewedOp(
+        "guard",
+        roomName,
+        { spawnNodeId: spawnNode.id, room, body, count: inTime ? crew.count : 0, walk },
+        { priority: 600, replaceLead: 0 }
+      )
+    );
+    if (inTime) notes.push(`guard(${room}): ${crew.count}x${crew.body.ranged}R`);
+  }
+  return notes;
+}
+
+/** The raided room, other than home, this op sends its creeps into. */
+export function raidedRoom(graph: NodeGraph, op: Op): string | undefined {
+  if (op.kind === "guard" || op.kind === "scout" || op.kind === "spawn") return undefined;
+  const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
+    supply?: { at: string };
+    site?: { room: string };
+  };
+  const rooms = [at.sourceNodeId, at.controllerNodeId, at.toNodeId, at.supply?.at].map(
+    id => graph.nodes[id ?? ""]?.room
+  );
+  return [...rooms, at.site?.room].find(r => r !== undefined && r !== graph.roomName && graph.raids[r]);
 }
 
 /** Pick the single next spawn order using one headcount and chain-first priority:
@@ -2804,6 +3164,25 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     return (claim - 1) * Math.max(0, CLAIM_LIFE - walk);
   };
   const isCushionedReserve = (op: Op): boolean => op.kind === "reserve" && reserveRemTicks(op) > RESERVE_CUSHION;
+  const crewOf = (id: string): number =>
+    countOpStaff(graph.rooms[graph.roomName].creeps, id, 0) + (hired?.get(id) ?? 0);
+  const minersOf = (op: Op): Op | undefined =>
+    op.kind === "build"
+      ? plan.ops.find(m => m.kind === "mine" && m.inputs.sourceNodeId === op.inputs.supply?.at)
+      : undefined;
+  // Builders fed by a miner wait for one.
+  const unfedBuild = (op: Op): boolean => {
+    const miners = minersOf(op);
+    return miners !== undefined && crewOf(miners.id) === 0;
+  };
+  const settlers = new Set(
+    graph.colony
+      ? plan.ops
+          .filter(op => op.kind === "build" && op.inputs.site.room === graph.colony?.room)
+          .map(op => minersOf(op)?.id)
+      : []
+  );
+  const settles = (op: Op): boolean => op.kind === "claim" || settlers.has(op.id);
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
@@ -2826,13 +3205,25 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const staffed = plan.ops.filter(
     op =>
       !op.retiring &&
-      op.kind !== "link" &&
-      op.kind !== "spawn" &&
+      !BODILESS.includes(op.kind) &&
+      !raidedRoom(graph, op) &&
       !idleReservation(op) &&
+      !unfedBuild(op) &&
       !sinkWaitsForBuild(op) &&
       !repairUnneeded(op)
   );
-  const incomplete = staffed.map(op => ({ op, have: staffOf(op, op.replaceLead) })).filter(x => x.have < x.op.target);
+  const understaffed = staffed.map(op => ({ op, have: staffOf(op, op.replaceLead) })).filter(x => x.have < x.op.target);
+  const incomplete = understaffed.filter(x => x.op.kind !== "react");
+
+  const waiting = understaffed[0];
+  if (incomplete.length === 0 && waiting) {
+    const cost = opsBodyCost(waiting.op.body);
+    // A tender goes into a gap: nobody else comes due before its spawn is free and all it left empty is refilled.
+    const refill = (cost - bankSpare(graph)) / Math.max(1, plan.expectedMinedEt);
+    const gap = Math.max(opsPartCount(waiting.op.body) * SPAWN_TICKS_PER_PART, refill);
+    const calm = staffed.every(op => op === waiting.op || staffOf(op, op.replaceLead + gap) >= op.target);
+    return spawnPick(calm ? waiting.op : null, calm && cost <= energyAvailable, "gap", understaffed, 0);
+  }
 
   // Heartbeat always wins unconditionally.
   const hb = incomplete.find(x => x.op.heartbeat);
@@ -2874,10 +3265,15 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     if (cost <= energyAvailable) return spawnPick(filler.op, true, "filler", [filler], 0);
     if (cost <= energyCapacityAvailable) return spawnPick(filler.op, false, "filler", [filler], 0);
   }
+  const guard = incomplete.find(x => x.op.kind === "guard");
+  if (guard && (graph.raids[graph.roomName] || !primaryIncomplete.some(x => x.have === 0))) {
+    const ready = opsBodyCost(guard.op.body) <= graph.rooms[graph.roomName].energyAvailable;
+    return spawnPick(guard.op, ready, "guard", [guard], 0);
+  }
   const kindRank = (op: Op): number => {
     if (op.heartbeat) return 0;
     if (op.kind === "mine") return 1;
-    if (op.kind === "reserve") return 2;
+    if (op.kind === "reserve" || op.kind === "claim" || op.kind === "scout") return 2;
     if (op.kind === "build" || op.kind === "repair") return 4;
     if (isCtrlHaul(op)) return 5;
     if (isHaulLike(op)) return 3;
@@ -3015,8 +3411,10 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const mustHave = incomplete.filter(
       x =>
         x.have === 0 &&
-        (surplus || (x.op.kind === "reserve" && !isCushionedReserve(x.op))) &&
-        (x.op.kind === "build" ||
+        (surplus || (x.op.kind === "reserve" && !isCushionedReserve(x.op)) || x.op.kind === "scout" || settles(x.op)) &&
+        (settles(x.op) ||
+          x.op.kind === "scout" ||
+          x.op.kind === "build" ||
           x.op.kind === "repair" ||
           isCtrlHaul(x.op) ||
           x.op.kind === "upgrade" ||
@@ -3030,7 +3428,10 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       pickList = [filler];
     } else {
       const buildingSpawn = incomplete.some(
-        x => x.op.kind === "build" && x.op.inputs.site?.structureType === STRUCTURE_SPAWN
+        x =>
+          x.op.kind === "build" &&
+          x.op.inputs.site?.structureType === STRUCTURE_SPAWN &&
+          x.op.inputs.site.room === graph.roomName
       );
       const needDeadMine =
         energyCapacityAvailable >= 550 &&
@@ -3069,6 +3470,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
               if (ci < 999) return ci;
               if (op.kind === "fill") return 1;
               if (op.kind === "reserve") return isCushionedReserve(op) ? 1300 : 50;
+              if (op.kind === "claim" || op.kind === "scout") return 50;
               if (isCtrlHaul(op)) return 1000;
               if (op.kind === "upgrade") return 1100;
               return 1200;
@@ -3142,7 +3544,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const held = Math.max(0, Math.min(reserve, energyCapacityAvailable - cost));
     if (cost <= energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
       return spawnPick(op, true, rule, pickList, reserve);
-    if ((producing(op) || op.heartbeat) && cost <= energyCapacityAvailable)
+    if ((producing(op) || op.heartbeat || op.kind === "dig") && cost <= energyCapacityAvailable)
       return spawnPick(op, false, rule, pickList, reserve);
     if (!isCushionedReserve(op) && cost <= energyCapacityAvailable) waitingForEnergy = true;
   }
@@ -3195,6 +3597,19 @@ export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
   );
   const loading = creeps.filter(c => !c.spawning && !c.memory.d && feeding.has(c.memory.job ?? "")).length;
   return loading > 0 ? Math.ceil((opsBodyCost(pick.op.body) - energyAvailable) / loading) : 0;
+}
+
+/** With a mineral crew planned, the bank feeds no upgraders while the next hire waits for its price, or while the
+ * terminal is short of shipping energy and the bank could not spare the digger a load of it. */
+export function savesEnergy(graph: NodeGraph, plan: OpPlan): boolean {
+  if (!plan.ops.some(op => op.kind === "dig" || op.kind === "react")) return false;
+  const pick = pickSpawn(graph, plan);
+  if (pick?.op && !pick.ready) return true;
+  const desk = graph.terminalNode?.terminal;
+  const dig = plan.ops.find((op): op is OpOf<"dig"> => op.kind === "dig" && !op.retiring);
+  if (!desk || !dig || countOpStaff(graph.rooms[graph.roomName].creeps, dig.id, 0) === 0) return false;
+  const load = Math.min(dig.inputs.fuel - desk.store[RESOURCE_ENERGY], dig.body.carry * CARRY_CAP);
+  return load > 0 && bankSpare(graph) < load;
 }
 
 export function describeOpPlan(plan: OpPlan): string {

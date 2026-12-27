@@ -35,6 +35,7 @@ interface FastSimInstance {
     opsPlans?: Record<string, OpPlan | undefined>;
   };
   errors: string[];
+  addRoomObjects(room: string, objects: Record<string, unknown>[]): SimObj[];
   tick(): void;
   run(ticks: number): void;
   resetAudit(): void;
@@ -50,6 +51,10 @@ interface FastSimCtor {
 const { FastSim } = require("../sim/fastSim") as { FastSim: FastSimCtor };
 
 const HOME = "W1N1";
+const TOWERS = [
+  { x: 4, y: 24 },
+  { x: 4, y: 26 }
+];
 
 interface WindowStats {
   spentEt: number;
@@ -80,6 +85,10 @@ export function measureFixture(botFile: string, fixture: string, settle: number,
       o.hits = o.hitsMax;
     }
   }
+  sim.addRoomObjects(
+    HOME,
+    TOWERS.map(t => ({ type: "tower", ...t, energy: 1000 }))
+  );
   jitterAges(sim, start);
   sim.run(settle);
   const rooms = Array.from(

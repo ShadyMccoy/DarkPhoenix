@@ -58,6 +58,7 @@ function ask(banked: number, sink: "build" | "upgrade"): string | undefined {
     roomName: "W0N0",
     rooms: { W0N0: { creeps, energyAvailable: 300, energyCapacityAvailable: 300 } },
     relayNodes: [],
+    raids: {},
     nodes: { a: { kind: "source", room: "W0N0" }, b: { kind: "source", room: "W0N0" } },
     spawnNode: { id: "spawn", bufferedEnergy: banked },
     controllerNode: { id: "ctrl" }
@@ -136,6 +137,7 @@ function askWhileBuilding(s: Situation = {}): string | undefined {
     roomName: "W0N0",
     rooms: { W0N0: { creeps, energyAvailable: energy, energyCapacityAvailable: 300 } },
     relayNodes: [],
+    raids: {},
     nodes: {
       a: { kind: "source", room: "W0N0" },
       b: { kind: "source", room: "W0N0" },
@@ -192,6 +194,7 @@ function askGrownDesign(living: Body[]): string | undefined {
     roomName: "W0N0",
     rooms: { W0N0: { creeps, energyAvailable: 400, energyCapacityAvailable: 400 } },
     relayNodes: [],
+    raids: {},
     nodes: { a: { kind: "source", room: "W0N0" }, b: { kind: "source", room: "W0N0" } },
     spawnNode: { id: "spawn", bufferedEnergy: 400 },
     controllerNode: { id: "ctrl" }

@@ -226,6 +226,7 @@ describe("ops hauler end-of-life trip guard", function () {
       { type: "source", x: 42, y: 25 },
       { type: "spawn", name: "Spawn1", x: 8, y: 25, energy: 300 },
       ...extensions(10, { level: 3, energy: 50 }),
+      { type: "tower", x: 11, y: 28, energy: 1000 },
       { type: "container", x: 9, y: 24, energy: 500 }
     ]);
 

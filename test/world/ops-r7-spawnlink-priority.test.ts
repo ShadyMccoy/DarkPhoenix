@@ -85,14 +85,14 @@ describe("ops R7-STATES v2 spawnLink vs competing relay priority", function () {
     );
   });
 
-  it("keeps westRelay(2,21) ahead of spawnLink(27,25) on 3x3v2-rcl7-ss.json when br=[]", () => {
+  it("keeps westRelay(2,21) ahead of spawnLink(23,25) on 3x3v2-rcl7-ss.json when br=[]", () => {
     const offers = probeFixture("3x3v2-rcl7-ss.json");
     assert.isAbove(offers.length, 1, "expected spawnLink and relay offers");
     const hub = offers.find(o => o.why === "core end of the wire")!;
     const relay = offers.find(o => o.why === "relay shortens remote hauls")!;
     assert.isDefined(hub);
     assert.isDefined(relay);
-    assert.equal(hub.x, 27);
+    assert.equal(hub.x, 23);
     assert.equal(hub.y, 25);
     assert.equal(relay.x, 2);
     assert.equal(relay.y, 21);

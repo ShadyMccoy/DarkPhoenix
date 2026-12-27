@@ -20,6 +20,10 @@ export interface PlacedSpot {
 
 /** Spare spots beyond the RCL8 cap, for tiles something else already stands on. */
 const EXTENSION_SPOTS = 64;
+/** The six of RCL8, and spares. */
+const TOWER_SPOTS = 12;
+const TOWER_REACH = 9;
+const AROUND = [0, 1, 2, 3, 5, 6, 7, 8].map(i => [(i % 3) - 1, Math.floor(i / 3) - 1]);
 
 export interface RoomPlacement {
   /** Extension spots in build order: sac by sac, mouth first. */
@@ -34,6 +38,8 @@ export interface RoomPlacement {
   /** The teller's fixed tile: spawn, storage, core link and terminal sit diagonal to it. */
   tellerPost: { x: number; y: number } | null;
   terminal: PlacedSpot | null;
+  /** Tower tiles near the spawn, best first, with spares. */
+  towers: PlacedSpot[];
   spawns: PlacedSpot[];
   /** Measured CPU cost of the one-time brute-force scoring pass. */
   computeCpu: number;
@@ -128,6 +134,32 @@ function bfsFrom(terrainGrid: Uint8Array, sx: number, sy: number): Float32Array 
     }
   }
   return dist;
+}
+
+const spawnSpots = new Map<string, Tile | null>();
+
+/** Where a room without a spawn should get its first: the least total walk to its sources and
+ * controller, with open ground around it for the core and the extensions. */
+export function planSpawnSpot(room: string, points: Tile[]): Tile | null {
+  const cached = spawnSpots.get(room);
+  if (cached !== undefined) return cached;
+  const terrain = Game.map.getRoomTerrain(room);
+  const terrainGrid = readTerrainGrid(terrain);
+  const walks = points.map(p => bfsFrom(terrainGrid, p.x, p.y));
+  let best: (Tile & { score: number }) | null = null;
+  for (let x = 6; x < 44; x++) {
+    for (let y = 6; y < 44; y++) {
+      if (!isBuildable(terrain, x, y, new Set())) continue;
+      if (points.some(p => cheb(x, y, p.x, p.y) < 5)) continue;
+      let walls = 0;
+      for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) if (!isWalkable(terrain, x + i, y + j)) walls++;
+      const score = walks.reduce((sum, w) => sum + w[x * 50 + y], 0) + 2 * walls;
+      if (Number.isFinite(score) && (!best || score < best.score)) best = { x, y, score };
+    }
+  }
+  const spot = best && { x: best.x, y: best.y };
+  spawnSpots.set(room, spot);
+  return spot;
 }
 
 /** Score every tile in the room for containers and links, then lay the sacs (cached forever). */
@@ -360,13 +392,14 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   const blocked = new Set<number>();
   if (spawn) blocked.add(spawn.x * 50 + spawn.y);
   if (ctrl) blocked.add(ctrl.x * 50 + ctrl.y);
-  for (const s of graph.sourceNodes) blocked.add(s.x * 50 + s.y);
+  const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
+  for (const s of homeSources) blocked.add(s.x * 50 + s.y);
 
   const spawnDist = spawn ? bfsFrom(terrainGrid, spawn.x, spawn.y) : new Float32Array(2500);
 
   // 1. Source container spots: score every adjacent tile, pick closest walkable to spawn.
   const sourceContainers: Record<string, PlacedSpot> = {};
-  for (const src of graph.sourceNodes) {
+  for (const src of homeSources) {
     let best: PlacedSpot | null = null;
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
@@ -564,7 +597,6 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   const countExtensions = (planned: Sac[]): number => planned.reduce((n, s) => n + s.extensions.length, 0);
   let sacs: Sac[] = [];
   if (spawn && ctrl) {
-    const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
     const baseObstacles = [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(
       (t): t is Tile => t !== null
     );
@@ -612,6 +644,31 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
         )
       : [];
 
+  // 9. Towers: near the filler, on open ground, off everything planned above and apart from each other.
+  const towers: PlacedSpot[] = [];
+  if (spawn) {
+    const planned = new Set(blocked);
+    for (const t of extensions) planned.add(t.x * 50 + t.y);
+    for (const sac of sacs) for (const t of sac.path) planned.add(t.x * 50 + t.y);
+    for (const s of spawns)
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) planned.add((s.x + dx) * 50 + s.y + dy);
+    const spots: PlacedSpot[] = [];
+    for (let x = spawn.x - TOWER_REACH; x <= spawn.x + TOWER_REACH; x++) {
+      for (let y = spawn.y - TOWER_REACH; y <= spawn.y + TOWER_REACH; y++) {
+        const away = cheb(x, y, spawn.x, spawn.y);
+        if (away < 3 || !isBuildable(terrain, x, y, planned) || !Number.isFinite(spawnDist[x * 50 + y])) continue;
+        if (homeSources.some(s => cheb(x, y, s.x, s.y) <= 2) || (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 3)) continue;
+        let open = 0;
+        for (const [dx, dy] of AROUND) if (isWalkable(terrain, x + dx, y + dy)) open++;
+        spots.push({ structureType: STRUCTURE_TOWER, x, y, score: open - 2 * away, forNodeId: spawn.id });
+      }
+    }
+    spots.sort((a, b) => b.score - a.score || a.x - b.x || a.y - b.y);
+    for (const s of spots) {
+      if (towers.length < TOWER_SPOTS && towers.every(t => cheb(t.x, t.y, s.x, s.y) > 1)) towers.push(s);
+    }
+  }
+
   const placement: RoomPlacement = {
     extensions,
     sacs,
@@ -623,6 +680,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     storage,
     tellerPost,
     terminal,
+    towers,
     spawns,
     computeCpu: Game.cpu.getUsed() - c0
   };

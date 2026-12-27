@@ -1,5 +1,6 @@
 import type { Sac, Tile } from "./sacs";
 import type { Flow, Good, Report } from "./flow";
+import type { LabGoal } from "./labs";
 import type { NodeGraph, OpsBodyShape } from "./types";
 
 type Given<G extends Good> = G extends "crew" ? Crew : Flow<G>;
@@ -94,6 +95,24 @@ export interface Inputs {
   fill: Fed;
   mineMineral: Crewed & { mineralNodeId: string; mineralRate: number };
   haulMineral: Crewed & { supply: Flow<"mineral">; toNodeId: string; dist: number };
+  /** `left` is what the mineral still holds that the storage has use for. `fuel` is the energy the digger keeps in the terminal for shipping. */
+  dig: Crewed & { mineralNodeId: string; toNodeId: string; dist: number; left: number; fuel: number };
+  /** `rate` is what the labs react a tick over all steps. With no goal the crew empties the labs. */
+  react: Crewed & { labNodeId: string; goal: LabGoal | null; rate: number };
+  /** `amount` is what the plan expects to sell; the run sells down to `leave` at no less than `price`. */
+  sell: {
+    terminalNodeId: string;
+    resource: string;
+    orderId: string;
+    price: number;
+    amount: number;
+    leave: number;
+    shipEach: number;
+  };
+  claim: Crewed & { controllerNodeId: string };
+  scout: Crewed & { homeNodeId: string };
+  guard: Crewed & { room: string };
+  tower: { room: string; count: number; raided: boolean };
 }
 
 export type OpKind = keyof Inputs;
@@ -113,6 +132,13 @@ export interface Yields {
   fill: "energy";
   mineMineral: "mineral";
   haulMineral: "mineral";
+  dig: "mineral";
+  react: "compound";
+  sell: "credits";
+  claim: "room";
+  scout: "sight";
+  guard: "damage";
+  tower: "damage";
 }
 
 declare const scored: unique symbol;

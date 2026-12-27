@@ -113,7 +113,8 @@ function remoteSurvey(remoteRoom: string, srcId: string, sx: number, sy: number,
       sourceLinks: {},
       spawnLink: null,
       storage: null,
-      spawns: []
+      spawns: [],
+      towers: []
     },
     ops,
     budget: 2300

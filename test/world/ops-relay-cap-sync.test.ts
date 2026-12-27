@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
-import { objects, opsBot, plan, rangeTo, runUntil } from "../sim/opsWorld";
+import { objects, opsBot, plan, rangeTo, runUntil, towers } from "../sim/opsWorld";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
@@ -59,6 +59,7 @@ describe("ops relay cap sync and coverage", function () {
       { type: "container", x: 38, y: 36, energy: 0 },
       { type: "container", x: 24, y: 14, energy: 0 },
       { type: "link", ...CTRL_LINK, energy: 0 },
+      ...towers(7),
       ...clearRingExts(50, 7)
     ]);
     sim.addRoom("W1N0", openBorderTerrain({ north: true }), [
@@ -109,6 +110,7 @@ describe("ops relay cap sync and coverage", function () {
       { type: "container", x: 24, y: 14, energy: 0 },
       { type: "link", ...CTRL_LINK, energy: 0 },
       { type: "link", x: site.x, y: site.y, energy: 0 },
+      ...towers(7),
       ...clearRingExts(50, 7)
     ]);
     sim2.addRoom("W1N0", openBorderTerrain({ north: true }), [
@@ -156,6 +158,7 @@ describe("ops relay cap sync and coverage", function () {
       { type: "link", ...SPAWN_LINK, energy: 0 },
       { type: "link", ...southRelay, energy: 0 },
       { type: "link", ...eastRelay, energy: 0 },
+      ...towers(8),
       ...clearRingExts(60, 8)
     ]);
     sim.addRoom("W0N1", openBorderTerrain({ west: true }), [

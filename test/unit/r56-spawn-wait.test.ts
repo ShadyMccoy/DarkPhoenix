@@ -153,6 +153,10 @@ describe("R56-SPAWN-WAIT-GUARD: avoid full-cap deadlocks in pickSpawn", () => {
       roomName: "W1N1",
       rooms: { W1N1: { rcl, creeps, energyAvailable: energy, energyCapacityAvailable: capacity } },
       relayNodes: [relay],
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       sourceNodes: [s0, s1],
       controllerNodes: [ctrl, rCtrl],
       nodes: {

@@ -148,6 +148,10 @@ function makeGraph(opts: {
   return {
     tick: 1000,
     roomName: "W1N1",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     miningRoomOf: { [srcNode.id]: "W1N1" },
     rooms: {
       W1N1: {
@@ -205,6 +209,7 @@ describe("mineral harvest (Tier 0)", () => {
       tellerPost: null,
       terminal: null,
       spawns: [],
+      towers: [],
       computeCpu: 0
     } as any;
 
@@ -245,6 +250,7 @@ describe("mineral harvest (Tier 0)", () => {
       tellerPost: null,
       terminal: null,
       spawns: [],
+      towers: [],
       computeCpu: 0
     } as any;
     const rcl6 = offeredSites({

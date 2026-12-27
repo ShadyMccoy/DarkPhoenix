@@ -121,6 +121,7 @@ function makeSurvey(opts: {
   return {
     graph: {
       roomName: "W0N0",
+      raids: {},
       rooms: { W0N0: { rcl, energyCapacityAvailable: budget } },
       built: { link: builtLinks, storage: hasStorage ? 1 : 0 },
       openSites: [],
@@ -144,6 +145,7 @@ function makeSurvey(opts: {
       sourceLinks,
       spawnLink: { structureType: "link", x: 27, y: 24, forNodeId: "spawn", score: 1 },
       storage: null,
+      towers: [],
       spawns: []
     },
     ops,

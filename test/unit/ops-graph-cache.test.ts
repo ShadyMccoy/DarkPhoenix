@@ -78,6 +78,7 @@ describe("PERF-1 graph and path caching", () => {
       FIND_STRUCTURES: 107,
       FIND_DROPPED_RESOURCES: 106,
       FIND_MY_CONSTRUCTION_SITES: 114,
+      FIND_HOSTILE_CREEPS: 103,
       FIND_EXIT_LEFT: 7,
       FIND_EXIT_RIGHT: 3,
       FIND_EXIT_TOP: 1,
@@ -94,6 +95,9 @@ describe("PERF-1 graph and path caching", () => {
       STRUCTURE_RAMPART: "rampart",
       STRUCTURE_LAB: "lab",
       STRUCTURE_TERMINAL: "terminal",
+      STRUCTURE_TOWER: "tower",
+      STRUCTURE_KEEPER_LAIR: "keeperLair",
+      STRUCTURE_INVADER_CORE: "invaderCore",
       TERRAIN_MASK_WALL: 1,
       TERRAIN_MASK_SWAMP: 2
     };
@@ -242,8 +246,12 @@ describe("PERF-1 graph and path caching", () => {
         time: 1,
         rooms: roomsMap,
         creeps: {},
+        spawns: {},
+        gcl: { level: 1 },
         map: {
-          getRoomTerrain: (name: string) => ({ get: terrainFor(name) })
+          getRoomTerrain: (name: string) => ({ get: terrainFor(name) }),
+          getRoomStatus: () => ({ status: "normal" }),
+          describeExits: () => ({})
         }
       };
 
@@ -320,7 +328,13 @@ describe("PERF-1 graph and path caching", () => {
         time: 1,
         rooms: { W50N50: rA, W51N50: rB, W52N50: rC },
         creeps: {},
-        map: { getRoomTerrain: () => ({ get: bordered }) }
+        spawns: {},
+        gcl: { level: 1 },
+        map: {
+          getRoomTerrain: () => ({ get: bordered }),
+          getRoomStatus: () => ({ status: "normal" }),
+          describeExits: () => ({})
+        }
       };
 
       buildNodeGraph(rA);

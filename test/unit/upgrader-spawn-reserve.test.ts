@@ -191,6 +191,10 @@ function makeSaturatedRcl8(opts: {
   return {
     tick: 1000,
     roomName: "W1N1",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     miningRoomOf,
     rooms: {
       W1N1: {
@@ -329,6 +333,10 @@ describe("upgrader spawn reservation (W6-18b)", () => {
     const graph: NodeGraph = {
       tick: 1000,
       roomName: "W1N1",
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       miningRoomOf: { [s0.id]: "W1N1", [s1.id]: "W1N1" },
       rooms: {
         W1N1: {

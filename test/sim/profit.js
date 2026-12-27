@@ -218,9 +218,49 @@ function colonySustainableGclRate({ gclRate = 0, bufDeltaRate = 0, allRoomsRcl8A
   return gclRate + Math.min(0, bufDeltaRate);
 }
 
+/**
+ * Default planner & training weight on RCL 8 controller points relative to < RCL 8 controller points (1.0).
+ * Discounting capped RCL 8 GCL points (e.g. 0.5 vs 1.0) teaches both the multi-room planner and
+ * training benchmarks to funnel surplus energy, pioneers, remotes, and CPU into growing < RCL 8 rooms
+ * even across terminal transfer tax or cross-room walk overhead.
+ */
+const DEFAULT_RCL8_CP_WEIGHT = 0.5;
+
+/**
+ * Split total account GCL progress into < RCL 8 room progression (`subRcl8Cp`, from per-room controller
+ * progress audits) and capped RCL 8 GCL-only points (`rcl8Cp`).
+ */
+function splitColonyGcl({ gclDelta = 0, rclCpDelta = 0 }) {
+  const total = Math.max(0, gclDelta);
+  const subRcl8Cp = Math.max(0, Math.min(total, rclCpDelta));
+  const rcl8Cp = Math.max(0, total - subRcl8Cp);
+  return { subRcl8Cp, rcl8Cp };
+}
+
+/**
+ * Weighted colony control points: 1.0 per < RCL 8 CP + `rcl8CpWeight` (default 0.5) per RCL 8 CP.
+ * At `rcl8CpWeight = 1.0`, reduces identically to `gclDelta`.
+ */
+function colonyWeightedGcl({ gclDelta = 0, rclCpDelta = 0, rcl8CpWeight = DEFAULT_RCL8_CP_WEIGHT }) {
+  const { subRcl8Cp, rcl8Cp } = splitColonyGcl({ gclDelta, rclCpDelta });
+  return subRcl8Cp + rcl8CpWeight * rcl8Cp;
+}
+
 /** Total CPU-net colony GCL value over a window or full run. */
 function colonyNetGcl({ gclDelta = 0, mineralCredit = 0, intentCpu = 0, cpuPrice = DEFAULT_CPU_PRICE }) {
   return gclDelta + mineralCredit - cpuPrice * intentCpu;
+}
+
+/** Total CPU-net weighted colony score (valuing < RCL 8 CP at 1.0 and RCL 8 CP at `rcl8CpWeight`). */
+function colonyNetWeightedGcl({
+  gclDelta = 0,
+  rclCpDelta = 0,
+  rcl8CpWeight = DEFAULT_RCL8_CP_WEIGHT,
+  mineralCredit = 0,
+  intentCpu = 0,
+  cpuPrice = DEFAULT_CPU_PRICE
+}) {
+  return colonyWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight }) + mineralCredit - cpuPrice * intentCpu;
 }
 
 /** Evaluate colonyNetGcl (total and per-tick) across the standard CPU shadow price grid. */
@@ -236,9 +276,26 @@ function colonyGclSensitivity({ gclDelta = 0, mineralCredit = 0, intentCpu = 0, 
   return { total, perTick };
 }
 
+/** Evaluate colonyNetWeightedGcl (total and per-tick) across the standard CPU shadow price grid. */
+function colonyWeightedSensitivity(
+  { gclDelta = 0, rclCpDelta = 0, rcl8CpWeight = DEFAULT_RCL8_CP_WEIGHT, mineralCredit = 0, intentCpu = 0, ticks = 1 },
+  prices = CPU_PRICE_GRID
+) {
+  const denom = Math.max(1, ticks);
+  const total = {};
+  const perTick = {};
+  for (const p of prices) {
+    const net = colonyNetWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight, mineralCredit, intentCpu, cpuPrice: p });
+    total[p] = Math.round(net);
+    perTick[p] = Number((net / denom).toFixed(2));
+  }
+  return { total, perTick };
+}
+
 module.exports = {
   RCL_ENERGY_CAP,
   DEFAULT_CPU_PRICE,
+  DEFAULT_RCL8_CP_WEIGHT,
   CPU_PRICE_GRID,
   RAW_MINERAL_CREDIT_CAP,
   RESOURCE_PRICES,
@@ -255,6 +312,10 @@ module.exports = {
   colonyBankEnergyOf,
   colonyNonEnergyStockOf,
   colonySustainableGclRate,
+  splitColonyGcl,
+  colonyWeightedGcl,
   colonyNetGcl,
-  colonyGclSensitivity
+  colonyNetWeightedGcl,
+  colonyGclSensitivity,
+  colonyWeightedSensitivity
 };

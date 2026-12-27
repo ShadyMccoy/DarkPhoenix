@@ -21,6 +21,7 @@ import {
   WorkmanShape,
   bodyCost,
   buildRate,
+  digRate,
   effectiveLife,
   partCount,
   walkPace
@@ -73,10 +74,68 @@ export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE): Bod
   return rest && { ...rest, carry: 1 };
 }
 
+/**
+ * Guards against a raid: RANGED_ATTACK with as many MOVE, MOVE taking the hits first.
+ * The guard keeps its distance, so only the raid's shots count. The smallest body that
+ * wins alone; else the biggest, sent one after another, as wounds without a healer stay.
+ * Null when that takes more than `most` guards, or only single pairs, which never win.
+ */
+export function guardCrew(
+  budget: number,
+  foe: { hits: number; shots: number; heal: number },
+  most: number
+): { body: BodyShape & { ranged: number }; count: number } | null {
+  const biggest = Math.min(25, Math.floor(budget / 200));
+  for (let ranged = 2; ranged <= biggest; ranged++) {
+    const bite = 10 * ranged - foe.heal;
+    const lasts = foe.shots > 0 ? (200 * ranged) / foe.shots : Infinity;
+    const needed = bite > 0 ? Math.ceil(foe.hits / (bite * lasts)) : Infinity;
+    if (needed <= 1 || (ranged === biggest && needed <= most)) {
+      return { body: { work: 0, carry: 0, move: ranged, ranged }, count: Math.min(2, Math.max(1, needed)) };
+    }
+  }
+  return null;
+}
+
 /** A miner born on a tile touching both spawn and source: it never walks, so it buys no MOVE. */
 export function postMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
   const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor((budget - PART_COST.carry) / PART_COST.work));
   return work > 0 ? { work, carry: 1, move: 0 } : null;
+}
+
+/**
+ * The digger of a mineral `dist` tiles from the storage, `walk` from the spawn: the body whose load over
+ * one life, at `worth` energy a unit and never more than the `left` units, beats its price by the most.
+ * It digs and carries, since filling up takes far longer than the walk. Null when none pays.
+ */
+export function diggerBody(budget: number, dist: number, worth: number, left: number, walk = dist): BodyShape | null {
+  let best: BodyShape | null = null;
+  let bestGain = 0;
+  for (let work = 1; work < BODY_PART_LIMIT; work++) {
+    for (let carry = Math.ceil(work / CARRY_CAP); work + carry < BODY_PART_LIMIT; carry++) {
+      for (let pace = 1; pace <= 5; pace++) {
+        const body = { work, carry, move: Math.ceil((work + carry) / pace) };
+        const cost = bodyCost(body);
+        if (cost > budget || partCount(body) > BODY_PART_LIMIT) continue;
+        const life = Math.max(0, CREEP_LIFE - walk * walkPace(body));
+        const gain = Math.min(digRate(body, dist) * life, left) * worth - cost;
+        if (gain > bestGain) {
+          best = body;
+          bestGain = gain;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * The tender of `labs` labs. It stands between them and its cargo turns over all the time, so a small one keeps up:
+ * 4 CARRY hold 3 labs, 2 a lab hold more of them at 95% of their pace. One MOVE for two CARRY.
+ */
+export function labTenderBody(budget: number, labs: number): BodyShape | null {
+  const pairs = Math.min(labs <= 3 ? 2 : labs, Math.floor(budget / (2 * PART_COST.carry + PART_COST.move)));
+  return pairs > 0 ? { work: 0, carry: 2 * pairs, move: pairs } : null;
 }
 
 /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */

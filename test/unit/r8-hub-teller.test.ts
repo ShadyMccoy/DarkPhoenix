@@ -178,6 +178,10 @@ function buildRcl8HubGraph(opts: {
   return {
     tick: 1000,
     roomName: "W1N1",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     miningRoomOf,
     rooms: {
       W1N1: {
@@ -290,7 +294,7 @@ describe("V2-R8-HUB-TELLER unit invariants", () => {
       transfer: (t: any) => (intents.push(`transfer ${t.id}`), OK)
     };
     const hub = { room: "W1N1", id: "spawn:W1N1", link, stores: [bank], refills: [], linkInflowEt: 100 };
-    const ctrl = { link: { id: "cl", structureType: "link", pos: { x: 23, y: 14, roomName: "W1N1" }, store: store(0, 800) } };
+    const ctrl = { linkFed: true, link: { id: "cl", structureType: "link", pos: { x: 23, y: 14, roomName: "W1N1" }, store: store(0, 800) } };
     runTeller(hub as any, ctrl as any, creep as any);
     assert.deepEqual(intents, ["withdraw sl"], "teller should drain spawn.link while on cooldown instead of stalling relays");
   });
@@ -315,7 +319,7 @@ describe("V2-R8-HUB-TELLER unit invariants", () => {
       transfer: (t: any) => (intents.push(`transfer ${t.id}`), OK)
     };
     const hub = { room: "W1N1", id: "spawn:W1N1", link, stores: [bank], refills: [], linkInflowEt: 0 };
-    const ctrl = { link: { id: "cl", structureType: "link", pos: { x: 23, y: 14, roomName: "W1N1" }, store: store(300, 800) } };
+    const ctrl = { linkFed: true, link: { id: "cl", structureType: "link", pos: { x: 23, y: 14, roomName: "W1N1" }, store: store(300, 800) } };
     runTeller(hub as any, ctrl as any, creep as any);
     assert.deepEqual(intents, ["withdraw st:all"], "non-relayed teller should pre-load spawn.link to full during cooldown");
   });

@@ -162,12 +162,12 @@ describe("placement sacs keep off home-source post tiles", () => {
   });
 
   it("does not treat a remote source with matching coordinates or posts as a home post obstacle", () => {
+    const at = { spawn: { x: 25, y: 25 }, ctrl: { x: 32, y: 23 } };
     const p = placeRoom({
-      spawn: { x: 25, y: 25 },
-      ctrl: { x: 32, y: 23 },
+      ...at,
       sources: [{ x: 27, y: 24, room: "REMOTE1", posts: [{ x: 26, y: 24 }, { x: 26, y: 25 }] }]
     });
     assert.isAtLeast(p.extensions.length, EXTENSION_SPOTS);
-    assert.isNotEmpty(sacHits(p, [{ x: 26, y: 24 }, { x: 26, y: 25 }]));
+    assert.deepEqual(p.sacs, placeRoom({ ...at, sources: [] }).sacs);
   });
 });

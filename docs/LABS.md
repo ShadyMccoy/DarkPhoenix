@@ -1,8 +1,9 @@
 # Labs: every lab reacts, none is a permanent feeder
 
 `src/ops/labs.ts` plans the reactions (pure, no `Game`), `src/ops/labSite.ts` the
-tiles. From RCL6 roads and links keep off those tiles; **no strategy builds a terminal or a
-lab yet, and no op runs them**. `npm run sim:labs` runs it with real creeps on the real engine code in
+tiles. `src/ops/chemistry.ts` picks what to make, and the `react` op runs it with one tender
+from the real spawn queue. From RCL6 roads and links keep off those tiles; **no strategy
+builds a terminal or a lab yet**. `npm run sim:labs` runs it with real creeps on the real engine code in
 FastSim (`--target XGH2O|all --labs 3,8 --batch 1000 --phases`); the claims are
 pinned in `test/world/ops-labs.test.ts`.
 
@@ -17,6 +18,18 @@ pinned in `test/world/ops-labs.test.ts`.
   that lab's own turn. The other labs (the **crowd**) fire with the ring.
 - Reaction time 10 or more: ring of 3. The 5-tick reactions: ring of up to 5,
   one lab firing every tick.
+
+## What they make, and who serves them
+
+- Everything is priced in energy (`src/ops/worth.ts`). The target is the compound that
+  gains most per tick of lab time over what its ingredients are worth kept or sold.
+  Without a market price for the product nothing is made.
+- When nothing gains more than the tender costs, the tender empties the labs into the
+  terminal and is let go.
+- The tender is small: 4 CARRY for 3 labs, 2 a lab for more.
+- It is hired only into a gap: nobody else may come due before the spawn is free again
+  and its price is earned back. A spawn without such gaps leaves the labs unstaffed.
+- `test/world/ops-react.test.ts` holds these claims in a working room.
 
 ## Where they go
 
@@ -47,6 +60,8 @@ the 4-lab pattern needs a 6-tick period. This only binds on 5-tick reactions.
 
 ## Lessons
 
+- Work a small remainder off step by step. Waiting for a full round of every lab
+  deadlocks a chain whose raw minerals ran short.
 - Load the ring strictly in order. Loading a later lab first livelocks.
 - Clear a lab stuck with old contents before serving the ring. A stuck lab idles
   for the whole reaction; serving it costs one tick.
@@ -58,5 +73,6 @@ the 4-lab pattern needs a 6-tick period. This only binds on 5-tick reactions.
 
 ## Not covered
 
-Mining or buying minerals, terminal traffic, building the terminal and labs,
-staffing the tender from the real spawn queue, and boosting creeps.
+Buying minerals, bringing them from the storage to the terminal (only the digger
+brings its own ore), building the terminal and labs, and boosting creeps.
+The open work is in `test/backlog/README.md`, "Minerals, labs and market".

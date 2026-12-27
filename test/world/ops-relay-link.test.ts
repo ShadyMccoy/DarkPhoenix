@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { extensions, objects, opsBot, rangeTo, runFor, runUntil } from "../sim/opsWorld";
+import { extensions, objects, opsBot, rangeTo, runFor, runUntil, towers } from "../sim/opsWorld";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../../test/sim/fastSim");
@@ -55,6 +55,7 @@ function world(botFile: string) {
     { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
     { type: "storage", x: SPAWN.x, y: SPAWN.y + 2, energy: 5000 },
     ...ringExtensions(),
+    ...towers(7),
     ...SOURCES.map(s => ({ type: "container", x: s.x + (s.x < SPAWN.x ? 1 : -1), y: s.y })),
     { type: "container", x: CTRL.x, y: CTRL.y + 2 }
   ]);

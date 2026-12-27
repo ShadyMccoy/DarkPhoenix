@@ -5,15 +5,22 @@
  * the live game objects for the current tick. The op contract is contract.ts.
  */
 import type { BodyShape } from "../sizing";
+import type { LabPlan } from "./labs";
+import type { Market } from "./worth";
+import type { Raid } from "./ambient";
 import type { Op } from "./contract";
 
 export type { Op, OpKind } from "./contract";
 
 export interface OpsBodyShape extends BodyShape {
   claim?: number;
+  ranged?: number;
 }
 
-export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral";
+/** What energy is carried to around the spawn. */
+export type Refill = StructureSpawn | StructureExtension | StructureTower;
+
+export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral" | "terminal" | "lab";
 
 export interface NodeEdge {
   to: string;
@@ -57,13 +64,16 @@ export interface WorldNode {
   // --- Live handles attached once per tick by nodes.ts ---
   // Ops receive these directly from their nodes instead of fishing Game.*.
   source?: Source;
+  controller?: StructureController;
   mineral?: Mineral;
   extractor?: StructureExtractor;
-  controller?: StructureController;
-  spawns?: StructureSpawn[];
   terminal?: StructureTerminal;
-  /** Spawns & extensions with free capacity (heartbeat targets). */
-  refills?: (StructureSpawn | StructureExtension)[];
+  labs?: StructureLab[];
+  /** This tick's work for the labs and their tenders. */
+  labPlan?: LabPlan;
+  spawns?: StructureSpawn[];
+  /** Spawns & extensions with free capacity, and towers running low (heartbeat targets). */
+  refills?: Refill[];
   /** Ground energy piles at/near this node. */
   piles?: Resource<RESOURCE_ENERGY>[];
   mineralPiles?: Resource[];
@@ -80,11 +90,14 @@ export interface WorldNode {
   filler?: boolean;
   /** Spawn node only: the load a hauler loading for the spawn leaves with while the spawn waits on energy. */
   short?: number;
+  /** Spawn node only: the bank is saving up, for a digger or its load of shipping energy, and feeds no upgraders. */
+  saving?: boolean;
   /** Source node only: a load for the builders fed here, which haulers leave behind. */
   owed?: number;
   /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
   post?: { x: number; y: number };
-  /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking. */
+  /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking.
+   * On the labs: the two tiles their tenders stand on. */
   posts?: { x: number; y: number }[];
   /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
   walks?: Record<string, Record<string, number>>;
@@ -101,22 +114,46 @@ export interface RoomFacts {
   creeps: Creep[];
 }
 
+/** The room this one is settling. */
+export interface Colony {
+  room: string;
+  controllerNodeId: string;
+  /** Claimed: what is missing is its spawn. */
+  owned: boolean;
+  /** Its spawn, once placed. */
+  site?: ConstructionSite;
+}
+
 export interface NodeGraph {
   tick: number;
   roomName: string;
   /** The owned room that mines each source (by source node id). */
   miningRoomOf: Record<string, string>;
+  colony?: Colony;
+  /** Raids on this room and on the rooms it mines or settles. */
+  raids: Record<string, Raid>;
+  /** Hostile creeps in sight, by room. */
+  hostiles: Record<string, Creep[]>;
+  towers: StructureTower[];
+  /** Rooms in scouting reach that need a look. */
+  unseen: string[];
   rooms: Record<string, RoomFacts>;
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;
   controllerNode: WorldNode | null;
-  mineralNode?: WorldNode | null;
   /** ALL known controller nodes across the world graph (owned & unowned alike). */
   controllerNodes: WorldNode[];
   /** ALL known source nodes across the world graph (no home/remote split!). */
   sourceNodes: WorldNode[];
   /** Free-standing relay links (not attached to spawn, controller, or a source). */
   relayNodes: WorldNode[];
+  /** The home mineral, with its extractor once one stands. */
+  mineralNode: WorldNode | null;
+  terminalNode: WorldNode | null;
+  /** Three or more labs and a terminal that one tender can serve. */
+  labNode: WorldNode | null;
+  /** Read only when asked: orders are costly to list. Absent without a terminal. */
+  market?: Market;
   /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
   sitesById: Record<string, ConstructionSite>;

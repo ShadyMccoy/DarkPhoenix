@@ -47,6 +47,7 @@ describe("ops job lock: a hired crew finishes its life at the source it was hire
 
   it("3x3 RCL7: haulers still turn to the spawn to pay for the second spawn", () => {
     const sim = load("rcl7");
+    sim.memoryData.claimRooms = false;
     let done = 0;
     for (let t = 1; t <= 1300 && !done; t++) {
       sim.tick();

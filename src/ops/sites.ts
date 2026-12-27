@@ -1,5 +1,5 @@
 import type { Op, RoadTile, Site } from "./contract";
-import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
 import {
   EXTRACTOR_PERIOD,
   HARVEST_MINERAL_POWER,
@@ -15,7 +15,7 @@ import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
 import { rateOf } from "./flow";
-import { TerrainOf, walkTiles } from "./paths";
+import { TerrainOf, closedKey, isClosed, walkTiles } from "./paths";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -52,7 +52,8 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   spawn: 15000,
   storage: 30000,
   extractor: 5000,
-  road: 300
+  road: 300,
+  tower: 5000
 };
 const SWAMP_ROAD_COST = 1500;
 const SPAWN_SATURATION = 0.7;
@@ -153,9 +154,11 @@ export function findClosestExitTile(room: Room, dir: ExitConstant, fromX: number
 }
 
 let multiHopEntryCacheMap: unknown;
+let multiHopEntryCacheClosed = "";
 const multiHopEntryCache = new Map<string, { x: number; y: number }>();
 
 const safeTerrainOf: TerrainOf = name => {
+  if (isClosed(name)) return undefined;
   try {
     const t = Game.map?.getRoomTerrain?.(name);
     return t && ((x, y) => t.get(x, y));
@@ -170,8 +173,9 @@ function multiHopEntryTile(
   from: NodeGraph["nodes"][string],
   dest: NodeGraph["nodes"][string]
 ): { x: number; y: number } | null {
-  if (Game.map !== multiHopEntryCacheMap) {
+  if (Game.map !== multiHopEntryCacheMap || closedKey() !== multiHopEntryCacheClosed) {
     multiHopEntryCacheMap = Game.map;
+    multiHopEntryCacheClosed = closedKey();
     multiHopEntryCache.clear();
   }
   const key = `${from.room}:${from.x},${from.y}->${homeRoomName}:${dest.x},${dest.y}`;
@@ -411,6 +415,22 @@ const storage: Strategy = ({ graph, placement }) => {
   return [{ ...bank, gainEt: 1.5, why: "bank" }];
 };
 
+/** A raid comes every INVADERS_ENERGY_GOAL mined and stops the room's work until its creeps die of age. */
+const towers: Strategy = ({ graph, placement, ops }) => {
+  const { rcl } = graph.rooms[graph.roomName];
+  const standing = graph.built.tower ?? 0;
+  const growing = (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension[rcl] ?? 0);
+  if (growing && !graph.raids[graph.roomName]) return [];
+  const spot = placement.towers.find(s => !graph.occupiedPositions.has(tile(s)));
+  if (!spot) return [];
+  const income = ops.reduce(
+    (sum, op) => (op.kind === "mine" || op.kind === "work" ? sum + rateOf(op.score, "energy") : sum),
+    0
+  );
+  const raided = Math.min(1, (CREEP_LIFE_TIME * income) / INVADERS_ENERGY_GOAL);
+  return [{ ...spot, gainEt: (income * raided) / (1 + 4 * standing), why: "raids end sooner" }];
+};
+
 export function roadGoal(node: NodeGraph["nodes"][string]): { x: number; y: number } {
   if (node.kind !== "spawn") return node;
   const store =
@@ -563,7 +583,13 @@ function labTiles(graph: NodeGraph, placement: RoomPlacement): { built: Tile[]; 
 const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if (budget < 550) return [];
   const kept = new Set([...placement.extensions, ...labTiles(graph, placement).built].map(tile));
-  for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+  for (const t of [
+    placement.storage,
+    placement.spawnLink,
+    placement.tellerPost,
+    placement.terminal,
+    ...placement.towers.slice(0, CONTROLLER_STRUCTURES.tower[graph.rooms[graph.roomName].rcl] ?? 0)
+  ]) {
     if (t) kept.add(tile(t));
   }
   if ((CONTROLLER_STRUCTURES.spawn[graph.rooms[graph.roomName].rcl] ?? 0) > 1) {
@@ -744,11 +770,20 @@ function mineralSpareCapacity(graph: NodeGraph): boolean {
   if (rcl < 6 || (min.mineralAmount ?? 0) <= 0 || (min.mineralStock ?? 0) >= RAW_MINERAL_CAP) return false;
   const store = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
   if ((store?.store?.[RESOURCE_ENERGY] ?? 0) < MINERAL_MIN_STORAGE_ENERGY) return false;
-  if (mineralDestFree(graph) < MINERAL_MIN_DEST_FREE) return false;
+  return mineralDestFree(graph) >= MINERAL_MIN_DEST_FREE && isGrown(graph);
+}
+
+function isGrown(graph: NodeGraph): boolean {
+  const { rcl } = graph.rooms[graph.roomName];
   if (rcl >= 8) return true;
   const spawnCount = graph.spawnNode?.spawns?.length ?? 1;
   const extCap = CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0;
   return spawnCount >= 2 && (graph.built.extension ?? 0) >= extCap;
+}
+
+/** Who works the home mineral: a standing miner with its hauler, or else the digger, which alone serves the terminal. */
+export function minesInPair(graph: NodeGraph): boolean {
+  return !graph.terminalNode && isGrown(graph);
 }
 
 const extractor: Strategy = ({ graph, budget }) => {
@@ -772,7 +807,7 @@ const extractor: Strategy = ({ graph, budget }) => {
 
 const mineralContainer: Strategy = ({ graph, placement }) => {
   const min = graph.mineralNode;
-  if (!min || !min.extractor || !mineralSpareCapacity(graph)) return [];
+  if (!min || !min.extractor || !minesInPair(graph) || !mineralSpareCapacity(graph)) return [];
   if (min.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) return [];
   const terrain = Game.map?.getRoomTerrain?.(graph.roomName);
   if (!terrain) return [];
@@ -824,9 +859,31 @@ export const STRATEGIES: Strategy[] = [
   spawns,
   extractor,
   mineralContainer,
+  towers,
   roads,
   remoteRoads
 ];
+
+/** The first spawn of the room being settled: worth what the room's own sources give. */
+export function colonySite(graph: NodeGraph): Site | null {
+  const { colony } = graph;
+  const ctrl = colony && graph.nodes[colony.controllerNodeId];
+  if (!colony || !ctrl) return null;
+  const sources = graph.sourceNodes.filter(s => s.room === colony.room);
+  const spot = colony.site ? colony.site.pos : planSpawnSpot(colony.room, [ctrl, ...sources]);
+  if (!spot || sources.length === 0) return null;
+  const reach = (s: { x: number; y: number }): number => Math.max(Math.abs(s.x - spot.x), Math.abs(s.y - spot.y));
+  const nearest = sources.reduce((best, s) => (reach(s) < reach(best) ? s : best));
+  return propose(graph.roomName, {
+    structureType: STRUCTURE_SPAWN,
+    x: spot.x,
+    y: spot.y,
+    room: colony.room,
+    forNodeId: nearest.id,
+    gainEt: (sources.length * SOURCE_ENERGY_CAPACITY) / ENERGY_REGEN_TIME,
+    why: "first spawn of a new room"
+  });
+}
 
 function levelAllows(graph: NodeGraph, site: Site): boolean {
   if (site.room !== graph.roomName) return true;

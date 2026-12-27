@@ -69,6 +69,7 @@ describe("ops relay link drain", function () {
       { type: "storage", x: lay.storage!.x, y: lay.storage!.y, energy: 30000 },
       { type: "link", ...CTRL_LINK, energy: 0 },
       { type: "link", ...RELAY, energy: 0 },
+      ...lay.towers.slice(0, 2).map(t => ({ type: "tower", x: t.x, y: t.y, energy: 1000 })),
       ...lay.extensions
         .filter(keep)
         .slice(0, 30)

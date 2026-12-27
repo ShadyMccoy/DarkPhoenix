@@ -49,6 +49,7 @@ function remoteWorld(
     { type: "source", _id: "s1", x: 40, y: 25 },
     { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
     ...extensions(20, { level: 4, energy: 50 }),
+    { type: "tower", x: 22, y: 27, energy: 1000 },
     { type: "storage", x: 25, y: 27, energy: 5000 },
     { type: "container", x: 39, y: 25, energy: 500 },
     { type: "container", x: 25, y: 12, energy: 500 },
@@ -134,6 +135,22 @@ describe("ops remote road repair (W6-9)", function () {
       lifted,
       `empty repairer at W1N0(25,26) failed to refill and lift remote road (stuck at ${(worstRemote(sim) * 100).toFixed(1)}%)`
     );
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  it("sends no repairer into a raided room", () => {
+    const body = [...Array(30).fill("tough"), ...Array(10).fill("move"), ...Array(10).fill("ranged_attack")];
+    const sim = remoteWorld(bot.file, 0.2);
+    for (let t = 0; t < 3; t++) sim.tick();
+    sim.addRoomObjects(REMOTE, [{ type: "creep", name: "invader_1", body, x: 30, y: 25, user: "2" }]);
+    const entered = runUntil(sim, 600, () =>
+      objects(sim).some(
+        c => c.type === "creep" && c.room === REMOTE && (sim.memoryData.creeps?.[c.name]?.job ?? "").startsWith("repair:")
+      )
+    );
+    assert.isFalse(Boolean(entered), "a repairer walked into the raid");
+    const raiderNow = objects(sim).find(c => c.name === "invader_1");
+    assert.equal(raiderNow?.room, REMOTE, "the raid ended early");
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 

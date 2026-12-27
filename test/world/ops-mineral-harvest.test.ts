@@ -105,7 +105,7 @@ describe("ops mineral harvest", function () {
     assert.deepEqual(sim.errors, []);
   });
 
-  it("delivers minerals to terminal when storage is full", () => {
+  it("with a terminal, the digger delivers minerals to it, also when storage is full", () => {
     const sim = rcl8Room(bot.file, [
       { type: "extractor", ...MINERAL, user: "bot" },
       { type: "container", x: MINERAL.x - 1, y: MINERAL.y },
@@ -114,9 +114,9 @@ describe("ops mineral harvest", function () {
     const st = find(sim, "storage")!;
     assert.isTrue(
       runUntil(sim, 800, () =>
-        objects(sim).some(o => o.type === "creep" && o.name?.startsWith("haulMineral") && (o.store?.H ?? 0) > 0)
+        objects(sim).some(o => o.type === "creep" && o.name?.startsWith("dig") && (o.store?.H ?? 0) > 0)
       ),
-      "haulMineral never picked up mineral"
+      "the digger never picked up mineral"
     );
     st.store.O = 1000000 - (st.store.energy ?? 0);
     assert.isTrue(

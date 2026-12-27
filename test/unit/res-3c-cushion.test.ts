@@ -91,6 +91,10 @@ function buildReserveGraph(energyCapacityAvailable: number): NodeGraph {
   return {
     tick: 1000,
     roomName: "W1N1",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     rooms: {
       W1N1: {
         rcl: 6,
@@ -138,6 +142,10 @@ function makeResCreep(opts: {
       x: opts.x,
       y: opts.y,
       roomName: opts.room,
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       getRangeTo: (t: { x: number; y: number }) => Math.max(Math.abs(opts.x - t.x), Math.abs(opts.y - t.y))
     },
     owner: { username: opts.owner },

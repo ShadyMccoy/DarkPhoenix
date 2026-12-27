@@ -114,6 +114,10 @@ describe("V2-RELAY-CAP-SYNC: relay capacity alignment and separation", () => {
     });
     const graph = {
       roomName: "W1N1",
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       occupiedPositions: new Set<number>(),
       spawnNode: spawn,
       controllerNode: ctrl,
@@ -181,6 +185,10 @@ describe("V2-RELAY-CAP-SYNC: relay capacity alignment and separation", () => {
     const planGraph: NodeGraph = {
       tick: 1000,
       roomName: "W1N1",
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       miningRoomOf: { "src:h0": "W1N1", "src:s0": "W1N1", "src:s1": "W1N1" },
       rooms: {
         W1N1: {
@@ -233,6 +241,10 @@ describe("V2-RELAY-CAP-SYNC: relay capacity alignment and separation", () => {
     const eastRelay = makeNode("relay:east", "relay", "W1N1", 47, 12);
     const graph = {
       roomName: "W1N1",
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       occupiedPositions: new Set<number>(),
       spawnNode: spawn,
       controllerNode: ctrl,
@@ -272,6 +284,10 @@ describe("V2-RELAY-CAP-SYNC: relay capacity alignment and separation", () => {
     const eastRelay = makeNode("relay:east", "relay", "W1N1", 47, 12);
     const graph = {
       roomName: "W1N1",
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
       occupiedPositions: new Set<number>(),
       spawnNode: spawn,
       controllerNode: ctrl,

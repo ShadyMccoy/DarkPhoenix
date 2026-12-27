@@ -214,7 +214,10 @@ describe("RELAY-RESIZE: hauler body resizing, spawn/energy credit, link loss, an
       occupiedPositions: new Set(),
       obstaclePositions: new Set(),
       roadPositions: new Set(),
-      damagedRoads: []
+      damagedRoads: [],
+      raids: {},
+      towers: [],
+      unseen: []
     };
 
     const plan = planRoom(graph);
@@ -352,7 +355,10 @@ describe("RELAY-RESIZE: hauler body resizing, spawn/energy credit, link loss, an
         occupiedPositions: new Set(),
         obstaclePositions: new Set(),
         roadPositions: new Set(),
-        damagedRoads: []
+        damagedRoads: [],
+        raids: {},
+        towers: [],
+        unseen: []
       };
       return planRoom(graph);
     }
@@ -482,7 +488,10 @@ describe("RELAY-RESIZE: hauler body resizing, spawn/energy credit, link loss, an
         occupiedPositions: new Set(),
         obstaclePositions: new Set(),
         roadPositions: new Set(),
-        damagedRoads: []
+        damagedRoads: [],
+        raids: {},
+        towers: [],
+        unseen: []
       };
     };
 
@@ -623,7 +632,10 @@ describe("RELAY-RESIZE: hauler body resizing, spawn/energy credit, link loss, an
         occupiedPositions: new Set(),
         obstaclePositions: new Set(),
         roadPositions: new Set(),
-        damagedRoads: []
+        damagedRoads: [],
+        raids: {},
+        towers: [],
+        unseen: []
       };
       return planRoom(graph);
     };

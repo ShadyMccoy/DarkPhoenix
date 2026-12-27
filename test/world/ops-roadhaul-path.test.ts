@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { BORDERED_TERRAIN, SimObject, objects, opsBot, rangeTo, runUntil } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, SimObject, objects, opsBot, rangeTo, runUntil, towers } from "../sim/opsWorld";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
 
@@ -65,6 +65,7 @@ function makeWorld(botFile: string, exts: object[], roads: { x: number; y: numbe
     { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
     { type: "storage", ...STORAGE, energy: 5000 },
     ...exts,
+    ...towers(4),
     ...extra
   ];
   const occ = new Set(base.filter((o: any) => o.type !== "creep").map((o: any) => `${o.x},${o.y}`));
