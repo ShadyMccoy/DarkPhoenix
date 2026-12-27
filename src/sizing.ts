@@ -213,7 +213,7 @@ export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap 
   if (spawns <= 1 && extEstate <= 2 * tripEnergy) return 1;
   const transfers = Math.max(1, Math.ceil(tripEnergy / Math.max(1, extCap)));
   const perFillerEt = tripEnergy / (2 * dist + 1 + transfers);
-  const demandEt = spawnCount * (PART_COST.work / SPAWN_TICKS_PER_PART);
+  const demandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
   return Math.max(1, Math.min(4, Math.ceil(demandEt / perFillerEt)));
 }
 
