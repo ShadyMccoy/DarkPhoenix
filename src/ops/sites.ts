@@ -419,8 +419,9 @@ const storage: Strategy = ({ graph, placement }) => {
 const towers: Strategy = ({ graph, placement, ops }) => {
   const { rcl } = graph.rooms[graph.roomName];
   const standing = graph.built.tower ?? 0;
+  const raidedNow = Boolean(graph.raids?.[graph.roomName]);
   const growing = (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension[rcl] ?? 0);
-  if (growing && !graph.raids[graph.roomName]) return [];
+  if ((growing || standing >= 1) && !raidedNow) return [];
   const spot = placement.towers.find(s => !graph.occupiedPositions.has(tile(s)));
   if (!spot) return [];
   const income = ops.reduce(
@@ -428,7 +429,8 @@ const towers: Strategy = ({ graph, placement, ops }) => {
     0
   );
   const raided = Math.min(1, (CREEP_LIFE_TIME * income) / INVADERS_ENERGY_GOAL);
-  return [{ ...spot, gainEt: (income * raided) / (1 + 4 * standing), why: "raids end sooner" }];
+  const rawGain = (income * raided) / (1 + 4 * standing);
+  return [{ ...spot, gainEt: raidedNow ? rawGain : Math.min(4, rawGain), why: "raids end sooner" }];
 };
 
 export function roadGoal(node: NodeGraph["nodes"][string]): { x: number; y: number } {
