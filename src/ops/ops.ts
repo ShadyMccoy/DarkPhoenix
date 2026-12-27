@@ -1555,11 +1555,15 @@ function linkCanFire(fromNode: WorldNode, toNode: WorldNode): number {
   // with an empty bank nothing would ever top up the last 24.
   const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
   const minFree = fromNode.kind === "relay" ? RELAY_SHOT_MIN : 1;
+  const relayReady = fromNode.kind === "relay" && have >= RELAY_SHOT_MIN;
   const fitsController =
     toNode.kind === "controller" &&
     have >= cap / 2 &&
     (to.store[RESOURCE_ENERGY] === 0 || (fromNode.kind !== "relay" && have <= free));
-  if (free >= minFree && (coreReady || have >= cap || fitsController || (free < cap && have >= free && free >= 400))) {
+  if (
+    free >= minFree &&
+    (coreReady || have >= cap || relayReady || fitsController || (free < cap && have >= free && free >= 400))
+  ) {
     return Math.min(have, free);
   }
   return 0;
@@ -1632,6 +1636,9 @@ export function runReserve(controllerNode: WorldNode, creep: Creep): Report<"cla
     return done();
   }
   const deliveredTtl = markArrived(creep);
+  if (ctrl.reservation && ctrl.reservation.username === creep.owner?.username && ctrl.reservation.ticksToEnd >= 4996) {
+    return done(deliveredTtl);
+  }
   if (creep.reserveController(ctrl) === OK) {
     output = creep.getActiveBodyparts(CLAIM);
   }
@@ -1932,8 +1939,53 @@ export function runFilling(
     else moveToward(creep, homeTarget, 1);
   };
 
-  // Loading; an idle filler also tops up here.
-  if (!creep.memory.d || (needy.length === 0 && free > 0 && (pile || store))) {
+  const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
+  let retireEmpty = ttl <= 2;
+  if (ttl <= 54) {
+    const storage = storageOf(hub);
+    const bankPos = hub.bank;
+    const deposit =
+      storage && storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0
+        ? storage
+        : hub.stores?.find(
+            s =>
+              (!bankPos || (s.pos.x === bankPos.x && s.pos.y === bankPos.y)) &&
+              s.store.getFreeCapacity(RESOURCE_ENERGY) > 0
+          );
+    const depositPos = deposit?.pos ?? at;
+    const distToDeposit = range(creep.pos.x, creep.pos.y, depositPos.x, depositPos.y);
+    const idleThreshold = Math.max(10, distToDeposit + 4);
+    retireEmpty = ttl <= 2 || (needy.length === 0 && ttl <= idleThreshold);
+    const flushToDeposit = Boolean(deposit) && carried > 0 && needy.length === 0 && ttl <= idleThreshold;
+    if (flushToDeposit) {
+      creep.memory.toSpawn = false;
+      creep.memory.d = false;
+      if (near(creep, deposit!)) creep.transfer(deposit!, RESOURCE_ENERGY);
+      else if (range(deposit!.pos.x, deposit!.pos.y, at.x, at.y) <= 1) goHome();
+      else moveToward(creep, { x: deposit!.pos.x, y: deposit!.pos.y, room: hub.room }, 1);
+      return done();
+    }
+    if (ttl <= 2 && carried > 0 && deposit && near(creep, deposit)) {
+      const adj = needy.find(r => near(creep, r));
+      const adjFree = adj?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+      if (
+        (ttl <= 1 && adjFree < carried) ||
+        (ttl === 2 && needy.every(r => range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y) > ttl))
+      ) {
+        creep.memory.toSpawn = false;
+        creep.transfer(deposit, RESOURCE_ENERGY);
+        return done();
+      }
+    }
+  }
+  if (retireEmpty && carried === 0) {
+    creep.memory.retired = true;
+    creep.memory.toSpawn = false;
+    return done();
+  }
+
+  // Loading; an idle filler also tops up here unless retiring.
+  if (!retireEmpty && (!creep.memory.d || (needy.length === 0 && free > 0 && (pile || store)))) {
     creep.memory.toSpawn = false;
     let took = 0;
     let depleted = false;
@@ -1974,13 +2026,69 @@ export function runFilling(
     const home = sacs[0];
     if (home && !adjacent) {
       const mTile = home.path[home.mouth];
-      const occ = mTile && creep.room.lookForAt(LOOK_CREEPS, mTile.x, mTile.y).some(c => c.id !== creep.id);
-      if (
-        mTile &&
-        (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) &&
-        !(occ && range(creep.pos.x, creep.pos.y, mTile.x, mTile.y) <= 1)
+      const terrain = creep.room.getTerrain();
+      const isRoad = (x: number, y: number): boolean =>
+        creep.room.lookForAt(LOOK_STRUCTURES, x, y).some(s => s.structureType === STRUCTURE_ROAD) ||
+        creep.room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(s => s.structureType === STRUCTURE_ROAD);
+      const canPark = (x: number, y: number): boolean =>
+        x >= 1 &&
+        x <= 48 &&
+        y >= 1 &&
+        y <= 48 &&
+        terrain.get(x, y) !== TERRAIN_MASK_WALL &&
+        !blocked.has(x * 50 + y) &&
+        !isRoad(x, y);
+      const occ = (x: number, y: number): boolean =>
+        creep.room.lookForAt(LOOK_CREEPS, x, y).some(c => c.id !== creep.id);
+      const nearMouth = (x: number, y: number): boolean => Boolean(mTile && range(x, y, mTile.x, mTile.y) <= 1);
+      const nearBank = (x: number, y: number): boolean => range(x, y, at.x, at.y) <= 1;
+      const pickPark = (
+        anchors: { x: number; y: number }[],
+        preferFirst: boolean
+      ): { x: number; y: number } | undefined => {
+        let best: { x: number; y: number; score: number } | undefined;
+        for (let ai = 0; ai < anchors.length; ai++) {
+          const anchor = anchors[ai];
+          const prio = preferFirst && ai === 0 ? 0 : preferFirst ? 100 : 0;
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+              const x = anchor.x + dx;
+              const y = anchor.y + dy;
+              if (!canPark(x, y) || occ(x, y)) continue;
+              const d = range(creep.pos.x, creep.pos.y, x, y);
+              const sw = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 10 : 0;
+              const score = prio + d * 2 + sw;
+              if (!best || score < best.score) best = { x, y, score };
+            }
+          }
+        }
+        return best;
+      };
+
+      if (mTile && canPark(mTile.x, mTile.y)) {
+        if (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) {
+          if (!occ(mTile.x, mTile.y)) {
+            followPath(creep, home, home.mouth, blocked, hub.room);
+          } else if (!(canPark(creep.pos.x, creep.pos.y) && nearMouth(creep.pos.x, creep.pos.y))) {
+            const park = pickPark([mTile, at], true);
+            if (park) moveToward(creep, { x: park.x, y: park.y, room: hub.room }, 0, { reusePath: 3 });
+          }
+        }
+      } else if (
+        !(
+          canPark(creep.pos.x, creep.pos.y) &&
+          (nearMouth(creep.pos.x, creep.pos.y) || nearBank(creep.pos.x, creep.pos.y))
+        )
       ) {
-        followPath(creep, home, home.mouth, blocked, hub.room);
+        const park = pickPark(mTile ? [mTile, at] : [at], false);
+        if (park) moveToward(creep, { x: park.x, y: park.y, room: hub.room }, 0, { reusePath: 3 });
+        else if (
+          mTile &&
+          (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) &&
+          !(occ(mTile.x, mTile.y) && nearMouth(creep.pos.x, creep.pos.y))
+        ) {
+          followPath(creep, home, home.mouth, blocked, hub.room);
+        }
       }
     }
   } else if (!rest.some(r => near(creep, r))) {
@@ -2016,15 +2124,25 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const carried = creep.store[RESOURCE_ENERGY];
+  const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
+  if (ttl <= 2 && carried === 0) creep.memory.retired = true;
 
   if (carried > 0) {
-    const to = spawn ?? (feed ? link : bank);
+    const preferred = spawn ?? (feed ? link : bank);
+    const prefFree = preferred?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+    const bankFree = bank?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+    const flushToBank =
+      preferred !== bank &&
+      Boolean(bank) &&
+      bankFree > 0 &&
+      ((ttl <= 1 && prefFree < carried) || (ttl === 2 && prefFree === 0));
+    const to = flushToBank ? bank : preferred;
     const free = to?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
     if (to && free > 0 && creep.transfer(to, RESOURCE_ENERGY) === OK) {
       output = Math.min(carried, free);
       if (to === link) noteLinkInflow(link, output);
     }
-  } else {
+  } else if (ttl > 2) {
     let from: StructureLink | StructureContainer | StructureStorage | undefined;
     let want: number | undefined;
     if (spawn) from = linkHas && (!feed || !bankHas) ? link : bankHas ? bank : undefined;

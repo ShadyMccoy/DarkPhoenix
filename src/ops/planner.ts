@@ -152,6 +152,14 @@ export function walkTo(graph: NodeGraph, nodeId: string): number {
   return Number.isFinite(nearest) ? nearest : edgeSteps(graph, graph.spawnNode?.id ?? "", nodeId);
 }
 
+/** Worst-case steps from any standing spawn to `nodeId`, used so slow-creep replacements arrive even on fallback spawns. */
+export function maxWalkTo(graph: NodeGraph, nodeId: string): number {
+  const walks = Object.values(graph.spawnNode?.walks ?? {})
+    .map(w => w[nodeId])
+    .filter((d): d is number => d !== undefined && Number.isFinite(d));
+  return walks.length > 0 ? Math.max(...walks) : walkTo(graph, nodeId);
+}
+
 const EMPTY_CREEPS: Creep[] = [];
 
 function groupCreepsByJob(creeps: Creep[]): Map<string, Creep[]> {
@@ -1207,7 +1215,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       );
       const sizeDist = Math.min(directDist, dist + 3);
       const tryKind = (kind: "haul" | "roadHaul", tiles: number, swampTiles = 0): void => {
-        const fleet = haulerFleetFor(flowEt, dist, budget, kind === "roadHaul", false, sizeDist);
+        const fleet = haulerFleetFor(flowEt, dist, budget, kind === "roadHaul", rcl >= 8, sizeDist);
         if (!fleet) return;
         const { body: hBody, count } = fleet;
         const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
@@ -1385,7 +1393,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   >();
   const reserveEmitted = new Set<string>();
   const resBody: OpsBodyShape | null =
-    budget >= 1300
+    budget >= 10000
+      ? { work: 0, carry: 0, move: 3, claim: 3 }
+      : budget >= 1300
       ? { work: 0, carry: 0, move: 2, claim: 2 }
       : budget >= 650
       ? { work: 0, carry: 0, move: 1, claim: 1 }
@@ -2253,6 +2263,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (fitCount <= 0) return;
       const cpRate = Math.min(supplyRate, fitCount * each.cpEt);
       const uSpawnLoad = fitCount * each.consumes.spawnPartsEt;
+      const leadTicks = scoreSpawn(body, maxWalkTo(graph, ctrlNode.id)).deliveryTicks ?? 0;
       ops.push(
         ...makeCrewedOp(
           "upgrade",
@@ -2267,7 +2278,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             dist,
             eachCap
           },
-          { priority: 100, replaceLead: (uSpawnDirect.deliveryTicks ?? 0) + 10 }
+          { priority: 100, replaceLead: leadTicks + 10 }
         )
       );
       spawnUsed += uSpawnLoad;
@@ -2593,6 +2604,20 @@ function spawnPick(
     .slice(0, QUEUE_SHOWN)
     .map(x => ({ id: x.op.id, have: x.have, target: x.op.target, cost: opsBodyCost(x.op.body) }));
   return { op, ready, rule, queue, savings };
+}
+
+/** Pick an idle spawn for `hire`, preferring spawns not adjacent to a post tile when the job has no posts. */
+export function chooseSpawn(
+  able: StructureSpawn[],
+  hire: Pick<OpOf<"spawn">["inputs"], "at" | "posts">,
+  walks: Record<string, Record<string, number>>,
+  postTiles: readonly { x: number; y: number }[]
+): StructureSpawn {
+  const isPostJob = (hire.posts?.length ?? 0) > 0;
+  const nonPost = !isPostJob && postTiles.length > 0 ? able.filter(s => postTiles.every(p => cheb(s.pos, p) > 1)) : [];
+  const pool = nonPost.length > 0 ? nonPost : able;
+  const steps = (s: StructureSpawn) => walks[s.name]?.[hire.at] ?? Infinity;
+  return pool.reduce((best, s) => (steps(s) < steps(best) ? s : best));
 }
 
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
