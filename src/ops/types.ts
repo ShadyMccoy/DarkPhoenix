@@ -13,7 +13,7 @@ export interface OpsBodyShape extends BodyShape {
   claim?: number;
 }
 
-export type NodeKind = "spawn" | "source" | "controller" | "relay";
+export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral";
 
 export interface NodeEdge {
   to: string;
@@ -39,6 +39,7 @@ export interface WorldNode {
   edges: Record<string, NodeEdge>;
   /** Real energy buffered on or right beside this node (piles + containers + storage). */
   bufferedEnergy: number;
+  bufferedMineral?: number;
   /** True when the room containing this node is visible in Game.rooms this tick. */
   live?: boolean;
   /** For source nodes: ID of the controller node governing this source's regen cap. */
@@ -49,16 +50,23 @@ export interface WorldNode {
   owned?: boolean;
   /** For controller nodes: Game.time when our reservation expires (undefined if none). */
   reservedUntil?: number;
+  mineralType?: MineralConstant;
+  mineralAmount?: number;
+  mineralStock?: number;
 
   // --- Live handles attached once per tick by nodes.ts ---
   // Ops receive these directly from their nodes instead of fishing Game.*.
   source?: Source;
+  mineral?: Mineral;
+  extractor?: StructureExtractor;
   controller?: StructureController;
   spawns?: StructureSpawn[];
+  terminal?: StructureTerminal;
   /** Spawns & extensions with free capacity (heartbeat targets). */
   refills?: (StructureSpawn | StructureExtension)[];
   /** Ground energy piles at/near this node. */
   piles?: Resource<RESOURCE_ENERGY>[];
+  mineralPiles?: Resource[];
   /** Containers/storage at/near this node. */
   stores?: (StructureContainer | StructureStorage)[];
   /** Standing link structure attached to this node (if built). */
@@ -102,6 +110,7 @@ export interface NodeGraph {
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;
   controllerNode: WorldNode | null;
+  mineralNode?: WorldNode | null;
   /** ALL known controller nodes across the world graph (owned & unowned alike). */
   controllerNodes: WorldNode[];
   /** ALL known source nodes across the world graph (no home/remote split!). */
