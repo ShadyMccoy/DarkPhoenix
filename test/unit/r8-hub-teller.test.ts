@@ -289,10 +289,35 @@ describe("V2-R8-HUB-TELLER unit invariants", () => {
       withdraw: (t: any) => (intents.push(`withdraw ${t.id}`), OK),
       transfer: (t: any) => (intents.push(`transfer ${t.id}`), OK)
     };
-    const hub = { room: "W1N1", id: "spawn:W1N1", link, stores: [bank], refills: [] };
+    const hub = { room: "W1N1", id: "spawn:W1N1", link, stores: [bank], refills: [], linkInflowEt: 100 };
     const ctrl = { link: { id: "cl", structureType: "link", pos: { x: 23, y: 14, roomName: "W1N1" }, store: store(0, 800) } };
     runTeller(hub as any, ctrl as any, creep as any);
     assert.deepEqual(intents, ["withdraw sl"], "teller should drain spawn.link while on cooldown instead of stalling relays");
+  });
+
+  it("pre-loads spawn.link during cooldown when no relays feed the hub", () => {
+    mockGame({}, 1000);
+    const store = (energy: number, cap: number) => ({
+      energy,
+      getFreeCapacity: () => cap - energy,
+      getCapacity: () => cap
+    });
+    const link = { id: "sl", structureType: "link", pos: { x: 27, y: 25, roomName: "W1N1" }, cooldown: 5, store: store(300, 800) };
+    const bank = { id: "st", structureType: STRUCTURE_STORAGE, pos: { x: 25, y: 23, roomName: "W1N1" }, store: store(50000, 1000000) };
+    const intents: string[] = [];
+    const creep = {
+      pos: { x: 26, y: 24, roomName: "W1N1" },
+      room: { name: "W1N1" },
+      memory: {},
+      store: store(0, 300),
+      ticksToLive: 1000,
+      withdraw: (t: any, _r: any, n?: number) => (intents.push(`withdraw ${t.id}:${n ?? "all"}`), OK),
+      transfer: (t: any) => (intents.push(`transfer ${t.id}`), OK)
+    };
+    const hub = { room: "W1N1", id: "spawn:W1N1", link, stores: [bank], refills: [], linkInflowEt: 0 };
+    const ctrl = { link: { id: "cl", structureType: "link", pos: { x: 23, y: 14, roomName: "W1N1" }, store: store(300, 800) } };
+    runTeller(hub as any, ctrl as any, creep as any);
+    assert.deepEqual(intents, ["withdraw st:all"], "non-relayed teller should pre-load spawn.link to full during cooldown");
   });
 
   it("prevents two relays from firing into the same target link on the same tick", () => {

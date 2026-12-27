@@ -1992,7 +1992,8 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
     hubNode.stores?.find(s => near(creep, s));
   const spawn = hubNode.refills?.find(r => r.structureType === STRUCTURE_SPAWN && near(creep, r));
   const ctrlFree = ctrlNode?.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
-  const linkReady = (link?.cooldown ?? 0) <= 1;
+  const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
+  const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
   const feed = Boolean(link && ctrlNode?.link && ctrlFree >= 400 && linkReady);
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
@@ -2011,14 +2012,20 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
     if (spawn) from = linkHas && (!feed || !bankHas) ? link : bankHas ? bank : undefined;
     else if (feed) {
       const linkFree = link!.store.getFreeCapacity(RESOURCE_ENERGY);
-      const need = Math.min(
-        creep.store.getFreeCapacity(RESOURCE_ENERGY),
-        linkFree,
-        Math.max(400, ctrlFree + 30) - (link!.store[RESOURCE_ENERGY] ?? 0)
-      );
-      if (bankHas && need > 0) {
-        from = bank;
-        want = need;
+      if (bankHas && linkFree > 0) {
+        if (hasInboundLinks && creep.store.getCapacity(RESOURCE_ENERGY) >= 800) {
+          const need = Math.min(
+            creep.store.getFreeCapacity(RESOURCE_ENERGY),
+            linkFree,
+            Math.max(400, ctrlFree + 30) - (link!.store[RESOURCE_ENERGY] ?? 0)
+          );
+          if (need > 0) {
+            from = bank;
+            want = need;
+          }
+        } else {
+          from = bank;
+        }
       }
     } else if (linkHas) from = link;
     if (from) creep.withdraw(from, RESOURCE_ENERGY, want);
