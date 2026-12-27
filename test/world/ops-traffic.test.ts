@@ -56,4 +56,18 @@ describe("ops traffic", function () {
     assert.equal(sim.errors.length, 0);
     assert.equal(hauler.x, 10, "hauler's tile after 12 ticks");
   });
+
+  it("a creep walks round one that belongs to someone else", () => {
+    const terrain = Array.from({ length: 50 }, (_, y) => (y === 25 || y === 26 ? "." : "#").repeat(50));
+    const sim = new FastSim({ botFile, logConsole: false });
+    sim.addRoom("W0N0", terrain, [
+      { type: "controller", x: 1, y: 24, owned: true, level: 1, progress: 0 },
+      { type: "creep", name: "hauler", x: 4, y: 25, body: ["carry", "move"] },
+      { type: "creep", name: "invader", x: 6, y: 25, body: ["attack", "move"], user: "2" }
+    ]);
+    sim.run(8);
+    const hauler = Object.values<any>(sim.roomObjects).find(o => o?.name === "hauler");
+    assert.deepEqual(sim.errors, []);
+    assert.equal(hauler.x, 10, "hauler's tile after 8 ticks");
+  });
 });
