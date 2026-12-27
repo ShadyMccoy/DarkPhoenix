@@ -158,26 +158,28 @@ describe("sizing", () => {
     assert.deepEqual(fillerBody(100, 300), { work: 0, carry: 1, move: 1 });
   });
 
-  it("scales filler headcount with extension estate and spawn count, capping at 1 per single spawn and 2 multi-spawn", () => {
+  it("scales filler headcount with extension estate and spawn count, keeping one at RCL2-3 and capping at 2", () => {
     const f8 = fillerBody(9999, 1300)!;
     assert.equal(fillerCount(f8, 550, 1, 50), 1, "RCL2 5 exts");
     assert.equal(fillerCount(f8, 800, 1, 50), 1, "RCL3 10 exts");
-    assert.equal(fillerCount(f8, 1300, 1, 50), 1, "RCL4 20 exts");
-    assert.equal(fillerCount(f8, 2300, 1, 50), 1, "RCL6 40 exts");
-    assert.equal(fillerCount(f8, 5300, 1, 100), 1, "RCL7 1 spawn");
+    assert.equal(fillerCount(f8, 1300, 1, 50), 2, "RCL4 20 exts");
+    assert.equal(fillerCount(f8, 2300, 1, 50), 2, "RCL6 40 exts");
+    assert.equal(fillerCount(f8, 5300, 1, 100), 2, "RCL7 1 spawn");
     assert.equal(fillerCount(f8, 5300, 2, 100), 2, "RCL7 2 spawns");
-    assert.equal(fillerCount(f8, 12300, 1, 200), 1, "RCL8 1 spawn");
+    assert.equal(fillerCount(f8, 12300, 1, 200), 2, "RCL8 1 spawn");
     assert.equal(fillerCount(f8, 12300, 3, 200), 2, "RCL8 3 spawns, capped at 2 for full 8C8M fillers");
   });
 
-  it("keeps fillerCount monotonic and at 1 for single-spawn rooms when sized from room estate", () => {
+  it("keeps fillerCount monotonic and at 1 for RCL2-3 (5..10 extensions) when sized from room estate", () => {
     let prev = 0;
     for (let exts = 5; exts <= 60; exts++) {
       const extCap = exts <= 40 ? 50 : exts <= 50 ? 100 : 200;
       const estate = 300 + exts * extCap;
       const body = fillerBody(estate, estate)!;
       const count = fillerCount(body, estate, 1, extCap);
-      assert.equal(count, 1, `1-spawn ${exts} exts (${estate}e, ${body.carry}C) should need 1 filler`);
+      if (exts <= 10) {
+        assert.equal(count, 1, `1-spawn ${exts} exts (${estate}e, ${body.carry}C) should need 1 filler`);
+      }
       assert.isAtLeast(count, prev, `fillerCount dropped from ${prev} to ${count} at ${exts} exts (${estate}e)`);
       assert.isAtMost(count, 2, `fillerCount capped at 2 at ${exts} exts`);
       prev = count;
@@ -188,11 +190,11 @@ describe("sizing", () => {
     const rcl7s2 = fillerBody(5600, 5600)!;
     const rcl8s1 = fillerBody(12300, 12300)!;
     const rcl8s3 = fillerBody(12900, 12900)!;
-    assert.equal(fillerCount(rcl4, 1300, 1, 50), 1, "RCL4 20 exts");
-    assert.equal(fillerCount(rcl6, 2300, 1, 50), 1, "RCL6 40 exts");
-    assert.equal(fillerCount(rcl7s1, 5300, 1, 100), 1, "RCL7 1 spawn");
+    assert.equal(fillerCount(rcl4, 1300, 1, 50), 2, "RCL4 20 exts");
+    assert.equal(fillerCount(rcl6, 2300, 1, 50), 2, "RCL6 40 exts");
+    assert.equal(fillerCount(rcl7s1, 5300, 1, 100), 2, "RCL7 1 spawn");
     assert.equal(fillerCount(rcl7s2, 5600, 2, 100), 2, "RCL7 2 spawns");
-    assert.equal(fillerCount(rcl8s1, 12300, 1, 200), 1, "RCL8 1 spawn");
+    assert.equal(fillerCount(rcl8s1, 12300, 1, 200), 2, "RCL8 1 spawn");
     assert.equal(fillerCount(rcl8s3, 12900, 3, 200), 2, "RCL8 3 spawns");
     assert.equal(fillerCount(fillerBody(400, 550)!, 550, 1, 50), 1, "RCL2 4C4M dip stays at 1 filler");
     assert.equal(fillerCount(fillerBody(400, 12900)!, 12900, 3, 200), 2, "3-spawn cold-recovery capped at 2 fillers");
