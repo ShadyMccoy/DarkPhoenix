@@ -31,7 +31,7 @@ import {
   scoreWork,
   towerPower
 } from "./ops";
-import { spawnName } from "./sites";
+import { layRoad, spawnName } from "./sites";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 import { loadedTripTicks } from "../primitives";
 
@@ -261,9 +261,17 @@ export const OP_TYPES: OpTypes = {
       `build:${i.site.id}${i.site.room !== room && i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
     score: i =>
       crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
-    prepare: ({ graph }, { site }) => {
+    prepare: ({ graph }, { site, supply }) => {
+      const from = graph.nodes[supply.at];
+      if (from?.kind === "source") {
+        const crew = graph.rooms[graph.roomName].creeps.filter(
+          c => c.memory.job === `build:${site.id}` && !c.spawning && c.room.name === from.room
+        );
+        from.owed = crew.reduce((sum, c) => sum + c.store.getCapacity(RESOURCE_ENERGY), 0);
+      }
       const room = Game.rooms[site.room];
       if (!room) return;
+      if (site.tiles) return layRoad(graph, site, site.tiles);
       const settling = site.room === graph.colony?.room;
       const colonySite = graph.colony?.site;
       const obstacle = isObstacleType(site.structureType);
@@ -278,7 +286,7 @@ export const OP_TYPES: OpTypes = {
         if (obstacle) clearSiteTile(room, site);
         return;
       }
-      if (settling ? colonySite : graph.openSites.length > 0) return;
+      if (settling ? colonySite : graph.openSites.some(s => s.structureType !== STRUCTURE_ROAD)) return;
       if (site.structureType === STRUCTURE_STORAGE) {
         const inTheWay = room
           .lookForAt(LOOK_STRUCTURES, site.x, site.y)
@@ -302,13 +310,12 @@ export const OP_TYPES: OpTypes = {
     },
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
-      const standing = [...graph.openSites, ...(graph.colony?.site ? [graph.colony.site] : [])].find(
-        s =>
-          s.pos.roomName === i.site.room &&
-          s.pos.x === i.site.x &&
-          s.pos.y === i.site.y &&
-          s.structureType === i.site.structureType
+      const spots = i.site.tiles ?? [i.site];
+      const open = [...graph.openSites, ...(graph.colony?.site ? [graph.colony.site] : [])].filter(
+        s => s.pos.roomName === i.site.room && s.structureType === i.site.structureType
       );
+      const next = spots.find(t => open.some(s => s.pos.x === t.x && s.pos.y === t.y));
+      const standing = next && open.find(s => s.pos.x === next.x && s.pos.y === next.y);
       return from && standing ? runBuilding(from, standing, i.site.id, creep) : null;
     }
   },

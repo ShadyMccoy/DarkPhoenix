@@ -501,6 +501,7 @@ Options:
                        --rung 6/7/8 load records/rungs-<version>-rcl<L>.json first, falling back
                        to test/fixtures/3x3-rcl<L>.json with a warning)
   --from <path>       Override the starting snapshot path
+  --version <tag>     Override output version tag (default: git rev-parse --short HEAD)
   --update-fixtures   Write checkpoints to test/fixtures/3x3-rcl{5,6,7,8}.json instead of
                       records/rungs-<version>-rcl{5,6,7,8}.json
   --no-save-next      Skip saving the warped next-rung entry snapshot in --rung mode
@@ -515,6 +516,7 @@ function main() {
   let mergeMode = false;
   let noSaveNext = false;
   let fromArg = null;
+  let versionArg = null;
   let updateFixtures = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--help" || args[i] === "-h") {
@@ -526,6 +528,9 @@ function main() {
     } else if (args[i] === "--from") {
       if (i + 1 >= args.length) throw new Error("Missing path for --from");
       fromArg = args[++i];
+    } else if (args[i] === "--version") {
+      if (i + 1 >= args.length) throw new Error("Missing tag for --version");
+      versionArg = args[++i];
     } else if (args[i] === "--update-fixtures") updateFixtures = true;
     else if (args[i] === "--merge") mergeMode = true;
     else if (args[i] === "--no-save-next") noSaveNext = true;
@@ -536,7 +541,7 @@ function main() {
     throw new Error(`Invalid --rung value: ${onlyRung} (expected one of ${LEVELS.join(", ")})`);
   }
 
-  const version = getVersion();
+  const version = versionArg || getVersion();
   const capCheck = verifyRcl8Cap();
   console.log(
     `RCL8 cap check: enforced=${capCheck.capEnforced} (30W creep gclDelta=${capCheck.actualGclDelta}, cap=${capCheck.cap}, audit.upgraded=${capCheck.auditUpgraded})`

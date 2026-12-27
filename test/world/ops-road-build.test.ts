@@ -35,6 +35,7 @@ function makeRoom(botFile: string, extra: object[] = [], haulJob = `haul:src:s0-
     { _id: "s0", type: "source", ...SOURCE },
     { type: "spawn", name: "Spawn0", ...SPAWN, energy: 300 },
     { type: "storage", ...BANK, energy: 20000 },
+    { type: "tower", x: 40, y: 10, energy: 1000 },
     ...extensions(20, { level: 4, energy: 50 }),
     ...roadLane(),
     { type: "container", ...MINER_AT, energy: 500, freezeDecay: true },

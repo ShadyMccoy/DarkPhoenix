@@ -106,8 +106,105 @@ function recordFromJsonl(file, label) {
   return entries;
 }
 
+const COMBINED_BENCH = "3x3-200k";
+const CUM_RCL5 = 585200;
+const BAR_RCL5 = 1215000;
+const BAR_RCL6 = 3645000;
+const BAR_RCL7 = 10935000;
+const CUM_RCL6 = CUM_RCL5 + BAR_RCL5;
+const CUM_RCL7 = CUM_RCL6 + BAR_RCL6;
+const CUM_RCL8 = CUM_RCL7 + BAR_RCL7;
+const FIXTURE_T20K_CP = 718094;
+const FIXTURE_T20K_PROG = FIXTURE_T20K_CP - CUM_RCL5;
+const RUNG_COMMIT_ALIAS = { b50083b: "df5d13b" };
+const HORIZONS_K = [20, 40, 60, 80, 100, 120, 140, 160, 180, 200];
+
 const profitOf = p => (p.profit != null ? p.profit : p.cpb);
 const profitRateOf = p => (p.profitPerTick != null ? p.profitPerTick : p.cpbPerTick);
+
+function projectCommit200k(r, k20Entry) {
+  const [r5 = 0, r6 = 0, r7 = 0, r8 = 0] = Array.isArray(r.rclSust) ? r.rclSust : [];
+  const fixtProg = r.t20kProgress != null ? r.t20kProgress : FIXTURE_T20K_PROG;
+  const cp20 =
+    k20Entry && k20Entry.cp != null
+      ? k20Entry.cp
+      : k20Entry && k20Entry.cpb != null
+        ? Math.round(k20Entry.cpb * 0.82)
+        : CUM_RCL5 + fixtProg;
+
+  let drag = 0;
+  if (r5 > 0 && r6 > 0 && r7 > 0) {
+    const pureFixt = Math.max(0, BAR_RCL5 - fixtProg) / r5 + BAR_RCL6 / r6 + BAR_RCL7 / r7;
+    const rec5to8 = r.tProj5to8 != null ? r.tProj5to8 : r.tProj0to8 != null ? r.tProj0to8 - 20000 : null;
+    if (rec5to8 != null && Number.isFinite(rec5to8)) {
+      drag = Math.max(0, rec5to8 - pureFixt);
+    }
+  }
+
+  const d5 = drag * 0.15;
+  const d6 = drag * 0.25;
+  const d7 = drag * 0.6;
+  const rem5 = Math.max(0, CUM_RCL6 - cp20);
+  const dt5 = r5 > 0 ? rem5 / r5 + d5 : Infinity;
+  const dt6 = r6 > 0 ? BAR_RCL6 / r6 + d6 : Infinity;
+  const dt7 = r7 > 0 ? BAR_RCL7 / r7 + d7 : Infinity;
+
+  const tRcl6 = 20000 + dt5;
+  const tRcl7 = Number.isFinite(tRcl6) ? tRcl6 + dt6 : Infinity;
+  const tRcl8 = Number.isFinite(tRcl7) ? tRcl7 + dt7 : Infinity;
+
+  const atTick = T => {
+    if (T <= 0) return 0;
+    if (T <= 20000) return (T / 20000) * cp20;
+    if (!Number.isFinite(tRcl6)) return cp20;
+    if (T <= tRcl6) return cp20 + ((T - 20000) / Math.max(1e-9, tRcl6 - 20000)) * (CUM_RCL6 - cp20);
+    if (!Number.isFinite(tRcl7)) return CUM_RCL6;
+    if (T <= tRcl7) return CUM_RCL6 + ((T - tRcl6) / Math.max(1e-9, tRcl7 - tRcl6)) * BAR_RCL6;
+    if (!Number.isFinite(tRcl8)) return CUM_RCL7;
+    if (T <= tRcl8) return CUM_RCL7 + ((T - tRcl7) / Math.max(1e-9, tRcl8 - tRcl7)) * BAR_RCL7;
+    return CUM_RCL8 + (T - tRcl8) * Math.max(0, r8);
+  };
+
+  const horizons = Object.fromEntries(HORIZONS_K.map(k => [k, Math.round(atTick(k * 1000))]));
+  const total200k = horizons[200];
+  return {
+    commit: r.commit,
+    date: r.date,
+    label: r.label,
+    cp20,
+    rclSust: [r5, r6, r7, r8],
+    rotPerTick: r.rotPerTick,
+    tRcl6: Number.isFinite(tRcl6) ? Math.round(tRcl6) : null,
+    tRcl7: Number.isFinite(tRcl7) ? Math.round(tRcl7) : null,
+    tRcl8: Number.isFinite(tRcl8) ? Math.round(tRcl8) : null,
+    eff0to8: Number.isFinite(tRcl8) && tRcl8 > 0 ? Number((CUM_RCL8 / tRcl8).toFixed(2)) : 0,
+    total200k,
+    horizons
+  };
+}
+
+function buildCombined200k(entries) {
+  const k20ByCommit = new Map();
+  let lastK20 = null;
+  const combined = [];
+  for (const e of entries) {
+    if (e.bench === "3x3-20k") {
+      k20ByCommit.set(e.commit, e);
+      lastK20 = e;
+    }
+  }
+  let seenLastK20 = null;
+  for (const e of entries) {
+    if (e.bench === "3x3-20k") {
+      seenLastK20 = e;
+      continue;
+    }
+    if (e.bench !== RUNGS_BENCH) continue;
+    const matched = k20ByCommit.get(e.commit) || k20ByCommit.get(RUNG_COMMIT_ALIAS[e.commit]) || seenLastK20 || lastK20;
+    combined.push(projectCommit200k(e, matched));
+  }
+  return combined;
+}
 
 function recordFromRungs(file, label) {
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -129,17 +226,86 @@ function recordFromRungs(file, label) {
     rclSust,
     rotPerTick: Number((data.rotPerTick || 0).toFixed(2))
   };
+  if (data.t20kProgress != null) entry.t20kProgress = Math.round(data.t20kProgress);
 
   const entries = loadEntries().filter(e => !(e.bench === entry.bench && e.commit === entry.commit));
-  entries.push(entry);
+  const k20Idx = entries.findIndex(e => e.bench === "3x3-20k" && e.commit === entry.commit);
+  if (k20Idx !== -1) {
+    entries.splice(k20Idx + 1, 0, entry);
+  } else {
+    entries.push(entry);
+  }
   saveEntries(entries);
   const k = entry.tProj0to8 != null ? `${(entry.tProj0to8 / 1000).toFixed(1)}k` : "inf";
   console.log(`recorded ${entry.bench} ${entry.commit}: eff=${entry.effCpPerTick.toFixed(1)} cp/t (0->RCL8=${k})`);
   return entries;
 }
 
+const V2_BENCH = "3x3-v2";
+
+function recordFromV2(file, label) {
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!Array.isArray(data.rungs) || data.rungs.length === 0) {
+    throw new Error(`No rungs array in ${file}`);
+  }
+  const { commit, date, label: note } = resolveCommitMeta(data.version, label, data.date);
+  const byLevel = new Map(data.rungs.map(r => [r.level, r]));
+  const rclSust = [5, 6, 7, 8].map(l => Number(((byLevel.get(l) || {}).cpSust || 0).toFixed(2)));
+  const entry = {
+    bench: V2_BENCH,
+    commit,
+    date,
+    label: note,
+    cpuPrice: data.cpuPrice != null ? data.cpuPrice : 3,
+    total200k: Math.round(data.total200k || 0),
+    netTotal200k: Math.round(data.netTotal200k || 0),
+    tRcl8: data.tRcl8 != null ? Math.round(data.tRcl8) : null,
+    eff0to8: Number((data.eff0to8 || 0).toFixed(2)),
+    weightedNetVal: Number(((data.weightedR57 || {}).netVal || 0).toFixed(2)),
+    weightedIntentCpu: Number(((data.weightedR57 || {}).intentCpu || 0).toFixed(2)),
+    rclSust,
+    rotPerTick: Number((data.rotPerTick || 0).toFixed(2))
+  };
+
+  const entries = loadEntries().filter(e => !(e.bench === entry.bench && e.commit === entry.commit));
+  entries.push(entry);
+  saveEntries(entries);
+  console.log(
+    `recorded ${entry.bench} ${entry.commit}: net200k=${fmtM(entry.netTotal200k)} raw200k=${fmtM(entry.total200k)} R5-7=${entry.weightedNetVal}/t (iCPU=${entry.weightedIntentCpu})`
+  );
+  return entries;
+}
+
 function asciiChart(title, points) {
   if (!points.length) return "";
+  if (title === V2_BENCH) {
+    const max = Math.max(...points.map(p => p.netTotal200k || 0), 1);
+    const width = 36;
+    const lines = [`\n${title} (CPU-Net Projected Total @ 200k)`];
+    for (const p of points) {
+      const valNum = p.netTotal200k || 0;
+      const barLen = Math.max(1, Math.round((valNum / max) * width));
+      const bar = "█".repeat(barLen).padEnd(width);
+      const val = `${(valNum / 1e6).toFixed(2)}M`.padStart(7);
+      const raw = ` (raw ${(p.total200k / 1e6).toFixed(1)}M)`;
+      lines.push(`  ${p.commit.padEnd(8)} ${bar} ${val}${raw.padEnd(14)} ${p.label}`);
+    }
+    return lines.join("\n");
+  }
+  if (title === COMBINED_BENCH) {
+    const max = Math.max(...points.map(p => p.total200k || 0), 1);
+    const width = 36;
+    const lines = [`\n${title} (Projected Total @ 200k)`];
+    for (const p of points) {
+      const valNum = p.total200k || 0;
+      const barLen = Math.max(1, Math.round((valNum / max) * width));
+      const bar = "█".repeat(barLen).padEnd(width);
+      const val = `${(valNum / 1e6).toFixed(2)}M`.padStart(7);
+      const proj = p.tRcl8 != null ? ` (R8@${(p.tRcl8 / 1000).toFixed(0)}k)` : " (R8@inf)";
+      lines.push(`  ${p.commit.padEnd(8)} ${bar} ${val}${proj.padEnd(12)} ${p.label}`);
+    }
+    return lines.join("\n");
+  }
   if (title === RUNGS_BENCH) {
     const max = Math.max(...points.map(p => p.effCpPerTick || 0), 1);
     const width = 36;
@@ -171,6 +337,7 @@ function asciiChart(title, points) {
 
 function benchOrder(a, b) {
   const rank = name => {
+    if (name === V2_BENCH) return -1;
     if (name === "3x3-20k") return 0;
     if (name.startsWith("3x3") && name !== RUNGS_BENCH) return 1;
     if (name === RUNGS_BENCH) return 2;
@@ -181,6 +348,9 @@ function benchOrder(a, b) {
   return ra !== rb ? ra - rb : a.localeCompare(b);
 }
 
+const fmtM = v => `${(v / 1e6).toFixed(2)}M`;
+const fmtK = v => `${Math.round(v / 1000)}k`;
+
 function renderMarkdownText(entries) {
   const byBench = {};
   for (const e of entries) (byBench[e.bench] ??= []).push(e);
@@ -188,16 +358,77 @@ function renderMarkdownText(entries) {
   const sections = [
     "# Champion Profit History (CP + Construction + Bank)",
     "",
-    "Sparse history of champion `Profit` (`CP + B + BankCredit`, falling back to `CP + B` for legacy entries) across commits and sustainable high-RCL throughput (`3x3-rcl5-8`: `Eff RCL5->8 CP/t` + per-rung `RCL5/6/7/8 cp_sust`).",
+    "Sparse history of champion `Profit` (`CP + B + BankCredit`, falling back to `CP + B` for legacy entries), sustainable high-RCL throughput (`3x3-rcl5-8`), and combined `0->RCL8` projected totals (`3x3-200k`: measured `0->20k` + prorated RCL 5-7 climb + RCL 8 surplus through tick `200k`).",
     "Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl \"<short note>\"` and `node scripts/profit-graph.js record-rungs records/rungs-<version>.json \"<short note>\"`.",
     ""
   ];
+
+  const combined = buildCombined200k(entries);
+  if (combined.length) {
+    sections.push(`## ${COMBINED_BENCH}`);
+    sections.push("");
+    const maxM = Math.ceil(Math.max(...combined.map(p => p.total200k / 1e6), 1) * 1.12);
+    if (combined.length >= 2) {
+      const xs = combined.map(p => `"${p.commit}"`).join(", ");
+      const ys = combined.map(p => Number((p.total200k / 1e6).toFixed(2))).join(", ");
+      sections.push("```mermaid");
+      sections.push("xychart-beta");
+      sections.push(`    title "${COMBINED_BENCH} Projected Total @ 200k (0->20k + RCL5-8, millions)"`);
+      sections.push(`    x-axis [${xs}]`);
+      sections.push(`    y-axis "Projected Total (M)" 0 --> ${maxM}`);
+      sections.push(`    bar [${ys}]`);
+      sections.push(`    line [${ys}]`);
+      sections.push("```");
+      sections.push("");
+    }
+    sections.push("| Commit | Date | @20k | @40k | @80k | @120k | @160k | @200k | Proj 0->R8 | Eff 0->8 | RCL5/6/7/8 sust | Note |");
+    sections.push("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|");
+    for (const p of combined) {
+      const projK = p.tRcl8 != null ? `${(p.tRcl8 / 1000).toFixed(1)}k` : "inf";
+      const eff = p.eff0to8 > 0 ? p.eff0to8.toFixed(1) : "—";
+      const sust = p.rclSust.map(v => Number(v).toFixed(1)).join(" / ");
+      sections.push(
+        `| \`${p.commit}\` | ${p.date} | ${fmtK(p.horizons[20])} | ${fmtM(p.horizons[40])} | ${fmtM(p.horizons[80])} | ${fmtM(p.horizons[120])} | ${fmtM(p.horizons[160])} | **${fmtM(p.horizons[200])}** | ${projK} | ${eff} | ${sust} | ${p.label} |`
+      );
+    }
+    sections.push("");
+  }
 
   const order = Object.keys(byBench).sort(benchOrder);
   for (const bench of order) {
     const pts = byBench[bench];
     sections.push(`## ${bench}`);
     sections.push("");
+    if (bench === V2_BENCH) {
+      const maxM = Math.ceil(Math.max(...pts.map(p => (p.netTotal200k || 0) / 1e6), 1) * 1.15);
+      if (pts.length >= 2) {
+        const xs = pts.map(p => `"${p.commit}"`).join(", ");
+        const ys = pts.map(p => Number(((p.netTotal200k || 0) / 1e6).toFixed(2))).join(", ");
+        sections.push("```mermaid");
+        sections.push("xychart-beta");
+        sections.push(`    title "${bench} CPU-Net Projected Total @ 200k (14-src realistic 3x3, millions)"`);
+        sections.push(`    x-axis [${xs}]`);
+        sections.push(`    y-axis "Net Total @ 200k (M)" 0 --> ${maxM}`);
+        sections.push(`    bar [${ys}]`);
+        sections.push(`    line [${ys}]`);
+        sections.push("```");
+        sections.push("");
+      }
+      sections.push("| Commit | Date | Net @ 200k | Raw @ 200k | Proj 0->R8 | R5-7 NetVal/t | iCPU/t | RCL5/6/7/8 sust | Rot/t | Note |");
+      sections.push("|---|---|---:|---:|---:|---:|---:|---|---:|---|");
+      for (const p of pts) {
+        const net = fmtM(p.netTotal200k || 0);
+        const raw = fmtM(p.total200k || 0);
+        const projK = p.tRcl8 != null ? `${(p.tRcl8 / 1000).toFixed(1)}k` : "inf";
+        const r57 = p.weightedNetVal != null ? p.weightedNetVal.toFixed(1) : "—";
+        const icpu = p.weightedIntentCpu != null ? p.weightedIntentCpu.toFixed(2) : "—";
+        const sust = Array.isArray(p.rclSust) ? p.rclSust.map(v => Number(v).toFixed(1)).join(" / ") : "—";
+        const rot = p.rotPerTick != null ? p.rotPerTick.toFixed(2) : "—";
+        sections.push(`| \`${p.commit}\` | ${p.date} | **${net}** | ${raw} | ${projK} | ${r57} | ${icpu} | ${sust} | ${rot} | ${p.label} |`);
+      }
+      sections.push("");
+      continue;
+    }
     if (bench === RUNGS_BENCH) {
       const maxEff = Math.ceil(Math.max(...pts.map(p => p.effCpPerTick || 0), 1) * 1.15);
       if (pts.length >= 2) {
@@ -267,10 +498,14 @@ function main() {
     entries = recordFromJsonl(rest[0], rest.slice(1).join(" "));
   } else if (cmd === "record-rungs" && rest[0]) {
     entries = recordFromRungs(rest[0], rest.slice(1).join(" "));
+  } else if (cmd === "record-v2" && rest[0]) {
+    entries = recordFromV2(rest[0], rest.slice(1).join(" "));
   } else {
     entries = loadEntries();
   }
   renderMarkdown(entries);
+  const combined = buildCombined200k(entries);
+  if (combined.length) console.log(asciiChart(COMBINED_BENCH, combined));
   const byBench = {};
   for (const e of entries) (byBench[e.bench] ??= []).push(e);
   for (const [bench, pts] of Object.entries(byBench).sort(([a], [b]) => benchOrder(a, b))) {
@@ -279,7 +514,18 @@ function main() {
   console.log(`\nwrote ${path.relative(process.cwd(), DOC)}`);
 }
 
-module.exports = { RUNGS_BENCH, recordFromRungs, renderMarkdownText, asciiChart, benchOrder };
+module.exports = {
+  RUNGS_BENCH,
+  COMBINED_BENCH,
+  V2_BENCH,
+  projectCommit200k,
+  buildCombined200k,
+  recordFromRungs,
+  recordFromV2,
+  renderMarkdownText,
+  asciiChart,
+  benchOrder
+};
 
 if (require.main === module) {
   main();
