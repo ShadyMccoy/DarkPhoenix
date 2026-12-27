@@ -1971,7 +1971,17 @@ export function runFilling(
   else if (rest.length === 0) {
     creep.memory.toSpawn = false;
     const home = sacs[0];
-    if (home && !adjacent) followPath(creep, home, home.mouth, blocked, hub.room);
+    if (home && !adjacent) {
+      const mTile = home.path[home.mouth];
+      const occ = mTile && creep.room.lookForAt(LOOK_CREEPS, mTile.x, mTile.y).some(c => c.id !== creep.id);
+      if (
+        mTile &&
+        (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) &&
+        !(occ && range(creep.pos.x, creep.pos.y, mTile.x, mTile.y) <= 1)
+      ) {
+        followPath(creep, home, home.mouth, blocked, hub.room);
+      }
+    }
   } else if (!rest.some(r => near(creep, r))) {
     walkToRefill(creep, hub, sacs, blocked, rest, slot, peers);
   }
