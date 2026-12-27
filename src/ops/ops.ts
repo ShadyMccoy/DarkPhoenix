@@ -1973,13 +1973,69 @@ export function runFilling(
     const home = sacs[0];
     if (home && !adjacent) {
       const mTile = home.path[home.mouth];
-      const occ = mTile && creep.room.lookForAt(LOOK_CREEPS, mTile.x, mTile.y).some(c => c.id !== creep.id);
-      if (
-        mTile &&
-        (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) &&
-        !(occ && range(creep.pos.x, creep.pos.y, mTile.x, mTile.y) <= 1)
+      const terrain = creep.room.getTerrain();
+      const isRoad = (x: number, y: number): boolean =>
+        creep.room.lookForAt(LOOK_STRUCTURES, x, y).some(s => s.structureType === STRUCTURE_ROAD) ||
+        creep.room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(s => s.structureType === STRUCTURE_ROAD);
+      const canPark = (x: number, y: number): boolean =>
+        x >= 1 &&
+        x <= 48 &&
+        y >= 1 &&
+        y <= 48 &&
+        terrain.get(x, y) !== TERRAIN_MASK_WALL &&
+        !blocked.has(x * 50 + y) &&
+        !isRoad(x, y);
+      const occ = (x: number, y: number): boolean =>
+        creep.room.lookForAt(LOOK_CREEPS, x, y).some(c => c.id !== creep.id);
+      const nearMouth = (x: number, y: number): boolean => Boolean(mTile && range(x, y, mTile.x, mTile.y) <= 1);
+      const nearBank = (x: number, y: number): boolean => range(x, y, at.x, at.y) <= 1;
+      const pickPark = (
+        anchors: { x: number; y: number }[],
+        preferFirst: boolean
+      ): { x: number; y: number } | undefined => {
+        let best: { x: number; y: number; score: number } | undefined;
+        for (let ai = 0; ai < anchors.length; ai++) {
+          const anchor = anchors[ai];
+          const prio = preferFirst && ai === 0 ? 0 : preferFirst ? 100 : 0;
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+              const x = anchor.x + dx;
+              const y = anchor.y + dy;
+              if (!canPark(x, y) || occ(x, y)) continue;
+              const d = range(creep.pos.x, creep.pos.y, x, y);
+              const sw = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 10 : 0;
+              const score = prio + d * 2 + sw;
+              if (!best || score < best.score) best = { x, y, score };
+            }
+          }
+        }
+        return best;
+      };
+
+      if (mTile && canPark(mTile.x, mTile.y)) {
+        if (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) {
+          if (!occ(mTile.x, mTile.y)) {
+            followPath(creep, home, home.mouth, blocked, hub.room);
+          } else if (!(canPark(creep.pos.x, creep.pos.y) && nearMouth(creep.pos.x, creep.pos.y))) {
+            const park = pickPark([mTile, at], true);
+            if (park) moveToward(creep, { x: park.x, y: park.y, room: hub.room }, 0, { reusePath: 3 });
+          }
+        }
+      } else if (
+        !(
+          canPark(creep.pos.x, creep.pos.y) &&
+          (nearMouth(creep.pos.x, creep.pos.y) || nearBank(creep.pos.x, creep.pos.y))
+        )
       ) {
-        followPath(creep, home, home.mouth, blocked, hub.room);
+        const park = pickPark(mTile ? [mTile, at] : [at], false);
+        if (park) moveToward(creep, { x: park.x, y: park.y, room: hub.room }, 0, { reusePath: 3 });
+        else if (
+          mTile &&
+          (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) &&
+          !(occ(mTile.x, mTile.y) && nearMouth(creep.pos.x, creep.pos.y))
+        ) {
+          followPath(creep, home, home.mouth, blocked, hub.room);
+        }
       }
     }
   } else if (!rest.some(r => near(creep, r))) {
