@@ -1,0 +1,213 @@
+diff --git a/src/ops/ops.ts b/src/ops/ops.ts
+index 9975bad..bcd79f0 100644
+--- a/src/ops/ops.ts
++++ b/src/ops/ops.ts
+@@ -347,7 +347,7 @@ function takeEnergyAt(
+   }
+   const piles = node.piles;
+   const stores = node.stores;
+-  const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
++  const adjMin = minAmount > 50 ? threshold : Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
+   const adjOrphan = orphanSourcePile(node, adjMin, p => near(creep, p));
+   if (adjOrphan) {
+     return { found: true, took: creep.pickup(adjOrphan) === OK ? Math.min(free, adjOrphan.amount) : 0 };
+@@ -383,7 +383,7 @@ function takeEnergyAt(
+   }
+   const best = biggestPile(piles, p => p.amount > 0);
+   if (best) {
+-    const waitMin = Math.min(threshold, 40);
++    const waitMin = minAmount > 50 ? threshold : Math.min(threshold, 40);
+     if (best.amount < waitMin) {
+       if (!near(creep, best)) creep.moveTo(best, opts ?? { reusePath: 5 });
+       return { found: true, took: 0 };
+@@ -1132,7 +1132,23 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
+       }
+       if (nodeRange(creep, fromNode) <= 2) fromNode.bufferedEnergy -= free;
+     }
+-    const { found, took } = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5));
++    const homeCtrl =
++      toNode.controller ??
++      toNode.spawns?.[0]?.room.controller ??
++      toNode.link?.room.controller ??
++      (typeof Game !== "undefined" ? Game.rooms?.[creep.memory.opRoom ?? toNode.room]?.controller : undefined) ??
++      creep.room.controller;
++    const rcl = homeCtrl && homeCtrl.my !== false ? homeCtrl.level : 0;
++    const minPick =
++      rcl >= 7 &&
++      carried > 0 &&
++      !lastTrip &&
++      !((toNode.short ?? 0) > 0) &&
++      fromNode.kind === "source" &&
++      (fromNode.source?.energy ?? 0) > 0
++        ? 250
++        : 50;
++    const { found, took } = takeEnergyAt(creep, fromNode, minPick, roadMoveOpts(creep, 5));
+     if (!found) {
+       if ((needsUrgentRefill || fromNode.kind === "spawn") && carried >= 50) {
+         creep.memory.d = true;
+diff --git a/test/world/ops-haul-topup-batch.test.ts b/test/world/ops-haul-topup-batch.test.ts
+new file mode 100644
+index 0000000..310ae9a
+--- /dev/null
++++ b/test/world/ops-haul-topup-batch.test.ts
+@@ -0,0 +1,160 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import { BORDERED_TERRAIN, extensions, objects, opsBot, runFor } from "../sim/opsWorld";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++const HOME = "W1N1";
++const REMOTE = "W0N1";
++const SPAWN = { x: 25, y: 25 };
++const CTRL = { x: 25, y: 10 };
++const BANK = { x: 25, y: 23 };
++const SOURCE = { x: 40, y: 25 };
++const MINER_TILE = { x: 39, y: 25 };
++const HAULER_TILE = { x: 38, y: 25 };
++
++const bodyOf = (w: number, c: number, m: number): string[] => [
++  ...Array(w).fill("work"),
++  ...Array(c).fill("carry"),
++  ...Array(m).fill("move")
++];
++
++const MINER = bodyOf(5, 0, 1);
++const HAULER = bodyOf(0, 16, 16);
++const FILLER = bodyOf(0, 8, 8);
++
++function openBorderTerrain(exits: { north?: boolean; south?: boolean; east?: boolean; west?: boolean }): string[] {
++  return Array.from({ length: 50 }, (_, y) =>
++    Array.from({ length: 50 }, (_, x) => {
++      if (y === 0) return exits.north && x >= 5 && x <= 44 ? "." : "#";
++      if (y === 49) return exits.south && x >= 5 && x <= 44 ? "." : "#";
++      if (x === 0) return exits.west && y >= 5 && y <= 44 ? "." : "#";
++      if (x === 49) return exits.east && y >= 5 && y <= 44 ? "." : "#";
++      return ".";
++    }).join("")
++  );
++}
++
++function trackHaulerPickups(sim: any, haulerName: string): { count: number; amounts: number[] } {
++  const stats = { count: 0, amounts: [] as number[] };
++  const origProcess = sim._processRooms.bind(sim);
++  sim._processRooms = (intentList: Record<string, any>) => {
++    const hauler = objects(sim).find(o => o.type === "creep" && o.name === haulerName);
++    if (hauler) {
++      const pickupIntent = intentList?.[hauler._id]?.pickup;
++      if (pickupIntent) {
++        stats.count++;
++        const pile = sim.roomObjects[pickupIntent.id];
++        stats.amounts.push(pile?.energy ?? 0);
++      }
++    }
++    return origProcess(intentList);
++  };
++  return stats;
++}
++
++function makeHomeWorld(
++  botFile: string,
++  level: number,
++  opts: { storageEnergy?: number; spawnEnergy?: number; extEnergy?: number; haulerEnergy?: number } = {}
++) {
++  const extCount = level >= 7 ? 50 : 40;
++  const extCap = level >= 7 ? 100 : 50;
++  const sim = new FastSim({ botFile, logConsole: false, audit: true });
++  const objs: Record<string, unknown>[] = [
++    { _id: "c0", type: "controller", ...CTRL, owned: true, level, progress: 0 },
++    { _id: "s0", type: "source", ...SOURCE },
++    { type: "spawn", name: "Spawn1", ...SPAWN, energy: opts.spawnEnergy ?? 300 },
++    ...extensions(extCount, { level, energy: opts.extEnergy ?? extCap }),
++    { type: "storage", ...BANK, energy: opts.storageEnergy ?? 10000 },
++    { type: "creep", name: "f0", body: FILLER, x: BANK.x - 1, y: BANK.y, ttl: 1400 },
++    { type: "creep", name: "m0", body: MINER, ...MINER_TILE, ttl: 1400 },
++    { type: "creep", name: "h0", body: HAULER, ...HAULER_TILE, energy: opts.haulerEnergy ?? 200, ttl: 1400 },
++    { type: "energy", ...MINER_TILE, energy: 20, resourceType: "energy" }
++  ];
++  sim.addRoom(HOME, BORDERED_TERRAIN, objs);
++  sim.memoryData.creeps = {
++    f0: { job: `fill:spawn:${HOME}`, opRoom: HOME, arrived: true },
++    m0: { job: "mine:src:s0", opRoom: HOME, arrived: true },
++    h0: { job: `haul:src:s0->spawn:${HOME}`, opRoom: HOME, arrived: true, d: false }
++  };
++  return sim;
++}
++
++describe("ops haul top-up batching gated on RCL7+", function () {
++  this.timeout(120000);
++  const bot = opsBot("ops-haul-topup-batch");
++
++  it("RCL7 home bare source: batches top-up pickups to >=250e instead of firing pickup(20) every 2 ticks", () => {
++    const sim = makeHomeWorld(bot.file, 7);
++    const pickups = trackHaulerPickups(sim, "h0");
++
++    runFor(sim, 30);
++
++    assert.deepEqual(sim.errors, []);
++    assert.equal(pickups.count, 1, `expected 1 batched pickup in 30t, got ${pickups.count} (${JSON.stringify(pickups.amounts)})`);
++    assert.isAtLeast(pickups.amounts[0], 250, `expected batched pile >=250e, got ${pickups.amounts[0]}`);
++  });
++
++  it("RCL7 remote bare source (unowned controller): still batches top-up pickups using home RCL", () => {
++    const sim = new FastSim({ botFile: bot.file, logConsole: false, audit: true });
++    sim.addRoom(HOME, openBorderTerrain({ east: true }), [
++      { _id: "c0", type: "controller", ...CTRL, owned: true, level: 7, progress: 0 },
++      { _id: "s0", type: "source", x: 40, y: 10 },
++      { type: "spawn", name: "Spawn1", ...SPAWN, energy: 300 },
++      ...extensions(50, { level: 7, energy: 100 }),
++      { type: "storage", ...BANK, energy: 10000 },
++      { type: "creep", name: "f0", body: FILLER, x: BANK.x - 1, y: BANK.y, ttl: 1400 },
++      { type: "creep", name: "m0", body: MINER, x: 39, y: 10, ttl: 1400 },
++      { type: "creep", name: "h0", body: HAULER, x: 38, y: 10, ttl: 1400 }
++    ]);
++    sim.addRoom(REMOTE, openBorderTerrain({ west: true }), [
++      { _id: "rc0", type: "controller", x: 25, y: 10, owned: false, level: 0 },
++      { _id: "rs0", type: "source", x: 8, y: 25, energyCapacity: 3000 },
++      { type: "creep", name: "rm0", body: MINER, x: 9, y: 25, ttl: 1400 },
++      { type: "creep", name: "rh0", body: HAULER, x: 10, y: 25, energy: 200, ttl: 1400 },
++      { type: "energy", x: 9, y: 25, energy: 20, resourceType: "energy" }
++    ]);
++    sim.memoryData.creeps = {
++      f0: { job: `fill:spawn:${HOME}`, opRoom: HOME, arrived: true },
++      m0: { job: "mine:src:s0", opRoom: HOME, arrived: true },
++      h0: { job: `haul:src:s0->spawn:${HOME}`, opRoom: HOME, arrived: true, d: false },
++      rm0: { job: "mine:src:rs0", opRoom: HOME, arrived: true },
++      rh0: { job: `haul:src:rs0->spawn:${HOME}`, opRoom: HOME, arrived: true, d: false }
++    };
++
++    const pickups = trackHaulerPickups(sim, "rh0");
++    runFor(sim, 30);
++
++    assert.deepEqual(sim.errors, []);
++    assert.equal(sim.memoryData.creeps.rh0?.job, `haul:src:rs0->spawn:${HOME}`, "remote hauler kept remote haul job");
++    assert.equal(pickups.count, 1, `expected 1 batched remote pickup in 30t, got ${pickups.count} (${JSON.stringify(pickups.amounts)})`);
++    assert.isAtLeast(pickups.amounts[0], 250, `expected batched remote pile >=250e, got ${pickups.amounts[0]}`);
++  });
++
++  it("RCL6 home bare source: stays unbatched (picks up >=15e top-ups promptly)", () => {
++    const sim = makeHomeWorld(bot.file, 6);
++    const pickups = trackHaulerPickups(sim, "h0");
++
++    runFor(sim, 30);
++
++    assert.deepEqual(sim.errors, []);
++    assert.isAtLeast(pickups.count, 8, `expected RCL6 unbatched pickups (>=8 in 30t), got ${pickups.count}`);
++    assert.isBelow(pickups.amounts[0], 50, `expected RCL6 to pick up small top-up, got ${pickups.amounts[0]}`);
++  });
++
++  it("RCL7 urgent spawn shortfall (short > 0): stays unbatched instead of holding energy at the source", () => {
++    const sim = makeHomeWorld(bot.file, 7, {
++      storageEnergy: 0,
++      spawnEnergy: 0,
++      extEnergy: 0,
++      haulerEnergy: 50
++    });
++    const pickups = trackHaulerPickups(sim, "h0");
++
++    runFor(sim, 16);
++
++    assert.deepEqual(sim.errors, []);
++    assert.isAtLeast(pickups.count, 4, `expected unbatched pickups while spawn short > 0, got ${pickups.count} (${JSON.stringify(pickups.amounts)})`);
++  });
++});
