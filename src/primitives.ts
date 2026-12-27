@@ -13,6 +13,10 @@ export const SOURCE_RATE = SOURCE_CAPACITY / SOURCE_REGEN_TICKS;
 /** One WORK part harvests 2 e/t; saturating a source takes 5 WORK on-site. */
 export const HARVEST_POWER = 2;
 export const SOURCE_SATURATION_WORK = SOURCE_RATE / HARVEST_POWER;
+export const HARVEST_MINERAL_POWER = 1;
+export const EXTRACTOR_PERIOD = 6;
+export const EXTRACTOR_COST = 5000;
+export const RAW_MINERAL_CAP = 50000;
 
 /** One WORK part upgrades 1 e/t (progress == energy below RCL8). */
 export const UPGRADE_POWER = 1;
