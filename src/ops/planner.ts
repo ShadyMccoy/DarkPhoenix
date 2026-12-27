@@ -1454,6 +1454,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   let directCtrlEt = 0;
   let totalBodyEnergyEt = 0;
   let usedUpDemandEt = bankedForUp;
+  // Multi-claim reservers (e.g. 2C) work 1/claim ticks in steady state regardless of whether target=0 or 1
+  // this tick; normalize them to steady duty cycle so reserve renewals don't whip steady directCtrlTarget.
+  const priorReserveDeltaEt = (prior?.ops ?? []).reduce((delta, op) => {
+    if (op.kind !== "spawn" || !op.inputs.forId?.startsWith("reserve:")) return delta;
+    const claim = op.inputs.body.claim ?? 0;
+    if (claim <= 1) return delta;
+    const steadyEt =
+      op.score.energyEt > 0
+        ? op.score.energyEt / claim
+        : opsBodyCost(op.inputs.body) / Math.max(1, CLAIM_LIFE - op.inputs.walk) / claim;
+    return delta + (steadyEt - op.score.energyEt);
+  }, 0);
+  const steadyPriorSpawnBillEt = Math.max(0, activePriorSpawnBillEt + priorReserveDeltaEt);
 
   // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
@@ -1476,19 +1489,36 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     // Prioritize spawn-feeding until spawn has enough inflow for ALL body costs,
     // active construction, and wave headroom (never starve spawn/build!).
-    const spawnBodyNeedEt = Math.max(totalBodyEnergyEt, Math.max(0, activePriorSpawnBillEt - bankedEt));
+    const r6UnlinkedCtrl = rcl === 6 && !buildingSites && Boolean(ctrlNode.link) && !spawnNode.link;
+    const priorBillEt = r6UnlinkedCtrl ? steadyPriorSpawnBillEt : activePriorSpawnBillEt;
+    const spawnBodyNeedEt = Math.max(totalBodyEnergyEt, Math.max(0, priorBillEt - bankedEt));
+    const spawnSurplusEt = r6UnlinkedCtrl && storage ? Math.max(0, spawnDeliveredEt + bankedEt - priorBillEt) : 0;
+    const dueGuardEt = r6UnlinkedCtrl && storage ? Math.max(0, dueShortfallEt / 3 - spawnSurplusEt) : dueShortfallEt;
     const spawnReserveTarget =
       (buildingSites
         ? spawnBodyNeedEt + 14
-        : Math.max(totalBodyEnergyEt + SPAWN_SLACK_ET, Math.max(0, activePriorSpawnBillEt - bankedEt) + 2)) +
-      dueShortfallEt;
+        : Math.max(totalBodyEnergyEt + SPAWN_SLACK_ET, Math.max(0, priorBillEt - bankedEt) + 2)) + dueGuardEt;
     const wasDirectCtrl = Boolean(
       prior?.ops.some(
         o =>
           (isHaulLike(o) || o.kind === "link") &&
           o.inputs.supply.at === src.id &&
-          (o.inputs.toNodeId === ctrlNode.id || relaysToCtrl.has(o.inputs.toNodeId))
+          (o.inputs.toNodeId === ctrlNode.id ||
+            (o.inputs.toNodeId !== spawnNode.id && relaysToCtrl.has(o.inputs.toNodeId)))
       )
+    );
+    const priorRelayId = prior?.ops.find(
+      (o): o is HaulOp =>
+        isHaulLike(o) &&
+        o.inputs.supply.at === src.id &&
+        o.inputs.toNodeId !== spawnNode.id &&
+        relaysToCtrl.has(o.inputs.toNodeId)
+    )?.inputs.toNodeId;
+    const priorRelayNode = priorRelayId ? graph.nodes[priorRelayId] : undefined;
+    const hasRelayCapacity = Boolean(
+      priorRelayNode?.link &&
+        ctrlNode.link &&
+        ctrlLinkInflowEt() + ctrlLinkRelayUsedEt + sourceRate * 0.8 <= ctrlLinkRelayCapEt + 1e-6
     );
     const closerToCtrl = edgeDist(graph, src.id, ctrlNode.id) < edgeDist(graph, src.id, spawnNode.id);
     const lightSite =
@@ -1498,7 +1528,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       wasDirectCtrl && (!buildingSites || ((!storage || lightSite) && closerToCtrl))
         ? buildingSites
           ? spawnBodyNeedEt + 8
-          : Math.max(totalBodyEnergyEt + 6 + dueShortfallEt, Math.max(0, activePriorSpawnBillEt - bankedEt))
+          : r6UnlinkedCtrl
+          ? Math.max(totalBodyEnergyEt + 6 + dueGuardEt * 0.5, Math.max(0, priorBillEt - bankedEt - 2))
+          : Math.max(totalBodyEnergyEt + 6 + dueShortfallEt, Math.max(0, priorBillEt - bankedEt))
         : spawnReserveTarget;
     const remUpCap = Math.max(0, rclUpgradeCap - usedUpDemandEt);
     const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
@@ -1528,21 +1560,41 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
     const hasLinkToCtrl = Boolean(src.link && ctrlNode.link && !spawnNode.link && budget >= 600);
     const rcl8CtrlFull = rcl === 8 && (spawnCanFeedCtrlLink || directCtrlEt + sourceRate * 0.97 > rclUpgradeCap);
-    const allowDirectCtrl =
-      !bankInReach &&
-      !rcl8CtrlFull &&
-      ((sIdx > 0 && spawnDeliveredEt > directCtrlTarget) ||
-        (hasLinkToCtrl &&
-          (spawnDeliveredEt + bankedEt > spawnBodyNeedEt || orderedSources.slice(sIdx + 1).some(s => !s.link))));
+    const hasLaterDirectSource = orderedSources
+      .slice(sIdx + 1)
+      .some(
+        s =>
+          !s.link &&
+          !prior?.ops.some(
+            o =>
+              isHaulLike(o) &&
+              o.inputs.supply.at === s.id &&
+              o.inputs.toNodeId !== spawnNode.id &&
+              relaysToCtrl.has(o.inputs.toNodeId)
+          )
+      );
+    const viaDirectCtrlTarget = sIdx > 0 && spawnDeliveredEt > directCtrlTarget;
+    const viaLinkToCtrl =
+      hasLinkToCtrl &&
+      (spawnDeliveredEt + bankedEt > spawnBodyNeedEt || orderedSources.slice(sIdx + 1).some(s => !s.link));
+    const viaPinnedRelay =
+      rcl === 6 &&
+      sIdx > 0 &&
+      hasRelayCapacity &&
+      (spawnDeliveredEt + bankedEt > spawnBodyNeedEt ||
+        (hasLaterDirectSource && spawnDeliveredEt + bankedEt > totalBodyEnergyEt));
+    const allowDirectCtrl = !bankInReach && !rcl8CtrlFull && (viaDirectCtrlTarget || viaLinkToCtrl || viaPinnedRelay);
     const viaCore = Boolean(src.link) && spawnCanFeedCtrlLink;
     const allowSrcCtrlLink = ctrlLinkInflowEt() + sourceRate <= ctrlLinkSharedCapEt + 1e-6;
-    const viaCtrl =
+    const rawViaCtrl =
       allowDirectCtrl && !viaCore
         ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, allowSrcCtrlLink, sourceRate)
         : null;
+    const viaCtrl =
+      rawViaCtrl && (viaDirectCtrlTarget || viaLinkToCtrl || Boolean(rawViaCtrl.leg.relay)) ? rawViaCtrl : null;
 
     const chosen =
-      viaCtrl && (!viaSpawn || viaCtrl.netEt > viaSpawn.netEt + 0.01)
+      viaCtrl && (!viaSpawn || viaCtrl.netEt > viaSpawn.netEt + 0.01 || (viaPinnedRelay && Boolean(viaCtrl.leg.relay)))
         ? { chain: viaCtrl, dest: ctrlNode }
         : viaSpawn
         ? { chain: viaSpawn, dest: spawnNode }

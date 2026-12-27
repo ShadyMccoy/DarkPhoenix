@@ -1,0 +1,189 @@
+diff --git a/src/ops/ops.ts b/src/ops/ops.ts
+index 0ae1edc..39fe281 100644
+--- a/src/ops/ops.ts
++++ b/src/ops/ops.ts
+@@ -41,6 +41,7 @@ import { roomXY } from "./paths";
+ const INTENT_CPU = 0.2;
+ const CLAIM_LIFE = 600;
+ const RELAY_SHOT_MIN = 600;
++const RELAY_SHOT_MIN_RCL8 = 400;
+ 
+ export function opsPartCount(body: OpsBodyShape): number {
+   return partCount(body) + (body.claim ?? 0);
+@@ -1755,8 +1756,11 @@ function linkCanFire(fromNode: WorldNode, toNode: WorldNode): number {
+   // One source volley lands 776e in the core link. That counts as full there:
+   // with an empty bank nothing would ever top up the last 24.
+   const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
+-  const minFree = fromNode.kind === "relay" ? RELAY_SHOT_MIN : 1;
+-  const relayReady = fromNode.kind === "relay" && have >= RELAY_SHOT_MIN;
++  const relayRcl =
++    fromNode.kind === "relay" && typeof Game !== "undefined" ? Game.rooms?.[fromNode.room]?.controller?.level ?? 0 : 0;
++  const relayShotMin = relayRcl >= 8 ? RELAY_SHOT_MIN_RCL8 : RELAY_SHOT_MIN;
++  const minFree = fromNode.kind === "relay" ? (relayRcl >= 8 && have >= cap ? 200 : relayShotMin) : 1;
++  const relayReady = fromNode.kind === "relay" && have >= relayShotMin;
+   const fitsController =
+     toNode.kind === "controller" &&
+     have >= cap / 2 &&
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index d9f7221..65fa477 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -18,6 +18,7 @@ import {
+   HARVEST_MINERAL_POWER,
+   HARVEST_POWER,
+   LINK_CAPACITY,
++  LINK_PAYLOAD_CARRY,
+   PART_COST,
+   RAW_MINERAL_CAP,
+   SOURCE_RATE,
+@@ -31,6 +32,7 @@ import {
+ import {
+   BodyShape,
+   builderBodyFor,
++  carryPartsFor,
+   carryingMinerBody,
+   fillerBody,
+   fillerCount,
+@@ -1218,7 +1220,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+       const tryKind = (kind: "haul" | "roadHaul", tiles: number, swampTiles = 0): void => {
+         const fleet = haulerFleetFor(flowEt, dist, budget, kind === "roadHaul", rcl >= 8, sizeDist);
+         if (!fleet) return;
+-        const { body: hBody, count } = fleet;
++        const rawNeed = carryPartsFor(flowEt, dist);
++        const capped =
++          rcl >= 8 && fleet.count > 1 && rawNeed <= 19
++            ? haulerBodyFor(flowEt, Math.max(dist, sizeDist), budget, kind === "roadHaul", true)
++            : null;
++        const singleCap16 = capped !== null && capped.carry >= LINK_PAYLOAD_CARRY ? capped : null;
++        const hBody = singleCap16 ?? fleet.body;
++        const count = singleCap16 ? 1 : fleet.count;
+         const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
+         const scored =
+           kind === "haul"
+diff --git a/test/unit/relay-overcap.test.ts b/test/unit/relay-overcap.test.ts
+index 32285a8..709a394 100644
+--- a/test/unit/relay-overcap.test.ts
++++ b/test/unit/relay-overcap.test.ts
+@@ -34,13 +34,14 @@ function exitTilesFor(dir: number): RoomPosition[] {
+   return out;
+ }
+ 
+-function mockGame(exitMap: Record<string, number>, time = 1000): void {
++function mockGame(exitMap: Record<string, number>, time = 1000, rcl = 8): void {
+   (global as any).Game = {
+     time,
+     cpu: { getUsed: () => 0 },
+     rooms: {
+       W1N1: {
+         name: "W1N1",
++        controller: { level: rcl },
+         findExitTo: (rn: string) => exitMap[rn] ?? ERR_NO_PATH,
+         find: (dir: number) => exitTilesFor(dir)
+       }
+@@ -107,7 +108,7 @@ function makeLink(id: string, x: number, y: number, energy: number, cooldown = 0
+   return link;
+ }
+ 
+-function buildGraph(rcl: 7 | 8): NodeGraph {
++function buildGraph(rcl: 7 | 8, relayEdgeDist = 50): NodeGraph {
+   const budget = rcl === 8 ? 12900 : 5600;
+   const spawns =
+     rcl === 8
+@@ -146,7 +147,7 @@ function buildGraph(rcl: 7 | 8): NodeGraph {
+   join(spawn, diagCtrl, 60);
+   join(spawn, diagSrc, 76);
+   join(diagSrc, ctrl, 76);
+-  join(diagSrc, relay, 50);
++  join(diagSrc, relay, relayEdgeDist);
+ 
+   const sources = [homeSrc, diagSrc];
+   const nodes: Record<string, WorldNode> = {};
+@@ -227,8 +228,25 @@ describe("RELAY-OVERCAP-HOTPOTATO unit contracts", () => {
+     assert.equal(haulDiag!.target, 1, "expected RCL7 to keep single-hauler sizing without doubling creeps/iCPU");
+   });
+ 
+-  it("runLink fires >=600e relay volleys into empty spawnLink and partially filled ctrlLink without trapping mod-800 remainders", () => {
+-    mockGame({});
++  it("RCL8 scoreRelayLeg keeps single 16C-capped hauler when rawNeed <= 19 (dist=46)", () => {
++    mockGame({ W0N1: FIND_EXIT_RIGHT });
++    // edge.dist=45 -> dist=46 -> rawNeed=ceil(10*2*46/50)=19 (<=19).
++    const plan = planRoom(buildGraph(8, 45));
++    const haulDiag = plan.ops.find(
++      (o): o is OpOf<"haul"> => (o.kind === "haul" || o.kind === "roadHaul") && o.inputs.supply.at === "src:diag"
++    );
++    assert.isDefined(haulDiag, "expected haul op for remote src:diag");
++    assert.equal(haulDiag!.inputs.toNodeId, "relay:47,12", "expected src:diag to route through relay:47,12");
++    assert.equal(haulDiag!.target, 1, "expected rawNeed<=19 RCL8 relay route to stay single hauler");
++    assert.equal(
++      haulDiag!.body.carry,
++      LINK_PAYLOAD_CARRY,
++      `expected rawNeed<=19 single RCL8 relay hauler capped at ${LINK_PAYLOAD_CARRY}C (800e)`
++    );
++  });
++
++  it("runLink fires >=400e and drains full relays at >=200e free at RCL8, while keeping >=600e discipline at RCL7", () => {
++    mockGame({}, 1000, 8);
+     const relayLink = makeLink("relay_l", 47, 12, 600);
+     const spawnLink = makeLink("spawn_l", 27, 25, 0);
+     const relayNode = makeNode("relay:47,12", "relay", "W1N1", 47, 12, { link: relayLink });
+@@ -238,18 +256,53 @@ describe("RELAY-OVERCAP-HOTPOTATO unit contracts", () => {
+     assert.equal(r1.gave[0].amount, Math.round(600 * 0.97), "relay holding 600e must fire into empty spawnLink");
+     assert.equal(relayLink.store[RESOURCE_ENERGY], 0);
+ 
+-    // Below RELAY_SHOT_MIN (500e < 600e): still waits to avoid spamming small shots.
+-    relayLink.store[RESOURCE_ENERGY] = 500;
++    // At RCL8, 400e fires into empty spawnLink; <400e waits to avoid spamming tiny shots.
++    (global as any).Game.time++;
++    relayLink.store[RESOURCE_ENERGY] = 400;
+     spawnLink.store[RESOURCE_ENERGY] = 0;
+     const r2 = runLink(relayNode, spawnNode);
+-    assert.equal(r2.gave[0].amount, 0, "relay holding <600e must wait rather than spamming small shots");
++    assert.equal(r2.gave[0].amount, 400 - Math.ceil(400 * 0.03), "RCL8 relay holding 400e must fire into empty spawnLink");
++    assert.equal(relayLink.store[RESOURCE_ENERGY], 0);
++
++    (global as any).Game.time++;
++    relayLink.store[RESOURCE_ENERGY] = 300;
++    spawnLink.store[RESOURCE_ENERGY] = 0;
++    const r3 = runLink(relayNode, spawnNode);
++    assert.equal(r3.gave[0].amount, 0, "RCL8 relay holding <400e must wait rather than spamming small shots");
+ 
+-    // Relay->ctrlLink with ctrlLink holding 100e (free=700 >= 600) and relay holding 700e must fire.
+-    const ctrlLink = makeLink("ctrl_l", 23, 12, 100);
++    // Partial RCL8 relay (700e) waits when destination only has 200e free (<400e), while full relay (800e) drains 200e.
++    (global as any).Game.time++;
++    const ctrlLink = makeLink("ctrl_l", 23, 12, 600);
+     const ctrlNode = makeNode("ctrl:W1N1", "controller", "W1N1", 25, 10, { link: ctrlLink });
+     relayLink.store[RESOURCE_ENERGY] = 700;
+-    const r3 = runLink(relayNode, ctrlNode);
+-    assert.equal(r3.gave[0].amount, 700 - Math.ceil(700 * 0.03), "relay holding >=600e must fire into ctrlLink with >=600e free");
++    const r4 = runLink(relayNode, ctrlNode);
++    assert.equal(r4.gave[0].amount, 0, "partial RCL8 relay must wait when destination has <400e free");
++
++    (global as any).Game.time++;
++    relayLink.store[RESOURCE_ENERGY] = 800;
++    const r5 = runLink(relayNode, ctrlNode);
++    assert.equal(r5.gave[0].amount, 200 - Math.ceil(200 * 0.03), "full RCL8 relay must drain into >=200e free capacity");
++    assert.equal(relayLink.store[RESOURCE_ENERGY], 600);
++
++    // Relay->ctrlLink with ctrlLink holding 100e (free=700 >= 400) and relay holding 700e must fire.
++    (global as any).Game.time++;
++    ctrlLink.store[RESOURCE_ENERGY] = 100;
++    relayLink.store[RESOURCE_ENERGY] = 700;
++    const r6 = runLink(relayNode, ctrlNode);
++    assert.equal(r6.gave[0].amount, 700 - Math.ceil(700 * 0.03), "RCL8 relay holding >=400e must fire into ctrlLink with >=400e free");
+     assert.equal(relayLink.store[RESOURCE_ENERGY], 0);
++
++    // RCL7 keeps >=600e volley discipline (500e waits; full relay does not drain into 200e free).
++    mockGame({}, 1010, 7);
++    relayLink.store[RESOURCE_ENERGY] = 500;
++    spawnLink.store[RESOURCE_ENERGY] = 0;
++    const r7 = runLink(relayNode, spawnNode);
++    assert.equal(r7.gave[0].amount, 0, "RCL7 relay holding <600e must wait rather than firing small shots");
++
++    (global as any).Game.time++;
++    ctrlLink.store[RESOURCE_ENERGY] = 600;
++    relayLink.store[RESOURCE_ENERGY] = 800;
++    const r8 = runLink(relayNode, ctrlNode);
++    assert.equal(r8.gave[0].amount, 0, "RCL7 relay must wait when destination has <600e free");
+   });
+ });
