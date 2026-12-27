@@ -8,6 +8,14 @@ suites green, and check the long run (`npm run audit:3x3`; 520,510 CP + construc
 Goals are proposals, not agreed acceptance criteria. All runs are single
 deterministic draws, and small changes can swing a 3x3 window a lot.
 
+## Next Session Priority (Owner 2026-12-26)
+
+- **Primary benchmark focus:** **RCL 5, 6, and 7** (`3x3-rcl5-8` sustained CP/t and `0->RCL8`, currently `eff=98.97` / `179.6k`, sust `72.67 / 69.15 / 121.64 / 150.46`). Treat `3x3-20k` (`1,148,539`) as a healthy early-stage non-regression baseline rather than chasing early-game RCL1–4 micro-swings.
+- **Start order next session:**
+  1. Ship **`B_H1H2_F1`** from `fix/same-tick-ops` (`4f80ad7`) after checking its RCL7–8 rungs (already `+1.08` R5, `+3.86` R6, `3x3-20k 1,163,857`, rot `9.98/t`), then test `B1-B3` cleanly on RCL5–7 (`A_F1_B_W` already showed `R7 123.05 / eff5to7=100.69`).
+  2. Merge **`fix/open7-bridge` (`5058daa`)** (`+11/-2` LOC, real-engine `v2-cold-start` PASS at `RCL2=573`).
+  3. Run **`RES-EARLY`** (remote reserver spawn-time battery in idle valleys + peak deferral for RCL5–7 spawn smoothing) and a focused **RCL5–7 Mad Scientist burst** (targeting 1-spawn RCL5–6 hauling parts, RCL7 relay/link & remote-rot outliers, and `W6-18b` v2 / `BANK-1`) before pivoting to Phase 2 (`GCL2+` multi-room expansion).
+
 ## Next Thread Handoff (post-`3d44055`, 2026-12-26)
 
 - **HEAD on `origin/master`:** `3d44055` (clean: `typecheck` 0 errors, `lint` 0 errors / 25 warnings, `build:ops` pass, `test:fast` `169/169`, `run-world-tests.js` `59/60` on `4f512c7` + `ops-spawn-headroom` `2/2` after reverting `PERF-6` = **60/60 world suites**).
