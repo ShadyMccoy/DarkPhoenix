@@ -180,4 +180,68 @@ describe("ops upgrader withdraw cadence", function () {
       );
     });
   }
+
+  it("15W1C1M beside a rotting ground pile keeps 2x spend pickup cadence", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false, audit: true });
+    const added = sim.addRoom(ROOM, BORDERED_TERRAIN, [
+      { type: "controller", ...CTRL_POS, owned: true, level: 4, progress: 0 },
+      { type: "source", x: 40, y: 25 },
+      { type: "source", x: 10, y: 25 },
+      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
+      ...extensions(20, { level: 4 }),
+      { type: "storage", x: 25, y: 23, energy: 100000 },
+      { type: "container", ...CONT_POS, energy: 2000, freezeDecay: true }
+    ]);
+    const ctrlId: string = added.find((o: any) => o.type === "controller")._id;
+    const contId: string = added.find((o: any) => o.type === "container")._id;
+    const [creepObj, pileObj] = sim.addRoomObjects(ROOM, [
+      {
+        type: "creep",
+        name: "upgrade_pile_1",
+        body: [...Array(15).fill("work"), "carry", "move"],
+        x: UPG_POS.x,
+        y: UPG_POS.y,
+        energy: 50,
+        ttl: 1400
+      },
+      { type: "energy", x: UPG_POS.x + 1, y: UPG_POS.y, energy: 1500 }
+    ]);
+    const creepId: string = creepObj._id;
+    const pileId: string = pileObj._id;
+    const jobId = `upgrade:ctrl:${ctrlId}`;
+    sim.memoryData.creeps = { ...(sim.memoryData.creeps ?? {}), upgrade_pile_1: { job: jobId } };
+
+    let pickups = 0;
+    let upgrades = 0;
+    const origProcess = sim._processRooms.bind(sim);
+    sim._processRooms = (intentList: Record<string, any>) => {
+      const it = intentList[creepId];
+      if (it?.pickup) pickups++;
+      if (it?.upgradeController) upgrades++;
+      return origProcess(intentList);
+    };
+    const tick = sim.tick.bind(sim);
+    sim.tick = () => {
+      for (const [id, o] of Object.entries<any>(sim.roomObjects)) {
+        if (o?.type === "constructionSite") delete sim.roomObjects[id];
+      }
+      tick();
+    };
+
+    runFor(sim, 60, () => {
+      const cont = sim.roomObjects[contId];
+      if (cont?.store) cont.store.energy = 2000;
+      const p = sim.roomObjects[pileId];
+      if (p) p.energy = 1500;
+      else sim.addRoomObjects(ROOM, [{ type: "energy", x: UPG_POS.x + 1, y: UPG_POS.y, energy: 1500 }]);
+      const c = sim.roomObjects[creepId];
+      if (c) c.ageTime = sim.gameTime + 1000;
+      if (sim.memoryData.creeps?.upgrade_pile_1) sim.memoryData.creeps.upgrade_pile_1.job = jobId;
+    });
+    sim._processRooms = origProcess;
+
+    assert.deepEqual(sim.errors, []);
+    assert.equal(upgrades, 60, `expected 60 upgrades, got ${upgrades}`);
+    assert.isAtLeast(pickups, 28, `expected 2x spend pickup cadence (~29 in 60t), got ${pickups}`);
+  });
 });

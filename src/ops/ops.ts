@@ -1238,7 +1238,10 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
   if ((supplyNode.id === controllerNode.id || besideSupply) && ctrl && near(creep, ctrl, 3)) {
     deliveredTtl = markArrived(creep);
     const spend = Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity);
-    const low = carryEnergy <= spend;
+    // Non-decaying stores/links only need 1x spend headroom; rotting adjacent
+    // piles keep 2x so the crew drains decay faster and absorbs pickup races.
+    const besidePile = Boolean(supplyNode.piles?.some(p => p.amount > 0 && near(creep, p)));
+    const low = carryEnergy <= (besidePile ? spend * 2 : spend);
     if (low) {
       takeEnergyAt(creep, supplyNode, 1);
     }
