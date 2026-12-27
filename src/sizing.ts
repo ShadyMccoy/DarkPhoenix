@@ -228,7 +228,8 @@ export function upgraderBody(budget: number, maxWork = 15): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
   if (budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
-  return { work, carry: 1, move: 1 };
+  const carry = work === 15 && budget >= 10000 ? 2 : 1;
+  return { work, carry, move: 1 };
 }
 
 /**

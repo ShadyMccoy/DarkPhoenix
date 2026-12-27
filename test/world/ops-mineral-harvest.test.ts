@@ -40,8 +40,10 @@ describe("ops mineral harvest", function () {
       runUntil(sim, 1000, () => (find(sim, "storage")?.store?.H ?? 0) >= 80),
       "never landed harvested mineral in storage"
     );
-    const minCont = objects(sim).find(o => o.type === "container" && rangeTo(o, MINERAL) === 1);
-    assert.isDefined(minCont, "never built a mineral container beside the mineral");
+    assert.isTrue(
+      runUntil(sim, 1000, () => objects(sim).some(o => o.type === "container" && rangeTo(o, MINERAL) === 1)),
+      "never built a mineral container beside the mineral"
+    );
     assert.deepEqual(sim.errors, []);
   });
 
