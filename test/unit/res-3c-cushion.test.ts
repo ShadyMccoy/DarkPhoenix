@@ -154,13 +154,15 @@ describe("V2-RES-3C-CUSHION: 3C3M reserver sizing and cap-skip", () => {
     setupGlobals();
   });
 
-  it("sizes reserver body as 1C1M (<1300), 2C2M (1300..1949), and 3C3M (>=1950, capped below 4C4M)", () => {
+  it("sizes reserver body as 1C1M (<1300), 2C2M (1300..9999), and 3C3M (>=10000, capped below 4C4M)", () => {
     const cases = [
       { budget: 800, wantClaim: 1, wantMove: 1 },
       { budget: 1800, wantClaim: 2, wantMove: 2 },
-      { budget: 1950, wantClaim: 3, wantMove: 3 },
-      { budget: 2300, wantClaim: 3, wantMove: 3 },
-      { budget: 5600, wantClaim: 3, wantMove: 3 },
+      { budget: 1950, wantClaim: 2, wantMove: 2 },
+      { budget: 2300, wantClaim: 2, wantMove: 2 },
+      { budget: 5600, wantClaim: 2, wantMove: 2 },
+      { budget: 9999, wantClaim: 2, wantMove: 2 },
+      { budget: 10000, wantClaim: 3, wantMove: 3 },
       { budget: 12900, wantClaim: 3, wantMove: 3 }
     ];
     for (const c of cases) {
