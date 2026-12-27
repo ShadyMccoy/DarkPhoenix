@@ -36,6 +36,7 @@ import {
   minerBody,
   postMinerBody,
   repairerBody,
+  tellerBody,
   upgraderBody,
   workmanBody
 } from "../sizing";
@@ -633,7 +634,8 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
       if (op.kind === "reserve") return hasClaim;
       if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
         return hasWork && hasCarry;
-      if (isHaulLike(op)) return hasCarry;
+      if (isHaulLike(op))
+        return hasCarry && !(op.inputs.supply.at === op.inputs.toNodeId && Boolean(graph.spawnNode?.post));
       if (op.kind === "fill") return hasCarry && !hasWork && (haveOf(op.id) === 0 || !isHaulJob(c.memory.job ?? ""));
       if (op.kind === "mine" && producer) return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
       return hasWork;
@@ -801,6 +803,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : energyAvailable;
 
   const bankedEt = bankFlow(graph);
+  const tellerBudget =
+    !hasLiveFill && bankedEt === 0 && energyAvailable < 800
+      ? Math.min(budget, Math.max(energyAvailable, SPAWN_ENERGY_CAPACITY))
+      : budget;
   const fBody = fillerBody(budget, energyCapacityAvailable);
   // From a stocked bank one filler restarts the room, sooner than any miner can.
   const bankRestarts = fBody !== null && bankedEt > 0 && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS;
@@ -1310,7 +1316,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           !ops.some(o => o.kind === "link" && o.inputs.toNodeId === spawnNode.id)
         ) {
           const tBody = spawnNode.post
-            ? { work: 0, carry: 6, move: 0 }
+            ? tellerBody(leg.outputEt, tellerBudget)
             : haulerBodyFor(sourceRate, 2, Math.min(budget, 400), false, false);
           if (tBody) {
             const tSpawn = scoreSpawn(tBody, spawnNode.post ? 0 : 1);
@@ -1714,13 +1720,18 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // If any link terminates at spawnNode.link, OR if spawnNode.link can feed ctrlNode.link
   // from storage/container, hire one compact hub keeper (reusing haul!) to drain incoming
   // links by default and feed controllerLink on demand.
-  const spawnLinkIncoming = ops.some(o => o.kind === "link" && o.inputs.toNodeId === spawnNode.id);
-  if (spawnLinkIncoming || spawnCanFeedCtrlLink) {
+  const spawnLinkInEt = ops.reduce(
+    (s, o) => (o.kind === "link" && o.inputs.toNodeId === spawnNode.id ? s + o.inputs.supply.rate : s),
+    0
+  );
+  const spawnLinkOutEt = spawnCanFeedCtrlLink ? Math.min(rclUpgradeCap, ctrlLinkSharedCapEt) : 0;
+  const spawnLinkFlowEt = spawnLinkInEt + spawnLinkOutEt;
+  if (spawnLinkInEt > 0 || spawnCanFeedCtrlLink) {
     // A post next to spawn, core link and bank gets a teller: no MOVE, born onto
     // the post, and small enough to buy from spawn regen alone. It fills only the
     // spawn; extensions need their own filler.
     const tBody = spawnNode.post
-      ? { work: 0, carry: 6, move: 0 }
+      ? tellerBody(spawnLinkInEt, tellerBudget)
       : spawnCanFeedCtrlLink && budget >= 600
       ? { work: 0, carry: 8, move: 4 }
       : spawnCanFeedCtrlLink && budget >= 300
@@ -1728,14 +1739,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : haulerBodyFor(SOURCE_RATE, 2, Math.min(budget, 400), false, false);
     if (tBody) {
       const tSpawn = scoreSpawn(tBody, spawnNode.post ? 0 : 1);
-      const tScore = scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, SOURCE_RATE);
+      const tFlow = Math.max(SOURCE_RATE, spawnLinkFlowEt);
+      const tScore = scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, tFlow);
       ops.push(
         ...makeCrewedOp(
           "haul",
           roomName,
           {
             spawnNodeId: spawnNode.id,
-            supply: flow("energy", spawnNode.id, SOURCE_RATE),
+            supply: flow("energy", spawnNode.id, tFlow),
             toNodeId: spawnNode.id,
             body: tBody,
             count: 1,
@@ -2403,6 +2415,26 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   ops.push(...carriedWorkers(graph, ops));
 
+  for (const rn of graph.relayNodes) {
+    if (!rn.link || (rn.link.store?.[RESOURCE_ENERGY] ?? 0) <= 0) continue;
+    if (ops.some(o => o.kind === "link" && o.inputs.supply.at === rn.id)) continue;
+    const priorDest = prior?.ops.find((o): o is OpOf<"link"> => o.kind === "link" && o.inputs.supply.at === rn.id)
+      ?.inputs.toNodeId;
+    const dest =
+      (priorDest && graph.nodes[priorDest]?.link ? graph.nodes[priorDest] : null) ??
+      (ctrlNode.link ? ctrlNode : spawnNode.link ? spawnNode : null);
+    if (!dest?.link) continue;
+    ops.push({
+      ...makeOp(
+        "link",
+        roomName,
+        { supply: flow("energy", rn.id, 0.1), toNodeId: dest.id, range: linkRangeOf(rn.link, dest.link) },
+        { priority: 440, replaceLead: 0 }
+      ),
+      retiring: true
+    });
+  }
+
   // Add any cp from fallback work ops.
   for (const op of ops) {
     if (op.kind === "work") expectedCpEt += rateOf(op.score, "control");
@@ -2648,6 +2680,24 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   // Energy delivered straight to ctrlNode CANNOT be used by build — keep upgraders matched
   // to it so it turns into CP instead of decaying on the ground!
   const needDirectCtrlUp = staffedDirectCtrlEt > staffedUpEt + 6;
+  const linkEnergy = (n?: WorldNode | null): number =>
+    n?.link?.store?.[RESOURCE_ENERGY] ?? (n?.link?.store as { energy?: number } | undefined)?.energy ?? 0;
+  const ctrlFeeds = plan.ops.filter(
+    (o): o is OpOf<"link"> => o.kind === "link" && o.inputs.toNodeId === ctrlNode?.id && relays.has(o.inputs.supply.at)
+  );
+  const maxCtrlFeed = Math.max(0, ...ctrlFeeds.map(o => linkEnergy(graph.nodes[o.inputs.supply.at])));
+  const ctrlBackedUp =
+    Boolean(ctrlNode?.link) &&
+    ctrlFeeds.length > 0 &&
+    ((linkEnergy(ctrlNode) >= 400 && maxCtrlFeed >= 600) || maxCtrlFeed >= 700);
+  const upIncomplete = incomplete.filter(
+    x => x.op.kind === "upgrade" && !idleUpgrade(x) && staffOf(x.op, 0) <= x.op.target
+  );
+  const upBackpressure = ctrlBackedUp && upIncomplete.length > 0;
+  const upUrgent = upBackpressure && upIncomplete.some(x => staffOf(x.op, 0) < x.op.target);
+  const intoBackedUpRelay = (op: Op): boolean =>
+    isHaulLike(op) && relays.has(op.inputs.toNodeId) && linkEnergy(graph.nodes[op.inputs.toNodeId]) >= 600;
+  const intoCtrlNow = (op: Op): boolean => isHaulLike(op) && op.inputs.toNodeId === ctrlNode?.id;
 
   const producing = (op: Op): boolean =>
     op.kind === "mine" || op.kind === "fill" || (isHaulLike(op) && !isCtrlHaul(op));
@@ -2672,15 +2722,24 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   };
   // Keep what produces producing: a working miner nobody hauls for is mining onto
   // the ground, and a producing body about to expire is replaced before any new sink.
-  const unhauled = incomplete.filter(
-    x =>
+  const unhauled = incomplete.filter(x => {
+    if (
+      upBackpressure &&
+      (intoBackedUpRelay(x.op) ||
+        (intoCtrlNow(x.op) && staffOf(x.op, 0) > 0) ||
+        (upUrgent && x.op.kind !== "fill" && (x.op.kind !== "mine" || staffOf(x.op, 80) > 0) && staffOf(x.op, 0) > 0))
+    ) {
+      return false;
+    }
+    return (
       (x.have === 0 &&
         isHaulLike(x.op) &&
         graph.nodes[x.op.inputs.supply.at]?.kind === "source" &&
         countJobStaff(jobCreeps(`mine:${x.op.inputs.supply.at}`), 0) > 0) ||
       (x.have === 0 && x.op.kind === "mine" && sourceHasSupport(x.op.inputs.sourceNodeId)) ||
       (producing(x.op) && staffOf(x.op, 0) > x.have)
-  );
+    );
+  });
 
   let rule = "expand";
   let pickList = incomplete;
@@ -2691,6 +2750,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   } else if (unhauled.length > 0) {
     rule = "keep-producers-alive";
     pickList = unhauled.sort(pairedOrder);
+  } else if (upBackpressure) {
+    rule = "upgraders-for-direct-drop";
+    pickList = upIncomplete;
   } else {
     // 2. Keep active build + bridge + first upgrader + active reserve ops alive.
     const surplus = (graph.spawnNode?.bufferedEnergy ?? 0) > 0 || !incomplete.some(x => producing(x.op));
