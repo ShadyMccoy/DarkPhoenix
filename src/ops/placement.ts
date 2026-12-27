@@ -284,6 +284,8 @@ function planSpawns(
   for (const k of graph.obstaclePositions ?? []) solidGrid[k] = 1;
   const lanesGrid = new Uint8Array(2500);
   for (const sac of sacs) for (const t of sac.path) lanesGrid[t.x * 50 + t.y] = 1;
+  const roadGrid = new Uint8Array(2500);
+  for (const k of graph.roadPositions ?? []) roadGrid[k] = 1;
   const keepClearGrid = new Uint8Array(2500);
   const markKeepClear = (tx: number, ty: number, r: number): void => {
     const x0 = Math.max(0, tx - r);
@@ -316,6 +318,7 @@ function planSpawns(
           terrainGrid[key] === TERRAIN_MASK_WALL ||
           solidGrid[key] ||
           lanesGrid[key] ||
+          roadGrid[key] ||
           blockedGrid[key] ||
           keepClearGrid[key]
         ) {
@@ -326,13 +329,12 @@ function planSpawns(
         const exits = openRing(terrainGrid, key, solidGrid);
         if (exits === null) continue;
         let beside = 0;
+        let adjRoad = 0;
         for (const dk of RING_DK) {
-          if (lanesGrid[key + dk]) {
-            beside = 0.5;
-            break;
-          }
+          if (roadGrid[key + dk]) adjRoad++;
+          else if (lanesGrid[key + dk]) beside = 0.5;
         }
-        const score = -d + beside;
+        const score = -d + beside - adjRoad * 0.3;
         if (!best || score > best.score) best = spot(x, y, score);
       }
     }
