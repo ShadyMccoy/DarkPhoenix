@@ -3,6 +3,7 @@ import { BodyShape, upgraderBody } from "../sizing";
 import type { OpScore } from "./types";
 
 const INTENT_CPU = 0.2;
+const CPU_PRICE = 3;
 
 export function scoreUpgrade(body: BodyShape, supplyDist: number, arrivalTtl: number, maxEnergyEt: number): OpScore {
   if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) {
@@ -55,7 +56,8 @@ export function planUpgraders(
       if (!body || body.work !== work) break;
       const each = scoreUpgrade(body, supplyDist, arrivalTtl, flowEt / count);
       if (!each.ok) continue;
-      const net = count * (each.cpEt - (each.consumes.energyEt - each.cpEt));
+      const cpEt = count === 1 && supplyDist <= 0 ? Math.min(each.cpEt * (CREEP_LIFE / arrivalTtl), flowEt) : each.cpEt;
+      const net = count * (cpEt - (each.consumes.energyEt - each.cpEt) - CPU_PRICE * each.consumes.cpuPerTick);
       if (net > bestNet + 1e-9) {
         best = { count, body, each };
         bestNet = net;
