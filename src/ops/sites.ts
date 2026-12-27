@@ -421,7 +421,7 @@ const towers: Strategy = ({ graph, placement, ops }) => {
   const standing = graph.built.tower ?? 0;
   const raidedNow = Boolean(graph.raids?.[graph.roomName]);
   const growing = (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension[rcl] ?? 0);
-  if ((growing || standing >= 1) && !raidedNow) return [];
+  if ((growing || standing >= 2) && !raidedNow) return [];
   const spot = placement.towers.find(s => !graph.occupiedPositions.has(tile(s)));
   if (!spot) return [];
   const income = ops.reduce(

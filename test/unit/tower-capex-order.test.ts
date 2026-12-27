@@ -274,14 +274,17 @@ describe("tower capex ordering (TOWER-CAPEX-ORDER)", () => {
     restore();
   });
 
-  it("offers no extra towers in unraided RCL6, RCL7, and RCL8 rooms with standing >= 1", () => {
+  it("offers no extra towers in unraided RCL6, RCL7, and RCL8 rooms with standing >= 2, while still offering Tower #2 when standing === 1", () => {
     for (const rcl of [6, 7, 8]) {
-      const survey = makeSurvey({ rcl, standingTowers: 1, raided: false, income: 140 });
-      const offers = offeredSites(survey);
+      const atCap = makeSurvey({ rcl, standingTowers: 2, raided: false, income: 140 });
       assert.isFalse(
-        offers.some(s => s.structureType === "tower"),
-        `unraided RCL${rcl} with 1 standing tower must not offer extra towers`
+        offeredSites(atCap).some(s => s.structureType === "tower"),
+        `unraided RCL${rcl} with 2 standing towers must not offer extra towers`
       );
+      const belowCap = makeSurvey({ rcl, standingTowers: 1, raided: false, income: 140 });
+      const tower = offeredSites(belowCap).find(s => s.structureType === "tower");
+      assert.isOk(tower, `unraided RCL${rcl} with 1 standing tower must still offer Tower #2`);
+      assert.isAtMost(tower!.gainEt, 4.0, "unraided Tower #2 gainEt must be capped at <= 4.0");
     }
     const rcl8Three = makeSurvey({ rcl: 8, standingTowers: 3, raided: false, income: 140 });
     assert.isFalse(offeredSites(rcl8Three).some(s => s.structureType === "tower"));
@@ -337,22 +340,22 @@ describe("tower capex ordering (TOWER-CAPEX-ORDER)", () => {
 
     const raidedRcl8 = makeSurvey({
       rcl: 8,
-      standingTowers: 1,
+      standingTowers: 2,
       raided: true,
       income: 140,
       withExtractor: false
     });
     const offers = offeredSites(raidedRcl8);
     const extra = offers.find(s => s.structureType === "tower");
-    assert.isOk(extra, "raided RCL8 room with 1 tower must immediately offer Tower #2");
-    assert.closeTo(extra!.gainEt, 140 / 5, 1e-6);
+    assert.isOk(extra, "raided RCL8 room with 2 towers must immediately offer Tower #3");
+    assert.closeTo(extra!.gainEt, 140 / 9, 1e-6);
     assert.equal(bestSite(raidedRcl8, offers)?.structureType, "tower");
   });
 
-  it("lets extractor beat tower ordering in unraided RCL8 with standing >= 1", () => {
+  it("lets extractor beat tower ordering in unraided RCL8 with standing >= 2", () => {
     const survey = makeSurvey({
       rcl: 8,
-      standingTowers: 1,
+      standingTowers: 2,
       raided: false,
       income: 140,
       withExtractor: false
