@@ -161,7 +161,7 @@ describe("sizing", () => {
     assert.equal(fillerCount(f8, 5300, 1, 100), 2, "RCL7 1 spawn");
     assert.equal(fillerCount(f8, 5300, 2, 100), 3, "RCL7 2 spawns");
     assert.equal(fillerCount(f8, 12300, 1, 200), 2, "RCL8 1 spawn");
-    assert.equal(fillerCount(f8, 12300, 3, 200), 4, "RCL8 3 spawns, capped at 4");
+    assert.equal(fillerCount(f8, 12300, 3, 200), 2, "RCL8 3 spawns, capped at 2 for full 8C8M fillers");
   });
 
   it("keeps fillerCount monotonic and at 1 for RCL2-3 (5..10 extensions) when sized from room estate", () => {
@@ -189,8 +189,9 @@ describe("sizing", () => {
     assert.equal(fillerCount(rcl7s1, 5300, 1, 100), 2, "RCL7 1 spawn");
     assert.equal(fillerCount(rcl7s2, 5600, 2, 100), 3, "RCL7 2 spawns");
     assert.equal(fillerCount(rcl8s1, 12300, 1, 200), 2, "RCL8 1 spawn");
-    assert.equal(fillerCount(rcl8s3, 12900, 3, 200), 4, "RCL8 3 spawns");
+    assert.equal(fillerCount(rcl8s3, 12900, 3, 200), 2, "RCL8 3 spawns");
     assert.equal(fillerCount(fillerBody(400, 550)!, 550, 1, 50), 1, "RCL2 4C4M dip stays at 1 filler");
+    assert.isAtLeast(fillerCount(fillerBody(400, 12900)!, 12900, 3, 200), 3, "small cold-recovery bodies still scale up");
   });
 
   it("every derived body fits its budget", () => {
