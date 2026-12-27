@@ -192,4 +192,30 @@ describe("ops controller link dribble guard", function () {
     assert.equal(h.store?.energy ?? 0, 0, "expected 6C6M hauler to empty in a single transfer");
     assert.equal(piles.length, 0, "expected no ground drop when carried fits in ctrlLink");
   });
+
+  it("flushes after 5 idle ticks when no upgrader is draining ctrlLink instead of deadlocking", () => {
+    const sim = world(bot.file, {
+      linkEnergy: 600,
+      haulerBody: parts(0, 6, 6),
+      haulerEnergy: 300,
+      haulerPos: { x: 25, y: 13 },
+      upgraders: [{ name: "u0", w: 14, x: 25, y: 30, energy: 0 }]
+    });
+
+    let flushedTick = -1;
+    let emptiedTick = -1;
+    for (let t = 0; t < 12; t++) {
+      sim.tick();
+      const cl = findLink(sim)!;
+      const h = findCreep(sim, "bh0")!;
+      if (flushedTick < 0 && cl.store.energy >= 800) flushedTick = t;
+      if (emptiedTick < 0 && (h.store?.energy ?? 0) === 0) emptiedTick = t;
+    }
+
+    assert.deepEqual(sim.errors, []);
+    assert.isAtLeast(flushedTick, 0, "expected hauler to flush into unstaffed ctrlLink instead of deadlocking");
+    assert.isAtMost(flushedTick, 6, `expected flush within ~5 ticks, took ${flushedTick + 1}`);
+    assert.isAtLeast(emptiedTick, 0, "expected hauler to unload remaining energy after filling ctrlLink");
+    assert.isAtMost(emptiedTick, 9, `expected hauler to empty within 10 ticks, took ${emptiedTick + 1}`);
+  });
 });
