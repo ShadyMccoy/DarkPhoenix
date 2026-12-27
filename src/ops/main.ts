@@ -168,9 +168,11 @@ export const loop = (): void => {
         c.memory.lr = c.room.name;
         if (sameTile && res.gave.every(a => a.amount === 0)) {
           const isHaul = op.kind === "haul" || op.kind === "roadHaul";
-          const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
+          const isMobile =
+            isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill" || op.kind === "haulMineral";
           if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
-          else if ((isHaul || op.kind === "fill") && !c.memory.d && c.fatigue === 0) res.wait = true;
+          else if ((isHaul || op.kind === "fill" || op.kind === "haulMineral") && !c.memory.d && c.fatigue === 0)
+            res.wait = true;
           else if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
           else res.idle = true;
         }

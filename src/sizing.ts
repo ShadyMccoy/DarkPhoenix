@@ -316,3 +316,25 @@ export function haulFleetBillEt(flow: number, dist: number, roaded: boolean, com
 export function carryPartsFor(flow: number, dist: number): number {
   return Math.ceil((flow * 2 * dist) / CARRY_CAP);
 }
+
+export function mineralMinerBody(budget: number): BodyShape | null {
+  if (budget < PART_COST.work + PART_COST.move) return null;
+  let best: BodyShape | null = null;
+  for (let move = 1; move <= 10; move++) {
+    const work = Math.min(
+      4 * move,
+      BODY_PART_LIMIT - move,
+      Math.floor((budget - move * PART_COST.move) / PART_COST.work)
+    );
+    if (work > 0 && (!best || work > best.work || (work === best.work && move < best.move))) {
+      best = { work, carry: 0, move };
+    }
+  }
+  return best;
+}
+
+export function mineralHaulerBody(flow: number, dist: number, budget: number, roaded = false): BodyShape | null {
+  if (flow <= 0) return null;
+  const minFlow = (6 * CARRY_CAP) / (2 * Math.max(dist, 1));
+  return haulerBodyFor(Math.max(flow, minFlow), dist, budget, roaded, false);
+}

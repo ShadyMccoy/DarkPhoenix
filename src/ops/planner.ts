@@ -14,9 +14,12 @@
 import {
   BUILD_POWER,
   CARRY_CAP,
+  EXTRACTOR_PERIOD,
+  HARVEST_MINERAL_POWER,
   HARVEST_POWER,
   LINK_CAPACITY,
   PART_COST,
+  RAW_MINERAL_CAP,
   SOURCE_RATE,
   SOURCE_SATURATION_WORK,
   SPAWN_RATE,
@@ -34,6 +37,8 @@ import {
   haulerBodyFor,
   haulerFleetFor,
   minerBody,
+  mineralHaulerBody,
+  mineralMinerBody,
   postMinerBody,
   repairerBody,
   tellerBody,
@@ -45,8 +50,10 @@ import {
   planUpgraders,
   scoreBuild,
   scoreHaul,
+  scoreHaulMineral,
   scoreLink,
   scoreMine,
+  scoreMineMineral,
   scoreRepair,
   scoreReserve,
   scoreRoadHaul,
@@ -58,7 +65,7 @@ import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
-import { bestSite, offeredSites, holdsTile, propose, siteId, Survey, tilesLeft } from "./sites";
+import { Survey, bestSite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
 import { bankFlow } from "./stock";
@@ -623,6 +630,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const hasCarry = c.getActiveBodyparts(CARRY) > 0;
     const hasClaim = c.getActiveBodyparts(CLAIM) > 0;
     if (hasClaim && !hasWork && !hasCarry) continue;
+    if (c.memory.job?.startsWith("mineMineral:")) continue;
     if (hasWork && hasCarry && !fed && mineableSources(graph).length > 0) {
       const existing = c.memory.job?.startsWith("work:") ? graph.nodes[c.memory.job.slice(5)] : undefined;
       if (existing?.kind === "source" && existing.room === graph.roomName) continue;
@@ -642,6 +650,9 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
       if (op.kind === "reserve") return hasClaim;
       if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
         return hasWork && hasCarry;
+      if (op.kind === "haulMineral") return hasCarry && !hasWork;
+      if (op.kind === "mineMineral")
+        return hasWork && !hasCarry && (op.body.work <= 10 || c.getActiveBodyparts(WORK) >= op.body.work * 0.5);
       if (isHaulLike(op))
         return hasCarry && !(op.inputs.supply.at === op.inputs.toNodeId && Boolean(graph.spawnNode?.post));
       if (op.kind === "fill") return hasCarry && !hasWork && (haveOf(op.id) === 0 || !isHaulJob(c.memory.job ?? ""));
@@ -2419,6 +2430,108 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   }
   if (!urgentRepair) planRepair();
+
+  const planMineral = (): void => {
+    const min = graph.mineralNode;
+    if (!min || !graph.hasStorage || rcl < 6) return;
+    const storageEnergy = storage?.store?.[RESOURCE_ENERGY] ?? 0;
+    const destFree = Math.max(storageFree, spawnNode.terminal?.store?.getFreeCapacity?.() ?? 0);
+    const hasCargo = creeps.some(
+      c => c.memory.job === `haulMineral:${min.id}->${spawnNode.id}` && c.store.getUsedCapacity() > 0
+    );
+    const buffered = min.bufferedMineral ?? 0;
+    const underCap = (min.mineralStock ?? 0) < RAW_MINERAL_CAP;
+    const canMine =
+      Boolean(min.extractor) &&
+      (min.mineralAmount ?? 0) > 0 &&
+      underCap &&
+      storageEnergy >= 6000 &&
+      destFree >= 2000 &&
+      (rcl >= 8 ||
+        (spawnCount >= 2 && (graph.built.extension ?? 0) >= (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0)));
+
+    const dist = Math.max(1, edgeDist(graph, min.id, spawnNode.id));
+    if (!Number.isFinite(dist)) return;
+    const effDist = dist + 1;
+    const mWalk = walkTo(graph, min.id);
+    const mBody = mineralMinerBody(budget);
+    const mSpawn = mBody ? scoreSpawn(mBody, mWalk) : null;
+    const mScore = mBody && mSpawn ? scoreMineMineral(mBody, mSpawn.arrivalTtl ?? 0, min.mineralAmount ?? 0) : null;
+    const rate = mScore?.ok ? mScore.outputEt : (40 * HARVEST_MINERAL_POWER) / EXTRACTOR_PERIOD;
+    const hBody = mineralHaulerBody(rate, effDist, budget, false);
+    const hSpawn = hBody ? scoreSpawn(hBody, mWalk) : null;
+    const hScore = hBody && hSpawn ? scoreHaulMineral(hBody, effDist, hSpawn.arrivalTtl ?? 0, rate) : null;
+
+    if (canMine && mBody && mSpawn && mScore?.ok && hBody && hSpawn && hScore?.ok) {
+      const totalParts = mScore.consumes.spawnPartsEt + hScore.consumes.spawnPartsEt;
+      const totalEnergyEt = mScore.consumes.energyEt + hScore.consumes.energyEt;
+      const spawnCap = rcl >= 8 ? spawnCapPartsEt : spawnCapPartsEt * 0.85;
+      if (
+        spawnUsed + totalParts <= spawnCap &&
+        spawnDeliveredEt + bankedEt - totalBodyEnergyEt >= totalEnergyEt + (rcl === 8 ? expectedCpEt : 0)
+      ) {
+        const [mHire, mineMin] = makeCrewedOp(
+          "mineMineral",
+          roomName,
+          {
+            spawnNodeId: spawnNode.id,
+            mineralNodeId: min.id,
+            mineralRate: rate,
+            body: mBody,
+            count: 1,
+            walk: mWalk
+          },
+          { priority: 80, replaceLead: (mSpawn.deliveryTicks ?? 0) + 10 }
+        );
+        const minFlow = flowOf(mineMin.score, "mineral");
+        const [hHire, haulMin] = makeCrewedOp(
+          "haulMineral",
+          roomName,
+          {
+            spawnNodeId: spawnNode.id,
+            supply: minFlow,
+            toNodeId: spawnNode.id,
+            body: hBody,
+            count: 1,
+            walk: mWalk,
+            dist: effDist
+          },
+          { priority: 75, replaceLead: (hSpawn.deliveryTicks ?? 0) + 10 }
+        );
+        ops.push(mHire, mineMin, hHire, haulMin);
+        spawnUsed += totalParts;
+        totalBodyEnergyEt += totalEnergyEt;
+        chains.push(
+          `mineral(${min.mineralType ?? "?"}): 1xMM(${mBody.work}W${mBody.move}M) -> 1xMH(${
+            hBody.carry
+          }C) => ${rate.toFixed(2)} u/t`
+        );
+        return;
+      }
+    }
+
+    if ((buffered > 0 || hasCargo) && destFree > 0 && hBody && hSpawn && hScore?.ok) {
+      const count = buffered > 0 && underCap && storageEnergy >= 6000 ? 1 : 0;
+      ops.push(
+        ...makeCrewedOp(
+          "haulMineral",
+          roomName,
+          {
+            spawnNodeId: spawnNode.id,
+            supply: flow("mineral", min.id, buffered > 0 ? rate : 0),
+            toNodeId: spawnNode.id,
+            body: hBody,
+            count,
+            walk: mWalk,
+            dist: effDist
+          },
+          { priority: 75, replaceLead: (hSpawn.deliveryTicks ?? 0) + 10 }
+        )
+      );
+      if (count > 0) spawnUsed += hScore.consumes.spawnPartsEt;
+    }
+  };
+  planMineral();
 
   ops.push(...carriedWorkers(graph, ops));
 
