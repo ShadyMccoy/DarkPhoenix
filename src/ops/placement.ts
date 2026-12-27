@@ -642,17 +642,22 @@ export interface RelayCandidateLeg {
   flowEt: number;
 }
 
-/** Brute-force what-if over every open buildable tile in the 50x50 room to find
- *  the single relay link position that maximizes net saved hauling energy
- *  (accounting for rerouted legs, link cooldown cap 800/range, and 3% link tax). */
-export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]): PlacedSpot | null {
+const RELAY_CAP_FACTOR = 0.8;
+const RELAY_MIN_SAVE = 6;
+const RELAY_MIN_SEP = 6;
+const RELAY_MIN_SCORE = 0.25;
+
+function bestRelaySpotFor(
+  graph: NodeGraph,
+  legs: RelayCandidateLeg[],
+  relays: { x: number; y: number }[]
+): PlacedSpot | null {
   if (legs.length === 0) return null;
   const terrain = Game.map.getRoomTerrain(graph.roomName);
   const blocked = graph.occupiedPositions;
   const spawn = graph.spawnNode;
   const ctrl = graph.controllerNode;
   const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
-
   // Group legs by destination so we can check cooldown capacity per destination link.
   const destIds = Array.from(new Set(legs.map(l => l.destId)));
   let best: PlacedSpot | null = null;
@@ -666,14 +671,13 @@ export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]
       if (spawn && cheb(x, y, spawn.x, spawn.y) <= 3) continue;
       if (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 3) continue;
       if (homeSources.some(s => cheb(x, y, s.x, s.y) <= 2)) continue;
+      if (relays.some(r => cheb(x, y, r.x, r.y) <= RELAY_MIN_SEP)) continue;
       const swampPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.05 : 0;
 
       for (const destId of destIds) {
-        let totalFlow = 0;
-        let weightedSaved = 0;
         let linkX = x;
         let linkY = y;
-        let served = 0;
+        const cand: { savedDist: number; flowEt: number; weight: number }[] = [];
 
         for (const l of legs) {
           if (l.destId !== destId) continue;
@@ -682,22 +686,26 @@ export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]
           const dDirect = cheb(l.entryX, l.entryY, l.destX, l.destY);
           const dRelay = cheb(l.entryX, l.entryY, x, y);
           // Require >= 6 tiles saved inside the home room (12 round-trip).
-          if (dRelay + 6 > dDirect) continue;
+          if (dRelay + RELAY_MIN_SAVE > dDirect) continue;
           const savedDist = dDirect - dRelay;
           // Plain 1C:1M haul cost ~ 0.27% per tile (round-trip 2*d/50 * 100/1500).
           const euclidTie = Math.hypot(l.entryX - x, l.entryY - y) * 0.0001;
-          weightedSaved += l.flowEt * savedDist * 0.002667 - euclidTie;
-          totalFlow += l.flowEt;
-          served++;
+          cand.push({ savedDist, flowEt: l.flowEt, weight: l.flowEt * savedDist * 0.002667 - euclidTie });
         }
 
-        if (served === 0 || totalFlow <= 0) continue;
+        if (cand.length === 0) continue;
         const linkRange = Math.max(1, cheb(x, y, linkX, linkY));
-        const linkCapEt = 800 / linkRange;
-        const effectiveFlow = Math.min(totalFlow, linkCapEt);
-        const capScale = effectiveFlow / totalFlow;
-        const grossSavedEt = weightedSaved * capScale;
-        const linkTaxEt = effectiveFlow * 0.03;
+        const linkCapEt = RELAY_CAP_FACTOR * (800 / linkRange);
+        if (cand.length > 1) cand.sort((a, b) => b.savedDist - a.savedDist || b.flowEt - a.flowEt);
+        let totalFlow = 0;
+        let grossSavedEt = 0;
+        for (const c of cand) {
+          if (totalFlow + c.flowEt > linkCapEt + 1e-9) continue;
+          totalFlow += c.flowEt;
+          grossSavedEt += c.weight;
+        }
+        if (totalFlow <= 0) continue;
+        const linkTaxEt = totalFlow * 0.03;
         // Tiny tie-breaker prefers shorter link range (lower cooldown, closer to corridor) over corners.
         const netScore = grossSavedEt - linkTaxEt - swampPenalty - linkRange * 0.0005;
 
@@ -715,4 +723,25 @@ export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]
   }
 
   return best && best.score > 0 ? best : null;
+}
+
+/** Brute-force what-if over every open buildable tile in the 50x50 room to find
+ *  the single relay link position that maximizes net saved hauling energy
+ *  (whole-leg admission under 0.8 * 800/range, 3% link tax, and relay separation). */
+export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]): PlacedSpot | null {
+  if (legs.length === 0) return null;
+  const relays = graph.relayNodes ?? [];
+  if (relays.length > 0) {
+    const uncovered = legs.filter(
+      l =>
+        !relays.some(
+          r => cheb(l.entryX, l.entryY, r.x, r.y) + RELAY_MIN_SAVE <= cheb(l.entryX, l.entryY, l.destX, l.destY)
+        )
+    );
+    if (uncovered.length > 0) {
+      const spot = bestRelaySpotFor(graph, uncovered, relays);
+      if (spot && spot.score > RELAY_MIN_SCORE) return spot;
+    }
+  }
+  return bestRelaySpotFor(graph, legs, relays);
 }
