@@ -1510,11 +1510,7 @@ export function runBuilding(
         moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
       } else if (took > 0) {
         const expected = Math.min(cap, carried + took);
-        if (atSite) {
-          if (tryBuild(expected) === 0 && !siteBlocked) stepToSupply();
-        } else if (expected >= cap) {
-          stepToSite(expected);
-        }
+        if (expected >= cap) stepToSite(expected);
       }
       return done();
     }
@@ -1524,19 +1520,7 @@ export function runBuilding(
     stepToSite(carried);
     return done();
   }
-  let energy = carried;
-  const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
-  if (free > 0 && carried <= workParts * BUILD_POWER * 2 && buildRemaining > carried) {
-    const adj = adjacentEnergySource(creep, supplyNode, 1, free);
-    if (adj && !supplyLowForSpawn(adj.draw)) {
-      const rc = "amount" in adj.target ? creep.pickup(adj.target) : creep.withdraw(adj.target, RESOURCE_ENERGY);
-      if (rc === OK) {
-        supplyNode.bufferedEnergy = Math.max(0, supplyNode.bufferedEnergy - adj.draw);
-        energy = Math.min(cap, carried + adj.draw);
-      }
-    }
-  }
-  if (tryBuild(energy) === 0 && !siteBlocked && output > 0) stepToSupply();
+  if (tryBuild(carried) === 0 && !siteBlocked && output > 0) stepToSupply();
   return done();
 }
 

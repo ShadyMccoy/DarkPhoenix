@@ -95,13 +95,13 @@ describe("ops same-tick pipelining for build, work, and repair", function () {
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 
-  it("keeps a parked builder adjacent to storage topping up without wasting a tick (B2)", () => {
+  it("lifts shuttling builder throughput over 200 ticks via B1+B3 pipelining", () => {
     const sim = new FastSim({ botFile: bot.file, logConsole: false });
     sim.addRoom(
       ROOM,
       BORDERED_TERRAIN,
       baseSupport([
-        { type: "constructionSite", _id: "cs1", x: 28, y: 26, structureType: "extension", progress: 0, progressTotal: 3000 },
+        { type: "constructionSite", _id: "cs1", x: 38, y: 26, structureType: "extension", progress: 0, progressTotal: 3000 },
         { type: "creep", name: "b1", body: BUILDER, x: 26, y: 26, energy: 0 }
       ])
     );
@@ -109,21 +109,21 @@ describe("ops same-tick pipelining for build, work, and repair", function () {
       m1: { job: "mine:src:s1", arrived: true },
       h1: { job: `haul:src:s1->spawn:${ROOM}`, arrived: true },
       f1: { job: `fill:spawn:${ROOM}`, arrived: true },
-      b1: { job: `build:${ROOM}:28,26:extension`, arrived: true, d: false }
+      b1: { job: `build:${ROOM}:38,26:extension`, arrived: true, d: false }
     };
 
     let progress = 0;
-    for (let t = 0; t < 50; t++) {
+    for (let t = 0; t < 200; t++) {
       keepBaseFed(sim, ["m1", "h1", "f1", "b1"]);
       for (const [id, o] of Object.entries<any>(sim.roomObjects)) {
         if (o && o.type === "constructionSite" && o._id !== "cs1") delete sim.roomObjects[id];
       }
-      sim.memoryData.creeps.b1 = { ...sim.memoryData.creeps.b1, job: `build:${ROOM}:28,26:extension`, arrived: true };
+      sim.memoryData.creeps.b1 = { ...sim.memoryData.creeps.b1, job: `build:${ROOM}:38,26:extension`, arrived: true };
       sim.tick();
       progress += sim.roomObjects.cs1.progress;
       sim.roomObjects.cs1.progress = 0;
     }
-    assert.isAtLeast(progress, 49 * 25, `parked builder built only ${progress}/${50 * 25} over 50 ticks`);
+    assert.isAtLeast(progress, 1400, `shuttling builder built only ${progress} over 200 ticks (expected >= 1400)`);
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 
