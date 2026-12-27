@@ -1938,9 +1938,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const wire = leg.kind === "link" && !top;
         const parts = leg.spawnPartsEt + (top?.spawnPartsEt ?? 0);
         const held = (bridgeHaulLeg?.spawnPartsEt ?? 0) + (bridgeTopUp?.spawnPartsEt ?? 0);
+        const margin = wire ? 0.01 : bridgeHaulLeg?.kind === "link" && leg.kind !== "link" ? 0.5 : 0.05;
         const beats =
           !bridgeHaulLeg ||
-          net > bridgeNet + (wire ? 0.01 : 0.05) ||
+          net > bridgeNet + margin ||
+          (wire &&
+            !bridgeTopUp &&
+            net >= bridgeNet - 0.5 &&
+            leg.cpuPerTick < bridgeHaulLeg.cpuPerTick &&
+            parts <= held) ||
           (wire && Math.abs(net - bridgeNet) <= 0.01 && leg.cpuPerTick < bridgeHaulLeg.cpuPerTick) ||
           (Math.abs(net - bridgeNet) <= 0.1 && parts < held - 0.0005);
         if (beats) {
