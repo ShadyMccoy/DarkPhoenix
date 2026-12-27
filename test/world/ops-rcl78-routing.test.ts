@@ -137,11 +137,10 @@ describe("ops RCL7-8 upstream routing, storage banking, and relay link caps", fu
         if (o.type === "creep") o.ageTime = (o.ageTime || 1500) - Math.floor(rnd() * 600);
       }
     }
+    const homeCtrl = objects(sim).find(o => o.room === HOME && o.type === "controller");
     for (let t = 0; t < 2000; t++) {
       sim.tick();
-      for (const o of objects(sim)) {
-        if (o.room === HOME && o.type === "controller") o.progress = 0;
-      }
+      if (homeCtrl) homeCtrl.progress = 0;
     }
 
     assert.deepEqual(sim.errors, []);

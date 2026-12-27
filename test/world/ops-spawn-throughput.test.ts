@@ -152,68 +152,117 @@ function build(botFile: string): any {
 }
 
 /** Holds the variable fixed: endless energy, and no room changes level mid-run. */
-function holdSteady(sim: any): void {
-  for (const o of objects(sim)) {
-    if (o.type === "storage") o.store.energy = BANK_ENERGY;
-    if (o.type === "container") o.store.energy = 2000;
-    if (o.type === "controller") {
-      o.progress = 0;
-      o.downgradeTime = sim.gameTime + 100000;
+function collectSteady(sim: any, rooms: Room[]) {
+  const banks: any[] = [];
+  const controllers: any[] = [];
+  const roomIndex = new Map<string, number>();
+  const sourcesByRoom: SimObject[][] = rooms.map(() => []);
+  const ownSourceIds: Set<string>[] = rooms.map(() => new Set<string>());
+  const estateByRoom: SimObject[][] = rooms.map(() => []);
+  rooms.forEach((r, i) => roomIndex.set(r.name, i));
+  for (const id in sim.roomObjects) {
+    const o = sim.roomObjects[id];
+    if (!o) continue;
+    if (o.type === "storage" || o.type === "container") banks.push(o);
+    else if (o.type === "controller") controllers.push(o);
+    const ri = roomIndex.get(o.room);
+    if (ri === undefined) continue;
+    if (o.type === "source") {
+      sourcesByRoom[ri].push(o);
+      ownSourceIds[ri].add(o._id);
+    } else if (o.type === "extension" || o.type === "spawn") {
+      estateByRoom[ri].push(o);
     }
+  }
+  return { banks, controllers, roomIndex, sourcesByRoom, ownSourceIds, estateByRoom };
+}
+
+function holdSteadyFast(sim: any, banks: any[], controllers: any[]): void {
+  for (let i = 0; i < banks.length; i++) {
+    const b = banks[i];
+    b.store.energy = b.type === "storage" ? BANK_ENERGY : 2000;
+  }
+  const dg = sim.gameTime + 100000;
+  for (let i = 0; i < controllers.length; i++) {
+    controllers[i].progress = 0;
+    controllers[i].downgradeTime = dg;
   }
 }
 
-function observeAll(sim: any, rooms: Room[], logs: Log[]): void {
-  const byRoom = new Map<string, SimObject[]>();
-  for (let i = 0; i < rooms.length; i++) byRoom.set(rooms[i].name, []);
+function observeAll(
+  sim: any,
+  rooms: Room[],
+  logs: Log[],
+  roomIndex: Map<string, number>,
+  sourcesByRoom: SimObject[][],
+  ownSourceIds: Set<string>[],
+  estateByRoom: SimObject[][]
+): void {
+  const creepsByRoom: SimObject[][] = rooms.map(() => []);
   const all = sim.roomObjects;
   for (const id in all) {
     const o = all[id];
-    if (!o) continue;
-    const list = byRoom.get(o.room);
-    if (list) list.push(o);
+    if (o && o.type === "creep") {
+      const ri = roomIndex.get(o.room);
+      if (ri !== undefined) creepsByRoom[ri].push(o);
+    }
   }
+  const creepMem = sim.memoryData.creeps;
   for (let i = 0; i < rooms.length; i++) {
     const room = rooms[i];
     const log = logs[i];
-    const roomObjs = byRoom.get(room.name)!;
-    const creeps: SimObject[] = [];
-    const sources: SimObject[] = [];
+    const estate = estateByRoom[i];
+    const creeps = creepsByRoom[i];
+    const sources = sourcesByRoom[i];
+    const own = ownSourceIds[i];
     let allFull = true;
     let totalEnergy = 0;
-    let hasFiller = false;
     let spawningCount = 0;
-    for (let j = 0; j < roomObjs.length; j++) {
-      const o = roomObjs[j];
-      if (o.type === "extension") {
-        const e = o.store.energy;
-        totalEnergy += e;
-        if (e < capOf(o, room.rcl)) allFull = false;
-      } else if (o.type === "spawn") {
-        const e = o.store.energy;
-        totalEnergy += e;
-        if (e < capOf(o, room.rcl)) allFull = false;
+    const extCap = EXT_CAP[room.rcl] ?? 50;
+    for (let j = 0; j < estate.length; j++) {
+      const o = estate[j];
+      const e = o.store.energy;
+      totalEnergy += e;
+      if (o.type === "spawn") {
+        if (e < 300) allFull = false;
         if (o.spawning) spawningCount++;
-      } else if (o.type === "creep") {
-        creeps.push(o);
-        if (!o.spawning && jobOf(sim, o).startsWith("fill:")) hasFiller = true;
-      } else if (o.type === "source") {
-        sources.push(o);
+      } else if (e < extCap) {
+        allFull = false;
       }
+    }
+    let hasFiller = false;
+    for (let ci = 0; ci < creeps.length; ci++) {
+      const c = creeps[ci];
+      const job: string = creepMem?.[c.name]?.job ?? "";
+      if (!c.spawning && job.startsWith("fill:")) hasFiller = true;
+      const idx = job.indexOf("src:");
+      if (idx >= 0) {
+        const rest = job.slice(idx + 4);
+        const dash = rest.indexOf("-");
+        const srcId = dash >= 0 ? rest.slice(0, dash) : rest;
+        if (!own.has(srcId)) log.foreign.add(job);
+      }
+    }
+    let unmined = 0;
+    for (let si = 0; si < sources.length; si++) {
+      const s = sources[si];
+      let mined = false;
+      for (let ci = 0; ci < creeps.length; ci++) {
+        const c = creeps[ci];
+        if (c.spawning || rangeTo(c, s) > 1) continue;
+        const job: string = creepMem?.[c.name]?.job ?? "";
+        if (job.startsWith("mine:") || job.startsWith("work:")) {
+          mined = true;
+          break;
+        }
+      }
+      if (!mined) unmined++;
     }
     log.full.push(allFull);
     log.energy.push(totalEnergy);
     log.filler.push(hasFiller);
     log.spawning.push(spawningCount);
-    log.unmined.push(
-      sources.filter(s => !creeps.some(c => !c.spawning && /^(mine|work):/.test(jobOf(sim, c)) && rangeTo(c, s) <= 1))
-        .length
-    );
-    const own = new Set(sources.map((s: any) => s._id));
-    for (const c of creeps) {
-      const source = /src:([^-]+)/.exec(jobOf(sim, c));
-      if (source && !own.has(source[1])) log.foreign.add(jobOf(sim, c));
-    }
+    log.unmined.push(unmined);
   }
 }
 
@@ -244,12 +293,13 @@ describe("ops spawn throughput: ten rooms, energy never the limit", function () 
 
   before(() => {
     const sim = build(bot.file);
+    const { banks, controllers, roomIndex, sourcesByRoom, ownSourceIds, estateByRoom } = collectSteady(sim, ROOMS);
     ROOMS.forEach(() => logs.push({ full: [], filler: [], energy: [], spawning: [], unmined: [], foreign: new Set() }));
     for (let t = 0; t < END; t++) {
       if (t === EVENT) ROOMS.forEach(r => r.event && r.event(sim, r));
-      holdSteady(sim);
+      holdSteadyFast(sim, banks, controllers);
       sim.tick();
-      observeAll(sim, ROOMS, logs);
+      observeAll(sim, ROOMS, logs, roomIndex, sourcesByRoom, ownSourceIds, estateByRoom);
     }
     crashes = [...sim.errors, ...sim.consoleLines.filter((l: string) => l.includes("LOOP ERROR"))];
   });

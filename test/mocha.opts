@@ -1,5 +1,5 @@
 --require test/setup-mocha.js
---require ts-node/register/transpile-only
+--require test/register-esbuild.js
 --require tsconfig-paths/register
 --ui bdd
 

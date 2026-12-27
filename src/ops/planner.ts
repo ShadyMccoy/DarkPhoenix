@@ -120,7 +120,7 @@ function isAlive(c: Creep, replaceLead: number): boolean {
 }
 
 function isHaulJob(job: string): boolean {
-  return /^(haul|roadHaul):/.test(job);
+  return job.startsWith("haul:") || job.startsWith("roadHaul:");
 }
 
 function routeOf(id: string): string {
@@ -138,6 +138,74 @@ export function walkTo(graph: NodeGraph, nodeId: string): number {
   const walks = Object.values(graph.spawnNode?.walks ?? {}).map(w => w[nodeId] ?? Infinity);
   const nearest = Math.min(...walks);
   return Number.isFinite(nearest) ? nearest : edgeSteps(graph, graph.spawnNode?.id ?? "", nodeId);
+}
+
+const EMPTY_CREEPS: Creep[] = [];
+
+function groupCreepsByJob(creeps: Creep[]): Map<string, Creep[]> {
+  const byJob = new Map<string, Creep[]>();
+  for (const c of creeps) {
+    const job = c.memory.job;
+    if (!job) continue;
+    let list = byJob.get(job);
+    if (!list) {
+      list = [];
+      byJob.set(job, list);
+    }
+    list.push(c);
+  }
+  return byJob;
+}
+
+function countJobStaff(jc: Creep[], replaceLead: number, minCarry = 0): number {
+  let n = 0;
+  for (const c of jc) {
+    if (minCarry > 0 && !c.spawning && c.getActiveBodyparts(CARRY) < minCarry) continue;
+    if (isAlive(c, replaceLead)) n++;
+  }
+  return n;
+}
+
+function jobStaffedWork(jc: Creep[], replaceLead: number): number {
+  let work = 0;
+  for (const c of jc) {
+    if (isAlive(c, replaceLead)) work += c.getActiveBodyparts(WORK);
+  }
+  return work;
+}
+
+function jobStaffedCarry(jc: Creep[], op: HaulOp, replaceLead: number): number {
+  let carry = 0;
+  for (const c of jc) {
+    if (!isAlive(c, replaceLead)) continue;
+    if (c.spawning) {
+      carry += op.body.carry;
+    } else {
+      const parts = c.getActiveBodyparts(CARRY);
+      const move = c.getActiveBodyparts(MOVE);
+      const pace = op.kind === "haul" && move > 0 && parts > move ? Math.ceil(parts / move) : 1;
+      carry += (parts * 2) / (pace + 1);
+    }
+  }
+  return carry;
+}
+
+function jobDesignStaff(jc: Creep[], op: Op, replaceLead: number): number {
+  let whole = 0;
+  let pooled = 0;
+  const minesWithoutCarry = op.kind === "mine" && op.body.work < SOURCE_SATURATION_WORK;
+  for (const c of jc) {
+    if (!isAlive(c, replaceLead)) continue;
+    const share = c.spawning
+      ? 1
+      : Math.min(
+          op.body.work > 0 ? c.getActiveBodyparts(WORK) / op.body.work : 1,
+          op.body.carry > 0 && !minesWithoutCarry ? c.getActiveBodyparts(CARRY) / op.body.carry : 1
+        );
+    if (share >= 0.75) whole++;
+    else pooled += share;
+  }
+  return whole + Math.floor(pooled + 1e-9);
 }
 
 /** Count creeps assigned to `opId` that are NOT about to expire (one headcount!). */
@@ -195,32 +263,6 @@ function sinkBurn(graph: NodeGraph, ops: Op[]): number {
       op.kind === "build" && op.inputs.supply.at === at ? burn + staffedWork(creeps, op.id, 0) * BUILD_POWER : burn,
     upgrading
   );
-}
-
-/** Upgraders counted in today's bodies: a bigger design must not write off the living. */
-function upgradeStaff(creeps: Creep[], op: OpOf<"upgrade">, replaceLead: number): number {
-  return Math.round(staffedWork(creeps, op.id, replaceLead) / Math.max(1, op.body.work));
-}
-
-/** Miners, fillers and haulers counted in today's design bodies: one near the design is
- * one, and smaller ones pool their parts, so a grown design does not write them off. */
-function designStaff(creeps: Creep[], op: Op, replaceLead: number): number {
-  let whole = 0;
-  let pooled = 0;
-  // Only a link needs the miner's CARRY, and only a saturating miner feeds one.
-  const minesWithoutCarry = op.kind === "mine" && op.body.work < SOURCE_SATURATION_WORK;
-  for (const c of creeps) {
-    if (c.memory.job !== op.id || !isAlive(c, replaceLead)) continue;
-    const share = c.spawning
-      ? 1
-      : Math.min(
-          op.body.work > 0 ? c.getActiveBodyparts(WORK) / op.body.work : 1,
-          op.body.carry > 0 && !minesWithoutCarry ? c.getActiveBodyparts(CARRY) / op.body.carry : 1
-        );
-    if (share >= 0.75) whole++;
-    else pooled += share;
-  }
-  return whole + Math.floor(pooled + 1e-9);
 }
 
 type HaulOp = OpOf<"haul"> | OpOf<"roadHaul">;
@@ -313,8 +355,13 @@ function replaceOp(ops: Op[], at: number, opId: string, [rehired, moved]: [OpOf<
 
 /** Energy each staffed haul, link or hand-feeding miner is moving now. A relay link is fed by the
  * hauls that end at it; any other link by the miner standing on it. */
-function staffedInflow({ rooms, roomName, relayNodes }: NodeGraph, ops: Op[], liveOnly = false): Map<string, number> {
-  const { creeps } = rooms[roomName];
+function staffedInflow(
+  { rooms, roomName, relayNodes }: NodeGraph,
+  ops: Op[],
+  liveOnly = false,
+  byJob?: Map<string, Creep[]>
+): Map<string, number> {
+  const index = byJob ?? groupCreepsByJob(rooms[roomName].creeps);
   const relays = new Set(relayNodes.map(n => n.id));
   const out = new Map<string, number>();
   const intoNode = new Map<string, number>();
@@ -322,7 +369,10 @@ function staffedInflow({ rooms, roomName, relayNodes }: NodeGraph, ops: Op[], li
     if (!isHaulLike(op) && !(op.kind === "mine" && op.inputs.handTo)) continue;
     const full = rateOf(op.score, "energy");
     const lead = liveOnly ? 0 : op.replaceLead;
-    const rate = Math.min(full, (countOpStaff(creeps, op.id, lead) * full) / Math.max(1, op.target));
+    const rate = Math.min(
+      full,
+      (countJobStaff(index.get(op.id) ?? EMPTY_CREEPS, lead) * full) / Math.max(1, op.target)
+    );
     out.set(op.id, rate);
     const to = toNodeOf(op) ?? "";
     intoNode.set(to, (intoNode.get(to) ?? 0) + rate);
@@ -331,7 +381,7 @@ function staffedInflow({ rooms, roomName, relayNodes }: NodeGraph, ops: Op[], li
     if (op.kind !== "link") continue;
     const from = op.inputs.supply.at;
     const full = rateOf(op.score, "energy");
-    const mined = countOpStaff(creeps, `mine:${from}`, liveOnly ? 0 : 10, 1) > 0;
+    const mined = countJobStaff(index.get(`mine:${from}`) ?? EMPTY_CREEPS, liveOnly ? 0 : 10, 1) > 0;
     out.set(op.id, relays.has(from) ? Math.min(full, intoNode.get(from) ?? 0) : mined ? full : 0);
   }
   return out;
@@ -2394,33 +2444,53 @@ function spawnPick(
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
 export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): SpawnPick | null {
   const { creeps, energyAvailable, energyCapacityAvailable } = graph.rooms[graph.roomName];
+  const byJob = new Map<string, Creep[]>();
+  const haulFromSource = new Set<string>();
+  for (const c of creeps) {
+    const job = c.memory.job;
+    if (!job) continue;
+    let list = byJob.get(job);
+    if (!list) {
+      list = [];
+      byJob.set(job, list);
+    }
+    list.push(c);
+    if (isAlive(c, 0) && isHaulJob(job)) {
+      const arrow = job.indexOf("->");
+      if (arrow > 0) haulFromSource.add(job.slice(job.indexOf(":") + 1, arrow));
+    }
+  }
+  const jobCreeps = (id: string): Creep[] => byJob.get(id) ?? EMPTY_CREEPS;
+  const upgradeJobStaff = (op: OpOf<"upgrade">, lead: number): number =>
+    Math.round(jobStaffedWork(jobCreeps(op.id), lead) / Math.max(1, op.body.work));
   const haulSaturated = (op: HaulOp, lead: number): boolean => {
     const dist = op.inputs.dist;
     const need = rateOf(op.score, "energy");
     if (op.target <= 1 || !(dist > 0) || !(need > 0)) return false;
-    const hasSmaller = creeps.some(
-      c => c.memory.job === op.id && !c.spawning && isAlive(c, lead) && c.getActiveBodyparts(CARRY) < op.body.carry
-    );
+    const jc = jobCreeps(op.id);
+    const hasSmaller = jc.some(c => !c.spawning && isAlive(c, lead) && c.getActiveBodyparts(CARRY) < op.body.carry);
     if (!hasSmaller) return false;
-    const liveCarry = staffedCarry(creeps, op, lead) + (hired?.get(op.id) ?? 0) * op.body.carry;
+    const liveCarry = jobStaffedCarry(jc, op, lead) + (hired?.get(op.id) ?? 0) * op.body.carry;
     return liveCarry > 0 && haulRate(liveCarry, dist) >= need - 1e-6;
   };
-  const staffOf = (op: Op, lead: number): number =>
-    op.kind === "upgrade"
-      ? upgradeStaff(creeps, op, lead) + (hired?.get(op.id) ?? 0)
-      : op.kind === "mine" && staffedWork(creeps, op.id, lead) * HARVEST_POWER >= op.inputs.sourceRate
+  const staffOf = (op: Op, lead: number): number => {
+    const jc = jobCreeps(op.id);
+    return op.kind === "upgrade"
+      ? upgradeJobStaff(op, lead) + (hired?.get(op.id) ?? 0)
+      : op.kind === "mine" && jobStaffedWork(jc, lead) * HARVEST_POWER >= op.inputs.sourceRate
       ? op.target
       : isHaulLike(op) && haulSaturated(op, lead)
       ? op.target
       : (op.kind === "mine" || op.kind === "fill" || isHaulLike(op)
-          ? designStaff(creeps, op, lead)
-          : countOpStaff(creeps, op.id, lead)) + (hired?.get(op.id) ?? 0);
+          ? jobDesignStaff(jc, op, lead)
+          : countJobStaff(jc, lead)) + (hired?.get(op.id) ?? 0);
+  };
   const idleReservation = (op: Op): boolean => {
     if (op.kind !== "reserve") return false;
     const mines = plan.ops.filter(
       m => m.kind === "mine" && graph.nodes[m.inputs.sourceNodeId]?.controllerNodeId === op.inputs.controllerNodeId
     );
-    return mines.length > 0 && mines.every(m => countOpStaff(creeps, m.id, 0) + (hired?.get(m.id) ?? 0) === 0);
+    return mines.length > 0 && mines.every(m => countJobStaff(jobCreeps(m.id), 0) + (hired?.get(m.id) ?? 0) === 0);
   };
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const spawnNode = graph.spawnNode;
@@ -2524,14 +2594,14 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   let staffedSpawnInEt = bankedEt;
   let staffedDirectCtrlEt = 0;
   let staffedUpEt = 0;
-  const inflow = staffedInflow(graph, plan.ops);
+  const inflow = staffedInflow(graph, plan.ops, false, byJob);
   // Energy into a relay is counted once, on the wire that carries it on.
   const relays = new Set(graph.relayNodes.map(n => n.id));
   for (const op of plan.ops) {
     const rate = inflow.get(op.id) ?? 0;
     if (op.kind === "upgrade" || op.kind === "build") {
       const have =
-        op.kind === "upgrade" ? upgradeStaff(creeps, op, op.replaceLead) : countOpStaff(creeps, op.id, op.replaceLead);
+        op.kind === "upgrade" ? upgradeJobStaff(op, op.replaceLead) : countJobStaff(jobCreeps(op.id), op.replaceLead);
       const full = rateOf(op.score, op.kind === "upgrade" ? "control" : "progress");
       const out = Math.min(full, (have * full) / Math.max(1, op.target));
       staffedOutEt += out;
@@ -2555,25 +2625,20 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const sourceHasSupport = (srcId: string): boolean => {
     const node = graph.nodes[srcId];
     if (!node) return false;
-    if (
-      creeps.some(
-        c =>
-          isAlive(c, 0) &&
-          isHaulJob(c.memory.job ?? "") &&
-          (c.memory.job?.startsWith(`haul:${srcId}->`) || c.memory.job?.startsWith(`roadHaul:${srcId}->`))
-      )
-    ) {
-      return true;
-    }
+    if (haulFromSource.has(srcId)) return true;
     const sc = node.controllerNodeId ? graph.nodes[node.controllerNodeId] : undefined;
-    if (!sc || sc.owned || !((sc.reservedUntil ?? 0) > graph.tick || countOpStaff(creeps, `reserve:${sc.id}`, 0) > 0)) {
+    if (
+      !sc ||
+      sc.owned ||
+      !((sc.reservedUntil ?? 0) > graph.tick || countJobStaff(jobCreeps(`reserve:${sc.id}`), 0) > 0)
+    ) {
       return false;
     }
     return !plan.ops.some(
       o =>
         o.kind === "mine" &&
         graph.nodes[o.inputs.sourceNodeId]?.controllerNodeId === sc.id &&
-        countOpStaff(creeps, o.id, 0) > 0
+        countJobStaff(jobCreeps(o.id), 0) > 0
     );
   };
   // Keep what produces producing: a working miner nobody hauls for is mining onto
@@ -2583,7 +2648,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       (x.have === 0 &&
         isHaulLike(x.op) &&
         graph.nodes[x.op.inputs.supply.at]?.kind === "source" &&
-        countOpStaff(creeps, `mine:${x.op.inputs.supply.at}`, 0) > 0) ||
+        countJobStaff(jobCreeps(`mine:${x.op.inputs.supply.at}`), 0) > 0) ||
       (x.have === 0 && x.op.kind === "mine" && sourceHasSupport(x.op.inputs.sourceNodeId)) ||
       (producing(x.op) && staffOf(x.op, 0) > x.have)
   );
@@ -2692,8 +2757,8 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     for (const v of vital) {
       if (staffOf(v, v.replaceLead) < 1 || staffOf(v, v.replaceLead + ticks) >= 1) continue;
       let slack = Infinity;
-      for (const c of creeps) {
-        if (c.memory.job === v.id && !c.spawning && (c.ticksToLive ?? 0) > v.replaceLead) {
+      for (const c of jobCreeps(v.id)) {
+        if (!c.spawning && (c.ticksToLive ?? 0) > v.replaceLead) {
           slack = Math.min(slack, (c.ticksToLive ?? 0) - v.replaceLead);
         }
       }

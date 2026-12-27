@@ -6,6 +6,7 @@
  */
 const { execFile } = require("child_process");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const WORLDS = [
@@ -32,7 +33,8 @@ function run(out, bot) {
       })
     );
   };
-  return Promise.all([next(), next(), next()]).then(() => fs.writeFileSync(out, JSON.stringify(results)));
+  const workers = Math.max(1, os.cpus().length);
+  return Promise.all(Array.from({ length: workers }, () => next())).then(() => fs.writeFileSync(out, JSON.stringify(results)));
 }
 
 function mean(R, w, key, fallback) {
