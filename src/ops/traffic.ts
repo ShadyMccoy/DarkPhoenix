@@ -41,7 +41,7 @@ let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
 let stuck = new Map<string, { x: number; y: number; ticks: number }>();
-const STUCK_TICKS = 10;
+const STUCK_TICKS = 2;
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
 const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:");
