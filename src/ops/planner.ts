@@ -2968,13 +2968,20 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     }
   }
 
-  // A sink may not spend what replacing a producing body due soon will need.
+  // A sink may not spend what replacing a producing body due soon will need
+  // (ignoring producers already deferred behind urgent backpressure upgrades).
   const reserve = Math.max(
     0,
     ...staffed
       .filter(
         op =>
           producing(op) &&
+          !(
+            upBackpressure &&
+            (intoBackedUpRelay(op) ||
+              (intoCtrlNow(op) && staffOf(op, 0) > 0) ||
+              (upUrgent && op.kind !== "fill" && (op.kind !== "mine" || staffOf(op, 80) > 0) && staffOf(op, 0) > 0))
+          ) &&
           staffOf(op, op.replaceLead) >= op.target &&
           staffOf(op, op.replaceLead + REPLACE_HORIZON) < op.target
       )
@@ -3019,8 +3026,14 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       return spawnPick(op, false, rule, pickList, reserve);
     if (!isCushionedReserve(op) && cost <= energyCapacityAvailable) waitingForEnergy = true;
   }
-  if (earlyVital && energyAvailable >= energyCapacityAvailable && opsBodyCost(earlyVital.op.body) <= energyAvailable) {
-    return spawnPick(earlyVital.op, true, "vital-early", pickList, reserve);
+  if (earlyVital && (!waitingForEnergy || energyAvailable >= energyCapacityAvailable)) {
+    return spawnPick(
+      earlyVital.op,
+      opsBodyCost(earlyVital.op.body) <= energyAvailable,
+      "vital-early",
+      pickList,
+      reserve
+    );
   }
   if (!waitingForEnergy && energyAvailable >= energyCapacityAvailable) {
     const earlyResCandidates = plan.ops
