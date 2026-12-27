@@ -214,7 +214,7 @@ export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap 
   const transfers = Math.max(1, Math.ceil(tripEnergy / Math.max(1, extCap)));
   const perFillerEt = tripEnergy / (2 * dist + 1 + transfers);
   const demandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
-  return Math.max(1, Math.min(4, Math.ceil(demandEt / perFillerEt)));
+  return Math.max(1, Math.min(spawnCount <= 1 ? 1 : 2, Math.ceil(demandEt / perFillerEt)));
 }
 
 /**
@@ -228,7 +228,7 @@ export function upgraderBody(budget: number, maxWork = 15): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
   if (budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
-  const carry = work === 15 && budget >= 10000 ? 2 : 1;
+  const carry = work === 15 && budget >= 5000 ? 2 : 1;
   return { work, carry, move: 1 };
 }
 

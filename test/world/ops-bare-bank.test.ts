@@ -288,6 +288,8 @@ describe("ops bare-bank builder raid, scrap-load filler, and wait classification
       { type: "creep", name: "m0", x: SOURCES[0].x - 1, y: SOURCES[0].y, body: bodyOf({ work: 5, move: 3 }), energy: 0 },
       { type: "creep", name: "h0", x: SOURCES[0].x - 3, y: SOURCES[0].y, body: bodyOf({ carry: 8, move: 8 }), energy: 0 }
     ]);
+    const busySpawn = roomObjs(sim, "spawn")[0];
+    busySpawn.spawning = { name: "busy", needTime: 50, spawnTime: sim.gameTime + 50 };
     sim.memoryData.creeps = {
       f0: { job: `fill:spawn:${ROOM}`, opRoom: ROOM, arrived: true, d: true, toSpawn: false },
       m0: { job: "mine:src:s0", opRoom: ROOM, arrived: true },
