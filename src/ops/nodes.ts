@@ -23,12 +23,17 @@ interface RoomScan {
   allStructures: Structure[];
   myStructures: AnyOwnedStructure[];
   dropped: Resource<RESOURCE_ENERGY>[];
+  droppedMinerals: Resource[];
   containers: StructureContainer[];
   storages: StructureStorage[];
   stores: (StructureContainer | StructureStorage)[];
   links: StructureLink[];
+  extractors: StructureExtractor[];
+  terminal: StructureTerminal | undefined;
+  labs: StructureLab[];
   sources: Source[];
   sourcesById: Record<string, Source>;
+  minerals: Mineral[];
   controller: StructureController | null;
   activeSpawns?: StructureSpawn[];
   mySites?: ConstructionSite[];
@@ -274,12 +279,17 @@ const isActive = (s: Structure): boolean => typeof s.isActive !== "function" || 
 function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   const allStructures = r.find(FIND_STRUCTURES);
   const myStructures = r.find(FIND_MY_STRUCTURES);
-  const dropped = r.find(FIND_DROPPED_RESOURCES, {
-    filter: d => d.resourceType === RESOURCE_ENERGY && d.amount > 0
-  }) as Resource<RESOURCE_ENERGY>[];
+  const allDropped = r.find(FIND_DROPPED_RESOURCES, { filter: d => d.amount > 0 });
+  const dropped: Resource<RESOURCE_ENERGY>[] = [];
+  const droppedMinerals: Resource[] = [];
+  for (const d of allDropped) {
+    if (d.resourceType === RESOURCE_ENERGY) dropped.push(d as Resource<RESOURCE_ENERGY>);
+    else droppedMinerals.push(d);
+  }
   const sources = r.find(FIND_SOURCES);
   const sourcesById: Record<string, Source> = {};
   for (const s of sources) sourcesById[`src:${s.id}`] = s;
+  const minerals = r.find(FIND_MINERALS);
   const containers: StructureContainer[] = [];
   const roadPositions = new Set<number>();
   let roadSum = 0;
@@ -298,9 +308,15 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   }
   const storages: StructureStorage[] = [];
   const links: StructureLink[] = [];
+  const extractors: StructureExtractor[] = [];
+  const labs: StructureLab[] = [];
+  let terminal: StructureTerminal | undefined;
   for (const s of myStructures) {
     if (s.structureType === STRUCTURE_STORAGE) storages.push(s as StructureStorage);
     else if (s.structureType === STRUCTURE_LINK && isActive(s)) links.push(s as StructureLink);
+    else if (s.structureType === STRUCTURE_EXTRACTOR && isActive(s)) extractors.push(s as StructureExtractor);
+    else if (s.structureType === STRUCTURE_TERMINAL && isActive(s)) terminal = s as StructureTerminal;
+    else if (s.structureType === STRUCTURE_LAB) labs.push(s as StructureLab);
   }
   return {
     room: r,
@@ -308,12 +324,17 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
     allStructures,
     myStructures,
     dropped,
+    droppedMinerals,
     containers,
     storages,
     stores: [...containers, ...storages],
     links,
+    extractors,
+    terminal,
+    labs,
     sources,
     sourcesById,
+    minerals,
     controller: r.controller ?? null,
     roadPositions,
     roadSig: `${roadPositions.size}:${roadSum}:${roadSq}`
@@ -524,6 +545,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const primarySpawn = spawns[0] ?? null;
   const spawnNodeId = primarySpawn ? `spawn:${room.name}` : null;
   const ctrlNodeId = controller ? `ctrl:${controller.id}` : null;
+  const homeMineral = homeScan.minerals[0] ?? null;
+  const mineralNodeId = homeMineral ? `min:${homeMineral.id}` : null;
 
   const anchors: { id: string; x: number; y: number; range: number }[] = [];
   if (primarySpawn && spawnNodeId) {
@@ -534,6 +557,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
   for (const s of sources) {
     anchors.push({ id: `src:${s.id}`, x: s.pos.x, y: s.pos.y, range: 1 });
+  }
+  if (homeMineral && mineralNodeId) {
+    anchors.push({ id: mineralNodeId, x: homeMineral.pos.x, y: homeMineral.pos.y, range: 1 });
   }
   for (const s of spawns.slice(1)) {
     anchors.push({ id: `spawnat:${s.name}`, x: s.pos.x, y: s.pos.y, range: 1 });
@@ -561,6 +587,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       bufferedEnergy: buffered,
       live: true,
       spawns,
+      terminal: homeScan.terminal,
       refills,
       piles: pilesHere,
       stores: storesHere,
@@ -639,6 +666,42 @@ export function buildNodeGraph(room: Room): NodeGraph {
     };
     nodes[obs.id] = node;
     sourceNodes.push(node);
+  }
+
+  let mineralNode: WorldNode | null = null;
+  if (homeMineral && mineralNodeId) {
+    const mt = homeMineral.mineralType;
+    const minPiles = near(homeScan.droppedMinerals, homeMineral.pos.x, homeMineral.pos.y, 1).filter(
+      p => p.resourceType === mt
+    );
+    const minStores = near(containers, homeMineral.pos.x, homeMineral.pos.y, 1);
+    const bufferedMineral =
+      minPiles.reduce((s, p) => s + p.amount, 0) + minStores.reduce((s, st) => s + (st.store[mt] ?? 0), 0);
+    let mineralStock = 0;
+    for (const st of homeScan.storages) mineralStock += st.store[mt] ?? 0;
+    if (homeScan.terminal) mineralStock += homeScan.terminal.store[mt] ?? 0;
+    for (const lab of homeScan.labs) mineralStock += lab.store[mt] ?? 0;
+    const extractor = homeScan.extractors.find(e => e.pos.x === homeMineral.pos.x && e.pos.y === homeMineral.pos.y);
+    mineralNode = {
+      id: mineralNodeId,
+      kind: "mineral",
+      room: room.name,
+      x: homeMineral.pos.x,
+      y: homeMineral.pos.y,
+      spots: topo.spots[mineralNodeId] ?? 0,
+      edges: {},
+      bufferedEnergy: 0,
+      bufferedMineral,
+      live: true,
+      mineralType: mt,
+      mineralAmount: homeMineral.mineralAmount,
+      mineralStock,
+      mineral: homeMineral,
+      extractor,
+      mineralPiles: minPiles,
+      stores: minStores
+    };
+    nodes[mineralNodeId] = mineralNode;
   }
 
   // 5b. Instantiate any free-standing home-room link as a mid-path relay node
@@ -826,6 +889,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
         delete spawnNode.edges[n.id];
       }
     }
+    if (mineralNode && cutOff(mineralNode)) {
+      delete nodes[mineralNode.id];
+      delete spawnNode.edges[mineralNode.id];
+      mineralNode = null;
+    }
   }
 
   if (spawnNode) {
@@ -879,6 +947,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   for (const s of sourceNodes) {
     if (s.room === room.name) occupiedPositions.add(s.x * 50 + s.y);
   }
+  if (mineralNode) occupiedPositions.add(mineralNode.x * 50 + mineralNode.y);
 
   const repairCeiling = creeps.some(c => c.memory.job === `repair:${room.name}`) ? 0.95 : 0.5;
   const damagedRoads: (StructureRoad | StructureContainer)[] = [];
@@ -916,6 +985,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     nodes,
     spawnNode,
     controllerNode,
+    mineralNode,
     controllerNodes,
     sourceNodes,
     relayNodes,
