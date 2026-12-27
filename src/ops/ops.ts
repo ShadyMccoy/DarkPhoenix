@@ -1554,11 +1554,15 @@ function linkCanFire(fromNode: WorldNode, toNode: WorldNode): number {
   // with an empty bank nothing would ever top up the last 24.
   const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
   const minFree = fromNode.kind === "relay" ? RELAY_SHOT_MIN : 1;
+  const relayReady = fromNode.kind === "relay" && have >= RELAY_SHOT_MIN;
   const fitsController =
     toNode.kind === "controller" &&
     have >= cap / 2 &&
     (to.store[RESOURCE_ENERGY] === 0 || (fromNode.kind !== "relay" && have <= free));
-  if (free >= minFree && (coreReady || have >= cap || fitsController || (free < cap && have >= free && free >= 400))) {
+  if (
+    free >= minFree &&
+    (coreReady || have >= cap || relayReady || fitsController || (free < cap && have >= free && free >= 400))
+  ) {
     return Math.min(have, free);
   }
   return 0;
