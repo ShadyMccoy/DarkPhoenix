@@ -1123,6 +1123,12 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
     if (toNode.kind === "controller" && near(creep, depositLink) && linkExpectingShot(depositLink)) {
       return done();
     }
+    // Match linkCanFire's 400e batch threshold: hold silently instead of dribbling
+    // small transfers every tick or dumping onto a rotting controller pile.
+    const minFree = toNode.kind === "controller" ? Math.min(carried, 400) : 1;
+    if (toNode.kind === "controller" && near(creep, depositLink) && linkFree < minFree && ttl > 5) {
+      return done();
+    }
     output = moveOrTransfer(creep, depositLink, carried, roadMoveOpts(creep, 8), "check");
     if (output > 0 && carried - output === 0 && !lastTrip) moveToReturn();
     return done();
