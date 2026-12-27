@@ -2632,8 +2632,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
       const fitBody = best?.body ?? uBody;
       const fit = best?.each ?? singleParked;
-      const fitRate = budget >= 5000 ? fitBody.work * UPGRADE_POWER : fit.cpEt;
-      const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, fitRate) / fitRate));
+      const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, fit.cpEt) / fit.cpEt));
       const upTarget = Math.min(best?.count ?? 1, upMaxByStaffed, upSpots);
       emitUpgrade(
         ctrlNode.id,
