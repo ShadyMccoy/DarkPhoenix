@@ -540,6 +540,7 @@ function runOrganicV2({ botPath, version, cpuPrice, updateFixtures }) {
   console.log(`3x3-v2 organic audit (${version}, P_cpu=${cpuPrice}, RCL8 cap=${capCheck.capEnforced})`);
 
   const sim = new FastSim({ botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
   const rooms = add3x3v2(sim);
 
   const opening = runOpeningStage(sim, rooms, { cpuPrice });
@@ -556,6 +557,7 @@ function runOpeningStep({ botPath, version, cpuPrice, updateFixtures }) {
   console.log(`3x3-v2 step opening (${version}, P_cpu=${cpuPrice}, RCL8 cap=${capCheck.capEnforced})`);
 
   const sim = new FastSim({ botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
   const rooms = add3x3v2(sim);
 
   const opening = runOpeningStage(sim, rooms, { cpuPrice });
@@ -576,6 +578,7 @@ function runOpeningStep({ botPath, version, cpuPrice, updateFixtures }) {
 function runRungStep({ botPath, level, version, cpuPrice, updateFixtures }) {
   const srcPath = resolveStepCheckpoint(level, version);
   const sim = FastSim.loadSnapshot(srcPath, { botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
   const rooms = Object.keys(sim.rooms);
   const ctrl = getHomeController(sim);
   if (!ctrl) throw new Error(`No controller found in ${HOME}`);
@@ -626,6 +629,7 @@ function mergeV2Step({ version, cpuPrice = null, recordsDir = RECORDS_DIR }) {
 function runSingleRungV2({ botPath, level, version, cpuPrice, updateFixtures }) {
   const srcPath = resolveBoardCheckpoint(level, version, "trans");
   const sim = FastSim.loadSnapshot(srcPath, { botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
   const rooms = Object.keys(sim.rooms);
   console.log(`3x3-v2 single rung RCL${level} (${version}, from ${path.relative(process.cwd(), srcPath)}, P_cpu=${cpuPrice})`);
   const trans = runWindow(sim, rooms, T_TRANS, { label: `RCL${level} trans`, cpuPrice });
@@ -707,6 +711,7 @@ function applyDrawJitter(sim, drawIndex) {
 
 function runBoardWorker({ botPath, ckptPath, level, draw, ticks, cpuPrice }) {
   const sim = FastSim.loadSnapshot(ckptPath, { botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
   applyDrawJitter(sim, draw);
   const rooms = Object.keys(sim.rooms);
   // 500t warmup so jittered phase settles, then measure `ticks`

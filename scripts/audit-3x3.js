@@ -27,6 +27,7 @@ const [FINE, FINE_UNTIL] = (process.argv[4] || `${WINDOW}:0`).split(":").map(Num
 const OUT = path.resolve(__dirname, "../records");
 
 const sim = new FastSim({ botFile: BOT, logConsole: false, audit: true });
+sim.memoryData.claimRooms = false;
 const rooms = add3x3(sim);
 
 const log = openRunLog(sim, HOME);
