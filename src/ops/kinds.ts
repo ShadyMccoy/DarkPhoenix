@@ -128,8 +128,6 @@ function clearSiteTile(room: Room, site: { x: number; y: number }): void {
   }
 }
 
-const stickyRepairTarget = new Map<string, string>();
-
 export const OP_TYPES: OpTypes = {
   spawn: {
     actor: "structure",
@@ -330,53 +328,18 @@ export const OP_TYPES: OpTypes = {
       const from = graph.nodes[i.supply.at];
       const damaged = graph.damagedRoads;
       if (!from || damaged.length === 0) return null;
-      if (stickyRepairTarget.size > 16) {
-        for (const name of stickyRepairTarget.keys()) {
-          if (!Game.creeps[name]) stickyRepairTarget.delete(name);
-        }
+      const first = damaged[0];
+      if (first.structureType === STRUCTURE_CONTAINER && first.hits < first.hitsMax * 0.5) {
+        const local = damaged.find(
+          r =>
+            r.structureType === STRUCTURE_CONTAINER &&
+            r.hits < r.hitsMax * 0.5 &&
+            r.pos.roomName === creep.room.name &&
+            creep.pos.getRangeTo(r.pos) <= 3
+        );
+        return runRepair(from, local ?? first, creep);
       }
-      const tierOf = (s: StructureRoad | StructureContainer): number => {
-        const ratio = s.hits / s.hitsMax;
-        const highValue = s.structureType === STRUCTURE_CONTAINER || s.hitsMax > 5000;
-        if (highValue) return ratio < 0.5 ? 0 : 1;
-        return ratio < 0.5 ? 2 : 3;
-      };
-      let minTier = Infinity;
-      for (const r of damaged) {
-        const t = tierOf(r);
-        if (t < minTier) minTier = t;
-      }
-      const stickyId = stickyRepairTarget.get(creep.name);
-      const sticky = stickyId ? damaged.find(r => r.id === stickyId) : undefined;
-      if (
-        sticky &&
-        (creep.pos.roomName === sticky.pos.roomName && creep.pos.getRangeTo(sticky.pos) <= 3
-          ? true
-          : tierOf(sticky) <= minTier &&
-            (sticky.pos.roomName === creep.room.name ||
-              !damaged.some(r => tierOf(r) <= minTier && r.pos.roomName === creep.room.name)))
-      ) {
-        return runRepair(from, sticky, creep);
-      }
-      const tierPool = damaged.filter(r => tierOf(r) <= minTier);
-      const inRoom = tierPool.filter(r => r.pos.roomName === creep.room.name);
-      const pool = inRoom.length > 0 ? inRoom : tierPool;
-      let best = pool[0];
-      let bestDist = Infinity;
-      for (const r of pool) {
-        const d =
-          r.pos.roomName === creep.room.name
-            ? creep.pos.getRangeTo(r.pos)
-            : typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
-            ? Game.map.getRoomLinearDistance(creep.room.name, r.pos.roomName) * 50
-            : 50;
-        if (d < bestDist || (d === bestDist && r.hits / r.hitsMax < best.hits / best.hitsMax)) {
-          best = r;
-          bestDist = d;
-        }
-      }
-      if (creep.memory.d || creep.store[RESOURCE_ENERGY] > 0) stickyRepairTarget.set(creep.name, best.id);
-      return runRepair(from, best, creep);
+      return runRepair(from, first, creep);
     }
   },
   reserve: {

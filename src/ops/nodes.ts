@@ -964,13 +964,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const remoteScan = cache.rooms.get(name);
     if (remoteScan) collectDamagedRoads(remoteScan.allStructures, false);
   }
-  const repairTier = (s: StructureRoad | StructureContainer): number => {
-    const ratio = s.hits / s.hitsMax;
-    const highValue = s.structureType === STRUCTURE_CONTAINER || s.hitsMax > 5000;
-    if (highValue) return ratio < 0.5 ? 0 : 1;
-    return ratio < 0.5 ? 2 : 3;
-  };
-  damagedRoads.sort((a, b) => repairTier(a) - repairTier(b) || a.hits / a.hitsMax - b.hits / b.hitsMax);
+  damagedRoads.sort((a, b) => a.hits / a.hitsMax - b.hits / b.hitsMax);
 
   return {
     tick: Game.time,
