@@ -542,17 +542,15 @@ function storeRingFull(room: Room, st: Structure): boolean {
   return true;
 }
 
+const isMineJob = (job: string | undefined): boolean =>
+  Boolean(job?.startsWith("mine:") || job?.startsWith("mineMineral:"));
+
 function isStationaryCreep(c: Creep): boolean {
   return (
     !c.my ||
     c.fatigue > 0 ||
     c.getActiveBodyparts(MOVE) === 0 ||
-    (Boolean(c.memory.arrived) &&
-      Boolean(
-        c.memory.job?.startsWith("mine:") ||
-          c.memory.job?.startsWith("mineMineral:") ||
-          c.memory.job?.startsWith("upgrade:")
-      ))
+    (Boolean(c.memory.arrived) && (isMineJob(c.memory.job) || Boolean(c.memory.job?.startsWith("upgrade:"))))
   );
 }
 
@@ -1099,7 +1097,7 @@ export function runHauling(
         (!blocker.my ||
           blocker.fatigue > 0 ||
           blocker.getActiveBodyparts(MOVE) === 0 ||
-          (Boolean(blocker.memory.arrived) && Boolean(blocker.memory.job?.startsWith("mine:"))));
+          (Boolean(blocker.memory.arrived) && isMineJob(blocker.memory.job)));
       if (dist > 0 && !blocked) {
         moveToward(creep, bank, 0, roadMoveOpts(creep, 10, expectedEnergy));
       }
@@ -1298,7 +1296,7 @@ export function runHauling(
       (!blocker.my ||
         blocker.fatigue > 0 ||
         blocker.getActiveBodyparts(MOVE) === 0 ||
-        (Boolean(blocker.memory.arrived) && Boolean(blocker.memory.job?.startsWith("mine:"))));
+        (Boolean(blocker.memory.arrived) && isMineJob(blocker.memory.job)));
     if (dist > 0 && !blocked) {
       moveToward(creep, bank, 0, roadMoveOpts(creep, 10));
     } else if (creep.drop(RESOURCE_ENERGY) === OK) {
@@ -2318,11 +2316,7 @@ function tileBlocked(room: Room, x: number, y: number, blocked: Set<number>): bo
   if (blocked.has(x * 50 + y)) return true;
   return room
     .lookForAt(LOOK_CREEPS, x, y)
-    .some(
-      c =>
-        c.my &&
-        (c.getActiveBodyparts(MOVE) === 0 || (Boolean(c.memory.arrived) && Boolean(c.memory.job?.startsWith("mine:"))))
-    );
+    .some(c => c.my && (c.getActiveBodyparts(MOVE) === 0 || (Boolean(c.memory.arrived) && isMineJob(c.memory.job))));
 }
 
 /** One step along the sac path toward `path[goal]`; pathfinds only when off it. */
