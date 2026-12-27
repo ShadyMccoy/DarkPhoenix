@@ -175,6 +175,7 @@ interface SameRoadGeom {
   roadSig: string;
   tiles: number[];
   swamps: number;
+  pavedSwamps: number;
   edgeSteps: number;
   roaded: boolean;
   roadCoverage: number;
@@ -184,11 +185,13 @@ interface SameRoadGeom {
 interface RoomRoadTiles {
   room: string;
   tiles: number[];
+  swamps: number[];
 }
 
 interface CrossRoadGeom {
   rooms: RoomRoadTiles[];
   swamps: number;
+  pavedSwamps: number;
   total: number;
   roadSigs: string[];
   edgeSteps: number;
@@ -1010,15 +1013,21 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const roadPositions = homeScan.roadPositions;
   const roadSig = homeScan.roadSig;
   const { obstaclePositions, obsSig } = getRoomObstacles(homeScan);
+  const haulDist = (e: NodeEdge, pavedSwamps = 0): number =>
+    e.dist <= e.steps ? e.dist : Math.ceil((Math.max(e.steps, e.dist - 4 * pavedSwamps) + e.steps) / 2);
+  const unpavedEdge = (e: NodeEdge): NodeEdge => {
+    const dist = haulDist(e);
+    return dist === e.dist ? e : { ...e, dist };
+  };
   const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
     if (a.id === b.id) return edge;
     if (a.room !== room.name || b.room !== room.name) {
-      if (a.room === b.room) return edge;
+      if (a.room === b.room) return unpavedEdge(edge);
       // Cross-room road check for visible adjacent rooms (enables remote roadHaul 2C:1M!).
       const fromScan = cache.rooms.get(a.room);
       const toScan = cache.rooms.get(b.room);
-      if (!fromScan || !toScan) return edge;
-      if (fromScan.roadPositions.size === 0 && toScan.roadPositions.size === 0) return edge;
+      if (!fromScan || !toScan) return unpavedEdge(edge);
+      if (fromScan.roadPositions.size === 0 && toScan.roadPositions.size === 0) return unpavedEdge(edge);
       const fromGoal = roadGoal(a);
       const toGoal = roadGoal(b);
       const crossKey = `${a.room}:${fromGoal.x},${fromGoal.y}>${b.room}:${toGoal.x},${toGoal.y}`;
@@ -1028,28 +1037,41 @@ export function buildNodeGraph(room: Room): NodeGraph {
         const walked = floodFrom({ room: a.room, x: fromGoal.x, y: fromGoal.y }, end)?.tiles(end, 1);
         if (!walked) {
           crossRoadGeomCache.set(crossKey, null);
-          return edge;
+          return unpavedEdge(edge);
         }
         const byRoom = new Map<string, number[]>();
+        const swampsByRoom = new Map<string, number[]>();
         let swamps = 0;
         let total = 0;
         for (const t of walked) {
           if (t.room === b.room && Math.max(Math.abs(t.x - toGoal.x), Math.abs(t.y - toGoal.y)) <= 1) continue;
+          const key = t.x * 50 + t.y;
           let list = byRoom.get(t.room);
           if (!list) {
             list = [];
             byRoom.set(t.room, list);
           }
-          list.push(t.x * 50 + t.y);
+          list.push(key);
           total++;
           const terrain = terrainOf(t.room);
-          if (terrain && terrain(t.x, t.y) === TERRAIN_MASK_SWAMP) swamps++;
+          if (terrain && terrain(t.x, t.y) === TERRAIN_MASK_SWAMP) {
+            swamps++;
+            let sList = swampsByRoom.get(t.room);
+            if (!sList) {
+              sList = [];
+              swampsByRoom.set(t.room, sList);
+            }
+            sList.push(key);
+          }
         }
         const rooms: RoomRoadTiles[] = [];
-        for (const [rn, tiles] of byRoom) rooms.push({ room: rn, tiles });
+        for (const [rn, tiles] of byRoom) {
+          rooms.push({ room: rn, tiles, swamps: swampsByRoom.get(rn) ?? EMPTY_ITEMS });
+        }
         geom = {
           rooms,
           swamps,
+          pavedSwamps: 0,
           total,
           roadSigs: rooms.map(() => ""),
           edgeSteps: -1,
@@ -1059,28 +1081,31 @@ export function buildNodeGraph(room: Room): NodeGraph {
         };
         crossRoadGeomCache.set(crossKey, geom);
       }
-      if (geom === null) return edge;
-      if (geom.total === 0) return { ...edge, roaded: false, roadCoverage: 0, swampTiles: 0 };
+      if (geom === null) return unpavedEdge(edge);
+      if (geom.total === 0) return { ...edge, dist: haulDist(edge), roaded: false, roadCoverage: 0, swampTiles: 0 };
       let sigChanged = false;
       let paved = 0;
       for (let i = 0; i < geom.rooms.length; i++) {
         const scan = cache.rooms.get(geom.rooms[i].room);
-        if (!scan) return edge;
+        if (!scan) return unpavedEdge(edge);
         paved += scan.roadPositions.size;
         if (geom.roadSigs[i] !== scan.roadSig) sigChanged = true;
       }
-      if (paved === 0) return edge;
+      if (paved === 0) return unpavedEdge(edge);
       if (sigChanged) {
         let hits = 0;
+        let pavedSwamps = 0;
         for (let i = 0; i < geom.rooms.length; i++) {
           const g = geom.rooms[i];
           const scan = cache.rooms.get(g.room)!;
           const roads = scan.roadPositions;
           for (const t of g.tiles) if (roads.has(t)) hits++;
+          for (const t of g.swamps) if (roads.has(t)) pavedSwamps++;
           geom.roadSigs[i] = scan.roadSig;
         }
         const coverage = hits / geom.total;
         geom.edgeSteps = edge.steps;
+        geom.pavedSwamps = pavedSwamps;
         geom.roaded = coverage >= 0.8;
         geom.roadCoverage = coverage;
         geom.swampTiles = Math.round((geom.swamps / geom.total) * edge.steps);
@@ -1090,12 +1115,13 @@ export function buildNodeGraph(room: Room): NodeGraph {
       }
       return {
         ...edge,
+        dist: haulDist(edge, geom.pavedSwamps),
         roaded: geom.roaded,
         roadCoverage: geom.roadCoverage,
         swampTiles: geom.swampTiles
       };
     }
-    if (roadPositions.size === 0) return edge;
+    if (roadPositions.size === 0) return unpavedEdge(edge);
     const start = roadGoal(a);
     const goal = roadGoal(b);
     const pairKey = `${room.name}:${start.x},${start.y}->${goal.x},${goal.y}`;
@@ -1107,9 +1133,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
       const terrain = terrainOf(room.name);
       let hits = 0;
       let swamps = 0;
+      let pavedSwamps = 0;
       for (const t of tiles) {
-        if (roadPositions.has(t)) hits++;
-        if (terrain && terrain(Math.floor(t / 50), t % 50) === TERRAIN_MASK_SWAMP) swamps++;
+        const hasRoad = roadPositions.has(t);
+        if (hasRoad) hits++;
+        if (terrain && terrain(Math.floor(t / 50), t % 50) === TERRAIN_MASK_SWAMP) {
+          swamps++;
+          if (hasRoad) pavedSwamps++;
+        }
       }
       const coverage = tiles.length === 0 ? 0 : hits / tiles.length;
       entry = {
@@ -1117,6 +1148,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
         roadSig,
         tiles,
         swamps,
+        pavedSwamps,
         edgeSteps: edge.steps,
         roaded: tiles.length > 0 && coverage >= 0.8,
         roadCoverage: coverage,
@@ -1129,6 +1161,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
     return {
       ...edge,
+      dist: haulDist(edge, entry.pavedSwamps),
       roaded: entry.roaded,
       roadCoverage: entry.roadCoverage,
       swampTiles: entry.swampTiles
