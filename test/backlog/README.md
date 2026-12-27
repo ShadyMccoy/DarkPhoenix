@@ -231,6 +231,35 @@ Four rooms traced to tick 7,000: W37N29, W43N24, W23N3, W21N9.
 B01 is the best first pick: it is verified, and it distorts both the promise
 and the upgrader target. B02 and B03 may turn green once it is fixed.
 
+## Invaders (`invaders.test.ts`, `npm run gym:invaders`)
+
+Points (control + construction) lost in the 1,600 ticks after one raid, against the same colony left alone.
+Under about 3% is noise. A raid comes per ~105k energy mined in a room; nine in ten are one melee raider.
+`ops-defense-scout` is the unmerged branch with towers and guards, at `519fed7`.
+
+| Raid | master `0caafef` | `ops-defense-scout` |
+|---|---:|---:|
+| home RCL2: one melee | 7,790 (35%) | -529 (-2%) |
+| home RCL3: one melee | 14,376 (68%) | 206 (1%) |
+| home RCL3, tower given: one melee | 8,471 (39%) | -594 (-3%) |
+| home RCL3, tower given: boosted melee | 6,184 (29%) | -203 (-1%) |
+| home RCL4, tower given: big melee | 18,445 (85%) | 456 (2%) |
+| home RCL4, tower given: big melee + healer | 18,445 (85%) | 702 (3%) |
+| home RCL7, 3 towers given: big melee, ranged, healer | 11,176 (39%) | 769 (3%) |
+| remote: one melee | 30,516 (79%) | 2,814 (7%) |
+| remote: boosted melee | 29,808 (77%) | 5,075 (13%) |
+| remote: melee + healer | 30,516 (79%) | 16,662 (43%) |
+| remote: party of five | 25,722 (67%) | 16,662 (43%) |
+| remote: lesser core | 17,923 (46%) | 8,931 (23%) |
+
+| Id | Gap | Seen |
+|---|---|---|
+| V01 | **An invader in sight stops the whole bot, in every room.** The path costs in `src/ops/traffic.ts` read `memory` of a creep that is not ours and throw. `179685c` does it too | `LOOP ERROR` in nearly every tick of a raid. Fixed on the branch. That one line alone does not save a home: the bot then keeps hiring creeps into the raider |
+| V02 | Towers are never built or fired | Fixed on the branch |
+| V03 | Nobody fights in a remote | Fixed on the branch |
+| V04 | A raider with a healer outlasts the guards, and the remote stands idle for the raid's 1,500 ticks | Red on the branch too. One remote raid in twenty brings a healer |
+| V05 | A lesser core reserves a remote and nobody can mine it until the core is destroyed and the reservation runs out. No test yet | The same 22,790 energy goes unmined with and without the branch |
+
 ## Stock (`stock.test.ts`, `npm run gym:stock`)
 
 Storage is unfinished work (owner 2026-12-25): a crew is sized to spend the

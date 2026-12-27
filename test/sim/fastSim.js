@@ -27,10 +27,22 @@ const DRIVER_PATH = path.resolve(__dirname, "fastDriver.js");
 process.env.DRIVER_MODULE = DRIVER_PATH;
 
 // Route @screeps/engine's internal `require('~runtime-driver')` to fastDriver.js
+// and remember what the engine's own per-tick require() calls resolve to (a quarter of a run).
 const origResolve = Module._resolveFilename;
+const ENGINE_DIR = path.dirname(require.resolve("@screeps/engine/package.json"));
+const engineResolved = new Map();
 Module._resolveFilename = function (request, parent, isMain, options) {
   if (request === "~runtime-driver") return DRIVER_PATH;
-  return origResolve.call(this, request, parent, isMain, options);
+  if (options || !parent || !parent.filename || !parent.filename.startsWith(ENGINE_DIR)) {
+    return origResolve.call(this, request, parent, isMain, options);
+  }
+  const key = `${path.dirname(parent.filename)}|${request}`;
+  let file = engineResolved.get(key);
+  if (file === undefined) {
+    file = origResolve.call(this, request, parent, isMain, options);
+    engineResolved.set(key, file);
+  }
+  return file;
 };
 
 const fastDriver = require(DRIVER_PATH);
@@ -144,9 +156,13 @@ const roomIntents = require("@screeps/engine/src/processor/intents/room/intents"
 const creepIntents = require("@screeps/engine/src/processor/intents/creeps/intents");
 const spawnIntents = require("@screeps/engine/src/processor/intents/spawns/intents");
 const linkIntents = require("@screeps/engine/src/processor/intents/links/intents");
+const towerIntents = require("@screeps/engine/src/processor/intents/towers/intents");
+const invaderPretick = require("@screeps/engine/src/processor/intents/creeps/invaders/pretick");
 const labIntents = require("@screeps/engine/src/processor/intents/labs/intents");
 const keeperPretick = require("@screeps/engine/src/processor/intents/creeps/keepers/pretick");
 const terminalSend = require("@screeps/engine/src/processor/intents/terminal/send");
+const corePretick = require("@screeps/engine/src/processor/intents/invader-core/pretick");
+const coreIntents = require("@screeps/engine/src/processor/intents/invader-core/intents");
 const controllerUnclaim = require("@screeps/engine/src/processor/intents/controllers/unclaim");
 const controllerSafeMode = require("@screeps/engine/src/processor/intents/controllers/activateSafeMode");
 
@@ -159,8 +175,10 @@ const tickHandlers = {
   road: require("@screeps/engine/src/processor/intents/roads/tick"),
   constructionSite: require("@screeps/engine/src/processor/intents/construction-sites/tick"),
   link: require("@screeps/engine/src/processor/intents/links/tick"),
+  tower: require("@screeps/engine/src/processor/intents/towers/tick"),
   controller: require("@screeps/engine/src/processor/intents/controllers/tick"),
   keeperLair: require("@screeps/engine/src/processor/intents/keeper-lairs/tick"),
+  invaderCore: require("@screeps/engine/src/processor/intents/invader-core/tick"),
   container: require("@screeps/engine/src/processor/intents/containers/tick"),
   terminal: require("@screeps/engine/src/processor/intents/terminal/tick"),
   lab: require("@screeps/engine/src/processor/intents/labs/tick"),
@@ -169,7 +187,7 @@ const tickHandlers = {
 };
 
 const USER_ID = "bot";
-/** The engine's own ids: creeps of user "3" are run by its source keeper AI. */
+/** The engine's own ids: creeps of user "2" are run by its invader AI. */
 const INVADER_ID = "2";
 const KEEPER_ID = "3";
 const FREE_METHODS = { say: true, pull: true };
@@ -280,6 +298,16 @@ function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
         cooldown: 0,
         notifyWhenAttacked: true
       };
+    case "tower":
+      return {
+        ...base,
+        user: spec.user || userId,
+        hits: C.TOWER_HITS,
+        hitsMax: C.TOWER_HITS,
+        store: { energy: spec.energy !== undefined ? spec.energy : 0 },
+        storeCapacityResource: { energy: C.TOWER_CAPACITY },
+        notifyWhenAttacked: true
+      };
     case "terminal":
       return {
         ...base,
@@ -307,6 +335,14 @@ function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
         notifyWhenAttacked: true
       };
     }
+    case "invaderCore":
+      return {
+        ...base,
+        user: INVADER_ID,
+        level: spec.level || 0,
+        hits: C.INVADER_CORE_HITS,
+        hitsMax: C.INVADER_CORE_HITS
+      };
     case "road": {
       let defaultHitsMax = C.ROAD_HITS;
       if (terrain) {
@@ -371,12 +407,14 @@ class FastSim {
    * @param {string} [opts.botCode] Raw JS code string (alternative to botFile)
    * @param {boolean} [opts.strictMemory=false] Enable JSON round-trip of Memory each tick
    * @param {boolean} [opts.logConsole=false] Forward bot console.log to stdout
+   * @param {boolean} [opts.fog=false] Show the bot only rooms holding something of its own, as the live server does
    */
   constructor(opts = {}) {
     fastDriver.resetIds();
     this.gameTime = 1;
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;
+    this.fog = !!opts.fog;
     this.consoleLines = [];
     this.errors = [];
     this.intentCpuTotal = 0;
@@ -485,6 +523,15 @@ class FastSim {
     }
     fastDriver.setTerrainMap(this.staticTerrainData);
     return added;
+  }
+
+  /** Put more objects into a standing room. */
+  addRoomObjects(roomName, objects) {
+    return objects.map(spec => {
+      const obj = makeRoomObject(roomName, spec, this.gameTime, USER_ID);
+      this.roomObjects[obj._id] = obj;
+      return obj;
+    });
   }
 
   /** Load a test/integration/scenario/Scenario object directly into FastSim. */
@@ -601,6 +648,17 @@ class FastSim {
     return out;
   }
 
+  /** What the bot may see this tick. */
+  _view() {
+    if (!this.fog) return { rooms: this.rooms, roomObjects: this.roomObjects };
+    const rooms = {};
+    const all = Object.values(this.roomObjects);
+    for (const o of all) if (o && o.user === USER_ID && this.rooms[o.room]) rooms[o.room] = this.rooms[o.room];
+    const roomObjects = {};
+    for (const o of all) if (o && rooms[o.room]) roomObjects[o._id] = o;
+    return { rooms, roomObjects };
+  }
+
   tick() {
     const t0 = process.hrtime.bigint();
     const intents = this._makeIntents();
@@ -642,12 +700,12 @@ class FastSim {
       cpuBucket: 10000,
       user: this.user,
       users: this.users,
-      rooms: this.rooms,
-      roomObjects: this.roomObjects,
+      ...this._view(),
       userObjects: this._buildUserObjects(),
       staticTerrainData: this.staticTerrainData,
       accessibleRooms: this._accessibleRoomsJson,
       mapGrid: { gridData: this._gridData },
+      roomStatusData: { closed: {}, novice: {}, respawn: {} },
       flags: [],
       userPowerCreeps: {},
       userCodeTimestamp: this.codeTimestamp,
@@ -770,9 +828,15 @@ class FastSim {
         } else if (obj.type === "link") {
           obj._actionLog = obj.actionLog;
           obj.actionLog = { transferEnergy: null };
+        } else if (obj.type === "tower") {
+          obj._actionLog = obj.actionLog;
+          obj.actionLog = { attack: null, heal: null, repair: null };
         } else if (obj.type === "lab") {
           obj._actionLog = obj.actionLog;
           obj.actionLog = { runReaction: null, reverseReaction: null };
+        } else if (obj.type === "invaderCore") {
+          obj._actionLog = obj.actionLog;
+          obj.actionLog = { transferEnergy: null, reserveController: null, attackController: null, upgradeController: null };
         }
       }
 
@@ -839,10 +903,24 @@ class FastSim {
       }
 
       for (const id of roomObjIds) {
+        const invader = roomObjects[id];
+        if (!invader || invader.type !== "creep" || invader.user !== INVADER_ID) continue;
+        const orders = invaderPretick(invader, scope);
+        for (const actor of Object.keys(orders)) creepIntents(roomObjects[actor], orders[actor], scope);
+      }
+
+      for (const id of roomObjIds) {
         const keeper = roomObjects[id];
         if (!keeper || keeper.type !== "creep" || keeper.user !== KEEPER_ID) continue;
         const orders = keeperPretick(keeper, scope);
         for (const actor of Object.keys(orders)) creepIntents(roomObjects[actor], orders[actor], scope);
+      }
+
+      for (const id of roomObjIds) {
+        const core = roomObjects[id];
+        if (!core || core.type !== "invaderCore") continue;
+        const orders = corePretick(core, scope) || {};
+        if (orders[id]) coreIntents(core, orders[id], scope);
       }
 
       const roomIntentIds = intentsByRoom[roomName];
@@ -916,7 +994,8 @@ class FastSim {
           } else {
             linkIntents(obj, objIntents, scope);
           }
-        } else if (obj.type === "lab") labIntents(obj, objIntents, scope);
+        } else if (obj.type === "tower") towerIntents(obj, objIntents, scope);
+        else if (obj.type === "lab") labIntents(obj, objIntents, scope);
         else if (obj.type === "terminal" && objIntents.send) terminalSend(obj, objIntents.send, scope);
         else if (obj.type === "controller") {
           if (objIntents.unclaim) controllerUnclaim(obj, objIntents.unclaim, scope);

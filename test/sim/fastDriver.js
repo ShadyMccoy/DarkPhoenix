@@ -21,6 +21,7 @@ config.cpuBucketSize = 10000;
 
 exports.constants = C;
 exports.config = config;
+exports.strongholds = require("@screeps/common/lib/strongholds");
 exports.getWorldSize = () => 255;
 exports.bufferFromBase64 = b64 => Buffer.from(b64, "base64");
 exports.system = { resetAllData() {} };
