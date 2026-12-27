@@ -670,7 +670,14 @@ const extractor: Strategy = ({ graph, budget }) => {
   const rate = ((body.work * HARVEST_MINERAL_POWER) / EXTRACTOR_PERIOD) * 1.5;
   const gainEt = Math.max(1, rate - 3.5);
   return [
-    { structureType: STRUCTURE_EXTRACTOR, x: min.x, y: min.y, forNodeId: min.id, gainEt, why: "harvest home mineral" }
+    {
+      structureType: "extractor" as BuildableStructureConstant,
+      x: min.x,
+      y: min.y,
+      forNodeId: min.id,
+      gainEt,
+      why: "harvest home mineral"
+    }
   ];
 };
 

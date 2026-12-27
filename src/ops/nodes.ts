@@ -289,7 +289,7 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   const sources = r.find(FIND_SOURCES);
   const sourcesById: Record<string, Source> = {};
   for (const s of sources) sourcesById[`src:${s.id}`] = s;
-  const minerals = r.find(FIND_MINERALS);
+  const minerals = typeof FIND_MINERALS !== "undefined" ? r.find(FIND_MINERALS) : [];
   const containers: StructureContainer[] = [];
   const roadPositions = new Set<number>();
   let roadSum = 0;
@@ -314,9 +314,9 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   for (const s of myStructures) {
     if (s.structureType === STRUCTURE_STORAGE) storages.push(s as StructureStorage);
     else if (s.structureType === STRUCTURE_LINK && isActive(s)) links.push(s as StructureLink);
-    else if (s.structureType === STRUCTURE_EXTRACTOR && isActive(s)) extractors.push(s as StructureExtractor);
-    else if (s.structureType === STRUCTURE_TERMINAL && isActive(s)) terminal = s as StructureTerminal;
-    else if (s.structureType === STRUCTURE_LAB) labs.push(s as StructureLab);
+    else if (s.structureType === "extractor" && isActive(s)) extractors.push(s as StructureExtractor);
+    else if (s.structureType === "terminal" && isActive(s)) terminal = s as StructureTerminal;
+    else if (s.structureType === "lab") labs.push(s as StructureLab);
   }
   return {
     room: r,
@@ -933,10 +933,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   const built: Partial<Record<StructureConstant, number>> = {};
   for (const s of allStructures) built[s.structureType] = (built[s.structureType] ?? 0) + 1;
-  const labPositions = myStructures
-    .filter(s => s.structureType === STRUCTURE_LAB)
-    .map(s => ({ x: s.pos.x, y: s.pos.y }));
-  const terminal = myStructures.find(s => s.structureType === STRUCTURE_TERMINAL);
+  const labPositions = myStructures.filter(s => s.structureType === "lab").map(s => ({ x: s.pos.x, y: s.pos.y }));
+  const terminal = myStructures.find(s => s.structureType === "terminal");
   const terminalPosition = terminal && { x: terminal.pos.x, y: terminal.pos.y };
   const hasStorage = myStructures.some(s => s.structureType === STRUCTURE_STORAGE);
   const containerPositions = new Set<number>();
