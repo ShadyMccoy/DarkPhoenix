@@ -1,7 +1,47 @@
 # Champion Profit History (CP + Construction + Bank)
 
-Sparse history of champion `Profit` (`CP + B + BankCredit`, falling back to `CP + B` for legacy entries) across commits and sustainable high-RCL throughput (`3x3-rcl5-8`: `Eff RCL5->8 CP/t` + per-rung `RCL5/6/7/8 cp_sust`).
+Sparse history of champion `Profit` (`CP + B + BankCredit`, falling back to `CP + B` for legacy entries), sustainable high-RCL throughput (`3x3-rcl5-8`), and combined `0->RCL8` projected totals (`3x3-200k`: measured `0->20k` + prorated RCL 5-7 climb + RCL 8 surplus through tick `200k`).
 Updated via `node scripts/profit-graph.js record records/3x3-<version>.jsonl "<short note>"` and `node scripts/profit-graph.js record-rungs records/rungs-<version>.json "<short note>"`.
+
+## 3x3-200k
+
+```mermaid
+xychart-beta
+    title "3x3-200k Projected Total @ 200k (0->20k + RCL5-8, millions)"
+    x-axis ["690889e", "52b5f34", "eccaffc", "fb37f1b", "787e3f4", "b50083b", "73bafed", "7b661b2", "fbeac9e", "33e3496", "44a7be9", "bccca6d", "9fcb11f", "9224c64", "f55aa32", "0498601", "a66e31e", "7b07d2d", "efff8da", "f76625c", "7769f52", "0b55106", "9849701", "964eaec", "622e204", "cdf4543"]
+    y-axis "Projected Total (M)" 0 --> 23
+    bar [4.4, 8.28, 6.86, 9.3, 10.07, 10.24, 10.93, 13.49, 12.87, 14.58, 15.14, 14.94, 14.94, 15.06, 14.73, 16.69, 16.27, 18.28, 18.55, 18.62, 18.62, 18.62, 17.12, 19.88, 19.92, 19.97]
+    line [4.4, 8.28, 6.86, 9.3, 10.07, 10.24, 10.93, 13.49, 12.87, 14.58, 15.14, 14.94, 14.94, 15.06, 14.73, 16.69, 16.27, 18.28, 18.55, 18.62, 18.62, 18.62, 17.12, 19.88, 19.92, 19.97]
+```
+
+| Commit | Date | @20k | @40k | @80k | @120k | @160k | @200k | Proj 0->R8 | Eff 0->8 | RCL5/6/7/8 sust | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| `690889e` | 2026-12-22 | 327k | 0.76M | 1.63M | 2.55M | 3.47M | **4.40M** | 706.4k | 23.2 | 21.8 / 23.1 / 23.7 / 14.9 | Rung 3a: brute-force 50x50 placement + build op (backfill) |
+| `52b5f34` | 2026-12-22 | 591k | 1.49M | 3.27M | 5.03M | 6.67M | **8.28M** | 402.2k | 40.7 | 45.4 / 44.3 / 40.1 / 15.3 | Rung 4i: nearest fed supply + unblock >=75% (backfill) |
+| `eccaffc` | 2026-12-25 | 518k | 1.12M | 2.47M | 3.98M | 5.49M | **6.86M** | 478.0k | 34.3 | 30.3 / 37.9 / 34.2 / 12.4 | Wave 1 baseline (stock gyms merged, backfill) |
+| `fb37f1b` | 2026-12-25 | 636k | 1.65M | 3.71M | 5.73M | 7.51M | **9.30M** | 358.8k | 45.6 | 50.9 / 51.8 / 44.7 / 15.4 | Merge roadhaul-offroad v3 (backfill) |
+| `787e3f4` | 2026-12-25 | 723k | 1.87M | 4.17M | 6.29M | 8.18M | **10.07M** | 333.5k | 49.1 | 57.5 / 57.7 / 47.4 / 14.9 | Merge cross-room-exit (optimal exit scoring, backfill) |
+| `b50083b` | 2026-12-25 | 718k | 1.85M | 4.21M | 6.36M | 8.30M | **10.24M** | 326.5k | 50.2 | 57.0 / 58.9 / 48.6 / 17.5 | Baseline RCL5-8 rung-warp (df5d13b) |
+| `73bafed` | 2026-12-25 | 741k | 1.86M | 4.14M | 6.41M | 8.67M | **10.93M** | 296.2k | 55.3 | 56.7 / 57.1 / 56.8 / 17.8 | Merge w6-spawn-sites (Spawn2/Spawn3) |
+| `7b661b2` | 2026-12-25 | 746k | 1.93M | 4.34M | 7.17M | 10.33M | **13.49M** | 236.5k | 69.3 | 60.0 / 60.7 / 79.7 / 137.3 | Merge w7-rcl78-planner (RCL7-8 routing/banking/relay cap) |
+| `fbeac9e` | 2026-12-25 | 746k | 1.94M | 4.32M | 6.99M | 9.93M | **12.87M** | 247.8k | 66.1 | 60.4 / 59.9 / 74.0 / 136.5 | Baseline bounded-bank profit + 0.001 road wear |
+| `33e3496` | 2026-12-26 | 746k | 1.93M | 4.31M | 7.33M | 10.96M | **14.58M** | 219.9k | 74.5 | 60.4 / 59.9 / 91.5 / 135.4 | Merge MS-LINK-3a (core spawnLink payback) |
+| `44a7be9` | 2026-12-26 | 754k | 1.95M | 4.38M | 7.57M | 11.35M | **15.14M** | 213.1k | 76.9 | 60.7 / 61.3 / 95.9 / 135.4 | Merge W6-8/W6-11/W6-6p2/W6-16 (repair/offroad/slim/roads) |
+| `bccca6d` | 2026-12-26 | 760k | 1.95M | 4.30M | 7.37M | 11.16M | **14.94M** | 215.2k | 76.1 | 61.1 / 59.1 / 95.8 / 136.7 | Merge W6-9/MS-STORE-DIST (remote repair + container dist) |
+| `9fcb11f` | 2026-12-26 | 760k | 1.95M | 4.30M | 7.37M | 11.16M | **14.94M** | 215.2k | 76.1 | 61.1 / 59.1 / 95.8 / 136.7 | Merge W6-10+13 (per-corridor road upkeep + 5x swamp rate) |
+| `9224c64` | 2026-12-26 | 756k | 1.96M | 4.38M | 7.55M | 11.31M | **15.06M** | 214.1k | 76.5 | 61.1 / 61.2 / 94.9 / 137.1 | Baseline HEAD (OPENING + labSite + offers + labs) |
+| `f55aa32` | 2026-12-26 | 777k | 1.97M | 4.33M | 7.38M | 11.05M | **14.73M** | 218.0k | 75.1 | 60.9 / 59.5 / 92.8 / 136.8 | Merge OPEN-1/2 + EB-1 + W6-17-R7 + MS-RCL8-2-RUNLINK |
+| `0498601` | 2026-12-26 | 816k | 2.19M | 4.97M | 8.71M | 12.65M | **16.69M** | 197.9k | 82.8 | 69.8 / 70.4 / 99.8 / 147.5 | Baseline W6-18 + PERF-1..5 |
+| `a66e31e` | 2026-12-26 | 869k | 2.22M | 4.94M | 8.57M | 12.42M | **16.27M** | 201.2k | 81.4 | 69.6 / 68.6 / 97.5 / 148.8 | EB-3 + SIZING-R7 + CTRL-SPOT-1 (stale t20k fixture) |
+| `7b07d2d` | 2026-12-26 | 873k | 2.22M | 4.93M | 9.01M | 13.40M | **18.28M** | 187.1k | 87.5 | 69.6 / 68.6 / 111.6 / 148.0 | Merge MS-LINK-PLANNER (R7 111.62, 0->RCL8 189.4k) |
+| `efff8da` | 2026-12-26 | 868k | 2.19M | 4.86M | 8.99M | 13.51M | **18.55M** | 185.4k | 88.4 | 67.5 / 67.6 / 114.9 / 148.4 | Merge CTRL-SPOT-2 + RELAY-RESIZE |
+| `f76625c` | 2026-12-26 | 900k | 2.22M | 4.90M | 9.04M | 13.57M | **18.62M** | 184.9k | 88.6 | 67.5 / 67.6 / 114.9 / 148.4 | Merge LINK-WASTE-V3 (exact match eff=94.26) |
+| `7769f52` | 2026-12-26 | 900k | 2.22M | 4.90M | 9.04M | 13.57M | **18.62M** | 184.9k | 88.6 | 67.5 / 67.6 / 114.9 / 148.4 | Merge OPEN4-PLANNER (exact match eff=94.26) |
+| `0b55106` | 2026-12-26 | 885k | 2.21M | 4.88M | 9.02M | 13.54M | **18.62M** | 185.1k | 88.5 | 67.5 / 67.6 / 114.9 / 150.3 | Merge OPEN6-HAUL (eff 94.26, R8 150.3 +1.9) |
+| `9849701` | 2026-12-26 | 944k | 2.23M | 4.74M | 8.47M | 12.69M | **17.12M** | 195.0k | 84.0 | 66.8 / 63.3 / 106.7 / 149.2 | Merge DEAD-MINER-PRIO (eff 88.53 -5.73: needDeadMine stalled |
+| `964eaec` | 2026-12-26 | 968k | 2.36M | 5.07M | 9.57M | 14.35M | **19.88M** | 177.0k | 92.6 | 72.7 / 68.5 / 121.2 / 152.2 | Merge RELAY-ADMIT (eff 98.47!!, R7 121.17, 0->RCL8 180.4k) |
+| `622e204` | 2026-12-26 | 968k | 2.36M | 5.07M | 9.57M | 14.35M | **19.92M** | 177.0k | 92.6 | 72.7 / 68.5 / 121.2 / 153.5 | Merge origin/master (R8 cp_ss 13.44->14.74, R8 sust 153.51) |
+| `cdf4543` | 2026-12-26 | 968k | 2.36M | 5.10M | 9.64M | 14.44M | **19.97M** | 176.2k | 93.0 | 72.7 / 69.2 / 121.6 / 150.5 | Merge RELAY-CTRL-DRAIN (eff 98.97!!, 0->RCL8 179.6k, rot 17. |
 
 ## 3x3-20k
 
@@ -83,14 +123,19 @@ xychart-beta
 ```mermaid
 xychart-beta
     title "3x3-rcl5-8 Effective RCL5->8 CP/t"
-    x-axis ["b50083b", "73bafed", "7b661b2", "fbeac9e", "33e3496", "44a7be9", "bccca6d", "9fcb11f", "9224c64", "f55aa32", "0498601", "a66e31e", "7b07d2d", "efff8da", "f76625c", "7769f52", "0b55106", "9849701", "964eaec", "622e204", "cdf4543"]
+    x-axis ["690889e", "52b5f34", "eccaffc", "fb37f1b", "787e3f4", "b50083b", "73bafed", "7b661b2", "fbeac9e", "33e3496", "44a7be9", "bccca6d", "9fcb11f", "9224c64", "f55aa32", "0498601", "a66e31e", "7b07d2d", "efff8da", "f76625c", "7769f52", "0b55106", "9849701", "964eaec", "622e204", "cdf4543"]
     y-axis "Eff CP/t" 0 --> 114
-    bar [51.5, 57.1, 72.8, 69.2, 78.8, 81.6, 80.7, 80.7, 81.1, 79.4, 88.1, 86.2, 93.3, 94.3, 94.3, 94.3, 94.3, 88.5, 98.5, 98.5, 99]
-    line [51.5, 57.1, 72.8, 69.2, 78.8, 81.6, 80.7, 80.7, 81.1, 79.4, 88.1, 86.2, 93.3, 94.3, 94.3, 94.3, 94.3, 88.5, 98.5, 98.5, 99]
+    bar [23.6, 41.6, 35, 46.8, 50.4, 51.5, 57.1, 72.8, 69.2, 78.8, 81.6, 80.7, 80.7, 81.1, 79.4, 88.1, 86.2, 93.3, 94.3, 94.3, 94.3, 94.3, 88.5, 98.5, 98.5, 99]
+    line [23.6, 41.6, 35, 46.8, 50.4, 51.5, 57.1, 72.8, 69.2, 78.8, 81.6, 80.7, 80.7, 81.1, 79.4, 88.1, 86.2, 93.3, 94.3, 94.3, 94.3, 94.3, 88.5, 98.5, 98.5, 99]
 ```
 
 | Commit | Date | Eff RCL5->8 CP/t | Proj 0->RCL8 (k ticks) | RCL5/6/7/8 sust | Rot/t | Note |
 |---|---|---:|---:|---|---:|---|
+| `690889e` | 2026-12-22 | 23.6 | 688.5 | 21.8 / 23.1 / 23.7 / 14.9 | 7.86 | Rung 3a: brute-force 50x50 placement + build op (backfill) |
+| `52b5f34` | 2026-12-22 | 41.6 | 399.4 | 45.4 / 44.3 / 40.1 / 15.3 | 28.44 | Rung 4i: nearest fed supply + unblock >=75% (backfill) |
+| `eccaffc` | 2026-12-25 | 35.0 | 471.0 | 30.3 / 37.9 / 34.2 / 12.4 | 41.91 | Wave 1 baseline (stock gyms merged, backfill) |
+| `fb37f1b` | 2026-12-25 | 46.8 | 357.2 | 50.9 / 51.8 / 44.7 / 15.4 | 26.44 | Merge roadhaul-offroad v3 (backfill) |
+| `787e3f4` | 2026-12-25 | 50.4 | 333.6 | 57.5 / 57.7 / 47.4 / 14.9 | 23.59 | Merge cross-room-exit (optimal exit scoring, backfill) |
 | `b50083b` | 2026-12-25 | 51.5 | 326.5 | 57.0 / 58.9 / 48.6 / 17.5 | 20.96 | Baseline RCL5-8 rung-warp (df5d13b) |
 | `73bafed` | 2026-12-25 | 57.1 | 296.6 | 56.7 / 57.1 / 56.8 / 17.8 | 39.00 | Merge w6-spawn-sites (Spawn2/Spawn3) |
 | `7b661b2` | 2026-12-25 | 72.8 | 237.0 | 60.0 / 60.7 / 79.7 / 137.3 | 14.39 | Merge w7-rcl78-planner (RCL7-8 routing/banking/relay cap) |
