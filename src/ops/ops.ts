@@ -1207,6 +1207,123 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
 // =========================================================================
 // 4. upgrading — consumes energy at supplyNode -> CP at controllerNode
 // =========================================================================
+function hasAdjacentUpgradeEnergy(creep: Creep, node: WorldNode): boolean {
+  if (creep.room.name !== node.room) return false;
+  if (
+    node.kind !== "source" &&
+    !node.post &&
+    node.link &&
+    node.link.store[RESOURCE_ENERGY] > 0 &&
+    near(creep, node.link)
+  ) {
+    return true;
+  }
+  if (node.piles?.some(p => p.amount > 0 && near(creep, p))) return true;
+  if (node.stores?.some(s => s.store[RESOURCE_ENERGY] > 0 && near(creep, s))) return true;
+  return false;
+}
+
+function needsRelayLinkDrain(creep: Creep, node: WorldNode): boolean {
+  const link = node.link;
+  if (!link || creep.room.name !== node.room || near(creep, link)) return false;
+  return (
+    node.kind === "controller" &&
+    !node.post &&
+    Boolean(node.linkWired) &&
+    link.store[RESOURCE_ENERGY] > 0 &&
+    link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN &&
+    linkUnderstaffed(link, creep, node.linkInflowEt)
+  );
+}
+
+function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number; y: number; room: string } | null {
+  const ctrl = controllerNode.controller;
+  if (!ctrl || creep.room.name !== controllerNode.room) return null;
+  const free = Math.max(1, creep.store.getFreeCapacity(RESOURCE_ENERGY));
+  const anchors: { x: number; y: number }[] = [];
+  const seen = new Set<number>();
+  const pushAnchor = (pos: { x: number; y: number } | undefined): void => {
+    if (!pos || range(pos.x, pos.y, ctrl.pos.x, ctrl.pos.y) > 4) return;
+    const k = pos.x * 50 + pos.y;
+    if (seen.has(k)) return;
+    seen.add(k);
+    anchors.push(pos);
+  };
+
+  pushAnchor(pickupTargetAt(creep, controllerNode, 1, free)?.pos);
+  if (!controllerNode.post && controllerNode.link && controllerNode.link.store[RESOURCE_ENERGY] > 0) {
+    pushAnchor(controllerNode.link.pos);
+  }
+  for (const st of controllerNode.stores ?? []) {
+    if (st.store[RESOURCE_ENERGY] > 0) pushAnchor(st.pos);
+  }
+  for (const p of controllerNode.piles ?? []) {
+    if (p.amount > 0) pushAnchor(p.pos);
+  }
+
+  const linkFirst =
+    !controllerNode.post &&
+    controllerNode.link &&
+    (Boolean(controllerNode.linkFed) || Boolean(controllerNode.linkWired) || !controllerNode.stores?.length);
+  if (linkFirst) pushAnchor(controllerNode.link?.pos);
+  for (const st of controllerNode.stores ?? []) pushAnchor(st.pos);
+  if (!linkFirst && !controllerNode.post) pushAnchor(controllerNode.link?.pos);
+
+  if (anchors.length === 0) return null;
+
+  const room = creep.room;
+  const terrain = Game.map.getRoomTerrain(room.name);
+  const validTile = (x: number, y: number): { ok: boolean; score: number } => {
+    if (x <= 0 || x >= 49 || y <= 0 || y >= 49) return { ok: false, score: -Infinity };
+    if (range(x, y, ctrl.pos.x, ctrl.pos.y) > 3) return { ok: false, score: -Infinity };
+    const t = terrain.get(x, y);
+    if (t === TERRAIN_MASK_WALL) return { ok: false, score: -Infinity };
+    const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+    if (structs.some(s => isObstacle(s.structureType))) return { ok: false, score: -Infinity };
+    if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) {
+      return { ok: false, score: -Infinity };
+    }
+    const occ = room.lookForAt(LOOK_CREEPS, x, y)[0];
+    if (
+      occ &&
+      occ.id !== creep.id &&
+      (!occ.my || occ.spawning || occ.getActiveBodyparts(MOVE) === 0 || occ.getActiveBodyparts(WORK) > 0)
+    ) {
+      return { ok: false, score: -Infinity };
+    }
+    const hasRoad = structs.some(s => s.structureType === STRUCTURE_ROAD);
+    const hasContainer = structs.some(s => s.structureType === STRUCTURE_CONTAINER);
+    let score = -range(creep.pos.x, creep.pos.y, x, y);
+    if (t === TERRAIN_MASK_SWAMP && !hasRoad) score -= 30;
+    else if (hasRoad) score -= 4;
+    if (hasContainer) score -= 6;
+    return { ok: true, score };
+  };
+
+  for (const anchor of anchors) {
+    const anchorDist = range(anchor.x, anchor.y, ctrl.pos.x, ctrl.pos.y);
+    if (anchorDist <= 2) return null;
+    if (range(creep.pos.x, creep.pos.y, anchor.x, anchor.y) <= 1 && validTile(creep.pos.x, creep.pos.y).ok) {
+      return { x: creep.pos.x, y: creep.pos.y, room: room.name };
+    }
+    let best: { x: number; y: number } | null = null;
+    let bestScore = -Infinity;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const x = anchor.x + dx;
+        const y = anchor.y + dy;
+        const { ok, score } = validTile(x, y);
+        if (ok && score > bestScore) {
+          bestScore = score;
+          best = { x, y };
+        }
+      }
+    }
+    if (best) return { x: best.x, y: best.y, room: room.name };
+  }
+  return null;
+}
+
 export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, creep: Creep): Report<"control"> {
   const c0 = nowCpu();
   let cp = 0;
@@ -1220,16 +1337,15 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
   const ctrl = controllerNode.controller;
   const workParts = creep.getActiveBodyparts(WORK);
   const carryEnergy = creep.store[RESOURCE_ENERGY];
+  const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
 
-  // Fast path: when parked beside a fed controllerNode, Screeps executes
-  // withdraw/pickup BEFORE upgradeController on the same tick — so keep
+  // Fast path: when parked beside a fed supplyNode within range 3 of the controller,
+  // Screeps executes withdraw/pickup BEFORE upgradeController on the same tick — so keep
   // upgrading non-stop at 100% WORK utilization instead of losing 20% to pauses!
-  const besideSupply =
-    !supplyNode.filler &&
-    (supplyNode.piles?.some(p => p.amount > 0 && near(creep, p)) ||
-      supplyNode.stores?.some(s => s.store[RESOURCE_ENERGY] > 0 && near(creep, s)));
-  if ((supplyNode.id === controllerNode.id || besideSupply) && ctrl && near(creep, ctrl, 3)) {
+  const besideSupply = !supplyNode.filler && hasAdjacentUpgradeEnergy(creep, supplyNode);
+  if (besideSupply && ctrl && near(creep, ctrl, 3) && !needsRelayLinkDrain(creep, supplyNode)) {
     deliveredTtl = markArrived(creep);
+    creep.memory.d = true;
     const low = carryEnergy <= workParts * UPGRADE_POWER * 2;
     if (low) {
       takeEnergyAt(creep, supplyNode, 1);
@@ -1240,13 +1356,48 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
     return done();
   }
 
+  // Parked controller supply at range >= 3: walk straight onto an open tile that is BOTH adjacent
+  // to the controller supply anchor and within range 3 of the controller (never stopping at range 4).
+  const park = supplyNode.id === controllerNode.id && ctrl ? upgraderParkSpot(creep, controllerNode) : null;
+  if (ctrl && park) {
+    if (creep.pos.x !== park.x || creep.pos.y !== park.y) {
+      moveToward(creep, park, 0, roadMoveOpts(creep, 5));
+    } else {
+      deliveredTtl = markArrived(creep);
+    }
+    if (near(creep, ctrl, 3)) {
+      deliveredTtl = deliveredTtl ?? markArrived(creep);
+      if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
+        cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+      }
+    }
+    return done();
+  }
+
+  if (supplyNode.id === controllerNode.id && ctrl && near(creep, ctrl, 3)) {
+    deliveredTtl = markArrived(creep);
+    creep.memory.d = true;
+    if (carryEnergy <= workParts * UPGRADE_POWER * 2) {
+      takeEnergyAt(creep, supplyNode, 1);
+    }
+    if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
+      cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+    }
+    return done();
+  }
+
   if (creep.memory.d && carryEnergy === 0) creep.memory.d = false;
-  if (!creep.memory.d && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.d = true;
+  if (!creep.memory.d && (free === 0 || (carryEnergy > 0 && ctrl !== undefined && near(creep, ctrl, 3)))) {
+    creep.memory.d = true;
+  }
 
   if (!creep.memory.d) {
-    const reserved = supplyNode.filler && refillNeed(supplyNode) >= supplyNode.bufferedEnergy;
-    if (reserved || !takeEnergyAt(creep, supplyNode, 25).found) moveToward(creep, supplyNode, 2);
-    return done();
+    const reserved = Boolean(supplyNode.filler && refillNeed(supplyNode) >= supplyNode.bufferedEnergy);
+    if (reserved || !takeEnergyAt(creep, supplyNode, 25).found) {
+      if (carryEnergy > 0) creep.memory.d = true;
+      else moveToward(creep, supplyNode, 2);
+    }
+    if (!creep.memory.d) return done();
   }
 
   if (ctrl) {
@@ -1256,7 +1407,7 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
       deliveredTtl = markArrived(creep);
       const rc = creep.upgradeController(ctrl);
       if (rc === OK) {
-        cp = Math.min(workParts * UPGRADE_POWER, carryEnergy);
+        cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
       }
     }
   }
