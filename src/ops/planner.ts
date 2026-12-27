@@ -94,6 +94,9 @@ const FILLER_TRIP = 6;
 /** Longest wait for a hauler while the room has no extensions. */
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
+const CLAIM_LIFE = 600;
+const RESERVE_CAP = 5000;
+const RESERVE_CUSHION = 1500;
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -1553,8 +1556,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       // Emit the shared reserve op for this source's unowned controller (if winning!).
       if (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id)) {
         reserveEmitted.add(srcCtrl.id);
-        const remTicks = srcCtrl.reservedUntil ? srcCtrl.reservedUntil - graph.tick : 0;
-        const targetRes = remTicks >= 3500 ? 0 : 1;
+        const remTicks = srcCtrl.reservedUntil ? Math.max(0, srcCtrl.reservedUntil - graph.tick) : 0;
+        const targetRes =
+          (resPlan.body.claim ?? 0) <= 1 ? (remTicks > RESERVE_CUSHION ? 0 : 1) : remTicks >= 3500 ? 0 : 1;
         ops.push(
           ...makeCrewedOp(
             "reserve",
@@ -2529,6 +2533,19 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     );
     return mines.length > 0 && mines.every(m => countJobStaff(jobCreeps(m.id), 0) + (hired?.get(m.id) ?? 0) === 0);
   };
+  const reserveRemTicks = (op: Op): number => {
+    if (op.kind !== "reserve") return 0;
+    const ctrl = graph.nodes[op.inputs.controllerNodeId];
+    return ctrl?.reservedUntil ? Math.max(0, ctrl.reservedUntil - (graph.tick ?? 0)) : 0;
+  };
+  const reserveNetGain = (op: Op): number => {
+    if (op.kind !== "reserve") return 0;
+    const claim = op.body.claim ?? 0;
+    if (claim <= 1) return 0;
+    const walk = op.inputs.crew?.walk ?? Math.max(0, op.replaceLead - 15);
+    return (claim - 1) * Math.max(0, CLAIM_LIFE - walk);
+  };
+  const isCushionedReserve = (op: Op): boolean => op.kind === "reserve" && reserveRemTicks(op) > RESERVE_CUSHION;
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
@@ -2558,8 +2575,6 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       !repairUnneeded(op)
   );
   const incomplete = staffed.map(op => ({ op, have: staffOf(op, op.replaceLead) })).filter(x => x.have < x.op.target);
-
-  if (incomplete.length === 0) return null;
 
   // Heartbeat always wins unconditionally.
   const hb = incomplete.find(x => x.op.heartbeat);
@@ -2742,12 +2757,12 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const mustHave = incomplete.filter(
       x =>
         x.have === 0 &&
-        (surplus || x.op.kind === "reserve") &&
+        (surplus || (x.op.kind === "reserve" && !isCushionedReserve(x.op))) &&
         (x.op.kind === "build" ||
           x.op.kind === "repair" ||
           isCtrlHaul(x.op) ||
           x.op.kind === "upgrade" ||
-          x.op.kind === "reserve")
+          (x.op.kind === "reserve" && !isCushionedReserve(x.op)))
     );
     if (mustHave.length > 0) {
       rule = "one-of-each-sink";
@@ -2795,7 +2810,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
               const ci = chainIdxOf(op);
               if (ci < 999) return ci;
               if (op.kind === "fill") return 1;
-              if (op.kind === "reserve") return 50;
+              if (op.kind === "reserve") return isCushionedReserve(op) ? 1300 : 50;
               if (isCtrlHaul(op)) return 1000;
               if (op.kind === "upgrade") return 1100;
               return 1200;
@@ -2804,6 +2819,10 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
             const tb = tier(b.op);
             if (ta !== tb) return ta - tb;
             if (ta < 999) return pairedOrder(a, b);
+            if (ta === 1300) {
+              const diff = reserveRemTicks(a.op) - reserveRemTicks(b.op);
+              if (diff !== 0) return diff;
+            }
             return b.op.priority - a.op.priority;
           });
         }
@@ -2843,6 +2862,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     return best;
   };
   let earlyVital: { op: Op; slack: number } | null = null;
+  let waitingForEnergy = false;
   for (const x of pickList) {
     const { op } = x;
     if (idleBridge(x) || idleUpgrade(x)) continue;
@@ -2851,6 +2871,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       if (blocker.op.body.move > 0 && (!earlyVital || blocker.slack < earlyVital.slack)) earlyVital = blocker;
       continue;
     }
+    if (isCushionedReserve(op) && waitingForEnergy) continue;
     const cost = opsBodyCost(op.body);
     // Never hold back more than the room can store on top of this body.
     const held = Math.max(0, Math.min(reserve, energyCapacityAvailable - cost));
@@ -2858,11 +2879,33 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       return spawnPick(op, true, rule, pickList, reserve);
     if ((producing(op) || op.heartbeat) && cost <= energyCapacityAvailable)
       return spawnPick(op, false, rule, pickList, reserve);
+    if (!isCushionedReserve(op) && cost <= energyCapacityAvailable) waitingForEnergy = true;
   }
   if (earlyVital && energyAvailable >= energyCapacityAvailable && opsBodyCost(earlyVital.op.body) <= energyAvailable) {
     return spawnPick(earlyVital.op, true, "vital-early", pickList, reserve);
   }
-  return spawnPick(null, false, rule, pickList, reserve);
+  if (!waitingForEnergy && energyAvailable >= energyCapacityAvailable) {
+    const earlyResCandidates = plan.ops
+      .filter(
+        op =>
+          op.kind === "reserve" &&
+          !op.retiring &&
+          !idleReservation(op) &&
+          countJobStaff(jobCreeps(op.id), 0) + (hired?.get(op.id) ?? 0) === 0 &&
+          reserveNetGain(op) > 0 &&
+          reserveRemTicks(op) + reserveNetGain(op) <= RESERVE_CAP &&
+          opsBodyCost(op.body) <= energyAvailable
+      )
+      .sort((a, b) => reserveRemTicks(a) - reserveRemTicks(b) || b.priority - a.priority);
+    for (const op of earlyResCandidates) {
+      const blocker = imminentVital(op);
+      if (!blocker) return spawnPick(op, true, "reserve-early", [{ op, have: 0 }], reserve);
+      if (blocker.op.body.move > 0 && opsBodyCost(blocker.op.body) <= energyAvailable) {
+        return spawnPick(blocker.op, true, "vital-early", [{ op, have: 0 }], reserve);
+      }
+    }
+  }
+  return incomplete.length === 0 ? null : spawnPick(null, false, rule, pickList, reserve);
 }
 
 export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): Op | null {
