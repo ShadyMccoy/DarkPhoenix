@@ -4,6 +4,7 @@
  *
  *   npm run gym:towers             every rung
  *   npm run gym:towers -- healer   only rungs whose name holds the word
+ *   npm run gym:towers -- --count  the same raids on one, two and three towers
  *
  * `live` is the rule in src/ops/ops.ts. A better one clears the rungs with healers sooner and is no slower on
  * the rest; then see that the colony gains too: node scripts/gym-invaders.js dist/ops-main.js home --starts 3
@@ -15,11 +16,12 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { buildSync } = require("esbuild");
-const { baitsOf, LIMIT, RULES, RUNGS, climb } = require("../test/sim/towerRange");
+const { baitsOf, LIMIT, RULES, RUNGS, TOWER_STEPS, climb, towersOf } = require("../test/sim/towerRange");
+const LADDER = process.argv.includes("--count") ? TOWER_STEPS : RUNGS;
 const { printTable } = require("../test/sim/gymStrip");
 
 if (process.send) {
-  process.on("message", ({ rung, rule, bot }) => process.send(climb(RUNGS[rung], rule, bot)));
+  process.on("message", ({ rung, rule, bot }) => process.send(climb(LADDER[rung], rule, bot)));
 } else {
   main().catch(err => {
     console.error(err);
@@ -28,20 +30,20 @@ if (process.send) {
 }
 
 async function main() {
-  const word = process.argv[2] || "";
-  const rungs = RUNGS.filter(r => r.name.includes(word));
-  if (rungs.length === 0) throw new Error(`no rung holds "${word}": ${RUNGS.map(r => r.name).join(" | ")}`);
+  const word = process.argv.slice(2).find(a => !a.startsWith("--")) || "";
+  const rungs = LADDER.filter(r => r.name.includes(word));
+  if (rungs.length === 0) throw new Error(`no rung holds "${word}": ${LADDER.map(r => r.name).join(" | ")}`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gym-towers-"));
   try {
     const bot = path.join(dir, "bot.js");
     const entry = path.resolve(__dirname, "../test/sim/towerRules.ts");
     buildSync({ entryPoints: [entry], bundle: true, platform: "node", format: "cjs", outfile: bot });
-    const jobs = rungs.flatMap(r => RULES.map(rule => ({ rung: RUNGS.indexOf(r), rule, bot })));
+    const jobs = rungs.flatMap(r => RULES.map(rule => ({ rung: LADDER.indexOf(r), rule, bot })));
     const done = new Map();
     const queue = [...jobs];
     const worker = () =>
       new Promise((resolve, reject) => {
-        const child = fork(__filename);
+        const child = fork(__filename, process.argv.slice(2));
         let job;
         const next = () => {
           job = queue.shift();
@@ -64,7 +66,8 @@ async function main() {
         `\n${title}`,
         [
           { header: "rung", width: 32, value: r => r.name },
-          ...RULES.map(rule => ({ header: rule, width: 9, value: r => cell(done.get(`${RUNGS.indexOf(r)} ${rule}`), r) }))
+          { header: "towers", width: 6, value: towersOf },
+          ...RULES.map(rule => ({ header: rule, width: 9, value: r => cell(done.get(`${LADDER.indexOf(r)} ${rule}`), r) }))
         ],
         rungs
       );

@@ -14,7 +14,7 @@ const { INVADER, sendRaid } = require("./raids");
 const { GATE, terrain } = require("./raidGym");
 
 const ROOM = "W1N1";
-const RULES = ["live", "nearest", "probe", "foresee", "commit", "split"];
+const RULES = ["live", "nearest", "probe", "foresee", "commit", "split", "toolbox"];
 /** A raid not beaten by then is written down as lasting this long. */
 const LIMIT = 400;
 
@@ -43,13 +43,22 @@ const RUNGS = [
   { name: "10 boosted melee, healer, far out", rcl: 7, party: party(true, "bigMelee", "bigHealer"), baits: FAR_BAITS }
 ];
 
+/** The same raid on a level 7 room that has built one, two or all three of its towers. */
+const TOWER_STEPS = [
+  { name: "big melee, healer", party: party(false, "bigMelee", "bigHealer") },
+  { name: "big melee, 2 healers", party: party(false, "bigMelee", "bigHealer", "bigHealer") },
+  { name: "boosted melee, healer", party: party(true, "bigMelee", "bigHealer") }
+].flatMap(raid => [1, 2, 3].map(towers => ({ ...raid, name: `${raid.name} x${towers}`, rcl: 7, towers })));
+
+const towersOf = rung => rung.towers || C.CONTROLLER_STRUCTURES.tower[rung.rcl];
+
 function range(rung, rule, bait, botFile) {
   const sim = new FastSim({ botFile });
   sim.memoryData.rule = rule;
   sim.addRoom(ROOM, terrain([0]), [
     { type: "controller", x: 25, y: 10, owned: true, level: rung.rcl, progress: 0 },
     { type: "spawn", name: "Spawn1", x: 40, y: 40, energy: 300 },
-    ...Array.from({ length: C.CONTROLLER_STRUCTURES.tower[rung.rcl] }, (_, i) => ({
+    ...Array.from({ length: towersOf(rung) }, (_, i) => ({
       type: "tower",
       x: 29,
       y: 21 - 2 * i,
@@ -95,4 +104,4 @@ function climb(rung, rule, botFile) {
   return { ticks: mean("ticks"), spent: mean("spent"), took: mean("took"), stuck: runs.filter(r => !r.beaten).length };
 }
 
-module.exports = { baitsOf, LIMIT, RULES, RUNGS, climb, shoot };
+module.exports = { baitsOf, towersOf, LIMIT, RULES, RUNGS, TOWER_STEPS, climb, shoot };

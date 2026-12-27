@@ -71,6 +71,12 @@ const RULES: Record<string, Rule> = {
     const open = raiders.filter(c => healed(c) === 0).sort(weakest);
     if (open.length === 0) return all(towers, most(raiders, c => damage(towers, c) - healed(c)));
     return towers.map((_, i) => open[i % open.length]);
+  },
+  /** One tool for each situation: `split` round one healer or with one tower, `probe` against three, else `commit`. */
+  toolbox: (towers, raiders, seen) => {
+    const healers = raiders.filter(c => c.getActiveBodyparts(HEAL) > 0).length;
+    const tool = healers <= 1 || towers.length === 1 ? "split" : healers === 2 ? "commit" : "probe";
+    return RULES[tool](towers, raiders, seen);
   }
 };
 
