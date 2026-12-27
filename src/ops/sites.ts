@@ -537,15 +537,9 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
     if (!remote || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
     const exit = findClosestExitTile(remote, dir, from.x, from.y);
     if (!exit) continue;
-    const path: Tile[] = [];
-    const length = Math.max(Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
-    let { x, y } = from;
-    for (let step = 1; step < length; step++) {
-      x += Math.sign(exit.x - x);
-      y += Math.sign(exit.y - y);
-      if (x <= 0 || x >= 49 || y <= 0 || y >= 49) break;
-      path.push({ x, y });
-    }
+    const walked = corridorTiles(from.room, from, exit);
+    const path = walked.filter(t => t.x > 0 && t.x < 49 && t.y > 0 && t.y < 49);
+    const length = Math.max(walked.length, Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
     routes.set(id, {
       id,
       room: from.room,
