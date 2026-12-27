@@ -1,0 +1,351 @@
+diff --git a/docs/EXPERIMENTS.md b/docs/EXPERIMENTS.md
+index 72a254d..b6b27c4 100644
+--- a/docs/EXPERIMENTS.md
++++ b/docs/EXPERIMENTS.md
+@@ -152,6 +152,4 @@ Append-only record across swarm runs so later workers don't repeat falsified hyp
+ | 2026-12-27 | UPGRADER-STEADY-R7 (Part A) | `src/ops/upgradeScore.ts:31-32,62-63`, `test/unit/upgrade-score.test.ts` | Price actual upgrader withdraw cadence `INTENT_CPU / max(1, floor(cap/(work*UPGRADE_POWER)))` and enable `steady` overlap for all `count >= 1` when `budget >= 5000 && supplyDist <= 0` (`budget < 5000` strictly untouched) | `upgrade-score` red->green + `22` targeted upgrade tests; `typecheck`/`lint` pass, `test:fast` `426/426`, `test:world` `105/106` (`world:fast 94/95`, `world:heavy 11/11`; only `ops-chain`) | `board:v2` vs `f3e7792`: R5 `30.14 (+0.00)`, R6 `38.38 (+0.00)`, **R7 `54.69 (+0.24, spread ±1.11->±0.59!, CP_sust 71.88 +1.62!, busy 90% -2%)`**, R8 `68.91 (+0.00)`, Err 0 (`records/v2-board-steady-c39975a.json`; cum vs `a89b174`: `+0.46/+5.04/+0.51/+7.60`) | **Merged** (`6d94181`, `c39975a`) |
+ | 2026-12-27 | MINER-CARRY-NODROP | `src/ops/ops.ts:900-912`, `src/ops/planner.ts:1371-1372`, `test/unit/relay-admit.test.ts`, `test/world/ops-miner-carry-nodrop.test.ts` | Gate `creep.drop` on `workParts < 5` (preserving RCL1–2 opening chunk-drop & `ops-opening-jam`) while using `5W1C1M` (`carryingMinerBody`) on bare sources at `rcl >= 7 && budget >= 5000` with 0-drop engine auto-overflow + `besideMiner` direct handoff | `ops-miner-carry-nodrop` + `ops-opening-jam` `7/7`, `typecheck`/`lint` pass, `test:fast` `424/424`, `test:world` `106/107` (`world:fast 95/96`, `world:heavy 11/11`; only `ops-chain`) | `board:v2` vs `c39975a`: **R5 `30.18 (+0.04, 1/3 up, NEW R5 HIGH)`**, R6 `38.38 (+0.00)`, **R7 `55.73 (+1.04, 3/3 up!, iCPU 8.60 -0.12, rot 11.64 -1.16, busy 88% -2%, NEW R7 HIGH >55!)`**, **R8 `70.06 (+1.15, 3/3 up!, ±0.17, CP 79.15 +0.95, iCPU 7.62 -0.08, rot 9.72 -1.42 <10!, NEW R8 HIGH >70!)`**, Err 0 (`records/v2-board-steady-eda7856.json`; cum vs `a89b174`: `+0.50/+5.04/+1.55/+8.75`) | **Merged** (`eb70c21`, `eda7856`) |
+ | 2026-12-27 | UPGRADER-STEADY-R7 (Part B) | `src/ops/planner.ts:2639-2640`, `test/unit/r7-upmax-link-builders.test.ts` | Replace `fit.cpEt` with steady `fitBody.work * UPGRADE_POWER` in `upMaxByStaffed` when `budget >= 5000` | `typecheck`/`lint` pass, `test:fast` `428/428`, `test:world` `106/107` (`ops-sell` PASS; only `ops-chain`) | `board:v2` vs `eda7856`: R5 `30.18 (+0.00)`, R6 `38.38 (+0.00)`, **R7 `55.73->54.86 (-0.87, 1/3 up!, CP 70.32 -0.67, busy 88->91% +3%)`**, R8 `70.06 (+0.00)`, Err 0 (`records/v2-board-steady-82e2618.json`) | **Reverted & Parked** (`c44fd1b`, `docs/attempts/r7-upmax-by-staffed.patch`; Part A `c39975a` kept) |
+-| 2026-12-27 | TOWER-REPAIR-AUDIT | Read-only audit (`src/ops/{ops,nodes,kinds}.ts`) | Measured owner's `7746f79` tower road/container repair idea on `3x3-v2` R5–8 (both `-ss.json` and post-tower steady, tower-energy-adjusted `NV@3`, defense floor `400` below `<500` refill trigger) | Read-only (`/tmp/tra-*` cleaned, 0 errors) | `r<=5`/`r<=10` never drops repairer (`100–104%` uptime on `9..45` remote roads) -> R8 `-0.03..-1.76`; `r<=16` safe (`3d` R5–6): R5 `+1.06`, **R6 `-1.28 (0/3!)`**, R7 `+0.00` (0e towers), R8 `-0.31` | **DO-NOT-CHASE** (`#131`) |
+-| 2026-12-27 | MILESTONE-5-V2-CHECK | `master` (`eda7856`) | Organic `audit:v2` check after `UPGRADER-STEADY-R7` Part A (`c39975a`) + `MINER-CARRY-NODROP` (`eda7856`) | Err 0 (`records/v2-eda7856.json`) | vs `f3e7792`: `net200k 6.94M (-0.07M)`, `raw200k 11.14M (-0.05M)`, `0->R8 274.7kt`, `cp_sust 45.54/49.91/70.78/89.53`, `NV@3 29.76/34.21/51.53/76.74`, **`rot 5.64/6.46/12.08/9.09` (R8 `-1.62/t` all-time low!, 100% harv, `storageEnd +6.6k` ahead)**; `-0.48` R8 `cpSust` is single-draw `spawnSs +2.39` (`+11.9k` renewal phase vs `transCp +0.70`, `storageStart +8.5k`). 3d `board:v2` is `+1.28` R7 / `+1.15` R8 (`3/3`). | Logged (awaiting `LINK-MAX-BUILDERS-2` for `CHAMPIONS.md` MS#5) |
+ 
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index 167ec80..a80e9e1 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -2215,11 +2215,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+               (site.room === minNode!.room &&
+                 (site.structureType === "extractor" ||
+                   (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
+-          const maxBuilders =
+-            isMineralSite ||
+-            (storage && rcl < 8 && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_EXTENSION)
+-              ? 1
+-              : MAX_BUILDERS;
++          const maxBuilders = isMineralSite
++            ? 1
++            : storage && rcl < 8 && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_EXTENSION
++            ? site.structureType === STRUCTURE_LINK
++              ? 2
++              : 1
++            : MAX_BUILDERS;
+           const bTarget = covered
+             ? alive.length
+             : Math.max(1, Math.min(maxBuilders, byRate, byStaffed, bySite, bySpawn));
+diff --git a/test/backlog/README.md b/test/backlog/README.md
+index 9999e0f..d3bc4aa 100644
+--- a/test/backlog/README.md
++++ b/test/backlog/README.md
+@@ -117,15 +117,14 @@ Launch up to 3 orthogonal slots immediately (e.g., **Slot 1: `V2-R8-HUB-TELLER`
+ | 35 | **`R6-UNLINKED-EVICT`** | `src/ops/planner.ts:1647,1776` | **Merged (`4916f72`, `66648ae`):** keep `r6UnlinkedCtrl` active on light sites (`tower` w/ storage, `road`, `container`) and use `priorBillEt` in `afterBodyNeedEt`. `test:world` `103/104` (only `ops-chain`); `board:v2` vs `13be9b5`: **R6 `33.66->38.88 (+5.22, 3/3!, CP +6.07, busy 78->91%!)`**, R5/7/8 `+0.00` exact! (`records/v2-board-steady-4916f72.json`). | **Merged (`4916f72`)** |
+ | 36 | **`TOWER-CAPEX-ORDER`** | `src/ops/sites.ts:419-432` | **Merged (`4df478e`, `fa491d3`):** `standing >= 2` unraided cap (keeping `raidedNow ? rawGain : Math.min(4, rawGain)`), zero test edits (`ops-dig` 8/8, `ops-react` 7/7, `ops-defense` 9/9, `ops-mineral-harvest` 5/5). `test:world` `103/104` (only `ops-chain`); `board:v2` vs `cf9a84d`: R5/6 `+0.00`, R7 `54.45 (-0.58, 0/3)`, **R8 `68.81 (+3.32, 3/3!, CP 77.92 +7.57!, NEW R8 HIGH!)`** (`records/v2-board-steady-4df478e.json`; cum vs `a89b174`: `+0.05/+5.54/+0.27/+7.50`). | **Merged (`4df478e`)** |
+ | 37 | **`SWAMP-DIST-PHYSICS`** | `src/ops/nodes.ts:189-198,1018-1096` | **Merged (`26cb0f7`, `667d6a1`):** `haulDist(e, pavedSwamps)` with cached `swamps: number[]`, leaving `spawnNode.walks` raw (`MS-W3-2`). `test:world` `103/104` (only `ops-chain`); `board:v2` vs `4916f72`: R5/6 `+0.00`, R7 `54.61 (-0.24, 2/3 up, busy 90%)`, **R8 `65.49 (+0.18, 2/3 up, busy 56%)`** (`records/v2-board-steady-26cb0f7.json`). | **Merged (`26cb0f7`)** |
+-| 38 | **`LINK-MAX-BUILDERS` (Row 38A)** | `src/ops/planner.ts:2218-2224` | **`MS-BURST-2` (`#98`, `#122`, `#124`, `#132`):** `maxBuilders=2` for `STRUCTURE_LINK`: org R6 `link3` `-418t` (`3568` vs `3986`), `SS(1500t) +4.25 NV@3 (+4.50 CP)`, `CUM(6500t) +0.68 NV@3`, `ops-sell` `87.07%` PASS, `test:fast 431/431`. Synced onto reverted `master` (`3f35603`). Stage 1 queued (`3f35603`). | **Stage 1 queued (`3f35603`)** |
++| 38 | **`LINK-MAX-BUILDERS` (Row 38A)** | `src/ops/planner.ts:2218-2226` | **`MS-BURST-2` (`#98`, `#122`, `#124`):** `maxBuilders=3` (`2dbed9e`) regressed `ops-sell.test.ts` (`74.25% < 80%`). **`LINK2-CHECK` (`maxBuilders=2` for `STRUCTURE_LINK`) PASS `8/8` (`87.07%` vs `>=80%`; baseline `98.66%`)** — checking organic R6 payback. | **In progress (`link-max-builders-2`)** |
+ | 39 | **`ROAD-PAYBACK-82K`** | `src/ops/sites.ts:620-629,649-667` | **Merged (`f3e7792`, `dfaad1b`):** `corridorTiles(..., roaded ? undefined : kept)` + `from.edges?.[to.id]?.dist`. `test:world` `105/106` (only `ops-chain`); `board:v2` vs `4df478e`: **R5 `30.14 (+0.41, 2/3!, NEW R5 HIGH!)`**, R6 `38.38 (-0.50; true CP_sust 53.04 +1.41!, fake 6k detour gone)`, R7 `54.45 (+0.00)`, **R8 `68.91 (+0.10, 2/3!, NEW R8 HIGH!)`** (`records/v2-board-steady-f3e7792.json`; cum vs `a89b174`: `+0.46/+5.04/+0.27/+7.60`). | **Merged (`f3e7792`)** |
+ | 40 | **`RES-6C-RCL8-GATE`** | `src/ops/planner.ts:1461-1468` | **Merged (`cf9a84d`, `16726bd`):** removed `: budget >= 2500 ? { work: 0, carry: 0, move: 3, claim: 3 }`; `6C6M @ >=10000`, `2C2M @ >=1300`, `1C1M @ >=650`, uniform `RESERVE_CUSHION=1500`. `test:world` `105/106` (only `ops-chain`); `board:v2` vs `26cb0f7`: R5/6/8 `+0.00`, **R7 `54.61->55.03 (+0.42, 2/3 up!, built 10.28, NEW R7 HIGH!)`** (`records/v2-board-steady-cf9a84d.json`; cum vs `a89b174`: `+0.05/+5.54/+0.85/+4.18`). | **Merged (`cf9a84d`)** |
+ | 41 | **`BRIDGE-REASSIGN-CHURN`** | `src/ops/planner.ts:582-591,654,2114` | **`BRIDGE-CHURN-AUDIT` (`#69`):** `0` events / `0e` on steady-state `3x3-v2` R5–8. Real bug on low-storage R6 / `ops-dig` (`40k ON` `+4,400e` wasted bridge spawns: `buildSupply` oscillates `ctrl.bufferedEnergy>=100` -> `!upgrading` -> `assignCreeps` reassigns brand-new `5C5M` bridge haulers). Surgical seam: hold bridge haulers across transient `!upgrading` while building + hysteresis on `:2114`. | Low-priority (`0e` on `3x3-v2`) |
+ | 42 | **`MINER-CARRY-NODROP`** | `src/ops/ops.ts:900-912`, `src/ops/planner.ts:1371-1372` | **Merged (`eda7856`, `eb70c21`):** `else if (workParts < 5) creep.drop(RESOURCE_ENERGY)` + `5W1C1M` on bare sources at `rcl >= 7 && budget >= 5000`. `test:fast` `424/424`, `test:world` `106/107` (`ops-opening-jam` PASS, only `ops-chain`); `board:v2` vs `c39975a`: **R5 `30.18 (+0.04, NEW HIGH)`**, R6 `38.38 (+0.00)`, **R7 `55.73 (+1.04, 3/3!, rot -1.16, NEW HIGH >55!)`**, **R8 `70.06 (+1.15, 3/3!, rot 9.72 <10!, BROKE 70!)`** (`records/v2-board-steady-eda7856.json`; cum vs `a89b174`: `+0.50/+5.04/+1.55/+8.75`). | **Merged (`eda7856`)** |
+ | 43 | **`UPGRADER-STEADY-R7`** | `src/ops/upgradeScore.ts:31-32,62-63`, `src/ops/planner.ts:2639-2640` | Part A **Merged (`c39975a`: R7 `+0.24`, `CP +1.62`, spread `±0.59`)**; Part B **Reverted & Parked (`c44fd1b`, `docs/attempts/r7-upmax-by-staffed.patch`: R7 `55.73->54.86 -0.87` on top of `eda7856`, `busy +3%`)**. | **Part A Merged (`c39975a`); Part B Parked** |
+ 
+-**DO-NOT-CHASE (from `ms-rcl58-v2` `#63`, `ms-rcl58-v3` `#124`, `ms-rcl58-v4` `#187`, `MS-BURST-A89` `#32`, Stage 2 `#38`, `MS-BURST-2` `#98`, Stage 2 `#129`, `TOWER-REPAIR-AUDIT` `#131`):**
+-- **`TOWER-REPAIR` (`ops.ts` `runTowers` / `nodes.ts:767`, `#131`):** DO-NOT-CHASE on `3x3-v2` R5–8 (`P_cpu=3.0`). `r<=5`/`r<=10` never drops the repair creep (`100–104%` uptime on outer home structures + `9..45` remote swamp roads), burning `1.25–1.67x` tower energy + shot/refill iCPU (`R8 -0.03..-1.76`); `r<=16` safe (`3d` R5–6, `1d` R8) wins post-tower R5 `+1.06` only while regressing **R6 `-1.28 (0/3!, adj -1.20)`** and **R8 `-0.31 (adj -0.17)`** and no-oping R7 (towers sit at `0e` under 50-ext filler load). Also note `test/sim/fastSim.js:1627` `_roomBufferEnergy` omits `tower` energy.
++**DO-NOT-CHASE (from `ms-rcl58-v2` `#63`, `ms-rcl58-v3` `#124`, `ms-rcl58-v4` `#187`, `MS-BURST-A89` `#32`, Stage 2 `#38`, `MS-BURST-2` `#98`, Stage 2 `#129`):**
+ - **`UPGRADER-STEADY-R7` Part B (`upMaxByStaffed` steady `fitRate`, `planner.ts:2639`, `docs/attempts/r7-upmax-by-staffed.patch`, `#129`):** regressed **R7 `55.73->54.86 (-0.87, 1/3 up, CP -0.67, busy +3%)`** on top of `eda7856` — tightening `upMaxByStaffed` drops the 5th/6th upgrader on transient staffed dips. Keep Part A (`c39975a` in `upgradeScore.ts`) only.
+ - **`MINER-5W1C` at RCL6 or WITH `else creep.drop()` (`ops.ts:911`, `planner.ts:1371`, `#98`):** RCL6 `5W1C1M` regresses **`-5.06 NV@3`** (`+1` part × 9 miners evicts 9th source on 1 spawn); keeping `else creep.drop()` adds `+0.43 iCPU/t` on R7 (`-0.94 NV@3`). Gate strictly `rcl >= 7 && budget >= 5000` with auto-overflow (no `drop`).
+ - **`UPG-STEADY` at RCL5–6 (`budget < 5000`, `upgradeScore.ts:61`, `#98`):** 3d RCL6 **`-1.96 NV@3 (0/3 up, CP -2.10)`**, RCL5 `-0.41 NV@3` (shrinks controller drain buffer without `spawnLink`). Gate multi-upgrader `steady` strictly on `budget >= 5000`.
+@@ -265,7 +264,7 @@ Regime summary: `3x3-20k` **`1,080,195`** (CP `900,095`, rot `11.5/t`), `3x3-rcl
+ | RES-EARLY | `src/ops/planner.ts:1393-1410,2438-2450,2541-2561` | **User idea (2026-12-26):** Remote room reservation (`5,000t` cap) acts as a **spawn-time battery** because a `2C 2M` reserver (`12` spawn ticks, `600t` TTL) banks the exact same `+(claim - 1) * arrivalTtl` (~`+550` net ticks) with **zero wasted energy** whenever `remTicks + netGain <= 5000` (e.g. `<= 4,400t`). Currently `planner.ts:1394` uses a rigid `remTicks >= 3500 ? 0 : 1` cliff and `pickSpawn` treats `reserve` as rule-2 urgent regardless of bank height. **Two complementary levers:** (1) **Opportunistic early spawn in idle valleys:** when `pickSpawn` would otherwise return `null` (spawn idle + energy full, like `earlyVital` at `:2558`) and an active remote controller has `remTicks + netGain <= 5000` with no live reserver, spawn its reserver early to recover otherwise-lost idle spawn ticks; (2) **Peak-deferral:** when `remTicks` is comfortably cushioned (e.g., `> 1,500–2,000t`), drop `reserve` behind busy-peak miners/haulers/upgraders so reservers naturally fill spawn troughs instead of colliding with renewal bursts. **Guard:** only top up remotes currently in the plan (not dropped/marginal remotes) and never waste ticks past the `5,000t` cap. | Queued (ready after W6-18b) |
+ | CLAIM-MINE | `src/ops/{main,nodes,planner,ops,kinds,offers,search}.ts` | **User idea (2026-12-26 — Phase 2 / spare GCL):** **Opportunistic claim-mining + ops-scored `controller.unclaim()` shedding (`claim-shed-gcl3` in `test/sim/expandGyms.js`, `npm run test:backlog -- -g claim-shed-gcl3`).** Reserving at walk `d = 50` (`arrivalTtl = 550t`) costs **`1.18 e/t`** (`650 / 550`), **`0.00364 parts/t`** (`1.09%` of 1 spawn per room), and **`0.10–0.20 iCPU/t`** (`2C2M` active half-time = `0.10 iCPU/t` -> `0.30 NetVal@3/t` per room). By contrast, a single `1C1M` (`650e`, `2` parts) calling `claimController` once (`1` intent total!) lifts sources to `3,000` cap (`10 e/t`) and starts RCL 1's **`20,000`-tick** `CONTROLLER_DOWNGRADE[1]` timer with zero upgrading (`0.0325 e/t`, `0.00010 parts/t` = `0.03%` spawn, `0.00001 iCPU/t` — **~36× cheaper in energy & spawn time, ~0 intent CPU, netting `+1.45..1.85 NetVal@3/t` + `+1.06%` freed spawn per spare GCL slot**; plus 5× slower owned container decay and immunity to lesser `invaderCore` reservation `V05`). **Why ops planning & scoring is the key for shedding (`claim-shed-gcl3`):** `controller.unclaim()` is an instant, 0-energy, 0-creep intent (`fastsim-physics.test.ts:176`), and `planner.ts`/`nodes.ts` already claim-mine spawnless owned rooms passively (`cNode.owned === true`). Naive heuristics fail: in `claim-shed-gcl3` (`gclLevel: 3`, 4 rooms, 3 claimed: `W1N1` RCL4 mother, `W0N1` plain, `W2N1` behind vertical swamp, `W1N2` unclaimed north), **all 4 rooms have 2 sources** (source-counting ties!), and if both remotes were reserved whenever unclaimed, swapping claims would barely move steady state. Instead, toggling `v.unowned = !S.has(v.room)` across candidate GCL subsets `S` (keeping `Spawn1+` rooms) and evaluating `solve(offers(world), cpuCap)` (`worth - P_cpu * cpu`) prices the whole downstream plan (swamp haul parts/CPU, spawn saturation dropping `W2N1` to unreserved `5 e/t`, and `0` reservers needed on `{W1N1, W0N1, W1N2}`: **`34.35` vs `31.73 NetVal@3/t`** uncapped, **`45.33` vs `42.62 cp/t`** at `cpu<=4.5`). Shed `worst.unclaim()` only when `best.netVal - current.netVal` clears a hysteresis margin (`> 650e` switching cost), and `unclaim() + re-claim` when `ticksToDowngrade <= walkDist + 50`. **Two guards:** (1) `main.ts:79` must skip `Spawn1` placement on passive `claim-mine` rooms (distinguishing them from Phase 2 `bootstrap` targets); (2) keep un-towered `claim-mine` rooms `< RCL 4` so NPC raids stay `"small"` (`test/sim/raids.js:29`). | Red gym ready (`claim-shed-gcl3`; Phase 2) |
+ | GCL-PLUS1-COORD | `src/ops/{world,offers,search,planner,kinds}.ts`, `test/sim/{profit,expandGyms}.js` | **User idea (2026-12-26 — Phase 2 `R+1` claim slot & `<RCL8` vs `RCL8` CP weighting):** **When `1` claim slot opens (`gclLevel = R + 1` via GCL level-up or `unclaim()` shedding) beside 2–3 RCL8-capped rooms in a 3×3, coordinate nearby nodes to pump the new `< RCL 8` room as fast as possible (`plus1-1x8-3x3`, `plus1-2x8-3x3`, `plus1-3x8-3x3`, `plus1-shed-2x8-3x3` in `test/sim/expandGyms.js`, `node scripts/gym-expand.js --case plus1`).** **Core scoring & planner law (`DEFAULT_RCL8_CP_WEIGHT = 0.5`, tunable via `--rcl8-weight`):** value `< RCL 8` control points at **`1.0`** (they unlock spawns, extensions, links, storage, terminals, and uncapped upgrade sinks) and capped `RCL 8` GCL points at **`0.5`** — both in training/eval (`colonyWeightedGcl` / `colonyNetWeightedGcl` in `test/sim/profit.js`) and in the multi-room planner (`RCL8_CP_WEIGHT = 0.5` on `Home.cpWeight` in `src/ops/world.ts` & `src/ops/offers.ts`). With `w_8 = 0.5`, sending energy from RCL 8 donors into a `< RCL 8` sister room (`1.0` worth/CP) beats burning or hoarding at RCL 8 (`0.5` worth/CP) even after 15–35% pioneer walk or terminal transfer tax, and naturally yields shared border remotes + scarce CPU to the growing room (`ops-world.test.ts`). **Coordination bonus checks (`test/backlog/expand.test.ts`):** `3× RCL8` (`GCL 4`) pumps strictly more `< RCL 8` CP into the new 2-source room than `2× RCL8` (`GCL 3`), which pumps strictly more than `1× RCL8` (`GCL 2`), while `plus1-shed-2x8-3x3` sheds weak 1-source `W2N0` to free the 1 slot and coordinate `2× RCL8` pumping into a 2-source room. | Red gyms ready (`plus1-*-3x3`; planner `cpWeight=0.5` wired in `world.ts`/`offers.ts`) |
+-| TOWER-REPAIR | `src/ops/{ops,kinds,nodes}.ts` | **Optimization (owner, 2026-12-27):** towers can repair roads; today they only shoot (`runTowers`), and only the `repair` crew mends. A shot costs 10 energy and restores 800 hits at range <=5, 600 at 10, 200 at >=20 (80 / 60 / 20 hits per energy; a creep gets 100), but spends no spawn time or walking. Built once before the cut (`22f91ec`): in peace only, range <=10, never below a defense reserve. Its trap (`b137c63:docs/specs/14-telemetry-observability.md`, incident 2026-07-30): the refill trigger must sit above the repair floor, or the tower stalls at it. Weigh tower refill hauling against the repair creep it saves; not measured on the ops bot. | DO-NOT-CHASE for `3x3-v2` R5–8 (`#131`; home-only rooms only) |
++| TOWER-REPAIR | `src/ops/{ops,kinds,nodes}.ts` | **Optimization (owner, 2026-12-27):** towers can repair roads; today they only shoot (`runTowers`), and only the `repair` crew mends. A shot costs 10 energy and restores 800 hits at range <=5, 600 at 10, 200 at >=20 (80 / 60 / 20 hits per energy; a creep gets 100), but spends no spawn time or walking. Built once before the cut (`22f91ec`): in peace only, range <=10, never below a defense reserve. Its trap (`b137c63:docs/specs/14-telemetry-observability.md`, incident 2026-07-30): the refill trigger must sit above the repair floor, or the tower stalls at it. Weigh tower refill hauling against the repair creep it saves; not measured on the ops bot. | Idea, low priority |
+ 
+ ## Runtime, Harness & Swarm Hygiene Leads (`PERF-1..PERF-7`, 2026-12-26)
+ 
+diff --git a/test/unit/link-max-builders.test.ts b/test/unit/link-max-builders.test.ts
+new file mode 100644
+index 0000000..8e55d4f
+--- /dev/null
++++ b/test/unit/link-max-builders.test.ts
+@@ -0,0 +1,280 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import { planRoom } from "../../src/ops/planner";
++import { NodeGraph, OpOf, WorldNode } from "../../src/ops/types";
++import { CREEP_LIFE } from "../../src/primitives";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const constants = require("@screeps/common/lib/constants");
++
++function setupGlobals(): { prevGame: any } {
++  const g = global as any;
++  Object.assign(g, constants);
++  const prevGame = g.Game;
++  g.Game = {
++    time: 10000,
++    cpu: { getUsed: () => 0 },
++    rooms: { W1N1: { name: "W1N1" } },
++    map: {
++      getRoomTerrain: () => ({
++        get: (x: number, y: number) => (x === 0 || x === 49 || y === 0 || y === 49 ? 1 : 0)
++      })
++    }
++  };
++  return { prevGame };
++}
++
++function makeCreep(
++  name: string,
++  parts: { work?: number; carry?: number; move?: number },
++  job: string,
++  ttl = 1400
++): any {
++  const counts: Record<string, number> = {
++    work: parts.work ?? 0,
++    carry: parts.carry ?? 0,
++    move: parts.move ?? 0
++  };
++  const body: any[] = [];
++  for (const [type, n] of Object.entries(counts)) {
++    for (let i = 0; i < n; i++) body.push({ type, hits: 100 });
++  }
++  return {
++    name,
++    body,
++    spawning: false,
++    ticksToLive: ttl,
++    memory: { job },
++    room: { name: "W1N1" },
++    pos: { x: 25, y: 25, roomName: "W1N1" },
++    getActiveBodyparts: (type: string) => counts[type] ?? 0
++  };
++}
++
++function join(a: WorldNode, b: WorldNode, dist: number): void {
++  a.edges[b.id] = { to: b.id, dist, steps: dist, roaded: false, swampTiles: 0 };
++  b.edges[a.id] = { to: a.id, dist, steps: dist, roaded: false, swampTiles: 0 };
++}
++
++function makeRcl6BuildGraph(opts: {
++  site: { x: number; y: number; structureType: BuildableStructureConstant; progressTotal?: number };
++}): NodeGraph {
++  const { site } = opts;
++  const storageEnergy = 2300 + 45 * CREEP_LIFE;
++  const storageObj: any = {
++    structureType: constants.STRUCTURE_STORAGE,
++    pos: { x: 25, y: 23, roomName: "W1N1" },
++    store: { energy: storageEnergy, getFreeCapacity: () => 1000000 - storageEnergy }
++  };
++  const spawnNode: WorldNode = {
++    id: "spawn:W1N1",
++    kind: "spawn",
++    room: "W1N1",
++    x: 25,
++    y: 25,
++    spots: 8,
++    edges: {},
++    bufferedEnergy: storageEnergy,
++    live: true,
++    spawns: [{ name: "Spawn1", pos: { x: 25, y: 25, roomName: "W1N1" }, spawning: null } as any],
++    stores: [storageObj],
++    refills: []
++  };
++  const ctrlNode: WorldNode = {
++    id: "ctrl:c1",
++    kind: "controller",
++    room: "W1N1",
++    x: 25,
++    y: 5,
++    spots: 8,
++    edges: {},
++    bufferedEnergy: 0,
++    live: true,
++    owned: true,
++    controller: { id: "c1", level: 6, ticksToDowngrade: 120000 } as any
++  };
++  const src1: WorldNode = {
++    id: "src:s1",
++    kind: "source",
++    room: "W1N1",
++    x: 15,
++    y: 25,
++    spots: 5,
++    edges: {},
++    bufferedEnergy: 500,
++    live: true,
++    controllerNodeId: ctrlNode.id,
++    sourceCapEt: 10
++  };
++  const src2: WorldNode = {
++    id: "src:s2",
++    kind: "source",
++    room: "W1N1",
++    x: 15,
++    y: 35,
++    spots: 5,
++    edges: {},
++    bufferedEnergy: 500,
++    live: true,
++    controllerNodeId: ctrlNode.id,
++    sourceCapEt: 10
++  };
++  const minNode: WorldNode = {
++    id: "min:m1",
++    kind: "mineral",
++    room: "W1N1",
++    x: 37,
++    y: 13,
++    spots: 8,
++    edges: {},
++    bufferedEnergy: 0,
++    bufferedMineral: 0,
++    live: true,
++    mineralType: "H" as MineralConstant,
++    mineralAmount: 70000,
++    mineralStock: 0,
++    mineral: { id: "m1", mineralType: "H", mineralAmount: 70000, pos: { x: 37, y: 13, roomName: "W1N1" } } as any,
++    extractor:
++      site.structureType === constants.STRUCTURE_EXTRACTOR
++        ? undefined
++        : ({ id: "e1", cooldown: 0, pos: { x: 37, y: 13, roomName: "W1N1" } } as any),
++    stores: []
++  };
++
++  join(spawnNode, ctrlNode, 20);
++  join(spawnNode, src1, 10);
++  join(spawnNode, src2, 12);
++  join(spawnNode, minNode, 15);
++
++  const openSite: any = {
++    id: `site:${site.x},${site.y}`,
++    structureType: site.structureType,
++    progress: 0,
++    progressTotal: site.progressTotal ?? 5000,
++    pos: { x: site.x, y: site.y, roomName: "W1N1" },
++    room: { name: "W1N1" }
++  };
++
++  const creeps = [
++    makeCreep("m1", { work: 5, move: 1 }, "mine:src:s1"),
++    makeCreep("m2", { work: 5, move: 1 }, "mine:src:s2"),
++    makeCreep("h1", { carry: 10, move: 10 }, "haul:src:s1->spawn:W1N1"),
++    makeCreep("h2", { carry: 10, move: 10 }, "haul:src:s2->spawn:W1N1"),
++    makeCreep("f1", { carry: 12, move: 12 }, "fill:spawn:W1N1")
++  ];
++
++  return {
++    tick: 10000,
++    roomName: "W1N1",
++    raids: {},
++    hostiles: {},
++    towers: [],
++    unseen: [],
++    miningRoomOf: { [src1.id]: "W1N1", [src2.id]: "W1N1" },
++    rooms: {
++      W1N1: {
++        rcl: 6,
++        rclProgress: 0,
++        rclProgressTotal: 1000,
++        energyAvailable: 2300,
++        energyCapacityAvailable: 2300,
++        creeps
++      }
++    },
++    nodes: {
++      [spawnNode.id]: spawnNode,
++      [ctrlNode.id]: ctrlNode,
++      [src1.id]: src1,
++      [src2.id]: src2,
++      [minNode.id]: minNode
++    },
++    spawnNode,
++    controllerNode: ctrlNode,
++    mineralNode: minNode,
++    controllerNodes: [ctrlNode],
++    sourceNodes: [src1, src2],
++    relayNodes: [],
++    openSites: [openSite],
++    sitesById: { [openSite.id]: openSite },
++    built: {
++      extension: site.structureType === constants.STRUCTURE_EXTENSION ? 39 : 40,
++      storage: 1,
++      spawn: site.structureType === constants.STRUCTURE_SPAWN ? 0 : 1,
++      extractor: site.structureType === constants.STRUCTURE_EXTRACTOR ? 0 : 1,
++      container: 0
++    },
++    hasStorage: true,
++    containerPositions: new Set(),
++    occupiedPositions: new Set(site.structureType === constants.STRUCTURE_EXTRACTOR ? [] : [37 * 50 + 13]),
++    obstaclePositions: new Set(),
++    roadPositions: new Set(),
++    damagedRoads: []
++  };
++}
++
++describe("link-max-builders", () => {
++  let prevGame: any;
++  beforeEach(() => {
++    prevGame = setupGlobals().prevGame;
++  });
++  afterEach(() => {
++    (global as any).Game = prevGame;
++  });
++
++  it("caps STRUCTURE_LINK at 2 builders at RCL6 with storage (not 1, not 3)", () => {
++    const plan = planRoom(
++      makeRcl6BuildGraph({
++        site: { x: 27, y: 25, structureType: constants.STRUCTURE_LINK, progressTotal: 5000 }
++      })
++    );
++    const buildOp = plan.ops.find((o): o is OpOf<"build"> => o.kind === "build");
++    assert.exists(buildOp);
++    assert.strictEqual(buildOp!.inputs.site.structureType, constants.STRUCTURE_LINK);
++    assert.strictEqual(buildOp!.target, 2);
++  });
++
++  it("keeps MAX_BUILDERS (3) for STRUCTURE_SPAWN and STRUCTURE_EXTENSION at RCL6 with storage", () => {
++    const cases: Array<{
++      label: string;
++      site: { x: number; y: number; structureType: BuildableStructureConstant; progressTotal?: number };
++    }> = [
++      { label: "spawn", site: { x: 27, y: 25, structureType: constants.STRUCTURE_SPAWN, progressTotal: 15000 } },
++      { label: "extension", site: { x: 27, y: 25, structureType: constants.STRUCTURE_EXTENSION, progressTotal: 3000 } }
++    ];
++
++    for (const tc of cases) {
++      const plan = planRoom(makeRcl6BuildGraph({ site: tc.site }));
++      const buildOp = plan.ops.find((o): o is OpOf<"build"> => o.kind === "build");
++      assert.exists(buildOp, tc.label);
++      assert.strictEqual(buildOp!.target, 3, tc.label);
++    }
++  });
++
++  it("keeps tower, road, container, and mineral sites capped at 1 builder at RCL6 with storage", () => {
++    const cases: Array<{
++      label: string;
++      site: { x: number; y: number; structureType: BuildableStructureConstant; progressTotal?: number };
++    }> = [
++      { label: "tower", site: { x: 27, y: 25, structureType: constants.STRUCTURE_TOWER, progressTotal: 5000 } },
++      { label: "road", site: { x: 27, y: 25, structureType: constants.STRUCTURE_ROAD, progressTotal: 5000 } },
++      {
++        label: "container",
++        site: { x: 27, y: 25, structureType: constants.STRUCTURE_CONTAINER, progressTotal: 5000 }
++      },
++      {
++        label: "mineral extractor",
++        site: { x: 37, y: 13, structureType: constants.STRUCTURE_EXTRACTOR, progressTotal: 5000 }
++      },
++      {
++        label: "mineral container",
++        site: { x: 36, y: 13, structureType: constants.STRUCTURE_CONTAINER, progressTotal: 5000 }
++      }
++    ];
++
++    for (const tc of cases) {
++      const plan = planRoom(makeRcl6BuildGraph({ site: tc.site }));
++      const buildOp = plan.ops.find((o): o is OpOf<"build"> => o.kind === "build");
++      assert.exists(buildOp, tc.label);
++      assert.strictEqual(buildOp!.target, 1, tc.label);
++    }
++  });
++});
