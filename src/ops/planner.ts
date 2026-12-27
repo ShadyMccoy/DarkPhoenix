@@ -150,6 +150,14 @@ export function walkTo(graph: NodeGraph, nodeId: string): number {
   return Number.isFinite(nearest) ? nearest : edgeSteps(graph, graph.spawnNode?.id ?? "", nodeId);
 }
 
+/** Worst-case steps from any standing spawn to `nodeId`, used so slow-creep replacements arrive even on fallback spawns. */
+export function maxWalkTo(graph: NodeGraph, nodeId: string): number {
+  const walks = Object.values(graph.spawnNode?.walks ?? {})
+    .map(w => w[nodeId])
+    .filter((d): d is number => d !== undefined && Number.isFinite(d));
+  return walks.length > 0 ? Math.max(...walks) : walkTo(graph, nodeId);
+}
+
 const EMPTY_CREEPS: Creep[] = [];
 
 function groupCreepsByJob(creeps: Creep[]): Map<string, Creep[]> {
@@ -673,7 +681,10 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     for (const c of creeps) {
       if (have >= build.target) break;
       if (c.spawning || !jobOf(c)?.startsWith("upgrade:")) continue;
-      if (c.getActiveBodyparts(WORK) >= 1 && c.getActiveBodyparts(CARRY) >= 2 && (c.ticksToLive ?? 0) > 60) {
+      const work = c.getActiveBodyparts(WORK);
+      const carry = c.getActiveBodyparts(CARRY);
+      const move = c.getActiveBodyparts(MOVE);
+      if (work >= 1 && carry >= 2 && move * 2 >= work + carry && (c.ticksToLive ?? 0) > 60) {
         moves.set(c, build.id);
         have++;
       }
@@ -1205,7 +1216,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       );
       const sizeDist = Math.min(directDist, dist + 3);
       const tryKind = (kind: "haul" | "roadHaul", tiles: number, swampTiles = 0): void => {
-        const fleet = haulerFleetFor(flowEt, dist, budget, kind === "roadHaul", false, sizeDist);
+        const fleet = haulerFleetFor(flowEt, dist, budget, kind === "roadHaul", rcl >= 8, sizeDist);
         if (!fleet) return;
         const { body: hBody, count } = fleet;
         const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
@@ -1384,7 +1395,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   >();
   const reserveEmitted = new Set<string>();
   const resBody: OpsBodyShape | null =
-    budget >= 1300
+    budget >= 10000
+      ? { work: 0, carry: 0, move: 3, claim: 3 }
+      : budget >= 1300
       ? { work: 0, carry: 0, move: 2, claim: 2 }
       : budget >= 650
       ? { work: 0, carry: 0, move: 1, claim: 1 }
@@ -1936,6 +1949,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const { needEt, body: bBody, spawn: bSpawn, score: bScore } = supply;
           const replaceLead = (bSpawn.deliveryTicks ?? 0) + 10;
           const alive = creeps.filter(c => c.memory.job === `build:${site.id}` && isAlive(c, replaceLead));
+          const reusable =
+            alive.length > 0 || site.tiles
+              ? alive
+              : creeps.filter(c => Boolean(c.memory.job?.startsWith("build:")) && isAlive(c, replaceLead));
           const rateFor = (c: Creep, most: number): number =>
             c.spawning ? bScore.outputEt : scoreBuild(creepBody(c), siteDist, bSpawn.arrivalTtl ?? 0, most).outputEt;
           // A route shrinks as it is paved; the crew hired for the whole of it sees it through.
@@ -1987,11 +2004,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               staffedBuildEt / Math.max(sizedScore.outputEt, 0.1)
             )
           );
+          const minNode = graph.mineralNode;
+          const isMineralSite =
+            Boolean(minNode) &&
+            (site.forNodeId === minNode!.id ||
+              (site.room === minNode!.room &&
+                (site.structureType === "extractor" ||
+                  (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
+          const maxBuilders = isMineralSite ? 1 : MAX_BUILDERS;
           const bTarget = covered
             ? alive.length
-            : Math.max(1, Math.min(MAX_BUILDERS, byRate, byStaffed, bySite, bySpawn));
+            : Math.max(1, Math.min(maxBuilders, byRate, byStaffed, bySite, bySpawn));
           if (sizedScore.ok && (covered || bTarget * sizedScore.consumes.spawnPartsEt <= capexSpawnLimit)) {
-            const crew = alive.slice(0, bTarget);
+            const crew = reusable.slice(0, bTarget);
             const crewEt = crew.reduce(
               (sum, c) => sum + rateFor(c, buildEnergyEt),
               (bTarget - crew.length) * sizedScore.outputEt
@@ -2295,6 +2320,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (fitCount <= 0) return;
       const cpRate = Math.min(supplyRate, fitCount * each.cpEt);
       const uSpawnLoad = fitCount * each.consumes.spawnPartsEt;
+      const leadTicks = scoreSpawn(body, maxWalkTo(graph, ctrlNode.id)).deliveryTicks ?? 0;
       ops.push(
         ...makeCrewedOp(
           "upgrade",
@@ -2309,7 +2335,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             dist,
             eachCap
           },
-          { priority: 100, replaceLead: (uSpawnDirect.deliveryTicks ?? 0) + 10 }
+          { priority: 100, replaceLead: leadTicks + 10 }
         )
       );
       spawnUsed += uSpawnLoad;
@@ -2636,6 +2662,20 @@ function spawnPick(
     .slice(0, QUEUE_SHOWN)
     .map(x => ({ id: x.op.id, have: x.have, target: x.op.target, cost: opsBodyCost(x.op.body) }));
   return { op, ready, rule, queue, savings };
+}
+
+/** Pick an idle spawn for `hire`, preferring spawns not adjacent to a post tile when the job has no posts. */
+export function chooseSpawn(
+  able: StructureSpawn[],
+  hire: Pick<OpOf<"spawn">["inputs"], "at" | "posts">,
+  walks: Record<string, Record<string, number>>,
+  postTiles: readonly { x: number; y: number }[]
+): StructureSpawn {
+  const isPostJob = (hire.posts?.length ?? 0) > 0;
+  const nonPost = !isPostJob && postTiles.length > 0 ? able.filter(s => postTiles.every(p => cheb(s.pos, p) > 1)) : [];
+  const pool = nonPost.length > 0 ? nonPost : able;
+  const steps = (s: StructureSpawn) => walks[s.name]?.[hire.at] ?? Infinity;
+  return pool.reduce((best, s) => (steps(s) < steps(best) ? s : best));
 }
 
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
@@ -2986,13 +3026,20 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     }
   }
 
-  // A sink may not spend what replacing a producing body due soon will need.
+  // A sink may not spend what replacing a producing body due soon will need
+  // (ignoring producers already deferred behind urgent backpressure upgrades).
   const reserve = Math.max(
     0,
     ...staffed
       .filter(
         op =>
           producing(op) &&
+          !(
+            upBackpressure &&
+            (intoBackedUpRelay(op) ||
+              (intoCtrlNow(op) && staffOf(op, 0) > 0) ||
+              (upUrgent && op.kind !== "fill" && (op.kind !== "mine" || staffOf(op, 80) > 0) && staffOf(op, 0) > 0))
+          ) &&
           staffOf(op, op.replaceLead) >= op.target &&
           staffOf(op, op.replaceLead + REPLACE_HORIZON) < op.target
       )
@@ -3037,8 +3084,14 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       return spawnPick(op, false, rule, pickList, reserve);
     if (!isCushionedReserve(op) && cost <= energyCapacityAvailable) waitingForEnergy = true;
   }
-  if (earlyVital && energyAvailable >= energyCapacityAvailable && opsBodyCost(earlyVital.op.body) <= energyAvailable) {
-    return spawnPick(earlyVital.op, true, "vital-early", pickList, reserve);
+  if (earlyVital && (!waitingForEnergy || energyAvailable >= energyCapacityAvailable)) {
+    return spawnPick(
+      earlyVital.op,
+      opsBodyCost(earlyVital.op.body) <= energyAvailable,
+      "vital-early",
+      pickList,
+      reserve
+    );
   }
   if (!waitingForEnergy && energyAvailable >= energyCapacityAvailable) {
     const earlyResCandidates = plan.ops
