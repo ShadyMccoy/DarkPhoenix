@@ -15,7 +15,16 @@ import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { birthDirections, opsBodyCost, runCreepSpawning, runHauling } from "./ops";
-import { assignCreeps, describeOpPlan, feedsSpawn, keepCrews, pickSpawn, planRoom, spawnShortfall } from "./planner";
+import {
+  assignCreeps,
+  chooseSpawn,
+  describeOpPlan,
+  feedsSpawn,
+  keepCrews,
+  pickSpawn,
+  planRoom,
+  spawnShortfall
+} from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
@@ -215,6 +224,14 @@ export const loop = (): void => {
           (tiles, o) => (o.kind === "spawn" ? tiles.concat(o.inputs.posts ?? []) : tiles),
           []
         );
+        const postTiles: Tile[] = [
+          ...reserved,
+          ...(graph.spawnNode.post ? [graph.spawnNode.post] : []),
+          ...graph.sourceNodes.reduce<Tile[]>(
+            (tiles, n) => (n.room === roomName && n.posts ? tiles.concat(n.posts) : tiles),
+            []
+          )
+        ];
         const walks = graph.spawnNode.walks ?? {};
         const idle = graph.spawnNode.spawns.filter(s => !s.spawning);
         const hired = new Map<string, number>();
@@ -244,8 +261,7 @@ export const loop = (): void => {
             queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
             continue;
           }
-          const steps = (s: StructureSpawn) => walks[s.name]?.[hire.inputs.at] ?? Infinity;
-          const spawn = able.reduce((best, s) => (steps(s) < steps(best) ? s : best));
+          const spawn = chooseSpawn(able, hire.inputs, walks, postTiles);
           if (!runCreepSpawning(spawn, hire, Game.time, reserved).spawned) break;
           bookSpawn(ledger, hire);
           hired.set(order.id, (hired.get(order.id) ?? 0) + 1);
