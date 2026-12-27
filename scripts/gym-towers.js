@@ -67,7 +67,7 @@ async function main() {
         [
           { header: "rung", width: 32, value: r => r.name },
           { header: "towers", width: 6, value: towersOf },
-          ...RULES.map(rule => ({ header: rule, width: 9, value: r => cell(done.get(`${LADDER.indexOf(r)} ${rule}`), r) }))
+          ...RULES.map(rule => ({ header: rule, width: 10, value: r => cell(done.get(`${LADDER.indexOf(r)} ${rule}`), r) }))
         ],
         rungs
       );
