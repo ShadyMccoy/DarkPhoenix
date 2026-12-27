@@ -13,7 +13,7 @@ export interface OpsBodyShape extends BodyShape {
   claim?: number;
 }
 
-export type NodeKind = "spawn" | "source" | "controller" | "relay";
+export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral";
 
 export interface NodeEdge {
   to: string;
@@ -54,6 +54,8 @@ export interface WorldNode {
   // Ops receive these directly from their nodes instead of fishing Game.*.
   source?: Source;
   controller?: StructureController;
+  mineral?: Mineral;
+  extractor?: StructureExtractor;
   spawns?: StructureSpawn[];
   /** Spawns & extensions with free capacity (heartbeat targets). */
   refills?: (StructureSpawn | StructureExtension)[];
@@ -72,6 +74,8 @@ export interface WorldNode {
   filler?: boolean;
   /** Spawn node only: the load a hauler loading for the spawn leaves with while the spawn waits on energy. */
   short?: number;
+  /** Spawn node only: the extensions are saving up for a digger, so the bank feeds nobody else. */
+  saving?: boolean;
   /** Source node only: a load for the builders fed here, which haulers leave behind. */
   owed?: number;
   /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
@@ -108,6 +112,8 @@ export interface NodeGraph {
   sourceNodes: WorldNode[];
   /** Free-standing relay links (not attached to spawn, controller, or a source). */
   relayNodes: WorldNode[];
+  /** The home mineral, once an extractor stands on it. */
+  mineralNode: WorldNode | null;
   /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
   sitesById: Record<string, ConstructionSite>;

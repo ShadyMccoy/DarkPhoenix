@@ -88,10 +88,12 @@ global.STRUCTURE_RAMPART = 'rampart';
 global.STRUCTURE_WALL = 'constructedWall';
 global.STRUCTURE_TERMINAL = 'terminal';
 global.STRUCTURE_LAB = 'lab';
+global.STRUCTURE_EXTRACTOR = 'extractor';
 global.STRUCTURE_INVADER_CORE = 'invaderCore';
 
 // Look constants
 global.LOOK_SOURCES = 'source';
+global.LOOK_MINERALS = 'mineral';
 global.LOOK_STRUCTURES = 'structure';
 global.LOOK_CREEPS = 'creep';
 global.LOOK_RESOURCES = 'resource';

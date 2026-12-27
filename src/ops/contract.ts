@@ -92,6 +92,8 @@ export interface Inputs {
   repair: Fed;
   reserve: Crewed & { controllerNodeId: string; sources: number };
   fill: Fed;
+  /** `left` is what the mineral still holds that the storage has use for. */
+  dig: Crewed & { mineralNodeId: string; toNodeId: string; dist: number; left: number };
 }
 
 export type OpKind = keyof Inputs;
@@ -109,6 +111,7 @@ export interface Yields {
   repair: "upkeep";
   reserve: "claim";
   fill: "energy";
+  dig: "mineral";
 }
 
 declare const scored: unique symbol;

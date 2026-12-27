@@ -21,6 +21,7 @@ import {
   WorkmanShape,
   bodyCost,
   buildRate,
+  digRate,
   effectiveLife,
   partCount,
   walkPace
@@ -77,6 +78,32 @@ export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE): Bod
 export function postMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
   const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor((budget - PART_COST.carry) / PART_COST.work));
   return work > 0 ? { work, carry: 1, move: 0 } : null;
+}
+
+/**
+ * The digger of a mineral `dist` tiles from the storage, `walk` from the spawn: the body whose load over
+ * one life, at `worth` energy a unit and never more than the `left` units, beats its price by the most.
+ * It digs and carries, since filling up takes far longer than the walk. Null when none pays.
+ */
+export function diggerBody(budget: number, dist: number, worth: number, left: number, walk = dist): BodyShape | null {
+  let best: BodyShape | null = null;
+  let bestGain = 0;
+  for (let work = 1; work < BODY_PART_LIMIT; work++) {
+    for (let carry = Math.ceil(work / CARRY_CAP); work + carry < BODY_PART_LIMIT; carry++) {
+      for (let pace = 1; pace <= 5; pace++) {
+        const body = { work, carry, move: Math.ceil((work + carry) / pace) };
+        const cost = bodyCost(body);
+        if (cost > budget || partCount(body) > BODY_PART_LIMIT) continue;
+        const life = Math.max(0, CREEP_LIFE - walk * walkPace(body));
+        const gain = Math.min(digRate(body, dist) * life, left) * worth - cost;
+        if (gain > bestGain) {
+          best = body;
+          bestGain = gain;
+        }
+      }
+    }
+  }
+  return best;
 }
 
 /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */

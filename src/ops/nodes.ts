@@ -662,6 +662,28 @@ export function buildNodeGraph(room: Room): NodeGraph {
     relayNodes.push(rn);
   }
 
+  let mineralNode: WorldNode | null = null;
+  const extractor = myStructures.find(
+    (s): s is StructureExtractor => s.structureType === STRUCTURE_EXTRACTOR && isActive(s)
+  );
+  const mineral = extractor?.pos.lookFor(LOOK_MINERALS)[0];
+  if (extractor && mineral && homeScan.terrain) {
+    mineralNode = {
+      id: `mineral:${mineral.id}`,
+      kind: "mineral",
+      room: room.name,
+      x: mineral.pos.x,
+      y: mineral.pos.y,
+      spots: countSpots(homeScan.terrain, mineral.pos.x, mineral.pos.y),
+      edges: {},
+      bufferedEnergy: 0,
+      live: true,
+      mineral,
+      extractor
+    };
+    nodes[mineralNode.id] = mineralNode;
+  }
+
   // 6. Wire edges between spawnNode, controllerNode, and EVERY source/controller node.
   //    (Same-room edges use cached Dijkstra; cross-room edges use world-tile distance.)
   const roadPositions = homeScan.roadPositions;
@@ -824,6 +846,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
   }
 
+  if (mineralNode && spawnNode && !mineralNode.edges[spawnNode.id]) {
+    delete nodes[mineralNode.id];
+    delete spawnNode.edges[mineralNode.id];
+    mineralNode = null;
+  }
+
   if (spawnNode) {
     const walks: Record<string, Record<string, number>> = {};
     for (const s of spawns) {
@@ -915,6 +943,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     controllerNodes,
     sourceNodes,
     relayNodes,
+    mineralNode,
     openSites,
     sitesById,
     built,

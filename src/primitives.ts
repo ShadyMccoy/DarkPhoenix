@@ -42,6 +42,10 @@ export const CARRY_CAP = 50;
 export const SPAWN_TICKS_PER_PART = 3;
 export const SPAWN_RATE = 1 / SPAWN_TICKS_PER_PART;
 
+export const DIG_POWER = 1;
+/** Ticks from one harvest of a mineral to the next: the extractor rests for 5 after each. */
+export const DIG_PERIOD = 6;
+
 /** A dropped pile loses ceil(amount / this) energy per tick (Screeps
  * ENERGY_DECAY; v1-hardened, ported with its docblock). */
 export const ENERGY_DECAY_DIVISOR = 1000;
@@ -227,6 +231,17 @@ export function buildRate(s: WorkmanShape, dist: number): number {
   const loaded = Math.max(1, Math.ceil((s.work + s.carry) / s.move));
   const cycle = load / (s.work * BUILD_POWER) + Math.max(dist, 0) * (loaded + walkPace(s)) + 1;
   return load / cycle;
+}
+
+/** Minerals a digger brings home per tick: it fills up one dig at a time, then walks `dist` tiles
+ * home loaded and back empty while the extractor rests. It leaves before a dig would spill. */
+export function digRate(s: WorkmanShape, dist: number): number {
+  if (s.work <= 0 || s.move <= 0) return 0;
+  const digs = Math.floor((s.carry * CARRY_CAP) / (s.work * DIG_POWER));
+  if (digs < 1) return 0;
+  const loaded = Math.max(1, Math.ceil((s.work + s.carry) / s.move));
+  const trip = Math.max(dist, 0) * (loaded + walkPace(s)) + 1;
+  return (digs * s.work * DIG_POWER) / ((digs - 1) * DIG_PERIOD + Math.max(DIG_PERIOD, trip));
 }
 
 /**

@@ -164,6 +164,8 @@ const tickHandlers = {
   container: require("@screeps/engine/src/processor/intents/containers/tick"),
   terminal: require("@screeps/engine/src/processor/intents/terminal/tick"),
   lab: require("@screeps/engine/src/processor/intents/labs/tick"),
+  mineral: require("@screeps/engine/src/processor/intents/minerals/tick"),
+  extractor: require("@screeps/engine/src/processor/intents/extractors/tick"),
   tombstone: require("@screeps/engine/src/processor/intents/tombstones/tick"),
   ruin: require("@screeps/engine/src/processor/intents/ruins/tick")
 };
@@ -265,7 +267,7 @@ function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
         user: spec.user || userId,
         hits: C.STORAGE_HITS,
         hitsMax: C.STORAGE_HITS,
-        store: { energy: spec.energy !== undefined ? spec.energy : 0 },
+        store: { energy: spec.energy !== undefined ? spec.energy : 0, ...spec.store },
         storeCapacity: C.STORAGE_CAPACITY,
         notifyWhenAttacked: true
       };
@@ -277,6 +279,24 @@ function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
         hitsMax: C.LINK_HITS,
         store: { energy: spec.energy !== undefined ? spec.energy : 0 },
         storeCapacityResource: { energy: C.LINK_CAPACITY },
+        cooldown: 0,
+        notifyWhenAttacked: true
+      };
+    case "mineral": {
+      const density = spec.density || C.DENSITY_MODERATE;
+      return {
+        ...base,
+        mineralType: spec.mineralType,
+        density,
+        mineralAmount: spec.mineralAmount !== undefined ? spec.mineralAmount : C.MINERAL_DENSITY[density]
+      };
+    }
+    case "extractor":
+      return {
+        ...base,
+        user: spec.user || userId,
+        hits: C.EXTRACTOR_HITS,
+        hitsMax: C.EXTRACTOR_HITS,
         cooldown: 0,
         notifyWhenAttacked: true
       };
@@ -1119,6 +1139,7 @@ class FastSim {
     if (job.startsWith("upgrade:")) return "upgrade";
     if (job.startsWith("build:")) return "build";
     if (job.startsWith("work:")) return "work";
+    if (job.startsWith("dig:")) return "dig";
     if (job.startsWith("haul:")) {
       const parts = job.slice(5).split("->");
       if (parts[0] === parts[1]) return "tender";

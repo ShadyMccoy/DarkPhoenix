@@ -4,6 +4,7 @@ import {
   opsBodyCost,
   opsPartCount,
   runBuilding,
+  runDigging,
   runFilling,
   runHauling,
   runHubKeeper,
@@ -15,6 +16,7 @@ import {
   runUpgrading,
   runWork,
   scoreBuild,
+  scoreDig,
   scoreHaul,
   scoreLink,
   scoreMine,
@@ -208,7 +210,7 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i) => {
       const from = graph.nodes[i.supply.at];
       const to = graph.nodes[i.toNodeId];
-      return from && to ? runLink(from, to) : null;
+      return from && to && !from.saving ? runLink(from, to) : null;
     }
   },
   upgrade: {
@@ -373,6 +375,17 @@ export const OP_TYPES: OpTypes = {
           toSpawn: Boolean(c.memory.toSpawn)
         }));
       return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
+    }
+  },
+  dig: {
+    actor: "creep",
+    station: i => i.mineralNodeId,
+    id: i => `dig:${i.mineralNodeId}`,
+    score: i => crewed("mineral", i.toNodeId, i.crew, ttl => scoreDig(i.crew.body, i.dist, ttl, i.left)),
+    run: ({ graph }, i, creep) => {
+      const node = graph.nodes[i.mineralNodeId];
+      const hub = graph.nodes[i.toNodeId];
+      return node && hub ? runDigging(node, hub, i.dist, creep) : null;
     }
   }
 };

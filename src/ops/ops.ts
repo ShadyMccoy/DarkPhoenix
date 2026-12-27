@@ -12,6 +12,8 @@
 import {
   BUILD_POWER,
   CREEP_LIFE,
+  DIG_PERIOD,
+  DIG_POWER,
   HARVEST_POWER,
   ROAD_UPKEEP_ET_PER_TILE,
   ROAD_WEAR_ET_PER_PART,
@@ -22,6 +24,7 @@ import {
   bodyCost,
   bodyList,
   buildRate,
+  digRate,
   haulRate,
   partCount,
   walkPace,
@@ -1671,7 +1674,8 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
     hubNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE && near(creep, s)) ??
     hubNode.stores?.find(s => near(creep, s));
   const spawn = hubNode.refills?.find(r => r.structureType === STRUCTURE_SPAWN && near(creep, r));
-  const feed = Boolean(link && ctrlNode?.link && ctrlNode.link.store.getFreeCapacity(RESOURCE_ENERGY) >= 400);
+  const ctrlTakes = Boolean(link && ctrlNode?.link && ctrlNode.link.store.getFreeCapacity(RESOURCE_ENERGY) >= 400);
+  const feed = ctrlTakes && !hubNode.saving;
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const carried = creep.store[RESOURCE_ENERGY];
@@ -1688,4 +1692,52 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
     if (from) creep.withdraw(from, RESOURCE_ENERGY);
   }
   return done();
+}
+
+// =========================================================================
+// 11. digging — one creep digs the home mineral and carries it to the storage
+// =========================================================================
+export function scoreDig(body: BodyShape, dist: number, arrivalTtl: number, left: number): OpScore {
+  if (arrivalTtl <= 0 || body.work <= 0) return invalidScore("no arrival ttl or WORK");
+  const rate = Math.min(digRate(body, dist), left / arrivalTtl);
+  const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
+  const load = Math.floor((body.carry * 50) / (body.work * DIG_POWER)) * body.work * DIG_POWER;
+  const walkingIntents = load > 0 ? (2 * dist * rate) / load : 0;
+  return {
+    ok: rate > 0,
+    outputEt: rate,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick: INTENT_CPU * (1 / DIG_PERIOD + walkingIntents) + 0.05 },
+    value: rate,
+    note: `${body.work}W${body.carry}C digs ${rate.toFixed(2)}/t`
+  };
+}
+
+const HOMEWARD_SPARE = 10;
+
+export function runDigging(node: WorldNode, hub: WorldNode, dist: number, creep: Creep): Report<"mineral"> | null {
+  const c0 = nowCpu();
+  const { mineral, extractor } = node;
+  const store = storageOf(hub);
+  if (!mineral || !extractor || !store) return null;
+  const ore = mineral.mineralType;
+  const carried = creep.store[ore];
+  const work = creep.getActiveBodyparts(WORK);
+  const pace = Math.ceil((work + creep.getActiveBodyparts(CARRY)) / Math.max(1, creep.getActiveBodyparts(MOVE)));
+  const homeward = (creep.ticksToLive ?? CREEP_LIFE) <= dist * pace + HOMEWARD_SPARE;
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const full = creep.store.getFreeCapacity() < work * DIG_POWER;
+  creep.memory.d = carried > 0 && (Boolean(creep.memory.d) || full || homeward || mineral.mineralAmount === 0);
+  if (creep.memory.d) {
+    if (!near(creep, store)) creep.moveTo(store, { reusePath: 10 });
+    else if (creep.transfer(store, ore) === OK) output = Math.min(carried, store.store.getFreeCapacity());
+  } else if (!near(creep, mineral)) {
+    moveToward(creep, node, 1);
+  } else {
+    deliveredTtl = markArrived(creep);
+    if (!homeward && !extractor.cooldown) creep.harvest(mineral);
+  }
+  return { gave: [amount("mineral", hub.id, output)], cpu: nowCpu() - c0, deliveredTtl };
 }

@@ -15,7 +15,16 @@ import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { birthDirections, opsBodyCost, runCreepSpawning, runHauling } from "./ops";
-import { assignCreeps, describeOpPlan, feedsSpawn, keepCrews, pickSpawn, planRoom, spawnShortfall } from "./planner";
+import {
+  assignCreeps,
+  describeOpPlan,
+  feedsSpawn,
+  keepCrews,
+  pickSpawn,
+  planRoom,
+  savingForDigger,
+  spawnShortfall
+} from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
@@ -140,7 +149,10 @@ export const loop = (): void => {
         ));
       const ctx: RunContext = { graph, sacs: placement?.sacs ?? [], onStation: new Map() };
 
-      if (graph.spawnNode) graph.spawnNode.short = spawnShortfall(graph, plan);
+      if (graph.spawnNode) {
+        graph.spawnNode.short = spawnShortfall(graph, plan);
+        graph.spawnNode.saving = savingForDigger(graph, plan);
+      }
       for (const op of plan.ops) prepareOp(op, ctx);
 
       for (const c of graph.rooms[graph.roomName].creeps) {
@@ -157,7 +169,8 @@ export const loop = (): void => {
         const sameTile = c.memory.lr === c.room.name && c.memory.lp === posKey;
         c.memory.lp = posKey;
         c.memory.lr = c.room.name;
-        if (sameTile && res.gave.every(a => a.amount === 0)) {
+        const digging = op.kind === "dig" && c.memory.arrived && !c.memory.d;
+        if (sameTile && !digging && res.gave.every(a => a.amount === 0)) {
           const isHaul = op.kind === "haul" || op.kind === "roadHaul";
           const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
           if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;

@@ -29,6 +29,7 @@ import {
   BodyShape,
   builderBodyFor,
   carryingMinerBody,
+  diggerBody,
   fillerBody,
   fillerCount,
   haulerBodyFor,
@@ -42,6 +43,7 @@ import {
   opsBodyCost,
   planUpgraders,
   scoreBuild,
+  scoreDig,
   scoreHaul,
   scoreLink,
   scoreMine,
@@ -56,10 +58,11 @@ import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
-import { bestSite, offeredSites, holdsTile, propose, siteId, Survey, tilesLeft } from "./sites";
+import { Survey, bestSite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
 import { bankFlow } from "./stock";
+import { ORE_CAP, worthOf } from "./worth";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -448,10 +451,16 @@ function haulSupplied(graph: NodeGraph, at: string, jobOf: (c: Creep) => string 
   );
 }
 
-const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve"];
+const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve", "dig"];
+
+const carriesOre = (c: Creep): boolean => Boolean(c.memory.job?.startsWith("dig:")) && c.store.getUsedCapacity() > 0;
 
 /** Every place the op works at is still in the graph, and a haul still has something to carry. */
 function stands(graph: NodeGraph, op: Op): boolean {
+  if (op.kind === "dig") {
+    const mineral = graph.nodes[op.inputs.mineralNodeId]?.mineral;
+    return Boolean(mineral && (mineral.mineralAmount > 0 || graph.rooms[graph.roomName].creeps.some(carriesOre)));
+  }
   const places =
     op.kind === "mine"
       ? [op.inputs.sourceNodeId]
@@ -555,7 +564,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
         continue;
       }
     }
-    if (c.spawning) continue;
+    if (c.spawning || carriesOre(c)) continue;
     const hasWork = c.getActiveBodyparts(WORK) > 0;
     const hasCarry = c.getActiveBodyparts(CARRY) > 0;
     const hasClaim = c.getActiveBodyparts(CLAIM) > 0;
@@ -575,7 +584,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
     const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
     const fits = (op: Op): boolean => {
-      if (op.kind === "link" || op.kind === "spawn") return false;
+      if (op.kind === "link" || op.kind === "spawn" || op.kind === "dig") return false;
       if (op.kind === "reserve") return hasClaim;
       if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
         return hasWork && hasCarry;
@@ -2306,6 +2315,39 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   };
 
+  /** Digging buys minerals with energy, and takes only spawn time that burning the rest does not need. */
+  const planDig = (): void => {
+    const node = graph.mineralNode;
+    const ore = node?.mineral;
+    if (!node || !ore || !storage || !hasStaffedSource) return;
+    const left = Math.min(ore.mineralAmount, ORE_CAP - (storage.store[ore.mineralType] ?? 0));
+    const dist = Math.max(1, edgeDist(graph, node.id, spawnNode.id));
+    const walk = walkTo(graph, node.id);
+    const body = diggerBody(budget, dist, worthOf(ore.mineralType), left, walk);
+    if (!body || !uBody) return;
+    const hire = scoreSpawn(body, walk);
+    const score = scoreDig(body, dist, hire.arrivalTtl ?? 0, left);
+    const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlSteps).arrivalTtl ?? 0, 100);
+    const burnt = Math.min(rclUpgradeCap, spawnResidualEt + directCtrlEt);
+    const burnParts = burn.cpEt > 0 ? (burnt * burn.consumes.spawnPartsEt) / burn.cpEt : 0;
+    const { energyEt, spawnPartsEt } = score.consumes;
+    if (!score.ok || energyEt > spawnResidualEt || spawnUsed + burnParts + spawnPartsEt > spawnCapPartsEt) return;
+    ops.push(
+      ...makeCrewedOp(
+        "dig",
+        roomName,
+        { spawnNodeId: spawnNode.id, mineralNodeId: node.id, toNodeId: spawnNode.id, body, count: 1, walk, dist, left },
+        { priority: 90, replaceLead: 0 }
+      )
+    );
+    spawnUsed += spawnPartsEt;
+    spawnResidualEt -= energyEt;
+    chains.push(
+      `dig: ${body.work}W${body.carry}C @ d=${dist.toFixed(0)} => ${score.outputEt.toFixed(2)} ${ore.mineralType}/t`
+    );
+  };
+  planDig();
+
   if (buildFirst) {
     planBuild();
     planUpgrade();
@@ -2715,7 +2757,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const held = Math.max(0, Math.min(reserve, energyCapacityAvailable - cost));
     if (cost <= energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
       return spawnPick(op, true, rule, pickList, reserve);
-    if ((producing(op) || op.heartbeat) && cost <= energyCapacityAvailable)
+    if ((producing(op) || op.heartbeat || op.kind === "dig") && cost <= energyCapacityAvailable)
       return spawnPick(op, false, rule, pickList, reserve);
   }
   if (earlyVital && energyAvailable >= energyCapacityAvailable && opsBodyCost(earlyVital.op.body) <= energyAvailable) {
@@ -2740,6 +2782,13 @@ export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
   );
   const loading = creeps.filter(c => !c.spawning && !c.memory.d && feeding.has(c.memory.job ?? "")).length;
   return loading > 0 ? Math.ceil((opsBodyCost(pick.op.body) - energyAvailable) / loading) : 0;
+}
+
+/** A digger is next in line and waits only for energy. */
+export function savingForDigger(graph: NodeGraph, plan: OpPlan): boolean {
+  if (!plan.ops.some(op => op.kind === "dig" && !op.retiring)) return false;
+  const pick = pickSpawn(graph, plan);
+  return pick?.op?.kind === "dig" && !pick.ready;
 }
 
 export function describeOpPlan(plan: OpPlan): string {
