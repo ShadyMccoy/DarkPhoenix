@@ -66,8 +66,6 @@ import { bankFlow } from "./stock";
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
 export const SPAWN_HEADROOM = 0.98;
-/** Of all spawn time, the least the controller's upgraders and their haulers may count on. */
-const CONTROLLER_SHARE = 0.04;
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
 /** Builders on one site at once. */
@@ -1362,7 +1360,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       ? scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, 1).consumes.spawnPartsEt * fCount
       : 0;
   const bankedForUp = Math.min(bankedEt, rclUpgradeCap);
-  let reservedUpSpawn = Math.min(bankedForUp * upSpawnPerEt, spawnCapPartsEt / 2) + estFillSpawn;
+  let upSpawnReserve = Math.min(bankedForUp * upSpawnPerEt, spawnCapPartsEt / 2);
+  const reservedUpSpawn = (): number => upSpawnReserve + estFillSpawn;
 
   // Decide once per unowned controller node whether reserving doubles its sources profitably.
   const reserveDecision = new Map<
@@ -1445,7 +1444,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const admitSpawnCap = wasMining
       ? Math.min(spawnCount * SPAWN_RATE * 0.985, spawnCapPartsEt + spawnCount * SPAWN_RATE * 0.025)
       : spawnCapPartsEt;
-    const maxSpawnLeft = Math.max(0, admitSpawnCap - spawnUsed - reservedUpSpawn - resExtraSpawn);
+    const maxSpawnLeft = Math.max(0, admitSpawnCap - spawnUsed - reservedUpSpawn() - resExtraSpawn);
     if (maxSpawnLeft <= 0.005) continue;
 
     // Prioritize spawn-feeding until spawn has enough inflow for ALL body costs,
@@ -1546,7 +1545,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const bridgeFlowEt =
         dest.id === spawnNode.id && spawnDeliveredEt > totalBodyEnergyEt ? Math.min(upFlowEt, afterBodyNeedEt) : 0;
       const extraUpSpawn = upFlowEt * upSpawnPerEt + bridgeFlowEt * bridgeSpawnPerEt;
-      if (sIdx > 0 && spawnUsed + reservedUpSpawn + resExtraSpawn + chain.totalSpawn + extraUpSpawn > admitSpawnCap) {
+      if (sIdx > 0 && spawnUsed + reservedUpSpawn() + resExtraSpawn + chain.totalSpawn + extraUpSpawn > admitSpawnCap) {
         continue;
       }
 
@@ -1669,7 +1668,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
 
       spawnUsed += chain.totalSpawn;
-      reservedUpSpawn += extraUpSpawn;
+      upSpawnReserve += extraUpSpawn;
       usedUpDemandEt += upFlowEt;
       totalMinedEt += chain.minedRate;
       if (dest.id === ctrlNode.id) directCtrlEt += chain.leg.outputEt;
@@ -1685,7 +1684,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const needParts = wanted * wScore.consumes.spawnPartsEt;
       const workNetEt = wanted * Math.max(0, wScore.outputEt - wScore.consumes.energyEt);
       const workUpParts = rcl !== 1 ? Math.min(remUpCap, workNetEt) * upSpawnPerEt : 0;
-      if (spawnUsed + reservedUpSpawn + resExtraSpawn + needParts + workUpParts <= spawnCapPartsEt) {
+      if (spawnUsed + reservedUpSpawn() + resExtraSpawn + needParts + workUpParts <= spawnCapPartsEt) {
         pushWork(
           { sourceNodeId: src.id, body: wBody, count: wanted, walk: walkSteps, dist, feedSpawn: rcl !== 1 },
           { priority: 300 - sIdx * 10, replaceLead: (wSpawn.deliveryTicks ?? 0) + 10 }
@@ -1898,6 +1897,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     return feeds.reduce((best, f) => (f && (!best || worth(f) > worth(best) + 1e-6) ? f : best), null);
   };
 
+  let upgradePlanned = false;
+  const upReserveFor = (energyEt: number): number => {
+    if (upSpawnReserve <= 0) return 0;
+    const demand = Math.min(rclUpgradeCap, Math.max(0, energyEt));
+    return usedUpDemandEt > 0 ? upSpawnReserve * Math.min(1, demand / usedUpDemandEt) : upSpawnReserve;
+  };
+
   const planBuild = (chosenSite?: Site | null): void => {
     const residualEnergyEt = Math.max(0, spawnResidualEt + directCtrlEt);
     if (rcl >= 2 && hasStaffedSource && residualEnergyEt > 0.5) {
@@ -1921,12 +1927,40 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const hired = site.tiles ? alive.reduce((sum, c) => sum + rateFor(c, Infinity), 0) : 0;
           const covered = hired > 0 && hired >= needEt * CREW_COVERS;
           const buildEnergyEt = covered ? Math.min(residualEnergyEt, availEt, hired) : needEt;
+          const buildDrawCap =
+            buildFromNode.kind === "source"
+              ? 0
+              : buildFromNode === spawnNode
+              ? Math.min(buildEnergyEt, spawnResidualEt)
+              : buildEnergyEt;
+          const heldForUp = upgradePlanned ? 0 : upReserveFor(residualEnergyEt - buildDrawCap);
           // A standing site is finished fast: builders enough to burn the whole
           // surplus, but never more than the work left gives each a full load.
-          const capexSpawnLimit = Math.max(maxPhysSpawn(), spawnCount * SPAWN_RATE * 0.5);
-          const byRate = Math.ceil((buildEnergyEt / Math.max(bScore.outputEt, 0.1)) * (site.tiles ? CREW_COVERS : 1));
-          const bySite = Math.ceil(remProg / (bBody.carry * CARRY_CAP));
-          const bySpawn = Math.floor(capexSpawnLimit / Math.max(bScore.consumes.spawnPartsEt, 0.001));
+          const capexRcl8 = rcl === 8 && site.structureType !== STRUCTURE_SPAWN;
+          const capexSpawnLimit = capexRcl8
+            ? Math.max(0, maxPhysSpawn() - heldForUp)
+            : Math.max(maxPhysSpawn(), spawnCount * SPAWN_RATE * 0.5);
+          let sizedBody = bBody;
+          let sizedScore = bScore;
+          if (capexRcl8 && sizedScore.consumes.spawnPartsEt > capexSpawnLimit && capexSpawnLimit > 0) {
+            const baseRate = sizedScore.outputEt;
+            for (const scale of [0.85, 0.7, 0.55, 0.4, 0.25, 0.1, 0.05]) {
+              const cand = builderBodyFor(budget, siteDist, baseRate * scale, walk);
+              if (!cand) break;
+              const cs = scoreSpawn(cand, walk);
+              const cb = scoreBuild(cand, siteDist, cs.arrivalTtl ?? 0, buildEnergyEt);
+              if (cb.ok && cb.consumes.spawnPartsEt <= capexSpawnLimit) {
+                sizedBody = cand;
+                sizedScore = cb;
+                break;
+              }
+            }
+          }
+          const byRate = Math.ceil(
+            (buildEnergyEt / Math.max(sizedScore.outputEt, 0.1)) * (site.tiles ? CREW_COVERS : 1)
+          );
+          const bySite = Math.ceil(remProg / (sizedBody.carry * CARRY_CAP));
+          const bySpawn = Math.floor(capexSpawnLimit / Math.max(sizedScore.consumes.spawnPartsEt, 0.001));
           const staffedFrac =
             buildFromNode === ctrlNode
               ? Math.min(1, liveDirectCtrlEt / Math.max(1, directCtrlEt))
@@ -1934,16 +1968,18 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const staffedBuildEt = buildFromNode.kind === "source" ? buildEnergyEt : buildEnergyEt * staffedFrac;
           const byStaffed = Math.max(
             1,
-            (!storage && staffedFrac < 0.9 ? Math.round : Math.ceil)(staffedBuildEt / Math.max(bScore.outputEt, 0.1))
+            (!storage && staffedFrac < 0.9 ? Math.round : Math.ceil)(
+              staffedBuildEt / Math.max(sizedScore.outputEt, 0.1)
+            )
           );
           const bTarget = covered
             ? alive.length
             : Math.max(1, Math.min(MAX_BUILDERS, byRate, byStaffed, bySite, bySpawn));
-          if (bScore.ok && (covered || bTarget * bScore.consumes.spawnPartsEt <= capexSpawnLimit)) {
+          if (sizedScore.ok && (covered || bTarget * sizedScore.consumes.spawnPartsEt <= capexSpawnLimit)) {
             const crew = alive.slice(0, bTarget);
             const crewEt = crew.reduce(
               (sum, c) => sum + rateFor(c, buildEnergyEt),
-              (bTarget - crew.length) * bScore.outputEt
+              (bTarget - crew.length) * sizedScore.outputEt
             );
             ops.push(
               ...makeCrewedOp(
@@ -1953,7 +1989,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   spawnNodeId: spawnNode.id,
                   supply: flow("energy", buildFromNode.id, buildEnergyEt),
                   site,
-                  body: covered ? creepBody(alive[0]) : bBody,
+                  body: covered ? creepBody(alive[0]) : sizedBody,
                   count: bTarget,
                   walk,
                   dist: siteDist
@@ -1961,7 +1997,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                 { priority: 220, replaceLead }
               )
             );
-            spawnUsed += bTarget * bScore.consumes.spawnPartsEt;
+            spawnUsed += bTarget * sizedScore.consumes.spawnPartsEt;
             const draw = Math.min(crewEt, buildEnergyEt);
             if (tap) {
               const { priority, replaceLead: lead, heartbeat, inputs, kind } = tap;
@@ -1982,9 +2018,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               )} e/t (${site.why})`
             );
             chains.push(
-              `build: ${bTarget}xB(${bBody.work}W${bBody.carry}C) -> ${site.structureType}@(${site.x},${site.y}) ~${(
-                bTarget * bScore.outputEt
-              ).toFixed(1)} p/t`
+              `build: ${bTarget}xB(${sizedBody.work}W${sizedBody.carry}C) -> ${site.structureType}@(${site.x},${
+                site.y
+              }) ~${(bTarget * sizedScore.outputEt).toFixed(1)} p/t`
             );
           }
         }
@@ -2010,7 +2046,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const rDist = Math.max(1, cheb(worst.pos, spawnNode));
         const rSpawn = scoreSpawn(rBody, rDist);
         const rScore = scoreRepair(rBody, rDist, rSpawn.arrivalTtl ?? 0, residualEnergyEt);
-        if (rScore.ok && rScore.consumes.spawnPartsEt <= maxPhysSpawn()) {
+        const repairSpawnLimit = Math.max(
+          0,
+          maxPhysSpawn() - (upgradePlanned ? 0 : upReserveFor(residualEnergyEt - rScore.outputEt))
+        );
+        if (rScore.ok && rScore.consumes.spawnPartsEt <= repairSpawnLimit) {
           ops.push(
             ...makeCrewedOp(
               "repair",
@@ -2074,8 +2114,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     ctrlNode.bufferedEnergy > 0 && ctrlNode.bufferedEnergy >= burn * horizon;
 
   const planUpgrade = (): void => {
+    upgradePlanned = true;
     if (!uBody || (spawnResidualEt <= 0.5 && directCtrlEt <= 0.5)) return;
-    const physLeft = Math.max(maxPhysSpawn(), spawnCount * SPAWN_RATE * CONTROLLER_SHARE);
+    const upFloor = upReserveFor(spawnResidualEt + directCtrlEt);
+    const physLeft = Math.max(maxPhysSpawn(), upFloor);
     const spareSpawn = rcl === 8 ? physLeft : Math.max(0, spawnCapPartsEt - spawnUsed);
     const maxUpgraders = (spare: number, single: { consumes: { spawnPartsEt: number } }): number =>
       Math.max(1, Math.min(upSpots, Math.floor(Math.max(0, spare) / Math.max(single.consumes.spawnPartsEt, 0.001))));
@@ -2397,6 +2439,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         spawnResidualEt = snapSpawnRes;
         directCtrlEt = snapDirectCtrl;
         expectedCpEt = 0;
+        upgradePlanned = false;
         planBuild(proposed);
         planUpgrade();
       }
