@@ -9,14 +9,28 @@ const OPEN = Array.from({ length: 50 }, (_, y) =>
   Array.from({ length: 50 }, (__, x) => ((x === 0 || x === 49) && (y === 0 || y === 49) ? "#" : ".")).join("")
 );
 
-function setupRemoteWorld(botFile: string, level: number, extCount: number, endTime: number) {
+function setupRemoteWorld(
+  botFile: string,
+  level: number,
+  extCount: number,
+  endTime: number,
+  extEnergy = 50,
+  spawnCount = 1
+) {
   const sim = new FastSim({ botFile, logConsole: false });
+  const spawns = Array.from({ length: spawnCount }, (_, i) => ({
+    type: "spawn",
+    name: `Spawn${i + 1}`,
+    x: 25 + i * 2,
+    y: 25,
+    energy: 300
+  }));
   sim.addRoom(HOME, OPEN, [
     { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
     { type: "source", _id: "home0", x: 35, y: 25 },
-    { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
+    ...spawns,
     { type: "storage", x: 25, y: 23, store: { energy: 50000 } },
-    ...extensions(extCount, { level, energy: 50 })
+    ...extensions(extCount, { level, energy: extEnergy })
   ]);
   sim.addRoom("W0N1", OPEN, [
     { type: "controller", _id: "remCtrl", x: 40, y: 25, owned: false, level: 0, reservation: { user: "bot", endTime } },
@@ -25,54 +39,49 @@ function setupRemoteWorld(botFile: string, level: number, extCount: number, endT
   return sim;
 }
 
-describe("ops res-3c-cushion: 3C3M reserver and cap-skip in FastSim", function () {
+describe("ops res-3c-cushion: RCL8-only 3C3M reserver and cap-skip in FastSim", function () {
   this.timeout(120000);
   const bot = opsBot("ops-res-3c-cushion");
 
-  it("RCL6 (40 ext, budget 2300) spawns a 3C3M reserver", () => {
-    const sim = setupRemoteWorld(bot.file, 6, 40, 100);
+  function spawnReserverAt(level: number, extCount: number, extEnergy: number, spawnCount: number) {
+    const sim = setupRemoteWorld(bot.file, level, extCount, 100, extEnergy, spawnCount);
     let resCreep: any = null;
     assert.isTrue(
       runUntil(sim, 600, () => {
         for (const o of objects(sim)) {
           if (o.type === "spawn") o.store.energy = 300;
-          if (o.type === "extension") o.store.energy = 50;
+          if (o.type === "extension") o.store.energy = extEnergy;
         }
         resCreep = objects(sim).find(
           o => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job === "reserve:ctrl:remCtrl"
         );
         return Boolean(resCreep);
       }),
-      "expected a reserve creep to spawn at RCL6"
+      `expected a reserve creep to spawn at RCL${level}`
     );
     assert.deepEqual(sim.errors, []);
-    const claims = resCreep.body.filter((p: any) => p.type === "claim").length;
-    const moves = resCreep.body.filter((p: any) => p.type === "move").length;
-    assert.equal(claims, 3, `expected 3 CLAIM parts at budget 2300, got ${claims}`);
-    assert.equal(moves, 3, `expected 3 MOVE parts at budget 2300, got ${moves}`);
+    return {
+      claims: resCreep.body.filter((p: any) => p.type === "claim").length,
+      moves: resCreep.body.filter((p: any) => p.type === "move").length
+    };
+  }
+
+  it("RCL6 (40 ext, budget 2300) stays at 2C2M", () => {
+    const { claims, moves } = spawnReserverAt(6, 40, 50, 1);
+    assert.equal(claims, 2, `expected 2 CLAIM parts at budget 2300, got ${claims}`);
+    assert.equal(moves, 2, `expected 2 MOVE parts at budget 2300, got ${moves}`);
   });
 
-  it("RCL5 (30 ext, budget 1800) stays at 2C2M", () => {
-    const sim = setupRemoteWorld(bot.file, 5, 30, 100);
-    let resCreep: any = null;
-    assert.isTrue(
-      runUntil(sim, 600, () => {
-        for (const o of objects(sim)) {
-          if (o.type === "spawn") o.store.energy = 300;
-          if (o.type === "extension") o.store.energy = 50;
-        }
-        resCreep = objects(sim).find(
-          o => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job === "reserve:ctrl:remCtrl"
-        );
-        return Boolean(resCreep);
-      }),
-      "expected a reserve creep to spawn at RCL5"
-    );
-    assert.deepEqual(sim.errors, []);
-    const claims = resCreep.body.filter((p: any) => p.type === "claim").length;
-    const moves = resCreep.body.filter((p: any) => p.type === "move").length;
-    assert.equal(claims, 2, `expected 2 CLAIM parts at budget 1800, got ${claims}`);
-    assert.equal(moves, 2, `expected 2 MOVE parts at budget 1800, got ${moves}`);
+  it("RCL7 (50 ext @ 100, 2 spawns, budget 5600) stays at 2C2M", () => {
+    const { claims, moves } = spawnReserverAt(7, 50, 100, 2);
+    assert.equal(claims, 2, `expected 2 CLAIM parts at budget 5600, got ${claims}`);
+    assert.equal(moves, 2, `expected 2 MOVE parts at budget 5600, got ${moves}`);
+  });
+
+  it("RCL8 (60 ext @ 200, 3 spawns, budget 12900) spawns a 3C3M reserver", () => {
+    const { claims, moves } = spawnReserverAt(8, 60, 200, 3);
+    assert.equal(claims, 3, `expected 3 CLAIM parts at budget 12900, got ${claims}`);
+    assert.equal(moves, 3, `expected 3 MOVE parts at budget 12900, got ${moves}`);
   });
 
   it("skips reserveController intents while own reservation is >= 4996 and holds >= 4995", () => {
