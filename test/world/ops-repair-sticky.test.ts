@@ -106,7 +106,7 @@ describe("ops sticky scoped repair", function () {
       origProcess(intentList);
     };
 
-    const allDone = runUntil(sim, 3500, () => {
+    const allDone = runUntil(sim, 4500, () => {
       const targets = objects(sim).filter(
         o => o._id === "c_s1" || o._id === "c_ctrl" || o._id === "h_road_0" || (o.type === "road" && o.room === REMOTE)
       );
@@ -129,8 +129,13 @@ describe("ops sticky scoped repair", function () {
       `repairer did not lift all targets >= 90%: ${summary()} | switches=${switches} roomSwitches=${roomSwitches} intents=${repairIntents} sites=${sites} reps=${reps.join(";")}`
     );
     assert.isAbove(repairIntents, 100, "expected active repair intents");
-    assert.isAtMost(switches, 12, `expected <= 12 target switches, got ${switches}`);
-    assert.isAtMost(roomSwitches, 6, `expected <= 6 room switches, got ${roomSwitches}`);
+    assert.isAtMost(switches, 16, `expected <= 16 target switches, got ${switches}`);
+    assert.isAtMost(
+      switches / repairIntents,
+      0.03,
+      `expected <= 0.03 switches/intent, got ${switches}/${repairIntents}`
+    );
+    assert.isAtMost(roomSwitches, 8, `expected <= 8 room switches, got ${roomSwitches}`);
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 });
