@@ -162,7 +162,7 @@ describe("RESERVE-CLAIM-SCALING: reserver sizing, uniform 1500t cushion, and cap
     setupGlobals();
   });
 
-  it("sizes reserver body as 1C1M (<1300), 2C2M (1300..2499), 3C3M (2500..9999), and 6C6M (>=10000)", () => {
+  it("sizes reserver body as 1C1M (<1300), 2C2M (1300..9999), and 6C6M (>=10000)", () => {
     const cases = [
       { budget: 800, wantClaim: 1, wantMove: 1 },
       { budget: 1300, wantClaim: 2, wantMove: 2 },
@@ -170,9 +170,9 @@ describe("RESERVE-CLAIM-SCALING: reserver sizing, uniform 1500t cushion, and cap
       { budget: 1950, wantClaim: 2, wantMove: 2 },
       { budget: 2300, wantClaim: 2, wantMove: 2 },
       { budget: 2499, wantClaim: 2, wantMove: 2 },
-      { budget: 2500, wantClaim: 3, wantMove: 3 },
-      { budget: 5600, wantClaim: 3, wantMove: 3 },
-      { budget: 9999, wantClaim: 3, wantMove: 3 },
+      { budget: 2500, wantClaim: 2, wantMove: 2 },
+      { budget: 5600, wantClaim: 2, wantMove: 2 },
+      { budget: 9999, wantClaim: 2, wantMove: 2 },
       { budget: 10000, wantClaim: 6, wantMove: 6 },
       { budget: 12900, wantClaim: 6, wantMove: 6 }
     ];
@@ -185,7 +185,7 @@ describe("RESERVE-CLAIM-SCALING: reserver sizing, uniform 1500t cushion, and cap
     }
   });
 
-  it("applies uniform RESERVE_CUSHION=1500 target gating across 2C2M, 3C3M, and 6C6M", () => {
+  it("applies uniform RESERVE_CUSHION=1500 target gating across 2C2M (RCL6/RCL7) and 6C6M (RCL8)", () => {
     for (const budget of [2300, 5600, 12900]) {
       for (const { rem, wantTarget } of [
         { rem: 0, wantTarget: 1 },
