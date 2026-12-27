@@ -1368,7 +1368,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const mBody: BodyShape | null =
         withLinkMiner ||
         (src.link && budget >= 600) ||
-        (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550)
+        (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
+        (!hasContainer && rcl >= 7 && budget >= 5000)
           ? carryingMinerBody(budget)
           : minerBody(budget);
       if (!mBody) continue;
