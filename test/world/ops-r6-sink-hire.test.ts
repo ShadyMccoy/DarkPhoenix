@@ -185,7 +185,7 @@ describe("ops RCL6 backpressure sink hire and stranded relay drain", function ()
   });
 
   it("3x3v2-rcl6-ss jam window: eliminates stranded relays and prevents 42W upgrader starvation", () => {
-    const snapshot = path.join(__dirname, "../fixtures/3x3v2-rcl6-ss.json");
+    const snapshot = path.join(__dirname, "../fixtures/3x3v2-rcl6-ss-jam-516f6d0.json");
     const sim = FastSim.loadSnapshot(snapshot, { botFile: bot.file, logConsole: false, audit: true });
     const win = 900;
     let strandedTicks = 0;
