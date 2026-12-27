@@ -61,6 +61,18 @@ describe("source keepers in fastSim: the engine's own rules", () => {
     assert.isTrue(runUntil(sim, 3, () => source.energy === 4000));
   });
 
+  it("a keeper mineral has an extractor nobody owns, and it can be dug once every 6 ticks", () => {
+    const dig = `const m = Game.creeps.digger; m.harvest(m.room.find(FIND_MINERALS)[0]);`;
+    const sim = lairRoom(dig, [
+      { type: "mineral", x: 10, y: 40, mineralType: "X", mineralAmount: 1000 },
+      { type: "extractor", x: 10, y: 40 },
+      { type: "creep", name: "digger", x: 11, y: 40, body: [...parts("work", 10), "carry", "move"] }
+    ]);
+    runFor(sim, 60);
+    assert.equal(1000 - findAll(sim, "mineral")[0].mineralAmount, 10 * 10);
+    assert.deepEqual(sim.errors, []);
+  });
+
   it("the lair counts 300 ticks from the first wound, not from the death", () => {
     const sim = lairRoom(fight(3), [
       { type: "creep", name: "fighter", x: 25, y: 32, body: [...parts("move", 25), ...parts("ranged_attack", 15), ...parts("heal", 10)] }

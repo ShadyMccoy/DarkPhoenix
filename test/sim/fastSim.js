@@ -154,6 +154,8 @@ const controllerSafeMode = require("@screeps/engine/src/processor/intents/contro
 const tickHandlers = {
   energy: require("@screeps/engine/src/processor/intents/energy/tick"),
   source: require("@screeps/engine/src/processor/intents/sources/tick"),
+  mineral: require("@screeps/engine/src/processor/intents/minerals/tick"),
+  extractor: require("@screeps/engine/src/processor/intents/extractors/tick"),
   creep: require("@screeps/engine/src/processor/intents/creeps/tick"),
   spawn: require("@screeps/engine/src/processor/intents/spawns/tick"),
   extension: require("@screeps/engine/src/processor/intents/extensions/tick"),
@@ -232,6 +234,10 @@ function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
         ticksToRegeneration: C.ENERGY_REGEN_TIME,
         invaderHarvested: 0
       };
+    case "mineral": {
+      const density = spec.density || C.DENSITY_HIGH;
+      return { ...base, mineralAmount: C.MINERAL_DENSITY[density], ...spec, density };
+    }
     case "spawn":
       return {
         ...base,

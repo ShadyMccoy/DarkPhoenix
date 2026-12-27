@@ -9,6 +9,7 @@ import { readFileSync } from "fs";
 import * as path from "path";
 import { BORDERED_TERRAIN, SimObject, extensions, objects } from "./opsWorld";
 const { FastSim } = require("./fastSim");
+const { lair, keeperSource } = require("./keeperGym");
 const C = require("@screeps/common/lib/constants");
 
 const KEEPER = "3";
@@ -21,16 +22,6 @@ const FRONTIER_SPAWN = { x: 13, y: 34 };
 
 export const keepers = (sim: any, room?: string): SimObject[] =>
   objects(sim).filter(o => o.type === "creep" && o.user === KEEPER && (!room || o.room === room));
-
-/** A lair due on the first tick, so that the world opens with its keeper out. */
-const lair = (x: number, y: number): object => ({ type: "keeperLair", x, y, nextSpawnTime: 1 });
-const keeperSource = (x: number, y: number): object => ({
-  type: "source",
-  x,
-  y,
-  energy: C.SOURCE_ENERGY_KEEPER_CAPACITY,
-  energyCapacity: C.SOURCE_ENERGY_KEEPER_CAPACITY
-});
 
 export const LAIR_ROOM = "W5N5";
 export const LAIR_SOURCE = { x: 25, y: 25 };
