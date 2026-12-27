@@ -933,8 +933,6 @@ export function scoreRoadHaul(
   };
 }
 
-const linkHoldState = new Map<string, { e: number; since: number; seen: number }>();
-
 export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep, tripTicks = 0): Report<"energy"> {
   const c0 = nowCpu();
   let output = 0;
@@ -1197,26 +1195,6 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
   if (depositLink) {
     if (toNode.kind === "controller" && near(creep, depositLink) && linkExpectingShot(depositLink)) {
       return done();
-    }
-    // Match linkCanFire's 400e batch threshold: hold silently instead of dribbling
-    // small transfers every tick or dumping onto a rotting controller pile.
-    // Flush if the link is not being drained for 5 ticks (e.g. no upgrader parked yet)
-    // so haulers never deadlock while source piles build up.
-    const minFree = toNode.kind === "controller" ? Math.min(carried, 400) : 1;
-    if (toNode.kind === "controller" && near(creep, depositLink) && linkFree < minFree && ttl > 5) {
-      const linkEnergy = depositLink.store[RESOURCE_ENERGY];
-      const prev = linkHoldState.get(creep.name);
-      if (!prev || Game.time - prev.seen > 1 || linkEnergy < prev.e) {
-        linkHoldState.set(creep.name, { e: linkEnergy, since: Game.time, seen: Game.time });
-        return done();
-      }
-      prev.seen = Game.time;
-      if (Game.time - prev.since < 5) {
-        return done();
-      }
-      linkHoldState.delete(creep.name);
-    } else {
-      linkHoldState.delete(creep.name);
     }
     output = moveOrTransfer(creep, depositLink, carried, roadMoveOpts(creep, 8), "check");
     if (output > 0 && carried - output === 0 && !lastTrip) moveToReturn();
