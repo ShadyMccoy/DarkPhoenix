@@ -28,7 +28,8 @@ export function scoreUpgrade(body: BodyShape, supplyDist: number, arrivalTtl: nu
   const cost = body.work * 100 + body.carry * 50 + body.move * 50;
   const bodyEnergyEt = cost / arrivalTtl;
   const spawnPartsEt = parts / arrivalTtl;
-  const cpuPerTick = INTENT_CPU + 0.05;
+  const withdrawEvery = Math.max(1, Math.floor(cap / (body.work * UPGRADE_POWER)));
+  const cpuPerTick = INTENT_CPU + INTENT_CPU / withdrawEvery;
   return {
     ok: cpEt > bodyEnergyEt,
     outputEt: cpEt,
@@ -58,8 +59,8 @@ export function planUpgraders(
       if (!body || body.work !== work) break;
       const each = scoreUpgrade(body, supplyDist, arrivalTtl, flowEt / count);
       if (!each.ok) continue;
-      const steady = fullBody && count === 1 && supplyDist <= 0;
-      const cpEt = steady ? Math.min(each.cpEt * (CREEP_LIFE / arrivalTtl), flowEt) : each.cpEt;
+      const steady = fullBody && supplyDist <= 0 && (count === 1 || budget >= 5000);
+      const cpEt = steady ? Math.min(body.work * UPGRADE_POWER, flowEt / count) : each.cpEt;
       const net = count * (cpEt - (each.consumes.energyEt - each.cpEt) - cpuPrice * each.consumes.cpuPerTick);
       if (net > bestNet + 1e-9) {
         best = { count, body, each };
