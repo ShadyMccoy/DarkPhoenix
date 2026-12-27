@@ -41,10 +41,10 @@ let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
 let stuck = new Map<string, { x: number; y: number; ticks: number }>();
-const STUCK_TICKS = 10;
+const STUCK_TICKS = 2;
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
-const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:");
+const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:") || jobOf(c).startsWith("mineMineral:");
 const anchored = (c: Creep): boolean =>
   !c.my || (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
 const heavyWorker = (c: Creep): boolean => c.getActiveBodyparts(WORK) > c.getActiveBodyparts(MOVE);

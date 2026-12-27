@@ -46,6 +46,7 @@ export interface WorldNode {
   edges: Record<string, NodeEdge>;
   /** Real energy buffered on or right beside this node (piles + containers + storage). */
   bufferedEnergy: number;
+  bufferedMineral?: number;
   /** True when the room containing this node is visible in Game.rooms this tick. */
   live?: boolean;
   /** For source nodes: ID of the controller node governing this source's regen cap. */
@@ -56,6 +57,9 @@ export interface WorldNode {
   owned?: boolean;
   /** For controller nodes: Game.time when our reservation expires (undefined if none). */
   reservedUntil?: number;
+  mineralType?: MineralConstant;
+  mineralAmount?: number;
+  mineralStock?: number;
 
   // --- Live handles attached once per tick by nodes.ts ---
   // Ops receive these directly from their nodes instead of fishing Game.*.
@@ -72,6 +76,7 @@ export interface WorldNode {
   refills?: Refill[];
   /** Ground energy piles at/near this node. */
   piles?: Resource<RESOURCE_ENERGY>[];
+  mineralPiles?: Resource[];
   /** Containers/storage at/near this node. */
   stores?: (StructureContainer | StructureStorage)[];
   /** Standing link structure attached to this node (if built). */
@@ -142,7 +147,7 @@ export interface NodeGraph {
   sourceNodes: WorldNode[];
   /** Free-standing relay links (not attached to spawn, controller, or a source). */
   relayNodes: WorldNode[];
-  /** The home mineral, once an extractor stands on it. */
+  /** The home mineral, with its extractor once one stands. */
   mineralNode: WorldNode | null;
   terminalNode: WorldNode | null;
   /** Three or more labs and a terminal that one tender can serve. */

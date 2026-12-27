@@ -125,16 +125,25 @@ function resourceCredit(stockStart = {}, stockEnd = {}) {
   return total;
 }
 
-/** Net energy-equivalent throughput per tick after pricing deterministic intentCpu and non-energy goods. */
-function netValuePerTick({ cpSust = 0, mineralCreditPerTick = 0, intentCpuPerTick = 0, cpuPrice = DEFAULT_CPU_PRICE }) {
-  return cpSust + mineralCreditPerTick - cpuPrice * intentCpuPerTick;
+/** Net energy-equivalent throughput per tick after crediting construction and pricing intentCpu and non-energy goods. */
+function netValuePerTick({
+  cpSust = 0,
+  builtPerTick = 0,
+  mineralCreditPerTick = 0,
+  intentCpuPerTick = 0,
+  cpuPrice = DEFAULT_CPU_PRICE
+}) {
+  return cpSust + builtPerTick + mineralCreditPerTick - cpuPrice * intentCpuPerTick;
 }
 
 /** Evaluate netValuePerTick across a grid of CPU shadow prices (zero extra sim cost). */
-function cpuSensitivity({ cpSust = 0, mineralCreditPerTick = 0, intentCpuPerTick = 0 }, prices = CPU_PRICE_GRID) {
+function cpuSensitivity(
+  { cpSust = 0, builtPerTick = 0, mineralCreditPerTick = 0, intentCpuPerTick = 0 },
+  prices = CPU_PRICE_GRID
+) {
   const out = {};
   for (const p of prices) {
-    out[p] = Number(netValuePerTick({ cpSust, mineralCreditPerTick, intentCpuPerTick, cpuPrice: p }).toFixed(2));
+    out[p] = Number(netValuePerTick({ cpSust, builtPerTick, mineralCreditPerTick, intentCpuPerTick, cpuPrice: p }).toFixed(2));
   }
   return out;
 }
@@ -247,8 +256,8 @@ function colonyWeightedGcl({ gclDelta = 0, rclCpDelta = 0, rcl8CpWeight = DEFAUL
 }
 
 /** Total CPU-net colony GCL value over a window or full run. */
-function colonyNetGcl({ gclDelta = 0, mineralCredit = 0, intentCpu = 0, cpuPrice = DEFAULT_CPU_PRICE }) {
-  return gclDelta + mineralCredit - cpuPrice * intentCpu;
+function colonyNetGcl({ gclDelta = 0, built = 0, mineralCredit = 0, intentCpu = 0, cpuPrice = DEFAULT_CPU_PRICE }) {
+  return gclDelta + built + mineralCredit - cpuPrice * intentCpu;
 }
 
 /** Total CPU-net weighted colony score (valuing < RCL 8 CP at 1.0 and RCL 8 CP at `rcl8CpWeight`). */
@@ -256,20 +265,24 @@ function colonyNetWeightedGcl({
   gclDelta = 0,
   rclCpDelta = 0,
   rcl8CpWeight = DEFAULT_RCL8_CP_WEIGHT,
+  built = 0,
   mineralCredit = 0,
   intentCpu = 0,
   cpuPrice = DEFAULT_CPU_PRICE
 }) {
-  return colonyWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight }) + mineralCredit - cpuPrice * intentCpu;
+  return colonyWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight }) + built + mineralCredit - cpuPrice * intentCpu;
 }
 
 /** Evaluate colonyNetGcl (total and per-tick) across the standard CPU shadow price grid. */
-function colonyGclSensitivity({ gclDelta = 0, mineralCredit = 0, intentCpu = 0, ticks = 1 }, prices = CPU_PRICE_GRID) {
+function colonyGclSensitivity(
+  { gclDelta = 0, built = 0, mineralCredit = 0, intentCpu = 0, ticks = 1 },
+  prices = CPU_PRICE_GRID
+) {
   const denom = Math.max(1, ticks);
   const total = {};
   const perTick = {};
   for (const p of prices) {
-    const net = colonyNetGcl({ gclDelta, mineralCredit, intentCpu, cpuPrice: p });
+    const net = colonyNetGcl({ gclDelta, built, mineralCredit, intentCpu, cpuPrice: p });
     total[p] = Math.round(net);
     perTick[p] = Number((net / denom).toFixed(2));
   }
@@ -278,14 +291,14 @@ function colonyGclSensitivity({ gclDelta = 0, mineralCredit = 0, intentCpu = 0, 
 
 /** Evaluate colonyNetWeightedGcl (total and per-tick) across the standard CPU shadow price grid. */
 function colonyWeightedSensitivity(
-  { gclDelta = 0, rclCpDelta = 0, rcl8CpWeight = DEFAULT_RCL8_CP_WEIGHT, mineralCredit = 0, intentCpu = 0, ticks = 1 },
+  { gclDelta = 0, rclCpDelta = 0, rcl8CpWeight = DEFAULT_RCL8_CP_WEIGHT, built = 0, mineralCredit = 0, intentCpu = 0, ticks = 1 },
   prices = CPU_PRICE_GRID
 ) {
   const denom = Math.max(1, ticks);
   const total = {};
   const perTick = {};
   for (const p of prices) {
-    const net = colonyNetWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight, mineralCredit, intentCpu, cpuPrice: p });
+    const net = colonyNetWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight, built, mineralCredit, intentCpu, cpuPrice: p });
     total[p] = Math.round(net);
     perTick[p] = Number((net / denom).toFixed(2));
   }

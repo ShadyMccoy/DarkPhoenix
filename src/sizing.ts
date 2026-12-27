@@ -246,6 +246,13 @@ export function hubServiceBody(): BodyShape {
   return { work: 0, carry: CORE_SERVICE_CARRY_PER_SENDER, move: 1 };
 }
 
+export function tellerBody(flowEt: number, budget: number): BodyShape | null {
+  const cap = Math.floor(budget / PART_COST.carry);
+  if (cap <= 0) return null;
+  const want = flowEt > 20 ? LINK_PAYLOAD_CARRY : Math.max(6, Math.ceil((2 * Math.max(flowEt, 0)) / CARRY_CAP));
+  return { work: 0, carry: Math.min(want, LINK_PAYLOAD_CARRY, cap), move: 0 };
+}
+
 /**
  * Extension filler: paired C+M so it crosses the core at full speed, CARRY
  * enough that two trips refill the whole spawn estate. Floor [1C,1M] at 100;
@@ -265,8 +272,8 @@ export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap 
   if (spawns <= 1 && extEstate <= 2 * tripEnergy) return 1;
   const transfers = Math.max(1, Math.ceil(tripEnergy / Math.max(1, extCap)));
   const perFillerEt = tripEnergy / (2 * dist + 1 + transfers);
-  const demandEt = spawnCount * (PART_COST.work / SPAWN_TICKS_PER_PART);
-  return Math.max(1, Math.min(4, Math.ceil(demandEt / perFillerEt)));
+  const demandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
+  return Math.max(1, Math.min(2, Math.ceil(demandEt / perFillerEt)));
 }
 
 /**
@@ -280,7 +287,8 @@ export function upgraderBody(budget: number, maxWork = 15): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
   if (budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
-  return { work, carry: 1, move: 1 };
+  const carry = work === 15 && budget >= 5000 ? 2 : 1;
+  return { work, carry, move: 1 };
 }
 
 /**
@@ -366,4 +374,26 @@ export function haulFleetBillEt(flow: number, dist: number, roaded: boolean, com
  */
 export function carryPartsFor(flow: number, dist: number): number {
   return Math.ceil((flow * 2 * dist) / CARRY_CAP);
+}
+
+export function mineralMinerBody(budget: number): BodyShape | null {
+  if (budget < PART_COST.work + PART_COST.move) return null;
+  let best: BodyShape | null = null;
+  for (let move = 1; move <= 10; move++) {
+    const work = Math.min(
+      4 * move,
+      BODY_PART_LIMIT - move,
+      Math.floor((budget - move * PART_COST.move) / PART_COST.work)
+    );
+    if (work > 0 && (!best || work > best.work || (work === best.work && move < best.move))) {
+      best = { work, carry: 0, move };
+    }
+  }
+  return best;
+}
+
+export function mineralHaulerBody(flow: number, dist: number, budget: number, roaded = false): BodyShape | null {
+  if (flow <= 0) return null;
+  const minFlow = (6 * CARRY_CAP) / (2 * Math.max(dist, 1));
+  return haulerBodyFor(Math.max(flow, minFlow), dist, budget, roaded, false);
 }

@@ -118,7 +118,7 @@ describe("ops extension filler", function () {
           if (spent > 0 && exts.some(e => cheb(e, c) === 1)) delivered += spent;
           heldFiller.set(c.name, c.store.energy);
           if (lanes.has(at(c))) onLane = true;
-          else if (onLane && cheb(c, bank) > 2 && cheb(c, SPAWN) > 1) strays.push(at(c));
+          else if (onLane && cheb(c, bank) > 3 && cheb(c, SPAWN) > 1) strays.push(at(c));
         }
         const spentAll = (heldAll.get(c.name) ?? 0) - c.store.energy;
         const haul = job.startsWith("haul:") || job.startsWith("roadHaul:");

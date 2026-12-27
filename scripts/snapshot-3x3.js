@@ -11,6 +11,7 @@ const { add3x3 } = require("../test/sim/world3x3");
 
 const tick = Number(process.argv[2]);
 const sim = new FastSim({ botFile: path.resolve(__dirname, "../dist/ops-main.js"), logConsole: false });
+sim.memoryData.claimRooms = false;
 add3x3(sim);
 sim.run(tick);
 const file = sim.saveSnapshot(path.resolve(__dirname, `../test/fixtures/3x3-t${tick}.json`));

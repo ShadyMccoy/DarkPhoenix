@@ -27,12 +27,17 @@ interface RoomScan {
   allStructures: Structure[];
   myStructures: AnyOwnedStructure[];
   dropped: Resource<RESOURCE_ENERGY>[];
+  droppedMinerals: Resource[];
   containers: StructureContainer[];
   storages: StructureStorage[];
   stores: (StructureContainer | StructureStorage)[];
   links: StructureLink[];
+  extractors: StructureExtractor[];
+  terminal: StructureTerminal | undefined;
+  labs: StructureLab[];
   sources: Source[];
   sourcesById: Record<string, Source>;
+  minerals: Mineral[];
   controller: StructureController | null;
   hostiles: Creep[];
   activeSpawns?: StructureSpawn[];
@@ -170,6 +175,7 @@ interface SameRoadGeom {
   roadSig: string;
   tiles: number[];
   swamps: number;
+  pavedSwamps: number;
   edgeSteps: number;
   roaded: boolean;
   roadCoverage: number;
@@ -179,11 +185,13 @@ interface SameRoadGeom {
 interface RoomRoadTiles {
   room: string;
   tiles: number[];
+  swamps: number[];
 }
 
 interface CrossRoadGeom {
   rooms: RoomRoadTiles[];
   swamps: number;
+  pavedSwamps: number;
   total: number;
   roadSigs: string[];
   edgeSteps: number;
@@ -302,12 +310,17 @@ const myName = (): string | undefined => Object.values(Game.spawns)[0]?.owner.us
 function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   const allStructures = r.find(FIND_STRUCTURES);
   const myStructures = r.find(FIND_MY_STRUCTURES);
-  const dropped = r.find(FIND_DROPPED_RESOURCES, {
-    filter: d => d.resourceType === RESOURCE_ENERGY && d.amount > 0
-  }) as Resource<RESOURCE_ENERGY>[];
+  const allDropped = r.find(FIND_DROPPED_RESOURCES, { filter: d => d.amount > 0 });
+  const dropped: Resource<RESOURCE_ENERGY>[] = [];
+  const droppedMinerals: Resource[] = [];
+  for (const d of allDropped) {
+    if (d.resourceType === RESOURCE_ENERGY) dropped.push(d as Resource<RESOURCE_ENERGY>);
+    else droppedMinerals.push(d);
+  }
   const sources = r.find(FIND_SOURCES);
   const sourcesById: Record<string, Source> = {};
   for (const s of sources) sourcesById[`src:${s.id}`] = s;
+  const minerals = typeof FIND_MINERALS !== "undefined" ? r.find(FIND_MINERALS) : [];
   const containers: StructureContainer[] = [];
   const roadPositions = new Set<number>();
   let roadSum = 0;
@@ -326,9 +339,15 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   }
   const storages: StructureStorage[] = [];
   const links: StructureLink[] = [];
+  const extractors: StructureExtractor[] = [];
+  const labs: StructureLab[] = [];
+  let terminal: StructureTerminal | undefined;
   for (const s of myStructures) {
     if (s.structureType === STRUCTURE_STORAGE) storages.push(s as StructureStorage);
     else if (s.structureType === STRUCTURE_LINK && isActive(s)) links.push(s as StructureLink);
+    else if (s.structureType === "extractor" && isActive(s)) extractors.push(s as StructureExtractor);
+    else if (s.structureType === "terminal" && isActive(s)) terminal = s as StructureTerminal;
+    else if (s.structureType === "lab") labs.push(s as StructureLab);
   }
   return {
     room: r,
@@ -336,12 +355,17 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
     allStructures,
     myStructures,
     dropped,
+    droppedMinerals,
     containers,
     storages,
     stores: [...containers, ...storages],
     links,
+    extractors,
+    terminal,
+    labs,
     sources,
     sourcesById,
+    minerals,
     controller: r.controller ?? null,
     hostiles: hostilesIn(r),
     roadPositions,
@@ -755,6 +779,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const primarySpawn = spawns[0] ?? null;
   const spawnNodeId = primarySpawn ? `spawn:${room.name}` : null;
   const ctrlNodeId = controller ? `ctrl:${controller.id}` : null;
+  const homeMineral = homeScan.minerals[0] ?? null;
+  const mineralNodeId = homeMineral ? `min:${homeMineral.id}` : null;
 
   const anchors: { id: string; x: number; y: number; range: number }[] = [];
   if (primarySpawn && spawnNodeId) {
@@ -765,6 +791,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
   for (const s of sources) {
     anchors.push({ id: `src:${s.id}`, x: s.pos.x, y: s.pos.y, range: 1 });
+  }
+  if (homeMineral && mineralNodeId) {
+    anchors.push({ id: mineralNodeId, x: homeMineral.pos.x, y: homeMineral.pos.y, range: 1 });
   }
   for (const s of spawns.slice(1)) {
     anchors.push({ id: `spawnat:${s.name}`, x: s.pos.x, y: s.pos.y, range: 1 });
@@ -792,6 +821,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       bufferedEnergy: buffered,
       live: true,
       spawns,
+      terminal: homeScan.terminal,
       refills,
       piles: pilesHere,
       stores: storesHere,
@@ -872,6 +902,42 @@ export function buildNodeGraph(room: Room): NodeGraph {
     sourceNodes.push(node);
   }
 
+  let mineralNode: WorldNode | null = null;
+  if (homeMineral && mineralNodeId) {
+    const mt = homeMineral.mineralType;
+    const minPiles = near(homeScan.droppedMinerals, homeMineral.pos.x, homeMineral.pos.y, 1).filter(
+      p => p.resourceType === mt
+    );
+    const minStores = near(containers, homeMineral.pos.x, homeMineral.pos.y, 1);
+    const bufferedMineral =
+      minPiles.reduce((s, p) => s + p.amount, 0) + minStores.reduce((s, st) => s + (st.store[mt] ?? 0), 0);
+    let mineralStock = 0;
+    for (const st of homeScan.storages) mineralStock += st.store[mt] ?? 0;
+    if (homeScan.terminal) mineralStock += homeScan.terminal.store[mt] ?? 0;
+    for (const lab of homeScan.labs) mineralStock += lab.store[mt] ?? 0;
+    const extractor = homeScan.extractors.find(e => e.pos.x === homeMineral.pos.x && e.pos.y === homeMineral.pos.y);
+    mineralNode = {
+      id: mineralNodeId,
+      kind: "mineral",
+      room: room.name,
+      x: homeMineral.pos.x,
+      y: homeMineral.pos.y,
+      spots: topo.spots[mineralNodeId] ?? 0,
+      edges: {},
+      bufferedEnergy: 0,
+      bufferedMineral,
+      live: true,
+      mineralType: mt,
+      mineralAmount: homeMineral.mineralAmount,
+      mineralStock,
+      mineral: homeMineral,
+      extractor,
+      mineralPiles: minPiles,
+      stores: minStores
+    };
+    nodes[mineralNodeId] = mineralNode;
+  }
+
   // 5b. Instantiate any free-standing home-room link as a mid-path relay node
   //     (haulers from converging remote corridors drop straight in!).
   const attachedLinkIds = new Set<string>();
@@ -895,28 +961,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
     };
     nodes[rn.id] = rn;
     relayNodes.push(rn);
-  }
-
-  let mineralNode: WorldNode | null = null;
-  const extractor = myStructures.find(
-    (s): s is StructureExtractor => s.structureType === STRUCTURE_EXTRACTOR && isActive(s)
-  );
-  const mineral = extractor?.pos.lookFor(LOOK_MINERALS)[0];
-  if (extractor && mineral && homeScan.terrain) {
-    mineralNode = {
-      id: `mineral:${mineral.id}`,
-      kind: "mineral",
-      room: room.name,
-      x: mineral.pos.x,
-      y: mineral.pos.y,
-      spots: countSpots(homeScan.terrain, mineral.pos.x, mineral.pos.y),
-      edges: {},
-      bufferedEnergy: 0,
-      live: true,
-      mineral,
-      extractor
-    };
-    nodes[mineralNode.id] = mineralNode;
   }
 
   let terminalNode: WorldNode | null = null;
@@ -969,15 +1013,21 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const roadPositions = homeScan.roadPositions;
   const roadSig = homeScan.roadSig;
   const { obstaclePositions, obsSig } = getRoomObstacles(homeScan);
+  const haulDist = (e: NodeEdge, pavedSwamps = 0): number =>
+    e.dist <= e.steps ? e.dist : Math.ceil((Math.max(e.steps, e.dist - 4 * pavedSwamps) + e.steps) / 2);
+  const unpavedEdge = (e: NodeEdge): NodeEdge => {
+    const dist = haulDist(e);
+    return dist === e.dist ? e : { ...e, dist };
+  };
   const measureRoad = (a: WorldNode, b: WorldNode, edge: NodeEdge): NodeEdge => {
     if (a.id === b.id) return edge;
     if (a.room !== room.name || b.room !== room.name) {
-      if (a.room === b.room) return edge;
+      if (a.room === b.room) return unpavedEdge(edge);
       // Cross-room road check for visible adjacent rooms (enables remote roadHaul 2C:1M!).
       const fromScan = cache.rooms.get(a.room);
       const toScan = cache.rooms.get(b.room);
-      if (!fromScan || !toScan) return edge;
-      if (fromScan.roadPositions.size === 0 && toScan.roadPositions.size === 0) return edge;
+      if (!fromScan || !toScan) return unpavedEdge(edge);
+      if (fromScan.roadPositions.size === 0 && toScan.roadPositions.size === 0) return unpavedEdge(edge);
       const fromGoal = roadGoal(a);
       const toGoal = roadGoal(b);
       const crossKey = `${a.room}:${fromGoal.x},${fromGoal.y}>${b.room}:${toGoal.x},${toGoal.y}`;
@@ -987,28 +1037,41 @@ export function buildNodeGraph(room: Room): NodeGraph {
         const walked = floodFrom({ room: a.room, x: fromGoal.x, y: fromGoal.y }, end)?.tiles(end, 1);
         if (!walked) {
           crossRoadGeomCache.set(crossKey, null);
-          return edge;
+          return unpavedEdge(edge);
         }
         const byRoom = new Map<string, number[]>();
+        const swampsByRoom = new Map<string, number[]>();
         let swamps = 0;
         let total = 0;
         for (const t of walked) {
           if (t.room === b.room && Math.max(Math.abs(t.x - toGoal.x), Math.abs(t.y - toGoal.y)) <= 1) continue;
+          const key = t.x * 50 + t.y;
           let list = byRoom.get(t.room);
           if (!list) {
             list = [];
             byRoom.set(t.room, list);
           }
-          list.push(t.x * 50 + t.y);
+          list.push(key);
           total++;
           const terrain = terrainOf(t.room);
-          if (terrain && terrain(t.x, t.y) === TERRAIN_MASK_SWAMP) swamps++;
+          if (terrain && terrain(t.x, t.y) === TERRAIN_MASK_SWAMP) {
+            swamps++;
+            let sList = swampsByRoom.get(t.room);
+            if (!sList) {
+              sList = [];
+              swampsByRoom.set(t.room, sList);
+            }
+            sList.push(key);
+          }
         }
         const rooms: RoomRoadTiles[] = [];
-        for (const [rn, tiles] of byRoom) rooms.push({ room: rn, tiles });
+        for (const [rn, tiles] of byRoom) {
+          rooms.push({ room: rn, tiles, swamps: swampsByRoom.get(rn) ?? EMPTY_ITEMS });
+        }
         geom = {
           rooms,
           swamps,
+          pavedSwamps: 0,
           total,
           roadSigs: rooms.map(() => ""),
           edgeSteps: -1,
@@ -1018,28 +1081,31 @@ export function buildNodeGraph(room: Room): NodeGraph {
         };
         crossRoadGeomCache.set(crossKey, geom);
       }
-      if (geom === null) return edge;
-      if (geom.total === 0) return { ...edge, roaded: false, roadCoverage: 0, swampTiles: 0 };
+      if (geom === null) return unpavedEdge(edge);
+      if (geom.total === 0) return { ...edge, dist: haulDist(edge), roaded: false, roadCoverage: 0, swampTiles: 0 };
       let sigChanged = false;
       let paved = 0;
       for (let i = 0; i < geom.rooms.length; i++) {
         const scan = cache.rooms.get(geom.rooms[i].room);
-        if (!scan) return edge;
+        if (!scan) return unpavedEdge(edge);
         paved += scan.roadPositions.size;
         if (geom.roadSigs[i] !== scan.roadSig) sigChanged = true;
       }
-      if (paved === 0) return edge;
+      if (paved === 0) return unpavedEdge(edge);
       if (sigChanged) {
         let hits = 0;
+        let pavedSwamps = 0;
         for (let i = 0; i < geom.rooms.length; i++) {
           const g = geom.rooms[i];
           const scan = cache.rooms.get(g.room)!;
           const roads = scan.roadPositions;
           for (const t of g.tiles) if (roads.has(t)) hits++;
+          for (const t of g.swamps) if (roads.has(t)) pavedSwamps++;
           geom.roadSigs[i] = scan.roadSig;
         }
         const coverage = hits / geom.total;
         geom.edgeSteps = edge.steps;
+        geom.pavedSwamps = pavedSwamps;
         geom.roaded = coverage >= 0.8;
         geom.roadCoverage = coverage;
         geom.swampTiles = Math.round((geom.swamps / geom.total) * edge.steps);
@@ -1049,12 +1115,13 @@ export function buildNodeGraph(room: Room): NodeGraph {
       }
       return {
         ...edge,
+        dist: haulDist(edge, geom.pavedSwamps),
         roaded: geom.roaded,
         roadCoverage: geom.roadCoverage,
         swampTiles: geom.swampTiles
       };
     }
-    if (roadPositions.size === 0) return edge;
+    if (roadPositions.size === 0) return unpavedEdge(edge);
     const start = roadGoal(a);
     const goal = roadGoal(b);
     const pairKey = `${room.name}:${start.x},${start.y}->${goal.x},${goal.y}`;
@@ -1066,9 +1133,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
       const terrain = terrainOf(room.name);
       let hits = 0;
       let swamps = 0;
+      let pavedSwamps = 0;
       for (const t of tiles) {
-        if (roadPositions.has(t)) hits++;
-        if (terrain && terrain(Math.floor(t / 50), t % 50) === TERRAIN_MASK_SWAMP) swamps++;
+        const hasRoad = roadPositions.has(t);
+        if (hasRoad) hits++;
+        if (terrain && terrain(Math.floor(t / 50), t % 50) === TERRAIN_MASK_SWAMP) {
+          swamps++;
+          if (hasRoad) pavedSwamps++;
+        }
       }
       const coverage = tiles.length === 0 ? 0 : hits / tiles.length;
       entry = {
@@ -1076,6 +1148,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
         roadSig,
         tiles,
         swamps,
+        pavedSwamps,
         edgeSteps: edge.steps,
         roaded: tiles.length > 0 && coverage >= 0.8,
         roadCoverage: coverage,
@@ -1088,6 +1161,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
     return {
       ...edge,
+      dist: haulDist(edge, entry.pavedSwamps),
       roaded: entry.roaded,
       roadCoverage: entry.roadCoverage,
       swampTiles: entry.swampTiles
@@ -1122,12 +1196,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
         delete spawnNode.edges[n.id];
       }
     }
-  }
-
-  if (mineralNode && spawnNode && !mineralNode.edges[spawnNode.id]) {
-    delete nodes[mineralNode.id];
-    delete spawnNode.edges[mineralNode.id];
-    mineralNode = null;
+    if (mineralNode && cutOff(mineralNode)) {
+      delete nodes[mineralNode.id];
+      delete spawnNode.edges[mineralNode.id];
+      mineralNode = null;
+    }
   }
 
   if (labNode && !(spawnNode && labNode.edges[spawnNode.id])) {
@@ -1189,10 +1262,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   const built: Partial<Record<StructureConstant, number>> = {};
   for (const s of allStructures) built[s.structureType] = (built[s.structureType] ?? 0) + 1;
-  const labPositions = myStructures
-    .filter(s => s.structureType === STRUCTURE_LAB)
-    .map(s => ({ x: s.pos.x, y: s.pos.y }));
-  const terminal = myStructures.find(s => s.structureType === STRUCTURE_TERMINAL);
+  const labPositions = myStructures.filter(s => s.structureType === "lab").map(s => ({ x: s.pos.x, y: s.pos.y }));
+  const terminal = myStructures.find(s => s.structureType === "terminal");
   const terminalPosition = terminal && { x: terminal.pos.x, y: terminal.pos.y };
   const hasStorage = myStructures.some(s => s.structureType === STRUCTURE_STORAGE);
   const containerPositions = new Set<number>();
@@ -1203,6 +1274,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   for (const s of sourceNodes) {
     if (s.room === room.name) occupiedPositions.add(s.x * 50 + s.y);
   }
+  if (mineralNode) occupiedPositions.add(mineralNode.x * 50 + mineralNode.y);
 
   const repairCeiling = creeps.some(c => c.memory.job === `repair:${room.name}`) ? 0.95 : 0.5;
   const damagedRoads: (StructureRoad | StructureContainer)[] = [];

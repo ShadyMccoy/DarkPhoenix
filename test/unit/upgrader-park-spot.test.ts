@@ -199,7 +199,7 @@ describe("runUpgrading range-3 controller supply parking", () => {
 
   it("stays parked on (7,19) withdrawing and upgrading on the same tick without moving", () => {
     const { room, roomName, ctrlNode } = setupW8S26(1500);
-    const parked = makeCreep(room, roomName, { x: 7, y: 19, energy: 20 });
+    const parked = makeCreep(room, roomName, { x: 7, y: 19, energy: 11 });
     const rep = runUpgrading(ctrlNode, ctrlNode, parked.creep);
 
     assert.isUndefined(parked.calls.moveTo);

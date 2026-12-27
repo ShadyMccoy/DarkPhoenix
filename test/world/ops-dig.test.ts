@@ -126,11 +126,11 @@ describe("gym 1: digging minerals", function () {
   });
 
   it("a mineral that runs dry is delivered to the last unit, and its digger is not replaced", () => {
-    const sim = world(bot.file, NEAR, 600);
+    const sim = world(bot.file, NEAR, 500);
     const seen = new Set<string>();
     runFor(sim, 4000, () => diggers(sim).forEach(d => seen.add(d.name)));
     assert.equal(left(sim), 0);
-    assert.equal(stored(sim), 600);
+    assert.equal(stored(sim), 500);
     assert.equal(seen.size, 1);
     assert.equal(diggers(sim).length, 0, "the digger was never let go");
   });

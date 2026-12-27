@@ -30,6 +30,10 @@ const op = (id: string, priority: number, inputs: any = {}): any => ({
 function room(creeps: any[], nearPile = 0): any {
   return {
     roomName: "W0N0",
+    raids: {},
+    hostiles: {},
+    towers: [],
+    unseen: [],
     tick: 1,
     rooms: { W0N0: { creeps, energyAvailable: 300, energyCapacityAvailable: 1300, rcl: 4 } },
     relayNodes: [],

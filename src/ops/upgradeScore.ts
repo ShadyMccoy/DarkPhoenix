@@ -3,6 +3,7 @@ import { BodyShape, upgraderBody } from "../sizing";
 import type { OpScore } from "./types";
 
 const INTENT_CPU = 0.2;
+const CPU_PRICE = 3;
 
 export function scoreUpgrade(body: BodyShape, supplyDist: number, arrivalTtl: number, maxEnergyEt: number): OpScore {
   if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) {
@@ -27,7 +28,8 @@ export function scoreUpgrade(body: BodyShape, supplyDist: number, arrivalTtl: nu
   const cost = body.work * 100 + body.carry * 50 + body.move * 50;
   const bodyEnergyEt = cost / arrivalTtl;
   const spawnPartsEt = parts / arrivalTtl;
-  const cpuPerTick = INTENT_CPU + 0.05;
+  const withdrawEvery = Math.max(1, Math.floor(cap / (body.work * UPGRADE_POWER)));
+  const cpuPerTick = INTENT_CPU + INTENT_CPU / withdrawEvery;
   return {
     ok: cpEt > bodyEnergyEt,
     outputEt: cpEt,
@@ -48,6 +50,8 @@ export function planUpgraders(
 ): { count: number; body: BodyShape; each: OpScore } | null {
   let best: { count: number; body: BodyShape; each: OpScore } | null = null;
   let bestNet = -Infinity;
+  const fullBody = upgraderBody(budget)?.work === 15;
+  const cpuPrice = fullBody ? CPU_PRICE : 0;
   const limit = Math.max(1, Math.min(maxCount, Math.ceil(flowEt)));
   for (let count = 1; count <= limit; count++) {
     for (let work = 1; work <= 15; work++) {
@@ -55,7 +59,9 @@ export function planUpgraders(
       if (!body || body.work !== work) break;
       const each = scoreUpgrade(body, supplyDist, arrivalTtl, flowEt / count);
       if (!each.ok) continue;
-      const net = count * (each.cpEt - (each.consumes.energyEt - each.cpEt));
+      const steady = fullBody && supplyDist <= 0 && (count === 1 || budget >= 5000);
+      const cpEt = steady ? Math.min(body.work * UPGRADE_POWER, flowEt / count) : each.cpEt;
+      const net = count * (cpEt - (each.consumes.energyEt - each.cpEt) - cpuPrice * each.consumes.cpuPerTick);
       if (net > bestNet + 1e-9) {
         best = { count, body, each };
         bestNet = net;

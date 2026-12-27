@@ -1,8 +1,10 @@
+import { RAW_MINERAL_CAP } from "../primitives";
+
 /** What a unit of a resource is worth in energy before any market has priced it. */
 const WORTH: Record<string, number> = { energy: 1, H: 1.5, O: 1.5, U: 1.5, L: 1.5, K: 1.5, Z: 1.5, X: 4 };
 
 /** A raw mineral stocked beyond this adds nothing. */
-export const ORE_CAP = 50000;
+export const ORE_CAP = RAW_MINERAL_CAP;
 
 /** Fewer units than this are not worth a deal. */
 export const MIN_LOT = 100;

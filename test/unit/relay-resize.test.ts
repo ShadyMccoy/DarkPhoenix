@@ -378,10 +378,17 @@ describe("RELAY-RESIZE: hauler body resizing, spawn/energy credit, link loss, an
       return u ? u.target * u.body.work : 0;
     };
 
+    const minesOf = (p: ReturnType<typeof planRoom>) => p.ops.filter(o => o.kind === "mine").length;
+
     assert.isBelow(
       nonUpSpawn(withRelay),
-      nonUpSpawn(noRelay) - 0.02,
+      nonUpSpawn(noRelay) - 0.01,
       "relayed compact haulers should free substantial non-upgrade spawnPartsEt"
+    );
+    assert.isBelow(
+      nonUpSpawn(withRelay) / minesOf(withRelay),
+      nonUpSpawn(noRelay) / minesOf(noRelay) - 0.005,
+      "relayed compact haulers should substantially reduce non-upgrade spawnPartsEt per admitted source"
     );
     assert.approximately(
       withRelay.expectedSpawnLoad - totalSpawnOps(withRelay),

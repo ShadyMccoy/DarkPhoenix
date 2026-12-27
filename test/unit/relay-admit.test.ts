@@ -257,12 +257,12 @@ describe("RELAY-ADMIT: relay-aware source admission, relay selectivity, and ctrl
       "11th source src:w2 (relayed via west relay) should be admitted at RCL6"
     );
 
-    const lowBank = buildRcl6(true, 4499);
-    const highBank = buildRcl6(true, 4501);
+    const lowBank = buildRcl6(true, 2499);
+    const highBank = buildRcl6(true, 2501);
     assert.equal(
       minesOf(lowBank),
       minesOf(highBank),
-      `crossing 3500t reserve threshold should not oscillate admitted mine count (${minesOf(lowBank)} vs ${minesOf(highBank)})`
+      `crossing 1500t reserve threshold should not oscillate admitted mine count (${minesOf(lowBank)} vs ${minesOf(highBank)})`
     );
   });
 
@@ -289,6 +289,7 @@ describe("RELAY-ADMIT: relay-aware source admission, relay selectivity, and ctrl
       link: { pos: { x: 47, y: 10, roomName: "W1N1" } } as any
     });
     const h0 = makeNode("src:h0", "source", "W1N1", 10, 25, { controllerNodeId: ctrl.id, sourceCapEt: 10 });
+    const h1 = makeNode("src:h1", "source", "W1N1", 25, 39, { controllerNodeId: ctrl.id, sourceCapEt: 10 });
     const eCtrl = makeNode("ctrl:W0N1", "controller", "W0N1", 25, 25, { owned: false, reservedUntil: 4800 });
     const neCtrl = makeNode("ctrl:W0N2", "controller", "W0N2", 25, 25, { owned: false, reservedUntil: 4800 });
     const s0007 = makeNode("src:0007", "source", "W0N1", 10, 10, { controllerNodeId: eCtrl.id, sourceCapEt: 10 });
@@ -298,6 +299,8 @@ describe("RELAY-ADMIT: relay-aware source admission, relay selectivity, and ctrl
     join(spawn, ctrl, 12, true);
     join(spawn, h0, 14, true);
     join(h0, ctrl, 18);
+    join(spawn, h1, 14, true);
+    join(h1, ctrl, 28);
     join(spawn, eCtrl, 40);
     join(spawn, neCtrl, 40);
     join(s0007, spawn, 35);
@@ -310,7 +313,7 @@ describe("RELAY-ADMIT: relay-aware source admission, relay selectivity, and ctrl
     join(s000e, ctrl, 31);
     join(s000e, rEast, 19);
 
-    const sources = [h0, s0007, s0009, s000e];
+    const sources = [h0, h1, s0007, s0009, s000e];
     const graph: NodeGraph = {
       tick: 1000,
       roomName: "W1N1",

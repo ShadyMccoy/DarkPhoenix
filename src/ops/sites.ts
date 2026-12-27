@@ -1,7 +1,15 @@
 import type { Op, RoadTile, Site } from "./contract";
 import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
-import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
-import { haulerBodyFor, haulerFleetFor, upgraderBody } from "../sizing";
+import {
+  EXTRACTOR_PERIOD,
+  HARVEST_MINERAL_POWER,
+  LINK_CAPACITY,
+  RAW_MINERAL_CAP,
+  SOURCE_RATE,
+  SPAWN_RATE,
+  UPGRADE_POWER
+} from "../primitives";
+import { haulerBodyFor, haulerFleetFor, mineralMinerBody, upgraderBody } from "../sizing";
 import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
@@ -43,6 +51,7 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   link: 5000,
   spawn: 15000,
   storage: 30000,
+  extractor: 5000,
   road: 300,
   tower: 5000
 };
@@ -200,12 +209,15 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
   const home = Game.rooms[graph.roomName];
   const legs: RelayCandidateLeg[] = [];
   if (!home) return legs;
+  const rcl = graph.rooms[graph.roomName]?.rcl ?? 0;
   for (const op of ops) {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     const dest = graph.nodes[op.inputs.toNodeId];
     if (!from || from.room === graph.roomName || !dest?.link) continue;
-    if (dest !== graph.controllerNode && dest !== graph.spawnNode) continue;
+    if (dest !== graph.controllerNode && (dest !== graph.spawnNode || (graph.controllerNode?.link && rcl < 8))) {
+      continue;
+    }
     const dir = home.findExitTo(from.room);
     const entry =
       dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
@@ -239,24 +251,95 @@ function haulCostFor(flow: number, walk: number, budget: number): number {
   return fleet.count * hScore.consumes.energyEt;
 }
 
+const UPGRADE_RANGE = 3;
+
+function ctrlLinkSharedCapEt(graph: NodeGraph, ctrl: NodeGraph["nodes"][string], budget: number): number {
+  if (!ctrl.link) return 0;
+  let spots = 8;
+  try {
+    const terrain = typeof Game !== "undefined" ? Game.map?.getRoomTerrain?.(ctrl.room) : undefined;
+    if (terrain) {
+      let open = 0;
+      const lp = ctrl.link.pos;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          if (dx === 0 && dy === 0) continue;
+          const x = lp.x + dx;
+          const y = lp.y + dy;
+          if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+          if (Math.max(Math.abs(x - ctrl.x), Math.abs(y - ctrl.y)) > UPGRADE_RANGE) continue;
+          if (terrain.get(x, y) === 1) continue;
+          if (graph.obstaclePositions?.has(x * 50 + y)) continue;
+          open++;
+        }
+      }
+      spots = Math.max(1, open);
+    }
+  } catch {
+    spots = 8;
+  }
+  const rcl = graph.rooms[graph.roomName].rcl;
+  const rclUpgradeCap = rcl === 8 ? 15 : Infinity;
+  const upWorkEt = (upgraderBody(budget)?.work ?? 0) * UPGRADE_POWER;
+  const maxDrain = Math.min(rclUpgradeCap / 0.97, Math.max(SOURCE_RATE, spots * upWorkEt));
+  return Math.min(maxDrain, Math.max(SOURCE_RATE, Math.min(spots, 4) * upWorkEt));
+}
+
+function projectedRelayFlowEt(
+  ctrl: NodeGraph["nodes"][string],
+  relay: { x: number; y: number; forNodeId: string } | null,
+  legs: RelayCandidateLeg[]
+): number {
+  if (!ctrl.link || !relay || relay.forNodeId !== ctrl.id) return 0;
+  const cand: { savedDist: number; flowEt: number }[] = [];
+  for (const l of legs) {
+    if (l.destId !== ctrl.id) continue;
+    const dDirect = Math.max(Math.abs(l.entryX - l.destX), Math.abs(l.entryY - l.destY));
+    const dRelay = Math.max(Math.abs(l.entryX - relay.x), Math.abs(l.entryY - relay.y));
+    if (dRelay + 6 > dDirect) continue;
+    cand.push({ savedDist: dDirect - dRelay, flowEt: l.flowEt });
+  }
+  if (cand.length === 0) return 0;
+  const linkRange = Math.max(1, Math.max(Math.abs(relay.x - ctrl.link.pos.x), Math.abs(relay.y - ctrl.link.pos.y)));
+  const linkCapEt = 0.8 * (LINK_CAPACITY / linkRange);
+  cand.sort((a, b) => b.savedDist - a.savedDist || b.flowEt - a.flowEt);
+  let total = 0;
+  for (const c of cand) {
+    if (total + c.flowEt > linkCapEt + 1e-9) continue;
+    total += c.flowEt;
+  }
+  return total;
+}
+
 function spawnLinkGainEt(
   graph: NodeGraph,
   ops: Op[],
   budget: number,
   spawn: NodeGraph["nodes"][string],
-  ctrl: NodeGraph["nodes"][string]
+  ctrl: NodeGraph["nodes"][string],
+  projectedRelayCtrl = 0
 ): number {
   const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
   const hasBank = graph.hasStorage || (spawn.stores?.length ?? 0) > 0;
   const hasLinkedSrc = homeSources.some(s => Boolean(s.link));
   if (!hasBank) return 0;
   if (!ctrl.link && !hasLinkedSrc) return 0.3;
+  if (graph.rooms[graph.roomName].rcl < 7 && ctrl.link && !hasLinkedSrc && projectedRelayCtrl > 0) return 0.2;
   const liveBridge = haulCost(ops, l => l.from === spawn.id && l.to === ctrl.id);
-  const bridge = ctrl.link
-    ? liveBridge > 0
-      ? liveBridge
-      : haulCostFor(SOURCE_RATE, nodeDist(spawn, ctrl), budget)
+  const linkToCtrl = ops.reduce(
+    (s, o) => (o.kind === "link" && o.inputs.toNodeId === ctrl.id ? s + rateOf(o.score, "energy") : s),
+    0
+  );
+  const upgradeEt = ops.reduce((s, o) => (o.kind === "upgrade" ? s + rateOf(o.score, "control") : s), 0);
+  const linkRange = ctrl.link
+    ? Math.max(1, Math.max(Math.abs(ctrl.link.pos.x - spawn.x), Math.abs(ctrl.link.pos.y - spawn.y)))
     : 0;
+  const wireCap = linkRange > 0 ? 0.8 * (LINK_CAPACITY / linkRange) : 0;
+  const unmet = Math.max(0, upgradeEt - linkToCtrl);
+  const ctrlLinkRoom = Math.max(0, ctrlLinkSharedCapEt(graph, ctrl, budget) - linkToCtrl - projectedRelayCtrl);
+  const cappedUnmet = Math.min(unmet, ctrlLinkRoom);
+  const steadyBridgeFlow = Math.max(SOURCE_RATE, wireCap > 0 ? Math.min(wireCap, cappedUnmet) : cappedUnmet);
+  const bridge = ctrl.link ? Math.max(liveBridge, haulCostFor(steadyBridgeFlow, nodeDist(spawn, ctrl), budget)) : 0;
   let wiredSources = 0;
   for (const src of homeSources) {
     if (!src.link) continue;
@@ -297,12 +380,15 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
     );
     offers.push({ ...ctrlSpot, gainEt, why: "wire to the controller" });
   }
+  let projectedRelayCtrl = 0;
   if (ctrl.link || spawn.link) {
-    const relay = computeBestRelaySpot(graph, relayLegs(graph, ops));
+    const legs = relayLegs(graph, ops);
+    const relay = computeBestRelaySpot(graph, legs);
     const site = labTiles(graph, placement);
     const taken = new Set([...placement.extensions, ...site.built, ...site.walked].map(tile));
     if (relay && relay.score > 0.25 && !taken.has(tile(relay))) {
       offers.push({ ...relay, gainEt: relay.score, why: "relay shortens remote hauls" });
+      projectedRelayCtrl = projectedRelayFlowEt(ctrl, relay, legs);
     }
   }
   for (const src of graph.sourceNodes) {
@@ -313,7 +399,11 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
   }
   const hub = placement.spawnLink;
   if (hub && !spawn.link && free(hub)) {
-    offers.push({ ...hub, gainEt: spawnLinkGainEt(graph, ops, budget, spawn, ctrl), why: "core end of the wire" });
+    offers.push({
+      ...hub,
+      gainEt: spawnLinkGainEt(graph, ops, budget, spawn, ctrl, projectedRelayCtrl),
+      why: "core end of the wire"
+    });
   }
   return offers;
 };
@@ -329,8 +419,9 @@ const storage: Strategy = ({ graph, placement }) => {
 const towers: Strategy = ({ graph, placement, ops }) => {
   const { rcl } = graph.rooms[graph.roomName];
   const standing = graph.built.tower ?? 0;
+  const raidedNow = Boolean(graph.raids?.[graph.roomName]);
   const growing = (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension[rcl] ?? 0);
-  if (growing && !graph.raids[graph.roomName]) return [];
+  if ((growing || standing >= 2) && !raidedNow) return [];
   const spot = placement.towers.find(s => !graph.occupiedPositions.has(tile(s)));
   if (!spot) return [];
   const income = ops.reduce(
@@ -338,7 +429,8 @@ const towers: Strategy = ({ graph, placement, ops }) => {
     0
   );
   const raided = Math.min(1, (CREEP_LIFE_TIME * income) / INVADERS_ENERGY_GOAL);
-  return [{ ...spot, gainEt: (income * raided) / (1 + 4 * standing), why: "raids end sooner" }];
+  const rawGain = (income * raided) / (1 + 4 * standing);
+  return [{ ...spot, gainEt: raidedNow ? rawGain : Math.min(4, rawGain), why: "raids end sooner" }];
 };
 
 export function roadGoal(node: NodeGraph["nodes"][string]): { x: number; y: number } {
@@ -525,7 +617,8 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
     }
     const start = roadGoal(from);
     const goal = roadGoal(to);
-    const path = corridorTiles(graph.roomName, start, goal, kept);
+    const roaded = Boolean(from.edges?.[to.id]?.roaded);
+    const path = corridorTiles(graph.roomName, start, goal, roaded ? undefined : kept);
     routes.set(id, {
       id,
       room: graph.roomName,
@@ -533,7 +626,7 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
       path: to.kind === "spawn" ? [...path].reverse() : path,
       length: Math.max(path.length, Math.abs(goal.x - start.x), Math.abs(goal.y - start.y)),
       crewEt,
-      roaded: Boolean(from.edges?.[to.id]?.roaded),
+      roaded,
       why: "haul route"
     });
   }
@@ -553,9 +646,15 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
     const crewEt = opHaulCost(ops, op);
     if (crewEt <= 0) continue;
     const id = `${from.room}:${from.id}->${graph.roomName}:road`;
+    const to = graph.nodes[op.inputs.toNodeId];
+    const fullDist =
+      (to ? from.edges?.[to.id]?.dist : undefined) ??
+      (graph.spawnNode ? from.edges?.[graph.spawnNode.id]?.dist : undefined) ??
+      0;
     const known = routes.get(id);
     if (known) {
       known.crewEt += crewEt;
+      known.length = Math.max(known.length, fullDist);
       continue;
     }
     const remote = Game.rooms[from.room];
@@ -563,15 +662,9 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
     if (!remote || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
     const exit = findClosestExitTile(remote, dir, from.x, from.y);
     if (!exit) continue;
-    const path: Tile[] = [];
-    const length = Math.max(Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
-    let { x, y } = from;
-    for (let step = 1; step < length; step++) {
-      x += Math.sign(exit.x - x);
-      y += Math.sign(exit.y - y);
-      if (x <= 0 || x >= 49 || y <= 0 || y >= 49) break;
-      path.push({ x, y });
-    }
+    const walked = corridorTiles(from.room, from, exit);
+    const path = walked.filter(t => t.x > 0 && t.x < 49 && t.y > 0 && t.y < 49);
+    const length = Math.max(walked.length, fullDist, Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
     routes.set(id, {
       id,
       room: from.room,
@@ -670,6 +763,101 @@ const spawns: Strategy = ({ graph, placement, ops, budget }) => {
   return gainEt > 0 ? [{ ...spot, gainEt, why: "spawns saturated" }] : [];
 };
 
+const MINERAL_MIN_STORAGE_ENERGY = 6000;
+const MINERAL_MIN_DEST_FREE = 2000;
+
+function mineralDestFree(graph: NodeGraph): number {
+  const store = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+  const terminal = graph.spawnNode?.terminal;
+  return Math.max(store?.store?.getFreeCapacity?.() ?? 0, terminal?.store?.getFreeCapacity?.() ?? 0);
+}
+
+function mineralSpareCapacity(graph: NodeGraph): boolean {
+  const min = graph.mineralNode;
+  if (!min || !graph.hasStorage) return false;
+  const { rcl } = graph.rooms[graph.roomName];
+  if (rcl < 6 || (min.mineralAmount ?? 0) <= 0 || (min.mineralStock ?? 0) >= RAW_MINERAL_CAP) return false;
+  const store = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+  if ((store?.store?.[RESOURCE_ENERGY] ?? 0) < MINERAL_MIN_STORAGE_ENERGY) return false;
+  return mineralDestFree(graph) >= MINERAL_MIN_DEST_FREE && isGrown(graph);
+}
+
+function isGrown(graph: NodeGraph): boolean {
+  const { rcl } = graph.rooms[graph.roomName];
+  if (rcl >= 8) return true;
+  const spawnCount = graph.spawnNode?.spawns?.length ?? 1;
+  const extCap = CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0;
+  return spawnCount >= 2 && (graph.built.extension ?? 0) >= extCap;
+}
+
+/** Who works the home mineral: a standing miner with its hauler, or else the digger, which alone serves the terminal. */
+export function minesInPair(graph: NodeGraph): boolean {
+  return !graph.terminalNode && isGrown(graph);
+}
+
+const extractor: Strategy = ({ graph, budget }) => {
+  const min = graph.mineralNode;
+  if (!min || min.extractor || !mineralSpareCapacity(graph)) return [];
+  const body = mineralMinerBody(budget);
+  if (!body) return [];
+  const rate = ((body.work * HARVEST_MINERAL_POWER) / EXTRACTOR_PERIOD) * 1.5;
+  const gainEt = Math.max(1, rate - 3.5);
+  return [
+    {
+      structureType: "extractor" as BuildableStructureConstant,
+      x: min.x,
+      y: min.y,
+      forNodeId: min.id,
+      gainEt,
+      why: "harvest home mineral"
+    }
+  ];
+};
+
+const mineralContainer: Strategy = ({ graph, placement }) => {
+  const min = graph.mineralNode;
+  if (!min || !min.extractor || !minesInPair(graph) || !mineralSpareCapacity(graph)) return [];
+  if (min.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) return [];
+  const terrain = Game.map?.getRoomTerrain?.(graph.roomName);
+  if (!terrain) return [];
+  const blocked = new Set<number>([
+    ...graph.occupiedPositions,
+    ...graph.containerPositions,
+    ...placement.extensions.map(tile),
+    ...labTiles(graph, placement).built.map(tile),
+    ...(placement.spawns ?? []).map(tile)
+  ]);
+  for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+    if (t) blocked.add(tile(t));
+  }
+  const hub = graph.spawnNode ?? min;
+  let best: { x: number; y: number; score: number } | null = null;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      if (dx === 0 && dy === 0) continue;
+      const x = min.x + dx;
+      const y = min.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+      if (blocked.has(x * 50 + y)) continue;
+      const score = -(Math.hypot(x - hub.x, y - hub.y) + (terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.5 : 0));
+      if (!best || score > best.score) best = { x, y, score };
+    }
+  }
+  return best
+    ? [
+        {
+          structureType: STRUCTURE_CONTAINER,
+          x: best.x,
+          y: best.y,
+          forNodeId: min.id,
+          gainEt: 1.5,
+          why: "no decay at the mineral"
+        }
+      ]
+    : [];
+};
+
 export const STRATEGIES: Strategy[] = [
   extensions,
   bankContainer,
@@ -678,6 +866,8 @@ export const STRATEGIES: Strategy[] = [
   links,
   storage,
   spawns,
+  extractor,
+  mineralContainer,
   towers,
   roads,
   remoteRoads

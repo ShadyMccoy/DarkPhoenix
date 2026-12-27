@@ -17,6 +17,7 @@ import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile }
 import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat, runUpgrading } from "./ops";
 import {
   assignCreeps,
+  chooseSpawn,
   describeOpPlan,
   feedsSpawn,
   keepCrews,
@@ -164,6 +165,12 @@ export const loop = (): void => {
       }
       for (const op of plan.ops) prepareOp(op, ctx);
 
+      const homeStorage = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+      const storageCapped =
+        graph.rooms[graph.roomName].rcl === 8 &&
+        homeStorage !== undefined &&
+        (homeStorage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 10000;
+
       for (const c of graph.rooms[graph.roomName].creeps) {
         if (c.spawning || !c.memory.job) continue;
         const op = opsById.get(c.memory.job);
@@ -177,6 +184,10 @@ export const loop = (): void => {
           runRetreat(graph.spawnNode, raided, c);
           continue;
         }
+        if (storageCapped && op.retiring && (op.kind === "mine" || op.kind === "haul" || op.kind === "roadHaul")) {
+          bookRun(ledger, op, { cpu: 0, gave: [], idle: true });
+          continue;
+        }
         const res = runOp(op, ctx, c);
         if (!res) continue;
         const posKey = c.pos.x * 50 + c.pos.y;
@@ -186,9 +197,11 @@ export const loop = (): void => {
         const onPost = op.kind === "react" || (op.kind === "dig" && c.memory.arrived && !c.memory.d);
         if (sameTile && !onPost && res.gave.every(a => a.amount === 0)) {
           const isHaul = op.kind === "haul" || op.kind === "roadHaul";
-          const isMobile = isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill";
+          const isMobile =
+            isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill" || op.kind === "haulMineral";
           if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
-          else if ((isHaul || op.kind === "fill") && !c.memory.d && c.fatigue === 0) res.wait = true;
+          else if ((isHaul || op.kind === "fill" || op.kind === "haulMineral") && !c.memory.d && c.fatigue === 0)
+            res.wait = true;
           else if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
           else res.idle = true;
         }
@@ -246,6 +259,14 @@ export const loop = (): void => {
           (tiles, o) => (o.kind === "spawn" ? tiles.concat(o.inputs.posts ?? []) : tiles),
           []
         );
+        const postTiles: Tile[] = [
+          ...reserved,
+          ...(graph.spawnNode.post ? [graph.spawnNode.post] : []),
+          ...graph.sourceNodes.reduce<Tile[]>(
+            (tiles, n) => (n.room === roomName && n.posts ? tiles.concat(n.posts) : tiles),
+            []
+          )
+        ];
         const walks = graph.spawnNode.walks ?? {};
         const idle = graph.spawnNode.spawns.filter(s => !s.spawning);
         const hired = new Map<string, number>();
@@ -261,6 +282,8 @@ export const loop = (): void => {
               energy: graph.rooms[roomName].energyAvailable,
               capacity: graph.rooms[roomName].energyCapacityAvailable
             };
+          } else if (hired.size === 0 && Memory.opsSpawn) {
+            delete Memory.opsSpawn[roomName];
           }
           const order = pick?.ready ? pick.op : null;
           if (!order) break;
@@ -275,8 +298,7 @@ export const loop = (): void => {
             queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
             continue;
           }
-          const steps = (s: StructureSpawn) => walks[s.name]?.[hire.inputs.at] ?? Infinity;
-          const spawn = able.reduce((best, s) => (steps(s) < steps(best) ? s : best));
+          const spawn = chooseSpawn(able, hire.inputs, walks, postTiles);
           if (!runCreepSpawning(spawn, hire, Game.time, reserved).spawned) break;
           bookSpawn(ledger, hire);
           hired.set(order.id, (hired.get(order.id) ?? 0) + 1);

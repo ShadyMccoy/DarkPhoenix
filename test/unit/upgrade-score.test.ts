@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { planUpgraders } from "../../src/ops/upgradeScore";
+import { planUpgraders, scoreUpgrade } from "../../src/ops/upgradeScore";
 
 describe("upgrader scoring", () => {
   const plan = (flow: number, budget = 99999, maxCount = 10) => {
@@ -17,5 +17,58 @@ describe("upgrader scoring", () => {
   it("respects the energy budget and the spawn's count limit", () => {
     assert.deepEqual(plan(8, 550), { count: 2, work: 4 });
     assert.deepEqual(plan(30, 99999, 1), { count: 1, work: 15 });
+  });
+
+  it("prices withdraw cadence lower for 15W2C1M than 14W1C1M", () => {
+    const c2 = scoreUpgrade({ work: 15, carry: 2, move: 1 }, 0, 1400, 100);
+    const c1 = scoreUpgrade({ work: 14, carry: 1, move: 1 }, 0, 1400, 100);
+    assert.closeTo(c2.consumes.cpuPerTick, 0.2 + 0.2 / 6, 1e-12);
+    assert.closeTo(c1.consumes.cpuPerTick, 0.2 + 0.2 / 3, 1e-12);
+    assert.isBelow(c2.consumes.cpuPerTick, c1.consumes.cpuPerTick);
+  });
+
+  it("prefers 1x15W2C over 2x8W1C at the RCL8 15 e/t cap once intent CPU is priced", () => {
+    for (const ttl of [1452, 1410, 1350]) {
+      const pick = planUpgraders(15, 12900, 0, ttl, 10)!;
+      assert.deepEqual(
+        { count: pick.count, body: pick.body },
+        { count: 1, body: { work: 15, carry: 2, move: 1 } },
+        `ttl=${ttl}`
+      );
+    }
+  });
+
+  it("uses steady overlap and 2C cadence at RCL7 budget >= 5000", () => {
+    const r7Low = planUpgraders(69.1, 5600, 0, 1395, 20)!;
+    assert.deepEqual(
+      { count: r7Low.count, body: r7Low.body },
+      { count: 5, body: { work: 14, carry: 1, move: 1 } }
+    );
+    for (const ttl of [1395, 1425, 1450]) {
+      for (const flow of [75, 90]) {
+        const pick = planUpgraders(flow, 5600, 0, ttl, 20)!;
+        assert.deepEqual(
+          { count: pick.count, body: pick.body },
+          { count: Math.ceil(flow / 15), body: { work: 15, carry: 2, move: 1 } },
+          `flow=${flow} ttl=${ttl}`
+        );
+      }
+    }
+  });
+
+  it("keeps steady off for count > 1 at RCL6 budget < 5000", () => {
+    const f50 = planUpgraders(50, 2300, 0, 1400, 20)!;
+    assert.deepEqual({ count: f50.count, body: f50.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });
+    const f55 = planUpgraders(55, 2300, 0, 1400, 20)!;
+    assert.deepEqual({ count: f55.count, body: f55.body }, { count: 4, body: { work: 15, carry: 1, move: 1 } });
+    const f60 = planUpgraders(60, 2300, 0, 1400, 20)!;
+    assert.deepEqual({ count: f60.count, body: f60.body }, { count: 5, body: { work: 13, carry: 1, move: 1 } });
+  });
+
+  it("leaves low-budget RCL1-4 rooms below 15W capacity untouched", () => {
+    const opening = planUpgraders(3, 300, 5, 1450, 10)!;
+    assert.deepEqual({ count: opening.count, work: opening.body.work }, { count: 3, work: 2 });
+    const rcl4 = planUpgraders(20, 1300, 0, 1440, 10)!;
+    assert.deepEqual({ count: rcl4.count, work: rcl4.body.work }, { count: 2, work: 11 });
   });
 });

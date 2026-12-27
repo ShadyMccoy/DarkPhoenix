@@ -13,6 +13,11 @@ export const SOURCE_RATE = SOURCE_CAPACITY / SOURCE_REGEN_TICKS;
 /** One WORK part harvests 2 e/t; saturating a source takes 5 WORK on-site. */
 export const HARVEST_POWER = 2;
 export const SOURCE_SATURATION_WORK = SOURCE_RATE / HARVEST_POWER;
+export const HARVEST_MINERAL_POWER = 1;
+/** Ticks from one harvest of a mineral to the next: the extractor rests for 5 after each. */
+export const EXTRACTOR_PERIOD = 6;
+export const EXTRACTOR_COST = 5000;
+export const RAW_MINERAL_CAP = 50000;
 
 /** One WORK part upgrades 1 e/t (progress == energy below RCL8). */
 export const UPGRADE_POWER = 1;
@@ -41,10 +46,6 @@ export const CARRY_CAP = 50;
  * part/tick. This is the spawnTime commodity's physical ceiling per spawn. */
 export const SPAWN_TICKS_PER_PART = 3;
 export const SPAWN_RATE = 1 / SPAWN_TICKS_PER_PART;
-
-export const DIG_POWER = 1;
-/** Ticks from one harvest of a mineral to the next: the extractor rests for 5 after each. */
-export const DIG_PERIOD = 6;
 
 /** A dropped pile loses ceil(amount / this) energy per tick (Screeps
  * ENERGY_DECAY; v1-hardened, ported with its docblock). */
@@ -237,11 +238,11 @@ export function buildRate(s: WorkmanShape, dist: number): number {
  * home loaded and back empty while the extractor rests. It leaves before a dig would spill. */
 export function digRate(s: WorkmanShape, dist: number): number {
   if (s.work <= 0 || s.move <= 0) return 0;
-  const digs = Math.floor((s.carry * CARRY_CAP) / (s.work * DIG_POWER));
+  const digs = Math.floor((s.carry * CARRY_CAP) / (s.work * HARVEST_MINERAL_POWER));
   if (digs < 1) return 0;
   const loaded = Math.max(1, Math.ceil((s.work + s.carry) / s.move));
   const trip = Math.max(dist, 0) * (loaded + walkPace(s)) + 1;
-  return (digs * s.work * DIG_POWER) / ((digs - 1) * DIG_PERIOD + Math.max(DIG_PERIOD, trip));
+  return (digs * s.work * HARVEST_MINERAL_POWER) / ((digs - 1) * EXTRACTOR_PERIOD + Math.max(EXTRACTOR_PERIOD, trip));
 }
 
 /**

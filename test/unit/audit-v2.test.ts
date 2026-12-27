@@ -57,8 +57,9 @@ describe("profit.js CPU and mineral valuation", () => {
   it("prices deterministic intentCpu and returns 0/3/6 sensitivity grid", () => {
     assert.equal(DEFAULT_CPU_PRICE, 3.0);
     assert.closeTo(netValuePerTick({ cpSust: 70, intentCpuPerTick: 8, cpuPrice: 3 }), 46, 1e-6);
-    const grid = cpuSensitivity({ cpSust: 70, mineralCreditPerTick: 2, intentCpuPerTick: 5 });
-    assert.deepEqual(grid, { 0: 72, 3: 57, 6: 42 });
+    assert.closeTo(netValuePerTick({ cpSust: 70, builtPerTick: 10, intentCpuPerTick: 8, cpuPrice: 3 }), 56, 1e-6);
+    const grid = cpuSensitivity({ cpSust: 70, builtPerTick: 4, mineralCreditPerTick: 2, intentCpuPerTick: 5 });
+    assert.deepEqual(grid, { 0: 76, 3: 61, 6: 46 });
   });
 
   it("credits net mineral/boost production while capping raw mineral hoarding", () => {

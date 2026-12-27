@@ -154,8 +154,9 @@ describe("gym 2: labs in a working room", function () {
     const others = (hires: typeof plain): string[] =>
       hires.filter(h => !h.job.startsWith("react:")).map(h => `${h.from} ${h.job}`);
     if (process.env.SHOW) console.log(plain, reacting);
-    assert.equal(plain[0].job.split(":")[0], "mine");
-    assert.isBelow(plain[0].from, 1390 + 2 * 25 + 54, "no miner was due, so nothing was tested");
+    const [due, met] = [plain, reacting].map(hires => hires.find(h => h.job.startsWith("mine:"))!.from);
+    assert.isBelow(due, 1390 + 2 * 25 + 54, "no miner was due, so nothing was tested");
+    assert.equal(met, due, "the tender delayed the miner");
     assert.equal(others(reacting)[0], others(plain)[0]);
     assert.isTrue(reacting.some(h => h.job.startsWith("react:")));
   });

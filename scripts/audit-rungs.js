@@ -566,6 +566,7 @@ function main() {
   if (onlyRung !== null) {
     const srcPath = resolveSrcPath(onlyRung, version, fromArg);
     const sim = FastSim.loadSnapshot(srcPath, { botFile: botPath, logConsole: false, audit: true });
+    sim.memoryData.claimRooms = false;
     const rooms = Object.keys(sim.rooms);
     const ctrl = getHomeController(sim);
     if (!ctrl) throw new Error(`No controller found in ${HOME}`);
@@ -587,6 +588,7 @@ function main() {
   if (!fromArg && !fs.existsSync(t20kPath)) {
     console.log(`missing ${path.relative(process.cwd(), t20kPath)}, generating from add3x3 (${T_START} ticks)...`);
     const gen = new FastSim({ botFile: botPath, logConsole: false });
+    gen.memoryData.claimRooms = false;
     add3x3(gen);
     gen.run(T_START);
     gen.saveSnapshot(t20kPath);
@@ -594,6 +596,7 @@ function main() {
   }
 
   const sim = FastSim.loadSnapshot(startPath, { botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
   const rooms = Object.keys(sim.rooms);
   const startCtrl = getHomeController(sim);
   if (!startCtrl) throw new Error(`No controller found in ${HOME}`);

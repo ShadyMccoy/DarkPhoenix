@@ -7,7 +7,10 @@
  *   node scripts/audit-v2.js [bot] [opts]
  *
  * Options:
+ *   --step <stage>        Resumable organic stage: opening|5|6|7|8|merge
  *   --board               Run decoupled 3-draw parallel RCL5-7 board from saved checkpoints
+ *   --mode <steady|trans> Checkpoint mode for --board (default steady)
+ *   --rung <5|6|7|8>      Run a single rung from its saved checkpoint
  *   --draws <n>           Draws per rung in --board mode (default 3)
  *   --ticks <n>           Steady ticks per draw in --board mode (default 3500)
  *   --rungs <list>        Comma-separated rungs for --board (default 5,6,7)
@@ -83,6 +86,28 @@ function resolveBoardCheckpoint(level, version, mode = "steady") {
     if (fs.existsSync(fixtureCkpt)) return fixtureCkpt;
   }
   throw new Error(`Missing RCL${level} checkpoint; run npm run audit:v2 first.`);
+}
+
+const VALID_STEPS = ["opening", "5", "6", "7", "8", "merge"];
+
+function resolveStepCheckpoint(
+  level,
+  version,
+  { recordsDir = RECORDS_DIR, fixturesDir = FIXTURES_DIR, warn = console.warn } = {}
+) {
+  const runCkpt = path.join(recordsDir, `v2-${version}-rcl${level}.json`);
+  if (fs.existsSync(runCkpt)) return runCkpt;
+  const fixtureCkpt = path.join(fixturesDir, `3x3v2-rcl${level}.json`);
+  if (fs.existsSync(fixtureCkpt)) {
+    warn(
+      `warning: ${path.relative(process.cwd(), runCkpt)} not found; falling back to committed fixture ${path.relative(process.cwd(), fixtureCkpt)}`
+    );
+    return fixtureCkpt;
+  }
+  const prevStep = level === 5 ? "opening" : String(level - 1);
+  throw new Error(
+    `Missing RCL${level} checkpoint (${path.relative(process.cwd(), runCkpt)}). Run --step ${prevStep} --version ${version} first.`
+  );
 }
 
 function countRoomState(sim, roomName) {
@@ -268,10 +293,12 @@ function summarizeV2({ opening, rungs, cpuPrice = DEFAULT_CPU_PRICE }) {
   const w6 = BAR_RCL6 / RCL5_TO_8_CP;
   const w7 = BAR_RCL7 / RCL5_TO_8_CP;
   const weightedCpSust = w5 * s5 + w6 * s6 + w7 * s7;
+  const weightedBuilt = w5 * (r5.builtSs || 0) + w6 * (r6.builtSs || 0) + w7 * (r7.builtSs || 0);
   const weightedIntentCpu = w5 * (r5.intentCpuSs || 0) + w6 * (r6.intentCpuSs || 0) + w7 * (r7.intentCpuSs || 0);
   const weightedMinCredit = w5 * (r5.mineralCreditSs || 0) + w6 * (r6.mineralCreditSs || 0) + w7 * (r7.mineralCreditSs || 0);
   const weightedNetVal = netValuePerTick({
     cpSust: weightedCpSust,
+    builtPerTick: weightedBuilt,
     mineralCreditPerTick: weightedMinCredit,
     intentCpuPerTick: weightedIntentCpu,
     cpuPrice
@@ -307,10 +334,12 @@ function summarizeV2({ opening, rungs, cpuPrice = DEFAULT_CPU_PRICE }) {
     horizons,
     weightedR57: {
       cpSust: Number(weightedCpSust.toFixed(2)),
+      builtSs: Number(weightedBuilt.toFixed(2)),
       intentCpu: Number(weightedIntentCpu.toFixed(2)),
       netVal: Number(weightedNetVal.toFixed(2)),
       byCpuPrice: cpuSensitivity({
         cpSust: weightedCpSust,
+        builtPerTick: weightedBuilt,
         mineralCreditPerTick: weightedMinCredit,
         intentCpuPerTick: weightedIntentCpu
       })
@@ -319,13 +348,7 @@ function summarizeV2({ opening, rungs, cpuPrice = DEFAULT_CPU_PRICE }) {
   };
 }
 
-function runOrganicV2({ botPath, version, cpuPrice, updateFixtures }) {
-  const capCheck = verifyRcl8Cap();
-  console.log(`3x3-v2 organic audit (${version}, P_cpu=${cpuPrice}, RCL8 cap=${capCheck.capEnforced})`);
-
-  const sim = new FastSim({ botFile: botPath, logConsole: false, audit: true });
-  const rooms = add3x3v2(sim);
-
+function runOpeningStage(sim, rooms, { cpuPrice }) {
   // 1. Organic 0 -> 20,000 ticks
   console.log(`\n=== Opening 0 -> ${T_OPEN}t ===`);
   const openWin = runWindow(sim, rooms, T_OPEN, { label: "0->20k", cpuPrice });
@@ -353,7 +376,7 @@ function runOrganicV2({ botPath, version, cpuPrice, updateFixtures }) {
     console.log(`  reached RCL${getHomeController(sim).level} organically at t=${tReachRcl5} (+${extraToRcl5}t past 20k)`);
   }
 
-  const opening = {
+  return {
     ticks: T_OPEN,
     rcl20k,
     cp20k,
@@ -365,99 +388,129 @@ function runOrganicV2({ botPath, version, cpuPrice, updateFixtures }) {
     tReachRcl5,
     errors: openWin.errors
   };
+}
 
-  // 2. RCL 5 -> 8 rung-warp
-  const rungs = [];
-  for (const level of LEVELS) {
-    const ckpt = checkpointPath(level, version, updateFixtures);
+function runRungStage(sim, rooms, level, { version, cpuPrice, updateFixtures = false, saveEntry = true, srcPath = null, saveNext = false }) {
+  const ckpt = saveEntry ? checkpointPath(level, version, updateFixtures) : srcPath || checkpointPath(level, version, updateFixtures);
+  if (saveEntry) {
     fs.mkdirSync(path.dirname(ckpt), { recursive: true });
     sim.saveSnapshot(ckpt);
     console.log(`\n=== RCL${level} (t=${sim.gameTime}, prog=${getHomeController(sim).progress}) -> ${path.relative(process.cwd(), ckpt)} ===`);
+  } else {
+    console.log(`\n=== RCL${level} (t=${sim.gameTime}, prog=${getHomeController(sim).progress}) <- ${path.relative(process.cwd(), ckpt)} ===`);
+  }
 
-    const trans = runWindow(sim, rooms, T_TRANS, { label: `RCL${level} trans`, cpuPrice });
-    const ssCkpt = checkpointPath(level, version, updateFixtures, "-ss");
-    fs.mkdirSync(path.dirname(ssCkpt), { recursive: true });
-    sim.saveSnapshot(ssCkpt);
-    const ss = runWindow(sim, rooms, T_STEADY, { label: `RCL${level} steady`, cpuPrice });
-    const cpSs = level >= 8 ? ss.cpGclRate : ss.cpAuditRate;
-    const ctrlAfter = getHomeController(sim);
-    const remCp = level >= 8 || ctrlAfter.level > level ? 0 : Math.max(0, (C.CONTROLLER_LEVELS[level] || 0) - ctrlAfter.progress);
-    const proj = projectRung({ level, tTrans: T_TRANS, tSteady: T_STEADY, remCp, cpSs, bufDeltaSs: ss.bufDeltaRate });
-    const netVal = netValuePerTick({
-      cpSust: proj.cpSust,
-      mineralCreditPerTick: ss.mineralCreditRate,
-      intentCpuPerTick: ss.intentCpuRate,
-      cpuPrice
-    });
-    const byCpu = cpuSensitivity({
-      cpSust: proj.cpSust,
-      mineralCreditPerTick: ss.mineralCreditRate,
-      intentCpuPerTick: ss.intentCpuRate
-    });
+  const trans = runWindow(sim, rooms, T_TRANS, { label: `RCL${level} trans`, cpuPrice });
+  const ssCkpt = checkpointPath(level, version, updateFixtures, "-ss");
+  fs.mkdirSync(path.dirname(ssCkpt), { recursive: true });
+  sim.saveSnapshot(ssCkpt);
+  const ss = runWindow(sim, rooms, T_STEADY, { label: `RCL${level} steady`, cpuPrice });
+  const cpSs = level >= 8 ? ss.cpGclRate : ss.cpAuditRate;
+  const ctrlAfter = getHomeController(sim);
+  const remCp = level >= 8 || ctrlAfter.level > level ? 0 : Math.max(0, (C.CONTROLLER_LEVELS[level] || 0) - ctrlAfter.progress);
+  const proj = projectRung({ level, tTrans: T_TRANS, tSteady: T_STEADY, remCp, cpSs, bufDeltaSs: ss.bufDeltaRate });
+  const netVal = netValuePerTick({
+    cpSust: proj.cpSust,
+    builtPerTick: ss.builtRate,
+    mineralCreditPerTick: ss.mineralCreditRate,
+    intentCpuPerTick: ss.intentCpuRate,
+    cpuPrice
+  });
+  const byCpu = cpuSensitivity({
+    cpSust: proj.cpSust,
+    builtPerTick: ss.builtRate,
+    mineralCreditPerTick: ss.mineralCreditRate,
+    intentCpuPerTick: ss.intentCpuRate
+  });
 
-    console.log(
-      `  steady ${ss.ticks}t (${ss.elapsedSec}s): harv=${ss.harvestRate.toFixed(1)}/t (${ss.harvestPctCeil}%) cp_sust=${proj.cpSust.toFixed(2)}/t iCPU=${ss.intentCpuRate.toFixed(2)}/t netVal(@${cpuPrice})=${netVal.toFixed(2)}/t [@0:${byCpu[0]} @3:${byCpu[3]} @6:${byCpu[6]}] rot=${ss.rotRate.toFixed(2)}/t (${ss.rotSharePct}%) busy=${(100 * ss.spawnBusy).toFixed(0)}% ext=${ss.extensions} links=${ss.links} sp=${ss.spawns} wall=${ss.wallMsRate.toFixed(2)}ms err=${ss.errors}`
-    );
-    if (ss.topRotRooms.length) {
-      console.log(`  topRot: ${ss.topRotRooms.map(x => `${x.room}=${x.rotRate}/t`).join(", ")}`);
-    }
+  console.log(
+    `  steady ${ss.ticks}t (${ss.elapsedSec}s): harv=${ss.harvestRate.toFixed(1)}/t (${ss.harvestPctCeil}%) cp_sust=${proj.cpSust.toFixed(2)}/t iCPU=${ss.intentCpuRate.toFixed(2)}/t netVal(@${cpuPrice})=${netVal.toFixed(2)}/t [@0:${byCpu[0]} @3:${byCpu[3]} @6:${byCpu[6]}] rot=${ss.rotRate.toFixed(2)}/t (${ss.rotSharePct}%) busy=${(100 * ss.spawnBusy).toFixed(0)}% ext=${ss.extensions} links=${ss.links} sp=${ss.spawns} wall=${ss.wallMsRate.toFixed(2)}ms err=${ss.errors}`
+  );
+  if (ss.topRotRooms.length) {
+    console.log(`  topRot: ${ss.topRotRooms.map(x => `${x.room}=${x.rotRate}/t`).join(", ")}`);
+  }
 
-    rungs.push({
-      level,
-      checkpoint: path.relative(process.cwd(), ckpt),
-      harvestSs: Number(ss.harvestRate.toFixed(2)),
-      harvestPctCeil: ss.harvestPctCeil,
-      cpSs: Number(cpSs.toFixed(2)),
-      bufDeltaSs: Number(ss.bufDeltaRate.toFixed(2)),
-      cpSust: Number(proj.cpSust.toFixed(2)),
-      mineralCreditSs: Number(ss.mineralCreditRate.toFixed(2)),
-      intentCpuSs: Number(ss.intentCpuRate.toFixed(2)),
-      wallMsSs: Number(ss.wallMsRate.toFixed(2)),
-      netValSs: Number(netVal.toFixed(2)),
-      byCpuPrice: byCpu,
-      rotSs: Number(ss.rotRate.toFixed(2)),
-      rotSharePct: ss.rotSharePct,
-      spawnSs: Number(ss.spawnRate.toFixed(2)),
-      builtSs: Number(ss.builtRate.toFixed(2)),
-      repairedSs: Number(ss.repairedRate.toFixed(2)),
-      spawnBusy: Number(ss.spawnBusy.toFixed(3)),
-      extensions: ss.extensions,
-      links: ss.links,
-      spawns: ss.spawns,
-      creeps: ss.creeps,
-      storageStart: ss.storageStart,
-      storageEnd: ss.storageEnd,
-      topRotRooms: ss.topRotRooms,
-      errors: ss.errors,
-      tProj: Number.isFinite(proj.tProj) ? Math.round(proj.tProj) : null,
-      transBuilt: Math.round(trans.builtTotal),
-      transCpRate: Number((level >= 8 ? trans.cpGclRate : trans.cpAuditRate).toFixed(2))
-    });
+  const entry = {
+    level,
+    checkpoint: path.relative(process.cwd(), ckpt),
+    harvestSs: Number(ss.harvestRate.toFixed(2)),
+    harvestPctCeil: ss.harvestPctCeil,
+    cpSs: Number(cpSs.toFixed(2)),
+    bufDeltaSs: Number(ss.bufDeltaRate.toFixed(2)),
+    cpSust: Number(proj.cpSust.toFixed(2)),
+    mineralCreditSs: Number(ss.mineralCreditRate.toFixed(2)),
+    intentCpuSs: Number(ss.intentCpuRate.toFixed(2)),
+    wallMsSs: Number(ss.wallMsRate.toFixed(2)),
+    netValSs: Number(netVal.toFixed(2)),
+    byCpuPrice: byCpu,
+    rotSs: Number(ss.rotRate.toFixed(2)),
+    rotSharePct: ss.rotSharePct,
+    spawnSs: Number(ss.spawnRate.toFixed(2)),
+    builtSs: Number(ss.builtRate.toFixed(2)),
+    repairedSs: Number(ss.repairedRate.toFixed(2)),
+    spawnBusy: Number(ss.spawnBusy.toFixed(3)),
+    extensions: ss.extensions,
+    links: ss.links,
+    spawns: ss.spawns,
+    creeps: ss.creeps,
+    storageStart: ss.storageStart,
+    storageEnd: ss.storageEnd,
+    topRotRooms: ss.topRotRooms,
+    errors: ss.errors,
+    tProj: Number.isFinite(proj.tProj) ? Math.round(proj.tProj) : null,
+    transBuilt: Math.round(trans.builtTotal),
+    transCpRate: Number((level >= 8 ? trans.cpGclRate : trans.cpAuditRate).toFixed(2))
+  };
 
-    // Organic warp to next rung
-    if (level < 8) {
-      const c = getHomeController(sim);
-      if (c.level === level) {
-        c.progress = C.CONTROLLER_LEVELS[level] - WARP_MARGIN;
-        const minDg = sim.gameTime + (C.CONTROLLER_DOWNGRADE[level] || 200000);
-        if (!c.downgradeTime || c.downgradeTime < minDg) c.downgradeTime = minDg;
-        let w = 0;
-        while (getHomeController(sim).level < level + 1 && w < WARP_GUARD_TICKS) {
-          sim.tick();
-          w += 1;
-        }
-        console.log(`  warp -> RCL${getHomeController(sim).level} in ${w}t`);
+  // Organic warp to next rung
+  if (level < 8) {
+    const c = getHomeController(sim);
+    let w = 0;
+    const neededWarp = c.level === level;
+    if (neededWarp) {
+      c.progress = C.CONTROLLER_LEVELS[level] - WARP_MARGIN;
+      const minDg = sim.gameTime + (C.CONTROLLER_DOWNGRADE[level] || 200000);
+      if (!c.downgradeTime || c.downgradeTime < minDg) c.downgradeTime = minDg;
+      while (getHomeController(sim).level < level + 1 && w < WARP_GUARD_TICKS) {
+        sim.tick();
+        w += 1;
       }
+      console.log(`  warp -> RCL${getHomeController(sim).level} in ${w}t`);
+    }
+    const afterWarp = getHomeController(sim);
+    if (afterWarp.level < level + 1) {
+      console.warn(
+        `  warning: warp guard hit (${WARP_GUARD_TICKS}t) without reaching RCL${level + 1} (now RCL${afterWarp.level} progress=${afterWarp.progress})`
+      );
+    } else if (saveNext) {
+      const nextPath = checkpointPath(level + 1, version, updateFixtures);
+      fs.mkdirSync(path.dirname(nextPath), { recursive: true });
+      sim.saveSnapshot(nextPath);
+      console.log(`  saved ${path.relative(process.cwd(), nextPath)}`);
     }
   }
 
-  const summary = summarizeV2({ opening, rungs, cpuPrice });
-  const date = new Date().toISOString().slice(0, 10);
-  const payload = { type: "v2", bench: "3x3-v2", version, date, home: HOME, maxHarvestEt: MAX_HARVEST_ET, opening, ...summary, rungs };
+  return entry;
+}
 
-  fs.mkdirSync(RECORDS_DIR, { recursive: true });
-  const jsonFile = path.join(RECORDS_DIR, `v2-${version}.json`);
-  const mdFile = path.join(RECORDS_DIR, `v2-${version}.md`);
+function writeV2Report({ version, date, opening, rungs, cpuPrice = DEFAULT_CPU_PRICE, recordsDir = RECORDS_DIR }) {
+  const summary = summarizeV2({ opening, rungs, cpuPrice });
+  const reportDate = date || new Date().toISOString().slice(0, 10);
+  const payload = {
+    type: "v2",
+    bench: "3x3-v2",
+    version,
+    date: reportDate,
+    home: HOME,
+    maxHarvestEt: MAX_HARVEST_ET,
+    opening,
+    ...summary,
+    rungs
+  };
+
+  fs.mkdirSync(recordsDir, { recursive: true });
+  const jsonFile = path.join(recordsDir, `v2-${version}.json`);
+  const mdFile = path.join(recordsDir, `v2-${version}.md`);
   fs.writeFileSync(jsonFile, JSON.stringify(payload, null, 2) + "\n");
 
   const md = [
@@ -484,11 +537,105 @@ function runOrganicV2({ botPath, version, cpuPrice, updateFixtures }) {
   console.log(`Weighted RCL5-7: CP=${summary.weightedR57.cpSust}/t | iCPU=${summary.weightedR57.intentCpu}/t | NetVal=${summary.weightedR57.netVal}/t (@0:${summary.weightedR57.byCpuPrice[0]} @3:${summary.weightedR57.byCpuPrice[3]} @6:${summary.weightedR57.byCpuPrice[6]})`);
   console.log(`wrote ${path.relative(process.cwd(), mdFile)}`);
   console.log(`wrote ${path.relative(process.cwd(), jsonFile)}`);
+
+  return { payload, summary, jsonFile, mdFile };
+}
+
+function runOrganicV2({ botPath, version, cpuPrice, updateFixtures }) {
+  const capCheck = verifyRcl8Cap();
+  console.log(`3x3-v2 organic audit (${version}, P_cpu=${cpuPrice}, RCL8 cap=${capCheck.capEnforced})`);
+
+  const sim = new FastSim({ botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
+  const rooms = add3x3v2(sim);
+
+  const opening = runOpeningStage(sim, rooms, { cpuPrice });
+  const rungs = [];
+  for (const level of LEVELS) {
+    rungs.push(runRungStage(sim, rooms, level, { version, cpuPrice, updateFixtures, saveEntry: true, saveNext: false }));
+  }
+
+  writeV2Report({ version, opening, rungs, cpuPrice });
+}
+
+function runOpeningStep({ botPath, version, cpuPrice, updateFixtures }) {
+  const capCheck = verifyRcl8Cap();
+  console.log(`3x3-v2 step opening (${version}, P_cpu=${cpuPrice}, RCL8 cap=${capCheck.capEnforced})`);
+
+  const sim = new FastSim({ botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
+  const rooms = add3x3v2(sim);
+
+  const opening = runOpeningStage(sim, rooms, { cpuPrice });
+  const date = new Date().toISOString().slice(0, 10);
+
+  fs.mkdirSync(RECORDS_DIR, { recursive: true });
+  const openFile = path.join(RECORDS_DIR, `v2-${version}-open.json`);
+  fs.writeFileSync(openFile, JSON.stringify({ opening, version, cpuPrice, date }, null, 2) + "\n");
+
+  const rcl5Path = checkpointPath(5, version, updateFixtures);
+  fs.mkdirSync(path.dirname(rcl5Path), { recursive: true });
+  sim.saveSnapshot(rcl5Path);
+
+  console.log(`wrote ${path.relative(process.cwd(), openFile)}`);
+  console.log(`wrote ${path.relative(process.cwd(), rcl5Path)}`);
+}
+
+function runRungStep({ botPath, level, version, cpuPrice, updateFixtures }) {
+  const srcPath = resolveStepCheckpoint(level, version);
+  const sim = FastSim.loadSnapshot(srcPath, { botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
+  const rooms = Object.keys(sim.rooms);
+  const ctrl = getHomeController(sim);
+  if (!ctrl) throw new Error(`No controller found in ${HOME}`);
+  console.log(`3x3-v2 step RCL${level} (${version}, from ${path.relative(process.cwd(), srcPath)}, P_cpu=${cpuPrice})`);
+
+  const entry = runRungStage(sim, rooms, level, {
+    version,
+    cpuPrice,
+    updateFixtures,
+    saveEntry: false,
+    srcPath,
+    saveNext: true
+  });
+
+  fs.mkdirSync(RECORDS_DIR, { recursive: true });
+  const out = path.join(RECORDS_DIR, `v2-${version}-rung${level}.json`);
+  fs.writeFileSync(out, JSON.stringify(entry, null, 2) + "\n");
+  console.log(`wrote ${path.relative(process.cwd(), out)}`);
+}
+
+function mergeV2Step({ version, cpuPrice = null, recordsDir = RECORDS_DIR }) {
+  const openFile = path.join(recordsDir, `v2-${version}-open.json`);
+  if (!fs.existsSync(openFile)) {
+    throw new Error(`Missing opening metadata (${path.relative(process.cwd(), openFile)}). Run --step opening --version ${version} first.`);
+  }
+  const openData = JSON.parse(fs.readFileSync(openFile, "utf8"));
+  if (!openData || !openData.opening) {
+    throw new Error(`Invalid opening metadata in ${path.relative(process.cwd(), openFile)}: missing opening field.`);
+  }
+  const rungs = LEVELS.map(l => {
+    const rungFile = path.join(recordsDir, `v2-${version}-rung${l}.json`);
+    if (!fs.existsSync(rungFile)) {
+      throw new Error(`Missing rung metadata (${path.relative(process.cwd(), rungFile)}). Run --step ${l} --version ${version} first.`);
+    }
+    return JSON.parse(fs.readFileSync(rungFile, "utf8"));
+  });
+  const effectiveCpuPrice = cpuPrice != null ? cpuPrice : openData.cpuPrice != null ? openData.cpuPrice : DEFAULT_CPU_PRICE;
+  return writeV2Report({
+    version,
+    date: openData.date,
+    opening: openData.opening,
+    rungs,
+    cpuPrice: effectiveCpuPrice,
+    recordsDir
+  });
 }
 
 function runSingleRungV2({ botPath, level, version, cpuPrice, updateFixtures }) {
   const srcPath = resolveBoardCheckpoint(level, version, "trans");
   const sim = FastSim.loadSnapshot(srcPath, { botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
   const rooms = Object.keys(sim.rooms);
   console.log(`3x3-v2 single rung RCL${level} (${version}, from ${path.relative(process.cwd(), srcPath)}, P_cpu=${cpuPrice})`);
   const trans = runWindow(sim, rooms, T_TRANS, { label: `RCL${level} trans`, cpuPrice });
@@ -503,12 +650,14 @@ function runSingleRungV2({ botPath, level, version, cpuPrice, updateFixtures }) 
   const proj = projectRung({ level, tTrans: T_TRANS, tSteady: T_STEADY, remCp, cpSs, bufDeltaSs: ss.bufDeltaRate });
   const netVal = netValuePerTick({
     cpSust: proj.cpSust,
+    builtPerTick: ss.builtRate,
     mineralCreditPerTick: ss.mineralCreditRate,
     intentCpuPerTick: ss.intentCpuRate,
     cpuPrice
   });
   const byCpu = cpuSensitivity({
     cpSust: proj.cpSust,
+    builtPerTick: ss.builtRate,
     mineralCreditPerTick: ss.mineralCreditRate,
     intentCpuPerTick: ss.intentCpuRate
   });
@@ -570,6 +719,7 @@ function applyDrawJitter(sim, drawIndex) {
 
 function runBoardWorker({ botPath, ckptPath, level, draw, ticks, cpuPrice }) {
   const sim = FastSim.loadSnapshot(ckptPath, { botFile: botPath, logConsole: false, audit: true });
+  sim.memoryData.claimRooms = false;
   applyDrawJitter(sim, draw);
   const rooms = Object.keys(sim.rooms);
   // 500t warmup so jittered phase settles, then measure `ticks`
@@ -579,6 +729,7 @@ function runBoardWorker({ botPath, ckptPath, level, draw, ticks, cpuPrice }) {
   const cpSust = cpSustainable(level, cpSs, ss.bufDeltaRate);
   const netVal = netValuePerTick({
     cpSust,
+    builtPerTick: ss.builtRate,
     mineralCreditPerTick: ss.mineralCreditRate,
     intentCpuPerTick: ss.intentCpuRate,
     cpuPrice
@@ -588,10 +739,16 @@ function runBoardWorker({ botPath, ckptPath, level, draw, ticks, cpuPrice }) {
     draw,
     harvestSs: Number(ss.harvestRate.toFixed(2)),
     cpSust: Number(cpSust.toFixed(2)),
+    builtSs: Number(ss.builtRate.toFixed(2)),
     intentCpuSs: Number(ss.intentCpuRate.toFixed(2)),
     wallMsSs: Number(ss.wallMsRate.toFixed(2)),
     netVal: Number(netVal.toFixed(2)),
-    byCpuPrice: cpuSensitivity({ cpSust, mineralCreditPerTick: ss.mineralCreditRate, intentCpuPerTick: ss.intentCpuRate }),
+    byCpuPrice: cpuSensitivity({
+      cpSust,
+      builtPerTick: ss.builtRate,
+      mineralCreditPerTick: ss.mineralCreditRate,
+      intentCpuPerTick: ss.intentCpuRate
+    }),
     rotSs: Number(ss.rotRate.toFixed(2)),
     rotSharePct: ss.rotSharePct,
     spawnBusy: Number(ss.spawnBusy.toFixed(3)),
@@ -657,6 +814,7 @@ async function runBoard({ botPath, version, levels, draws, ticks, cpuPrice, comp
       draws: rows,
       cpSustMean: Number(mean(rows, r => r.cpSust).toFixed(2)),
       cpSustSpread: Number(spread(rows, r => r.cpSust).toFixed(2)),
+      builtMean: Number(mean(rows, r => r.builtSs || 0).toFixed(2)),
       intentCpuMean: Number(mean(rows, r => r.intentCpuSs).toFixed(2)),
       netValMean: Number(mean(rows, r => r.netVal).toFixed(2)),
       netValSpread: Number(spread(rows, r => r.netVal).toFixed(2)),
@@ -669,7 +827,7 @@ async function runBoard({ botPath, version, levels, draws, ticks, cpuPrice, comp
 
   const base = comparePath ? JSON.parse(fs.readFileSync(comparePath, "utf8")) : null;
   console.log(`\n3x3-v2 Multi-Draw Board [${mode}] (${version}, ${draws} draws x ${ticks}t, P_cpu=${cpuPrice}, ${elapsedSec}s wall)`);
-  console.log("RCL  | NetVal (±spr)    | CP_sust (±spr)   | iCPU/t | Rot/t | Busy | Wall  | Err" + (base ? " | Delta vs Base (DrawsUp)" : ""));
+  console.log("RCL  | NetVal (±spr)    | CP_sust (±spr)   | Built/t | iCPU/t | Rot/t | Busy | Wall  | Err" + (base ? " | Delta vs Base (DrawsUp)" : ""));
   for (const level of levels) {
     const r = byRung[level];
     let cmp = "";
@@ -680,7 +838,7 @@ async function runBoard({ botPath, version, levels, draws, ticks, cpuPrice, comp
       cmp = ` | ${d >= 0 ? "+" : ""}${d.toFixed(2)} (${up}/${r.draws.length} up)`;
     }
     console.log(
-      `RCL${level} | ${r.netValMean.toFixed(2).padStart(6)} (±${r.netValSpread.toFixed(2).padEnd(5)}) | ${r.cpSustMean.toFixed(2).padStart(6)} (±${r.cpSustSpread.toFixed(2).padEnd(5)}) | ${r.intentCpuMean.toFixed(2).padStart(6)} | ${r.rotMean.toFixed(2).padStart(5)} | ${(100 * r.busyMean).toFixed(0).padStart(3)}% | ${r.wallMsMean.toFixed(2).padStart(5)} | ${String(r.errors).padStart(3)}${cmp}`
+      `RCL${level} | ${r.netValMean.toFixed(2).padStart(6)} (±${r.netValSpread.toFixed(2).padEnd(5)}) | ${r.cpSustMean.toFixed(2).padStart(6)} (±${r.cpSustSpread.toFixed(2).padEnd(5)}) | ${r.builtMean.toFixed(2).padStart(7)} | ${r.intentCpuMean.toFixed(2).padStart(6)} | ${r.rotMean.toFixed(2).padStart(5)} | ${(100 * r.busyMean).toFixed(0).padStart(3)}% | ${r.wallMsMean.toFixed(2).padStart(5)} | ${String(r.errors).padStart(3)}${cmp}`
     );
   }
 
@@ -690,17 +848,46 @@ async function runBoard({ botPath, version, levels, draws, ticks, cpuPrice, comp
   console.log(`wrote ${path.relative(process.cwd(), outFile)}`);
 }
 
-function main() {
-  const args = process.argv.slice(2);
+function printUsage() {
+  console.log(`Usage: node scripts/audit-v2.js [bot] [options]
+
+Options:
+  --step <stage>        Run one resumable organic stage: opening|5|6|7|8|merge
+                        (writes records/v2-<version>-{open,rung5..8,rcl5..8}.json;
+                         merge writes records/v2-<version>.{json,md})
+  --board               Run decoupled 3-draw parallel RCL5-7 board from saved checkpoints
+  --mode <steady|trans> Checkpoint mode for --board (default steady)
+  --rung <5|6|7|8>      Run a single rung and write records/v2-rung-<L>-<version>.json
+  --draws <n>           Draws per rung in --board mode (default 3)
+  --ticks <n>           Steady ticks per draw in --board mode (default 3500)
+  --rungs <list>        Comma-separated rungs for --board (default 5,6,7)
+  --cpu-price <n>       Shadow price of 1 intentCpu in e-eq (default 3.0)
+  --compare <json>      Compare --board output against a baseline board json
+  --version <tag>       Override output version tag (default: git rev-parse --short HEAD)
+  --update-fixtures     Write checkpoints to test/fixtures/3x3v2-rcl{5,6,7,8}.json
+  -h, --help            Show this help message and exit`);
+}
+
+function requireArg(args, i, flag) {
+  if (i + 1 >= args.length || args[i + 1].startsWith("--")) {
+    throw new Error(`Missing value for ${flag}`);
+  }
+  return args[i + 1];
+}
+
+function parseArgs(args) {
+  let help = false;
   let botArg = null;
   let boardMode = false;
   let boardOne = null;
   let onlyRung = null;
+  let step = null;
   let mode = "steady";
   let draws = 3;
   let ticks = 3500;
   let levels = [5, 6, 7];
   let cpuPrice = DEFAULT_CPU_PRICE;
+  let cpuPriceSet = false;
   let versionArg = null;
   let comparePath = null;
   let updateFixtures = false;
@@ -708,13 +895,11 @@ function main() {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "-h" || a === "--help") {
-      console.log(
-        "Usage: node scripts/audit-v2.js [bot] [--board] [--mode steady|trans] [--rung 5|6|7|8] [--draws N] [--ticks N] [--rungs 5,6,7] [--cpu-price 3] [--compare json] [--version tag] [--update-fixtures]"
-      );
-      return;
+      help = true;
     } else if (a === "--board") boardMode = true;
-    else if (a === "--mode") mode = args[++i];
-    else if (a === "--rung") onlyRung = Number(args[++i]);
+    else if (a === "--mode") mode = requireArg(args, i++, "--mode");
+    else if (a === "--rung") onlyRung = Number(requireArg(args, i++, "--rung"));
+    else if (a === "--step") step = requireArg(args, i++, "--step");
     else if (a === "--board-one") {
       boardOne = {
         level: Number(args[++i]),
@@ -723,24 +908,79 @@ function main() {
         cpuPrice: Number(args[++i]),
         ckptPath: args[++i]
       };
-    } else if (a === "--draws") draws = Number(args[++i]);
-    else if (a === "--ticks") ticks = Number(args[++i]);
-    else if (a === "--rungs") levels = args[++i].split(",").map(Number);
-    else if (a === "--cpu-price") cpuPrice = Number(args[++i]);
-    else if (a === "--version") versionArg = args[++i];
-    else if (a === "--compare") comparePath = path.resolve(args[++i]);
+    } else if (a === "--draws") draws = Number(requireArg(args, i++, "--draws"));
+    else if (a === "--ticks") ticks = Number(requireArg(args, i++, "--ticks"));
+    else if (a === "--rungs") levels = requireArg(args, i++, "--rungs").split(",").map(Number);
+    else if (a === "--cpu-price") {
+      cpuPrice = Number(requireArg(args, i++, "--cpu-price"));
+      if (!Number.isFinite(cpuPrice) || cpuPrice < 0) {
+        throw new Error(`Invalid --cpu-price value: ${args[i]} (expected non-negative number)`);
+      }
+      cpuPriceSet = true;
+    } else if (a === "--version") versionArg = requireArg(args, i++, "--version");
+    else if (a === "--compare") comparePath = path.resolve(requireArg(args, i++, "--compare"));
     else if (a === "--update-fixtures") updateFixtures = true;
     else if (!a.startsWith("--") && !botArg) botArg = a;
   }
 
+  if (!help && step !== null && !VALID_STEPS.includes(step)) {
+    throw new Error(`Invalid --step value: ${step} (expected one of ${VALID_STEPS.join("|")})`);
+  }
+  if (!help && onlyRung !== null && !LEVELS.includes(onlyRung)) {
+    throw new Error(`Invalid --rung value: ${onlyRung} (expected one of ${LEVELS.join(", ")})`);
+  }
+  if (!help && step !== null && (boardMode || onlyRung !== null || boardOne)) {
+    throw new Error("--step cannot be combined with --board, --board-one, or --rung");
+  }
+
+  return {
+    help,
+    botArg,
+    boardMode,
+    boardOne,
+    onlyRung,
+    step,
+    mode,
+    draws,
+    ticks,
+    levels,
+    cpuPrice,
+    cpuPriceSet,
+    versionArg,
+    comparePath,
+    updateFixtures
+  };
+}
+
+function main() {
+  const parsed = parseArgs(process.argv.slice(2));
+  if (parsed.help) {
+    printUsage();
+    return;
+  }
+
+  const { botArg, boardMode, boardOne, onlyRung, step, mode, draws, ticks, levels, cpuPrice, cpuPriceSet, versionArg, comparePath, updateFixtures } = parsed;
   const botPath = path.resolve(botArg || path.resolve(__dirname, "../dist/ops-main.js"));
   if (boardOne) {
     console.log(JSON.stringify(runBoardWorker({ botPath, ...boardOne })));
     return;
   }
 
-  require("./stale-bundle")(botPath);
   const version = versionArg || getVersion();
+  if (step === "merge") {
+    mergeV2Step({ version, cpuPrice: cpuPriceSet ? cpuPrice : null });
+    return;
+  }
+
+  require("./stale-bundle")(botPath);
+  if (step === "opening") {
+    runOpeningStep({ botPath, version, cpuPrice, updateFixtures });
+    return;
+  }
+  if (step !== null) {
+    runRungStep({ botPath, level: Number(step), version, cpuPrice, updateFixtures });
+    return;
+  }
   if (onlyRung !== null) {
     runSingleRungV2({ botPath, level: onlyRung, version, cpuPrice, updateFixtures });
     return;
@@ -756,8 +996,22 @@ function main() {
   runOrganicV2({ botPath, version, cpuPrice, updateFixtures });
 }
 
-module.exports = { summarizeV2, applyDrawJitter, CPU_PRICE_GRID };
+module.exports = {
+  VALID_STEPS,
+  summarizeV2,
+  applyDrawJitter,
+  parseArgs,
+  resolveStepCheckpoint,
+  writeV2Report,
+  mergeV2Step,
+  CPU_PRICE_GRID
+};
 
 if (require.main === module) {
-  main();
+  try {
+    main();
+  } catch (err) {
+    console.error(err && err.message ? err.message : err);
+    process.exit(1);
+  }
 }

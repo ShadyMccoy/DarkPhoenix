@@ -1,0 +1,433 @@
+commit 29954ea91afb01e07d65e0b68e43b8b48973fd2e
+Merge: 8f3bd7f 825aaa9
+Author: Antigravity <noreply@github.com>
+Date:   Sun Dec 27 04:53:13 2026 +0000
+
+    Merge fix/r7-states-spawnlink: price spawnLinkGainEt from steady-state flow (R7-STATES)
+
+
+commit 825aaa9b516dbaae6094fe9167b6271dccb9c1d7
+Author: Antigravity <noreply@github.com>
+Date:   Sun Dec 27 04:45:13 2026 +0000
+
+    fix(ops): price spawnLink bridge from steady-state flow (R7-STATES)
+
+diff --git a/src/ops/sites.ts b/src/ops/sites.ts
+index 17faeea..ee62499 100644
+--- a/src/ops/sites.ts
++++ b/src/ops/sites.ts
+@@ -248,11 +248,18 @@ function spawnLinkGainEt(
+   if (!hasBank) return 0;
+   if (!ctrl.link && !hasLinkedSrc) return 0.3;
+   const liveBridge = haulCost(ops, l => l.from === spawn.id && l.to === ctrl.id);
+-  const bridge = ctrl.link
+-    ? liveBridge > 0
+-      ? liveBridge
+-      : haulCostFor(SOURCE_RATE, nodeDist(spawn, ctrl), budget)
++  const linkToCtrl = ops.reduce(
++    (s, o) => (o.kind === "link" && o.inputs.toNodeId === ctrl.id ? s + rateOf(o.score, "energy") : s),
++    0
++  );
++  const upgradeEt = ops.reduce((s, o) => (o.kind === "upgrade" ? s + rateOf(o.score, "control") : s), 0);
++  const linkRange = ctrl.link
++    ? Math.max(1, Math.max(Math.abs(ctrl.link.pos.x - spawn.x), Math.abs(ctrl.link.pos.y - spawn.y)))
+     : 0;
++  const wireCap = linkRange > 0 ? (0.8 * 800) / linkRange : 0;
++  const unmet = Math.max(0, upgradeEt - linkToCtrl);
++  const steadyBridgeFlow = Math.max(SOURCE_RATE, wireCap > 0 ? Math.min(wireCap, unmet) : unmet);
++  const bridge = ctrl.link ? Math.max(liveBridge, haulCostFor(steadyBridgeFlow, nodeDist(spawn, ctrl), budget)) : 0;
+   let wiredSources = 0;
+   for (const src of homeSources) {
+     if (!src.link) continue;
+diff --git a/test/unit/r7-states-spawnlink.test.ts b/test/unit/r7-states-spawnlink.test.ts
+new file mode 100644
+index 0000000..4cd53b3
+--- /dev/null
++++ b/test/unit/r7-states-spawnlink.test.ts
+@@ -0,0 +1,278 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import { flow, rateOf } from "../../src/ops/flow";
++import { makeCrewedOp, makeOp } from "../../src/ops/kinds";
++import { scoreHaul, scoreSpawn } from "../../src/ops/ops";
++import { Survey, bestSite, offeredSites, paybackTicks } from "../../src/ops/sites";
++import { SOURCE_RATE } from "../../src/primitives";
++import { haulerFleetFor } from "../../src/sizing";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const {
++  CONTROLLER_STRUCTURES,
++  ERR_INVALID_ARGS,
++  ERR_NO_PATH,
++  FIND_EXIT_LEFT,
++  SOURCE_ENERGY_CAPACITY
++} = require("@screeps/common/lib/constants");
++
++function plainTerrain() {
++  return { get: () => 0 };
++}
++
++function exitTilesLeft(): RoomPosition[] {
++  const out: RoomPosition[] = [];
++  for (let y = 1; y <= 48; y++) out.push({ x: 0, y } as RoomPosition);
++  return out;
++}
++
++function expectedHaulCost(flowEt: number, walk: number, budget: number): number {
++  const fleet = haulerFleetFor(flowEt, walk + 1, budget, false, false)!;
++  const sp = scoreSpawn(fleet.body, 0);
++  const sc = scoreHaul(fleet.body, walk + 1, sp.arrivalTtl ?? 0, flowEt);
++  return fleet.count * sc.consumes.energyEt;
++}
++
++function expectedTellerCost(hasPost: boolean, budget: number): number {
++  const body = hasPost
++    ? { work: 0, carry: 6, move: 0 }
++    : budget >= 600
++    ? { work: 0, carry: 8, move: 4 }
++    : { work: 0, carry: 4, move: 2 };
++  const sp = scoreSpawn(body, hasPost ? 0 : 1);
++  return scoreHaul(body, 2, sp.arrivalTtl ?? 0, SOURCE_RATE).consumes.energyEt;
++}
++
++function makeUpgradeOp(rateEt: number) {
++  return makeCrewedOp(
++    "upgrade",
++    "W1N1",
++    {
++      spawnNodeId: "spawn",
++      supply: flow("energy", "ctrl", rateEt),
++      body: { work: 15, carry: 1, move: 1 },
++      count: Math.max(1, Math.ceil(rateEt / 15)),
++      walk: 0,
++      dist: 0,
++      eachCap: 15
++    },
++    { priority: 100, replaceLead: 0 }
++  );
++}
++
++function makeLinkToCtrl(fromId: string, range: number, rateEt: number) {
++  return [
++    makeOp(
++      "link",
++      "W1N1",
++      {
++        supply: flow("energy", fromId, rateEt),
++        toNodeId: "ctrl",
++        range
++      },
++      { priority: 200, replaceLead: 0 }
++    )
++  ];
++}
++
++function makeR7Survey(opts: {
++  budget: number;
++  ctrlDist: number;
++  ctrlLinkPos: { x: number; y: number };
++  homeSrcLinked: boolean;
++  upgradeEt: number;
++  linkToCtrlEt: number;
++  remoteCtrlRate: number;
++  remoteCtrlDist: number;
++}): Survey {
++  const spawn: any = {
++    id: "spawn",
++    kind: "spawn",
++    room: "W1N1",
++    x: 25,
++    y: 25,
++    stores: [{ structureType: "storage" }],
++    edges: { ctrl: { to: "ctrl", dist: opts.ctrlDist, steps: opts.ctrlDist } }
++  };
++  const ctrl: any = {
++    id: "ctrl",
++    kind: "controller",
++    room: "W1N1",
++    x: 25,
++    y: 10,
++    link: { pos: opts.ctrlLinkPos },
++    edges: { spawn: { to: "spawn", dist: opts.ctrlDist, steps: opts.ctrlDist } }
++  };
++  const homeSrc: any = {
++    id: "src:home",
++    kind: "source",
++    room: "W1N1",
++    x: 10,
++    y: 10,
++    sourceCapEt: SOURCE_RATE,
++    link: opts.homeSrcLinked ? { pos: { x: 8, y: 9 } } : undefined,
++    edges: { spawn: { to: "spawn", dist: 14, steps: 14 } }
++  };
++  const westRemote: any = {
++    id: "src:west",
++    kind: "source",
++    room: "W2N1",
++    x: 40,
++    y: 10
++  };
++  const ops: any[] = [
++    ...makeUpgradeOp(opts.upgradeEt),
++    ...(opts.linkToCtrlEt > 0 ? makeLinkToCtrl("relay:east", 24, opts.linkToCtrlEt) : []),
++    ...makeCrewedOp(
++      "haul",
++      "W1N1",
++      {
++        spawnNodeId: "spawn",
++        supply: flow("energy", "src:west", opts.remoteCtrlRate),
++        toNodeId: "ctrl",
++        dist: opts.remoteCtrlDist,
++        count: 1,
++        body: { work: 0, carry: 20, move: 20 },
++        walk: 0
++      },
++      { priority: 300, replaceLead: 0 }
++    )
++  ];
++
++  return {
++    graph: {
++      roomName: "W1N1",
++      rooms: { W1N1: { rcl: 7, energyCapacityAvailable: opts.budget } },
++      built: { link: 3, storage: 1 },
++      openSites: [],
++      nodes: { spawn, ctrl, "src:home": homeSrc, "src:west": westRemote },
++      sourceNodes: [homeSrc, westRemote],
++      controllerNode: ctrl,
++      spawnNode: spawn,
++      relayNodes: [],
++      hasStorage: true,
++      containerPositions: new Set<number>(),
++      occupiedPositions: new Set<number>(),
++      roadPositions: new Set<number>()
++    },
++    placement: {
++      extensions: [],
++      sourceContainers: {},
++      controllerContainer: null,
++      controllerLink: null,
++      sourceLinks: {},
++      spawnLink: { structureType: "link", x: 23, y: 25, forNodeId: "spawn", score: 1 },
++      storage: null,
++      spawns: []
++    },
++    ops,
++    budget: opts.budget
++  } as unknown as Survey;
++}
++
++describe("R7-STATES: steady-state spawnLink pricing prevents relay lock-in", () => {
++  let prevRooms: any;
++  let prevMap: any;
++
++  beforeEach(() => {
++    (global as any).CONTROLLER_STRUCTURES = CONTROLLER_STRUCTURES;
++    (global as any).ERR_INVALID_ARGS = ERR_INVALID_ARGS;
++    (global as any).ERR_NO_PATH = ERR_NO_PATH;
++    (global as any).FIND_EXIT_LEFT = FIND_EXIT_LEFT;
++    (global as any).SOURCE_ENERGY_CAPACITY = SOURCE_ENERGY_CAPACITY;
++    prevRooms = Game.rooms;
++    prevMap = Game.map;
++    (Game as any).rooms = {
++      W1N1: {
++        name: "W1N1",
++        findExitTo: (rn: string) => (rn === "W2N1" ? FIND_EXIT_LEFT : ERR_NO_PATH),
++        find: (dir: number) => (dir === FIND_EXIT_LEFT ? exitTilesLeft() : [])
++      }
++    };
++    (Game as any).map = { getRoomTerrain: () => plainTerrain() };
++  });
++
++  afterEach(() => {
++    (Game as any).rooms = prevRooms;
++    (Game as any).map = prevMap;
++  });
++
++  it("picks spawnLink over a competing 2nd relay on a transient br=[] tick when home src.link exists", () => {
++    const survey = makeR7Survey({
++      budget: 4800,
++      ctrlDist: 12,
++      ctrlLinkPos: { x: 23, y: 12 },
++      homeSrcLinked: true,
++      upgradeEt: 93,
++      linkToCtrlEt: 19.4,
++      remoteCtrlRate: 30,
++      remoteCtrlDist: 45
++    });
++    const offers = offeredSites(survey);
++    const hub = offers.find(s => s.why === "core end of the wire")!;
++    const relay = offers.find(s => s.why === "relay shortens remote hauls")!;
++    assert.isDefined(hub);
++    assert.isDefined(relay);
++
++    const wireCap = (0.8 * 800) / Math.max(Math.abs(23 - 25), Math.abs(12 - 25));
++    const actualUp = survey.ops.filter(o => o.kind === "upgrade").reduce((s, o) => s + rateOf(o.score, "control"), 0);
++    const actualLink = survey.ops.filter(o => o.kind === "link").reduce((s, o) => s + rateOf(o.score, "energy"), 0);
++    const expectedFlow = Math.min(wireCap, actualUp - actualLink);
++    const expectedGain =
++      expectedHaulCost(expectedFlow, 12, 4800) +
++      expectedHaulCost(SOURCE_RATE, 14, 4800) -
++      expectedTellerCost(false, 4800);
++    assert.closeTo(hub.gainEt, expectedGain, 0.01);
++
++    const chosen = bestSite(survey, offers);
++    assert.equal(chosen?.why, "core end of the wire", `relay (${relay.gainEt.toFixed(3)}) stole link #4/4 from spawnLink (${hub.gainEt.toFixed(3)})`);
++    assert.isBelow(paybackTicks(hub), paybackTicks(relay));
++  });
++
++  it("picks spawnLink over a competing relay on a transient br=[] tick even without a home src.link", () => {
++    const survey = makeR7Survey({
++      budget: 5100,
++      ctrlDist: 10,
++      ctrlLinkPos: { x: 23, y: 14 },
++      homeSrcLinked: false,
++      upgradeEt: 79,
++      linkToCtrlEt: 29.1,
++      remoteCtrlRate: 25,
++      remoteCtrlDist: 40
++    });
++    const offers = offeredSites(survey);
++    const hub = offers.find(s => s.why === "core end of the wire")!;
++    const relay = offers.find(s => s.why === "relay shortens remote hauls")!;
++    assert.isDefined(hub);
++    assert.isDefined(relay);
++
++    const actualUp = survey.ops.filter(o => o.kind === "upgrade").reduce((s, o) => s + rateOf(o.score, "control"), 0);
++    const actualLink = survey.ops.filter(o => o.kind === "link").reduce((s, o) => s + rateOf(o.score, "energy"), 0);
++    const expectedFlow = Math.min((0.8 * 800) / 11, actualUp - actualLink);
++    const expectedGain = expectedHaulCost(expectedFlow, 10, 5100) - expectedTellerCost(false, 5100);
++    assert.closeTo(hub.gainEt, expectedGain, 0.01);
++
++    const chosen = bestSite(survey, offers);
++    assert.equal(chosen?.why, "core end of the wire", `relay (${relay.gainEt.toFixed(3)}) stole link #4/4 from spawnLink (${hub.gainEt.toFixed(3)})`);
++  });
++
++  it("keeps RCL8 spawnLink bounded by steady-state upgrade cap instead of inflating", () => {
++    const survey = makeR7Survey({
++      budget: 5600,
++      ctrlDist: 12,
++      ctrlLinkPos: { x: 23, y: 12 },
++      homeSrcLinked: true,
++      upgradeEt: 15,
++      linkToCtrlEt: 15,
++      remoteCtrlRate: 10,
++      remoteCtrlDist: 35
++    });
++    survey.graph.rooms.W1N1.rcl = 8;
++    const hub = offeredSites(survey).find(s => s.why === "core end of the wire")!;
++    assert.isDefined(hub);
++    const expectedGain =
++      expectedHaulCost(SOURCE_RATE, 12, 5600) +
++      expectedHaulCost(SOURCE_RATE, 14, 5600) -
++      expectedTellerCost(false, 5600);
++    assert.closeTo(hub.gainEt, expectedGain, 0.01);
++  });
++});
+diff --git a/test/world/ops-r7-spawnlink-priority.test.ts b/test/world/ops-r7-spawnlink-priority.test.ts
+new file mode 100644
+index 0000000..e18ac58
+--- /dev/null
++++ b/test/world/ops-r7-spawnlink-priority.test.ts
+@@ -0,0 +1,102 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import * as fs from "fs";
++import * as os from "os";
++import * as path from "path";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const esbuild = require("esbuild");
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++interface LinkOffer {
++  x: number;
++  y: number;
++  gainEt: number;
++  payback: number;
++  why: string;
++}
++
++describe("ops R7-STATES spawnLink priority over competing relays", function () {
++  this.timeout(60000);
++  let probeFile: string;
++  let tmpDir: string;
++
++  before(() => {
++    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "r7-states-probe-"));
++    probeFile = path.join(tmpDir, "probe.js");
++    const root = path.resolve(__dirname, "../..");
++    const code = `
++      import ${JSON.stringify(path.join(root, "src/ops/ambient"))};
++      import { buildNodeGraph } from ${JSON.stringify(path.join(root, "src/ops/nodes"))};
++      import { computeRoomPlacement } from ${JSON.stringify(path.join(root, "src/ops/placement"))};
++      import { planRoom } from ${JSON.stringify(path.join(root, "src/ops/planner"))};
++      import { offeredSites, paybackTicks } from ${JSON.stringify(path.join(root, "src/ops/sites"))};
++
++      export const loop = (): void => {
++        const room = Game.rooms.W1N1;
++        if (!room?.controller?.my) return;
++        const graph = buildNodeGraph(room);
++        const placement = computeRoomPlacement(graph);
++        const plan = planRoom(graph, Memory.opsPlans?.W1N1);
++        const noBrOps = plan.ops.filter(o => !((o.kind === "haul" || o.kind === "roadHaul") && o.priority === 200));
++        const links = offeredSites({ graph, placement, ops: noBrOps, budget: room.energyCapacityAvailable })
++          .filter(s => s.structureType === STRUCTURE_LINK)
++          .sort((a, b) => paybackTicks(a) - paybackTicks(b))
++          .map(s => ({ x: s.x, y: s.y, gainEt: s.gainEt, payback: paybackTicks(s), why: s.why }));
++        console.log("R7_PROBE:" + JSON.stringify(links));
++      };
++    `;
++    esbuild.buildSync({
++      stdin: { contents: code, resolveDir: root, loader: "ts" },
++      bundle: true,
++      platform: "node",
++      format: "cjs",
++      outfile: probeFile
++    });
++  });
++
++  after(() => {
++    fs.rmSync(tmpDir, { recursive: true, force: true });
++  });
++
++  function probeFixture(fixtureName: string): LinkOffer[] {
++    const snap = path.join(__dirname, "../fixtures", fixtureName);
++    const sim = FastSim.loadSnapshot(snap, { botFile: probeFile, logConsole: false });
++    sim.tick();
++    assert.deepEqual(sim.errors, []);
++    const line = (sim.consoleLines ?? []).find((l: string) => String(l).includes("R7_PROBE:"));
++    assert.isDefined(line, `missing R7_PROBE output for ${fixtureName}`);
++    return JSON.parse(String(line).slice(String(line).indexOf("R7_PROBE:") + "R7_PROBE:".length));
++  }
++
++  it("ranks spawnLink(27,25) ahead of competing relays on 3x3v2-rcl7-ss.json when br=[]", () => {
++    const offers = probeFixture("3x3v2-rcl7-ss.json");
++    assert.isAbove(offers.length, 1, "expected spawnLink and relay offers");
++    const hub = offers.find(o => o.why === "core end of the wire")!;
++    const relay = offers.find(o => o.why === "relay shortens remote hauls")!;
++    assert.isDefined(hub);
++    assert.isDefined(relay);
++    assert.equal(hub.x, 27);
++    assert.equal(hub.y, 25);
++    assert.isBelow(
++      hub.payback,
++      relay.payback,
++      `relay(${relay.x},${relay.y}) gain=${relay.gainEt.toFixed(3)} beat spawnLink(${hub.x},${hub.y}) gain=${hub.gainEt.toFixed(3)} on br=[]`
++    );
++  });
++
++  it("ranks spawnLink(23,25) ahead of competing relays on 3x3-rcl7.json even when br=[]", () => {
++    const offers = probeFixture("3x3-rcl7.json");
++    const hub = offers.find(o => o.why === "core end of the wire")!;
++    const relay = offers.find(o => o.why === "relay shortens remote hauls")!;
++    assert.isDefined(hub);
++    assert.isDefined(relay);
++    assert.equal(hub.x, 23);
++    assert.equal(hub.y, 25);
++    assert.isBelow(
++      hub.payback,
++      relay.payback,
++      `relay(${relay.x},${relay.y}) gain=${relay.gainEt.toFixed(3)} beat spawnLink(${hub.x},${hub.y}) gain=${hub.gainEt.toFixed(3)} on br=[]`
++    );
++  });
++});
