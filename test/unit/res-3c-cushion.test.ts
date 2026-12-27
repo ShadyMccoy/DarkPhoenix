@@ -51,7 +51,7 @@ function join(a: WorldNode, b: WorldNode, dist: number): void {
   b.edges[a.id] = { to: a.id, dist, steps: dist, roaded: false, swampTiles: 0 };
 }
 
-function buildReserveGraph(energyCapacityAvailable: number): NodeGraph {
+function buildReserveGraph(energyCapacityAvailable: number, reservedUntil = 0): NodeGraph {
   const spawnNode = makeNode("spawn:W1N1", "spawn", "W1N1", 25, 25, {
     spawns: [{ id: "sp1" } as any, { id: "sp2" } as any],
     stores: [{ structureType: STRUCTURE_STORAGE, store: { energy: 50000 } } as any],
@@ -63,7 +63,7 @@ function buildReserveGraph(energyCapacityAvailable: number): NodeGraph {
   });
   const remCtrl = makeNode("ctrl:rem", "controller", "W0N1", 40, 25, {
     owned: false,
-    reservedUntil: 0
+    reservedUntil
   });
   const homeSrc = makeNode("src:h0", "source", "W1N1", 30, 25, {
     controllerNodeId: homeCtrl.id,
@@ -157,21 +157,24 @@ function makeResCreep(opts: {
   };
 }
 
-describe("V2-RES-3C-CUSHION: 3C3M reserver sizing and cap-skip", () => {
+describe("RESERVE-CLAIM-SCALING: reserver sizing, uniform 1500t cushion, and cap-skip", () => {
   beforeEach(() => {
     setupGlobals();
   });
 
-  it("sizes reserver body as 1C1M (<1300), 2C2M (1300..9999), and 3C3M (>=10000, capped below 4C4M)", () => {
+  it("sizes reserver body as 1C1M (<1300), 2C2M (1300..2499), 3C3M (2500..9999), and 6C6M (>=10000)", () => {
     const cases = [
       { budget: 800, wantClaim: 1, wantMove: 1 },
+      { budget: 1300, wantClaim: 2, wantMove: 2 },
       { budget: 1800, wantClaim: 2, wantMove: 2 },
       { budget: 1950, wantClaim: 2, wantMove: 2 },
       { budget: 2300, wantClaim: 2, wantMove: 2 },
-      { budget: 5600, wantClaim: 2, wantMove: 2 },
-      { budget: 9999, wantClaim: 2, wantMove: 2 },
-      { budget: 10000, wantClaim: 3, wantMove: 3 },
-      { budget: 12900, wantClaim: 3, wantMove: 3 }
+      { budget: 2499, wantClaim: 2, wantMove: 2 },
+      { budget: 2500, wantClaim: 3, wantMove: 3 },
+      { budget: 5600, wantClaim: 3, wantMove: 3 },
+      { budget: 9999, wantClaim: 3, wantMove: 3 },
+      { budget: 10000, wantClaim: 6, wantMove: 6 },
+      { budget: 12900, wantClaim: 6, wantMove: 6 }
     ];
     for (const c of cases) {
       const plan = planRoom(buildReserveGraph(c.budget));
@@ -182,12 +185,33 @@ describe("V2-RES-3C-CUSHION: 3C3M reserver sizing and cap-skip", () => {
     }
   });
 
-  it("scoreReserve prices 3C3M at 2/3 the cpuPerTick of 2C2M with identical amortized energy and spawn cost", () => {
+  it("applies uniform RESERVE_CUSHION=1500 target gating across 2C2M, 3C3M, and 6C6M", () => {
+    for (const budget of [2300, 5600, 12900]) {
+      for (const { rem, wantTarget } of [
+        { rem: 0, wantTarget: 1 },
+        { rem: 1500, wantTarget: 1 },
+        { rem: 1501, wantTarget: 0 },
+        { rem: 2500, wantTarget: 0 },
+        { rem: 3499, wantTarget: 0 }
+      ]) {
+        const plan = planRoom(buildReserveGraph(budget, 1000 + rem));
+        const resOp = plan.ops.find((o): o is OpOf<"reserve"> => o.kind === "reserve");
+        assert.exists(resOp, `budget ${budget} rem=${rem}: expected reserve op`);
+        assert.equal(resOp!.target, wantTarget, `budget ${budget} rem=${rem}: target`);
+      }
+    }
+  });
+
+  it("scoreReserve scales cpuPerTick as 1/claim across 2C2M, 3C3M, and 6C6M with identical amortized energy and spawn cost", () => {
     const s2 = scoreReserve({ work: 0, carry: 0, move: 2, claim: 2 }, 50, 2);
     const s3 = scoreReserve({ work: 0, carry: 0, move: 3, claim: 3 }, 50, 2);
+    const s6 = scoreReserve({ work: 0, carry: 0, move: 6, claim: 6 }, 50, 2);
     assert.closeTo(s3.consumes.energyEt, s2.consumes.energyEt, 1e-9);
     assert.closeTo(s3.consumes.spawnPartsEt, s2.consumes.spawnPartsEt, 1e-9);
     assert.closeTo(s3.consumes.cpuPerTick, (s2.consumes.cpuPerTick * 2) / 3, 1e-9);
+    assert.closeTo(s6.consumes.energyEt, s2.consumes.energyEt, 1e-9);
+    assert.closeTo(s6.consumes.spawnPartsEt, s2.consumes.spawnPartsEt, 1e-9);
+    assert.closeTo(s6.consumes.cpuPerTick, s2.consumes.cpuPerTick / 3, 1e-9);
   });
 
   it("runReserve skips reserveController when own reservation is >= 4996 and still records arrival ttl", () => {

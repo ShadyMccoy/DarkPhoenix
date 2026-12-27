@@ -286,4 +286,55 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
     assert.equal(pick?.op?.id, res1.id);
     assert.equal(pick?.rule, "one-of-each-sink");
   });
+
+  it("3C3M and 6C6M interact cleanly with reserve-early cap guard and never burst over-spawn", () => {
+    const res3 = reserveOp("ctrl:r1", 0, { work: 0, carry: 0, move: 3, claim: 3 }, 40);
+    const res6 = reserveOp("ctrl:r1", 0, { work: 0, carry: 0, move: 6, claim: 6 }, 40);
+
+    const pick3Ok = ask([m0, h0, fill, m1, h1, up, res3], fullBaseCreeps(), {
+      tick: 10000,
+      energy: 5600,
+      capacity: 5600,
+      reservedUntil: { "ctrl:r1": 13800 }
+    });
+    assert.equal(pick3Ok?.op?.id, res3.id);
+    assert.equal(pick3Ok?.rule, "reserve-early");
+
+    const pick3Cap = ask([m0, h0, fill, m1, h1, up, res3], fullBaseCreeps(), {
+      tick: 10000,
+      energy: 5600,
+      capacity: 5600,
+      reservedUntil: { "ctrl:r1": 13950 }
+    });
+    assert.isNull(pick3Cap?.op ?? null);
+
+    const pick6Ok = ask([m0, h0, fill, m1, h1, up, res6], fullBaseCreeps(), {
+      tick: 10000,
+      energy: 12900,
+      capacity: 12900,
+      reservedUntil: { "ctrl:r1": 12100 }
+    });
+    assert.equal(pick6Ok?.op?.id, res6.id);
+    assert.equal(pick6Ok?.rule, "reserve-early");
+
+    const pick6Cap = ask([m0, h0, fill, m1, h1, up, res6], fullBaseCreeps(), {
+      tick: 10000,
+      energy: 12900,
+      capacity: 12900,
+      reservedUntil: { "ctrl:r1": 12300 }
+    });
+    assert.isNull(pick6Cap?.op ?? null);
+
+    const pick6Dup = ask(
+      [m0, h0, fill, m1, h1, up, res6],
+      [...fullBaseCreeps(), creep(res6.id, { work: 0, carry: 0, move: 6, claim: 6 }, 500)],
+      {
+        tick: 10000,
+        energy: 12900,
+        capacity: 12900,
+        reservedUntil: { "ctrl:r1": 12100 }
+      }
+    );
+    assert.isNull(pick6Dup?.op ?? null);
+  });
 });
