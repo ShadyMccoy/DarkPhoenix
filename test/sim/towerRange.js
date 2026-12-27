@@ -14,7 +14,7 @@ const { INVADER, sendRaid } = require("./raids");
 const { GATE, terrain } = require("./raidGym");
 
 const ROOM = "W1N1";
-const RULES = ["live", "nearest", "probe", "foresee", "commit", "split", "funnel", "toolbox"];
+const RULES = ["live", "focus", "nearest", "probe", "foresee", "commit", "split", "funnel", "toolbox"];
 /** A raid not beaten by then is written down as lasting this long. */
 const LIMIT = 400;
 

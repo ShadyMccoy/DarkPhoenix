@@ -53,6 +53,14 @@ const probe: Rule = (towers, raiders, before) => {
 };
 
 const RULES: Record<string, Rule> = {
+  /** The live rule before it scanned: all at whoever is hurt most, less what every neighbouring healer could give; none if that is nobody. */
+  focus: (towers, raiders) => {
+    const worth = (c: Creep): number =>
+      damage(towers, c) -
+      raiders.filter(h => reach(h.pos, c.pos) <= 1).reduce((n, h) => n + HEAL_POWER * h.getActiveBodyparts(HEAL), 0);
+    const best = most([...raiders].sort(weakest), worth);
+    return all(towers, worth(best) > 0 ? best : undefined);
+  },
   nearest: (towers, raiders) => towers.map(t => most(raiders, c => -reach(t.pos, c.pos))),
   probe,
   /** Whoever loses most this tick, once the healing that will really land is in. */

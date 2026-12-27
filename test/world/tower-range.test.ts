@@ -17,6 +17,12 @@ describe("tower range", function () {
     });
   }
 
+  it("three towers clear a boosted raider and two healers in half the time that focused fire takes", () => {
+    const total = (rule: string): number =>
+      baitsOf(rung(7)).reduce((sum: number, bait: any) => sum + shoot(rung(7), rule, bait, bot.file).ticks, 0);
+    assert.isBelow(total("live"), total("focus") / 2);
+  });
+
   it("the same fight twice is the same fight, whoever fought between", () => {
     const [bait] = baitsOf(rung(9));
     for (const rule of RULES) {
