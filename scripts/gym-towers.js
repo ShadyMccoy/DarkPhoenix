@@ -4,7 +4,7 @@
  *
  *   npm run gym:towers             every rung
  *   npm run gym:towers -- healer   only rungs whose name holds the word
- *   npm run gym:towers -- --count  the same raids on one, two and three towers
+ *   npm run gym:towers -- --count  the same raids on one, two, three and six towers
  *
  * `live` is the rule in src/ops/ops.ts. A better one clears the rungs with healers sooner and is no slower on
  * the rest; then see that the colony gains too: node scripts/gym-invaders.js dist/ops-main.js home --starts 3

@@ -14,7 +14,7 @@ const { INVADER, sendRaid } = require("./raids");
 const { GATE, terrain } = require("./raidGym");
 
 const ROOM = "W1N1";
-const RULES = ["live", "focus", "nearest", "probe", "foresee", "commit", "split", "funnel", "toolbox"];
+const RULES = ["live", "focus", "nearest", "probe", "foresee", "commit", "split", "toolbox"];
 /** A raid not beaten by then is written down as lasting this long. */
 const LIMIT = 400;
 
@@ -43,12 +43,13 @@ const RUNGS = [
   { name: "10 boosted melee, healer, far out", rcl: 7, party: party(true, "bigMelee", "bigHealer"), baits: FAR_BAITS }
 ];
 
-/** The same raid on a level 7 room that has built one, two or all three of its towers. */
+/** The same raid on a level 8 room that has built one, two, three or all six of its towers. */
 const TOWER_STEPS = [
-  { name: "big melee, healer", party: party(false, "bigMelee", "bigHealer") },
   { name: "big melee, 2 healers", party: party(false, "bigMelee", "bigHealer", "bigHealer") },
-  { name: "boosted melee, healer", party: party(true, "bigMelee", "bigHealer") }
-].flatMap(raid => [1, 2, 3].map(towers => ({ ...raid, name: `${raid.name} x${towers}`, rcl: 7, towers })));
+  { name: "one healer boosted, one not", party: [...party(true, "bigMelee", "bigHealer"), ...party(false, "bigHealer")] },
+  { name: "boosted melee, healer", party: party(true, "bigMelee", "bigHealer") },
+  { name: "party of five", party: party(true, "bigMelee", "bigRanged", "bigHealer", "bigHealer", "bigHealer") }
+].flatMap(raid => [1, 2, 3, 6].map(towers => ({ ...raid, name: `${raid.name} x${towers}`, rcl: 8, towers })));
 
 const towersOf = rung => rung.towers || C.CONTROLLER_STRUCTURES.tower[rung.rcl];
 

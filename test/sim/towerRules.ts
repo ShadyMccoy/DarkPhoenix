@@ -80,15 +80,6 @@ const RULES: Record<string, Rule> = {
     if (open.length === 0) return all(towers, most(raiders, c => damage(towers, c) - healed(c)));
     return towers.map((_, i) => open[i % open.length]);
   },
-  /**
-   * A beat of three ticks, made for three towers. Shoot three raiders; then the two left worst off, whom the healers
-   * passed over; then all at the worst off.
-   */
-  funnel: (towers, raiders) => {
-    const order = [...raiders].sort((a, b) => missing(b) - missing(a) || damage(towers, b) - damage(towers, a));
-    const picked = order.slice(0, 3 - (Game.time % 3));
-    return towers.map((_, i) => picked[i % picked.length]);
-  },
   /** One tool for each situation: `split` round one healer or with one tower, `probe` against three, else `commit`. */
   toolbox: (towers, raiders, seen) => {
     const healers = raiders.filter(c => c.getActiveBodyparts(HEAL) > 0).length;
