@@ -1518,6 +1518,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     graph.openSites.length > 0 ||
     justFinishedExt ||
     (priorSiteBuilt && !storage && priorSite?.structureType !== STRUCTURE_ROAD);
+  const r6HeavySite =
+    justFinishedExt ||
+    (priorSiteBuilt && !storage && priorSite?.structureType !== STRUCTURE_ROAD) ||
+    graph.openSites.some(
+      s =>
+        s.structureType !== STRUCTURE_ROAD &&
+        s.structureType !== STRUCTURE_CONTAINER &&
+        !(Boolean(storage) && s.structureType === STRUCTURE_TOWER)
+    );
   let totalMinedEt = 0;
   let spawnDeliveredEt = 0;
   let directCtrlEt = 0;
@@ -1635,13 +1644,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     // Prioritize spawn-feeding until spawn has enough inflow for ALL body costs,
     // active construction, and wave headroom (never starve spawn/build!).
-    const r6UnlinkedCtrl = rcl === 6 && !buildingSites && Boolean(ctrlNode.link) && !spawnNode.link;
+    const r6UnlinkedCtrl = rcl === 6 && !r6HeavySite && Boolean(ctrlNode.link) && !spawnNode.link;
     const priorBillEt = r6UnlinkedCtrl ? steadyPriorSpawnBillEt : activePriorSpawnBillEt;
     const spawnBodyNeedEt = Math.max(totalBodyEnergyEt, Math.max(0, priorBillEt - bankedEt));
     const spawnSurplusEt = r6UnlinkedCtrl && storage ? Math.max(0, spawnDeliveredEt + bankedEt - priorBillEt) : 0;
     const dueGuardEt = r6UnlinkedCtrl && storage ? Math.max(0, dueShortfallEt / 3 - spawnSurplusEt) : dueShortfallEt;
+    const reserveForBuild = buildingSites && !r6UnlinkedCtrl;
     const spawnReserveTarget =
-      (buildingSites
+      (reserveForBuild
         ? spawnBodyNeedEt + 14
         : Math.max(totalBodyEnergyEt + SPAWN_SLACK_ET, Math.max(0, priorBillEt - bankedEt) + 2)) + dueGuardEt;
     const wasDirectCtrl = Boolean(
@@ -1671,8 +1681,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       graph.openSites.length > 0 &&
       graph.openSites.every(s => s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_CONTAINER);
     const directCtrlTarget =
-      wasDirectCtrl && (!buildingSites || ((!storage || lightSite) && closerToCtrl))
-        ? buildingSites
+      wasDirectCtrl && (!reserveForBuild || ((!storage || lightSite) && closerToCtrl))
+        ? reserveForBuild
           ? spawnBodyNeedEt + 8
           : r6UnlinkedCtrl
           ? Math.max(totalBodyEnergyEt + 6 + dueGuardEt * 0.5, Math.max(0, priorBillEt - bankedEt - 2))
@@ -1763,9 +1773,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const upFlowEt = Math.min(netForUp, remUpCap);
       const afterBodyNeedEt = Math.max(
         0,
-        spawnDeliveredEt +
-          chain.leg.outputEt -
-          Math.max(totalBodyEnergyEt + chain.totalBodyCost, activePriorSpawnBillEt)
+        spawnDeliveredEt + chain.leg.outputEt - Math.max(totalBodyEnergyEt + chain.totalBodyCost, priorBillEt)
       );
       const bridgeFlowEt =
         dest.id === spawnNode.id && spawnDeliveredEt > totalBodyEnergyEt ? Math.min(upFlowEt, afterBodyNeedEt) : 0;
