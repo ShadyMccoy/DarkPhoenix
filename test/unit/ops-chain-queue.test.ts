@@ -41,6 +41,7 @@ function ask(ops: any[], staffed: any[], energy: number): SpawnPick {
     roomName: "W0N0",
     rooms: { W0N0: { creeps, rcl: 4, energyAvailable: energy, energyCapacityAvailable: 1300 } },
     relayNodes: [],
+    raids: {},
     nodes: { s0: source(0), s1: source(1), s2: source(2) },
     spawnNode: { id: "hub" },
     controllerNode: { id: "c0" }

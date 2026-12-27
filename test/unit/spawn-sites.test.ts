@@ -54,6 +54,7 @@ function solidTiles(p: RoomPlacement): Set<string> {
     if (t) solid.add(key(t));
   }
   for (const t of p.extensions) solid.add(key(t));
+  for (const t of p.towers) solid.add(key(t));
   return solid;
 }
 
@@ -87,6 +88,12 @@ describe("spawn sites: placement", () => {
       }
       assert.isAtLeast(open, 3, `spawn at ${key(s)} boxed in`);
     }
+  });
+
+  it("keeps the planned towers off the new spawns and the tiles their creeps are born onto", () => {
+    const p = place();
+    assert.isAtLeast(p.towers.length, 6);
+    for (const t of p.towers) for (const s of p.spawns) assert.isAbove(range(t, s), 1, `tower ${key(t)} at ${key(s)}`);
   });
 
   it("sits near the bank, not across the room", () => {
@@ -135,6 +142,7 @@ function survey(rcl: number, live: number, n: number, idle: number, parts: numbe
   return {
     graph: {
       roomName: "W0N0",
+      raids: {},
       rooms: { W0N0: { rcl, energyCapacityAvailable: rcl >= 8 ? 12300 : rcl >= 7 ? 5600 : 2300 } },
       built: { spawn: live, extension: CONTROLLER_STRUCTURES.extension[rcl] - 1 },
       openSites: [],
@@ -147,6 +155,7 @@ function survey(rcl: number, live: number, n: number, idle: number, parts: numbe
       occupiedPositions: new Set()
     },
     placement: {
+      towers: [],
       extensions: [{ structureType: "extension", x: 30, y: 30, score: 0, forNodeId: "spawn" }],
       sourceContainers: {},
       sourceLinks: {},

@@ -45,7 +45,8 @@ const STUCK_TICKS = 10;
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
 const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:");
-const anchored = (c: Creep): boolean => (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
+const anchored = (c: Creep): boolean =>
+  !c.my || (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
 const heavyWorker = (c: Creep): boolean => c.getActiveBodyparts(WORK) > c.getActiveBodyparts(MOVE);
 const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
 
@@ -105,7 +106,7 @@ export function installTraffic(): void {
         const out = matrix.clone();
         for (const other of room.find(FIND_CREEPS)) {
           if (other.id === this.id) continue;
-          const cost = anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
+          const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
           out.set(other.pos.x, other.pos.y, cost);
         }
         return out;

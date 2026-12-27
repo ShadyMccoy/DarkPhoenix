@@ -15,6 +15,7 @@ describe("L2 cross-room measureRoad walked corridor", () => {
     FIND_STRUCTURES: 107,
     FIND_DROPPED_RESOURCES: 106,
     FIND_MY_CONSTRUCTION_SITES: 114,
+    FIND_HOSTILE_CREEPS: 103,
     FIND_EXIT_LEFT: 7,
     FIND_EXIT_RIGHT: 3,
     FIND_EXIT_TOP: 1,
@@ -31,6 +32,9 @@ describe("L2 cross-room measureRoad walked corridor", () => {
     STRUCTURE_RAMPART: "rampart",
     STRUCTURE_LAB: "lab",
     STRUCTURE_TERMINAL: "terminal",
+    STRUCTURE_TOWER: "tower",
+    STRUCTURE_KEEPER_LAIR: "keeperLair",
+    STRUCTURE_INVADER_CORE: "invaderCore",
     TERRAIN_MASK_WALL: 1,
     TERRAIN_MASK_SWAMP: 2
   };
@@ -190,7 +194,13 @@ describe("L2 cross-room measureRoad walked corridor", () => {
       time: 1,
       rooms: { W60N60: home, W61N60: remote },
       creeps: {},
-      map: { getRoomTerrain: (name: string) => ({ get: terrainFor(name) }) }
+      spawns: {},
+      gcl: { level: 1 },
+      map: {
+        getRoomTerrain: (name: string) => ({ get: terrainFor(name) }),
+        getRoomStatus: () => ({ status: "normal" }),
+        describeExits: () => ({})
+      }
     };
 
     const g = buildNodeGraph(home);
@@ -273,7 +283,13 @@ describe("L2 cross-room measureRoad walked corridor", () => {
       time: 1,
       rooms: { W62N62: home, W63N62: remote },
       creeps: {},
-      map: { getRoomTerrain: (name: string) => ({ get: terrainFor(name) }) }
+      spawns: {},
+      gcl: { level: 1 },
+      map: {
+        getRoomTerrain: (name: string) => ({ get: terrainFor(name) }),
+        getRoomStatus: () => ({ status: "normal" }),
+        describeExits: () => ({})
+      }
     };
 
     const g = buildNodeGraph(home);
@@ -329,7 +345,13 @@ describe("L2 cross-room measureRoad walked corridor", () => {
       time: 1,
       rooms: allRooms,
       creeps: {},
-      map: { getRoomTerrain: (name: string) => ({ get: terrainFor(name) }) }
+      spawns: {},
+      gcl: { level: 1 },
+      map: {
+        getRoomTerrain: (name: string) => ({ get: terrainFor(name) }),
+        getRoomStatus: () => ({ status: "normal" }),
+        describeExits: () => ({})
+      }
     };
 
     const g1 = buildNodeGraph(home);

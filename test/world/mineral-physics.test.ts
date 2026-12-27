@@ -16,7 +16,7 @@ function world(mineralAmount: number) {
   sim.addRoom("W0N0", BORDERED_TERRAIN, [
     { type: "controller", x: 25, y: 10, owned: true, level: 6 },
     { type: "mineral", x: 30, y: 30, mineralType: "Z", mineralAmount },
-    { type: "extractor", x: 30, y: 30 },
+    { type: "extractor", owned: true, x: 30, y: 30 },
     { type: "creep", name: "digger", x: 31, y: 30, body: Array(WORK).fill("work") }
   ]);
   return sim;

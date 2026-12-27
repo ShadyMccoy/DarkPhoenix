@@ -106,6 +106,7 @@ function makeSurvey(opts: {
       rooms: { [roomName]: { rcl: 5, energyCapacityAvailable: 1800 } },
       built: { road: opts.roadPositions?.size ?? 0, extension: 20, container: 3, storage: 1, spawn: 1, link: 0 },
       openSites: [],
+      raids: {},
       nodes,
       sourceNodes,
       controllerNode: ctrl,
@@ -130,7 +131,8 @@ function makeSurvey(opts: {
       storage: null,
       tellerPost: null,
       terminal: null,
-      spawns: []
+      spawns: [],
+      towers: []
     },
     ops: opts.ops,
     budget: 1800

@@ -14,7 +14,7 @@ import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import { birthDirections, opsBodyCost, runCreepSpawning, runHauling } from "./ops";
+import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat, runUpgrading } from "./ops";
 import {
   assignCreeps,
   describeOpPlan,
@@ -23,6 +23,7 @@ import {
   pickSpawn,
   planRoom,
   savesEnergy,
+  raidedRoom,
   spawnShortfall
 } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
@@ -50,6 +51,13 @@ function clearPosts(room: Room, spawnNode: WorldNode | null, plan: OpPlan): void
 }
 
 function finishLoad(c: Creep, graph: NodeGraph): void {
+  if (c.memory.job?.startsWith("upgrade:")) {
+    const ctrl = graph.nodes[c.memory.job.slice("upgrade:".length)];
+    if (ctrl && c.store[RESOURCE_ENERGY] > 0 && c.getActiveBodyparts(WORK) > 0) {
+      runUpgrading({ ...ctrl, bufferedEnergy: 0, link: undefined, stores: undefined, piles: undefined }, ctrl, c);
+    }
+    return;
+  }
   const since = orphanSince.get(c.name) ?? Game.time;
   orphanSince.set(c.name, since);
   if (Game.time - since < ORPHAN_GRACE) return;
@@ -86,6 +94,7 @@ export const loop = (): void => {
     for (const roomName of Object.keys(Game.rooms)) {
       const room = Game.rooms[roomName];
       if (!room.controller || !room.controller.my) continue;
+      if (room.find(FIND_MY_SPAWNS).length === 0) continue;
 
       const graph = buildNodeGraph(room);
       const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
@@ -135,6 +144,7 @@ export const loop = (): void => {
           c.memory.d = c.store.getFreeCapacity(RESOURCE_ENERGY) === 0;
         }
         c.memory.job = job;
+        c.memory.opRoom = roomName;
         c.memory.arrived = false;
       }
 
@@ -162,6 +172,11 @@ export const loop = (): void => {
           continue;
         }
         orphanSince.delete(c.name);
+        const raided = raidedRoom(graph, op);
+        if (raided && graph.spawnNode && !(c.memory.d && c.room.name !== raided)) {
+          runRetreat(graph.spawnNode, raided, c);
+          continue;
+        }
         const res = runOp(op, ctx, c);
         if (!res) continue;
         const posKey = c.pos.x * 50 + c.pos.y;
@@ -189,7 +204,8 @@ export const loop = (): void => {
           work: c.getActiveBodyparts(WORK),
           carry: c.getActiveBodyparts(CARRY),
           move: c.getActiveBodyparts(MOVE),
-          claim: c.getActiveBodyparts(CLAIM)
+          claim: c.getActiveBodyparts(CLAIM),
+          ranged: c.getActiveBodyparts(RANGED_ATTACK)
         };
         onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
       }
@@ -198,7 +214,7 @@ export const loop = (): void => {
       if (graph.spawnNode) stock[graph.spawnNode.id] += graph.rooms[graph.roomName].energyAvailable;
       bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation, stock);
       for (const op of plan.ops) {
-        const res = op.kind === "spawn" ? runOp(op, { ...ctx, onStation }) : null;
+        const res = op.kind === "spawn" || op.kind === "tower" ? runOp(op, { ...ctx, onStation }) : null;
         if (res) bookRun(ledger, op, res);
       }
 

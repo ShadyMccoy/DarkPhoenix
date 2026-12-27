@@ -1,24 +1,30 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
 import { Good, Report, amount, flow } from "./flow";
 import {
+  noteIncomingLinkShot,
   opsBodyCost,
   opsPartCount,
   prepareLabs,
   runBuilding,
   runDigging,
+  runClaim,
+  runGuard,
   runFilling,
   runHauling,
   runHubKeeper,
   runLink,
   runRepair,
   runReserve,
+  runScout,
   runSelling,
   runSourceMining,
   runTeller,
   runTending,
+  runTowers,
   runUpgrading,
   runWork,
   scoreBuild,
+  scoreClaim,
   scoreDig,
   scoreHaul,
   scoreLink,
@@ -29,7 +35,8 @@ import {
   scoreRoadHaul,
   scoreSpawn,
   scoreUpgrade,
-  scoreWork
+  scoreWork,
+  towerPower
 } from "./ops";
 import { bankSpare } from "./stock";
 import { layRoad, spawnName } from "./sites";
@@ -215,6 +222,7 @@ export const OP_TYPES: OpTypes = {
       if (from.kind === "spawn" || from.kind === "relay") {
         to.linkInflowEt = (to.linkInflowEt ?? 0) + scoreLink(i.supply.rate, i.range).outputEt;
       }
+      noteIncomingLinkShot(from, to);
     },
     run: ({ graph }, i) => {
       const from = graph.nodes[i.supply.at];
@@ -261,7 +269,9 @@ export const OP_TYPES: OpTypes = {
   build: {
     actor: "creep",
     station: i => i.site.id,
-    id: i => `build:${i.site.id}`,
+    // The builders of a new room's spawn are fed by its sources, one team each.
+    id: (i, room) =>
+      `build:${i.site.id}${i.site.room !== room && i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
     score: i =>
       crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
     prepare: ({ graph }, { site, supply }) => {
@@ -275,8 +285,10 @@ export const OP_TYPES: OpTypes = {
       const room = Game.rooms[site.room];
       if (!room) return;
       if (site.tiles) return layRoad(graph, site, site.tiles);
+      const settling = site.room === graph.colony?.room;
+      const colonySite = graph.colony?.site;
       const obstacle = isObstacleType(site.structureType);
-      const standing = graph.openSites.some(
+      const standing = [...graph.openSites, ...(colonySite ? [colonySite] : [])].some(
         s =>
           s.pos.roomName === site.room &&
           s.pos.x === site.x &&
@@ -287,7 +299,7 @@ export const OP_TYPES: OpTypes = {
         if (obstacle) clearSiteTile(room, site);
         return;
       }
-      if (graph.openSites.some(s => s.structureType !== STRUCTURE_ROAD)) return;
+      if (settling ? colonySite : graph.openSites.some(s => s.structureType !== STRUCTURE_ROAD)) return;
       if (site.structureType === STRUCTURE_STORAGE) {
         const inTheWay = room
           .lookForAt(LOOK_STRUCTURES, site.x, site.y)
@@ -299,7 +311,8 @@ export const OP_TYPES: OpTypes = {
         }
       }
       if (obstacle) clearSiteTile(room, site);
-      if (site.structureType === STRUCTURE_SPAWN) {
+      // A room's first spawn keeps the game's own name: the names given here mark the extra ones.
+      if (site.structureType === STRUCTURE_SPAWN && !settling) {
         const taken = (n: string): boolean =>
           Boolean(Game.spawns[n]) ||
           Object.values(Game.constructionSites).some(s => (s as { name?: string }).name === n);
@@ -311,7 +324,7 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
       const spots = i.site.tiles ?? [i.site];
-      const open = graph.openSites.filter(
+      const open = [...graph.openSites, ...(graph.colony?.site ? [graph.colony.site] : [])].filter(
         s => s.pos.roomName === i.site.room && s.structureType === i.site.structureType
       );
       const next = spots.find(t => open.some(s => s.pos.x === t.x && s.pos.y === t.y));
@@ -427,6 +440,56 @@ export const OP_TYPES: OpTypes = {
       const node = graph.nodes[i.terminalNodeId];
       return node ? runSelling(node, i, Game.market) : null;
     }
+  },
+  claim: {
+    actor: "creep",
+    station: i => i.controllerNodeId,
+    id: i => `claim:${i.controllerNodeId}`,
+    score: i => crewed("room", i.controllerNodeId, i.crew, () => scoreClaim(i.crew.body, i.crew.walk)),
+    run: ({ graph }, i, creep) => {
+      const ctrl = graph.nodes[i.controllerNodeId];
+      return ctrl ? runClaim(ctrl, creep) : null;
+    }
+  },
+  scout: {
+    actor: "creep",
+    station: i => i.homeNodeId,
+    id: (_, room) => `scout:${room}`,
+    // A room is fifty steps across.
+    score: i => ({
+      gives: [flow("sight", i.homeNodeId, i.crew.rate / 50)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0.2
+    }),
+    run: ({ graph }, i, creep) => {
+      const home = graph.nodes[i.homeNodeId];
+      return home ? runScout(home, graph.unseen, creep) : null;
+    }
+  },
+  guard: {
+    actor: "creep",
+    station: i => i.room,
+    id: i => `guard:${i.room}`,
+    score: i => ({
+      gives: [flow("damage", i.room, 10 * (i.crew.body.ranged ?? 0) * i.crew.rate)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0.4
+    }),
+    run: ({ graph }, i, creep) => runGuard(i.room, graph.hostiles[i.room] ?? [], creep)
+  },
+  tower: {
+    actor: "structure",
+    id: i => `tower:${i.room}`,
+    // Promised at the far end of the room, where a raid comes in.
+    score: i => ({
+      gives: [flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0.2 * i.count
+    }),
+    run: ({ graph }, i) => runTowers(i.room, graph.towers, graph.hostiles[i.room] ?? [])
   }
 };
 
@@ -491,7 +554,11 @@ export function makeOp<K extends OpKind>(
 }
 
 const sameBody = (a: OpsBodyShape, b: OpsBodyShape): boolean =>
-  a.work === b.work && a.carry === b.carry && a.move === b.move && (a.claim ?? 0) === (b.claim ?? 0);
+  a.work === b.work &&
+  a.carry === b.carry &&
+  a.move === b.move &&
+  (a.claim ?? 0) === (b.claim ?? 0) &&
+  (a.ranged ?? 0) === (b.ranged ?? 0);
 
 /** The op's score at the bodies on station, each counted as the share of a design body its own body yields. */
 export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
@@ -508,9 +575,10 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
   return at({ ...hands, rate: worth });
 }
 
-export const BODILESS: OpKind[] = ["spawn", "link", "sell"];
+/** Kinds that take no crew. */
+export const BODILESS: OpKind[] = ["spawn", "link", "sell", "tower"];
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "tower">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

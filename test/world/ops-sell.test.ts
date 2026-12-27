@@ -28,7 +28,7 @@ function world(botFile: string, { desk = { Z: 0, energy: 0 }, ore = 0, storedOre
     { type: "terminal", x: 30, y: 21, energy, store: { Z } },
     ...extensions(40, { energy: 50, level: 6 }),
     { type: "mineral", x: 34, y: 19, mineralType: "Z", mineralAmount: ore },
-    { type: "extractor", x: 34, y: 19 }
+    { type: "extractor", owned: true, x: 34, y: 19 }
   ]);
   sim.setHistory("energy", Array(14).fill(ENERGY_PRICE));
   sim.setHistory("Z", Array(14).fill(USUAL));

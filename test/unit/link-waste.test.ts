@@ -93,6 +93,7 @@ describe("MS-LINK-WASTE: source link pricing and multi-hop relay legs", () => {
         rooms: { W1N1: { rcl: 6, energyCapacityAvailable: 2300 } },
         built: { link: 2, storage: 1 },
         openSites: [],
+        raids: {},
         nodes: { ctrl, spawn, "src:home": closeHome, "src:west": westRemote },
         sourceNodes: [closeHome, westRemote],
         controllerNode: ctrl,
@@ -112,7 +113,8 @@ describe("MS-LINK-WASTE: source link pricing and multi-hop relay legs", () => {
         },
         spawnLink: null,
         storage: null,
-        spawns: []
+        spawns: [],
+        towers: []
       },
       ops: [
         ...makeHaul("src:home", "spawn", { work: 0, carry: 6, move: 3 }, 15, 10, "roadHaul"),
@@ -150,6 +152,7 @@ describe("MS-LINK-WASTE: source link pricing and multi-hop relay legs", () => {
         rooms: { W1N1: { rcl: 6, energyCapacityAvailable: 2300 } },
         built: { link: 1, storage: 0 },
         openSites: [],
+        raids: {},
         nodes: { ctrl, spawn, "src:close": closeHome },
         sourceNodes: [closeHome],
         controllerNode: ctrl,
@@ -169,7 +172,8 @@ describe("MS-LINK-WASTE: source link pricing and multi-hop relay legs", () => {
         },
         spawnLink: null,
         storage: null,
-        spawns: []
+        spawns: [],
+        towers: []
       },
       ops: [...makeHaul("src:close", "spawn", { work: 0, carry: 4, move: 2 }, 7, 10, "roadHaul")],
       budget: 2300
@@ -202,6 +206,7 @@ describe("MS-LINK-WASTE: source link pricing and multi-hop relay legs", () => {
         rooms: { W1N1: { rcl: 7, energyCapacityAvailable: 5600 } },
         built: { link: 1, storage: 1 },
         openSites: [],
+        raids: {},
         nodes: { ctrl, spawn, "src:w2n0": swDiag, "src:w0n0": seDiag },
         sourceNodes: [swDiag, seDiag],
         controllerNode: ctrl,
@@ -219,7 +224,8 @@ describe("MS-LINK-WASTE: source link pricing and multi-hop relay legs", () => {
         sourceLinks: {},
         spawnLink: null,
         storage: null,
-        spawns: []
+        spawns: [],
+        towers: []
       },
       ops: [
         ...makeHaul("src:w2n0", "ctrl", { work: 0, carry: 20, move: 20 }, 40, 10, "haul"),
@@ -254,6 +260,7 @@ describe("MS-LINK-WASTE: source link pricing and multi-hop relay legs", () => {
           rooms: { W3N3: { rcl: 7, energyCapacityAvailable: 5600 } },
           built: { link: 1, storage: 1 },
           openSites: [],
+          raids: {},
           nodes: { ctrl, spawn, "src:diag": diag },
           sourceNodes: [diag],
           controllerNode: ctrl,
@@ -271,7 +278,8 @@ describe("MS-LINK-WASTE: source link pricing and multi-hop relay legs", () => {
           sourceLinks: {},
           spawnLink: null,
           storage: null,
-          spawns: []
+          spawns: [],
+          towers: []
         },
         ops: makeCrewedOp(
           "haul",

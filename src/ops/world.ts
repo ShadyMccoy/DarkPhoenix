@@ -2,6 +2,7 @@ import type { Home, Leg, Vein, World } from "./offers";
 import type { NodeGraph, WorldNode } from "./types";
 
 const RCL8_UPGRADE_CAP = 15;
+export const RCL8_CP_WEIGHT = 0.5;
 
 function legOf(from: WorldNode, to: WorldNode): Leg | null {
   const edge = from.edges[to.id];
@@ -17,7 +18,7 @@ function legOf(from: WorldNode, to: WorldNode): Leg | null {
 }
 
 /** The rooms' graphs as one world of plain data. Sources no controller governs belong to keepers and are left out. */
-export function worldOf(graphs: NodeGraph[]): World {
+export function worldOf(graphs: NodeGraph[], rcl8CpWeight = RCL8_CP_WEIGHT): World {
   const homes: Home[] = [];
   const veins = new Map<string, Vein>();
   const legs: World["legs"] = {};
@@ -30,7 +31,7 @@ export function worldOf(graphs: NodeGraph[]): World {
       controller: controllerNode.id,
       budget: energyCapacityAvailable,
       spawns: spawnNode.spawns?.length ?? 1,
-      ...(rcl === 8 ? { upgradeCap: RCL8_UPGRADE_CAP } : {})
+      ...(rcl === 8 ? { upgradeCap: RCL8_UPGRADE_CAP, cpWeight: rcl8CpWeight } : {})
     });
     for (const { id, room, spots, controllerNodeId } of sourceNodes) {
       if (!controllerNodeId) continue;

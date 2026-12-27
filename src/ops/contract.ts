@@ -107,6 +107,10 @@ export interface Inputs {
     leave: number;
     shipEach: number;
   };
+  claim: Crewed & { controllerNodeId: string };
+  scout: Crewed & { homeNodeId: string };
+  guard: Crewed & { room: string };
+  tower: { room: string; count: number; raided: boolean };
 }
 
 export type OpKind = keyof Inputs;
@@ -127,6 +131,10 @@ export interface Yields {
   dig: "mineral";
   react: "compound";
   sell: "credits";
+  claim: "room";
+  scout: "sight";
+  guard: "damage";
+  tower: "damage";
 }
 
 declare const scored: unique symbol;

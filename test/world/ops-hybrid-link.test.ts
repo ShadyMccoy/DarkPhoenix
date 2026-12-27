@@ -45,16 +45,22 @@ describe("ops hybrid link: a long controller wire plus a supplemental bridge hau
   const room = (c: any): any => result.rooms[ROOMS.indexOf(c)];
 
   before(() => {
+    let linkRefs: { core: any; ctrl: any }[] | null = null;
     result = runStrip(bot.file, ROOMS, TICKS, (sim: any, t: number) => {
+      if (!linkRefs) {
+        const all = Object.values<any>(sim.roomObjects);
+        linkRefs = ROOMS.map((_, i) => {
+          const rn = roomName(i);
+          return {
+            core: all.find(o => o && o.type === "link" && o.room === rn && o.x === CORE_LINK.x && o.y === CORE_LINK.y),
+            ctrl: all.find(o => o && o.type === "link" && o.room === rn && o.x === CTRL_LINK.x && o.y === CTRL_LINK.y)
+          };
+        });
+      }
       ROOMS.forEach((_, i) => {
         const w = watch[i];
         const rn = roomName(i);
-        const at = (p: { x: number; y: number }): any =>
-          Object.values<any>(sim.roomObjects).find(
-            o => o && o.type === "link" && o.room === rn && o.x === p.x && o.y === p.y
-          );
-        const core = at(CORE_LINK);
-        const ctrl = at(CTRL_LINK);
+        const { core, ctrl } = linkRefs![i];
         const now = ctrl?.store?.energy ?? 0;
         const fired = Boolean(core?.actionLog?.transferEnergy);
         if (fired) w.fires.push(t);
@@ -69,7 +75,8 @@ describe("ops hybrid link: a long controller wire plus a supplemental bridge hau
         if (link) w.linkPromise = Math.max(w.linkPromise, link.score.gives[0].rate);
         if (link && haul) w.hybridTicks++;
         if (haul) {
-          for (const o of Object.values<any>(sim.roomObjects)) {
+          for (const id in sim.roomObjects) {
+            const o = sim.roomObjects[id];
             if (!o || o.type !== "creep" || o.room !== rn || o.spawning) continue;
             const job: string = sim.memoryData.creeps?.[o.name]?.job ?? "";
             if (/^(haul|roadHaul):spawn:.*->ctrl:/.test(job) && !ids.has(job)) w.orphans++;

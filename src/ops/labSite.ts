@@ -587,7 +587,15 @@ export function computeLabSite(graph: NodeGraph, placement: RoomPlacement): LabS
   const sources = graph.sourceNodes.filter(s => s.room === roomName);
   const spawns = [spawn, ...placement.spawns];
   const { spawnLink, controllerLink, sourceLinks, tellerPost, controllerContainer, sourceContainers } = placement;
-  const structures = [spawnLink, controllerLink, ...Object.values(sourceLinks), ...placement.extensions, ...spawns];
+  const towers = placement.towers.slice(0, CONTROLLER_STRUCTURES.tower[8]);
+  const structures = [
+    spawnLink,
+    controllerLink,
+    ...Object.values(sourceLinks),
+    ...placement.extensions,
+    ...spawns,
+    ...towers
+  ];
   const solid = new Set<number>(graph.obstaclePositions ?? []);
   for (const t of standingLabs) solid.delete(key(t));
   for (const t of [tellerPost, ...structures, ...sources, ctrl]) if (t) solid.add(key(t));

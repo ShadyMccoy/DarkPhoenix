@@ -74,6 +74,29 @@ export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE): Bod
   return rest && { ...rest, carry: 1 };
 }
 
+/**
+ * Guards against a raid: RANGED_ATTACK with as many MOVE, MOVE taking the hits first.
+ * The guard keeps its distance, so only the raid's shots count. The smallest body that
+ * wins alone; else the biggest, sent one after another, as wounds without a healer stay.
+ * Null when that takes more than `most` guards, or only single pairs, which never win.
+ */
+export function guardCrew(
+  budget: number,
+  foe: { hits: number; shots: number; heal: number },
+  most: number
+): { body: BodyShape & { ranged: number }; count: number } | null {
+  const biggest = Math.min(25, Math.floor(budget / 200));
+  for (let ranged = 2; ranged <= biggest; ranged++) {
+    const bite = 10 * ranged - foe.heal;
+    const lasts = foe.shots > 0 ? (200 * ranged) / foe.shots : Infinity;
+    const needed = bite > 0 ? Math.ceil(foe.hits / (bite * lasts)) : Infinity;
+    if (needed <= 1 || (ranged === biggest && needed <= most)) {
+      return { body: { work: 0, carry: 0, move: ranged, ranged }, count: Math.min(2, Math.max(1, needed)) };
+    }
+  }
+  return null;
+}
+
 /** A miner born on a tile touching both spawn and source: it never walks, so it buys no MOVE. */
 export function postMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
   const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor((budget - PART_COST.carry) / PART_COST.work));
@@ -170,6 +193,25 @@ export function haulerBodyFor(
   if (budget < unitCost) return null;
   const units = Math.min(need, Math.floor(budget / unitCost), linkFed ? LINK_PAYLOAD_CARRY : 25);
   return { work: 0, carry: units, move: units };
+}
+
+export function haulerFleetFor(
+  flow: number,
+  dist: number,
+  budget: number,
+  roaded = false,
+  linkFed = false,
+  sizeDist = dist,
+  balanced = true
+): { body: BodyShape; count: number } | null {
+  const effectiveSizeDist = Math.max(dist, sizeDist);
+  const maxBody = haulerBodyFor(flow, effectiveSizeDist, budget, roaded, linkFed);
+  if (!maxBody) return null;
+  const need = Math.max(carryPartsFor(flow, dist), 1);
+  if (maxBody.carry >= need) return { body: maxBody, count: 1 };
+  const count = Math.ceil(need / maxBody.carry);
+  const body = balanced ? haulerBodyFor(flow / count, effectiveSizeDist, budget, roaded, linkFed) ?? maxBody : maxBody;
+  return { body, count };
 }
 
 /**

@@ -27,6 +27,7 @@ function colony(botFile: string, out: number, terrain = BORDERED_TERRAIN, extra:
     { _id: "s0", type: "source", x: SPAWN.x, y: SPAWN.y + out },
     { type: "spawn", name: "Spawn0", ...SPAWN, energy: 300 },
     { type: "storage", x: 25, y: 23, energy: 20000 },
+    { type: "tower", x: 40, y: 10, energy: 1000 },
     { type: "container", x: 25, y: 12, energy: 0, freezeDecay: true },
     ...extensions(20, { level: 4, energy: 50 }),
     { type: "container", ...minerAt, energy: 500, freezeDecay: true },

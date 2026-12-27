@@ -1,11 +1,5 @@
 import { assert } from "chai";
-import { mkdtempSync, rmdirSync, unlinkSync } from "fs";
-import { tmpdir } from "os";
-import * as path from "path";
-import { buildSync } from "esbuild";
-
-let runTeller: (hub: any, ctrl: any, creep: any) => unknown;
-let runLink: (from: any, to: any) => unknown;
+import { runLink, runTeller } from "../../src/ops/ops";
 
 const POST = { x: 26, y: 26 };
 const at = (x: number, y: number) => ({ x, y, roomName: "W0N0" });
@@ -19,7 +13,7 @@ function structure(structureType: string, x: number, y: number, energy: number, 
 }
 
 /** One tick of the teller; returns its intents as "verb target". */
-function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?: number; bank?: number }): string[] {
+function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?: number; bank?: number; wired?: boolean }): string[] {
   const g = global as any;
   const saved = g.Game;
   g.Game = { cpu: { getUsed: () => 0 } };
@@ -44,7 +38,7 @@ function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?
     move: () => (intents.push("move"), 0)
   };
   const hub = { room: "W0N0", link, stores: [bank], refills: (opts.spawn ?? 300) < 300 ? [spawn] : [] };
-  const ctrl = { link: structure("link", 25, 10, opts.ctrlLink ?? 800, 800) };
+  const ctrl = { link: structure("link", 25, 10, opts.ctrlLink ?? 800, 800), linkFed: opts.wired ?? true };
   try {
     runTeller(hub as any, ctrl as any, creep as any);
     return intents;
@@ -55,15 +49,6 @@ function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?
 
 describe("ops teller", function () {
   this.timeout(30000);
-
-  before(() => {
-    const dir = mkdtempSync(path.join(tmpdir(), "ops-teller-"));
-    const outfile = path.join(dir, "ops.js");
-    buildSync({ entryPoints: ["src/ops/ops.ts"], bundle: true, platform: "node", format: "cjs", outfile });
-    ({ runTeller, runLink } = require(outfile));
-    unlinkSync(outfile);
-    rmdirSync(dir);
-  });
 
   it("fills the spawn before anything else", () => {
     assert.deepEqual(tick({ spawn: 100, ctrlLink: 0, carried: 300 }), ["transfer spawn"]);
@@ -80,6 +65,10 @@ describe("ops teller", function () {
     assert.deepEqual(tick({ link: 800 }), ["withdraw link"]);
     assert.deepEqual(tick({ carried: 300 }), ["transfer bank"]);
     assert.deepEqual(tick({}), []);
+  });
+
+  it("empties the core link while the plan has no wire to the controller, however low that link is", () => {
+    assert.deepEqual(tick({ ctrlLink: 0, link: 800, bank: 0, wired: false }), ["withdraw link"]);
   });
 
   it("fires a core link one source volley short of full, so it cannot wedge", () => {

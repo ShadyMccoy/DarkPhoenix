@@ -178,6 +178,7 @@ describe("ops sites", () => {
         roomName: "W0N0",
         rooms: { W0N0: { rcl: 3, energyCapacityAvailable: 800 } },
         built,
+        raids: {},
         openSites,
         sourceNodes: [],
         controllerNode: { id: "c" },
@@ -190,7 +191,8 @@ describe("ops sites", () => {
         extensions: [],
         sourceContainers: {},
         controllerContainer: { structureType: "container", x: 20, y: 20, score: 1, forNodeId: "c" },
-        storage: null
+        storage: null,
+        towers: []
       },
       ops: [],
       budget: 300
@@ -240,6 +242,7 @@ describe("ops sites", () => {
             roomName: "W0N0",
             rooms: { W0N0: { rcl: 7, energyCapacityAvailable: 5600 } },
             built: { link: 3, storage: 1 },
+            raids: {},
             openSites: [],
             nodes: { src, ctrl, spawn },
             sourceNodes: fromRoom === "W0N0" ? [src] : [],

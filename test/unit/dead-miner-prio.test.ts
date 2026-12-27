@@ -75,7 +75,10 @@ function ask(
     nodes,
     spawnNode: { id: "spawn:W1N1", bufferedEnergy },
     controllerNode: nodes["ctrl:home"],
-    damagedRoads: []
+    damagedRoads: [],
+    raids: {},
+    towers: [],
+    unseen: []
   };
   const expectedMinedEt = ops.filter(o => o.kind === "mine").length * 10;
   return pickSpawn(graph, { ops, expectedMinedEt } as any)!;
@@ -314,6 +317,9 @@ describe("RCL4 dead-miner priority and direct-ctrl stability", () => {
         built: { spawn: 1, extension: 20 },
         openSites,
         damagedRoads: [],
+        raids: {},
+        towers: [],
+        unseen: [],
         occupiedPositions: new Set<number>(),
         obstaclePositions: new Set<number>(),
         containerPositions: new Set<number>(),

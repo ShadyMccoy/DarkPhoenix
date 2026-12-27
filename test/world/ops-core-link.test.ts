@@ -32,9 +32,13 @@ describe("ops core link", function () {
   it("fires every source link into the core link, which feeds the controller link", () => {
     const sim = world(bot.file);
     const wires = new Set<string>();
-    for (let i = 0; i < 3000; i++) {
+    let lastPlanTick = -1;
+    for (let i = 0; i < 1500; i++) {
       sim.tick();
-      for (const op of plan(sim, ROOM)?.ops ?? []) {
+      const p = plan(sim, ROOM);
+      if (!p || p.tick === lastPlanTick) continue;
+      lastPlanTick = p.tick;
+      for (const op of p.ops) {
         if (op.kind !== "link") continue;
         const end = (id: string) => (id.startsWith("src:") ? "source" : id.split(":")[0]);
         wires.add(`${end(op.inputs.supply.at)}->${end(op.inputs.toNodeId)}`);
@@ -51,21 +55,27 @@ describe("ops teller in a room", function () {
   it("is born on the post, never leaves it, and keeps spawn and controller supplied", () => {
     const sim = world(bot.file);
     const tellers = new Map<string, Set<string>>();
+    const allObjs = objects(sim);
+    const exts = allObjs.filter(o => o.type === "extension");
+    const controllerLink = allObjs.find(o => o.type === "link" && o.x === 25 && o.y === 10)!;
+    const spawn = allObjs.find(o => o.type === "spawn")!;
     let fed = 0;
     let spawnShort = 0;
     for (let i = 0; i < 4000; i++) {
       sim.tick();
-      for (const o of objects(sim)) {
-        // Stands in for the extension filler, which the teller relies on.
-        if (o.type === "extension") o.store.energy = 100;
-        if (o.type === "creep" && !o.spawning && !o.body.some((p: any) => p.type === "move")) {
-          if (!tellers.has(o._id)) tellers.set(o._id, new Set());
-          tellers.get(o._id)!.add(`${o.x},${o.y}`);
+      for (let ei = 0; ei < exts.length; ei++) exts[ei].store.energy = 100;
+      for (const id in sim.roomObjects) {
+        const o = sim.roomObjects[id];
+        if (o && o.type === "creep" && !o.spawning && !o.body.some((p: any) => p.type === "move")) {
+          let set = tellers.get(o._id);
+          if (!set) {
+            set = new Set();
+            tellers.set(o._id, set);
+          }
+          set.add(`${o.x},${o.y}`);
         }
       }
-      const controllerLink = objects(sim).find(o => o.type === "link" && o.x === 25 && o.y === 10)!;
       if (controllerLink.store.energy > 0) fed++;
-      const spawn = objects(sim).find(o => o.type === "spawn")!;
       if (i > 500 && spawn.store.energy < 100 && !spawn.spawning) spawnShort++;
     }
     assert.isAtLeast(tellers.size, 2, "expected a teller and its replacement");

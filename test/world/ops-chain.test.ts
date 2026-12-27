@@ -32,7 +32,7 @@ function world(botFile: string, bank: number, minerals: boolean): any {
     ...(minerals
       ? [
           { type: "mineral", x: 38, y: 33, mineralType: "O", mineralAmount: ORE },
-          { type: "extractor", x: 38, y: 33 }
+          { type: "extractor", owned: true, x: 38, y: 33 }
         ]
       : [])
   ]);

@@ -113,25 +113,52 @@ function diff(a, b) {
   }
 }
 
-const args = process.argv.slice(2);
-if (args[0] === "--diff") {
-  diff(args[1], args[2]);
+const { isMainThread, parentPort, workerData, Worker } = require("worker_threads");
+
+if (!isMainThread) {
+  const { name, botFile, objects } = workerData;
+  parentPort.postMessage({ name, result: run(botFile, objects) });
 } else {
-  const botFile = path.resolve(args[0] || path.resolve(__dirname, "../dist/ops-main.js"));
-  require("./stale-bundle")(botFile);
-  const git = cmd => execSync(`git ${cmd}`).toString().trim();
-  const version = args[1] || git("rev-parse --short HEAD") + (git("status --porcelain -- src") ? "-dirty" : "");
-  const worlds = {};
-  for (const [name, objects] of Object.entries(WORLDS)) {
-    worlds[name] = run(botFile, objects);
-    const e = worlds[name].energy;
-    console.log(
-      `${name}: control points ${worlds[name].controlPoints}, profit ${e.profit} (productive ${e.productive}: ` +
-        `upgraded ${e.upgraded}, built ${e.built}, bank ${e.bankCredit >= 0 ? "+" : ""}${e.bankCredit}), wasted ${e.wasted}, ${worlds[name].windows.length} windows`
-    );
+  const args = process.argv.slice(2);
+  if (args[0] === "--diff") {
+    diff(args[1], args[2]);
+  } else {
+    const botFile = path.resolve(args[0] || path.resolve(__dirname, "../dist/ops-main.js"));
+    require("./stale-bundle")(botFile);
+    const git = cmd => execSync(`git ${cmd}`).toString().trim();
+    const version = args[1] || git("rev-parse --short HEAD") + (git("status --porcelain -- src") ? "-dirty" : "");
+    const entries = Object.entries(WORLDS);
+    Promise.all(
+      entries.map(
+        ([name, objects]) =>
+          new Promise((resolve, reject) => {
+            const w = new Worker(__filename, { workerData: { name, botFile, objects } });
+            w.on("message", resolve);
+            w.on("error", reject);
+            w.on("exit", code => {
+              if (code !== 0) reject(new Error(`record worker for ${name} exited with code ${code}`));
+            });
+          })
+      )
+    )
+      .then(results => {
+        const worlds = {};
+        for (const { name, result } of results) {
+          worlds[name] = result;
+          const e = result.energy;
+          console.log(
+            `${name}: control points ${result.controlPoints}, profit ${e.profit} (productive ${e.productive}: ` +
+              `upgraded ${e.upgraded}, built ${e.built}, bank ${e.bankCredit >= 0 ? "+" : ""}${e.bankCredit}), wasted ${e.wasted}, ${result.windows.length} windows`
+          );
+        }
+        fs.mkdirSync(OUT, { recursive: true });
+        const file = path.join(OUT, `${version}.json`);
+        fs.writeFileSync(file, JSON.stringify({ version, ticks: TICKS, worlds }, null, 1));
+        console.log(`wrote ${path.relative(process.cwd(), file)}`);
+      })
+      .catch(err => {
+        console.error(err);
+        process.exit(1);
+      });
   }
-  fs.mkdirSync(OUT, { recursive: true });
-  const file = path.join(OUT, `${version}.json`);
-  fs.writeFileSync(file, JSON.stringify({ version, ticks: TICKS, worlds }, null, 1));
-  console.log(`wrote ${path.relative(process.cwd(), file)}`);
 }

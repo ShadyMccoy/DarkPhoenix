@@ -7,13 +7,18 @@
 import type { BodyShape } from "../sizing";
 import type { LabPlan } from "./labs";
 import type { Market } from "./worth";
+import type { Raid } from "./ambient";
 import type { Op } from "./contract";
 
 export type { Op, OpKind } from "./contract";
 
 export interface OpsBodyShape extends BodyShape {
   claim?: number;
+  ranged?: number;
 }
+
+/** What energy is carried to around the spawn. */
+export type Refill = StructureSpawn | StructureExtension | StructureTower;
 
 export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral" | "terminal" | "lab";
 
@@ -63,8 +68,8 @@ export interface WorldNode {
   /** This tick's work for the labs and their tenders. */
   labPlan?: LabPlan;
   spawns?: StructureSpawn[];
-  /** Spawns & extensions with free capacity (heartbeat targets). */
-  refills?: (StructureSpawn | StructureExtension)[];
+  /** Spawns & extensions with free capacity, and towers running low (heartbeat targets). */
+  refills?: Refill[];
   /** Ground energy piles at/near this node. */
   piles?: Resource<RESOURCE_ENERGY>[];
   /** Containers/storage at/near this node. */
@@ -104,11 +109,29 @@ export interface RoomFacts {
   creeps: Creep[];
 }
 
+/** The room this one is settling. */
+export interface Colony {
+  room: string;
+  controllerNodeId: string;
+  /** Claimed: what is missing is its spawn. */
+  owned: boolean;
+  /** Its spawn, once placed. */
+  site?: ConstructionSite;
+}
+
 export interface NodeGraph {
   tick: number;
   roomName: string;
   /** The owned room that mines each source (by source node id). */
   miningRoomOf: Record<string, string>;
+  colony?: Colony;
+  /** Raids on this room and on the rooms it mines or settles. */
+  raids: Record<string, Raid>;
+  /** Hostile creeps in sight, by room. */
+  hostiles: Record<string, Creep[]>;
+  towers: StructureTower[];
+  /** Rooms in scouting reach that need a look. */
+  unseen: string[];
   rooms: Record<string, RoomFacts>;
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;

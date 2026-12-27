@@ -38,39 +38,195 @@ export function roomXY(name: string): { rx: number; ry: number } {
     : { rx: 0, ry: 0 };
 }
 
+let closedRooms = new Set<string>();
+let closedStamp = "";
+
+/** Rooms no creep may enter. Returns whether the set changed: every walk measured before is then void. */
+export function closeRooms(names: string[]): boolean {
+  const stamp = [...names].sort().join();
+  if (stamp === closedStamp) return false;
+  closedStamp = stamp;
+  closedRooms = new Set(names);
+  return true;
+}
+
+export const isClosed = (room: string): boolean => closedRooms.has(room);
+export const closedKey = (): string => closedStamp;
+
 const roomAt = (rx: number, ry: number): string =>
   `${rx < 0 ? `W${-rx - 1}` : `E${rx}`}${ry < 0 ? `N${-ry - 1}` : `S${ry}`}`;
 
-let distBuf = new Float64Array(0);
-let stepsBuf = new Uint32Array(0);
-let stampBuf = new Uint32Array(0);
-let parentBuf = new Int32Array(0);
-let stampGen = 0;
+const SPAN = 2 * (MAX_ROOMS_APART + DETOUR) + 1;
+const SIDE = SPAN * 50;
 
-export function walkPath(
-  terrainOf: TerrainOf,
-  from: Place,
-  to: Place,
-  range: number
-): { dist: number; steps: number } | null {
-  const found = searchPath(terrainOf, from, to, range, false);
-  return found && { dist: found.dist, steps: found.steps };
+/** Every tile in walking order from one place, explored only as far as the walks asked for. */
+export class Flood {
+  private readonly cost = new Uint8Array(SIDE * SIDE);
+  private readonly read = new Uint8Array(SPAN * SPAN);
+  private readonly dist = new Uint16Array(SIDE * SIDE).fill(0xffff);
+  private readonly steps = new Uint16Array(SIDE * SIDE);
+  /** When each tile was settled, from 1. */
+  private readonly rank = new Uint32Array(SIDE * SIDE);
+  private readonly buckets: number[][];
+  private settled = 0;
+  private d = 0;
+  private i = 0;
+  private readonly rx: number;
+  private readonly ry: number;
+
+  public constructor(private readonly terrainOf: TerrainOf, from: Place) {
+    const { rx, ry } = roomXY(from.room);
+    this.rx = rx - MAX_ROOMS_APART - DETOUR;
+    this.ry = ry - MAX_ROOMS_APART - DETOUR;
+    const start = this.tile(from);
+    this.dist[start] = 0;
+    this.buckets = [[start]];
+  }
+
+  public walk(to: Place, range: number): { dist: number; steps: number } | null {
+    const end = this.arrive(to, range);
+    return end < 0 ? null : { dist: this.dist[end], steps: this.steps[end] };
+  }
+
+  /** The tiles of that walk, without the start and the room borders. */
+  public tiles(to: Place, range: number): Place[] | null {
+    const end = this.arrive(to, range);
+    if (end < 0) return null;
+    const out: Place[] = [];
+    for (let tile = end; this.rank[tile] > 1; tile = this.before(tile)) {
+      const wx = tile % SIDE;
+      const wy = Math.floor(tile / SIDE);
+      const x = wx % 50;
+      const y = wy % 50;
+      if (x === 0 || x === 49 || y === 0 || y === 49) continue;
+      out.push({ room: roomAt(this.rx + (wx - x) / 50, this.ry + (wy - y) / 50), x, y });
+    }
+    return out.reverse();
+  }
+
+  /** The tile `tile` was reached from: the first settled of those a step away at the right distance. */
+  private before(tile: number): number {
+    const wx = tile % SIDE;
+    const wy = Math.floor(tile / SIDE);
+    const x = wx % 50;
+    const y = wy % 50;
+    let best = -1;
+    const consider = (from: number, cost: number): void => {
+      if (!this.rank[from] || this.dist[from] + cost !== this.dist[tile]) return;
+      if (this.rank[from] < this.rank[tile] && (best < 0 || this.rank[from] < this.rank[best])) best = from;
+    };
+    if (x === 0 && wx > 0) consider(tile - 1, 0);
+    if (x === 49 && wx < SIDE - 1) consider(tile + 1, 0);
+    if (y === 0 && wy > 0) consider(tile - SIDE, 0);
+    if (y === 49 && wy < SIDE - 1) consider(tile + SIDE, 0);
+    for (const [dx, dy] of DIRS) {
+      if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
+      consider(tile + dy * SIDE + dx, this.cost[tile]);
+    }
+    return best;
+  }
+
+  private arrive(to: Place, range: number): number {
+    const { rx, ry } = roomXY(to.room);
+    const col = rx - this.rx;
+    const row = ry - this.ry;
+    if (Math.min(col, row) < DETOUR || Math.max(col, row) >= SPAN - DETOUR) return -1;
+    const goalX = col * 50 + to.x;
+    const goalY = row * 50 + to.y;
+    let best = -1;
+    for (let y = Math.max(0, goalY - range); y <= Math.min(SIDE - 1, goalY + range); y++) {
+      for (let x = Math.max(0, goalX - range); x <= Math.min(SIDE - 1, goalX + range); x++) {
+        const tile = y * SIDE + x;
+        if (this.rank[tile] && (best < 0 || this.rank[tile] < this.rank[best])) best = tile;
+      }
+    }
+    while (best < 0) {
+      const tile = this.settle();
+      if (tile < 0) return -1;
+      if (Math.abs((tile % SIDE) - goalX) <= range && Math.abs(Math.floor(tile / SIDE) - goalY) <= range) best = tile;
+    }
+    return best;
+  }
+
+  private tile({ room, x, y }: Place): number {
+    const { rx, ry } = roomXY(room);
+    return ((ry - this.ry) * 50 + y) * SIDE + (rx - this.rx) * 50 + x;
+  }
+
+  private load(col: number, row: number): void {
+    const at = row * SPAN + col;
+    if (this.read[at]) return;
+    this.read[at] = 1;
+    const terrain = this.terrainOf(roomAt(this.rx + col, this.ry + row));
+    if (!terrain) return;
+    for (let y = 0; y < 50; y++) {
+      for (let x = 0; x < 50; x++) {
+        const mask = terrain(x, y);
+        this.cost[(row * 50 + y) * SIDE + col * 50 + x] = mask % 2 === WALL ? 0 : mask === SWAMP ? SWAMP_COST : 1;
+      }
+    }
+  }
+
+  private reach(tile: number, d: number, steps: number): void {
+    if (d >= this.dist[tile]) return;
+    this.dist[tile] = d;
+    this.steps[tile] = steps;
+    (this.buckets[d] ?? (this.buckets[d] = [])).push(tile);
+  }
+
+  /** The next tile in walking order, or -1 when there are none left. */
+  private settle(): number {
+    for (; this.d < this.buckets.length; this.d++, this.i = 0) {
+      const bucket = this.buckets[this.d];
+      while (bucket && this.i < bucket.length) {
+        const tile = bucket[this.i++];
+        if (this.dist[tile] !== this.d || this.rank[tile]) continue;
+        this.rank[tile] = ++this.settled;
+        this.spread(tile);
+        return tile;
+      }
+      delete this.buckets[this.d];
+    }
+    return -1;
+  }
+
+  private spread(tile: number): void {
+    const wx = tile % SIDE;
+    const wy = Math.floor(tile / SIDE);
+    const x = wx % 50;
+    const y = wy % 50;
+    const col = (wx - x) / 50;
+    const row = (wy - y) / 50;
+    const { d } = this;
+    const steps = this.steps[tile];
+    this.load(col, row);
+
+    // An exit tile and its twin across the border are one place.
+    const over = x === 0 ? -1 : x === 49 ? 1 : 0;
+    const down = y === 0 ? -1 : y === 49 ? 1 : 0;
+    if (over && col + over >= 0 && col + over < SPAN) {
+      this.load(col + over, row);
+      if (this.cost[tile + over]) this.reach(tile + over, d, steps);
+    }
+    if (down && row + down >= 0 && row + down < SPAN) {
+      this.load(col, row + down);
+      if (this.cost[tile + down * SIDE]) this.reach(tile + down * SIDE, d, steps);
+    }
+    for (const [dx, dy] of DIRS) {
+      if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
+      const next = tile + dy * SIDE + dx;
+      const cost = this.cost[next];
+      if (cost) this.reach(next, d + cost, steps + 1);
+    }
+  }
 }
 
-export function walkTiles(terrainOf: TerrainOf, from: Place, to: Place, range: number): Place[] | null {
-  return searchPath(terrainOf, from, to, range, true)?.tiles ?? null;
-}
-
-function searchPath(
-  terrainOf: TerrainOf,
-  from: Place,
-  to: Place,
-  range: number,
-  withTiles: boolean
-): { dist: number; steps: number; tiles?: Place[] } | null {
-  const a = roomXY(from.room);
-  const b = roomXY(to.room);
-  if (Math.max(Math.abs(a.rx - b.rx), Math.abs(a.ry - b.ry)) > MAX_ROOMS_APART) return null;
+/** Whether open exits lead from one room to another. Cheap: it reads only the borders. */
+export function roomsConnect(terrainOf: TerrainOf, from: string, to: string): boolean {
+  const a = roomXY(from);
+  const b = roomXY(to);
+  if (Math.max(Math.abs(a.rx - b.rx), Math.abs(a.ry - b.ry)) > MAX_ROOMS_APART) return false;
+  if (from === to) return true;
   const minX = Math.min(a.rx, b.rx) - DETOUR;
   const minY = Math.min(a.ry, b.ry) - DETOUR;
   const wide = Math.max(a.rx, b.rx) + DETOUR - minX + 1;
@@ -88,175 +244,96 @@ function searchPath(
     return rooms[key];
   };
 
-  if (from.room !== to.room) {
-    const fromKey = (a.ry - minY) * wide + (a.rx - minX);
-    const toKey = (b.ry - minY) * wide + (b.rx - minX);
-    if (!getRoomTerrain(fromKey) || !getRoomTerrain(toKey)) return null;
+  const fromKey = (a.ry - minY) * wide + (a.rx - minX);
+  const toKey = (b.ry - minY) * wide + (b.rx - minX);
+  if (!getRoomTerrain(fromKey) || !getRoomTerrain(toKey)) return false;
 
-    const exitOpen = new Int8Array(roomCount * 4).fill(-1);
-    const hasAnyExit = new Int8Array(roomCount).fill(-1);
-    const loadExits = (key: number): void => {
-      if (hasAnyExit[key] !== -1) return;
-      const t = getRoomTerrain(key);
-      const base = key * 4;
-      let n = 0;
-      let e = 0;
-      let s = 0;
-      let w = 0;
-      if (t) {
-        for (let i = 0; i < 50; i++) {
-          if (!n && t(i, 0) % 2 !== WALL) n = 1;
-          if (!e && t(49, i) % 2 !== WALL) e = 1;
-          if (!s && t(i, 49) % 2 !== WALL) s = 1;
-          if (!w && t(0, i) % 2 !== WALL) w = 1;
-          if (n && e && s && w) break;
-        }
-      }
-      exitOpen[base] = n;
-      exitOpen[base + 1] = e;
-      exitOpen[base + 2] = s;
-      exitOpen[base + 3] = w;
-      hasAnyExit[key] = n || e || s || w;
-    };
-
-    const bordersConnect = (keyA: number, keyB: number, dir: number): boolean => {
-      loadExits(keyA);
-      loadExits(keyB);
-      if (!exitOpen[keyA * 4 + dir] || !exitOpen[keyB * 4 + ((dir + 2) % 4)]) return false;
-      const tA = getRoomTerrain(keyA);
-      const tB = getRoomTerrain(keyB);
-      if (!tA || !tB) return false;
-      if (dir === 0) {
-        for (let i = 0; i < 50; i++) if (tA(i, 0) % 2 !== WALL && tB(i, 49) % 2 !== WALL) return true;
-      } else if (dir === 1) {
-        for (let i = 0; i < 50; i++) if (tA(49, i) % 2 !== WALL && tB(0, i) % 2 !== WALL) return true;
-      } else if (dir === 2) {
-        for (let i = 0; i < 50; i++) if (tA(i, 49) % 2 !== WALL && tB(i, 0) % 2 !== WALL) return true;
-      } else {
-        for (let i = 0; i < 50; i++) if (tA(0, i) % 2 !== WALL && tB(49, i) % 2 !== WALL) return true;
-      }
-      return false;
-    };
-
-    loadExits(fromKey);
-    if (!hasAnyExit[fromKey]) return null;
-    loadExits(toKey);
-    if (!hasAnyExit[toKey]) return null;
-    const seen = new Uint8Array(roomCount);
-    seen[fromKey] = 1;
-    const queue = [fromKey];
-    let connected = false;
-    for (let qi = 0; qi < queue.length && !connected; qi++) {
-      const cur = queue[qi];
-      const col = cur % wide;
-      const row = (cur - col) / wide;
-      loadExits(cur);
-      const base = cur * 4;
-      const tryStep = (next: number, dir: number): void => {
-        if (seen[next] || !bordersConnect(cur, next, dir)) return;
-        if (next === toKey) connected = true;
-        else {
-          seen[next] = 1;
-          queue.push(next);
-        }
-      };
-      if (row > 0 && exitOpen[base]) tryStep(cur - wide, 0);
-      if (!connected && col + 1 < wide && exitOpen[base + 1]) tryStep(cur + 1, 1);
-      if (!connected && row + 1 < tall && exitOpen[base + 2]) tryStep(cur + wide, 2);
-      if (!connected && col > 0 && exitOpen[base + 3]) tryStep(cur - 1, 3);
-    }
-    if (!connected) return null;
-  }
-
-  const width = wide * 50;
-  const height = tall * 50;
-  const open = (wx: number, wy: number): number => {
-    const col = Math.floor(wx / 50);
-    const row = Math.floor(wy / 50);
-    const terrain = getRoomTerrain(row * wide + col);
-    const mask = terrain ? terrain(wx % 50, wy % 50) : WALL;
-    return mask % 2 === WALL ? 0 : mask === SWAMP ? SWAMP_COST : 1;
-  };
-
-  const size = width * height;
-  if (distBuf.length < size) {
-    distBuf = new Float64Array(size);
-    stepsBuf = new Uint32Array(size);
-    stampBuf = new Uint32Array(size);
-    stampGen = 0;
-  }
-  if (withTiles && parentBuf.length < size) {
-    parentBuf = new Int32Array(size);
-  }
-  stampGen += 1;
-  if (stampGen > 0xffffffff) {
-    stampBuf.fill(0);
-    stampGen = 1;
-  }
-  const gen = stampGen;
-  const dist = distBuf;
-  const steps = stepsBuf;
-  const stamp = stampBuf;
-
-  const goalX = (b.rx - minX) * 50 + to.x;
-  const goalY = (b.ry - minY) * 50 + to.y;
-  const start = ((a.ry - minY) * 50 + from.y) * width + (a.rx - minX) * 50 + from.x;
-  const buckets: number[][] = [[start]];
-  stamp[start] = gen;
-  dist[start] = 0;
-  steps[start] = 0;
-  if (withTiles) parentBuf[start] = -1;
-
-  const reach = (tile: number, d: number, s: number, via: number): void => {
-    if (stamp[tile] === gen && d >= dist[tile]) return;
-    stamp[tile] = gen;
-    dist[tile] = d;
-    steps[tile] = s;
-    if (withTiles) parentBuf[tile] = via;
-    (buckets[d] ?? (buckets[d] = [])).push(tile);
-  };
-
-  // Buckets are added ahead of the one being read.
-  for (let d = 0; d < buckets.length; d++) {
-    const bucket = buckets[d];
-    if (!bucket) continue;
-    // A bucket grows while it is read: crossing an exit costs nothing.
-    // eslint-disable-next-line @typescript-eslint/prefer-for-of
-    for (let i = 0; i < bucket.length; i++) {
-      const tile = bucket[i];
-      if (dist[tile] !== d) continue;
-      const wx = tile % width;
-      const wy = Math.floor(tile / width);
-      if (Math.max(Math.abs(wx - goalX), Math.abs(wy - goalY)) <= range) {
-        if (!withTiles) return { dist: d, steps: steps[tile] };
-        const tiles: Place[] = [];
-        for (let t = tile; parentBuf[t] >= 0; t = parentBuf[t]) {
-          const px = t % width;
-          const py = (t - px) / width;
-          const rx = px % 50;
-          const ry = py % 50;
-          if (rx === 0 || rx === 49 || ry === 0 || ry === 49) continue;
-          tiles.push({ room: roomAt(minX + Math.floor(px / 50), minY + Math.floor(py / 50)), x: rx, y: ry });
-        }
-        return { dist: d, steps: steps[tile], tiles: tiles.reverse() };
-      }
-
-      // An exit tile and its twin across the border are one place.
-      const x = wx % 50;
-      const y = wy % 50;
-      const tx = x === 0 ? wx - 1 : x === 49 ? wx + 1 : wx;
-      const ty = y === 0 ? wy - 1 : y === 49 ? wy + 1 : wy;
-      if (tx !== wx && tx >= 0 && tx < width && open(tx, wy)) reach(wy * width + tx, d, steps[tile], tile);
-      if (ty !== wy && ty >= 0 && ty < height && open(wx, ty)) reach(ty * width + wx, d, steps[tile], tile);
-
-      const roomX = wx - x;
-      const roomY = wy - y;
-      for (const [dx, dy] of DIRS) {
-        if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
-        const cost = open(roomX + x + dx, roomY + y + dy);
-        if (cost) reach((wy + dy) * width + wx + dx, d + cost, steps[tile] + 1, tile);
+  const exitOpen = new Int8Array(roomCount * 4).fill(-1);
+  const hasAnyExit = new Int8Array(roomCount).fill(-1);
+  const loadExits = (key: number): void => {
+    if (hasAnyExit[key] !== -1) return;
+    const t = getRoomTerrain(key);
+    const base = key * 4;
+    let n = 0;
+    let e = 0;
+    let s = 0;
+    let w = 0;
+    if (t) {
+      for (let i = 0; i < 50; i++) {
+        if (!n && t(i, 0) % 2 !== WALL) n = 1;
+        if (!e && t(49, i) % 2 !== WALL) e = 1;
+        if (!s && t(i, 49) % 2 !== WALL) s = 1;
+        if (!w && t(0, i) % 2 !== WALL) w = 1;
+        if (n && e && s && w) break;
       }
     }
+    exitOpen[base] = n;
+    exitOpen[base + 1] = e;
+    exitOpen[base + 2] = s;
+    exitOpen[base + 3] = w;
+    hasAnyExit[key] = n || e || s || w;
+  };
+
+  const bordersConnect = (keyA: number, keyB: number, dir: number): boolean => {
+    loadExits(keyA);
+    loadExits(keyB);
+    if (!exitOpen[keyA * 4 + dir] || !exitOpen[keyB * 4 + ((dir + 2) % 4)]) return false;
+    const tA = getRoomTerrain(keyA);
+    const tB = getRoomTerrain(keyB);
+    if (!tA || !tB) return false;
+    if (dir === 0) {
+      for (let i = 0; i < 50; i++) if (tA(i, 0) % 2 !== WALL && tB(i, 49) % 2 !== WALL) return true;
+    } else if (dir === 1) {
+      for (let i = 0; i < 50; i++) if (tA(49, i) % 2 !== WALL && tB(0, i) % 2 !== WALL) return true;
+    } else if (dir === 2) {
+      for (let i = 0; i < 50; i++) if (tA(i, 49) % 2 !== WALL && tB(i, 0) % 2 !== WALL) return true;
+    } else {
+      for (let i = 0; i < 50; i++) if (tA(0, i) % 2 !== WALL && tB(49, i) % 2 !== WALL) return true;
+    }
+    return false;
+  };
+
+  loadExits(fromKey);
+  if (!hasAnyExit[fromKey]) return false;
+  loadExits(toKey);
+  if (!hasAnyExit[toKey]) return false;
+  const seen = new Uint8Array(roomCount);
+  seen[fromKey] = 1;
+  const queue = [fromKey];
+  let connected = false;
+  for (let qi = 0; qi < queue.length && !connected; qi++) {
+    const cur = queue[qi];
+    const col = cur % wide;
+    const row = (cur - col) / wide;
+    loadExits(cur);
+    const base = cur * 4;
+    const tryStep = (next: number, dir: number): void => {
+      if (seen[next] || !bordersConnect(cur, next, dir)) return;
+      if (next === toKey) connected = true;
+      else {
+        seen[next] = 1;
+        queue.push(next);
+      }
+    };
+    if (row > 0 && exitOpen[base]) tryStep(cur - wide, 0);
+    if (!connected && col + 1 < wide && exitOpen[base + 1]) tryStep(cur + 1, 1);
+    if (!connected && row + 1 < tall && exitOpen[base + 2]) tryStep(cur + wide, 2);
+    if (!connected && col > 0 && exitOpen[base + 3]) tryStep(cur - 1, 3);
   }
-  return null;
+  return connected;
+}
+
+export function walkPath(
+  terrainOf: TerrainOf,
+  from: Place,
+  to: Place,
+  range: number
+): { dist: number; steps: number } | null {
+  if (!roomsConnect(terrainOf, from.room, to.room)) return null;
+  return new Flood(terrainOf, from).walk(to, range);
+}
+
+export function walkTiles(terrainOf: TerrainOf, from: Place, to: Place, range: number): Place[] | null {
+  if (!roomsConnect(terrainOf, from.room, to.room)) return null;
+  return new Flood(terrainOf, from).tiles(to, range);
 }

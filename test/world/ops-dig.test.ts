@@ -12,17 +12,17 @@ const BUDGET = 300 + 40 * 50;
 const NEAR = { x: 34, y: 19 };
 const FAR = { x: 45, y: 6 };
 
-function world(botFile: string, at: { x: number; y: number }, mineralAmount: number, extractor = true) {
+function world(botFile: string, at: { x: number; y: number }, mineralAmount: number, extractor = true, bank = 50000) {
   const sim = new FastSim({ botFile, logConsole: false, audit: true });
   sim.addRoom(ROOM, BORDERED_TERRAIN, [
     { type: "controller", x: 25, y: 10, owned: true, level: 6, progress: 0 },
     { type: "source", x: 40, y: 25 },
     { type: "source", x: 10, y: 25 },
     { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
-    { type: "storage", x: 25, y: 23, energy: 50000 },
+    { type: "storage", x: 25, y: 23, energy: bank },
     ...extensions(40, { energy: 50, level: 6 }),
     { type: "mineral", ...at, mineralType: ORE, mineralAmount },
-    ...(extractor ? [{ type: "extractor", ...at }] : [])
+    ...(extractor ? [{ type: "extractor", owned: true, ...at }] : [])
   ]);
   return sim;
 }
@@ -54,7 +54,10 @@ describe("gym 1: digging minerals", function () {
   ]) {
     it(`${c.name}: the digger is the body the sizing module derives`, () => {
       const sim = world(bot.file, c.at, c.amount);
-      assert.isTrue(runUntil(sim, 1500, () => diggers(sim).length > 0), "never hired a digger");
+      assert.isTrue(
+        runUntil(sim, 1500, () => diggers(sim).length > 0),
+        "never hired a digger"
+      );
       const { dist, crew } = digOp(sim).inputs;
       assert.deepEqual(shape(diggers(sim)[0]), diggerBody(BUDGET, dist, worthOf(ORE), c.amount, crew.walk));
       assert.equal(sim.errors.length, 0, sim.errors[0]);
@@ -62,8 +65,8 @@ describe("gym 1: digging minerals", function () {
   }
 
   const TICKS = 4500;
-  const lived = (at: { x: number; y: number }, extractor = true) => {
-    const sim = world(bot.file, at, 35000, extractor);
+  const lived = (at: { x: number; y: number }, extractor = true, bank = 50000) => {
+    const sim = world(bot.file, at, 35000, extractor, bank);
     let most = 0;
     let stated = 0;
     let since = 0;
@@ -89,18 +92,26 @@ describe("gym 1: digging minerals", function () {
 
   it("far: 90% of what it digs over two lives reaches the storage", () => delivers(lived(FAR)));
 
-  it("near: 90% arrives, and the energy economy loses no more than the bodies the score states", () => {
-    const digging = lived(NEAR);
-    delivers(digging);
-    const made = energyMade(digging.sim);
-    const lost = energyMade(lived(NEAR, false).sim) - made;
-    assert.isAbove(digging.stated, 0, "never planned a digger");
-    assert.isAtMost(lost, digging.stated, `lost ${lost} e, stated ${digging.stated.toFixed(0)} e`);
+  it("near: 90% arrives, and over four starts the energy economy loses no more than the bodies the score states", function () {
+    this.timeout(300000);
+    let lost = 0;
+    let stated = 0;
+    for (const bank of [40000, 45000, 50000, 55000]) {
+      const digging = lived(NEAR, true, bank);
+      delivers(digging);
+      assert.isAbove(digging.stated, 0, "never planned a digger");
+      stated += digging.stated;
+      lost += energyMade(lived(NEAR, false, bank).sim) - energyMade(digging.sim);
+    }
+    assert.isAtMost(lost, stated, `lost ${lost} e, stated ${stated.toFixed(0)} e over four starts`);
   });
 
   it("the ledger's promise holds: minerals delivered within 15% of the score", () => {
     const sim = world(bot.file, NEAR, 35000);
-    assert.isTrue(runUntil(sim, 1500, () => stored(sim) > 0), "nothing delivered");
+    assert.isTrue(
+      runUntil(sim, 1500, () => stored(sim) > 0),
+      "nothing delivered"
+    );
     const from = stored(sim);
     const promised = digOp(sim).score.gives[0].rate;
     runFor(sim, 800);

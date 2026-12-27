@@ -85,6 +85,7 @@ function homeSurvey(ops: Op[], builtRoads: Set<number> = new Set(), extPaybackGa
   return {
     graph: {
       roomName: "W0N0",
+      raids: {},
       rooms: { W0N0: { rcl: 4, energyCapacityAvailable: 1300 } },
       built: { road: builtRoads.size, extension: 0, container: 5, storage: 1, spawn: 1, link: 2 },
       openSites: [],
@@ -105,6 +106,7 @@ function homeSurvey(ops: Op[], builtRoads: Set<number> = new Set(), extPaybackGa
       sourceLinks: {},
       spawnLink: null,
       storage: null,
+      towers: [],
       spawns: []
     },
     ops,
@@ -185,6 +187,7 @@ describe("shared road tile pricing (W6-16)", () => {
       const survey = {
         graph: {
           roomName: "W0N0",
+          raids: {},
           rooms: { W0N0: { rcl: 4, energyCapacityAvailable: 1300 } },
           built: { road: 0, extension: 20, container: 5, storage: 1, spawn: 1, link: 2 },
           openSites: [],
@@ -205,6 +208,7 @@ describe("shared road tile pricing (W6-16)", () => {
           sourceLinks: {},
           spawnLink: null,
           storage: null,
+          towers: [],
           spawns: []
         },
         ops,

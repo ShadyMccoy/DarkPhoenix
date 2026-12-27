@@ -107,6 +107,7 @@ function estateObjects(lay: RoomPlacement, rcl: number, sources: { x: number; y:
     { type: "link", x: lay.controllerLink!.x, y: lay.controllerLink!.y, energy: 0 },
     { type: "link", x: lay.spawnLink!.x, y: lay.spawnLink!.y, energy: 0 },
     ...sourceLinks.map(l => ({ type: "link", x: l.x, y: l.y, energy: 0 })),
+    ...lay.towers.slice(0, CONTROLLER_STRUCTURES.tower[rcl]).map(t => ({ type: "tower", x: t.x, y: t.y, energy: 1000 })),
     ...lay.extensions.slice(0, exts).map(t => ({
       type: "extension",
       x: t.x,
@@ -161,29 +162,49 @@ function measureRun(
     if (sim.gameTime > steadyFrom && action === "upgradeController") steadyCp -= delta;
   };
 
-  let prevSourceEnergy = new Map<string, number>();
+  const sources: any[] = [];
+  let homeController: any = null;
+  for (const id in sim.roomObjects) {
+    const o = sim.roomObjects[id];
+    if (!o) continue;
+    if (o.type === "source") sources.push(o);
+    else if (o.room === home && o.type === "controller") homeController = o;
+  }
+  const prevSourceEnergy = new Float64Array(sources.length);
+  const prevSpawnEnergy = new Map<string, number>();
   let steadyHarvest = 0;
 
   for (let t = 1; t <= ticks; t++) {
-    if (blockExtraSpawns) {
-      for (const [id, o] of Object.entries(sim.roomObjects) as [string, any][]) {
-        if (o && o.type === "constructionSite" && o.structureType === "spawn") delete sim.roomObjects[id];
+    prevSpawnEnergy.clear();
+    for (const id in sim.roomObjects) {
+      const o = sim.roomObjects[id];
+      if (!o) continue;
+      if (blockExtraSpawns && o.type === "constructionSite" && o.structureType === "spawn") {
+        delete sim.roomObjects[id];
+        continue;
       }
-    }
-    const prevSpawnEnergy = new Map<string, number>();
-    for (const o of objects(sim)) {
       if (o.room === home && o.type === "spawn") prevSpawnEnergy.set(o.name, o.store.energy);
-      if (o.type === "source") prevSourceEnergy.set(o._id, o.energy);
+    }
+    if (t > steadyFrom) {
+      for (let si = 0; si < sources.length; si++) prevSourceEnergy[si] = sources[si].energy;
     }
 
     sim.tick();
 
-    let busy = 0;
-    for (const o of objects(sim)) {
-      if (o.room === home && o.type === "controller") {
-        o.progress = 0;
-        o.downgradeTime = sim.gameTime + 100000;
+    if (homeController) {
+      homeController.progress = 0;
+      homeController.downgradeTime = sim.gameTime + 100000;
+    }
+    if (t > steadyFrom) {
+      for (let si = 0; si < sources.length; si++) {
+        const cur = sources[si].energy;
+        if (cur < prevSourceEnergy[si]) steadyHarvest += prevSourceEnergy[si] - cur;
       }
+    }
+    let busy = 0;
+    for (const id in sim.roomObjects) {
+      const o = sim.roomObjects[id];
+      if (!o) continue;
       if (o.room === home && o.type === "spawn") {
         if (o.spawning) {
           busy++;
@@ -191,12 +212,7 @@ function measureRun(
         }
         const before = prevSpawnEnergy.get(o.name);
         if (before !== undefined && o.store.energy > before + 5) spawnsRefilled.add(o.name);
-      }
-      if (o.type === "source" && t > steadyFrom) {
-        const before = prevSourceEnergy.get(o._id);
-        if (before !== undefined && o.energy < before) steadyHarvest += before - o.energy;
-      }
-      if (o.type === "creep" && !seenCreeps.has(o.name)) {
+      } else if (o.type === "creep" && !seenCreeps.has(o.name)) {
         seenCreeps.add(o.name);
         if (t > steadyFrom) steadyParts += o.body.length;
       }

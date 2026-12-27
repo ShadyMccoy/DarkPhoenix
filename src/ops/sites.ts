@@ -1,13 +1,13 @@
 import type { Op, RoadTile, Site } from "./contract";
-import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
+import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
 import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
-import { haulerBodyFor, upgraderBody } from "../sizing";
+import { haulerBodyFor, haulerFleetFor, upgraderBody } from "../sizing";
 import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
 import { rateOf } from "./flow";
-import { TerrainOf, walkTiles } from "./paths";
+import { TerrainOf, closedKey, isClosed, walkTiles } from "./paths";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -43,7 +43,8 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   link: 5000,
   spawn: 15000,
   storage: 30000,
-  road: 300
+  road: 300,
+  tower: 5000
 };
 const SWAMP_ROAD_COST = 1500;
 const SPAWN_SATURATION = 0.7;
@@ -144,9 +145,11 @@ export function findClosestExitTile(room: Room, dir: ExitConstant, fromX: number
 }
 
 let multiHopEntryCacheMap: unknown;
+let multiHopEntryCacheClosed = "";
 const multiHopEntryCache = new Map<string, { x: number; y: number }>();
 
 const safeTerrainOf: TerrainOf = name => {
+  if (isClosed(name)) return undefined;
   try {
     const t = Game.map?.getRoomTerrain?.(name);
     return t && ((x, y) => t.get(x, y));
@@ -161,8 +164,9 @@ function multiHopEntryTile(
   from: NodeGraph["nodes"][string],
   dest: NodeGraph["nodes"][string]
 ): { x: number; y: number } | null {
-  if (Game.map !== multiHopEntryCacheMap) {
+  if (Game.map !== multiHopEntryCacheMap || closedKey() !== multiHopEntryCacheClosed) {
     multiHopEntryCacheMap = Game.map;
+    multiHopEntryCacheClosed = closedKey();
     multiHopEntryCache.clear();
   }
   const key = `${from.room}:${from.x},${from.y}->${homeRoomName}:${dest.x},${dest.y}`;
@@ -227,12 +231,12 @@ const nodeDist = (from: NodeGraph["nodes"][string], to: NodeGraph["nodes"][strin
 
 function haulCostFor(flow: number, walk: number, budget: number): number {
   if (flow <= 0 || walk < 4 || budget <= 0) return 0;
-  const hBody = haulerBodyFor(flow, walk + 1, budget, false, false);
-  if (!hBody) return 0;
-  const hSpawn = scoreSpawn(hBody, 0);
-  const hScore = scoreHaul(hBody, walk + 1, hSpawn.arrivalTtl ?? 0, flow);
+  const fleet = haulerFleetFor(flow, walk + 1, budget, false, false);
+  if (!fleet) return 0;
+  const hSpawn = scoreSpawn(fleet.body, 0);
+  const hScore = scoreHaul(fleet.body, walk + 1, hSpawn.arrivalTtl ?? 0, flow);
   if (!hScore.ok || hScore.outputEt <= 0) return 0;
-  return Math.max(1, Math.ceil(flow / hScore.outputEt)) * hScore.consumes.energyEt;
+  return fleet.count * hScore.consumes.energyEt;
 }
 
 function spawnLinkGainEt(
@@ -319,6 +323,22 @@ const storage: Strategy = ({ graph, placement }) => {
   if (!bank || graph.hasStorage || storageCap(graph) === 0) return [];
   if (graph.occupiedPositions.has(tile(bank)) && !graph.containerPositions.has(tile(bank))) return [];
   return [{ ...bank, gainEt: 1.5, why: "bank" }];
+};
+
+/** A raid comes every INVADERS_ENERGY_GOAL mined and stops the room's work until its creeps die of age. */
+const towers: Strategy = ({ graph, placement, ops }) => {
+  const { rcl } = graph.rooms[graph.roomName];
+  const standing = graph.built.tower ?? 0;
+  const growing = (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension[rcl] ?? 0);
+  if (growing && !graph.raids[graph.roomName]) return [];
+  const spot = placement.towers.find(s => !graph.occupiedPositions.has(tile(s)));
+  if (!spot) return [];
+  const income = ops.reduce(
+    (sum, op) => (op.kind === "mine" || op.kind === "work" ? sum + rateOf(op.score, "energy") : sum),
+    0
+  );
+  const raided = Math.min(1, (CREEP_LIFE_TIME * income) / INVADERS_ENERGY_GOAL);
+  return [{ ...spot, gainEt: (income * raided) / (1 + 4 * standing), why: "raids end sooner" }];
 };
 
 export function roadGoal(node: NodeGraph["nodes"][string]): { x: number; y: number } {
@@ -473,7 +493,13 @@ function labTiles(graph: NodeGraph, placement: RoomPlacement): { built: Tile[]; 
 const roads: Strategy = ({ graph, placement, ops, budget }) => {
   if (budget < 550) return [];
   const kept = new Set([...placement.extensions, ...labTiles(graph, placement).built].map(tile));
-  for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+  for (const t of [
+    placement.storage,
+    placement.spawnLink,
+    placement.tellerPost,
+    placement.terminal,
+    ...placement.towers.slice(0, CONTROLLER_STRUCTURES.tower[graph.rooms[graph.roomName].rcl] ?? 0)
+  ]) {
     if (t) kept.add(tile(t));
   }
   if ((CONTROLLER_STRUCTURES.spawn[graph.rooms[graph.roomName].rcl] ?? 0) > 1) {
@@ -652,9 +678,31 @@ export const STRATEGIES: Strategy[] = [
   links,
   storage,
   spawns,
+  towers,
   roads,
   remoteRoads
 ];
+
+/** The first spawn of the room being settled: worth what the room's own sources give. */
+export function colonySite(graph: NodeGraph): Site | null {
+  const { colony } = graph;
+  const ctrl = colony && graph.nodes[colony.controllerNodeId];
+  if (!colony || !ctrl) return null;
+  const sources = graph.sourceNodes.filter(s => s.room === colony.room);
+  const spot = colony.site ? colony.site.pos : planSpawnSpot(colony.room, [ctrl, ...sources]);
+  if (!spot || sources.length === 0) return null;
+  const reach = (s: { x: number; y: number }): number => Math.max(Math.abs(s.x - spot.x), Math.abs(s.y - spot.y));
+  const nearest = sources.reduce((best, s) => (reach(s) < reach(best) ? s : best));
+  return propose(graph.roomName, {
+    structureType: STRUCTURE_SPAWN,
+    x: spot.x,
+    y: spot.y,
+    room: colony.room,
+    forNodeId: nearest.id,
+    gainEt: (sources.length * SOURCE_ENERGY_CAPACITY) / ENERGY_REGEN_TIME,
+    why: "first spawn of a new room"
+  });
+}
 
 function levelAllows(graph: NodeGraph, site: Site): boolean {
   if (site.room !== graph.roomName) return true;

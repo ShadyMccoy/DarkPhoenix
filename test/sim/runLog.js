@@ -106,17 +106,33 @@ function openRunLog(sim, home) {
     ticks = 0;
   };
 
+  let homeController = null;
+  const findHomeController = () => {
+    if (homeController && sim.roomObjects[homeController._id] === homeController) return homeController;
+    homeController = null;
+    for (const id in sim.roomObjects) {
+      const o = sim.roomObjects[id];
+      if (o && o.room === home && o.type === "controller") {
+        homeController = o;
+        break;
+      }
+    }
+    return homeController;
+  };
+
   return {
     observe() {
       ticks++;
       let spawning = false;
       let energyNow = 0;
       let energyCap = 0;
-      const rcl = sim.roomSummary(home).rcl || 1;
+      const ctrl = findHomeController();
+      const rcl = (ctrl && ctrl.level) || 1;
       const extCap = rcl >= 8 ? 200 : rcl >= 7 ? 100 : 50;
       const piles = [];
       const landmarksByRoom = new Map();
-      for (const o of Object.values(sim.roomObjects)) {
+      for (const id in sim.roomObjects) {
+        const o = sim.roomObjects[id];
         if (!o) continue;
         if (o.room === home && o.type === "spawn") {
           if (o.spawning) spawning = true;
