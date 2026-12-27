@@ -333,6 +333,19 @@ A raid comes per ~105k energy mined in a room; nine in ten are one melee raider,
 | V06 | One throw in the middle of a tick can stop the loop again long after its cause is gone. `bookRun` leaves a ledger row with nothing promised or given, `reconcile` (`src/ops/ledger.ts`) throws on it before the ledger is reset, and so it throws every tick | master, `home RCL4: big melee`, third start: 944 more ticks after the raider left. Same code on the branch, not seen there. No test yet |
 | V07 | Boosted groups at RCL7-8 are beaten, but at 16-26% of the colony's income. Rare: under one raid in fifty | Only a few creeps die and almost all sources stay mined, so look at tower energy first. Not investigated |
 
+## Live rooms (`live.test.ts`, about 2 s)
+
+    npm run test:backlog -- -g "live rooms"
+
+Seen on shard0 on 2026-12-27 while the bot settled its eighth and ninth room. Repros only: nothing is fixed.
+Green rows are controls: the same world without the fault.
+
+| Id | Gap | Seen live |
+|---|---|---|
+| L01 | `minerBody` and `upgraderBody` are never told how far the creep will walk, so they always buy one MOVE. `scoreSpawn` and `scoreMine` do charge for the walk, but only score the one body they are given. `builderBodyFor` already takes the `walk`. The tests pass it as the last argument, which is a proposal | W7S25 kept 5-6 miners alive for one far source: each walked over 1,000 of its 1,500 ticks. A new room also waits that long for its first miner |
+| L02 | `moveToward` goes around closed rooms, but `moveOrPickup` and other plain `moveTo` calls do not. A builder that can see a pile in the far room takes the shortest way, through source keepers | Builders for W4S27 crossed W6S26 and W5S26. W7S27 hired one every ~90 ticks and none reached the site for 500 ticks. No death was watched, so keepers as the cause is likely, not proven |
+| L03 | A miner holds its spot until it dies, even when it digs less than the full one waiting beside it, or cannot dig at all after a raid | W5S27: a 3 WORK miner kept a 5 WORK one waiting, 6 energy a tick instead of 10. The raid case is `home RCL7: boosted melee, 2 healers`, first start |
+
 ## Stock (`stock.test.ts`, `npm run gym:stock`)
 
 Storage is unfinished work (owner 2026-12-25): a crew is sized to spend the
