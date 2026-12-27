@@ -2064,7 +2064,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                 (site.structureType === "extractor" ||
                   (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
           const maxBuilders =
-            isMineralSite || (storage && rcl < 8 && site.structureType !== STRUCTURE_SPAWN) ? 1 : MAX_BUILDERS;
+            isMineralSite ||
+            (storage && rcl < 8 && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_EXTENSION)
+              ? 1
+              : MAX_BUILDERS;
           const bTarget = covered
             ? alive.length
             : Math.max(1, Math.min(maxBuilders, byRate, byStaffed, bySite, bySpawn));
