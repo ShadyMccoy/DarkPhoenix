@@ -1906,7 +1906,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (!uBody || (spawnResidualEt <= 0.5 && directCtrlEt <= 0.5)) return;
     const upFloor = upReserveFor(spawnResidualEt + directCtrlEt);
     const physLeft = Math.max(maxPhysSpawn(), upFloor);
-    const spareSpawn = rcl === 8 ? physLeft : Math.max(0, spawnCapPartsEt - spawnUsed, upFloor);
+    const spareSpawn = rcl === 8 ? physLeft : Math.max(0, spawnCapPartsEt - spawnUsed);
     const maxUpgraders = (spare: number, single: { consumes: { spawnPartsEt: number } }): number =>
       Math.max(1, Math.min(upSpots, Math.floor(Math.max(0, spare) / Math.max(single.consumes.spawnPartsEt, 0.001))));
 
