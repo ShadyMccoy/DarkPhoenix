@@ -57,4 +57,101 @@ function profitScore({ cp = 0, built = 0, bankStart = 0, bankEnd = 0, rcl = 1 })
   return cp + built + bankCredit(bankStart, bankEnd, rcl);
 }
 
-module.exports = { RCL_ENERGY_CAP, bankEnergyOf, bankCap, bankCredit, profitScore };
+/** Default shadow price of 1 deterministic intentCpu (0.2 CPU per non-free intent) in energy-equivalents. */
+const DEFAULT_CPU_PRICE = 3.0;
+const CPU_PRICE_GRID = [0, 3, 6];
+const RAW_MINERAL_CREDIT_CAP = 50000;
+const RAW_MINERALS = new Set(["H", "O", "U", "L", "K", "Z", "X"]);
+
+/**
+ * Shadow price sheet (energy-equivalents per unit) so energy, minerals, compounds,
+ * and deterministic CPU can be compared on one unified scale.
+ */
+const RESOURCE_PRICES = {
+  energy: 1.0,
+  H: 1.5,
+  O: 1.5,
+  U: 1.5,
+  L: 1.5,
+  K: 1.5,
+  Z: 1.5,
+  X: 4.0,
+  OH: 4.0,
+  ZK: 4.0,
+  UL: 4.0,
+  G: 8.0,
+  GH: 6.0,
+  GH2O: 12.0,
+  XGH2O: 22.0
+};
+
+function resourcePrice(resourceType) {
+  if (RESOURCE_PRICES[resourceType] != null) return RESOURCE_PRICES[resourceType];
+  if (!resourceType || resourceType === "energy") return 1.0;
+  if (resourceType.startsWith("X") && resourceType.length >= 4) return 15.0;
+  if (resourceType.includes("2O")) return 8.0;
+  return 3.0;
+}
+
+/** Sum non-energy resource stock across home Storage, Terminal, and Labs. */
+function nonEnergyStockOf(roomObjects, home) {
+  const objs = Array.isArray(roomObjects) ? roomObjects : Object.values(roomObjects || {});
+  const stock = {};
+  for (const o of objs) {
+    if (!o || o.room !== home) continue;
+    if (o.type !== "storage" && o.type !== "terminal" && o.type !== "lab") continue;
+    for (const [res, amt] of Object.entries(o.store || {})) {
+      if (res === "energy" || !amt) continue;
+      stock[res] = (stock[res] || 0) + amt;
+    }
+  }
+  return stock;
+}
+
+/**
+ * Net energy-equivalent credit for non-energy stock changes over a window.
+ * Drawdowns deduct 100%; raw mineral buildups cap at RAW_MINERAL_CREDIT_CAP to prevent hoarding mirages.
+ */
+function resourceCredit(stockStart = {}, stockEnd = {}) {
+  const keys = new Set([...Object.keys(stockStart || {}), ...Object.keys(stockEnd || {})]);
+  let total = 0;
+  for (const res of keys) {
+    if (res === "energy") continue;
+    const s0 = stockStart[res] || 0;
+    const s1 = stockEnd[res] || 0;
+    const effEnd = RAW_MINERALS.has(res) ? Math.min(s1, Math.max(s0, RAW_MINERAL_CREDIT_CAP)) : s1;
+    total += (effEnd - s0) * resourcePrice(res);
+  }
+  return total;
+}
+
+/** Net energy-equivalent throughput per tick after pricing deterministic intentCpu and non-energy goods. */
+function netValuePerTick({ cpSust = 0, mineralCreditPerTick = 0, intentCpuPerTick = 0, cpuPrice = DEFAULT_CPU_PRICE }) {
+  return cpSust + mineralCreditPerTick - cpuPrice * intentCpuPerTick;
+}
+
+/** Evaluate netValuePerTick across a grid of CPU shadow prices (zero extra sim cost). */
+function cpuSensitivity({ cpSust = 0, mineralCreditPerTick = 0, intentCpuPerTick = 0 }, prices = CPU_PRICE_GRID) {
+  const out = {};
+  for (const p of prices) {
+    out[p] = Number(netValuePerTick({ cpSust, mineralCreditPerTick, intentCpuPerTick, cpuPrice: p }).toFixed(2));
+  }
+  return out;
+}
+
+module.exports = {
+  RCL_ENERGY_CAP,
+  DEFAULT_CPU_PRICE,
+  CPU_PRICE_GRID,
+  RAW_MINERAL_CREDIT_CAP,
+  RESOURCE_PRICES,
+  bankEnergyOf,
+  bankCap,
+  bankCredit,
+  profitScore,
+  resourcePrice,
+  nonEnergyStockOf,
+  resourceCredit,
+  netValuePerTick,
+  cpuSensitivity
+};

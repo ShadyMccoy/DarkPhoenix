@@ -241,8 +241,57 @@ function recordFromRungs(file, label) {
   return entries;
 }
 
+const V2_BENCH = "3x3-v2";
+
+function recordFromV2(file, label) {
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!Array.isArray(data.rungs) || data.rungs.length === 0) {
+    throw new Error(`No rungs array in ${file}`);
+  }
+  const { commit, date, label: note } = resolveCommitMeta(data.version, label, data.date);
+  const byLevel = new Map(data.rungs.map(r => [r.level, r]));
+  const rclSust = [5, 6, 7, 8].map(l => Number(((byLevel.get(l) || {}).cpSust || 0).toFixed(2)));
+  const entry = {
+    bench: V2_BENCH,
+    commit,
+    date,
+    label: note,
+    cpuPrice: data.cpuPrice != null ? data.cpuPrice : 3,
+    total200k: Math.round(data.total200k || 0),
+    netTotal200k: Math.round(data.netTotal200k || 0),
+    tRcl8: data.tRcl8 != null ? Math.round(data.tRcl8) : null,
+    eff0to8: Number((data.eff0to8 || 0).toFixed(2)),
+    weightedNetVal: Number(((data.weightedR57 || {}).netVal || 0).toFixed(2)),
+    weightedIntentCpu: Number(((data.weightedR57 || {}).intentCpu || 0).toFixed(2)),
+    rclSust,
+    rotPerTick: Number((data.rotPerTick || 0).toFixed(2))
+  };
+
+  const entries = loadEntries().filter(e => !(e.bench === entry.bench && e.commit === entry.commit));
+  entries.push(entry);
+  saveEntries(entries);
+  console.log(
+    `recorded ${entry.bench} ${entry.commit}: net200k=${fmtM(entry.netTotal200k)} raw200k=${fmtM(entry.total200k)} R5-7=${entry.weightedNetVal}/t (iCPU=${entry.weightedIntentCpu})`
+  );
+  return entries;
+}
+
 function asciiChart(title, points) {
   if (!points.length) return "";
+  if (title === V2_BENCH) {
+    const max = Math.max(...points.map(p => p.netTotal200k || 0), 1);
+    const width = 36;
+    const lines = [`\n${title} (CPU-Net Projected Total @ 200k)`];
+    for (const p of points) {
+      const valNum = p.netTotal200k || 0;
+      const barLen = Math.max(1, Math.round((valNum / max) * width));
+      const bar = "█".repeat(barLen).padEnd(width);
+      const val = `${(valNum / 1e6).toFixed(2)}M`.padStart(7);
+      const raw = ` (raw ${(p.total200k / 1e6).toFixed(1)}M)`;
+      lines.push(`  ${p.commit.padEnd(8)} ${bar} ${val}${raw.padEnd(14)} ${p.label}`);
+    }
+    return lines.join("\n");
+  }
   if (title === COMBINED_BENCH) {
     const max = Math.max(...points.map(p => p.total200k || 0), 1);
     const width = 36;
@@ -288,6 +337,7 @@ function asciiChart(title, points) {
 
 function benchOrder(a, b) {
   const rank = name => {
+    if (name === V2_BENCH) return -1;
     if (name === "3x3-20k") return 0;
     if (name.startsWith("3x3") && name !== RUNGS_BENCH) return 1;
     if (name === RUNGS_BENCH) return 2;
@@ -349,6 +399,36 @@ function renderMarkdownText(entries) {
     const pts = byBench[bench];
     sections.push(`## ${bench}`);
     sections.push("");
+    if (bench === V2_BENCH) {
+      const maxM = Math.ceil(Math.max(...pts.map(p => (p.netTotal200k || 0) / 1e6), 1) * 1.15);
+      if (pts.length >= 2) {
+        const xs = pts.map(p => `"${p.commit}"`).join(", ");
+        const ys = pts.map(p => Number(((p.netTotal200k || 0) / 1e6).toFixed(2))).join(", ");
+        sections.push("```mermaid");
+        sections.push("xychart-beta");
+        sections.push(`    title "${bench} CPU-Net Projected Total @ 200k (14-src realistic 3x3, millions)"`);
+        sections.push(`    x-axis [${xs}]`);
+        sections.push(`    y-axis "Net Total @ 200k (M)" 0 --> ${maxM}`);
+        sections.push(`    bar [${ys}]`);
+        sections.push(`    line [${ys}]`);
+        sections.push("```");
+        sections.push("");
+      }
+      sections.push("| Commit | Date | Net @ 200k | Raw @ 200k | Proj 0->R8 | R5-7 NetVal/t | iCPU/t | RCL5/6/7/8 sust | Rot/t | Note |");
+      sections.push("|---|---|---:|---:|---:|---:|---:|---|---:|---|");
+      for (const p of pts) {
+        const net = fmtM(p.netTotal200k || 0);
+        const raw = fmtM(p.total200k || 0);
+        const projK = p.tRcl8 != null ? `${(p.tRcl8 / 1000).toFixed(1)}k` : "inf";
+        const r57 = p.weightedNetVal != null ? p.weightedNetVal.toFixed(1) : "—";
+        const icpu = p.weightedIntentCpu != null ? p.weightedIntentCpu.toFixed(2) : "—";
+        const sust = Array.isArray(p.rclSust) ? p.rclSust.map(v => Number(v).toFixed(1)).join(" / ") : "—";
+        const rot = p.rotPerTick != null ? p.rotPerTick.toFixed(2) : "—";
+        sections.push(`| \`${p.commit}\` | ${p.date} | **${net}** | ${raw} | ${projK} | ${r57} | ${icpu} | ${sust} | ${rot} | ${p.label} |`);
+      }
+      sections.push("");
+      continue;
+    }
     if (bench === RUNGS_BENCH) {
       const maxEff = Math.ceil(Math.max(...pts.map(p => p.effCpPerTick || 0), 1) * 1.15);
       if (pts.length >= 2) {
@@ -418,6 +498,8 @@ function main() {
     entries = recordFromJsonl(rest[0], rest.slice(1).join(" "));
   } else if (cmd === "record-rungs" && rest[0]) {
     entries = recordFromRungs(rest[0], rest.slice(1).join(" "));
+  } else if (cmd === "record-v2" && rest[0]) {
+    entries = recordFromV2(rest[0], rest.slice(1).join(" "));
   } else {
     entries = loadEntries();
   }
@@ -435,9 +517,11 @@ function main() {
 module.exports = {
   RUNGS_BENCH,
   COMBINED_BENCH,
+  V2_BENCH,
   projectCommit200k,
   buildCombined200k,
   recordFromRungs,
+  recordFromV2,
   renderMarkdownText,
   asciiChart,
   benchOrder
