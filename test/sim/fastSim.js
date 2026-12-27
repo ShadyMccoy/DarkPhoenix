@@ -146,6 +146,7 @@ const spawnIntents = require("@screeps/engine/src/processor/intents/spawns/inten
 const linkIntents = require("@screeps/engine/src/processor/intents/links/intents");
 const labIntents = require("@screeps/engine/src/processor/intents/labs/intents");
 const keeperPretick = require("@screeps/engine/src/processor/intents/creeps/keepers/pretick");
+const marketProcessor = require("@screeps/engine/src/processor/global-intents/market");
 const terminalSend = require("@screeps/engine/src/processor/intents/terminal/send");
 const controllerUnclaim = require("@screeps/engine/src/processor/intents/controllers/unclaim");
 const controllerSafeMode = require("@screeps/engine/src/processor/intents/controllers/activateSafeMode");
@@ -419,8 +420,14 @@ class FastSim {
       cpu: 100,
       gcl: 0,
       power: 0,
+      money: 0,
       resources: {}
     };
+    /** Orders by id, prices in thousandths of a credit as the server keeps them. */
+    this.marketOrders = {};
+    this.marketHistory = { all: [] };
+    /** Terminals of trading partners, in rooms the bot cannot see. */
+    this.farTerminals = {};
     this.users = {
       [USER_ID]: this.user,
       [INVADER_ID]: { _id: INVADER_ID, username: "Invader" },
@@ -580,6 +587,80 @@ class FastSim {
     return intents;
   }
 
+  get credits() {
+    return this.user.money / 1000;
+  }
+
+  /** Put another player's order on the market. Returns its id. */
+  addOrder({ type, resourceType, price, amount, roomName }) {
+    const _id = fastDriver.makeId();
+    this.marketOrders[_id] = {
+      _id, type, resourceType, roomName, price: Math.round(price * 1000),
+      amount, remainingAmount: amount, totalAmount: amount, created: this.gameTime, active: true
+    };
+    if (!this.farTerminals[roomName]) {
+      this.farTerminals[roomName] = { _id: fastDriver.makeId(), type: "terminal", room: roomName, store: { energy: 0 } };
+    }
+    return _id;
+  }
+
+  /** What `resourceType` traded for on each of the last days. */
+  setHistory(resourceType, prices) {
+    const days = prices.map((avgPrice, i) => ({
+      resourceType, date: `2026-01-${String(i + 1).padStart(2, "0")}`, transactions: 10, volume: 10000, avgPrice, stddevPrice: 0
+    }));
+    this.marketHistory[resourceType] = days;
+    this.marketHistory.all = this.marketHistory.all.filter(d => d.resourceType !== resourceType).concat(days);
+  }
+
+  _marketView() {
+    const orders = { all: {} };
+    const myOrders = [];
+    for (const order of Object.values(this.marketOrders)) {
+      if (order.user === USER_ID) myOrders.push({ ...order });
+      if (!order.active) continue;
+      const { _id, ...rest } = order;
+      const shown = { ...rest, id: _id };
+      (orders[order.resourceType] = orders[order.resourceType] || {})[_id] = shown;
+      orders.all[_id] = shown;
+    }
+    return { orders, myOrders, history: this.marketHistory };
+  }
+
+  _processMarket(globalIntents) {
+    const terminals = Object.values(this.roomObjects).filter(o => o.type === "terminal");
+    if (terminals.length === 0) return;
+    const sent = {};
+    for (const name of ["createOrder", "changeOrderPrice", "extendOrder", "cancelOrder", "deal"]) {
+      const list = globalIntents && globalIntents[name];
+      if (!list) continue;
+      sent[name] = list.map(i => ({
+        ...i,
+        ...(i.price ? { price: Math.round(i.price * 1000) } : {}),
+        ...(i.newPrice ? { newPrice: Math.round(i.newPrice * 1000) } : {})
+      }));
+    }
+    const sink = () => fastDriver.makeBulk({});
+    marketProcessor({
+      orders: Object.values(this.marketOrders),
+      userIntents: [{ user: USER_ID, intents: sent }],
+      usersById: this.users,
+      gameTime: this.gameTime,
+      roomObjectsByType: { terminal: [...terminals, ...Object.values(this.farTerminals)] },
+      bulkObjects: fastDriver.makeBulk(this.roomObjects),
+      bulkUsers: fastDriver.makeBulk(this.users),
+      bulkTransactions: sink(),
+      bulkUsersMoney: sink(),
+      bulkUsersResources: sink(),
+      bulkMarketOrders: fastDriver.makeBulk(this.marketOrders),
+      bulkMarketIntershardOrders: sink()
+    });
+    for (const [id, order] of Object.entries(this.marketOrders)) {
+      if (!order.user && order.remainingAmount <= 0) delete this.marketOrders[id];
+      delete order._skip;
+    }
+  }
+
   _makeMemoryBridge() {
     const sim = this;
     const rawMemory = {
@@ -672,7 +753,8 @@ class FastSim {
       userPowerCreeps: {},
       userCodeTimestamp: this.codeTimestamp,
       terminalConnectivity: {},
-      market: { orders: { buy: {}, sell: {} }, myOrders: {}, credits: 0, incomingTransactions: [], outgoingTransactions: [] }
+      transactions: {},
+      market: this._marketView()
     };
 
     // Build Game using the real @screeps/engine game API
@@ -716,6 +798,7 @@ class FastSim {
 
     // Process intents and tick every room using REAL @screeps/engine processor modules
     this._processRooms(intents.list);
+    this._processMarket(intents.list.global);
 
     this.gameTime += 1;
     this.ticksRun += 1;

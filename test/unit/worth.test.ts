@@ -1,0 +1,69 @@
+import { assert } from "chai";
+import { Bid, MIN_LOT, Market, ORE_CAP, bestSale, keepWorth, median, shipShare, usualWorth } from "../../src/ops/worth";
+
+const bid = (id: string, price: number, range: number, amount = 10000): Bid => ({ id, price, range, amount });
+/** Energy usually costs 2 credits and Z 6, so Z is worth 3 energy. */
+const market = (bids: Bid[], usual: Record<string, number> = { energy: 2, Z: 6 }): Market => ({
+  usual: r => usual[r] ?? null,
+  bids: () => bids
+});
+
+describe("gym 3: what a mineral is worth", () => {
+  it("is priced from what it and energy traded for", () => {
+    assert.equal(usualWorth("Z", market([])), 3);
+  });
+
+  it("falls back to the hand-set price with no market or no price", () => {
+    assert.equal(usualWorth("Z"), 1.5);
+    assert.equal(usualWorth("Z", market([], { energy: 2 })), 1.5);
+    assert.equal(usualWorth("Z", market([], { Z: 6 })), 1.5);
+  });
+
+  it("one absurd day does not move the usual price", () => {
+    assert.equal(median([5, 6, 6, 7, 9000]), 6);
+    assert.isNull(median([]));
+  });
+
+  it("keeping is worth less the fuller the stock, and nothing at the cap", () => {
+    assert.equal(keepWorth(3, 0), 3);
+    assert.equal(keepWorth(3, ORE_CAP / 2), 1.5);
+    assert.equal(keepWorth(3, ORE_CAP * 2), 0);
+  });
+});
+
+describe("gym 3: which bid to serve", () => {
+  const sell = (bids: Bid[], stock = 5000, fuel = 100000, usual?: Record<string, number>) =>
+    bestSale("Z", market(bids, usual), stock, stock, fuel);
+
+  it("holds when there is no bid, a poor bid, or no price for energy", () => {
+    assert.isNull(sell([]));
+    assert.isNull(sell([bid("poor", 4, 1)]));
+    assert.isNull(sell([bid("good", 60, 1)], 5000, 100000, { Z: 6 }));
+  });
+
+  it("shipping decides: a near bid beats a slightly higher far one", () => {
+    assert.equal(sell([bid("far", 8, 60), bid("near", 7.5, 1)])!.bid.id, "near");
+  });
+
+  it("a price that only shipping makes poor is refused", () => {
+    assert.isNotNull(sell([bid("near", 6.5, 1)]));
+    assert.isNull(sell([bid("far", 6.5, 60)]));
+  });
+
+  it("sells down to the stock where keeping the next unit is worth as much", () => {
+    const sale = sell([bid("fair", 4, 0, 1e6)], 30000)!;
+    assert.closeTo(keepWorth(3, sale.leave), sale.net, 1e-3);
+    assert.equal(sale.amount, 30000 - sale.leave);
+  });
+
+  it("never plans more than the fuel ships, and no crumbs", () => {
+    const sale = sell([bid("b", 9, 10)], 5000, 200)!;
+    assert.isAtMost(Math.ceil(sale.amount * shipShare(10)), 200);
+    assert.isNull(sell([bid("b", 9, 10)], 5000, 5));
+    assert.isNull(sell([bid("b", 9, 10, MIN_LOT - 1)]));
+  });
+
+  it("a dust order at a great price loses to a deep one", () => {
+    assert.equal(sell([bid("dust", 20, 1, 100), bid("deep", 9, 1, 5000)])!.bid.id, "deep");
+  });
+});

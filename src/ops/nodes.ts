@@ -9,6 +9,7 @@ import { Place, TerrainOf, walkPath, walkTiles } from "./paths";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
 import { NodeEdge, NodeGraph, WorldNode } from "./types";
+import { Bid, Market, median } from "./worth";
 
 interface CachedRoomTopology {
   spots: Record<string, number>;
@@ -468,6 +469,35 @@ export function mineableSources(graph: NodeGraph): WorldNode[] {
   return graph.sourceNodes.filter(s => graph.miningRoomOf[s.id] === graph.roomName);
 }
 
+function marketFor(home: string): Market {
+  const usual = new Map<string, number | null>();
+  const bids = new Map<string, Bid[]>();
+  return {
+    usual: resource => {
+      if (!usual.has(resource)) {
+        const days = Object.values(Game.market.getHistory(resource as MarketResourceConstant) ?? {});
+        usual.set(resource, median(days.map(d => d.avgPrice)));
+      }
+      return usual.get(resource) ?? null;
+    },
+    bids: resource => {
+      const known = bids.get(resource);
+      if (known) return known;
+      const open = Game.market
+        .getAllOrders({ type: ORDER_BUY, resourceType: resource as MarketResourceConstant })
+        .filter(o => o.roomName && o.amount > 0)
+        .map(o => ({
+          id: o.id,
+          price: o.price,
+          amount: o.amount,
+          range: Game.map.getRoomLinearDistance(home, o.roomName!, true)
+        }));
+      bids.set(resource, open);
+      return open;
+    }
+  };
+}
+
 export function buildNodeGraph(room: Room): NodeGraph {
   const worldCache = Memory.opsWorld ?? (Memory.opsWorld = {});
 
@@ -684,6 +714,24 @@ export function buildNodeGraph(room: Room): NodeGraph {
     nodes[mineralNode.id] = mineralNode;
   }
 
+  let terminalNode: WorldNode | null = null;
+  const desk = myStructures.find((s): s is StructureTerminal => s.structureType === STRUCTURE_TERMINAL && isActive(s));
+  if (desk) {
+    terminalNode = {
+      id: `terminal:${desk.id}`,
+      kind: "terminal",
+      room: room.name,
+      x: desk.pos.x,
+      y: desk.pos.y,
+      spots: 8,
+      edges: {},
+      bufferedEnergy: 0,
+      live: true,
+      terminal: desk
+    };
+    nodes[terminalNode.id] = terminalNode;
+  }
+
   // 6. Wire edges between spawnNode, controllerNode, and EVERY source/controller node.
   //    (Same-room edges use cached Dijkstra; cross-room edges use world-tile distance.)
   const roadPositions = homeScan.roadPositions;
@@ -834,6 +882,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (n.kind === "source" && n.controllerNodeId && nodes[n.controllerNodeId]) connect(n, nodes[n.controllerNodeId]);
   }
 
+  if (mineralNode && terminalNode) connect(mineralNode, terminalNode);
+
   // What the spawn's creeps cannot walk to is not part of this room's graph.
   if (spawnNode) {
     const cutOff = (n: WorldNode): boolean => n !== spawnNode && n !== controllerNode && !n.edges[spawnNode!.id];
@@ -944,6 +994,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     sourceNodes,
     relayNodes,
     mineralNode,
+    terminalNode,
+    ...(terminalNode ? { market: marketFor(room.name) } : {}),
     openSites,
     sitesById,
     built,

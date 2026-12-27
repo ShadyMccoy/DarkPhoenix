@@ -55,14 +55,14 @@ import {
   scoreWork
 } from "./ops";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
-import { makeCrewedOp, makeOp } from "./kinds";
+import { BODILESS, makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
 import { Survey, bestSite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
-import { bankFlow } from "./stock";
-import { ORE_CAP, worthOf } from "./worth";
+import { bankFlow, bankSpare } from "./stock";
+import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth, worthOf } from "./worth";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -95,6 +95,8 @@ const FILLER_TRIP = 6;
 /** Longest wait for a hauler while the room has no extensions. */
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
+/** Energy kept in the terminal to ship ore with. */
+const SHIPPING_FUEL = 1000;
 
 function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
@@ -584,7 +586,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
     const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
     const fits = (op: Op): boolean => {
-      if (op.kind === "link" || op.kind === "spawn" || op.kind === "dig") return false;
+      if (BODILESS.includes(op.kind) || op.kind === "dig") return false;
       if (op.kind === "reserve") return hasClaim;
       if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
         return hasWork && hasCarry;
@@ -2315,15 +2317,54 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   };
 
+  const { terminalNode, market } = graph;
+  const oreStock = (ore: ResourceConstant): number =>
+    (storage?.store[ore] ?? 0) + (terminalNode?.terminal?.store[ore] ?? 0);
+
+  const planSale = (): void => {
+    const desk = terminalNode?.terminal;
+    if (!terminalNode || !desk || !market) return;
+    for (const ore of Object.keys(desk.store) as ResourceConstant[]) {
+      if (ore === RESOURCE_ENERGY || worthOf(ore) === 0) continue;
+      const sale = bestSale(ore, market, oreStock(ore), desk.store[ore], desk.store[RESOURCE_ENERGY]);
+      if (!sale) continue;
+      const { bid, amount, leave, net } = sale;
+      ops.push(
+        makeOp(
+          "sell",
+          roomName,
+          {
+            terminalNodeId: terminalNode.id,
+            resource: ore,
+            orderId: bid.id,
+            price: bid.price,
+            amount,
+            leave,
+            shipEach: shipShare(bid.range)
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      );
+      chains.push(`sell: ${amount} ${ore} @ ${bid.price} => ${net.toFixed(2)} e each`);
+      return;
+    }
+  };
+  planSale();
+
   /** Digging buys minerals with energy, and takes only spawn time that burning the rest does not need. */
   const planDig = (): void => {
     const node = graph.mineralNode;
     const ore = node?.mineral;
     if (!node || !ore || !storage || !hasStaffedSource) return;
-    const left = Math.min(ore.mineralAmount, ORE_CAP - (storage.store[ore.mineralType] ?? 0));
-    const dist = Math.max(1, edgeDist(graph, node.id, spawnNode.id));
+    const stock = oreStock(ore.mineralType);
+    const left = Math.min(ore.mineralAmount, ORE_CAP - stock);
+    const to = terminalNode && node.edges[terminalNode.id] ? terminalNode : spawnNode;
+    const dist = Math.max(1, edgeDist(graph, node.id, to.id));
     const walk = walkTo(graph, node.id);
-    const body = diggerBody(budget, dist, worthOf(ore.mineralType), left, walk);
+    const worth = keepWorth(usualWorth(ore.mineralType, market), stock);
+    const ships = to === terminalNode && market && bestSale(ore.mineralType, market, stock, stock, SHIPPING_FUEL);
+    const fuel = ships ? SHIPPING_FUEL : 0;
+    const body = diggerBody(budget, dist, worth, left, walk);
     if (!body || !uBody) return;
     const hire = scoreSpawn(body, walk);
     const score = scoreDig(body, dist, hire.arrivalTtl ?? 0, left);
@@ -2336,7 +2377,17 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       ...makeCrewedOp(
         "dig",
         roomName,
-        { spawnNodeId: spawnNode.id, mineralNodeId: node.id, toNodeId: spawnNode.id, body, count: 1, walk, dist, left },
+        {
+          spawnNodeId: spawnNode.id,
+          mineralNodeId: node.id,
+          toNodeId: to.id,
+          body,
+          count: 1,
+          walk,
+          dist,
+          left,
+          fuel
+        },
         { priority: 90, replaceLead: 0 }
       )
     );
@@ -2486,8 +2537,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const staffed = plan.ops.filter(
     op =>
       !op.retiring &&
-      op.kind !== "link" &&
-      op.kind !== "spawn" &&
+      !BODILESS.includes(op.kind) &&
       !idleReservation(op) &&
       !sinkWaitsForBuild(op) &&
       !repairUnneeded(op)
@@ -2784,11 +2834,16 @@ export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
   return loading > 0 ? Math.ceil((opsBodyCost(pick.op.body) - energyAvailable) / loading) : 0;
 }
 
-/** A digger is next in line and waits only for energy. */
-export function savingForDigger(graph: NodeGraph, plan: OpPlan): boolean {
-  if (!plan.ops.some(op => op.kind === "dig" && !op.retiring)) return false;
+/** The bank feeds no upgraders while the next digger's price is not yet in the extensions, or while the terminal is
+ * short of shipping energy and the bank could not spare the digger a load of it. */
+export function savesEnergy(graph: NodeGraph, plan: OpPlan): boolean {
   const pick = pickSpawn(graph, plan);
-  return pick?.op?.kind === "dig" && !pick.ready;
+  if (pick?.op?.kind === "dig" && !pick.ready) return true;
+  const desk = graph.terminalNode?.terminal;
+  const dig = plan.ops.find((op): op is OpOf<"dig"> => op.kind === "dig" && !op.retiring);
+  if (!desk || !dig || countOpStaff(graph.rooms[graph.roomName].creeps, dig.id, 0) === 0) return false;
+  const load = Math.min(dig.inputs.fuel - desk.store[RESOURCE_ENERGY], dig.body.carry * CARRY_CAP);
+  return load > 0 && bankSpare(graph) < load;
 }
 
 export function describeOpPlan(plan: OpPlan): string {

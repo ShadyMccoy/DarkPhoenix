@@ -5,6 +5,7 @@
  * the live game objects for the current tick. The op contract is contract.ts.
  */
 import type { BodyShape } from "../sizing";
+import type { Market } from "./worth";
 import type { Op } from "./contract";
 
 export type { Op, OpKind } from "./contract";
@@ -13,7 +14,7 @@ export interface OpsBodyShape extends BodyShape {
   claim?: number;
 }
 
-export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral";
+export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral" | "terminal";
 
 export interface NodeEdge {
   to: string;
@@ -56,6 +57,7 @@ export interface WorldNode {
   controller?: StructureController;
   mineral?: Mineral;
   extractor?: StructureExtractor;
+  terminal?: StructureTerminal;
   spawns?: StructureSpawn[];
   /** Spawns & extensions with free capacity (heartbeat targets). */
   refills?: (StructureSpawn | StructureExtension)[];
@@ -74,7 +76,7 @@ export interface WorldNode {
   filler?: boolean;
   /** Spawn node only: the load a hauler loading for the spawn leaves with while the spawn waits on energy. */
   short?: number;
-  /** Spawn node only: the extensions are saving up for a digger, so the bank feeds nobody else. */
+  /** Spawn node only: the bank is saving up, for a digger or its load of shipping energy, and feeds no upgraders. */
   saving?: boolean;
   /** Source node only: a load for the builders fed here, which haulers leave behind. */
   owed?: number;
@@ -114,6 +116,9 @@ export interface NodeGraph {
   relayNodes: WorldNode[];
   /** The home mineral, once an extractor stands on it. */
   mineralNode: WorldNode | null;
+  terminalNode: WorldNode | null;
+  /** Read only when asked: orders are costly to list. Absent without a terminal. */
+  market?: Market;
   /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
   sitesById: Record<string, ConstructionSite>;

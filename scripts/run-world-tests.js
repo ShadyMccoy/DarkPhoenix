@@ -36,6 +36,7 @@ const WEIGHTS = {
   "ops-bank": 62,
   "ops-3x3-breakdowns": 61,
   "ops-dig": 60,
+  "ops-sell": 45,
   "ops-lab-site": 53,
 };
 

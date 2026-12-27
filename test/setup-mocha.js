@@ -94,6 +94,7 @@ global.STRUCTURE_INVADER_CORE = 'invaderCore';
 // Look constants
 global.LOOK_SOURCES = 'source';
 global.LOOK_MINERALS = 'mineral';
+global.ORDER_BUY = 'buy';
 global.LOOK_STRUCTURES = 'structure';
 global.LOOK_CREEPS = 'creep';
 global.LOOK_RESOURCES = 'resource';

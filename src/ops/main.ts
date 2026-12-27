@@ -12,7 +12,7 @@ import "./ambient";
 import { buildNodeGraph } from "./nodes";
 import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
-import { prepareOp, runOp } from "./kinds";
+import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { birthDirections, opsBodyCost, runCreepSpawning, runHauling } from "./ops";
 import {
@@ -22,7 +22,7 @@ import {
   keepCrews,
   pickSpawn,
   planRoom,
-  savingForDigger,
+  savesEnergy,
   spawnShortfall
 } from "./planner";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
@@ -30,7 +30,6 @@ import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 
-const PLAN_INTERVAL = 25;
 const RECONCILE_WINDOW = 100;
 const ORPHAN_GRACE = 30;
 
@@ -151,7 +150,7 @@ export const loop = (): void => {
 
       if (graph.spawnNode) {
         graph.spawnNode.short = spawnShortfall(graph, plan);
-        graph.spawnNode.saving = savingForDigger(graph, plan);
+        graph.spawnNode.saving = savesEnergy(graph, plan);
       }
       for (const op of plan.ops) prepareOp(op, ctx);
 
@@ -217,6 +216,11 @@ export const loop = (): void => {
         });
       for (const op of linkOps) {
         const res = runOp(op, ctx);
+        if (res) bookRun(ledger, op, res);
+      }
+
+      for (const op of plan.ops) {
+        const res = op.kind === "sell" ? runOp(op, ctx) : null;
         if (res) bookRun(ledger, op, res);
       }
 

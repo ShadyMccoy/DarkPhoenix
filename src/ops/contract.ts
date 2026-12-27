@@ -93,7 +93,18 @@ export interface Inputs {
   reserve: Crewed & { controllerNodeId: string; sources: number };
   fill: Fed;
   /** `left` is what the mineral still holds that the storage has use for. */
-  dig: Crewed & { mineralNodeId: string; toNodeId: string; dist: number; left: number };
+  /** `fuel` is the energy the digger keeps in the terminal for shipping. */
+  dig: Crewed & { mineralNodeId: string; toNodeId: string; dist: number; left: number; fuel: number };
+  /** `amount` is what the plan expects to sell; the run sells down to `leave` at no less than `price`. */
+  sell: {
+    terminalNodeId: string;
+    resource: string;
+    orderId: string;
+    price: number;
+    amount: number;
+    leave: number;
+    shipEach: number;
+  };
 }
 
 export type OpKind = keyof Inputs;
@@ -112,6 +123,7 @@ export interface Yields {
   reserve: "claim";
   fill: "energy";
   dig: "mineral";
+  sell: "credits";
 }
 
 declare const scored: unique symbol;

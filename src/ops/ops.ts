@@ -35,8 +35,9 @@ import { BodyShape } from "../sizing";
 export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
-import type { OpOf } from "./contract";
+import type { Inputs, OpOf } from "./contract";
 import { OpScore, OpsBodyShape, WorldNode } from "./types";
+import { MIN_LOT } from "./worth";
 import { roomXY } from "./paths";
 
 const INTENT_CPU = 0.2;
@@ -1715,29 +1716,101 @@ export function scoreDig(body: BodyShape, dist: number, arrivalTtl: number, left
 }
 
 const HOMEWARD_SPARE = 10;
+/** A smaller load of shipping energy is not worth the walk. */
+const FUEL_LOAD = 50;
 
-export function runDigging(node: WorldNode, hub: WorldNode, dist: number, creep: Creep): Report<"mineral"> | null {
+export interface DigPlaces {
+  mineral: WorldNode;
+  /** Where the ore goes: the terminal, or the storage beside the spawn while there is none. */
+  to: WorldNode;
+  hub: WorldNode;
+  dist: number;
+  fuel: number;
+  /** Energy in the storage the spawn and extensions do not need for a full load. */
+  spare: number;
+}
+
+export function runDigging({ mineral: node, to, hub, dist, fuel, spare }: DigPlaces, creep: Creep) {
   const c0 = nowCpu();
   const { mineral, extractor } = node;
-  const store = storageOf(hub);
-  if (!mineral || !extractor || !store) return null;
+  const bank = storageOf(hub);
+  const desk = to.terminal;
+  const drop = desk ?? bank;
+  if (!mineral || !extractor || !drop) return null;
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const done = (): Report<"mineral"> => ({
+    gave: [amount("mineral", to.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
   const ore = mineral.mineralType;
-  const carried = creep.store[ore];
+  const cargo = (Object.keys(creep.store) as ResourceConstant[]).find(r => creep.store[r] > 0);
   const work = creep.getActiveBodyparts(WORK);
   const pace = Math.ceil((work + creep.getActiveBodyparts(CARRY)) / Math.max(1, creep.getActiveBodyparts(MOVE)));
   const homeward = (creep.ticksToLive ?? CREEP_LIFE) <= dist * pace + HOMEWARD_SPARE;
-  let output = 0;
-  let deliveredTtl: number | undefined;
+  const { fetch } = creep.memory;
+
+  if (cargo && fetch) {
+    if (!near(creep, drop)) creep.moveTo(drop, { reusePath: 10 });
+    else if (creep.transfer(drop, cargo) === OK) delete creep.memory.fetch;
+    return done();
+  }
+  const missing = desk ? fuel - desk.store[RESOURCE_ENERGY] : 0;
+  if (!cargo && !fetch && !homeward && desk && bank && near(creep, desk)) {
+    if (Math.min(missing, spare) >= FUEL_LOAD) creep.memory.fetch = RESOURCE_ENERGY;
+    else if (bank.store[ore] > 0) creep.memory.fetch = ore;
+  }
+  if (!cargo && creep.memory.fetch && bank) {
+    const wanted = creep.memory.fetch;
+    const load = Math.min(
+      creep.store.getFreeCapacity(),
+      bank.store[wanted],
+      wanted === RESOURCE_ENERGY ? Math.min(missing, spare) : Infinity
+    );
+    if (load < 1 || homeward) delete creep.memory.fetch;
+    else if (!near(creep, bank)) {
+      creep.moveTo(bank, { reusePath: 10 });
+      return done();
+    } else {
+      creep.withdraw(bank, wanted, load);
+      return done();
+    }
+  }
+
+  const carried = creep.store[ore];
   const full = creep.store.getFreeCapacity() < work * DIG_POWER;
   creep.memory.d = carried > 0 && (Boolean(creep.memory.d) || full || homeward || mineral.mineralAmount === 0);
   if (creep.memory.d) {
-    if (!near(creep, store)) creep.moveTo(store, { reusePath: 10 });
-    else if (creep.transfer(store, ore) === OK) output = Math.min(carried, store.store.getFreeCapacity());
+    if (!near(creep, drop)) creep.moveTo(drop, { reusePath: 10 });
+    else if (creep.transfer(drop, ore) === OK) output = Math.min(carried, drop.store.getFreeCapacity());
   } else if (!near(creep, mineral)) {
     moveToward(creep, node, 1);
   } else {
     deliveredTtl = markArrived(creep);
     if (!homeward && !extractor.cooldown) creep.harvest(mineral);
   }
-  return { gave: [amount("mineral", hub.id, output)], cpu: nowCpu() - c0, deliveredTtl };
+  return done();
+}
+
+// =========================================================================
+// 12. selling — the terminal serves a standing buy order
+// =========================================================================
+export function runSelling(
+  node: WorldNode,
+  sale: Inputs["sell"],
+  market: typeof Game.market
+): Report<"credits"> | null {
+  const c0 = nowCpu();
+  const desk = node.terminal;
+  if (!desk) return null;
+  let output = 0;
+  const order = desk.cooldown ? null : market.getOrderById(sale.orderId);
+  if (order && order.price >= sale.price) {
+    const resource = sale.resource as ResourceConstant;
+    const ships = sale.shipEach > 0 ? desk.store[RESOURCE_ENERGY] / sale.shipEach : Infinity;
+    const lot = Math.floor(Math.min(order.amount, desk.store[resource] - sale.leave, ships));
+    if (lot >= MIN_LOT && market.deal(order.id, lot, node.room) === OK) output = lot * order.price;
+  }
+  return { gave: [amount("credits", node.id, output)], cpu: nowCpu() - c0 };
 }

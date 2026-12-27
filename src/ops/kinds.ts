@@ -11,6 +11,7 @@ import {
   runLink,
   runRepair,
   runReserve,
+  runSelling,
   runSourceMining,
   runTeller,
   runUpgrading,
@@ -27,9 +28,14 @@ import {
   scoreUpgrade,
   scoreWork
 } from "./ops";
+import { bankSpare } from "./stock";
 import { layRoad, spawnName } from "./sites";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 import { loadedTripTicks } from "../primitives";
+
+/** Ticks a plan stands before the next. */
+export const PLAN_INTERVAL = 25;
+const DEAL_CPU = 0.2;
 
 const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
 
@@ -383,9 +389,25 @@ export const OP_TYPES: OpTypes = {
     id: i => `dig:${i.mineralNodeId}`,
     score: i => crewed("mineral", i.toNodeId, i.crew, ttl => scoreDig(i.crew.body, i.dist, ttl, i.left)),
     run: ({ graph }, i, creep) => {
-      const node = graph.nodes[i.mineralNodeId];
-      const hub = graph.nodes[i.toNodeId];
-      return node && hub ? runDigging(node, hub, i.dist, creep) : null;
+      const mineral = graph.nodes[i.mineralNodeId];
+      const to = graph.nodes[i.toNodeId];
+      const hub = graph.spawnNode;
+      if (!mineral || !to || !hub) return null;
+      return runDigging({ mineral, to, hub, dist: i.dist, fuel: i.fuel, spare: bankSpare(graph) }, creep);
+    }
+  },
+  sell: {
+    actor: "structure",
+    id: i => `sell:${i.resource}->${i.orderId}`,
+    score: i => ({
+      gives: [flow("credits", i.terminalNodeId, (i.amount * i.price) / PLAN_INTERVAL)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: DEAL_CPU / PLAN_INTERVAL
+    }),
+    run: ({ graph }, i) => {
+      const node = graph.nodes[i.terminalNodeId];
+      return node ? runSelling(node, i, Game.market) : null;
     }
   }
 };
@@ -468,7 +490,9 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
   return at({ ...hands, rate: worth });
 }
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link">;
+export const BODILESS: OpKind[] = ["spawn", "link", "sell"];
+
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(
