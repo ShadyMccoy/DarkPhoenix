@@ -136,6 +136,25 @@ export function haulerBodyFor(
   return { work: 0, carry: units, move: units };
 }
 
+export function haulerFleetFor(
+  flow: number,
+  dist: number,
+  budget: number,
+  roaded = false,
+  linkFed = false,
+  sizeDist = dist,
+  balanced = true
+): { body: BodyShape; count: number } | null {
+  const effectiveSizeDist = Math.max(dist, sizeDist);
+  const maxBody = haulerBodyFor(flow, effectiveSizeDist, budget, roaded, linkFed);
+  if (!maxBody) return null;
+  const need = Math.max(carryPartsFor(flow, dist), 1);
+  if (maxBody.carry >= need) return { body: maxBody, count: 1 };
+  const count = Math.ceil(need / maxBody.carry);
+  const body = balanced ? haulerBodyFor(flow / count, effectiveSizeDist, budget, roaded, linkFed) ?? maxBody : maxBody;
+  return { body, count };
+}
+
 /**
  * The port tender — the THROAT of a haul-fed wire (REBOOT Addendum 4,
  * from v1's porttender; spec 54: "the container is the mouth, the tender

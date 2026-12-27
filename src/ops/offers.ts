@@ -1,5 +1,5 @@
 import { SOURCE_CAPACITY, SOURCE_REGEN_TICKS, SPAWN_RATE } from "../primitives";
-import { carryingMinerBody, haulerBodyFor, minerBody, roundMinerBody, upgraderBody } from "../sizing";
+import { carryingMinerBody, haulerBodyFor, haulerFleetFor, minerBody, roundMinerBody, upgraderBody } from "../sizing";
 import type { CpuRatios } from "./cpu";
 import {
   opsBodyCost,
@@ -109,17 +109,22 @@ function trips(budget: number, leg: Leg, flow: number, walk: number, ratios: Cpu
   }
   const dist = Math.max(1, leg.dist) + 1;
   for (const roaded of leg.roaded ? [true, false] : [false]) {
-    const body = haulerBodyFor(flow, dist, budget, roaded);
-    if (!body) continue;
-    const ttl = scoreSpawn(body, walk).arrivalTtl ?? 0;
-    const one = roaded
-      ? scoreRoadHaul(body, dist, ttl, flow, true, leg.steps, leg.swampTiles ?? 0)
-      : scoreHaul(body, dist, ttl, flow);
-    if (one.outputEt <= 0) continue;
-    const full = Math.ceil(flow / one.outputEt);
-    for (const count of full > 1 ? [full, full - 1] : [full]) {
-      const each = roaded ? scoreRoadHaul(body, dist, ttl, flow, true, leg.steps, leg.swampTiles ?? 0, count) : one;
-      if (!each.ok) continue;
+    const fleet = haulerFleetFor(flow, dist, budget, roaded);
+    if (!fleet) continue;
+    const maxBody = fleet.count > 1 ? haulerBodyFor(flow, dist, budget, roaded) : fleet.body;
+    const pairs: [number, typeof fleet.body][] =
+      fleet.count > 1 && maxBody
+        ? [
+            [fleet.count, fleet.body],
+            [fleet.count - 1, maxBody]
+          ]
+        : [[fleet.count, fleet.body]];
+    for (const [count, body] of pairs) {
+      const ttl = scoreSpawn(body, walk).arrivalTtl ?? 0;
+      const each = roaded
+        ? scoreRoadHaul(body, dist, ttl, flow, true, leg.steps, leg.swampTiles ?? 0, count)
+        : scoreHaul(body, dist, ttl, flow);
+      if (!each.ok || each.outputEt <= 0) continue;
       const wear = Math.max(0, each.consumes.energyEt - opsBodyCost(body) / ttl);
       const cost = crew(
         `${roaded ? "roadHaul" : "haul"}${body.carry}C`,
