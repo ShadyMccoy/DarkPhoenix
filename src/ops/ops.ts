@@ -1237,12 +1237,13 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
       supplyNode.stores?.some(s => s.store[RESOURCE_ENERGY] > 0 && near(creep, s)));
   if ((supplyNode.id === controllerNode.id || besideSupply) && ctrl && near(creep, ctrl, 3)) {
     deliveredTtl = markArrived(creep);
-    const low = carryEnergy <= workParts * UPGRADE_POWER * 2;
+    const spend = Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity);
+    const low = carryEnergy <= spend;
     if (low) {
       takeEnergyAt(creep, supplyNode, 1);
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
-      cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+      cp = Math.min(spend, carryEnergy);
     }
     return done();
   }
