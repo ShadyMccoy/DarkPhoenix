@@ -81,6 +81,7 @@ Launch up to 3 orthogonal slots immediately (e.g., **Slot 1: `V2-R8-HUB-TELLER` 
 - **`N1-PICKUP-ZERO-DECAY` (`ops.ts:350`, `adjMin=15->10|1`, `#229`):** achieves 0 tick-1 decay in FastSim (`R8 dRotB -1.49, dCP +1.45, diCPU +0.385, dNV3 +0.30, dNV6 -0.86`), **but** R5 `-0.60`, R6 `-0.19`, R7 `-1.38`, mean **`-0.47 NV@3`** (`adj1 -0.42`, all 4 neg at `P_cpu=6` `-0.57..-2.91`). Keep `adjMin=15`.
 - **`REPAIR-TIER1-SWAMP` (`nodes.ts:967`, `kinds.ts:340`, `527cbed` reverted):** elevating `hitsMax>5000` swamp roads at `50%..95%` into Tier 1 above `<50%` plain roads (Tier 2) regressed **R5 `-1.58 (0/3)`**, **R7 `-2.26 (0/3)`**, **R8 `-4.62 (0/3)`** (`docs/attempts/repair-sticky-scoped.patch`). Do not elevate `50%..95%` swamp roads above `<50%` plain roads.
 - **`ms-rcl58-v5` (`#259`) DO-NOT-CHASE:** R8 `v4_r400` (`linkFed=false`+`RELAY_SHOT_MIN=400`, `-0.02 NV@3`, `-2.67 NV@0`); R8 `1x23C->spawn` (`-2.44/-1.90 NV@3`); R8 `rawNeed<=20` uncapped (`-0.80 NV@3`); R8 `cap16` alone without `400/200` (`-0.04`); R8 `res1500` alone (`-0.12`); R7 `maxb1_stor`/`res1500`/`combo_no_res` alone (`-1.56/-0.66/-0.15` — MUST ship together); R7 `up_scale85` (`-6.99 NV@3`); R5/6 `up2c` alone (`-0.23/-3.77 NV@3` — gate `2C` at `budget>=5000`!); R5/6 `relay400_only` (`-0.06/-0.20`).
+- **`CTRLLINK-DRIBBLE-R56` (`!toNode.linkWired` gate, `#278`):** strict no-op at R5–R8 steady state (`unwiredNearSmall: 0` on R5/R6/R7, exact `+0.00` on all 4 rungs). Do not retry `!linkWired` gating.
 
 ---
 
