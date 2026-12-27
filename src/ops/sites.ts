@@ -617,7 +617,8 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
     }
     const start = roadGoal(from);
     const goal = roadGoal(to);
-    const path = corridorTiles(graph.roomName, start, goal, kept);
+    const roaded = Boolean(from.edges?.[to.id]?.roaded);
+    const path = corridorTiles(graph.roomName, start, goal, roaded ? undefined : kept);
     routes.set(id, {
       id,
       room: graph.roomName,
@@ -625,7 +626,7 @@ const roads: Strategy = ({ graph, placement, ops, budget }) => {
       path: to.kind === "spawn" ? [...path].reverse() : path,
       length: Math.max(path.length, Math.abs(goal.x - start.x), Math.abs(goal.y - start.y)),
       crewEt,
-      roaded: Boolean(from.edges?.[to.id]?.roaded),
+      roaded,
       why: "haul route"
     });
   }
@@ -645,9 +646,15 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
     const crewEt = opHaulCost(ops, op);
     if (crewEt <= 0) continue;
     const id = `${from.room}:${from.id}->${graph.roomName}:road`;
+    const to = graph.nodes[op.inputs.toNodeId];
+    const fullDist =
+      (to ? from.edges?.[to.id]?.dist : undefined) ??
+      (graph.spawnNode ? from.edges?.[graph.spawnNode.id]?.dist : undefined) ??
+      0;
     const known = routes.get(id);
     if (known) {
       known.crewEt += crewEt;
+      known.length = Math.max(known.length, fullDist);
       continue;
     }
     const remote = Game.rooms[from.room];
@@ -657,7 +664,7 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
     if (!exit) continue;
     const walked = corridorTiles(from.room, from, exit);
     const path = walked.filter(t => t.x > 0 && t.x < 49 && t.y > 0 && t.y < 49);
-    const length = Math.max(walked.length, Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
+    const length = Math.max(walked.length, fullDist, Math.abs(exit.x - from.x), Math.abs(exit.y - from.y));
     routes.set(id, {
       id,
       room: from.room,
