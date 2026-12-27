@@ -9,6 +9,8 @@ import {
   runHauling,
   runHubKeeper,
   runLink,
+  runMineralHauling,
+  runMineralMining,
   runRepair,
   runReserve,
   runSourceMining,
@@ -17,8 +19,10 @@ import {
   runWork,
   scoreBuild,
   scoreHaul,
+  scoreHaulMineral,
   scoreLink,
   scoreMine,
+  scoreMineMineral,
   scoreRepair,
   scoreReserve,
   scoreRoadHaul,
@@ -95,7 +99,12 @@ function clearSiteTile(room: Room, site: { x: number; y: number }): void {
       const occupants = room.lookForAt(LOOK_CREEPS, nx, ny);
       if (
         occupants.some(
-          o => !o.my || o.spawning || o.getActiveBodyparts(MOVE) === 0 || (o.memory.job?.startsWith("mine:") ?? false)
+          o =>
+            !o.my ||
+            o.spawning ||
+            o.getActiveBodyparts(MOVE) === 0 ||
+            (o.memory.job?.startsWith("mine:") ?? false) ||
+            (o.memory.job?.startsWith("mineMineral:") ?? false)
         )
       ) {
         continue;
@@ -375,6 +384,40 @@ export const OP_TYPES: OpTypes = {
           toSpawn: Boolean(c.memory.toSpawn)
         }));
       return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
+    }
+  },
+  mineMineral: {
+    actor: "creep",
+    station: i => i.mineralNodeId,
+    id: i => `mineMineral:${i.mineralNodeId}`,
+    score: i => crewed("mineral", i.mineralNodeId, i.crew, ttl => scoreMineMineral(i.crew.body, ttl), i.mineralRate),
+    run: ({ graph }, i, creep) => {
+      const mineral = graph.nodes[i.mineralNodeId];
+      return mineral ? runMineralMining(mineral, creep) : null;
+    }
+  },
+  haulMineral: {
+    actor: "creep",
+    station: i => i.supply.at,
+    id: i => `haulMineral:${haulPath(i)}`,
+    score: i =>
+      crewed(
+        "mineral",
+        i.toNodeId,
+        i.crew,
+        ttl => scoreHaulMineral(i.crew.body, i.dist, ttl, i.supply.rate),
+        i.supply.rate
+      ),
+    run: ({ graph }, i, creep) => {
+      const from = graph.nodes[i.supply.at];
+      const to = graph.nodes[i.toNodeId];
+      if (!from || !to) return null;
+      const steps = Math.max(1, i.dist - 1);
+      const move = creep.getActiveBodyparts(MOVE);
+      const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
+      const tripTicks =
+        wait + loadedTripTicks(creep.getActiveBodyparts(WORK), creep.getActiveBodyparts(CARRY), move, steps, false);
+      return runMineralHauling(from, to, creep, tripTicks);
     }
   }
 };

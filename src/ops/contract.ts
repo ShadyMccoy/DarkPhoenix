@@ -92,6 +92,8 @@ export interface Inputs {
   repair: Fed;
   reserve: Crewed & { controllerNodeId: string; sources: number };
   fill: Fed;
+  mineMineral: Crewed & { mineralNodeId: string; mineralRate: number };
+  haulMineral: Crewed & { supply: Flow<"mineral">; toNodeId: string; dist: number };
 }
 
 export type OpKind = keyof Inputs;
@@ -109,6 +111,8 @@ export interface Yields {
   repair: "upkeep";
   reserve: "claim";
   fill: "energy";
+  mineMineral: "mineral";
+  haulMineral: "mineral";
 }
 
 declare const scored: unique symbol;

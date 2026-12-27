@@ -1,7 +1,7 @@
 import type { Op, RoadTile, Site } from "./contract";
 import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
-import { LINK_CAPACITY, SOURCE_RATE, SPAWN_RATE, UPGRADE_POWER } from "../primitives";
-import { haulerBodyFor, haulerFleetFor, upgraderBody } from "../sizing";
+import { EXTRACTOR_PERIOD, HARVEST_MINERAL_POWER, LINK_CAPACITY, RAW_MINERAL_CAP, SOURCE_RATE, SPAWN_RATE, UPGRADE_POWER } from "../primitives";
+import { haulerBodyFor, haulerFleetFor, mineralMinerBody, upgraderBody } from "../sizing";
 import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
@@ -43,6 +43,7 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   link: 5000,
   spawn: 15000,
   storage: 30000,
+  extractor: 5000,
   road: 300
 };
 const SWAMP_ROAD_COST = 1500;
@@ -715,6 +716,92 @@ const spawns: Strategy = ({ graph, placement, ops, budget }) => {
   return gainEt > 0 ? [{ ...spot, gainEt, why: "spawns saturated" }] : [];
 };
 
+const MINERAL_MIN_STORAGE_ENERGY = 6000;
+const MINERAL_MIN_DEST_FREE = 2000;
+
+function mineralDestFree(graph: NodeGraph): number {
+  const store = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+  const terminal = graph.spawnNode?.terminal;
+  return Math.max(store?.store?.getFreeCapacity?.() ?? 0, terminal?.store?.getFreeCapacity?.() ?? 0);
+}
+
+function mineralSpareCapacity(graph: NodeGraph): boolean {
+  const min = graph.mineralNode;
+  if (!min || !graph.hasStorage) return false;
+  const { rcl } = graph.rooms[graph.roomName];
+  if (rcl < 6 || (min.mineralAmount ?? 0) <= 0 || (min.mineralStock ?? 0) >= RAW_MINERAL_CAP) return false;
+  const store = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+  if ((store?.store?.[RESOURCE_ENERGY] ?? 0) < MINERAL_MIN_STORAGE_ENERGY) return false;
+  if (mineralDestFree(graph) < MINERAL_MIN_DEST_FREE) return false;
+  if (rcl >= 8) return true;
+  const spawnCount = graph.spawnNode?.spawns?.length ?? 1;
+  const extCap = CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0;
+  return spawnCount >= 2 && (graph.built.extension ?? 0) >= extCap;
+}
+
+const extractor: Strategy = ({ graph, budget }) => {
+  const min = graph.mineralNode;
+  if (!min || min.extractor || !mineralSpareCapacity(graph)) return [];
+  const body = mineralMinerBody(budget);
+  if (!body) return [];
+  const rate = ((body.work * HARVEST_MINERAL_POWER) / EXTRACTOR_PERIOD) * 1.5;
+  const gainEt = Math.max(1, rate - 3.5);
+  return [
+    {
+      structureType: "extractor" as BuildableStructureConstant,
+      x: min.x,
+      y: min.y,
+      forNodeId: min.id,
+      gainEt,
+      why: "harvest home mineral"
+    }
+  ];
+};
+
+const mineralContainer: Strategy = ({ graph, placement }) => {
+  const min = graph.mineralNode;
+  if (!min || !min.extractor || !mineralSpareCapacity(graph)) return [];
+  if (min.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) return [];
+  const terrain = Game.map?.getRoomTerrain?.(graph.roomName);
+  if (!terrain) return [];
+  const blocked = new Set<number>([
+    ...graph.occupiedPositions,
+    ...graph.containerPositions,
+    ...placement.extensions.map(tile),
+    ...labTiles(graph, placement).built.map(tile),
+    ...(placement.spawns ?? []).map(tile)
+  ]);
+  for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+    if (t) blocked.add(tile(t));
+  }
+  const hub = graph.spawnNode ?? min;
+  let best: { x: number; y: number; score: number } | null = null;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      if (dx === 0 && dy === 0) continue;
+      const x = min.x + dx;
+      const y = min.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+      if (blocked.has(x * 50 + y)) continue;
+      const score = -(Math.hypot(x - hub.x, y - hub.y) + (terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.5 : 0));
+      if (!best || score > best.score) best = { x, y, score };
+    }
+  }
+  return best
+    ? [
+        {
+          structureType: STRUCTURE_CONTAINER,
+          x: best.x,
+          y: best.y,
+          forNodeId: min.id,
+          gainEt: 1.5,
+          why: "no decay at the mineral"
+        }
+      ]
+    : [];
+};
+
 export const STRATEGIES: Strategy[] = [
   extensions,
   bankContainer,
@@ -723,6 +810,8 @@ export const STRATEGIES: Strategy[] = [
   links,
   storage,
   spawns,
+  extractor,
+  mineralContainer,
   roads,
   remoteRoads
 ];
