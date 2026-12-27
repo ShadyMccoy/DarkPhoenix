@@ -1610,6 +1610,9 @@ export function runReserve(controllerNode: WorldNode, creep: Creep): Report<"cla
     return done();
   }
   const deliveredTtl = markArrived(creep);
+  if (ctrl.reservation && ctrl.reservation.username === creep.owner?.username && ctrl.reservation.ticksToEnd >= 4996) {
+    return done(deliveredTtl);
+  }
   if (creep.reserveController(ctrl) === OK) {
     output = creep.getActiveBodyparts(CLAIM);
   }
