@@ -2482,6 +2482,20 @@ function spawnPick(
   return { op, ready, rule, queue, savings };
 }
 
+/** Pick an idle spawn for `hire`, preferring spawns not adjacent to a post tile when the job has no posts. */
+export function chooseSpawn(
+  able: StructureSpawn[],
+  hire: Pick<OpOf<"spawn">["inputs"], "at" | "posts">,
+  walks: Record<string, Record<string, number>>,
+  postTiles: readonly { x: number; y: number }[]
+): StructureSpawn {
+  const isPostJob = (hire.posts?.length ?? 0) > 0;
+  const nonPost = !isPostJob && postTiles.length > 0 ? able.filter(s => postTiles.every(p => cheb(s.pos, p) > 1)) : [];
+  const pool = nonPost.length > 0 ? nonPost : able;
+  const steps = (s: StructureSpawn) => walks[s.name]?.[hire.at] ?? Infinity;
+  return pool.reduce((best, s) => (steps(s) < steps(best) ? s : best));
+}
+
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
 export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): SpawnPick | null {
   const { creeps, energyAvailable, energyCapacityAvailable } = graph.rooms[graph.roomName];
