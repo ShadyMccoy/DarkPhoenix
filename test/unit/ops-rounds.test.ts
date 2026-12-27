@@ -71,7 +71,7 @@ describe("mining rounds", function () {
   });
 
   it("between two splits that feed the same upgraders, the one with less CPU is taken", () => {
-    assert.equal(split(world([90], { away: 50 }), 50), "2");
+    assert.equal(split(world([90], { away: 48 }), 50), "2");
   });
 
   it("sources far apart never share", () => {

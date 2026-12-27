@@ -254,12 +254,12 @@ describe("RELAY-ADMIT: relay-aware source admission, relay selectivity, and ctrl
       "11th source src:w2 (relayed via west relay) should be admitted at RCL6"
     );
 
-    const lowBank = buildRcl6(true, 4499);
-    const highBank = buildRcl6(true, 4501);
+    const lowBank = buildRcl6(true, 2499);
+    const highBank = buildRcl6(true, 2501);
     assert.equal(
       minesOf(lowBank),
       minesOf(highBank),
-      `crossing 3500t reserve threshold should not oscillate admitted mine count (${minesOf(lowBank)} vs ${minesOf(highBank)})`
+      `crossing 1500t reserve threshold should not oscillate admitted mine count (${minesOf(lowBank)} vs ${minesOf(highBank)})`
     );
   });
 

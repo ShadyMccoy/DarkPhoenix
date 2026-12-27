@@ -1639,7 +1639,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         reserveEmitted.add(srcCtrl.id);
         const remTicks = srcCtrl.reservedUntil ? Math.max(0, srcCtrl.reservedUntil - graph.tick) : 0;
         const targetRes =
-          (resPlan.body.claim ?? 0) <= 1 ? (remTicks > RESERVE_CUSHION ? 0 : 1) : remTicks >= 3500 ? 0 : 1;
+          (resPlan.body.claim ?? 0) <= 2 ? (remTicks > RESERVE_CUSHION ? 0 : 1) : remTicks >= 3500 ? 0 : 1;
         ops.push(
           ...makeCrewedOp(
             "reserve",
@@ -2069,7 +2069,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               (site.room === minNode!.room &&
                 (site.structureType === "extractor" ||
                   (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
-          const maxBuilders = isMineralSite ? 1 : MAX_BUILDERS;
+          const maxBuilders =
+            isMineralSite ||
+            (storage && rcl < 8 && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_EXTENSION)
+              ? 1
+              : MAX_BUILDERS;
           const bTarget = covered
             ? alive.length
             : Math.max(1, Math.min(maxBuilders, byRate, byStaffed, bySite, bySpawn));
