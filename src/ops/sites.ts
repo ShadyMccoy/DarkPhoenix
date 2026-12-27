@@ -1,6 +1,14 @@
 import type { Op, RoadTile, Site } from "./contract";
 import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot } from "./placement";
-import { EXTRACTOR_PERIOD, HARVEST_MINERAL_POWER, LINK_CAPACITY, RAW_MINERAL_CAP, SOURCE_RATE, SPAWN_RATE, UPGRADE_POWER } from "../primitives";
+import {
+  EXTRACTOR_PERIOD,
+  HARVEST_MINERAL_POWER,
+  LINK_CAPACITY,
+  RAW_MINERAL_CAP,
+  SOURCE_RATE,
+  SPAWN_RATE,
+  UPGRADE_POWER
+} from "../primitives";
 import { haulerBodyFor, haulerFleetFor, mineralMinerBody, upgraderBody } from "../sizing";
 import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
