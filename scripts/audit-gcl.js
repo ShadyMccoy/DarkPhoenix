@@ -138,8 +138,8 @@ function summarizeGclRun({
   cpuPrice = DEFAULT_CPU_PRICE
 }) {
   const denom = Math.max(1, ticks);
-  const netGcl = Math.round(colonyNetGcl({ gclDelta, mineralCredit, intentCpu, cpuPrice }));
-  const sens = colonyGclSensitivity({ gclDelta, mineralCredit, intentCpu, ticks });
+  const netGcl = Math.round(colonyNetGcl({ gclDelta, built: builtTotal, mineralCredit, intentCpu, cpuPrice }));
+  const sens = colonyGclSensitivity({ gclDelta, built: builtTotal, mineralCredit, intentCpu, ticks });
   const harvestEt = harvestedTotal / denom;
   const gclPerTick = gclDelta / denom;
   const intentCpuPerTick = intentCpu / denom;
@@ -247,6 +247,7 @@ function runColonySim(
   let winGclPrev = gclStart;
   let winIntentPrev = intentStart;
   let winHarvPrev = 0;
+  let winBuiltPrev = 0;
   let winRotPrev = 0;
   let winTermSentPrev = 0;
   let winTermTaxPrev = 0;
@@ -296,8 +297,9 @@ function runColonySim(
       if (jsonlStream) {
         const owned = ownedRoomsOf(sim.roomObjects);
         const wGcl = gclNow - winGclPrev;
+        const wBuilt = totals.built - winBuiltPrev;
         const wIntent = intentNow - winIntentPrev;
-        const wNet = colonyNetGcl({ gclDelta: wGcl, intentCpu: wIntent, cpuPrice });
+        const wNet = colonyNetGcl({ gclDelta: wGcl, built: wBuilt, intentCpu: wIntent, cpuPrice });
         jsonlStream.write(
           JSON.stringify({
             type: "window",
@@ -305,6 +307,7 @@ function runColonySim(
             span,
             gclCum: gclNow - gclStart,
             gclRate: Number((wGcl / span).toFixed(2)),
+            builtRate: Number((wBuilt / span).toFixed(2)),
             netRate: Number((wNet / span).toFixed(2)),
             iCpuRate: Number((wIntent / span).toFixed(2)),
             harvestEt: Number(wHarvEt.toFixed(2)),
@@ -325,6 +328,7 @@ function runColonySim(
       winGclPrev = gclNow;
       winIntentPrev = intentNow;
       winHarvPrev = totals.harvested;
+      winBuiltPrev = totals.built;
       winRotPrev = totals.rot;
       winTermSentPrev = terminalSentEnergy;
       winTermTaxPrev = terminalTax;
@@ -336,7 +340,7 @@ function runColonySim(
       const gclNow = getBotGcl(sim) - gclStart;
       const intentNow = (sim.intentCpuTotal || 0) - intentStart;
       const owned = ownedRoomsOf(sim.roomObjects);
-      const netNow = Math.round(colonyNetGcl({ gclDelta: gclNow, intentCpu: intentNow, cpuPrice }));
+      const netNow = Math.round(colonyNetGcl({ gclDelta: gclNow, built: totals.built, intentCpu: intentNow, cpuPrice }));
       checkpoints.push({
         tick: i,
         gclDelta: Math.round(gclNow),

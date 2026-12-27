@@ -131,8 +131,8 @@ describe("audit-gcl summaries, fixture loaders, and profit-graph GCL rendering",
     });
     assert.equal(sum.gclPerTick, 80);
     assert.equal(sum.intentCpuPerTick, 8);
-    assert.equal(sum.netGcl, 2_240_000);
-    assert.equal(sum.netGclPerTick, 56);
+    assert.equal(sum.netGcl, 2_390_000);
+    assert.equal(sum.netGclPerTick, 59.75);
     assert.equal(sum.gclPerIntentCpu, 10);
     assert.equal(sum.ownedRoomsEnd, 3);
     assert.equal(sum.totalSpawnsEnd, 5);
@@ -188,7 +188,7 @@ describe("audit-gcl summaries, fixture loaders, and profit-graph GCL rendering",
       pg.recordFromGcl(jsonPath, "unit gcl");
       const saved = JSON.parse(fs.readFileSync(process.env.CHAMPIONS_DATA, "utf8").trim());
       assert.equal(saved.bench, GCL_RCL8_BENCH);
-      assert.equal(saved.netGcl, 2_240_000);
+      assert.equal(saved.netGcl, 2_390_000);
     } finally {
       delete process.env.CHAMPIONS_DATA;
       delete process.env.CHAMPIONS_DOC;

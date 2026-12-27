@@ -293,10 +293,12 @@ function summarizeV2({ opening, rungs, cpuPrice = DEFAULT_CPU_PRICE }) {
   const w6 = BAR_RCL6 / RCL5_TO_8_CP;
   const w7 = BAR_RCL7 / RCL5_TO_8_CP;
   const weightedCpSust = w5 * s5 + w6 * s6 + w7 * s7;
+  const weightedBuilt = w5 * (r5.builtSs || 0) + w6 * (r6.builtSs || 0) + w7 * (r7.builtSs || 0);
   const weightedIntentCpu = w5 * (r5.intentCpuSs || 0) + w6 * (r6.intentCpuSs || 0) + w7 * (r7.intentCpuSs || 0);
   const weightedMinCredit = w5 * (r5.mineralCreditSs || 0) + w6 * (r6.mineralCreditSs || 0) + w7 * (r7.mineralCreditSs || 0);
   const weightedNetVal = netValuePerTick({
     cpSust: weightedCpSust,
+    builtPerTick: weightedBuilt,
     mineralCreditPerTick: weightedMinCredit,
     intentCpuPerTick: weightedIntentCpu,
     cpuPrice
@@ -332,10 +334,12 @@ function summarizeV2({ opening, rungs, cpuPrice = DEFAULT_CPU_PRICE }) {
     horizons,
     weightedR57: {
       cpSust: Number(weightedCpSust.toFixed(2)),
+      builtSs: Number(weightedBuilt.toFixed(2)),
       intentCpu: Number(weightedIntentCpu.toFixed(2)),
       netVal: Number(weightedNetVal.toFixed(2)),
       byCpuPrice: cpuSensitivity({
         cpSust: weightedCpSust,
+        builtPerTick: weightedBuilt,
         mineralCreditPerTick: weightedMinCredit,
         intentCpuPerTick: weightedIntentCpu
       })
@@ -407,12 +411,14 @@ function runRungStage(sim, rooms, level, { version, cpuPrice, updateFixtures = f
   const proj = projectRung({ level, tTrans: T_TRANS, tSteady: T_STEADY, remCp, cpSs, bufDeltaSs: ss.bufDeltaRate });
   const netVal = netValuePerTick({
     cpSust: proj.cpSust,
+    builtPerTick: ss.builtRate,
     mineralCreditPerTick: ss.mineralCreditRate,
     intentCpuPerTick: ss.intentCpuRate,
     cpuPrice
   });
   const byCpu = cpuSensitivity({
     cpSust: proj.cpSust,
+    builtPerTick: ss.builtRate,
     mineralCreditPerTick: ss.mineralCreditRate,
     intentCpuPerTick: ss.intentCpuRate
   });
@@ -644,12 +650,14 @@ function runSingleRungV2({ botPath, level, version, cpuPrice, updateFixtures }) 
   const proj = projectRung({ level, tTrans: T_TRANS, tSteady: T_STEADY, remCp, cpSs, bufDeltaSs: ss.bufDeltaRate });
   const netVal = netValuePerTick({
     cpSust: proj.cpSust,
+    builtPerTick: ss.builtRate,
     mineralCreditPerTick: ss.mineralCreditRate,
     intentCpuPerTick: ss.intentCpuRate,
     cpuPrice
   });
   const byCpu = cpuSensitivity({
     cpSust: proj.cpSust,
+    builtPerTick: ss.builtRate,
     mineralCreditPerTick: ss.mineralCreditRate,
     intentCpuPerTick: ss.intentCpuRate
   });
@@ -721,6 +729,7 @@ function runBoardWorker({ botPath, ckptPath, level, draw, ticks, cpuPrice }) {
   const cpSust = cpSustainable(level, cpSs, ss.bufDeltaRate);
   const netVal = netValuePerTick({
     cpSust,
+    builtPerTick: ss.builtRate,
     mineralCreditPerTick: ss.mineralCreditRate,
     intentCpuPerTick: ss.intentCpuRate,
     cpuPrice
@@ -730,10 +739,16 @@ function runBoardWorker({ botPath, ckptPath, level, draw, ticks, cpuPrice }) {
     draw,
     harvestSs: Number(ss.harvestRate.toFixed(2)),
     cpSust: Number(cpSust.toFixed(2)),
+    builtSs: Number(ss.builtRate.toFixed(2)),
     intentCpuSs: Number(ss.intentCpuRate.toFixed(2)),
     wallMsSs: Number(ss.wallMsRate.toFixed(2)),
     netVal: Number(netVal.toFixed(2)),
-    byCpuPrice: cpuSensitivity({ cpSust, mineralCreditPerTick: ss.mineralCreditRate, intentCpuPerTick: ss.intentCpuRate }),
+    byCpuPrice: cpuSensitivity({
+      cpSust,
+      builtPerTick: ss.builtRate,
+      mineralCreditPerTick: ss.mineralCreditRate,
+      intentCpuPerTick: ss.intentCpuRate
+    }),
     rotSs: Number(ss.rotRate.toFixed(2)),
     rotSharePct: ss.rotSharePct,
     spawnBusy: Number(ss.spawnBusy.toFixed(3)),
@@ -799,6 +814,7 @@ async function runBoard({ botPath, version, levels, draws, ticks, cpuPrice, comp
       draws: rows,
       cpSustMean: Number(mean(rows, r => r.cpSust).toFixed(2)),
       cpSustSpread: Number(spread(rows, r => r.cpSust).toFixed(2)),
+      builtMean: Number(mean(rows, r => r.builtSs || 0).toFixed(2)),
       intentCpuMean: Number(mean(rows, r => r.intentCpuSs).toFixed(2)),
       netValMean: Number(mean(rows, r => r.netVal).toFixed(2)),
       netValSpread: Number(spread(rows, r => r.netVal).toFixed(2)),
@@ -811,7 +827,7 @@ async function runBoard({ botPath, version, levels, draws, ticks, cpuPrice, comp
 
   const base = comparePath ? JSON.parse(fs.readFileSync(comparePath, "utf8")) : null;
   console.log(`\n3x3-v2 Multi-Draw Board [${mode}] (${version}, ${draws} draws x ${ticks}t, P_cpu=${cpuPrice}, ${elapsedSec}s wall)`);
-  console.log("RCL  | NetVal (±spr)    | CP_sust (±spr)   | iCPU/t | Rot/t | Busy | Wall  | Err" + (base ? " | Delta vs Base (DrawsUp)" : ""));
+  console.log("RCL  | NetVal (±spr)    | CP_sust (±spr)   | Built/t | iCPU/t | Rot/t | Busy | Wall  | Err" + (base ? " | Delta vs Base (DrawsUp)" : ""));
   for (const level of levels) {
     const r = byRung[level];
     let cmp = "";
@@ -822,7 +838,7 @@ async function runBoard({ botPath, version, levels, draws, ticks, cpuPrice, comp
       cmp = ` | ${d >= 0 ? "+" : ""}${d.toFixed(2)} (${up}/${r.draws.length} up)`;
     }
     console.log(
-      `RCL${level} | ${r.netValMean.toFixed(2).padStart(6)} (±${r.netValSpread.toFixed(2).padEnd(5)}) | ${r.cpSustMean.toFixed(2).padStart(6)} (±${r.cpSustSpread.toFixed(2).padEnd(5)}) | ${r.intentCpuMean.toFixed(2).padStart(6)} | ${r.rotMean.toFixed(2).padStart(5)} | ${(100 * r.busyMean).toFixed(0).padStart(3)}% | ${r.wallMsMean.toFixed(2).padStart(5)} | ${String(r.errors).padStart(3)}${cmp}`
+      `RCL${level} | ${r.netValMean.toFixed(2).padStart(6)} (±${r.netValSpread.toFixed(2).padEnd(5)}) | ${r.cpSustMean.toFixed(2).padStart(6)} (±${r.cpSustSpread.toFixed(2).padEnd(5)}) | ${r.builtMean.toFixed(2).padStart(7)} | ${r.intentCpuMean.toFixed(2).padStart(6)} | ${r.rotMean.toFixed(2).padStart(5)} | ${(100 * r.busyMean).toFixed(0).padStart(3)}% | ${r.wallMsMean.toFixed(2).padStart(5)} | ${String(r.errors).padStart(3)}${cmp}`
     );
   }
 

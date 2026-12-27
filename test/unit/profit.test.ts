@@ -100,9 +100,10 @@ describe("colony-wide GCL and bank scoring", () => {
 
   it("computes CPU-net colony GCL and 0/3/6 sensitivity grid", () => {
     assert.equal(colonyNetGcl({ gclDelta: 1000000, mineralCredit: 20000, intentCpu: 50000, cpuPrice: 3 }), 870000);
-    const sens = colonyGclSensitivity({ gclDelta: 100000, mineralCredit: 0, intentCpu: 10000, ticks: 1000 });
-    assert.deepEqual(sens.total, { 0: 100000, 3: 70000, 6: 40000 });
-    assert.deepEqual(sens.perTick, { 0: 100, 3: 70, 6: 40 });
+    assert.equal(colonyNetGcl({ gclDelta: 1000000, built: 35000, mineralCredit: 20000, intentCpu: 50000, cpuPrice: 3 }), 905000);
+    const sens = colonyGclSensitivity({ gclDelta: 100000, built: 5000, mineralCredit: 0, intentCpu: 10000, ticks: 1000 });
+    assert.deepEqual(sens.total, { 0: 105000, 3: 75000, 6: 45000 });
+    assert.deepEqual(sens.perTick, { 0: 105, 3: 75, 6: 45 });
   });
 
   it("discounts RCL8 controller points (default 0.5x) relative to <RCL8 progress (1.0x) and stays tunable", () => {
