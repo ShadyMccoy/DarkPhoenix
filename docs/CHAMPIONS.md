@@ -46,9 +46,19 @@ xychart-beta
 
 ## 3x3-v2
 
+```mermaid
+xychart-beta
+    title "3x3-v2 CPU-Net Projected Total @ 200k (14-src realistic 3x3, millions)"
+    x-axis ["d6f3a3f", "31fd931"]
+    y-axis "Net Total @ 200k (M)" 0 --> 7
+    bar [5.13, 5.57]
+    line [5.13, 5.57]
+```
+
 | Commit | Date | Net @ 200k | Raw @ 200k | Proj 0->R8 | R5-7 NetVal/t | iCPU/t | RCL5/6/7/8 sust | Rot/t | Note |
 |---|---|---:|---:|---:|---:|---:|---|---:|---|
 | `d6f3a3f` | 2026-12-27 | **5.13M** | 9.12M | 343.2k | 27.3 | 7.44 | 42.3 / 47.8 / 51.0 / 71.9 | 14.84 | 3x3-v2 14-source baseline (P_cpu=3.0) |
+| `31fd931` | 2026-12-27 | **5.57M** | 9.78M | 305.4k | 33.0 | 8.04 | 45.5 / 43.2 / 63.0 / 76.8 | 12.54 | RCL5-8 track baseline (OPEN-7 + B_H1H2_F1 + bridge link fix) |
 
 ## 3x3-20k
 
