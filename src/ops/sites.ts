@@ -248,11 +248,18 @@ function spawnLinkGainEt(
   if (!hasBank) return 0;
   if (!ctrl.link && !hasLinkedSrc) return 0.3;
   const liveBridge = haulCost(ops, l => l.from === spawn.id && l.to === ctrl.id);
-  const bridge = ctrl.link
-    ? liveBridge > 0
-      ? liveBridge
-      : haulCostFor(SOURCE_RATE, nodeDist(spawn, ctrl), budget)
+  const linkToCtrl = ops.reduce(
+    (s, o) => (o.kind === "link" && o.inputs.toNodeId === ctrl.id ? s + rateOf(o.score, "energy") : s),
+    0
+  );
+  const upgradeEt = ops.reduce((s, o) => (o.kind === "upgrade" ? s + rateOf(o.score, "control") : s), 0);
+  const linkRange = ctrl.link
+    ? Math.max(1, Math.max(Math.abs(ctrl.link.pos.x - spawn.x), Math.abs(ctrl.link.pos.y - spawn.y)))
     : 0;
+  const wireCap = linkRange > 0 ? (0.8 * 800) / linkRange : 0;
+  const unmet = Math.max(0, upgradeEt - linkToCtrl);
+  const steadyBridgeFlow = Math.max(SOURCE_RATE, wireCap > 0 ? Math.min(wireCap, unmet) : unmet);
+  const bridge = ctrl.link ? Math.max(liveBridge, haulCostFor(steadyBridgeFlow, nodeDist(spawn, ctrl), budget)) : 0;
   let wiredSources = 0;
   for (const src of homeSources) {
     if (!src.link) continue;
