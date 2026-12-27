@@ -8,6 +8,40 @@ suites green, and check the long run (`npm run audit:3x3`; 520,510 CP + construc
 Goals are proposals, not agreed acceptance criteria. All runs are single
 deterministic draws, and small changes can swing a 3x3 window a lot.
 
+## Minerals, labs and market (2026-12-27)
+
+**Goal (owner):** get mining, labs, terminal and market to work properly, every resource valued in one unit (energy).
+
+**Done, each to criteria the owner agreed:**
+
+| Gym | Claim | Test | Commit |
+|---|---|---|---|
+| 0 | the simulator digs like the engine | `test/world/mineral-physics.test.ts` | `63cfd01` |
+| 1 | one digger, sized to pay, delivers what the plan says | `test/world/ops-dig.test.ts` | `63cfd01` |
+| 3 | sells only when it beats keeping, never with the spawn's energy | `test/world/ops-sell.test.ts`, `market-physics.test.ts` | `ee5f7e1` |
+| 2 | labs make what gains, are not idle, never delay the spawn queue | `test/world/ops-react.test.ts` | `6bcc726` |
+
+Not live, and not run on the mockup server (`npm run test-integration`). None of it acts in a room until an
+extractor, terminal or labs stand there, and the bot builds none of them (MIN-BUILD).
+
+**Open, in suggested order.** Only the goal above is agreed; the criteria below are proposals.
+
+| Id | Lead | What is known | Passes when (proposed) |
+|---|---|---|---|
+| MIN-CHAIN | Gym 4: dig, react and sell in one room against the same room without minerals | Each step is proven alone, never all together. **Criteria put to the owner, not yet agreed** | the room ends worth more (energy, upgrades, stock, credits); harvest is no lower, and upgrading plus building drop by no more than the mineral creeps and shipping cost; every step delivers within 15% of its promise |
+| MIN-BUILD | A strategy in `src/ops/sites.ts` that offers the extractor, terminal and labs | Tiles for terminal and labs exist (`labSite.ts`); costs are 5,000, 100,000 and 50,000 a lab. Needs a `gainEt` from `worth.ts` and `chemistry.ts` | they are built when their payback is the shortest, and not before |
+| MIN-HAUL | Bring minerals from the storage to the terminal, and shipping energy, without a digger | Only the digger does either, and only for its own ore. A room with labs and no digger cannot ship, and labs cannot see minerals kept in the storage | such a room sells and reacts what its storage holds |
+| MIN-BUY | Buy ingredients, and post our own orders | Only standing buy orders are served. Posting costs a 5% fee | buys only when the compound still gains after price and shipping |
+| MIN-BOOST | Use compounds on our own creeps | Not counted in what a compound is worth. Estimate, not measured: 30 XGH2O on one WORK of an upgrader is about +1,500 CP over a full life, at best 50 energy a unit | a compound is worth the better of selling and using it |
+| MIN-POOR | A poor room hardly sells | Empty bank at the start: about 780 of 8,900 ore sold in 3,000 ticks, because shipping energy waits for the spawn | decide first whether this matters |
+| MIN-BUSY | A spawn without gaps leaves the labs unstaffed | Follows from the rule that a tender never delays the queue (`pickSpawn`, rule `gap`); how often it happens in a real room is not measured | measure first |
+| MIN-PRICE | A product counts at its usual market price, before shipping | Nobody may be buying at that price, and a dear product can pile up. Raw minerals fall back to a hand-set price without a market | the labs stop when what they make does not sell |
+| MIN-LABS10 | Labs in a working room are tested with 3 and 6 | 10 labs (RCL8) are untested there, and the tender's body for them is extrapolated from up to 8 | the gym 2 claims hold with 10 labs |
+
+**Related, for every room: TELLER-RESERVE.** `runTeller` (`src/ops/ops.ts`) feeds the controller link without keeping
+back a refill, which `runHubKeeper` does (`reserved = filler ? refillNeed : 0`). Adding it raised upgrading from 88k to
+127k in one 9,000-tick run. One run only: race it over several starts before merging.
+
 ## Next Thread Handoff (post-`3d44055`, 2026-12-26)
 
 - **HEAD on `origin/master`:** `3d44055` (clean: `typecheck` 0 errors, `lint` 0 errors / 25 warnings, `build:ops` pass, `test:fast` `169/169`, `run-world-tests.js` `59/60` on `4f512c7` + `ops-spawn-headroom` `2/2` after reverting `PERF-6` = **60/60 world suites**).

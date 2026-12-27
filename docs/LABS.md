@@ -75,3 +75,4 @@ the 4-lab pattern needs a 6-tick period. This only binds on 5-tick reactions.
 
 Buying minerals, bringing them from the storage to the terminal (only the digger
 brings its own ore), building the terminal and labs, and boosting creeps.
+The open work is in `test/backlog/README.md`, "Minerals, labs and market".
