@@ -49,10 +49,10 @@ xychart-beta
 ```mermaid
 xychart-beta
     title "3x3-v2 CPU-Net Projected Total @ 200k (14-src realistic 3x3, millions)"
-    x-axis ["d6f3a3f", "31fd931", "479a8a7"]
-    y-axis "Net Total @ 200k (M)" 0 --> 7
-    bar [5.13, 5.57, 5.79]
-    line [5.13, 5.57, 5.79]
+    x-axis ["d6f3a3f", "31fd931", "479a8a7", "cc631b5"]
+    y-axis "Net Total @ 200k (M)" 0 --> 8
+    bar [5.13, 5.57, 5.79, 6.32]
+    line [5.13, 5.57, 5.79, 6.32]
 ```
 
 | Commit | Date | Net @ 200k | Raw @ 200k | Proj 0->R8 | R5-7 NetVal/t | iCPU/t | RCL5/6/7/8 sust | Rot/t | Note |
@@ -60,6 +60,7 @@ xychart-beta
 | `d6f3a3f` | 2026-12-27 | **5.13M** | 9.12M | 343.2k | 27.3 | 7.44 | 42.3 / 47.8 / 51.0 / 71.9 | 14.84 | 3x3-v2 14-source baseline (P_cpu=3.0) |
 | `31fd931` | 2026-12-27 | **5.57M** | 9.78M | 305.4k | 33.0 | 8.04 | 45.5 / 43.2 / 63.0 / 76.8 | 12.54 | RCL5-8 track baseline (OPEN-7 + B_H1H2_F1 + bridge link fix) |
 | `479a8a7` | 2026-12-27 | **5.79M** | 9.77M | 306.1k | 33.8 | 7.70 | 46.0 / 43.1 / 62.7 / 81.0 | 9.48 | Milestone: HUB-TELLER + SINK-HIRE + FILLER-CAP + RES-EARLY + |
+| `cc631b5` | 2026-12-27 | **6.32M** | 10.49M | 285.5k | 38.0 | 8.03 | 47.1 / 44.4 / 69.6 / 85.7 | 9.86 | MS#2: 10.49M raw / 6.32M net (+530k vs 479a8a7!), 0->R8 285. |
 
 ## 3x3-20k
 
