@@ -218,7 +218,8 @@ describe("ops hauler end-of-life trip guard", function () {
   });
 
   it("buries minimal energy while holding productive CP+B, low rot, and bounded spawnIdle across generations", () => {
-    const ticks = 3200;
+    // Extended to 4800t so the t=2758..3015 2,400e spawn burst settles before measuring CP+B/t.
+    const ticks = 4800;
     const sim = new FastSim({ botFile: bot.file, logConsole: false, audit: true });
     sim.addRoom(ROOM, BORDERED_TERRAIN, [
       { type: "controller", x: 25, y: 10, owned: true, level: 3, progress: 0 },

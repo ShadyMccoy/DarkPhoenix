@@ -36,6 +36,7 @@ import {
   minerBody,
   postMinerBody,
   repairerBody,
+  tellerBody,
   upgraderBody,
   workmanBody
 } from "../sizing";
@@ -630,7 +631,8 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
       if (op.kind === "reserve") return hasClaim;
       if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
         return hasWork && hasCarry;
-      if (isHaulLike(op)) return hasCarry;
+      if (isHaulLike(op))
+        return hasCarry && !(op.inputs.supply.at === op.inputs.toNodeId && Boolean(graph.spawnNode?.post));
       if (op.kind === "fill") return hasCarry && !hasWork && (haveOf(op.id) === 0 || !isHaulJob(c.memory.job ?? ""));
       if (op.kind === "mine" && producer) return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
       return hasWork;
@@ -798,6 +800,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : energyAvailable;
 
   const bankedEt = bankFlow(graph);
+  const tellerBudget =
+    !hasLiveFill && bankedEt === 0 && energyAvailable < 800
+      ? Math.min(budget, Math.max(energyAvailable, SPAWN_ENERGY_CAPACITY))
+      : budget;
   const fBody = fillerBody(budget, energyCapacityAvailable);
   // From a stocked bank one filler restarts the room, sooner than any miner can.
   const bankRestarts = fBody !== null && bankedEt > 0 && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS;
@@ -1307,7 +1313,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           !ops.some(o => o.kind === "link" && o.inputs.toNodeId === spawnNode.id)
         ) {
           const tBody = spawnNode.post
-            ? { work: 0, carry: 6, move: 0 }
+            ? tellerBody(leg.outputEt, tellerBudget)
             : haulerBodyFor(sourceRate, 2, Math.min(budget, 400), false, false);
           if (tBody) {
             const tSpawn = scoreSpawn(tBody, spawnNode.post ? 0 : 1);
@@ -1708,13 +1714,18 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // If any link terminates at spawnNode.link, OR if spawnNode.link can feed ctrlNode.link
   // from storage/container, hire one compact hub keeper (reusing haul!) to drain incoming
   // links by default and feed controllerLink on demand.
-  const spawnLinkIncoming = ops.some(o => o.kind === "link" && o.inputs.toNodeId === spawnNode.id);
-  if (spawnLinkIncoming || spawnCanFeedCtrlLink) {
+  const spawnLinkInEt = ops.reduce(
+    (s, o) => (o.kind === "link" && o.inputs.toNodeId === spawnNode.id ? s + o.inputs.supply.rate : s),
+    0
+  );
+  const spawnLinkOutEt = spawnCanFeedCtrlLink ? Math.min(rclUpgradeCap, ctrlLinkSharedCapEt) : 0;
+  const spawnLinkFlowEt = spawnLinkInEt + spawnLinkOutEt;
+  if (spawnLinkInEt > 0 || spawnCanFeedCtrlLink) {
     // A post next to spawn, core link and bank gets a teller: no MOVE, born onto
     // the post, and small enough to buy from spawn regen alone. It fills only the
     // spawn; extensions need their own filler.
     const tBody = spawnNode.post
-      ? { work: 0, carry: 6, move: 0 }
+      ? tellerBody(spawnLinkInEt, tellerBudget)
       : spawnCanFeedCtrlLink && budget >= 600
       ? { work: 0, carry: 8, move: 4 }
       : spawnCanFeedCtrlLink && budget >= 300
@@ -1722,14 +1733,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : haulerBodyFor(SOURCE_RATE, 2, Math.min(budget, 400), false, false);
     if (tBody) {
       const tSpawn = scoreSpawn(tBody, spawnNode.post ? 0 : 1);
-      const tScore = scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, SOURCE_RATE);
+      const tFlow = Math.max(SOURCE_RATE, spawnLinkFlowEt);
+      const tScore = scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, tFlow);
       ops.push(
         ...makeCrewedOp(
           "haul",
           roomName,
           {
             spawnNodeId: spawnNode.id,
-            supply: flow("energy", spawnNode.id, SOURCE_RATE),
+            supply: flow("energy", spawnNode.id, tFlow),
             toNodeId: spawnNode.id,
             body: tBody,
             count: 1,

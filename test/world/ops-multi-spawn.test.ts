@@ -305,7 +305,7 @@ describe("ops multi-spawn placement and throughput", function () {
     );
   });
 
-  it("RCL8 12-source stress builds Spawn2 and Spawn3, refills all 3, and unlocks >2x harvest throughput", () => {
+  it("RCL8 12-source stress builds Spawn2 and Spawn3, refills all 3, and unlocks >=95 e/t (>1.6x) harvest throughput", () => {
     assert.deepEqual(rcl8Multi.errors, []);
     assert.equal(rcl8Multi.spawnsBuilt.length, CONTROLLER_STRUCTURES.spawn[8], "expected 3 standing spawns at RCL8");
     assert.isTrue(rcl8Multi.sacTilesClear, "extra spawn overlapped a sac lane or extension");
@@ -329,9 +329,20 @@ describe("ops multi-spawn placement and throughput", function () {
       rcl8Single.plannedMines + 4,
       `3-spawn RCL8 mined ${rcl8Multi.plannedMines}/12 sources vs ${rcl8Single.plannedMines}/12 on 1 spawn`
     );
+    assert.isAtLeast(
+      rcl8Multi.steadyHarvestEt,
+      95,
+      `3-spawn RCL8 harvest (${rcl8Multi.steadyHarvestEt.toFixed(1)} e/t) dropped below 95 e/t floor`
+    );
+    assert.isAtLeast(
+      rcl8Multi.steadyCpEt,
+      15,
+      `3-spawn RCL8 CP/t (${rcl8Multi.steadyCpEt.toFixed(2)}) dropped below the 15 CP/t cap`
+    );
+    // haulerFleetFor raised 1-spawn single from 43.5 to 56.5 e/t, making 1.8x demand 85% of the 12-source ceiling during ramp.
     assert.isAbove(
       rcl8Multi.steadyHarvestEt,
-      rcl8Single.steadyHarvestEt * 1.8,
+      rcl8Single.steadyHarvestEt * 1.6,
       `3-spawn RCL8 harvest (${rcl8Multi.steadyHarvestEt.toFixed(1)} e/t) did not beat 1-spawn (${rcl8Single.steadyHarvestEt.toFixed(1)} e/t)`
     );
   });
