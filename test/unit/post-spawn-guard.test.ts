@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { chooseSpawn } from "../../src/ops/planner";
+import { chooseSpawn, maxWalkTo } from "../../src/ops/planner";
 
 const spawn = (name: string, x: number, y: number): StructureSpawn => ({ name, pos: { x, y } } as StructureSpawn);
 
@@ -63,5 +63,26 @@ describe("post-spawn guard", () => {
     };
     const chosen = chooseSpawn([spawn1, adjacent2], { at: "site:1" }, walks, [tellerPost]);
     assert.equal(chosen.name, "Spawn2");
+  });
+
+  it("maxWalkTo returns worst-case finite spawn walk and falls back to edge distance", () => {
+    const graph: any = {
+      spawnNode: {
+        id: "spawn:W1N0",
+        walks: {
+          Spawn1: { "ctrl:W1N0": 14 },
+          Spawn2: { "ctrl:W1N0": 11 },
+          Spawn3: { "ctrl:W1N0": 10 }
+        }
+      },
+      nodes: {}
+    };
+    assert.equal(maxWalkTo(graph, "ctrl:W1N0"), 14);
+
+    const fallback: any = {
+      spawnNode: { id: "spawn:W1N0", walks: {} },
+      nodes: { "spawn:W1N0": { edges: { "ctrl:W1N0": { steps: 12 } } } }
+    };
+    assert.equal(maxWalkTo(fallback, "ctrl:W1N0"), 12);
   });
 });

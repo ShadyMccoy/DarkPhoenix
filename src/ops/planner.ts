@@ -145,6 +145,14 @@ export function walkTo(graph: NodeGraph, nodeId: string): number {
   return Number.isFinite(nearest) ? nearest : edgeSteps(graph, graph.spawnNode?.id ?? "", nodeId);
 }
 
+/** Worst-case steps from any standing spawn to `nodeId`, used so slow-creep replacements arrive even on fallback spawns. */
+export function maxWalkTo(graph: NodeGraph, nodeId: string): number {
+  const walks = Object.values(graph.spawnNode?.walks ?? {})
+    .map(w => w[nodeId])
+    .filter((d): d is number => d !== undefined && Number.isFinite(d));
+  return walks.length > 0 ? Math.max(...walks) : walkTo(graph, nodeId);
+}
+
 const EMPTY_CREEPS: Creep[] = [];
 
 function groupCreepsByJob(creeps: Creep[]): Map<string, Creep[]> {
@@ -2242,6 +2250,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (fitCount <= 0) return;
       const cpRate = Math.min(supplyRate, fitCount * each.cpEt);
       const uSpawnLoad = fitCount * each.consumes.spawnPartsEt;
+      const leadTicks = scoreSpawn(body, maxWalkTo(graph, ctrlNode.id)).deliveryTicks ?? 0;
       ops.push(
         ...makeCrewedOp(
           "upgrade",
@@ -2256,7 +2265,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             dist,
             eachCap
           },
-          { priority: 100, replaceLead: (uSpawnDirect.deliveryTicks ?? 0) + 10 }
+          { priority: 100, replaceLead: leadTicks + 10 }
         )
       );
       spawnUsed += uSpawnLoad;
