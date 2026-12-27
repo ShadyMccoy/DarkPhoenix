@@ -152,9 +152,9 @@ function measureRun(
   steadyFrom: number
 ): RunMetrics {
   let steadyCp = 0;
-  let steadyParts = 0;
+  let steadySpawnTicks = 0;
   let maxConcurrentSpawning = 0;
-  const seenCreeps = new Set<string>();
+  const spawningTicksByName = new Map<string, { counted: number; needTime: number }>();
   const spawnsUsed = new Set<string>();
   const spawnsRefilled = new Set<string>();
 
@@ -209,12 +209,19 @@ function measureRun(
         if (o.spawning) {
           busy++;
           spawnsUsed.add(o.name);
+          const name: string = o.spawning.name;
+          let st = spawningTicksByName.get(name);
+          if (!st) {
+            st = { counted: 0, needTime: o.spawning.needTime };
+            spawningTicksByName.set(name, st);
+          }
+          if (st.counted < st.needTime) {
+            st.counted++;
+            if (t > steadyFrom) steadySpawnTicks++;
+          }
         }
         const before = prevSpawnEnergy.get(o.name);
         if (before !== undefined && o.store.energy > before + 5) spawnsRefilled.add(o.name);
-      } else if (o.type === "creep" && !seenCreeps.has(o.name)) {
-        seenCreeps.add(o.name);
-        if (t > steadyFrom) steadyParts += o.body.length;
       }
     }
     if (busy > maxConcurrentSpawning) maxConcurrentSpawning = busy;
@@ -239,7 +246,7 @@ function measureRun(
     spawnsRefilled,
     maxConcurrentSpawning,
     steadyCpEt: steadyCp / window,
-    steadyPartsEt: steadyParts / window,
+    steadyPartsEt: (steadySpawnTicks * SPAWN_RATE) / window,
     steadyHarvestEt: steadyHarvest / window,
     plannedMines: ops.filter((o: any) => o.kind === "mine").length,
     sacTilesClear,
