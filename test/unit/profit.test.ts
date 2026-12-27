@@ -54,3 +54,55 @@ describe("bank-adjusted profit scoring", () => {
     );
   });
 });
+
+describe("colony-wide GCL and bank scoring", () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const {
+    ownedRoomsOf,
+    colonyBankEnergyOf,
+    colonyNonEnergyStockOf,
+    colonySustainableGclRate,
+    colonyNetGcl,
+    colonyGclSensitivity
+  } = require("../sim/profit");
+
+  it("summarizes owned rooms, sums storage+terminal bank across rooms, and sums non-energy stock", () => {
+    const objs = [
+      { room: "W1N1", type: "controller", user: "bot", level: 8, progress: 0 },
+      { room: "W1N1", type: "spawn", x: 25, y: 25 },
+      { room: "W1N1", type: "storage", x: 26, y: 24, store: { energy: 100000, H: 4000 } },
+      { room: "W1N1", type: "terminal", x: 24, y: 24, store: { energy: 20000, XGH2O: 500 } },
+      { room: "W1N2", type: "controller", user: "bot", level: 6, progress: 50000 },
+      { room: "W1N2", type: "spawn", x: 25, y: 25 },
+      { room: "W1N2", type: "storage", x: 26, y: 24, store: { energy: 15000 } },
+      { room: "W1N2", type: "terminal", x: 24, y: 24, store: { energy: 5000, H: 1000 } },
+      { room: "W2N2", type: "controller", user: null, level: 0, progress: 0 },
+      { room: "W2N2", type: "storage", x: 25, y: 25, store: { energy: 99999, H: 99999 } }
+    ];
+
+    const owned = ownedRoomsOf(objs);
+    assert.equal(owned.length, 2);
+    assert.equal(owned[0].room, "W1N1");
+    assert.equal(owned[0].level, 8);
+    assert.isTrue(owned[0].hasTerminal);
+    assert.equal(owned[1].room, "W1N2");
+    assert.equal(owned[1].level, 6);
+
+    assert.equal(colonyBankEnergyOf(objs), 140000);
+    assert.deepEqual(colonyNonEnergyStockOf(objs), { H: 5000, XGH2O: 500 });
+  });
+
+  it("penalizes bank drawdowns and withholds hoarding credit while expansion/uncapped rooms remain", () => {
+    assert.equal(colonySustainableGclRate({ gclRate: 60, bufDeltaRate: -15 }), 45);
+    assert.equal(colonySustainableGclRate({ gclRate: 15, bufDeltaRate: 50, allRoomsRcl8AndSaturated: false }), 15);
+    assert.equal(colonySustainableGclRate({ gclRate: 120, bufDeltaRate: 10, allRoomsRcl8AndSaturated: true }), 130);
+  });
+
+  it("computes CPU-net colony GCL and 0/3/6 sensitivity grid", () => {
+    assert.equal(colonyNetGcl({ gclDelta: 1000000, mineralCredit: 20000, intentCpu: 50000, cpuPrice: 3 }), 870000);
+    const sens = colonyGclSensitivity({ gclDelta: 100000, mineralCredit: 0, intentCpu: 10000, ticks: 1000 });
+    assert.deepEqual(sens.total, { 0: 100000, 3: 70000, 6: 40000 });
+    assert.deepEqual(sens.perTick, { 0: 100, 3: 70, 6: 40 });
+  });
+});
+

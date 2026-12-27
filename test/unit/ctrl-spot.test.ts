@@ -174,7 +174,7 @@ describe("dropping at the controller", () => {
     const g = global as any;
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     Object.assign(g, require("@screeps/common/lib/constants"));
-    const saved = g.Game;
+    const saved = { Game: g.Game, RoomPosition: g.RoomPosition };
     const link = { x: 25, y: 12 };
     const onTop = { id: "foe", my: false, fatigue: 0, memory: undefined, getActiveBodyparts: () => 1 };
     const room = {
@@ -201,19 +201,23 @@ describe("dropping at the controller", () => {
       memory: { d: true },
       store: { energy: 200, getFreeCapacity: () => 0, getCapacity: () => 200, getUsedCapacity: () => 200 },
       getActiveBodyparts: () => 4,
-      drop: () => ((dropped += 1), 0)
+      drop: () => ((dropped += 1), 0),
+      moveTo: () => 0
     };
     g.Game = {
       time: 1,
       cpu: { getUsed: () => 0 },
       map: { getRoomTerrain: () => ({ get: () => 0 }) }
     };
+    g.RoomPosition = function RoomPosition(this: any, x: number, y: number, roomName: string) {
+      Object.assign(this, { x, y, roomName });
+    };
     try {
       const at = (id: string, kind: string, x: number, y: number, extra = {}): any => ({ id, kind, room: "W0N0", x, y, edges: {}, ...extra });
       const full = { getFreeCapacity: () => 0, energy: 800 };
       runHauling(at("src", "source", 40, 25), at("ctrl", "controller", 25, 10, { link: { pos: link, store: full } }), hauler);
     } finally {
-      g.Game = saved;
+      Object.assign(g, saved);
     }
     assert.equal(dropped, 1);
   });

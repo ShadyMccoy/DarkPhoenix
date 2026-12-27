@@ -1,7 +1,7 @@
 import type { Op, RoadTile, Site } from "./contract";
 import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
 import { SOURCE_RATE, SPAWN_RATE } from "../primitives";
-import { haulerBodyFor, upgraderBody } from "../sizing";
+import { haulerBodyFor, haulerFleetFor, upgraderBody } from "../sizing";
 import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
@@ -231,12 +231,12 @@ const nodeDist = (from: NodeGraph["nodes"][string], to: NodeGraph["nodes"][strin
 
 function haulCostFor(flow: number, walk: number, budget: number): number {
   if (flow <= 0 || walk < 4 || budget <= 0) return 0;
-  const hBody = haulerBodyFor(flow, walk + 1, budget, false, false);
-  if (!hBody) return 0;
-  const hSpawn = scoreSpawn(hBody, 0);
-  const hScore = scoreHaul(hBody, walk + 1, hSpawn.arrivalTtl ?? 0, flow);
+  const fleet = haulerFleetFor(flow, walk + 1, budget, false, false);
+  if (!fleet) return 0;
+  const hSpawn = scoreSpawn(fleet.body, 0);
+  const hScore = scoreHaul(fleet.body, walk + 1, hSpawn.arrivalTtl ?? 0, flow);
   if (!hScore.ok || hScore.outputEt <= 0) return 0;
-  return Math.max(1, Math.ceil(flow / hScore.outputEt)) * hScore.consumes.energyEt;
+  return fleet.count * hScore.consumes.energyEt;
 }
 
 function spawnLinkGainEt(

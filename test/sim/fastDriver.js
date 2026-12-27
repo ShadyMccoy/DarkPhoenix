@@ -21,6 +21,7 @@ config.cpuBucketSize = 10000;
 
 exports.constants = C;
 exports.config = config;
+exports.strongholds = require("@screeps/common/lib/strongholds");
 exports.getWorldSize = () => 255;
 exports.bufferFromBase64 = b64 => Buffer.from(b64, "base64");
 exports.system = { resetAllData() {} };
@@ -190,16 +191,34 @@ function searchAcrossRooms(origin, goals, opts) {
     const o = roomOrigin(g.roomName);
     return { x: o.x + g.x, y: o.y + g.y, range: g.range, roomName: g.roomName };
   });
-  const h = (x, y) => Math.min(...targets.map(g => Math.max(0, cheb(x, y, g.x, g.y) - g.range))) * weight;
-  const isGoal = (x, y) => targets.some(g => cheb(x, y, g.x, g.y) <= g.range && roomAt(x, y) === g.roomName);
+  const h = (x, y) => {
+    let best = Infinity;
+    for (let i = 0; i < targets.length; i++) {
+      const g = targets[i];
+      const d = cheb(x, y, g.x, g.y) - g.range;
+      const v = d > 0 ? d : 0;
+      if (v < best) best = v;
+    }
+    return best * weight;
+  };
+  const isGoal = (x, y) => {
+    for (let i = 0; i < targets.length; i++) {
+      const g = targets[i];
+      if (cheb(x, y, g.x, g.y) <= g.range && roomAt(x, y) === g.roomName) return true;
+    }
+    return false;
+  };
 
   const start = roomOrigin(origin.roomName);
   const first = { x: start.x + origin.x, y: start.y + origin.y, g: 0, parent: null };
-  const nodes = new Map([[`${first.x},${first.y}`, first]]);
+  const firstH = h(first.x, first.y);
+  const coordKey = (x, y) => (x + 32768) * 65536 + (y + 32768);
+  const nodes = new Map([[coordKey(first.x, first.y), first]]);
   const heap = new MinHeap();
-  heap.push(first, h(first.x, first.y));
+  heap.push(first, firstH);
   let ops = 0;
   let best = first;
+  let bestH = firstH;
   let found = null;
 
   while (heap.size > 0 && ops < maxOps) {
@@ -211,16 +230,24 @@ function searchAcrossRooms(origin, goals, opts) {
       found = cur;
       break;
     }
-    if (h(cur.x, cur.y) < h(best.x, best.y)) best = cur;
-    for (const [dx, dy] of DIRS) {
+    const curH = h(cur.x, cur.y);
+    if (curH < bestH) {
+      bestH = curH;
+      best = cur;
+    }
+    const curRx = Math.floor(cur.x / 50);
+    const curRy = Math.floor(cur.y / 50);
+    for (let d = 0; d < 8; d++) {
+      const dx = DIRS[d][0];
+      const dy = DIRS[d][1];
       const x = cur.x + dx;
       const y = cur.y + dy;
-      const crossesX = Math.floor(x / 50) !== Math.floor(cur.x / 50);
-      const crossesY = Math.floor(y / 50) !== Math.floor(cur.y / 50);
+      const crossesX = Math.floor(x / 50) !== curRx;
+      const crossesY = Math.floor(y / 50) !== curRy;
       if ((crossesX && dy !== 0) || (crossesY && dx !== 0)) continue;
       const cost = tileCost(x, y);
       if (cost >= 255) continue;
-      const key = `${x},${y}`;
+      const key = coordKey(x, y);
       const g = cur.g + cost;
       const seen = nodes.get(key);
       if (seen && (seen.closed || seen.g <= g)) continue;
@@ -243,6 +270,12 @@ function searchAcrossRooms(origin, goals, opts) {
   path.reverse();
   return { path, ops, cost: end.g, incomplete: !found };
 }
+
+// Reusable scratch buffers for single-room PathFinder.search (generation-stamped, zero per-call allocation).
+const pfGScore = new Float64Array(2500);
+const pfParent = new Int16Array(2500);
+const pfStamp = new Uint32Array(2500);
+let pfGen = 0;
 
 // Pure-JS PathFinder (matches Screeps RoomPosition costs & options).
 let pfGlobals = null;
@@ -330,25 +363,30 @@ exports.pathFinder = {
       return { path: [], ops: 0, cost: 0, incomplete: false };
     }
 
-    const gScore = new Float64Array(2500);
-    gScore.fill(Infinity);
-    const parent = new Int16Array(2500);
-    parent.fill(-1);
-    const closed = new Uint8Array(2500);
+    pfGen += 2;
+    if (pfGen > 0xfffffffe) {
+      pfStamp.fill(0);
+      pfGen = 2;
+    }
+    const seenGen = pfGen - 1;
+    const closedGen = pfGen;
 
     const heap = new MinHeap();
-    gScore[startIdx] = 0;
-    heap.push(startIdx, hOf(ox, oy));
+    pfStamp[startIdx] = seenGen;
+    pfGScore[startIdx] = 0;
+    pfParent[startIdx] = -1;
+    const startH = hOf(ox, oy);
+    heap.push(startIdx, startH);
 
     let ops = 0;
     let bestIdx = startIdx;
-    let bestH = hOf(ox, oy);
+    let bestH = startH;
     let foundIdx = -1;
 
     while (heap.size > 0 && ops < maxOps) {
       const cur = heap.pop();
-      if (closed[cur]) continue;
-      closed[cur] = 1;
+      if (pfStamp[cur] === closedGen) continue;
+      pfStamp[cur] = closedGen;
       ops++;
 
       const cx = (cur / 50) | 0;
@@ -365,21 +403,23 @@ exports.pathFinder = {
         bestIdx = cur;
       }
 
-      const curG = gScore[cur];
+      const curG = pfGScore[cur];
       for (let d = 0; d < 8; d++) {
         const nx = cx + DIRS[d][0];
         const ny = cy + DIRS[d][1];
         if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
         const nIdx = posKey(nx, ny);
-        if (closed[nIdx]) continue;
+        const st = pfStamp[nIdx];
+        if (st === closedGen) continue;
 
         const c = tileCost(nx, ny);
         if (c >= 255) continue;
 
         const tentative = curG + c;
-        if (tentative < gScore[nIdx]) {
-          gScore[nIdx] = tentative;
-          parent[nIdx] = cur;
+        if (st < seenGen || tentative < pfGScore[nIdx]) {
+          pfStamp[nIdx] = seenGen;
+          pfGScore[nIdx] = tentative;
+          pfParent[nIdx] = cur;
           heap.push(nIdx, tentative + hOf(nx, ny));
         }
       }
@@ -390,14 +430,14 @@ exports.pathFinder = {
     let cur = endIdx;
     while (cur !== -1 && cur !== startIdx) {
       rev.push(makePos((cur / 50) | 0, cur % 50));
-      cur = parent[cur];
+      cur = pfParent[cur];
     }
     rev.reverse();
 
     return {
       path: rev,
       ops,
-      cost: gScore[endIdx] === Infinity ? 0 : gScore[endIdx],
+      cost: pfStamp[endIdx] >= seenGen ? pfGScore[endIdx] : 0,
       incomplete: foundIdx === -1
     };
   }

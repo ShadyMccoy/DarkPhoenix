@@ -83,6 +83,8 @@ describe("ops upgrader staffing", function () {
     { rcl: 6, exts: 40 }
   ];
 
+  const startedSims = new Map<string, any>();
+
   for (const c of BODY_CASES) {
     describe(nameOf(c), () => {
       let first: { body: unknown; op: any; errors: string[] } | undefined;
@@ -94,6 +96,7 @@ describe("ops upgrader staffing", function () {
           runUntil(sim, 2000, () => bought(sim).length > 0);
           const creep = bought(sim)[0];
           first = { body: creep && partsOf(creep), op: upgradeOp(sim), errors: sim.errors };
+          startedSims.set(nameOf(c), sim);
         }
         return first;
       };
@@ -116,9 +119,13 @@ describe("ops upgrader staffing", function () {
   }
 
   const staffSettled = (c: Case): number => {
-    const sim = world(bot.file, c);
+    const key = nameOf(c);
+    const cached = startedSims.get(key);
+    if (cached) startedSims.delete(key);
+    const sim = cached ?? world(bot.file, c);
+    const budget = Math.max(500, 3000 - sim.gameTime + 1);
     let peakFlow = 0;
-    const settled = runUntil(sim, 3000, () => {
+    const settled = runUntil(sim, budget, () => {
       const op = upgradeOp(sim);
       // Flows planned before the first upgrader assume the smaller bootstrap bodies.
       if (!op || bought(sim).length === 0) return false;
@@ -156,11 +163,13 @@ describe("ops upgrader staffing", function () {
     { rcl: 4, exts: 20 }
   ];
 
-  for (const c of COUNT_CASES) {
-    it(`RCL${c.rcl} +${c.exts}ext: a second source staffs more upgraders, each time the module's count`, () => {
-      const one = staffSettled({ ...c, sources: 1 });
-      const two = staffSettled({ ...c, sources: 2 });
-      assert.isAbove(two, one, "more energy did not mean more upgraders");
-    });
-  }
+  describe("scaling with sources", () => {
+    for (const c of COUNT_CASES) {
+      it(`RCL${c.rcl} +${c.exts}ext: a second source staffs more upgraders, each time the module's count`, () => {
+        const one = staffSettled({ ...c, sources: 1 });
+        const two = staffSettled({ ...c, sources: 2 });
+        assert.isAbove(two, one, "more energy did not mean more upgraders");
+      });
+    }
+  });
 });

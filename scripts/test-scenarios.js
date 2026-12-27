@@ -70,7 +70,7 @@ if (topics.length === 0) {
 topics.forEach(topicConfig);
 
 const botFile = path.resolve(__dirname, "../dist/ops-main.js");
-const jobCount = jobs || defaultJobs(topics.length);
+const jobCount = jobs || defaultJobs(Infinity);
 
 // Chunk each topic's scenarios across jobCount workers (one task per topic
 // would cap parallelism at the topic count, not the core count); each

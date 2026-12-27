@@ -11,6 +11,7 @@ import {
   guardCrew,
   haulerBody,
   haulerBodyFor,
+  haulerFleetFor,
   hubServiceBody,
   minerBody,
   portTenderBody,
@@ -101,6 +102,18 @@ describe("sizing", () => {
     assert.deepEqual(haulerBodyFor(10, 10, 550, true), { work: 0, carry: 4, move: 2 }, "same 4 CARRY, half the MOVE");
     assert.deepEqual(haulerBodyFor(2, 5, 550, true), { work: 0, carry: 2, move: 1 }, "the floor unit is 2C1M");
     assert.deepEqual(haulerBodyFor(200, 40, 99999, true), { work: 0, carry: 32, move: 16 }, "48-part cap");
+  });
+
+  it("splits multi-hauler fleets evenly instead of cloning max-sized bodies", () => {
+    assert.deepEqual(haulerFleetFor(10, 20, 1300), { body: { work: 0, carry: 8, move: 8 }, count: 1 });
+    assert.deepEqual(haulerFleetFor(10, 64, 5600), { body: { work: 0, carry: 13, move: 13 }, count: 2 });
+    assert.deepEqual(haulerFleetFor(10, 79, 5600), { body: { work: 0, carry: 16, move: 16 }, count: 2 });
+    assert.deepEqual(haulerFleetFor(10, 35, 1300), { body: { work: 0, carry: 7, move: 7 }, count: 2 });
+    assert.deepEqual(haulerFleetFor(10, 85, 5600, true), { body: { work: 0, carry: 18, move: 9 }, count: 2 });
+    assert.deepEqual(haulerFleetFor(10, 61, 5600, false, false, 64), { body: { work: 0, carry: 25, move: 25 }, count: 1 });
+    assert.deepEqual(haulerFleetFor(40, 13, 1300, false, false, 13, false), { body: { work: 0, carry: 13, move: 13 }, count: 2 });
+    assert.isNull(haulerFleetFor(10, 20, 99));
+    assert.isNull(haulerFleetFor(0, 20, 5600));
   });
 
   it("sizes builders: W-heavy at a fed site, floor at 200, capped at 10 WORK", () => {

@@ -242,6 +242,48 @@ function recordFromRungs(file, label) {
 }
 
 const V2_BENCH = "3x3-v2";
+const GCL_OPEN_BENCH = "3x3-gcl-open";
+const GCL_RCL8_BENCH = "3x3-gcl-rcl8";
+const isGclBench = name => name === GCL_OPEN_BENCH || name === GCL_RCL8_BENCH;
+
+function recordFromGcl(file, label) {
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  const bench = data.bench;
+  if (!isGclBench(bench)) {
+    throw new Error(`Unsupported GCL bench "${bench}" in ${file}`);
+  }
+  const { commit, date, label: note } = resolveCommitMeta(data.version, label, data.date);
+  const entry = {
+    bench,
+    commit,
+    date,
+    label: note,
+    ticks: Math.round(data.ticks || 0),
+    gclLevelStart: data.gclLevelStart || 30,
+    cpuPrice: data.cpuPrice != null ? data.cpuPrice : 3,
+    gclDelta: Math.round(data.gclDelta || 0),
+    gclPerTick: Number((data.gclPerTick || 0).toFixed(2)),
+    netGcl: Math.round(data.netGcl || 0),
+    netGclPerTick: Number((data.netGclPerTick || 0).toFixed(2)),
+    intentCpuPerTick: Number((data.intentCpuPerTick || 0).toFixed(2)),
+    gclPerIntentCpu: Number((data.gclPerIntentCpu || 0).toFixed(2)),
+    ownedRoomsEnd: data.ownedRoomsEnd || 1,
+    totalSpawnsEnd: data.totalSpawnsEnd || 1,
+    terminalsEnd: data.terminalsEnd || 0,
+    harvestPctCeil: Number((data.harvestPctCeil || 0).toFixed(1)),
+    rotPerTick: Number((data.rotPerTick || 0).toFixed(2)),
+    terminalTaxPerTick: Number((data.terminalTaxPerTick || 0).toFixed(2)),
+    reverseSends: data.reverseSends || 0
+  };
+
+  const entries = loadEntries().filter(e => !(e.bench === entry.bench && e.commit === entry.commit));
+  entries.push(entry);
+  saveEntries(entries);
+  console.log(
+    `recorded ${entry.bench} ${entry.commit}: netGCL=${fmtM(entry.netGcl)} rawGCL=${fmtM(entry.gclDelta)} (${entry.gclPerTick}/t, iCPU=${entry.intentCpuPerTick}, rooms=${entry.ownedRoomsEnd})`
+  );
+  return entries;
+}
 
 function recordFromV2(file, label) {
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -278,6 +320,20 @@ function recordFromV2(file, label) {
 
 function asciiChart(title, points) {
   if (!points.length) return "";
+  if (isGclBench(title)) {
+    const max = Math.max(...points.map(p => Math.max(0, p.netGcl || 0)), 1);
+    const width = 36;
+    const lines = [`\n${title} (CPU-Net Global ΔGCL)`];
+    for (const p of points) {
+      const valNum = p.netGcl || 0;
+      const barLen = Math.max(1, Math.round((Math.max(0, valNum) / max) * width));
+      const bar = "█".repeat(barLen).padEnd(width);
+      const val = `${(valNum / 1e6).toFixed(2)}M`.padStart(7);
+      const raw = ` (raw ${(p.gclDelta / 1e6).toFixed(2)}M, ${p.ownedRoomsEnd || 1}rm)`;
+      lines.push(`  ${p.commit.padEnd(8)} ${bar} ${val}${raw.padEnd(20)} ${p.label}`);
+    }
+    return lines.join("\n");
+  }
   if (title === V2_BENCH) {
     const max = Math.max(...points.map(p => p.netTotal200k || 0), 1);
     const width = 36;
@@ -337,6 +393,8 @@ function asciiChart(title, points) {
 
 function benchOrder(a, b) {
   const rank = name => {
+    if (name === GCL_OPEN_BENCH) return -3;
+    if (name === GCL_RCL8_BENCH) return -2;
     if (name === V2_BENCH) return -1;
     if (name === "3x3-20k") return 0;
     if (name.startsWith("3x3") && name !== RUNGS_BENCH) return 1;
@@ -399,6 +457,38 @@ function renderMarkdownText(entries) {
     const pts = byBench[bench];
     sections.push(`## ${bench}`);
     sections.push("");
+    if (isGclBench(bench)) {
+      const maxM = Math.ceil(Math.max(...pts.map(p => Math.max(0, p.netGcl || 0) / 1e6), 1) * 1.15);
+      if (pts.length >= 2) {
+        const xs = pts.map(p => `"${p.commit}"`).join(", ");
+        const ys = pts.map(p => Number(((p.netGcl || 0) / 1e6).toFixed(2))).join(", ");
+        sections.push("```mermaid");
+        sections.push("xychart-beta");
+        sections.push(`    title "${bench} CPU-Net Global ΔGCL (millions)"`);
+        sections.push(`    x-axis [${xs}]`);
+        sections.push(`    y-axis "Net Global ΔGCL (M)" 0 --> ${maxM}`);
+        sections.push(`    bar [${ys}]`);
+        sections.push(`    line [${ys}]`);
+        sections.push("```");
+        sections.push("");
+      }
+      sections.push("| Commit | Date | Ticks | Net ΔGCL | Raw ΔGCL | ΔGCL/t | iCPU/t | ΔGCL/iCPU | Rooms/Sp | Harv% | Rot/t | Note |");
+      sections.push("|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|");
+      for (const p of pts) {
+        const tK = p.ticks ? `${Math.round(p.ticks / 1000)}k` : "—";
+        const net = fmtM(p.netGcl || 0);
+        const raw = fmtM(p.gclDelta || 0);
+        const rate = p.gclPerTick != null ? p.gclPerTick.toFixed(1) : "—";
+        const icpu = p.intentCpuPerTick != null ? p.intentCpuPerTick.toFixed(2) : "—";
+        const ratio = p.gclPerIntentCpu != null ? p.gclPerIntentCpu.toFixed(1) : "—";
+        const rms = `${p.ownedRoomsEnd || 1}/${p.totalSpawnsEnd || 1}`;
+        const harv = p.harvestPctCeil != null ? `${p.harvestPctCeil.toFixed(1)}%` : "—";
+        const rot = p.rotPerTick != null ? p.rotPerTick.toFixed(2) : "—";
+        sections.push(`| \`${p.commit}\` | ${p.date} | ${tK} | **${net}** | ${raw} | ${rate} | ${icpu} | ${ratio} | ${rms} | ${harv} | ${rot} | ${p.label} |`);
+      }
+      sections.push("");
+      continue;
+    }
     if (bench === V2_BENCH) {
       const maxM = Math.ceil(Math.max(...pts.map(p => (p.netTotal200k || 0) / 1e6), 1) * 1.15);
       if (pts.length >= 2) {
@@ -500,6 +590,8 @@ function main() {
     entries = recordFromRungs(rest[0], rest.slice(1).join(" "));
   } else if (cmd === "record-v2" && rest[0]) {
     entries = recordFromV2(rest[0], rest.slice(1).join(" "));
+  } else if (cmd === "record-gcl" && rest[0]) {
+    entries = recordFromGcl(rest[0], rest.slice(1).join(" "));
   } else {
     entries = loadEntries();
   }
@@ -518,10 +610,13 @@ module.exports = {
   RUNGS_BENCH,
   COMBINED_BENCH,
   V2_BENCH,
+  GCL_OPEN_BENCH,
+  GCL_RCL8_BENCH,
   projectCommit200k,
   buildCombined200k,
   recordFromRungs,
   recordFromV2,
+  recordFromGcl,
   renderMarkdownText,
   asciiChart,
   benchOrder

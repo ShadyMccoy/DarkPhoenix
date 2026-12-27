@@ -1,11 +1,5 @@
 import { assert } from "chai";
-import { mkdtempSync, rmdirSync, unlinkSync } from "fs";
-import { tmpdir } from "os";
-import * as path from "path";
-import { buildSync } from "esbuild";
-
-let runTeller: (hub: any, ctrl: any, creep: any) => unknown;
-let runLink: (from: any, to: any) => unknown;
+import { runLink, runTeller } from "../../src/ops/ops";
 
 const POST = { x: 26, y: 26 };
 const at = (x: number, y: number) => ({ x, y, roomName: "W0N0" });
@@ -55,15 +49,6 @@ function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?
 
 describe("ops teller", function () {
   this.timeout(30000);
-
-  before(() => {
-    const dir = mkdtempSync(path.join(tmpdir(), "ops-teller-"));
-    const outfile = path.join(dir, "ops.js");
-    buildSync({ entryPoints: ["src/ops/ops.ts"], bundle: true, platform: "node", format: "cjs", outfile });
-    ({ runTeller, runLink } = require(outfile));
-    unlinkSync(outfile);
-    rmdirSync(dir);
-  });
 
   it("fills the spawn before anything else", () => {
     assert.deepEqual(tick({ spawn: 100, ctrlLink: 0, carried: 300 }), ["transfer spawn"]);

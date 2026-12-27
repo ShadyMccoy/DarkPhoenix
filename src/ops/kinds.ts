@@ -1,6 +1,7 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
 import { Good, Report, amount, flow } from "./flow";
 import {
+  noteIncomingLinkShot,
   opsBodyCost,
   opsPartCount,
   runBuilding,
@@ -210,6 +211,7 @@ export const OP_TYPES: OpTypes = {
       if (from.kind === "spawn" || from.kind === "relay") {
         to.linkInflowEt = (to.linkInflowEt ?? 0) + scoreLink(i.supply.rate, i.range).outputEt;
       }
+      noteIncomingLinkShot(from, to);
     },
     run: ({ graph }, i) => {
       const from = graph.nodes[i.supply.at];

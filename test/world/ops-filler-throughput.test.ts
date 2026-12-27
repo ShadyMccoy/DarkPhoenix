@@ -9,18 +9,6 @@ const EXT_CAP = (rcl: number) => (rcl >= 8 ? 200 : rcl >= 7 ? 100 : 50);
 describe("ops filler throughput", function () {
   this.timeout(120000);
 
-  let rooms: any[];
-  let oracle: any[];
-
-  before(() => {
-    const base = runFillerStrip(FILLER_CASES, TICKS, { oracle: false });
-    const ora = runFillerStrip(FILLER_CASES, TICKS, { oracle: true });
-    assert.equal(base.errors.length, 0, base.errors[0]);
-    assert.equal(ora.errors.length, 0, ora.errors[0]);
-    rooms = base.rooms;
-    oracle = ora.rooms;
-  });
-
   const sacCases = [
     { id: "F01", maxIdleGap: 0.1 },
     { id: "F02", maxIdleGap: 0.12 },
@@ -30,6 +18,20 @@ describe("ops filler throughput", function () {
     { id: "F09", maxIdleGap: 0.15 },
     { id: "F10", maxIdleGap: 0.15 }
   ];
+  const wantedIds = new Set(sacCases.map(c => c.id));
+  const activeCases = FILLER_CASES.filter((c: any) => wantedIds.has(c.id));
+
+  let rooms: any[];
+  let oracle: any[];
+
+  before(() => {
+    const base = runFillerStrip(activeCases, TICKS, { oracle: false });
+    const ora = runFillerStrip(activeCases, TICKS, { oracle: true });
+    assert.equal(base.errors.length, 0, base.errors[0]);
+    assert.equal(ora.errors.length, 0, ora.errors[0]);
+    rooms = base.rooms;
+    oracle = ora.rooms;
+  });
 
   for (const c of sacCases) {
     it(`${c.id} plans the derived filler headcount and keeps spawn-idle within ${Math.round(c.maxIdleGap * 100)}% of oracle`, () => {

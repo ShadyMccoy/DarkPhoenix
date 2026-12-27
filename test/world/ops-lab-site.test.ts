@@ -2,7 +2,7 @@ import { assert } from "chai";
 import { opsBot } from "../sim/opsWorld";
 /* eslint-disable @typescript-eslint/no-var-requires */
 const { layout, loadPlacement, realRooms, range } = require("../../scripts/lab-layouts");
-const { labWorld, runLabs } = require("../sim/labWorld");
+const { runLabStrip } = require("../sim/labWorld");
 
 interface Tile {
   x: number;
@@ -125,26 +125,40 @@ describe("ops lab site: real rooms", function () {
 });
 
 describe("ops lab site: the planned labs run", function () {
-  this.timeout(60000);
+  this.timeout(120000);
   const bot = opsBot("ops-lab-site", "test/sim/labBot.ts");
   const place = loadPlacement();
-
-  for (const name of ["W8S26", "W2N6", "W8N2", "W3N4"]) {
-    it(`${name}: ten labs on its own terrain, among its extensions, react over 97% of the time`, () => {
-      const room = realRooms().find((r: any) => r.room === name);
-      const { placement: p, spawn } = layout(place, room);
-      const w = labWorld({
-        botFile: bot.file,
-        stamp: p.labSite,
-        target: "XLH2O",
-        batch: 1000,
-        terrain: room.terrain,
-        spawn,
-        extensions: p.extensions.slice(0, RCL8_EXTENSIONS).map(({ x, y }: Tile) => ({ x, y }))
+  const SITE_ROOMS = ["W8S26", "W2N6", "W8N2", "W3N4"];
+  let strip: { errors: string[]; results: any[] } | null = null;
+  const ensureStrip = () => {
+    if (!strip) {
+      const allRooms = realRooms();
+      const specs = SITE_ROOMS.map(name => {
+        const room = allRooms.find((r: any) => r.room === name);
+        const { placement: p, spawn } = layout(place, room);
+        return {
+          stamp: p.labSite,
+          target: "XLH2O",
+          batch: 1000,
+          ticks: 5000,
+          warmup: 200,
+          terrain: room.terrain,
+          spawn,
+          extensions: p.extensions.slice(0, RCL8_EXTENSIONS).map(({ x, y }: Tile) => ({ x, y }))
+        };
       });
-      const r = runLabs(w, 5000, { warmup: 200 });
+      strip = runLabStrip(bot.file, specs);
+    }
+    return strip!;
+  };
+
+  for (let i = 0; i < SITE_ROOMS.length; i++) {
+    const name = SITE_ROOMS[i];
+    it(`${name}: ten labs on its own terrain, among its extensions, react over 97% of the time`, () => {
+      const ran = ensureStrip();
+      const r = ran.results[i];
       assert.deepEqual(r.failures.slice(0, 3), []);
-      assert.deepEqual(w.sim.errors.slice(0, 1), []);
+      assert.deepEqual(ran.errors.slice(0, 1), []);
       assert.isAbove(r.busy, 0.97);
     });
   }
