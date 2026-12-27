@@ -213,7 +213,7 @@ export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap 
   if (spawns <= 1 && extEstate <= 2 * tripEnergy) return 1;
   const transfers = Math.max(1, Math.ceil(tripEnergy / Math.max(1, extCap)));
   const perFillerEt = tripEnergy / (2 * dist + 1 + transfers);
-  const demandEt = spawnCount * (PART_COST.work / SPAWN_TICKS_PER_PART);
+  const demandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
   return Math.max(1, Math.min(4, Math.ceil(demandEt / perFillerEt)));
 }
 
@@ -314,4 +314,26 @@ export function haulFleetBillEt(flow: number, dist: number, roaded: boolean, com
  */
 export function carryPartsFor(flow: number, dist: number): number {
   return Math.ceil((flow * 2 * dist) / CARRY_CAP);
+}
+
+export function mineralMinerBody(budget: number): BodyShape | null {
+  if (budget < PART_COST.work + PART_COST.move) return null;
+  let best: BodyShape | null = null;
+  for (let move = 1; move <= 10; move++) {
+    const work = Math.min(
+      4 * move,
+      BODY_PART_LIMIT - move,
+      Math.floor((budget - move * PART_COST.move) / PART_COST.work)
+    );
+    if (work > 0 && (!best || work > best.work || (work === best.work && move < best.move))) {
+      best = { work, carry: 0, move };
+    }
+  }
+  return best;
+}
+
+export function mineralHaulerBody(flow: number, dist: number, budget: number, roaded = false): BodyShape | null {
+  if (flow <= 0) return null;
+  const minFlow = (6 * CARRY_CAP) / (2 * Math.max(dist, 1));
+  return haulerBodyFor(Math.max(flow, minFlow), dist, budget, roaded, false);
 }

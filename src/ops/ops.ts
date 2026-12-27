@@ -12,6 +12,8 @@
 import {
   BUILD_POWER,
   CREEP_LIFE,
+  EXTRACTOR_PERIOD,
+  HARVEST_MINERAL_POWER,
   HARVEST_POWER,
   ROAD_UPKEEP_ET_PER_TILE,
   ROAD_WEAR_ET_PER_PART,
@@ -458,7 +460,12 @@ function isStationaryCreep(c: Creep): boolean {
   return (
     c.fatigue > 0 ||
     c.getActiveBodyparts(MOVE) === 0 ||
-    (Boolean(c.memory.arrived) && Boolean(c.memory.job?.startsWith("mine:") || c.memory.job?.startsWith("upgrade:")))
+    (Boolean(c.memory.arrived) &&
+      Boolean(
+        c.memory.job?.startsWith("mine:") ||
+          c.memory.job?.startsWith("mineMineral:") ||
+          c.memory.job?.startsWith("upgrade:")
+      ))
   );
 }
 
@@ -1964,7 +1971,17 @@ export function runFilling(
   else if (rest.length === 0) {
     creep.memory.toSpawn = false;
     const home = sacs[0];
-    if (home && !adjacent) followPath(creep, home, home.mouth, blocked, hub.room);
+    if (home && !adjacent) {
+      const mTile = home.path[home.mouth];
+      const occ = mTile && creep.room.lookForAt(LOOK_CREEPS, mTile.x, mTile.y).some(c => c.id !== creep.id);
+      if (
+        mTile &&
+        (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) &&
+        !(occ && range(creep.pos.x, creep.pos.y, mTile.x, mTile.y) <= 1)
+      ) {
+        followPath(creep, home, home.mouth, blocked, hub.room);
+      }
+    }
   } else if (!rest.some(r => near(creep, r))) {
     walkToRefill(creep, hub, sacs, blocked, rest, slot, peers);
   }
@@ -2029,6 +2046,216 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
       }
     } else if (linkHas) from = link;
     if (from) creep.withdraw(from, RESOURCE_ENERGY, want);
+  }
+  return done();
+}
+
+export function scoreMineMineral(body: BodyShape, arrivalTtl: number, mineralAmount = Infinity): OpScore {
+  if (arrivalTtl <= 0 || body.work <= 0 || mineralAmount <= 0) return invalidScore("no ttl, WORK, or mineral");
+  const gross = (body.work * HARVEST_MINERAL_POWER) / EXTRACTOR_PERIOD;
+  const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
+  const cpuPerTick = INTENT_CPU / EXTRACTOR_PERIOD + 0.02;
+  return {
+    ok: gross > 0,
+    outputEt: gross,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick },
+    value: gross * 1.5 - energyEt,
+    note: `${body.work}W mineral yields ${gross.toFixed(2)} u/t (body ${energyEt.toFixed(2)} e/t @ ttl ${arrivalTtl})`
+  };
+}
+
+const mineralStepTile = new Map<string, { pos: number; tick: number }>();
+
+function stepMineralTo(creep: Creep, target: { x: number; y: number; roomName: string }, opts: MoveToOpts): void {
+  if (creep.fatigue > 0) return;
+  const here = creep.pos.x * 50 + creep.pos.y;
+  const prev = mineralStepTile.get(creep.name);
+  if (prev && prev.pos === here && Game.time - prev.tick <= 2 && creep.room.name === target.roomName) {
+    const terrain = Game.map.getRoomTerrain(creep.room.name);
+    const curD = range(creep.pos.x, creep.pos.y, target.x, target.y);
+    let bestDir: DirectionConstant | undefined;
+    let bestD = Infinity;
+    for (const [k, dir] of Object.entries(STEPS)) {
+      const [dx, dy] = k.split(",").map(Number);
+      const nx = creep.pos.x + dx;
+      const ny = creep.pos.y + dy;
+      if (nx <= 0 || nx >= 49 || ny <= 0 || ny >= 49) continue;
+      if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+      if (creep.room.lookForAt(LOOK_STRUCTURES, nx, ny).some(s => isObstacle(s.structureType))) continue;
+      if (creep.room.lookForAt(LOOK_CREEPS, nx, ny).length > 0) continue;
+      const d = range(nx, ny, target.x, target.y);
+      if (d <= curD + 1 && d < bestD) {
+        bestD = d;
+        bestDir = dir;
+      }
+    }
+    if (bestDir !== undefined) {
+      mineralStepTile.set(creep.name, { pos: here, tick: Game.time });
+      creep.move(bestDir);
+      return;
+    }
+  }
+  mineralStepTile.set(creep.name, { pos: here, tick: Game.time });
+  creep.moveTo(new RoomPosition(target.x, target.y, target.roomName), opts);
+}
+
+export function runMineralMining(mineralNode: WorldNode, creep: Creep): Report<"mineral"> {
+  const c0 = nowCpu();
+  let output = 0;
+  const done = (ttl?: number): Report<"mineral"> => ({
+    gave: [amount("mineral", mineralNode.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl: ttl
+  });
+  const mineral = mineralNode.mineral;
+  const extractor = mineralNode.extractor;
+  if (!mineral || !extractor || creep.room.name !== mineralNode.room) {
+    moveToward(creep, mineralNode, 1);
+    return done();
+  }
+  const workParts = creep.getActiveBodyparts(WORK);
+  const park = mineralNode.stores?.find(
+    st => st.structureType === STRUCTURE_CONTAINER && range(st.pos.x, st.pos.y, mineral.pos.x, mineral.pos.y) <= 1
+  );
+  const canHarvest = (): boolean => {
+    if (mineral.mineralAmount <= 0 || extractor.cooldown > 0) return false;
+    if (park) return park.store.getFreeCapacity() > 0;
+    return (mineralNode.bufferedMineral ?? 0) < 1000;
+  };
+  if (park && creep.getActiveBodyparts(CARRY) === 0 && (creep.pos.x !== park.pos.x || creep.pos.y !== park.pos.y)) {
+    stepMineralTo(creep, park.pos, { reusePath: 10 });
+    if (near(creep, mineral) && canHarvest() && creep.harvest(mineral) === OK) {
+      output = Math.min(mineral.mineralAmount, workParts * HARVEST_MINERAL_POWER);
+    }
+    return done();
+  }
+  if (!near(creep, mineral)) {
+    stepMineralTo(creep, mineral.pos, { reusePath: 10 });
+    return done();
+  }
+  mineralStepTile.delete(creep.name);
+  const arrivalTtl = markArrived(creep);
+  if (canHarvest() && creep.harvest(mineral) === OK) {
+    output = Math.min(mineral.mineralAmount, workParts * HARVEST_MINERAL_POWER);
+  }
+  return done(arrivalTtl);
+}
+
+export function scoreHaulMineral(body: BodyShape, dist: number, arrivalTtl: number, maxFlow: number): OpScore {
+  if (arrivalTtl <= 0 || body.carry <= 0) return invalidScore("no arrival ttl or CARRY");
+  const capacityRate = haulRate(body.carry, Math.max(dist, 1));
+  const gross = Math.min(capacityRate, maxFlow);
+  const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
+  const cpuPerTick = INTENT_CPU * Math.min(1, gross / Math.max(capacityRate, 0.01)) + 0.02;
+  return {
+    ok: gross > 0,
+    outputEt: gross,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick },
+    value: gross * 1.5 - energyEt,
+    note: `${body.carry}C @ d=${dist} yields ${gross.toFixed(2)} u/t (body ${energyEt.toFixed(2)} e/t)`
+  };
+}
+
+export function runMineralHauling(
+  fromNode: WorldNode,
+  toNode: WorldNode,
+  creep: Creep,
+  tripTicks = 0
+): Report<"mineral"> {
+  const c0 = nowCpu();
+  let output = 0;
+  const done = (arrivedAt?: number): Report<"mineral"> => ({
+    gave: [amount("mineral", toNode.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl: arrivedAt
+  });
+  const mineralType = fromNode.mineralType;
+  if (!mineralType) return done();
+
+  const carried = creep.store[mineralType] ?? 0;
+  const used = creep.store.getUsedCapacity();
+  const free = creep.store.getFreeCapacity();
+  const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
+  const lastTrip = tripTicks > 0 && ttl <= tripTicks;
+  if (lastTrip && used === 0) creep.memory.retired = true;
+
+  if (creep.memory.d && used === 0) creep.memory.d = false;
+  if (!creep.memory.d) {
+    if (
+      free === 0 ||
+      (used > 0 && (lastTrip || ((fromNode.mineralAmount ?? 0) <= 0 && (fromNode.bufferedMineral ?? 0) === 0)))
+    ) {
+      creep.memory.d = true;
+    }
+  }
+
+  const dropDest = (): StructureStorage | StructureTerminal | undefined => {
+    const storage = storageOf(toNode);
+    const term = toNode.terminal;
+    if (storage && (storage.store.getFreeCapacity() ?? 0) >= Math.max(2000, used)) return storage;
+    if (term && (term.store.getFreeCapacity() ?? 0) >= Math.max(1, used)) return term;
+    if (storage && (storage.store.getFreeCapacity() ?? 0) > 0) return storage;
+    if (term && (term.store.getFreeCapacity() ?? 0) > 0) return term;
+    return undefined;
+  };
+
+  if (!creep.memory.d) {
+    if (creep.room.name !== fromNode.room) {
+      moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10, 0));
+      return done();
+    }
+    const arrivalTtl = !creep.memory.arrived && nodeRange(creep, fromNode) <= 2 ? markArrived(creep) : undefined;
+    const piles = (fromNode.mineralPiles ?? []).filter(p => p.resourceType === mineralType && p.amount > 0);
+    const adjPile = piles.find(p => near(creep, p));
+    const stores = (fromNode.stores ?? []).filter(s => (s.store[mineralType] ?? 0) > 0);
+    const adjStore = stores.find(s => near(creep, s));
+    const minTake = (fromNode.mineralAmount ?? 0) <= 0 ? 1 : Math.min(free, 40);
+    let took = 0;
+    if (adjPile) {
+      if (creep.pickup(adjPile) === OK) took = Math.min(free, adjPile.amount);
+    } else if (adjStore && (adjStore.store[mineralType] ?? 0) >= minTake) {
+      if (creep.withdraw(adjStore, mineralType) === OK) {
+        took = Math.min(free, adjStore.store[mineralType] ?? 0);
+      }
+    } else if (piles.length > 0) {
+      stepMineralTo(creep, nearest(creep, piles)!.item.pos, roadMoveOpts(creep, 5, 0));
+    } else if (stores.length > 0 && (stores[0].store[mineralType] ?? 0) >= minTake) {
+      stepMineralTo(creep, stores[0].pos, roadMoveOpts(creep, 5, 0));
+    } else {
+      const container = fromNode.stores?.find(s => s.structureType === STRUCTURE_CONTAINER);
+      const anchorPos = container ? { x: container.pos.x, y: container.pos.y, room: fromNode.room } : fromNode;
+      if (nodeRange(creep, anchorPos) > 1) {
+        stepMineralTo(creep, { x: anchorPos.x, y: anchorPos.y, roomName: fromNode.room }, roadMoveOpts(creep, 10, 0));
+      }
+    }
+    if (took > 0) {
+      const expected = used + took;
+      if (expected >= creep.store.getCapacity() || lastTrip) {
+        const targetDest = dropDest();
+        if (targetDest && !near(creep, targetDest)) {
+          stepMineralTo(creep, targetDest.pos, roadMoveOpts(creep, 8, expected));
+        }
+      }
+    }
+    return done(arrivalTtl);
+  }
+
+  const dest = dropDest();
+  if (!dest) return done();
+  if (creep.room.name !== dest.pos.roomName || !near(creep, dest)) {
+    stepMineralTo(creep, dest.pos, roadMoveOpts(creep, 8, used));
+    return done();
+  }
+  mineralStepTile.delete(creep.name);
+  const res = carried > 0 ? mineralType : (Object.keys(creep.store)[0] as ResourceConstant | undefined);
+  if (res && creep.transfer(dest, res) === OK) {
+    const sent = Math.min(creep.store[res] ?? 0, dest.store.getFreeCapacity(res) ?? dest.store.getFreeCapacity() ?? 0);
+    if (res === mineralType) output = sent;
+    if (used - sent === 0 && !lastTrip) moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10, 0));
   }
   return done();
 }
