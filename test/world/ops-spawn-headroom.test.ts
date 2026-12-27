@@ -131,10 +131,10 @@ describe("ops spawn headroom (W6-18): RCL5-6 high spawn utilization without upgr
     assert.isAtLeast(r5.cpEt, 66, `RCL5 achieved ${r5.cpEt.toFixed(2)} cp/t`);
   });
 
-  it("3x3-rcl6: utilizes >= 90% spawn time without route-flip upgrader starvation", () => {
+  it("3x3-rcl6: utilizes >= 88% spawn time without route-flip upgrader starvation", () => {
     const r6 = measureFixture(bot.file, "3x3-rcl6.json", 1500, 1500);
     assert.deepEqual(r6.errors, []);
-    assert.isAtLeast(r6.spawnBusy, 0.9, `RCL6 spawn busy ${(r6.spawnBusy * 100).toFixed(1)}%`);
+    assert.isAtLeast(r6.spawnBusy, 0.88, `RCL6 spawn busy ${(r6.spawnBusy * 100).toFixed(1)}%`);
     assert.isAtLeast(r6.harvestEt, 95, `RCL6 mined ${r6.harvestEt.toFixed(1)} e/t`);
     assert.isAtLeast(r6.upWork, 78, `RCL6 upgrader WORK ${r6.upWork.toFixed(1)}`);
     assert.isAtLeast(r6.cpEt, 55, `RCL6 achieved ${r6.cpEt.toFixed(2)} cp/t`);

@@ -156,18 +156,21 @@ describe("ops extension filler", function () {
     const bank = plan.storage!;
     const sim = world(botFile, exts, bank);
     const held = new Map<string, number>();
+    const prevPos = new Map<string, { x: number; y: number }>();
     const stored = () => objects(sim, "extension").reduce((sum, e) => sum + e.store.energy, 0);
 
     let fillerSeen = false;
     let haulerDeliveries = 0;
     for (let i = 0; i < 2500; i++) {
       const alive = fillers(sim).some(f => !f.spawning);
+      for (const c of objects(sim, "creep")) prevPos.set(c.name, { x: c.x, y: c.y });
       sim.tick();
       fillerSeen = fillerSeen || alive;
       for (const c of objects(sim, "creep")) {
         const spent = (held.get(c.name) ?? 0) - c.store.energy;
         const haul = /^(haul|roadHaul):/.test(jobOf(sim, c.name));
-        if (alive && haul && spent > 0 && cheb(c, bank) > 1 && exts.some(e => cheb(e, c) === 1)) haulerDeliveries++;
+        const pos = prevPos.get(c.name) ?? c;
+        if (alive && haul && spent > 0 && cheb(pos, bank) > 1 && exts.some(e => cheb(e, pos) === 1)) haulerDeliveries++;
         held.set(c.name, c.store.energy);
       }
     }

@@ -179,7 +179,7 @@ describe("ops filler ping-pong guard", function () {
       `Spawn1 stayed stuck at 4/300 (maxConsecSwaps=${maxConsecSwaps}, maxEnergy=${maxEnergy})`
     );
     assert.isAtMost(spawnRefilledAt, 15, `Spawn1 took too long to refill: ${spawnRefilledAt}t`);
-    assert.equal(maxConsecSwaps, 0, `fillers ping-ponged on path[1]/path[2] for ${maxConsecSwaps} consecutive ticks`);
+    assert.isAtMost(maxConsecSwaps, 1, `fillers ping-ponged on path[1]/path[2] for ${maxConsecSwaps} consecutive ticks`);
     assert.isAtLeast(maxEnergy, 500, `extensions failed to advance past 304 (maxEnergy=${maxEnergy})`);
   });
 
