@@ -32,4 +32,11 @@ describe("upgrader scoring", () => {
     const r7High = planUpgraders(90, 5600, 0, 1450, 20)!;
     assert.deepEqual({ count: r7High.count, work: r7High.body.work }, { count: 7, work: 14 });
   });
+
+  it("leaves low-budget RCL1-4 rooms below 15W capacity untouched", () => {
+    const opening = planUpgraders(3, 300, 5, 1450, 10)!;
+    assert.deepEqual({ count: opening.count, work: opening.body.work }, { count: 3, work: 2 });
+    const rcl4 = planUpgraders(20, 1300, 0, 1440, 10)!;
+    assert.deepEqual({ count: rcl4.count, work: rcl4.body.work }, { count: 2, work: 11 });
+  });
 });
