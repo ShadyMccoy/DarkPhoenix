@@ -33,6 +33,8 @@ export interface Home {
   spawns: number;
   /** Most energy a tick its controller takes. */
   upgradeCap?: number;
+  /** Planner worth of one CP here (1 below RCL8; <1 at RCL8 so growing rooms win shared energy/CPU). */
+  cpWeight?: number;
 }
 
 export interface Vein {
@@ -289,10 +291,11 @@ function sinksFor(world: World, home: Home): (ctrl: number) => Sink[] {
   });
   const bridges: Trip[][] = [];
   for (let flow = 1; flow <= cap + 2; flow++) bridges.push(trips(home.budget, leg, flow, 0, world.cpuRatios));
+  const weight = home.cpWeight ?? 1;
   return ctrl => {
     const out: Sink[] = [];
     const add = ({ id, hub, parts, cpu }: Offer, draws: number, worth: number): void => {
-      out.push({ id, hub: draws - hub, ctrl, parts, cpu, worth });
+      out.push({ id, hub: draws - hub, ctrl, parts, cpu, worth: worth * weight });
     };
     for (const { cost, burns } of crews[0]) {
       const short = burns - ctrl;

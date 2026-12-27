@@ -104,5 +104,31 @@ describe("colony-wide GCL and bank scoring", () => {
     assert.deepEqual(sens.total, { 0: 100000, 3: 70000, 6: 40000 });
     assert.deepEqual(sens.perTick, { 0: 100, 3: 70, 6: 40 });
   });
+
+  it("discounts RCL8 controller points (default 0.5x) relative to <RCL8 progress (1.0x) and stays tunable", () => {
+    const {
+      DEFAULT_RCL8_CP_WEIGHT,
+      splitColonyGcl,
+      colonyWeightedGcl,
+      colonyNetWeightedGcl
+    } = require("../sim/profit");
+    assert.equal(DEFAULT_RCL8_CP_WEIGHT, 0.5);
+    assert.deepEqual(splitColonyGcl({ gclDelta: 90000, rclCpDelta: 30000 }), {
+      subRcl8Cp: 30000,
+      rcl8Cp: 60000
+    });
+    // Default 0.5 weight on RCL8: 30k * 1.0 + 60k * 0.5 = 60k (beats 90k pure RCL8 = 45k when child gains >15k!)
+    assert.equal(colonyWeightedGcl({ gclDelta: 90000, rclCpDelta: 30000 }), 60000);
+    // Weight 1.0 reduces identically to raw total GCL
+    assert.equal(colonyWeightedGcl({ gclDelta: 90000, rclCpDelta: 30000, rcl8CpWeight: 1.0 }), 90000);
+    // Pumping 20k into a <RCL8 child (even paying 25% tax -> losing 25k RCL8 CP) raises weighted score!
+    const hoardAtRcl8 = colonyWeightedGcl({ gclDelta: 90000, rclCpDelta: 0 }); // 45,000
+    const pumpChild = colonyWeightedGcl({ gclDelta: 85000, rclCpDelta: 20000 }); // 20,000 + 0.5 * 65,000 = 52,500
+    assert.isAbove(pumpChild, hoardAtRcl8);
+    assert.equal(
+      colonyNetWeightedGcl({ gclDelta: 90000, rclCpDelta: 30000, intentCpu: 5000, cpuPrice: 3 }),
+      45000
+    );
+  });
 });
 

@@ -14,7 +14,7 @@ import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat } from "./ops";
+import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat, runUpgrading } from "./ops";
 import {
   assignCreeps,
   describeOpPlan,
@@ -51,6 +51,13 @@ function clearPosts(room: Room, spawnNode: WorldNode | null, plan: OpPlan): void
 }
 
 function finishLoad(c: Creep, graph: NodeGraph): void {
+  if (c.memory.job?.startsWith("upgrade:")) {
+    const ctrl = graph.nodes[c.memory.job.slice("upgrade:".length)];
+    if (ctrl && c.store[RESOURCE_ENERGY] > 0 && c.getActiveBodyparts(WORK) > 0) {
+      runUpgrading({ ...ctrl, bufferedEnergy: 0, link: undefined, stores: undefined, piles: undefined }, ctrl, c);
+    }
+    return;
+  }
   const since = orphanSince.get(c.name) ?? Game.time;
   orphanSince.set(c.name, since);
   if (Game.time - since < ORPHAN_GRACE) return;
