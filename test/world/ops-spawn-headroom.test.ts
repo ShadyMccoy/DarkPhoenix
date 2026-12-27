@@ -12,6 +12,7 @@ interface SimObj {
   room: string;
   name?: string;
   spawning?: unknown;
+  ageTime?: number;
   body?: SimPart[];
   hits?: number;
   hitsMax?: number;
@@ -58,7 +59,19 @@ interface WindowStats {
   errors: string[];
 }
 
-function measureFixture(botFile: string, fixture: string, settle: number, win: number): WindowStats {
+/** Shifts creep ages by up to 60 ticks either way, so each start is a different draw. */
+function jitterAges(sim: FastSimInstance, start: number): void {
+  let seed = start * 7919 + 1;
+  const rnd = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  if (start === 0) return;
+  for (const o of Object.values(sim.roomObjects)) {
+    if (o?.type === "creep" && o.ageTime) o.ageTime += Math.floor((rnd() - 0.5) * 120);
+  }
+}
+
+const mean = (xs: number[]): number => xs.reduce((s, x) => s + x, 0) / xs.length;
+
+function measureFixture(botFile: string, fixture: string, settle: number, win: number, start = 0): WindowStats {
   const snapshot = path.join(__dirname, "../fixtures", fixture);
   const sim = FastSim.loadSnapshot(snapshot, { botFile, logConsole: false, audit: true });
   for (const o of Object.values(sim.roomObjects)) {
@@ -66,6 +79,7 @@ function measureFixture(botFile: string, fixture: string, settle: number, win: n
       o.hits = o.hitsMax;
     }
   }
+  jitterAges(sim, start);
   sim.run(settle);
   const rooms = Array.from(
     new Set(
@@ -125,12 +139,18 @@ describe("ops spawn headroom (W6-18): RCL5-6 mines high and spends it", function
     assert.isAtLeast(r5.spentEt, 66, `RCL5 upgraded and built ${r5.spentEt.toFixed(2)} e/t`);
   });
 
-  it("3x3-rcl6: mines >= 95 e/t and upgrades plus builds >= 55 e/t without route-flip starvation", () => {
-    const r6 = measureFixture(bot.file, "3x3-rcl6.json", 1500, 1500);
-    assert.deepEqual(r6.errors, []);
-    assert.isAtLeast(r6.harvestEt, 95, `RCL6 mined ${r6.harvestEt.toFixed(1)} e/t`);
-    assert.isAtLeast(r6.sinkWork, 78, `RCL6 upgrader and builder WORK ${r6.sinkWork.toFixed(1)}`);
-    assert.isAtLeast(r6.spentEt, 55, `RCL6 upgraded and built ${r6.spentEt.toFixed(2)} e/t`);
+  it("3x3-rcl6: over three starts, mines >= 95 e/t and upgrades plus builds >= 55 e/t without route-flip starvation", () => {
+    const runs = [0, 1, 2].map(start => measureFixture(bot.file, "3x3-rcl6.json", 1500, 1500, start));
+    assert.deepEqual(
+      runs.flatMap(r => r.errors),
+      []
+    );
+    const harvestEt = mean(runs.map(r => r.harvestEt));
+    const sinkWork = mean(runs.map(r => r.sinkWork));
+    const spentEt = mean(runs.map(r => r.spentEt));
+    assert.isAtLeast(harvestEt, 95, `RCL6 mined ${harvestEt.toFixed(1)} e/t`);
+    assert.isAtLeast(sinkWork, 78, `RCL6 upgrader and builder WORK ${sinkWork.toFixed(1)}`);
+    assert.isAtLeast(spentEt, 55, `RCL6 upgraded and built ${spentEt.toFixed(2)} e/t`);
   });
 
   it("3x3-rcl8: a full spawn still plans the crew that upgrades at the 15 cp/t cap", () => {
