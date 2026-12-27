@@ -38,6 +38,7 @@ const WEIGHTS = {
   "ops-dig": 60,
   "ops-sell": 45,
   "ops-react": 140,
+  "ops-chain": 150,
   "ops-lab-site": 53,
 };
 

@@ -2,6 +2,7 @@
 import { assert } from "chai";
 import { bankSpare } from "../../src/ops/stock";
 import { runDigging } from "../../src/ops/ops";
+import { savesEnergy } from "../../src/ops/planner";
 
 const graph = (stored: number, energyAvailable: number): any => ({
   roomName: "W0N0",
@@ -14,6 +15,31 @@ describe("gym 3: shipping energy the spawn does not need", () => {
     assert.equal(bankSpare(graph(500, 2300)), 500);
     assert.equal(bankSpare(graph(2500, 0)), 200);
     assert.isBelow(bankSpare(graph(500, 1000)), 0);
+  });
+
+  it("with a mineral crew planned, upgraders wait while a miner's price is not yet in the extensions", () => {
+    const op = (kind: string, inputs: object, cost: object): any => ({
+      kind,
+      id: `${kind}:x`,
+      inputs,
+      body: { work: 0, carry: 0, move: 0, ...cost },
+      score: { gives: [] },
+      target: 1,
+      priority: 500,
+      replaceLead: 0
+    });
+    const miner = op("mine", { sourceNodeId: "src:x", sourceRate: 10 }, { work: 5, carry: 1, move: 1 });
+    const saves = (crew: any, energyAvailable: number): boolean => {
+      const g = graph(0, energyAvailable);
+      g.rooms.W0N0.creeps = [];
+      const world = { ...g, nodes: {}, relayNodes: [], damagedRoads: [], controllerNode: null, terminalNode: null };
+      return savesEnergy(world, { ops: [miner, crew], expectedMinedEt: 10 } as any);
+    };
+    const digger = op("dig", { fuel: 0 }, { work: 16, carry: 6, move: 8 });
+    const upgrader = op("upgrade", {}, { work: 10, carry: 1, move: 1 });
+    assert.isTrue(saves(digger, 597));
+    assert.isFalse(saves(digger, 600), "the miner can be paid");
+    assert.isFalse(saves(upgrader, 597));
   });
 
   let game: unknown;

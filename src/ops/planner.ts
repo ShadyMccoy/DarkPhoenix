@@ -43,6 +43,7 @@ import {
 import {
   labWorld,
   opsBodyCost,
+  opsPartCount,
   planUpgraders,
   scoreBuild,
   scoreDig,
@@ -2371,6 +2372,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
   })();
 
+  /** Some bid beats keeping it, once the terminal has the energy to ship. */
+  const wouldSell = (good: ResourceConstant): boolean => {
+    if (!market || good === RESOURCE_ENERGY || usualWorth(good, market) === 0) return false;
+    const stock = oreStock(good);
+    return bestSale(good, market, stock, stock, SHIPPING_FUEL, labChoice?.inUse[good]) !== null;
+  };
+
   const planSale = (): void => {
     const desk = terminalNode?.terminal;
     if (!terminalNode || !desk || !market) return;
@@ -2443,8 +2451,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const dist = Math.max(1, edgeDist(graph, node.id, to.id));
     const walk = walkTo(graph, node.id);
     const worth = keepWorth(usualWorth(ore.mineralType, market), stock);
-    const ships = to === terminalNode && market && bestSale(ore.mineralType, market, stock, stock, SHIPPING_FUEL);
-    const fuel = ships ? SHIPPING_FUEL : 0;
+    const goods = [ore.mineralType, ...(Object.keys(terminalNode?.terminal?.store ?? {}) as ResourceConstant[])];
+    const fuel = to === terminalNode && goods.some(wouldSell) ? SHIPPING_FUEL : 0;
     const body = diggerBody(budget, dist, worth, left, walk);
     if (!body) return;
     const hire = scoreSpawn(body, walk);
@@ -2626,11 +2634,10 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   if (incomplete.length === 0) {
     const waiting = understaffed[0];
     if (!waiting) return null;
-    // A tender goes into a gap: nobody else comes due before its spawn is free and its price is earned back.
     const cost = opsBodyCost(waiting.op.body);
-    const { carry, move } = waiting.op.body;
-    const refill = (cost - Math.max(0, bankSpare(graph))) / Math.max(1, plan.expectedMinedEt);
-    const gap = Math.max((carry + move) * SPAWN_TICKS_PER_PART, refill);
+    // A tender goes into a gap: nobody else comes due before its spawn is free and all it left empty is refilled.
+    const refill = (cost - bankSpare(graph)) / Math.max(1, plan.expectedMinedEt);
+    const gap = Math.max(opsPartCount(waiting.op.body) * SPAWN_TICKS_PER_PART, refill);
     const calm = staffed.every(op => op === waiting.op || staffOf(op, op.replaceLead + gap) >= op.target);
     return spawnPick(calm ? waiting.op : null, calm && cost <= energyAvailable, "gap", understaffed, 0);
   }
@@ -2923,11 +2930,12 @@ export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
   return loading > 0 ? Math.ceil((opsBodyCost(pick.op.body) - energyAvailable) / loading) : 0;
 }
 
-/** The bank feeds no upgraders while the next digger's price is not yet in the extensions, or while the terminal is
- * short of shipping energy and the bank could not spare the digger a load of it. */
+/** With a mineral crew planned, the bank feeds no upgraders while the next hire waits for its price, or while the
+ * terminal is short of shipping energy and the bank could not spare the digger a load of it. */
 export function savesEnergy(graph: NodeGraph, plan: OpPlan): boolean {
+  if (!plan.ops.some(op => op.kind === "dig" || op.kind === "react")) return false;
   const pick = pickSpawn(graph, plan);
-  if (pick?.op?.kind === "dig" && !pick.ready) return true;
+  if (pick?.op && !pick.ready) return true;
   const desk = graph.terminalNode?.terminal;
   const dig = plan.ops.find((op): op is OpOf<"dig"> => op.kind === "dig" && !op.retiring);
   if (!desk || !dig || countOpStaff(graph.rooms[graph.roomName].creeps, dig.id, 0) === 0) return false;

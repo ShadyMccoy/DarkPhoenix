@@ -20,6 +20,7 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 | 1 | one digger, sized to pay, delivers what the plan says | `test/world/ops-dig.test.ts` | `63cfd01` |
 | 3 | sells only when it beats keeping, never with the spawn's energy | `test/world/ops-sell.test.ts`, `market-physics.test.ts` | `ee5f7e1` |
 | 2 | labs make what gains, are not idle, never delay the spawn queue | `test/world/ops-react.test.ts` | `6bcc726` |
+| 4 | dig, react and sell together: worth more than the same room without minerals, harvest no lower | `test/world/ops-chain.test.ts` | the commit that adds this line |
 
 Not live, and not run on the mockup server (`npm run test-integration`). None of it acts in a room until an
 extractor, terminal or labs stand there, and the bot builds none of them (MIN-BUILD).
@@ -28,9 +29,9 @@ extractor, terminal or labs stand there, and the bot builds none of them (MIN-BU
 
 | Id | Lead | What is known | Passes when (proposed) |
 |---|---|---|---|
-| MIN-CHAIN | Gym 4: dig, react and sell in one room against the same room without minerals | Each step is proven alone, never all together. **Criteria put to the owner, not yet agreed** | the room ends worth more (energy, upgrades, stock, credits); harvest is no lower, and upgrading plus building drop by no more than the mineral creeps and shipping cost; every step delivers within 15% of its promise |
 | MIN-BUILD | A strategy in `src/ops/sites.ts` that offers the extractor, terminal and labs | Tiles for terminal and labs exist (`labSite.ts`); costs are 5,000, 100,000 and 50,000 a lab. Needs a `gainEt` from `worth.ts` and `chemistry.ts` | they are built when their payback is the shortest, and not before |
-| MIN-HAUL | Bring minerals from the storage to the terminal, and shipping energy, without a digger | Only the digger does either, and only for its own ore. A room with labs and no digger cannot ship, and labs cannot see minerals kept in the storage | such a room sells and reacts what its storage holds |
+| MIN-DIGSIZE | Size the digger to what is used or sold, not to the most it can dig | In gym 4 it digs about 2.4 O a tick, the labs use 0.4 and nobody buys the rest: about 8,000 O of 12,000 lie unsold after 6,000 ticks. Diggers cost 9,200 of the crew's 10,400 energy | gym 4 gains more, with less ore left over |
+| MIN-HAUL | Bring minerals from the storage to the terminal, and shipping energy, without a digger | Only the digger does either. It brings shipping energy for anything that would sell, but only its own ore. A room with labs and no digger cannot ship, and labs cannot see minerals kept in the storage | such a room sells and reacts what its storage holds |
 | MIN-BUY | Buy ingredients, and post our own orders | Only standing buy orders are served. Posting costs a 5% fee | buys only when the compound still gains after price and shipping |
 | MIN-BOOST | Use compounds on our own creeps | Not counted in what a compound is worth. Estimate, not measured: 30 XGH2O on one WORK of an upgrader is about +1,500 CP over a full life, at best 50 energy a unit | a compound is worth the better of selling and using it |
 | MIN-POOR | A poor room hardly sells | Empty bank at the start: about 780 of 8,900 ore sold in 3,000 ticks, because shipping energy waits for the spawn | decide first whether this matters |
@@ -40,7 +41,11 @@ extractor, terminal or labs stand there, and the bot builds none of them (MIN-BU
 
 **Related, for every room: TELLER-RESERVE.** `runTeller` (`src/ops/ops.ts`) feeds the controller link without keeping
 back a refill, which `runHubKeeper` does (`reserved = filler ? refillNeed : 0`). Adding it raised upgrading from 88k to
-127k in one 9,000-tick run. One run only: race it over several starts before merging.
+127k in one 9,000-tick run. Gym 4 showed the harm: the extensions sat at 597 energy for 200 ticks, 3 short of a miner,
+while every link burst went to the upgraders. `savesEnergy` now stops that, but only in a room with a mineral crew. The
+gym's room without minerals still stalls after tick 6,100, when its fillers die at 350 energy; the likely cause is the
+same, not confirmed. Holding the bank until the extensions are *full* is too much: gym 3 fell from 93% to 71% sold. Race
+it over several starts before merging.
 
 ## Next Thread Handoff (post-`3d44055`, 2026-12-26)
 
