@@ -32,6 +32,7 @@ import {
   fillerBody,
   fillerCount,
   haulerBodyFor,
+  haulerFleetFor,
   minerBody,
   postMinerBody,
   repairerBody,
@@ -889,20 +890,23 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const sizeDist = bufferedSource ? effDist + 1 : effDist;
     const cands: ScoredLeg[] = [];
     const pushHaulCand = (kind: "haul" | "roadHaul", tiles: number, swampTiles = 0): void => {
-      const hBody = haulerBodyFor(flowEt, sizeDist, kind === "haul" ? haulBudget : budget, kind === "roadHaul", false);
-      if (!hBody) return;
+      const fleet = haulerFleetFor(
+        flowEt,
+        effDist,
+        kind === "haul" ? haulBudget : budget,
+        kind === "roadHaul",
+        false,
+        sizeDist,
+        fromNode.kind === "source"
+      );
+      if (!fleet) return;
+      const { body: hBody, count } = fleet;
       const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
-      const hScore =
+      const each =
         kind === "haul"
           ? scoreHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt)
-          : scoreRoadHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles);
-      if (hScore.outputEt <= 0) return;
-      const count = Math.max(1, Math.ceil(flowEt / hScore.outputEt));
-      const each =
-        kind === "roadHaul" && count > 1
-          ? scoreRoadHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles, count)
-          : hScore;
-      if (!each.ok) return;
+          : scoreRoadHaul(hBody, effDist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles, count);
+      if (!each.ok || each.outputEt <= 0) return;
       const outputEt = Math.min(flowEt, count * each.outputEt);
       const bodyCostEt = count * each.consumes.energyEt;
       const spawnPartsEt = count * each.consumes.spawnPartsEt;
@@ -1133,21 +1137,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       );
       const sizeDist = Math.min(directDist, dist + 3);
       const tryKind = (kind: "haul" | "roadHaul", tiles: number, swampTiles = 0): void => {
-        const hBody = haulerBodyFor(flowEt, sizeDist, budget, kind === "roadHaul", false);
-        if (!hBody) return;
+        const fleet = haulerFleetFor(flowEt, dist, budget, kind === "roadHaul", false, sizeDist);
+        if (!fleet) return;
+        const { body: hBody, count } = fleet;
         const hSpawn = scoreSpawn(hBody, fromSpawnSteps);
-        const hScore =
+        const scored =
           kind === "haul"
             ? scoreHaul(hBody, dist, hSpawn.arrivalTtl ?? 0, flowEt)
-            : scoreRoadHaul(hBody, dist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles);
-        if (hScore.outputEt <= 0) return;
-        const each = haulRate(hBody.carry, dist);
-        const count = Math.max(1, Math.ceil(flowEt / Math.max(each, 0.01)));
-        const scored =
-          kind === "roadHaul" && count > 1
-            ? scoreRoadHaul(hBody, dist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles, count)
-            : hScore;
-        if (!scored.ok) return;
+            : scoreRoadHaul(hBody, dist, hSpawn.arrivalTtl ?? 0, flowEt, true, tiles, swampTiles, count);
+        if (!scored.ok || scored.outputEt <= 0) return;
         const legFlowEt = Math.min(flowEt, count * scored.outputEt);
         if (
           legFlowEt <= 0 ||
@@ -1626,7 +1624,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     // If specialized didn't fit or didn't beat work, fall back to workmen on this source
     // (still respecting reservedUpSpawn so we never steal spawn from upgraders!).
-    if (wBody && wSpawn && wScore && wScore.ok) {
+    if (src.room === roomName && wBody && wSpawn && wScore && wScore.ok) {
       const wanted = Math.min(2, src.spots);
       const needParts = wanted * wScore.consumes.spawnPartsEt;
       const workNetEt = wanted * Math.max(0, wScore.outputEt - wScore.consumes.energyEt);
@@ -1814,7 +1812,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (site.room !== roomName) {
       // A remote site is built from the source beside it, not hauled out to from home.
       const beside = graph.nodes[site.forNodeId];
-      if (beside && beside !== spawnNode) return feedFrom(site, beside, residualEt, tapOf(beside.id));
+      const tap = beside ? tapOf(beside.id) : undefined;
+      return beside && beside !== spawnNode && tap ? feedFrom(site, beside, residualEt, tap) : null;
     }
     const distToSpawn = workLeft(graph, site, spawnNode).dist;
     const distToCtrl = workLeft(graph, site, ctrlNode).dist;

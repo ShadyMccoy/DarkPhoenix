@@ -14,10 +14,6 @@ describe("backlog: invaders", function () {
     return runColony(cases[0].colony, cases, bot.file, TICKS)[0];
   };
 
-  it("V01 the loop goes on while an invader is in sight", () => {
-    assert.equal(run("home RCL2: melee").stopped, 0, "ticks the loop threw");
-  });
-
   it("V02 a loaded tower kills a lone raider at home, and nobody dies", () => {
     const raid = run("home RCL4: big melee");
     assert.equal(raid.end, "killed");

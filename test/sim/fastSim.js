@@ -147,6 +147,7 @@ const C = fastDriver.constants;
   };
 }
 
+const engineUtils = require("@screeps/engine/src/utils");
 const gameEngine = require("@screeps/engine/src/game/game");
 
 // Real @screeps/engine processor modules
@@ -169,6 +170,8 @@ const controllerSafeMode = require("@screeps/engine/src/processor/intents/contro
 const tickHandlers = {
   energy: require("@screeps/engine/src/processor/intents/energy/tick"),
   source: require("@screeps/engine/src/processor/intents/sources/tick"),
+  mineral: require("@screeps/engine/src/processor/intents/minerals/tick"),
+  extractor: require("@screeps/engine/src/processor/intents/extractors/tick"),
   creep: require("@screeps/engine/src/processor/intents/creeps/tick"),
   spawn: require("@screeps/engine/src/processor/intents/spawns/tick"),
   extension: require("@screeps/engine/src/processor/intents/extensions/tick"),
@@ -192,6 +195,12 @@ const INVADER_ID = "2";
 const KEEPER_ID = "3";
 const FREE_METHODS = { say: true, pull: true };
 const INTENT_CPU = 0.2;
+
+/** Minimum raw GCL progress required to reach `level` (matches @screeps/engine calcNeededGcl). */
+function gclForLevel(level) {
+  const n = Math.floor(Number(level) || 1);
+  return n <= 1 ? 0 : engineUtils.calcNeededGcl(n);
+}
 
 /** Convert a 50-string layout ('.', '#', '~', or '0'/'1'/'2') into a 2500-byte Uint8Array. */
 function parseTerrain(terrain) {
@@ -243,6 +252,10 @@ function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
         ticksToRegeneration: C.ENERGY_REGEN_TIME,
         invaderHarvested: 0
       };
+    case "mineral": {
+      const density = spec.density || C.DENSITY_HIGH;
+      return { ...base, mineralAmount: C.MINERAL_DENSITY[density], ...spec, density };
+    }
     case "spawn":
       return {
         ...base,
@@ -431,11 +444,19 @@ class FastSim {
     };
     this.codeTimestamp = Date.now() + Math.random();
 
+    const startGcl =
+      opts.initialGcl !== undefined
+        ? Number(opts.initialGcl)
+        : opts.gclLevel !== undefined
+          ? gclForLevel(opts.gclLevel)
+          : 0;
+
     this.user = {
       _id: USER_ID,
       username: "DarkPhoenix",
       cpu: 100,
-      gcl: 0,
+      gcl: startGcl,
+      rooms: [],
       power: 0,
       resources: {}
     };
@@ -507,6 +528,30 @@ class FastSim {
     };
   }
 
+  /** Set the bot account's raw GCL to the threshold for `level` (syncing both sim.user and sim.users[bot]). */
+  setGclLevel(level) {
+    const gcl = gclForLevel(level);
+    this.user.gcl = gcl;
+    if (this.users[USER_ID] && this.users[USER_ID] !== this.user) this.users[USER_ID].gcl = gcl;
+    return gcl;
+  }
+
+  /** Recompute user.rooms from controllers owned by USER_ID so claimController enforces GCL accurately. */
+  _syncUserRooms() {
+    const rooms = [];
+    const seen = new Set();
+    for (const id in this.roomObjects) {
+      const o = this.roomObjects[id];
+      if (o && o.type === "controller" && o.user === USER_ID && !seen.has(o.room)) {
+        seen.add(o.room);
+        rooms.push(o.room);
+      }
+    }
+    this.user.rooms = rooms;
+    if (this.users[USER_ID] && this.users[USER_ID] !== this.user) this.users[USER_ID].rooms = rooms;
+    return rooms;
+  }
+
   addRoom(roomName, terrain, objects = []) {
     const arr = parseTerrain(terrain);
     this.staticTerrainData[roomName] = arr;
@@ -521,6 +566,7 @@ class FastSim {
       this.roomObjects[obj._id] = obj;
       added.push(obj);
     }
+    this._syncUserRooms();
     fastDriver.setTerrainMap(this.staticTerrainData);
     return added;
   }
@@ -1111,6 +1157,76 @@ class FastSim {
         delete o.interRoom;
       }
     }
+
+    // Execute queued cross-room terminal.send transfers (matches global-intents/market.js)
+    this._processTerminals();
+  }
+
+  _processTerminals() {
+    const terminalsByRoom = Object.create(null);
+    const senders = [];
+    for (const id in this.roomObjects) {
+      const o = this.roomObjects[id];
+      if (!o || o.type !== "terminal") continue;
+      if (o.user) terminalsByRoom[o.room] = o;
+      if (o.send) senders.push(o);
+    }
+    if (senders.length === 0) return;
+
+    const auditActive = this.auditEnabled && !this.testMode;
+    for (let i = 0; i < senders.length; i++) {
+      const from = senders[i];
+      const intent = from.send;
+      from.send = null;
+      if (!intent || !intent.targetRoomName) continue;
+      if ((from.cooldownTime || 0) > this.gameTime) continue;
+
+      const to = terminalsByRoom[intent.targetRoomName];
+      if (!to || !to.user || !(to.storeCapacity > 0)) continue;
+
+      const res = intent.resourceType;
+      const have = (from.store && from.store[res]) || 0;
+      if (!(intent.amount > 0) || have < intent.amount) continue;
+
+      const toUsed = engineUtils.calcResources(to);
+      const freeSpace = Math.max(0, to.storeCapacity - toUsed);
+      const amount = Math.min(intent.amount, freeSpace);
+      if (!(amount > 0)) continue;
+
+      const range = engineUtils.calcRoomsDistance(from.room, to.room, true);
+      const cost = engineUtils.calcTerminalEnergyCost(amount, range);
+      const fromEnergy = (from.store && from.store.energy) || 0;
+      if (res === C.RESOURCE_ENERGY ? fromEnergy < amount + cost : fromEnergy < cost) continue;
+
+      from.store[res] = have - amount;
+      from.store.energy = (from.store.energy || 0) - cost;
+      to.store = to.store || {};
+      to.store[res] = (to.store[res] || 0) + amount;
+      from.cooldownTime = this.gameTime + C.TERMINAL_COOLDOWN;
+
+      if (auditActive) {
+        const aFrom = this._ensureAudit(from.room);
+        aFrom.terminalTax += cost;
+        aFrom.terminalSends += 1;
+        if (res === C.RESOURCE_ENERGY) aFrom.terminalSent += amount;
+        aFrom._bufDirty = true;
+
+        const aTo = this._ensureAudit(to.room);
+        if (res === C.RESOURCE_ENERGY) aTo.terminalReceived += amount;
+        aTo._bufDirty = true;
+      }
+
+      if (this.onTerminalSend) {
+        this.onTerminalSend({
+          tick: this.gameTime,
+          from: from.room,
+          to: to.room,
+          resourceType: res,
+          amount,
+          cost
+        });
+      }
+    }
   }
 
   _controllerTotalCp(controller) {
@@ -1225,6 +1341,10 @@ class FastSim {
         linkTax: 0,
         linkSent: 0,
         linkShots: 0,
+        terminalTax: 0,
+        terminalSent: 0,
+        terminalReceived: 0,
+        terminalSends: 0,
         tombstoneDecay: 0,
         tombstoneToPile: 0,
         otherDeathLoss: 0,
@@ -1251,8 +1371,9 @@ class FastSim {
     const bufDelta = a.bufEnd - a.bufStart;
     const accountedOut =
       a.upgraded + a.built + a.repaired + a.spawnedTotal +
-      a.pileDecay + a.linkTax + a.tombstoneDecay + a.otherDeathLoss + bufDelta;
-    const inflows = a.harvested + a.spawnRegen;
+      a.pileDecay + a.linkTax + a.terminalTax + a.terminalSent +
+      a.tombstoneDecay + a.otherDeathLoss + bufDelta;
+    const inflows = a.harvested + a.spawnRegen + a.terminalReceived;
     const residual = inflows - accountedOut;
     return { ...a, sources, potential, unminedGap: potential - a.harvested, bufDelta, inflows, accountedOut, residual };
   }
@@ -1329,8 +1450,14 @@ class FastSim {
     const snap = JSON.parse(raw);
     const sim = new FastSim(opts);
     sim.gameTime = snap.gameTime;
-    sim.user = snap.user;
-    sim.users = snap.users;
+    sim.users = snap.users || {};
+    // Keep sim.user and sim.users[USER_ID] aliased to the same object after JSON deserialization.
+    const loadedUser = sim.users[USER_ID] || snap.user || sim.user;
+    if (snap.user && loadedUser !== snap.user && (snap.user.gcl || 0) > (loadedUser.gcl || 0)) {
+      loadedUser.gcl = snap.user.gcl;
+    }
+    sim.user = loadedUser;
+    sim.users[USER_ID] = loadedUser;
     sim.rooms = snap.rooms;
     sim.roomObjects = snap.roomObjects;
     sim.roomInfo = snap.roomInfo || {};
@@ -1340,6 +1467,9 @@ class FastSim {
       sim.staticTerrainData[r] = new Uint8Array(Buffer.from(b64, "base64"));
     }
     sim.memoryData = JSON.parse(JSON.stringify(snap.memoryData || {}));
+    sim._syncUserRooms();
+    if (opts.initialGcl !== undefined) sim.user.gcl = Number(opts.initialGcl);
+    else if (opts.gclLevel !== undefined) sim.setGclLevel(opts.gclLevel);
     sim._roomMetaDirty = true;
     fastDriver.setTerrainMap(sim.staticTerrainData);
     fastDriver.setNextId(snap.nextId || 1);
@@ -1347,4 +1477,4 @@ class FastSim {
   }
 }
 
-module.exports = { FastSim, parseTerrain };
+module.exports = { FastSim, parseTerrain, gclForLevel };
