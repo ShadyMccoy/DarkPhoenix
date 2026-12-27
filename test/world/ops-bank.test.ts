@@ -1,8 +1,5 @@
 import { assert } from "chai";
-import { mkdtempSync, rmdirSync, unlinkSync } from "fs";
-import { tmpdir } from "os";
-import * as path from "path";
-import { buildSync } from "esbuild";
+import { opsBot } from "../sim/opsWorld";
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../../test/sim/fastSim");
@@ -59,49 +56,32 @@ const fromSpawn = (o: Obj) => Math.max(Math.abs(o.x - SPAWN.x), Math.abs(o.y - S
 
 describe("ops core bank", function () {
   this.timeout(120000);
-  let dir: string;
-  let botFile: string;
+  const bot = opsBot("ops-bank");
+  let bank: Obj;
+  let rcl4Sim: any;
+  let rcl4Storage: Obj | undefined;
 
   before(() => {
-    dir = mkdtempSync(path.join(tmpdir(), "ops-bank-"));
-    botFile = path.join(dir, "ops-main.js");
-    buildSync({
-      entryPoints: ["src/ops/main.ts"],
-      bundle: true,
-      platform: "node",
-      format: "cjs",
-      outfile: botFile
-    });
-  });
+    const early = world(bot.file, 2, 5);
+    assert.isTrue(runUntil(early, 1500, () => find(early, "container")), "bank container not placed");
+    bank = find(early, "container")!;
 
-  after(() => {
-    unlinkSync(botFile);
-    rmdirSync(dir);
+    rcl4Sim = world(bot.file, 4, 20, [{ type: "container", x: bank.x, y: bank.y, energy: 500 }]);
+    assert.isTrue(runUntil(rcl4Sim, 6000, () => find(rcl4Sim, "storage")), "storage not placed");
+    rcl4Storage = find(rcl4Sim, "storage");
   });
 
   it("the first container is the bank beside the spawn", () => {
-    const sim = world(botFile, 2, 5);
-    assert.isTrue(runUntil(sim, 1500, () => find(sim, "container")));
-    assert.equal(fromSpawn(find(sim, "container")!), 2);
+    assert.equal(fromSpawn(bank), 2);
   });
 
   it("storage takes over the bank container's tile", () => {
-    const early = world(botFile, 2, 5);
-    assert.isTrue(runUntil(early, 1500, () => find(early, "container")));
-    const bank = find(early, "container")!;
-
-    const later = world(botFile, 4, 20, [{ type: "container", x: bank.x, y: bank.y, energy: 500 }]);
-    assert.isTrue(runUntil(later, 6000, () => find(later, "storage")));
-    const storage = find(later, "storage")!;
-    assert.deepEqual([storage.x, storage.y], [bank.x, bank.y]);
+    assert.isDefined(rcl4Storage);
+    assert.deepEqual([rcl4Storage!.x, rcl4Storage!.y], [bank.x, bank.y]);
   });
 
   it("before the container exists, surplus piles up on the bank tile", () => {
-    const early = world(botFile, 2, 5);
-    assert.isTrue(runUntil(early, 1500, () => find(early, "container")));
-    const bank = find(early, "container")!;
-
-    const sim = world(botFile, 1, 0);
+    const sim = world(bot.file, 1, 0);
     const held: Record<string, number> = {};
     runUntil(sim, 2000, () => {
       for (const o of Object.values(sim.roomObjects) as (Obj & { energy?: number })[]) {
@@ -116,14 +96,8 @@ describe("ops core bank", function () {
   });
 
   it("haulers keep delivering while storage is being built on the bank tile", () => {
-    const early = world(botFile, 2, 5);
-    assert.isTrue(runUntil(early, 1500, () => find(early, "container")));
-    const bank = find(early, "container")!;
-
-    const sim = world(botFile, 4, 20, [{ type: "container", x: bank.x, y: bank.y, energy: 500 }]);
-    assert.isTrue(runUntil(sim, 6000, () => find(sim, "storage")));
-    runUntil(sim, 2000, () => false);
-    const left = (Object.values(sim.roomObjects) as (Obj & { energy?: number })[])
+    runUntil(rcl4Sim, 2000, () => false);
+    const left = (Object.values(rcl4Sim.roomObjects) as (Obj & { energy?: number })[])
       .filter(o => o.type === "energy")
       .reduce((sum, o) => sum + (o.energy ?? 0), 0);
     assert.isBelow(left, 2000, "energy left lying around");

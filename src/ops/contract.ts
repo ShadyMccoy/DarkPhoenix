@@ -38,7 +38,13 @@ export interface Crew extends Flow<"crew"> {
 
 declare const proposed: unique symbol;
 
-/** A structure worth building, with its price and its claim. Only sites.ts makes one. */
+/** One road tile of a route and the energy it still takes. */
+export interface RoadTile extends Tile {
+  cost: number;
+}
+
+/** A structure worth building, with its price and its claim. Only sites.ts makes one.
+ * A road site is a whole route: `tiles` holds what is left to pave, in build order. */
 export interface Site {
   readonly [proposed]: true;
   id: string;
@@ -50,6 +56,7 @@ export interface Site {
   cost: number;
   gainEt: number;
   why: string;
+  tiles?: RoadTile[];
 }
 
 interface Crewed {
@@ -119,6 +126,8 @@ export interface OpOf<K extends OpKind> {
   priority: number;
   replaceLead: number;
   heartbeat?: boolean;
+  /** Off the plan, but its living crew finishes here: never rehired. */
+  retiring?: boolean;
 }
 
 export type Op = { [K in OpKind]: OpOf<K> }[OpKind];

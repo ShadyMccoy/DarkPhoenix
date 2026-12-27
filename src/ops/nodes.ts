@@ -5,7 +5,7 @@
  * real terrain-BFS edge distances (cached per room) and attaches the live game
  * objects directly to each node so ops never have to fish through Game.*.
  */
-import { Place, TerrainOf, walkPath, walkTiles } from "./paths";
+import { Place, TerrainFn, TerrainOf, walkPath, walkTiles } from "./paths";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
 import { NodeEdge, NodeGraph, WorldNode } from "./types";
@@ -45,7 +45,7 @@ interface TickWorldCache {
   memory: Memory;
   worldCache: NonNullable<Memory["opsWorld"]>;
   rooms: Map<string, RoomScan>;
-  terrainFns: Map<string, ((x: number, y: number) => number) | undefined>;
+  terrainFns: Map<string, TerrainFn | undefined>;
   ownedSpawns: Place[];
   ownedSpawnRooms: Set<string>;
   miningOwnerById: Map<string, string | null>;
@@ -79,7 +79,11 @@ function countSpots(terrain: RoomTerrain, x: number, y: number): number {
 const terrainOf: TerrainOf = name => {
   if (tickCache && tickCache.terrainFns.has(name)) return tickCache.terrainFns.get(name);
   const terrain = safeGetTerrain(name);
-  const fn = terrain && ((x: number, y: number) => terrain.get(x, y));
+  let fn: TerrainFn | undefined;
+  if (terrain) {
+    fn = (x: number, y: number) => terrain.get(x, y);
+    if (typeof terrain.getRawBuffer === "function") fn.raw = terrain.getRawBuffer();
+  }
   if (tickCache) tickCache.terrainFns.set(name, fn);
   return fn;
 };

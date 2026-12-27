@@ -63,11 +63,18 @@ export const BORDERED_TERRAIN = Array.from({ length: 50 }, (_, y) =>
  *     it("...", () => { const sim = world(bot.file); });
  *   });
  */
+const DEFAULT_OPS_ENTRY = path.resolve("src/ops/main.ts");
+
 export function opsBot(label = "ops", entry = "src/ops/main.ts"): { readonly file: string } {
   const resolvedEntry = path.resolve(entry);
   let file = "";
 
   before(() => {
+    const prebuilt = process.env.OPS_PREBUILT_BOT;
+    if (prebuilt && resolvedEntry === DEFAULT_OPS_ENTRY && fs.existsSync(prebuilt)) {
+      file = prebuilt;
+      return;
+    }
     const cached = cachedBots.get(resolvedEntry);
     if (cached) {
       file = cached.file;
@@ -165,6 +172,10 @@ export const extensions = (
     energy: opts.energy ?? 0,
     ...(opts.level === undefined ? {} : { level: opts.level })
   }));
+
+/** Every tower the level allows, loaded: without them a grown room buys towers in the middle of a measurement. */
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+export const towers: (level: number) => Record<string, unknown>[] = require("./gymStrip").towers;
 
 /** The room's op plan as the bot last wrote it — for asserting on decisions, not just outcomes. */
 export function plan(sim: any, room: string): any {

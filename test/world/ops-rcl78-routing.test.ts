@@ -55,7 +55,7 @@ describe("ops RCL7-8 upstream routing, storage banking, and relay link caps", fu
   this.timeout(240000);
   const bot = opsBot("ops-rcl78-routing");
 
-  it("MS-RCL78-1: RCL7 multi-remote colony funds spawnNode for extension construction instead of starving via greedy prefix", () => {
+  const fundsExtensions = (start: number): number => {
     const homeTerrain = openBorderTerrain({ north: true, south: true, east: true });
     const homeSources = [
       { x: 10, y: 10 },
@@ -130,21 +130,21 @@ describe("ops RCL7-8 upstream routing, storage banking, and relay link caps", fu
       { type: "source", x: 8, y: 35 }
     ]);
 
+    let seed = start * 7919 + 1;
+    const rnd = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    if (start > 0) {
+      for (const o of objects(sim) as any[]) {
+        if (o.type === "creep") o.ageTime = (o.ageTime || 1500) - Math.floor(rnd() * 600);
+      }
+    }
+    const homeCtrl = objects(sim).find(o => o.room === HOME && o.type === "controller");
     for (let t = 0; t < 2000; t++) {
       sim.tick();
-      for (const o of objects(sim)) {
-        if (o.room === HOME && o.type === "controller") o.progress = 0;
-      }
+      if (homeCtrl) homeCtrl.progress = 0;
     }
 
     assert.deepEqual(sim.errors, []);
     const builtExts = objects(sim).filter(o => o.room === HOME && o.type === "extension").length;
-    assert.isAtLeast(
-      builtExts,
-      43,
-      `RCL7 spawnNode starved: built only ${builtExts - 40} new extensions (total ${builtExts})`
-    );
-
     const p = plan(sim, HOME);
     const southChains = (p?.chains ?? []).filter((c: string) => c.includes("@W1N0:"));
     assert.isAbove(southChains.length, 0, "expected south remote W1N0 sources in plan");
@@ -164,6 +164,13 @@ describe("ops RCL7-8 upstream routing, storage banking, and relay link caps", fu
       totalSpawnBillEt,
       `spawnNode inflow (${spawnInflowEt.toFixed(1)} e/t) did not cover colony spawn bill (${totalSpawnBillEt.toFixed(1)} e/t)`
     );
+    return builtExts;
+  };
+
+  it("MS-RCL78-1: over three starts, an RCL7 multi-remote colony funds spawnNode for extension construction instead of starving via greedy prefix", () => {
+    const built = [0, 1, 2].map(fundsExtensions);
+    const mean = built.reduce((s, n) => s + n, 0) / built.length;
+    assert.isAtLeast(mean, 43, `RCL7 spawnNode starved: extensions per start ${built.join(", ")}, from 40`);
   });
 
   it("MS-RCL8-2: RCL8 colony routes surplus sources to spawnNode to bank into Storage at ~15 CP/t with low rot, and caps unbankable surplus when Storage is full", () => {

@@ -16,6 +16,26 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
   2. Merge **`fix/open7-bridge` (`5058daa`)** (`+11/-2` LOC, real-engine `v2-cold-start` PASS at `RCL2=573`).
   3. Run **`RES-EARLY`** (remote reserver spawn-time battery in idle valleys + peak deferral for RCL5–7 spawn smoothing) and a focused **RCL5–7 Mad Scientist burst** (targeting 1-spawn RCL5–6 hauling parts, RCL7 relay/link & remote-rot outliers, and `W6-18b` v2 / `BANK-1`) before pivoting to Phase 2 (`GCL2+` multi-room expansion).
 
+## 3x3-v2 High-RCL Leads (from `3x3-v2` realistic 14-source benchmark on `d6f3a3f` / `0caafef`, 2026-12-26)
+
+Baseline (`base-d6f3a3f`, 3-draw steady-state board `records/v2-board-steady-base-d6f3a3f.json`, `P_cpu = 3`):
+- **RCL5:** `NetVal@3 = 25.33 (±1.00)`, `CP_sust = 41.70`, `iCPU = 5.46/t`, `rot = 11.76/t`, `busy = 90%`
+- **RCL6:** `NetVal@3 = 31.25 (±0.23)`, `CP_sust = 48.67`, `iCPU = 5.81/t`, `rot = 7.63/t`, `busy = 88%`
+- **RCL7:** **`NetVal@3 = 24.34 (±0.96)`** (drops below RCL5 & RCL6!), `CP_sust = 48.49`, `iCPU = 8.05/t`, `rot = 16.85/t`, `busy = 97%`
+- **RCL8:** `NetVal@3 = 46.74 (±0.84)`, `CP_sust = 70.76` (`cp = 12.56 / 15.0`!), `iCPU = 8.00/t`, `rot = 23.85/t`, `busy = 56%`
+- Organic `@200k`: `9.12M` raw / `5.13M` CPU-net, `0->RCL8 = 343.2k`.
+
+| Id | Surface | Mechanism & Exact Seam | Measured Gap | Status |
+|---|---|---|---|---|
+| V2-HAUL-SPLIT | `src/sizing.ts`, `src/ops/planner.ts`, `src/ops/sites.ts`, `src/ops/offers.ts` | When `flowEt` exceeds one max-sized hauler (`25C25M` at `d >= 63` or budget-capped at RCL2-6), `pushHaulCand` (`planner.ts:892`), `scoreRelayLeg` (`planner.ts:1136`), `haulCostFor` (`sites.ts:230`), and `trips` (`offers.ts:112`) clone `count` copies of the max body (`2x25C25M = 50C` / 100 parts for `d=64/65` needing `26C`, and `d=79` needing `32C`). **Fix:** `haulerFleetFor` in `src/sizing.ts` splits carry evenly across `count` bodies (`2x13C13M`, `2x16C16M`, `2x19C19M`) while preserving `sizeDist` headroom on `count === 1`. | Organic `3x3-v2`: **RCL7 `+9.92 CP/t` / `+7.52 NetVal@3`** (`26.29->33.81`, `50/50 ext, 4/4 links`!), **RCL5 `+0.98 NetVal@3`** (`rot -2.98`), **RCL8 `+1.31 NetVal@3`** (`rot -1.61`); 3-draw board RCL7 **`+10.79` (3/3 up)**, RCL8 **`+1.19` (3/3 up)** | Fixed on `fix/v2-rcl7-leaks` (bundled with `V2-REMOTE-WORK-FALLBACK` & `V2-UNMINED-REMOTE-BUILD`; `239` unit + `17` world green) |
+| V2-REMOTE-WORK-FALLBACK | `src/ops/planner.ts:1626` | **Remote generalist `2xWork(5W5C)` trap:** When a remote source's specialized `mine+haul` chain exceeds `maxSpawnLeft`, `evalSourceChain` returns `null`, falling through to line 1626 (`workmanBody`, checking `spawnCapPartsEt` instead of `admitSpawnCap`) and spawning `2xWork(5W5C10M)` (`40` parts for `3.4 e/t` across 50–95 tiles) at RCL5, RCL6, and RCL7. **Fix:** gate `work` fallback on `src.room === roomName`. | Eliminates `40`-part remote `work` drain across RCL5–7 (recovered `+1.84 NetVal` RCL5 + unblocked RCL6) | Fixed on `fix/v2-rcl7-leaks` (`hauler-fleet-split.test.ts` regression test) |
+| V2-UNMINED-REMOTE-BUILD | `src/ops/planner.ts:1811-1815` | **Unmined remote `buildSupply` gets `availEt = Infinity`:** When a remote road's source (`site.forNodeId`) has no active haul op (`tapOf(beside.id) === undefined`), `feedFrom(site, beside, residualEt, undefined)` defaults `availEt = Infinity` (`61 e/t`), hiring `3xB(5W6C11M)` (`66` parts) to sit forever at an unmined remote source and starving RCL6 upgraders (`5x15W -> 1x15W`, `-14.43 NetVal`). **Fix:** return `null` from `buildSupply` when `site.room !== roomName` has no active `tap`. | Recovered **`+9.0 NetVal@3`** on RCL6 (`16.82 -> 25.81`) | Fixed on `fix/v2-rcl7-leaks` (`hauler-fleet-split.test.ts` regression test) |
+| V2-R6-CTRL-LINK-JAM | `src/ops/planner.ts:2595-2634` (`SINK-HIRE`), `src/ops/sites.ts:520-562` (`remoteRoads`) | **1-spawn RCL6 `ctrlLink` jam at `mines=9` + low-ROI remote swamp roads:** Admitting a 9th remote source (`src9@W0N1`, `2x12C`) on 1 spawn at RCL6 pushes `spawnBusy` to `92%`, where `keep-producers-alive` (`planner.ts:2595`) starves `upgrade` renewals down to `20W` (`1x15W + 1x5W` reassigned builder). Once live upgrader WORK drops below the `29 e/t` relay inflow, `ctrlLink` fills (`770/800`), both relays jam (`800/800`), 3 relay haulers stall full, and remote rot spikes (`7.93 -> 11.56/t`, peak `22 e/t`; RCL6 organic `-1.32 NetVal`). Separately, `remoteRoads` (`sites.ts:540-549`) draws a straight Chebyshev line ignoring walls and opens `13,500e` (`20,455t` payback!) swamp roads on marginal 9th sources. **Fix:** prioritize `upgraders-for-direct-drop` when `ctrlLink >= 400` / relays are backed up (`SINK-HIRE` seam), and require walked paths / tighter payback cap on `remoteRoads`. | **`+2..5 NetVal@3/t` at RCL6** (reclaims `9`-source harvest `87 e/t` without `ctrlLink` jam) | Diagnosed on `3x3v2-rcl6-ss.json` (`task-559`) |
+| V2-RELAY-CAP-SYNC | `src/ops/placement.ts:648-718`, `src/ops/planner.ts:1133-1156`, `src/ops/sites.ts:195-223` | **Relay placement vs admission mismatch + duplicate adjacent relays:** `computeBestRelaySpot` (`placement.ts:696`) budgets `linkCapEt = 800 / linkRange` (no `0.8` factor) and has no exclusion radius against existing `graph.relayNodes`, while `scoreRelayLeg` (`planner.ts:1134`) enforces `maxRelayEt = 0.8 * (800 / linkRange)`. On `3x3-v2`, `placement.ts` placed `southRelay(24,47)` at `r=33` expecting `24.24 e/t` (2 south sources), then `planner.ts` capped it at `19.39 e/t < 20` and rejected `W1N0(34,28)` (forcing a `d=79` direct haul at RCL7). Because that leg stayed un-relayed past `(24,49)`, RCL8 then built a duplicate adjacent relay at `(23,47)` right next to `(24,47)` (and `(47,12)` + `(47,18)` east) instead of covering west remotes (`W2N1`/`W2N2` `d=95`). **Fix:** align relay capacity factor (`0.8 * 800 / r`) between `placement.ts` and `planner.ts` (places `southRelay` at `y=46`, `r=32`, `20.0 e/t` -> admits both south sources on 1 link at RCL7) and enforce minimum separation / existing-relay coverage in `computeBestRelaySpot`. | Unblocks 2nd south relay source at RCL7 (`d=79 -> d=58`), frees a full RCL8 relay slot for west choke | Diagnosed (verified on `3x3v2-rcl7-ss.json` & `3x3v2-rcl8-ss.json`) |
+| V2-R8-HUB-TELLER | `src/ops/planner.ts:1674`, `src/sizing.ts`, `src/ops/ops.ts` | **RCL8 `spawn.link` teller throat bottleneck & 4-relay hub overload:** On `3x3v2-rcl8-ss.json`, all 4 relay links route to `spawn.link` (`29.1 + 19.4 + 29.1 + 19.4 = 97.0 e/t`) while `spawn.link` must also send `15 e/t` outbound to `ctrl.link` — all behind a single `1x6C` (`300e`) teller (`haulerBodyFor(SOURCE_RATE, 2, Math.min(budget, 400))`). Draining an `800e` volley takes 3 ticks while 4 relays fire every ~3 ticks, blocking both incoming relays and outbound `ctrl.link` refills. Result: **`23.85 e/t` rot** (`W0N2: 5.84`, `W1N1: 4.71`, `W0N1: 2.52`) and **`12.56 / 15.0 CP/t`** despite `399k` banked and `56%` spawn busy. **Fix:** (a) size hub teller to `spawn.link` throughput (e.g. `16C` / `portTenderBody(linkFlowEt)` for 1-tick `800e` drain) and/or (b) route 1 relay (`<=15 e/t`) directly to `ctrl.link` at RCL8 so `spawn.link` isn't both 4-way sink and `ctrl` sender. | **`+2.4 CP/t` + `-10..15 e/t` RCL8 rot** (`+12..17 NetVal@3/t` at RCL8!) | Diagnosed (verified on `3x3v2-rcl8-ss.json`) |
+| V2-R7-BUILDOUT-SPILL | `src/ops/sites.ts`, `src/ops/planner.ts` | **RCL7 buildout spillover (`10.55 e/t` in steady state) & late `spawnLink`:** On `d6f3a3f`, `W1N1` still had only `45/50` extensions and `3` links at `t=39,510`. With `V2-HAUL-SPLIT`, organic RCL7 now finishes **`50/50` extensions and `4/4` links** inside the 3,000t transition (`NetVal@3 26.29 -> 33.81`). | Resolved by `V2-HAUL-SPLIT` (keep watching swamp road priority in `sites.ts`) | Resolved on `fix/v2-rcl7-leaks` |
+| V2-R8-SINGLE-UPGRADER | `src/ops/ops.ts` (`planUpgraders`), `src/ops/planner.ts` | **RCL8 spawns `2xU(8W1C)` instead of `1xU(15W1C)`:** On `3x3v2-rcl8-ss.json`, `sink(parked)` hires `2xU(8W1C @ ctrl)` (`0.50` intent CPU/t) instead of a single `15W1C` (`0.25` intent CPU/t, exact `15 CP/t` cap). Verify whether `15W1C` (or `15W2C` for 6-tick link buffer) sustains `15.0 CP/t` on `ctrl.link` while saving `~0.25 iCPU/t` (`+0.75 NetVal@3/t`) and 1 creep. | **`-0.25 iCPU/t` (`+0.75 NetVal@3/t`)** at RCL8 | Observed on `3x3v2-rcl8-ss.json` (verify `1C` vs `2C` withdraw cadence) |
+
 ## Next Thread Handoff (post-`3d44055`, 2026-12-26)
 
 - **HEAD on `origin/master`:** `3d44055` (clean: `typecheck` 0 errors, `lint` 0 errors / 25 warnings, `build:ops` pass, `test:fast` `169/169`, `run-world-tests.js` `59/60` on `4f512c7` + `ops-spawn-headroom` `2/2` after reverting `PERF-6` = **60/60 world suites**).
@@ -32,6 +52,33 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 5. **`L2` measure-only (`src/ops/nodes.ts`, `src/ops/paths.ts`):** **Merged (`82194cd`)** without plain-corridor paving (`3x3-20k` `996,974`, 0/200 diverged; `61/61` world suites pass; `sites.ts` paving stays parked at `docs/attempts/l2-corridor.patch`).
 6. **`OPEN-7` (pre-live gate):** `v2-cold-start` fails on the real engine (RCL1, 44 progress at tick 600). Find out why before any `push-*`; see its row below.
 7. **Watchlist / parked patches (do not blindly re-apply):** `docs/attempts/l1-dropedge.patch` (`-20.6k` `7C→9C` spawn contention), `docs/attempts/l2-corridor.patch` (`-5.5k` / `-1.65 eff`), `docs/attempts/perf6-filler-spread.patch` (`-9.79 cp/t` RCL6, `-5.75 cp/t` RCL5; fix slot/goHome without starving RCL5–6 upgraders if revisited).
+
+## Plan vs reality leads (measured on `8f63534`, 2026-12-26)
+
+**Goal (owner 2026-12-26):** upgrading and building is the only goal; everything else is there to support it.
+
+Per tick, one run per window. *Possible* is what the plan mines less its bodies; *real* is upgraded + built.
+
+| World | Ticks | Possible | Real | Rot at hub | Upgraders staffed | Spawn booked / busy |
+|---|---|---:|---:|---:|---:|---:|
+| `W43N23` | 2,000-4,000 | 41 | 17 | 13 | 61% | 102% / 89% |
+| `W43N23` | 5,000-8,000 | 46 | **6** | **27** | **10%** | 99% / 77% |
+| `W3N5` | 2,000-4,000 | 35 | 13 | 6 | 73% | 98% / 89% |
+| `W3N5` | 5,000-8,000 | 36 | 23 | 1 | 78% | 95% / 81% |
+| 3x3, 4 stages (`t7601`, `t13001`, `rcl5`, `rcl6`) | +1,500-4,500 | 81 | 66 | 0-3 | 78-94% | 94-98% / 86-91% |
+
+Miners are 94-100% staffed everywhere. Upgraders and builders get what spawn time is left.
+Judge real rooms on several starts: over four, two equal bots differed by up to 13 on the four-room total at 8,000 ticks.
+
+| Id | Lead | Mechanism & seam | How sure |
+|---|---|---|---|
+| SINK-HIRE | **Hire who spends the pile before who adds to it** | `pickSpawn` (`src/ops/planner.ts`) ranks replacing producers above new builders and upgraders, so in `W43N23` energy piles up at the hub while the crew to spend it waits. **Idea:** while the hub holds more than one refill (`bankFlow > 0`), the next hire is a builder or upgrader the plan wants, and a producer's replacement waits. Changes who is hired next, not the plan. Overlaps HIRE-1 and W6-18b: same function, same spawn time; do not run them in parallel. **Proposed checks:** a failing `W43N23` case first; real rooms better over 4 starts; `3x3-20k` no worse over 4 starts | Gap measured; fix not tried |
+| PLAN-OPT | **Draft the whole plan per number of sources and keep the one that upgrades and builds most** | Tried on the old base in `ccfdeb0`, reverted in `3c53dae` (`3x3-20k` 1,006k against 1,031k, mean of 4 starts). It picked the right number of sources (9-10 at `3x3-t13001`), but the plans promised about 72 e/t where 56 arrived. Retry once creeps follow the plan (SINK-HIRE). Red test: `plan-balance.test.ts`, plans book 101% of the spawn | Tried once; needs porting |
+| MS-RCL78-1b | **`MS-RCL78-1` is red again** | `ops-rcl78-routing`: 2 new extensions in 2,000 ticks, needs 3. Red on `76db8f6` too; green in `8649c3b`, which held master up to `622e204`. So it came in with JOB-LOCK-1 or RELAY-CTRL-DRAIN | Reproduced; commit not isolated |
+
+**DO-NOT-CHASE:**
+- **Reserving the builders' spawn time while energy is banked:** real rooms gained (4,000 ticks: 38.2 against 31.6), but `3x3-20k` lost 3.5% (mean of 4 starts), and it broke `ops-multi-spawn` and `ops-spawn-headroom`.
+- **Lowering `SPAWN_HEADROOM` for small rooms:** real rooms gained, `3x3-20k` lost about 3.5%.
 
 ## Wave 10 Leads (from `ms-post-w618` burst on `0498601`, 2026-12-26)
 
@@ -178,6 +225,8 @@ Four rooms traced to tick 7,000: W37N29, W43N24, W23N3, W21N9.
 | W6-18 | **The planner budgets only 85% of spawn time** (after W6-17) | **Merged (`6535af8`).** Raised `SPAWN_HEADROOM` `0.85->0.98` (exported) + fixed RCL6 period-2 route-flip oscillator (`admitSpawnCap`, `directCtrlTarget`, `justFinishedExt`, `emitUpgrade` `fitCount` clamp, `minMaxBodies` TTL guard). `ops-spawn-headroom` 2/2 (`RCL5 69.61`, `RCL6 56.02`), `3x3-20k` **`957,126->996,974` (+39,848, last 1k `75.5 CP/t`)**, RCL5 rung **`69.78 cpSust`**. | Merged (`6535af8`) |
 | W6-18b | **Upgraders' reserved spawn time is not honoured: replace the fixed 4%** | **v1 reverted & parked (`45af888`, `docs/attempts/w6-18b-reserve.patch`):** Stage 1 passed (`226/226`, `66/66`, RCL8 `14.68 cp/t`, `0/192` short, `R8 150.46->151.24`), but Stage 2 regressed `3x3-20k` (`1,148,539->1,115,140`, `-33,399`, `t=5101` & `t=17501..17901` dips, rot `11.3->13.3/t`) and `R5-8 eff` (`98.97->95.76`, `-3.21`, `R7 harv 198.7->189.2`, `cp_sust -6.32`). **Cause:** adding `estKeeperSpawn` + `bankedForUp*bridgeSpawnPerEt` into `reservedSpawn()` dropped 1 RCL7 remote (`-9.5 e/t`), and `capexSpawnLimit` downscaling slowed RCL3–5 builds. **v2 guidance:** keep `estKeeperSpawn`/`bridgeSpawnPerEt` out of source admission; guard RCL8/capex without slowing RCL3–5 builds. | **Parked (`w6-18b-reserve.patch`)** |
 | BANK-1 | **Mining as one-off 1,500-tick jobs, sent when the bank has room** (owner idea 2026-12-26) | At RCL8 `canBankChain` (`src/ops/planner.ts`) switches mining off under 10k free storage and on again at 50k. From the RCL8 fixture with 995k banked, the plan went 3 -> 22 -> 1 mines within 3,600 ticks, with 57 creeps alive at the last drop. Settled full, 3 mines hold 15 cp/t on 2.6 action CPU against about 12 with room to bank. **Owner's model:** the bank asks for its free space over 1,500 ticks and supplies its stock over 1,500 ticks (the supply half is `stockFlow`, `src/ops/stock.ts`); a source need not be mined all the time. **Proposed test at hiring:** free space + use over the next 1,500 ticks - what living crews will still bring >= one crew's yield (about 15,000; half for an unreserved remote source). A hired crew finishes its life, and only its replacement is decided again. Miner and haulers are hired as one job; the source feeding the spawn stays continuous. **Proposed checks:** with room to bank, output as today; planned mines step down as the bank fills; when full, upgraders keep 15 cp/t near 2.6 CPU; a small dip never rehires the whole fleet | Switching measured, one draw at 0.85 headroom; design not tried, checks not agreed |
+| HIRE-1 | **The planner decides only the next hire: the CPU saving, and the end of job thrash** (owner 2026-12-26) | Follows JOB-LOCK-1, which locks a crew to its source but saves no CPU: action CPU rose about 4%, as more creeps were working. Replanning is cheap; the cost is what runs every tick. Measured at RCL7 on `991b040`: of 4.1 ms bot time a tick, `buildNodeGraph` takes 1.35 and `pickSpawn` 0.7, so about half goes on facts a creep with a settled job does not need. Actions cost another 6-7.5 CPU a tick (0.2 each) and are not part of this saving. In the RCL8 fixture, path search inside `buildNodeGraph` took 6.5 of 14.6 ms. **Design (proposed, `docs/JOB_LOCK.md`):** each hire is a contract for one creep's life, valued as part of its mining chain; planning starts from the living contracts and decides only the next hire or renewal; it runs on events (a spawn is free, a contract nears its end, a level or building changes, danger), and between events jobs just run. Takes in BANK-1: a hire looks a whole creep life ahead. **Open:** contract per creep or per chain; when a hauler's destination may change; whether builders and upgraders hold contracts. **Proposed checks:** bot time a tick at RCL7 well under 4.1 ms on ticks with no event; no loss on `3x3-20k` or `3x3-rcl5-8`; a global reset changes nothing | CPU split measured, one run per level; design and checks not agreed |
+| R7-STATES | **RCL7 settles into a good or a bad state and stays there** (found 2026-12-26) | 12,000 ticks from the RCL7 fixture, creep ages shifted per start: runs end near 122 cp/t with 21 e/t pile rot, or near 101 with 35, and do not cross over. Good from 3 of 4 starts with JOB-LOCK-1, 1 of 4 on `3190bb9`. Find which piles rot in the bad state and what holds it there. Always reaching the good state is worth about 20 cp/t at RCL7, 70% of the RCL5-8 points | Measured, cause unknown (`docs/JOB_LOCK.md`) |
 | W6-19 | **Hauling is 47% of the parts the spawn makes at RCL5** (idea) | Parts by job at 0.85: hauling 47%, upgrading 27%, mining 13%, filling 8%, reserving and repair 6%. Remote haulers run 1C:1M with no road: on a road the same CARRY needs 25% fewer parts, but `remoteRoads` (`src/ops/sites.ts`) paves swamp only. Weigh the freed spawn time, not only the energy saved, when spawn time binds. Remote roads also need repair (W6-9) and shared-tile pricing (W6-16). **For scale:** a paper ceiling on the 3x3 (perfect bodies, full loads, no waiting; good to about 10%) is 105 cp/t at RCL5, 172 at RCL7 and 282 at RCL8 with banking; the bot makes 60, 78 and 137. | Shares measured; the saving is arithmetic, not raced |
 
 ### Phased Roadmap: New Buildings, Ops & Multi-Room Expansion
@@ -211,6 +260,48 @@ Four rooms traced to tick 7,000: W37N29, W43N24, W23N3, W21N9.
 
 B01 is the best first pick: it is verified, and it distorts both the promise
 and the upgrader target. B02 and B03 may turn green once it is fixed.
+
+## Invaders (`invaders.test.ts`, `npm run gym:invaders`)
+
+What one raid costs over the next 1,600 ticks, against the same colony left alone: points made, plus the change in
+stored energy and in the unused life of the creeps. Mean of three starts (`--starts 3`, about 3 minutes a bot).
+Over 100% means the colony ends poorer than it began. *Drift* is how far two undisturbed runs end apart, so a loss
+no bigger than that says nothing. `ops-defense-scout` is the unmerged branch with towers and guards, at `519fed7`.
+
+| Raid | master `0caafef` | `ops-defense-scout` | its worst start | drift |
+|---|---:|---:|---:|---:|
+| home RCL2: melee | 81% | 4% | 5% | 1% |
+| home RCL3: melee | 100% | 0% | 1% | 2% |
+| home RCL3: boosted melee | 83% | 0% | 1% | 2% |
+| home RCL4: big melee | 88% | 3% | 7% | 6% |
+| home RCL4: boosted big melee | 85% | 2% | 4% | 6% |
+| home RCL4: big melee, healer | 88% | 10% | 18% | 6% |
+| home RCL7: boosted melee, 2 healers | 45% | 16% | 19% | 1% |
+| home RCL8: boosted party of five | 38% | 26% | 35% | 1% |
+| remote: melee | 97% | 5% | 9% | 6% |
+| remote: boosted melee | 92% | 14% | 15% | 6% |
+| remote: melee, healer | 97% | 60% | 62% | 6% |
+| remote: party of five | 84% | 60% | 62% | 6% |
+| remote: lesser core | 48% | 38% | 44% | 6% |
+| far remote: melee | 88% | 12% | 16% | 3% |
+| far remote: melee in the room on the way | 95% | 7% | 9% | 3% |
+
+With master's crash fix (`0b12683`, one start) the losses are much the same: 43-127% at home, 51-101% in a remote.
+
+`--long` runs 6,000 ticks of raids drawn as the server draws them, four times as often: master loses 59-60% to 3
+raids, the branch 8-12% to 3-4 (one start, three seeds).
+
+A raid comes per ~105k energy mined in a room; nine in ten are one melee raider, half of them boosted.
+
+| Id | Gap | Seen |
+|---|---|---|
+| V01 | Done in `89ca8a2`: an invader in sight no longer stops the whole bot. That alone does not save a home: the bot then keeps hiring creeps into the raider | Guard in `ops-traffic.test.ts` |
+| V02 | Towers are never built or fired | Fixed on the branch |
+| V03 | Nobody fights in a remote | Fixed on the branch |
+| V04 | A raider with a healer outlasts the guards, and the remote stands idle for the raid's 1,500 ticks | Red on the branch too. One remote raid in twenty brings a healer |
+| V05 | A lesser core reserves a remote and nobody can mine it until the core is destroyed and the reservation runs out. No test yet | A third of the energy goes unmined with and without the branch |
+| V06 | One throw in the middle of a tick can stop the loop again long after its cause is gone. `bookRun` leaves a ledger row with nothing promised or given, `reconcile` (`src/ops/ledger.ts`) throws on it before the ledger is reset, and so it throws every tick | master, `home RCL4: big melee`, third start: 944 more ticks after the raider left. Same code on the branch, not seen there. No test yet |
+| V07 | Boosted groups at RCL7-8 are beaten, but at 16-26% of the colony's income. Rare: under one raid in fifty | Only a few creeps die and almost all sources stay mined, so look at tower energy first. Not investigated |
 
 ## Stock (`stock.test.ts`, `npm run gym:stock`)
 

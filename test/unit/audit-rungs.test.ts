@@ -12,7 +12,13 @@ const {
   verifyRcl8Cap,
   getUserGcl
 } = require("../../scripts/audit-rungs");
-const { renderMarkdownText, asciiChart } = require("../../scripts/profit-graph");
+const {
+  COMBINED_BENCH,
+  projectCommit200k,
+  buildCombined200k,
+  renderMarkdownText,
+  asciiChart
+} = require("../../scripts/profit-graph");
 
 describe("audit-rungs math and RCL8 physics cap", () => {
   it("penalizes bank drain and gives 0 credit for surplus at RCL5-7", () => {
@@ -71,24 +77,52 @@ describe("audit-rungs math and RCL8 physics cap", () => {
   });
 });
 
-describe("profit-graph 3x3-rcl5-8 rendering", () => {
-  it("renders dedicated 3x3-rcl5-8 section without altering 3x3-20k or decay-11w-12k", () => {
+describe("profit-graph 3x3-rcl5-8 and 3x3-200k rendering", () => {
+  it("projects combined 0->RCL8 totals at 20k..200k and handles stalled rungs cleanly", () => {
+    const proj = projectCommit200k(
+      { commit: "cdf4543", date: "2026-12-26", label: "champ", tProj5to8: 159596, rclSust: [72.67, 69.15, 121.64, 150.46] },
+      { commit: "cdf4543", cp: 968139, cpb: 1148539 }
+    );
+    assert.equal(proj.horizons[20], 968139);
+    assert.isAbove(proj.horizons[200], 19_000_000);
+    assert.isBelow(proj.tRcl8, 177_000);
+    assert.isAbove(proj.eff0to8, 92);
+
+    const stalled = projectCommit200k(
+      { commit: "bad0000", date: "2026-12-26", label: "stalled", tProj5to8: null, rclSust: [50, 0, 50, 10] },
+      { commit: "bad0000", cp: 600000, cpb: 700000 }
+    );
+    assert.isNull(stalled.tRcl8);
+    assert.equal(stalled.eff0to8, 0);
+    assert.equal(stalled.total200k, 1800200);
+  });
+
+  it("renders dedicated 3x3-200k and 3x3-rcl5-8 sections without breaking section ordering", () => {
     const entries = [
-      { bench: "3x3-20k", commit: "aaa1111", date: "2026-12-25", label: "base", cpb: 883000, cpbPerTick: 44.15, rotPerTick: 13.0 },
+      { bench: "3x3-20k", commit: "aaa1111", date: "2026-12-25", label: "base", cp: 720000, cpb: 883000, cpbPerTick: 44.15, rotPerTick: 13.0 },
       { bench: "decay-11w-12k", commit: "bbb2222", date: "2026-12-25", label: "decay", cpb: 1802632, cpbPerTick: 21.46, rotPerTick: 5.59 },
       { bench: "3x3-rcl5-8", commit: "aaa1111", date: "2026-12-25", label: "w6-5 base", effCpPerTick: 50.5, tProj0to8: 332800, rclSust: [48.1, 52.3, 49.0, 35.2], rotPerTick: 11.25 },
       { bench: "3x3-rcl5-8", commit: "ccc3333", date: "2026-12-25", label: "spawn2", effCpPerTick: 65.2, tProj0to8: 262300, rclSust: [48.1, 52.3, 72.0, 48.0], rotPerTick: 9.8 }
     ];
     const md = renderMarkdownText(entries);
+    assert.include(md, `## ${COMBINED_BENCH}`);
     assert.include(md, "## 3x3-20k");
     assert.include(md, "## 3x3-rcl5-8");
     assert.include(md, "## decay-11w-12k");
+    assert.include(md, 'title "3x3-200k Projected Total @ 200k (0->20k + RCL5-8, millions)"');
     assert.include(md, 'title "3x3-rcl5-8 Effective RCL5->8 CP/t"');
     assert.include(md, "| Commit | Date | Eff RCL5->8 CP/t | Proj 0->RCL8 (k ticks) | RCL5/6/7/8 sust | Rot/t | Note |");
     assert.include(md, "| `aaa1111` | 2026-12-25 | 50.5 | 332.8 | 48.1 / 52.3 / 49.0 / 35.2 | 11.25 | w6-5 base |");
     assert.include(md, "| `ccc3333` | 2026-12-25 | 65.2 | 262.3 | 48.1 / 52.3 / 72.0 / 48.0 | 9.80 | spawn2 |");
+    assert.ok(md.indexOf(`## ${COMBINED_BENCH}`) < md.indexOf("## 3x3-20k"));
     assert.ok(md.indexOf("## 3x3-20k") < md.indexOf("## 3x3-rcl5-8"));
     assert.ok(md.indexOf("## 3x3-rcl5-8") < md.indexOf("## decay-11w-12k"));
+
+    const combined = buildCombined200k(entries);
+    assert.equal(combined.length, 2);
+    const chart200 = asciiChart(COMBINED_BENCH, combined);
+    assert.include(chart200, "aaa1111");
+    assert.notInclude(chart200, "NaN");
 
     const chart = asciiChart("3x3-rcl5-8", entries.filter(e => e.bench === "3x3-rcl5-8"));
     assert.include(chart, "65.2");

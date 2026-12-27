@@ -96,4 +96,127 @@ function runLabs(world, ticks, { warmup = 0, onTick } = {}) {
   return { busy: busy / measured, made, phases, cycles, cycleRate, failures };
 }
 
-module.exports = { labWorld, runLabs, labStamp };
+/**
+ * Packs multiple independent lab worlds into one multi-room FastSim (W0N0, W1N0, ...)
+ * so shared per-tick engine setup is amortized across all cases. Each room runs and is
+ * measured only up to its own `spec.ticks`, matching single-room `runLabs` behavior.
+ */
+function runLabStrip(botFile, specs) {
+  const sim = new FastSim({ botFile });
+  sim.memoryData.labs = {};
+  const entries = specs.map((spec, idx) => {
+    const roomName = `W${idx}N0`;
+    const count = spec.count !== undefined ? spec.count : spec.stamp.labs.length;
+    const carry = spec.carry !== undefined ? spec.carry : count > 3 ? 32 : 16;
+    const move = Math.ceil(carry / 2);
+    const energy = (carry + move) * 50;
+    const store = {};
+    for (const r of RAW) store[r] = RAW_STOCK;
+    const terrain = spec.terrain || TERRAIN;
+    const spawn = spec.spawn || SPAWN;
+    const exts = spec.extensions || spareExtensions(Math.ceil(energy / 200));
+    sim.addRoom(roomName, terrain, [
+      { type: "controller", x: 40, y: 40, owned: true, level: 8 },
+      { type: "terminal", ...spec.stamp.terminal, store },
+      ...spec.stamp.labs.map(spot => ({ type: "lab", ...spot })),
+      { type: "spawn", name: `Spawn_${roomName}`, ...spawn, energy: 300 },
+      ...exts.map(spot => ({ type: "extension", level: 8, ...spot, energy: 200 }))
+    ]);
+    const body = [...Array(carry).fill("carry"), ...Array(move).fill("move")];
+    const cfg = { target: spec.target, batch: spec.batch, posts: spec.stamp.posts, body };
+    sim.memoryData.labs[roomName] = cfg;
+    const objs = Object.values(sim.roomObjects).filter(o => o && o.room === roomName);
+    const labs = objs.filter(o => o.type === "lab");
+    const terminal = objs.find(o => o.type === "terminal");
+    const energyStores = objs.filter(o => o.type === "extension" || o.type === "spawn");
+    return {
+      roomName,
+      spec,
+      cfg,
+      labs,
+      terminal,
+      energyStores,
+      ticks: spec.ticks,
+      warmup: spec.warmup || 0,
+      last: new Map(labs.map(l => [l._id, l.cooldownTime])),
+      made: {},
+      time: {},
+      busyIn: {},
+      busy: 0,
+      measured: 0,
+      cycleEnds: [],
+      previous: null,
+      active: true
+    };
+  });
+
+  const maxTicks = entries.reduce((m, e) => Math.max(m, e.ticks), 0);
+  for (let i = 0; i < maxTicks; i++) {
+    for (let ei = 0; ei < entries.length; ei++) {
+      const e = entries[ei];
+      if (!e.active) continue;
+      if (i >= e.ticks) {
+        e.active = false;
+        delete sim.memoryData.labs[e.roomName];
+        for (const id in sim.roomObjects) {
+          if (sim.roomObjects[id] && sim.roomObjects[id].room === e.roomName) delete sim.roomObjects[id];
+        }
+        delete sim.rooms[e.roomName];
+        sim._roomMetaDirty = true;
+        continue;
+      }
+      for (let ri = 0; ri < RAW.length; ri++) e.terminal.store[RAW[ri]] = RAW_STOCK;
+      for (let si = 0; si < e.energyStores.length; si++) {
+        const o = e.energyStores[si];
+        o.store.energy = o.type === "spawn" ? 300 : 200;
+      }
+    }
+    const now = sim.gameTime;
+    sim.tick();
+    for (let ei = 0; ei < entries.length; ei++) {
+      const e = entries[ei];
+      if (!e.active) continue;
+      let cooling = 0;
+      for (let li = 0; li < e.labs.length; li++) {
+        if (e.labs[li].cooldownTime > now) cooling++;
+      }
+      const make = e.cfg.make;
+      if (i >= e.warmup) {
+        e.busy += cooling;
+        e.measured += e.labs.length;
+        e.time[make] = (e.time[make] || 0) + 1;
+        e.busyIn[make] = (e.busyIn[make] || 0) + cooling / e.labs.length;
+      }
+      for (let li = 0; li < e.labs.length; li++) {
+        const l = e.labs[li];
+        if (l.cooldownTime === e.last.get(l._id)) continue;
+        e.last.set(l._id, l.cooldownTime);
+        const product = Object.keys(l.store).find(r => r !== "energy" && l.store[r] > 0);
+        if (i >= e.warmup) e.made[product] = (e.made[product] || 0) + C.LAB_REACTION_AMOUNT;
+      }
+      if (e.previous === e.spec.target && make !== e.spec.target) {
+        e.cycleEnds.push({ tick: now, output: e.made[e.spec.target] || 0 });
+      }
+      e.previous = make;
+    }
+  }
+
+  const allFailures = sim.consoleLines.filter(l => l.startsWith("FAIL"));
+  return {
+    sim,
+    errors: sim.errors,
+    results: entries.map(e => {
+      const first = e.cycleEnds[0];
+      const end = e.cycleEnds[e.cycleEnds.length - 1];
+      const cycles = Math.max(0, e.cycleEnds.length - 1);
+      const cycleRate = cycles ? (end.output - first.output) / (end.tick - first.tick) : 0;
+      const phases = {};
+      for (const p of Object.keys(e.time)) phases[p] = { ticks: e.time[p], busy: e.busyIn[p] / e.time[p] };
+      const prefix = `FAIL ${e.roomName} `;
+      const failures = allFailures.filter(l => l.startsWith(prefix));
+      return { busy: e.busy / e.measured, made: e.made, phases, cycles, cycleRate, failures };
+    })
+  };
+}
+
+module.exports = { labWorld, runLabs, runLabStrip, labStamp };

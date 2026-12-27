@@ -140,3 +140,182 @@ describe("fastSim physics: placed roads inherit terrain-scaled hits and honor ov
   });
 });
 
+describe("fastSim physics: GCL, claimController, unclaim, and snapshot sync", () => {
+  const { gclForLevel } = require("../sim/fastSim");
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+
+  it("blocks claimController with ERR_GCL_NOT_ENOUGH at GCL 1 when one room is owned", () => {
+    const sim = new FastSim({
+      botCode: `
+        module.exports.loop = () => {
+          const c = Game.creeps.claimer;
+          if (!c) return;
+          Memory.lastRc = c.claimController(Game.rooms.W1N1.controller);
+          Memory.gclLevel = Game.gcl.level;
+        };
+      `
+    });
+    sim.addRoom("W0N1", BORDERED_TERRAIN, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 }
+    ]);
+    sim.addRoom("W1N1", BORDERED_TERRAIN, [
+      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
+      { type: "creep", name: "claimer", x: 25, y: 11, body: ["claim", "move"] }
+    ]);
+    runFor(sim, 2);
+    assert.equal(sim.memoryData.gclLevel, 1);
+    assert.equal(sim.memoryData.lastRc, -15, "ERR_GCL_NOT_ENOUGH");
+    const ctrl: any = objects(sim).find(o => o.room === "W1N1" && o.type === "controller");
+    assert.isNull(ctrl.user);
+    assert.equal(ctrl.level, 0);
+    assert.equal(sim.errors.length, 0);
+  });
+
+  it("allows claiming at gclLevel=30, upgrades sources to 3,000 cap, and supports unclaim", () => {
+    const sim = new FastSim({
+      gclLevel: 30,
+      botCode: `
+        module.exports.loop = () => {
+          Memory.gclLevel = Game.gcl.level;
+          const ctrl = Game.rooms.W1N1.controller;
+          const c = Game.creeps.claimer;
+          if (Game.time === 1 && c) Memory.claimRc = c.claimController(ctrl);
+          if (Game.time === 5 && ctrl.my) Memory.unclaimRc = ctrl.unclaim();
+        };
+      `
+    });
+    sim.addRoom("W0N1", BORDERED_TERRAIN, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 }
+    ]);
+    sim.addRoom("W1N1", BORDERED_TERRAIN, [
+      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
+      { type: "source", x: 15, y: 15, energy: 1500, energyCapacity: 1500 },
+      { type: "creep", name: "claimer", x: 25, y: 11, body: ["claim", "move"] }
+    ]);
+    runFor(sim, 3);
+    assert.equal(sim.memoryData.gclLevel, 30);
+    assert.equal(sim.memoryData.claimRc, 0, "claimController returns OK");
+    assert.includeMembers(sim.user.rooms, ["W0N1", "W1N1"]);
+    const ctrl: any = objects(sim).find(o => o.room === "W1N1" && o.type === "controller");
+    const src: any = objects(sim).find(o => o.room === "W1N1" && o.type === "source");
+    assert.equal(ctrl.user, "bot");
+    assert.equal(ctrl.level, 1);
+    assert.equal(src.energyCapacity, 3000, "owned room source capacity upgrades to 3000");
+
+    runFor(sim, 3);
+    assert.equal(sim.memoryData.unclaimRc, 0, "unclaim returns OK");
+    assert.isNull(ctrl.user);
+    assert.equal(ctrl.level, 0);
+    assert.deepEqual(sim.user.rooms, ["W0N1"]);
+    assert.equal(sim.errors.length, 0);
+  });
+
+  it("keeps sim.user aliased with sim.users.bot and honors gclLevel override across snapshots", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dp-snap-gcl-"));
+    try {
+      const snapFile = path.join(tmpDir, "snap.json");
+      const sim = new FastSim({
+        botCode: "module.exports.loop = () => {};"
+      });
+      sim.addRoom("W0N1", BORDERED_TERRAIN, [
+        { type: "controller", x: 25, y: 10, owned: true, level: 5, progress: 0 }
+      ]);
+      sim.addRoom("W1N1", BORDERED_TERRAIN, [
+        { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
+        { type: "creep", name: "claimer", x: 25, y: 11, body: ["claim", "move"] }
+      ]);
+      sim.saveSnapshot(snapFile);
+
+      const loaded = FastSim.loadSnapshot(snapFile, {
+        gclLevel: 30,
+        botCode: `
+          module.exports.loop = () => {
+            Memory.gclLevel = Game.gcl.level;
+            const c = Game.creeps.claimer;
+            const ctrl = Game.rooms.W1N1.controller;
+            if (c && !ctrl.my) Memory.claimRc = c.claimController(ctrl);
+          };
+        `
+      });
+      assert.strictEqual(loaded.user, loaded.users.bot);
+      assert.equal(loaded.user.gcl, gclForLevel(30));
+      assert.deepEqual(loaded.user.rooms, ["W0N1"]);
+
+      runFor(loaded, 2);
+      assert.equal(loaded.memoryData.gclLevel, 30);
+      assert.equal(loaded.memoryData.claimRc, 0);
+      assert.includeMembers(loaded.user.rooms, ["W0N1", "W1N1"]);
+      const ctrl: any = objects(loaded).find(o => o.room === "W1N1" && o.type === "controller");
+      assert.equal(ctrl.user, "bot");
+      assert.equal(ctrl.level, 1);
+      assert.equal(loaded.errors.length, 0);
+    } finally {
+      for (const f of fs.readdirSync(tmpDir)) fs.unlinkSync(path.join(tmpDir, f));
+      fs.rmdirSync(tmpDir);
+    }
+  });
+});
+
+describe("fastSim physics: cross-room terminal.send delivery, tax, cooldown, and audit conservation", () => {
+  it("transfers energy and minerals across rooms, charges distance tax, enforces cooldown, and balances audit", () => {
+    const sim = new FastSim({
+      audit: true,
+      botCode: `
+        module.exports.loop = () => {
+          const t = Game.rooms.W1N1.terminal;
+          if (!t) return;
+          if (Game.time === 1) Memory.rc1 = t.send(RESOURCE_ENERGY, 10000, "W2N1");
+          if (Game.time === 2) Memory.rc2 = t.send(RESOURCE_ENERGY, 1000, "W2N1");
+          if (Game.time === 12) Memory.rc3 = t.send("H", 2000, "W2N1");
+        };
+      `
+    });
+    const events: any[] = [];
+    sim.onTerminalSend = (ev: any) => events.push(ev);
+
+    sim.addRoom("W1N1", BORDERED_TERRAIN, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 8, progress: 0 },
+      { type: "terminal", x: 25, y: 25, energy: 50000, store: { H: 5000 } }
+    ]);
+    sim.addRoom("W2N1", BORDERED_TERRAIN, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 6, progress: 0 },
+      { type: "terminal", x: 25, y: 25, energy: 1000 }
+    ]);
+
+    runFor(sim, 15);
+    assert.equal(sim.errors.length, 0);
+    assert.equal(sim.memoryData.rc1, 0, "first send OK");
+    assert.equal(sim.memoryData.rc2, -11, "second send blocked by ERR_TIRED cooldown");
+    assert.equal(sim.memoryData.rc3, 0, "third send succeeds after 10-tick cooldown");
+    assert.equal(events.length, 2);
+
+    const tFrom: any = objects(sim).find(o => o.room === "W1N1" && o.type === "terminal");
+    const tTo: any = objects(sim).find(o => o.room === "W2N1" && o.type === "terminal");
+    const expectedEnergyCost = events[0].cost;
+    const expectedMineralCost = events[1].cost;
+    assert.isAbove(expectedEnergyCost, 0);
+    assert.isAbove(expectedMineralCost, 0);
+
+    assert.equal(tTo.store.energy, 11000, "receiver got 10,000 energy");
+    assert.equal(tTo.store.H, 2000, "receiver got 2,000 H");
+    assert.equal(tFrom.store.H, 3000, "sender deducted 2,000 H");
+    assert.equal(
+      tFrom.store.energy,
+      50000 - 10000 - expectedEnergyCost - expectedMineralCost,
+      "sender deducted sent energy plus both transfer costs"
+    );
+
+    const auditFrom = sim.getEnergyAudit("W1N1");
+    const auditTo = sim.getEnergyAudit("W2N1");
+    assert.equal(auditFrom.terminalSent, 10000);
+    assert.equal(auditFrom.terminalTax, expectedEnergyCost + expectedMineralCost);
+    assert.equal(auditFrom.terminalSends, 2);
+    assert.equal(auditTo.terminalReceived, 10000);
+    assert.equal(auditFrom.residual, 0, "sender energy audit balances exactly");
+    assert.equal(auditTo.residual, 0, "receiver energy audit balances exactly");
+  });
+});
+
+

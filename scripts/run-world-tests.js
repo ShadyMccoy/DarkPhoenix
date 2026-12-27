@@ -7,41 +7,59 @@
  */
 "use strict";
 
-const { spawn } = require("child_process");
+const { fork } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const esbuild = require("esbuild");
 
 const HEAVY_FILES = new Set([
+  "ops-spawn-headroom.test.ts",
+  "ops-spawn-headroom-rcl6.test.ts",
   "ops-spawn-throughput.test.ts",
   "ops-multi-spawn.test.ts",
   "ops-stock.test.ts",
   "ops-filler-throughput.test.ts",
   "ops-labs.test.ts",
   "ops-rcl78-routing.test.ts",
+  "ops-job-lock.test.ts",
   "ops-3x3-breakdowns.test.ts",
   "ops-lab-site.test.ts",
 ]);
 
 const WEIGHTS = {
-  "ops-spawn-throughput": 285,
-  "ops-multi-spawn": 169,
-  "ops-stock": 158,
-  "ops-filler-throughput": 149,
-  "ops-labs": 111,
-  "ops-rcl78-routing": 71,
-  "ops-upgrade": 63,
-  "ops-filler": 63,
-  "ops-bank": 62,
-  "ops-3x3-breakdowns": 61,
-  "ops-lab-site": 53,
+  "ops-spawn-throughput": 132,
+  "ops-spawn-headroom-rcl6": 123,
+  "ops-multi-spawn": 102,
+  "ops-labs": 83,
+  "ops-stock": 81,
+  "ops-rcl78-routing": 75,
+  "ops-spawn-headroom": 66,
+  "ops-lab-site": 38,
+  "ops-filler": 30,
+  "ops-job-lock": 29,
+  "ops-3x3-breakdowns": 28,
+  "ops-upgrade": 27,
+  "ops-two-rooms": 24,
+  "ops-hybrid-link": 23,
+  "ops-relay-link": 23,
+  "ops-opening-promise": 23,
+  "ops-bank": 23,
+  "ops-core-link": 21,
+  "ops-filler-throughput": 21,
+  "ops-opening-spots": 20,
+  "ops-opening-jam": 19,
+  "ops-build-spawn-share": 17,
+  "ops-relay-drain": 17,
+  "ops-contract-room": 13,
+  "ops-sink-burn": 12,
 };
 
 const DEFAULT_WEIGHT = 10;
 
 function parseArgs(argv) {
   let tier = "all";
-  let workers = Math.min(3, Math.max(1, os.cpus().length - 1));
+  let workers = Math.max(1, os.cpus().length);
   let dryRun = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -127,53 +145,112 @@ function printDryRun(files, tier, workers) {
   }
 }
 
-function runMochaFile(mochaBin, file) {
-  return new Promise((resolve) => {
-    const start = process.hrtime.bigint();
-    let stdout = "";
-    let stderr = "";
-
-    const child = spawn(
-      process.execPath,
-      [mochaBin, "--opts", "test/mocha-central.opts", file.relPath],
-      {
-        cwd: process.cwd(),
-        env: { ...process.env, TS_NODE_TRANSPILE_ONLY: "1" },
-        stdio: ["ignore", "pipe", "pipe"],
-      }
-    );
-
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    child.on("error", (err) => {
-      const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
-      resolve({
-        file,
-        passed: false,
-        exitCode: -1,
-        signal: null,
-        elapsedMs,
-        stdout,
-        stderr: stderr + (err ? `\n${err.stack || err.message}\n` : ""),
-      });
-    });
-    child.on("close", (code, signal) => {
-      const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
-      resolve({
-        file,
-        passed: code === 0,
-        exitCode: code,
-        signal,
-        elapsedMs,
-        stdout,
-        stderr,
-      });
-    });
+function prebuildOpsBot() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "world-ops-bot-"));
+  const out = path.join(dir, "ops-main.js");
+  esbuild.buildSync({
+    entryPoints: [path.resolve(process.cwd(), "src/ops/main.ts")],
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    outfile: out,
   });
+  return { dir, file: out };
+}
+
+function runWorkerPool(files, effectiveWorkers, prebuiltBot) {
+  const workerScript = path.join(__dirname, "world-test-worker.js");
+  const queue = files.slice();
+  const results = [];
+  let nextJobId = 1;
+
+  function runSingleWorker() {
+    return new Promise((resolve) => {
+      if (queue.length === 0) return resolve();
+
+      let child = null;
+      let currentJob = null;
+      let stderrBuf = "";
+
+      const spawnWorker = () => {
+        stderrBuf = "";
+        child = fork(workerScript, [], {
+          cwd: process.cwd(),
+          env: { ...process.env, OPS_PREBUILT_BOT: prebuiltBot },
+          stdio: ["ignore", "ignore", "pipe", "ipc"],
+        });
+
+        child.stderr.on("data", (chunk) => {
+          stderrBuf += chunk;
+        });
+
+        child.on("message", (msg) => {
+          if (!msg || msg.type !== "done" || !currentJob || msg.id !== currentJob.id) return;
+          const file = currentJob.file;
+          currentJob = null;
+          const res = {
+            file,
+            passed: msg.passed,
+            exitCode: msg.exitCode,
+            signal: null,
+            elapsedMs: msg.elapsedMs,
+            stdout: msg.stdout || "",
+            stderr: msg.stderr || "",
+          };
+          results.push(res);
+          const status = res.passed ? "PASS" : "FAIL";
+          console.log(`${status} ${res.file.relPath} (${formatSec(res.elapsedMs)})`);
+          dispatchNext();
+        });
+
+        child.on("exit", (code, signal) => {
+          if (currentJob) {
+            const elapsedMs = Number(process.hrtime.bigint() - currentJob.start) / 1e6;
+            const res = {
+              file: currentJob.file,
+              passed: false,
+              exitCode: code,
+              signal,
+              elapsedMs,
+              stdout: "",
+              stderr: stderrBuf || `Worker exited unexpectedly (code=${code}, signal=${signal})\n`,
+            };
+            results.push(res);
+            console.log(`FAIL ${res.file.relPath} (${formatSec(res.elapsedMs)})`);
+            currentJob = null;
+            if (queue.length > 0) {
+              spawnWorker();
+              dispatchNext();
+              return;
+            }
+          }
+          resolve();
+        });
+      };
+
+      const dispatchNext = () => {
+        if (queue.length === 0) {
+          if (child && child.connected) {
+            try {
+              child.send({ type: "shutdown" });
+            } catch {
+              child.kill();
+            }
+          }
+          return;
+        }
+        const file = queue.shift();
+        const id = nextJobId++;
+        currentJob = { id, file, start: process.hrtime.bigint() };
+        child.send({ type: "run", id, relPath: file.relPath });
+      };
+
+      spawnWorker();
+      dispatchNext();
+    });
+  }
+
+  return Promise.all(Array.from({ length: effectiveWorkers }, () => runSingleWorker())).then(() => results);
 }
 
 async function main() {
@@ -190,27 +267,23 @@ async function main() {
     return;
   }
 
-  const mochaBin = require.resolve("mocha/bin/mocha");
   const effectiveWorkers = Math.min(workers, files.length);
   console.log(
-    `[run-world-tests] Running ${files.length} files (tier=${tier}, workers=${effectiveWorkers}, LPT dynamic queue)`
+    `[run-world-tests] Running ${files.length} files (tier=${tier}, workers=${effectiveWorkers}, persistent pool + LPT queue)`
   );
 
   const wallStart = process.hrtime.bigint();
-  const queue = files.slice();
-  const results = [];
-
-  async function workerLoop() {
-    while (queue.length > 0) {
-      const file = queue.shift();
-      const res = await runMochaFile(mochaBin, file);
-      results.push(res);
-      const status = res.passed ? "PASS" : "FAIL";
-      console.log(`${status} ${res.file.relPath} (${formatSec(res.elapsedMs)})`);
+  const prebuilt = prebuildOpsBot();
+  let results;
+  try {
+    results = await runWorkerPool(files, effectiveWorkers, prebuilt.file);
+  } finally {
+    try {
+      fs.rmSync(prebuilt.dir, { recursive: true, force: true });
+    } catch {
+      // best-effort cleanup
     }
   }
-
-  await Promise.all(Array.from({ length: effectiveWorkers }, () => workerLoop()));
 
   const wallMs = Number(process.hrtime.bigint() - wallStart) / 1e6;
   const sumMs = results.reduce((sum, r) => sum + r.elapsedMs, 0);
