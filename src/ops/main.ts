@@ -247,6 +247,8 @@ export const loop = (): void => {
               energy: graph.rooms[roomName].energyAvailable,
               capacity: graph.rooms[roomName].energyCapacityAvailable
             };
+          } else if (hired.size === 0 && Memory.opsSpawn) {
+            delete Memory.opsSpawn[roomName];
           }
           const order = pick?.ready ? pick.op : null;
           if (!order) break;
