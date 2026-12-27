@@ -1460,6 +1460,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const reserveEmitted = new Set<string>();
   const resBody: OpsBodyShape | null =
     budget >= 10000
+      ? { work: 0, carry: 0, move: 6, claim: 6 }
+      : budget >= 2500
       ? { work: 0, carry: 0, move: 3, claim: 3 }
       : budget >= 1300
       ? { work: 0, carry: 0, move: 2, claim: 2 }
@@ -1776,8 +1778,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id)) {
         reserveEmitted.add(srcCtrl.id);
         const remTicks = srcCtrl.reservedUntil ? Math.max(0, srcCtrl.reservedUntil - graph.tick) : 0;
-        const targetRes =
-          (resPlan.body.claim ?? 0) <= 2 ? (remTicks > RESERVE_CUSHION ? 0 : 1) : remTicks >= 3500 ? 0 : 1;
+        const targetRes = remTicks > RESERVE_CUSHION ? 0 : 1;
         ops.push(
           ...makeCrewedOp(
             "reserve",

@@ -39,7 +39,7 @@ function setupRemoteWorld(
   return sim;
 }
 
-describe("ops res-3c-cushion: RCL8-only 3C3M reserver and cap-skip in FastSim", function () {
+describe("ops res-3c-cushion: reserver claim scaling (2C/3C/6C), 1500t cushion, and cap-skip in FastSim", function () {
   this.timeout(120000);
   const bot = opsBot("ops-res-3c-cushion");
 
@@ -72,16 +72,36 @@ describe("ops res-3c-cushion: RCL8-only 3C3M reserver and cap-skip in FastSim", 
     assert.equal(moves, 2, `expected 2 MOVE parts at budget 2300, got ${moves}`);
   });
 
-  it("RCL7 (50 ext @ 100, 2 spawns, budget 5600) stays at 2C2M", () => {
+  it("RCL7 (50 ext @ 100, 2 spawns, budget 5600) spawns a 3C3M reserver", () => {
     const { claims, moves } = spawnReserverAt(7, 50, 100, 2);
-    assert.equal(claims, 2, `expected 2 CLAIM parts at budget 5600, got ${claims}`);
-    assert.equal(moves, 2, `expected 2 MOVE parts at budget 5600, got ${moves}`);
+    assert.equal(claims, 3, `expected 3 CLAIM parts at budget 5600, got ${claims}`);
+    assert.equal(moves, 3, `expected 3 MOVE parts at budget 5600, got ${moves}`);
   });
 
-  it("RCL8 (60 ext @ 200, 3 spawns, budget 12900) spawns a 3C3M reserver", () => {
+  it("RCL8 (60 ext @ 200, 3 spawns, budget 12900) spawns a 6C6M reserver", () => {
     const { claims, moves } = spawnReserverAt(8, 60, 200, 3);
-    assert.equal(claims, 3, `expected 3 CLAIM parts at budget 12900, got ${claims}`);
-    assert.equal(moves, 3, `expected 3 MOVE parts at budget 12900, got ${moves}`);
+    assert.equal(claims, 6, `expected 6 CLAIM parts at budget 12900, got ${claims}`);
+    assert.equal(moves, 6, `expected 6 MOVE parts at budget 12900, got ${moves}`);
+  });
+
+  it("RCL8 (6C6M) does not spawn above 1500t cushion when remTicks + netGain > 5000", () => {
+    const sim = setupRemoteWorld(bot.file, 8, 60, 3000, 200, 3);
+    let spawnedRes = false;
+    runFor(sim, 300, () => {
+      for (const o of objects(sim)) {
+        if (o.type === "spawn") o.store.energy = 300;
+        if (o.type === "extension") o.store.energy = 200;
+      }
+      if (
+        objects(sim).some(
+          o => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job === "reserve:ctrl:remCtrl"
+        )
+      ) {
+        spawnedRes = true;
+      }
+    });
+    assert.deepEqual(sim.errors, []);
+    assert.isFalse(spawnedRes, "6C6M reserver spawned wastefully while remTicks ~2700-3000 (>1500t cushion & would clip 5000t cap)");
   });
 
   it("skips reserveController intents while own reservation is >= 4996 and holds >= 4995", () => {
