@@ -2069,10 +2069,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const chSpawn = chTarget * (haulLeg.spawnPartsEt / haulLeg.count);
           if (chSpawn <= physLeft) {
             const burn = sinkBurn(graph, ops);
-            const covered = covers(haulHorizon(haulLeg.body, haulLeg.dist), Math.max(0, burn - wiredEt));
+            const demand = burn > 0 ? burn : Math.min(haulResidualEt, singleParked.cpEt);
+            const covered = covers(haulHorizon(haulLeg.body, haulLeg.dist), Math.max(0, demand - wiredEt));
             const bought = covered
               ? 0
-              : Math.min(chTarget, Math.ceil(Math.max(0, burn - staffedDirectCtrlEt - wiredEt) / each));
+              : Math.min(chTarget, Math.ceil(Math.max(0, demand - staffedDirectCtrlEt - wiredEt) / each));
             if (bought > 0) {
               pushHaul(
                 chKind,
@@ -2297,6 +2298,13 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
 
   const idleBridge = ({ op, have }: { op: Op; have: number }): boolean =>
     isCtrlHaul(op) && have > 0 && (graph.nodes[fromNodeOf(op) ?? ""]?.bufferedEnergy ?? 0) < op.body.carry * CARRY_CAP;
+  const idleUpgrade = ({ op, have }: { op: Op; have: number }): boolean =>
+    op.kind === "upgrade" &&
+    have > 0 &&
+    !ctrlFedApart &&
+    (ctrlNode?.controller?.ticksToDowngrade ?? Infinity) >= DOWNGRADE_GUARD &&
+    (ctrlNode?.bufferedEnergy ?? 0) < opsBodyCost(op.body) &&
+    (spawnNode?.bufferedEnergy ?? 0) < opsBodyCost(op.body) / 2;
   const isSpawnFeed = (op: Op): boolean =>
     isHaulLike(op) &&
     op.inputs.toNodeId === graph.spawnNode?.id &&
@@ -2476,7 +2484,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       } else {
         const sinkIncomplete = !needDeadMine
           ? incomplete.filter(
-              x => (needMoreBridge && isCtrlHaul(x.op) && !idleBridge(x)) || (needMoreSink && x.op.kind === "upgrade")
+              x =>
+                (needMoreBridge && isCtrlHaul(x.op) && !idleBridge(x)) ||
+                (needMoreSink && x.op.kind === "upgrade" && !idleUpgrade(x))
             )
           : [];
         if (sinkIncomplete.length > 0 && surplus) {
@@ -2541,7 +2551,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   let earlyVital: { op: Op; slack: number } | null = null;
   for (const x of pickList) {
     const { op } = x;
-    if (idleBridge(x)) continue;
+    if (idleBridge(x) || idleUpgrade(x)) continue;
     const blocker = imminentVital(op);
     if (blocker) {
       if (blocker.op.body.move > 0 && (!earlyVital || blocker.slack < earlyVital.slack)) earlyVital = blocker;
