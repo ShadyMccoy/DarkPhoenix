@@ -668,6 +668,12 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
       continue;
     }
     if (hasWork || !hasCarry) continue;
+    const storage = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+    const storageCapped =
+      graph.rooms[graph.roomName].rcl === 8 &&
+      storage !== undefined &&
+      (storage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 10000;
+    if (storageCapped) continue;
     const crowded = plan.ops
       .filter(op => isHaulLike(op) && !op.retiring && fits(op))
       .sort((a, b) => haveOf(a.id) - a.target - (haveOf(b.id) - b.target) || byFit(a, b))[0];
