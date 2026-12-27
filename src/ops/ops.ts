@@ -218,10 +218,16 @@ function claimHarvest(src: Source, want: number): number {
   return got;
 }
 
-const routeCache = new Map<string, ExitConstant | null>();
+const routeCache = new Map<string, ExitConstant[]>();
 let routedPast = "";
 
-function nextExitToward(fromRoom: string, toRoom: string): ExitConstant | null {
+function roomManhattan(a: string, b: string): number {
+  const pa = roomXY(a);
+  const pb = roomXY(b);
+  return Math.abs(pa.rx - pb.rx) + Math.abs(pa.ry - pb.ry);
+}
+
+function nextExitsToward(fromRoom: string, toRoom: string): ExitConstant[] {
   if (routedPast !== closedKey()) {
     routedPast = closedKey();
     routeCache.clear();
@@ -229,12 +235,45 @@ function nextExitToward(fromRoom: string, toRoom: string): ExitConstant | null {
   const key = `${fromRoom}->${toRoom}`;
   const cached = routeCache.get(key);
   if (cached !== undefined) return cached;
-  const route = Game.map.findRoute(fromRoom, toRoom, {
-    routeCallback: name => (isClosed(name) && name !== toRoom ? Infinity : 1)
-  });
-  const exit = Array.isArray(route) && route.length > 0 ? route[0].exit : null;
-  routeCache.set(key, exit);
-  return exit;
+  const routeCallback = (name: string): number => (isClosed(name) && name !== toRoom ? Infinity : 1);
+  const route = Game.map.findRoute(fromRoom, toRoom, { routeCallback });
+  if (!Array.isArray(route) || route.length === 0) {
+    routeCache.set(key, []);
+    return [];
+  }
+  const minHops = route.length;
+  if (minHops === 1) {
+    const single = [route[0].exit];
+    routeCache.set(key, single);
+    return single;
+  }
+  const exits = typeof Game.map.describeExits === "function" ? Game.map.describeExits(fromRoom) : null;
+  if (!exits) {
+    const single = [route[0].exit];
+    routeCache.set(key, single);
+    return single;
+  }
+  const out: ExitConstant[] = [];
+  for (const [dirKey, nextRoom] of Object.entries(exits)) {
+    const dir = Number(dirKey) as ExitConstant;
+    if (!nextRoom) continue;
+    if (dir === route[0].exit) {
+      out.push(dir);
+      continue;
+    }
+    if (isClosed(nextRoom) && nextRoom !== toRoom) continue;
+    if (roomManhattan(nextRoom, toRoom) > minHops - 1) continue;
+    if (minHops === 2) {
+      const nextExits = Game.map.describeExits(nextRoom);
+      if (nextExits && Object.values(nextExits).includes(toRoom)) out.push(dir);
+      continue;
+    }
+    const sub = Game.map.findRoute(nextRoom, toRoom, { routeCallback });
+    if (Array.isArray(sub) && sub.length === minHops - 1) out.push(dir);
+  }
+  if (out.length === 0) out.push(route[0].exit);
+  routeCache.set(key, out);
+  return out;
 }
 
 function roadMoveOpts(creep: Creep, reusePath: number, expectedEnergy?: number): MoveToOpts {
@@ -251,11 +290,11 @@ function roadMoveOpts(creep: Creep, reusePath: number, expectedEnergy?: number):
   return { reusePath };
 }
 
-function bestExitToward(
+function bestExitCandidate(
   creep: Creep,
   exitDir: ExitConstant,
   target: { x: number; y: number; room: string }
-): RoomPosition | null {
+): { pos: RoomPosition; total: number; there: number } | null {
   const exits = creep.room.find(exitDir);
   if (exits.length === 0) return null;
   const from = roomXY(creep.room.name);
@@ -277,7 +316,7 @@ function bestExitToward(
       bestThere = dThere;
     }
   }
-  return best;
+  return { pos: best, total: bestTotal, there: bestThere };
 }
 
 /** Move helper using only the creep + target node position (cross-room safe!). */
@@ -289,11 +328,17 @@ function moveToward(
 ): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
   if (creep.room.name !== target.room) {
-    const exitDir = nextExitToward(creep.room.name, target.room);
-    if (exitDir !== null) {
-      const exit = bestExitToward(creep, exitDir, target);
-      if (exit && creep.moveTo(exit, opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 }) !== ERR_NO_PATH) {
-        return false;
+    const exitDirs = nextExitsToward(creep.room.name, target.room);
+    if (exitDirs.length > 0) {
+      const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
+      for (const dir of exitDirs) {
+        const c = bestExitCandidate(creep, dir, target);
+        if (c) candidates.push(c);
+      }
+      candidates.sort((a, b) => a.total - b.total || a.there - b.there);
+      const localOpts = opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 };
+      for (const c of candidates) {
+        if (creep.moveTo(c.pos, localOpts) !== ERR_NO_PATH) return false;
       }
     }
   }
@@ -945,7 +990,13 @@ export function scoreRoadHaul(
   };
 }
 
-export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep, tripTicks = 0): Report<"energy"> {
+export function runHauling(
+  fromNode: WorldNode,
+  toNode: WorldNode,
+  creep: Creep,
+  tripTicks = 0,
+  roundTripTicks = tripTicks
+): Report<"energy"> {
   const c0 = nowCpu();
   let output = 0;
   let refilled = 0;
@@ -965,8 +1016,12 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
   const fromHasSurplus = fromNode.bufferedEnergy > fromRefillNeed;
   const localTender = creep.room.name === fromNode.room && fromRefillNeed > 0 && !fromHasSurplus && !fromNode.filler;
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
+  const atFrom = creep.room.name === fromNode.room && nodeRange(creep, fromNode) <= 2;
   const lastTrip = tripTicks > 0 && ttl <= tripTicks;
-  if (lastTrip && carried === 0) creep.memory.retired = true;
+  const noRoundTrip = !localTender && !atFrom && roundTripTicks > 0 && ttl <= roundTripTicks;
+  const canStartReturn = !(roundTripTicks > 0 && ttl <= roundTripTicks);
+  if (carried === 0 && (lastTrip || noRoundTrip)) creep.memory.retired = true;
+  else if (creep.memory.retired && carried === 0 && !lastTrip && !noRoundTrip) delete creep.memory.retired;
 
   if (creep.memory.d && carried === 0) creep.memory.d = false;
   if (!creep.memory.d && !(localTender && lastTrip)) {
@@ -998,6 +1053,11 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
       return;
     }
     moveToSupply(creep, fromNode, fromRefillNeed > 0 && !fromHasSurplus ? 1 : 50, cap);
+  };
+
+  const finishDeliveryReturn = (): void => {
+    if (canStartReturn) moveToReturn();
+    else creep.memory.retired = true;
   };
 
   const moveToDelivery = (expectedEnergy: number, skipRefills = false): void => {
@@ -1181,7 +1241,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
         output = Math.min(carried, free);
         const left = carried - output;
         if (left === 0) {
-          if (!lastTrip) moveToReturn();
+          finishDeliveryReturn();
         } else {
           const rest = refills.filter(r => r !== adj);
           if (rest.length > 0) {
@@ -1210,7 +1270,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
       return done();
     }
     output = moveOrTransfer(creep, depositLink, carried, roadMoveOpts(creep, 8), "check");
-    if (output > 0 && carried - output === 0 && !lastTrip) moveToReturn();
+    if (output > 0 && carried - output === 0) finishDeliveryReturn();
     return done();
   }
 
@@ -1225,7 +1285,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
     ringFull = ringCandidate !== undefined && storeRingFull(creep.room, ringCandidate);
     if (st && !ringFull) {
       output = moveOrTransfer(creep, st, carried, roadMoveOpts(creep, 8));
-      if (output > 0 && carried - output === 0 && !lastTrip) moveToReturn();
+      if (output > 0 && carried - output === 0) finishDeliveryReturn();
       return done();
     }
   }
@@ -1243,7 +1303,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
       moveToward(creep, bank, 0, roadMoveOpts(creep, 10));
     } else if (creep.drop(RESOURCE_ENERGY) === OK) {
       output = carried;
-      if (!lastTrip) moveToReturn();
+      finishDeliveryReturn();
     }
     return done();
   }
@@ -1279,7 +1339,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
         moveToward(creep, target, 0, roadMoveOpts(creep, 10));
       } else if (creep.drop(RESOURCE_ENERGY) === OK) {
         output = carried;
-        if (!lastTrip) moveToReturn();
+        finishDeliveryReturn();
       }
       return done();
     }
@@ -1292,7 +1352,7 @@ export function runHauling(fromNode: WorldNode, toNode: WorldNode, creep: Creep,
     const rc = creep.drop(RESOURCE_ENERGY);
     if (rc === OK) {
       output = carried;
-      if (!lastTrip) moveToReturn();
+      finishDeliveryReturn();
     }
   }
   return done();

@@ -274,4 +274,40 @@ describe("ops hauler end-of-life trip guard", function () {
     assert.isAtMost(idleFullShare, 0.7, "spawn sat idle at full capacity");
     assert.equal(sim.errors.length, 0);
   });
+
+  it("retires and skips starting an empty outbound trip on delivery when TTL covers loaded leg but not full round trip", () => {
+    const steps = rangeTo(SOURCE, SPAWN) - 1;
+    const loaded = loadedTripTicks(0, 6, 6, steps, false);
+    const roundTrip = steps + loaded;
+    const ttl = Math.floor((loaded + roundTrip) / 2);
+    assert.isAbove(ttl, loaded);
+    assert.isAtMost(ttl, roundTrip);
+    const sim = singleTripWorld(bot.file, {
+      body: LIGHT,
+      ttl,
+      x: SPAWN.x + 1,
+      y: SPAWN.y,
+      energy: 50
+    });
+    sim.memoryData.creeps = {
+      m1: { job: "mine:src:s0", opRoom: ROOM, arrived: true },
+      h1: { job: `haul:src:s0->spawn:${ROOM}`, opRoom: ROOM, arrived: true, d: true }
+    };
+    const startX = SPAWN.x + 1;
+    sim.tick();
+    const hAfter = creep(sim, "h1");
+    assert.isDefined(hAfter);
+    assert.equal(hAfter!.store.energy, 0, "expected hauler to deliver its 50e to spawn");
+    assert.isTrue(
+      Boolean(sim.memoryData.creeps?.h1?.retired),
+      `expected retired=true when ttl=${ttl} <= roundTrip=${roundTrip} (loaded=${loaded})`
+    );
+    assert.equal(
+      hAfter!.x,
+      startX,
+      `started empty outbound leg toward source on delivery tick (x=${startX}->${hAfter!.x}) with ttl=${ttl} <= roundTrip=${roundTrip}`
+    );
+    assert.equal(sim.errors.length, 0);
+  });
 });
+

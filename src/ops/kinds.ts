@@ -551,11 +551,16 @@ function haulRun(
     return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);
   }
   const steps = roaded && tiles > 0 ? tiles : Math.max(1, i.dist - 1);
+  const work = creep.getActiveBodyparts(WORK);
+  const carry = creep.getActiveBodyparts(CARRY);
   const move = creep.getActiveBodyparts(MOVE);
   const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
-  const tripTicks =
-    wait + loadedTripTicks(creep.getActiveBodyparts(WORK), creep.getActiveBodyparts(CARRY), move, steps, roaded);
-  return runHauling(from, to, creep, tripTicks);
+  const loadedTicks = loadedTripTicks(work, carry, move, steps, roaded);
+  const emptyPace = move <= 0 ? 1 : Math.max(1, Math.ceil(work / (move * (roaded ? 2 : 1))));
+  const emptySteps = roaded && work * 5 <= move ? Math.max(1, Math.min(steps, i.dist - 1)) : steps;
+  const tripTicks = wait + loadedTicks;
+  const roundTripTicks = wait + emptySteps * emptyPace + loadedTicks;
+  return runHauling(from, to, creep, tripTicks, roundTripTicks);
 }
 
 export function typeOf<K extends OpKind>(kind: K): OpType<K> {
