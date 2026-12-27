@@ -1661,6 +1661,17 @@ export function scoreLink(flowEt: number, linkRange: number): OpScore {
 
 let linkShotTick = -1;
 const linkShotTargets = new Set<string>();
+let linkInflowTick = -1;
+const linkAddedEnergy = new Map<string, number>();
+
+function noteLinkInflow(link: StructureLink | undefined, delta: number): void {
+  if (!link?.id || delta <= 0 || typeof Game === "undefined" || Game.time === undefined) return;
+  if (linkInflowTick !== Game.time) {
+    linkInflowTick = Game.time;
+    linkAddedEnergy.clear();
+  }
+  linkAddedEnergy.set(link.id, (linkAddedEnergy.get(link.id) ?? 0) + delta);
+}
 
 function linkCanFire(fromNode: WorldNode, toNode: WorldNode): number {
   const from = fromNode.link;
@@ -1668,7 +1679,9 @@ function linkCanFire(fromNode: WorldNode, toNode: WorldNode): number {
   if (!from || !to || from.cooldown !== 0) return 0;
   const have = from.store[RESOURCE_ENERGY];
   const cap = from.store.getCapacity(RESOURCE_ENERGY) || 800;
-  const free = to.store.getFreeCapacity(RESOURCE_ENERGY);
+  const pending =
+    to.id && typeof Game !== "undefined" && linkInflowTick === Game.time ? linkAddedEnergy.get(to.id) ?? 0 : 0;
+  const free = Math.max(0, to.store.getFreeCapacity(RESOURCE_ENERGY) - pending);
   // Electron-shell discipline: wait for a FULL 800e volley so every cooldown
   // and 0.2-CPU intent delivers max energy (776 net e / intent = 3,880 e/CPU!).
   // One source volley lands 776e in the core link. That counts as full there:
@@ -1706,6 +1719,7 @@ export function runLink(fromNode: WorldNode, toNode: WorldNode): Report<"energy"
   const sent = linkCanFire(fromNode, toNode);
   if (sent > 0 && fromNode.link!.transferEnergy(toNode.link!, sent) === OK) {
     output = sent - Math.ceil(sent * 0.03);
+    noteLinkInflow(toNode.link, sent);
   }
   return done();
 }
@@ -2118,7 +2132,10 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
     hubNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE && near(creep, s)) ??
     hubNode.stores?.find(s => near(creep, s));
   const spawn = hubNode.refills?.find(r => r.structureType === STRUCTURE_SPAWN && near(creep, r));
-  const feed = Boolean(link && ctrlNode?.link && ctrlNode.link.store.getFreeCapacity(RESOURCE_ENERGY) >= 400);
+  const ctrlFree = ctrlNode?.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+  const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
+  const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
+  const feed = Boolean(link && ctrlNode?.link && ctrlFree >= 400 && linkReady);
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const carried = creep.store[RESOURCE_ENERGY];
@@ -2126,13 +2143,33 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   if (carried > 0) {
     const to = spawn ?? (feed ? link : bank);
     const free = to?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
-    if (to && free > 0 && creep.transfer(to, RESOURCE_ENERGY) === OK) output = Math.min(carried, free);
+    if (to && free > 0 && creep.transfer(to, RESOURCE_ENERGY) === OK) {
+      output = Math.min(carried, free);
+      if (to === link) noteLinkInflow(link, output);
+    }
   } else {
     let from: StructureLink | StructureContainer | StructureStorage | undefined;
+    let want: number | undefined;
     if (spawn) from = linkHas && (!feed || !bankHas) ? link : bankHas ? bank : undefined;
-    else if (feed) from = bankHas && link!.store.getFreeCapacity(RESOURCE_ENERGY) > 0 ? bank : undefined;
-    else if (linkHas) from = link;
-    if (from) creep.withdraw(from, RESOURCE_ENERGY);
+    else if (feed) {
+      const linkFree = link!.store.getFreeCapacity(RESOURCE_ENERGY);
+      if (bankHas && linkFree > 0) {
+        if (hasInboundLinks && creep.store.getCapacity(RESOURCE_ENERGY) >= 800) {
+          const need = Math.min(
+            creep.store.getFreeCapacity(RESOURCE_ENERGY),
+            linkFree,
+            Math.max(400, ctrlFree + 30) - (link!.store[RESOURCE_ENERGY] ?? 0)
+          );
+          if (need > 0) {
+            from = bank;
+            want = need;
+          }
+        } else {
+          from = bank;
+        }
+      }
+    } else if (linkHas) from = link;
+    if (from) creep.withdraw(from, RESOURCE_ENERGY, want);
   }
   return done();
 }
