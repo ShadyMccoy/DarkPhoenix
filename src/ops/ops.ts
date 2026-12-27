@@ -1668,15 +1668,6 @@ export function runRepair(
 
   syncDelivery(creep);
 
-  if (
-    creep.memory.d &&
-    creep.room.name !== target.pos.roomName &&
-    creep.room.name === supplyNode.room &&
-    creep.store[RESOURCE_ENERGY] < Math.min(100, creep.store.getCapacity(RESOURCE_ENERGY) * 0.5)
-  ) {
-    creep.memory.d = false;
-  }
-
   if (!creep.memory.d) {
     if (creep.room.name !== supplyNode.room) {
       moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
