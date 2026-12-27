@@ -51,10 +51,10 @@ xychart-beta
 ```mermaid
 xychart-beta
     title "3x3-v2 CPU-Net Projected Total @ 200k (14-src realistic 3x3, millions)"
-    x-axis ["d6f3a3f", "31fd931", "479a8a7", "cc631b5", "5e09fbe", "a89b174"]
-    y-axis "Net Total @ 200k (M)" 0 --> 8
-    bar [5.13, 5.57, 5.79, 6.32, 6.79, 6.6]
-    line [5.13, 5.57, 5.79, 6.32, 6.79, 6.6]
+    x-axis ["d6f3a3f", "31fd931", "479a8a7", "cc631b5", "5e09fbe", "a89b174", "f3e7792"]
+    y-axis "Net Total @ 200k (M)" 0 --> 9
+    bar [5.13, 5.57, 5.79, 6.32, 6.79, 6.6, 7.01]
+    line [5.13, 5.57, 5.79, 6.32, 6.79, 6.6, 7.01]
 ```
 
 | Commit | Date | Net @ 200k | Raw @ 200k | Proj 0->R8 | R5-7 NetVal/t | iCPU/t | RCL5/6/7/8 sust | Rot/t | Note |
@@ -65,6 +65,7 @@ xychart-beta
 | `cc631b5` | 2026-12-27 | **6.32M** | 10.49M | 285.5k | 38.0 | 8.03 | 47.1 / 44.4 / 69.6 / 85.7 | 9.86 | MS#2: 10.49M raw / 6.32M net (+530k vs 479a8a7!), 0->R8 285. |
 | `5e09fbe` | 2026-12-27 | **6.79M** | 11.03M | 277.7k | 39.5 | 7.86 | 45.4 / 49.9 / 69.4 / 84.3 | 10.29 | MS#3: 11.03M raw / 6.79M net (+470k vs cc631b5, BROKE 11M RA |
 | `a89b174` | 2026-12-27 | **6.60M** | 10.72M | 284.9k | 44.0 | 7.68 | 46.9 / 48.5 / 67.1 / 84.3 | 9.56 | Session baseline (post-origin/master merge + built credit) |
+| `f3e7792` | 2026-12-27 | **7.01M** | 11.19M | 273.2k | 46.5 | 7.70 | 45.5 / 49.9 / 71.5 / 90.0 | 8.84 | MS#4: 7.01M net (+410k, BROKE 7M!), 11.19M raw, 0->R8 273.2k |
 
 ## 3x3-20k
 
