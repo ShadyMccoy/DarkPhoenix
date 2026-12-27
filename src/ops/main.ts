@@ -152,6 +152,12 @@ export const loop = (): void => {
       if (graph.spawnNode) graph.spawnNode.short = spawnShortfall(graph, plan);
       for (const op of plan.ops) prepareOp(op, ctx);
 
+      const homeStorage = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+      const storageCapped =
+        graph.rooms[graph.roomName].rcl === 8 &&
+        homeStorage !== undefined &&
+        (homeStorage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 10000;
+
       for (const c of graph.rooms[graph.roomName].creeps) {
         if (c.spawning || !c.memory.job) continue;
         const op = opsById.get(c.memory.job);
@@ -160,6 +166,10 @@ export const loop = (): void => {
           continue;
         }
         orphanSince.delete(c.name);
+        if (storageCapped && op.retiring && (op.kind === "mine" || op.kind === "haul" || op.kind === "roadHaul")) {
+          bookRun(ledger, op, { cpu: 0, gave: [], idle: true });
+          continue;
+        }
         const res = runOp(op, ctx, c);
         if (!res) continue;
         const posKey = c.pos.x * 50 + c.pos.y;
