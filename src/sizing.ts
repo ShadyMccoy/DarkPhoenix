@@ -187,6 +187,13 @@ export function hubServiceBody(): BodyShape {
   return { work: 0, carry: CORE_SERVICE_CARRY_PER_SENDER, move: 1 };
 }
 
+export function tellerBody(flowEt: number, budget: number): BodyShape | null {
+  const cap = Math.floor(budget / PART_COST.carry);
+  if (cap <= 0) return null;
+  const want = flowEt > 20 ? LINK_PAYLOAD_CARRY : Math.max(6, Math.ceil((2 * Math.max(flowEt, 0)) / CARRY_CAP));
+  return { work: 0, carry: Math.min(want, LINK_PAYLOAD_CARRY, cap), move: 0 };
+}
+
 /**
  * Extension filler: paired C+M so it crosses the core at full speed, CARRY
  * enough that two trips refill the whole spawn estate. Floor [1C,1M] at 100;
