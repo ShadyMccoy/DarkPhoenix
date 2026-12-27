@@ -897,9 +897,9 @@ export function runSourceMining(
       moveToward(creep, sourceNode, 1);
     } else {
       deliveredTtl = markArrived(creep);
-      // If this miner has CARRY (no link): transfer to adjacent container (0% decay!)
-      // or chunk-drop at full capacity before harvesting (Screeps runs drop/transfer
-      // BEFORE harvest with no conflict -> 100% uptime, far fewer decaying trickle piles!).
+      // If this miner has CARRY (no link): transfer to adjacent container or taker
+      // before harvesting; otherwise let harvest auto-overflow full CARRY to ground
+      // at zero extra intent CPU while keeping 50e decay-free in CARRY.
       if (creep.getActiveBodyparts(CARRY) > 0) {
         const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
         if (free <= workParts * HARVEST_POWER) {
@@ -908,7 +908,6 @@ export function runSourceMining(
           } else {
             const taker = besideMiner(creep, crew, refills);
             if (taker) creep.transfer(taker, RESOURCE_ENERGY);
-            else creep.drop(RESOURCE_ENERGY);
           }
         }
       }
