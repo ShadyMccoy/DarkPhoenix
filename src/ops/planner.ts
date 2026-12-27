@@ -683,7 +683,10 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     for (const c of creeps) {
       if (have >= build.target) break;
       if (c.spawning || !jobOf(c)?.startsWith("upgrade:")) continue;
-      if (c.getActiveBodyparts(WORK) >= 1 && c.getActiveBodyparts(CARRY) >= 2 && (c.ticksToLive ?? 0) > 60) {
+      const work = c.getActiveBodyparts(WORK);
+      const carry = c.getActiveBodyparts(CARRY);
+      const move = c.getActiveBodyparts(MOVE);
+      if (work >= 1 && carry >= 2 && move * 2 >= work + carry && (c.ticksToLive ?? 0) > 60) {
         moves.set(c, build.id);
         have++;
       }
@@ -1940,6 +1943,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const { needEt, body: bBody, spawn: bSpawn, score: bScore } = supply;
           const replaceLead = (bSpawn.deliveryTicks ?? 0) + 10;
           const alive = creeps.filter(c => c.memory.job === `build:${site.id}` && isAlive(c, replaceLead));
+          const reusable =
+            alive.length > 0 || site.tiles
+              ? alive
+              : creeps.filter(c => Boolean(c.memory.job?.startsWith("build:")) && isAlive(c, replaceLead));
           const rateFor = (c: Creep, most: number): number =>
             c.spawning ? bScore.outputEt : scoreBuild(creepBody(c), siteDist, bSpawn.arrivalTtl ?? 0, most).outputEt;
           // A route shrinks as it is paved; the crew hired for the whole of it sees it through.
@@ -1961,11 +1968,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             1,
             (!storage && staffedFrac < 0.9 ? Math.round : Math.ceil)(staffedBuildEt / Math.max(bScore.outputEt, 0.1))
           );
+          const minNode = graph.mineralNode;
+          const isMineralSite =
+            Boolean(minNode) &&
+            (site.forNodeId === minNode!.id ||
+              (site.room === minNode!.room &&
+                (site.structureType === "extractor" ||
+                  (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
+          const maxBuilders = isMineralSite ? 1 : MAX_BUILDERS;
           const bTarget = covered
             ? alive.length
-            : Math.max(1, Math.min(MAX_BUILDERS, byRate, byStaffed, bySite, bySpawn));
+            : Math.max(1, Math.min(maxBuilders, byRate, byStaffed, bySite, bySpawn));
           if (bScore.ok && (covered || bTarget * bScore.consumes.spawnPartsEt <= capexSpawnLimit)) {
-            const crew = alive.slice(0, bTarget);
+            const crew = reusable.slice(0, bTarget);
             const crewEt = crew.reduce(
               (sum, c) => sum + rateFor(c, buildEnergyEt),
               (bTarget - crew.length) * bScore.outputEt
@@ -2968,13 +2983,20 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     }
   }
 
-  // A sink may not spend what replacing a producing body due soon will need.
+  // A sink may not spend what replacing a producing body due soon will need
+  // (ignoring producers already deferred behind urgent backpressure upgrades).
   const reserve = Math.max(
     0,
     ...staffed
       .filter(
         op =>
           producing(op) &&
+          !(
+            upBackpressure &&
+            (intoBackedUpRelay(op) ||
+              (intoCtrlNow(op) && staffOf(op, 0) > 0) ||
+              (upUrgent && op.kind !== "fill" && (op.kind !== "mine" || staffOf(op, 80) > 0) && staffOf(op, 0) > 0))
+          ) &&
           staffOf(op, op.replaceLead) >= op.target &&
           staffOf(op, op.replaceLead + REPLACE_HORIZON) < op.target
       )
@@ -3019,8 +3041,14 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       return spawnPick(op, false, rule, pickList, reserve);
     if (!isCushionedReserve(op) && cost <= energyCapacityAvailable) waitingForEnergy = true;
   }
-  if (earlyVital && energyAvailable >= energyCapacityAvailable && opsBodyCost(earlyVital.op.body) <= energyAvailable) {
-    return spawnPick(earlyVital.op, true, "vital-early", pickList, reserve);
+  if (earlyVital && (!waitingForEnergy || energyAvailable >= energyCapacityAvailable)) {
+    return spawnPick(
+      earlyVital.op,
+      opsBodyCost(earlyVital.op.body) <= energyAvailable,
+      "vital-early",
+      pickList,
+      reserve
+    );
   }
   if (!waitingForEnergy && energyAvailable >= energyCapacityAvailable) {
     const earlyResCandidates = plan.ops
