@@ -19,10 +19,14 @@ describe("upgrader scoring", () => {
     assert.deepEqual(plan(30, 99999, 1), { count: 1, work: 15 });
   });
 
-  it("prefers 1x15W over 2x8W at the RCL8 15 e/t cap once intent CPU is priced", () => {
+  it("prefers 1x15W2C over 2x8W1C at the RCL8 15 e/t cap once intent CPU is priced", () => {
     for (const ttl of [1452, 1410, 1350]) {
       const pick = planUpgraders(15, 12900, 0, ttl, 10)!;
-      assert.deepEqual({ count: pick.count, work: pick.body.work }, { count: 1, work: 15 }, `ttl=${ttl}`);
+      assert.deepEqual(
+        { count: pick.count, body: pick.body },
+        { count: 1, body: { work: 15, carry: 2, move: 1 } },
+        `ttl=${ttl}`
+      );
     }
   });
 
