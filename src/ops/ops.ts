@@ -1403,6 +1403,47 @@ export function runWork(
     deliveredTtl
   });
 
+  const carried = creep.store[RESOURCE_ENERGY];
+  const cap = creep.store.getCapacity(RESOURCE_ENERGY);
+  const workParts = creep.getActiveBodyparts(WORK);
+  const refills = spawnNode.refills;
+  const hasRefills = Boolean(refills && refills.length > 0);
+  const ctrl = controllerNode.controller;
+
+  const tryUpgrade = (energy: number): number => {
+    if (!ctrl || energy <= 0 || !near(creep, ctrl, 3)) return energy;
+    if (creep.upgradeController(ctrl) === OK) {
+      cp = Math.min(workParts * UPGRADE_POWER, energy, ctrl.level === 8 ? 15 : Infinity);
+      return Math.max(0, energy - cp);
+    }
+    return energy;
+  };
+  const stepToDelivery = (expectedEnergy: number): void => {
+    if (hasRefills) {
+      if (creep.room.name !== spawnNode.room) {
+        moveToward(creep, spawnNode, 1, roadMoveOpts(creep, 10, expectedEnergy));
+      } else {
+        const best = nearest(creep, refills!)!.item;
+        if (!near(creep, best)) creep.moveTo(best, roadMoveOpts(creep, 10, expectedEnergy));
+      }
+      return;
+    }
+    if (ctrl && !near(creep, ctrl, 3)) {
+      moveToward(creep, controllerNode, 3, roadMoveOpts(creep, 10, expectedEnergy));
+    }
+  };
+  const stepToHarvest = (expectedEnergy: number): void => {
+    const need = Math.max(1, cap - expectedEnergy);
+    const bigPile = sourceNode.piles?.find(p => p.amount >= need);
+    if (bigPile && creep.room.name === sourceNode.room) {
+      if (!near(creep, bigPile)) creep.moveTo(bigPile, roadMoveOpts(creep, 10, expectedEnergy));
+      return;
+    }
+    if (sourceNode.source && !near(creep, sourceNode.source)) {
+      moveToward(creep, sourceNode, 1, roadMoveOpts(creep, 10, expectedEnergy));
+    }
+  };
+
   syncDelivery(creep);
 
   if (!creep.memory.d) {
@@ -1411,47 +1452,79 @@ export function runWork(
       const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
       const bigPile = piles.find(p => p.amount >= free);
       if (bigPile) {
-        moveOrPickup(creep, bigPile);
+        const took = moveOrPickup(creep, bigPile, roadMoveOpts(creep, 10, carried));
+        if (took > 0) {
+          const expected = Math.min(cap, carried + took);
+          if (expected >= cap) {
+            if (!hasRefills && ctrl && near(creep, ctrl, 3)) tryUpgrade(expected);
+            else stepToDelivery(expected);
+          } else if (sourceNode.source && near(creep, sourceNode.source)) {
+            deliveredTtl = markArrived(creep);
+            if (creep.harvest(sourceNode.source) === OK) {
+              output = claimHarvest(sourceNode.source, workParts * HARVEST_POWER);
+              const afterHarvest = Math.min(cap, expected + output);
+              if (afterHarvest >= cap) stepToDelivery(afterHarvest);
+            }
+          } else {
+            stepToHarvest(expected);
+          }
+        }
         return done();
       }
     }
     const src = sourceNode.source;
     if (src) {
       if (!near(creep, src)) {
-        moveToward(creep, sourceNode, 1);
+        moveToward(creep, sourceNode, 1, roadMoveOpts(creep, 10, carried));
       } else {
         deliveredTtl = markArrived(creep);
-        const rc = creep.harvest(src);
-        if (rc === OK) {
-          output = claimHarvest(src, creep.getActiveBodyparts(WORK) * HARVEST_POWER);
+        if (creep.harvest(src) === OK) {
+          output = claimHarvest(src, workParts * HARVEST_POWER);
+          const expected = Math.min(cap, carried + output);
+          if (expected >= cap) {
+            if (!hasRefills && ctrl && near(creep, ctrl, 3)) tryUpgrade(expected);
+            else stepToDelivery(expected);
+          }
         }
       }
     }
     return done();
   }
 
-  const refills = spawnNode.refills;
-  if (refills && refills.length > 0) {
-    const { item: best, dist: bestD } = nearest(creep, refills)!;
+  if (hasRefills) {
+    const { item: best, dist: bestD } = nearest(creep, refills!)!;
     if (creep.room.name !== spawnNode.room) {
-      moveToward(creep, spawnNode, 1);
+      moveToward(creep, spawnNode, 1, roadMoveOpts(creep, 10, carried));
     } else if (bestD > 1) {
-      creep.moveTo(best, { reusePath: 10 });
-    } else {
-      creep.transfer(best, RESOURCE_ENERGY);
+      creep.moveTo(best, roadMoveOpts(creep, 10, carried));
+    } else if (creep.transfer(best, RESOURCE_ENERGY) === OK) {
+      const transferred = Math.min(carried, best.store.getFreeCapacity(RESOURCE_ENERGY));
+      const left = Math.max(0, carried - transferred);
+      if (left === 0) {
+        stepToHarvest(0);
+      } else {
+        const rest = refills!.filter(r => r !== best);
+        if (rest.length > 0) {
+          if (!rest.some(r => near(creep, r))) {
+            creep.moveTo(nearest(creep, rest)!.item, roadMoveOpts(creep, 10, left));
+          }
+        } else if (ctrl) {
+          if (near(creep, ctrl, 3)) {
+            if (tryUpgrade(left) === 0) stepToHarvest(0);
+          } else {
+            moveToward(creep, controllerNode, 3, roadMoveOpts(creep, 10, left));
+          }
+        }
+      }
     }
     return done();
   }
 
-  const ctrl = controllerNode.controller;
   if (ctrl) {
     if (!near(creep, ctrl, 3)) {
-      moveToward(creep, controllerNode, 3);
-    } else {
-      const rc = creep.upgradeController(ctrl);
-      if (rc === OK) {
-        cp = Math.min(creep.getActiveBodyparts(WORK) * UPGRADE_POWER, creep.store[RESOURCE_ENERGY]);
-      }
+      moveToward(creep, controllerNode, 3, roadMoveOpts(creep, 10, carried));
+    } else if (tryUpgrade(carried) === 0 && cp > 0) {
+      stepToHarvest(0);
     }
   }
   return done();
@@ -1491,52 +1564,69 @@ export function runBuilding(
     deliveredTtl
   });
 
+  const carried = creep.store[RESOURCE_ENERGY];
+  const cap = creep.store.getCapacity(RESOURCE_ENERGY);
+  const workParts = creep.getActiveBodyparts(WORK);
+  const inSiteRoom = creep.room.name === site.pos.roomName;
+  const atSite = inSiteRoom && near(creep, site, 3);
+  const siteBlocked =
+    inSiteRoom &&
+    isObstacle(site.structureType) &&
+    creep.room.lookForAt(LOOK_CREEPS, site.pos.x, site.pos.y).length > 0;
+  const buildRemaining = Math.max(0, site.progressTotal - site.progress);
+  const supplyLowForSpawn = (draw: number): boolean => {
+    const need = supplyNode.kind === "spawn" ? refillNeed(supplyNode) : 0;
+    return need > 0 && (supplyNode.bufferedEnergy <= need || (draw > 0 && supplyNode.bufferedEnergy - draw < need));
+  };
+  const tryBuild = (avail: number): number => {
+    if (!atSite || avail <= 0) return avail;
+    deliveredTtl = markArrived(creep);
+    if (siteBlocked) return avail;
+    if (creep.build(site) === OK) {
+      output = Math.min(workParts * BUILD_POWER, avail, buildRemaining);
+      return Math.max(0, avail - output);
+    }
+    return avail;
+  };
+  const stepToSite = (expectedEnergy: number): void => {
+    if (!atSite) creep.moveTo(site, roadMoveOpts(creep, 8, expectedEnergy));
+  };
+  const stepToSupply = (): void => {
+    moveToSupply(creep, supplyNode, 25, cap);
+  };
+
   syncDelivery(creep);
 
   if (!creep.memory.d) {
-    const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
-    const need = supplyNode.kind === "spawn" ? refillNeed(supplyNode) : 0;
-    const draw = ((): number => {
-      if (free <= 0) return 0;
-      if (
-        supplyNode.kind !== "source" &&
-        !supplyNode.post &&
-        supplyNode.link &&
-        supplyNode.link.store[RESOURCE_ENERGY] > 0
-      ) {
-        return near(creep, supplyNode.link) ? Math.min(free, supplyNode.link.store[RESOURCE_ENERGY]) : 0;
-      }
-      const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
-      const adjPile = biggestPile(supplyNode.piles, p => p.amount >= adjMin && near(creep, p));
-      if (adjPile) return Math.min(free, adjPile.amount);
-      const threshold = Math.min(25, free);
-      const adjStore = supplyNode.stores?.find(s => s.store[RESOURCE_ENERGY] >= threshold && near(creep, s));
-      if (adjStore) return Math.min(free, adjStore.store[RESOURCE_ENERGY]);
-      return 0;
-    })();
-    if (need > 0 && (supplyNode.bufferedEnergy <= need || (draw > 0 && supplyNode.bufferedEnergy - draw < need))) {
-      if (creep.store[RESOURCE_ENERGY] >= creep.store.getCapacity(RESOURCE_ENERGY) * 0.75) {
+    const freeCap = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+    const adj = adjacentEnergySource(creep, supplyNode, 25, freeCap);
+    const draw = adj?.draw ?? 0;
+    if (supplyLowForSpawn(draw)) {
+      if (carried >= cap * 0.75) {
         creep.memory.d = true;
       } else {
-        moveToward(creep, supplyNode, 2);
+        moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
         return done();
       }
     }
-    const found = takeEnergyAt(creep, supplyNode, 25).found;
-    if (found && draw > 0) supplyNode.bufferedEnergy = Math.max(0, supplyNode.bufferedEnergy - draw);
-    if (!found) moveToward(creep, supplyNode, 2);
-    return done();
-  }
-
-  if (creep.room.name !== site.pos.roomName || !near(creep, site, 3)) {
-    creep.moveTo(site, { reusePath: 8 });
-  } else {
-    deliveredTtl = markArrived(creep);
-    const rc = creep.build(site);
-    if (rc === OK) {
-      output = Math.min(creep.getActiveBodyparts(WORK) * BUILD_POWER, creep.store[RESOURCE_ENERGY]);
+    if (!creep.memory.d) {
+      const { found, took } = takeEnergyAt(creep, supplyNode, 25, roadMoveOpts(creep, 5, carried));
+      if (found && draw > 0) supplyNode.bufferedEnergy = Math.max(0, supplyNode.bufferedEnergy - draw);
+      if (!found) {
+        moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
+      } else if (took > 0) {
+        const expected = Math.min(cap, carried + took);
+        if (expected >= cap) stepToSite(expected);
+      }
+      return done();
     }
   }
+
+  if (!atSite) {
+    stepToSite(carried);
+    return done();
+  }
+  if (tryBuild(carried) === 0 && !siteBlocked && output > 0) stepToSupply();
   return done();
 }
 
@@ -1572,36 +1662,71 @@ export function runRepair(
 ): Report<"upkeep"> {
   const c0 = nowCpu();
   let output = 0;
-  const done = (ttl?: number): Report<"upkeep"> => ({
+  let deliveredTtl: number | undefined;
+  const done = (): Report<"upkeep"> => ({
     gave: [amount("upkeep", supplyNode.id, output)],
     cpu: nowCpu() - c0,
-    deliveredTtl: ttl
+    deliveredTtl
   });
+
+  const carried = creep.store[RESOURCE_ENERGY];
+  const cap = creep.store.getCapacity(RESOURCE_ENERGY);
+  const workParts = creep.getActiveBodyparts(WORK);
+  const targetPos = { x: target.pos.x, y: target.pos.y, room: target.pos.roomName };
+  const atTarget = nodeRange(creep, targetPos) <= 3;
+  const repairNeedEnergy = Math.ceil(Math.max(0, target.hitsMax - target.hits) / REPAIR_POWER);
+  const tryRepair = (avail: number): number => {
+    if (!atTarget || avail <= 0 || repairNeedEnergy <= 0) return avail;
+    deliveredTtl = markArrived(creep);
+    if (creep.repair(target) === OK) {
+      output = Math.min(avail, workParts, repairNeedEnergy);
+      return Math.max(0, avail - output);
+    }
+    return avail;
+  };
+  const stepToSupply = (): void => {
+    moveToSupply(creep, supplyNode, 50, cap);
+  };
 
   syncDelivery(creep);
 
   if (!creep.memory.d) {
     if (creep.room.name !== supplyNode.room) {
-      moveToward(creep, supplyNode, 2);
+      moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
       return done();
     }
-    const found = takeEnergyAt(creep, supplyNode, 50).found;
+    const { found, took } = takeEnergyAt(creep, supplyNode, 50, roadMoveOpts(creep, 5, carried));
     if (!found) {
-      if (creep.store[RESOURCE_ENERGY] > 0) creep.memory.d = true;
-      else moveToward(creep, supplyNode, 2);
+      if (carried > 0) creep.memory.d = true;
+      else moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
+    } else if (took > 0) {
+      const expected = Math.min(cap, carried + took);
+      if (atTarget) {
+        if (tryRepair(expected) === 0 && output > 0) stepToSupply();
+      } else if (expected >= cap) {
+        moveToward(creep, targetPos, 3, roadMoveOpts(creep, 8, expected));
+      }
     }
     return done();
   }
 
-  if (!moveToward(creep, { x: target.pos.x, y: target.pos.y, room: target.pos.roomName }, 3, { reusePath: 8 })) {
+  if (!moveToward(creep, targetPos, 3, roadMoveOpts(creep, 8, carried))) {
     return done();
   }
-  const deliveredTtl = markArrived(creep);
-  const energyBefore = creep.store[RESOURCE_ENERGY];
-  if (creep.repair(target) === OK) {
-    output = Math.min(energyBefore, creep.getActiveBodyparts(WORK));
+  let energy = carried;
+  const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+  if (free > 0 && carried <= workParts * 2 && repairNeedEnergy > carried) {
+    const adj = adjacentEnergySource(creep, supplyNode, 1, free);
+    if (adj) {
+      const rc = "amount" in adj.target ? creep.pickup(adj.target) : creep.withdraw(adj.target, RESOURCE_ENERGY);
+      if (rc === OK) {
+        supplyNode.bufferedEnergy = Math.max(0, supplyNode.bufferedEnergy - adj.draw);
+        energy = Math.min(cap, carried + adj.draw);
+      }
+    }
   }
-  return done(deliveredTtl);
+  if (tryRepair(energy) === 0 && output > 0) stepToSupply();
+  return done();
 }
 
 // =========================================================================
