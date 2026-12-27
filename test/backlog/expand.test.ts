@@ -215,4 +215,45 @@ describe("backlog: expansion mechanics (gym:expand)", function () {
     assert.deepEqual(r.ownedRoomNamesEnd, oracle.best.owned, "ends owning the ops-optimal GCL-3 room set");
     assert.isAtMost(r.claimerSpawns, 2, "does not thrash or ping-pong claimers after swapping claims");
   });
+
+  it("plus1-2x8-3x3: 2x RCL8 in 3x3 at GCL 3 (R+1) claims a 2-source room and coordinates faster <RCL8 growth than 1x RCL8", () => {
+    const r1 = runClusterCase(findCase("plus1-1x8-3x3"), { botFile: bot.file });
+    const r2 = runClusterCase(findCase("plus1-2x8-3x3"), { botFile: bot.file });
+    assert.equal(r1.errors, 0, "no bot errors on 1x8");
+    assert.equal(r2.errors, 0, "no bot errors on 2x8");
+    assert.isTrue(r2.claimed, "claims the 1 available GCL-3 room slot");
+    assert.equal(r2.targetSources, 2, "picks a 2-source room in the 3x3 rather than a 1-source room");
+    assert.isNotNull(r2.tSpawnBuilt, "coordinates child Spawn1 construction");
+    assert.isAtMost(r2.tSpawnBuilt, 750, "2x RCL8 mothers finish child Spawn1 within 750 ticks");
+    assert.isAtLeast(r2.rclCpPerTick, 10, "pumps >=10 <RCL8 CP/t into the new room");
+    assert.isAbove(r2.gclPerTick, 35, "breaks well above the 2x15 = 30 GCL/t capped RCL8 ceiling");
+    assert.isAbove(r2.weightedGclPerTick, 22, "weighted score (1.0*RCL<8 + 0.5*RCL8) beats passive 15.0/t ceiling");
+    assert.isAbove(r2.rclCpDelta, r1.rclCpDelta, "coordination bonus: 2x RCL8 pumps more <RCL8 CP into child than 1x RCL8");
+  });
+
+  it("plus1-3x8-3x3: 3x RCL8 in 3x3 at GCL 4 (R+1) claims a 2-source room and coordinates faster <RCL8 growth than 2x RCL8", () => {
+    const r2 = runClusterCase(findCase("plus1-2x8-3x3"), { botFile: bot.file });
+    const r3 = runClusterCase(findCase("plus1-3x8-3x3"), { botFile: bot.file });
+    assert.equal(r3.errors, 0, "no bot errors on 3x8");
+    assert.isTrue(r3.claimed, "claims the 1 available GCL-4 room slot");
+    assert.equal(r3.targetSources, 2, "picks one of the remaining 2-source rooms (W1N2 or W0N2)");
+    assert.isNotNull(r3.tSpawnBuilt, "coordinates child Spawn1 construction");
+    assert.isAtMost(r3.tSpawnBuilt, 650, "3x RCL8 mothers finish child Spawn1 within 650 ticks");
+    assert.isAtLeast(r3.rclCpPerTick, 14, "pumps >=14 <RCL8 CP/t into the new room");
+    assert.isAbove(r3.gclPerTick, 50, "breaks well above the 3x15 = 45 GCL/t capped RCL8 ceiling");
+    assert.isAbove(r3.weightedGclPerTick, 32, "weighted score (1.0*RCL<8 + 0.5*RCL8) beats passive 22.5/t ceiling");
+    assert.isAbove(r3.rclCpDelta, r2.rclCpDelta, "coordination bonus: 3x RCL8 pumps more <RCL8 CP into child than 2x RCL8");
+    assert.isAbove(r3.weightedGcl, r2.weightedGcl, "3x RCL8 achieves higher total weighted GCL than 2x RCL8");
+  });
+
+  it("plus1-shed-2x8-3x3: 2x RCL8 + weak 1-source claim at GCL 3 sheds the weak claim to free 1 slot and pumps a 2-source room", () => {
+    const r = runClusterCase(findCase("plus1-shed-2x8-3x3"), { botFile: bot.file });
+    assert.equal(r.errors, 0, "no bot errors");
+    assert.include(r.shedRooms, "W2N0", "sheds weak 1-source SW corner claim W2N0 to free 1 GCL slot");
+    assert.isTrue(r.claimed, "claims a better replacement room in the 3x3");
+    assert.equal(r.targetSources, 2, "replaces 1-source W2N0 with a 2-source room");
+    assert.isNotNull(r.tSpawnBuilt, "coordinates child Spawn1 construction in the newly claimed room");
+    assert.isAtLeast(r.rclCpPerTick, 8, "pumps >=8 <RCL8 CP/t into the new room");
+    assert.isAbove(r.weightedGclPerTick, 20, "weighted score (1.0*RCL<8 + 0.5*RCL8) beats passive 15.0/t ceiling");
+  });
 });

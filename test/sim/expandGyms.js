@@ -9,14 +9,20 @@
 "use strict";
 
 const { FastSim } = require("./fastSim");
+const { ROOM_SPECS, makeGrid } = require("./world3x3v2");
 const {
   DEFAULT_CPU_PRICE,
+  DEFAULT_RCL8_CP_WEIGHT,
   ownedRoomsOf,
   colonyBankEnergyOf,
   colonyNonEnergyStockOf,
   resourceCredit,
+  splitColonyGcl,
+  colonyWeightedGcl,
   colonyNetGcl,
-  colonyGclSensitivity
+  colonyNetWeightedGcl,
+  colonyGclSensitivity,
+  colonyWeightedSensitivity
 } = require("./profit");
 
 const EXTENSION_COUNTS = { 1: 0, 2: 5, 3: 10, 4: 20, 5: 30, 6: 40, 7: 50, 8: 60 };
@@ -338,8 +344,103 @@ const EXPAND_CASES = [
         })
       );
     }
+  },
+  {
+    id: "plus1-1x8-3x3",
+    suite: "expand",
+    ticks: 2000,
+    gclLevel: 2,
+    motherRooms: ["W1N1"],
+    desc: "1x RCL8 in 3x3-v2 at GCL 2 (R+1): single-mother expansion reference",
+    setup: sim => add3x3PlusOneWorld(sim, { rcl8Rooms: ["W1N1"] })
+  },
+  {
+    id: "plus1-2x8-3x3",
+    suite: "expand",
+    ticks: 2000,
+    gclLevel: 3,
+    motherRooms: ["W1N1", "W0N1"],
+    desc: "2x RCL8 in 3x3-v2 at GCL 3 (R+1): coordinate 2 mothers to pump new room",
+    setup: sim => add3x3PlusOneWorld(sim, { rcl8Rooms: ["W1N1", "W0N1"] })
+  },
+  {
+    id: "plus1-3x8-3x3",
+    suite: "expand",
+    ticks: 2000,
+    gclLevel: 4,
+    motherRooms: ["W1N1", "W0N1", "W1N0"],
+    desc: "3x RCL8 in 3x3-v2 at GCL 4 (R+1): coordinate 3 mothers to pump new room",
+    setup: sim => add3x3PlusOneWorld(sim, { rcl8Rooms: ["W1N1", "W0N1", "W1N0"] })
+  },
+  {
+    id: "plus1-shed-2x8-3x3",
+    suite: "expand",
+    ticks: 2000,
+    gclLevel: 3,
+    motherRooms: ["W1N1", "W0N1"],
+    desc: "2x RCL8 + weak 1-src W2N0 at GCL 3: shed W2N0 & coordinate 2x8 pump",
+    setup: sim => add3x3PlusOneWorld(sim, { rcl8Rooms: ["W1N1", "W0N1"], extraOwned: { W2N0: { rcl: 1 } } })
   }
 ];
+
+/**
+ * Seed the realistic 9-room, 14-source `3x3-v2` world with `rcl8Rooms` as full RCL 8 powerhouses
+ * (3 spawns, 60 extensions, 250k storage, 80k terminal, core+controller links) and optional `extraOwned`
+ * passive RCL 1 claim-mines so `gclLevel = R + 1` leaves exactly 1 claim slot (or 1 after shedding).
+ */
+function add3x3PlusOneWorld(sim, { rcl8Rooms = ["W1N1"], extraOwned = {}, storageEnergy = 250000, terminalEnergy = 80000 } = {}) {
+  const rcl8Set = new Set(rcl8Rooms);
+  for (let rx = 0; rx < 3; rx++) {
+    for (let ry = 0; ry < 3; ry++) {
+      const name = `W${rx}N${ry}`;
+      const spec = ROOM_SPECS[name];
+      const rows = makeGrid(rx, ry, spec).map(r => r.split(""));
+      if (rcl8Set.has(name)) {
+        const objs = makeOwnedRoomObjects(name, {
+          rcl: 8,
+          sources: spec.sources,
+          controller: spec.controller,
+          storageEnergy,
+          terminal: true,
+          terminalEnergy,
+          links: false
+        });
+        const [cx, cy] = spec.controller;
+        const clx = cx <= 25 ? cx + 2 : cx - 2;
+        const cly = cy <= 25 ? cy + 2 : cy - 2;
+        objs.push({ type: "link", x: 25, y: 23, energy: 0 });
+        objs.push({ type: "link", x: clx, y: cly, energy: 0 });
+        for (const o of objs) {
+          if (o.type === "controller" || o.type === "source") continue;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const x = o.x + dx;
+              const y = o.y + dy;
+              if (x >= 2 && x <= 47 && y >= 2 && y <= 47 && rows[y][x] === "#") rows[y][x] = ".";
+            }
+          }
+        }
+        if (spec.mineral) objs.push({ type: "mineral", ...spec.mineral });
+        sim.addRoom(name, rows.map(r => r.join("")), objs);
+      } else if (extraOwned[name]) {
+        const cfg = extraOwned[name];
+        const objs = [
+          { type: "controller", x: spec.controller[0], y: spec.controller[1], owned: true, level: cfg.rcl || 1, progress: 0 },
+          ...spec.sources.map(([x, y]) => ({ type: "source", x, y }))
+        ];
+        if (spec.mineral) objs.push({ type: "mineral", ...spec.mineral });
+        sim.addRoom(name, rows.map(r => r.join("")), objs);
+      } else {
+        const objs = [
+          { type: "controller", x: spec.controller[0], y: spec.controller[1], owned: false, level: 0, progress: 0 },
+          ...spec.sources.map(([x, y]) => ({ type: "source", x, y, energy: 1500, energyCapacity: 1500 }))
+        ];
+        if (spec.mineral) objs.push({ type: "mineral", ...spec.mineral });
+        sim.addRoom(name, rows.map(r => r.join("")), objs);
+      }
+    }
+  }
+}
 
 /** Suite 2: Power-leveling, Terminals, Anti-Ping-Pong & Territory Partitioning. */
 const FEED_CASES = [
@@ -453,7 +554,10 @@ function findCase(id) {
 }
 
 /** Run one multi-room cluster gym case in an isolated FastSim and return rich telemetry. */
-function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE } = {}) {
+function runClusterCase(
+  caseSpec,
+  { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE, rcl8CpWeight = caseSpec.rcl8CpWeight ?? DEFAULT_RCL8_CP_WEIGHT } = {}
+) {
   const runTicks = ticks !== undefined ? ticks : caseSpec.ticks;
   const sim = new FastSim({
     botFile,
@@ -464,7 +568,7 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
   caseSpec.setup(sim);
 
   const rooms = Object.keys(sim.rooms);
-  const targetRoom = caseSpec.targetRoom;
+  let activeTarget = caseSpec.targetRoom || null;
   const ownedStartNames = ownedRoomsOf(sim.roomObjects)
     .map(r => r.room)
     .sort();
@@ -516,7 +620,10 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
       if (tUnclaimed === null && o.type === "controller" && ownedStartSet.has(o.room) && o.user !== "bot") {
         tUnclaimed = i;
       }
-      if (targetRoom && o.room === targetRoom) {
+      if (!activeTarget && o.type === "controller" && o.user === "bot" && !ownedStartSet.has(o.room)) {
+        activeTarget = o.room;
+      }
+      if (activeTarget && o.room === activeTarget) {
         if (tClaimed === null && o.type === "controller" && o.user === "bot") tClaimed = i;
         if (tSpawnSite === null && ((o.type === "constructionSite" && o.structureType === "spawn") || o.type === "spawn")) {
           tSpawnSite = i;
@@ -540,19 +647,46 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
   let harvested = 0;
   let built = 0;
   let rot = 0;
+  let rclCpRaw = 0;
   for (const r of rooms) {
     const a = sim.getEnergyAudit(r);
     harvested += a.harvested || 0;
     built += a.built || 0;
     rot += a.pileDecay || 0;
+    rclCpRaw += a.upgraded || 0;
   }
 
-  const targetAudit = targetRoom ? sim.getEnergyAudit(targetRoom) : {};
+  const { subRcl8Cp, rcl8Cp } = splitColonyGcl({ gclDelta, rclCpDelta: rclCpRaw });
+  const weightedGcl = colonyWeightedGcl({ gclDelta, rclCpDelta: subRcl8Cp, rcl8CpWeight });
+  const netWeightedGcl = colonyNetWeightedGcl({
+    gclDelta,
+    rclCpDelta: subRcl8Cp,
+    rcl8CpWeight,
+    mineralCredit,
+    intentCpu,
+    cpuPrice
+  });
+  const weightedSens = colonyWeightedSensitivity({
+    gclDelta,
+    rclCpDelta: subRcl8Cp,
+    rcl8CpWeight,
+    mineralCredit,
+    intentCpu,
+    ticks: runTicks
+  });
+
   const ownedEnd = ownedRoomsOf(sim.roomObjects);
   const ownedRoomNamesEnd = ownedEnd.map(r => r.room).sort();
   const ownedEndSet = new Set(ownedRoomNamesEnd);
   const shedRooms = ownedStartNames.filter(r => !ownedEndSet.has(r));
-  const targetMeta = ownedEnd.find(r => r.room === targetRoom) || null;
+  const newlyClaimedRooms = ownedRoomNamesEnd.filter(r => !ownedStartSet.has(r));
+  if (!activeTarget && newlyClaimedRooms.length > 0) activeTarget = newlyClaimedRooms[0];
+
+  const targetAudit = activeTarget ? sim.getEnergyAudit(activeTarget) : {};
+  const targetMeta = activeTarget ? ownedEnd.find(r => r.room === activeTarget) || null : null;
+  const targetSources = activeTarget
+    ? Object.values(sim.roomObjects).filter(o => o && o.room === activeTarget && o.type === "source").length
+    : 0;
   const denom = Math.max(1, runTicks);
 
   return {
@@ -563,11 +697,21 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
     elapsedMs,
     gclDelta,
     gclPerTick: Number((gclDelta / denom).toFixed(2)),
+    rclCpDelta: subRcl8Cp,
+    rclCpPerTick: Number((subRcl8Cp / denom).toFixed(2)),
+    rcl8CpDelta: rcl8Cp,
+    rcl8CpPerTick: Number((rcl8Cp / denom).toFixed(2)),
+    rcl8CpWeight,
+    weightedGcl: Math.round(weightedGcl),
+    weightedGclPerTick: Number((weightedGcl / denom).toFixed(2)),
     intentCpu: Number(intentCpu.toFixed(1)),
     intentCpuPerTick: Number((intentCpu / denom).toFixed(2)),
     netGcl: Math.round(netGcl),
     netGclPerTick: Number((netGcl / denom).toFixed(2)),
+    netWeightedGcl: Math.round(netWeightedGcl),
+    netWeightedGclPerTick: Number((netWeightedGcl / denom).toFixed(2)),
     byCpuPrice: sens.perTick,
+    byCpuPriceWeighted: weightedSens.perTick,
     harvestEt: Number((harvested / denom).toFixed(2)),
     builtTotal: Math.round(built),
     rotEt: Number((rot / denom).toFixed(2)),
@@ -578,11 +722,14 @@ function runClusterCase(caseSpec, { botFile, ticks, cpuPrice = DEFAULT_CPU_PRICE
     ownedRoomsStart: ownedStartNames,
     ownedRoomsEnd: ownedEnd.length,
     ownedRoomNamesEnd,
+    newlyClaimedRooms,
     shedRooms,
     tUnclaimed,
     totalSpawnsEnd: ownedEnd.reduce((s, r) => s + r.spawns, 0),
     terminalsEnd: ownedEnd.filter(r => r.hasTerminal).length,
     rclsEnd: ownedEnd.map(r => `${r.room}:R${r.level}`).join(","),
+    targetRoom: activeTarget,
+    targetSources,
     claimed: Boolean(targetMeta),
     tClaimed,
     tSpawnSite,
@@ -609,6 +756,7 @@ module.exports = {
   FEED_CASES,
   ALL_CASES,
   findCase,
+  add3x3PlusOneWorld,
   makeClusterTerrain,
   makeOwnedRoomObjects,
   makeUnownedRoomObjects,
