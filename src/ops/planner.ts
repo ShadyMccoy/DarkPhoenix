@@ -1461,8 +1461,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const resBody: OpsBodyShape | null =
     budget >= 10000
       ? { work: 0, carry: 0, move: 6, claim: 6 }
-      : budget >= 2500
-      ? { work: 0, carry: 0, move: 3, claim: 3 }
       : budget >= 1300
       ? { work: 0, carry: 0, move: 2, claim: 2 }
       : budget >= 650

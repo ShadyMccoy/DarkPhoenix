@@ -39,7 +39,7 @@ function setupRemoteWorld(
   return sim;
 }
 
-describe("ops res-3c-cushion: reserver claim scaling (2C/3C/6C), 1500t cushion, and cap-skip in FastSim", function () {
+describe("ops res-3c-cushion: reserver claim scaling (2C/6C), 1500t cushion, and cap-skip in FastSim", function () {
   this.timeout(120000);
   const bot = opsBot("ops-res-3c-cushion");
 
@@ -72,10 +72,10 @@ describe("ops res-3c-cushion: reserver claim scaling (2C/3C/6C), 1500t cushion, 
     assert.equal(moves, 2, `expected 2 MOVE parts at budget 2300, got ${moves}`);
   });
 
-  it("RCL7 (50 ext @ 100, 2 spawns, budget 5600) spawns a 3C3M reserver", () => {
+  it("RCL7 (50 ext @ 100, 2 spawns, budget 5600) stays at 2C2M", () => {
     const { claims, moves } = spawnReserverAt(7, 50, 100, 2);
-    assert.equal(claims, 3, `expected 3 CLAIM parts at budget 5600, got ${claims}`);
-    assert.equal(moves, 3, `expected 3 MOVE parts at budget 5600, got ${moves}`);
+    assert.equal(claims, 2, `expected 2 CLAIM parts at budget 5600, got ${claims}`);
+    assert.equal(moves, 2, `expected 2 MOVE parts at budget 5600, got ${moves}`);
   });
 
   it("RCL8 (60 ext @ 200, 3 spawns, budget 12900) spawns a 6C6M reserver", () => {
