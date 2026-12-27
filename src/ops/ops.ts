@@ -898,8 +898,8 @@ export function runSourceMining(
     } else {
       deliveredTtl = markArrived(creep);
       // If this miner has CARRY (no link): transfer to adjacent container or taker
-      // before harvesting; otherwise let harvest auto-overflow full CARRY to ground
-      // at zero extra intent CPU while keeping 50e decay-free in CARRY.
+      // before harvesting; otherwise chunk-drop when workParts < 5, or let harvest
+      // auto-overflow full CARRY to ground at zero extra intent CPU (keeping 50e in CARRY).
       if (creep.getActiveBodyparts(CARRY) > 0) {
         const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
         if (free <= workParts * HARVEST_POWER) {
@@ -908,6 +908,7 @@ export function runSourceMining(
           } else {
             const taker = besideMiner(creep, crew, refills);
             if (taker) creep.transfer(taker, RESOURCE_ENERGY);
+            else if (workParts < 5) creep.drop(RESOURCE_ENERGY);
           }
         }
       }

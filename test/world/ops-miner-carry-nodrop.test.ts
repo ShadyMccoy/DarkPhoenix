@@ -179,6 +179,65 @@ describe("MINER-CARRY-NODROP: 5W1C1M bare-source mining without drop intents", f
     assert.equal(groundEnergyAt(sim, SOURCE.x - 1, SOURCE.y), 0, "no energy should touch the ground");
   });
 
+  it("keeps chunk-drop for opening 2W1C1M (workParts < 5) when full with no taker while 5W1C1M emits 0 drops", () => {
+    const runMiner = (spec: string, rcl: number, spawns: number, exts: number) => {
+      const sim = makeRoom(bot.file, {
+        rcl,
+        spawns,
+        exts,
+        extra: [
+          {
+            type: "creep",
+            name: "miner_case",
+            x: SOURCE.x - 1,
+            y: SOURCE.y,
+            body: body(spec),
+            energy: 50
+          }
+        ]
+      });
+      const miner = objects(sim).find(o => o.type === "creep" && o.name === "miner_case")!;
+      const src = objects(sim).find(o => o.type === "source")!;
+      const srcNodeId = `src:${src._id}`;
+      sim.memoryData.creeps = {
+        miner_case: { job: `mine:${srcNodeId}`, opRoom: ROOM, arrived: true }
+      };
+
+      const minerId = miner._id;
+      let drops = 0;
+      let harvests = 0;
+      const origProcess = sim._processRooms.bind(sim);
+      sim._processRooms = (intentList: Record<string, any>) => {
+        const it = intentList[minerId];
+        if (it?.drop) drops++;
+        if (it?.harvest) harvests++;
+        return origProcess(intentList);
+      };
+
+      sim.tick();
+
+      assert.equal(sim.errors.length, 0, sim.errors[0]);
+      const liveMiner = sim.roomObjects[minerId];
+      return {
+        drops,
+        harvests,
+        carryEnergy: liveMiner.store.energy,
+        groundEnergy: groundEnergyAt(sim, liveMiner.x, liveMiner.y)
+      };
+    };
+
+    const opening = runMiner("2W1C1M", 2, 1, 5);
+    assert.equal(opening.drops, 1, "2W1C1M (workParts < 5) must still emit drop when full with no taker");
+    assert.equal(opening.harvests, 1, "2W1C1M should also harvest on the drop tick");
+    assert.isAbove(opening.groundEnergy, 0, "2W1C1M should chunk-drop energy onto the ground");
+
+    const rcl7 = runMiner("5W1C1M", 7, 2, 50);
+    assert.equal(rcl7.drops, 0, "5W1C1M (workParts >= 5) must emit 0 drop intents");
+    assert.equal(rcl7.harvests, 1, "5W1C1M should harvest on the tick");
+    assert.equal(rcl7.carryEnergy, 50, "5W1C1M should retain 50e decay-free in CARRY");
+    assert.isAbove(rcl7.groundEnergy, 0, "5W1C1M should auto-overflow excess harvested energy to ground");
+  });
+
   const PLANNER_CASES: {
     name: string;
     rcl: number;
