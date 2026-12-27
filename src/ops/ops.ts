@@ -103,6 +103,26 @@ function biggestPile(
   return best;
 }
 
+const ORPHAN_PILE_MIN = 100;
+
+function hasMinerAt(room: Room | undefined, pos: RoomPosition): boolean {
+  if (!room) return false;
+  return room.lookForAt(LOOK_CREEPS, pos.x, pos.y).some(c => c.my && c.memory.job?.startsWith("mine:"));
+}
+
+/** At a source with split ground piles, prefer clearing an unmanned secondary pile before biggestPile ignores it. */
+function orphanSourcePile(
+  node: WorldNode,
+  minAmount: number,
+  keep: (p: Resource<RESOURCE_ENERGY>) => boolean = () => true
+): Resource<RESOURCE_ENERGY> | null {
+  if (node.kind !== "source" || !node.piles || node.piles.length < 2) return null;
+  const room = node.source?.room ?? node.piles[0]?.room;
+  const anyManned = node.piles.some(p => p.amount > 0 && hasMinerAt(room, p.pos));
+  const anchor = anyManned ? null : biggestPile(node.piles, p => p.amount > 0);
+  return biggestPile(node.piles, p => p.amount >= minAmount && p !== anchor && !hasMinerAt(room, p.pos) && keep(p));
+}
+
 function moveOrPickup(creep: Creep, pile: Resource<RESOURCE_ENERGY>, opts: MoveToOpts | number = 5): number {
   if (!near(creep, pile)) {
     creep.moveTo(pile, typeof opts === "number" ? { reusePath: opts } : opts);
@@ -328,6 +348,10 @@ function takeEnergyAt(
   const piles = node.piles;
   const stores = node.stores;
   const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
+  const adjOrphan = orphanSourcePile(node, adjMin, p => near(creep, p));
+  if (adjOrphan) {
+    return { found: true, took: creep.pickup(adjOrphan) === OK ? Math.min(free, adjOrphan.amount) : 0 };
+  }
   const adjPile = biggestPile(piles, p => p.amount >= adjMin && near(creep, p));
   if (adjPile) {
     return { found: true, took: creep.pickup(adjPile) === OK ? Math.min(free, adjPile.amount) : 0 };
@@ -341,6 +365,10 @@ function takeEnergyAt(
         };
       }
     }
+  }
+  const orphan = orphanSourcePile(node, Math.min(free, Math.max(threshold, ORPHAN_PILE_MIN)));
+  if (orphan) {
+    return { found: true, took: moveOrPickup(creep, orphan, opts ?? 5) };
   }
   const bigPile = biggestPile(piles, p => p.amount >= threshold);
   if (bigPile) {
@@ -392,6 +420,8 @@ function pickupTargetAt(
   }
   const piles = node.piles;
   const stores = node.stores;
+  const orphan = orphanSourcePile(node, Math.min(expectedFree, Math.max(threshold, ORPHAN_PILE_MIN)));
+  if (orphan) return orphan;
   const bigPile = biggestPile(piles, p => p.amount >= threshold);
   if (bigPile) return bigPile;
   if (stores && stores.length > 0) {
@@ -764,6 +794,49 @@ export function runSourceMining(
         if (creep.harvest(src) === OK) output = claimHarvest(src, workParts * HARVEST_POWER);
       }
       return done();
+    }
+    // Bare-source pile consolidation: step onto an unoccupied mainPile tile instead of creating a 2nd pile.
+    if (!park && !link && creep.getActiveBodyparts(MOVE) > 0) {
+      const mainPile = biggestPile(
+        sourceNode.piles,
+        p => p.amount > 0 && range(p.pos.x, p.pos.y, src.pos.x, src.pos.y) <= 1
+      );
+      const herePile = sourceNode.piles?.find(p => p.amount > 0 && p.pos.x === creep.pos.x && p.pos.y === creep.pos.y);
+      if (mainPile && (!herePile || mainPile.amount > herePile.amount)) {
+        const tx = mainPile.pos.x;
+        const ty = mainPile.pos.y;
+        const blocked =
+          tx <= 0 ||
+          tx >= 49 ||
+          ty <= 0 ||
+          ty >= 49 ||
+          Game.map.getRoomTerrain(sourceNode.room).get(tx, ty) === TERRAIN_MASK_WALL ||
+          creep.room.lookForAt(LOOK_CREEPS, tx, ty).length > 0 ||
+          creep.room
+            .lookForAt(LOOK_STRUCTURES, tx, ty)
+            .some(
+              st =>
+                isObstacle(st.structureType) ||
+                (st.structureType === STRUCTURE_RAMPART &&
+                  !(st as StructureRampart).my &&
+                  !(st as StructureRampart).isPublic)
+            ) ||
+          creep.room.lookForAt(LOOK_CONSTRUCTION_SITES, tx, ty).some(cs => isObstacle(cs.structureType));
+        if (!blocked) {
+          if (creep.fatigue === 0) creep.moveTo(mainPile, { reusePath: 5 });
+          if (near(creep, src)) {
+            deliveredTtl = markArrived(creep);
+            if (creep.getActiveBodyparts(CARRY) > 0 && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
+              const taker = besideMiner(creep, crew, refills);
+              if (taker) creep.transfer(taker, RESOURCE_ENERGY);
+            }
+            if (src.energy > 0 && creep.harvest(src) === OK) {
+              output = claimHarvest(src, workParts * HARVEST_POWER);
+            }
+          }
+          return done();
+        }
+      }
     }
     if (!near(creep, src)) {
       moveToward(creep, sourceNode, 1);
