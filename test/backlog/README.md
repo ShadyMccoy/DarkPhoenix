@@ -123,14 +123,16 @@ baseline for one made after: make it again.
 | `PINGPONG-PEER-GUARD` | Merged (`3cf908a`): `>=5000e` stored lead between equal-RCL peers | `planner.ts` | `pingpong-peer-guard 2/2`, `ops-pingpong 2/2 {}`, `ops-feed 4/4` |
 | `TERM-3X3-SCALING` + `TERM-RANGE-RANK` | Merged (`a8c2443` + `977c3e7` + `2c3ab74` + `a0b3750`): flicker/fallthrough, `theirTermEnergy`, capped `effEt` rank, `MIN_LOT` clamp, `keepCrews` flip fix, 2 new links | `planner.ts`, `test/sim/links.js` | `term-multi-donor` **`45.4/t, 3/3 donors, unload 0`**, `term-vs-haul-far` **`sent 107210, 0/0/0`** |
 | `CLAIM-SHED` | Merged (`750f564`): `unclaim` op + `shedColony` + stale-`owned` clear | `colonies.ts`, `contract.ts`, `kinds.ts`, `main.ts`, `nodes.ts`, `planner.ts` | `claim-shed 7/7`, `ops-contract`/`graph-cache 17/17`, **`gym:links 18/18` (`shed-room ok`)** |
-| `FASTFORWARD-DRAIN` | Owner first: `fastForward.js:57-66` clamps RCL8 donor drain without charging `W0N0.cp`; `readRooms` ignores terminal energy | `fastForward.js` | #191/#243: `<0.1%` on `6a40531`; `readRooms` ignores terminal capacity on `3x3` |
+| `FASTFORWARD-DRAIN` | `terminal` bank merged (`eeb26be`, Rule-7 `99.6%` match `#291`); donor-drain clamping `fastForward.js:57-66` stays untouched (owner-gated) | `fastForward.js` | #191: `<0.1%` on `6a40531`; #291: `W0N0 R4 42,141 vs 41,970 (-0.41%)` |
 | `MIN-CHAIN-MERGE` | Owner to rule: `ops-chain 5k` fails by `-312e` (`67,068 < 67,380`) identically on `6a40531` & `d769746` | none | `test/backlog/README.md:36` |
-| `SEND-FLEET-BALANCED` | Held Wave-3 branch `send-fleet-balanced` (`be6d555`): size `banks` send fleet with `haulerFleetFor(flowEt)` instead of uncapped `mostEt` | `planner.ts` | #246/#251: `-3.34 e/t` (`+8.3%` on `2x2` tail, `2x25C -> 2x15/17/20C`), `10/10` unit tests pass |
-| `SEND-SWAMP-PAVE` | Held `3x3` branch `send-swamp-pave` (`5377ee9`): pave unroaded swamp tiles (`cost=1500`) only on `lin=1` land-send corridors | `sites.ts` | #246/#252/#255: `~7.8k`t payback, `0` risk on `board:v2`/`lin>=2`/RCL2–5, `8/8` unit tests pass |
+| `SEND-FLEET-BALANCED` | Merged (`694969d`): size `banks` send fleet with `haulerFleetFor(flowEt)` instead of uncapped `mostEt` | `planner.ts` | #273: `stage-86.39` `42.33->45.66 CP/t (+3.33, pred +3.34)`, `20/20` unit+world green |
+| `SEND-SWAMP-PAVE` | Merged (`ba3c2b5` / `5377ee9`): pave unroaded swamp tiles (`cost=1500`) only on `lin=1` land-send corridors | `sites.ts` | #291: `send-swamp-pave 2/2`, `terminal-site 7/7`, `ops-terminal-build 3/3` |
+| `RCL8-TERM-INTO-EXISTING` | Merged (`ba3c2b5` / `663b9a1`): RCL8 builds terminal for `lin=1` partner that already has one (`3x3` center `W1N1`) | `sites.ts` | #291: `terminal-site 7/7`, `ops-terminal-build 3/3` |
+| `RACE-SMOOTHING` | Merged (`7796d74` / `8fd78c0`): 2–3 window confirmation (`>=30k`, `CONFIRM_SPREAD=0.04`), `LONGEST_SKIP=150k`, per-skip `opt.save`, spread-based champion bar (`docs/EMPIRE.md`) | `scripts/race-rcl8.js` | `race-smoothing 3/3`, `empire-score 22/22` |
 | `NEXT-3X3-LINKS` | Held branch `next-3x3-links` (`f39ab7c`): `term-range-pick`, `claim-order-2src`, `donor-split-2children` | `test/sim/links.js` | #244/#248: syntax ok, pending Rule-3 verify |
 | `WAVE2-RACE` | Verified `4ca0b12`: `1,429,324` (`1.5270×`, `+1.78%` vs `6a40531` from 2 sawtooth dips; beat thru R6 & tail `41.2` vs `40.2 CP/t`) | none | `records/race-rcl8-2x2-4ca0b12.json` (`6a40531` stays champion) |
-| `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: check after `PILE-FLOAT-ROT` | needs 135k points, gets about 80k; may be out of reach |
-| `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | owner first | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
+| `FEED-RCL4` | Closed (`#287`): superseded by `feed-preterm` (`27.54 GCL/t, rot 4.30<=6`); `6k` float ceiling cannot hit 135k in 2,000t | none | `#287` |
+| `EMPIRE-PLAN` | Step 1 merged (`875bc0c`, `src/ops/empire.ts`, `6/6` tests); Step 2 (`empire-plan-wire`) in flight (owner-approved) | `empire.ts`, `planner.ts`, `main.ts`, `nodes.ts`, `types.ts` | Acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
 
