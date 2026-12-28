@@ -443,7 +443,7 @@ const terminalSite: Strategy = ({ graph, placement }) => {
       if (theirRcl < 6) return false;
       const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, r.name, false) ?? 0;
       const reachable = graph.banks === undefined || graph.banks.some(b => b.room === r.name);
-      if (dist < 2 && reachable) return false;
+      if (dist < 2 && reachable && !(rcl === 8 && Boolean(r.terminal))) return false;
       const theirStore = r.storage?.store?.[RESOURCE_ENERGY] ?? 0;
       return (
         Boolean(r.terminal) ||
