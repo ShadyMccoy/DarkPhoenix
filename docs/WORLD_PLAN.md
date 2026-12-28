@@ -537,9 +537,10 @@ spawn with the level.
 
 A neighbour's storage is a node (`bank:<room>`), and `planSend` in the planner
 sends stored energy the room's own plan leaves alone, as an ordinary `haul`, to
-a room with a lower controller level, until its bank holds about 200k. In
+a neighbour until its bank holds about 200k (a level 8 room: what it can burn in a creep life). In
 `test/world/ops-pooling.test.ts` the young room levels at tick 1,854 instead of
-4,815. Three placeholder rules that the long-range search should replace: the
-sender serves its own plan first, only lower levels receive, and the 200k target.
+4,815. Two placeholders that the long-range search should replace: the sender serves its
+own plan first, and the 200k target. The rule that only lower levels receive was
+removed (owner 2026-12-28); ping-pong is measured in `test/backlog/pingpong.test.ts`.
 A room's own bank is still folded into its spawn node.
 \n

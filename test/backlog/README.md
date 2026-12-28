@@ -557,3 +557,10 @@ Cold productive note: CP alone fell `22.39% -> 18.04% -> 15.16%`, while build ca
 ## Level 5 upgrades less than level 4 (2026-12-28)
 
 Found with `test/sim/imagine.ts`: two home sources and fourteen remote ones. Level 5 spends 6% less spawn time and 18% less CPU than level 4 for the same energy left, yet plans 7.0 control points a tick against 10.3. Planned, not measured in the simulator.
+
+## Two rooms ship energy to each other (2026-12-28)
+
+**Owner:** no rule to forbid it. Measure it in scenarios and fix the root cause.
+
+`test/backlog/pingpong.test.ts`: two level 6 rooms with 50k each spend the same 3,056 creep-ticks hauling toward each other in 4,000. In the planner's own terms: a room counts stored energy its plan leaves alone as idle, but what it *wants* is a fixed 200k target that ignores whether it could use more. So one room can be both. The likely fix is for a room's want to come from its own plan.
+

@@ -19,11 +19,18 @@ describe("imagined rooms: what the planner says about rooms that do not exist", 
     assert.isAbove(plan({ rcl: 6, bank: 100000 }).expectedCpEt, 2 * plan({ rcl: 6 }).expectedCpEt);
   });
 
-  const send = (walk: number, rcl: number): number => plan({ rcl: 8, bank: 500000, neighbour: { walk, rcl } }).sent;
+  const send = (mine: { rcl: number; bank: number }, theirs: { rcl: number; bank?: number; walk?: number }): number =>
+    plan({ ...mine, neighbour: { walk: 60, ...theirs } }).sent;
+  const full = { rcl: 8, bank: 500000 };
 
-  it("sends stored energy to a young neighbour, not to an equal and not too far", () => {
-    assert.isAbove(send(60, 6), 100);
-    assert.equal(send(60, 8), 0);
-    assert.equal(send(300, 6), 0);
+  it("sends stored energy to a neighbour that is short of it, not too far", () => {
+    assert.isAbove(send(full, { rcl: 6 }), 100);
+    assert.equal(send(full, { rcl: 6, walk: 300 }), 0);
+  });
+
+  it("goes by what each room has and can use, not by which level is higher", () => {
+    assert.isAbove(send({ rcl: 7, bank: 100000 }, { rcl: 7 }), 0, "an equal");
+    assert.isAbove(send({ rcl: 7, bank: 100000 }, { rcl: 8 }), 0, "a maxed room with nothing stored");
+    assert.equal(send(full, { rcl: 8, bank: 100000 }), 0, "a maxed room with all it can burn");
   });
 });

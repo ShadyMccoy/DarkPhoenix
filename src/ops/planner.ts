@@ -96,6 +96,7 @@ import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
 export const SPAWN_HEADROOM = 0.98;
 /** Energy a fed room is kept stocked toward. */
 const SEND_STOCK = 200000;
+const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
 /** Sources of a new room that feed the building of its spawn, one team of builders each. */
@@ -830,7 +831,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   const roomName = graph.roomName;
   const { creeps, rcl, energyAvailable, energyCapacityAvailable } = graph.rooms[roomName];
-  const rclUpgradeCap = rcl === 8 ? 15 : Infinity;
+  const rclUpgradeCap = upgradeCap(rcl);
   const spawnCount = spawnNode.spawns?.length ?? 1;
   const spawnCapPartsEt = spawnCount * SPAWN_RATE * SPAWN_HEADROOM;
   let spawnUsed = 0;
@@ -2941,14 +2942,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   planMineral();
 
-  /** Stored energy this room's own plan leaves alone goes to the bank of a room further from the top. */
+  /** Stored energy this room's own plan leaves alone goes to a neighbour short of what it can burn. */
   const planSend = (): void => {
     let idle = bankedEt - Math.max(0, totalBodyEnergyEt + expectedCpEt - spawnDeliveredEt);
     for (const bank of graph.banks ?? []) {
       const theirs = graph.controllerNodes.find(c => c.room === bank.room)?.controller?.level ?? 8;
-      const flowEt = Math.min(idle, stockFlow(SEND_STOCK, bank.bufferedEnergy));
+      const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
+      const flowEt = Math.min(idle, stockFlow(wanted, bank.bufferedEnergy));
       const dist = spawnNode.edges[bank.id]?.dist;
-      if (theirs >= rcl || dist === undefined || flowEt < 1) continue;
+      if (dist === undefined || flowEt < 1) continue;
       const body = haulerBodyFor(flowEt, dist, budget);
       if (!body) continue;
       const hire = scoreSpawn(body, dist);
