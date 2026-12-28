@@ -155,7 +155,7 @@ export const loop = (): void => {
           : null;
       if (job) {
         const pinned = pinnedProblemFor(job, problem);
-        const res = stepEmpireSearch(pinned, job, 1.5);
+        const res = stepEmpireSearch(pinned, job, 1.0);
         if (res.done && res.plan) {
           Memory.opsEmpirePlan = commitEmpirePlan(active, res.plan, pinned, Game.time).plan;
           delete Memory.opsEmpireSearch;

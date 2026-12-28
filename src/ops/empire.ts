@@ -230,6 +230,8 @@ export function problemKeyOf(problem: Problem): string {
   return `${problem.horizon}|${mode}|${rs}|${os}`;
 }
 
+const sharedHauls = new Map<string, { used: number; lands: number }>();
+
 function makeEngine(problem: Problem): Engine {
   const { rooms, ops, horizon, transfers = true } = problem;
   const count = ops.length;
@@ -360,7 +362,7 @@ function makeEngine(problem: Problem): Engine {
     return held.fits[i] > 0;
   };
 
-  const hauls = new Map<string, { used: number; lands: number }>();
+  const hauls = sharedHauls;
   const haul = (
     sent: number,
     dist: number,
@@ -596,7 +598,7 @@ export function feedsFromSteps(steps: Step[], problem: Problem): Record<string, 
     const other = tokens.map(id => opById.get(id)).find(o => o && o.room !== donor);
     if (!other) continue;
     const mine = roomByName.get(donor);
-    const selfUpgrade = tokens.some(id => id === SINK + donor || opById.get(id)?.room === donor);
+    const selfUpgrade = tokens.includes(SINK + donor);
     feeds[donor] = {
       sendTo: other.room,
       yieldUpgrade: Boolean(mine && mine.level >= 8 && !selfUpgrade),

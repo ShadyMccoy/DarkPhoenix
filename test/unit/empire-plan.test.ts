@@ -3,6 +3,7 @@ import {
   buildEmpireProblem,
   commitEmpirePlan,
   evaluateOrder,
+  feedsFromSteps,
   levelCost,
   problemKeyOf,
   startEmpireSearch,
@@ -227,5 +228,19 @@ describe("EMPIRE-PLAN Step 1 (src/ops/empire.ts)", () => {
     const kept = commitEmpirePlan({ ...plan!, builtAt: 100 }, { ...plan!, earned: plan!.earned * 1.01 }, p7, 650);
     assert.isFalse(kept.switched);
     assert.equal(kept.plan.builtAt, 650, "commitEmpirePlan must advance builtAt even when keeping active plan");
+
+    const pTerm = {
+      ...buildEmpireProblem(
+        [
+          { name: "W0N2", level: 8, spare: 17, at: 0, y: 0, terminal: false },
+          { name: "W2N0", level: 6, spare: 8, at: 2, y: 2, terminal: false }
+        ],
+        200000
+      ),
+      sinkWeight: 0
+    };
+    const feeds = feedsFromSteps([{ t: 0, funds: { W0N2: "terminal@W0N2+rcl7@W2N0" }, finished: [] }], pTerm);
+    assert.equal(feeds.W0N2?.sendTo, "W2N0");
+    assert.isTrue(feeds.W0N2?.yieldUpgrade, "building own terminal must not turn RCL8 self-upgrade back on");
   });
 });

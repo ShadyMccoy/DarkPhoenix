@@ -972,13 +972,22 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }));
   const hasEmpireTarget =
     graph.empire?.sendTo !== undefined &&
-    ((graph.banks ?? []).some(b => b.room === graph.empire!.sendTo && spawnNode.edges[b.id]?.dist !== undefined) ||
+    ((graph.banks ?? []).some(
+      b =>
+        b.room === graph.empire!.sendTo &&
+        spawnNode.edges[b.id]?.dist !== undefined &&
+        wantsEnergy(b.room, b.bufferedEnergy)
+    ) ||
       (Boolean(graph.terminalNode?.terminal) &&
-        (graph.terminalTargets ?? []).some(t => t.room === graph.empire!.sendTo)));
+        (graph.terminalTargets ?? []).some(t => {
+          if (t.room !== graph.empire!.sendTo) return false;
+          const theirBank = (graph.banks ?? []).find(b => b.room === t.room);
+          return wantsEnergy(t.room, storedOf(t.room, theirBank) + t.bufferedEnergy);
+        })));
   const yieldToClimbing =
     !downgrading &&
     (graph.empire?.yieldUpgrade !== undefined && hasEmpireTarget
-      ? graph.empire.yieldUpgrade
+      ? rcl === 8 && graph.empire.yieldUpgrade
       : rcl === 8 && hasClimbingNeighbor);
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
