@@ -898,7 +898,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     !hasLiveFill && bankedEt === 0 && energyAvailable < 800
       ? Math.min(budget, Math.max(energyAvailable, SPAWN_ENERGY_CAPACITY))
       : budget;
-  const fBody = fillerBody(budget, energyCapacityAvailable);
+  const priorBodyEt = prior?.ops.reduce((s, o) => (o.kind === "spawn" ? s + o.score.energyEt : s), 0);
+  const fillerDemandEt = spawnCount === 1 && priorBodyEt ? 2 * priorBodyEt : undefined;
+  const fBody = fillerBody(budget, energyCapacityAvailable, fillerDemandEt);
   // From a stocked bank one filler restarts the room, sooner than any miner can.
   const bankRestarts = fBody !== null && bankedEt > 0 && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS;
 
@@ -2040,15 +2042,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     feedsBank &&
     (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS
   ) {
-    const priorBodyEt = prior?.ops.reduce((s, o) => (o.kind === "spawn" ? s + o.score.energyEt : s), 0);
-    const fCountLive = fillerCount(
-      fBody,
-      energyCapacityAvailable,
-      spawnCount,
-      extCap,
-      FILLER_TRIP,
-      spawnCount === 1 && priorBodyEt ? 2 * priorBodyEt : undefined
-    );
+    const fCountLive = fillerCount(fBody, energyCapacityAvailable, spawnCount, extCap, FILLER_TRIP, fillerDemandEt);
     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
     ops.push(
       ...makeCrewedOp(
