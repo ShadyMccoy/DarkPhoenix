@@ -90,7 +90,7 @@ import { mineableSources } from "./nodes";
 import { bankFlow, bankSpare, keepStock, stockFlow } from "./stock";
 import { LabChoice, chooseGoal } from "./chemistry";
 import { totalStock } from "./labs";
-import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
+import { MIN_LOT, ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -2968,9 +2968,161 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
     const drawEt = (sinksEt: number): number => Math.max(0, totalBodyEnergyEt + sinksEt - spawnDeliveredEt);
     let idle = bankedEt - drawEt(expectedCpEt + workEt);
-    // Building only puts off upgrading, unless the controller takes no more anyway.
     const burnEt = drawEt(Math.min(rclUpgradeCap, expectedCpEt + workEt));
+    const desk = terminalNode?.terminal;
+    const termDist = terminalNode ? spawnNode.edges[terminalNode.id]?.dist : undefined;
+    const hasSale =
+      ops.some(o => o.kind === "sell") ||
+      Boolean(desk && (Object.keys(desk.store) as ResourceConstant[]).some(wouldSell));
+    const termFuel = hasSale ? SHIPPING_FUEL : 0;
+    const sentByTerm = new Set<string>();
+    let sendingTerm = false;
+    let termLoadEt = 0;
+    let termLoadNeed = 0;
+
+    const levelOf = (r: string): number =>
+      graph.controllerNodes.find(c => c.room === r)?.controller?.level ??
+      (typeof Game !== "undefined" ? Game.rooms?.[r]?.controller?.level : undefined) ??
+      8;
+    const storedOf = (r: string, bank?: WorldNode): number =>
+      bank?.bufferedEnergy ??
+      (typeof Game !== "undefined" ? Game.rooms?.[r]?.storage?.store?.[RESOURCE_ENERGY] : undefined) ??
+      0;
+
+    if (terminalNode && desk) {
+      const ranked = (graph.terminalTargets ?? [])
+        .map(target => {
+          const theirs = levelOf(target.room);
+          const theirBank = (graph.banks ?? []).find(b => b.room === target.room);
+          const theirStored = storedOf(target.room, theirBank) + target.bufferedEnergy;
+          const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
+          const wantEt = stockFlow(wanted, theirStored);
+          const mostEt = Math.min(idle, wantEt - (target.inflowEt ?? 0));
+          return { target, theirBank, mostEt };
+        })
+        .filter(c => c.mostEt >= 1)
+        .sort((a, b) => b.mostEt - a.mostEt);
+
+      for (const { target, theirBank, mostEt } of ranked) {
+        const range =
+          typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
+            ? Game.map.getRoomLinearDistance(roomName, target.room, true)
+            : 1;
+        const loss = shipShare(range);
+        const landDist = theirBank ? spawnNode.edges[theirBank.id]?.dist : undefined;
+        if (landDist !== undefined) {
+          const hBody = haulerBodyFor(mostEt, landDist, budget);
+          const hScore = hBody ? scoreHaul(hBody, landDist, scoreSpawn(hBody, landDist).arrivalTtl ?? 0, mostEt) : null;
+          if (hScore?.ok && loss >= hScore.consumes.energyEt / hScore.outputEt) continue;
+        }
+        const flowEt = Math.min(mostEt, stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
+        if (flowEt < 1) continue;
+        const targetFree = target.terminal?.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
+        const amount = Math.min(Math.floor(flowEt * TERMINAL_COOLDOWN), targetFree);
+        if (amount < MIN_LOT) continue;
+        const cost =
+          typeof Game !== "undefined" && Game.market?.calcTransactionCost
+            ? Game.market.calcTransactionCost(amount, roomName, target.room)
+            : Math.ceil(amount * loss);
+        ops.push(
+          makeOp(
+            "send",
+            roomName,
+            { terminalNodeId: terminalNode.id, toRoom: target.room, amount, cost, range },
+            { priority: 70, replaceLead: 0 }
+          )
+        );
+        sentByTerm.add(target.room);
+        sendingTerm = true;
+        termLoadEt = flowEt * (1 + loss);
+        termLoadNeed = amount + cost + termFuel;
+        idle -= flowEt;
+        chains.push(`send: terminal -> ${target.room} ${amount}+${cost} /${TERMINAL_COOLDOWN}t (r=${range})`);
+        break;
+      }
+
+      const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
+      const termFree = desk.store.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
+      if (sendingTerm && termDist !== undefined && termFree >= MIN_LOT && bankSpare(graph) > 0) {
+        const targetBuffer = Math.min(
+          termFree + haveEnergy,
+          Math.max(termLoadNeed, Math.ceil(termLoadEt * TERMINAL_COOLDOWN * 2))
+        );
+        if (haveEnergy < targetBuffer) {
+          const dist = Math.max(1, termDist);
+          const body = haulerBodyFor(termLoadEt, dist, budget, false);
+          const hire = body ? scoreSpawn(body, dist) : null;
+          const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, termLoadEt) : null;
+          const spare = Math.max(0, spawnCapPartsEt - spawnUsed);
+          const count =
+            each && each.ok
+              ? Math.min(Math.ceil(termLoadEt / each.outputEt), Math.floor(spare / each.consumes.spawnPartsEt))
+              : 0;
+          if (body && hire && each?.ok && count >= 1) {
+            ops.push(
+              ...makeCrewedOp(
+                "haul",
+                roomName,
+                {
+                  spawnNodeId: spawnNode.id,
+                  supply: flow("energy", spawnNode.id, termLoadEt),
+                  toNodeId: terminalNode.id,
+                  body,
+                  count,
+                  walk: 1,
+                  dist
+                },
+                { priority: 70, replaceLead: (hire.deliveryTicks ?? 0) + 10 }
+              )
+            );
+            spawnUsed += count * each.consumes.spawnPartsEt;
+            chains.push(
+              `term-load: ${count}xH(${body.carry}C) bank -> terminal @ d=${dist} ${termLoadEt.toFixed(1)} e/t`
+            );
+          }
+        }
+      } else if (!sendingTerm && termDist !== undefined && storage && storageFree >= MIN_LOT) {
+        const excess = haveEnergy - termFuel;
+        const unloadMin = hasSale ? SHIPPING_FUEL : MIN_LOT;
+        if (excess >= unloadMin) {
+          const dist = Math.max(1, termDist);
+          const unloadEt = Math.min(150, Math.max(SOURCE_RATE, excess / 50));
+          const body = haulerBodyFor(unloadEt, dist, budget, false);
+          const hire = body ? scoreSpawn(body, dist) : null;
+          const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, unloadEt) : null;
+          const spare = Math.max(0, spawnCapPartsEt - spawnUsed);
+          const count =
+            each && each.ok
+              ? Math.min(Math.ceil(unloadEt / each.outputEt), Math.floor(spare / each.consumes.spawnPartsEt))
+              : 0;
+          if (body && hire && each?.ok && count >= 1) {
+            ops.push(
+              ...makeCrewedOp(
+                "haul",
+                roomName,
+                {
+                  spawnNodeId: spawnNode.id,
+                  supply: flow("energy", terminalNode.id, unloadEt),
+                  toNodeId: spawnNode.id,
+                  body,
+                  count,
+                  walk: 1,
+                  dist
+                },
+                { priority: 75, replaceLead: (hire.deliveryTicks ?? 0) + 10 }
+              )
+            );
+            spawnUsed += count * each.consumes.spawnPartsEt;
+            chains.push(
+              `term-unload: ${count}xH(${body.carry}C) terminal -> bank @ d=${dist} ${unloadEt.toFixed(1)} e/t`
+            );
+          }
+        }
+      }
+    }
+
     for (const bank of graph.banks ?? []) {
+      if (sentByTerm.has(bank.room)) continue;
       const theirs = graph.controllerNodes.find(c => c.room === bank.room)?.controller?.level ?? 8;
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;
