@@ -53,9 +53,40 @@ same, not confirmed. Holding the bank until the extensions are *full* is too muc
 it over several starts before merging.
 
 ## Next Thread Handoff (post-`3d44055`, 2026-12-26)
-## Active Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
+## Active Track: Empire (2026-12-28)
 
-This block controls the active `/swarm` session (see `docs/SWARM.md` §6). Edit this section to steer focus without editing the swarm prompt.
+Owner, 2026-12-28: hill climb on empire scores, not single-room ones. This block controls the next `/swarm` session and
+replaces the single-colony track below, which stays as history and as the non-regression guard. Its "Deferred" line on
+multi-room work no longer applies. Background: `docs/WORLD_PLAN.md`.
+
+**How to judge a change**
+
+| When | Run | Read |
+|---|---|---|
+| Inner loop | `npm run gym:feed` (~25 s), `npm run gym:expand` (~45 s) | GCL/t per case, 0 errors |
+| Per merge | `npm run board:gcl -- --compare <baseline.json>` (~3 min) | Net/t **and** Bank/t |
+| Anything that moves stored energy | `npm run board:gcl -- --long` (20,000 ticks a cell) | Net/t |
+| Single-room guard | `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <baseline.json>` (~2 min) | no loss |
+| New champion | `npm run audit:gcl`, then `node scripts/profit-graph.js record-gcl <json> "<note>"` | `docs/CHAMPIONS.md` |
+
+**Trap: the short board rewards emptying the bank.** Net/t does not charge for stored energy spent. Pooling looked like
++20/t there and was about +6/t over 20,000 ticks. `--compare` warns when a gain is smaller than the extra bank drained.
+
+**Leads, in order**
+
+| Id | What | Evidence |
+|---|---|---|
+| `POOL-CONVERT` | Turn more of the shipped energy into upgrading or building | 44% over 20,000 ticks on `multi-high-expand`; the rest is haul, spawn and rot |
+| `TERMINAL-SEND` | Build a terminal and send with it | `gym:feed` `term-1to1-d4` is 16.4 GCL/t, same as before pooling; 0 sends |
+| `YOUNG-COLONY` | A shorter wait for a new room's first spawn | about 1,175 ticks after the claim |
+| `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | needs 135k points, gets about 80k; the target may be out of reach |
+| `L5-UPGRADE` | Level 5 should not upgrade less than level 4 | last section of this file; planned, not measured |
+| `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | only in the search spike |
+| `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
+
+## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
+
+This block controlled the sessions up to 2026-12-28; the Empire track above controls now.
 
 - **Owner Priority (2026-12-26):** Maximize **single-colony RCL 5–8 steady-state economy** first (`3x3-v2` CPU-priced realistic terrain + `3x3-rcl5-8` sustained CP/t & `0->RCL8`), then pivot to **Phase 2 multi-room expansion (`GCL2+`)** and other advanced features (Invaders, etc.). Treat `3x3-20k` (`1,163,857`, rot `9.98/t` on `ecbda4d`) as a healthy early-stage non-regression baseline rather than chasing RCL 1–4 micro-swings.
 - **Telescopes & cadence (`evaluator`):**
@@ -576,17 +607,6 @@ Measured with `b230953:scripts/audit-all.js` (plus `repro-relay-tiebreak.js` and
 Cold productive note: CP alone fell `22.39% -> 18.04% -> 15.16%`, while build capex rose to `20.02%` (90,070e) on `fb6a674`; combined CP + Build rose from `31.07%` (`b230953`) to `35.18%` (158,308e).
 
 
-## Pooling across rooms (2026-12-28)
-
-**Goal (owner-agreed acceptance test 1):** in a two-room world where pooling pays, the bot chooses it by itself and reaches the next level at least 15% sooner than without it. Done: `test/world/ops-pooling.test.ts`.
-
 ## Level 5 upgrades less than level 4 (2026-12-28)
 
 Found with `test/sim/imagine.ts`: two home sources and fourteen remote ones. Level 5 spends 6% less spawn time and 18% less CPU than level 4 for the same energy left, yet plans 7.0 control points a tick against 10.3. Planned, not measured in the simulator.
-
-## Two rooms ship energy to each other (2026-12-28)
-
-**Owner:** no rule to forbid it. Measure it in scenarios and fix the root cause.
-
-`test/backlog/pingpong.test.ts`: two level 6 rooms with 50k each spend the same 3,056 creep-ticks hauling toward each other in 4,000. In the planner's own terms: a room counts stored energy its plan leaves alone as idle, but what it *wants* is a fixed 200k target that ignores whether it could use more. So one room can be both. The likely fix is for a room's want to come from its own plan.
-

@@ -1028,18 +1028,21 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   return places;
 }
 
-/** What other rooms' hauler crews, as far as they live, bring to these places. */
-function sentTo(cache: TickWorldCache, room: string, ids: string[]): number {
-  let rate = 0;
+/** Hauls from other rooms that end in `room`, with the share of their crew that lives. */
+function sentTo(cache: TickWorldCache, room: string, except = room): { plannedEt: number; staffedEt: number } {
+  const ends = [`bank:${room}`, placesOf(cache, cache.gameRooms[room]).spawnNode?.id];
+  const sum = { plannedEt: 0, staffedEt: 0 };
   for (const [from, plan] of Object.entries(Memory.opsPlans ?? {})) {
-    if (from === room) continue;
+    if (from === room || from === except) continue;
     for (const op of plan.ops) {
-      if (op.kind !== "haul" || !ids.includes(op.inputs.toNodeId)) continue;
+      if (op.kind !== "haul" || op.retiring || !ends.includes(op.inputs.toNodeId)) continue;
+      const { rate } = op.score.gives[0];
       const crew = (cache.creepsByHome.get(from) ?? []).filter(c => !c.spawning && c.memory.job === op.id).length;
-      rate += (op.score.gives[0].rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+      sum.plannedEt += rate;
+      sum.staffedEt += (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
     }
   }
-  return rate;
+  return sum;
 }
 
 /** The one graph: every place we own or know of, once. Each room's graph is a view of it. */
@@ -1097,7 +1100,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const viewOf = (n: WorldNode): WorldNode => (nodes[n.id] = { ...n, edges: {} });
 
   const spawnNode = places.spawnNode ? viewOf(places.spawnNode) : null;
-  if (spawnNode) spawnNode.inflowEt = sentTo(cache, room.name, [spawnNode.id, `bank:${room.name}`]);
+  if (spawnNode) spawnNode.inflowEt = sentTo(cache, room.name).staffedEt;
 
   let controllerNode: WorldNode | null = null;
   const hub = primarySpawn?.pos ?? null;
@@ -1124,7 +1127,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       if (name === room.name || !other.controller?.my) continue;
       const { bankNode, spawnNode: theirSpawn } = placesOf(cache, other);
       const theirs = bankNode ?? theirSpawn;
-      if (theirs) banks.push(viewOf(theirs));
+      if (theirs) banks.push(Object.assign(viewOf(theirs), { inflowEt: sentTo(cache, name, room.name).plannedEt }));
     }
   }
 

@@ -96,6 +96,8 @@ import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
 export const SPAWN_HEADROOM = 0.98;
 /** Energy a fed room is kept stocked toward. */
 const SEND_STOCK = 200000;
+/** Energy kept on the ground beside the spawn of a fed room without a storage: more only rots. */
+const PILE_FLOAT = 20000;
 const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
@@ -2970,9 +2972,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     for (const bank of graph.banks ?? []) {
       const theirs = graph.controllerNodes.find(c => c.room === bank.room)?.controller?.level ?? 8;
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
-      const mostEt = Math.min(idle, stockFlow(wanted, bank.bufferedEnergy));
       const dist = spawnNode.edges[bank.id]?.dist;
-      if (dist === undefined || mostEt < 1) continue;
+      if (dist === undefined) continue;
+      const wantEt = Math.min(
+        stockFlow(wanted, bank.bufferedEnergy),
+        bank.kind === "bank" ? Infinity : Math.max(0, PILE_FLOAT - bank.bufferedEnergy) / (2 * dist)
+      );
+      const mostEt = Math.min(idle, wantEt - (bank.inflowEt ?? 0));
+      if (mostEt < 1) continue;
       const body = haulerBodyFor(mostEt, dist, budget);
       if (!body) continue;
       const hire = scoreSpawn(body, dist);

@@ -10,9 +10,18 @@ describe("imagined rooms: what the planner says about rooms that do not exist", 
     assert.isAbove(at(7).net, at(6).net + 10);
   });
 
-  it("never earns less at a higher level", () => {
-    const nets = [4, 5, 6, 7, 8].map(rcl => at(rcl).net);
+  const miners = (rcl: number) =>
+    at(rcl).ops.reduce((n, o) => (o.kind === "spawn" && o.id.includes("mine:") ? n + o.score.energyEt : n), 0);
+
+  it("never earns less at a higher level, up to level 7", () => {
+    const nets = [4, 5, 6, 7].map(rcl => at(rcl).net);
     for (let i = 1; i < nets.length; i++) assert.isAtLeast(nets[i], nets[i - 1] - 0.5, nets.join(" "));
+  });
+
+  // Level 8 pays for bigger miners that lose less on the ground: measured, not planned (MINER-5W5C-R8, docs/EXPERIMENTS.md).
+  it("earns no less at level 8 than at level 7, apart from its bigger miners", () => {
+    assert.isAtLeast(at(8).net + miners(8), at(7).net + miners(7) - 0.5);
+    assert.isBelow(miners(8) - miners(7), 3);
   });
 
   it("upgrades more with energy in the bank", () => {
@@ -29,8 +38,10 @@ describe("imagined rooms: what the planner says about rooms that do not exist", 
   });
 
   it("goes by what each room has and can use, not by which level is higher", () => {
-    assert.isAbove(send({ rcl: 7, bank: 100000 }, { rcl: 7 }), 0, "an equal");
-    assert.isAbove(send({ rcl: 7, bank: 100000 }, { rcl: 8 }), 0, "a maxed room with nothing stored");
+    assert.isAbove(send({ rcl: 8, bank: 100000 }, { rcl: 8 }), 0, "an equal with nothing stored");
+    for (const rcl of [5, 7, 8]) {
+      assert.equal(send({ rcl: 7, bank: 300000 }, { rcl }), 0, "a room that can burn its own bank keeps it");
+    }
     assert.equal(send(full, { rcl: 8, bank: 100000 }), 0, "a maxed room with all it can burn");
   });
 });

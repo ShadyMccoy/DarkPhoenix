@@ -535,15 +535,18 @@ spawn with the level.
 
 ### Sending stored energy (2026-12-28)
 
-A neighbour's storage is a node (`bank:<room>`), and `planSend` in the planner
-sends stored energy the room's own plan leaves alone, as an ordinary `haul`, to
-a neighbour until its bank holds about 200k (a level 8 room: what it can burn in a creep life). In
-`test/world/ops-pooling.test.ts` the young room levels at tick 1,854 instead of
-4,815. Two placeholders that the long-range search should replace: the sender serves its
-own plan first, and the 200k target. The rule that only lower levels receive was
-removed (owner 2026-12-28); ping-pong is measured in `test/backlog/pingpong.test.ts`.
-A room's own bank is still folded into its spawn node.
-\n
+`planSend` in the planner hauls stored energy to other owned rooms: to the storage (`bank:<room>`), or to the spawn
+of a room that has none yet.
+
+- **What a room keeps.** Waiting costs a unit its share of the 200k horizon, a trip costs it the haul's loss, so a room
+  keeps `burn x loss x horizon` (`keepStock` in `src/ops/stock.ts`). Building counts as burn unless the controller is
+  capped, because it only puts upgrading off. Rooms without a cap burn all they have, so they send nothing.
+- **What a fed room plans with.** The living crews bringing it energy count as income (`inflowEt`, in `bankFlow`).
+- **Several donors.** Each takes off what the others already plan to send.
+- **No storage.** The donor only tops up a pile of 20k (`PILE_FLOAT`): more rots.
+
+Tests: `test/world/ops-{pooling,pingpong,feed}.test.ts`. Placeholder left: a fed storage is filled toward 200k.
+
 ## Where this stands (2026-12-28, tie-off)
 
 **Goal (owner):** long-range planning by node, not by room, over a 200k horizon:
@@ -555,7 +558,7 @@ with the ops' own scores, and stick to a choice unless the world changes.
 | # | Test | State |
 |---|---|---|
 | 1 | two rooms: pools by itself, next level at least 15% sooner | passes, by placeholder rules rather than the search (`test/world/ops-pooling.test.ts`) |
-| 2 | no flip-flopping; a new plan must earn 2% more | not started |
+| 2 | no flip-flopping; a new plan must earn 2% more | equal rooms no longer trade (`ops-pingpong.test.ts`); the 2% rule waits for the search |
 | 3 | every price comes from an op's score | partly: hauls yes; level worth and search figures no |
 | 4 | one room behaves as before | holds so far |
 | 5 | search spread over ticks, at most 2 CPU | not started; the spike's search can be paused between simulations |
@@ -566,26 +569,28 @@ neighbour's storage as a node; idle stored energy hauled to it.
 **In tests only:** the horizon search (`test/sim/horizon*.ts`), and imagined
 rooms that ask the real planner in milliseconds (`test/sim/imagine.ts`).
 
+**Settled since the tie-off**
+
+- `6535b0a` is reverted: it cost over half of the pooling gain in `gym:feed`.
+- Ping-pong is fixed at its cause (see "Sending stored energy") and guarded.
+- `master` (`80ccd36`, the single-room champion) is merged in. One room plays as on master: `board:v2` RCL5-8 is
+  identical on all 12 draws.
+
 **Open ends**
 
-- The last change (`6535b0a`, want only if nothing unused) slowed feeding from
-  level 7 at tick 1,854 to 3,175 and left the simulator ping-pong as it was.
-  Keep or revert: not decided. Full world tests not run on it.
-- Ping-pong: a trickle between equal rooms (`test/backlog/pingpong.test.ts`).
-  Idea, not built: judge spare from what was measured over a window, not one
-  plan. Catch: a sender's stock falls because it sends, so the stock trend
-  alone will not do; the room's own measured use is needed.
-- Placeholders: the sender serves its own plan first; the 200k target.
-- Level 8 planned below level 7 in the saved worlds, not in imagined rooms.
+- Over 20,000 ticks (one draw each, against `master`): `multi-high-expand` 53.6 -> 59.7 net/t, `rcl8-expand` 58.0 -> 60.7,
+  `open-sprint` the same. The first number spends 29/t more of the bank; upgrading and building got 44% of it.
+- Only 44% of the extra energy pooling spends turns into upgrading or building. See the active track in
+  `test/backlog/README.md`.
+- Level 8 planned below level 7 in the saved worlds. In imagined rooms the gap is only its bigger miners, which pay in
+  less energy lost on the ground (`MINER-5W5C-R8`); the plan does not count that gain.
 - Level 5 plans less upgrading than level 4 (backlog).
 - A level's gains arrive only once built (second spawn, terminal).
-- No keeper op; spawn lending exists only in the spike; no terminal sends.
+- No keeper op; spawn lending exists only in the spike; no terminal sends, and the bot builds no terminal.
 - The fast search can be 4.8% short of the exhaustive one.
-- `test/world/ops-chain.test.ts` fails, as it did before this work.
 
 **Next steps, in order**
 
-1. Decide on `6535b0a`, then fix the ping-pong from measurements.
-2. Level worth from the planner itself (energy, spawn time, CPU).
-3. Use that worth to choose who gets energy, replacing the sender-first rule.
-4. Put the search in the bot, against acceptance tests 2, 3 and 5.
+1. Level worth from the planner itself (energy, spawn time, CPU).
+2. Use that worth to choose who gets energy first.
+3. Put the search in the bot, against acceptance tests 2, 3 and 5.
