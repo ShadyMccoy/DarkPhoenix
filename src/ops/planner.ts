@@ -1367,7 +1367,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     for (const withLinkMiner of tryModes) {
       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
       const mBody: BodyShape | null =
-        !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && budget >= 10000
+        !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && spawnCount >= 3 && budget >= 10000
           ? carryingMinerBody(budget, SOURCE_RATE, 5)
           : withLinkMiner ||
             (src.link && budget >= 600) ||

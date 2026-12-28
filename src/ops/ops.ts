@@ -1228,7 +1228,10 @@ export function runHauling(
         creep.memory.d = true;
       } else {
         const carryMiner =
-          fromNode.kind === "source" && fromNode.source
+          fromNode.kind === "source" &&
+          fromNode.source &&
+          creep.room.name === fromNode.room &&
+          nodeRange(creep, fromNode) <= 4
             ? creep.room
                 .lookForAtArea(
                   LOOK_CREEPS,

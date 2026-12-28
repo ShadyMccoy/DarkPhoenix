@@ -2,11 +2,12 @@
 import { assert } from "chai";
 import { BODY_PART_LIMIT, SOURCE_RATE, bodyCost, partCount } from "../../src/primitives";
 import { carryingMinerBody } from "../../src/sizing";
+import { planRoom } from "../../src/ops/planner";
 import { runHauling, runSourceMining } from "../../src/ops/ops";
-import { WorldNode } from "../../src/ops/types";
+import { NodeGraph, WorldNode } from "../../src/ops/types";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const constants = require("@screeps/common/lib/constants");
-const { CARRY, MOVE, OK, RESOURCE_ENERGY, WORK } = constants;
+const { CARRY, MOVE, OK, RESOURCE_ENERGY, STRUCTURE_STORAGE, WORK } = constants;
 
 function setupGlobals(): { prevGame: any } {
   const g = global as any;
@@ -111,9 +112,21 @@ function makeSpawnNode(): WorldNode {
 
 describe("MINER-5W5C-R8", () => {
   let prevGame: any;
+  let prevRoomPos: any;
 
   beforeEach(() => {
     prevGame = setupGlobals().prevGame;
+    prevRoomPos = (global as any).RoomPosition;
+    (global as any).RoomPosition = class {
+      public x: number;
+      public y: number;
+      public roomName: string;
+      public constructor(x: number, y: number, roomName: string) {
+        this.x = x;
+        this.y = y;
+        this.roomName = roomName;
+      }
+    };
     (global as any).Game = {
       time: 1000,
       cpu: { getUsed: () => 0 },
@@ -125,6 +138,7 @@ describe("MINER-5W5C-R8", () => {
 
   afterEach(() => {
     (global as any).Game = prevGame;
+    (global as any).RoomPosition = prevRoomPos;
   });
 
   it("carryingMinerBody supports carryParts = 5 as 5W5C1M while keeping default 1C", () => {
@@ -261,5 +275,115 @@ describe("MINER-5W5C-R8", () => {
     });
     runHauling(src1, makeSpawnNode(), hauler1.creep);
     assert.equal(hauler1.moves.length, 0, "1C miner keeps default range-2 fallback");
+
+    let areaCalls = 0;
+    const farRoom: any = {
+      name: "W1N1",
+      lookForAt: () => [],
+      lookForAtArea: () => {
+        areaCalls++;
+        return [{ creep: fiveC.creep }];
+      }
+    };
+    const farHauler = makeCreep({
+      name: "hfar",
+      job: "haul:src:s1->spawn:W1N1",
+      x: 25,
+      y: 20,
+      work: 0,
+      carry: 10,
+      move: 10,
+      energy: 0,
+      room: farRoom
+    });
+    runHauling(src5, makeSpawnNode(), farHauler.creep);
+    assert.equal(areaCalls, 0, "must not call lookForAtArea when range > 4");
+  });
+
+  it("planner gates 5W5C1M on spawnCount >= 3 at RCL8 with budget >= 10000", () => {
+    const planWithSpawns = (spawnCount: number) => {
+      const spawns = Array.from({ length: spawnCount }, (_, i) => ({ pos: { x: 25 - i * 2, y: 25 } } as any));
+      const spawn: WorldNode = {
+        ...makeSpawnNode(),
+        spawns,
+        stores: [
+          {
+            structureType: STRUCTURE_STORAGE,
+            pos: { x: 24, y: 24 },
+            store: { [RESOURCE_ENERGY]: 50000, getFreeCapacity: () => 950000 }
+          } as any
+        ],
+        bufferedEnergy: 50000
+      };
+      const ctrl: WorldNode = {
+        id: "ctrl:W1N1",
+        kind: "controller",
+        room: "W1N1",
+        x: 25,
+        y: 10,
+        spots: 3,
+        edges: {},
+        bufferedEnergy: 0,
+        owned: true,
+        controller: { ticksToDowngrade: 150000 } as any
+      };
+      const src: WorldNode = {
+        ...makeSourceNode(makeRoom()),
+        controllerNodeId: ctrl.id,
+        sourceCapEt: 10
+      };
+      const join = (a: WorldNode, b: WorldNode, dist: number) => {
+        a.edges[b.id] = { to: b.id, dist, steps: dist, roaded: false, swampTiles: 0 };
+        b.edges[a.id] = { to: a.id, dist, steps: dist, roaded: false, swampTiles: 0 };
+      };
+      join(spawn, src, 12);
+      join(spawn, ctrl, 15);
+      join(src, ctrl, 15);
+
+      const graph: NodeGraph = {
+        tick: 1000,
+        roomName: "W1N1",
+        raids: {},
+        hostiles: {},
+        towers: [],
+        unseen: [],
+        miningRoomOf: { [src.id]: "W1N1" },
+        rooms: {
+          W1N1: {
+            rcl: 8,
+            rclProgress: 0,
+            rclProgressTotal: 0,
+            energyAvailable: 12900,
+            energyCapacityAvailable: 12900,
+            creeps: []
+          }
+        },
+        nodes: { [spawn.id]: spawn, [ctrl.id]: ctrl, [src.id]: src },
+        spawnNode: spawn,
+        controllerNode: ctrl,
+        controllerNodes: [ctrl],
+        sourceNodes: [src],
+        relayNodes: [],
+        openSites: [],
+        sitesById: {},
+        built: { spawn: spawnCount, extension: 60, storage: 1 },
+        hasStorage: true,
+        containerPositions: new Set(),
+        labPositions: [],
+        occupiedPositions: new Set(),
+        obstaclePositions: new Set(),
+        roadPositions: new Set(),
+        damagedRoads: []
+      };
+      return planRoom(graph).ops.find(o => o.kind === "mine");
+    };
+
+    const twoSpawns = planWithSpawns(2);
+    assert.isDefined(twoSpawns);
+    assert.deepEqual((twoSpawns as any).inputs.crew.body, { work: 5, carry: 1, move: 1 });
+
+    const threeSpawns = planWithSpawns(3);
+    assert.isDefined(threeSpawns);
+    assert.deepEqual((threeSpawns as any).inputs.crew.body, { work: 5, carry: 5, move: 1 });
   });
 });
