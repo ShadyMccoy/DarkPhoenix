@@ -67,18 +67,18 @@ noise, so for now links, gyms and `board:gcl` decide merges. Run the sprint besi
 support pays. It cuts support into links, holds the rest fixed, and asks of each one: does it do its task at all? A fixed link
 should then show in the long runs. If it does not, a link is missing from the gym: add it (`test/sim/links.js`).
 
-`npm run gym:links` (~45 s) on 2026-12-28:
+`npm run gym:links` (`17/18` ok, `0` errors) on `a7e61ea` / champion `6a40531` (`1,404,367` ticks, `1.50×` floor, **`-46.6%`** vs `9d036aa` `2,631k`):
 
 | Link | Reading | State |
 |---|---|---|
-| Start: a full room begins to feed a poor one, with or without a storage | planned at tick 1, first energy at tick 415 (from a cold start) | works |
-| Carry: what arrives against what was planned | 106% next door, 96% two rooms away | works |
-| Absorb: extra energy appears in the store; does the room grow into it? | level 6 and 7: 66% used, 19-25% still waiting in the store, 7-13% bodies (`absorb-donor`: 73% used, 12% waiting) | works (donor) |
-| Terminal: build, load, send, unload | build `site placed`, load `6472`, send `7972`, unload `64%` used | works (4/4) |
+| Start: a full room begins to feed a poor one, with or without a storage | `start-storage 388t`, `start-young 383t` | works |
+| Carry: what arrives against what was planned | `102%` next door, `95%` two rooms away | works |
+| Absorb: extra energy appears in the store; does the room grow into it? | `absorb-6`: `66%` used, `25%` wait, `7%` bodies (`absorb-donor`: `90.8/t -> 89%` used, `-6%` wait) | works |
+| Terminal: build, load, send, unload | build `site placed`, load `27606`, send `66440`, unload `64%` used | works (4/4) |
 | Claim: spare GCL slot claims adjacent unowned 2-source room | `184t`, 1 claimer | works |
 | First spawn: claim -> spawn1 built (`spawn1-build`) | `+974t` (was `+1081t`), first build `+146t`, miner walk `79t` | works |
-| Two donors for one child (`carry-2donors`) | `149.7/133.3/t` (`112%`), 0 flips | works |
-| Shed: drop a spawnless room when a better one waits (`shed-room`) | shed none, claimed never | missing |
+| Two donors for one child (`carry-2donors`) | `110%`, 0 flips | works |
+| Shed: drop a spawnless room when a better one waits (`shed-room`) | held `3x3` branch `claim-shed` (`c5467c3`) | held (`3x3`) |
 | Last room: RCL8 yields self-upgrade & sends to climbing room (`last-room`) | R8 self `0.0/t`, sent `21.0/t`, child up `11.6/t` (was `12.9/0.3/0.0`) | works |
 
 **How to judge a change**
@@ -108,22 +108,22 @@ baseline for one made after: make it again.
 
 | Id | What | Surface | Evidence |
 |---|---|---|---|
-| `ABSORB` | Closed (Z false): `haul:`-fed rooms plan immediately via `inflowEt` | none | `absorb-6-donor` wait `-4.6..-5.0` at `t=3001..4001`; `absorb-*` gym injects directly with `inflowEt=0` |
-| `TERMINAL-BUILD` | Merged (`f200b52` + `c53923f`): `terminalSite` requires `lin>=2 \|\| !reachable` (`gainEt=5`, `COST=100k`) | `sites.ts` | `terminal-build` ok (`site placed`); solo `board:v2` RCL8 & `lin=1` 2x2 skip premature `400k` at RCL6 |
-| `YOUNG-COLONY` | Merged (`41f8453`): mobile settling miners + settling-build priority | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t -> +974t (-107t)`, `first build +286t -> +146t`, `miner walk 259t -> 79t` |
-| `DONOR-RING` | Merged (`1bdff56`): `if (rcl===8 && theirs>=8) continue` in `terminalTargets` & `banks` | `planner.ts` | Verified in `last-room.test.ts` + `stage-86.39` |
-| `PILE-FLOAT-ROT` | Held Wave-2 branch `pile-float-rot` (`37c77df`): `min(10000, max(6000, 2*dist*60))` | `planner.ts` | #99: `multi-high-expand` `rot 30.3->15.2 (-50%)`, `bod 105.3->76.2 (-29.1)`, `bufD -191.7->-57.0 (-70%)`; `8/8` world + `2/2` unit pass |
-| `UPGRADER-WALK` | Merged (`01824d1`): `15W` upgraders get `move: 2` when `budget >= 1650` | `sizing.ts` | `absorb-6`: `66%->67% used`, `25%->22% wait`; fix `ops-r8-single-upgrader.test.ts:60` |
-| `TERMINAL-USE` | Merged (`6d6b0fa`): scored `send`, load, and unload ops in `planSend` | `kinds.ts`, `planner.ts`, `ops.ts` | `terminal-load` `6472`, `send` `7972`, `unload` `64%` used; `gym:feed` `term-1to1-d4` `16.4->54.59 GCL/t` |
-| `LAST-ROOM` | Merged (`1bdff56`): RCL8 yields self-upgrade & forwards live surplus (+ `bridgeTopUp` fix) | `planner.ts` | `last-room` ok (`self 0.0, sent 21.0`); **`stage-86.39` `W0N0` `9.2->52.7 CP/t`**; queued for Stage 2 + Champion Race |
-| `L5-UPGRADE` | Closed (resolved by `upgrader-walk` `01824d1`) | none | #37: `W1N0` replans `2x9W1C1M` (`15.97`) at R5 and `1x15W1C2M` (`up=14.96`, 97.5%) at R6; dropping `CPU_PRICE=3` hurts R6 `-0.47 NV@3` |
-| `FILLER-OVERKILL` | Pass `demandEt` to `fillerCount` (prereq `1fde211`; held branch `filler-overkill-wire` `7e5f799`) | `planner.ts` | #33/#39/#84 (`stage-22.17`): all 4 rooms `2->1` filler (`~2.13 e/t`), `v2 R5-8` stay `2` (`30/30` pass) |
-| `REPAIR-SMALL` | Size `repairerBody` to room decay (prereq `df555f0`; held branch `repair-small-wire` `3698ed9`) | `planner.ts` | #40/#78/#89 (`stage-22.17`): all 4 rooms `1W1C1M` (`0.80 e/t`), remote dmg keeps `2W2C4M` (`19/19` pass) |
-| `TERM-3X3-SCALING` | Held Wave-2 branch `term-3x3-fix` (`dc0eb90`): fixes `term-load` flicker (`:3064`), full `target.terminal` fallthrough/ping-pong (`:3033,:3107`), & `theirTermEnergy` (`:3149`) | `planner.ts` | #93/#96/#98: `term-3x3-scaling`+`terminal-send`+`last-room` **`10/10` pass (`288ms`)**; add `term-multi-donor`/`term-vs-haul-far` links after 2x2 Champion Race |
-| `UPGRADER-WALK-LONG` | Optional `walk` arg on `upgraderBody` (`work>=12 && walk>=15 -> move:2`; held branch `upgrader-walk-long` `d7619cd`) | `sizing.ts`, `planner.ts` | #88/#91: `W0N0 d=21` `14W1C1M -> 14W1C2M` (`~0.3-0.4 e/t`), leaves `v2 R7` `d=15` untouched |
-| `FASTFORWARD-DRAIN` | Owner first: `fastForward.js:57-66` clamps RCL8 donor drain without charging `W0N0.cp` | `fastForward.js` | #76/#91: steady `stage-86.39` `--no-skip` `delta=0.00 cp/t` (clamp did NOT fire), bites only during transient drains |
+| `ABSORB` | Closed (Z false): `haul:`-fed rooms plan immediately via `inflowEt` | none | `absorb-donor` `90.8/t -> used 89%, wait -6%` on `a7e61ea` |
+| `TERMINAL-BUILD` | Merged (`f200b52` + `c53923f` + `a7e61ea`): `terminalSite` requires `lin>=2 \|\| !reachable`, partner `rcl>=6`, `50k` need gate, `1` terminal builder cap | `sites.ts`, `planner.ts` | `terminal-build` ok; `ops-stock`/`full-storage`/`spawn-throughput` all green on `a7e61ea` |
+| `YOUNG-COLONY` | Merged (`41f8453`): mobile settling miners + settling-build priority | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t -> +974t (-107t)` |
+| `DONOR-RING` | Merged (`1bdff56`): `if (rcl===8 && theirs>=8) continue` in `terminalTargets` & `banks` | `planner.ts` | `ops-last-room` 2/2 (`sent=0`) |
+| `UPGRADER-WALK-GATED` | Merged (`01824d1` + `089185f`): `move: 2` gated on `work>=12 && walk>=15` via `ctrlSteps` | `sizing.ts`, `upgradeScore.ts`, `planner.ts` | Fixed `v2 R7 -1.01 -> -0.28` & `ops-relay-drain 4/4`; keeps `W0N0` (`walk=17`) on `2M` |
+| `TERMINAL-USE` | Merged (`6d6b0fa` + `10bacb7` + `b7e76bf`): scored `send`/load/unload + `5000e` `term-unload` reserve + `leave` guard in `runHauling` | `kinds.ts`, `planner.ts`, `ops.ts`, `contract.ts` | `terminal-load 27606`, `send 66440`, `unload 64%`; `ops-sell 8/8`, `ops-chain 3/3`, `ops-terminal-use 5/5` |
+| `LAST-ROOM` | Merged (`1bdff56` + `3819a2c` + `a7e61ea`): RCL8 yields self-upgrade when reachable partner `wantsEnergy` | `planner.ts` | **Champion `6a40531`: `1,404,367` (`1.50×` floor, `-46.6%` vs `2,631k`)!** Slowest leg: `W0N0 R6->R7 +646,612t` |
+| `L5-UPGRADE` | Closed (resolved by `upgrader-walk` `01824d1` / `089185f`) | none | #37 |
+| `FILLER-OVERKILL` | Held Wave-2 branch `filler-overkill-wire` (`7e5f799`): pass `demandEt` to `fillerCount` | `planner.ts` | #84 (`stage-22.17`): 4 rooms `2->1` filler (`~2.13 e/t`, `~-50k..-55k`t) |
+| `FILLER-BODY-SMALL` | Held Wave-2 branch `filler-body-small` (`18e8dc6`, on `7e5f799`): `fillerBody` `4C4M` / `6C6M` by `demandEt` (`Math.min(lowCap, 6)`) | `sizing.ts`, `planner.ts` | #109/#121: `1.07 e/t` saved (`~-15k..-20k`t on 2x2); `sizing 28/28` |
+| `REPAIR-SMALL` | Held Wave-2 branch `repair-small-wire` (`3698ed9`): pass `decayHitsEt` to `repairerBody` | `planner.ts` | #89 (`stage-22.17`): 4 rooms `1W1C1M` (`0.80 e/t`, `~-18k..-21k`t) |
+| `PILE-FLOAT-ROT` | Held Wave-2 branch `pile-float-rot` (`37c77df`): `min(10000, max(6000, 2*dist*60))` | `planner.ts` | #99: `multi-high-expand` `rot 30.3->15.2 (-50%)`, `bod 105.3->76.2` |
+| `TERM-3X3-SCALING` + `TERM-RANGE-RANK` | Held Wave-2/3x3 branch `term-range-rank` (`7e278a8`, includes `dc0eb90`): `term-load` flicker, full-target fallthrough, `theirTermEnergy`, capped `effEt` range ranking, `totalBodyEnergyEt` | `planner.ts` | #98/#127: `term-3x3-scaling 5/5`, `terminal-send 4/4`; 2 known trivial conflicts w/ `a7e61ea` (`#173`) |
+| `CLAIM-SHED` | Held `3x3` branch `claim-shed` (`c5467c3`): `unclaim` op + `shedColony` + stale-`owned` clear | `colonies.ts`, `contract.ts`, `kinds.ts`, `main.ts`, `nodes.ts`, `planner.ts` | #129/#140: `claim-shed 7/7`, `ops-contract`/`graph-cache 17/17`; Rule-3 verify `shed-room` on merge |
+| `FASTFORWARD-DRAIN` | Owner first: `fastForward.js:57-66` clamps RCL8 donor drain without charging `W0N0.cp`; `readRooms` ignores terminal energy | `fastForward.js` | #76/#91/#184: `6a40531` hit 1 transient `18.5k` skip at `1,126k` right as `W1N1` reached R8 |
 | `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: check after `PILE-FLOAT-ROT` | needs 135k points, gets about 80k; may be out of reach |
-| `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | `planner.ts` | `shed-room` link FAIL (low ROI on 2x2; defer to 3x3+) |
 | `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | owner first | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)

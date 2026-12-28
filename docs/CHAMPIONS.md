@@ -54,6 +54,7 @@ Ticks until every room is level 8. **Lower is better.** Floor: every source mine
 | Commit | Date | All rooms level 8 | Times the floor | First room level 8 | Spawn in every room | Intent CPU/t | Errors | Note |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | `9d036aa` | 2026-12-28 | **2631k** | 2.81 | 1127k | 9k | 4.5 | 0 | baseline: master as of the first 2x2 race; no energy moves b |
+| `6a40531` | 2026-12-28 | **1404k** | 1.50 | 1119k | 9k | 4.8 | 0 | LAST-ROOM + TERMINAL-USE + YOUNG-COLONY + UPGRADER-WALK-GATE |
 
 ## 3x3-gcl-open
 
