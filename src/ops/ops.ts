@@ -1022,7 +1022,8 @@ export function runHauling(
   toNode: WorldNode,
   creep: Creep,
   tripTicks = 0,
-  roundTripTicks = tripTicks
+  roundTripTicks = tripTicks,
+  leave = 0
 ): Report<"energy"> {
   const c0 = nowCpu();
   let output = 0;
@@ -1266,9 +1267,11 @@ export function runHauling(
     const maxDraw =
       fromNode.kind === "spawn" && fromRefillNeed > 0
         ? Math.max(0, fromNode.bufferedEnergy - fromRefillNeed)
+        : fromNode.kind === "terminal" && leave > 0
+        ? Math.max(0, fromNode.bufferedEnergy - leave)
         : Infinity;
     const { found, took } = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5), maxDraw);
-    if (found && took > 0 && fromNode.kind === "spawn" && fromRefillNeed > 0) {
+    if (found && took > 0 && Number.isFinite(maxDraw)) {
       fromNode.bufferedEnergy = Math.max(0, fromNode.bufferedEnergy - took);
     }
     if (!found) {
