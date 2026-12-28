@@ -12,7 +12,11 @@ import {
   CARRY_CAP,
   CORE_SERVICE_CARRY_PER_SENDER,
   CREEP_LIFE,
+  FIGHT_PART_COST,
+  FighterShape,
   HARVEST_POWER,
+  KEEPER_SOURCE_ENERGY,
+  KEEPER_SOURCE_RATE,
   LINK_PAYLOAD_CARRY,
   PART_COST,
   SOURCE_RATE,
@@ -23,6 +27,8 @@ import {
   buildRate,
   digRate,
   effectiveLife,
+  fitToHunt,
+  keeperOutShare,
   partCount,
   walkPace
 } from "./primitives";
@@ -128,6 +134,58 @@ export function guardCrew(
     }
   }
   return null;
+}
+
+/** A walk in the game takes this much longer than on the map. */
+const WALK_DRAG = 1.1;
+const hunters = new Map<string, FighterShape | null>();
+
+/**
+ * The hunter of a keeper room with `lairs` lairs to hold, `lap` ticks to walk round them all: of the bodies that beat
+ * a fresh keeper with hits to spare, the one whose price and the energy its keepers keep us from come to least.
+ * At least one MOVE to each other part. Null when none can be bought. Remembered, as every plan asks again.
+ */
+export function hunterBody(budget: number, lairs: number, lap: number): FighterShape | null {
+  const key = `${budget}:${lairs}:${lap}`;
+  const known = hunters.get(key);
+  if (known !== undefined) return known;
+  let best: FighterShape | null = null;
+  let least = Infinity;
+  for (let attack = 1; attack < BODY_PART_LIMIT / 2; attack++) {
+    for (let heal = 1; 2 * (attack + heal) <= BODY_PART_LIMIT; heal++) {
+      for (let move = attack + heal; move <= attack + heal + 2; move++) {
+        const body = { work: 0, carry: 0, move, attack, heal };
+        const cost = bodyCost(body) + attack * FIGHT_PART_COST.attack + heal * FIGHT_PART_COST.heal;
+        if (cost > budget || cost >= least || move + attack + heal > BODY_PART_LIMIT || !fitToHunt(body)) continue;
+        const out = keeperOutShare(body, lairs, (WALK_DRAG * lap) / lairs);
+        const price = cost + out * lairs * KEEPER_SOURCE_RATE * CREEP_LIFE;
+        if (price >= least) continue;
+        best = body;
+        least = price;
+      }
+    }
+  }
+  hunters.set(key, best);
+  return best;
+}
+
+/** Ticks of each refill its miner must do without: the changeover to its successor or, beside keepers, the 60 it hides as a rule and some for a late hunter. */
+const RICH_SPARE = { calm: 20, keepers: 80 };
+
+/**
+ * Miner of a 4,000 source: alone, it digs it out with ticks to spare. More WORK does so in fewer ticks, and a tick of
+ * digging costs `digPrice`, so the cheapest of body and digging together. One MOVE to two WORK, to step away.
+ */
+export function richMinerBody(budget: number, digPrice: number, beside: keyof typeof RICH_SPARE): BodyShape | null {
+  const digs = (work: number): number => KEEPER_SOURCE_ENERGY / (HARVEST_POWER * work);
+  const price = (b: BodyShape): number => bodyCost(b) / CREEP_LIFE + (digPrice * digs(b.work)) / SOURCE_REGEN_TICKS;
+  let best: BodyShape | null = null;
+  for (let work = 1; work <= BODY_PART_LIMIT; work++) {
+    const body = { work, carry: 0, move: Math.ceil(work / 2) };
+    if (bodyCost(body) > budget || partCount(body) > BODY_PART_LIMIT) break;
+    if (digs(work) <= SOURCE_REGEN_TICKS - RICH_SPARE[beside] && (!best || price(body) < price(best))) best = body;
+  }
+  return best;
 }
 
 /** A miner born on a tile touching both spawn and source: it never walks, so it buys no MOVE. */

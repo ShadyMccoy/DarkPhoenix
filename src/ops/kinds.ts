@@ -12,6 +12,7 @@ import {
   runGuard,
   runFilling,
   runHauling,
+  runHunting,
   runHubKeeper,
   runLink,
   runMineralHauling,
@@ -32,6 +33,7 @@ import {
   scoreDig,
   scoreHaul,
   scoreHaulMineral,
+  scoreHunt,
   scoreLink,
   scoreMine,
   scoreMineMineral,
@@ -547,6 +549,13 @@ export const OP_TYPES: OpTypes = {
     }),
     run: ({ graph }, i, creep) => runGuard(i.room, graph.hostiles[i.room] ?? [], creep)
   },
+  hunt: {
+    actor: "creep",
+    station: i => i.room,
+    id: i => `hunt:${i.room}`,
+    score: i => crewed("damage", i.room, i.crew, () => scoreHunt(i.lairs), scoreHunt(i.lairs).outputEt),
+    run: ({ graph }, i, creep) => runHunting(i.room, graph.dens?.[i.room], creep)
+  },
   tower: {
     actor: "structure",
     id: i => `tower:${i.room}`,
@@ -634,7 +643,9 @@ const sameBody = (a: OpsBodyShape, b: OpsBodyShape): boolean =>
   a.carry === b.carry &&
   a.move === b.move &&
   (a.claim ?? 0) === (b.claim ?? 0) &&
-  (a.ranged ?? 0) === (b.ranged ?? 0);
+  (a.ranged ?? 0) === (b.ranged ?? 0) &&
+  (a.attack ?? 0) === (b.attack ?? 0) &&
+  (a.heal ?? 0) === (b.heal ?? 0);
 
 /** The op's score at the bodies on station, each counted as the share of a design body its own body yields. */
 export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {

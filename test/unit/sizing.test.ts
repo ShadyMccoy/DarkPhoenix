@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { bodyCost, buildRate } from "../../src/primitives";
+import { FighterShape, bodyCost, buildRate, fitToHunt, keeperDuel, keeperOutShare, nextLair } from "../../src/primitives";
 import { scoreMine, scoreSpawn } from "../../src/ops/ops";
 import {
   BodyShape,
@@ -14,6 +14,8 @@ import {
   haulerBody,
   haulerBodyFor,
   haulerFleetFor,
+  hunterBody,
+  richMinerBody,
   hubServiceBody,
   minerBody,
   mobileMinerBody,
@@ -348,5 +350,84 @@ describe("sizing", () => {
     assert.deepEqual(repairerBody(2300), { work: 2, carry: 2, move: 4 });
     assert.deepEqual(repairerBody(300), { work: 1, carry: 2, move: 2 });
     assert.isNull(repairerBody(299));
+  });
+});
+
+describe("sizing: the hunter of a keeper room", () => {
+  const [RCL6, RCL7] = [2300, 5600];
+  const price = (b: FighterShape): number => bodyCost(b) + b.attack * 80 + b.heal * 250;
+  const fighter = (attack: number, heal: number): FighterShape => ({ work: 0, carry: 0, move: attack + heal, attack, heal });
+  const LAPS = [60, 144, 200];
+
+  it("RCL6 cannot buy one and RCL7 can, for one source or three", () => {
+    for (const lairs of [1, 2, 3]) {
+      for (const lap of LAPS) {
+        assert.isNull(hunterBody(RCL6, lairs, lap));
+        const body = hunterBody(RCL7, lairs, lap)!;
+        assert.isAtMost(price(body), RCL7);
+        assert.isAtMost(body.move + body.attack + body.heal, 50);
+        assert.isAtLeast(body.move, body.attack + body.heal, "slower than a tile a tick");
+        assert.isTrue(fitToHunt(body));
+      }
+    }
+  });
+
+  it("keeps up with its keepers: each is out under 5% of the time", () => {
+    for (const lap of LAPS) assert.isBelow(keeperOutShare(hunterBody(RCL7, 3, lap)!, 3, lap / 3), 0.05);
+  });
+
+  it("a longer round buys more healing", () => {
+    assert.isAbove(hunterBody(RCL7, 3, 200)!.heal, hunterBody(RCL7, 3, 60)!.heal);
+  });
+
+  it("too few ATTACK lose the duel, and a wounded hunter must rest first", () => {
+    assert.equal(keeperDuel(fighter(8, 4)).lost, Infinity);
+    assert.equal(keeperOutShare(fighter(8, 4), 3, 50), 1);
+    assert.isTrue(fitToHunt(fighter(18, 6)));
+    assert.isFalse(fitToHunt(fighter(18, 6), 2000));
+  });
+});
+
+describe("the round of a hunter", () => {
+  const HOPS = [
+    [0, 45, 90],
+    [45, 0, 65],
+    [90, 65, 0]
+  ];
+
+  it("clears the lair on its way before the far one that is due sooner", () => {
+    // Walking past the middle one to the far one, and back for it, cost a source 1,000 energy.
+    assert.equal(nextLair([285, 84, 12], HOPS[0], HOPS, 15), 1);
+  });
+
+  it("goes for a keeper that stands before one that is not yet out", () => {
+    assert.equal(nextLair([285, 200, 0], HOPS[0], HOPS, 15), 2);
+  });
+
+  it("goes on round when nothing presses", () => {
+    assert.equal(nextLair([285, 100, 185], HOPS[0], HOPS, 15), 1);
+  });
+});
+
+describe("sizing: the miner of a 4,000 source", () => {
+  it("beside keepers digs a refill out with 80 ticks to spare, and pays for no WORK beyond that", () => {
+    const body = richMinerBody(5600, 0.6, "keepers")!;
+    assert.isAtMost(4000 / (2 * body.work), 220);
+    assert.isAbove(4000 / (2 * (body.work - 1)), 220);
+    assert.equal(body.move, Math.ceil(body.work / 2));
+  });
+
+  it("needs less WORK where nothing drives it off", () => {
+    const body = richMinerBody(5600, 0.6, "calm")!;
+    assert.isAtMost(4000 / (2 * body.work), 280);
+    assert.isBelow(body.work, richMinerBody(5600, 0.6, "keepers")!.work);
+  });
+
+  it("buys more WORK as the digging itself gets dear", () => {
+    assert.isAbove(richMinerBody(5600, 3, "keepers")!.work, richMinerBody(5600, 0.6, "keepers")!.work);
+  });
+
+  it("is not built from a budget that cannot keep up", () => {
+    assert.isNull(richMinerBody(800, 0.6, "keepers"));
   });
 });
