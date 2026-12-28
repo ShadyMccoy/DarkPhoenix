@@ -76,7 +76,7 @@ should then show in the long runs. If it does not, a link is missing from the gy
 | Absorb: extra energy appears in the store; does the room grow into it? | level 6 and 7: 66% used, 19-25% still waiting in the store, 7-13% bodies | leaks |
 | Terminal: build, load, send, unload | nothing happens, all four | missing |
 | Claim: spare GCL slot claims adjacent unowned 2-source room | `184t`, 1 claimer | works |
-| First spawn: claim -> spawn1 built (`spawn1-build`) | `+1081t`, first build `+286t`, miner walk `259t` | works |
+| First spawn: claim -> spawn1 built (`spawn1-build`) | `+974t` (was `+1081t`), first build `+146t`, miner walk `79t` | works |
 | Two donors for one child (`carry-2donors`) | `149.7/133.3/t` (`112%`), 0 flips | works |
 | Shed: drop a spawnless room when a better one waits (`shed-room`) | shed none, claimed never | missing |
 
@@ -111,7 +111,7 @@ baseline for one made after: make it again.
 |---|---|---|---|
 | `ABSORB` | Closed (Z false): `haul:`-fed rooms plan immediately via `inflowEt` | none | `absorb-6-donor` wait `-4.6..-5.0` at `t=3001..4001`; `absorb-*` gym injects directly with `inflowEt=0` |
 | `TERMINAL-BUILD` | A level 6 room places and builds its terminal | `sites.ts` | `terminal-build`; branch `term-build` (`42d40b7`) ready for eval (`COST.terminal=100k`, `50k` stor gate, `gainEt=5`) |
-| `YOUNG-COLONY` | A shorter wait for a new room's first spawn | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t`; `5W1M` settling miners walk `259t` off-road (teleport `-108t` warm, `-133..-157t` cold); builder #2 deferred `+180t` in queue |
+| `YOUNG-COLONY` | Merged (`41f8453`): mobile settling miners + settling-build priority | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t -> +974t (-107t)`, `first build +286t -> +146t`, `miner walk 259t -> 79t` |
 | `DONOR-RING` | Stop drained RCL8 donors from hauling 1-4 e/t in a ring to each other | `planner.ts` | `multi-high-expand` `t=5001`: `W1N1 16k -> W0N1:1@3`, `W0N1 14k -> W2N2:1@4`, `W2N2 17k -> W1N1:1@3` |
 | `PILE-FLOAT-ROT` | Lower storageless fed-room ground-pile rot during RCL2-3 | `planner.ts` | `PILE_FLOAT=20000` causes `12.5-20.2 e/t` rot per room (`~39 e/t` in `multi-high-expand`) |
 | `UPGRADER-WALK` | Reduce `14W1C1M` off-road walk cost for newly spawned upgraders | `planner.ts`, `sizing.ts` | `absorb-6` `t=5501..6001`: `2.27` of `7` upgraders walking (`~208t` walk) |
