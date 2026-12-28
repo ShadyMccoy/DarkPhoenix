@@ -115,6 +115,8 @@ function countRoomState(sim, roomName) {
   let extensions = 0;
   let links = 0;
   let spawns = 0;
+  let towers = 0;
+  let towerEnergy = 0;
   let storageEnergy = 0;
   let terminal = 0;
   let labs = 0;
@@ -127,12 +129,39 @@ function countRoomState(sim, roomName) {
     if (o.type === "extension") extensions += 1;
     else if (o.type === "link") links += 1;
     else if (o.type === "spawn") spawns += 1;
-    else if (o.type === "storage") storageEnergy += (o.store && o.store.energy) || 0;
+    else if (o.type === "tower") {
+      towers += 1;
+      towerEnergy += (o.store && o.store.energy) || 0;
+    } else if (o.type === "storage") storageEnergy += (o.store && o.store.energy) || 0;
     else if (o.type === "terminal") terminal += 1;
     else if (o.type === "lab") labs += 1;
     else if (o.type === "extractor") extractor += 1;
   }
-  return { creeps, extensions, links, spawns, storageEnergy, terminal, labs, extractor };
+  return { creeps, extensions, links, spawns, towers, towerEnergy, storageEnergy, terminal, labs, extractor };
+}
+
+function totalReservationTicks(sim, userId) {
+  let total = 0;
+  const now = sim.gameTime;
+  for (const id in sim.roomObjects) {
+    const o = sim.roomObjects[id];
+    if (!o || o.type !== "controller" || !o.reservation) continue;
+    if (userId && o.reservation.user && o.reservation.user !== userId) continue;
+    if (typeof o.reservation.endTime === "number") {
+      total += Math.max(0, o.reservation.endTime - now);
+    } else if (typeof o.reservation.ticksToEnd === "number") {
+      total += Math.max(0, o.reservation.ticksToEnd);
+    }
+  }
+  return total;
+}
+
+function findCreepByName(sim, name) {
+  for (const id in sim.roomObjects) {
+    const o = sim.roomObjects[id];
+    if (o && o.type === "creep" && o.name === name) return o;
+  }
+  return null;
 }
 
 function runWindow(sim, rooms, ticks, { label = "", cpuPrice = DEFAULT_CPU_PRICE } = {}) {
@@ -144,12 +173,22 @@ function runWindow(sim, rooms, ticks, { label = "", cpuPrice = DEFAULT_CPU_PRICE
   const stockStart = nonEnergyStockOf(sim.roomObjects, HOME);
   const bankStart = bankEnergyOf(sim.roomObjects, HOME);
   const startState = countRoomState(sim, HOME);
+  const resStart = totalReservationTicks(sim, userId);
+  const seenSpawningNames = new Set();
+  for (const id in sim.roomObjects) {
+    const o = sim.roomObjects[id];
+    if (o && o.room === HOME && o.type === "spawn" && o.spawning && o.spawning.name) {
+      seenSpawningNames.add(o.spawning.name);
+    }
+  }
   const startTick = sim.gameTime;
   const startLevel = getHomeController(sim).level;
   const t0 = Date.now();
 
   let spawnBusyTicks = 0;
   let spawnTotalTicks = 0;
+  let reserveSpawnEnergy = 0;
+  let reserveSpawnCount = 0;
   let botWallMsTotal = 0;
   let ticksRun = 0;
 
@@ -163,7 +202,26 @@ function runWindow(sim, rooms, ticks, { label = "", cpuPrice = DEFAULT_CPU_PRICE
       const o = sim.roomObjects[id];
       if (o && o.room === HOME && o.type === "spawn") {
         sp += 1;
-        if (o.spawning) busy += 1;
+        if (o.spawning) {
+          busy += 1;
+          const name = o.spawning.name;
+          if (name && !seenSpawningNames.has(name)) {
+            seenSpawningNames.add(name);
+            const mem = sim.memoryData && sim.memoryData.creeps ? sim.memoryData.creeps[name] : null;
+            const isReserve = (mem && typeof mem.job === "string" && mem.job.startsWith("reserve:")) || name.startsWith("reserve_");
+            if (isReserve) {
+              const creep = findCreepByName(sim, name);
+              if (creep && Array.isArray(creep.body)) {
+                let cost = 0;
+                for (let b = 0; b < creep.body.length; b++) {
+                  cost += C.BODYPART_COST[creep.body[b].type] || 0;
+                }
+                reserveSpawnEnergy += cost;
+                reserveSpawnCount += 1;
+              }
+            }
+          }
+        }
       }
     }
     spawnTotalTicks += sp;
@@ -192,6 +250,7 @@ function runWindow(sim, rooms, ticks, { label = "", cpuPrice = DEFAULT_CPU_PRICE
   const bankEnd = bankEnergyOf(sim.roomObjects, HOME);
   const mineralCredit = resourceCredit(stockStart, stockEnd);
   const endState = countRoomState(sim, HOME);
+  const resEnd = totalReservationTicks(sim, userId);
   const ctrl = getHomeController(sim);
   const denom = Math.max(1, ticksRun);
 
@@ -235,7 +294,17 @@ function runWindow(sim, rooms, ticks, { label = "", cpuPrice = DEFAULT_CPU_PRICE
     cpuPrice,
     ...endState,
     storageStart: startState.storageEnergy,
-    storageEnd: endState.storageEnergy
+    storageEnd: endState.storageEnergy,
+    resStart,
+    resEnd,
+    resDelta: resEnd - resStart,
+    reserveSpawnRate: reserveSpawnEnergy / denom,
+    reserveSpawnCount,
+    towersStart: startState.towers,
+    towersEnd: endState.towers,
+    towerEnergyStart: startState.towerEnergy,
+    towerEnergyEnd: endState.towerEnergy,
+    towerBufDeltaRate: (endState.towerEnergy - startState.towerEnergy) / denom
   };
 }
 
@@ -754,7 +823,15 @@ function runBoardWorker({ botPath, ckptPath, level, draw, ticks, cpuPrice }) {
     spawnBusy: Number(ss.spawnBusy.toFixed(3)),
     topRotRooms: ss.topRotRooms,
     errors: ss.errors,
-    elapsedSec: ss.elapsedSec
+    elapsedSec: ss.elapsedSec,
+    resStart: ss.resStart,
+    resEnd: ss.resEnd,
+    resD: ss.resDelta,
+    resSp: Number(ss.reserveSpawnRate.toFixed(2)),
+    towersStart: ss.towersStart,
+    towersEnd: ss.towersEnd,
+    bufD: Number(ss.bufDeltaRate.toFixed(2)),
+    towerBufD: Number(ss.towerBufDeltaRate.toFixed(2))
   };
 }
 
@@ -821,13 +898,21 @@ async function runBoard({ botPath, version, levels, draws, ticks, cpuPrice, comp
       rotMean: Number(mean(rows, r => r.rotSs).toFixed(2)),
       wallMsMean: Number(mean(rows, r => r.wallMsSs).toFixed(2)),
       busyMean: Number(mean(rows, r => r.spawnBusy).toFixed(3)),
-      errors: rows.reduce((s, r) => s + r.errors, 0)
+      errors: rows.reduce((s, r) => s + r.errors, 0),
+      resStartMean: Math.round(mean(rows, r => r.resStart || 0)),
+      resEndMean: Math.round(mean(rows, r => r.resEnd || 0)),
+      resDMean: Math.round(mean(rows, r => r.resD || 0)),
+      resSpMean: Number(mean(rows, r => r.resSp || 0).toFixed(2)),
+      towersStart: rows.length ? Math.round(mean(rows, r => r.towersStart || 0)) : 0,
+      towersEnd: rows.length ? Math.round(mean(rows, r => r.towersEnd || 0)) : 0,
+      bufDMean: Number(mean(rows, r => r.bufD || 0).toFixed(2)),
+      towerBufDMean: Number(mean(rows, r => r.towerBufD || 0).toFixed(2))
     };
   }
 
   const base = comparePath ? JSON.parse(fs.readFileSync(comparePath, "utf8")) : null;
   console.log(`\n3x3-v2 Multi-Draw Board [${mode}] (${version}, ${draws} draws x ${ticks}t, P_cpu=${cpuPrice}, ${elapsedSec}s wall)`);
-  console.log("RCL  | NetVal (±spr)    | CP_sust (±spr)   | Built/t | iCPU/t | Rot/t | Busy | Wall  | Err" + (base ? " | Delta vs Base (DrawsUp)" : ""));
+  console.log("RCL  | NetVal (±spr)    | CP_sust (±spr)   | Built/t | iCPU/t | Rot/t | Busy | Wall  | Err | resD   | resSp | Twr  | bufD   | twrBufD" + (base ? " | Delta vs Base (DrawsUp)" : ""));
   for (const level of levels) {
     const r = byRung[level];
     let cmp = "";
@@ -837,8 +922,12 @@ async function runBoard({ botPath, version, levels, draws, ticks, cpuPrice, comp
       const up = r.draws.filter((x, i) => b.draws[i] && x.netVal > b.draws[i].netVal).length;
       cmp = ` | ${d >= 0 ? "+" : ""}${d.toFixed(2)} (${up}/${r.draws.length} up)`;
     }
+    const resDStr = `${r.resDMean >= 0 ? "+" : ""}${r.resDMean}`;
+    const twrStr = `${r.towersStart}->${r.towersEnd}`;
+    const bufDStr = `${r.bufDMean >= 0 ? "+" : ""}${r.bufDMean.toFixed(2)}`;
+    const twrBufDStr = `${r.towerBufDMean >= 0 ? "+" : ""}${r.towerBufDMean.toFixed(2)}`;
     console.log(
-      `RCL${level} | ${r.netValMean.toFixed(2).padStart(6)} (±${r.netValSpread.toFixed(2).padEnd(5)}) | ${r.cpSustMean.toFixed(2).padStart(6)} (±${r.cpSustSpread.toFixed(2).padEnd(5)}) | ${r.builtMean.toFixed(2).padStart(7)} | ${r.intentCpuMean.toFixed(2).padStart(6)} | ${r.rotMean.toFixed(2).padStart(5)} | ${(100 * r.busyMean).toFixed(0).padStart(3)}% | ${r.wallMsMean.toFixed(2).padStart(5)} | ${String(r.errors).padStart(3)}${cmp}`
+      `RCL${level} | ${r.netValMean.toFixed(2).padStart(6)} (±${r.netValSpread.toFixed(2).padEnd(5)}) | ${r.cpSustMean.toFixed(2).padStart(6)} (±${r.cpSustSpread.toFixed(2).padEnd(5)}) | ${r.builtMean.toFixed(2).padStart(7)} | ${r.intentCpuMean.toFixed(2).padStart(6)} | ${r.rotMean.toFixed(2).padStart(5)} | ${(100 * r.busyMean).toFixed(0).padStart(3)}% | ${r.wallMsMean.toFixed(2).padStart(5)} | ${String(r.errors).padStart(3)} | ${resDStr.padStart(6)} | ${r.resSpMean.toFixed(2).padStart(5)} | ${twrStr.padStart(4)} | ${bufDStr.padStart(6)} | ${twrBufDStr.padStart(7)}${cmp}`
     );
   }
 
