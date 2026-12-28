@@ -355,7 +355,7 @@ real rooms far more than the plan did.
 | W5 | Race it against the champion | Only paper scores so far: about +10%. The script behind that figure was a throwaway and is not in the repo |
 | W6 | Shadow mode: the live bot feeds the search real numbers and logs `cpuPrice` and what it would pick, without acting on it | Parked by the owner 2026-12-26. `src/ops/cpu.ts` turns the ledger's measured CPU into `World.cpuRatios` and the CPU left for ops; nothing calls it yet. Answers W4 too. Going live needs a push the owner asks for |
 | W7 | Mining rounds in real rooms: one miner for up to three sources | `offers.ts` offers them (`test/unit/ops-rounds.test.ts`). Missing: source-to-source edges in `nodes.ts`, and a runner that walks the round |
-| W8 | Keeper rooms as offers | `worldOf` leaves their sources out, no offer pays for the killer, and the bot has no op that fights one. Test world `test/sim/keeperWorld.ts`; `npm run gym:keeper` measures what a keeper room adds (RCL7 near, 1 draw, 2026-12-28: -0.1 e/t, nothing mined). Its test crew's fighter (25 MOVE, 15 RANGED, 10 HEAL) costs 6,000, more than RCL7 can spawn. Old design: `b137c63:docs/specs/28-source-keeper-mining.md` |
+| W8 | Keeper rooms as offers | From RCL7 a keeper room listed by hand in `Memory.keeperRooms` is held by the `hunt` op and mined by the ordinary `mine` and `haul` ops; its hunter is charged to the first source taken, and with no source worth it there is no hunter. Everyone else keeps out of a keeper's reach through `src/ops/perils.ts`. Measured 2026-12-28 (RCL7 near, 3 draws, ticks 4,500 to 9,000): +20 e/t (W6S25) and +22 e/t (W6S26) after bodies and CPU. The centre room behind it (three 4,000 sources, no keepers) is found and mined without being listed: +9 e/t more behind W6S25 (W5S25, same measure), at 85% of both spawns' time. Still open: the bot does not pick the room itself, the mineral is not dug, and invader raids there are untested. Test world `test/sim/keeperCrew.ts`; `npm run gym:keeper` measures what a keeper room adds. Old design: `b137c63:docs/specs/28-source-keeper-mining.md` |
 
 ### Tests and tools
 
@@ -471,7 +471,7 @@ Sources are priced by `veinOffers` and transfers by `trips` (`offers.ts`),
 reserving by `scoreReserve`, upgrading by `scoreUpgrade`. This replaced the
 hand pricing described above.
 
-Still not from a score: the keeper guard (no op exists, so node proposals leave
+Still not from a score: the keeper guard (`hunt` has one, but no offer reads it, so node proposals leave
 keeper nodes out), the 0.05 parts/t of other crew, and the structure costs.
 `planRoom` assembles the same scores into chains its own way, so the two can
 still differ.
@@ -635,7 +635,7 @@ rooms that ask the real planner in milliseconds (`test/sim/imagine.ts`).
   less energy lost on the ground (`MINER-5W5C-R8`); the plan does not count that gain.
 - Level 5 plans less upgrading than level 4 (backlog).
 - A level's gains arrive only once built (second spawn, terminal).
-- No keeper op; spawn lending exists only in the spike; no terminal sends, and the bot builds no terminal.
+- No keeper mining op; spawn lending exists only in the spike; no terminal sends, and the bot builds no terminal.
 - The fast search can be 4.8% short of the exhaustive one.
 
 **Next steps, in order**

@@ -56,6 +56,10 @@ declare global {
     opRoom?: string;
     spawnedAt?: number;
     arrived?: boolean;
+    /** Hunter: the lair it is on its way to. */
+    lair?: string;
+    /** Hunter: when the keeper of that lair comes out. */
+    lairDue?: number;
     /** Hauler: too old to deliver another load, so nobody hands it one. */
     retired?: boolean;
     /** Digger: what it is bringing from the storage to the terminal. */
@@ -79,6 +83,8 @@ declare global {
   interface Memory {
     /** Set by hand: `false` stops the bot claiming new rooms. A room already claimed is settled either way. */
     claimRooms?: boolean;
+    /** Set by hand: source keeper rooms to keep clear. The nearest owned room sends the hunter; nothing is mined there yet. */
+    keeperRooms?: string[];
     opsPlans?: Record<string, OpPlan>;
     opsLedger?: Record<string, RoomLedger>;
     /** Last closed window per room. */
