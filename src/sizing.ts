@@ -69,9 +69,12 @@ export function roundMinerBody(budget: number, energy: number, lap: number, road
 }
 
 /** A miner that holds what it mines (no container under it, or a link beside it): one CARRY, the rest as minerBody. */
-export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
-  const rest = minerBody(budget - PART_COST.carry, sourceRate);
-  return rest && { ...rest, carry: 1 };
+export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE, carryParts = 1): BodyShape | null {
+  const carry = Math.max(0, Math.floor(carryParts));
+  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate);
+  if (!rest) return null;
+  const body = { ...rest, carry };
+  return partCount(body) <= BODY_PART_LIMIT ? body : null;
 }
 
 /**
