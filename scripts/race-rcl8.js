@@ -39,8 +39,11 @@ const RECORDS_DIR = path.resolve(__dirname, "../records");
 const STAGES_DIR = path.resolve(__dirname, "../test/fixtures/race");
 const WORLDS = { "2x2": { home: HOME, rooms: QUAD }, "3x3": { home: CORNER } };
 const SOURCE_ET = 10;
-/** Percent of the points of a full race at which a stage world is saved. */
-const STAGE_PCTS = [0.5, 2, 6, 15, 35, 65];
+/**
+ * Percent of the points of a full race from which the next settled world is saved as a stage. Settled
+ * is the point: right after a level-up a bot spends its bank, and that burst is not the leg's rate.
+ */
+const STAGE_PCTS = [0.5, 2, 6, 15, 35, 50, 75, 85];
 const SPRINT_WARMUP = 500;
 const SPRINT_TICKS = 3000;
 const MARGIN_CP = 100;
@@ -124,12 +127,6 @@ function race(sim, options = {}) {
       say(`t=${clock()} (simulated ${state.simTicks}) levels ${rooms.map(r => r.level).join("")} spawns ${rooms.map(r => r.spawns).join("")}`);
       state.intentCpu = intentBefore + (sim.intentCpuTotal || 0);
       if (opt.save) opt.save(sim, state);
-      const pct = (100 * pointsOf(rooms)) / (rooms.length * ROOM_CP);
-      const next = STAGE_PCTS[state.stages || 0];
-      if (opt.saveStage && next !== undefined && pct >= next) {
-        state.stages = STAGE_PCTS.filter(p => p <= pct).length;
-        opt.saveStage(sim, Number(pct.toFixed(2)));
-      }
       continue;
     }
     if (!opt.skip) continue;
@@ -152,6 +149,12 @@ function race(sim, options = {}) {
     const skip = planSkip(rooms, lasting, MARGIN_CP);
     if (!skip || skip.ticks < SHORTEST_SKIP) continue;
     skip.ticks = Math.min(skip.ticks, opt.until - clock());
+    const pct = (100 * pointsOf(rooms)) / (rooms.length * ROOM_CP);
+    const next = STAGE_PCTS[state.stages || 0];
+    if (opt.saveStage && next !== undefined && pct >= next) {
+      state.stages = STAGE_PCTS.filter(p => p <= pct).length;
+      opt.saveStage(sim, Number(pct.toFixed(2)));
+    }
     applySkip(sim, lasting, gclRate, skip.ticks);
     state.skips.push({ at: clock(), ...skip, gclRate: Number(gclRate.toFixed(2)) });
     state.skipped += skip.ticks;
@@ -191,7 +194,7 @@ const stageFiles = world =>
     : [];
 const stagePct = file => Number(/stage-([\d.]+)\.json$/.exec(file)[1]);
 
-/** Points towards level 8 a bot makes per tick from one saved world. */
+/** Points towards level 8 a bot makes per tick from one saved world, less what it takes out of banks. */
 function sprintOne(bot, world, stage, draw) {
   const sim = FastSim.loadSnapshot(path.join(STAGES_DIR, world, stage), { botFile: bot, logConsole: false, audit: true });
   applyColonyJitter(sim, draw);
@@ -201,7 +204,7 @@ function sprintOne(bot, world, stage, draw) {
   const rooms = readRooms(sim);
   const to = reading(sim, rooms);
   const rates = ratesBetween(from, to);
-  const points = Object.values(rates.rooms).reduce((n, r) => n + r.cp, 0);
+  const points = Object.values(lastingRates(rooms, rates.rooms, Infinity)).reduce((n, r) => n + r.cp, 0);
   const bank = Object.values(rates.rooms).reduce((n, r) => n + r.bank, 0);
   return { stage, draw, need: rooms.length * ROOM_CP, points, built: rates.built, bank, intentCpu: rates.intentCpu, errors: sim.errors.length };
 }

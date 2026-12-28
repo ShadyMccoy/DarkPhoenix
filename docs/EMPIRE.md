@@ -60,7 +60,20 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
 5. **Draws must differ.** Identical draws are one measurement, not three.
 6. **New champion, new stage worlds:** run the race with `--save-stages`, then measure the base again.
    Sprints from different stage worlds are not comparable, and the script refuses.
+   Stages are saved from settled worlds, and a sprint's rate leaves out energy taken from banks: right after
+   a level-up the bot spends its savings, and that burst read 89 points a tick where the lasting rate was 51.
 7. **Fast-forward is an assumption.** After a change to it, compare with `--no-skip --until <tick>`.
+
+### What the first 2x2 races showed (2026-12-28)
+
+- **Skipping agrees with simulating.** Up to tick 200,000 the same bot was run both ways. Of the 8 level-ups
+  after the first skip, 7 came within 1.5% of the same tick and one came 7% late. Past that only the rate was
+  checked: over 24,000 ticks from three later worlds (22%, 64%, 80% of the points) it settled at 50 to 52 a tick.
+- **Noise:** two draws of master scored 2,630,992 and 2,653,248, 0.8% apart. Two draws are few; treat a gain
+  under 3% as unproven.
+- **Cost:** a race simulates 130,000 to 165,000 ticks, 19 to 24 minutes with four running at once.
+- **Where the time goes:** three rooms are level 8 by tick 1.28M; the last half of the race waits for the
+  one-source room, which gets about 6 points a tick while each finished room burns up to 15 that do not count.
 
 Record a champion:
 

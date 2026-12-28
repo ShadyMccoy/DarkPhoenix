@@ -89,6 +89,11 @@ describe("fast-forward between level-ups", () => {
     assert.deepEqual(lastingRates([room("a", 7, 0, 999900)], { a: { cp: 20, bank: 3 } }, 500), { a: { cp: 20, bank: 0 } });
   });
 
+  it("a leg's rate leaves out what came from the bank, however full the bank is", () => {
+    const rates = lastingRates([room("a", 7, 0, 500000)], { a: { cp: 90, bank: -40 } }, Infinity);
+    assert.deepEqual(rates, { a: { cp: 50, bank: 0 } });
+  });
+
   it("offers no skip while nothing can change", () => {
     assert.isNull(planSkip([room("a", 8, 0), room("b", 5, 0)], { a: { cp: 15, bank: 0 }, b: { cp: 0, bank: 0 } }, 100));
   });
@@ -147,6 +152,24 @@ describe("race to level 8 in every room", () => {
 });
 
 describe("sprint: the short version of the race", () => {
+  it("stage worlds are saved from a settled world, not at the level-up", () => {
+    const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false, audit: true });
+    add3x3v2(sim, { home: CORNER });
+    const controller = (Object.values(sim.roomObjects) as any[]).find(o => o.type === "controller" && o.room === CORNER);
+    controller.level = 7;
+    controller.progress = 0;
+    const start = sim.gameTime;
+    const tick = sim.tick.bind(sim);
+    sim.tick = () => {
+      controller.progress += 10;
+      tick();
+    };
+    const saved: number[] = [];
+    race(sim, { maxSimTicks: 400, settle: 50, measure: 50, waitForSpawns: 0, saveStage: (world: any) => saved.push(world.gameTime - start) });
+    assert.lengthOf(saved, 1);
+    assert.isAtLeast(saved[0], 100);
+  });
+
   it("adds up each leg's points over the rate measured at its start", () => {
     const rates: Record<string, number> = { "stage-1.json": 50, "stage-50.json": 100 };
     const all = 4 * ROOM_CP;
