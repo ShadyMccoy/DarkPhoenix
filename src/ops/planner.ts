@@ -1377,13 +1377,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
       const mBody: BodyShape | null =
         !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && spawnCount >= 3 && budget >= 10000
-          ? carryingMinerBody(budget, SOURCE_RATE, 5)
+          ? carryingMinerBody(budget, SOURCE_RATE, 5, walkSteps)
           : withLinkMiner ||
             (src.link && budget >= 600) ||
             (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
             (!hasContainer && rcl >= 7 && budget >= 5000)
-          ? carryingMinerBody(budget)
-          : minerBody(budget);
+          ? carryingMinerBody(budget, SOURCE_RATE, 1, walkSteps)
+          : minerBody(budget, SOURCE_RATE, walkSteps);
       if (!mBody) continue;
       const mSpawn = scoreSpawn(mBody, walkSteps);
       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
@@ -1587,7 +1587,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     : [];
   for (const src of feeders) {
     const walk = walkTo(graph, src.id);
-    const mBody = minerBody(budget);
+    const mBody = minerBody(budget, SOURCE_RATE, walk);
     const mScore = mBody && scoreMine(mBody, scoreSpawn(mBody, walk).arrivalTtl ?? 0, SOURCE_RATE);
     const dist = reachOfSite(src);
     const bBody = builderBodyFor(budget, dist, SOURCE_RATE, walk);

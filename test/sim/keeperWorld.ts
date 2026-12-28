@@ -5,6 +5,7 @@
  * `lairRoom` is one lair and one source on open ground, for a claim about a single keeper.
  * `addFrontier` is the live map around W7S25 (shard0): the owner's claim and the two keeper rooms it reaches.
  * `addOutpost` is live W3S27 (shard0) and the source it mined in W2S28, behind a gap one tile wide.
+ * `addFarColony` is live W4S27 settling W2S28 (shard0), 221 tiles away past the keepers.
  * `addPocket` is the live way out of W4S27 (shard0): walled in but for a keeper room, W3S27 free beyond it.
  */
 import { readFileSync } from "fs";
@@ -54,9 +55,11 @@ interface Estate {
   exts?: number;
   /** Rooms whose controller an invader core holds. */
   reserved?: string[];
+  /** Rooms already claimed, without a spawn. */
+  claimed?: string[];
 }
 
-function addCaptured(sim: any, rooms: string[], { home, spawn, level = 1, exts = 0, reserved = [] }: Estate): void {
+function addCaptured(sim: any, rooms: string[], { home, spawn, level = 1, exts = 0, reserved = [], claimed = [] }: Estate): void {
   for (const room of rooms) {
     const { terrain, objects: scenery } = captured(room);
     const guarded = scenery.some(o => o.type === "keeperLair");
@@ -64,6 +67,7 @@ function addCaptured(sim: any, rooms: string[], { home, spawn, level = 1, exts =
       if (o.type === "keeperLair") return lair(o.x, o.y);
       if (o.type === "source" && guarded) return keeperSource(o.x, o.y);
       if (o.type === "controller" && room === home) return { ...o, owned: true, level, progress: 0 };
+      if (o.type === "controller" && claimed.includes(room)) return { ...o, owned: true, level: 1, progress: 0 };
       if (o.type === "controller" && reserved.includes(room))
         return { ...o, reservation: { user: INVADER, endTime: 1e6 } };
       return { ...o, ...attributes };
@@ -96,6 +100,20 @@ export function addPocket(sim: any): void {
 /** W3S27 at RCL2 before its first extension, as on 2026-12-28. */
 export function addOutpost(sim: any): void {
   addCaptured(sim, Object.values(OUTPOST), { home: OUTPOST.home, spawn: OUTPOST_SPAWN, level: 2 });
+}
+
+export const FAR_COLONY = OUTPOST.away;
+
+/** W4S27 at RCL3 with W2S28 claimed and nothing built there yet, as on 2026-12-28. */
+export function addFarColony(sim: any): void {
+  addCaptured(sim, [...Object.values(POCKET), OUTPOST.between, FAR_COLONY], {
+    home: POCKET.home,
+    spawn: POCKET_SPAWN,
+    level: 3,
+    exts: 10,
+    reserved: [POCKET.reserved],
+    claimed: [FAR_COLONY]
+  });
 }
 
 /** Moves `structures` to the plain tiles nearest the spawn, a checkerboard that leaves lanes to walk. */

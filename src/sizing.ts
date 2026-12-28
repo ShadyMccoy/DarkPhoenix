@@ -46,14 +46,32 @@ export function workmanBody(budget: number): BodyShape | null {
 }
 
 /**
- * Static miner: WORK plus one MOVE — it walks to the mouth once and sits.
- * Floor [1W,1M] at 150; WORK capped at saturation (5) because a sixth WORK
- * on a source mines nothing. Returns null below the floor.
+ * Static miner for a source `walk` plain tiles from the spawn: the body that digs the most per tick after
+ * paying for itself over the life the walk leaves it. Near home that is WORK plus one MOVE; a long walk buys
+ * more MOVE. Floor [1W,1M] at 150; WORK capped at saturation (5) because a sixth WORK on a source mines
+ * nothing. Null below the floor, or when no body would earn its cost.
  */
-export function minerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
-  if (budget < PART_COST.work + PART_COST.move) return null;
-  const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor((budget - PART_COST.move) / PART_COST.work));
-  return { work, carry: 0, move: 1 };
+export function minerBody(budget: number, sourceRate = SOURCE_RATE, walk = 0): BodyShape | null {
+  const candidates: BodyShape[] = [];
+  for (let work = 1; work <= Math.ceil(sourceRate / HARVEST_POWER); work++) {
+    for (let move = 1; move <= work; move++) {
+      const body = { work, carry: 0, move };
+      if (bodyCost(body) <= budget) candidates.push(body);
+    }
+  }
+  candidates.sort((a, b) => bodyCost(a) - bodyCost(b) || partCount(a) - partCount(b));
+  let best: BodyShape | null = null;
+  let bestNet = 0;
+  for (const body of candidates) {
+    const life = CREEP_LIFE - walk * walkPace(body);
+    if (life <= 0) continue;
+    const net = Math.min(body.work * HARVEST_POWER, sourceRate) - bodyCost(body) / life;
+    if (net > (best ? bestNet + 0.05 : 0)) {
+      best = body;
+      bestNet = net;
+    }
+  }
+  return best;
 }
 
 /**
@@ -69,9 +87,14 @@ export function roundMinerBody(budget: number, energy: number, lap: number, road
 }
 
 /** A miner that holds what it mines (no container under it, or a link beside it): one CARRY, the rest as minerBody. */
-export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE, carryParts = 1): BodyShape | null {
+export function carryingMinerBody(
+  budget: number,
+  sourceRate = SOURCE_RATE,
+  carryParts = 1,
+  walk = 0
+): BodyShape | null {
   const carry = Math.max(0, Math.floor(carryParts));
-  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate);
+  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate, walk);
   if (!rest) return null;
   const body = { ...rest, carry };
   return partCount(body) <= BODY_PART_LIMIT ? body : null;
