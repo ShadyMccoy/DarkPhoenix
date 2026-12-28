@@ -2,6 +2,7 @@
 import { assert } from "chai";
 import { SimObject, findAll, objects, rangeTo, runFor, runUntil } from "../sim/opsWorld";
 import { KEEPER_ROOMS, LAIR_ROOM, LAIR_SOURCE, addFrontier, keepers, lairRoom } from "../sim/keeperWorld";
+import { FighterShape, keeperDuel } from "../../src/primitives";
 const { FastSim } = require("../sim/fastSim");
 
 const parts = (type: string, n: number): string[] => Array(n).fill(type);
@@ -86,6 +87,34 @@ describe("source keepers in fastSim: the engine's own rules", () => {
     assert.approximately(sim.gameTime - wounded, 300, 2);
     assert.deepEqual(sim.errors, []);
   });
+
+  it("a part broken last tick no longer fights: a server saves none of the engine's scratch", () => {
+    const strike = `const [k] = Object.values(Game.creeps); const foe = k.room.find(FIND_HOSTILE_CREEPS)[0]; if (foe) k.attack(foe);`;
+    const sim = lairRoom(strike, [
+      { type: "creep", name: "fighter", x: 25, y: 23, body: [...parts("attack", 10), ...parts("move", 10), ...parts("heal", 10)] }
+    ]);
+    const fighter = (): any => named(sim, "fighter");
+    runUntil(sim, 20, () => fighter().hits < 3000);
+    const working = fighter().body.filter((p: any) => p.type === "attack" && p.hits > 0).length;
+    assert.isBelow(working, 10, "nothing broken yet");
+    const before = keepers(sim)[0].hits;
+    sim.tick();
+    assert.equal(before - keepers(sim)[0].hits, 2 * 30 * working);
+  });
+
+  for (const [attack, heal] of [[18, 6], [21, 3], [8, 4]]) {
+    it(`a duel of ${attack} ATTACK and ${heal} HEAL goes as the sizing says`, () => {
+      const shape: FighterShape = { work: 0, carry: 0, move: attack + heal, attack, heal };
+      const strike = `const me = Game.creeps.fighter; const foe = me && me.room.find(FIND_HOSTILE_CREEPS)[0]; if (foe) me.attack(foe);`;
+      const body = [...parts("move", shape.move - 1), ...parts("attack", attack), "move", ...parts("heal", heal)];
+      const sim = lairRoom(strike, [{ type: "creep", name: "fighter", x: 25, y: 23, body }]);
+      const whole = body.length * 100;
+      assert.isTrue(runUntil(sim, 20, () => (named(sim, "fighter")?.hits ?? 0) < whole), "no fight");
+      assert.isTrue(runUntil(sim, 50, () => keepers(sim).length === 0 || !named(sim, "fighter")), "no end");
+      const { lost } = keeperDuel(shape, { gap: 0 });
+      assert.equal(whole - (named(sim, "fighter")?.hits ?? -Infinity), lost);
+    });
+  }
 
   it("a keeper left wounded is replaced by a fresh one", () => {
     const sim = lairRoom("");

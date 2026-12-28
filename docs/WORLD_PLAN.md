@@ -355,7 +355,7 @@ real rooms far more than the plan did.
 | W5 | Race it against the champion | Only paper scores so far: about +10%. The script behind that figure was a throwaway and is not in the repo |
 | W6 | Shadow mode: the live bot feeds the search real numbers and logs `cpuPrice` and what it would pick, without acting on it | Parked by the owner 2026-12-26. `src/ops/cpu.ts` turns the ledger's measured CPU into `World.cpuRatios` and the CPU left for ops; nothing calls it yet. Answers W4 too. Going live needs a push the owner asks for |
 | W7 | Mining rounds in real rooms: one miner for up to three sources | `offers.ts` offers them (`test/unit/ops-rounds.test.ts`). Missing: source-to-source edges in `nodes.ts`, and a runner that walks the round |
-| W8 | Keeper rooms as offers | `worldOf` leaves their sources out, no offer pays for the killer, and the bot has no op that fights one. Test world `test/sim/keeperWorld.ts`; `npm run gym:keeper` measures what a keeper room adds (RCL7 near, 1 draw, 2026-12-28: -0.1 e/t, nothing mined). Its test crew's fighter (25 MOVE, 15 RANGED, 10 HEAL) costs 6,000, more than RCL7 can spawn. Old design: `b137c63:docs/specs/28-source-keeper-mining.md` |
+| W8 | Keeper rooms as offers | From RCL7 a keeper room listed by hand in `Memory.keeperRooms` is held by the `hunt` op and mined by the ordinary `mine` and `haul` ops; its hunter is charged to the first source taken, and with no source worth it there is no hunter. Everyone else keeps out of a keeper's reach through `src/ops/perils.ts`. Measured 2026-12-28 (RCL7 near, 3 draws, ticks 4,500 to 9,000): +20 e/t (W6S25) and +22 e/t (W6S26) after bodies and CPU. The centre room behind it (three 4,000 sources, no keepers) is found and mined without being listed: +9 e/t more behind W6S25 (W5S25, same measure), at 85% of both spawns' time. Still open: the bot does not pick the room itself, the minerals are not dug, and invader raids there are untested. The centre room's mineral needs no hunter (W5S25: 35,000 O; live, its extractor has no owner). Calculated, not simulated: about 1.15 energy a unit to bring home over 120 tiles, CPU included, so at the hand-set worth of 1.5 it adds 0.2 e/t over a dig and its 50,000-tick rest. Worth it when O sells for more than about 1.4 times energy (10 rooms of shipping), or for the labs. Test world `test/sim/keeperCrew.ts`; `npm run gym:keeper` measures what a keeper room adds. Old design: `b137c63:docs/specs/28-source-keeper-mining.md` |
 
 ### Tests and tools
 
@@ -471,7 +471,7 @@ Sources are priced by `veinOffers` and transfers by `trips` (`offers.ts`),
 reserving by `scoreReserve`, upgrading by `scoreUpgrade`. This replaced the
 hand pricing described above.
 
-Still not from a score: the keeper guard (no op exists, so node proposals leave
+Still not from a score: the keeper guard (`hunt` has one, but no offer reads it, so node proposals leave
 keeper nodes out), the 0.05 parts/t of other crew, and the structure costs.
 `planRoom` assembles the same scores into chains its own way, so the two can
 still differ.
@@ -547,6 +547,55 @@ of a room that has none yet.
 
 Tests: `test/world/ops-{pooling,pingpong,feed}.test.ts`. Placeholder left: a fed storage is filled toward 200k.
 
+### When sending energy to another room pays (model, 2026-12-28)
+
+Worked out on paper with a small simulation; **nothing here was raced or run in the sim**. All rates are net.
+
+**Rule.** One energy moves a room that uses `r` a tick `1/r` ticks ahead, so it is worth `m` = net rate later / net rate
+now. Send if `share that lands x m(receiver) > m(sender)`. A capped level 8 room with no other use for its energy
+has `m` near 0, so it sends at almost any loss.
+
+- **Distance to the next level** does not change whether to send, only who goes first: lowest
+  `left / total income + left / net gain`, so the closest room when gains are equal. It also matters near the end: a
+  level that comes too late never pays back its loss.
+- **Two equal rooms taking turns** send energy both ways, so the share that lands must beat `1 / sqrt(m)`.
+- **No new energy, no gain.** Unlocking pays only if there are unmined sources. The 2x2 has seven and no keepers, so
+  there only the level 8 dump should help.
+
+**Where there is always more to mine, spawn time is the limit.** A source 50 tiles away nets 7.3 e/t, or 86 for a whole
+spawn doing only that; at 100 tiles 6.3 and 43; at 200 tiles 4.1 and 15.
+
+| Level | 6 | 7 | 8 |
+|---|---:|---:|---:|
+| Model, four sources a room | 75 | 136 | 187 |
+| Measured, `3x3-rcl5-8` at `f3e7792` | 74 | 126 | 133, idle at the storage cap |
+| Model, 1.56 sources a room | 59 | 103 | 140 |
+
+At 1.56 sources a room and a sender with no growth left, helping 6->7 pays below a 43% loss and 7->8 below 26%.
+
+**Best of the orders tried:** every room to 7, closest first, then every room to 8, closest first. Four level 6 rooms at
+0, 25, 50 and 75% of the level, 1.56 sources a room, thousand ticks until all are level 8:
+
+| Loss | Turns all the way | Turns to 7, then alone | Alone, level 8 rooms share | One room to 8 at a time |
+|---|---:|---:|---:|---:|
+| 3.3% | 126 | 135 | 141 | 143 |
+| 10% | 133 | 137 | 142 | 150 |
+
+**Terminals.** One room over, a terminal loses 3%. Haulers on roads lose 10%, and about 35% if the sender's spawns are
+busy, because 50 e/t takes 30% of a spawn that could mine. A pair costs 200k and pays back after about 0.7M sent
+(spawns busy) or 3M (idle). The plan above sends about 43M: 128k ticks with four terminals paid for, 161k with
+haulers at a 30% loss. By loss alone, 7->8 stops paying at about 13 rooms and 6->7 at about 42.
+
+- **To test:** `terminalSite` skips most neighbours that can be reached by land. That was measured on the 2x2, where terminals at level 6
+  cost one room 12-15k ticks (`TERMINAL-PAYBACK-GATE`). With more to mine the rule could be: build when expected energy sent x saving per
+  unit exceeds the build cost.
+
+**Keeper room, estimated:** three sources give 40 e/t gross, about 25 net, for about half a spawn. The test crew's guard
+costs 6,000 and level 7 can spawn 5,600.
+
+**Left out:** CPU (probably the limit with many rooms), rooms competing for sources, and whether a fed room can spend
+all it gets.
+
 ## Where this stands (2026-12-28, tie-off)
 
 **Goal (owner):** long-range planning by node, not by room, over a 200k horizon:
@@ -586,7 +635,7 @@ rooms that ask the real planner in milliseconds (`test/sim/imagine.ts`).
   less energy lost on the ground (`MINER-5W5C-R8`); the plan does not count that gain.
 - Level 5 plans less upgrading than level 4 (backlog).
 - A level's gains arrive only once built (second spawn, terminal).
-- No keeper op; spawn lending exists only in the spike; no terminal sends, and the bot builds no terminal.
+- No keeper mining op; spawn lending exists only in the spike; no terminal sends, and the bot builds no terminal.
 - The fast search can be 4.8% short of the exhaustive one.
 
 **Next steps, in order**
