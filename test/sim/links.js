@@ -20,7 +20,7 @@ function world(botFile, rooms, opts = {}) {
   const sim = new FastSim({ botFile, gclLevel, logConsole: false, audit: true });
   for (const name of names) {
     const cfg = rooms[name];
-    const terrain = makeClusterTerrain(name, names, cfg && cfg.terrain);
+    const terrain = makeClusterTerrain(name, names, cfg ? cfg.terrain : undefined);
     const objects = !cfg
       ? [{ type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 }]
       : cfg.unowned
