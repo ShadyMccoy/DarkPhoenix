@@ -544,3 +544,48 @@ own plan first, and the 200k target. The rule that only lower levels receive was
 removed (owner 2026-12-28); ping-pong is measured in `test/backlog/pingpong.test.ts`.
 A room's own bank is still folded into its spawn node.
 \n
+## Where this stands (2026-12-28, tie-off)
+
+**Goal (owner):** long-range planning by node, not by room, over a 200k horizon:
+pool resources where it pays, unlock what is worth unlocking, price everything
+with the ops' own scores, and stick to a choice unless the world changes.
+
+**Agreed acceptance tests for the search in the bot**
+
+| # | Test | State |
+|---|---|---|
+| 1 | two rooms: pools by itself, next level at least 15% sooner | passes, by placeholder rules rather than the search (`test/world/ops-pooling.test.ts`) |
+| 2 | no flip-flopping; a new plan must earn 2% more | not started |
+| 3 | every price comes from an op's score | partly: hauls yes; level worth and search figures no |
+| 4 | one room behaves as before | holds so far |
+| 5 | search spread over ticks, at most 2 CPU | not started; the spike's search can be paused between simulations |
+
+**In the bot (branch only, not live):** one world graph with per-room views; a
+neighbour's storage as a node; idle stored energy hauled to it.
+
+**In tests only:** the horizon search (`test/sim/horizon*.ts`), and imagined
+rooms that ask the real planner in milliseconds (`test/sim/imagine.ts`).
+
+**Open ends**
+
+- The last change (`6535b0a`, want only if nothing unused) slowed feeding from
+  level 7 at tick 1,854 to 3,175 and left the simulator ping-pong as it was.
+  Keep or revert: not decided. Full world tests not run on it.
+- Ping-pong: a trickle between equal rooms (`test/backlog/pingpong.test.ts`).
+  Idea, not built: judge spare from what was measured over a window, not one
+  plan. Catch: a sender's stock falls because it sends, so the stock trend
+  alone will not do; the room's own measured use is needed.
+- Placeholders: the sender serves its own plan first; the 200k target.
+- Level 8 planned below level 7 in the saved worlds, not in imagined rooms.
+- Level 5 plans less upgrading than level 4 (backlog).
+- A level's gains arrive only once built (second spawn, terminal).
+- No keeper op; spawn lending exists only in the spike; no terminal sends.
+- The fast search can be 4.8% short of the exhaustive one.
+- `test/world/ops-chain.test.ts` fails, as it did before this work.
+
+**Next steps, in order**
+
+1. Decide on `6535b0a`, then fix the ping-pong from measurements.
+2. Level worth from the planner itself (energy, spawn time, CPU).
+3. Use that worth to choose who gets energy, replacing the sender-first rule.
+4. Put the search in the bot, against acceptance tests 2, 3 and 5.
