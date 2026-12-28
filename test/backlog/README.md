@@ -76,6 +76,7 @@ should then show in the long runs. If it does not, a link is missing from the gy
 | Absorb: extra energy appears in the store; does the room grow into it? | `absorb-6`: `66%` used, `25%` wait, `7%` bodies (`absorb-donor`: `89%` used, `-5%` wait) | works |
 | Terminal: build, load, send, unload | build `site placed`, load `27606`, send `66440`, unload `64%` used | works (4/4) |
 | Terminal 3x3: `term-multi-donor`, `term-vs-haul-far` | multi-donor `45.4/t, 3/3 donors, unload 0`; far `sent 107210, land 0/0, unload 0` | works (2/2) |
+| Choices: `term-range-pick`, `claim-order-2src`, `donor-split-2children` | near `1290`, far `0`; claims the 2-source room; children get `58170` and `30783` | works (3/3) |
 | Claim: spare GCL slot claims adjacent unowned 2-source room | `184t`, 1 claimer | works |
 | First spawn: claim -> spawn1 built (`spawn1-build`) | `+974t` (was `+1081t`), first build `+146t`, miner walk `79t` | works |
 | Two donors for one child (`carry-2donors`) | `110%`, 0 flips | works |
@@ -130,7 +131,7 @@ baseline for one made after: make it again.
 | `SEND-SWAMP-PAVE` | Merged (`ba3c2b5` / `5377ee9`): pave unroaded swamp tiles (`cost=1500`) only on `lin=1` land-send corridors | `sites.ts` | #291: `send-swamp-pave 2/2`, `terminal-site 7/7`, `ops-terminal-build 3/3` |
 | `RCL8-TERM-INTO-EXISTING` | Merged (`ba3c2b5` / `663b9a1`): RCL8 builds terminal for `lin=1` partner that already has one (`3x3` center `W1N1`) | `sites.ts` | #291: `terminal-site 7/7`, `ops-terminal-build 3/3` |
 | `RACE-SMOOTHING` | Merged (`7796d74` / `8fd78c0`): 2–3 window confirmation (`>=30k`, `CONFIRM_SPREAD=0.04`), `LONGEST_SKIP=150k`, per-skip `opt.save`, spread-based champion bar (`docs/EMPIRE.md`) | `scripts/race-rcl8.js` | `race-smoothing 3/3`, `empire-score 22/22` |
-| `NEXT-3X3-LINKS` | Ready branch `next-3x3-links` (`f39ab7c`): `term-range-pick`, `claim-order-2src`, `donor-split-2children` | `test/sim/links.js` | #244/#248: syntax ok, pending Rule-3 verify (`20 -> 23` links) |
+| `NEXT-3X3-LINKS` | Merged (`f39ab7c`): `term-range-pick`, `claim-order-2src`, `donor-split-2children` | `test/sim/links.js` | `gym:links 23/23` on `08712eb`; each new link fails a bot with only that choice broken |
 | `WAVE2-RACE` | Verified `4ca0b12`: `1,429,324` (`1.5270×`, `+1.78%` vs `6a40531` from 2 sawtooth dips; beat thru R6 & tail `41.2` vs `40.2 CP/t`) | none | `records/race-rcl8-2x2-4ca0b12.json` (`6a40531` stays champion) |
 | `FEED-RCL4` | Closed (`#287`): superseded by `feed-preterm` (`27.54 GCL/t, rot 4.30<=6`); `6k` float ceiling cannot hit 135k in 2,000t | none | `#287` |
 | `EMPIRE-PLAN` | Step 1 merged (`875bc0c`, `6/6` tests); Step 2 ready on branch `empire-plan-wire` (`19511df`, `7/7` tests, `3x3` `p95=1.76–1.95ms`, pending full links/`board:v2`/`race:sprint` verify) | `empire.ts`, `planner.ts`, `main.ts`, `nodes.ts`, `types.ts` | `875bc0c` smoothed `2x2` race checkpointed at `t=1,235,055` (`eval/records/race-rcl8-2x2-875bc0c-{state,world}.json`) |
