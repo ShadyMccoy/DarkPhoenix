@@ -660,7 +660,7 @@ function claimOrder2Src(botFile) {
     botFile,
     {
       [MOTHER]: { rcl: 4, storageEnergy: 20000 },
-      [ONE_SRC]: { unowned: true, sources: [[25, 25]], controller: [25, 10] },
+      [ONE_SRC]: { unowned: true, sources: [[25, 25]], controller: [25, 40] },
       [TWO_SRC]: { unowned: true, sources: [[20, 42], [30, 42]], controller: [40, 10] }
     },
     { gclLevel: 2 }
