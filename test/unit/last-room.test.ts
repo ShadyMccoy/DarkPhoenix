@@ -320,4 +320,39 @@ describe("LAST-ROOM and DONOR-RING", () => {
     const plan = planRoom(graph);
     assert.isTrue(plan.ops.some(o => o.kind === "upgrade"), "RCL8 must keep upgrading when neighbor is already stocked");
   });
+
+  it("sizes RCL8 -> climbing send fleet with balanced haulerFleetFor instead of 25C25M (d=45 <=16C, d=60 <=21C)", () => {
+    for (const [room, dist, maxCarry] of [
+      ["W1N0", 45, 16],
+      ["W1N1", 60, 21]
+    ] as const) {
+      const graph = makeRoomGraph({
+        room,
+        rcl: 8,
+        storageEnergy: 0,
+        neighbor: { room: "W0N0", rcl: 7, storageEnergy: 0, dist },
+        creeps: [
+          liveCreep("m1", `mine:src:${room}:1`, 5, 0, 1, room),
+          liveCreep("h1", `haul:src:${room}:1->spawn:${room}`, 0, 5, 5, room),
+          liveCreep("m2", `mine:src:${room}:2`, 5, 0, 1, room),
+          liveCreep("h2", `haul:src:${room}:2->spawn:${room}`, 0, 5, 5, room)
+        ]
+      });
+      const paved = new Set<number>();
+      for (let x = 1; x <= 48; x++) for (let y = 1; y <= 48; y++) paved.add(x * 50 + y);
+      (graph as { roadPositions: Set<number> }).roadPositions = paved;
+      const plan = planRoom(graph);
+      const send = plan.ops.find(o => o.kind === "haul" && o.inputs.toNodeId === "bank:W0N0");
+      assert.isOk(send, `expected send op from ${room} (chains: ${plan.chains.join(" | ")})`);
+      const chain = plan.chains.find(c => c.startsWith("send:") && c.includes("-> W0N0"));
+      const m = chain?.match(/send:\s*(\d+)xH\((\d+)C\)/);
+      assert.isOk(m, `expected send chain label (${plan.chains.join(" | ")})`);
+      const carry = Number(m![2]);
+      assert.isAtMost(
+        carry,
+        maxCarry,
+        `${room} @ d=${dist} oversized send hauler: ${carry}C > ${maxCarry}C (${chain})`
+      );
+    }
+  });
 });
