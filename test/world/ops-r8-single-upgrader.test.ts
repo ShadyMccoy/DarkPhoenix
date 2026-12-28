@@ -26,7 +26,7 @@ describe("ops RCL8 single upgrader (V2-R8-SINGLE-UPGRADER)", function () {
   this.timeout(180000);
   const bot = opsBot("ops-r8-single-upgrader");
 
-  it("3x3v2-rcl8-ss plans 1x15W2C2M matching planUpgraders instead of 2x8W1C1M", () => {
+  it("3x3v2-rcl8-ss plans 1x15W2C1M matching planUpgraders instead of 2x8W1C1M", () => {
     const snapshot = path.join(__dirname, "../fixtures/3x3v2-rcl8-ss.json");
     const sim = FastSim.loadSnapshot(snapshot, { botFile: bot.file, logConsole: false, audit: false });
     for (let t = 0; t < 30; t++) sim.tick();
@@ -45,11 +45,11 @@ describe("ops RCL8 single upgrader (V2-R8-SINGLE-UPGRADER)", function () {
     )!;
     assert.equal(expected.count, 1, "planUpgraders should pick a single upgrader at RCL8");
     assert.equal(op.target, expected.count, `expected target ${expected.count}, got ${op.target}`);
-    assert.deepEqual(op.body, { work: 15, carry: 2, move: 2 });
+    assert.deepEqual(op.body, { work: 15, carry: 2, move: 1 });
     assert.deepEqual(op.body, upgraderBody(RCL8_CAPACITY, expected.body.work));
   });
 
-  it("synthetic RCL8 ctrl.link room staffs 1x15W2C2M and sustains 15 CP/t with lower intent CPU", () => {
+  it("synthetic RCL8 ctrl.link room staffs 1x15W2C1M and sustains 15 CP/t with lower intent CPU", () => {
     const sim = new FastSim({ botFile: bot.file, logConsole: false, audit: true });
     const spawn = { x: 25, y: 25 };
     const ctrl = { x: 24, y: 12 };
@@ -105,7 +105,7 @@ describe("ops RCL8 single upgrader (V2-R8-SINGLE-UPGRADER)", function () {
       (o: any) => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job?.startsWith("upgrade:")
     );
     assert.lengthOf(ups, 1, `expected 1 live upgrader, found ${ups.length}`);
-    assert.deepEqual(partsOf(ups[0]), { work: 15, carry: 2, move: 2 });
+    assert.deepEqual(partsOf(ups[0]), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(partsOf(ups[0]), upgraderBody(RCL8_CAPACITY, 15));
 
     const win = 300;
@@ -134,12 +134,12 @@ describe("ops RCL8 single upgrader (V2-R8-SINGLE-UPGRADER)", function () {
     assert.deepEqual(sim.errors, []);
     const cpEt = (getUserGcl(sim) - g0) / win;
     const upIntentCpuEt = ((upWithdraws + upUpgrades) * 0.2) / win;
-    assert.isAtLeast(cpEt, 14.9, `1x15W2C2M only sustained ${cpEt.toFixed(2)} CP/t on ctrl.link`);
+    assert.isAtLeast(cpEt, 14.9, `1x15W2C1M only sustained ${cpEt.toFixed(2)} CP/t on ctrl.link`);
     assert.equal(emptyCtrlLinkTicks, 0, `ctrl.link sat empty for ${emptyCtrlLinkTicks} ticks`);
     assert.isBelow(
       upIntentCpuEt,
       0.28,
-      `1x15W2C2M used ${upIntentCpuEt.toFixed(3)} iCPU/t (${upWithdraws} withdraws, ${upUpgrades} upgrades; 1x15W1C1M is ~0.307, 2x8W1C1M is ~0.48)`
+      `1x15W2C1M used ${upIntentCpuEt.toFixed(3)} iCPU/t (${upWithdraws} withdraws, ${upUpgrades} upgrades; 1x15W1C1M is ~0.307, 2x8W1C1M is ~0.48)`
     );
   });
 });

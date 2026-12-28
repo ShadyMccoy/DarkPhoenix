@@ -1219,7 +1219,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
 
   const ctrlSteps = walkTo(graph, ctrlNode.id);
-  const estUpBody = upgraderBody(budget);
+  const estUpBody = upgraderBody(budget, 15, ctrlSteps);
   const ctrlLinkSpots = (): number => {
     if (!ctrlNode.link) return 0;
     let terrain: RoomTerrain | undefined;
@@ -2359,7 +2359,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
-  const uBody: BodyShape | null = upgraderBody(budget);
+  const uBody: BodyShape | null = upgraderBody(budget, 15, ctrlSteps);
   const ctrlUpgradeSpots = (): number => {
     let terrain: RoomTerrain | undefined;
     try {
@@ -2416,7 +2416,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number): number => {
         const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, outputEt - bodyCostEt));
         const upCap = maxUpgraders(spareSpawn - spawnPartsEt, singleParked);
-        const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap);
+        const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps);
         const upWanted = upPlan?.count ?? Math.max(1, Math.min(Math.ceil(availAtCtrl / singleParked.cpEt), upCap));
         const upEach = upPlan?.each ?? singleParked;
         return Math.min(availAtCtrl, upWanted * upEach.cpEt) - upWanted * (upEach.consumes.energyEt - upEach.cpEt);
@@ -2504,7 +2504,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         budget,
         ctrlDist,
         uSpawnDirect.arrivalTtl ?? 0,
-        maxUpgraders(spareSpawn, singleDirect)
+        maxUpgraders(spareSpawn, singleDirect),
+        ctrlSteps
       );
       if (best) {
         direct = best;
@@ -2656,9 +2657,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       );
       const upCap = maxUpgraders(spareSpawn - usedByBridgeSpawn, singleParked);
       const minMaxBodies = Math.ceil(combinedCtrlEt / Math.max(singleParked.cpEt, 0.1));
-      let best = planUpgraders(combinedCtrlEt, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap);
+      let best = planUpgraders(combinedCtrlEt, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps);
       if (best && best.body.work !== uBody.work && best.count > minMaxBodies) {
-        best = planUpgraders(combinedCtrlEt, budget, 0, scoreSpawn(best.body, ctrlSteps).arrivalTtl ?? 0, upCap);
+        best = planUpgraders(
+          combinedCtrlEt,
+          budget,
+          0,
+          scoreSpawn(best.body, ctrlSteps).arrivalTtl ?? 0,
+          upCap,
+          ctrlSteps
+        );
       }
       const fitBody = best?.body ?? uBody;
       const fit = best?.each ?? singleParked;

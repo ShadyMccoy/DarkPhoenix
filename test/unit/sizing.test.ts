@@ -90,20 +90,30 @@ describe("sizing", () => {
     assert.deepEqual(haulerBody(99999), { work: 0, carry: 25, move: 25 }, "50-part body limit");
   });
 
-  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, 2M for 15W >= 1650, 2C at RCL8 15W", () => {
+  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, 2M for >=12W with walk >= 15, 2C at RCL8 15W", () => {
     assert.isNull(upgraderBody(199));
     assert.deepEqual(upgraderBody(200), { work: 1, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(300), { work: 2, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(550), { work: 4, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1550), { work: 14, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1600), { work: 15, carry: 1, move: 1 });
-    assert.deepEqual(upgraderBody(1650), { work: 15, carry: 1, move: 2 });
-    assert.deepEqual(upgraderBody(2300), { work: 15, carry: 1, move: 2 });
-    assert.deepEqual(upgraderBody(5600), { work: 15, carry: 2, move: 2 });
-    assert.deepEqual(upgraderBody(10300), { work: 15, carry: 2, move: 2 });
-    assert.deepEqual(upgraderBody(12300), { work: 15, carry: 2, move: 2 });
+    assert.deepEqual(upgraderBody(1650), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(2300), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(5600), { work: 15, carry: 2, move: 1 });
+    assert.deepEqual(upgraderBody(10300), { work: 15, carry: 2, move: 1 });
+    assert.deepEqual(upgraderBody(12300), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(12900, 14), { work: 14, carry: 1, move: 1 });
-    assert.deepEqual(upgraderBody(99999), { work: 15, carry: 2, move: 2 }, "no body outdrinks a controller");
+    assert.deepEqual(upgraderBody(99999), { work: 15, carry: 2, move: 1 }, "no body outdrinks a controller");
+    assert.deepEqual(upgraderBody(5600, 15, 14), { work: 15, carry: 2, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 15, 15), { work: 15, carry: 2, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 14, 14), { work: 14, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 14, 15), { work: 14, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 12, 21), { work: 12, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 11, 21), { work: 11, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1500, 14, 21), { work: 14, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1550, 14, 21), { work: 14, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(1600, 15, 15), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1650, 15, 15), { work: 15, carry: 1, move: 2 });
   });
 
   it("sizes haulers to route AND flow: the 24-CARRY body on a sliver route dies here", () => {

@@ -32,7 +32,7 @@ describe("upgrader scoring", () => {
       const pick = planUpgraders(15, 12900, 0, ttl, 10)!;
       assert.deepEqual(
         { count: pick.count, body: pick.body },
-        { count: 1, body: { work: 15, carry: 2, move: 2 } },
+        { count: 1, body: { work: 15, carry: 2, move: 1 } },
         `ttl=${ttl}`
       );
     }
@@ -49,7 +49,7 @@ describe("upgrader scoring", () => {
         const pick = planUpgraders(flow, 5600, 0, ttl, 20)!;
         assert.deepEqual(
           { count: pick.count, body: pick.body },
-          { count: Math.ceil(flow / 15), body: { work: 15, carry: 2, move: 2 } },
+          { count: Math.ceil(flow / 15), body: { work: 15, carry: 2, move: 1 } },
           `flow=${flow} ttl=${ttl}`
         );
       }
@@ -60,7 +60,7 @@ describe("upgrader scoring", () => {
     const f50 = planUpgraders(50, 2300, 0, 1400, 20)!;
     assert.deepEqual({ count: f50.count, body: f50.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });
     const f55 = planUpgraders(55, 2300, 0, 1400, 20)!;
-    assert.deepEqual({ count: f55.count, body: f55.body }, { count: 4, body: { work: 15, carry: 1, move: 2 } });
+    assert.deepEqual({ count: f55.count, body: f55.body }, { count: 4, body: { work: 15, carry: 1, move: 1 } });
     const f60 = planUpgraders(60, 2300, 0, 1400, 20)!;
     assert.deepEqual({ count: f60.count, body: f60.body }, { count: 5, body: { work: 13, carry: 1, move: 1 } });
   });
@@ -70,5 +70,18 @@ describe("upgrader scoring", () => {
     assert.deepEqual({ count: opening.count, work: opening.body.work }, { count: 3, work: 2 });
     const rcl4 = planUpgraders(20, 1300, 0, 1440, 10)!;
     assert.deepEqual({ count: rcl4.count, work: rcl4.body.work }, { count: 2, work: 11 });
+  });
+
+  it("gives >=12W upgraders move: 2 only when walk >= 15 (W0N0 vs v2 R7)", () => {
+    const w0n0 = planUpgraders(52.7, 5600, 0, 1350, 10, 21)!;
+    assert.deepEqual({ count: w0n0.count, body: w0n0.body }, { count: 4, body: { work: 14, carry: 1, move: 2 } });
+    const w0n015 = planUpgraders(75, 5600, 0, 1350, 10, 15)!;
+    assert.deepEqual({ count: w0n015.count, body: w0n015.body }, { count: 5, body: { work: 15, carry: 2, move: 2 } });
+    const v2r715 = planUpgraders(75, 5600, 0, 1400, 10, 14)!;
+    assert.deepEqual({ count: v2r715.count, body: v2r715.body }, { count: 5, body: { work: 15, carry: 2, move: 1 } });
+    const v2r7 = planUpgraders(52.7, 5600, 0, 1400, 10, 14)!;
+    assert.deepEqual({ count: v2r7.count, body: v2r7.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });
+    const omitted = planUpgraders(52.7, 5600, 0, 1400, 10)!;
+    assert.deepEqual({ count: omitted.count, body: omitted.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });
   });
 });

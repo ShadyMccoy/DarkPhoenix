@@ -305,13 +305,17 @@ export function fillerCount(
  * 200; WORK capped at 15, the RCL8 throttle, so no body ever exceeds what
  * any controller can drink.
  */
-export function upgraderBody(budget: number, maxWork = 15): BodyShape | null {
+export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
   if (budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
   const carry = work === 15 && budget >= 5000 ? 2 : 1;
-  const move = work === 15 && budget >= 1650 ? 2 : 1;
-  return { work, carry, move };
+  const extraMove =
+    work >= 12 &&
+    walk !== undefined &&
+    walk >= 15 &&
+    budget >= work * PART_COST.work + carry * PART_COST.carry + 2 * PART_COST.move;
+  return { work, carry, move: extraMove ? 2 : 1 };
 }
 
 /**
