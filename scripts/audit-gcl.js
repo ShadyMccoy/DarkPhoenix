@@ -59,7 +59,7 @@ const DEFAULT_BOARD_RCL8_TICKS = 5000;
 const DEFAULT_BOARD_MULTI_TICKS = 3500;
 const LONG_BOARD_TICKS = 20000;
 const DEFAULT_RESEARCH_TICKS = 100000;
-const RCL8_FIXTURE = path.resolve(__dirname, "../test/fixtures/3x3v2-rcl8-ss.json");
+const RCL8_FIXTURE = path.resolve(__dirname, "../test/fixtures/remodel/3x3v2-rcl8-ss.json");
 const RECORDS_DIR = path.resolve(__dirname, "../records");
 
 function getVersion() {
