@@ -17,7 +17,7 @@ const zlib = require("zlib");
 
 const DIR = path.resolve(__dirname, "..", "records", "market");
 const SHARD = process.env.SCREEPS_SHARD || "shard0";
-const GOODS = "energy H O U L K Z X G OH ZK UL power ops oxidant reductant zynthium_bar keanium_bar battery".split(" ");
+const GOODS = "energy H O U L K Z X G GH OH ZK UL power ops oxidant reductant zynthium_bar keanium_bar battery".split(" ");
 
 function get(endpoint) {
   const out = execFileSync("curl", ["-sS", "--fail-with-body", "-m", "60", "-K", "-", "https://screeps.com/api/game/market/" + endpoint], {

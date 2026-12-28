@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.." || exit 1
 end=$(( ($(date +%s) - 33 * 60) / 3600 * 3600 + 3600 + 33 * 60 ))
 saved=0 failed=0
 while true; do
-  if node scripts/market-snapshot.js energy O L K X; then saved=$((saved + 1)); else failed=$((failed + 1)); fi
+  if node scripts/market-snapshot.js energy O K H GH; then saved=$((saved + 1)); else failed=$((failed + 1)); fi
   [ $(( $(date +%s) + 360 )) -ge "$end" ] && break
   sleep 360
 done
