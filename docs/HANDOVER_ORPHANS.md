@@ -16,7 +16,7 @@ afterwards. Nothing requires that every living creep comes out with work. That h
 2. **Two answers to "whose creep is this?"** The plan says which room has the job; `homeOf` separately guesses, from
    the job's name, which room has the creep. When they disagree, the new room hires again.
 
-`docs/JOB_LOCK.md` proposes the general answer: start planning from the living creeps, then decide only the next hire.
+The proposed rules, waiting for approval, are in `docs/CREW_RULES.md`. `docs/JOB_LOCK.md` has a wider idea: start planning from the living creeps, then decide only the next hire.
 
 ## The gym
 
