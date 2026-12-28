@@ -12,9 +12,16 @@ Claims are allowed from the start, and the bot begins with one spawn in a corner
 |---|---:|---:|---:|---:|---|
 | **2x2, used first** (owner 2026-12-28) | 4 | 7 | 28 | 936,012 | `npm run race:rcl8` |
 | 3x3, later | 9 | 14 | 63 | 1,053,013 | `npm run race:rcl8 -- --world 3x3` |
+| grid (owner 2026-12-28) | 4 of 9 | 14 | 12 | see below | `npm run race:rcl8 -- --world grid` |
 
 The 2x2 is the south-east corner of the 3x3 map, sealed off: three rooms with two sources and one with a
 single source, so one room is poor and has to be helped. That it ranks bots as the 3x3 does is expected, not shown.
+
+The grid is the 3x3 with only every other room ours, so there are remotes to mine: the four edge rooms are ours
+(7 sources), the corners and the centre can only be reserved and mined (7 sources). Our rooms start at level 5,
+built and staffed, from `test/fixtures/race/grid/start.json` (`scripts/grow-grid-start.js` grows it again), and
+`Memory.claimRooms = false` keeps the bot at four rooms. It is done when those four are level 8. The floor the race
+prints counts from level 1, so it is a little too high here.
 
 Why this number:
 
