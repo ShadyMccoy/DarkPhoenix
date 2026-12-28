@@ -501,6 +501,113 @@ function lastRoom(botFile) {
   };
 }
 
+/** Three RCL 8 donors (mixed empty and stocked storages, all with terminals) feeding one RCL 6 terminal room. */
+function termMultiDonor(botFile) {
+  const donors = [MOTHER, "W0N1", "W4N1"];
+  const { sim, used, store, plan } = world(
+    botFile,
+    {
+      [MOTHER]: { rcl: 8, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
+      W0N1: { rcl: 8, storageEnergy: 200000, terminal: true, terminalEnergy: 0 },
+      W2N1: null,
+      W3N1: null,
+      W4N1: { rcl: 8, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
+      [NEAR]: { rcl: 6, storageEnergy: 0, terminal: true, terminalEnergy: 0 }
+    },
+    { gclLevel: 4, arrivalRoom: NEAR }
+  );
+  let childUp = 0;
+  let termUnloadOps = 0;
+  let maxTermEnergy = 0;
+  const donorsSending = new Set();
+  const origAction = sim.onCreepAction;
+  sim.onCreepAction = (creep, action, delta) => {
+    origAction(creep, action, delta);
+    if (action === "upgradeController" && creep.room === NEAR) childUp -= delta;
+  };
+  const origSend = sim.onTerminalSend;
+  sim.onTerminalSend = ev => {
+    origSend(ev);
+    if (ev.resourceType === "energy" && ev.to === NEAR && donors.includes(ev.from)) donorsSending.add(ev.from);
+  };
+  const isTermUnload = room => op =>
+    op.kind === "haul" && op.inputs.toNodeId === `spawn:${room}` && (op.inputs.supply?.at || "").startsWith("terminal:");
+  sim.run(1000);
+  childUp = 0;
+  termUnloadOps = 0;
+  maxTermEnergy = 0;
+  donorsSending.clear();
+  used.sent = 0;
+  for (let t = 0; t < 1500; t++) {
+    sim.tick();
+    const termE = store(NEAR, "terminal")?.energy || 0;
+    if (termE > maxTermEnergy) maxTermEnergy = termE;
+    for (const d of donors) {
+      if (plan(d).some(isTermUnload(d))) termUnloadOps += 1;
+    }
+  }
+  const childEt = childUp / 1500;
+  const ok = childEt >= 40 && termUnloadOps === 0 && donorsSending.size >= 2 && maxTermEnergy <= 300000;
+  return {
+    reading: `child ${childEt.toFixed(1)}/t, ${donorsSending.size}/3 donors sent, unloadTicks ${termUnloadOps}, maxTerm ${maxTermEnergy}`,
+    ok,
+    childEt,
+    donorsSending: donorsSending.size,
+    termUnloadOps,
+    maxTermEnergy,
+    sim
+  };
+}
+
+/** One RCL 8 donor connected over land at lin=3 (d~150) with terminals on both ends, empty then full target terminal. */
+function termVsHaulFar(botFile) {
+  const TARGET = "W4N1";
+  const { sim, used, store, plan } = world(botFile, {
+    [MOTHER]: { rcl: 8, storageEnergy: 400000, terminal: true, terminalEnergy: 0 },
+    W2N1: null,
+    W3N1: null,
+    [TARGET]: { rcl: 6, storageEnergy: 0, terminal: true, terminalEnergy: 0 }
+  });
+  const isLandHaul = op => op.kind === "haul" && [`bank:${TARGET}`, `spawn:${TARGET}`].includes(op.inputs.toNodeId);
+  const isTermUnload = op =>
+    op.kind === "haul" &&
+    op.inputs.toNodeId === `spawn:${MOTHER}` &&
+    (op.inputs.supply?.at || "").startsWith("terminal:");
+  let landHaulA = 0;
+  for (let t = 0; t < 1500; t++) {
+    sim.tick();
+    if (plan(MOTHER).some(isLandHaul)) landHaulA += 1;
+  }
+  const sentA = used.sent;
+  const targetTerm = store(TARGET, "terminal");
+  if (targetTerm) {
+    targetTerm.energy = 0;
+    targetTerm.H = 300000;
+  }
+  let landHaulB = 0;
+  let termUnloadB = 0;
+  for (let t = 0; t < 200; t++) {
+    if (targetTerm) {
+      targetTerm.energy = 0;
+      targetTerm.H = 300000;
+    }
+    sim.tick();
+    const ops = plan(MOTHER);
+    if (ops.some(isLandHaul)) landHaulB += 1;
+    if (ops.some(isTermUnload)) termUnloadB += 1;
+  }
+  const ok = sentA > 0 && landHaulA === 0 && landHaulB === 0 && termUnloadB === 0;
+  return {
+    reading: `sent ${sentA}, landA ${landHaulA}, landB ${landHaulB}, unloadB ${termUnloadB}`,
+    ok,
+    sentA,
+    landHaulA,
+    landHaulB,
+    termUnloadB,
+    sim
+  };
+}
+
 const LINKS = [
   { id: "start-storage", ask: "a full room begins to feed a poor one", run: start({ rcl: 6 }) },
   { id: "start-young", ask: "... and one without a storage", run: start({ rcl: 3 }) },
@@ -519,7 +626,9 @@ const LINKS = [
   { id: "terminal-build", ask: "level 6 places its terminal", run: terminalBuilt },
   { id: "terminal-load", ask: "a full room loads its terminal", run: terminal(0) },
   { id: "terminal-send", ask: "a loaded terminal sends to a poor room", run: terminal(100000) },
-  { id: "terminal-unload", ask: "level 6 uses 60/t landing in its terminal", run: absorb(6, 60, "terminal") }
+  { id: "terminal-unload", ask: "level 6 uses 60/t landing in its terminal", run: absorb(6, 60, "terminal") },
+  { id: "term-multi-donor", ask: "three RCL 8 donors feed one RCL 6 room by terminal", run: termMultiDonor },
+  { id: "term-vs-haul-far", ask: "lin=3 donor prefers terminal over land haul even when target is full", run: termVsHaulFar }
 ];
 
 /** Runs one link; `sim` stays out of the result so it can cross a process. */
