@@ -25,6 +25,7 @@
     "research:empire": "npm run build:ops && node scripts/audit-gcl.js --research",
     "sim:labs": "node scripts/sim-labs.js",
     "gym:stock": "npm run build:ops && node scripts/gym-stock.js",
+    "gym:restart": "npm run build:ops && node scripts/gym-restart.js",
     "gym:invaders": "npm run build:ops && node scripts/gym-invaders.js",
     "gym:towers": "node scripts/gym-towers.js",
     "gym:keeper": "npm run build:ops && node scripts/gym-keeper.js",

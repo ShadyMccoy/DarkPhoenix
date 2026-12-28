@@ -177,7 +177,7 @@ export interface NodeGraph {
   terminalTargets?: WorldNode[];
   /** Three or more labs and a terminal that one tender can serve. */
   labNode: WorldNode | null;
-  /** Read only when asked: orders are costly to list. Absent without a terminal. */
+  /** Read only when asked: orders are costly to list. */
   market?: Market;
   /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
