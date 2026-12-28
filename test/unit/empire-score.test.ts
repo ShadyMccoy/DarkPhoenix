@@ -1,0 +1,174 @@
+import { assert } from "chai";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+
+/* eslint-disable @typescript-eslint/no-var-requires, @typescript-eslint/no-explicit-any */
+const C = require("@screeps/common/lib/constants");
+const { colonyNetGcl } = require("../sim/profit");
+const { FastSim } = require("../sim/fastSim");
+const { add3x3v2, CORNER } = require("../sim/world3x3v2");
+const { summarizeGclRun, applyColonyJitter, buildMultiHighExpandSim } = require("../../scripts/audit-gcl");
+const { ROOM_CP, totalCp, readRooms, planSkip, applySkip } = require("../sim/fastForward");
+const { race, sprintTicks, judge } = require("../../scripts/race-rcl8");
+
+const NOOP = "module.exports.loop = () => {};";
+
+const base = {
+  bench: "cell",
+  version: "v",
+  date: "2026-12-28",
+  ticks: 1000,
+  gclLevelStart: 30,
+  maxHarvestEt: 140,
+  gclDelta: 40000,
+  intentCpu: 0,
+  harvestedTotal: 0,
+  builtTotal: 0,
+  rotTotal: 0
+};
+
+describe("colony board score", () => {
+  it("control points bought from savings are not profit in a short window", () => {
+    assert.equal(colonyNetGcl({ gclDelta: 40000, bankDelta: -40000 }), 0);
+    assert.equal(summarizeGclRun({ ...base, bankStart: 50000, bankEnd: 10000 }).netGcl, 0);
+  });
+
+  it("hoarding earns nothing", () => {
+    assert.equal(summarizeGclRun({ ...base, bankStart: 0, bankEnd: 90000 }).netGcl, 40000);
+  });
+
+  it("each draw starts from a different world, even with no creeps alive", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dp-draws-"));
+    const botPath = path.join(dir, "noop.js");
+    fs.writeFileSync(botPath, NOOP);
+    try {
+      const starts = [0, 1, 2].map(draw => {
+        const { sim } = buildMultiHighExpandSim({ botPath, gclLevel: 30 });
+        applyColonyJitter(sim, draw);
+        const extensions = (Object.values(sim.roomObjects) as any[]).filter(o => o.type === "extension");
+        return extensions.map(o => o.store.energy).join();
+      });
+      assert.equal(new Set(starts).size, 3);
+    } finally {
+      fs.unlinkSync(botPath);
+      fs.rmdirSync(dir);
+    }
+  });
+});
+
+describe("fast-forward between level-ups", () => {
+  const room = (name: string, level: number, progress: number, bank = 0) => ({ room: name, level, progress, bank, bankFree: 1000000 - bank });
+
+  it("one room needs every level's points to reach level 8", () => {
+    assert.equal(totalCp(1, 0), 0);
+    assert.equal(totalCp(8, 0), ROOM_CP);
+    assert.equal(totalCp(3, 10), C.CONTROLLER_LEVELS[1] + C.CONTROLLER_LEVELS[2] + 10);
+  });
+
+  it("stops just short of the first room to level", () => {
+    const rooms = [room("a", 7, 0), room("b", 6, C.CONTROLLER_LEVELS[6] - 10100)];
+    const skip = planSkip(rooms, { a: { cp: 50, bank: 0 }, b: { cp: 10, bank: 0 } }, 100);
+    assert.deepEqual(skip, { ticks: 1000, room: "b", why: "level" });
+  });
+
+  it("stops when a bank runs dry or full, since the rates end there", () => {
+    const dry = planSkip([room("a", 7, 0, 5000)], { a: { cp: 10, bank: -5 } }, 100);
+    assert.deepEqual(dry, { ticks: 1000, room: "a", why: "bank empty" });
+    const full = planSkip([room("a", 7, 0, 990000)], { a: { cp: 10, bank: 5 } }, 100);
+    assert.deepEqual(full, { ticks: 2000, room: "a", why: "bank full" });
+  });
+
+  it("offers no skip while nothing can change", () => {
+    assert.isNull(planSkip([room("a", 8, 0), room("b", 5, 0)], { a: { cp: 15, bank: 0 }, b: { cp: 0, bank: 0 } }, 100));
+  });
+
+  it("moves control points and banks by rate times ticks, and no room past its level", () => {
+    const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false });
+    add3x3v2(sim, { home: CORNER });
+    const gcl = sim.user.gcl;
+    applySkip(sim, { [CORNER]: { cp: 0.1, bank: 0 } }, 0.1, 1000);
+    const home = readRooms(sim).find((r: any) => r.room === CORNER);
+    assert.equal(home.progress, 100);
+    assert.equal(home.level, 1);
+    assert.equal(sim.user.gcl, gcl + 100);
+  });
+});
+
+describe("race to level 8 in every room", () => {
+  it("starts from a corner room with two sources", () => {
+    const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false });
+    add3x3v2(sim, { home: CORNER });
+    const objects = Object.values(sim.roomObjects) as any[];
+    const spawns = objects.filter(o => o.type === "spawn");
+    assert.deepEqual(spawns.map(o => o.room), [CORNER]);
+    assert.deepEqual(sim.user.rooms, [CORNER]);
+    assert.equal(objects.filter(o => o.type === "source" && o.room === CORNER).length, 2);
+    const terrain = sim.staticTerrainData[CORNER];
+    for (let y = spawns[0].y - 2; y <= spawns[0].y + 2; y++) {
+      for (let x = spawns[0].x - 2; x <= spawns[0].x + 2; x++) assert.equal(terrain[y * 50 + x] & 1, 0, `wall at ${x},${y}`);
+    }
+  });
+
+  it("a bot that does nothing never finishes, and the race says so", () => {
+    const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false, audit: true });
+    add3x3v2(sim, { home: CORNER });
+    const result = race(sim, { maxSimTicks: 300, settle: 50, measure: 50, waitForSpawns: 0 });
+    assert.isFalse(result.finished);
+    assert.isNull(result.score);
+    assert.equal(result.simTicks, 300);
+    assert.equal(result.rooms.length, 9);
+  });
+});
+
+describe("sprint: the short version of the race", () => {
+  it("adds up each leg's points over the rate measured at its start", () => {
+    const rates: Record<string, number> = { "stage-1.json": 50, "stage-50.json": 100 };
+    const all = 9 * ROOM_CP;
+    const ticks = sprintTicks(Object.keys(rates), (stage: string) => rates[stage]);
+    assert.approximately(ticks, (0.5 * all) / 50 + (0.5 * all) / 100, 1);
+  });
+
+  it("calls a change faster only when every draw agrees and the gain beats the spread", () => {
+    assert.equal(judge([100, 100, 100], [90, 91, 89]).verdict, "faster");
+    assert.equal(judge([100, 100, 100], [110, 111, 109]).verdict, "slower");
+    assert.equal(judge([100, 100, 100], [99.9, 100.1, 99.8]).verdict, "tie");
+    assert.equal(judge([100, 100, 100], [70, 99, 99]).verdict, "tie");
+    assert.equal(judge([100], [50]).verdict, "tie");
+  });
+});
+
+describe("champion record of the race", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dp-race-"));
+  const file = path.join(dir, "race.json");
+  const run = { bench: "rcl8-corner", version: "abc1234", date: "2026-12-28", finished: true, score: 2000000, floor: 1000000,
+    firstTop: 900000, spawns: { a: 1, b: 15000 }, intentCpuPerTick: 12, simTicks: 90000, errors: 0, donePct: 100 };
+
+  const load = () => {
+    process.env.CHAMPIONS_DATA = path.join(dir, "champions.jsonl");
+    process.env.CHAMPIONS_DOC = path.join(dir, "CHAMPIONS.md");
+    delete require.cache[require.resolve("../../scripts/profit-graph")];
+    return require("../../scripts/profit-graph");
+  };
+
+  after(() => {
+    delete process.env.CHAMPIONS_DATA;
+    delete process.env.CHAMPIONS_DOC;
+    delete require.cache[require.resolve("../../scripts/profit-graph")];
+    for (const f of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, f));
+    fs.rmdirSync(dir);
+  });
+
+  it("shows the ticks and how many times the floor they are", () => {
+    fs.writeFileSync(file, JSON.stringify(run));
+    const pg = load();
+    const md = pg.renderMarkdownText(pg.recordFromRace(file, "first"));
+    assert.include(md, "**2000k**");
+    assert.include(md, "| 2.00 |");
+  });
+
+  it("refuses a race that did not finish", () => {
+    fs.writeFileSync(file, JSON.stringify({ ...run, finished: false, score: null }));
+    assert.throws(() => load().recordFromRace(file, "no"), /did not finish/);
+  });
+});

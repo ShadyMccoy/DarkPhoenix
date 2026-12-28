@@ -67,15 +67,19 @@ function getBotGcl(sim) {
   return (sim.users && sim.users.bot && sim.users.bot.gcl) || (sim.user && sim.user.gcl) || 0;
 }
 
-/** Deterministic draw jitter across all owned rooms' spawns and creeps. */
+/** Deterministic draw jitter across all owned rooms: emptied extensions, spawn energy and creep ages. */
 function applyColonyJitter(sim, drawIndex) {
   if (drawIndex <= 0) return;
   const shift = drawIndex * 19;
+  const emptied = {};
   for (const id in sim.roomObjects) {
     const o = sim.roomObjects[id];
     if (!o) continue;
     if (o.type === "spawn" && o.user === "bot" && o.store && o.store.energy > 0) {
       o.store.energy = Math.max(0, o.store.energy - drawIndex * 15);
+    } else if (o.type === "extension" && o.user === "bot" && o.store && o.store.energy > 0) {
+      emptied[o.room] = (emptied[o.room] || 0) + 1;
+      if (emptied[o.room] <= drawIndex * 3) o.store.energy = 0;
     } else if (o.type === "creep" && typeof o.ageTime === "number") {
       o.ageTime = Math.max(sim.gameTime + 20, o.ageTime - (shift % 45));
     }
@@ -138,8 +142,9 @@ function summarizeGclRun({
   cpuPrice = DEFAULT_CPU_PRICE
 }) {
   const denom = Math.max(1, ticks);
-  const netGcl = Math.round(colonyNetGcl({ gclDelta, built: builtTotal, mineralCredit, intentCpu, cpuPrice }));
-  const sens = colonyGclSensitivity({ gclDelta, built: builtTotal, mineralCredit, intentCpu, ticks });
+  const bankDelta = bankEnd - bankStart;
+  const netGcl = Math.round(colonyNetGcl({ gclDelta, built: builtTotal, mineralCredit, bankDelta, intentCpu, cpuPrice }));
+  const sens = colonyGclSensitivity({ gclDelta, built: builtTotal, mineralCredit, bankDelta, intentCpu, ticks });
   const harvestEt = harvestedTotal / denom;
   const gclPerTick = gclDelta / denom;
   const intentCpuPerTick = intentCpu / denom;
@@ -153,6 +158,8 @@ function summarizeGclRun({
     gclLevelStart,
     cpuPrice,
     maxHarvestEt,
+    score: Math.round(gclDelta),
+    horizons: Object.fromEntries(checkpoints.filter(c => c.tick % 20000 === 0).map(c => [c.tick / 1000, c.gclDelta])),
     gclDelta: Math.round(gclDelta),
     gclPerTick: Number(gclPerTick.toFixed(2)),
     mineralCredit: Math.round(mineralCredit),
@@ -198,7 +205,7 @@ function runColonySim(
     checkpointStep = 10000,
     snapshotEvery = 0,
     snapshotPrefix = null,
-    jsonlStream = null,
+    jsonlFile = null,
     windowSize = 2000,
     quiet = false
   }
@@ -294,13 +301,14 @@ function runColonySim(
       if (milestones.t50pctHarv === null && wHarvEt >= 0.5 * maxHarvestEt) milestones.t50pctHarv = i;
       if (milestones.t80pctHarv === null && wHarvEt >= 0.8 * maxHarvestEt) milestones.t80pctHarv = i;
 
-      if (jsonlStream) {
+      if (jsonlFile) {
         const owned = ownedRoomsOf(sim.roomObjects);
         const wGcl = gclNow - winGclPrev;
         const wBuilt = totals.built - winBuiltPrev;
         const wIntent = intentNow - winIntentPrev;
         const wNet = colonyNetGcl({ gclDelta: wGcl, built: wBuilt, intentCpu: wIntent, cpuPrice });
-        jsonlStream.write(
+        fs.appendFileSync(
+          jsonlFile,
           JSON.stringify({
             type: "window",
             tick: i,
@@ -571,8 +579,8 @@ function runResearch({ botPath, version, world, start, ticks, gclLevel, cpuPrice
   fs.mkdirSync(RECORDS_DIR, { recursive: true });
   const jsonlFile = path.join(RECORDS_DIR, `${bench}-${version}.jsonl`);
   const snapPrefix = snapshotEvery > 0 ? path.join(RECORDS_DIR, `${bench}-${version}`) : null;
-  const stream = fs.createWriteStream(jsonlFile, { flags: "w" });
-  stream.write(JSON.stringify({ type: "meta", bench, startLabel, world, start, version, ticks, gclLevel, cpuPrice, maxHarvestEt }) + "\n");
+  const meta = { type: "meta", bench, startLabel, world, start, version, ticks, gclLevel, cpuPrice, maxHarvestEt };
+  fs.writeFileSync(jsonlFile, JSON.stringify(meta) + "\n");
 
   console.log(`\n=== Layer 4 Research Run: ${bench} (${version}, ${ticks.toLocaleString()}t, GCL=${gclLevel}, P_cpu=${cpuPrice}) ===`);
   const summary = runColonySim(sim, {
@@ -585,11 +593,10 @@ function runResearch({ botPath, version, world, start, ticks, gclLevel, cpuPrice
     checkpointStep: Math.min(10000, Math.max(2000, Math.floor(ticks / 5))),
     snapshotEvery,
     snapshotPrefix: snapPrefix,
-    jsonlStream: stream,
+    jsonlFile,
     windowSize
   });
-  stream.write(JSON.stringify({ type: "summary", ...summary }) + "\n");
-  stream.end();
+  fs.appendFileSync(jsonlFile, JSON.stringify({ type: "summary", ...summary }) + "\n");
 
   const summaryFile = path.join(RECORDS_DIR, `${bench}-${version}.json`);
   fs.writeFileSync(summaryFile, JSON.stringify(summary, null, 2) + "\n");

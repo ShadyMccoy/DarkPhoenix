@@ -18,6 +18,8 @@
     "gym:expand": "npm run build:ops && node scripts/gym-expand.js",
     "gym:feed": "npm run build:ops && node scripts/gym-feed.js",
     "board:gcl": "npm run build:ops && node scripts/audit-gcl.js --board",
+    "race:rcl8": "npm run build:ops && node scripts/race-rcl8.js",
+    "race:sprint": "npm run build:ops && node scripts/race-rcl8.js --sprint",
     "audit:gcl": "npm run build:ops && node scripts/audit-gcl.js",
     "research:empire": "npm run build:ops && node scripts/audit-gcl.js --research",
     "sim:labs": "node scripts/sim-labs.js",

@@ -7,6 +7,9 @@
 "use strict";
 
 const HOME = "W1N1";
+/** The corner room with two sources, for runs that start in a corner. */
+const CORNER = "W0N2";
+const CORNER_SPAWN = [27, 30];
 const MAX_HARVEST_ET = 14 * 10; // 14 sources * 10 e/t reserved ceiling
 
 // Shared exit spans between adjacent rooms in the 3x3 (inclusive [a, b] coordinates on border).
@@ -202,25 +205,29 @@ function makeGrid(rx, ry, spec) {
 
 function add3x3v2(sim, opts = {}) {
   const spawnEnergy = opts.spawnEnergy !== undefined ? opts.spawnEnergy : 300;
+  const homeRoom = opts.home || HOME;
+  const homeSpawn = { [HOME]: ROOM_SPECS[HOME].spawn, [CORNER]: CORNER_SPAWN }[homeRoom];
+  if (!homeSpawn) throw new Error(`3x3-v2 can start in ${HOME} or ${CORNER}, not ${homeRoom}`);
   const rooms = [];
   for (let rx = 0; rx < 3; rx++) {
     for (let ry = 0; ry < 3; ry++) {
       const name = `W${rx}N${ry}`;
       const spec = ROOM_SPECS[name];
+      const isHome = name === homeRoom;
       const terrain = makeGrid(rx, ry, spec);
       const objects = [
         {
           type: "controller",
           x: spec.controller[0],
           y: spec.controller[1],
-          owned: Boolean(spec.home),
-          level: spec.home ? opts.homeLevel || 1 : 0,
+          owned: isHome,
+          level: isHome ? opts.homeLevel || 1 : 0,
           progress: 0
         },
         ...spec.sources.map(([x, y]) => ({ type: "source", x, y }))
       ];
-      if (spec.home) {
-        objects.push({ type: "spawn", name: "Spawn1", x: spec.spawn[0], y: spec.spawn[1], energy: spawnEnergy });
+      if (isHome) {
+        objects.push({ type: "spawn", name: "Spawn1", x: homeSpawn[0], y: homeSpawn[1], energy: spawnEnergy });
       }
       if (spec.mineral) {
         objects.push({ type: "mineral", ...spec.mineral });
@@ -259,4 +266,4 @@ function worldStats() {
   return { home: HOME, totalSources: sources, maxHarvestEt: MAX_HARVEST_ET, perRoom };
 }
 
-module.exports = { add3x3v2, makeGrid, worldStats, HOME, MAX_HARVEST_ET, ROOM_SPECS };
+module.exports = { add3x3v2, makeGrid, worldStats, HOME, CORNER, MAX_HARVEST_ET, ROOM_SPECS };

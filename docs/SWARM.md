@@ -1,5 +1,8 @@
 # DarkPhoenix — Long-Running Swarm Playbook
 
+> **Current track (owner 2026-12-28): `docs/EMPIRE.md`.** Its score, commands and prompts replace the
+> single-room telescopes in §3 and the kickoff prompt in §6. The way of working in §1, §2, §4 and §5 still holds.
+
 How to run a continuous `/swarm` that steadily improves the ops bot across every dimension without getting bogged down in slow macro-sim hill climbing.
 
 ## The core spirit

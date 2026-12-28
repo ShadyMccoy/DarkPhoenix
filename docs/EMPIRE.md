@@ -1,0 +1,120 @@
+# Empire track: every room to level 8
+
+The score, how it is tested, and the prompts for a swarm that improves it. How a swarm works in
+general (roles, worktrees, merging, the two-strike rule) is in `docs/SWARM.md`; this file replaces its scoring.
+
+## The score
+
+**Ticks until all nine rooms of a 3x3 are level 8.** Lower is better (owner 2026-12-28).
+World: `3x3-v2`, 14 sources, one spawn in the corner room `W0N2`, claims allowed from the start.
+
+    npm run race:rcl8
+
+Why this number:
+
+- One room needs 16.4M control points, nine need 147.4M. All 14 sources give 140 energy a tick at most,
+  so no bot can finish before tick **1,053,013**. That is the floor; a score is read as "times the floor".
+- A level 8 room can upgrade only 15 a tick and those points count for nothing here. Whatever else it
+  mines helps only if it reaches a room that is still climbing. So the score pays for moving energy
+  and lending spawns between rooms without any rule saying so.
+- The last room decides the finish. Nine equal rooms or one at a time is for the bot to find out.
+
+### Fast-forward
+
+Most of a race is waiting. After each level-up or new spawn the world runs until it has settled
+(2,000 ticks, longer while over 10% of the energy goes into building), the rates of all rooms are
+measured over 3,000 ticks, and the wait is skipped by arithmetic: points and banks move by rate x ticks.
+A skip ends just before the first room levels or the first bank runs dry or full, because the
+rates stop being true there. No skip while a room still lacks a spawn (up to 15,000 quiet ticks).
+
+Not carried through a skip: roads and containers do not wear, minerals do not grow, creeps do not age.
+
+## What to run when
+
+| Step | Command | For |
+|---|---|---|
+| 1. Pure test | `npm run test:fast` | a formula, a price, a choice |
+| 2. Gym | `npm run gym:expand`, `npm run gym:feed`, or a room of your own | one mechanism: claim, first spawn, feeding, terminals |
+| 3. Sprint | `npm run race:sprint -- --compare records/sprint-<base>.json` | every change, before it merges |
+| 4. Race | `npm run race:rcl8`, in the background | the score, for champions |
+| 5. Old boards | `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <base>` | one room on its own must not get worse |
+
+The sprint starts from worlds saved along a champion's race (`test/fixtures/race`), measures points a
+tick in each, and adds up points in the leg / rate. It says **faster** or **slower** only when all draws
+agree and the gain is larger than the spread between them; otherwise **tie**.
+
+## Rules that keep the numbers honest
+
+1. **The race is the score, everything else is a hint.** When sprint and race disagree, the race wins and
+   the sprint has a fault to find.
+2. **An unfinished race has no score.** `record-race` refuses it.
+3. **A gym must be able to fail.** Before trusting a new one, show a bot it calls worse and one it calls better.
+4. **Rooms that raise points by emptying a bank gain nothing.** Boards charge for energy taken out of banks.
+5. **Draws must differ.** Identical draws are one measurement, not three.
+6. **New champion, new stage worlds:** run the race with `--save-stages`, then measure the base again.
+   Sprints from different stage worlds are not comparable, and the script refuses.
+7. **Fast-forward is an assumption.** After a change to it, compare with `--no-skip --until <tick>`.
+
+Record a champion:
+
+    node scripts/profit-graph.js record-race records/race-rcl8-corner-<sha>.json "<short note>"
+
+## Prompts
+
+### Orchestrator (paste to start a swarm)
+
+> Read `CLAUDE.md`, `docs/EMPIRE.md`, `docs/SWARM.md`, `docs/EXPERIMENTS.md` and `## Active Track` in
+> `test/backlog/README.md`. You run a swarm on `src/ops` and are the only one who writes to `master`.
+>
+> Goal: fewer ticks until all nine rooms of the 3x3 are level 8 (`npm run race:rcl8`).
+>
+> 1. If `docs/CHAMPIONS.md` has no `rcl8-corner` row for the current `src`, have the evaluator run the
+>    race with `--save-stages`, record it, and run the sprint as the base.
+> 2. Read the race record: which leg takes the most ticks, and what limits it there (energy mined, spawn
+>    time, hauling, the 15 a tick cap, a room without a spawn)? Name the largest one with its numbers.
+> 3. Give each worker one claim: "change X makes leg Y faster because Z". Keep two or three workers on
+>    different files, and one evaluator.
+> 4. Merge when the claim's own test passes, `npm run test:fast` and `npm run test:world` pass, the
+>    sprint says faster (or tie, for a change with a proven gain in its gym), and the one-room board
+>    is not worse. One branch at a time. Log every attempt, merged or not, in `docs/EXPERIMENTS.md`.
+> 5. After about five merges, or one large one, run the race. Record it if it is a new best. If the
+>    sprint promised a gain the race does not show, stop merging and find out why.
+> 6. Two failed tries at one claim: save the patch in `docs/attempts/`, write down what was measured, move on.
+>
+> Never run `push-*`. Ask the owner before changing the score, the world or the fast-forward.
+
+### Evaluator (one, long-lived, changes nothing in `src`)
+
+> Work in your own worktree, detached at the commit you are given. Run what is asked (sprint, race,
+> `test:world`, one-room board) and answer in this form, with numbers from the output only:
+>
+> `EVAL <claim> | SHA <sha> | TESTS <pass/fail> | SPRINT <verdict, %, spread, slowest leg> | ONE ROOM <deltas> | RACE <ticks, times floor, or not run> | ERRORS <n> | FILES <paths>`
+>
+> Say "tie" when it is a tie. Do not run two heavy jobs at once on four cores. Report anything that
+> looks wrong with the measurement itself before the result.
+
+### Worker
+
+> Claim: `<change X makes leg Y faster because Z>`. Files you may change: `<files>`.
+>
+> 1. Look in `docs/EXPERIMENTS.md` and `docs/attempts/` for earlier tries.
+> 2. Show Z first, in the cheapest world that has it: a pure test, a two-room gym, or a stage world run
+>    for 500-3,000 ticks. Write two explanations and one experiment that tells them apart.
+> 3. Write the failing test (`.claude/skills/op-scenario/SKILL.md`), then the change. Fix the plan or the
+>    price, not the creep's behaviour. No tuning against the sprint.
+> 4. Report: the cause in one sentence, the test before and after, `test:fast`, and the sprint against the base.
+>
+> If Z turns out false, say so and stop. That is a result.
+
+### Scout (one pass, when fewer than three good claims are left)
+
+> Change no bot code. Take the slowest leg of the latest race and ask what an ideal bot would do there:
+> the floor for that leg from sources, spawn time and distance. Then remove one limit at a time in a
+> stage world (free spawns, instant hauling, energy put in the bank of the lowest room) and measure how
+> much faster it gets. Hand back up to three claims with their largest possible gain, and what is not worth trying.
+
+## Later variations (owner, not started)
+
+1. **Start at level 8:** the corner room is already level 8, the other eight are empty. Tests how a
+   strong room raises weak ones.
+2. **Keeper side:** the three rooms on one side are source keeper rooms, which rooms must work together to mine.

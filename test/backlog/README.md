@@ -52,10 +52,27 @@ gym's room without minerals still stalls after tick 6,100, when its fillers die 
 same, not confirmed. Holding the bank until the extensions are *full* is too much: gym 3 fell from 93% to 71% sold. Race
 it over several starts before merging.
 
-## Next Thread Handoff (post-`3d44055`, 2026-12-26)
-## Active Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
+## Active Track: every room to level 8 (owner 2026-12-28)
 
-This block controls the active `/swarm` session (see `docs/SWARM.md` §6). Edit this section to steer focus without editing the swarm prompt.
+This block controls the active swarm session. Edit it to steer the swarm without editing its prompt.
+
+- **Score:** ticks until all nine rooms of the 3x3 are level 8, starting in a corner. Lower is better. `docs/EMPIRE.md` has the definition, what to run when, and the prompts.
+- **Every merge:** `npm run race:sprint -- --compare records/sprint-<base>.json`. **Champions:** `npm run race:rcl8` in the background.
+- **Guard:** the one-room board (`node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <base>`) must not get worse.
+- **Not yet:** the start at level 8 and the keeper side (`docs/EMPIRE.md`, "Later variations"); labs and market; invaders.
+- **Related work:** the planning line (`claude/serene-tesla-1rlpyn`, `docs/WORLD_PLAN.md` there) hauls idle stored energy to a neighbour. Not on `master`.
+
+Open claims, not yet tried against this score:
+
+| Id | What is known | Where to look |
+|---|---|---|
+| E1 | No terminal energy is sent between rooms: 0 sends in all of `gym:feed` | `npm run gym:feed -- --case term-1to1-d1` |
+| E2 | A room beside a full level 8 room gets nothing from it: 0.8 points a tick below level 8 in `feed-preterm` | `npm run gym:feed -- --case feed-preterm` |
+| E3 | Level 8 rooms do not speed up a new room: one, two or three of them finish its spawn at the same tick, 1,175 | `npm run gym:expand -- --case plus1` |
+
+## Archived track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
+
+Superseded by the track above. Kept for its measurements and its closed leads.
 
 - **Owner Priority (2026-12-26):** Maximize **single-colony RCL 5–8 steady-state economy** first (`3x3-v2` CPU-priced realistic terrain + `3x3-rcl5-8` sustained CP/t & `0->RCL8`), then pivot to **Phase 2 multi-room expansion (`GCL2+`)** and other advanced features (Invaders, etc.). Treat `3x3-20k` (`1,163,857`, rot `9.98/t` on `ecbda4d`) as a healthy early-stage non-regression baseline rather than chasing RCL 1–4 micro-swings.
 - **Telescopes & cadence (`evaluator`):**
