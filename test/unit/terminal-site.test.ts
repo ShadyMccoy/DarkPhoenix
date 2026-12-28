@@ -61,7 +61,18 @@ function installGlobals() {
       W1N1: { name: "W1N1", controller: { my: true }, lookForAt: () => [] },
       W5N1: { name: "W5N1", controller: { my: true }, lookForAt: () => [] }
     },
-    map: { getRoomTerrain: () => ({ get: () => 0 }) }
+    map: {
+      getRoomTerrain: () => ({ get: () => 0 }),
+      getRoomLinearDistance: (a: string, b: string) => {
+        const p = (r: string) => {
+          const m = /^([WE])(\d+)([NS])(\d+)$/.exec(r)!;
+          return { x: m[1] === "W" ? -Number(m[2]) - 1 : Number(m[2]), y: m[3] === "N" ? -Number(m[4]) - 1 : Number(m[4]) };
+        };
+        const pa = p(a);
+        const pb = p(b);
+        return Math.max(Math.abs(pa.x - pb.x), Math.abs(pa.y - pb.y));
+      }
+    }
   };
   return () => {
     for (const [k, v] of Object.entries(saved)) g[k] = v;
@@ -296,5 +307,23 @@ describe("terminal site strategy (TERMINAL-BUILD)", () => {
     assert.equal(bestSite(oneTower)?.structureType, "tower", "tower #2 must beat terminal on payback");
     const noContainers = makeSurvey({ withContainers: false });
     assert.equal(bestSite(noContainers)?.structureType, "container", "source container must beat terminal on payback");
+  });
+
+  it("skips adjacent connected lin=1 neighbors (2x2) but builds for disconnected or lin>=2 partners", () => {
+    const g = global as any;
+    delete g.Game.rooms.W5N1;
+    g.Game.rooms.W0N0 = { name: "W0N0", controller: { my: true }, lookForAt: () => [] };
+    const connected = makeSurvey({ rcl: 6, storageEnergy: 100000 });
+    (connected.graph as any).banks = [{ id: "bank:W0N0", room: "W0N0" }];
+    assert.isFalse(
+      offeredSites(connected).some(o => o.structureType === "terminal"),
+      "adjacent connected lin=1 room should not trigger a 100k terminal"
+    );
+    const disconnected = makeSurvey({ rcl: 6, storageEnergy: 100000 });
+    (disconnected.graph as any).banks = [];
+    assert.isTrue(
+      offeredSites(disconnected).some(o => o.structureType === "terminal"),
+      "disconnected lin=1 room should still trigger a terminal"
+    );
   });
 });

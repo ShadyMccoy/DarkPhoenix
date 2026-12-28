@@ -61,4 +61,24 @@ describe("ops terminal build", function () {
     assert.isNotOk(site, "solo RCL8 room should not place a 100k terminal with no other owned rooms");
     assert.equal(sim.errors.length, 0, "bot threw errors on solo RCL8 room");
   });
+
+  it("never places a terminal site at RCL6 when the only other owned room is adjacent and connected (lin=1)", () => {
+    const sim = new FastSim({ botFile: bot.file, gclLevel: 2, logConsole: false, audit: true });
+    sim.addRoom(
+      ROOM,
+      makeClusterTerrain(ROOM, [ROOM, "W1N2"]),
+      roomWith({ rcl: 6, storageEnergy: 100000, towers: 2, sourceContainers: true })
+    );
+    sim.addRoom(
+      "W1N2",
+      makeClusterTerrain("W1N2", [ROOM, "W1N2"]),
+      makeOwnedRoomObjects("W1N2", { rcl: 6, storageEnergy: 0 })
+    );
+    sim.run(300);
+    const site = Object.values(sim.roomObjects).find(
+      (o: any) => o && o.room === ROOM && (o.type === "terminal" || o.structureType === "terminal")
+    ) as any;
+    assert.isNotOk(site, "adjacent connected lin=1 room should not place a premature 100k terminal at RCL6");
+    assert.equal(sim.errors.length, 0, "bot threw errors on adjacent lin=1 pair");
+  });
 });
