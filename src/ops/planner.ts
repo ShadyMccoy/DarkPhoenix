@@ -832,6 +832,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     return {
       tick: graph.tick,
       room: graph.roomName,
+      colony: graph.colony?.room,
       ops: [],
       chains: [],
       expectedCpEt: 0,
@@ -3282,6 +3283,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   return {
     tick: graph.tick,
     room: roomName,
+    colony: graph.colony?.room,
     ops,
     chains,
     expectedCpEt,
