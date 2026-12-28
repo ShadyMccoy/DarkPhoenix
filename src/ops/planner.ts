@@ -645,6 +645,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     wire && (!ctrlUpgrade || ctrlUpgrade.inputs.supply.rate <= directCtrl + rateOf(wire.score, "energy") + 1e-6)
   );
   const upgrading = plan.ops.some(o => o.kind === "upgrade");
+  const buildingCtrl = plan.ops.some(o => o.kind === "build" && o.inputs.supply.at === graph.controllerNode?.id);
   const bridgeRoute = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
   const starved = (op: Op): boolean => isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, jobOf);
 
@@ -655,7 +656,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const haulRoute = c.memory.job && isHaulJob(c.memory.job) ? routeOf(c.memory.job) : undefined;
     if (haulRoute) {
       const sameRoute = plan.ops.find(o => isHaulLike(o) && o.id.endsWith(haulRoute));
-      if (upgrading && (!pureWire || sameRoute) && haulRoute === bridgeRoute) {
+      if ((upgrading || buildingCtrl) && (!pureWire || sameRoute) && haulRoute === bridgeRoute) {
         if (sameRoute) moves.set(c, sameRoute.id);
         continue;
       }
@@ -1269,6 +1270,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (!Number.isFinite(directDist)) return null;
     const ctrlLinkUsedEt = ctrlLinkInflowEt() + ctrlLinkRelayUsedEt;
     let best: ScoredLeg | null = null;
+    let bestOverflow = false;
     for (const rn of graph.relayNodes) {
       if (!rn.link) continue;
       const prev = relayFlow.get(rn.id);
@@ -1278,8 +1280,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const dist = Math.max(1, edge.dist) + 1;
       if (directDist - dist < 6) continue;
       const linkRange = linkRangeOf(rn.link, destNode.link);
-      const maxRelayEt = Math.min(
+      const softRelayEt = Math.min(
         0.8 * (LINK_CAPACITY / linkRange),
+        destNode.id === ctrlNode.id ? rclUpgradeCap : Infinity
+      );
+      const maxRelayEt = Math.min(
+        (rcl >= 8 ? 0.9 : 0.8) * (LINK_CAPACITY / linkRange),
         destNode.id === ctrlNode.id ? rclUpgradeCap : Infinity
       );
       const sizeDist = Math.min(directDist, dist + 3);
@@ -1301,6 +1307,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         ) {
           return;
         }
+        const overflow = (prev?.flowEt ?? 0) + legFlowEt > softRelayEt + 1e-9;
         const lScore = scoreLink(legFlowEt, linkRange);
         if (!lScore.ok || lScore.outputEt <= 0) return;
         const bodyCostEt = count * scored.consumes.energyEt;
@@ -1334,10 +1341,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         };
         if (
           !best ||
-          cand.spawnPartsEt < best.spawnPartsEt - 0.0005 ||
-          (Math.abs(cand.spawnPartsEt - best.spawnPartsEt) <= 0.0005 && cand.netEt > best.netEt + 0.01)
+          (!overflow && bestOverflow) ||
+          (overflow === bestOverflow &&
+            (cand.spawnPartsEt < best.spawnPartsEt - 0.0005 ||
+              (Math.abs(cand.spawnPartsEt - best.spawnPartsEt) <= 0.0005 && cand.netEt > best.netEt + 0.01)))
         ) {
           best = cand;
+          bestOverflow = overflow;
         }
       };
       tryKind("haul", 0);
@@ -1370,10 +1380,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     for (const withLinkMiner of tryModes) {
       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
       const mBody: BodyShape | null =
-        withLinkMiner ||
-        (src.link && budget >= 600) ||
-        (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
-        (!hasContainer && rcl >= 7 && budget >= 5000)
+        !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && spawnCount >= 3 && budget >= 10000
+          ? carryingMinerBody(budget, SOURCE_RATE, 5)
+          : withLinkMiner ||
+            (src.link && budget >= 600) ||
+            (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
+            (!hasContainer && rcl >= 7 && budget >= 5000)
           ? carryingMinerBody(budget)
           : minerBody(budget);
       if (!mBody) continue;

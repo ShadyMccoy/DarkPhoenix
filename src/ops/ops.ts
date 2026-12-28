@@ -900,9 +900,28 @@ export function runSourceMining(
       // If this miner has CARRY (no link): transfer to adjacent container or taker
       // before harvesting; otherwise chunk-drop when workParts < 5, or let harvest
       // auto-overflow full CARRY to ground at zero extra intent CPU (keeping 50e in CARRY).
-      if (creep.getActiveBodyparts(CARRY) > 0) {
+      const carryParts = creep.getActiveBodyparts(CARRY);
+      if (carryParts > 0) {
         const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
-        if (free <= workParts * HARVEST_POWER) {
+        const nearFull = free <= workParts * HARVEST_POWER;
+        const carried = creep.store[RESOURCE_ENERGY];
+        if (carryParts > 1 && carried > 0) {
+          if (park && park.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && near(creep, park)) {
+            if (nearFull) creep.transfer(park, RESOURCE_ENERGY);
+          } else {
+            const taker = besideMiner(creep, crew, refills);
+            if (taker) {
+              const takerFree = taker.store.getFreeCapacity(RESOURCE_ENERGY);
+              const takerTtl = "ticksToLive" in taker ? taker.ticksToLive ?? CREEP_LIFE_TIME : CREEP_LIFE_TIME;
+              const dying = (creep.ticksToLive ?? CREEP_LIFE_TIME) <= 2;
+              if (nearFull || carried >= takerFree || dying || takerTtl <= 150) {
+                creep.transfer(taker, RESOURCE_ENERGY);
+              }
+            } else if (nearFull && workParts < 5) {
+              creep.drop(RESOURCE_ENERGY);
+            }
+          }
+        } else if (nearFull) {
           if (park && park.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && near(creep, park)) {
             creep.transfer(park, RESOURCE_ENERGY);
           } else {
@@ -1018,8 +1037,21 @@ export function runHauling(
   const lastTrip = tripTicks > 0 && ttl <= tripTicks;
   const noRoundTrip = !localTender && !atFrom && roundTripTicks > 0 && ttl <= roundTripTicks;
   const canStartReturn = !(roundTripTicks > 0 && ttl <= roundTripTicks);
-  if (carried === 0 && (lastTrip || noRoundTrip)) creep.memory.retired = true;
-  else if (creep.memory.retired && carried === 0 && !lastTrip && !noRoundTrip) delete creep.memory.retired;
+  if (carried === 0 && (lastTrip || noRoundTrip)) {
+    const wasRetired = Boolean(creep.memory.retired);
+    creep.memory.retired = true;
+    if (wasRetired && !localTender && toNode.kind !== "relay") {
+      const richHub =
+        ((storageOf(toNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
+          (Game.rooms[toNode.room]?.controller?.level ?? 0) === 8) ||
+        ((storageOf(fromNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
+          (Game.rooms[fromNode.room]?.controller?.level ?? 0) === 8);
+      if (richHub) {
+        creep.suicide();
+        return done();
+      }
+    }
+  } else if (creep.memory.retired && carried === 0 && !lastTrip && !noRoundTrip) delete creep.memory.retired;
 
   if (creep.memory.d && carried === 0) creep.memory.d = false;
   if (!creep.memory.d && !(localTender && lastTrip)) {
@@ -1208,7 +1240,28 @@ export function runHauling(
       if ((needsUrgentRefill || fromNode.kind === "spawn") && carried >= 50) {
         creep.memory.d = true;
       } else {
-        moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+        const carryMiner =
+          fromNode.kind === "source" &&
+          fromNode.source &&
+          creep.room.name === fromNode.room &&
+          nodeRange(creep, fromNode) <= 4
+            ? creep.room
+                .lookForAtArea(
+                  LOOK_CREEPS,
+                  Math.max(0, fromNode.y - 1),
+                  Math.max(0, fromNode.x - 1),
+                  Math.min(49, fromNode.y + 1),
+                  Math.min(49, fromNode.x + 1),
+                  true
+                )
+                .map(e => e.creep)
+                .find(c => c.my && c.memory.job === `mine:${fromNode.id}` && c.getActiveBodyparts(CARRY) > 1)
+            : undefined;
+        if (carryMiner) {
+          if (!near(creep, carryMiner)) creep.moveTo(carryMiner, roadMoveOpts(creep, 10));
+        } else {
+          moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+        }
       }
     } else {
       if (!creep.memory.arrived && nodeRange(creep, fromNode) <= 2) {
@@ -2953,7 +3006,17 @@ export function runMineralHauling(
   const free = creep.store.getFreeCapacity();
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
   const lastTrip = tripTicks > 0 && ttl <= tripTicks;
-  if (lastTrip && used === 0) creep.memory.retired = true;
+  if (lastTrip && used === 0) {
+    const wasRetired = Boolean(creep.memory.retired);
+    creep.memory.retired = true;
+    const richHub =
+      (storageOf(toNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
+      (Game.rooms[toNode.room]?.controller?.level ?? 0) === 8;
+    if (wasRetired && richHub) {
+      creep.suicide();
+      return done();
+    }
+  }
 
   if (creep.memory.d && used === 0) creep.memory.d = false;
   if (!creep.memory.d) {

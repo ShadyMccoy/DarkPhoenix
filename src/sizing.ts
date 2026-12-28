@@ -69,9 +69,12 @@ export function roundMinerBody(budget: number, energy: number, lap: number, road
 }
 
 /** A miner that holds what it mines (no container under it, or a link beside it): one CARRY, the rest as minerBody. */
-export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
-  const rest = minerBody(budget - PART_COST.carry, sourceRate);
-  return rest && { ...rest, carry: 1 };
+export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE, carryParts = 1): BodyShape | null {
+  const carry = Math.max(0, Math.floor(carryParts));
+  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate);
+  if (!rest) return null;
+  const body = { ...rest, carry };
+  return partCount(body) <= BODY_PART_LIMIT ? body : null;
 }
 
 /**
@@ -256,12 +259,15 @@ export function tellerBody(flowEt: number, budget: number): BodyShape | null {
 /**
  * Extension filler: paired C+M so it crosses the core at full speed, CARRY
  * enough that two trips refill the whole spawn estate. Floor [1C,1M] at 100;
- * capped at 8 pairs (400e a trip).
+ * capped at 6 pairs at RCL5 (estate >= 1800, budget < 2000) to free spawn
+ * parts on saturated 1-spawn RCL5 without regressing RCL4, and 8 pairs (400e
+ * a trip) otherwise.
  */
 export function fillerBody(budget: number, estate: number): BodyShape | null {
   const unitCost = PART_COST.carry + PART_COST.move;
   if (budget < unitCost) return null;
-  const units = Math.max(1, Math.min(8, Math.floor(budget / unitCost), Math.ceil(estate / (2 * CARRY_CAP))));
+  const cap = estate >= 1800 && budget < 2000 ? 6 : 8;
+  const units = Math.max(1, Math.min(cap, Math.floor(budget / unitCost), Math.ceil(estate / (2 * CARRY_CAP))));
   return { work: 0, carry: units, move: units };
 }
 
