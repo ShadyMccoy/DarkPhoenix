@@ -434,11 +434,15 @@ const terminalSite: Strategy = ({ graph, placement }) => {
   const spot = placement.terminal;
   if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
   if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[rcl] ?? 0)) return [];
-  const otherOwned =
-    typeof Game !== "undefined"
-      ? Object.values(Game.rooms).some(r => r.name !== graph.roomName && r.controller?.my)
-      : false;
-  if (!otherOwned) return [];
+  const needsTerminal =
+    typeof Game !== "undefined" &&
+    Object.values(Game.rooms).some(r => {
+      if (r.name === graph.roomName || !r.controller?.my) return false;
+      const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, r.name, false) ?? 0;
+      const reachable = graph.banks === undefined || graph.banks.some(b => b.room === r.name);
+      return dist >= 2 || !reachable;
+    });
+  if (!needsTerminal) return [];
   return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];
 };
 
