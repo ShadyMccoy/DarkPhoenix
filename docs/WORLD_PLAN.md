@@ -495,3 +495,16 @@ A fed room may switch local sources off and spend the spawn time on upgrading
 150 e/t spare into a level 6 room: level 7 at 34k ticks keeping its sources,
 19k dropping far ones. Not modelled: the cost of stopping and restarting a
 source. Whether `planRoom` does this when fed is unchecked.
+
+### What scores, and the search's choices
+
+Owner, 2026-12-28. Energy scores only when used: funding an op, or upgrading a
+maxed controller (15 a tick). A maxed room's own upgrading is one more entry in
+the priority list, not a rule. With `lending`, a neighbour's idle spawn builds
+upgraders for the room it feeds, cut by the walk. `test/world/ops-full-storage.test.ts`
+measures the real bot: 900k banked buys 679k points at RCL6, 661k at RCL7 and
+73k at RCL8 in 5,000 ticks, so the model's limit of about 107 e/t for a fed
+RCL6 room is below what the bot already does.
+
+Under this score, eight equal rooms gain almost nothing by pooling.
+

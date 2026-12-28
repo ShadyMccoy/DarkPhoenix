@@ -15,6 +15,7 @@ const KEEPER_WALK = 75;
 const KILLER = { parts: 50, cost: 25 * 50 + 19 * 80 + 6 * 250 };
 const KEEPER_CONTAINERS = 3 * 5000;
 export const MAXED_UPGRADE = 15;
+const KEEP = "keep:";
 
 export interface RoomStart {
   name: string;
@@ -50,6 +51,7 @@ export interface Problem {
   horizon: number;
   transfers?: boolean;
   cpu?: number;
+  lending?: boolean;
 }
 
 export interface Step {
@@ -216,7 +218,12 @@ export function rulesOf(problem: Problem) {
   const income = (done: Set<string>): number => rooms.reduce((n, r) => n + spareOf(r, done), 0);
 
   const takes = (room: string, done: Set<string>): number => roomFor(freeParts(room, done), levelOf(room, done));
-  return { index, home, levelOf, hasTerminal, spareOf, freeParts, takes, fits, open, ceiling, income };
+  const lends = (from: RoomStart, to: RoomStart): number => {
+    const body = upgraderBody(BUDGET_AT[6])!;
+    const here = scoreSpawn(body, 0).arrivalTtl as number;
+    return (scoreSpawn(body, apart(from, to) * TILES_PER_ROOM).arrivalTtl as number) / here;
+  };
+  return { index, home, levelOf, hasTerminal, spareOf, freeParts, takes, lends, fits, open, ceiling, income };
 }
 
 export const roomFor = (parts: number, level: number): number => Math.max(0, parts) / upgradeParts(level);
@@ -256,16 +263,33 @@ export function search(problem: Problem, prune = true): Solution {
         );
       },
       [{}]
+    ).reduce<Record<string, string>[]>(
+      (all, a) =>
+        rooms
+          .filter(r => levelOf(r.name, done) >= 8 && a[r.name])
+          .reduce((out, r) => out.concat(out.map(b => ({ ...b, [r.name]: KEEP + b[r.name] }))), [a])
+          .concat(all),
+      []
     );
   };
 
   const advance = (s: State, funds: Record<string, string>): State => {
     const rates = new Map<number, number>();
     const room = new Map<string, number>();
-    const own15 = new Map(
-      rooms.map(r => [r.name, levelOf(r.name, s.done) >= 8 ? Math.min(MAXED_UPGRADE, spareOf(r, s.done)) : 0])
+    const own15 = new Map<string, number>(rooms.map(r => [r.name, 0]));
+    const maxed = (name: string): boolean => levelOf(name, s.done) >= 8;
+    const left = new Map(rooms.map(r => [r.name, spareOf(r, s.done)]));
+    const upgrade = (name: string): void => {
+      const more = maxed(name) ? Math.min(MAXED_UPGRADE - own15.get(name)!, left.get(name)!) : 0;
+      own15.set(name, own15.get(name)! + more);
+      left.set(name, left.get(name)! - more);
+    };
+    for (const [name, id] of Object.entries(funds)) if (id.startsWith(KEEP)) upgrade(name);
+    funds = Object.fromEntries(
+      Object.entries(funds)
+        .map(([name, id]) => [name, id.startsWith(KEEP) ? id.slice(KEEP.length) : id])
+        .filter(([, id]) => id !== "")
     );
-    const left = new Map(rooms.map(r => [r.name, spareOf(r, s.done) - own15.get(r.name)!]));
     const space = (to: string): number => room.get(to) ?? takes(to, s.done);
     const give = (i: number, amount: number): void => {
       rates.set(i, (rates.get(i) ?? 0) + amount);
@@ -297,6 +321,7 @@ export function search(problem: Problem, prune = true): Solution {
         give(index.get(next.id) as number, used);
       }
     }
+    for (const r of rooms) upgrade(r.name);
     const rate = [...rates.values(), ...own15.values()].reduce((a, b) => a + b, 0);
     let dt = horizon - s.t;
     for (const [i, r] of rates) if (r > 0) dt = Math.min(dt, (ops[i].cost - s.progress[i]) / r);
