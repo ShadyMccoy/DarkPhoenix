@@ -1037,8 +1037,21 @@ export function runHauling(
   const lastTrip = tripTicks > 0 && ttl <= tripTicks;
   const noRoundTrip = !localTender && !atFrom && roundTripTicks > 0 && ttl <= roundTripTicks;
   const canStartReturn = !(roundTripTicks > 0 && ttl <= roundTripTicks);
-  if (carried === 0 && (lastTrip || noRoundTrip)) creep.memory.retired = true;
-  else if (creep.memory.retired && carried === 0 && !lastTrip && !noRoundTrip) delete creep.memory.retired;
+  if (carried === 0 && (lastTrip || noRoundTrip)) {
+    const wasRetired = Boolean(creep.memory.retired);
+    creep.memory.retired = true;
+    if (wasRetired && !localTender && toNode.kind !== "relay") {
+      const richHub =
+        ((storageOf(toNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
+          (Game.rooms[toNode.room]?.controller?.level ?? 0) === 8) ||
+        ((storageOf(fromNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
+          (Game.rooms[fromNode.room]?.controller?.level ?? 0) === 8);
+      if (richHub) {
+        creep.suicide();
+        return done();
+      }
+    }
+  } else if (creep.memory.retired && carried === 0 && !lastTrip && !noRoundTrip) delete creep.memory.retired;
 
   if (creep.memory.d && carried === 0) creep.memory.d = false;
   if (!creep.memory.d && !(localTender && lastTrip)) {
@@ -2911,7 +2924,17 @@ export function runMineralHauling(
   const free = creep.store.getFreeCapacity();
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
   const lastTrip = tripTicks > 0 && ttl <= tripTicks;
-  if (lastTrip && used === 0) creep.memory.retired = true;
+  if (lastTrip && used === 0) {
+    const wasRetired = Boolean(creep.memory.retired);
+    creep.memory.retired = true;
+    const richHub =
+      (storageOf(toNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
+      (Game.rooms[toNode.room]?.controller?.level ?? 0) === 8;
+    if (wasRetired && richHub) {
+      creep.suicide();
+      return done();
+    }
+  }
 
   if (creep.memory.d && used === 0) creep.memory.d = false;
   if (!creep.memory.d) {
