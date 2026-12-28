@@ -356,7 +356,14 @@ function spawnLinkGainEt(
   const tSpawn = tBody ? scoreSpawn(tBody, spawn.post ? 0 : 1) : null;
   const tScore = tBody && tSpawn ? scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, SOURCE_RATE) : null;
   const teller = tScore?.ok ? tScore.consumes.energyEt : 0;
-  return Math.max(0.3, bridge + wiredSources - teller);
+  const rcl = graph.rooms[graph.roomName].rcl;
+  const relayCount = graph.relayNodes?.length ?? 0;
+  let relayUnlock = 0;
+  if (rcl >= 8 && (spawn.spawns?.length ?? 0) >= 3 && relayCount > 0) {
+    const remoteDirect = haulCost(ops, l => l.to === spawn.id && graph.nodes[l.from]?.room !== graph.roomName);
+    relayUnlock = Math.max(relayCount * 2, remoteDirect * 0.25);
+  }
+  return Math.max(0.3, bridge + wiredSources + relayUnlock - teller);
 }
 
 const links: Strategy = ({ graph, placement, ops, budget }) => {
