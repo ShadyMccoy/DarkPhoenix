@@ -189,14 +189,14 @@ describe("TERMINAL-USE infrastructure (send op, terminalTargets, sentTo, termina
   });
 
   it("keeps disconnected owned terminal rooms in terminalTargets and counts send ops in sentTo", () => {
-    const w1 = makeRoom("W1N1", { terminalEnergy: 100000, storageEnergy: 500000 });
-    const w2 = makeRoom("W2N1", { terminalEnergy: 100000, storageEnergy: 500000 });
-    const w5 = makeRoom("W5N1", { terminalEnergy: 0, storageEnergy: 10000 });
+    const w1 = makeRoom("W1N7", { terminalEnergy: 100000, storageEnergy: 500000 });
+    const w2 = makeRoom("W2N7", { terminalEnergy: 100000, storageEnergy: 500000 });
+    const w5 = makeRoom("W5N7", { terminalEnergy: 0, storageEnergy: 10000 });
     (global as any).Game = {
       time: tick,
       cpu: { getUsed: () => 0 },
-      rooms: { W1N1: w1.room, W2N1: w2.room, W5N1: w5.room },
-      spawns: { Spawn_W1N1: w1.spawn, Spawn_W2N1: w2.spawn, Spawn_W5N1: w5.spawn },
+      rooms: { W1N7: w1.room, W2N7: w2.room, W5N7: w5.room },
+      spawns: { Spawn_W1N7: w1.spawn, Spawn_W2N7: w2.spawn, Spawn_W5N7: w5.spawn },
       creeps: {},
       constructionSites: {},
       gcl: { level: 10 },
@@ -210,14 +210,14 @@ describe("TERMINAL-USE infrastructure (send op, terminalTargets, sentTo, termina
     };
     (global as any).Memory = {
       opsPlans: {
-        W2N1: {
+        W2N7: {
           ops: [
             {
               kind: "send",
-              id: "send:W5N1",
+              id: "send:W5N7",
               target: 1,
-              inputs: { terminalNodeId: "terminal:term_W2N1", toRoom: "W5N1", amount: 500, cost: 50, range: 3 },
-              score: { gives: [{ good: "energy", at: "W5N1", rate: 50 }] }
+              inputs: { terminalNodeId: "terminal:term_W2N7", toRoom: "W5N7", amount: 500, cost: 50, range: 3 },
+              score: { gives: [{ good: "energy", at: "W5N7", rate: 50 }] }
             }
           ]
         }
@@ -226,12 +226,12 @@ describe("TERMINAL-USE infrastructure (send op, terminalTargets, sentTo, termina
     const graph = buildNodeGraph(w1.room) as any;
     assert.isEmpty(graph.banks ?? [], "disconnected rooms should remain cut off from land-walk banks");
     assert.isArray(graph.terminalTargets, "graph.terminalTargets must exist");
-    const target = graph.terminalTargets.find((t: any) => t.room === "W5N1");
-    assert.isOk(target, "disconnected W5N1 with active terminal must remain visible in terminalTargets");
-    assert.equal(target.inflowEt, 50, "W5N1 inflowEt must count planned send ops from W2N1");
+    const target = graph.terminalTargets.find((t: any) => t.room === "W5N7");
+    assert.isOk(target, "disconnected W5N7 with active terminal must remain visible in terminalTargets");
+    assert.equal(target.inflowEt, 50, "W5N7 inflowEt must count planned send ops from W2N7");
 
     const w5Graph = buildNodeGraph(w5.room);
-    assert.equal(w5Graph.spawnNode!.inflowEt, 50, "receiver spawnNode.inflowEt must count send ops from W2N1");
+    assert.equal(w5Graph.spawnNode!.inflowEt, 50, "receiver spawnNode.inflowEt must count send ops from W2N7");
   });
 
   it("reserves 5000 energy in a mineral-bearing terminal against term-unload, while energy-only terminals still unload", () => {

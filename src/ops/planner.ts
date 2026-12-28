@@ -1413,13 +1413,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
       const mBody: BodyShape | null =
         !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && spawnCount >= 3 && budget >= 10000
-          ? carryingMinerBody(budget, SOURCE_RATE, 5)
+          ? carryingMinerBody(budget, SOURCE_RATE, 5, walkSteps)
           : withLinkMiner ||
             (src.link && budget >= 600) ||
             (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
             (!hasContainer && rcl >= 7 && budget >= 5000)
-          ? carryingMinerBody(budget)
-          : minerBody(budget);
+          ? carryingMinerBody(budget, SOURCE_RATE, 1, walkSteps)
+          : minerBody(budget, SOURCE_RATE, walkSteps);
       if (!mBody) continue;
       const mSpawn = scoreSpawn(mBody, walkSteps);
       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
@@ -3326,7 +3326,7 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
       makeOp(
         "tower",
         roomName,
-        { room: roomName, count: towers.length, raided: Boolean(raids[roomName]) },
+        { room: roomName, count: towers.length, raided: Boolean(raids[roomName]), decay: graph.towerCare?.decay ?? 0 },
         { priority: 600, replaceLead: 0 }
       )
     );
