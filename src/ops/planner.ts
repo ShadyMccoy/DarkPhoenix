@@ -2323,7 +2323,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                 walk: rDist,
                 dist: rDist
               },
-              { priority: urgent ? 230 : 120, replaceLead: (rSpawn.deliveryTicks ?? 0) + 10 }
+              { priority: urgent ? 230 : 120, replaceLead: urgent ? (rSpawn.deliveryTicks ?? 0) + 10 : 0 }
             )
           );
           spawnUsed += rScore.consumes.spawnPartsEt;
