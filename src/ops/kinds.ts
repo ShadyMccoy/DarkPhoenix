@@ -405,7 +405,8 @@ export const OP_TYPES: OpTypes = {
           y: c.pos.y,
           energy: c.store[RESOURCE_ENERGY],
           slot: idx,
-          toSpawn: Boolean(c.memory.toSpawn)
+          toSpawn: Boolean(c.memory.toSpawn),
+          loading: !c.memory.d
         }));
       return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
     }

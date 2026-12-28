@@ -42,6 +42,8 @@ let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
 let stuck = new Map<string, { x: number; y: number; ticks: number }>();
 const STUCK_TICKS = 2;
+/** Shorter waits are normal in a crowd: serving them out of turn costs more than it saves. */
+const HELD_UP_TICKS = 20;
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
 const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:") || jobOf(c).startsWith("mineMineral:");
@@ -138,8 +140,13 @@ export function resolveTraffic(): void {
   const key = (room: string, x: number, y: number): string => `${room}:${x},${y}`;
   for (const c of Object.values(Game.creeps)) occupant.set(key(c.pos.roomName, c.pos.x, c.pos.y), c);
 
+  // Whoever is held up for good asks first: a blocker makes one move a tick, and two creeps trading places use it up.
+  const waited = (name: string): number => {
+    const ticks = stuck.get(name)?.ticks ?? 0;
+    return ticks >= HELD_UP_TICKS ? ticks : 0;
+  };
   // Blockers ordered here join the queue, so a whole column shuffles forward.
-  const queue = [...intents.keys()];
+  const queue = [...intents.keys()].sort((a, b) => waited(b) - waited(a));
   for (const name of queue) {
     const mover = Game.creeps[name];
     const direction = intents.get(name);

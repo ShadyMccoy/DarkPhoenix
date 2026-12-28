@@ -14,6 +14,16 @@ describe("upgrader scoring", () => {
     assert.deepEqual(plan(30), { count: 2, work: 15 });
   });
 
+  it("values a crew evenly in the flow, so a little more energy never looks like a lot", () => {
+    for (const ttl of [1320, 1480]) {
+      for (let flow = 5; flow < 60; flow += 0.1) {
+        const less = planUpgraders(flow, 2300, 0, ttl, 10)!;
+        const more = planUpgraders(flow + 0.1, 2300, 0, ttl, 10)!;
+        assert.isAtMost(more.net - less.net, 0.1 + 1e-6, `flow ${flow.toFixed(1)}, ttl ${ttl}`);
+      }
+    }
+  });
+
   it("respects the energy budget and the spawn's count limit", () => {
     assert.deepEqual(plan(8, 550), { count: 2, work: 4 });
     assert.deepEqual(plan(30, 99999, 1), { count: 1, work: 15 });

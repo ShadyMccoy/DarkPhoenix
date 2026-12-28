@@ -2449,9 +2449,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, outputEt - bodyCostEt));
         const upCap = maxUpgraders(spareSpawn - spawnPartsEt, singleParked);
         const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps);
-        const upWanted = upPlan?.count ?? Math.max(1, Math.min(Math.ceil(availAtCtrl / singleParked.cpEt), upCap));
-        const upEach = upPlan?.each ?? singleParked;
-        return Math.min(availAtCtrl, upWanted * upEach.cpEt) - upWanted * (upEach.consumes.energyEt - upEach.cpEt);
+        if (upPlan) return upPlan.net;
+        const upWanted = Math.max(1, Math.min(Math.ceil(availAtCtrl / singleParked.cpEt), upCap));
+        const upCost = singleParked.consumes.energyEt - singleParked.cpEt;
+        return Math.min(availAtCtrl, upWanted * singleParked.cpEt) - upWanted * upCost;
       };
       const bridgeCands: { leg: ScoredLeg; top: ScoredLeg | null; net: number }[] = [];
       const pushCand = (leg: ScoredLeg, top: ScoredLeg | null): void => {
@@ -2541,8 +2542,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       );
       if (best) {
         direct = best;
-        const directCp = Math.min(cappedRes, best.count * best.each.cpEt);
-        directNet = directCp - best.count * (best.each.consumes.energyEt - best.each.cpEt);
+        directNet = best.net;
       }
     }
 

@@ -2533,6 +2533,8 @@ interface FillerPeer {
   energy: number;
   slot?: number;
   toSpawn?: boolean;
+  /** Still taking energy on, not yet bringing it out. */
+  loading?: boolean;
 }
 
 /** Head for the next refill: the spawn, then sac by sac from the mouth out, then strays. */
@@ -2680,8 +2682,26 @@ export function runFilling(
   const atBank = range(creep.pos.x, creep.pos.y, at.x, at.y) <= 1;
   if (atBank) deliveredTtl = markArrived(creep);
 
+  /** Another filler waits for the empty bank: take a free tile beside it or stay, or the two trade places for good. */
+  const waitForBank = (): boolean => {
+    const taken = peers.some(
+      p => p.loading && range(p.x, p.y, at.x, at.y) <= 1 && range(p.x, p.y, creep.pos.x, creep.pos.y) <= 1
+    );
+    if (pile || store || !taken) return false;
+    const terrain = creep.room.getTerrain();
+    for (let x = at.x - 1; x <= at.x + 1; x++) {
+      for (let y = at.y - 1; y <= at.y + 1; y++) {
+        if (range(x, y, creep.pos.x, creep.pos.y) > 1 || terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+        if (blocked.has(x * 50 + y) || creep.room.lookForAt(LOOK_CREEPS, x, y).length > 0) continue;
+        creep.move(creep.pos.getDirectionTo(x, y));
+        return true;
+      }
+    }
+    return true;
+  };
+
   const goHome = (): void => {
-    if (atBank) return;
+    if (atBank || waitForBank()) return;
     const homeTarget = { x: at.x, y: at.y, room: hub.room };
     const sac = openLaneHome(creep, sacs, blocked);
     if (sac) followPath(creep, sac, 0, blocked, hub.room, homeTarget);
