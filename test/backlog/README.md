@@ -74,7 +74,7 @@ should then show in the long runs. If it does not, a link is missing from the gy
 | Start: a full room begins to feed a poor one, with or without a storage | planned at tick 1, first energy at tick 415 (from a cold start) | works |
 | Carry: what arrives against what was planned | 106% next door, 96% two rooms away | works |
 | Absorb: extra energy appears in the store; does the room grow into it? | level 6 and 7: 66% used, 19-25% still waiting in the store, 7-13% bodies | leaks |
-| Terminal: build, load, send, unload | nothing happens, all four | missing |
+| Terminal: build, load, send, unload | build missing (`42d40b7` held); load `6472`, send `7972`, unload `64%` used | 3/4 work |
 | Claim: spare GCL slot claims adjacent unowned 2-source room | `184t`, 1 claimer | works |
 | First spawn: claim -> spawn1 built (`spawn1-build`) | `+974t` (was `+1081t`), first build `+146t`, miner walk `79t` | works |
 | Two donors for one child (`carry-2donors`) | `149.7/133.3/t` (`112%`), 0 flips | works |
@@ -114,7 +114,7 @@ baseline for one made after: make it again.
 | `DONOR-RING` | Stop drained RCL8 donors from hauling 1-4 e/t in a ring to each other | `planner.ts` | `multi-high-expand` `t=5001`: `W1N1 16k -> W0N1:1@3`, `W0N1 14k -> W2N2:1@4`, `W2N2 17k -> W1N1:1@3` |
 | `PILE-FLOAT-ROT` | Lower storageless fed-room ground-pile rot during RCL2-3 | `planner.ts` | Confirmed (#23): `multi-high-expand` parks at `PILE_FLOAT=20000`, burning `~20 e/t` pure rot/room (`~40 e/t` combined) |
 | `UPGRADER-WALK` | Merged (`01824d1`): `15W` upgraders get `move: 2` when `budget >= 1650` | `sizing.ts` | `absorb-6`: `66%->67% used`, `25%->22% wait`; pending `board:v2` RCL8 check |
-| `TERMINAL-USE` | Load, send, unload, as ops with a score | `kinds.ts`, `planner.ts`, `ops.ts` | Infra merged (`06639a4`); `planner.ts` wiring in progress (`term-use`) |
+| `TERMINAL-USE` | Merged (`6d6b0fa`): scored `send`, load, and unload ops in `planSend` | `kinds.ts`, `planner.ts`, `ops.ts` | `terminal-load` `6472`, `send` `7972`, `unload` `64%` used; `gym:feed` `term-1to1-d4` `16.4->54.59 GCL/t` |
 | `LAST-ROOM` | RCL8 yields self-upgrade & forwards live surplus when another owned room `< RCL 8` (+ `ctrlLink` overflow past `~41 e/t`) | `planner.ts` | #25 (`stage-86.39`): 3x R8 burn `13.2-13.5/t` for 0 score while `W0N0` crawls at `9.2/t` (`8.92M` left); blueprint ready (#29); floor `~51.8-52.8 CP/t` (`~800k-1.24M` ticks saved!) |
 | `L5-UPGRADE` | Closed (resolved by `upgrader-walk` `01824d1`) | none | #37: `W1N0` replans `2x9W1C1M` (`15.97`) at R5 and `1x15W1C2M` (`up=14.96`, 97.5%) at R6; dropping `CPU_PRICE=3` hurts R6 `-0.47 NV@3` |
 | `FILLER-OVERKILL` | Pass `demandEt` to `fillerCount` (prereq merged `1fde211`) | `planner.ts` | #33/#39 (`stage-22.17`): `2xF(8C)` costs `1.07 e/t` (`10.7%` of `W0N0` at `4%` busy); `~2.13 e/t` across 4 rooms |
