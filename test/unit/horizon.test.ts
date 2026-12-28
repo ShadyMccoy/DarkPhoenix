@@ -1,6 +1,7 @@
 import { assert } from "chai";
 import { SPAWN_RATE } from "../../src/primitives";
 import { Problem, RoomStart, VirtualOp, describe as tell, keeperOp, levelOps, search } from "../sim/horizon";
+import { orderSearch } from "../sim/horizonOrder";
 
 const rcl6 = (name: string, at: number, terminal = true): RoomStart => ({ name, at, terminal, level: 6, spare: 40 });
 
@@ -106,5 +107,35 @@ describe("horizon spike: which virtual op to fund next", () => {
     const apart = search({ ...p, transfers: false });
     console.log(`apart ${(apart.earned / 1e6).toFixed(2)}M pooled ${(pooled.earned / 1e6).toFixed(2)}M\n${tell(pooled)}`);
     assert.isAbove(pooled.earned, apart.earned);
+  });
+
+  const chain = (n: number, top = 8): Problem => {
+    const rooms = Array.from({ length: n }, (_, at) => measured(`R${at}`, at));
+    const ops = rooms.reduce<VirtualOp[]>(
+      (all, r, i) => all.concat(levelOps(r, top, { 7: 26 }, { 7: 0.265 }), [keeperOp(r.name, `sk${Math.floor(i / 2)}`)]),
+      []
+    );
+    return { rooms, ops, horizon: 200000 };
+  };
+
+  for (const [n, top] of [
+    [2, 8],
+    [3, 7]
+  ]) {
+    it(`searching orders earns what the exact search earns on ${n} rooms up to level ${top}`, function () {
+      this.timeout(120000);
+      const p = chain(n, top);
+      const exact = search(p).earned;
+      const fast = orderSearch(p).earned;
+      console.log(`${n} rooms: exact ${(exact / 1e6).toFixed(2)}M order ${(fast / 1e6).toFixed(2)}M`);
+      assert.isAbove(fast, exact * 0.99);
+    });
+  }
+
+  it("plans eight rooms, and pooling still pays there", function () {
+    this.timeout(60000);
+    const p = chain(8);
+    const pooled = orderSearch(p);
+    assert.isAbove(pooled.earned, orderSearch({ ...p, transfers: false }).earned * 1.03);
   });
 });

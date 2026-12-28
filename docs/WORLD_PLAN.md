@@ -413,5 +413,24 @@ keeper node: pooling gains 4.0%, 7.4% and 3.2% at horizons of 100k, 200k and 400
 - RCL8 has no gain, spawn crew or 15 e/t upgrade cap of its own.
 - CPU is limited only for ops the search adds.
 - Roads, decay, raids and ramp-up after a completion are left out.
-- Three rooms search in about 4 s; four did not finish in 8 minutes.
+- The exact search tries every room's choice at once, so it grows as k^n:
+  three rooms about 4 s, four did not finish in 8 minutes.
+
+### Searching orders instead
+
+`test/sim/horizonOrder.ts` searches one priority list of ops. Each room's
+energy flows down the list, and a plan is improved by moving an op (with what
+it needs) earlier or later.
+
+| Rooms | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|
+| From nothing | 12 ms | 0.16 s | 4.7 s | 120 s |
+| From the last plan | 3 ms | 23 ms | 0.2 s | 3.4 s |
+
+Against the exact search on 100 random two-room worlds it is at worst 0.3%
+short. It is not proven optimal. With level 8 in the list the exact search
+cannot finish three rooms, so there it is checked only up to level 7.
+
+Owner, 2026-12-28: think in nodes, not rooms. RCL is a room property, to be
+sidestepped where we can.
 
