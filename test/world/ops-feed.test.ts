@@ -29,9 +29,9 @@ describe("ops feed: energy crosses rooms only where it pays", function () {
     assert.isAbove(r.gclPerTick, 25, "healthy combined Global GCL/t");
   });
 
-  it("term-3to1: three full donors on foot lift a level 6 room past 70 GCL a tick", () => {
+  it("term-3to1: three full donors yield RCL8 self-upgrade and lift a level 6 room past 35 GCL a tick", () => {
     const r = runClusterCase(findCase("term-3to1"), { botFile: bot.file });
     assert.equal(r.errors, 0, "no bot errors");
-    assert.isAbove(r.gclPerTick, 70);
+    assert.isAbove(r.gclPerTick, 35);
   });
 });

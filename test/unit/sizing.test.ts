@@ -14,6 +14,7 @@ import {
   haulerFleetFor,
   hubServiceBody,
   minerBody,
+  mobileMinerBody,
   portTenderBody,
   repairerBody,
   tellerBody,
@@ -58,6 +59,15 @@ describe("sizing", () => {
     assert.deepEqual(minerBody(9999), { work: 5, carry: 0, move: 1 }, "a sixth WORK mines nothing");
   });
 
+  it("sizes mobile settling miners: 1:1 MOVE floor [1W,1M] at 150, capped at 5W5M", () => {
+    assert.isNull(mobileMinerBody(149));
+    assert.deepEqual(mobileMinerBody(150), { work: 1, carry: 0, move: 1 });
+    assert.deepEqual(mobileMinerBody(300), { work: 2, carry: 0, move: 2 });
+    assert.deepEqual(mobileMinerBody(550), { work: 3, carry: 0, move: 3 });
+    assert.deepEqual(mobileMinerBody(750), { work: 5, carry: 0, move: 5 });
+    assert.deepEqual(mobileMinerBody(9999), { work: 5, carry: 0, move: 5 }, "capped at saturation");
+  });
+
   it("sizes a carrying miner: one CARRY, the rest of the budget on WORK up to saturation", () => {
     assert.isNull(carryingMinerBody(199));
     assert.deepEqual(carryingMinerBody(300), { work: 2, carry: 1, move: 1 });
@@ -80,18 +90,30 @@ describe("sizing", () => {
     assert.deepEqual(haulerBody(99999), { work: 0, carry: 25, move: 25 }, "50-part body limit");
   });
 
-  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, 2C at RCL8 15W", () => {
+  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, 2M for >=12W with walk >= 15, 2C at RCL8 15W", () => {
     assert.isNull(upgraderBody(199));
     assert.deepEqual(upgraderBody(200), { work: 1, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(300), { work: 2, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(550), { work: 4, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1550), { work: 14, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1600), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1650), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(2300), { work: 15, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(5600), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(10300), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(12300), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(12900, 14), { work: 14, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(99999), { work: 15, carry: 2, move: 1 }, "no body outdrinks a controller");
+    assert.deepEqual(upgraderBody(5600, 15, 14), { work: 15, carry: 2, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 15, 15), { work: 15, carry: 2, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 14, 14), { work: 14, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 14, 15), { work: 14, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 12, 21), { work: 12, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 11, 21), { work: 11, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1500, 14, 21), { work: 14, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1550, 14, 21), { work: 14, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(1600, 15, 15), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1650, 15, 15), { work: 15, carry: 1, move: 2 });
   });
 
   it("sizes haulers to route AND flow: the 24-CARRY body on a sliver route dies here", () => {
@@ -214,6 +236,16 @@ describe("sizing", () => {
     assert.equal(fillerCount(fillerBody(400, 12900)!, 12900, 3, 200), 2, "3-spawn cold-recovery capped at 2 fillers");
   });
 
+  it("scales fillerCount down to 1 when explicit demandEt fits inside one filler's capacity", () => {
+    const f8 = fillerBody(2300, 2300)!;
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 2.85), 1, "1-src W0N0 low demand needs 1 filler");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 4.3), 1, "2-src low demand needs 1 filler");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 19), 1, "demand right under 19.05 e/t needs 1 filler");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 20), 2, "demand over 19.05 e/t needs 2 fillers");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 100), 2, "capped at 2 even above spawn ceiling");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6), 2, "default keeps saturated 2-filler contract");
+  });
+
   it("every derived body fits its budget", () => {
     for (let budget = 100; budget <= 2000; budget += 50) {
       const bodies = [
@@ -275,5 +307,17 @@ describe("sizing", () => {
     assert.deepEqual(tellerBody(112, 300), { work: 0, carry: 6, move: 0 }, "cold recovery fits 300e spawn regen");
     assert.deepEqual(tellerBody(112, 500), { work: 0, carry: 10, move: 0 }, "intermediate budget caps at affordable CARRY");
     assert.deepEqual(tellerBody(112, 12900), { work: 0, carry: 16, move: 0 }, "high-flow drains one 800e volley per tick");
+  });
+
+  it("scales repairerBody down to 1W1C1M on low-decay networks while leaving omitted/high decay unchanged", () => {
+    assert.isNull(repairerBody(199, 22.5));
+    assert.deepEqual(repairerBody(200, 22.5), { work: 1, carry: 1, move: 1 });
+    assert.deepEqual(repairerBody(2300, 22.5), { work: 1, carry: 1, move: 1 });
+    assert.deepEqual(repairerBody(2300, 49.9), { work: 1, carry: 1, move: 1 });
+    assert.deepEqual(repairerBody(2300, 50), { work: 2, carry: 2, move: 4 });
+    assert.deepEqual(repairerBody(2300, 120), { work: 2, carry: 2, move: 4 });
+    assert.deepEqual(repairerBody(2300), { work: 2, carry: 2, move: 4 });
+    assert.deepEqual(repairerBody(300), { work: 1, carry: 2, move: 2 });
+    assert.isNull(repairerBody(299));
   });
 });

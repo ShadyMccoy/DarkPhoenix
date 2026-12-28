@@ -56,6 +56,13 @@ export function minerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape |
   return { work, carry: 0, move: 1 };
 }
 
+export function mobileMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
+  const pairCost = PART_COST.work + PART_COST.move;
+  if (budget < pairCost) return null;
+  const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor(budget / pairCost));
+  return { work, carry: 0, move: work };
+}
+
 /**
  * Miner that works several sources in turn: WORK to dig `energy`, one refill of them all, in what
  * walking the `lap` leaves of a refill period, and MOVE for a tile a tick. Null when that cannot be bought.
@@ -142,7 +149,8 @@ export function labTenderBody(budget: number, labs: number): BodyShape | null {
 }
 
 /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */
-export function repairerBody(budget: number): BodyShape | null {
+export function repairerBody(budget: number, decayHitsEt?: number): BodyShape | null {
+  if (decayHitsEt !== undefined && decayHitsEt < 50 && budget >= 200) return { work: 1, carry: 1, move: 1 };
   if (budget >= 500) return { work: 2, carry: 2, move: 4 };
   if (budget >= 300) return { work: 1, carry: 2, move: 2 };
   return null;
@@ -271,15 +279,23 @@ export function fillerBody(budget: number, estate: number): BodyShape | null {
   return { work: 0, carry: units, move: units };
 }
 
-export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap = 50, dist = 6): number {
+export function fillerCount(
+  body: BodyShape,
+  estate: number,
+  spawns = 1,
+  extCap = 50,
+  dist = 6,
+  demandEt?: number
+): number {
   const tripEnergy = Math.max(CARRY_CAP, body.carry * CARRY_CAP);
   const spawnCount = Math.max(1, spawns);
   const extEstate = Math.max(0, estate - spawnCount * 300);
   if (spawns <= 1 && extEstate <= 2 * tripEnergy) return 1;
   const transfers = Math.max(1, Math.ceil(tripEnergy / Math.max(1, extCap)));
   const perFillerEt = tripEnergy / (2 * dist + 1 + transfers);
-  const demandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
-  return Math.max(1, Math.min(2, Math.ceil(demandEt / perFillerEt)));
+  const maxDemandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
+  const needEt = demandEt === undefined ? maxDemandEt : Math.min(maxDemandEt, Math.max(0, demandEt));
+  return Math.max(1, Math.min(2, Math.ceil(needEt / perFillerEt)));
 }
 
 /**
@@ -289,12 +305,17 @@ export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap 
  * 200; WORK capped at 15, the RCL8 throttle, so no body ever exceeds what
  * any controller can drink.
  */
-export function upgraderBody(budget: number, maxWork = 15): BodyShape | null {
+export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
   if (budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
   const carry = work === 15 && budget >= 5000 ? 2 : 1;
-  return { work, carry, move: 1 };
+  const extraMove =
+    work >= 12 &&
+    walk !== undefined &&
+    walk >= 15 &&
+    budget >= work * PART_COST.work + carry * PART_COST.carry + 2 * PART_COST.move;
+  return { work, carry, move: extraMove ? 2 : 1 };
 }
 
 /**

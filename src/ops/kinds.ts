@@ -1,6 +1,7 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
 import { Good, Report, amount, flow } from "./flow";
 import {
+  INTENT_CPU,
   noteIncomingLinkShot,
   opsBodyCost,
   opsPartCount,
@@ -19,6 +20,7 @@ import {
   runReserve,
   runScout,
   runSelling,
+  runSending,
   runSourceMining,
   runTeller,
   runTending,
@@ -484,6 +486,20 @@ export const OP_TYPES: OpTypes = {
       return node ? runSelling(node, i, Game.market) : null;
     }
   },
+  send: {
+    actor: "structure",
+    id: i => `send:${i.toRoom}`,
+    score: i => ({
+      gives: [flow("energy", i.toRoom, i.amount / TERMINAL_COOLDOWN)],
+      energyEt: i.cost / TERMINAL_COOLDOWN,
+      spawnPartsEt: 0,
+      cpuPerBody: INTENT_CPU / TERMINAL_COOLDOWN
+    }),
+    run: ({ graph }, i) => {
+      const node = graph.nodes[i.terminalNodeId];
+      return node ? runSending(node, i) : null;
+    }
+  },
   claim: {
     actor: "creep",
     station: i => i.controllerNodeId,
@@ -538,7 +554,7 @@ export const OP_TYPES: OpTypes = {
 
 function haulRun(
   graph: NodeGraph,
-  i: { supply: { at: string }; toNodeId: string; dist: number },
+  i: { supply: { at: string }; toNodeId: string; dist: number; leave?: number },
   creep: Creep,
   roaded: boolean,
   tiles: number
@@ -560,7 +576,7 @@ function haulRun(
   const emptySteps = roaded && work * 5 <= move ? Math.max(1, Math.min(steps, i.dist - 1)) : steps;
   const tripTicks = wait + loadedTicks;
   const roundTripTicks = wait + emptySteps * emptyPace + loadedTicks;
-  return runHauling(from, to, creep, tripTicks, roundTripTicks);
+  return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0);
 }
 
 export function typeOf<K extends OpKind>(kind: K): OpType<K> {

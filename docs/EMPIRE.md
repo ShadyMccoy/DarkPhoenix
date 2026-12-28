@@ -85,12 +85,13 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
 
 | Bot | Draws, in thousand ticks | Mean |
 |---|---|---:|
-| `9d036aa`, the champion | 2,591 | 2,591 |
+| `9d036aa`, the first champion | 2,591 | 2,591 |
 | `baf469a`, shares energy between rooms | 2,493 / 2,496 / 2,389 | 2,460 |
 
 - **Better, but no champion:** all three draws beat the champion's one, by 5% on average. The bar is 10%.
+  `6a40531` cleared it the same day with 1,404 (one draw).
 - **Noise:** the three draws lie within 4.5% of each other. The 10% apart above was measured before the fixes.
-- **Where the time goes:** the same place. Three rooms are level 8 at tick 1.27M (draw 0); the last one takes 1.22M more, at under
+- **Where the time went:** the same place. Three rooms are level 8 at tick 1.27M (draw 0); the last one takes 1.22M more, at under
   9 points a tick.
 - **Cost:** 206,000 to 252,000 simulated ticks, 26 to 34 minutes with four running at once.
 

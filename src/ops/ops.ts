@@ -41,7 +41,7 @@ import { OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
 import { MIN_LOT } from "./worth";
 import { closedKey, isClosed, roomXY } from "./paths";
 
-const INTENT_CPU = 0.2;
+export const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
 const RELAY_SHOT_MIN = 600;
 
@@ -137,21 +137,25 @@ function moveOrPickup(creep: Creep, pile: Resource<RESOURCE_ENERGY>, opts: MoveT
 
 function moveOrWithdraw(
   creep: Creep,
-  target: StructureLink | StructureContainer | StructureStorage,
-  opts: MoveToOpts | number
+  target: StructureLink | StructureContainer | StructureStorage | StructureTerminal,
+  opts: MoveToOpts | number,
+  maxDraw = Infinity
 ): number {
   if (!near(creep, target)) {
     creep.moveTo(target, typeof opts === "number" ? { reusePath: opts } : opts);
     return 0;
   }
-  return creep.withdraw(target, RESOURCE_ENERGY) === OK
-    ? Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), target.store[RESOURCE_ENERGY])
-    : 0;
+  const want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), target.store[RESOURCE_ENERGY], maxDraw);
+  if (want <= 0) return 0;
+  const rc = Number.isFinite(maxDraw)
+    ? creep.withdraw(target, RESOURCE_ENERGY, want)
+    : creep.withdraw(target, RESOURCE_ENERGY);
+  return rc === OK ? want : 0;
 }
 
 function moveOrTransfer(
   creep: Creep,
-  target: Refill | StructureLink | StructureContainer | StructureStorage,
+  target: Refill | StructureLink | StructureContainer | StructureStorage | StructureTerminal,
   carried: number,
   opts: MoveToOpts,
   mode: "before" | "check" | "after" = "before"
@@ -378,8 +382,12 @@ function takeEnergyAt(
   creep: Creep,
   node: WorldNode,
   minAmount = 1,
-  opts?: MoveToOpts
+  opts?: MoveToOpts,
+  maxDraw = Infinity
 ): { found: boolean; took: number } {
+  if (maxDraw <= 0) return { found: false, took: 0 };
+  const capped = Number.isFinite(maxDraw);
+  const fits = (p: Resource<RESOURCE_ENERGY>): boolean => !capped || p.amount <= maxDraw;
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
   const besideLink =
@@ -399,12 +407,12 @@ function takeEnergyAt(
     node.link &&
     node.link.store[RESOURCE_ENERGY] > 0
   ) {
-    return { found: true, took: moveOrWithdraw(creep, node.link, opts ?? 5) };
+    return { found: true, took: moveOrWithdraw(creep, node.link, opts ?? 5, maxDraw) };
   }
-  const piles = node.piles;
+  const piles = capped ? node.piles?.filter(fits) : node.piles;
   const stores = node.stores;
   const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
-  const adjOrphan = orphanSourcePile(node, adjMin, p => near(creep, p));
+  const adjOrphan = orphanSourcePile(node, adjMin, p => near(creep, p) && fits(p));
   if (adjOrphan) {
     return { found: true, took: creep.pickup(adjOrphan) === OK ? Math.min(free, adjOrphan.amount) : 0 };
   }
@@ -415,14 +423,13 @@ function takeEnergyAt(
   if (stores && stores.length > 0) {
     for (const st of stores) {
       if (st.store[RESOURCE_ENERGY] >= threshold && near(creep, st)) {
-        return {
-          found: true,
-          took: creep.withdraw(st, RESOURCE_ENERGY) === OK ? Math.min(free, st.store[RESOURCE_ENERGY]) : 0
-        };
+        const want = Math.min(free, st.store[RESOURCE_ENERGY], maxDraw);
+        const rc = capped ? creep.withdraw(st, RESOURCE_ENERGY, want) : creep.withdraw(st, RESOURCE_ENERGY);
+        return { found: true, took: rc === OK ? want : 0 };
       }
     }
   }
-  const orphan = orphanSourcePile(node, Math.min(free, Math.max(threshold, ORPHAN_PILE_MIN)));
+  const orphan = orphanSourcePile(node, Math.min(free, Math.max(threshold, ORPHAN_PILE_MIN)), fits);
   if (orphan) {
     return { found: true, took: moveOrPickup(creep, orphan, opts ?? 5) };
   }
@@ -433,7 +440,7 @@ function takeEnergyAt(
   if (stores && stores.length > 0) {
     for (const st of stores) {
       if (st.store[RESOURCE_ENERGY] >= threshold) {
-        return { found: true, took: moveOrWithdraw(creep, st, opts ?? 5) };
+        return { found: true, took: moveOrWithdraw(creep, st, opts ?? 5, maxDraw) };
       }
     }
   }
@@ -454,7 +461,7 @@ function pickupTargetAt(
   node: WorldNode,
   minAmount: number,
   expectedFree: number
-): StructureLink | StructureContainer | StructureStorage | Resource<RESOURCE_ENERGY> | null {
+): StructureLink | StructureContainer | StructureStorage | StructureTerminal | Resource<RESOURCE_ENERGY> | null {
   const threshold = Math.min(minAmount, expectedFree);
   const besideLink =
     node.link !== undefined &&
@@ -506,7 +513,10 @@ function adjacentEnergySource(
   node: WorldNode,
   minAmount: number,
   free: number
-): { target: StructureLink | StructureContainer | StructureStorage | Resource<RESOURCE_ENERGY>; draw: number } | null {
+): {
+  target: StructureLink | StructureContainer | StructureStorage | StructureTerminal | Resource<RESOURCE_ENERGY>;
+  draw: number;
+} | null {
   if (free <= 0 || creep.room.name !== node.room) return null;
   if (
     node.kind !== "source" &&
@@ -1012,7 +1022,8 @@ export function runHauling(
   toNode: WorldNode,
   creep: Creep,
   tripTicks = 0,
-  roundTripTicks = tripTicks
+  roundTripTicks = tripTicks,
+  leave = 0
 ): Report<"energy"> {
   const c0 = nowCpu();
   let output = 0;
@@ -1253,7 +1264,16 @@ export function runHauling(
       }
       if (nodeRange(creep, fromNode) <= 2) fromNode.bufferedEnergy -= free;
     }
-    const { found, took } = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5));
+    const maxDraw =
+      fromNode.kind === "spawn" && fromRefillNeed > 0
+        ? Math.max(0, fromNode.bufferedEnergy - fromRefillNeed)
+        : fromNode.kind === "terminal" && leave > 0
+        ? Math.max(0, fromNode.bufferedEnergy - leave)
+        : Infinity;
+    const { found, took } = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5), maxDraw);
+    if (found && took > 0 && Number.isFinite(maxDraw)) {
+      fromNode.bufferedEnergy = Math.max(0, fromNode.bufferedEnergy - took);
+    }
     if (!found) {
       if ((needsUrgentRefill || fromNode.kind === "spawn") && carried >= 50) {
         creep.memory.d = true;
@@ -2873,7 +2893,7 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
       if (to === link) noteLinkInflow(link, output);
     }
   } else if (ttl > 2) {
-    let from: StructureLink | StructureContainer | StructureStorage | undefined;
+    let from: StructureLink | StructureContainer | StructureStorage | StructureTerminal | undefined;
     let want: number | undefined;
     if (spawn) from = linkHas && (!feed || !bankHas) ? link : bankHas ? bank : undefined;
     else if (feed) {
@@ -3320,4 +3340,16 @@ export function runSelling(
     if (lot >= MIN_LOT && market.deal(order.id, lot, node.room) === OK) output = lot * order.price;
   }
   return { gave: [amount("credits", node.id, output)], cpu: nowCpu() - c0 };
+}
+
+export function runSending(node: WorldNode, req: Inputs["send"]): Report<"energy"> | null {
+  const c0 = nowCpu();
+  const desk = node.terminal;
+  if (!desk) return null;
+  let output = 0;
+  const have = desk.store[RESOURCE_ENERGY] ?? 0;
+  if (!desk.cooldown && req.amount > 0 && have >= req.amount + req.cost) {
+    if (desk.send(RESOURCE_ENERGY, req.amount, req.toRoom) === OK) output = req.amount;
+  }
+  return { gave: [amount("energy", req.toRoom, output)], cpu: nowCpu() - c0 };
 }

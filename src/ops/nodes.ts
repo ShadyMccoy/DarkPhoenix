@@ -78,7 +78,7 @@ interface Places {
   bankNode: WorldNode | null;
 }
 
-const buffered = (piles: Resource[], stores: (StructureContainer | StructureStorage)[]): number =>
+const buffered = (piles: Resource[], stores: (StructureContainer | StructureStorage | StructureTerminal)[]): number =>
   piles.reduce((sum, p) => sum + p.amount, 0) + stores.reduce((sum, st) => sum + st.store[RESOURCE_ENERGY], 0);
 
 let tickCache: TickWorldCache | null = null;
@@ -976,8 +976,9 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
       y: desk.pos.y,
       spots: 8,
       edges: {},
-      bufferedEnergy: 0,
+      bufferedEnergy: desk.store[RESOURCE_ENERGY],
       live: true,
+      stores: [desk],
       terminal: desk
     };
   }
@@ -1036,7 +1037,15 @@ function sentTo(cache: TickWorldCache, room: string, except = room): { plannedEt
   for (const [from, plan] of Object.entries(Memory.opsPlans ?? {})) {
     if (from === room || from === except) continue;
     for (const op of plan.ops) {
-      if (op.kind !== "haul" || op.retiring || !ends.includes(op.inputs.toNodeId)) continue;
+      if (op.retiring) continue;
+      if (op.kind === "send") {
+        if (op.inputs.toRoom !== room) continue;
+        const sendRate = op.score.gives[0].rate;
+        sum.plannedEt += sendRate;
+        sum.staffedEt += sendRate;
+        continue;
+      }
+      if (op.kind !== "haul" || !ends.includes(op.inputs.toNodeId)) continue;
       const { rate } = op.score.gives[0];
       const crew = (cache.creepsByHome.get(from) ?? []).filter(c => !c.spawning && c.memory.job === op.id).length;
       sum.plannedEt += rate;
@@ -1122,13 +1131,18 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const terminalNode = places.terminalNode ? viewOf(places.terminalNode) : null;
   let labNode = places.labNode ? viewOf(places.labNode) : null;
   const banks: WorldNode[] = [];
+  const terminalTargets: WorldNode[] = [];
   if (spawnNode && places.bankNode) {
     for (const name of Object.keys(cache.gameRooms)) {
       const other = cache.gameRooms[name];
       if (name === room.name || !other.controller?.my) continue;
-      const { bankNode, spawnNode: theirSpawn } = placesOf(cache, other);
+      const { bankNode, spawnNode: theirSpawn, terminalNode: theirTerm } = placesOf(cache, other);
       const theirs = bankNode ?? theirSpawn;
-      if (theirs) banks.push(Object.assign(viewOf(theirs), { inflowEt: sentTo(cache, name, room.name).plannedEt }));
+      const inflowEt = sentTo(cache, name, room.name).plannedEt;
+      if (theirs) banks.push(Object.assign(viewOf(theirs), { inflowEt }));
+      if (places.terminalNode && theirTerm) {
+        terminalTargets.push(Object.assign(viewOf(theirTerm), { inflowEt }));
+      }
     }
   }
 
@@ -1449,6 +1463,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     terminalNode,
     labNode,
     banks,
+    terminalTargets,
     ...(terminalNode ? { market: marketFor(room.name) } : {}),
     openSites,
     sitesById,

@@ -78,7 +78,7 @@ export interface WorldNode {
   piles?: Resource<RESOURCE_ENERGY>[];
   mineralPiles?: Resource[];
   /** Containers/storage at/near this node. */
-  stores?: (StructureContainer | StructureStorage)[];
+  stores?: (StructureContainer | StructureStorage | StructureTerminal)[];
   /** Standing link structure attached to this node (if built). */
   link?: StructureLink;
   linkFed?: boolean;
@@ -154,6 +154,7 @@ export interface NodeGraph {
   terminalNode: WorldNode | null;
   /** Other owned rooms' storages, seen by a room that has one of its own. */
   banks?: WorldNode[];
+  terminalTargets?: WorldNode[];
   /** Three or more labs and a terminal that one tender can serve. */
   labNode: WorldNode | null;
   /** Read only when asked: orders are costly to list. Absent without a terminal. */
