@@ -109,15 +109,16 @@ baseline for one made after: make it again.
 | Id | What | Surface | Evidence |
 |---|---|---|---|
 | `ABSORB` | Closed (Z false): `haul:`-fed rooms plan immediately via `inflowEt` | none | `absorb-6-donor` wait `-4.6..-5.0` at `t=3001..4001`; `absorb-*` gym injects directly with `inflowEt=0` |
-| `TERMINAL-BUILD` | A level 6 room places and builds its terminal | `sites.ts` | `terminal-build`; branch `term-build` (`42d40b7`) ready for eval (`COST.terminal=100k`, `50k` stor gate, `gainEt=5`) |
+| `TERMINAL-BUILD` | A level 6 room places and builds its terminal (gate on empire/mineral worth, not `50k` stor!) | `sites.ts` | `term-build` (`42d40b7`) held (#40): `50k` gate builds dead 100k terminal in solo `board:v2` R8 (`126k`) AND locks out drained `LAST-ROOM` (`0-5k`). Terminals save `<0.5%` on 2x2 (`-5.1k` ticks) |
 | `YOUNG-COLONY` | Merged (`41f8453`): mobile settling miners + settling-build priority | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t -> +974t (-107t)`, `first build +286t -> +146t`, `miner walk 259t -> 79t` |
 | `DONOR-RING` | Stop drained RCL8 donors from hauling 1-4 e/t in a ring to each other | `planner.ts` | `multi-high-expand` `t=5001`: `W1N1 16k -> W0N1:1@3`, `W0N1 14k -> W2N2:1@4`, `W2N2 17k -> W1N1:1@3` |
 | `PILE-FLOAT-ROT` | Lower storageless fed-room ground-pile rot during RCL2-3 | `planner.ts` | Confirmed (#23): `multi-high-expand` parks at `PILE_FLOAT=20000`, burning `~20 e/t` pure rot/room (`~40 e/t` combined) |
 | `UPGRADER-WALK` | Merged (`01824d1`): `15W` upgraders get `move: 2` when `budget >= 1650` | `sizing.ts` | `absorb-6`: `66%->67% used`, `25%->22% wait`; pending `board:v2` RCL8 check |
-| `TERMINAL-USE` | Load, send, unload, as ops with a score | `kinds.ts`, `planner.ts`, `ops.ts` | the other three `terminal-*`; `gym:feed` `term-1to1-d4` 16.4 GCL/t. Infra slice in progress (`term-use-infra`) |
-| `LAST-ROOM` | RCL8 yields self-upgrade & forwards live surplus when another owned room `< RCL 8` (+ `ctrlLink` overflow past `~41 e/t`) | `planner.ts` | #25 (`stage-86.39`): 3x R8 burn `13.2-13.5/t` for 0 score while `W0N0` crawls at `9.2/t` (`8.92M` left); `keepStock(15,loss)` blocks sends until `~160k`; floor `~51.8 CP/t` (`~800k-1.24M` ticks saved!) |
+| `TERMINAL-USE` | Load, send, unload, as ops with a score | `kinds.ts`, `planner.ts`, `ops.ts` | Infra merged (`06639a4`); `planner.ts` wiring in progress (`term-use`) |
+| `LAST-ROOM` | RCL8 yields self-upgrade & forwards live surplus when another owned room `< RCL 8` (+ `ctrlLink` overflow past `~41 e/t`) | `planner.ts` | #25 (`stage-86.39`): 3x R8 burn `13.2-13.5/t` for 0 score while `W0N0` crawls at `9.2/t` (`8.92M` left); blueprint ready (#29); floor `~51.8-52.8 CP/t` (`~800k-1.24M` ticks saved!) |
 | `L5-UPGRADE` | Closed (resolved by `upgrader-walk` `01824d1`) | none | #37: `W1N0` replans `2x9W1C1M` (`15.97`) at R5 and `1x15W1C2M` (`up=14.96`, 97.5%) at R6; dropping `CPU_PRICE=3` hurts R6 `-0.47 NV@3` |
-| `FILLER-OVERKILL` | Cap `fillerCount` to 1 when 1 spawn has low busy / 1 source | `sizing.ts` | #33 (`stage-22.17`): `2xF(8C)` costs `1.07 e/t` (`10.7%` of `W0N0`'s income at `4%` busy); `~2.1 CP/t` across 4 rooms |
+| `FILLER-OVERKILL` | Pass `demandEt` to `fillerCount` (prereq merged `1fde211`) | `planner.ts` | #33/#39 (`stage-22.17`): `2xF(8C)` costs `1.07 e/t` (`10.7%` of `W0N0` at `4%` busy); `~2.13 e/t` across 4 rooms |
+| `REPAIR-SMALL` | Size `repairerBody` to actual room decay (`1W1C1M` when decay `< 50 hits/t`) | `sizing.ts`, `planner.ts` | #40 (`stage-22.17`): `W0N0` decays `22.5 hits/t` yet runs `2W2C4M` (`200 hits/t`, `9x` oversized); saves `~0.8 e/t` across 4 rooms |
 | `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: check after `PILE-FLOAT-ROT` | needs 135k points, gets about 80k; may be out of reach |
 | `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | `planner.ts` | `shed-room` link FAIL (only in the search spike) |
 | `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | owner first | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
