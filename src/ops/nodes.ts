@@ -957,7 +957,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
       edges: {},
       bufferedEnergy: lk.store[RESOURCE_ENERGY],
       live: true,
-      link: lk
+      link: lk,
+      piles: near(dropped, lk.pos.x, lk.pos.y, 2)
     };
     nodes[rn.id] = rn;
     relayNodes.push(rn);
