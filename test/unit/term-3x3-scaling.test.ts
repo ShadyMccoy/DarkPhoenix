@@ -399,4 +399,25 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     assert.isOk(send);
     assert.equal(send!.kind === "send" && send!.inputs.toRoom, "W4N1");
   });
+
+  it("clamps small flowEt (<10 e/t) terminal send to MIN_LOT instead of falling through to lin>=2 land-haulers", () => {
+    const graph = makeGraph({
+      storageEnergy: 0,
+      energyAvailable: 12900,
+      donorTermEnergy: 0,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0,
+      landDist: 164
+    });
+    graph.terminalTargets![0].inflowEt = 128.5; // want 133.3 - 128.5 = 4.8 e/t (48 < MIN_LOT)
+    graph.banks[0].inflowEt = 128.5;
+    const plan = planRoom(graph);
+    const send = plan.ops.find(op => op.kind === "send" && op.inputs.toRoom === "W4N1");
+    assert.isOk(send, "expected send op clamped to MIN_LOT for 4.8 e/t flow");
+    assert.equal(send!.kind === "send" && send!.inputs.amount, 100);
+    assert.isFalse(
+      plan.ops.some(op => op.kind === "haul" && op.inputs.toNodeId === "bank:W4N1"),
+      "must not fall through to expensive d=164 land haulers when terminal beats land"
+    );
+  });
 });
