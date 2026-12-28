@@ -81,11 +81,24 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
 - **Where the time goes:** three rooms are level 8 by tick 1.28M; the last half of the race waits for the
   one-source room, which gets about 6 points a tick while each finished room burns up to 15 that do not count.
 
+### Raced again after the two fixes (2026-12-28)
+
+| Bot | Draws, in thousand ticks | Mean |
+|---|---|---:|
+| `9d036aa`, the champion | 2,591 | 2,591 |
+| `baf469a`, shares energy between rooms | 2,493 / 2,496 / 2,389 | 2,460 |
+
+- **Better, but no champion:** all three draws beat the champion's one, by 5% on average. The bar is 10%.
+- **Noise:** the three draws lie within 4.5% of each other. The 10% apart above was measured before the fixes.
+- **Where the time goes:** the same place. Three rooms are level 8 at tick 1.27M (draw 0); the last one takes 1.22M more, at under
+  9 points a tick.
+- **Cost:** 206,000 to 252,000 simulated ticks, 26 to 34 minutes with four running at once.
+
 ## What counts as a champion
 
 A race on a `master` commit with the full world suite green, no errors, and at least 10% fewer ticks than the last champion:
 two draws of one bot can be that far apart. The 10% can come down once the noise has been measured again. If the race itself
-has changed since the last champion, race that one again first; the `9d036aa` row is from before two fixes.
+has changed since the last champion, race that one again first.
 
     node scripts/profit-graph.js record-race records/race-rcl8-2x2-<sha>.json "<short note>"
 

@@ -53,7 +53,8 @@ Ticks until every room is level 8. **Lower is better.** Floor: every source mine
 
 | Commit | Date | All rooms level 8 | Times the floor | First room level 8 | Spawn in every room | Intent CPU/t | Errors | Note |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `9d036aa` | 2026-12-28 | **2631k** | 2.81 | 1127k | 9k | 4.5 | 0 | baseline: master as of the first 2x2 race; no energy moves b |
+| `9d036aa` | 2026-12-28 | **2591k** | 2.77 | 1124k | 9k | 4.5 | 0 | champion, raced again after two race fixes; one draw |
+| `baf469a` | 2026-12-28 | **2493k** | 2.66 | 1126k | 9k | 4.5 | 0 | shares energy; mean of 3 draws 2460k; no champion (5%) |
 
 ## 3x3-gcl-open
 
