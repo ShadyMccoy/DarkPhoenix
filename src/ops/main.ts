@@ -218,7 +218,9 @@ export const loop = (): void => {
           carry: c.getActiveBodyparts(CARRY),
           move: c.getActiveBodyparts(MOVE),
           claim: c.getActiveBodyparts(CLAIM),
-          ranged: c.getActiveBodyparts(RANGED_ATTACK)
+          ranged: c.getActiveBodyparts(RANGED_ATTACK),
+          attack: c.getActiveBodyparts(ATTACK),
+          heal: c.getActiveBodyparts(HEAL)
         };
         onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
       }

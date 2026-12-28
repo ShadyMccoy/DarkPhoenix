@@ -1499,6 +1499,8 @@ class FastSim {
       for (const key in o) {
         if (key[0] === "_" && key !== "_id") delete o[key];
       }
+      // Body parts too, or a broken part fights on for good. The engine marks all of a body's parts at once.
+      if (o.body && o.body.length > 0 && o.body[0]._oldHits !== undefined) for (const p of o.body) delete p._oldHits;
     }
 
     // Commit cross-room creep border transitions (interRoom set by creeps/tick.js)

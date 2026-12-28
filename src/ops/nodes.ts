@@ -12,7 +12,7 @@ import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
 import { findPosts } from "./labs";
 import { Bid, Market, median } from "./worth";
-import { Colony, NodeEdge, NodeGraph, Refill, WorldNode } from "./types";
+import { Colony, Den, NodeEdge, NodeGraph, Refill, WorldNode } from "./types";
 
 interface CachedRoomTopology {
   spots: Record<string, number>;
@@ -108,8 +108,7 @@ function countSpots(terrain: RoomTerrain, x: number, y: number): number {
 const masks = new Map<string, Uint8Array>();
 
 /** Reads a room's terrain once: a walk asks for the same tiles thousands of times. */
-const terrainOf: TerrainOf = name => {
-  if (isClosed(name)) return undefined;
+const openTerrainOf: TerrainOf = name => {
   let mask = masks.get(name);
   if (!mask) {
     const terrain = safeGetTerrain(name);
@@ -121,6 +120,9 @@ const terrainOf: TerrainOf = name => {
   const known = mask;
   return (x, y) => known[x * 50 + y];
 };
+
+/** The same, but a closed room has none. */
+const terrainOf: TerrainOf = name => (isClosed(name) ? undefined : openTerrainOf(name));
 
 const FLOODS_KEPT = 8;
 const floods = new Map<string, Flood>();
@@ -549,6 +551,58 @@ const LOOK_AGAIN = 5000;
 const SCOUT_PATIENCE = 500;
 const TRY_AGAIN = 2000;
 
+/** How near its lair a keeper looks for the source it will guard. */
+const LAIR_REACH = 5;
+interface Hunt {
+  walk: number;
+  lap: number;
+}
+const huntWalks = new Map<string, Hunt | null>();
+
+/** Walks to and round `sources` in a keeper room, which is closed to everyone but the hunter. Null when it cannot get there. */
+function huntWalk(from: Place, room: string, sources: ObservedNode[]): Hunt | null {
+  const key = `${from.room}:${from.x},${from.y}>${room}|${sources.length}|${closedKey()}`;
+  const known = huntWalks.get(key);
+  if (known !== undefined) return known;
+  const inside: TerrainOf = name => (name === room ? openTerrainOf(name) : undefined);
+  const ticks = (terrain: TerrainOf, start: Place, ends: ObservedNode[]): number[] => {
+    if (ends.length === 0 || !roomsConnect(terrain, start.room, room)) return [];
+    const flood = new Flood(terrain, start);
+    return ends.map(s => flood.walk(s, 1)?.dist ?? Infinity);
+  };
+  const walk = Math.min(...ticks(name => inside(name) ?? terrainOf(name), from, sources));
+  // The round stays in the room. No keeper room has more than three sources, so a lap is every pair of them, and a pair walks it twice.
+  const pairs = sources.reduce<number[]>((all, s, i) => all.concat(ticks(inside, s, sources.slice(i + 1))), []);
+  const lap = pairs.reduce((sum, d) => sum + d, 0) * (sources.length === 2 ? 2 : 1);
+  const hunt = walk + lap < Infinity ? { walk, lap } : null;
+  huntWalks.set(key, hunt);
+  return hunt;
+}
+
+/** Each listed keeper room by the owned room nearest to it. */
+function readHunts(sources: ObservedNode[], hubs: Place[]): Record<string, Hunt & { home: string }> {
+  const hunts: Record<string, Hunt & { home: string }> = {};
+  for (const room of Memory.keeperRooms ?? []) {
+    const here = sources.filter(s => s.room === room);
+    if (here.length === 0) continue;
+    for (const hub of hubs) {
+      const hunt = huntWalk(hub, room, here);
+      if (hunt && (!hunts[room] || hunt.walk < hunts[room].walk)) hunts[room] = { ...hunt, home: hub.room };
+    }
+  }
+  return hunts;
+}
+
+function denOf({ walk, lap }: Hunt, sources: ObservedNode[], scan: RoomScan | undefined): Den {
+  const guards = (lair: Structure): boolean =>
+    sources.some(s => Math.max(Math.abs(s.x - lair.pos.x), Math.abs(s.y - lair.pos.y)) <= LAIR_REACH);
+  const lairs = (scan?.allStructures ?? []).filter(
+    (s): s is StructureKeeperLair => s.structureType === STRUCTURE_KEEPER_LAIR && guards(s)
+  );
+  const keepers = scan?.room.find(FIND_HOSTILE_CREEPS).filter(c => c.owner.username === KEEPER) ?? [];
+  return { walk, lap, sources: sources.length, lairs, keepers };
+}
+
 const roomFacts = (): Record<string, ObservedRoom> => Memory.opsRooms ?? (Memory.opsRooms = {});
 
 function raidOn(room: string): Raid | undefined {
@@ -638,6 +692,7 @@ interface Realm {
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
   sheds: Record<string, { room: string; controllerNodeId: string }>;
+  hunts: Record<string, Hunt & { home: string }>;
 }
 
 function readRealm(worldCache: Record<string, ObservedNode>, rooms: Map<string, RoomScan>, hubs: Place[]): Realm {
@@ -693,7 +748,7 @@ function readRealm(worldCache: Record<string, ObservedNode>, rooms: Map<string, 
     const { room, owned: ours } = colonies[home];
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
   }
-  return { hubs, miningRoomOf, colonies, sheds };
+  return { hubs, miningRoomOf, colonies, sheds, hunts: readHunts(sources, hubs) };
 }
 
 /** The owned room a creep works for. Whoever works a source works for the room that mines it, and
@@ -1395,6 +1450,13 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (raid) raids[name] = raid;
   }
 
+  const dens: Record<string, Den> = {};
+  for (const [name, hunt] of Object.entries(realm.hunts)) {
+    if (hunt.home !== room.name) continue;
+    const there = Object.values(worldCache).filter(o => o.kind === "source" && o.room === name);
+    dens[name] = denOf(hunt, there, cache.rooms.get(name));
+  }
+
   // Home sites first, then those in the remote rooms we mine.
   const openSites = getRoomSites(homeScan).slice();
   const remoteRooms = new Set(sourceNodes.map(s => s.room).filter(r => r !== room.name));
@@ -1455,6 +1517,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     shed: realm.sheds[room.name],
     raids,
     hostiles: cache.hostiles,
+    dens,
     towers,
     unseen: primarySpawn ? roomsToSee({ room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }) : [],
     rooms: {

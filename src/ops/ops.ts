@@ -10,11 +10,15 @@
  * node arguments handed in by the loop.
  */
 import {
+  ATTACK_HIT,
   BUILD_POWER,
   CREEP_LIFE,
   EXTRACTOR_PERIOD,
+  FIGHT_PART_COST,
+  FighterShape,
   HARVEST_MINERAL_POWER,
   HARVEST_POWER,
+  KEEPER_HITS,
   ROAD_UPKEEP_ET_PER_TILE,
   ROAD_WEAR_ET_PER_PART,
   SOURCE_RATE,
@@ -25,7 +29,9 @@ import {
   bodyList,
   buildRate,
   digRate,
+  fitToHunt,
   haulRate,
+  keeperDuel,
   partCount,
   walkPace,
   workmanCycleRate
@@ -37,7 +43,7 @@ import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
 import type { Inputs, OpOf } from "./contract";
 import { FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
-import { OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
+import { Den, OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
 import { MIN_LOT } from "./worth";
 import { closedKey, isClosed, roomXY } from "./paths";
 
@@ -46,18 +52,29 @@ const CLAIM_LIFE = 600;
 const RELAY_SHOT_MIN = 600;
 
 export function opsPartCount(body: OpsBodyShape): number {
-  return partCount(body) + (body.claim ?? 0) + (body.ranged ?? 0);
+  return partCount(body) + (body.claim ?? 0) + (body.ranged ?? 0) + (body.attack ?? 0) + (body.heal ?? 0);
 }
 
 export function opsBodyCost(body: OpsBodyShape): number {
-  return bodyCost(body) + (body.claim ?? 0) * 600 + (body.ranged ?? 0) * 150;
+  return (
+    bodyCost(body) +
+    (body.claim ?? 0) * 600 +
+    (body.ranged ?? 0) * 150 +
+    (body.attack ?? 0) * FIGHT_PART_COST.attack +
+    (body.heal ?? 0) * FIGHT_PART_COST.heal
+  );
 }
 
 export function opsBodyList(body: OpsBodyShape): BodyPartConstant[] {
-  const out = bodyList(body) as BodyPartConstant[];
+  // A healer keeps one MOVE behind its ATTACK, so that a wounded one can still walk.
+  const kept = body.heal ? 1 : 0;
+  const out = bodyList({ ...body, move: body.move - kept }) as BodyPartConstant[];
   const claims = body.claim ?? 0;
   for (let i = 0; i < claims; i++) out.push(CLAIM);
   for (let i = 0; i < (body.ranged ?? 0); i++) out.push(RANGED_ATTACK);
+  for (let i = 0; i < (body.attack ?? 0); i++) out.push(ATTACK);
+  for (let i = 0; i < kept; i++) out.push(MOVE);
+  for (let i = 0; i < (body.heal ?? 0); i++) out.push(HEAL);
   return out;
 }
 
@@ -2270,6 +2287,76 @@ export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<
       moveToward(creep, { x, y, room }, 3, { reusePath: 2 });
     } else {
       moveToward(creep, { x: 25, y: 25, room }, 20);
+    }
+  }
+  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+/** Damage a tick that kills every keeper of `lairs` lairs as it comes out, one each every 300 ticks. */
+export function scoreHunt(lairs: number): OpScore {
+  const outputEt = (lairs * KEEPER_HITS) / SOURCE_REGEN_TICKS;
+  return {
+    ok: lairs > 0,
+    outputEt,
+    cpEt: 0,
+    consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 2 * INTENT_CPU },
+    value: outputEt,
+    note: `${lairs} lairs`
+  };
+}
+
+function fighterOf(creep: Creep): FighterShape {
+  const parts = (type: BodyPartConstant): number => creep.body.filter(p => p.type === type).length;
+  return { work: 0, carry: 0, move: parts(MOVE), attack: parts(ATTACK), heal: parts(HEAL) };
+}
+
+/**
+ * Takes on the nearest keeper once fit, and sees it through while it can win. It mends on the way there, out of reach of
+ * them all. With no keeper out it waits beside the lair that is due next.
+ */
+export function runHunting(room: string, den: Den | undefined, creep: Creep): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const wounded = creep.hits < creep.hitsMax;
+  if (creep.room.name !== room || !den) {
+    if (wounded) creep.heal(creep);
+    moveToward(creep, { x: 25, y: 25, room }, 20);
+  } else {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const away = (o: { pos: RoomPosition }): number => range(creep.pos.x, creep.pos.y, o.pos.x, o.pos.y);
+    const closer = (best: Creep | undefined, k: Creep): Creep => (best && away(best) <= away(k) ? best : k);
+    const guards = new Set(den.lairs.map(l => `Keeper${l.id}`));
+    const prey = den.keepers.filter(k => guards.has(k.name)).reduce(closer, undefined);
+    const body = fighterOf(creep);
+    const hurt = creep.hitsMax - creep.hits;
+    const fit = fitToHunt(body, hurt);
+    const engaged =
+      prey &&
+      away(prey) <= 3 &&
+      keeperDuel(body, { hurt, foe: prey.hits, gap: Math.max(0, away(prey) - 1) }).lost < Infinity;
+    if (prey && engaged && away(prey) <= 1) {
+      const blow = ATTACK_HIT * creep.getActiveBodyparts(ATTACK);
+      const strikes = prey.getActiveBodyparts(ATTACK) > 0 ? 2 : 1;
+      if (creep.attack(prey) === OK) output = Math.min(prey.hits, strikes * blow);
+      creep.move(creep.pos.getDirectionTo(prey));
+    } else {
+      if (wounded) creep.heal(creep);
+      const reach = den.keepers.filter(k => away(k) <= 3);
+      const due = den.lairs.reduce<StructureKeeperLair | undefined>(
+        (best, l) => (best && (best.ticksToSpawn ?? 0) <= (l.ticksToSpawn ?? 0) ? best : l),
+        undefined
+      );
+      if (!engaged && !fit && reach.length > 0) {
+        stepAway(creep, reach);
+      } else {
+        const next = prey ?? due;
+        const gap = prey && !engaged && !fit ? 4 : 1;
+        if (next) moveToward(creep, { x: next.pos.x, y: next.pos.y, room }, gap, { reusePath: 3, maxRooms: 1 });
+      }
     }
   }
   return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };

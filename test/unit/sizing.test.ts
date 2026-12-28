@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { bodyCost, buildRate } from "../../src/primitives";
+import { FighterShape, bodyCost, buildRate, fitToHunt, keeperDuel, keeperOutShare } from "../../src/primitives";
 import {
   builderBody,
   builderBodyFor,
@@ -12,6 +12,7 @@ import {
   haulerBody,
   haulerBodyFor,
   haulerFleetFor,
+  hunterBody,
   hubServiceBody,
   minerBody,
   mobileMinerBody,
@@ -319,5 +320,40 @@ describe("sizing", () => {
     assert.deepEqual(repairerBody(2300), { work: 2, carry: 2, move: 4 });
     assert.deepEqual(repairerBody(300), { work: 1, carry: 2, move: 2 });
     assert.isNull(repairerBody(299));
+  });
+});
+
+describe("sizing: the hunter of a keeper room", () => {
+  const [RCL6, RCL7] = [2300, 5600];
+  const price = (b: FighterShape): number => bodyCost(b) + b.attack * 80 + b.heal * 250;
+  const fighter = (attack: number, heal: number): FighterShape => ({ work: 0, carry: 0, move: attack + heal, attack, heal });
+  const LAPS = [60, 144, 200];
+
+  it("RCL6 cannot buy one and RCL7 can, for one source or three", () => {
+    for (const lairs of [1, 2, 3]) {
+      for (const lap of LAPS) {
+        assert.isNull(hunterBody(RCL6, lairs, lap));
+        const body = hunterBody(RCL7, lairs, lap)!;
+        assert.isAtMost(price(body), RCL7);
+        assert.isAtMost(body.move + body.attack + body.heal, 50);
+        assert.isAtLeast(body.move, body.attack + body.heal, "slower than a tile a tick");
+        assert.isTrue(fitToHunt(body));
+      }
+    }
+  });
+
+  it("keeps up with its keepers: each is out under 5% of the time", () => {
+    for (const lap of LAPS) assert.isBelow(keeperOutShare(hunterBody(RCL7, 3, lap)!, 3, lap / 3), 0.05);
+  });
+
+  it("a longer round buys more healing", () => {
+    assert.isAbove(hunterBody(RCL7, 3, 200)!.heal, hunterBody(RCL7, 3, 60)!.heal);
+  });
+
+  it("too few ATTACK lose the duel, and a wounded hunter must rest first", () => {
+    assert.equal(keeperDuel(fighter(8, 4)).lost, Infinity);
+    assert.equal(keeperOutShare(fighter(8, 4), 3, 50), 1);
+    assert.isTrue(fitToHunt(fighter(18, 6)));
+    assert.isFalse(fitToHunt(fighter(18, 6), 2000));
   });
 });

@@ -25,12 +25,14 @@ const HEAVY_FILES = new Set([
   "ops-job-lock.test.ts",
   "ops-3x3-breakdowns.test.ts",
   "ops-lab-site.test.ts",
+  "ops-hunt.test.ts",
 ]);
 
 const WEIGHTS = {
   "ops-chain": 150,
   "ops-react": 120,
   "ops-dig": 160,
+  "ops-hunt": 160,
   "ops-sell": 40,
   "ops-spawn-throughput": 132,
   "ops-spawn-headroom-rcl6": 123,

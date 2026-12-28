@@ -37,6 +37,7 @@ import {
   fillerCount,
   guardCrew,
   haulerBodyFor,
+  hunterBody,
   labTenderBody,
   haulerFleetFor,
   minerBody,
@@ -122,6 +123,8 @@ const CREW_COVERS = 0.9;
 /** Below this many ticks to downgrade the upgrade sink goes first again: any
  * upgrade restores the timer, so a short spell tops it back up. */
 const DOWNGRADE_GUARD = 5000;
+/** Ticks a hunter's successor may wait for the spawn and its price. */
+const HUNTER_LEAD = 50;
 /** How far ahead a production body's replacement holds back spending on sinks. */
 const REPLACE_HORIZON = 100;
 /** RCL2's full set: below it haulers refill on arrival. */
@@ -715,6 +718,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const fits = (op: Op): boolean => {
       if (BODILESS.includes(op.kind) || op.kind === "dig" || op.kind === "react") return false;
       if (op.kind === "guard") return c.getActiveBodyparts(RANGED_ATTACK) > 0;
+      if (op.kind === "hunt") return c.getActiveBodyparts(ATTACK) > 0;
       if (op.kind === "scout") return c.body.every(p => p.type === MOVE);
       if (op.kind === "reserve" || op.kind === "claim") return hasClaim;
       if (op.kind === "upgrade" || op.kind === "work" || op.kind === "build" || op.kind === "repair")
@@ -3250,7 +3254,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   planSend();
 
   ops.push(...carriedWorkers(graph, ops));
-  chains.push(...planDefence(graph, spawnNode, ops), ...planScout(graph, spawnNode, ops));
+  chains.push(
+    ...planDefence(graph, spawnNode, ops),
+    ...planHunts(graph, spawnNode, ops),
+    ...planScout(graph, spawnNode, ops)
+  );
 
   for (const rn of graph.relayNodes) {
     if (!rn.link || (rn.link.store?.[RESOURCE_ENERGY] ?? 0) <= 0) continue;
@@ -3357,6 +3365,26 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
       )
     );
     if (inTime) notes.push(`guard(${room}): ${crew.count}x${crew.body.ranged}R`);
+  }
+  return notes;
+}
+
+/** One hunter for each keeper room this room holds, its successor there as it dies. */
+function planHunts(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
+  const notes: string[] = [];
+  for (const [room, den] of Object.entries(graph.dens ?? {})) {
+    const body = hunterBody(graph.rooms[graph.roomName].energyCapacityAvailable, den.sources, den.lap);
+    if (!body) continue;
+    const lead = scoreSpawn(body, den.walk).deliveryTicks ?? 0;
+    ops.push(
+      ...makeCrewedOp(
+        "hunt",
+        graph.roomName,
+        { spawnNodeId: spawnNode.id, room, lairs: den.sources, body, count: 1, walk: den.walk },
+        { priority: 380, replaceLead: lead + HUNTER_LEAD }
+      )
+    );
+    notes.push(`hunt(${room}): ${body.attack}A${body.heal}H @ d=${den.walk}`);
   }
   return notes;
 }
@@ -3790,6 +3818,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
               if (op.kind === "fill") return 1;
               if (op.kind === "reserve") return isCushionedReserve(op) ? 1300 : 50;
               if (op.kind === "claim" || op.kind === "scout") return 50;
+              if (op.kind === "hunt") return 900;
               if (isCtrlHaul(op)) return 1000;
               if (op.kind === "upgrade") return 1100;
               return 1200;
@@ -3832,8 +3861,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const vital = staffed.filter(op => op.kind === "fill" || isPrimaryFeedMine(op) || isPrimaryFeedHaul(op));
   const imminentVital = (op: Op): { op: Op; slack: number } | null => {
     if (op.heartbeat || vital.includes(op) || (spawnNode?.spawns?.length ?? 1) > 1) return null;
-    const { work, carry, move, claim } = op.body;
-    const ticks = (work + carry + move + (claim ?? 0)) * SPAWN_TICKS_PER_PART;
+    const ticks = opsPartCount(op.body) * SPAWN_TICKS_PER_PART;
     let best: { op: Op; slack: number } | null = null;
     for (const v of vital) {
       if (staffOf(v, v.replaceLead) < 1 || staffOf(v, v.replaceLead + ticks) >= 1) continue;
@@ -3863,7 +3891,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const held = Math.max(0, Math.min(reserve, energyCapacityAvailable - cost));
     if (cost <= energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
       return spawnPick(op, true, rule, pickList, reserve);
-    if ((producing(op) || op.heartbeat || op.kind === "dig") && cost <= energyCapacityAvailable)
+    if ((producing(op) || op.heartbeat || op.kind === "dig" || op.kind === "hunt") && cost <= energyCapacityAvailable)
       return spawnPick(op, false, rule, pickList, reserve);
     if (!isCushionedReserve(op) && cost <= energyCapacityAvailable) waitingForEnergy = true;
   }

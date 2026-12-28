@@ -196,6 +196,8 @@ export const PART_COST: Record<"work" | "carry" | "move", number> = {
   move: 50
 };
 
+export const FIGHT_PART_COST = { attack: 80, heal: 250 };
+
 /** A workman body as counts. The only body shape v2 knows until M2. */
 export interface WorkmanShape {
   work: number;
@@ -319,4 +321,96 @@ export function workmenPerSource(s: WorkmanShape, distance: number, spots: numbe
   const effectiveWork = s.work * (fill / cycle);
   const wanted = Math.ceil(SOURCE_SATURATION_WORK / Math.max(effectiveWork, 0.01));
   return Math.max(1, Math.min(spots, wanted));
+}
+
+export const ATTACK_HIT = 30;
+export const SHOT_HIT = 10;
+export const HEAL_HIT = 12;
+const PART_HITS = 100;
+
+/** A source keeper: TOUGH and MOVE take the first hits, then ATTACK and RANGED_ATTACK by turns. */
+export const KEEPER_HITS = 5000;
+/** Energy a tick of a source in a keeper room. */
+export const KEEPER_SOURCE_RATE = 4000 / SOURCE_REGEN_TICKS;
+const KEEPER_SHIELD = 30;
+const KEEPER_ARMS = 10;
+
+export interface FighterShape extends WorkmanShape {
+  attack: number;
+  heal: number;
+}
+
+/** Parts still working after `lost` hits, of `count` that start `first` parts from the front and stand `step` apart. */
+function partsLeft(lost: number, first: number, count: number, step = 1): number {
+  let left = 0;
+  for (let i = 0; i < count; i++) if ((first + i * step + 1) * PART_HITS > lost) left++;
+  return left;
+}
+
+/**
+ * Further hits a fighter loses killing a keeper with `foe` hits from `gap` tiles short of arm's length when it has lost
+ * `hurt` already, or Infinity when the keeper wins, and how long it takes. Every tick both strike and both strike
+ * back, so each deals its ATTACK twice, and the keeper shoots besides, also at the fighter as it walks up.
+ * The fighter's MOVE, all but one, stands in front of its ATTACK.
+ */
+export function keeperDuel(
+  { move, attack, heal }: FighterShape,
+  { hurt = 0, foe = KEEPER_HITS, gap = 2 } = {}
+): { lost: number; ticks: number } {
+  const hits = (move + attack + heal) * PART_HITS - hurt;
+  let lost = gap * KEEPER_ARMS * SHOT_HIT;
+  let dealt = KEEPER_HITS - foe;
+  let ticks = gap;
+  while (dealt < KEEPER_HITS && lost < hits) {
+    const blows = 2 * ATTACK_HIT * partsLeft(hurt + lost, move - 1, attack);
+    if (blows === 0) return { lost: Infinity, ticks };
+    ticks++;
+    lost +=
+      2 * ATTACK_HIT * partsLeft(dealt, KEEPER_SHIELD, KEEPER_ARMS, 2) +
+      SHOT_HIT * partsLeft(dealt, KEEPER_SHIELD + 1, KEEPER_ARMS, 2);
+    dealt += blows;
+  }
+  return { lost: lost < hits ? lost : Infinity, ticks };
+}
+
+/** Share of its hits a hunter must keep in every duel. */
+const HUNTER_RESERVE = 0.2;
+
+/** Whether a hunter that lost `hurt` hits may take on a fresh keeper. */
+export function fitToHunt(body: FighterShape, hurt = 0): boolean {
+  const hits = (body.move + body.attack + body.heal) * PART_HITS;
+  return hurt + keeperDuel(body, { hurt }).lost <= (1 - HUNTER_RESERVE) * hits;
+}
+
+/**
+ * Share of the time a hunter leaves each keeper of its room standing, over one life after its first round. It finds
+ * every keeper out and goes from lair to lair, `hop` ticks apart, healing as it walks. Its front MOVE parts are the
+ * first broken and the last mended, and broken parts weigh as much, so it crawls at first. A lair puts out its next
+ * keeper 300 ticks after the last was first hurt. 1 when it is no match for a keeper.
+ */
+export function keeperOutShare(body: FighterShape, lairs: number, hop: number): number {
+  if (!fitToHunt(body)) return 1;
+  const { move, attack, heal } = body;
+  const due = new Array<number>(lairs).fill(0);
+  let clock = 0;
+  let hurt = 0;
+  let out = 0;
+  let from = 0;
+  for (let visit = 0; clock < CREEP_LIFE; visit++) {
+    const lair = visit % lairs;
+    for (let walked = visit > 0 ? 0 : hop; walked < hop || clock < due[lair] || !fitToHunt(body, hurt); clock++) {
+      const legs = partsLeft(hurt, 0, move - 1) + partsLeft(hurt, move - 1 + attack, 1);
+      walked += Math.min(1, legs / (attack + heal));
+      hurt = Math.max(0, hurt - heal * HEAL_HIT);
+    }
+    const gap = clock > due[lair] ? 2 : 0;
+    const duel = keeperDuel(body, { hurt, gap });
+    const stood = clock + duel.ticks - due[lair];
+    due[lair] = clock + gap + 1 + SOURCE_REGEN_TICKS;
+    clock += duel.ticks;
+    hurt += duel.lost;
+    if (visit === lairs - 1) from = clock;
+    if (visit >= lairs) out += stood;
+  }
+  return Math.min(1, out / (lairs * (clock - from)));
 }
