@@ -14,7 +14,9 @@ export interface Imagined {
   neighbour?: { walk: number; rcl: number; bank?: number };
 }
 
-const HOME = "W1N1";
+/** Names no test world uses: the planner remembers a layout by room name. */
+const HOME = "W91N91";
+const NEXT_DOOR = "W92N91";
 const at = (x: number, y: number, roomName = HOME) => ({ x, y, roomName });
 
 const creep = (job: string): any => ({
@@ -70,10 +72,10 @@ export function imagine(room: Imagined): NodeGraph {
   const ctrlNode = controller("ctrl:home", HOME, rcl, true);
   join(spawnNode, ctrlNode, 12);
   const controllerNodes = [ctrlNode];
-  if (remotes.length > 0) controllerNodes.push(controller("ctrl:remote", "W2N1", 0, false));
+  if (remotes.length > 0) controllerNodes.push(controller("ctrl:remote", NEXT_DOOR, 0, false));
   const sourceNodes = sources.concat(remotes).map((walk, i) => {
     const away = i >= sources.length;
-    const src = node(`src:${i}`, "source", away ? "W2N1" : HOME, {
+    const src = node(`src:${i}`, "source", away ? NEXT_DOOR : HOME, {
       controllerNodeId: away ? "ctrl:remote" : ctrlNode.id,
       sourceCapEt: away ? 5 : 10
     });

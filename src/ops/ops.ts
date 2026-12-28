@@ -2720,11 +2720,11 @@ export function runFilling(
     const taken = peers.some(
       p =>
         p.hasRoom &&
-        (needy.length === 0 || (p.loading && scarce)) &&
+        (needy.length === 0 || p.loading) &&
         range(p.x, p.y, at.x, at.y) <= 1 &&
         range(p.x, p.y, creep.pos.x, creep.pos.y) <= 1
     );
-    if (!taken) return false;
+    if (!scarce || !taken) return false;
     const terrain = creep.room.getTerrain();
     for (let x = at.x - 1; x <= at.x + 1; x++) {
       for (let y = at.y - 1; y <= at.y + 1; y++) {
