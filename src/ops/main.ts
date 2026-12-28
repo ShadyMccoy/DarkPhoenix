@@ -248,8 +248,11 @@ export const loop = (): void => {
         if (res) bookRun(ledger, op, res);
       }
 
-      for (const op of plan.ops) {
-        const res = op.kind === "sell" ? runOp(op, ctx) : null;
+      const termOps = plan.ops
+        .filter(op => op.kind === "send" || op.kind === "sell")
+        .sort((a, b) => b.priority - a.priority);
+      for (const op of termOps) {
+        const res = runOp(op, ctx);
         if (res) bookRun(ledger, op, res);
       }
 
