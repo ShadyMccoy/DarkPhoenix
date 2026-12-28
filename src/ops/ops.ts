@@ -39,7 +39,7 @@ import type { Inputs, OpOf } from "./contract";
 import { FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
 import { OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
 import { MIN_LOT } from "./worth";
-import { closedKey, isClosed, roomXY } from "./paths";
+import { isClosed, isGuarded, limitKey, roomXY } from "./paths";
 
 const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
@@ -228,14 +228,15 @@ function roomManhattan(a: string, b: string): number {
 }
 
 function nextExitsToward(fromRoom: string, toRoom: string): ExitConstant[] {
-  if (routedPast !== closedKey()) {
-    routedPast = closedKey();
+  if (routedPast !== limitKey()) {
+    routedPast = limitKey();
     routeCache.clear();
   }
   const key = `${fromRoom}->${toRoom}`;
   const cached = routeCache.get(key);
   if (cached !== undefined) return cached;
-  const routeCallback = (name: string): number => (isClosed(name) && name !== toRoom ? Infinity : 1);
+  const barred = (name: string): boolean => (isClosed(name) || isGuarded(name)) && name !== toRoom;
+  const routeCallback = (name: string): number => (barred(name) ? Infinity : 1);
   const route = Game.map.findRoute(fromRoom, toRoom, { routeCallback });
   if (!Array.isArray(route) || route.length === 0) {
     routeCache.set(key, []);
@@ -261,7 +262,7 @@ function nextExitsToward(fromRoom: string, toRoom: string): ExitConstant[] {
       out.push(dir);
       continue;
     }
-    if (isClosed(nextRoom) && nextRoom !== toRoom) continue;
+    if (barred(nextRoom)) continue;
     if (roomManhattan(nextRoom, toRoom) > minHops - 1) continue;
     if (minHops === 2) {
       const nextExits = Game.map.describeExits(nextRoom);
@@ -328,18 +329,21 @@ function moveToward(
 ): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
   if (creep.room.name !== target.room) {
-    const exitDirs = nextExitsToward(creep.room.name, target.room);
-    if (exitDirs.length > 0) {
-      const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
-      for (const dir of exitDirs) {
-        const c = bestExitCandidate(creep, dir, target);
-        if (c) candidates.push(c);
-      }
-      candidates.sort((a, b) => a.total - b.total || a.there - b.there);
-      const localOpts = opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 };
-      for (const c of candidates) {
-        if (creep.moveTo(c.pos, localOpts) !== ERR_NO_PATH) return false;
-      }
+    // Among keepers the way is chosen tile by tile, not exit by exit.
+    const exitDirs = isGuarded(creep.room.name) ? [] : nextExitsToward(creep.room.name, target.room);
+    if (exitDirs.length === 0) {
+      creep.moveTo(new RoomPosition(target.x, target.y, target.room), { ...opts, range: stopRange, reusePath: 50 });
+      return false;
+    }
+    const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
+    for (const dir of exitDirs) {
+      const c = bestExitCandidate(creep, dir, target);
+      if (c) candidates.push(c);
+    }
+    candidates.sort((a, b) => a.total - b.total || a.there - b.there);
+    const localOpts = opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 };
+    for (const c of candidates) {
+      if (creep.moveTo(c.pos, localOpts) !== ERR_NO_PATH) return false;
     }
   }
   const pos = new RoomPosition(target.x, target.y, target.room);

@@ -38,8 +38,10 @@ export interface Raid {
 export interface ObservedRoom {
   /** Last tick it was visible. */
   seen?: number;
-  /** Not to be entered before this tick: keepers, a stronghold or another player's room. */
+  /** Not to be entered before this tick: a stronghold or another player's room. */
   closedUntil?: number;
+  /** Lairs and what their keepers guard. The room may be crossed out of their reach. */
+  guards?: { x: number; y: number }[];
   raid?: Raid;
   /** The last scout sent, and when. */
   scout?: string;

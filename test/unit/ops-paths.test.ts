@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { walkPath } from "../../src/ops/paths";
+import { GUARDED_COST, GUARD_RANGE, inKeeperRing, limitRooms, walkPath, walkTiles } from "../../src/ops/paths";
 
 type Paint = (x: number, y: number) => "." | "#" | "~";
 
@@ -56,5 +56,38 @@ describe("ops walking distance", () => {
   it("an unknown room cannot be walked through", () => {
     const rooms = world({ W0N0: door("west", middle) });
     assert.isNull(walkPath(rooms, at("W0N0", 5, 25), at("W2N0", 25, 25), 1));
+  });
+});
+
+describe("ops walking past keepers", () => {
+  const away = (t: { x: number; y: number }, x: number, y: number) => Math.max(Math.abs(t.x - x), Math.abs(t.y - y));
+  const open = world({ W0N0: bordered });
+  const tight = world({ W0N0: (x, y) => (Math.abs(y - 25) > 2 ? "#" : bordered(x, y)) });
+  const guard = { x: 25, y: 25 };
+
+  before(() => limitRooms([], { W0N0: [guard] }));
+  after(() => limitRooms([], {}));
+
+  it("with room to spare, the walk goes round a guarded spot out of its keeper's reach", () => {
+    const tiles = walkTiles(open, at("W0N0", 10, 25), at("W0N0", 40, 25), 1)!;
+    assert.isAbove(Math.min(...tiles.map(t => away(t, guard.x, guard.y))), GUARD_RANGE);
+  });
+
+  it("with no way round, the walk goes through and its price rules it out for any creep's life", () => {
+    const { dist, steps } = walkPath(tight, at("W0N0", 10, 25), at("W0N0", 40, 25), 1)!;
+    assert.equal(steps, 29);
+    assert.equal(dist, 29 + (2 * GUARD_RANGE + 1) * (GUARDED_COST - 1));
+    assert.isAbove(dist, 1000);
+  });
+
+  it("keeper rooms are told by name: round the middle of a block, not the middle itself", () => {
+    const names = ["W4S26", "W6S25", "E14N16", "W5S25", "W3S26", "W7S25", "W0N0"];
+    assert.deepEqual(names.filter(inKeeperRing), ["W4S26", "W6S25", "E14N16"]);
+  });
+
+  it("a change of guards voids what was measured before, and says so once", () => {
+    assert.isFalse(limitRooms([], { W0N0: [guard] }));
+    assert.isTrue(limitRooms([], { W0N0: [guard, { x: 5, y: 5 }] }));
+    assert.isTrue(limitRooms([], { W0N0: [guard] }));
   });
 });

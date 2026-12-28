@@ -14,9 +14,14 @@
  * good. A loaded hauler that has stood still for STUCK_TICKS moves an empty one back.
  */
 
+import { GUARDED_COST, eachGuardedTile, isClosed, isGuarded } from "./paths";
+
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
 const CREEP_COST = 4;
 const HEAVY_WORKER_COST = 24;
+/** A plain tile costs 2 here and 1 in a priced walk. */
+const GUARDED_TILE_COST = 2 * GUARDED_COST;
+const WALL = 1;
 const WORK_RANGE = {
   harvest: 1,
   upgradeController: 3,
@@ -68,6 +73,24 @@ type MoveToFn = (
   c?: MoveToOpts
 ) => ScreepsReturnCode;
 
+let shutMatrix: CostMatrix | undefined;
+
+/** A room no path may enter: every border tile is blocked. */
+function shut(): CostMatrix {
+  if (shutMatrix) return shutMatrix;
+  shutMatrix = new PathFinder.CostMatrix();
+  for (let i = 0; i < 50; i++) {
+    for (const [x, y] of [
+      [0, i],
+      [49, i],
+      [i, 0],
+      [i, 49]
+    ])
+      shutMatrix.set(x, y, 255);
+  }
+  return shutMatrix;
+}
+
 export function installTraffic(): void {
   const proto = Creep.prototype as unknown as {
     move: MoveFn;
@@ -97,13 +120,27 @@ export function installTraffic(): void {
     c?: MoveToOpts
   ): ScreepsReturnCode {
     const byXY = typeof a === "number";
+    const goal = byXY ? this.pos : (a as RoomPosition | { pos: RoomPosition });
+    const goalRoom = ("pos" in goal ? goal.pos : goal).roomName;
     const opts: MoveToOpts = {
       ...((byXY ? c : b) as MoveToOpts | undefined),
       ignoreCreeps: true,
       costCallback: (roomName: string, matrix: CostMatrix) => {
         const room = Game.rooms[roomName];
-        if (!room) return matrix;
+        const guarded = isGuarded(roomName);
+        const closed = isClosed(roomName);
+        if (!room && !guarded && !closed) return matrix;
+        if (closed && roomName !== this.pos.roomName && roomName !== goalRoom) return shut();
         const out = matrix.clone();
+        if (guarded) {
+          // A cost overrides the terrain under it, walls included.
+          const terrain = Game.map.getRoomTerrain(roomName);
+          eachGuardedTile(roomName, (x, y) => {
+            if (terrain.get(x, y) === WALL || out.get(x, y) >= GUARDED_TILE_COST) return;
+            out.set(x, y, GUARDED_TILE_COST);
+          });
+        }
+        if (!room) return out;
         for (const other of room.find(FIND_CREEPS)) {
           if (other.id === this.id) continue;
           const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;

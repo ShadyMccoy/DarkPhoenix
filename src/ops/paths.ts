@@ -12,6 +12,10 @@ export type TerrainOf = (room: string) => ((x: number, y: number) => number) | u
 const WALL = 1;
 const SWAMP = 2;
 const SWAMP_COST = 5;
+/** Tiles this near a lair, or what its keeper guards, are within the keeper's shot on its way there. */
+export const GUARD_RANGE = 5;
+/** Plain steps a guarded tile is worth: crossing one guard's ground outlasts a claimer. */
+export const GUARDED_COST = 100;
 /** Farther apart than this many rooms is not walked. */
 const MAX_ROOMS_APART = 3;
 /** Rooms around the two ends that a detour may pass through. */
@@ -38,20 +42,48 @@ export function roomXY(name: string): { rx: number; ry: number } {
     : { rx: 0, ry: 0 };
 }
 
-let closedRooms = new Set<string>();
-let closedStamp = "";
+interface Spot {
+  x: number;
+  y: number;
+}
 
-/** Rooms no creep may enter. Returns whether the set changed: every walk measured before is then void. */
-export function closeRooms(names: string[]): boolean {
-  const stamp = [...names].sort().join();
-  if (stamp === closedStamp) return false;
-  closedStamp = stamp;
-  closedRooms = new Set(names);
+/** The map puts keepers in the eight rooms round the middle of every ten by ten block. */
+export function inKeeperRing(room: string): boolean {
+  const m = /^[WE](\d+)[NS](\d+)$/.exec(room);
+  const [x, y] = m ? [Number(m[1]) % 10, Number(m[2]) % 10] : [0, 0];
+  return Math.max(Math.abs(x - 5), Math.abs(y - 5)) === 1;
+}
+
+let closedRooms = new Set<string>();
+let guardedRooms = new Map<string, Spot[]>();
+let limitStamp = "";
+
+/** Rooms no creep may enter, and the spots keepers hold in rooms a creep may cross. Returns whether
+ * anything changed: every walk measured before is then void. */
+export function limitRooms(closed: string[], guards: Record<string, Spot[]>): boolean {
+  const held = Object.keys(guards)
+    .sort()
+    .map(room => `${room}:${guards[room].map(g => `${g.x}-${g.y}`).join("+")}`);
+  const stamp = `${[...closed].sort().join()}|${held.join()}`;
+  if (stamp === limitStamp) return false;
+  limitStamp = stamp;
+  closedRooms = new Set(closed);
+  guardedRooms = new Map(Object.entries(guards));
   return true;
 }
 
 export const isClosed = (room: string): boolean => closedRooms.has(room);
-export const closedKey = (): string => closedStamp;
+export const isGuarded = (room: string): boolean => guardedRooms.has(room);
+export const limitKey = (): string => limitStamp;
+
+/** Every tile of a room within its keepers' reach. */
+export function eachGuardedTile(room: string, visit: (x: number, y: number) => void): void {
+  for (const g of guardedRooms.get(room) ?? []) {
+    for (let y = Math.max(0, g.y - GUARD_RANGE); y <= Math.min(49, g.y + GUARD_RANGE); y++) {
+      for (let x = Math.max(0, g.x - GUARD_RANGE); x <= Math.min(49, g.x + GUARD_RANGE); x++) visit(x, y);
+    }
+  }
+}
 
 const roomAt = (rx: number, ry: number): string =>
   `${rx < 0 ? `W${-rx - 1}` : `E${rx}`}${ry < 0 ? `N${-ry - 1}` : `S${ry}`}`;
@@ -157,7 +189,8 @@ export class Flood {
     const at = row * SPAN + col;
     if (this.read[at]) return;
     this.read[at] = 1;
-    const terrain = this.terrainOf(roomAt(this.rx + col, this.ry + row));
+    const room = roomAt(this.rx + col, this.ry + row);
+    const terrain = this.terrainOf(room);
     if (!terrain) return;
     for (let y = 0; y < 50; y++) {
       for (let x = 0; x < 50; x++) {
@@ -165,6 +198,10 @@ export class Flood {
         this.cost[(row * 50 + y) * SIDE + col * 50 + x] = mask % 2 === WALL ? 0 : mask === SWAMP ? SWAMP_COST : 1;
       }
     }
+    eachGuardedTile(room, (x, y) => {
+      const tile = (row * 50 + y) * SIDE + col * 50 + x;
+      if (this.cost[tile]) this.cost[tile] = GUARDED_COST;
+    });
   }
 
   private reach(tile: number, d: number, steps: number): void {
