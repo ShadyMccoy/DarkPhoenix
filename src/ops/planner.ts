@@ -1276,7 +1276,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (directDist - dist < 6) continue;
       const linkRange = linkRangeOf(rn.link, destNode.link);
       const maxRelayEt = Math.min(
-        0.8 * (LINK_CAPACITY / linkRange),
+        (rcl >= 8 ? 0.9 : 0.8) * (LINK_CAPACITY / linkRange),
         destNode.id === ctrlNode.id ? rclUpgradeCap : Infinity
       );
       const sizeDist = Math.min(directDist, dist + 3);
