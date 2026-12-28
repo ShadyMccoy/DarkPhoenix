@@ -209,7 +209,7 @@ function terminalBuilt(botFile) {
     const _id = `link_tower_${i}`;
     sim.roomObjects[_id] = { _id, type: "tower", room: MOTHER, x, y, user: "bot", hits: 3000, hitsMax: 3000, store: { energy: 1000 }, storeCapacityResource: { energy: 1000 }, notifyWhenAttacked: true };
   }
-  for (const [i, [x, y]] of [[15, 21], [35, 36]].entries()) {
+  for (const [i, [x, y]] of [[15, 22], [35, 36]].entries()) {
     const _id = `link_scont_${i}`;
     sim.roomObjects[_id] = { _id, type: "container", room: MOTHER, x, y, hits: 250000, hitsMax: 250000, store: { energy: 0 }, storeCapacity: 2000, nextDecayTime: 5000, notifyWhenAttacked: true };
   }

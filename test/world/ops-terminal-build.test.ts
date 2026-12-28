@@ -21,7 +21,7 @@ function roomWith(opts: { rcl: number; storageEnergy: number; towers?: number; s
     }
   }
   if (opts.sourceContainers) {
-    objects.push({ type: "container", x: 15, y: 21, energy: 0 });
+    objects.push({ type: "container", x: 15, y: 22, energy: 0 });
     objects.push({ type: "container", x: 35, y: 36, energy: 0 });
   }
   return objects;
