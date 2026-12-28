@@ -116,7 +116,8 @@ baseline for one made after: make it again.
 | `UPGRADER-WALK` | Merged (`01824d1`): `15W` upgraders get `move: 2` when `budget >= 1650` | `sizing.ts` | `absorb-6`: `66%->67% used`, `25%->22% wait`; pending `board:v2` RCL8 check |
 | `TERMINAL-USE` | Load, send, unload, as ops with a score | `kinds.ts`, `planner.ts`, `ops.ts` | the other three `terminal-*`; `gym:feed` `term-1to1-d4` 16.4 GCL/t. Infra slice in progress (`term-use-infra`) |
 | `LAST-ROOM` | RCL8 yields self-upgrade & forwards live surplus when another owned room `< RCL 8` (+ `ctrlLink` overflow past `~41 e/t`) | `planner.ts` | #25 (`stage-86.39`): 3x R8 burn `13.2-13.5/t` for 0 score while `W0N0` crawls at `9.2/t` (`8.92M` left); `keepStock(15,loss)` blocks sends until `~160k`; floor `~51.8 CP/t` (`~800k-1.24M` ticks saved!) |
-| `L5-UPGRADE` | Level 5 should not upgrade less than level 4 | `planner.ts` | last section of this file; planned, not measured |
+| `L5-UPGRADE` | Level 5 should not upgrade less than level 4 | `upgradeScore.ts` | Confirmed (#33): `W1N0` drops `R4 17.14 -> R5/R6 13.20` (`-3.94 CP/t`) because `CPU_PRICE=3` activates at `work===15` (`budget>=1600`) |
+| `FILLER-OVERKILL` | Cap `fillerCount` to 1 when 1 spawn has low busy / 1 source | `sizing.ts` | #33 (`stage-22.17`): `2xF(8C)` costs `1.07 e/t` (`10.7%` of `W0N0`'s income at `4%` busy); `~2.1 CP/t` across 4 rooms |
 | `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: check after `PILE-FLOAT-ROT` | needs 135k points, gets about 80k; may be out of reach |
 | `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | `planner.ts` | `shed-room` link FAIL (only in the search spike) |
 | `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | owner first | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
