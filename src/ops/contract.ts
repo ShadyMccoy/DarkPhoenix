@@ -72,6 +72,7 @@ interface Fed extends Crewed {
 
 interface Carry extends Fed {
   toNodeId: string;
+  leave?: number;
 }
 
 export interface Inputs {

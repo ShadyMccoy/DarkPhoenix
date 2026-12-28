@@ -3125,7 +3125,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   body,
                   count,
                   walk: 1,
-                  dist
+                  dist,
+                  ...(unloadReserve > 0 ? { leave: unloadReserve } : {})
                 },
                 { priority: 75, replaceLead: (hire.deliveryTicks ?? 0) + 10 }
               )
