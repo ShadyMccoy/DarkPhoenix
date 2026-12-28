@@ -56,6 +56,13 @@ export function minerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape |
   return { work, carry: 0, move: 1 };
 }
 
+export function mobileMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
+  const pairCost = PART_COST.work + PART_COST.move;
+  if (budget < pairCost) return null;
+  const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor(budget / pairCost));
+  return { work, carry: 0, move: work };
+}
+
 /**
  * Miner that works several sources in turn: WORK to dig `energy`, one refill of them all, in what
  * walking the `lap` leaves of a refill period, and MOVE for a tile a tick. Null when that cannot be bought.

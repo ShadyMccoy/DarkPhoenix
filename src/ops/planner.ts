@@ -42,6 +42,7 @@ import {
   minerBody,
   mineralHaulerBody,
   mineralMinerBody,
+  mobileMinerBody,
   postMinerBody,
   repairerBody,
   tellerBody,
@@ -1592,7 +1593,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     : [];
   for (const src of feeders) {
     const walk = walkTo(graph, src.id);
-    const mBody = minerBody(budget);
+    const mBody = mobileMinerBody(budget);
     const mScore = mBody && scoreMine(mBody, scoreSpawn(mBody, walk).arrivalTtl ?? 0, SOURCE_RATE);
     const dist = reachOfSite(src);
     const bBody = builderBodyFor(budget, dist, SOURCE_RATE, walk);
@@ -3259,14 +3260,13 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const miners = minersOf(op);
     return miners !== undefined && crewOf(miners.id) === 0;
   };
-  const settlers = new Set(
+  const settlingBuilds = new Set(
     graph.colony
-      ? plan.ops
-          .filter(op => op.kind === "build" && op.inputs.site.room === graph.colony?.room)
-          .map(op => minersOf(op)?.id)
+      ? plan.ops.filter(op => op.kind === "build" && op.inputs.site.room === graph.colony?.room).map(op => op.id)
       : []
   );
-  const settles = (op: Op): boolean => op.kind === "claim" || settlers.has(op.id);
+  const settlers = new Set(plan.ops.filter(op => settlingBuilds.has(op.id)).map(op => minersOf(op)?.id));
+  const settles = (op: Op): boolean => op.kind === "claim" || settlers.has(op.id) || settlingBuilds.has(op.id);
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
@@ -3494,7 +3494,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const surplus = (graph.spawnNode?.bufferedEnergy ?? 0) > 0 || !incomplete.some(x => producing(x.op));
     const mustHave = incomplete.filter(
       x =>
-        x.have === 0 &&
+        (x.have === 0 || settlingBuilds.has(x.op.id)) &&
         (surplus || (x.op.kind === "reserve" && !isCushionedReserve(x.op)) || x.op.kind === "scout" || settles(x.op)) &&
         (settles(x.op) ||
           x.op.kind === "scout" ||
@@ -3506,7 +3506,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     );
     if (mustHave.length > 0) {
       rule = "one-of-each-sink";
-      pickList = mustHave.sort((a, b) => kindRank(a.op) - kindRank(b.op));
+      pickList = mustHave.sort(
+        (a, b) => Number(settles(b.op)) - Number(settles(a.op)) || kindRank(a.op) - kindRank(b.op)
+      );
     } else if (filler) {
       rule = "filler";
       pickList = [filler];
