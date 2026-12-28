@@ -79,8 +79,7 @@ should then show in the long runs. If it does not, a link is missing from the gy
 | First spawn: claim -> spawn1 built (`spawn1-build`) | `+974t` (was `+1081t`), first build `+146t`, miner walk `79t` | works |
 | Two donors for one child (`carry-2donors`) | `149.7/133.3/t` (`112%`), 0 flips | works |
 | Shed: drop a spawnless room when a better one waits (`shed-room`) | shed none, claimed never | missing |
-
-Not cut into links yet: `last-room` (RCL8 room redirecting energy instead of burning 15 CP/t).
+| Last room: RCL8 yields self-upgrade & sends to climbing room (`last-room`) | R8 self `12.0/t`, sent `1.7/t`, child up `0.3/t` | missing |
 
 **How to judge a change**
 
@@ -116,7 +115,7 @@ baseline for one made after: make it again.
 | `PILE-FLOAT-ROT` | Lower storageless fed-room ground-pile rot during RCL2-3 | `planner.ts` | Confirmed (#23): `multi-high-expand` parks at `PILE_FLOAT=20000`, burning `~20 e/t` pure rot/room (`~40 e/t` combined) |
 | `UPGRADER-WALK` | Give heavy upgraders (`work >= 15`) `move: 2` instead of `move: 1` | `sizing.ts` | Confirmed (#23): `15W1C2M` vs `15W1C1M` @ `d=15` `+8.7%` plain / `+4.5%` road net CP/t, higher `cp/inE`; `W0N0` `walkToR3=17` saves `68-119t`/creep |
 | `TERMINAL-USE` | Load, send, unload, as ops with a score | `kinds.ts`, `planner.ts`, `ops.ts` | the other three `terminal-*`; `gym:feed` `term-1to1-d4` 16.4 GCL/t. Infra slice in progress (`term-use-infra`) |
-| `LAST-ROOM` | Send what finished rooms burn to the room still climbing | `planner.ts` | in the last 40% of a race each level 8 room upgrades 15 a tick that do not count, and the last room makes 6 to 7. Likely the largest gain in the score; needs hauling or a terminal to carry it |
+| `LAST-ROOM` | RCL8 yields self-upgrade & forwards live surplus when another owned room `< RCL 8` (+ `ctrlLink` overflow past `~41 e/t`) | `planner.ts` | #25 (`stage-86.39`): 3x R8 burn `13.2-13.5/t` for 0 score while `W0N0` crawls at `9.2/t` (`8.92M` left); `keepStock(15,loss)` blocks sends until `~160k`; floor `~51.8 CP/t` (`~800k-1.24M` ticks saved!) |
 | `L5-UPGRADE` | Level 5 should not upgrade less than level 4 | `planner.ts` | last section of this file; planned, not measured |
 | `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: check after `PILE-FLOAT-ROT` | needs 135k points, gets about 80k; may be out of reach |
 | `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | `planner.ts` | `shed-room` link FAIL (only in the search spike) |
