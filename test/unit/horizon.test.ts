@@ -1,0 +1,81 @@
+import { assert } from "chai";
+import { Problem, RoomStart, VirtualOp, describe as tell, levelOps, search } from "../sim/horizon";
+
+const rcl6 = (name: string, at: number, terminal = true): RoomStart => ({ name, at, terminal, level: 6, spare: 40 });
+
+const keeper = (room: string, node: string): VirtualOp => ({
+  id: `${node}@${room}`,
+  room,
+  takes: node,
+  level: 7,
+  cost: 20000,
+  gain: 25
+});
+
+const terminal = (room: string): VirtualOp => ({
+  id: `terminal@${room}`,
+  room,
+  level: 6,
+  cost: 100000,
+  gain: 0,
+  grants: "terminal"
+});
+
+function world(rooms: RoomStart[], horizon = 200000, extra: VirtualOp[] = []): Problem {
+  const ops = rooms.reduce<VirtualOp[]>(
+    (all, r) => all.concat(levelOps(r, 7), [keeper(r.name, "sk1"), keeper(r.name, "sk2")]),
+    extra
+  );
+  return { rooms, ops, horizon };
+}
+
+const doneAt = (p: Problem, id: string): number => {
+  const step = search(p).steps.find(s => s.finished.includes(id));
+  const next = search(p).steps[search(p).steps.indexOf(step as never) + 1];
+  return step ? next?.t ?? p.horizon : Infinity;
+};
+
+describe("horizon spike: which virtual op to fund next", () => {
+  const pair = world([rcl6("A", 0), rcl6("B", 1)]);
+
+  it("pools two rooms so that one unlocks keeper mining sooner", () => {
+    const pooled = search(pair);
+    const apart = search({ ...pair, transfers: false });
+    console.log(`apart ${Math.round(apart.earned)}\n${tell(apart)}\npooled ${Math.round(pooled.earned)}\n${tell(pooled)}`);
+    console.log(`expanded ${pooled.expanded}`);
+    assert.isAbove(pooled.earned, apart.earned);
+    const first = pooled.steps[0].funds;
+    assert.equal(first.A, first.B, "both rooms start on the same project");
+  });
+
+  it("does not build what cannot pay back inside the horizon", () => {
+    const short = world([rcl6("A", 0), rcl6("B", 1)], 40000);
+    assert.closeTo(search(short).earned, 80 * 40000, 1);
+  });
+
+  it("keeps far rooms without terminals to themselves", () => {
+    const far = world([rcl6("A", 0, false), rcl6("B", 8, false)]);
+    for (const step of search(far).steps) {
+      for (const [room, op] of Object.entries(step.funds)) assert.include(op, `@${room}`);
+    }
+  });
+
+  it("buys terminals when they are worth it for the pooling", () => {
+    const bare = [rcl6("A", 0, false), rcl6("B", 2, false)];
+    const without = search(world(bare));
+    const with_ = search(world(bare, 200000, [terminal("A"), terminal("B")]));
+    console.log(`without ${Math.round(without.earned)}, with ${Math.round(with_.earned)}\n${tell(with_)}`);
+    assert.isAbove(with_.earned, without.earned);
+  });
+
+  it("finds what exhaustive search finds", () => {
+    const small: Problem = {
+      rooms: [rcl6("A", 0), rcl6("B", 3)],
+      horizon: 200000,
+      ops: [...levelOps(rcl6("A", 0), 7), ...levelOps(rcl6("B", 3), 7), keeper("A", "sk1"), keeper("B", "sk1")]
+    };
+    const exact = search(small, false);
+    assert.closeTo(search(small).earned, exact.earned, exact.earned * 2e-4);
+    assert.isBelow(doneAt(small, "rcl7@A"), Infinity);
+  });
+});
