@@ -215,4 +215,123 @@ describe("R8-RELAY-CAP-090: RCL8 uses 0.90 relay link utilization cap while RCL7
       "RCL8 cap 0.90 * (800/25) = 28.80 e/t must reject the 3rd remote 10 e/t source"
     );
   });
+
+  it("at RCL8 with two competing range-22 relays, prefers <=0.8 headroom over closer 0.8..0.9 overflow and still uses overflow when needed", () => {
+    const budget = 12900;
+    const spawns = [
+      { pos: { x: 23, y: 25 } } as any,
+      { pos: { x: 23, y: 22 } } as any,
+      { pos: { x: 25, y: 21 } } as any
+    ];
+    const spawn = makeNode("spawn:W1N1", "spawn", "W1N1", 23, 25, {
+      link: { pos: { x: 23, y: 25, roomName: "W1N1" } } as any,
+      post: { x: 24, y: 24 },
+      spawns,
+      stores: [
+        {
+          structureType: STRUCTURE_STORAGE,
+          pos: { x: 23, y: 23 },
+          store: { [RESOURCE_ENERGY]: 80000, getFreeCapacity: () => 920000 }
+        } as any
+      ],
+      bufferedEnergy: 80000
+    });
+    const ctrl = makeNode("ctrl:W1N1", "controller", "W1N1", 23, 12, {
+      owned: true,
+      link: { pos: { x: 23, y: 14, roomName: "W1N1" } } as any,
+      controller: { ticksToDowngrade: 50000 } as any
+    });
+    // Two relays at linkRange=22 from spawnLink(23,25): softCap=0.8*(800/22)=29.09, maxCap=0.9*(800/22)=32.73.
+    const relayA = makeNode("relay:24,47", "relay", "W1N1", 24, 47, {
+      link: { pos: { x: 24, y: 47, roomName: "W1N1" } } as any
+    });
+    const relayB = makeNode("relay:23,47", "relay", "W1N1", 23, 47, {
+      link: { pos: { x: 23, y: 47, roomName: "W1N1" } } as any
+    });
+    const homeSrc = makeNode("src:h0", "source", "W1N1", 14, 25, { controllerNodeId: ctrl.id, sourceCapEt: 10 });
+    const rCtrl = makeNode("ctrl:W0N1", "controller", "W0N1", 25, 25, { owned: false, reservedUntil: 4800 });
+    // Five 10 e/t remotes all 1 tile closer to relayA (dist=29) than relayB (dist=30):
+    // First 2 fill relayA to 20 e/t (<=29.09), next 2 prefer relayB (<=29.09) over closer relayA overflow,
+    // and the 5th overflows onto relayA (30 <= 32.73) since neither relay has <=0.8 headroom left.
+    const remotes = [0, 1, 2, 3, 4].map(i =>
+      makeNode(`src:r${i}`, "source", "W0N1", 15 + i * 2, 20, { controllerNodeId: rCtrl.id, sourceCapEt: 10 })
+    );
+
+    join(spawn, ctrl, 13, true);
+    join(spawn, relayA, 22);
+    join(spawn, relayB, 22);
+    join(spawn, homeSrc, 9, true);
+    join(homeSrc, ctrl, 16, true);
+    join(spawn, rCtrl, 52);
+
+    for (const r of remotes) {
+      join(r, spawn, 54);
+      join(r, ctrl, 64);
+      join(r, relayA, 29);
+      join(r, relayB, 30);
+    }
+
+    const sources = [homeSrc, ...remotes];
+    const nodes: Record<string, WorldNode> = {};
+    for (const n of [spawn, ctrl, relayA, relayB, rCtrl, ...sources]) nodes[n.id] = n;
+
+    const plan = planRoom({
+      tick: 1000,
+      roomName: "W1N1",
+      raids: {},
+      hostiles: {},
+      towers: [],
+      unseen: [],
+      miningRoomOf: Object.fromEntries(sources.map(s => [s.id, "W1N1"])),
+      rooms: {
+        W1N1: {
+          rcl: 8,
+          rclProgress: 0,
+          rclProgressTotal: 1000000,
+          energyAvailable: budget,
+          energyCapacityAvailable: budget,
+          creeps: [
+            makeCreep("fill:spawn:W1N1", { carry: 8, move: 8 }),
+            makeCreep("mine:src:h0", { work: 5, move: 1 }),
+            makeCreep("haul:src:h0->spawn:W1N1", { carry: 5, move: 5 }),
+            ...remotes.map(r => makeCreep(`mine:${r.id}`, { work: 5, move: 1 }, "W0N1"))
+          ]
+        }
+      },
+      nodes,
+      spawnNode: spawn,
+      controllerNode: ctrl,
+      controllerNodes: [ctrl, rCtrl],
+      sourceNodes: sources,
+      relayNodes: [relayA, relayB],
+      openSites: [],
+      sitesById: {},
+      built: { spawn: spawns.length, extension: 60, storage: 1, link: 4 },
+      hasStorage: true,
+      containerPositions: new Set(),
+      labPositions: [],
+      occupiedPositions: new Set(),
+      obstaclePositions: new Set(),
+      roadPositions: new Set(),
+      damagedRoads: []
+    });
+
+    const remoteHauls = plan.ops.filter(
+      (o): o is OpOf<"haul"> =>
+        (o.kind === "haul" || o.kind === "roadHaul") && o.inputs.supply.at.startsWith("src:r")
+    );
+    const toA = remoteHauls.filter(o => o.inputs.toNodeId === relayA.id).map(o => o.inputs.supply.at);
+    const toB = remoteHauls.filter(o => o.inputs.toNodeId === relayB.id).map(o => o.inputs.supply.at);
+
+    assert.equal(
+      toB.length,
+      2,
+      `expected 2 remotes routed to relayB (<=0.8 headroom) instead of piling onto closer relayA; toA=${toA}, toB=${toB}`
+    );
+    assert.equal(
+      toA.length,
+      3,
+      `expected 3 remotes routed to closer relayA (2 under 0.8 + 1 overflow in 0.8..0.9); toA=${toA}, toB=${toB}`
+    );
+  });
 });
