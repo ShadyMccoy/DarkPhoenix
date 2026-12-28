@@ -2,7 +2,7 @@
 /**
  * Save the live market order book, to see what trades and at what price. Reads only.
  *
- *   node scripts/market-snapshot.js            save one snapshot to records/market/
+ *   node scripts/market-snapshot.js [good...]  save one snapshot to records/market/
  *   node scripts/market-snapshot.js --report   what shrank between the saved snapshots
  *
  * Needs SCREEPS_TOKEN. The token may ask for orders 60 times an hour, one request per good.
@@ -47,18 +47,29 @@ function fills(before, after) {
   return sides;
 }
 
-function save() {
+/** A snapshot that never asked about a good says nothing about it, so it is skipped, not read as empty. */
+function totals(shots, good) {
+  const total = { buy: { units: 0, credits: 0, gone: 0 }, sell: { units: 0, credits: 0, gone: 0 } };
+  const asked = shots.map(s => s.orders[good]).filter(Boolean);
+  for (let i = 1; i < asked.length; i++) {
+    const step = fills(asked[i - 1], asked[i]);
+    for (const side of ["buy", "sell"]) for (const k in total[side]) total[side][k] += step[side][k];
+  }
+  return total;
+}
+
+function save(goods) {
   const time = new Date().toISOString();
   const orders = {};
   const history = {};
-  for (const good of GOODS) {
+  for (const good of goods) {
     orders[good] = get(`orders?resourceType=${good}&shard=${SHARD}`).list;
     history[good] = get(`stats?resourceType=${good}&shard=${SHARD}`).stats;
   }
   fs.mkdirSync(DIR, { recursive: true });
   const file = path.join(DIR, time.replace(/:/g, "-") + ".json.gz");
   fs.writeFileSync(file, zlib.gzipSync(JSON.stringify({ time, shard: SHARD, orders, history })));
-  console.log(`${file}: ${GOODS.length} goods, ${fs.statSync(file).size} bytes`);
+  console.log(`${file}: ${goods.length} goods, ${fs.statSync(file).size} bytes`);
 }
 
 function report() {
@@ -71,11 +82,7 @@ function report() {
   console.log(`${shots.length} snapshots, ${shots[0].time} to ${shots[shots.length - 1].time}`);
   const rows = [];
   for (const good of GOODS) {
-    const total = { buy: { units: 0, credits: 0, gone: 0 }, sell: { units: 0, credits: 0, gone: 0 } };
-    for (let i = 1; i < shots.length; i++) {
-      const step = fills(shots[i - 1].orders[good] || [], shots[i].orders[good] || []);
-      for (const side of ["buy", "sell"]) for (const k in total[side]) total[side][k] += step[side][k];
-    }
+    const total = totals(shots, good);
     for (const side of ["buy", "sell"]) {
       const t = total[side];
       if (t.units || t.gone) rows.push({ good, order: side, filled: t.units, avgPrice: t.units ? +(t.credits / t.units).toFixed(2) : null, vanished: t.gone });
@@ -89,7 +96,7 @@ if (require.main === module) {
   else if (!process.env.SCREEPS_TOKEN) {
     console.error("market-snapshot: set SCREEPS_TOKEN");
     process.exit(1);
-  } else save();
+  } else save(process.argv.length > 2 ? process.argv.slice(2) : GOODS);
 }
 
-module.exports = { fills };
+module.exports = { fills, totals };
