@@ -423,7 +423,6 @@ const storage: Strategy = ({ graph, placement }) => {
   return [{ ...bank, gainEt: 1.5, why: "bank" }];
 };
 
-const TERMINAL_MIN_STORAGE_ENERGY = 50000;
 const TERMINAL_GAIN_ET = 5;
 
 const terminalSite: Strategy = ({ graph, placement }) => {
@@ -435,8 +434,11 @@ const terminalSite: Strategy = ({ graph, placement }) => {
   const spot = placement.terminal;
   if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
   if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[rcl] ?? 0)) return [];
-  const store = graph.spawnNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
-  if ((store?.store?.[RESOURCE_ENERGY] ?? 0) < TERMINAL_MIN_STORAGE_ENERGY) return [];
+  const otherOwned =
+    typeof Game !== "undefined"
+      ? Object.values(Game.rooms).some(r => r.name !== graph.roomName && r.controller?.my)
+      : false;
+  if (!otherOwned) return [];
   return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];
 };
 

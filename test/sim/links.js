@@ -142,8 +142,19 @@ function absorb(rcl, extraEt, into = "storage") {
 }
 
 function terminalBuilt(botFile) {
-  const { sim } = world(botFile, { [MOTHER]: { rcl: 6, storageEnergy: 100000 } });
-  const has = type => Object.values(sim.roomObjects).some(o => o && (o.type === type || o.structureType === type));
+  const { sim } = world(botFile, {
+    [MOTHER]: { rcl: 6, storageEnergy: 100000 },
+    [FAR]: { rcl: 6, storageEnergy: 0 }
+  });
+  for (const [i, [x, y]] of [[27, 27], [28, 27]].entries()) {
+    const _id = `link_tower_${i}`;
+    sim.roomObjects[_id] = { _id, type: "tower", room: MOTHER, x, y, user: "bot", hits: 3000, hitsMax: 3000, store: { energy: 1000 }, storeCapacityResource: { energy: 1000 }, notifyWhenAttacked: true };
+  }
+  for (const [i, [x, y]] of [[15, 21], [35, 36]].entries()) {
+    const _id = `link_scont_${i}`;
+    sim.roomObjects[_id] = { _id, type: "container", room: MOTHER, x, y, hits: 250000, hitsMax: 250000, store: { energy: 0 }, storeCapacity: 2000, nextDecayTime: 5000, notifyWhenAttacked: true };
+  }
+  const has = type => Object.values(sim.roomObjects).some(o => o && o.room === MOTHER && (o.type === type || o.structureType === type));
   sim.run(300);
   const site = has("terminal");
   return { reading: site ? "site placed" : "no site in 300 ticks", ok: site, sim };

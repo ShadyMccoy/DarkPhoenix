@@ -31,18 +31,34 @@ describe("ops terminal build", function () {
   this.timeout(120000);
   const bot = opsBot("ops-terminal-build");
 
-  it("places a terminal site within 300 ticks in a rich RCL6 room with towers and containers standing", () => {
+  it("places a terminal site within 300 ticks in an RCL6 empire room with towers and containers standing", () => {
+    const sim = new FastSim({ botFile: bot.file, gclLevel: 2, logConsole: false, audit: true });
+    sim.addRoom(
+      ROOM,
+      makeClusterTerrain(ROOM, [ROOM, "W5N1"]),
+      roomWith({ rcl: 6, storageEnergy: 100000, towers: 2, sourceContainers: true })
+    );
+    sim.addRoom("W5N1", makeClusterTerrain("W5N1", [ROOM, "W5N1"]), makeOwnedRoomObjects("W5N1", { rcl: 6, storageEnergy: 0 }));
+    sim.run(300);
+    const site = Object.values(sim.roomObjects).find(
+      (o: any) => o && o.room === ROOM && (o.type === "terminal" || o.structureType === "terminal")
+    ) as any;
+    assert.isOk(site, "finished RCL6 empire room never placed a terminal construction site in 300 ticks");
+    assert.equal(sim.errors.length, 0, "bot threw errors while placing terminal");
+  });
+
+  it("never places a terminal site in a solo RCL8 room even with 126k storage energy", () => {
     const sim = new FastSim({ botFile: bot.file, gclLevel: 1, logConsole: false, audit: true });
     sim.addRoom(
       ROOM,
       makeClusterTerrain(ROOM, [ROOM]),
-      roomWith({ rcl: 6, storageEnergy: 100000, towers: 2, sourceContainers: true })
+      roomWith({ rcl: 8, storageEnergy: 126000, towers: 2, sourceContainers: true })
     );
     sim.run(300);
     const site = Object.values(sim.roomObjects).find(
-      (o: any) => o && (o.type === "terminal" || o.structureType === "terminal")
+      (o: any) => o && o.room === ROOM && (o.type === "terminal" || o.structureType === "terminal")
     ) as any;
-    assert.isOk(site, "rich finished RCL6 room never placed a terminal construction site in 300 ticks");
-    assert.equal(sim.errors.length, 0, "bot threw errors while placing terminal");
+    assert.isNotOk(site, "solo RCL8 room should not place a 100k terminal with no other owned rooms");
+    assert.equal(sim.errors.length, 0, "bot threw errors on solo RCL8 room");
   });
 });

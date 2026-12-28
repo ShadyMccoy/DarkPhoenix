@@ -57,7 +57,10 @@ function installGlobals() {
   };
   g.Game = {
     time: 1000,
-    rooms: { W1N1: { name: "W1N1", lookForAt: () => [] } },
+    rooms: {
+      W1N1: { name: "W1N1", controller: { my: true }, lookForAt: () => [] },
+      W5N1: { name: "W5N1", controller: { my: true }, lookForAt: () => [] }
+    },
     map: { getRoomTerrain: () => ({ get: () => 0 }) }
   };
   return () => {
@@ -268,10 +271,9 @@ describe("terminal site strategy (TERMINAL-BUILD)", () => {
     assert.equal(bestSite(s, offers)?.structureType, "terminal");
   });
 
-  it("never offers a terminal below RCL6, without storage, with low storage energy, while extensions grow, or when already built/blocked", () => {
+  it("never offers a terminal below RCL6, without storage, when solo, while extensions grow, or when already built/blocked", () => {
     assert.isFalse(offeredSites(makeSurvey({ rcl: 5 })).some(o => o.structureType === "terminal"));
     assert.isFalse(offeredSites(makeSurvey({ hasStorage: false })).some(o => o.structureType === "terminal"));
-    assert.isFalse(offeredSites(makeSurvey({ storageEnergy: 49999 })).some(o => o.structureType === "terminal"));
     assert.isFalse(offeredSites(makeSurvey({ extensions: 39 })).some(o => o.structureType === "terminal"));
     assert.isFalse(offeredSites(makeSurvey({ builtTerminal: 1 })).some(o => o.structureType === "terminal"));
     assert.isFalse(
@@ -281,6 +283,10 @@ describe("terminal site strategy (TERMINAL-BUILD)", () => {
     assert.isFalse(
       offeredSites(makeSurvey({ occupied: [23 * 50 + 23] })).some(o => o.structureType === "terminal")
     );
+    assert.isTrue(offeredSites(makeSurvey({ storageEnergy: 0 })).some(o => o.structureType === "terminal"));
+    delete (global as any).Game.rooms.W5N1;
+    assert.isFalse(offeredSites(makeSurvey({ rcl: 6, storageEnergy: 126000 })).some(o => o.structureType === "terminal"));
+    assert.isFalse(offeredSites(makeSurvey({ rcl: 8, storageEnergy: 126000 })).some(o => o.structureType === "terminal"));
   });
 
   it("does not jump ahead of towers or source containers on payback", () => {
