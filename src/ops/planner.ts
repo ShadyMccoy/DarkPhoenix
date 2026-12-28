@@ -3071,7 +3071,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           termTargetFull = true;
           continue;
         }
-        const amount = Math.min(Math.floor(flowEt * TERMINAL_COOLDOWN), targetFree);
+        const amount = Math.min(Math.max(MIN_LOT, Math.floor(flowEt * TERMINAL_COOLDOWN)), targetFree);
         if (amount < MIN_LOT) continue;
         const cost =
           typeof Game !== "undefined" && Game.market?.calcTransactionCost
