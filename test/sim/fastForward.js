@@ -41,10 +41,11 @@ function readRooms(sim, userId = "bot") {
     const r = rooms.get(o.room);
     if (!r || o.user !== userId) continue;
     if (o.type === "spawn") r.spawns += 1;
-    if (o.type === "storage") {
+    if (o.type === "storage" || o.type === "terminal") {
+      const cap = o.type === "storage" ? C.STORAGE_CAPACITY : C.TERMINAL_CAPACITY;
       const held = Object.values(o.store || {}).reduce((n, v) => n + (v || 0), 0);
       r.bank += (o.store && o.store.energy) || 0;
-      r.bankFree += Math.max(0, C.STORAGE_CAPACITY - held);
+      r.bankFree += Math.max(0, cap - held);
     }
   }
   return [...rooms.values()].sort((a, b) => a.room.localeCompare(b.room));
@@ -87,13 +88,30 @@ function planSkip(rooms, rates, margin) {
 
 /** Add `ticks` worth of the measured rates to the world. Nothing else in it moves. */
 function applySkip(sim, rates, gclRate, ticks) {
+  const byRoom = new Map();
   for (const o of Object.values(sim.roomObjects)) {
     const rate = o && rates[o.room];
     if (!rate) continue;
     if (o.type === "controller" && o.level >= 1 && o.level < TOP) {
       o.progress = Math.round((o.progress || 0) + rate.cp * ticks);
-    } else if (o.type === "storage" && o.store) {
-      o.store.energy = Math.max(0, Math.round((o.store.energy || 0) + rate.bank * ticks));
+    } else if ((o.type === "storage" || o.type === "terminal") && o.store) {
+      const list = byRoom.get(o.room) || [];
+      list.push(o);
+      byRoom.set(o.room, list);
+    }
+  }
+  for (const [room, stores] of byRoom) {
+    let rem = Math.round(rates[room].bank * ticks);
+    stores.sort((a, b) => (a.type === "storage" ? -1 : b.type === "storage" ? 1 : 0));
+    for (const o of stores) {
+      if (rem === 0) break;
+      const cur = o.store.energy || 0;
+      const cap = o.type === "storage" ? C.STORAGE_CAPACITY : C.TERMINAL_CAPACITY;
+      const other = Object.entries(o.store).reduce((n, [k, v]) => (k === "energy" ? n : n + (v || 0)), 0);
+      const maxE = Math.max(0, cap - other);
+      const next = Math.max(0, Math.min(maxE, cur + rem));
+      rem -= next - cur;
+      o.store.energy = next;
     }
   }
   sim.user.gcl += Math.round(gclRate * ticks);
