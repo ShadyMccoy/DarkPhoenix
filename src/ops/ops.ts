@@ -1085,7 +1085,20 @@ export function runHauling(
     moveToSupply(creep, fromNode, fromRefillNeed > 0 && !fromHasSurplus ? 1 : 50, cap);
   };
 
+  const relayScavengePile =
+    toNode.kind === "relay" &&
+    depositLink !== undefined &&
+    linkFree > 0 &&
+    (Game.rooms[toNode.room]?.controller?.level ?? 0) >= 8 &&
+    creep.room.name === toNode.room &&
+    nodeRange(creep, toNode) <= 2 &&
+    !lastTrip &&
+    !noRoundTrip
+      ? biggestPile(toNode.piles, p => p.amount >= 20 && range(p.pos.x, p.pos.y, toNode.x, toNode.y) <= 2)
+      : null;
+
   const finishDeliveryReturn = (): void => {
+    if (canStartReturn && relayScavengePile) return;
     if (canStartReturn) moveToReturn();
     else creep.memory.retired = true;
   };
@@ -1182,6 +1195,11 @@ export function runHauling(
     }
   }
   if (!creep.memory.d) {
+    if (carried === 0 && relayScavengePile) {
+      if (!near(creep, relayScavengePile)) creep.moveTo(relayScavengePile, roadMoveOpts(creep, 5));
+      else if (creep.pickup(relayScavengePile) === OK) creep.memory.d = true;
+      return done();
+    }
     if (creep.room.name !== fromNode.room) {
       moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
       return done();
