@@ -311,11 +311,10 @@ export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyS
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
   const carry = work === 15 && budget >= 5000 ? 2 : 1;
   const extraMove =
-    (work === 15 && budget >= 1650) ||
-    (work >= 12 &&
-      walk !== undefined &&
-      walk >= 15 &&
-      budget >= work * PART_COST.work + carry * PART_COST.carry + 2 * PART_COST.move);
+    work >= 12 &&
+    walk !== undefined &&
+    walk >= 15 &&
+    budget >= work * PART_COST.work + carry * PART_COST.carry + 2 * PART_COST.move;
   return { work, carry, move: extraMove ? 2 : 1 };
 }
 
