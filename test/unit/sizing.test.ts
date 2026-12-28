@@ -104,6 +104,12 @@ describe("sizing", () => {
     assert.deepEqual(upgraderBody(12300), { work: 15, carry: 2, move: 2 });
     assert.deepEqual(upgraderBody(12900, 14), { work: 14, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(99999), { work: 15, carry: 2, move: 2 }, "no body outdrinks a controller");
+    assert.deepEqual(upgraderBody(5600, 14, 14), { work: 14, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 14, 15), { work: 14, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 12, 21), { work: 12, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 11, 21), { work: 11, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1500, 14, 21), { work: 14, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1550, 14, 21), { work: 14, carry: 1, move: 2 });
   });
 
   it("sizes haulers to route AND flow: the 24-CARRY body on a sliver route dies here", () => {
