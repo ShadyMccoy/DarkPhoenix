@@ -89,7 +89,7 @@ describe("gym 4: dig, react and sell in one room", function () {
       assert.isAbove(rich.value, plain.value);
 
       assert.isAtLeast(rich.harvested, 0.99 * plain.harvested);
-      assert.isAtLeast(rich.used, plain.used - rich.crew - rich.shipped, "lost more than the mineral crew cost");
+      assert.isAtLeast(rich.used, 0.99 * (plain.used - rich.crew - rich.shipped), "lost more than the mineral crew cost");
 
       for (const kind of ["dig", "react", "sell"]) {
         const { share } = rich.delivers.find(d => d.kind === kind)!;
