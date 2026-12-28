@@ -641,7 +641,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     wire && (!ctrlUpgrade || ctrlUpgrade.inputs.supply.rate <= directCtrl + rateOf(wire.score, "energy") + 1e-6)
   );
   const upgrading = plan.ops.some(o => o.kind === "upgrade");
-  const building = plan.ops.some(o => o.kind === "build");
+  const buildingCtrl = plan.ops.some(o => o.kind === "build" && o.inputs.supply.at === graph.controllerNode?.id);
   const bridgeRoute = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
   const starved = (op: Op): boolean => isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, jobOf);
 
@@ -652,7 +652,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const haulRoute = c.memory.job && isHaulJob(c.memory.job) ? routeOf(c.memory.job) : undefined;
     if (haulRoute) {
       const sameRoute = plan.ops.find(o => isHaulLike(o) && o.id.endsWith(haulRoute));
-      if ((upgrading || building) && (!pureWire || sameRoute) && haulRoute === bridgeRoute) {
+      if ((upgrading || buildingCtrl) && (!pureWire || sameRoute) && haulRoute === bridgeRoute) {
         if (sameRoute) moves.set(c, sameRoute.id);
         continue;
       }
@@ -2109,14 +2109,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const tap = beside ? tapOf(beside.id) : undefined;
       return beside && beside !== spawnNode && tap ? feedFrom(site, beside, residualEt, tap) : null;
     }
-    const before = prior?.ops.find(op => op.kind === "build" && op.inputs.site.id === site.id);
-    const kept = before?.kind === "build" ? before.inputs.supply.at : undefined;
     const distToSpawn = workLeft(graph, site, spawnNode).dist;
     const distToCtrl = workLeft(graph, site, ctrlNode).dist;
-    const useCtrlSupply =
-      distToCtrl < distToSpawn &&
-      (directCtrlEt > 5 ||
-        (kept === ctrlNode.id ? ctrlNode.bufferedEnergy > 0 : kept !== spawnNode.id && ctrlNode.bufferedEnergy >= 100));
+    const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);
     const feeds = [feedFrom(site, useCtrlSupply ? ctrlNode : spawnNode, residualEt)];
     for (const src of site.room === roomName ? graph.sourceNodes : []) {
       const tap = src.room === roomName ? tapOf(src.id) : undefined;
@@ -2126,6 +2121,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const availEt = landsAt(graph, ops, tap.inputs.toNodeId) === spawnNode.id ? Math.min(rate, spareEt) : rate;
       if (availEt > 0) feeds.push(feedFrom(site, src, residualEt, tap, availEt));
     }
+    const before = prior?.ops.find(op => op.kind === "build" && op.inputs.site.id === site.id);
+    const kept = before?.kind === "build" ? before.inputs.supply.at : undefined;
     const begun = site.tiles ? undefined : feeds.find(f => f?.from.id === kept);
     if (begun) return begun;
     const worth = (f: NonNullable<ReturnType<typeof feedFrom>>): number =>
