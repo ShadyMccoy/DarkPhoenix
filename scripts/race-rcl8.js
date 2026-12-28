@@ -4,7 +4,9 @@
  *   npm run race:rcl8                              full race in the 2x2 (long: run it in the background)
  *   node scripts/race-rcl8.js [bot.js] [options]
  *
- *   --world 2x2|3x3        Four rooms and 7 sources, or nine and 14; both start in a corner (default 2x2)
+ *   --world 2x2|3x3|grid   Four rooms and 7 sources, or nine and 14; both start in a corner (default 2x2).
+ *                          grid: the nine rooms, of which only every other one is ours; the other five can only be mined.
+ *                          Starts at level 5, built and staffed (scripts/grow-grid-start.js)
  *   --draw <n>             Start with slightly less spawn energy, for a second opinion (default 0)
  *   --settle <n>           Ticks to run after a level-up or new spawn before measuring (default 2000)
  *   --measure <n>          Ticks the rates are measured over (default 3000)
@@ -31,13 +33,17 @@ const fs = require("fs");
 const path = require("path");
 const { execSync, execFile } = require("child_process");
 const { FastSim } = require("../test/sim/fastSim");
-const { add3x3v2, HOME, CORNER, QUAD } = require("../test/sim/world3x3v2");
+const { add3x3v2, HOME, CORNER, QUAD, GRID } = require("../test/sim/world3x3v2");
 const { TOP, ROOM_CP, totalCp, readRooms, lastingRates, planSkip, applySkip } = require("../test/sim/fastForward");
 const { applyColonyJitter } = require("./audit-gcl");
 
 const RECORDS_DIR = path.resolve(__dirname, "../records");
 const STAGES_DIR = path.resolve(__dirname, "../test/fixtures/race");
-const WORLDS = { "2x2": { home: HOME, rooms: QUAD }, "3x3": { home: CORNER } };
+const WORLDS = {
+  "2x2": { home: HOME, rooms: QUAD },
+  "3x3": { home: CORNER },
+  grid: { home: "W1N2", claimed: GRID, gclLevel: GRID.length, goal: GRID, start: "grid/start.json" }
+};
 const SOURCE_ET = 10;
 /**
  * Percent of the points of a full race from which the next settled world is saved as a stage. Settled
@@ -71,6 +77,7 @@ const DEFAULTS = {
 };
 
 const gclOf = sim => sim.user.gcl || 0;
+const goalRooms = (sim, goal) => readRooms(sim).filter(r => !goal || goal.includes(r.room));
 const pointsOf = rooms => rooms.reduce((n, r) => n + totalCp(r.level, r.progress), 0);
 
 function reading(sim, rooms) {
@@ -119,6 +126,16 @@ function averageRates(list) {
   };
 }
 
+/** A race world at its first tick, and the rooms that must reach level 8 (all of them when undefined). */
+function buildWorld(world, simOptions) {
+  const { gclLevel = 30, goal, start, ...layout } = WORLDS[world];
+  if (start) return { sim: FastSim.loadSnapshot(path.join(STAGES_DIR, start), simOptions), goal };
+  const sim = new FastSim({ ...simOptions, gclLevel });
+  add3x3v2(sim, layout);
+  if (goal) sim.memoryData.claimRooms = false;
+  return { sim, goal };
+}
+
 /** Run `sim` until every room is level 8. `state` carries a race over a restart. */
 function race(sim, options = {}) {
   const opt = { ...DEFAULTS, ...options };
@@ -126,7 +143,7 @@ function race(sim, options = {}) {
   const say = opt.say || (() => undefined);
   const intentBefore = state.intentCpu || 0;
   const wallStart = Date.now();
-  let rooms = readRooms(sim);
+  let rooms = goalRooms(sim, opt.goal);
   let lastEvent = state.simTicks;
   let from = null;
   let windows = [];
@@ -139,7 +156,7 @@ function race(sim, options = {}) {
     sim.tick();
     state.simTicks += 1;
     if (state.simTicks % SAMPLE_EVERY !== 0) continue;
-    rooms = readRooms(sim);
+    rooms = goalRooms(sim, opt.goal);
 
     const now = stateKey(rooms);
     if (now !== key) {
@@ -265,13 +282,14 @@ function sprintOne(bot, world, stage, draw) {
   const sim = FastSim.loadSnapshot(path.join(STAGES_DIR, world, stage), { botFile: bot, logConsole: false, audit: true });
   applyColonyJitter(sim, draw);
   for (let i = 0; i < SPRINT_WARMUP; i++) sim.tick();
-  const from = reading(sim, readRooms(sim));
-  const need = readRooms(sim).length * ROOM_CP;
+  const { goal } = WORLDS[world];
+  const from = reading(sim, goalRooms(sim, goal));
+  const need = goalRooms(sim, goal).length * ROOM_CP;
   const leg = legShare(stageFiles(world), stage) * need;
   let rooms, rates;
   do {
     for (let i = 0; i < 1000; i++) sim.tick();
-    rooms = readRooms(sim);
+    rooms = goalRooms(sim, goal);
     rates = ratesBetween(from, reading(sim, rooms));
   } while (rates.ticks < sprintWindow(leg, sprintRate(rooms, rates.rooms)));
   const points = sprintRate(rooms, rates.rooms);
@@ -371,7 +389,7 @@ function parse(argv) {
     else if (!a.startsWith("--") && !out.bot) out.bot = a;
     else throw new Error(`unknown option ${a}; the header of scripts/race-rcl8.js lists them`);
   }
-  if (!WORLDS[out.world]) throw new Error("--world is 2x2 or 3x3");
+  if (!WORLDS[out.world]) throw new Error("--world is 2x2, 3x3 or grid");
   return out;
 }
 
@@ -396,16 +414,16 @@ function main() {
   const name = `race-rcl8-${args.world}-${version}${args.draw ? `-d${args.draw}` : ""}`;
   fs.mkdirSync(RECORDS_DIR, { recursive: true });
   const file = ext => path.join(RECORDS_DIR, `${name}${ext}`);
-  const simOptions = { botFile: bot, gclLevel: 30, logConsole: false, audit: true };
+  const { goal } = WORLDS[args.world];
+  const simOptions = { botFile: bot, logConsole: false, audit: true };
 
   let sim;
   let state;
   if (args.resume) {
     state = JSON.parse(fs.readFileSync(file("-state.json"), "utf8"));
-    sim = FastSim.loadSnapshot(file("-world.json"), { ...simOptions, gclLevel: undefined });
+    sim = FastSim.loadSnapshot(file("-world.json"), simOptions);
   } else {
-    sim = new FastSim(simOptions);
-    add3x3v2(sim, WORLDS[args.world]);
+    sim = buildWorld(args.world, simOptions).sim;
     applyColonyJitter(sim, args.draw);
   }
   if (args.saveStages) {
@@ -414,6 +432,7 @@ function main() {
   }
   const result = race(sim, {
     ...args.race,
+    goal,
     state,
     saveStage: args.saveStages && ((world, pct) => world.saveSnapshot(path.join(STAGES_DIR, args.world, `stage-${pct}.json`))),
     say: line => console.log(line),
@@ -438,6 +457,7 @@ function main() {
 
 module.exports = {
   race,
+  buildWorld,
   ratesBetween,
   averageRates,
   LONGEST_SKIP,

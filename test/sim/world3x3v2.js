@@ -12,6 +12,9 @@ const CORNER = "W0N2";
 const CORNER_SPAWN = [27, 30];
 /** The south-east 2x2 of the map: home, two rooms with two sources and one with a single source. */
 const QUAD = ["W1N1", "W0N1", "W1N0", "W0N0"];
+/** Every other room of the map, like the dark squares of a board: ours, with the corners and the centre left to mine. */
+const GRID = ["W1N2", "W2N1", "W0N1", "W1N0"];
+const HOME_SPAWNS = { W1N1: [25, 25], [CORNER]: CORNER_SPAWN, W1N2: [26, 19], W0N1: [29, 20], W1N0: [29, 31], W2N1: [17, 16] };
 const MAX_HARVEST_ET = 14 * 10; // 14 sources * 10 e/t reserved ceiling
 
 // Shared exit spans between adjacent rooms in the 3x3 (inclusive [a, b] coordinates on border).
@@ -209,8 +212,10 @@ function makeGrid(rx, ry, spec, present = Object.keys(ROOM_SPECS)) {
 function add3x3v2(sim, opts = {}) {
   const spawnEnergy = opts.spawnEnergy !== undefined ? opts.spawnEnergy : 300;
   const homeRoom = opts.home || HOME;
-  const homeSpawn = { [HOME]: ROOM_SPECS[HOME].spawn, [CORNER]: CORNER_SPAWN }[homeRoom];
-  if (!homeSpawn) throw new Error(`3x3-v2 can start in ${HOME} or ${CORNER}, not ${homeRoom}`);
+  const homeSpawn = HOME_SPAWNS[homeRoom];
+  if (!homeSpawn) throw new Error(`3x3-v2 can start in ${Object.keys(HOME_SPAWNS).join(", ")}, not ${homeRoom}`);
+  const claimed = opts.claimed || [homeRoom];
+  const settled = opts.settled || [homeRoom];
   const present = opts.rooms || Object.keys(ROOM_SPECS);
   if (!present.includes(homeRoom)) throw new Error(`home ${homeRoom} is not in the world`);
   const rooms = [];
@@ -226,14 +231,15 @@ function add3x3v2(sim, opts = {}) {
           type: "controller",
           x: spec.controller[0],
           y: spec.controller[1],
-          owned: isHome,
-          level: isHome ? opts.homeLevel || 1 : 0,
+          owned: claimed.includes(name),
+          level: settled.includes(name) ? opts.homeLevel || 1 : claimed.includes(name) ? 1 : 0,
           progress: 0
         },
         ...spec.sources.map(([x, y]) => ({ type: "source", x, y }))
       ];
-      if (isHome) {
-        objects.push({ type: "spawn", name: "Spawn1", x: homeSpawn[0], y: homeSpawn[1], energy: spawnEnergy });
+      if (settled.includes(name)) {
+        const [x, y] = HOME_SPAWNS[name];
+        objects.push({ type: "spawn", name: isHome ? "Spawn1" : `Spawn_${name}`, x, y, energy: spawnEnergy });
       }
       if (spec.mineral) {
         objects.push({ type: "mineral", ...spec.mineral });
@@ -272,4 +278,4 @@ function worldStats() {
   return { home: HOME, totalSources: sources, maxHarvestEt: MAX_HARVEST_ET, perRoom };
 }
 
-module.exports = { add3x3v2, makeGrid, worldStats, HOME, CORNER, QUAD, MAX_HARVEST_ET, ROOM_SPECS };
+module.exports = { add3x3v2, makeGrid, worldStats, HOME, CORNER, QUAD, GRID, MAX_HARVEST_ET, ROOM_SPECS };
