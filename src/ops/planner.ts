@@ -586,8 +586,16 @@ export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPla
   const { creeps } = graph.rooms[graph.roomName];
   const crewed = new Set(creeps.map(c => c.memory.job));
   const bridge = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
+  const isTermUnload = (op: Op): boolean =>
+    op.kind === "haul" && op.inputs.supply.at.startsWith("terminal:") && op.inputs.toNodeId.startsWith("spawn:");
+  const isTermLoad = (op: Op): boolean => op.kind === "haul" && op.inputs.toNodeId.startsWith("terminal:");
+  const termSending = plan.ops.some(o => o.kind === "send" || isTermLoad(o));
+  const termUnloading = plan.ops.some(isTermUnload);
   const rerouted = (op: HaulOp): boolean =>
-    routeOf(op.id) === bridge || plan.ops.some(o => isHaulLike(o) && o.inputs.supply.at === op.inputs.supply.at);
+    routeOf(op.id) === bridge ||
+    (isTermUnload(op) && termSending) ||
+    (isTermLoad(op) && termUnloading) ||
+    plan.ops.some(o => isHaulLike(o) && o.inputs.supply.at === op.inputs.supply.at);
   const kept = prior.ops.filter(
     op =>
       !ids.has(op.id) &&
