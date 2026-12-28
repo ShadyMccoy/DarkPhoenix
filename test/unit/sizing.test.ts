@@ -14,6 +14,7 @@ import {
   haulerFleetFor,
   hubServiceBody,
   minerBody,
+  mobileMinerBody,
   portTenderBody,
   repairerBody,
   tellerBody,
@@ -56,6 +57,15 @@ describe("sizing", () => {
     assert.deepEqual(minerBody(300), { work: 2, carry: 0, move: 1 });
     assert.deepEqual(minerBody(550), { work: 5, carry: 0, move: 1 });
     assert.deepEqual(minerBody(9999), { work: 5, carry: 0, move: 1 }, "a sixth WORK mines nothing");
+  });
+
+  it("sizes mobile settling miners: 1:1 MOVE floor [1W,1M] at 150, capped at 5W5M", () => {
+    assert.isNull(mobileMinerBody(149));
+    assert.deepEqual(mobileMinerBody(150), { work: 1, carry: 0, move: 1 });
+    assert.deepEqual(mobileMinerBody(300), { work: 2, carry: 0, move: 2 });
+    assert.deepEqual(mobileMinerBody(550), { work: 3, carry: 0, move: 3 });
+    assert.deepEqual(mobileMinerBody(750), { work: 5, carry: 0, move: 5 });
+    assert.deepEqual(mobileMinerBody(9999), { work: 5, carry: 0, move: 5 }, "capped at saturation");
   });
 
   it("sizes a carrying miner: one CARRY, the rest of the budget on WORK up to saturation", () => {
