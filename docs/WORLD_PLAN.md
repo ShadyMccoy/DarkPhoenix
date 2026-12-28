@@ -355,7 +355,7 @@ real rooms far more than the plan did.
 | W5 | Race it against the champion | Only paper scores so far: about +10%. The script behind that figure was a throwaway and is not in the repo |
 | W6 | Shadow mode: the live bot feeds the search real numbers and logs `cpuPrice` and what it would pick, without acting on it | Parked by the owner 2026-12-26. `src/ops/cpu.ts` turns the ledger's measured CPU into `World.cpuRatios` and the CPU left for ops; nothing calls it yet. Answers W4 too. Going live needs a push the owner asks for |
 | W7 | Mining rounds in real rooms: one miner for up to three sources | `offers.ts` offers them (`test/unit/ops-rounds.test.ts`). Missing: source-to-source edges in `nodes.ts`, and a runner that walks the round |
-| W8 | Keeper rooms as offers | From RCL7 a keeper room listed by hand in `Memory.keeperRooms` is held by the `hunt` op and mined by the ordinary `mine` and `haul` ops; its hunter is charged to the first source taken, and with no source worth it there is no hunter. Everyone else keeps out of a keeper's reach through `src/ops/perils.ts`. Measured 2026-12-28 (RCL7 near, 3 draws, ticks 4,500 to 9,000): +20 e/t (W6S25) and +22 e/t (W6S26) after bodies and CPU. The centre room behind it (three 4,000 sources, no keepers) is found and mined without being listed: +9 e/t more behind W6S25 (W5S25, same measure), at 85% of both spawns' time. Still open: the bot does not pick the room itself, the mineral is not dug, and invader raids there are untested. Test world `test/sim/keeperCrew.ts`; `npm run gym:keeper` measures what a keeper room adds. Old design: `b137c63:docs/specs/28-source-keeper-mining.md` |
+| W8 | Keeper rooms as offers | From RCL7 a keeper room listed by hand in `Memory.keeperRooms` is held by the `hunt` op and mined by the ordinary `mine` and `haul` ops; its hunter is charged to the first source taken, and with no source worth it there is no hunter. Everyone else keeps out of a keeper's reach through `src/ops/perils.ts`. Measured 2026-12-28 (RCL7 near, 3 draws, ticks 4,500 to 9,000): +20 e/t (W6S25) and +22 e/t (W6S26) after bodies and CPU. The centre room behind it (three 4,000 sources, no keepers) is found and mined without being listed: +9 e/t more behind W6S25 (W5S25, same measure), at 85% of both spawns' time. Still open: the bot does not pick the room itself, the minerals are not dug, and invader raids there are not handled (see "Invader raids in keeper and centre rooms"). The centre room's mineral needs no hunter (W5S25: 35,000 O; live, its extractor has no owner). Calculated, not simulated: about 1.15 energy a unit to bring home over 120 tiles, CPU included, so at the hand-set worth of 1.5 it adds 0.2 e/t over a dig and its 50,000-tick rest. Worth it when O sells for more than about 1.4 times energy (10 rooms of shipping), or for the labs. Test world `test/sim/keeperCrew.ts`; `npm run gym:keeper` measures what a keeper room adds. Old design: `b137c63:docs/specs/28-source-keeper-mining.md` |
 
 ### Tests and tools
 
@@ -595,6 +595,37 @@ costs 6,000 and level 7 can spawn 5,600.
 
 **Left out:** CPU (probably the limit with many rooms), rooms competing for sources, and whether a fed room can spend
 all it gets.
+
+### Invader raids in keeper and centre rooms (note, 2026-12-28)
+
+Nothing here is built. The game rules are read from the open-source server (`backend/lib/cronjobs.js`, `genInvaders`);
+the live server may differ.
+
+**When.** A room is raided once about 100,000 energy has been dug in it (70,000 to 130,000, at random), if a stronghold
+stands anywhere in its sector. At 40 e/t that is every 2,500 ticks, for each room by itself. Our sector has one: level 5
+in W5S24, next to the centre room W5S25 (live map, 2026-12-28). W5S25 already counts 104,000, W6S25 55,000.
+
+**What.** The nine middle rooms of a sector always get a party: 2 to 5 small invaders, at least one shooter, the rest
+shooters or healers. Each is boosted with the best boosts half the time, which makes it four times as strong. They live
+1,500 ticks. On average a party shoots for 120 a tick and heals 280; the worst shoot 360 or heal 960.
+
+**What the bot does now** (from reading the code, not tested):
+
+- Miners and haulers leave a raided room. The hunter does not, and lost ones are replaced into the raid.
+- Haulers of the centre room still walk through a raided keeper room: only the two ends of a trip are checked.
+- `readRaid` ignores boosts, so guards are sent to 94% of these raids and win about 11% by `guardCrew`'s own sums.
+  Read rightly, two of the biggest guards an RCL7 room can buy win about 37%.
+
+**What waiting costs.** 1,500 ticks shut after every 2,500 open is about 37% of what the two rooms bring in: some
+11 of 29 e/t.
+
+**Proposed order:** first leave and wait properly, then fight only what we surely beat. Proposed checks, not yet agreed:
+
+1. During a raid nobody enters or crosses the raided room, the hunter included, and whoever is inside leaves.
+2. A raid is read at its boosted strength, and guards go only where they win.
+3. After a raid both rooms dig at least 38 e/t again, within a time set from a first measurement.
+4. With raids at the real rate, the two rooms still earn clearly more than the home alone.
+5. A home without raids behaves exactly as before.
 
 ## Where this stands (2026-12-28, tie-off)
 

@@ -384,4 +384,17 @@ describe("terminal site strategy (TERMINAL-BUILD)", () => {
       "RCL8 should build terminal to beam into adjacent lin=1 terminal partner"
     );
   });
+
+  it("offers a lone room a terminal once energy has a market price, and not before", () => {
+    delete (global as any).Game.rooms.W5N1;
+    const offered = (opts: Parameters<typeof makeSurvey>[0], energyPrice: number | null) => {
+      const survey = makeSurvey(opts);
+      survey.graph.market = { usual: () => energyPrice, bids: () => [] };
+      return offeredSites(survey).some(o => o.structureType === "terminal");
+    };
+    for (const rcl of [6, 7, 8]) assert.isTrue(offered({ rcl }, 0.02), `level ${rcl}`);
+    assert.isFalse(offered({ rcl: 8 }, null), "a market with no energy price earns nothing");
+    assert.isFalse(offered({ rcl: 5 }, 0.02), "level 5 cannot build one");
+    assert.isFalse(offered({ extensions: 39 }, 0.02), "extensions come first");
+  });
 });
