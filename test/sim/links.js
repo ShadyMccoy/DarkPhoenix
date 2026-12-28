@@ -508,7 +508,7 @@ function termMultiDonor(botFile) {
     botFile,
     {
       [MOTHER]: { rcl: 8, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
-      W0N1: { rcl: 8, storageEnergy: 200000, terminal: true, terminalEnergy: 0 },
+      W0N1: { rcl: 8, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
       W2N1: null,
       W3N1: null,
       W4N1: { rcl: 8, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
