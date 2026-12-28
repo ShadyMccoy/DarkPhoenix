@@ -665,9 +665,9 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
 }
 
 /** Kinds that take no crew. */
-export const BODILESS: OpKind[] = ["spawn", "link", "sell", "unclaim", "tower"];
+export const BODILESS = (Object.keys(OP_TYPES) as OpKind[]).filter(kind => OP_TYPES[kind].actor === "structure");
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "unclaim" | "tower">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "send" | "unclaim" | "tower">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(
