@@ -959,7 +959,8 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
       edges: {},
       bufferedEnergy: lk.store[RESOURCE_ENERGY],
       live: true,
-      link: lk
+      link: lk,
+      piles: near(dropped, lk.pos.x, lk.pos.y, 2)
     };
     relayNodes.push(rn);
   }
