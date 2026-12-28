@@ -115,11 +115,27 @@ const spawnsAt = (level: number): number => (level >= 8 ? 3 : level === 7 ? 2 : 
 
 const BUDGET_AT: Record<number, number> = { 6: 2300, 7: 5600, 8: 12900 };
 
+const upgradeCost = new Map<number, number>();
+
 function upgradeParts(level: number): number {
+  let parts = upgradeCost.get(level);
+  if (parts === undefined) upgradeCost.set(level, (parts = priceUpgrade(level)));
+  return parts;
+}
+
+function priceUpgrade(level: number): number {
   const body = upgraderBody(BUDGET_AT[level] ?? BUDGET_AT[6]);
   if (!body) throw new Error("no upgrader");
   const one = scoreUpgrade(body, 0, scoreSpawn(body, 0).arrivalTtl as number, Infinity);
   return one.consumes.spawnPartsEt / one.cpEt;
+}
+
+const shipCosts = new Map<number, number>();
+
+function shipCost(rooms: number): number {
+  let cost = shipCosts.get(rooms);
+  if (cost === undefined) shipCosts.set(rooms, (cost = 1 + shipShare(rooms)));
+  return cost;
 }
 
 export function transport(
@@ -129,7 +145,7 @@ export function transport(
   freeParts = Infinity
 ): { used: number; lands: number } {
   if (rooms === 0) return { used: sent, lands: sent };
-  if (terminals) return { used: sent, lands: sent / (1 + shipShare(rooms)) };
+  if (terminals) return { used: sent, lands: sent / shipCost(rooms) };
   const leg = { dist: rooms * TILES_PER_ROOM, steps: rooms * TILES_PER_ROOM };
   const best = trips(HAUL_BUDGET, leg, sent, 0).sort((a, b) => b.lands + b.cost.hub - (a.lands + a.cost.hub))[0];
   if (!best) return { used: 0, lands: 0 };
@@ -207,10 +223,9 @@ export function rulesOf(problem: Problem) {
     const free = spawns * SPAWN_RATE * SPAWN_HEADROOM - (home.get(op.room)?.baseParts ?? BASE_PARTS);
     return (!op.parts || parts <= free) && (!op.cpu || cpu <= (problem.cpu ?? Infinity));
   };
-  const open = (done: Set<string>): VirtualOp[] =>
-    ops.filter(
-      o => !done.has(o.id) && levelOf(o.room, done) >= o.level && (o.after ?? []).every(id => done.has(id)) && fits(done, o)
-    );
+  const isOpen = (done: Set<string>, o: VirtualOp): boolean =>
+    !done.has(o.id) && levelOf(o.room, done) >= o.level && (o.after ?? []).every(id => done.has(id)) && fits(done, o);
+  const open = (done: Set<string>): VirtualOp[] => ops.filter(o => isOpen(done, o));
   const ceiling = (s: { t: number; earned: number }): number => {
     const most = rooms.reduce((n, r) => n + r.spare, 0) + ops.reduce((n, o) => n + o.gain, 0);
     return s.earned + most * (horizon - s.t);
@@ -223,7 +238,7 @@ export function rulesOf(problem: Problem) {
     const here = scoreSpawn(body, 0).arrivalTtl as number;
     return (scoreSpawn(body, apart(from, to) * TILES_PER_ROOM).arrivalTtl as number) / here;
   };
-  return { index, home, levelOf, hasTerminal, spareOf, freeParts, takes, lends, fits, open, ceiling, income };
+  return { index, home, levelOf, hasTerminal, spareOf, freeParts, takes, lends, fits, isOpen, open, ceiling, income };
 }
 
 export const roomFor = (parts: number, level: number): number => Math.max(0, parts) / upgradeParts(level);

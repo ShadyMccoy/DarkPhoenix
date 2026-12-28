@@ -424,12 +424,21 @@ it needs) earlier or later.
 
 | Rooms | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|
-| From nothing | 12 ms | 0.16 s | 4.7 s | 120 s |
-| From the last plan | 3 ms | 23 ms | 0.2 s | 3.4 s |
+| From nothing | 14 ms | 65 ms | 0.5 s | 10 s |
+| From the last plan | 1 ms | 7 ms | 20 ms | 0.3 s |
+| Before the speed-up, from nothing | 0.1 s | 1.2 s | 29 s | 640 s |
 
-Against the exact search on 100 random two-room worlds it is at worst 0.3%
-short. It is not proven optimal. With level 8 in the list the exact search
-cannot finish three rooms, so there it is checked only up to level 7.
+The speed-up changes no plan. What each set of finished ops allows is worked
+out once; a changed list is simulated only from the first moment the change
+shows; a run stops when even using all energy could not beat the best.
+
+Climbing with short moves first was up to 3 times faster again, but moved
+results by up to 0.8% either way, so it is not used.
+
+Against the exact search on 100 random two-room worlds (mixed levels,
+terminals and lending) 98 are within 0.3%, and the worst is 4.8% short. It is
+not proven optimal. With level 8 in the list the exact search cannot finish
+three rooms, so there it is checked only up to level 7.
 
 Owner, 2026-12-28: think in nodes, not rooms. RCL is a room property, to be
 sidestepped where we can.
