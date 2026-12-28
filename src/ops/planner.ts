@@ -942,6 +942,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     !ctrlNode.stores?.length &&
     Math.max(Math.abs(bankAt.x - ctrlNode.x), Math.abs(bankAt.y - ctrlNode.y)) <= UPGRADE_RANGE + 1;
   const spawnCanFeedCtrlLink = Boolean(spawnNode.link && ctrlNode.link && spawnHasStore && budget >= 600);
+  const downgrading = (ctrlNode.controller?.ticksToDowngrade ?? Infinity) < DOWNGRADE_GUARD;
+  const levelOf = (r: string): number =>
+    graph.controllerNodes.find(c => c.room === r)?.controller?.level ??
+    (typeof Game !== "undefined" ? Game.rooms?.[r]?.controller?.level : undefined) ??
+    8;
+  const hasClimbingNeighbor =
+    (graph.banks ?? []).some(b => levelOf(b.room) < 8) || (graph.terminalTargets ?? []).some(t => levelOf(t.room) < 8);
+  const yieldToClimbing = rcl === 8 && hasClimbingNeighbor && !downgrading;
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
   // zero "home" vs "remote" split and path-independent once reserving is affordable!
@@ -1709,6 +1717,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
     if (
       rcl === 8 &&
+      !yieldToClimbing &&
       !canBankChain &&
       sIdx > 0 &&
       spawnDeliveredEt >= spawnReserveTarget + Math.max(0, rclUpgradeCap - bankedForUp - directCtrlEt)
@@ -1756,7 +1765,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       hasRelayCapacity &&
       (spawnDeliveredEt + bankedEt > spawnBodyNeedEt ||
         (hasLaterDirectSource && spawnDeliveredEt + bankedEt > totalBodyEnergyEt));
-    const allowDirectCtrl = !bankInReach && !rcl8CtrlFull && (viaDirectCtrlTarget || viaLinkToCtrl || viaPinnedRelay);
+    const allowDirectCtrl =
+      !bankInReach && !rcl8CtrlFull && !yieldToClimbing && (viaDirectCtrlTarget || viaLinkToCtrl || viaPinnedRelay);
     const viaCore = Boolean(src.link) && spawnCanFeedCtrlLink;
     const allowSrcCtrlLink = ctrlLinkInflowEt() + sourceRate <= ctrlLinkSharedCapEt + 1e-6;
     const rawViaCtrl =
@@ -1967,7 +1977,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     (s, o) => (o.kind === "link" && o.inputs.toNodeId === spawnNode.id ? s + o.inputs.supply.rate : s),
     0
   );
-  const spawnLinkOutEt = spawnCanFeedCtrlLink ? Math.min(rclUpgradeCap, ctrlLinkSharedCapEt) : 0;
+  const spawnLinkOutEt = spawnCanFeedCtrlLink && !yieldToClimbing ? Math.min(rclUpgradeCap, ctrlLinkSharedCapEt) : 0;
   const spawnLinkFlowEt = spawnLinkInEt + spawnLinkOutEt;
   if (spawnLinkInEt > 0 || spawnCanFeedCtrlLink) {
     // A post next to spawn, core link and bank gets a teller: no MOVE, born onto
@@ -2344,7 +2354,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   };
   if (urgentRepair) planRepair();
-  const downgrading = (ctrlNode.controller?.ticksToDowngrade ?? Infinity) < DOWNGRADE_GUARD;
   const buildFirst = graph.openSites.length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade && !downgrading;
 
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
@@ -2381,7 +2390,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   const planUpgrade = (): void => {
     upgradePlanned = true;
-    if (!uBody || (spawnResidualEt <= 0.5 && directCtrlEt <= 0.5)) return;
+    if (yieldToClimbing || !uBody || (spawnResidualEt <= 0.5 && directCtrlEt <= 0.5)) return;
     const upFloor = upReserveFor(spawnResidualEt + directCtrlEt);
     const physLeft = Math.max(maxPhysSpawn(), upFloor);
     const spareSpawn = rcl === 8 ? physLeft : Math.max(0, spawnCapPartsEt - spawnUsed);
@@ -2604,9 +2613,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           if (chSpawn <= physLeft) {
             const burn = sinkBurn(graph, ops);
             const covered = covers(haulHorizon(haulLeg.body, haulLeg.dist), Math.max(0, burn - wiredEt));
-            const bought = covered
-              ? 0
-              : Math.min(chTarget, Math.ceil(Math.max(0, burn - staffedDirectCtrlEt - wiredEt) / each));
+            const topNeed =
+              haulLeg === bridgeTopUp && ctrlNode.link
+                ? Math.max(chOut, burn - staffedDirectCtrlEt - wiredEt)
+                : burn - staffedDirectCtrlEt - wiredEt;
+            const bought = covered ? 0 : Math.min(chTarget, Math.ceil(Math.max(0, topNeed) / each));
             if (bought > 0) {
               pushHaul(
                 chKind,
@@ -2967,7 +2978,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       0
     );
     const drawEt = (sinksEt: number): number => Math.max(0, totalBodyEnergyEt + sinksEt - spawnDeliveredEt);
-    let idle = bankedEt - drawEt(expectedCpEt + workEt);
+    const liveSurplusEt = yieldToClimbing ? Math.max(0, spawnDeliveredEt - totalBodyEnergyEt - workEt) : 0;
+    let liveLeft = liveSurplusEt;
+    let idle =
+      bankedEt + (yieldToClimbing ? spawnDeliveredEt - totalBodyEnergyEt - workEt : -drawEt(expectedCpEt + workEt));
     const burnEt = drawEt(Math.min(rclUpgradeCap, expectedCpEt + workEt));
     const desk = terminalNode?.terminal;
     const termDist = terminalNode ? spawnNode.edges[terminalNode.id]?.dist : undefined;
@@ -2980,10 +2994,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     let termLoadEt = 0;
     let termLoadNeed = 0;
 
-    const levelOf = (r: string): number =>
-      graph.controllerNodes.find(c => c.room === r)?.controller?.level ??
-      (typeof Game !== "undefined" ? Game.rooms?.[r]?.controller?.level : undefined) ??
-      8;
     const storedOf = (r: string, bank?: WorldNode): number =>
       bank?.bufferedEnergy ??
       (typeof Game !== "undefined" ? Game.rooms?.[r]?.storage?.store?.[RESOURCE_ENERGY] : undefined) ??
@@ -2993,6 +3003,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const ranked = (graph.terminalTargets ?? [])
         .map(target => {
           const theirs = levelOf(target.room);
+          if (rcl === 8 && theirs >= 8) return { target, theirBank: undefined, mostEt: 0 };
           const theirBank = (graph.banks ?? []).find(b => b.room === target.room);
           const theirStored = storedOf(target.room, theirBank) + target.bufferedEnergy;
           const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
@@ -3015,7 +3026,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const hScore = hBody ? scoreHaul(hBody, landDist, scoreSpawn(hBody, landDist).arrivalTtl ?? 0, mostEt) : null;
           if (hScore?.ok && loss >= hScore.consumes.energyEt / hScore.outputEt) continue;
         }
-        const flowEt = Math.min(mostEt, stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
+        const flowEt = Math.min(mostEt, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
         if (flowEt < 1) continue;
         const targetFree = target.terminal?.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
         const amount = Math.min(Math.floor(flowEt * TERMINAL_COOLDOWN), targetFree);
@@ -3036,6 +3047,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         sendingTerm = true;
         termLoadEt = flowEt * (1 + loss);
         termLoadNeed = amount + cost + termFuel;
+        liveLeft = Math.max(0, liveLeft - flowEt);
         idle -= flowEt;
         chains.push(`send: terminal -> ${target.room} ${amount}+${cost} /${TERMINAL_COOLDOWN}t (r=${range})`);
         break;
@@ -3123,7 +3135,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     for (const bank of graph.banks ?? []) {
       if (sentByTerm.has(bank.room)) continue;
-      const theirs = graph.controllerNodes.find(c => c.room === bank.room)?.controller?.level ?? 8;
+      const theirs = levelOf(bank.room);
+      if (rcl === 8 && theirs >= 8) continue;
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;
       if (dist === undefined) continue;
@@ -3139,7 +3152,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const each = scoreHaul(body, dist, hire.arrivalTtl ?? 0, mostEt);
       if (!each.ok) continue;
       const loss = each.consumes.energyEt / each.outputEt;
-      const flowEt = Math.min(mostEt, stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
+      const flowEt = Math.min(mostEt, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
       if (flowEt < 1) continue;
       const spare = Math.max(0, spawnCapPartsEt - spawnUsed);
       const count = Math.min(Math.ceil(flowEt / each.outputEt), Math.floor(spare / each.consumes.spawnPartsEt));
@@ -3162,6 +3175,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         )
       );
       spawnUsed += count * each.consumes.spawnPartsEt;
+      liveLeft = Math.max(0, liveLeft - sent);
       idle -= sent;
       chains.push(`send: ${count}xH(${body.carry}C) bank -> ${bank.room} @ d=${dist} ${sent.toFixed(1)} e/t`);
     }
