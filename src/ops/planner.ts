@@ -3023,6 +3023,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const termFuel = hasSale ? SHIPPING_FUEL : 0;
     const sentByTerm = new Set<string>();
     let sendingTerm = false;
+    let termTargetFull = false;
     let termLoadEt = 0;
     let termLoadNeed = 0;
 
@@ -3031,26 +3032,30 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const ranked = (graph.terminalTargets ?? [])
         .map(target => {
           const theirs = levelOf(target.room);
-          if (rcl === 8 && theirs >= 8) return { target, theirBank: undefined, mostEt: 0 };
+          if (rcl === 8 && theirs >= 8) {
+            return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0 };
+          }
           const theirBank = (graph.banks ?? []).find(b => b.room === target.room);
           const theirStored = storedOf(target.room, theirBank) + target.bufferedEnergy;
           if (!yieldToClimbing && theirs === rcl && myStored < theirStored + 5000) {
-            return { target, theirBank: undefined, mostEt: 0 };
+            return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0 };
           }
           const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
           const wantEt = stockFlow(wanted, theirStored);
           const mostEt = Math.min(idle, wantEt - (target.inflowEt ?? 0));
-          return { target, theirBank, mostEt };
+          const range =
+            typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
+              ? Game.map.getRoomLinearDistance(roomName, target.room, true)
+              : 1;
+          const loss = shipShare(range);
+          const sendCap = liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss));
+          const effEt = Math.min(mostEt, sendCap) / (1 + loss);
+          return { target, theirBank, mostEt, range, loss, effEt };
         })
         .filter(c => c.mostEt >= 1)
-        .sort((a, b) => b.mostEt - a.mostEt);
+        .sort((a, b) => b.effEt - a.effEt || a.loss - b.loss);
 
-      for (const { target, theirBank, mostEt } of ranked) {
-        const range =
-          typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
-            ? Game.map.getRoomLinearDistance(roomName, target.room, true)
-            : 1;
-        const loss = shipShare(range);
+      for (const { target, theirBank, mostEt, range, loss } of ranked) {
         const landDist = theirBank ? spawnNode.edges[theirBank.id]?.dist : undefined;
         if (landDist !== undefined) {
           const hBody = haulerBodyFor(mostEt, landDist, budget);
@@ -3060,6 +3065,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const flowEt = Math.min(mostEt, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
         if (flowEt < 1) continue;
         const targetFree = target.terminal?.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
+        if (targetFree < MIN_LOT) {
+          sentByTerm.add(target.room);
+          termTargetFull = true;
+          continue;
+        }
         const amount = Math.min(Math.floor(flowEt * TERMINAL_COOLDOWN), targetFree);
         if (amount < MIN_LOT) continue;
         const cost =
@@ -3086,7 +3096,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
       const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
       const termFree = desk.store.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
-      if (sendingTerm && termDist !== undefined && termFree >= MIN_LOT && bankSpare(graph) > 0) {
+      if (sendingTerm && termDist !== undefined && termFree >= MIN_LOT && (liveSurplusEt > 0 || bankSpare(graph) > 0)) {
         const targetBuffer = Math.min(
           termFree + haveEnergy,
           Math.max(termLoadNeed, Math.ceil(termLoadEt * TERMINAL_COOLDOWN * 2))
@@ -3119,12 +3129,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               )
             );
             spawnUsed += count * each.consumes.spawnPartsEt;
+            totalBodyEnergyEt += count * each.consumes.energyEt;
             chains.push(
               `term-load: ${count}xH(${body.carry}C) bank -> terminal @ d=${dist} ${termLoadEt.toFixed(1)} e/t`
             );
           }
         }
-      } else if (!sendingTerm && termDist !== undefined && storage && storageFree >= MIN_LOT) {
+      } else if (!sendingTerm && !termTargetFull && termDist !== undefined && storage && storageFree >= MIN_LOT) {
         const hasGoods = (Object.keys(desk.store) as ResourceConstant[]).some(
           r => r !== RESOURCE_ENERGY && (desk.store[r] ?? 0) > 0
         );
@@ -3162,6 +3173,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               )
             );
             spawnUsed += count * each.consumes.spawnPartsEt;
+            totalBodyEnergyEt += count * each.consumes.energyEt;
             chains.push(
               `term-unload: ${count}xH(${body.carry}C) terminal -> bank @ d=${dist} ${unloadEt.toFixed(1)} e/t`
             );
@@ -3178,9 +3190,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;
       if (dist === undefined) continue;
+      const theirTermEnergy = (graph.terminalTargets ?? []).find(t => t.room === bank.room)?.bufferedEnergy ?? 0;
       const targetFloat = Math.min(PILE_FLOAT, Math.max(6000, 2 * dist * 60));
       const wantEt = Math.min(
-        stockFlow(wanted, bank.bufferedEnergy),
+        stockFlow(wanted, bank.bufferedEnergy + theirTermEnergy),
         bank.kind === "bank" ? Infinity : Math.max(0, targetFloat - bank.bufferedEnergy) / (2 * dist)
       );
       const mostEt = Math.min(idle, wantEt - (bank.inflowEt ?? 0));
