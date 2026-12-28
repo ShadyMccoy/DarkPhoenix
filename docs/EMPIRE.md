@@ -34,6 +34,9 @@ A skip ends just before the first room levels or the first bank runs dry or full
 rates stop being true there. A bank that is nearly empty and falling by d a tick is not waited for: the
 room spends d more than it earns, so it goes on at d points fewer. No skip while a room still lacks a spawn (up to 15,000 quiet ticks).
 
+A skip is at most 50 times as long as the ticks just measured, so a long wait is several measured pieces. One
+3,000-tick reading of a room making 6 to 7 points a tick wobbles by 5% to 12%.
+
 Not carried through a skip: roads and containers do not wear, minerals do not grow, creeps do not age.
 
 ## What to run when
@@ -47,7 +50,8 @@ Not carried through a skip: roads and containers do not wear, minerals do not gr
 | 5. Old boards | `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <base>` | one room on its own must not get worse |
 
 The sprint starts from worlds saved along a champion's race (`test/fixtures/race/<world>`), measures points a
-tick in each, and adds up points in the leg / rate. It says **faster** or **slower** only when all draws
+tick in each, and adds up points in the leg / rate. A leg that would last longer is measured for longer (1 tick
+per 100, 3,000 to 20,000). Energy that finished rooms take from their banks is charged. It says **faster** or **slower** only when all draws
 agree and the gain is larger than the spread between them; otherwise **tie**.
 
 ## Rules that keep the numbers honest
@@ -71,11 +75,8 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
   checked: over 24,000 ticks from three later worlds (22%, 64%, 80% of the points) it settled at 50 to 52 a tick.
 - **Noise:** two draws of master are 0.8% apart (2,630,992 and 2,653,248), but two draws of the hauling bot
   `c487ab8` are 10% apart (2,320,546 and 2,549,961). Treat a gain under 10% as unproven.
-- **Known fault, race:** the last stretch, about 40% of the race, rests on one or two 3,000-tick measurements of a
-  room making 6 to 7 points a tick. Such a measurement wobbles by 5% to 12% from one window to the next.
-- **Known fault, sprint:** energy taken from the bank of a level 8 room is not charged. From the 86% stage the
-  sprint gave `c487ab8` 7.4 points a tick against 6.5 for master; over ticks 3,000 to 30,000 from the same world
-  it was 6.6 against 6.5. Do not trust a sprint verdict on the last stage until this is fixed.
+- **Two faults found and fixed after these races:** the race skipped about a million ticks on one measurement, and the
+  sprint did not charge what finished rooms take from their banks. The numbers above are from before the fix.
 - **Cost:** a race simulates 130,000 to 165,000 ticks, 19 to 24 minutes with four running at once.
 - **Where the time goes:** three rooms are level 8 by tick 1.28M; the last half of the race waits for the
   one-source room, which gets about 6 points a tick while each finished room burns up to 15 that do not count.

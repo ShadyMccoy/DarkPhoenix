@@ -10,7 +10,7 @@ const { FastSim } = require("../sim/fastSim");
 const { add3x3v2, CORNER, HOME, QUAD } = require("../sim/world3x3v2");
 const { summarizeGclRun, applyColonyJitter, buildMultiHighExpandSim } = require("../../scripts/audit-gcl");
 const { ROOM_CP, totalCp, readRooms, lastingRates, planSkip, applySkip } = require("../sim/fastForward");
-const { race, sprintTicks, judge } = require("../../scripts/race-rcl8");
+const { race, sprintTicks, sprintRate, sprintWindow, judge } = require("../../scripts/race-rcl8");
 
 const NOOP = "module.exports.loop = () => {};";
 
@@ -140,6 +140,23 @@ describe("race to level 8 in every room", () => {
     assert.deepEqual(exits, { W1N1: ["south", "east"], W0N1: ["south", "west"], W1N0: ["north", "east"], W0N0: ["north", "west"] });
   });
 
+  it("no skip is longer than fifty times the ticks it was measured over", () => {
+    const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false, audit: true });
+    add3x3v2(sim, { home: CORNER });
+    const controller = (Object.values(sim.roomObjects) as any[]).find(o => o.type === "controller" && o.room === CORNER);
+    controller.level = 7;
+    controller.progress = 0;
+    const tick = sim.tick.bind(sim);
+    sim.tick = () => {
+      controller.progress += 10;
+      tick();
+    };
+    const result = race(sim, { maxSimTicks: 400, settle: 50, measure: 50, waitForSpawns: 0 });
+    assert.isAtLeast(result.skips.length, 2);
+    for (const s of result.skips) assert.equal(s.ticks, 2500);
+    assert.approximately(controller.progress, 10 * result.ticks, 20);
+  });
+
   it("a bot that does nothing never finishes, and the race says so", () => {
     const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false, audit: true });
     add3x3v2(sim, { home: CORNER });
@@ -152,6 +169,23 @@ describe("race to level 8 in every room", () => {
 });
 
 describe("sprint: the short version of the race", () => {
+  it("a leg's rate leaves out what finished rooms take from their banks for others", () => {
+    const rooms = [
+      { room: "a", level: 7, progress: 0, spawns: 1, bank: 0, bankFree: 1e6 },
+      { room: "b", level: 8, progress: 0, spawns: 1, bank: 20000, bankFree: 980000 },
+      { room: "c", level: 8, progress: 0, spawns: 1, bank: 4000, bankFree: 996000 }
+    ];
+    const at = (b: number, c: number) => sprintRate(rooms, { a: { cp: 8, bank: 0 }, b: { cp: 0, bank: b }, c: { cp: 0, bank: c } });
+    assert.approximately(at(-2, 0.5), 6.5, 1e-9);
+    assert.equal(at(3, 0), 8);
+  });
+
+  it("measures a leg longer the longer the leg lasts, up to a limit", () => {
+    assert.equal(sprintWindow(1000000, 50), 3000);
+    assert.equal(sprintWindow(9000000, 6), 15000);
+    assert.equal(sprintWindow(9000000, 0), 20000);
+  });
+
   it("stage worlds are saved from a settled world, not at the level-up", () => {
     const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false, audit: true });
     add3x3v2(sim, { home: CORNER });

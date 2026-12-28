@@ -44,8 +44,12 @@ const SOURCE_ET = 10;
  * is the point: right after a level-up a bot spends its bank, and that burst is not the leg's rate.
  */
 const STAGE_PCTS = [0.5, 2, 6, 15, 35, 50, 75, 85];
-const SPRINT_WARMUP = 500;
+const SPRINT_WARMUP = 2000;
 const SPRINT_TICKS = 3000;
+const SPRINT_LONGEST = 20000;
+/** One tick of measuring speaks for this many ticks: of a leg in the sprint, of a skip in the race. */
+const LEG_PER_MEASURED = 100;
+const SKIP_PER_MEASURED = 50;
 const MARGIN_CP = 100;
 const SHORTEST_SKIP = 500;
 /** Building still takes over this share of the energy spent: not settled yet. */
@@ -148,6 +152,8 @@ function race(sim, options = {}) {
     const gclRate = Math.max(0, rates.gcl - lost);
     const skip = planSkip(rooms, lasting, MARGIN_CP);
     if (!skip || skip.ticks < SHORTEST_SKIP) continue;
+    const longest = SKIP_PER_MEASURED * rates.ticks;
+    if (skip.ticks > longest) Object.assign(skip, { ticks: longest, why: "measure again" });
     skip.ticks = Math.min(skip.ticks, opt.until - clock());
     const pct = (100 * pointsOf(rooms)) / (rooms.length * ROOM_CP);
     const next = STAGE_PCTS[state.stages || 0];
@@ -194,28 +200,46 @@ const stageFiles = world =>
     : [];
 const stagePct = file => Number(/stage-([\d.]+)\.json$/.exec(file)[1]);
 
-/** Points towards level 8 a bot makes per tick from one saved world, less what it takes out of banks. */
+/** Points towards level 8 a tick that last: less what rooms, finished ones included, take out of banks. */
+function sprintRate(rooms, rates) {
+  const own = Object.values(lastingRates(rooms, rates, Infinity)).reduce((n, r) => n + r.cp, 0);
+  const finished = rooms.filter(r => r.level >= TOP).reduce((n, r) => n + rates[r.room].bank, 0);
+  return Math.max(0, own + Math.min(0, finished));
+}
+
+const sprintWindow = (points, rate) =>
+  Math.min(SPRINT_LONGEST, Math.max(SPRINT_TICKS, Math.ceil(points / Math.max(1e-6, rate) / LEG_PER_MEASURED)));
+
+/** Measures one saved world, for longer the longer the leg it speaks for would last. */
 function sprintOne(bot, world, stage, draw) {
   const sim = FastSim.loadSnapshot(path.join(STAGES_DIR, world, stage), { botFile: bot, logConsole: false, audit: true });
   applyColonyJitter(sim, draw);
   for (let i = 0; i < SPRINT_WARMUP; i++) sim.tick();
   const from = reading(sim, readRooms(sim));
-  for (let i = 0; i < SPRINT_TICKS; i++) sim.tick();
-  const rooms = readRooms(sim);
-  const to = reading(sim, rooms);
-  const rates = ratesBetween(from, to);
-  const points = Object.values(lastingRates(rooms, rates.rooms, Infinity)).reduce((n, r) => n + r.cp, 0);
+  const need = readRooms(sim).length * ROOM_CP;
+  const leg = legShare(stageFiles(world), stage) * need;
+  let rooms, rates;
+  do {
+    for (let i = 0; i < 1000; i++) sim.tick();
+    rooms = readRooms(sim);
+    rates = ratesBetween(from, reading(sim, rooms));
+  } while (rates.ticks < sprintWindow(leg, sprintRate(rooms, rates.rooms)));
+  const points = sprintRate(rooms, rates.rooms);
   const bank = Object.values(rates.rooms).reduce((n, r) => n + r.bank, 0);
-  return { stage, draw, need: rooms.length * ROOM_CP, points, built: rates.built, bank, intentCpu: rates.intentCpu, errors: sim.errors.length };
+  return { stage, draw, need, ticks: rates.ticks, points, built: rates.built, bank, intentCpu: rates.intentCpu, errors: sim.errors.length };
+}
+
+/** The part of a race a stage speaks for: from its own share of the points up to the next stage's. */
+function legShare(stages, stage) {
+  const i = stages.indexOf(stage);
+  const from = i === 0 ? 0 : stagePct(stage);
+  const to = i + 1 < stages.length ? stagePct(stages[i + 1]) : 100;
+  return (to - from) / 100;
 }
 
 /** Ticks a whole race would take at the measured rates; each stage speaks for the leg up to the next one. */
 function sprintTicks(stages, rateOf, all) {
-  return stages.reduce((sum, stage, i) => {
-    const from = i === 0 ? 0 : stagePct(stage);
-    const to = i + 1 < stages.length ? stagePct(stages[i + 1]) : 100;
-    return sum + (((to - from) / 100) * all) / Math.max(1e-6, rateOf(stage));
-  }, 0);
+  return stages.reduce((sum, stage) => sum + (legShare(stages, stage) * all) / Math.max(1e-6, rateOf(stage)), 0);
 }
 
 /** Faster only if every draw is faster and the gain is larger than the spread between draws. */
@@ -232,7 +256,7 @@ async function sprint(bot, version, world, draws, compare) {
   const stages = stageFiles(world);
   if (!stages.length) throw new Error(`no stage worlds in test/fixtures/race/${world}; make them with --save-stages`);
   const queue = [];
-  for (const stage of stages) for (let draw = 0; draw < draws; draw++) queue.push([stage, draw]);
+  for (const stage of [...stages].reverse()) for (let draw = 0; draw < draws; draw++) queue.push([stage, draw]);
   const rows = [];
   const started = Date.now();
   const worker = async () => {
@@ -251,11 +275,11 @@ async function sprint(bot, version, world, draws, compare) {
 
   const mean = (list, of) => list.reduce((n, x) => n + of(x), 0) / list.length;
   console.log(`sprint ${world} ${version}, ${draws} draws, ${Math.round((Date.now() - started) / 1000)}s`);
-  console.log("from % | points/t by draw         | built/t | bank/t | intent CPU/t | errors");
+  console.log("from % | points/t by draw         | measured | built/t | bank/t | intent CPU/t | errors");
   for (const stage of stages) {
     const mine = rows.filter(x => x.stage === stage).sort((a, b) => a.draw - b.draw);
     console.log(
-      `${String(stagePct(stage)).padStart(6)} | ${mine.map(x => x.points.toFixed(1).padStart(6)).join("  ").padEnd(24)} | ` +
+      `${String(stagePct(stage)).padStart(6)} | ${mine.map(x => x.points.toFixed(1).padStart(6)).join("  ").padEnd(24)} | ${String(Math.round(mean(mine, x => x.ticks))).padStart(8)} | ` +
         `${mean(mine, x => x.built).toFixed(1).padStart(7)} | ${mean(mine, x => x.bank).toFixed(1).padStart(6)} | ` +
         `${mean(mine, x => x.intentCpu).toFixed(1).padStart(12)} | ${mine.reduce((n, x) => n + x.errors, 0)}`
     );
@@ -361,6 +385,6 @@ function main() {
   console.log(`wrote ${path.relative(process.cwd(), file(".json"))}`);
 }
 
-module.exports = { race, ratesBetween, sprintTicks, judge };
+module.exports = { race, ratesBetween, sprintTicks, sprintRate, sprintWindow, judge };
 
 if (require.main === module) main();
