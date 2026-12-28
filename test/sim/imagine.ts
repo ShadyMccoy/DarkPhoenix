@@ -11,7 +11,7 @@ export interface Imagined {
   remotes?: number[];
   bank?: number;
   /** A neighbour's storage this room can haul to. */
-  neighbour?: { walk: number; rcl: number; bank?: number; idleEt?: number };
+  neighbour?: { walk: number; rcl: number; bank?: number };
 }
 
 const HOME = "W1N1";
@@ -84,7 +84,6 @@ export function imagine(room: Imagined): NodeGraph {
   if (neighbour) {
     const theirs = node("bank:W0N1", "bank", "W0N1", { stores: [storage(neighbour.bank ?? 0, "W0N1")] });
     theirs.bufferedEnergy = neighbour.bank ?? 0;
-    theirs.idleEt = neighbour.idleEt;
     join(spawnNode, theirs, neighbour.walk);
     banks.push(theirs);
     controllerNodes.push(controller("ctrl:them", "W0N1", neighbour.rcl, true));
@@ -139,11 +138,6 @@ export function imagine(room: Imagined): NodeGraph {
 
 /** The plan the room settles on, with what it has left per tick after paying for every body but the upgraders'. */
 export function plan(room: Imagined): OpPlan & { net: number; sent: number } {
-  const { neighbour } = room;
-  if (neighbour && neighbour.idleEt === undefined) {
-    const theirs = plan({ rcl: neighbour.rcl, bank: neighbour.bank });
-    return plan({ ...room, neighbour: { ...neighbour, idleEt: theirs.idleEt ?? 0 } });
-  }
   const before = (global as any).Game;
   const first = planRoom(imagine(room));
   const settled = planRoom(imagine(room), first);

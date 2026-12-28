@@ -96,7 +96,6 @@ import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
 export const SPAWN_HEADROOM = 0.98;
 /** Energy a fed room is kept stocked toward. */
 const SEND_STOCK = 200000;
-const IDLE_NOISE = 1;
 const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
@@ -2955,17 +2954,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   planMineral();
 
-  /** Stored energy this room's own plan leaves alone goes to a neighbour whose plan leaves none. */
-  let idleEt = 0;
+  /** Stored energy this room's own plan leaves alone goes to a neighbour short of what it can burn. */
   const planSend = (): void => {
     let idle = bankedEt - Math.max(0, totalBodyEnergyEt + expectedCpEt - spawnDeliveredEt);
-    idleEt = Math.max(0, idle);
     for (const bank of graph.banks ?? []) {
       const theirs = graph.controllerNodes.find(c => c.room === bank.room)?.controller?.level ?? 8;
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const flowEt = Math.min(idle, stockFlow(wanted, bank.bufferedEnergy));
       const dist = spawnNode.edges[bank.id]?.dist;
-      if (dist === undefined || flowEt < 1 || (bank.idleEt ?? Infinity) > IDLE_NOISE) continue;
+      if (dist === undefined || flowEt < 1) continue;
       const body = haulerBodyFor(flowEt, dist, budget);
       if (!body) continue;
       const hire = scoreSpawn(body, dist);
@@ -3034,7 +3031,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     ops,
     chains,
     expectedCpEt,
-    idleEt,
     expectedMinedEt: totalMinedEt,
     expectedSpawnLoad: spawnUsed,
     expectedCpuPerTick

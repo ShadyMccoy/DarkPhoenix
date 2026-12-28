@@ -98,8 +98,6 @@ export interface WorldNode {
   post?: { x: number; y: number };
   /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking.
    * On the labs: the two tiles their tenders stand on. */
-  /** Bank node only: its room's last plan's idle energy; unknown until it has planned. */
-  idleEt?: number;
   posts?: { x: number; y: number }[];
   /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
   walks?: Record<string, Record<string, number>>;
@@ -213,8 +211,6 @@ export interface OpPlan {
   /** Chain summaries for visibility & diagnostics. */
   chains: string[];
   expectedCpEt: number;
-  /** Stored energy a tick that the plan has no use for. A room with none wants more. */
-  idleEt?: number;
   expectedMinedEt: number;
   expectedSpawnLoad: number;
   expectedCpuPerTick: number;

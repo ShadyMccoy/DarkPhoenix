@@ -590,5 +590,3 @@ Found with `test/sim/imagine.ts`: two home sources and fourteen remote ones. Lev
 
 `test/backlog/pingpong.test.ts`: two level 6 rooms with 50k each spend the same 3,056 creep-ticks hauling toward each other in 4,000. In the planner's own terms: a room counts stored energy its plan leaves alone as idle, but what it *wants* is a fixed 200k target that ignores whether it could use more. So one room can be both. The likely fix is for a room's want to come from its own plan.
 
-
-**Update, same day:** a room now wants energy only if its last plan left none unused. In planned terms the ping-pong is gone (imagined rooms). In the simulator it is unchanged: each room still hires one 3-CARRY hauler (15,328 CARRY-part ticks each way, both before and after), because "unused" hovers about the 1 e/t cut-off and one blip hires a creep that lives 1,500 ticks. Feeding also got slower (level 7 at tick 3,175, was 1,854): a young room reports a little unused while its upgraders are still being built, and the sender stops.
