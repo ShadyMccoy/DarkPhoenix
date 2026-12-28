@@ -3,7 +3,8 @@
  *
  * Between two events a room gains control points and fills or drains its bank at a steady rate, so
  * the wait is arithmetic: points += rate * ticks. That holds until some room levels up or its bank
- * runs dry or full, so a skip always ends just before the first of those.
+ * runs dry or full, so a skip always ends just before the first of those. A bank that is as good as
+ * dry or full already is no event: that room goes on at what it earns.
  */
 "use strict";
 
@@ -49,6 +50,21 @@ function readRooms(sim, userId = "bot") {
   return [...rooms.values()].sort((a, b) => a.room.localeCompare(b.room));
 }
 
+/**
+ * The rates that hold once banks within `soon` ticks of their end have reached it. A room whose bank
+ * falls by d a tick spends d more than it earns, so on an empty bank it makes d fewer points.
+ */
+function lastingRates(rooms, rates, soon) {
+  const lasting = {};
+  for (const r of rooms) {
+    const { cp, bank } = rates[r.room] || { cp: 0, bank: 0 };
+    if (bank < 0 && r.bank < -bank * soon) lasting[r.room] = { cp: Math.max(0, cp + bank), bank: 0 };
+    else if (bank > 0 && r.bankFree < bank * soon) lasting[r.room] = { cp, bank: 0 };
+    else lasting[r.room] = { cp, bank };
+  }
+  return lasting;
+}
+
 /** The longest skip the rates allow, or null when no room is on its way to an event. */
 function planSkip(rooms, rates, margin) {
   let best = null;
@@ -83,4 +99,4 @@ function applySkip(sim, rates, gclRate, ticks) {
   sim.user.gcl += Math.round(gclRate * ticks);
 }
 
-module.exports = { TOP, ROOM_CP, totalCp, readRooms, planSkip, applySkip };
+module.exports = { TOP, ROOM_CP, totalCp, readRooms, lastingRates, planSkip, applySkip };

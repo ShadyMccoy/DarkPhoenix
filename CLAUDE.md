@@ -87,8 +87,8 @@ it against the champion; a winner becomes the new live bot.
 
 ## The score (owner 2026-12-28)
 
-Ticks until all nine rooms of a 3x3 are level 8, from a corner start: `npm run race:rcl8`. Lower is
-better. `docs/EMPIRE.md` has the definition, the short version for every change (`npm run race:sprint`)
+Ticks until every room of a 2x2 is level 8, from one spawn: `npm run race:rcl8`. Lower is better; the
+3x3 comes later. `docs/EMPIRE.md` has the definition, the short version for every change (`npm run race:sprint`)
 and the swarm prompts. The single-room records stay as a guard, not the goal.
 
 ## Workflow

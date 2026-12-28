@@ -5,19 +5,25 @@ general (roles, worktrees, merging, the two-strike rule) is in `docs/SWARM.md`; 
 
 ## The score
 
-**Ticks until all nine rooms of a 3x3 are level 8.** Lower is better (owner 2026-12-28).
-World: `3x3-v2`, 14 sources, one spawn in the corner room `W0N2`, claims allowed from the start.
+**Ticks until every room of the world is level 8.** Lower is better (owner 2026-12-28).
+Claims are allowed from the start, and the bot begins with one spawn in a corner room.
 
-    npm run race:rcl8
+| World | Rooms | Sources | Level-ups | Floor in ticks | Command |
+|---|---:|---:|---:|---:|---|
+| **2x2, used first** (owner 2026-12-28) | 4 | 7 | 28 | 936,012 | `npm run race:rcl8` |
+| 3x3, later | 9 | 14 | 63 | 1,053,013 | `npm run race:rcl8 -- --world 3x3` |
+
+The 2x2 is the south-east corner of the 3x3 map, sealed off: three rooms with two sources and one with a
+single source, so one room is poor and has to be helped. That it ranks bots as the 3x3 does is expected, not shown.
 
 Why this number:
 
-- One room needs 16.4M control points, nine need 147.4M. All 14 sources give 140 energy a tick at most,
-  so no bot can finish before tick **1,053,013**. That is the floor; a score is read as "times the floor".
+- One room needs 16.4M control points, four need 65.5M. Seven sources give 70 energy a tick at most, so no
+  bot can finish before the floor. A score is read as "times the floor".
 - A level 8 room can upgrade only 15 a tick and those points count for nothing here. Whatever else it
   mines helps only if it reaches a room that is still climbing. So the score pays for moving energy
   and lending spawns between rooms without any rule saying so.
-- The last room decides the finish. Nine equal rooms or one at a time is for the bot to find out.
+- The last room decides the finish. All rooms equally or one at a time is for the bot to find out.
 
 ### Fast-forward
 
@@ -25,7 +31,8 @@ Most of a race is waiting. After each level-up or new spawn the world runs until
 (2,000 ticks, longer while over 10% of the energy goes into building), the rates of all rooms are
 measured over 3,000 ticks, and the wait is skipped by arithmetic: points and banks move by rate x ticks.
 A skip ends just before the first room levels or the first bank runs dry or full, because the
-rates stop being true there. No skip while a room still lacks a spawn (up to 15,000 quiet ticks).
+rates stop being true there. A bank that is nearly empty and falling by d a tick is not waited for: the
+room spends d more than it earns, so it goes on at d points fewer. No skip while a room still lacks a spawn (up to 15,000 quiet ticks).
 
 Not carried through a skip: roads and containers do not wear, minerals do not grow, creeps do not age.
 
@@ -35,11 +42,11 @@ Not carried through a skip: roads and containers do not wear, minerals do not gr
 |---|---|---|
 | 1. Pure test | `npm run test:fast` | a formula, a price, a choice |
 | 2. Gym | `npm run gym:expand`, `npm run gym:feed`, or a room of your own | one mechanism: claim, first spawn, feeding, terminals |
-| 3. Sprint | `npm run race:sprint -- --compare records/sprint-<base>.json` | every change, before it merges |
+| 3. Sprint | `npm run race:sprint -- --compare records/sprint-2x2-<base>.json` | every change, before it merges |
 | 4. Race | `npm run race:rcl8`, in the background | the score, for champions |
 | 5. Old boards | `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <base>` | one room on its own must not get worse |
 
-The sprint starts from worlds saved along a champion's race (`test/fixtures/race`), measures points a
+The sprint starts from worlds saved along a champion's race (`test/fixtures/race/<world>`), measures points a
 tick in each, and adds up points in the leg / rate. It says **faster** or **slower** only when all draws
 agree and the gain is larger than the spread between them; otherwise **tie**.
 
@@ -57,7 +64,7 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
 
 Record a champion:
 
-    node scripts/profit-graph.js record-race records/race-rcl8-corner-<sha>.json "<short note>"
+    node scripts/profit-graph.js record-race records/race-rcl8-2x2-<sha>.json "<short note>"
 
 ## Prompts
 
@@ -66,9 +73,9 @@ Record a champion:
 > Read `CLAUDE.md`, `docs/EMPIRE.md`, `docs/SWARM.md`, `docs/EXPERIMENTS.md` and `## Active Track` in
 > `test/backlog/README.md`. You run a swarm on `src/ops` and are the only one who writes to `master`.
 >
-> Goal: fewer ticks until all nine rooms of the 3x3 are level 8 (`npm run race:rcl8`).
+> Goal: fewer ticks until every room of the 2x2 is level 8 (`npm run race:rcl8`).
 >
-> 1. If `docs/CHAMPIONS.md` has no `rcl8-corner` row for the current `src`, have the evaluator run the
+> 1. If `docs/CHAMPIONS.md` has no `rcl8-2x2` row for the current `src`, have the evaluator run the
 >    race with `--save-stages`, record it, and run the sprint as the base.
 > 2. Read the race record: which leg takes the most ticks, and what limits it there (energy mined, spawn
 >    time, hauling, the 15 a tick cap, a room without a spawn)? Name the largest one with its numbers.
@@ -115,6 +122,7 @@ Record a champion:
 
 ## Later variations (owner, not started)
 
+0. **The 3x3:** built, no champion yet.
 1. **Start at level 8:** the corner room is already level 8, the other eight are empty. Tests how a
    strong room raises weak ones.
 2. **Keeper side:** the three rooms on one side are source keeper rooms, which rooms must work together to mine.

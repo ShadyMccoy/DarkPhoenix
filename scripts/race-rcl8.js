@@ -1,10 +1,10 @@
 /**
- * The empire score: how many ticks until every room of a 3x3 is level 8.
+ * The empire score: how many ticks until every room of the world is level 8.
  *
- *   npm run race:rcl8                              full race from a corner room (long: run it in the background)
+ *   npm run race:rcl8                              full race in the 2x2 (long: run it in the background)
  *   node scripts/race-rcl8.js [bot.js] [options]
  *
- *   --home corner|center   Starting room (default corner)
+ *   --world 2x2|3x3        Four rooms and 7 sources, or nine and 14; both start in a corner (default 2x2)
  *   --draw <n>             Start with slightly less spawn energy, for a second opinion (default 0)
  *   --settle <n>           Ticks to run after a level-up or new spawn before measuring (default 2000)
  *   --measure <n>          Ticks the rates are measured over (default 3000)
@@ -15,7 +15,7 @@
  *   --version <tag>        Name of the run (default: git short hash)
  *
  *   npm run race:sprint                            the short version, for every change
- *   node scripts/race-rcl8.js [bot.js] --sprint [--draws 3] [--compare records/sprint-<version>.json]
+ *   node scripts/race-rcl8.js [bot.js] --sprint [--draws 3] [--compare records/sprint-2x2-<version>.json]
  *   node scripts/race-rcl8.js --save-stages        full race that also rewrites the sprint's starting worlds
  *
  * After each level-up the world runs until it has settled, the rate of every room is measured, and
@@ -31,12 +31,14 @@ const fs = require("fs");
 const path = require("path");
 const { execSync, execFile } = require("child_process");
 const { FastSim } = require("../test/sim/fastSim");
-const { add3x3v2, HOME, CORNER, MAX_HARVEST_ET } = require("../test/sim/world3x3v2");
-const { TOP, ROOM_CP, totalCp, readRooms, planSkip, applySkip } = require("../test/sim/fastForward");
+const { add3x3v2, HOME, CORNER, QUAD } = require("../test/sim/world3x3v2");
+const { TOP, ROOM_CP, totalCp, readRooms, lastingRates, planSkip, applySkip } = require("../test/sim/fastForward");
 const { applyColonyJitter } = require("./audit-gcl");
 
 const RECORDS_DIR = path.resolve(__dirname, "../records");
 const STAGES_DIR = path.resolve(__dirname, "../test/fixtures/race");
+const WORLDS = { "2x2": { home: HOME, rooms: QUAD }, "3x3": { home: CORNER } };
+const SOURCE_ET = 10;
 /** Percent of the points of a full race at which a stage world is saved. */
 const STAGE_PCTS = [0.5, 2, 6, 15, 35, 65];
 const SPRINT_WARMUP = 500;
@@ -144,18 +146,22 @@ function race(sim, options = {}) {
     from = null;
     if (rates.built > BUILDING_SHARE * (rates.gcl + rates.built) && quiet < opt.longestSettle) continue;
     if (rooms.some(r => r.spawns === 0) && quiet < opt.waitForSpawns) continue;
-    const skip = planSkip(rooms, rates.rooms, MARGIN_CP);
+    const lasting = lastingRates(rooms, rates.rooms, SHORTEST_SKIP);
+    const lost = rooms.reduce((n, r) => n + rates.rooms[r.room].cp - lasting[r.room].cp, 0);
+    const gclRate = Math.max(0, rates.gcl - lost);
+    const skip = planSkip(rooms, lasting, MARGIN_CP);
     if (!skip || skip.ticks < SHORTEST_SKIP) continue;
     skip.ticks = Math.min(skip.ticks, opt.until - clock());
-    applySkip(sim, rates.rooms, rates.gcl, skip.ticks);
-    state.skips.push({ at: clock(), ...skip, gclRate: Number(rates.gcl.toFixed(2)) });
+    applySkip(sim, lasting, gclRate, skip.ticks);
+    state.skips.push({ at: clock(), ...skip, gclRate: Number(gclRate.toFixed(2)) });
     state.skipped += skip.ticks;
     state.skippedCpu += rates.intentCpu * skip.ticks;
-    say(`  skipped ${skip.ticks} to ${skip.room} (${skip.why}) at ${rates.gcl.toFixed(1)} points/t, ${rates.intentCpu.toFixed(1)} intent CPU/t`);
+    say(`  skipped ${skip.ticks} to ${skip.room} (${skip.why}) at ${gclRate.toFixed(1)} points/t, ${rates.intentCpu.toFixed(1)} intent CPU/t`);
   }
 
   const cp = pointsOf(rooms);
   const need = rooms.length * ROOM_CP;
+  const sources = Object.values(sim.roomObjects).filter(o => o && o.type === "source").length;
   const finished = done();
   const intentCpu = intentBefore + (sim.intentCpuTotal || 0) + state.skippedCpu;
   const topAt = rooms.map(r => (state.levels[r.room] || {})[TOP]).filter(t => t !== undefined);
@@ -166,7 +172,7 @@ function race(sim, options = {}) {
     simTicks: state.simTicks,
     skipped: state.skipped,
     donePct: Number(((100 * cp) / need).toFixed(1)),
-    floor: Math.ceil(need / MAX_HARVEST_ET),
+    floor: Math.ceil(need / (sources * SOURCE_ET)),
     roomsAtTop: topAt.length,
     firstTop: topAt.length ? Math.min(...topAt) : null,
     intentCpuPerTick: Number((intentCpu / Math.max(1, clock())).toFixed(2)),
@@ -179,15 +185,15 @@ function race(sim, options = {}) {
   };
 }
 
-const stageFiles = () =>
-  fs.existsSync(STAGES_DIR)
-    ? fs.readdirSync(STAGES_DIR).filter(f => /^stage-[\d.]+\.json$/.test(f)).sort((a, b) => stagePct(a) - stagePct(b))
+const stageFiles = world =>
+  fs.existsSync(path.join(STAGES_DIR, world))
+    ? fs.readdirSync(path.join(STAGES_DIR, world)).filter(f => /^stage-[\d.]+\.json$/.test(f)).sort((a, b) => stagePct(a) - stagePct(b))
     : [];
 const stagePct = file => Number(/stage-([\d.]+)\.json$/.exec(file)[1]);
 
 /** Points towards level 8 a bot makes per tick from one saved world. */
-function sprintOne(bot, stage, draw) {
-  const sim = FastSim.loadSnapshot(path.join(STAGES_DIR, stage), { botFile: bot, logConsole: false, audit: true });
+function sprintOne(bot, world, stage, draw) {
+  const sim = FastSim.loadSnapshot(path.join(STAGES_DIR, world, stage), { botFile: bot, logConsole: false, audit: true });
   applyColonyJitter(sim, draw);
   for (let i = 0; i < SPRINT_WARMUP; i++) sim.tick();
   const from = reading(sim, readRooms(sim));
@@ -197,12 +203,11 @@ function sprintOne(bot, stage, draw) {
   const rates = ratesBetween(from, to);
   const points = Object.values(rates.rooms).reduce((n, r) => n + r.cp, 0);
   const bank = Object.values(rates.rooms).reduce((n, r) => n + r.bank, 0);
-  return { stage, draw, points, built: rates.built, bank, intentCpu: rates.intentCpu, errors: sim.errors.length };
+  return { stage, draw, need: rooms.length * ROOM_CP, points, built: rates.built, bank, intentCpu: rates.intentCpu, errors: sim.errors.length };
 }
 
 /** Ticks a whole race would take at the measured rates; each stage speaks for the leg up to the next one. */
-function sprintTicks(stages, rateOf) {
-  const all = 9 * ROOM_CP;
+function sprintTicks(stages, rateOf, all) {
   return stages.reduce((sum, stage, i) => {
     const from = i === 0 ? 0 : stagePct(stage);
     const to = i + 1 < stages.length ? stagePct(stages[i + 1]) : 100;
@@ -220,9 +225,9 @@ function judge(base, cand) {
   return { verdict, mean, spread };
 }
 
-async function sprint(bot, version, draws, compare) {
-  const stages = stageFiles();
-  if (!stages.length) throw new Error("no stage worlds in test/fixtures/race; make them with --save-stages");
+async function sprint(bot, version, world, draws, compare) {
+  const stages = stageFiles(world);
+  if (!stages.length) throw new Error(`no stage worlds in test/fixtures/race/${world}; make them with --save-stages`);
   const queue = [];
   for (const stage of stages) for (let draw = 0; draw < draws; draw++) queue.push([stage, draw]);
   const rows = [];
@@ -232,7 +237,7 @@ async function sprint(bot, version, draws, compare) {
       const [stage, draw] = job;
       rows.push(
         await new Promise((resolve, reject) =>
-          execFile("node", [__filename, bot, "--sprint-one", stage, String(draw)], { maxBuffer: 1 << 24 }, (err, out, errOut) =>
+          execFile("node", [__filename, bot, "--sprint-one", world, stage, String(draw)], { maxBuffer: 1 << 24 }, (err, out, errOut) =>
             err ? reject(new Error(errOut || err.message)) : resolve(JSON.parse(out.trim().split("\n").pop()))
           )
         )
@@ -242,7 +247,7 @@ async function sprint(bot, version, draws, compare) {
   await Promise.all(Array.from({ length: Math.min(4, require("os").cpus().length) }, worker));
 
   const mean = (list, of) => list.reduce((n, x) => n + of(x), 0) / list.length;
-  console.log(`sprint ${version}, ${draws} draws, ${Math.round((Date.now() - started) / 1000)}s`);
+  console.log(`sprint ${world} ${version}, ${draws} draws, ${Math.round((Date.now() - started) / 1000)}s`);
   console.log("from % | points/t by draw         | built/t | bank/t | intent CPU/t | errors");
   for (const stage of stages) {
     const mine = rows.filter(x => x.stage === stage).sort((a, b) => a.draw - b.draw);
@@ -253,42 +258,42 @@ async function sprint(bot, version, draws, compare) {
     );
   }
   const ticks = Array.from({ length: draws }, (_, draw) =>
-    Math.round(sprintTicks(stages, stage => rows.find(x => x.stage === stage && x.draw === draw).points))
+    Math.round(sprintTicks(stages, stage => rows.find(x => x.stage === stage && x.draw === draw).points, rows[0].need))
   );
   console.log(`estimated race: ${ticks.map(t => `${Math.round(t / 1000)}k`).join(", ")} ticks (ranks changes; the full race is the score)`);
   if (compare) {
     const base = JSON.parse(fs.readFileSync(path.resolve(compare), "utf8"));
-    if (base.stages.join() !== stages.join()) throw new Error("the base was measured from other stage worlds; run it again");
+    if (base.world !== world || base.stages.join() !== stages.join()) throw new Error("the base was measured from other stage worlds; run it again");
     const n = Math.min(base.ticks.length, ticks.length);
     const { verdict, mean: gain, spread } = judge(base.ticks.slice(0, n), ticks.slice(0, n));
     console.log(`against ${base.version}: ${verdict} (${(100 * gain).toFixed(1)}% fewer ticks, spread ${(100 * spread).toFixed(1)}%)`);
   }
   fs.mkdirSync(RECORDS_DIR, { recursive: true });
-  const out = path.join(RECORDS_DIR, `sprint-${version}.json`);
-  fs.writeFileSync(out, JSON.stringify({ version, stages, ticks, rows }, null, 2) + "\n");
+  const out = path.join(RECORDS_DIR, `sprint-${world}-${version}.json`);
+  fs.writeFileSync(out, JSON.stringify({ version, world, stages, ticks, rows }, null, 2) + "\n");
   console.log(`wrote ${path.relative(process.cwd(), out)}`);
 }
 
 function parse(argv) {
-  const out = { home: "corner", draw: 0, draws: 3, race: {} };
+  const out = { world: "2x2", draw: 0, draws: 3, race: {} };
   const numbers = { "--settle": "settle", "--measure": "measure", "--max-sim": "maxSimTicks", "--until": "until" };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (numbers[a]) out.race[numbers[a]] = Number(argv[++i]);
-    else if (a === "--home") out.home = argv[++i];
+    else if (a === "--world") out.world = argv[++i];
     else if (a === "--draw") out.draw = Number(argv[++i]);
     else if (a === "--version") out.version = argv[++i];
     else if (a === "--no-skip") out.race.skip = false;
     else if (a === "--resume") out.resume = true;
     else if (a === "--save-stages") out.saveStages = true;
     else if (a === "--sprint") out.sprint = true;
-    else if (a === "--sprint-one") out.sprintOne = [argv[++i], Number(argv[++i])];
+    else if (a === "--sprint-one") out.sprintOne = [argv[++i], argv[++i], Number(argv[++i])];
     else if (a === "--draws") out.draws = Number(argv[++i]);
     else if (a === "--compare") out.compare = argv[++i];
     else if (!a.startsWith("--") && !out.bot) out.bot = a;
     else throw new Error(`unknown option ${a}; the header of scripts/race-rcl8.js lists them`);
   }
-  if (!["corner", "center"].includes(out.home)) throw new Error("--home is corner or center");
+  if (!WORLDS[out.world]) throw new Error("--world is 2x2 or 3x3");
   return out;
 }
 
@@ -304,13 +309,13 @@ function main() {
   require("./stale-bundle")(bot);
   const version = args.version || gitVersion();
   if (args.sprint) {
-    sprint(bot, version, args.draws, args.compare).catch(err => {
+    sprint(bot, version, args.world, args.draws, args.compare).catch(err => {
       console.error(err.message);
       process.exit(1);
     });
     return;
   }
-  const name = `race-rcl8-${args.home}-${version}${args.draw ? `-d${args.draw}` : ""}`;
+  const name = `race-rcl8-${args.world}-${version}${args.draw ? `-d${args.draw}` : ""}`;
   fs.mkdirSync(RECORDS_DIR, { recursive: true });
   const file = ext => path.join(RECORDS_DIR, `${name}${ext}`);
   const simOptions = { botFile: bot, gclLevel: 30, logConsole: false, audit: true };
@@ -322,24 +327,24 @@ function main() {
     sim = FastSim.loadSnapshot(file("-world.json"), { ...simOptions, gclLevel: undefined });
   } else {
     sim = new FastSim(simOptions);
-    add3x3v2(sim, { home: args.home === "corner" ? CORNER : HOME });
+    add3x3v2(sim, WORLDS[args.world]);
     applyColonyJitter(sim, args.draw);
   }
   if (args.saveStages) {
-    fs.mkdirSync(STAGES_DIR, { recursive: true });
-    if (!args.resume) for (const f of stageFiles()) fs.unlinkSync(path.join(STAGES_DIR, f));
+    fs.mkdirSync(path.join(STAGES_DIR, args.world), { recursive: true });
+    if (!args.resume) for (const f of stageFiles(args.world)) fs.unlinkSync(path.join(STAGES_DIR, args.world, f));
   }
   const result = race(sim, {
     ...args.race,
     state,
-    saveStage: args.saveStages && ((world, pct) => world.saveSnapshot(path.join(STAGES_DIR, `stage-${pct}.json`))),
+    saveStage: args.saveStages && ((world, pct) => world.saveSnapshot(path.join(STAGES_DIR, args.world, `stage-${pct}.json`))),
     say: line => console.log(line),
     save: (world, at) => {
       world.saveSnapshot(file("-world.json"));
       fs.writeFileSync(file("-state.json"), JSON.stringify(at));
     }
   });
-  const record = { bench: `rcl8-${args.home}`, version, date: new Date().toISOString().slice(0, 10), draw: args.draw, ...result };
+  const record = { bench: `rcl8-${args.world}`, version, date: new Date().toISOString().slice(0, 10), draw: args.draw, ...result };
   fs.writeFileSync(file(".json"), JSON.stringify(record, null, 2) + "\n");
   console.log(
     result.finished

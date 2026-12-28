@@ -246,9 +246,8 @@ const GCL_OPEN_BENCH = "3x3-gcl-open";
 const GCL_RCL8_BENCH = "3x3-gcl-rcl8";
 const isGclBench = name => name === GCL_OPEN_BENCH || name === GCL_RCL8_BENCH;
 
-const RACE_CORNER_BENCH = "rcl8-corner";
-const RACE_CENTER_BENCH = "rcl8-center";
-const isRaceBench = name => name === RACE_CORNER_BENCH || name === RACE_CENTER_BENCH;
+const RACE_BENCHES = ["rcl8-2x2", "rcl8-3x3"];
+const isRaceBench = name => RACE_BENCHES.includes(name);
 
 /** Ticks until every room is level 8: lower is better. An unfinished race has no score and is not recorded. */
 function recordFromRace(file, label) {
@@ -277,7 +276,7 @@ function recordFromRace(file, label) {
 }
 
 function raceSection(pts) {
-  const lines = ["Ticks until all nine rooms are level 8. **Lower is better.** Floor: every source mined in full from tick 0 and all of it upgraded.", ""];
+  const lines = ["Ticks until every room is level 8. **Lower is better.** Floor: every source mined in full from tick 0 and all of it upgraded.", ""];
   lines.push("| Commit | Date | All rooms level 8 | Times the floor | First room level 8 | Spawn in every room | Intent CPU/t | Errors | Note |");
   lines.push("|---|---|---:|---:|---:|---:|---:|---:|---|");
   for (const p of pts) {

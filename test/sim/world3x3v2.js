@@ -10,6 +10,8 @@ const HOME = "W1N1";
 /** The corner room with two sources, for runs that start in a corner. */
 const CORNER = "W0N2";
 const CORNER_SPAWN = [27, 30];
+/** The south-east 2x2 of the map: home, two rooms with two sources and one with a single source. */
+const QUAD = ["W1N1", "W0N1", "W1N0", "W0N0"];
 const MAX_HARVEST_ET = 14 * 10; // 14 sources * 10 e/t reserved ceiling
 
 // Shared exit spans between adjacent rooms in the 3x3 (inclusive [a, b] coordinates on border).
@@ -131,10 +133,10 @@ const ROOM_SPECS = {
   }
 };
 
-function makeGrid(rx, ry, spec) {
+function makeGrid(rx, ry, spec, present = Object.keys(ROOM_SPECS)) {
   const g = Array.from({ length: 50 }, () => Array(50).fill("."));
 
-  // Seal entire outer border first, then carve symmetric exits for adjacent in-3x3 rooms
+  // Seal entire outer border first, then carve symmetric exits for adjacent rooms of the world
   for (let i = 0; i < 50; i++) {
     g[0][i] = "#";
     g[49][i] = "#";
@@ -159,10 +161,11 @@ function makeGrid(rx, ry, spec) {
     }
   };
 
-  if (north) carveRow(0, HORIZ_EXITS[`${north}-${name}`]);
-  if (south) carveRow(49, HORIZ_EXITS[`${name}-${south}`]);
-  if (west) carveCol(0, VERT_EXITS[`${west}-${name}`]);
-  if (east) carveCol(49, VERT_EXITS[`${name}-${east}`]);
+  const open = neighbour => neighbour && present.includes(neighbour);
+  if (open(north)) carveRow(0, HORIZ_EXITS[`${north}-${name}`]);
+  if (open(south)) carveRow(49, HORIZ_EXITS[`${name}-${south}`]);
+  if (open(west)) carveCol(0, VERT_EXITS[`${west}-${name}`]);
+  if (open(east)) carveCol(49, VERT_EXITS[`${name}-${east}`]);
 
   const fillRect = (rects, ch) => {
     for (const [x0, y0, x1, y1] of rects || []) {
@@ -208,13 +211,16 @@ function add3x3v2(sim, opts = {}) {
   const homeRoom = opts.home || HOME;
   const homeSpawn = { [HOME]: ROOM_SPECS[HOME].spawn, [CORNER]: CORNER_SPAWN }[homeRoom];
   if (!homeSpawn) throw new Error(`3x3-v2 can start in ${HOME} or ${CORNER}, not ${homeRoom}`);
+  const present = opts.rooms || Object.keys(ROOM_SPECS);
+  if (!present.includes(homeRoom)) throw new Error(`home ${homeRoom} is not in the world`);
   const rooms = [];
   for (let rx = 0; rx < 3; rx++) {
     for (let ry = 0; ry < 3; ry++) {
       const name = `W${rx}N${ry}`;
+      if (!present.includes(name)) continue;
       const spec = ROOM_SPECS[name];
       const isHome = name === homeRoom;
-      const terrain = makeGrid(rx, ry, spec);
+      const terrain = makeGrid(rx, ry, spec, present);
       const objects = [
         {
           type: "controller",
@@ -266,4 +272,4 @@ function worldStats() {
   return { home: HOME, totalSources: sources, maxHarvestEt: MAX_HARVEST_ET, perRoom };
 }
 
-module.exports = { add3x3v2, makeGrid, worldStats, HOME, CORNER, MAX_HARVEST_ET, ROOM_SPECS };
+module.exports = { add3x3v2, makeGrid, worldStats, HOME, CORNER, QUAD, MAX_HARVEST_ET, ROOM_SPECS };

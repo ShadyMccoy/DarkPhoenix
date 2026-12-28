@@ -56,8 +56,8 @@ it over several starts before merging.
 
 This block controls the active swarm session. Edit it to steer the swarm without editing its prompt.
 
-- **Score:** ticks until all nine rooms of the 3x3 are level 8, starting in a corner. Lower is better. `docs/EMPIRE.md` has the definition, what to run when, and the prompts.
-- **Every merge:** `npm run race:sprint -- --compare records/sprint-<base>.json`. **Champions:** `npm run race:rcl8` in the background.
+- **Score:** ticks until every room of the 2x2 is level 8, starting in a corner (owner 2026-12-28: 2x2 first, the 3x3 later). Lower is better. `docs/EMPIRE.md` has the definition, what to run when, and the prompts.
+- **Every merge:** `npm run race:sprint -- --compare records/sprint-2x2-<base>.json`. **Champions:** `npm run race:rcl8` in the background.
 - **Guard:** the one-room board (`node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <base>`) must not get worse.
 - **Not yet:** the start at level 8 and the keeper side (`docs/EMPIRE.md`, "Later variations"); labs and market; invaders.
 - **Related work:** the planning line (`claude/serene-tesla-1rlpyn`, `docs/WORLD_PLAN.md` there) hauls idle stored energy to a neighbour. Not on `master`.

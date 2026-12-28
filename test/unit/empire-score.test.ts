@@ -7,9 +7,9 @@ import * as path from "path";
 const C = require("@screeps/common/lib/constants");
 const { colonyNetGcl } = require("../sim/profit");
 const { FastSim } = require("../sim/fastSim");
-const { add3x3v2, CORNER } = require("../sim/world3x3v2");
+const { add3x3v2, CORNER, HOME, QUAD } = require("../sim/world3x3v2");
 const { summarizeGclRun, applyColonyJitter, buildMultiHighExpandSim } = require("../../scripts/audit-gcl");
-const { ROOM_CP, totalCp, readRooms, planSkip, applySkip } = require("../sim/fastForward");
+const { ROOM_CP, totalCp, readRooms, lastingRates, planSkip, applySkip } = require("../sim/fastForward");
 const { race, sprintTicks, judge } = require("../../scripts/race-rcl8");
 
 const NOOP = "module.exports.loop = () => {};";
@@ -79,6 +79,16 @@ describe("fast-forward between level-ups", () => {
     assert.deepEqual(full, { ticks: 2000, room: "a", why: "bank full" });
   });
 
+  it("a room living off a nearly empty bank goes on at what it earns", () => {
+    const rooms = [room("a", 7, 0, 300), room("b", 7, 0, 90000)];
+    const rates = lastingRates(rooms, { a: { cp: 20, bank: -2 }, b: { cp: 20, bank: -2 } }, 500);
+    assert.deepEqual(rates, { a: { cp: 18, bank: 0 }, b: { cp: 20, bank: -2 } });
+  });
+
+  it("a bank about to be full stays full", () => {
+    assert.deepEqual(lastingRates([room("a", 7, 0, 999900)], { a: { cp: 20, bank: 3 } }, 500), { a: { cp: 20, bank: 0 } });
+  });
+
   it("offers no skip while nothing can change", () => {
     assert.isNull(planSkip([room("a", 8, 0), room("b", 5, 0)], { a: { cp: 15, bank: 0 }, b: { cp: 0, bank: 0 } }, 100));
   });
@@ -110,6 +120,21 @@ describe("race to level 8 in every room", () => {
     }
   });
 
+  it("the 2x2 is a sealed corner of the same map: four rooms, seven sources, one room with a single source", () => {
+    const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false });
+    add3x3v2(sim, { rooms: QUAD });
+    const objects = Object.values(sim.roomObjects) as any[];
+    assert.sameMembers(Object.keys(sim.rooms), QUAD);
+    assert.deepEqual(sim.user.rooms, [HOME]);
+    const sources = QUAD.map((name: string) => objects.filter(o => o.type === "source" && o.room === name).length);
+    assert.deepEqual(sources.slice().sort(), [1, 2, 2, 2]);
+    const open = (name: string, at: (i: number) => number) =>
+      Array.from({ length: 50 }, (_, i) => sim.staticTerrainData[name][at(i)] & 1).some(wall => !wall);
+    const sides: Record<string, (i: number) => number> = { north: i => i, south: i => 2450 + i, west: i => i * 50, east: i => i * 50 + 49 };
+    const exits = Object.fromEntries(QUAD.map((name: string) => [name, Object.keys(sides).filter(s => open(name, sides[s]))]));
+    assert.deepEqual(exits, { W1N1: ["south", "east"], W0N1: ["south", "west"], W1N0: ["north", "east"], W0N0: ["north", "west"] });
+  });
+
   it("a bot that does nothing never finishes, and the race says so", () => {
     const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false, audit: true });
     add3x3v2(sim, { home: CORNER });
@@ -124,8 +149,8 @@ describe("race to level 8 in every room", () => {
 describe("sprint: the short version of the race", () => {
   it("adds up each leg's points over the rate measured at its start", () => {
     const rates: Record<string, number> = { "stage-1.json": 50, "stage-50.json": 100 };
-    const all = 9 * ROOM_CP;
-    const ticks = sprintTicks(Object.keys(rates), (stage: string) => rates[stage]);
+    const all = 4 * ROOM_CP;
+    const ticks = sprintTicks(Object.keys(rates), (stage: string) => rates[stage], all);
     assert.approximately(ticks, (0.5 * all) / 50 + (0.5 * all) / 100, 1);
   });
 
@@ -141,7 +166,7 @@ describe("sprint: the short version of the race", () => {
 describe("champion record of the race", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dp-race-"));
   const file = path.join(dir, "race.json");
-  const run = { bench: "rcl8-corner", version: "abc1234", date: "2026-12-28", finished: true, score: 2000000, floor: 1000000,
+  const run = { bench: "rcl8-2x2", version: "abc1234", date: "2026-12-28", finished: true, score: 2000000, floor: 1000000,
     firstTop: 900000, spawns: { a: 1, b: 15000 }, intentCpuPerTick: 12, simTicks: 90000, errors: 0, donePct: 100 };
 
   const load = () => {
