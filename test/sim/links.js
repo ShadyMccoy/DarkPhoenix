@@ -141,6 +141,65 @@ function absorb(rcl, extraEt, into = "storage") {
   };
 }
 
+/** An RCL8 donor feeds an RCL6 child via real `haul:` (`inflowEt > 0`). Measure where the arrived energy goes. */
+function absorbDonorRun(botFile, withDonor) {
+  const rooms = withDonor
+    ? { [MOTHER]: { rcl: 8, storageEnergy: 500000 }, [NEAR]: { rcl: 6, storageEnergy: 0 } }
+    : { [NEAR]: { rcl: 6, storageEnergy: 0 } };
+  const { sim, store } = world(botFile, rooms, { arrivalRoom: NEAR });
+  let childUp = 0;
+  let childBuild = 0;
+  let childArrived = 0;
+  sim.onCreepAction = (creep, action, delta) => {
+    if (creep.room !== NEAR) return;
+    if (action === "upgradeController") childUp -= delta;
+    if (action === "build") childBuild -= delta;
+    if (action === "transfer" || action === "drop") {
+      const memory = sim.memoryData.creeps[creep.name] || {};
+      const m = /^haul:spawn:(W\d+N\d+)->/.exec(memory.job || "");
+      if (m && m[1] === MOTHER) childArrived -= delta;
+    }
+  };
+  const run = ticks => {
+    for (let t = 0; t < ticks; t++) {
+      if (withDonor) store(MOTHER, "storage").energy = 500000;
+      sim.tick();
+    }
+  };
+  run(2500);
+  childUp = childBuild = childArrived = 0;
+  sim.resetAudit();
+  run(1500);
+  const audit = sim.getEnergyAudit(NEAR);
+  const rates = {
+    used: childUp + childBuild,
+    bodies: audit.spawnedTotal,
+    waiting: audit.bufDelta,
+    rot: audit.pileDecay + audit.tombstoneDecay + audit.otherDeathLoss,
+    unmined: -audit.harvested
+  };
+  for (const k of Object.keys(rates)) rates[k] /= 1500;
+  return { rates, arrivedEt: childArrived / 1500, sim };
+}
+
+function absorbDonor(botFile) {
+  const alone = absorbDonorRun(botFile, false);
+  const fed = absorbDonorRun(botFile, true);
+  if (fed.arrivedEt < 1) {
+    return { reading: `${fed.arrivedEt.toFixed(1)}/t arrived`, ok: false, arrivedEt: fed.arrivedEt, sim: fed.sim };
+  }
+  const went = Object.fromEntries(
+    Object.keys(fed.rates).map(k => [k, Math.round((100 * (fed.rates[k] - alone.rates[k])) / fed.arrivedEt)])
+  );
+  return {
+    reading: `${fed.arrivedEt.toFixed(1)}/t arrived -> ${Object.entries(went).map(([k, v]) => `${k} ${v}%`).join(", ")}`,
+    ok: fed.arrivedEt >= 10 && went.used >= 60,
+    arrivedEt: fed.arrivedEt,
+    went,
+    sim: fed.sim
+  };
+}
+
 function terminalBuilt(botFile) {
   const { sim } = world(botFile, {
     [MOTHER]: { rcl: 6, storageEnergy: 100000 },
@@ -452,6 +511,7 @@ const LINKS = [
   { id: "absorb-6", ask: "level 6 grows into 60/t extra", run: absorb(6, 60) },
   { id: "absorb-6-wide", ask: "level 6 grows into 120/t extra", run: absorb(6, 120) },
   { id: "absorb-7", ask: "level 7 grows into 120/t extra", run: absorb(7, 120) },
+  { id: "absorb-donor", ask: "level 6 uses real haul: donor inflow", run: absorbDonor },
   { id: "claim-room", ask: "a room with a free slot claims its neighbour", run: claimRoom },
   { id: "spawn1-build", ask: "a mother builds a claimed room's first spawn", run: spawn1Build },
   { id: "shed-room", ask: "GCL-capped room sheds weakest claim for better", run: shedRoom },
