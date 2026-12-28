@@ -22,7 +22,11 @@ averages with the 5% buying fee, and energy is bought at 151 credits.
 
 **At W8S26.** The plan upgrades at about 17 energy a tick, so about 17 WORK parts. Level 6
 gives 3 labs, which is not enough to put GH2O on all of them. The best mix is GH2O on
-about 9 parts and GH on the rest: **about +8 energy a tick, most of a mined source.**
+about 9 parts and GH on the rest: **about +8 energy a tick, net.**
+
+A source gives 10 gross. After its miner, hauler, roads and container it nets roughly 8 to
+9 at home and less in a remote room, so this is worth about one whole source. Still to come
+off the +8: the lab tender (about 0.4) and the time upgraders spend getting boosted.
 
 For comparison, at a guessed 10% share of the market: selling boosts from 3 labs earns 2 to
 4 a tick, and buying low to sell high earns about 0.5.
