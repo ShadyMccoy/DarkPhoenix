@@ -553,3 +553,7 @@ Cold productive note: CP alone fell `22.39% -> 18.04% -> 15.16%`, while build ca
 ## Pooling across rooms (2026-12-28)
 
 **Goal (owner-agreed acceptance test 1):** in a two-room world where pooling pays, the bot chooses it by itself and reaches the next level at least 15% sooner than without it. Done: `test/world/ops-pooling.test.ts`.
+
+## Level 5 upgrades less than level 4 (2026-12-28)
+
+Found with `test/sim/imagine.ts`: two home sources and fourteen remote ones. Level 5 spends 6% less spawn time and 18% less CPU than level 4 for the same energy left, yet plans 7.0 control points a tick against 10.3. Planned, not measured in the simulator.
