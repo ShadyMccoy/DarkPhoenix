@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import { CLAIMER_COST, Land, shedColony } from "../../src/ops/colonies";
+import { OP_TYPES } from "../../src/ops/kinds";
 
 const makeLand = (room: string, sources: number, owned: boolean): Land => ({
   room,
@@ -48,5 +49,37 @@ describe("CLAIM-SHED (shedColony)", () => {
     const lands = [makeLand("W0N1", 1, true), makeLand("W1N2", 2, false)];
     const res = shedColony(homes, lands, 0, walk, new Set());
     assert.deepEqual(res, { home: "W1N1", room: "W0N1", controllerNodeId: "ctrl:W0N1" });
+  });
+
+  it("clears Memory.opsWorld[controllerNodeId].owned = false when unclaim succeeds", () => {
+    const g = global as Record<string, unknown>;
+    const saved = { Game: g.Game, Memory: g.Memory, OK: g.OK };
+    let unclaimed = false;
+    g.OK = 0;
+    g.Memory = { opsWorld: { "ctrl:W2N1": { id: "ctrl:W2N1", kind: "controller", room: "W2N1", owned: true } } };
+    g.Game = {
+      rooms: {
+        W2N1: {
+          controller: {
+            my: true,
+            unclaim: () => {
+              unclaimed = true;
+              return 0;
+            }
+          }
+        }
+      }
+    };
+    try {
+      const res = OP_TYPES.unclaim.run({} as never, { controllerNodeId: "ctrl:W2N1", room: "W2N1" });
+      assert.isTrue(unclaimed);
+      assert.isNotNull(res);
+      assert.isFalse((g.Memory as { opsWorld: Record<string, { owned: boolean }> }).opsWorld["ctrl:W2N1"].owned);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete g[k];
+        else g[k] = v;
+      }
+    }
   });
 });

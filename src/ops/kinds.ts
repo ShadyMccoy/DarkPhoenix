@@ -521,7 +521,12 @@ export const OP_TYPES: OpTypes = {
     }),
     run: (_ctx, i) => {
       const ctrl = Game.rooms[i.room]?.controller;
-      if (ctrl?.my && ctrl.unclaim() === OK) return { gave: [amount("room", i.controllerNodeId, 1)], cpu: INTENT_CPU };
+      if (ctrl?.my && ctrl.unclaim() === OK) {
+        if (typeof Memory !== "undefined" && Memory.opsWorld?.[i.controllerNodeId]) {
+          Memory.opsWorld[i.controllerNodeId].owned = false;
+        }
+        return { gave: [amount("room", i.controllerNodeId, 1)], cpu: INTENT_CPU };
+      }
       return null;
     }
   },
