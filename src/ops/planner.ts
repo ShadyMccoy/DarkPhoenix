@@ -2317,7 +2317,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (hasStaffedSource && residualEnergyEt > 0.5 && graph.damagedRoads.length > 0) {
       const worst = graph.damagedRoads[0];
       const hasActiveBuild = ops.some(o => o.kind === "build");
-      const rBody = repairerBody(budget);
+      const hasRemoteDamage = graph.damagedRoads.some(r => r.pos.roomName !== roomName);
+      const decayHitsEt = hasRemoteDamage
+        ? undefined
+        : (graph.roadPositions.size * ROAD_DECAY_AMOUNT) / ROAD_DECAY_TIME +
+          (graph.containerPositions.size * CONTAINER_DECAY) / CONTAINER_DECAY_TIME_OWNED;
+      const rBody = repairerBody(budget, decayHitsEt);
       if ((!hasActiveBuild || urgent) && rBody) {
         const rDist = Math.max(1, cheb(worst.pos, spawnNode));
         const rSpawn = scoreSpawn(rBody, rDist);
