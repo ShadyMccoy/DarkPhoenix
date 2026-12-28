@@ -138,6 +138,17 @@ The moves become op kinds beside today's `sell`: `buy`, `post` and `send`. Each 
 goods and credits, and the ledger compares that with what was given. Open orders are read
 from the game, so nothing new is stored in Memory.
 
+### 10. What is built
+
+`src/ops/trade.ts` holds `V`, `c`, the gains of the five moves, and what boosts and their
+ingredients are worth. Nothing in the bot calls it yet, and `keepWorth` still stands.
+`node scripts/market-replay.js` runs it over the saved books. First result, 28 December:
+
+- An energy sold gave 84 to 104 credits over the day, 102 in the middle.
+- GH2O is worth 39 energy. Its ingredients cost about 21 by accepting offers at once.
+- By posted bids they would cost about 9, but the bids chosen for H and O did not fill enough
+  in the later, unseen part of the data. Bids for U, L and K did.
+
 ## What is uncertain
 
 - **Prices.** Daily averages mix near-free dumps with dear sales. O averages about 300 with
