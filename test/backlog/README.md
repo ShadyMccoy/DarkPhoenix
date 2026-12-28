@@ -72,6 +72,9 @@ multi-room work no longer applies. Background: `docs/WORLD_PLAN.md`.
 **Trap: the short board rewards emptying the bank.** Net/t does not charge for stored energy spent. Pooling looked like
 +20/t there and was about +6/t over 20,000 ticks. `--compare` warns when a gain is smaller than the extra bank drained.
 
+**Champion to beat** (`9a1bc21`, one draw a track): `3x3-gcl-open` 59.24 net/t over 60,000 ticks, `3x3-gcl-rcl8` 63.29 net/t
+over 40,000. Both run in about 20 minutes. A challenger must win on more than one draw.
+
 **Leads, in order**
 
 | Id | What | Evidence |

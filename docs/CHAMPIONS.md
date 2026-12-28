@@ -47,6 +47,18 @@ xychart-beta
 | `5e09fbe` | 2026-12-27 | 983k | 2.46M | 5.47M | 10.46M | 15.45M | **20.63M** | 167.5k | 97.8 | 75.1 / 75.7 / 126.6 / 130.6 | MS#3: eff=104.60!! (+2.33 vs cc631b5), 0->R8 171.0k (-3.4kt! |
 | `f3e7792` | 2026-12-27 | 983k | 2.44M | 5.37M | 10.26M | 15.22M | **20.46M** | 169.4k | 96.7 | 74.8 / 74.0 / 125.6 / 133.4 | MS#4: eff=103.27 (R8 133.4 +2.8 vs 5e09fbe, 981k cap), 0->R8 |
 
+## 3x3-gcl-open
+
+| Commit | Date | Ticks | Net ΔGCL | Raw ΔGCL | ΔGCL/t | iCPU/t | ΔGCL/iCPU | Rooms/Sp | Harv% | Rot/t | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|
+| `9a1bc21` | 2026-12-28 | 60k | **3.55M** | 4.13M | 68.8 | 11.09 | 6.2 | 9/9 | 93.1% | 3.66 | first empire champion; one draw |
+
+## 3x3-gcl-rcl8
+
+| Commit | Date | Ticks | Net ΔGCL | Raw ΔGCL | ΔGCL/t | iCPU/t | ΔGCL/iCPU | Rooms/Sp | Harv% | Rot/t | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|
+| `9a1bc21` | 2026-12-28 | 40k | **2.53M** | 2.96M | 74.1 | 11.42 | 6.5 | 9/11 | 99.8% | 8.87 | first empire champion; one draw |
+
 ## 3x3-v2
 
 ```mermaid
