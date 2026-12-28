@@ -1,90 +1,98 @@
-# Market design (draft, nothing ruled or built)
+# Boosted upgrading, paid for by the market (draft, nothing ruled or built)
 
-The goal: a room can earn credits by selling what it has spare, and the colony spends
-them wherever they help most. Credits belong to the account, so they cross any distance
-for free. Goods do not.
+**The idea:** use the labs to make our own upgraders stronger, and use the market to pay
+for it. Sell what is spare, buy the missing ingredients, boost our upgraders first, and
+sell boosts with whatever lab time is left.
 
-## What the bot does today
+Credits belong to the account, so they cross any distance for free. Goods do not.
 
-It only sells, and only by accepting other players' buy orders, so it always pays the
-shipping. `src/ops/worth.ts` already holds two pieces of this design:
+## Why our own upgraders come first
 
-- `usualWorth`: the middle day of the 14-day price history.
-- `keepWorth`: a unit is worth less the fuller the stock, down to nothing at 50,000.
+A boosted worker upgrades more without using more energy, and unlike a boost buyer, our
+controller never stops wanting more. Per WORK part, for a life of 1,500 ticks, at 30 units:
 
-It never posts an order, never buys, and never checks that a trading path exists.
+| Boost | Effect | Energy saved per unit | Ingredients per unit, in energy | Net gain per WORK part, per tick | Labs per WORK part |
+|---|---|---|---|---|---|
+| GH | x1.5 | 25 | 6 | 0.37 | 0.10 |
+| GH2O | x1.8 | 40 | 11 | 0.58 | 0.24 |
+| XGH2O | x2 | 50 | 15 | 0.68 | 0.56 |
 
-## The pricing rule
+Net gain also takes off the 20 energy a lab spends per part. Ingredient prices are 14-day
+averages with the 5% buying fee, and energy is bought at 151 credits.
 
-**1. Blend.** Start between the shard price and the regional price:
+**At W8S26.** The plan upgrades at about 17 energy a tick, so about 17 WORK parts. Level 6
+gives 3 labs, which is not enough to put GH2O on all of them. The best mix is GH2O on
+about 9 parts and GH on the rest: **about +8 energy a tick, most of a mined source.**
 
-    fair = w * regional + (1 - w) * shard        w = n / (n + k)
+For comparison, at a guessed 10% share of the market: selling boosts from 3 labs earns 2 to
+4 a tick, and buying low to sell high earns about 0.5.
 
-`n` is the number of offers within 20 rooms, `k` how many of them it takes to be trusted
-as much as the shard price. Starting guess: `k = 5`.
+## Other uses
 
-**2. Cap.** Regional and shard prices may differ by at most the shipping cost between
-them, about 70 credits a unit at 20 rooms (energy at 144). Cheap goods are therefore
-regional and expensive goods nearly global.
+- **Building (LH, LH2O):** the best return of all, 125 to 200 energy saved per unit against
+  a cost of 3 to 10, but only while there is something to build.
+- **Hauling (KH):** about break-even in energy. Worth it only when the spawn is the limit.
+- **Harvesting (UO), repair:** small for us. Leave out.
 
-**3. Tilt by stock.** The fuller we are, the less a unit is worth to us:
+## What it needs
 
-    value = fair * (1 - tilt * (stock - target) / scale)
-    sell at value * (1 + margin)        buy at value * (1 - margin)
+1. **A worth for our own use.** `chemistry.ts` picks the compound that gains most, but
+   values it only at market price. Its worth should be the higher of the market price and
+   what it saves us: 40 energy for GH2O, for as many units as our upgraders will use.
+2. **A boosting step.** Nothing in `src` boosts a creep. A new upgrader must stop at a lab
+   holding 30 units and 20 energy per WORK part before it starts. The labs currently all
+   react, so the lab plan must set one aside while that happens.
+3. **Buying ingredients.** GH2O takes 2 H and one each of O, Z, K, U and L. Our own Z covers
+   its share. The rest, for the mix above, costs very roughly 8 million credits a day.
+4. **Selling to pay for it.** Today's bot only accepts bids. It must also post offers.
+5. **A path check.** `Game.map.hasTerminalConnection` before counting on any order.
 
-`scale` is the target, or a fixed amount for goods we never use. Starting guess:
-`tilt = 0.2`, `margin = 0.08`. This generalises `keepWorth`; it must replace it, not sit
-beside it. Selling must stay at least 10.5% above buying, because each side pays a 5% fee.
+Buying straight from the market also works for a start: GH cost about 7 energy a unit and
+GH2O about 15, both still well below what they save. That needs a terminal and one lab, and
+proves the boosting step before the chemistry.
 
-**4. Target by speed, not by value.**
+## Pricing our orders
 
-    target = own use + expected sales, over the days it takes to restock
+- **Fair price:** `w * regional + (1 - w) * shard`, with `w = n / (n + k)`, `n` the offers
+  within 20 rooms, `k` about 5. The gap between the two is capped at the shipping cost.
+- **Tilt by stock:** `value = fair * (1 - tilt * (stock - target) / scale)`. This replaces
+  `keepWorth`, which already does a simpler version.
+- **Margin:** selling must stay at least 10.5% above buying to cover both 5% fees.
+- **Target:** what we use, plus what we expect to sell, over the days it takes to restock.
+- **Fees:** raising a price costs 5% of the increase, lowering is free. An order that
+  expires after 30 days refunds the fee on what is unsold; cancelling does not. So post
+  small orders and move them only when several percent off.
 
-capped by a share of our credits and a share of the terminal's 300,000 units.
+## What is uncertain
 
-## How orders behave
-
-- Posting costs 5% of price times amount. Raising a price costs 5% of the increase;
-  lowering is free with no refund.
-- An order expires after 30 days and refunds the fee on what is unsold. Cancelling does not.
-- So: small orders, start a little high, step down, and move only when several percent off.
-- Accept someone's bid when it beats our own value after shipping, or when space runs out.
-
-## What the data says so far (28 December, under one day)
-
-- The daily average hides two markets. O averages about 300 with a spread of 150: some
-  units change hands almost free, others dear. The average is not a price to post at.
-- Within 20 rooms of W8S26 there are only 2 to 4 offers per mineral, mostly dearer than
-  the shard's cheapest. That favours posting sell offers.
-- Saving every 6 minutes catches 82-94% of trades in energy, O and X, but 24% in L and K.
-
-## Our room
-
-W8S26 is at level 5 with no terminal, which needs level 6. Its mineral is **Z**, whose
-average fell from 86 to 10 credits in two weeks. Today the best bid is about 2, while
-shipping one unit a single room costs about 5. **Raw Z is not worth selling right now.**
-
-Zynthium bars sold for about 760 over the past week. One bar takes 5 Z and 2 energy,
-roughly 300 credits of input at today's prices. That needs a factory, at level 7.
+- **Prices.** Daily averages mix near-free dumps with dear sales. O averages about 300 with
+  a spread of 150. What we would really pay is not yet known.
+- **Where the credits come from.** Our own mineral is Z, which fell from 86 to 10 credits in
+  two weeks and is not worth shipping. The real choices are selling energy or boosts. The
+  gains above already count ingredients as if paid for with energy.
+- **Upgrader time.** The gain assumes boosted creeps work nearly all their lives.
 
 ## For the owner to rule on
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Post our own orders, or only accept others'? | Both; posting is the default |
-| 2 | Buy as well as sell? | Sell first; buy once selling has earned the credits |
-| 3 | Is the tilt smooth, or hard low and high lines? | Smooth |
-| 4 | How many credits may be tied up at once? | At most a quarter of the balance |
-| 5 | Mine raw Z to sell at level 6? | No, unless its price recovers |
+| 1 | Our own upgraders before selling boosts? | Yes |
+| 2 | Start with bought GH, before making any? | Yes, as the first proof |
+| 3 | Pay by selling energy, boosts or both? | Energy at first, boosts once labs run |
+| 4 | Buy goods only to resell them? | No, too small to matter for now |
+| 5 | Credits tied up in orders at once? | At most a quarter of the balance |
 
-## Proposed acceptance test
+## Proposed acceptance tests
 
-Replay the rule against the saved order books in `records/market/`. It passes if it earns
-more, after fees and shipping, than today's accept-only selling from the same stock. The
-replay counts a sale only when a rival offer at our price or dearer was really taken.
+- **Boosting:** the same room run with and without GH, on the same energy. The boosted one
+  must upgrade at least 40% more per unit of energy spent on upgrading (50% is the ideal).
+- **Pricing:** replayed against the saved order books in `records/market/`, it must buy the
+  ingredients for less than accepting the cheapest offers would, shipping and fees included.
 
 ## Order of work
 
-1. Collect data until 31 December.
-2. Build the replay and tune `k`, `tilt` and `margin` on part of the data, test on the rest.
-3. Only then write the op, with the trading-path check (`Game.map.hasTerminalConnection`).
+1. Until 31 December: collect prices. W8S26 needs about 3 more days to reach level 6, which
+   allows a terminal and labs.
+2. Boosting step, with bought GH.
+3. Own-use worth in the chemistry, then making GH and GH2O.
+4. Posting offers and bids with the pricing rule.
