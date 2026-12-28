@@ -1,11 +1,17 @@
 import { CREEP_LIFE, SPAWN_RATE } from "../../src/primitives";
-import { haulerFleetFor } from "../../src/sizing";
+import { haulerFleetFor, minerBody, upgraderBody } from "../../src/sizing";
 import { shipShare } from "../../src/ops/worth";
 
 export const LEVEL_COST: Record<number, number> = { 2: 200, 3: 45000, 4: 135000, 5: 405000, 6: 1215000, 7: 3645000, 8: 10935000 };
 const HAUL_BUDGET = 1800;
 const TILES_PER_ROOM = 50;
-const HAUL_SPAWN_SHARE = 0.5;
+const SPAWN_HEADROOM = 0.98;
+const BASE_PARTS = 0.2;
+const KEEPER_BUDGET = 5600;
+const KEEPER_SOURCE_RATE = 4000 / 300;
+const KEEPER_WALK = 75;
+const KILLER = { parts: 50, cost: 25 * 50 + 19 * 80 + 6 * 250 };
+const KEEPER_CONTAINERS = 3 * 5000;
 
 export interface RoomStart {
   name: string;
@@ -14,6 +20,7 @@ export interface RoomStart {
   at: number;
   terminal?: boolean;
   progress?: number;
+  baseParts?: number;
 }
 
 export interface VirtualOp {
@@ -25,6 +32,8 @@ export interface VirtualOp {
   grants?: "level" | "terminal";
   after?: string[];
   takes?: string;
+  parts?: number;
+  cpu?: number;
 }
 
 export interface Problem {
@@ -32,6 +41,7 @@ export interface Problem {
   ops: VirtualOp[];
   horizon: number;
   transfers?: boolean;
+  cpu?: number;
 }
 
 export interface Step {
@@ -60,13 +70,47 @@ export const levelOps = (room: RoomStart, to: number, gain: Record<number, numbe
     };
   });
 
-export function transport(sent: number, rooms: number, terminals: boolean): { used: number; lands: number } {
+export function keeperOp(room: string, node: string): VirtualOp {
+  const gross = 3 * KEEPER_SOURCE_RATE;
+  const miner = minerBody(KEEPER_BUDGET, KEEPER_SOURCE_RATE);
+  const haul = haulerFleetFor(gross, KEEPER_WALK, KEEPER_BUDGET);
+  if (!miner || !haul) throw new Error("no keeper crew");
+  const life = CREEP_LIFE - KEEPER_WALK;
+  const haulParts = haul.count * (haul.body.carry + haul.body.move);
+  const parts = 3 * (miner.work + miner.move) + haulParts + KILLER.parts;
+  const bodies = 3 * (miner.work * 100 + miner.move * 50) + haulParts * 50 + KILLER.cost;
+  return {
+    id: `${node}@${room}`,
+    room,
+    takes: node,
+    level: 7,
+    cost: KEEPER_CONTAINERS,
+    gain: gross - bodies / life,
+    parts: parts / life,
+    cpu: 3 * 0.25 + haul.count * 0.4 + 0.4
+  };
+}
+
+const spawnsAt = (level: number): number => (level >= 8 ? 3 : level === 7 ? 2 : 1);
+
+function upgradeParts(): number {
+  const body = upgraderBody(KEEPER_BUDGET);
+  if (!body) throw new Error("no upgrader");
+  return (body.work + body.carry + body.move) / (body.work * CREEP_LIFE);
+}
+
+export function transport(
+  sent: number,
+  rooms: number,
+  terminals: boolean,
+  freeParts = Infinity
+): { used: number; lands: number } {
   if (rooms === 0) return { used: sent, lands: sent };
   if (terminals) return { used: sent, lands: sent / (1 + shipShare(rooms)) };
   const fleet = haulerFleetFor(sent, rooms * TILES_PER_ROOM, HAUL_BUDGET);
   if (!fleet) return { used: 0, lands: 0 };
   const parts = fleet.count * (fleet.body.carry + fleet.body.move);
-  const scale = Math.min(1, (HAUL_SPAWN_SHARE * SPAWN_RATE * CREEP_LIFE) / parts);
+  const scale = Math.min(1, (Math.max(0, freeParts) * CREEP_LIFE) / parts);
   const wear = (scale * fleet.count * (fleet.body.carry + fleet.body.move) * 50) / CREEP_LIFE;
   return { used: sent * scale, lands: Math.max(0, sent * scale - wear) };
 }
@@ -127,16 +171,24 @@ export function search(problem: Problem, prune = true): Solution {
     Boolean(home.get(room)?.terminal) || ops.some(o => o.grants === "terminal" && o.room === room && done.has(o.id));
   const spareOf = (room: RoomStart, done: Set<string>): number =>
     ops.reduce((n, o) => (o.room === room.name && done.has(o.id) ? n + o.gain : n), room.spare);
-  const open = (done: Set<string>): VirtualOp[] => {
-    const taken = new Set(ops.filter(o => o.takes && done.has(o.id)).map(o => o.takes));
-    return ops.filter(
-      o =>
-        !done.has(o.id) &&
-        levelOf(o.room, done) >= o.level &&
-        (o.after ?? []).every(id => done.has(id)) &&
-        !(o.takes && taken.has(o.takes))
+  const freeParts = (room: string, done: Set<string>): number =>
+    ops.reduce(
+      (n, o) => (o.room === room && done.has(o.id) ? n - (o.parts ?? 0) : n),
+      spawnsAt(levelOf(room, done)) * SPAWN_RATE * SPAWN_HEADROOM - (home.get(room)?.baseParts ?? BASE_PARTS)
     );
+  const fits = (held: Set<string>, op: VirtualOp): boolean => {
+    const others = ops.filter(o => o !== op && held.has(o.id));
+    if (op.takes && others.some(o => o.takes === op.takes)) return false;
+    const parts = others.reduce((n, o) => (o.room === op.room ? n + (o.parts ?? 0) : n), op.parts ?? 0);
+    const cpu = others.reduce((n, o) => n + (o.cpu ?? 0), op.cpu ?? 0);
+    const spawns = spawnsAt(levelOf(op.room, held));
+    const free = spawns * SPAWN_RATE * SPAWN_HEADROOM - (home.get(op.room)?.baseParts ?? BASE_PARTS);
+    return (!op.parts || parts <= free) && (!op.cpu || cpu <= (problem.cpu ?? Infinity));
   };
+  const open = (done: Set<string>): VirtualOp[] =>
+    ops.filter(
+      o => !done.has(o.id) && levelOf(o.room, done) >= o.level && (o.after ?? []).every(id => done.has(id)) && fits(done, o)
+    );
   const ceiling = (s: { t: number; earned: number }): number => {
     const most = rooms.reduce((n, r) => n + r.spare, 0) + ops.reduce((n, o) => n + o.gain, 0);
     return s.earned + most * (horizon - s.t);
@@ -157,9 +209,11 @@ export function search(problem: Problem, prune = true): Solution {
     return false;
   };
 
-  const contests = (funds: Record<string, string>, id: string): boolean => {
-    const node = ops[index.get(id) ?? -1]?.takes;
-    return Boolean(node) && Object.values(funds).some(f => f !== id && ops[index.get(f) as number].takes === node);
+  const contests = (funds: Record<string, string>, id: string, done: Set<string>): boolean => {
+    const held = new Set([...done, ...Object.values(funds), id]);
+    return Object.values(funds)
+      .concat(id)
+      .some(f => f !== "" && !fits(held, ops[index.get(f) as number]));
   };
   const assignments = (done: Set<string>): Record<string, string>[] => {
     const targets = open(done);
@@ -168,7 +222,7 @@ export function search(problem: Problem, prune = true): Solution {
         const choices = targets.filter(o => o.room === room.name || transfers);
         const options = choices.length > 0 ? ["", ...choices.map(o => o.id)] : [""];
         return all.reduce<Record<string, string>[]>(
-          (out, a) => out.concat(options.filter(id => !contests(a, id)).map(id => (id ? { ...a, [room.name]: id } : a))),
+          (out, a) => out.concat(options.filter(id => !id || !contests(a, id, done)).map(id => (id ? { ...a, [room.name]: id } : a))),
           []
         );
       },
@@ -184,9 +238,17 @@ export function search(problem: Problem, prune = true): Solution {
       const from = home.get(name) as RoomStart;
       const to = home.get(ops[i].room) as RoomStart;
       const wired = hasTerminal(from.name, s.done) && hasTerminal(to.name, s.done);
-      const { used, lands } = transport(spareOf(from, s.done), Math.abs(from.at - to.at), wired);
+      const { used, lands } = transport(
+        spareOf(from, s.done),
+        Math.abs(from.at - to.at),
+        wired,
+        freeParts(from.name, s.done)
+      );
       rate -= used - lands;
       rates.set(i, (rates.get(i) ?? 0) + lands);
+    }
+    for (const [i, r] of rates) {
+      rates.set(i, Math.min(r, Math.max(0, freeParts(ops[i].room, s.done)) / upgradeParts()));
     }
     let dt = horizon - s.t;
     for (const [i, r] of rates) if (r > 0) dt = Math.min(dt, (ops[i].cost - s.progress[i]) / r);

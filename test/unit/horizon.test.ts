@@ -1,16 +1,10 @@
 import { assert } from "chai";
-import { Problem, RoomStart, VirtualOp, describe as tell, levelOps, search } from "../sim/horizon";
+import { SPAWN_RATE } from "../../src/primitives";
+import { Problem, RoomStart, VirtualOp, describe as tell, keeperOp, levelOps, search } from "../sim/horizon";
 
 const rcl6 = (name: string, at: number, terminal = true): RoomStart => ({ name, at, terminal, level: 6, spare: 40 });
 
-const keeper = (room: string, node: string): VirtualOp => ({
-  id: `${node}@${room}`,
-  room,
-  takes: node,
-  level: 7,
-  cost: 20000,
-  gain: 25
-});
+const keeper = keeperOp;
 
 const terminal = (room: string): VirtualOp => ({
   id: `terminal@${room}`,
@@ -77,5 +71,28 @@ describe("horizon spike: which virtual op to fund next", () => {
     const exact = search(small, false);
     assert.closeTo(search(small).earned, exact.earned, exact.earned * 2e-4);
     assert.isBelow(doneAt(small, "rcl7@A"), Infinity);
+  });
+
+  const held = (p: Problem): VirtualOp[] => {
+    const finished = search(p).steps.reduce<string[]>((all, s) => all.concat(s.finished), []);
+    return p.ops.filter(o => o.takes && finished.includes(o.id));
+  };
+
+  it("prices a keeper room from the bodies it takes", () => {
+    const op = keeperOp("A", "sk1");
+    console.log(`keeper gain ${op.gain.toFixed(1)} e/t, parts ${op.parts?.toFixed(3)}/t, cpu ${op.cpu?.toFixed(1)}`);
+    assert.isAbove(op.parts as number, SPAWN_RATE / 2, "more than half a spawn");
+    assert.isBelow(op.gain, 40);
+  });
+
+  it("never gives a room more crew than its spawns can make", () => {
+    const busy = world([{ ...rcl6("A", 0), baseParts: 0.3 }, { ...rcl6("B", 1), baseParts: 0.3 }]);
+    const rooms = held(busy).map(o => o.room);
+    assert.deepEqual(rooms.sort(), ["A", "B"], "one keeper room each");
+  });
+
+  it("takes only the keeper rooms the CPU can run", () => {
+    assert.lengthOf(held({ ...pair, cpu: 5 }), 1);
+    assert.lengthOf(held({ ...pair, cpu: 10 }), 2);
   });
 });
