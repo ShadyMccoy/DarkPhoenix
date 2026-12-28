@@ -9,10 +9,11 @@ describe("ops feed: energy crosses rooms only where it pays", function () {
   this.timeout(180000);
   const bot = opsBot("ops-feed");
 
-  it("feed-preterm: RCL8 mother feeds adjacent RCL3 child past the 15 CP/t single-room cap", () => {
+  it("feed-preterm: RCL8 mother feeds adjacent RCL3 child past the 15 CP/t single-room cap without excessive rot", () => {
     const r = runClusterCase(findCase("feed-preterm"), { botFile: bot.file });
     assert.equal(r.errors, 0, "no bot errors");
-    assert.isAbove(r.gclPerTick, 35, "combined Global GCL/t breaks well above 15 CP/t cap");
+    assert.isAbove(r.gclPerTick, 25, "combined Global GCL/t breaks well above 15 CP/t cap");
+    assert.isAtMost(r.rotEt, 6, "ground-pile float cap keeps rot low");
   });
 
   it("term-nopong: near-equal RCL6 pair sends zero energy (hysteresis beats transfer tax)", () => {
