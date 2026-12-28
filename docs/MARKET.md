@@ -53,9 +53,9 @@ For comparison, at a guessed 10% share of the market: selling boosts from 3 labs
 4. **Selling to pay for it.** Today's bot only accepts bids. It must also post offers.
 5. **A path check.** `Game.map.hasTerminalConnection` before counting on any order.
 
-Buying straight from the market also works for a start: GH costs about 13 energy a unit when
-paid for by accepting energy bids, against the 25 it saves. That needs a terminal and one lab, and
-proves the boosting step before the chemistry.
+**Ready-made GH cannot be bought.** In an hour of close watching there was not one offer and
+not one trade, and it traded on only 5 of the last 15 days, at anywhere from 226 to 3,658
+credits. We have to make it: ZK and UL, then G, then GH. The first proof is one small batch.
 
 ## The trading framework
 
@@ -129,7 +129,7 @@ credits run out first.
 | L | needed for GH | under 1 at 15 | Post a bid |
 | Z | needed for GH | we mine it | Keep; selling costs more to ship than it earns |
 | X | 12, by resale | about 9 at 700 | Skip while credits are short |
-| GH | 25 | about 13 to 14 | Buy for the first proof, then make it |
+| GH | 25 | none for sale | Make it |
 
 ### 9. How it fits the bot
 
@@ -144,10 +144,12 @@ from the game, so nothing new is stored in Memory.
 ingredients are worth. Nothing in the bot calls it yet, and `keepWorth` still stands.
 `node scripts/market-replay.js` runs it over the saved books. First result, 28 December:
 
-- An energy sold gave 84 to 104 credits over the day, 102 in the middle.
-- GH2O is worth 39 energy. Its ingredients cost about 21 by accepting offers at once.
-- By posted bids they would cost about 9, but the bids chosen for H and O did not fill enough
-  in the later, unseen part of the data. Bids for U, L and K did.
+- An energy sold gave 81 to 104 credits over the day, about 95 in the middle.
+- GH2O is worth 39 energy. Its ingredients cost about 23 by accepting offers at once.
+- With bids for H, U, L and K and accepted offers for O, they cost about 13 to 14.
+- Bids for H near 374 fill enough once H is saved every 6 minutes. A bid for O does not:
+  its sell offers are cheaper than its best bids.
+- A bid must follow the market. K at 73.9 stopped filling when others began to pay 80.
 
 ## What is uncertain
 
@@ -164,7 +166,7 @@ ingredients are worth. Nothing in the bot calls it yet, and `keepWorth` still st
 | # | Question | Recommendation |
 |---|---|---|
 | 1 | Our own upgraders before selling boosts? | Yes |
-| 2 | Start with bought GH, before making any? | Yes, as the first proof |
+| 2 | Start with GH alone, before GH2O? | Yes: it cannot be bought, but one small batch proves the boosting step |
 | 3 | Pay by selling energy, boosts or both? | Energy at first, boosts once labs run |
 | 4 | Buy goods only to resell them? | No, too small to matter for now |
 | 5 | Credits tied up in orders at once? | At most a quarter of the balance |
@@ -180,6 +182,6 @@ ingredients are worth. Nothing in the bot calls it yet, and `keepWorth` still st
 
 1. Until 31 December: collect prices. W8S26 needs about 3 more days to reach level 6, which
    allows a terminal and labs.
-2. Boosting step, with bought GH.
-3. Own-use worth in the chemistry, then making GH and GH2O.
+2. Own-use worth in the chemistry, and a first small batch of GH.
+3. Boosting step with that batch, then GH2O.
 4. The trading framework: worths first, then `buy`, `post` and `send`.
