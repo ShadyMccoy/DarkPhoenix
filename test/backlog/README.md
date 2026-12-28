@@ -73,7 +73,7 @@ should then show in the long runs. If it does not, a link is missing from the gy
 |---|---|---|
 | Start: a full room begins to feed a poor one, with or without a storage | planned at tick 1, first energy at tick 415 (from a cold start) | works |
 | Carry: what arrives against what was planned | 106% next door, 96% two rooms away | works |
-| Absorb: extra energy appears in the store; does the room grow into it? | level 6 and 7: 66% used, 19-25% still waiting in the store, 7-13% bodies | leaks |
+| Absorb: extra energy appears in the store; does the room grow into it? | level 6 and 7: 66% used, 19-25% still waiting in the store, 7-13% bodies (`absorb-donor`: 73% used, 12% waiting) | works (donor) |
 | Terminal: build, load, send, unload | build `site placed`, load `6472`, send `7972`, unload `64%` used | works (4/4) |
 | Claim: spare GCL slot claims adjacent unowned 2-source room | `184t`, 1 claimer | works |
 | First spawn: claim -> spawn1 built (`spawn1-build`) | `+974t` (was `+1081t`), first build `+146t`, miner walk `79t` | works |
