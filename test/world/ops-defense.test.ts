@@ -156,4 +156,117 @@ describe("ops defence", function () {
     assert.deepEqual(hired, []);
     assert.isTrue(plan(sim, HOME).ops.some((o: any) => o.kind === "guard"));
   });
+
+  describe("another player is neutral until they hurt us", () => {
+    const FIGHTER = [...Array(10).fill("attack"), ...Array(10).fill("move")];
+    const far = [
+      { type: "controller", x: 25, y: 10 },
+      { type: "source", _id: "far", x: 40, y: 25 }
+    ];
+    const visit = (sim: any, room: string, x: number, y: number): any => {
+      sim.users.foe = { _id: "foe", username: "foe" };
+      return sim.addRoomObjects(room, [{ type: "creep", name: "visitor", body: FIGHTER, x, y, user: "foe" }])[0];
+    };
+    const crewIn = (sim: any, room: string): any[] =>
+      objects(sim).filter(o => o.type === "creep" && o.user === "bot" && !o.spawning && o.room === room);
+    const near = (a: any, b: any): boolean => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= 1;
+    const strikes = (wanted: (o: any) => boolean) => (creep: any, room: any): any => {
+      const target: any = Object.values(room).find((o: any) => o && wanted(o) && near(o, creep));
+      return target ? { attack: { id: target._id, x: target.x, y: target.y } } : null;
+    };
+    const isOurCreep = (o: any): boolean => o.type === "creep" && o.user === "bot" && !o.spawning;
+    const remoteMine = (): any => {
+      const sim = home(bot.file, 4, 20, [], far);
+      const mining = (): boolean =>
+        mine(sim, "mine").some(c => jobOf(sim, c) === "mine:src:far" && near(c, { x: 40, y: 25 }) && c.room === REMOTE);
+      assert.isTrue(runUntil(sim, 1500, () => (stock(sim), mining())), "remote never mined");
+      return sim;
+    };
+    const foes = (sim: any): string[] => Object.keys(sim.memoryData.opsFoes ?? {});
+
+    it("an armed one who does nothing is no raid: mining goes on beside them", () => {
+      const sim = remoteMine();
+      visit(sim, REMOTE, 20, 40);
+      const source = (): any => objects(sim).find(o => o._id === "far");
+      let mined = 0;
+      runFor(sim, 100, () => {
+        stock(sim);
+        if ((source().energy ?? 0) < source().energyCapacity) mined++;
+        assert.isUndefined(sim.memoryData.opsRooms?.[REMOTE]?.raid);
+      });
+      assert.isAtLeast(crewIn(sim, REMOTE).length, 1, "the crew left");
+      assert.isAtLeast(mined, 90);
+      assert.isEmpty(foes(sim));
+      assert.deepEqual(LOOP_ERRORS(sim), []);
+    });
+
+    it("one who hits a creep of ours is a foe from the next tick: the rest of the crew leaves", () => {
+      const sim = remoteMine();
+      assert.isTrue(runUntil(sim, 600, () => (stock(sim), crewIn(sim, REMOTE).length >= 2)), "never two in the room");
+      const victim = crewIn(sim, REMOTE)[0];
+      visit(sim, REMOTE, victim.x, victim.y + 1);
+      sim.strangers = strikes(isOurCreep);
+      runFor(sim, 2, () => stock(sim));
+      assert.deepEqual(foes(sim), ["foe"]);
+      sim.strangers = null;
+      runFor(sim, 80, () => stock(sim));
+      assert.isEmpty(crewIn(sim, REMOTE), "still in the room");
+      assert.deepEqual(LOOP_ERRORS(sim), []);
+    });
+
+    it("one who kills our only creep in a room is a foe, though nothing of ours saw it", () => {
+      const sim = remoteMine();
+      const all = crewIn(sim, REMOTE);
+      const victim = all[0];
+      for (const c of all.slice(1)) delete sim.roomObjects[c._id];
+      victim.hits = 100;
+      victim.body.forEach((p: any, i: number) => (p.hits = i === victim.body.length - 1 ? 100 : 0));
+      visit(sim, REMOTE, victim.x, victim.y + 1);
+      sim.tick();
+      assert.isEmpty(foes(sim));
+      sim.strangers = strikes(isOurCreep);
+      sim.tick();
+      assert.isEmpty(crewIn(sim, REMOTE), "victim survived");
+      sim.tick();
+      assert.deepEqual(foes(sim), ["foe"]);
+    });
+
+    it("a creep of ours that dies of age beside them is not held against them", () => {
+      const sim = remoteMine();
+      visit(sim, REMOTE, 20, 40);
+      for (const c of crewIn(sim, REMOTE)) c.ageTime = sim.gameTime + 5;
+      runFor(sim, 10, () => stock(sim));
+      assert.isEmpty(foes(sim));
+    });
+
+    it("one who kills our creep in a room of their own only defended it", () => {
+      const sim = remoteMine();
+      const victim = crewIn(sim, REMOTE)[0];
+      for (const c of crewIn(sim, REMOTE).slice(1)) delete sim.roomObjects[c._id];
+      victim.hits = 100;
+      visit(sim, REMOTE, victim.x, victim.y + 1);
+      const ctrl = objects(sim).find(o => o.type === "controller" && o.room === REMOTE);
+      Object.assign(ctrl, { user: "foe", level: 1 });
+      sim.tick();
+      sim.strangers = strikes(isOurCreep);
+      runFor(sim, 3, () => stock(sim));
+      assert.isFalse(objects(sim).some(o => o._id === victim._id), "victim survived");
+      assert.isEmpty(foes(sim));
+    });
+
+    it("towers let them stand at home, and shoot once they hit something of ours", () => {
+      const sim = home(bot.file, 3, 10, [{ type: "tower", x: 27, y: 27, energy: 1000 }]);
+      runFor(sim, 100, () => stock(sim));
+      const spot = findAll(sim, "extension")[0];
+      const guest = visit(sim, HOME, spot.x, spot.y + 1);
+      const { hitsMax } = guest;
+      runFor(sim, 20, () => stock(sim));
+      assert.equal(guest.hits, hitsMax, "shot at a neutral");
+      sim.strangers = strikes(o => o._id === spot._id);
+      runFor(sim, 5, () => stock(sim));
+      assert.deepEqual(foes(sim), ["foe"]);
+      assert.isBelow(guest.hits, hitsMax, "never shot at a foe");
+      assert.deepEqual(LOOP_ERRORS(sim), []);
+    });
+  });
 });

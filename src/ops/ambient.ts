@@ -81,6 +81,8 @@ declare global {
     opsVariance?: Record<string, Variance[]>;
     opsWorld?: Record<string, ObservedNode>;
     opsRooms?: Record<string, ObservedRoom>;
+    /** Players who have hurt us, and when last. Nobody else is hostile. */
+    opsFoes?: Record<string, number>;
     /** Last spawn choice per room and why; overwritten, never read by the bot. */
     opsSpawn?: Record<string, SpawnReport>;
   }

@@ -431,6 +431,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   const hostiles: Record<string, Creep[]> = {};
   const hubs: Place[] = [];
   const me = myName();
+  noteFoes();
 
   for (const rName of Object.keys(Game.rooms)) {
     const r = Game.rooms[rName];
@@ -556,8 +557,79 @@ function raidOn(room: string): Raid | undefined {
   return raid && raid.until > Game.time ? raid : undefined;
 }
 
+const isPlayer = (c: Creep): boolean => c.owner.username !== KEEPER && c.owner.username !== INVADER;
+const canHurt = (c: Creep): boolean => [ATTACK, RANGED_ATTACK].some(p => c.getActiveBodyparts(p) > 0);
+
+/** Other players are neutral until one has hurt us (owner 2026-12-28), so their creeps are hostile only from then on. */
 function hostilesIn(room: Room): Creep[] {
-  return room.find(FIND_HOSTILE_CREEPS).filter(c => c.owner.username !== KEEPER);
+  return room
+    .find(FIND_HOSTILE_CREEPS)
+    .filter(c => (isPlayer(c) ? Memory.opsFoes?.[c.owner.username] !== undefined : c.owner.username !== KEEPER));
+}
+
+/** A room with another player's creeps in it, as last seen. In a room of their own they only defend themselves. */
+interface Visit {
+  /** Player by creep id. */
+  players: Record<string, string>;
+  /** The players who alone could have killed a creep of ours there. */
+  suspects: string[];
+  /** Our creeps there that had more than a tick to live. */
+  crew: string[];
+}
+let visits: Record<string, Visit> = {};
+
+function visitTo(room: Room): Visit | undefined {
+  if (room.controller?.owner && !room.controller.my) return undefined;
+  const others = room.find(FIND_HOSTILE_CREEPS);
+  const players = others.filter(isPlayer);
+  if (players.length === 0) return undefined;
+  const npcToo = others.some(c => !isPlayer(c) && canHurt(c));
+  const byId: Record<string, string> = {};
+  for (const c of players) byId[c.id] = c.owner.username;
+  return {
+    players: byId,
+    suspects: npcToo ? [] : players.filter(canHurt).map(c => c.owner.username),
+    crew: room
+      .find(FIND_MY_CREEPS)
+      .filter(c => (c.ticksToLive ?? CREEP_LIFE_TIME) > 1)
+      .map(c => c.name)
+  };
+}
+
+function hurtUs(room: Room, event: EventItem): boolean {
+  if (event.event === EVENT_ATTACK_CONTROLLER) {
+    const { controller } = room;
+    return Boolean(controller?.my) || (controller?.reservation?.username ?? "") === myName();
+  }
+  if (event.event !== EVENT_ATTACK || event.data.attackType === EVENT_ATTACK_TYPE_HIT_BACK) return false;
+  const { targetId } = event.data;
+  const target = Game.getObjectById(targetId as Id<Creep | AnyOwnedStructure>);
+  if (target) return Boolean(target.my);
+  return room.find(FIND_TOMBSTONES).some(t => t.creep.id === targetId && t.creep.owner.username === myName());
+}
+
+/** Who hurt us last tick: from the room's event log, or, where our last creep died, from who stood there with it. */
+function noteFoes(): void {
+  const before = visits;
+  visits = {};
+  for (const room of Object.values(Game.rooms)) {
+    const visit = visitTo(room);
+    if (visit) visits[room.name] = visit;
+  }
+  const guilty: string[] = [];
+  for (const name of new Set([...Object.keys(before), ...Object.keys(visits)])) {
+    const room = Game.rooms[name];
+    if (!room) {
+      if (before[name].crew.some(c => !Game.creeps[c])) guilty.push(...before[name].suspects);
+      continue;
+    }
+    const players = { ...before[name]?.players, ...visits[name]?.players };
+    for (const event of room.getEventLog()) {
+      const player = players[event.objectId];
+      if (player && hurtUs(room, event)) guilty.push(player);
+    }
+  }
+  for (const player of guilty) (Memory.opsFoes ?? (Memory.opsFoes = {}))[player] = Game.time;
 }
 
 function readRaid(hostiles: Creep[]): Raid | undefined {
