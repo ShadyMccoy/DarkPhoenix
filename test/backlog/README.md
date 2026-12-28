@@ -79,7 +79,7 @@ should then show in the long runs. If it does not, a link is missing from the gy
 | First spawn: claim -> spawn1 built (`spawn1-build`) | `+974t` (was `+1081t`), first build `+146t`, miner walk `79t` | works |
 | Two donors for one child (`carry-2donors`) | `149.7/133.3/t` (`112%`), 0 flips | works |
 | Shed: drop a spawnless room when a better one waits (`shed-room`) | shed none, claimed never | missing |
-| Last room: RCL8 yields self-upgrade & sends to climbing room (`last-room`) | R8 self `12.0/t`, sent `1.7/t`, child up `0.3/t` | missing |
+| Last room: RCL8 yields self-upgrade & sends to climbing room (`last-room`) | R8 self `0.0/t`, sent `21.0/t`, child up `11.6/t` (was `12.9/0.3/0.0`) | works |
 
 **How to judge a change**
 
@@ -111,11 +111,11 @@ baseline for one made after: make it again.
 | `ABSORB` | Closed (Z false): `haul:`-fed rooms plan immediately via `inflowEt` | none | `absorb-6-donor` wait `-4.6..-5.0` at `t=3001..4001`; `absorb-*` gym injects directly with `inflowEt=0` |
 | `TERMINAL-BUILD` | Merged (`f200b52` + `c53923f`): `terminalSite` requires `lin>=2 \|\| !reachable` (`gainEt=5`, `COST=100k`) | `sites.ts` | `terminal-build` ok (`site placed`); solo `board:v2` RCL8 & `lin=1` 2x2 skip premature `400k` at RCL6 |
 | `YOUNG-COLONY` | Merged (`41f8453`): mobile settling miners + settling-build priority | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t -> +974t (-107t)`, `first build +286t -> +146t`, `miner walk 259t -> 79t` |
-| `DONOR-RING` | Stop drained RCL8 donors from hauling 1-4 e/t in a ring to each other | `planner.ts` | `multi-high-expand` `t=5001`: `W1N1 16k -> W0N1:1@3`, `W0N1 14k -> W2N2:1@4`, `W2N2 17k -> W1N1:1@3` |
+| `DONOR-RING` | Merged (`1bdff56`): `if (rcl===8 && theirs>=8) continue` in `terminalTargets` & `banks` | `planner.ts` | Verified in `last-room.test.ts` + `stage-86.39` |
 | `PILE-FLOAT-ROT` | Replace flat `PILE_FLOAT=20000` with `min(10000, max(5000, 2*dist*50))` | `planner.ts` | #23/#66/#70: `W0N1` spawns `12x25C25M` (`30k` upfront!) pouring `133.3 e/t` into RCL1 `W0N2` (0 upgraders) + `~15-20 e/t` rot/room; fix drops `172.7->44.2 e/t` (`12->4` haulers, `5-6 e/t` rot) |
-| `UPGRADER-WALK` | Merged (`01824d1`): `15W` upgraders get `move: 2` when `budget >= 1650` | `sizing.ts` | `absorb-6`: `66%->67% used`, `25%->22% wait`; pending `board:v2` RCL8 check |
+| `UPGRADER-WALK` | Merged (`01824d1`): `15W` upgraders get `move: 2` when `budget >= 1650` | `sizing.ts` | `absorb-6`: `66%->67% used`, `25%->22% wait`; fix `ops-r8-single-upgrader.test.ts:60` |
 | `TERMINAL-USE` | Merged (`6d6b0fa`): scored `send`, load, and unload ops in `planSend` | `kinds.ts`, `planner.ts`, `ops.ts` | `terminal-load` `6472`, `send` `7972`, `unload` `64%` used; `gym:feed` `term-1to1-d4` `16.4->54.59 GCL/t` |
-| `LAST-ROOM` | RCL8 yields self-upgrade & forwards live surplus when another owned room `< RCL 8` (+ `ctrlLink` overflow past `~41 e/t`) | `planner.ts` | #25 (`stage-86.39`): 3x R8 burn `13.2-13.5/t` for 0 score while `W0N0` crawls at `9.2/t` (`8.92M` left); blueprint ready (#29); floor `~51.8-52.8 CP/t` (`~800k-1.24M` ticks saved!) |
+| `LAST-ROOM` | Merged (`1bdff56`): RCL8 yields self-upgrade & forwards live surplus (+ `bridgeTopUp` fix) | `planner.ts` | `last-room` ok (`self 0.0, sent 21.0`); **`stage-86.39` `W0N0` `9.2->52.7 CP/t`**; queued for Stage 2 + Champion Race |
 | `L5-UPGRADE` | Closed (resolved by `upgrader-walk` `01824d1`) | none | #37: `W1N0` replans `2x9W1C1M` (`15.97`) at R5 and `1x15W1C2M` (`up=14.96`, 97.5%) at R6; dropping `CPU_PRICE=3` hurts R6 `-0.47 NV@3` |
 | `FILLER-OVERKILL` | Pass `demandEt` to `fillerCount` (prereq merged `1fde211`) | `planner.ts` | #33/#39 (`stage-22.17`): `2xF(8C)` costs `1.07 e/t` (`10.7%` of `W0N0` at `4%` busy); `~2.13 e/t` across 4 rooms |
 | `REPAIR-SMALL` | Size `repairerBody` to actual room decay (`1W1C1M` when decay `< 50 hits/t`) | `sizing.ts`, `planner.ts` | #40 (`stage-22.17`): `W0N0` decays `22.5 hits/t` yet runs `2W2C4M` (`200 hits/t`, `9x` oversized); saves `~0.8 e/t` across 4 rooms |
