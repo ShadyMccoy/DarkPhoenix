@@ -86,7 +86,7 @@ import {
 } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
-import { bankFlow, bankSpare } from "./stock";
+import { bankFlow, bankSpare, keepStock, stockFlow } from "./stock";
 import { LabChoice, chooseGoal } from "./chemistry";
 import { totalStock } from "./labs";
 import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
@@ -94,6 +94,11 @@ import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
 export const SPAWN_HEADROOM = 0.98;
+/** Energy a fed room is kept stocked toward. */
+const SEND_STOCK = 200000;
+/** Energy kept on the ground beside the spawn of a fed room without a storage: more only rots. */
+const PILE_FLOAT = 20000;
+const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
 /** Sources of a new room that feed the building of its spawn, one team of builders each. */
@@ -829,7 +834,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   const roomName = graph.roomName;
   const { creeps, rcl, energyAvailable, energyCapacityAvailable } = graph.rooms[roomName];
-  const rclUpgradeCap = rcl === 8 ? 15 : Infinity;
+  const rclUpgradeCap = upgradeCap(rcl);
   const spawnCount = spawnNode.spawns?.length ?? 1;
   const spawnCapPartsEt = spawnCount * SPAWN_RATE * SPAWN_HEADROOM;
   let spawnUsed = 0;
@@ -2323,7 +2328,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                 walk: rDist,
                 dist: rDist
               },
-              { priority: urgent ? 230 : 120, replaceLead: (rSpawn.deliveryTicks ?? 0) + 10 }
+              { priority: urgent ? 230 : 120, replaceLead: urgent ? (rSpawn.deliveryTicks ?? 0) + 10 : 0 }
             )
           );
           spawnUsed += rScore.consumes.spawnPartsEt;
@@ -2950,6 +2955,65 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   };
   planMineral();
+
+  /** Stored energy that would wait here longer than the trip costs goes to a neighbour short of what it can burn. */
+  const planSend = (): void => {
+    const workEt = ops.reduce(
+      (n, o) =>
+        (o.kind === "build" || o.kind === "repair") && o.inputs.supply.at === spawnNode.id
+          ? n + rateOf(o.score, o.kind === "build" ? "progress" : "upkeep")
+          : n,
+      0
+    );
+    const drawEt = (sinksEt: number): number => Math.max(0, totalBodyEnergyEt + sinksEt - spawnDeliveredEt);
+    let idle = bankedEt - drawEt(expectedCpEt + workEt);
+    // Building only puts off upgrading, unless the controller takes no more anyway.
+    const burnEt = drawEt(Math.min(rclUpgradeCap, expectedCpEt + workEt));
+    for (const bank of graph.banks ?? []) {
+      const theirs = graph.controllerNodes.find(c => c.room === bank.room)?.controller?.level ?? 8;
+      const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
+      const dist = spawnNode.edges[bank.id]?.dist;
+      if (dist === undefined) continue;
+      const wantEt = Math.min(
+        stockFlow(wanted, bank.bufferedEnergy),
+        bank.kind === "bank" ? Infinity : Math.max(0, PILE_FLOAT - bank.bufferedEnergy) / (2 * dist)
+      );
+      const mostEt = Math.min(idle, wantEt - (bank.inflowEt ?? 0));
+      if (mostEt < 1) continue;
+      const body = haulerBodyFor(mostEt, dist, budget);
+      if (!body) continue;
+      const hire = scoreSpawn(body, dist);
+      const each = scoreHaul(body, dist, hire.arrivalTtl ?? 0, mostEt);
+      if (!each.ok) continue;
+      const loss = each.consumes.energyEt / each.outputEt;
+      const flowEt = Math.min(mostEt, stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
+      if (flowEt < 1) continue;
+      const spare = Math.max(0, spawnCapPartsEt - spawnUsed);
+      const count = Math.min(Math.ceil(flowEt / each.outputEt), Math.floor(spare / each.consumes.spawnPartsEt));
+      if (count < 1) continue;
+      const sent = Math.min(flowEt, count * each.outputEt);
+      ops.push(
+        ...makeCrewedOp(
+          "haul",
+          roomName,
+          {
+            spawnNodeId: spawnNode.id,
+            supply: flow("energy", spawnNode.id, sent),
+            toNodeId: bank.id,
+            body,
+            count,
+            walk: 1,
+            dist
+          },
+          { priority: 70, replaceLead: (hire.deliveryTicks ?? 0) + 10 }
+        )
+      );
+      spawnUsed += count * each.consumes.spawnPartsEt;
+      idle -= sent;
+      chains.push(`send: ${count}xH(${body.carry}C) bank -> ${bank.room} @ d=${dist} ${sent.toFixed(1)} e/t`);
+    }
+  };
+  planSend();
 
   ops.push(...carriedWorkers(graph, ops));
   chains.push(...planDefence(graph, spawnNode, ops), ...planScout(graph, spawnNode, ops));

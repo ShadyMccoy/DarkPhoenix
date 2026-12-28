@@ -6,6 +6,12 @@ export function stockFlow(stored: number, float: number): number {
   return Math.max(0, stored - float) / CREEP_LIFE;
 }
 
+/** How far ahead a unit of energy still has worth (owner 2026-12-28). */
+export const HORIZON = 200000;
+
+/** What a room should keep: a unit that waits loses its share of the horizon, one that is shipped loses `loss`. */
+export const keepStock = (burnEt: number, loss: number): number => burnEt * loss * HORIZON;
+
 /** Energy banked beside the spawn. */
 export function bankedEnergy(graph: NodeGraph): number {
   const spawn = graph.spawnNode;
@@ -19,9 +25,10 @@ export function bankSpare(graph: NodeGraph): number {
   return bankedEnergy(graph) - (energyCapacityAvailable - energyAvailable);
 }
 
-/** The bank as a flow. One refill of the spawn and extensions stays behind. */
+/** The bank as a flow, with what other rooms bring to it. One refill of the spawn and extensions stays behind. */
 export function bankFlow(graph: NodeGraph): number {
-  return stockFlow(bankedEnergy(graph), graph.rooms[graph.roomName].energyCapacityAvailable);
+  const { energyCapacityAvailable } = graph.rooms[graph.roomName];
+  return stockFlow(bankedEnergy(graph), energyCapacityAvailable) + (graph.spawnNode?.inflowEt ?? 0);
 }
 
 interface Spot {

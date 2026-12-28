@@ -12,6 +12,8 @@
  * Options:
  *   --track open|rcl8|all   Select Layer 3 track(s) (default all)
  *   --board                 Run Layer 2 multi-draw parallel board
+ *   --long                  With --board: 20,000 ticks a cell. Net/t charges for energy taken from banks but gives
+ *                           none for energy put in, so judge pooling on this longer one.
  *   --research              Run Layer 4 long research / telescope run
  *   --world 3x3|5x5         World for --research (default 3x3)
  *   --start open|rcl8       Starting state for --research (default open)
@@ -54,6 +56,7 @@ const DEFAULT_RCL8_TICKS = 40000;
 const DEFAULT_BOARD_OPEN_TICKS = 10000;
 const DEFAULT_BOARD_RCL8_TICKS = 5000;
 const DEFAULT_BOARD_MULTI_TICKS = 3500;
+const LONG_BOARD_TICKS = 20000;
 const DEFAULT_RESEARCH_TICKS = 100000;
 const RCL8_FIXTURE = path.resolve(__dirname, "../test/fixtures/3x3v2-rcl8-ss.json");
 const RECORDS_DIR = path.resolve(__dirname, "../records");
@@ -537,6 +540,7 @@ async function runBoard({ botPath, version, cells, draws, cellTicks, gclLevel, c
       roomsMean: Number(mean(rows, r => r.ownedRoomsEnd).toFixed(1)),
       spawnsMean: Number(mean(rows, r => r.totalSpawnsEnd).toFixed(1)),
       rotMean: Number(mean(rows, r => r.rotPerTick).toFixed(2)),
+      bankRateMean: Number(mean(rows, r => r.bufDelta / Math.max(1, r.ticks)).toFixed(2)),
       termTaxMean: Number(mean(rows, r => r.terminalTaxPerTick).toFixed(2)),
       reverseSends: rows.reduce((s, r) => s + r.reverseSends, 0),
       wallMsMean: Number(mean(rows, r => r.wallMsPerTick).toFixed(2)),
@@ -547,7 +551,7 @@ async function runBoard({ botPath, version, cells, draws, cellTicks, gclLevel, c
   const base = comparePath ? JSON.parse(fs.readFileSync(comparePath, "utf8")) : null;
   console.log(`\nGCL Multi-Room Board (${version}, ${draws} draws, GCL=${gclLevel}, P_cpu=${cpuPrice}, ${elapsedSec}s wall)`);
   console.log(
-    "Cell              | Ticks | Net/t (±spr)     | GCL/t (±spr)     | iCPU/t | Rms/Sp | Rot/t | Tax/t | Pong | Wall  | Err" +
+    "Cell              | Ticks | Net/t (±spr)     | GCL/t (±spr)     | iCPU/t | Rms/Sp | Rot/t | Bank/t  | Tax/t | Pong | Wall  | Err" +
       (base ? " | Delta Net/t (DrawsUp)" : "")
   );
   for (const cell of cells) {
@@ -562,7 +566,8 @@ async function runBoard({ botPath, version, cells, draws, cellTicks, gclLevel, c
     console.log(
       `${cell.padEnd(17)} | ${String(r.ticks).padStart(5)} | ${r.netRateMean.toFixed(2).padStart(6)} (±${r.netRateSpread.toFixed(2).padEnd(5)}) | ` +
         `${r.gclRateMean.toFixed(2).padStart(6)} (±${r.gclRateSpread.toFixed(2).padEnd(5)}) | ${r.intentCpuMean.toFixed(2).padStart(6)} | ` +
-        `${r.roomsMean.toFixed(1)}/${r.spawnsMean.toFixed(1).padEnd(3)} | ${r.rotMean.toFixed(2).padStart(5)} | ${r.termTaxMean.toFixed(2).padStart(5)} | ` +
+        `${r.roomsMean.toFixed(1)}/${r.spawnsMean.toFixed(1).padEnd(3)} | ${r.rotMean.toFixed(2).padStart(5)} | ` +
+        `${r.bankRateMean.toFixed(1).padStart(7)} | ${r.termTaxMean.toFixed(2).padStart(5)} | ` +
         `${String(r.reverseSends).padStart(4)} | ${r.wallMsMean.toFixed(2).padStart(5)} | ${String(r.errors).padStart(3)}${cmp}`
     );
   }
@@ -609,6 +614,7 @@ function main() {
   let botArg = null;
   let track = "all";
   let boardMode = false;
+  let longBoard = false;
   let boardOne = null;
   let researchMode = false;
   let world = "3x3";
@@ -630,11 +636,12 @@ function main() {
     const a = args[i];
     if (a === "-h" || a === "--help") {
       console.log(
-        "Usage: node scripts/audit-gcl.js [bot] [--track open|rcl8|all] [--board] [--research] [--world 3x3|5x5] [--start open|rcl8] [--gcl 30] [--ticks N] [--draws N] [--cells list] [--snapshot-every N] [--cpu-price 3] [--compare json] [--version tag]"
+        "Usage: node scripts/audit-gcl.js [bot] [--track open|rcl8|all] [--board [--long]] [--research] [--world 3x3|5x5] [--start open|rcl8] [--gcl 30] [--ticks N] [--draws N] [--cells list] [--snapshot-every N] [--cpu-price 3] [--compare json] [--version tag]"
       );
       return;
     } else if (a === "--track") track = args[++i];
     else if (a === "--board") boardMode = true;
+    else if (a === "--long") longBoard = true;
     else if (a === "--research") researchMode = true;
     else if (a === "--world") world = args[++i];
     else if (a === "--start") start = args[++i];
@@ -670,6 +677,10 @@ function main() {
   require("./stale-bundle")(botPath);
   const version = versionArg || getVersion();
 
+  if (boardMode && longBoard) {
+    ticksOverride = ticksOverride || LONG_BOARD_TICKS;
+    multiTicks = ticksOverride;
+  }
   if (boardMode) {
     const cellTicks = {
       "open-sprint": openTicks || ticksOverride || DEFAULT_BOARD_OPEN_TICKS,

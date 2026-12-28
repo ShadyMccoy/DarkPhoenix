@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
-import { buildNodeGraph } from "../../src/ops/nodes";
+import { buildNodeGraph, worldNodes } from "../../src/ops/nodes";
 import { walkPath } from "../../src/ops/paths";
 
 type Paint = (x: number, y: number) => number;
@@ -348,6 +348,15 @@ describe("PERF-1 graph and path caching", () => {
         assert.equal(finds[globals.FIND_DROPPED_RESOURCES], 1);
         assert.equal(finds[globals.FIND_MY_SPAWNS], 1);
       }
+
+      const world = worldNodes();
+      for (const id of ["W50N50", "W51N50", "W52N50"].map(r => `spawn:${r}`)) assert.property(world, id);
+      for (const id of ["ctrl:cA", "ctrl:cB", "ctrl:cC", "src:sA", "src:sB", "src:sC"]) assert.property(world, id);
+      assert.deepEqual(
+        Object.keys(buildNodeGraph(rB).nodes).filter(id => id.startsWith("spawn:")),
+        ["spawn:W51N50"],
+        "a room's own view is unchanged"
+      );
 
       // Replacing Game.rooms at the same Game.time must rebuild the tick cache.
       (global as any).Game.rooms = { W50N50: rA };

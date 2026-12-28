@@ -55,6 +55,38 @@ Ticks until every room is level 8. **Lower is better.** Floor: every source mine
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | `9d036aa` | 2026-12-28 | **2631k** | 2.81 | 1127k | 9k | 4.5 | 0 | baseline: master as of the first 2x2 race; no energy moves b |
 
+## 3x3-gcl-open
+
+```mermaid
+xychart-beta
+    title "3x3-gcl-open CPU-Net Global ΔGCL (millions)"
+    x-axis ["9a1bc21", "884a8f7"]
+    y-axis "Net Global ΔGCL (M)" 0 --> 5
+    bar [3.55, 3.56]
+    line [3.55, 3.56]
+```
+
+| Commit | Date | Ticks | Net ΔGCL | Raw ΔGCL | ΔGCL/t | iCPU/t | ΔGCL/iCPU | Rooms/Sp | Harv% | Rot/t | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|
+| `9a1bc21` | 2026-12-28 | 60k | **3.55M** | 4.13M | 68.8 | 11.09 | 6.2 | 9/9 | 93.1% | 3.66 | first empire champion; one draw |
+| `884a8f7` | 2026-12-28 | 60k | **3.56M** | 4.14M | 69.0 | 11.13 | 6.2 | 9/9 | 93.1% | 3.68 | empire champion on master; one draw |
+
+## 3x3-gcl-rcl8
+
+```mermaid
+xychart-beta
+    title "3x3-gcl-rcl8 CPU-Net Global ΔGCL (millions)"
+    x-axis ["9a1bc21", "884a8f7"]
+    y-axis "Net Global ΔGCL (M)" 0 --> 3
+    bar [2.53, 2.53]
+    line [2.53, 2.53]
+```
+
+| Commit | Date | Ticks | Net ΔGCL | Raw ΔGCL | ΔGCL/t | iCPU/t | ΔGCL/iCPU | Rooms/Sp | Harv% | Rot/t | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|
+| `9a1bc21` | 2026-12-28 | 40k | **2.53M** | 2.96M | 74.1 | 11.42 | 6.5 | 9/11 | 99.8% | 8.87 | first empire champion; one draw |
+| `884a8f7` | 2026-12-28 | 40k | **2.53M** | 2.95M | 73.8 | 11.30 | 6.5 | 9/11 | 99.9% | 9.21 | empire champion on master; one draw |
+
 ## 3x3-v2
 
 ```mermaid
