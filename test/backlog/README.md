@@ -129,10 +129,10 @@ baseline for one made after: make it again.
 | `SEND-SWAMP-PAVE` | Merged (`ba3c2b5` / `5377ee9`): pave unroaded swamp tiles (`cost=1500`) only on `lin=1` land-send corridors | `sites.ts` | #291: `send-swamp-pave 2/2`, `terminal-site 7/7`, `ops-terminal-build 3/3` |
 | `RCL8-TERM-INTO-EXISTING` | Merged (`ba3c2b5` / `663b9a1`): RCL8 builds terminal for `lin=1` partner that already has one (`3x3` center `W1N1`) | `sites.ts` | #291: `terminal-site 7/7`, `ops-terminal-build 3/3` |
 | `RACE-SMOOTHING` | Merged (`7796d74` / `8fd78c0`): 2–3 window confirmation (`>=30k`, `CONFIRM_SPREAD=0.04`), `LONGEST_SKIP=150k`, per-skip `opt.save`, spread-based champion bar (`docs/EMPIRE.md`) | `scripts/race-rcl8.js` | `race-smoothing 3/3`, `empire-score 22/22` |
-| `NEXT-3X3-LINKS` | Held branch `next-3x3-links` (`f39ab7c`): `term-range-pick`, `claim-order-2src`, `donor-split-2children` | `test/sim/links.js` | #244/#248: syntax ok, pending Rule-3 verify |
+| `NEXT-3X3-LINKS` | Ready branch `next-3x3-links` (`f39ab7c`): `term-range-pick`, `claim-order-2src`, `donor-split-2children` | `test/sim/links.js` | #244/#248: syntax ok, pending Rule-3 verify (`20 -> 23` links) |
 | `WAVE2-RACE` | Verified `4ca0b12`: `1,429,324` (`1.5270×`, `+1.78%` vs `6a40531` from 2 sawtooth dips; beat thru R6 & tail `41.2` vs `40.2 CP/t`) | none | `records/race-rcl8-2x2-4ca0b12.json` (`6a40531` stays champion) |
 | `FEED-RCL4` | Closed (`#287`): superseded by `feed-preterm` (`27.54 GCL/t, rot 4.30<=6`); `6k` float ceiling cannot hit 135k in 2,000t | none | `#287` |
-| `EMPIRE-PLAN` | Step 1 merged (`875bc0c`, `src/ops/empire.ts`, `6/6` tests); Step 2 (`empire-plan-wire`) in flight (owner-approved) | `empire.ts`, `planner.ts`, `main.ts`, `nodes.ts`, `types.ts` | Acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
+| `EMPIRE-PLAN` | Step 1 merged (`875bc0c`, `6/6` tests); Step 2 ready on branch `empire-plan-wire` (`19511df`, `7/7` tests, `3x3` `p95=1.76–1.95ms`, pending full links/`board:v2`/`race:sprint` verify) | `empire.ts`, `planner.ts`, `main.ts`, `nodes.ts`, `types.ts` | `875bc0c` smoothed `2x2` race checkpointed at `t=1,235,055` (`eval/records/race-rcl8-2x2-875bc0c-{state,world}.json`) |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
 
