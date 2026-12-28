@@ -123,6 +123,7 @@ baseline for one made after: make it again.
 | `TERM-3X3-SCALING` + `TERM-RANGE-RANK` | Held Wave-2/3x3 branch `term-range-rank` (`7e278a8`, includes `dc0eb90`): `term-load` flicker, full-target fallthrough, `theirTermEnergy`, capped `effEt` range ranking, `totalBodyEnergyEt` | `planner.ts` | #98/#127: `term-3x3-scaling 5/5`, `terminal-send 4/4`; 2 known trivial conflicts w/ `a7e61ea` (`#173`) |
 | `CLAIM-SHED` | Held `3x3` branch `claim-shed` (`c5467c3`): `unclaim` op + `shedColony` + stale-`owned` clear | `colonies.ts`, `contract.ts`, `kinds.ts`, `main.ts`, `nodes.ts`, `planner.ts` | #129/#140: `claim-shed 7/7`, `ops-contract`/`graph-cache 17/17`; Rule-3 verify `shed-room` on merge |
 | `FASTFORWARD-DRAIN` | Owner first: `fastForward.js:57-66` clamps RCL8 donor drain without charging `W0N0.cp`; `readRooms` ignores terminal energy | `fastForward.js` | #76/#91/#184: `6a40531` hit 1 transient `18.5k` skip at `1,126k` right as `W1N1` reached R8 |
+| `FASTFORWARD-FILL` | Owner first: a skip extends a growing bank for up to 150k ticks, and bots that ship energy spend the pile (`docs/EMPIRE.md`, "A skip can invent energy") | `fastForward.js` | last room 7.1 points/t with skips, 6.5 simulated (`c487ab8`); check `6a40531` tick by tick |
 | `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: check after `PILE-FLOAT-ROT` | needs 135k points, gets about 80k; may be out of reach |
 | `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | owner first | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
 

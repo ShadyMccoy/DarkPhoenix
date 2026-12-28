@@ -95,6 +95,28 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
   9 points a tick.
 - **Cost:** 206,000 to 252,000 simulated ticks, 26 to 34 minutes with four running at once.
 
+### A skip can invent energy (2026-12-28, not fixed: owner first)
+
+A skip multiplies a bank's measured growth by up to 150,000 ticks. A finished room's bank then holds a pile
+no real run builds up, and a bot that ships energy between rooms spends it on the last room.
+
+Checked from a world with three finished rooms. Points a tick in the last room, two draws each:
+
+| | `9d036aa` | `c487ab8`, ships energy |
+|---|---|---|
+| Every tick simulated, 100,000 ticks | 6.62, 6.40 | 6.49, 6.42 |
+| With skips, 500,000 ticks | 6.53, 6.54 | 6.96, 7.25 |
+| With skips that drain banks but never fill them | 6.46, 6.53 | 6.46, 6.53 |
+
+- **So** the race of `c487ab8` (2,096k and 2,252k, against 2,591k and 2,836k for two draws of `9d036aa`) does not show a real 20% gain.
+- **Not checked:** the stretch before three rooms are finished, and any later bot. `6a40531` also ships energy, so its
+  1,404k needs the same check. Its lead is far larger than the error seen here.
+- **Possible rule:** the last row of the table. Its price: hauling never started in that test, so gains from energy
+  saved up over a long time would go unseen.
+- **Noise:** those two draws of `9d036aa` are 9% apart, so the 10% bar should not come down.
+- **Stage worlds:** keep one with three finished rooms (now `stage-86.39`). A rerun with `--save-stages` left it out,
+  and its sprint then called every bot a tie.
+
 ## What counts as a champion
 
 A race on a `master` commit with the full world suite green, no errors, and at least 10% fewer ticks than the last champion:
