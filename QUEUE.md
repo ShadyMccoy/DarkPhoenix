@@ -17,4 +17,5 @@ needs the owner's judgment, or two tries in a row fail.
 
 - Commodities: mine highway deposits, craft in a factory, sell for credits.
   Needs RCL 7. Before building: price the sale against the cost of the haul
-  and the factory time, using live market prices.
+  and the factory time, using live market prices. First pass:
+  `docs/COMMODITIES.md`.
