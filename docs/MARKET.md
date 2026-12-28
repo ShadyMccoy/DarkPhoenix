@@ -43,7 +43,7 @@ For comparison, at a guessed 10% share of the market: selling boosts from 3 labs
    holding 30 units and 20 energy per WORK part before it starts. The labs currently all
    react, so the lab plan must set one aside while that happens.
 3. **Buying ingredients.** GH2O takes 2 H and one each of O, Z, K, U and L. Our own Z covers
-   its share. The rest, for the mix above, costs very roughly 8 million credits a day.
+   its share. The rest, for the mix above, costs very roughly 9 million credits a day.
 4. **Selling to pay for it.** Today's bot only accepts bids. It must also post offers.
 5. **A path check.** `Game.map.hasTerminalConnection` before counting on any order.
 
