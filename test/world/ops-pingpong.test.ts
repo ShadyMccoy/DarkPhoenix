@@ -1,4 +1,4 @@
-/** Two rooms must not ship energy to each other. No rule forbids it: these measure it, so its cause can be fixed. */
+/** Two equal rooms must not ship energy to each other. No rule forbids it: neither has any that would wait long enough. */
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
 import { plan } from "../sim/imagine";
@@ -11,7 +11,7 @@ const OPEN = Array.from({ length: 50 }, (_, y) =>
   Array.from({ length: 50 }, (__, x) => ((x === 0 || x === 49) && (y === 0 || y === 49) ? "#" : ".")).join("")
 );
 
-describe("backlog: two rooms shipping energy to each other", function () {
+describe("ops sending: equal rooms keep their energy", function () {
   this.timeout(600000);
   const bot = opsBot("ops-pingpong");
 

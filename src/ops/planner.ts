@@ -86,7 +86,7 @@ import {
 } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
-import { bankFlow, bankSpare, stockFlow } from "./stock";
+import { bankFlow, bankSpare, keepStock, stockFlow } from "./stock";
 import { LabChoice, chooseGoal } from "./chemistry";
 import { totalStock } from "./labs";
 import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
@@ -2954,20 +2954,33 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   planMineral();
 
-  /** Stored energy this room's own plan leaves alone goes to a neighbour short of what it can burn. */
+  /** Stored energy that would wait here longer than the trip costs goes to a neighbour short of what it can burn. */
   const planSend = (): void => {
-    let idle = bankedEt - Math.max(0, totalBodyEnergyEt + expectedCpEt - spawnDeliveredEt);
+    const workEt = ops.reduce(
+      (n, o) =>
+        (o.kind === "build" || o.kind === "repair") && o.inputs.supply.at === spawnNode.id
+          ? n + rateOf(o.score, o.kind === "build" ? "progress" : "upkeep")
+          : n,
+      0
+    );
+    const drawEt = (sinksEt: number): number => Math.max(0, totalBodyEnergyEt + sinksEt - spawnDeliveredEt);
+    let idle = bankedEt - drawEt(expectedCpEt + workEt);
+    // Building only puts off upgrading, unless the controller takes no more anyway.
+    const burnEt = drawEt(Math.min(rclUpgradeCap, expectedCpEt + workEt));
     for (const bank of graph.banks ?? []) {
       const theirs = graph.controllerNodes.find(c => c.room === bank.room)?.controller?.level ?? 8;
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
-      const flowEt = Math.min(idle, stockFlow(wanted, bank.bufferedEnergy));
+      const mostEt = Math.min(idle, stockFlow(wanted, bank.bufferedEnergy));
       const dist = spawnNode.edges[bank.id]?.dist;
-      if (dist === undefined || flowEt < 1) continue;
-      const body = haulerBodyFor(flowEt, dist, budget);
+      if (dist === undefined || mostEt < 1) continue;
+      const body = haulerBodyFor(mostEt, dist, budget);
       if (!body) continue;
       const hire = scoreSpawn(body, dist);
-      const each = scoreHaul(body, dist, hire.arrivalTtl ?? 0, flowEt);
+      const each = scoreHaul(body, dist, hire.arrivalTtl ?? 0, mostEt);
       if (!each.ok) continue;
+      const loss = each.consumes.energyEt / each.outputEt;
+      const flowEt = Math.min(mostEt, stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
+      if (flowEt < 1) continue;
       const spare = Math.max(0, spawnCapPartsEt - spawnUsed);
       const count = Math.min(Math.ceil(flowEt / each.outputEt), Math.floor(spare / each.consumes.spawnPartsEt));
       if (count < 1) continue;

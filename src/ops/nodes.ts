@@ -1028,6 +1028,20 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   return places;
 }
 
+/** What other rooms' hauler crews, as far as they live, bring to these places. */
+function sentTo(cache: TickWorldCache, room: string, ids: string[]): number {
+  let rate = 0;
+  for (const [from, plan] of Object.entries(Memory.opsPlans ?? {})) {
+    if (from === room) continue;
+    for (const op of plan.ops) {
+      if (op.kind !== "haul" || !ids.includes(op.inputs.toNodeId)) continue;
+      const crew = (cache.creepsByHome.get(from) ?? []).filter(c => !c.spawning && c.memory.job === op.id).length;
+      rate += (op.score.gives[0].rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+    }
+  }
+  return rate;
+}
+
 /** The one graph: every place we own or know of, once. Each room's graph is a view of it. */
 export function worldNodes(): Record<string, WorldNode> {
   const world: Record<string, WorldNode> = {};
@@ -1083,6 +1097,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const viewOf = (n: WorldNode): WorldNode => (nodes[n.id] = { ...n, edges: {} });
 
   const spawnNode = places.spawnNode ? viewOf(places.spawnNode) : null;
+  if (spawnNode) spawnNode.inflowEt = sentTo(cache, room.name, [spawnNode.id, `bank:${room.name}`]);
 
   let controllerNode: WorldNode | null = null;
   const hub = primarySpawn?.pos ?? null;
@@ -1107,7 +1122,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     for (const name of Object.keys(cache.gameRooms)) {
       const other = cache.gameRooms[name];
       if (name === room.name || !other.controller?.my) continue;
-      const theirs = placesOf(cache, other).bankNode;
+      const { bankNode, spawnNode: theirSpawn } = placesOf(cache, other);
+      const theirs = bankNode ?? theirSpawn;
       if (theirs) banks.push(viewOf(theirs));
     }
   }
