@@ -1,0 +1,265 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { assert } from "chai";
+import { BODY_PART_LIMIT, SOURCE_RATE, bodyCost, partCount } from "../../src/primitives";
+import { carryingMinerBody } from "../../src/sizing";
+import { runHauling, runSourceMining } from "../../src/ops/ops";
+import { WorldNode } from "../../src/ops/types";
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const constants = require("@screeps/common/lib/constants");
+const { CARRY, MOVE, OK, RESOURCE_ENERGY, WORK } = constants;
+
+function setupGlobals(): { prevGame: any } {
+  const g = global as any;
+  Object.assign(g, constants);
+  return { prevGame: g.Game };
+}
+
+function makeRoom(areaCreeps: any[] = []): any {
+  return {
+    name: "W1N1",
+    lookForAt: () => [],
+    lookForAtArea: () => areaCreeps.map(creep => ({ creep }))
+  };
+}
+
+function makeCreep(opts: {
+  name: string;
+  job: string;
+  x: number;
+  y: number;
+  work: number;
+  carry: number;
+  move: number;
+  energy: number;
+  ttl?: number;
+  room?: any;
+  arrived?: boolean;
+}): { creep: any; transfers: any[]; drops: number; harvests: number; moves: any[] } {
+  const transfers: any[] = [];
+  const moves: any[] = [];
+  let drops = 0;
+  let harvests = 0;
+  const capacity = opts.carry * 50;
+  const room = opts.room ?? makeRoom();
+  const creep: any = {
+    id: opts.name,
+    name: opts.name,
+    my: true,
+    spawning: false,
+    fatigue: 0,
+    ticksToLive: opts.ttl ?? 1400,
+    pos: { x: opts.x, y: opts.y, roomName: "W1N1" },
+    room,
+    memory: { job: opts.job, arrived: opts.arrived ?? true },
+    store: {
+      [RESOURCE_ENERGY]: opts.energy,
+      getFreeCapacity: () => Math.max(0, capacity - opts.energy),
+      getCapacity: () => capacity
+    },
+    getActiveBodyparts: (type: string) =>
+      type === WORK ? opts.work : type === CARRY ? opts.carry : type === MOVE ? opts.move : 0,
+    transfer: (target: any, resource: string) => {
+      transfers.push({ target, resource });
+      return OK;
+    },
+    drop: () => {
+      drops++;
+      return OK;
+    },
+    harvest: () => {
+      harvests++;
+      return OK;
+    },
+    moveTo: (target: any) => {
+      moves.push(target);
+      return OK;
+    }
+  };
+  return { creep, transfers, drops, harvests, moves };
+}
+
+function makeSourceNode(room: any): WorldNode {
+  return {
+    id: "src:s1",
+    kind: "source",
+    room: "W1N1",
+    x: 20,
+    y: 20,
+    spots: 2,
+    edges: {},
+    bufferedEnergy: 0,
+    piles: [],
+    stores: [],
+    source: { id: "s1", energy: 3000, pos: { x: 20, y: 20, roomName: "W1N1" } } as any
+  };
+}
+
+function makeSpawnNode(): WorldNode {
+  return {
+    id: "spawn:W1N1",
+    kind: "spawn",
+    room: "W1N1",
+    x: 25,
+    y: 25,
+    spots: 4,
+    edges: {},
+    bufferedEnergy: 0,
+    piles: [],
+    stores: []
+  };
+}
+
+describe("MINER-5W5C-R8", () => {
+  let prevGame: any;
+
+  beforeEach(() => {
+    prevGame = setupGlobals().prevGame;
+    (global as any).Game = {
+      time: 1000,
+      cpu: { getUsed: () => 0 },
+      map: {
+        getRoomTerrain: () => ({ get: () => 0 })
+      }
+    };
+  });
+
+  afterEach(() => {
+    (global as any).Game = prevGame;
+  });
+
+  it("carryingMinerBody supports carryParts = 5 as 5W5C1M while keeping default 1C", () => {
+    const def = carryingMinerBody(12900);
+    assert.deepEqual(def, { work: 5, carry: 1, move: 1 });
+    assert.equal(bodyCost(def!), 600);
+
+    const fiveC = carryingMinerBody(12900, SOURCE_RATE, 5);
+    assert.deepEqual(fiveC, { work: 5, carry: 5, move: 1 });
+    assert.equal(bodyCost(fiveC!), 800);
+    assert.isAtMost(partCount(fiveC!), BODY_PART_LIMIT);
+
+    assert.isNull(carryingMinerBody(399, SOURCE_RATE, 5));
+    assert.deepEqual(carryingMinerBody(400, SOURCE_RATE, 5), { work: 1, carry: 5, move: 1 });
+    assert.isNull(carryingMinerBody(10000, SOURCE_RATE, 50));
+  });
+
+  it("bulk handoff applies strictly to carryParts > 1 and preserves 1C behavior", () => {
+    const room = makeRoom();
+    const srcNode = makeSourceNode(room);
+
+    const runCase = (opts: {
+      minerCarry: number;
+      minerEnergy: number;
+      minerTtl?: number;
+      haulerEnergy: number;
+      haulerCarry?: number;
+      haulerTtl?: number;
+    }) => {
+      const m = makeCreep({
+        name: "m1",
+        job: `mine:${srcNode.id}`,
+        x: 21,
+        y: 20,
+        work: 5,
+        carry: opts.minerCarry,
+        move: 1,
+        energy: opts.minerEnergy,
+        ttl: opts.minerTtl,
+        room
+      });
+      const h = makeCreep({
+        name: "h1",
+        job: `haul:${srcNode.id}->spawn:W1N1`,
+        x: 22,
+        y: 20,
+        work: 0,
+        carry: opts.haulerCarry ?? 10,
+        move: opts.haulerCarry ?? 10,
+        energy: opts.haulerEnergy,
+        ttl: opts.haulerTtl,
+        room
+      });
+      runSourceMining(srcNode, m.creep, [m.creep, h.creep], []);
+      return m.transfers.length;
+    };
+
+    assert.equal(runCase({ minerCarry: 5, minerEnergy: 150, haulerEnergy: 0 }), 0, "holds partial load");
+    assert.equal(runCase({ minerCarry: 5, minerEnergy: 240, haulerEnergy: 0 }), 1, "transfers nearFull");
+    assert.equal(
+      runCase({ minerCarry: 5, minerEnergy: 150, haulerCarry: 10, haulerEnergy: 350 }),
+      1,
+      "transfers when carried >= takerFree"
+    );
+    assert.equal(runCase({ minerCarry: 5, minerEnergy: 100, minerTtl: 2, haulerEnergy: 0 }), 1, "transfers when dying");
+    assert.equal(
+      runCase({ minerCarry: 5, minerEnergy: 100, haulerEnergy: 0, haulerTtl: 150 }),
+      1,
+      "transfers when takerTtl <= 150"
+    );
+
+    assert.equal(
+      runCase({ minerCarry: 1, minerEnergy: 30, minerTtl: 2, haulerEnergy: 0, haulerTtl: 100 }),
+      0,
+      "1C miner must NOT trigger bulk handoff before nearFull"
+    );
+    assert.equal(
+      runCase({ minerCarry: 1, minerEnergy: 40, haulerEnergy: 0 }),
+      1,
+      "1C miner still transfers when nearFull"
+    );
+  });
+
+  it("hauler steps beside a CARRY > 1 miner when source has no pile yet, but not a 1C miner", () => {
+    const fiveC = makeCreep({
+      name: "m5",
+      job: "mine:src:s1",
+      x: 21,
+      y: 20,
+      work: 5,
+      carry: 5,
+      move: 1,
+      energy: 100
+    });
+    const room5 = makeRoom([fiveC.creep]);
+    const src5 = makeSourceNode(room5);
+    const hauler5 = makeCreep({
+      name: "h5",
+      job: "haul:src:s1->spawn:W1N1",
+      x: 23,
+      y: 20,
+      work: 0,
+      carry: 10,
+      move: 10,
+      energy: 0,
+      room: room5
+    });
+    runHauling(src5, makeSpawnNode(), hauler5.creep);
+    assert.equal(hauler5.moves.length, 1);
+    assert.equal(hauler5.moves[0], fiveC.creep, "steps directly toward CARRY > 1 miner");
+
+    const oneC = makeCreep({
+      name: "m1",
+      job: "mine:src:s1",
+      x: 21,
+      y: 20,
+      work: 5,
+      carry: 1,
+      move: 1,
+      energy: 20
+    });
+    const room1 = makeRoom([oneC.creep]);
+    const src1 = makeSourceNode(room1);
+    const hauler1 = makeCreep({
+      name: "h1",
+      job: "haul:src:s1->spawn:W1N1",
+      x: 22,
+      y: 20,
+      work: 0,
+      carry: 10,
+      move: 10,
+      energy: 0,
+      room: room1
+    });
+    runHauling(src1, makeSpawnNode(), hauler1.creep);
+    assert.equal(hauler1.moves.length, 0, "1C miner keeps default range-2 fallback");
+  });
+});
