@@ -240,6 +240,9 @@ link vs. haul, filler saturation), pack them into a single FastSim world with
   Trust a loss only above the printed drift; use `--starts 3` before claiming a gain, `--long` for repeated raids.
   `test/sim/raids.js` holds the server's raid rules: `sendRaid` for one exact raid, `raidClock` for raids the bot's
   own mining brings on in a long run.
+- **Tower aim** (`npm run gym:towers`, half a minute): `test/sim/towerRange.js` puts towers and a raid in a room with
+  no economy, on ten rungs; `-- --count` holds the raid and varies the towers (over a minute). Add a way of aiming to `test/sim/towerRules.ts`; `live` is the bot's own. Climb here
+  first, then show with `gym:invaders` that the colony gains.
 - **Source keepers:** `npm run gym:keeper` (`test/sim/keeperGym.js`) puts one grown
   home beside one keeper room, a world per case (RCL6-8, near/far, energy or mineral
   only, two live rooms). Raise `gain/t`: net value priced by `profit.js`, less that of

@@ -2237,26 +2237,108 @@ export function towerPower(dist: number): number {
   return Math.floor(TOWER_POWER_ATTACK * (1 - TOWER_FALLOFF * fall));
 }
 
-/** Every loaded tower shoots the hostile they hurt most, unless it is healed faster than that. */
-export function runTowers(room: string, towers: StructureTower[], hostiles: Creep[]): Report<"damage"> {
-  const c0 = nowCpu();
-  let output = 0;
-  const loaded = towers.filter(t => t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST);
+/** Ticks without a new low in a raid's hits, all told, before the towers aim another way. */
+export const STALL = 12;
+interface Fight {
+  seen: number;
+  least: number;
+  since: number;
+  began: number;
+  scan: boolean;
+}
+const fights = new Map<string, Fight>();
+
+function followFight(room: string, hostiles: Creep[]): Fight {
+  const now = Game.time;
+  const hits = hostiles.reduce((n, h) => n + h.hits, 0);
+  let fight = fights.get(room);
+  if (!fight || now - fight.seen > 1) fight = { seen: now, least: Infinity, since: now, began: now, scan: true };
+  if (hits < fight.least) Object.assign(fight, { least: hits, since: now });
+  else if (now - fight.since >= STALL) Object.assign(fight, { least: hits, since: now, began: now, scan: !fight.scan });
+  fight.seen = now;
+  fights.set(room, fight);
+  return fight;
+}
+
+/** All at the hostile they hurt most, unless it is healed faster than that. */
+function focusFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
   const hurt = (h: Creep): number => {
-    const dealt = loaded.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0);
+    const dealt = towers.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0);
     const healed = hostiles
       .filter(o => range(o.pos.x, o.pos.y, h.pos.x, h.pos.y) <= 1)
       .reduce((n, o) => n + HEAL_POWER * o.getActiveBodyparts(HEAL), 0);
     return dealt - healed;
   };
-  const target = hostiles
+  return hostiles
     .map(h => ({ h, worth: hurt(h) }))
     .filter(t => t.worth > 0)
-    .sort((a, b) => b.worth - a.worth || a.h.hits - b.h.hits)[0]?.h;
-  if (target) {
-    for (const t of loaded) {
-      if (t.attack(target) === OK) output += towerPower(range(t.pos.x, t.pos.y, target.pos.x, target.pos.y));
-    }
+    .sort((a, b) => b.worth - a.worth || a.h.hits - b.h.hits)
+    .slice(0, 1)
+    .map(t => t.h);
+}
+
+const boostOf = (p: BodyPartDefinition): Record<string, number> =>
+  p.boost ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[p.type][p.boost] : {};
+const healsOf = (h: Creep): number =>
+  h.body.reduce((n, p) => n + (p.type === HEAL && p.hits > 0 ? HEAL_POWER * (boostOf(p).heal ?? 1) : 0), 0);
+
+/** Hits a creep loses to `dealt`: boosted TOUGH lets only a part of it through. */
+function hitsLost(h: Creep, dealt: number): number {
+  let left = dealt;
+  let lost = 0;
+  for (const p of h.body) {
+    const share = p.type === TOUGH ? boostOf(p).damage ?? 1 : 1;
+    const bite = Math.min(p.hits, left * share);
+    lost += bite;
+    left -= bite / share;
+  }
+  return lost;
+}
+
+/** Each healer covers one target a tick, so each tick has that many targets fewer, down to one. */
+function scanWidths(targets: number, healers: number): number[] {
+  return targets <= 1 ? [1] : [targets, ...scanWidths(targets - healers, healers)];
+}
+
+/** Those worst off, whom the healers passed over, ever fewer of them. */
+function scanFire(towers: StructureTower[], hostiles: Creep[], healers: number, beat: number): Creep[] {
+  const widths = scanWidths(Math.min(towers.length, hostiles.length), healers);
+  return hostiles
+    .map(h => ({
+      h,
+      hurt: h.hitsMax - h.hits,
+      lost: hitsLost(
+        h,
+        towers.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0)
+      )
+    }))
+    .sort((a, b) => b.hurt - a.hurt || b.lost - a.lost)
+    .slice(0, widths[beat % widths.length])
+    .map(t => t.h);
+}
+
+/** An invader healer with nobody hurt and no fighter to follow gives up, so once alone they are left to it. */
+const givesUp = (hostiles: Creep[], healers: number): boolean =>
+  healers === hostiles.length && hostiles.every(h => h.owner.username === "Invader");
+
+/** A raid that heals more than the towers do from afar is scanned. All other fire is focused, and so is a stalled scan. */
+export function runTowers(room: string, towers: StructureTower[], hostiles: Creep[]): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  const loaded = towers.filter(t => t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST);
+  const healers = hostiles.filter(h => h.getActiveBodyparts(HEAL) > 0).length;
+  if (loaded.length > 0 && hostiles.length > 0 && !givesUp(hostiles, healers)) {
+    const fight = followFight(room, hostiles);
+    const healing = hostiles.reduce((n, h) => n + healsOf(h), 0);
+    const scans = healers > 0 && healing >= loaded.length * towerPower(TOWER_FALLOFF_RANGE);
+    const targets =
+      scans && fight.scan ? scanFire(loaded, hostiles, healers, Game.time - fight.began) : focusFire(loaded, hostiles);
+    loaded.forEach((t, i) => {
+      const target = targets[i % targets.length];
+      if (target && t.attack(target) === OK) {
+        output += towerPower(range(t.pos.x, t.pos.y, target.pos.x, target.pos.y));
+      }
+    });
   }
   return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0 };
 }

@@ -70,7 +70,7 @@ This block controls the active `/swarm` session (see `docs/SWARM.md` §6). Edit 
   - **RCL8:** `NetVal@3 = 47.93 (±0.48)` (`+1.19`), `CP_sust = 72.05`, `iCPU = 8.04/t`, `rot = 23.34/t`, `busy = 54%`
 - **Deferred / Out of Scope (do NOT pull until RCL 5–8 track completes):**
   - **Phase 2 multi-room expansion / GCL** (`audit:gcl`, `expand.test.ts`, `feed.test.ts`, `claim`/`bootstrap`/`terminalSend`/`CLAIM-MINE`/`GCL-PLUS1-COORD`) — overrides older Wave 10/11 "pivot to Phase 2" notes below.
-  - **Invaders / Defense** (`V01–V07`, `invaders.test.ts`, `gym:invaders`).
+  - **Invaders / Defense** (`V01–V08`, `invaders.test.ts`, `gym:invaders`, `gym:towers`).
   - **RCL 1–4 Opening** (`OPEN-*`, `O01–O09`) unless a regression appears.
   - **Owner-gated planner rewrites** (`HIRE-1`, `PLAN-OPT`) — design and acceptance checks are not agreed yet.
 
@@ -463,6 +463,7 @@ A raid comes per ~105k energy mined in a room; nine in ten are one melee raider,
 | V05 | A lesser core reserves a remote and nobody can mine it until the core is destroyed and the reservation runs out. No test yet | A third of the energy goes unmined with and without the branch |
 | V06 | One throw in the middle of a tick can stop the loop again long after its cause is gone. `bookRun` leaves a ledger row with nothing promised or given, `reconcile` (`src/ops/ledger.ts`) throws on it before the ledger is reset, and so it throws every tick | master, `home RCL4: big melee`, third start: 944 more ticks after the raider left. Same code on the branch, not seen there. No test yet |
 | V07 | Boosted groups at RCL7-8 are beaten, but at 16-26% of the colony's income. Rare: under one raid in fifty | Only a few creeps die and almost all sources stay mined, so look at tower energy first. Not investigated |
+| V08 | Towers still fail to clear some raids that heal more than they hurt. They scan such a raid (as many targets as towers, then fewer by the number of healers each tick, down to one), change aim after 12 ticks without progress, and leave invader healers alone once no fighter is left | `gym:towers`: a boosted raider and its healer far out still stands at half the baits, and one tower is weak against any healer. `toolbox` in `test/sim/towerRules.ts` does better on just those two |
 
 ## Live rooms (`live.test.ts`, about 2 s)
 
