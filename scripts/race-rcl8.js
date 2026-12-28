@@ -50,6 +50,9 @@ const SPRINT_LONGEST = 20000;
 /** One tick of measuring speaks for this many ticks: of a leg in the sprint, of a skip in the race. */
 const LEG_PER_MEASURED = 100;
 const SKIP_PER_MEASURED = 50;
+const LONGEST_SKIP = 150000;
+const LONG_SKIP = 30000;
+const CONFIRM_SPREAD = 0.04;
 const MARGIN_CP = 100;
 const SHORTEST_SKIP = 500;
 /** Building still takes over this share of the energy spent: not settled yet. */
@@ -63,7 +66,8 @@ const DEFAULTS = {
   waitForSpawns: 15000,
   maxSimTicks: 400000,
   until: Infinity,
-  skip: true
+  skip: true,
+  confirmLong: true
 };
 
 const gclOf = sim => sim.user.gcl || 0;
@@ -97,6 +101,24 @@ function ratesBetween(a, b) {
   };
 }
 
+function averageRates(list) {
+  const totalTicks = list.reduce((n, r) => n + r.ticks, 0);
+  const rooms = {};
+  for (const room of Object.keys(list[0].rooms)) {
+    rooms[room] = {
+      cp: list.reduce((n, r) => n + r.rooms[room].cp * r.ticks, 0) / totalTicks,
+      bank: list.reduce((n, r) => n + r.rooms[room].bank * r.ticks, 0) / totalTicks
+    };
+  }
+  return {
+    ticks: totalTicks,
+    rooms,
+    gcl: list.reduce((n, r) => n + r.gcl * r.ticks, 0) / totalTicks,
+    built: list.reduce((n, r) => n + r.built * r.ticks, 0) / totalTicks,
+    intentCpu: list.reduce((n, r) => n + r.intentCpu * r.ticks, 0) / totalTicks
+  };
+}
+
 /** Run `sim` until every room is level 8. `state` carries a race over a restart. */
 function race(sim, options = {}) {
   const opt = { ...DEFAULTS, ...options };
@@ -107,6 +129,7 @@ function race(sim, options = {}) {
   let rooms = readRooms(sim);
   let lastEvent = state.simTicks;
   let from = null;
+  let windows = [];
   const clock = () => state.simTicks + state.skipped;
   const stateKey = list => list.map(r => `${r.level}/${r.spawns}`).join();
   let key = stateKey(rooms);
@@ -123,6 +146,7 @@ function race(sim, options = {}) {
       key = now;
       lastEvent = state.simTicks;
       from = null;
+      windows = [];
       for (const r of rooms) {
         if (r.spawns > 0 && state.spawns[r.room] === undefined) state.spawns[r.room] = clock();
         const seen = (state.levels[r.room] = state.levels[r.room] || {});
@@ -143,17 +167,41 @@ function race(sim, options = {}) {
     }
     if (sim.gameTime - from.tick < opt.measure) continue;
 
-    const rates = ratesBetween(from, reading(sim, rooms));
-    from = null;
-    if (rates.built > BUILDING_SHARE * (rates.gcl + rates.built) && quiet < opt.longestSettle) continue;
-    if (rooms.some(r => r.spawns === 0) && quiet < opt.waitForSpawns) continue;
+    const end = reading(sim, rooms);
+    const sample = ratesBetween(from, end);
+    if (sample.built > BUILDING_SHARE * (sample.gcl + sample.built) && quiet < opt.longestSettle) {
+      from = null;
+      windows = [];
+      continue;
+    }
+    if (rooms.some(r => r.spawns === 0) && quiet < opt.waitForSpawns) {
+      from = null;
+      windows = [];
+      continue;
+    }
+    windows.push(sample);
+    const rates = averageRates(windows);
+    from = end;
     const lasting = lastingRates(rooms, rates.rooms, SHORTEST_SKIP);
     const lost = rooms.reduce((n, r) => n + rates.rooms[r.room].cp - lasting[r.room].cp, 0);
     const gclRate = Math.max(0, rates.gcl - lost);
     const skip = planSkip(rooms, lasting, MARGIN_CP);
-    if (!skip || skip.ticks < SHORTEST_SKIP) continue;
-    const longest = SKIP_PER_MEASURED * rates.ticks;
+    if (!skip || skip.ticks < SHORTEST_SKIP) {
+      from = null;
+      windows = [];
+      continue;
+    }
+    const longest = Math.min(LONGEST_SKIP, SKIP_PER_MEASURED * rates.ticks);
     if (skip.ticks > longest) Object.assign(skip, { ticks: longest, why: "measure again" });
+    if (opt.confirmLong && skip.ticks >= LONG_SKIP && windows.length < 3) {
+      if (windows.length === 1) continue;
+      const g0 = windows[0].gcl;
+      const g1 = windows[1].gcl;
+      const mean = (g0 + g1) / 2;
+      if (mean > 0 && Math.abs(g0 - g1) / mean > CONFIRM_SPREAD) continue;
+    }
+    from = null;
+    windows = [];
     skip.ticks = Math.min(skip.ticks, opt.until - clock());
     const pct = (100 * pointsOf(rooms)) / (rooms.length * ROOM_CP);
     const next = STAGE_PCTS[state.stages || 0];
@@ -166,6 +214,8 @@ function race(sim, options = {}) {
     state.skipped += skip.ticks;
     state.skippedCpu += rates.intentCpu * skip.ticks;
     say(`  skipped ${skip.ticks} to ${skip.room} (${skip.why}) at ${gclRate.toFixed(1)} points/t, ${rates.intentCpu.toFixed(1)} intent CPU/t`);
+    state.intentCpu = intentBefore + (sim.intentCpuTotal || 0);
+    if (opt.save) opt.save(sim, state);
   }
 
   const cp = pointsOf(rooms);
@@ -311,6 +361,7 @@ function parse(argv) {
     else if (a === "--draw") out.draw = Number(argv[++i]);
     else if (a === "--version") out.version = argv[++i];
     else if (a === "--no-skip") out.race.skip = false;
+    else if (a === "--no-confirm") out.race.confirmLong = false;
     else if (a === "--resume") out.resume = true;
     else if (a === "--save-stages") out.saveStages = true;
     else if (a === "--sprint") out.sprint = true;
@@ -385,6 +436,17 @@ function main() {
   console.log(`wrote ${path.relative(process.cwd(), file(".json"))}`);
 }
 
-module.exports = { race, ratesBetween, sprintTicks, sprintRate, sprintWindow, judge };
+module.exports = {
+  race,
+  ratesBetween,
+  averageRates,
+  LONGEST_SKIP,
+  LONG_SKIP,
+  CONFIRM_SPREAD,
+  sprintTicks,
+  sprintRate,
+  sprintWindow,
+  judge
+};
 
 if (require.main === module) main();
