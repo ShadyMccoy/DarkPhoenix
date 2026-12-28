@@ -947,9 +947,21 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     graph.controllerNodes.find(c => c.room === r)?.controller?.level ??
     (typeof Game !== "undefined" ? Game.rooms?.[r]?.controller?.level : undefined) ??
     8;
+  const storedOf = (r: string, bank?: WorldNode): number =>
+    bank?.bufferedEnergy ??
+    (typeof Game !== "undefined" ? Game.rooms?.[r]?.storage?.store?.[RESOURCE_ENERGY] : undefined) ??
+    0;
+  const wantsEnergy = (r: string, stored: number): boolean => {
+    const theirs = levelOf(r);
+    return theirs < 8 && stored < Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
+  };
   const hasClimbingNeighbor =
-    (graph.banks ?? []).some(b => spawnNode.edges[b.id]?.dist !== undefined && levelOf(b.room) < 8) ||
-    (Boolean(graph.terminalNode?.terminal) && (graph.terminalTargets ?? []).some(t => levelOf(t.room) < 8));
+    (graph.banks ?? []).some(b => spawnNode.edges[b.id]?.dist !== undefined && wantsEnergy(b.room, b.bufferedEnergy)) ||
+    (Boolean(graph.terminalNode?.terminal) &&
+      (graph.terminalTargets ?? []).some(t => {
+        const theirBank = (graph.banks ?? []).find(b => b.room === t.room);
+        return wantsEnergy(t.room, storedOf(t.room, theirBank) + t.bufferedEnergy);
+      }));
   const yieldToClimbing = rcl === 8 && hasClimbingNeighbor && !downgrading;
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
@@ -2246,7 +2258,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
           const maxBuilders =
             isMineralSite ||
-            (storage && rcl < 8 && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_EXTENSION)
+            (storage &&
+              (rcl < 8 || site.structureType === STRUCTURE_TERMINAL) &&
+              site.structureType !== STRUCTURE_SPAWN &&
+              site.structureType !== STRUCTURE_EXTENSION)
               ? 1
               : MAX_BUILDERS;
           const bTarget = covered
@@ -2994,11 +3009,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     let sendingTerm = false;
     let termLoadEt = 0;
     let termLoadNeed = 0;
-
-    const storedOf = (r: string, bank?: WorldNode): number =>
-      bank?.bufferedEnergy ??
-      (typeof Game !== "undefined" ? Game.rooms?.[r]?.storage?.store?.[RESOURCE_ENERGY] : undefined) ??
-      0;
 
     if (terminalNode && desk) {
       const ranked = (graph.terminalTargets ?? [])

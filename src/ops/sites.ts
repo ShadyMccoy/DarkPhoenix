@@ -434,13 +434,24 @@ const terminalSite: Strategy = ({ graph, placement }) => {
   const spot = placement.terminal;
   if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
   if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[rcl] ?? 0)) return [];
+  const myStore = graph.spawnNode.bufferedEnergy ?? 0;
   const needsTerminal =
     typeof Game !== "undefined" &&
     Object.values(Game.rooms).some(r => {
       if (r.name === graph.roomName || !r.controller?.my) return false;
+      const theirRcl = r.controller.level ?? 0;
+      if (theirRcl < 6) return false;
       const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, r.name, false) ?? 0;
       const reachable = graph.banks === undefined || graph.banks.some(b => b.room === r.name);
-      return dist >= 2 || !reachable;
+      if (dist < 2 && reachable) return false;
+      const theirStore = r.storage?.store?.[RESOURCE_ENERGY] ?? 0;
+      return (
+        Boolean(r.terminal) ||
+        (rcl === 8 && theirRcl < 8 && theirStore < 50000) ||
+        (theirRcl === 8 && rcl < 8 && myStore < 50000) ||
+        (myStore >= 50000 && theirStore < 50000) ||
+        (theirStore >= 50000 && myStore < 50000)
+      );
     });
   if (!needsTerminal) return [];
   return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];

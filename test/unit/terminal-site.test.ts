@@ -58,8 +58,8 @@ function installGlobals() {
   g.Game = {
     time: 1000,
     rooms: {
-      W1N1: { name: "W1N1", controller: { my: true }, lookForAt: () => [] },
-      W5N1: { name: "W5N1", controller: { my: true }, lookForAt: () => [] }
+      W1N1: { name: "W1N1", controller: { my: true, level: 6 }, lookForAt: () => [] },
+      W5N1: { name: "W5N1", controller: { my: true, level: 6 }, storage: { store: { energy: 0 } }, lookForAt: () => [] }
     },
     map: {
       getRoomTerrain: () => ({ get: () => 0 }),
@@ -122,6 +122,7 @@ function makeSurvey(opts: {
     room: roomName,
     x: 25,
     y: 25,
+    bufferedEnergy: storageEnergy,
     edges: {},
     spawns: [{ id: "sp1", name: "Spawn1", pos: { x: 25, y: 25, roomName } }],
     stores: storageObj ? [storageObj] : [],
@@ -294,7 +295,16 @@ describe("terminal site strategy (TERMINAL-BUILD)", () => {
     assert.isFalse(
       offeredSites(makeSurvey({ occupied: [23 * 50 + 23] })).some(o => o.structureType === "terminal")
     );
-    assert.isTrue(offeredSites(makeSurvey({ storageEnergy: 0 })).some(o => o.structureType === "terminal"));
+    assert.isFalse(
+      offeredSites(makeSurvey({ storageEnergy: 0 })).some(o => o.structureType === "terminal"),
+      "RCL6 0k <-> RCL6 0k has no energy to ship"
+    );
+    (global as any).Game.rooms.W5N1.controller.level = 8;
+    assert.isTrue(
+      offeredSites(makeSurvey({ storageEnergy: 0 })).some(o => o.structureType === "terminal"),
+      "RCL6 0k <-> RCL8 0k should offer a terminal"
+    );
+    (global as any).Game.rooms.W5N1.controller.level = 6;
     delete (global as any).Game.rooms.W5N1;
     assert.isFalse(offeredSites(makeSurvey({ rcl: 6, storageEnergy: 126000 })).some(o => o.structureType === "terminal"));
     assert.isFalse(offeredSites(makeSurvey({ rcl: 8, storageEnergy: 126000 })).some(o => o.structureType === "terminal"));
@@ -312,7 +322,7 @@ describe("terminal site strategy (TERMINAL-BUILD)", () => {
   it("skips adjacent connected lin=1 neighbors (2x2) but builds for disconnected or lin>=2 partners", () => {
     const g = global as any;
     delete g.Game.rooms.W5N1;
-    g.Game.rooms.W0N0 = { name: "W0N0", controller: { my: true }, lookForAt: () => [] };
+    g.Game.rooms.W0N0 = { name: "W0N0", controller: { my: true, level: 6 }, storage: { store: { energy: 0 } }, lookForAt: () => [] };
     const connected = makeSurvey({ rcl: 6, storageEnergy: 100000 });
     (connected.graph as any).banks = [{ id: "bank:W0N0", room: "W0N0" }];
     assert.isFalse(
@@ -324,6 +334,30 @@ describe("terminal site strategy (TERMINAL-BUILD)", () => {
     assert.isTrue(
       offeredSites(disconnected).some(o => o.structureType === "terminal"),
       "disconnected lin=1 room should still trigger a terminal"
+    );
+  });
+
+  it("gates terminals on partner RCL>=6 and energy imbalance or RCL8<->climbing need", () => {
+    const g = global as any;
+    g.Game.rooms.W5N1.controller.level = 5;
+    assert.isFalse(
+      offeredSites(makeSurvey({ rcl: 6, storageEnergy: 100000 })).some(o => o.structureType === "terminal"),
+      "RCL5 partner cannot build a terminal yet"
+    );
+    g.Game.rooms.W5N1.controller.level = 6;
+    g.Game.rooms.W5N1.storage.store.energy = 100000;
+    assert.isFalse(
+      offeredSites(makeSurvey({ rcl: 6, storageEnergy: 100000 })).some(o => o.structureType === "terminal"),
+      "100k <-> 100k pair without terminals has no imbalance"
+    );
+    g.Game.rooms.W5N1.storage.store.energy = 0;
+    assert.isTrue(
+      offeredSites(makeSurvey({ rcl: 6, storageEnergy: 100000 })).some(o => o.structureType === "terminal"),
+      "100k <-> 0 pair should offer a terminal"
+    );
+    assert.isTrue(
+      offeredSites(makeSurvey({ rcl: 8, storageEnergy: 0 })).some(o => o.structureType === "terminal"),
+      "RCL8 0k <-> RCL6 0k should offer a terminal"
     );
   });
 });
