@@ -158,7 +158,7 @@ ingredients are worth. Nothing in the bot calls it yet, and `keepWorth` still st
 - **Where the credits come from.** Our own mineral is Z, which fell from 86 to 10 credits in
   two weeks and is not worth shipping. The real choices are selling energy or boosts. The
   table above prices energy at 151 credits, which is what buying it costs. Selling it into
-  bids brings only about 83, and then GH costs 11 energy to make, 13 to buy, and GH2O 20.
+  bids brings only about 83, and then at average prices GH costs 11 energy to make and GH2O 20.
 - **Upgrader time.** The gain assumes boosted creeps work nearly all their lives.
 
 ## For the owner to rule on
