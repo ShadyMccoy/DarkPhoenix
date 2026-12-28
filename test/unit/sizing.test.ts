@@ -298,4 +298,16 @@ describe("sizing", () => {
     assert.deepEqual(tellerBody(112, 500), { work: 0, carry: 10, move: 0 }, "intermediate budget caps at affordable CARRY");
     assert.deepEqual(tellerBody(112, 12900), { work: 0, carry: 16, move: 0 }, "high-flow drains one 800e volley per tick");
   });
+
+  it("scales repairerBody down to 1W1C1M on low-decay networks while leaving omitted/high decay unchanged", () => {
+    assert.isNull(repairerBody(199, 22.5));
+    assert.deepEqual(repairerBody(200, 22.5), { work: 1, carry: 1, move: 1 });
+    assert.deepEqual(repairerBody(2300, 22.5), { work: 1, carry: 1, move: 1 });
+    assert.deepEqual(repairerBody(2300, 49.9), { work: 1, carry: 1, move: 1 });
+    assert.deepEqual(repairerBody(2300, 50), { work: 2, carry: 2, move: 4 });
+    assert.deepEqual(repairerBody(2300, 120), { work: 2, carry: 2, move: 4 });
+    assert.deepEqual(repairerBody(2300), { work: 2, carry: 2, move: 4 });
+    assert.deepEqual(repairerBody(300), { work: 1, carry: 2, move: 2 });
+    assert.isNull(repairerBody(299));
+  });
 });

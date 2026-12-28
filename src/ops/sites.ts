@@ -51,6 +51,7 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   link: 5000,
   spawn: 15000,
   storage: 30000,
+  terminal: 100000,
   extractor: 5000,
   road: 300,
   tower: 5000
@@ -420,6 +421,29 @@ const storage: Strategy = ({ graph, placement }) => {
   if (!bank || graph.hasStorage || storageCap(graph) === 0) return [];
   if (graph.occupiedPositions.has(tile(bank)) && !graph.containerPositions.has(tile(bank))) return [];
   return [{ ...bank, gainEt: 1.5, why: "bank" }];
+};
+
+const TERMINAL_GAIN_ET = 5;
+
+const terminalSite: Strategy = ({ graph, placement }) => {
+  const { rcl } = graph.rooms[graph.roomName];
+  if ((CONTROLLER_STRUCTURES.terminal?.[rcl] ?? 0) === 0 || (graph.built.terminal ?? 0) > 0 || graph.terminalPosition) {
+    return [];
+  }
+  if (!graph.hasStorage || !graph.spawnNode) return [];
+  const spot = placement.terminal;
+  if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
+  if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[rcl] ?? 0)) return [];
+  const needsTerminal =
+    typeof Game !== "undefined" &&
+    Object.values(Game.rooms).some(r => {
+      if (r.name === graph.roomName || !r.controller?.my) return false;
+      const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, r.name, false) ?? 0;
+      const reachable = graph.banks === undefined || graph.banks.some(b => b.room === r.name);
+      return dist >= 2 || !reachable;
+    });
+  if (!needsTerminal) return [];
+  return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];
 };
 
 /** A raid comes every INVADERS_ENERGY_GOAL mined and stops the room's work until its creeps die of age. */
@@ -872,6 +896,7 @@ export const STRATEGIES: Strategy[] = [
   controllerContainer,
   links,
   storage,
+  terminalSite,
   spawns,
   extractor,
   mineralContainer,

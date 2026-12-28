@@ -74,7 +74,7 @@ should then show in the long runs. If it does not, a link is missing from the gy
 | Start: a full room begins to feed a poor one, with or without a storage | planned at tick 1, first energy at tick 415 (from a cold start) | works |
 | Carry: what arrives against what was planned | 106% next door, 96% two rooms away | works |
 | Absorb: extra energy appears in the store; does the room grow into it? | level 6 and 7: 66% used, 19-25% still waiting in the store, 7-13% bodies | leaks |
-| Terminal: build, load, send, unload | build missing (`42d40b7` held); load `6472`, send `7972`, unload `64%` used | 3/4 work |
+| Terminal: build, load, send, unload | build `site placed`, load `6472`, send `7972`, unload `64%` used | works (4/4) |
 | Claim: spare GCL slot claims adjacent unowned 2-source room | `184t`, 1 claimer | works |
 | First spawn: claim -> spawn1 built (`spawn1-build`) | `+974t` (was `+1081t`), first build `+146t`, miner walk `79t` | works |
 | Two donors for one child (`carry-2donors`) | `149.7/133.3/t` (`112%`), 0 flips | works |
@@ -109,7 +109,7 @@ baseline for one made after: make it again.
 | Id | What | Surface | Evidence |
 |---|---|---|---|
 | `ABSORB` | Closed (Z false): `haul:`-fed rooms plan immediately via `inflowEt` | none | `absorb-6-donor` wait `-4.6..-5.0` at `t=3001..4001`; `absorb-*` gym injects directly with `inflowEt=0` |
-| `TERMINAL-BUILD` | A level 6 room places and builds its terminal (gate on empire/mineral worth, not `50k` stor!) | `sites.ts` | `term-build` (`42d40b7`) held (#40): `50k` gate builds dead 100k terminal in solo `board:v2` R8 (`126k`) AND locks out drained `LAST-ROOM` (`0-5k`). Terminals save `<0.5%` on 2x2 (`-5.1k` ticks) |
+| `TERMINAL-BUILD` | Merged (`f200b52` + `c53923f`): `terminalSite` requires `lin>=2 \|\| !reachable` (`gainEt=5`, `COST=100k`) | `sites.ts` | `terminal-build` ok (`site placed`); solo `board:v2` RCL8 & `lin=1` 2x2 skip premature `400k` at RCL6 |
 | `YOUNG-COLONY` | Merged (`41f8453`): mobile settling miners + settling-build priority | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t -> +974t (-107t)`, `first build +286t -> +146t`, `miner walk 259t -> 79t` |
 | `DONOR-RING` | Stop drained RCL8 donors from hauling 1-4 e/t in a ring to each other | `planner.ts` | `multi-high-expand` `t=5001`: `W1N1 16k -> W0N1:1@3`, `W0N1 14k -> W2N2:1@4`, `W2N2 17k -> W1N1:1@3` |
 | `PILE-FLOAT-ROT` | Lower storageless fed-room ground-pile rot during RCL2-3 | `planner.ts` | Confirmed (#23): `multi-high-expand` parks at `PILE_FLOAT=20000`, burning `~20 e/t` pure rot/room (`~40 e/t` combined) |
