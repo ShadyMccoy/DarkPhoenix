@@ -23,6 +23,7 @@ import { nearer } from "./stock";
 import { findPosts } from "./labs";
 import { Bid, Market, median } from "./worth";
 import { Colony, NodeEdge, NodeGraph, Refill, WorldNode } from "./types";
+import { Worn, leftToCrew, towerCare } from "./upkeep";
 
 interface CachedRoomTopology {
   spots: Record<string, number>;
@@ -1496,7 +1497,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     for (const s of structures) {
       if (
         (s.structureType === STRUCTURE_ROAD || (includeContainers && s.structureType === STRUCTURE_CONTAINER)) &&
-        s.hits < s.hitsMax * repairCeiling
+        s.hits < s.hitsMax * repairCeiling &&
+        leftToCrew(s as Worn, towers)
       ) {
         damagedRoads.push(s as StructureRoad | StructureContainer);
       }
@@ -1552,6 +1554,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     occupiedPositions,
     obstaclePositions,
     roadPositions,
-    damagedRoads
+    damagedRoads,
+    towerCare: towerCare(allStructures, towers)
   };
 }

@@ -3326,7 +3326,7 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
       makeOp(
         "tower",
         roomName,
-        { room: roomName, count: towers.length, raided: Boolean(raids[roomName]) },
+        { room: roomName, count: towers.length, raided: Boolean(raids[roomName]), decay: graph.towerCare?.decay ?? 0 },
         { priority: 600, replaceLead: 0 }
       )
     );
