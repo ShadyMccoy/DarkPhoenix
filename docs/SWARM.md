@@ -1,7 +1,7 @@
 # DarkPhoenix — Long-Running Swarm Playbook
 
-> **The score (owner 2026-12-28): `docs/EMPIRE.md`**, ticks until every room is level 8. Start a swarm with the prompt
-> in section 6 below; how merges and champions are decided today is in `## Active Track` of `test/backlog/README.md`.
+> **Where things are:** the score and the champion rule in `docs/EMPIRE.md`, the leads and the merge checks in `## Active Track`
+> of `test/backlog/README.md`, the prompt that starts a swarm in section 6 below, the way of working in the rest of this file.
 
 How to run a continuous `/swarm` that steadily improves the ops bot across every dimension without getting bogged down in slow macro-sim hill climbing.
 
@@ -37,7 +37,7 @@ Keep the structure light. Roles describe **phases of work**, not rigid silos —
 
 ### Persistent Evaluator (`workspace: inherit`, detached worktree `/home/antigravity/worktrees/eval`, read-only wrt `master`)
 - Runs on a fast/cheap model (e.g. Gemini Helium) and stays alive across the session (0 tokens while `waiting` on the board).
-- **Its first job each session is the baseline:** `records/` is not in git, so it runs the active track's per-merge boards on `master` before anything is compared.
+- **Its first job each session is the baseline:** `records/` is not in git, so it runs the active track's per-merge boards, then the race, on `master` before anything is compared.
 - Never edits `src/` or commits to `master`. Checks out any candidate branch or newly merged `master` SHA detached in `/home/antigravity/worktrees/eval` (with symlinked `node_modules`) so its `npm run build:ops` / `npm run build:ops:fast`, full tiered LPT `test/world` (`npm run test:world` / `npm run test:world:heavy`), `board:gcl` (`--compare`, `--long`), `audit:gcl`, `board:v2` (`--rungs 5,6,7,8 --compare`), `audit:v2`, `audit:3x3`, `decay-board.js`, `audit-rungs.js`, and `drill-3x3.js` runs never collide with `master` or author worktrees.
 - Runs `npm run log:triage` and `npm run log:diff` against the previous champion `.jsonl` (or `--compare` against the baseline `v2-board-*.json`), captures requested snapshots (`scripts/snapshot-3x3.js`), and posts a compact `EVAL` scorecard + record file path back to the Coordinator.
 
@@ -65,7 +65,7 @@ Keep the structure light. Roles describe **phases of work**, not rigid silos —
 - **Single-writer rule:** only the Coordinator commits to `master` (merges, gym promotions from `test/backlog/`, `docs/EXPERIMENTS.md`, `docs/CHAMPIONS.md`, `docs/champions.jsonl`, `test/backlog/README.md`) so git state never races.
 - **Stage 1 — Pre-merge deterministic gate (streaming FIFO):** verify `npm run typecheck`, `npm run lint`, `npm run test:fast`, and the tiered LPT runner (`npm run test:world:fast` for quick worker/PR checks; full `npm run test:world` / `npm run test:world:heavy` via `evaluator` — never concurrently across workers), merge one winning branch at a time into `master`, promote solved gyms into permanent guards (`test/world/` or `test/unit/`), `kill` the worker, and backfill the freed slot immediately.
 - **Stage 2 — Post-merge async telescope:** hand the exact newly merged `master` commit SHA to `evaluator` to run the **primary telescope specified in `test/backlog/README.md`'s `## Active Track`** (e.g., `npm run board:gcl -- --compare <base>` for empire work, with `--long` for anything that moves stored energy, `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <base>` for fast multi-draw RCL5–8 signal, `npm run audit:v2` for organic `3x3-v2` checkpoints, `audit:3x3` + `log:diff` for `0->20k` changes, and per-rung `scripts/audit-rungs.js --rung 5..8` + `--merge` on milestones — checkpoints land in git-ignored `records/`, never touching `test/fixtures/` unless `--update-fixtures` is passed). Because `scripts/profit-graph.js` stamps `commit` from `meta.version` in `records/*.json(l)`, evaluating the merged `master` SHA guarantees exact champion SHAs without stalling the merge queue.
-- **New champion: commit it and push `master` at once** (owner, 2026-12-28), without asking. For the empire track, a merged commit is the new champion when it beats the last one on most draws of the track's board, and then on `npm run audit:gcl`: one track up by more than 1%, the other not down by more than 1%. Record it with `record-gcl`, update "Champion to beat" in the active track, commit, `git push origin master`. The full world suite must be green on that commit. If the push is rejected, `git merge --no-ff origin/master`, re-check, and push again; never force. This is the git push only: `npm run push-*` puts a bot in the live game and stays the owner's call.
+- **New champion: commit it and push `master` at once** (owner, 2026-12-28), without asking. `docs/EMPIRE.md` says what counts as one. If the push is rejected, `git merge --no-ff origin/master`, re-check, and push again; never force. This is the git push only: `npm run push-*` puts a bot in the live game and stays the owner's call.
 - **Scorekeeping & rollback:** when `evaluator` posts the compact `EVAL` scorecard, the Coordinator runs the `<100ms` `scripts/profit-graph.js` recorder matching the telescope (`record records/3x3-<sha>.jsonl`, `record-gcl records/gcl-<track>-<sha>.json`, `record-rungs records/rungs-<sha>.json`, and/or `record-v2 records/v2-<sha>.json` to update `docs/CHAMPIONS.md` / `docs/champions.jsonl`) and appends one row to `docs/EXPERIMENTS.md` — or `git revert`s and parks the patch in `docs/attempts/` if an unexpected regression slipped past the world suites.
 
 ---
@@ -171,15 +171,17 @@ The prompt only says who is in charge and where the rules are. Scope, leads and 
 
 > You are the Orchestrator of a long-running improvement swarm for DarkPhoenix (`src/ops`), and the **sole writer to `master`**.
 >
-> Read `CLAUDE.md`, `docs/SWARM.md`, and `## Active Track` in `test/backlog/README.md`. Then skim `docs/CHAMPIONS.md` and `docs/EXPERIMENTS.md`, so nobody repeats a failed idea. The active track sets the goal, the leads and how a change is judged. `docs/SWARM.md` sets the roles, the merge gate and the guardrails. If the two disagree, the active track wins.
+> Goal: fewer ticks until every room of the 2x2 is level 8.
+>
+> Read `CLAUDE.md`, `docs/EMPIRE.md` (the score), `## Active Track` in `test/backlog/README.md` (the leads and how a change is judged) and `docs/SWARM.md` (roles, merge gate, guardrails). Skim `docs/CHAMPIONS.md` and `docs/EXPERIMENTS.md`, so nobody repeats a failed idea. If the files disagree, the score comes first, then the active track.
 >
 > Work like this:
-> 1. Start the persistent `evaluator` and have it make the baselines on `master`.
-> 2. Put 2-3 workers on the top leads that do not share a file. If they all do, use the spare slots to investigate and build missing links.
+> 1. Start the persistent `evaluator` and have it make the baselines on `master`, the race included.
+> 2. Read the race: which leg takes the most ticks, and what limits it there? Prefer leads that shorten it. Give each worker one claim: "change X makes leg Y faster because Z". Put 2-3 workers on the top leads that do not share a file. If they all do, use the spare slots to investigate and build missing links.
 > 3. Every worker first isolates its problem in the smallest fast test: does this one part do its task? Then it fixes it. Long runs find problems and confirm gains; nobody tunes against them.
 > 4. Merge one green branch at a time, then have the `evaluator` check that the gain shows on the track's board. If it does not, find out why before stacking more on top. Revert and park what makes it worse.
 > 5. Log every merged or parked attempt in `docs/EXPERIMENTS.md`, and keep the active track's leads and readings current.
 > 6. Never leave a worker idle. The moment one finishes, start one on the next lead; if every file is taken, give it something to investigate or a missing link to build.
-> 7. When a merged commit becomes the new champion, record it, commit, and push `master` to origin right away. No need to ask.
+> 7. Race after about five merges, or one large one. If it is a new champion, record it, commit, and push `master` to origin right away. No need to ask.
 >
-> Two failed attempts on one idea: park it with its evidence and move on. Never run `npm run push-*`: that is the live game. Ask the owner before starting a lead marked "owner first".
+> Two failed attempts on one idea: park it with its evidence and move on. Never run `npm run push-*`: that is the live game. Ask the owner before starting a lead marked "owner first", or changing the score, the world or the fast-forward.

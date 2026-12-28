@@ -60,9 +60,8 @@ replaces the single-colony track below, which stays as history and as the non-re
 multi-room work no longer applies. Background: `docs/EMPIRE.md` and `docs/WORLD_PLAN.md`.
 
 **The score is ticks until every room of the 2x2 is level 8** (owner, 2026-12-28; lower is better): `npm run race:rcl8`, about
-25 minutes, and its short form `npm run race:sprint`. 2x2 first, the 3x3 later. Its noise is being measured again after two
-fixes, so for now points per tick on `board:gcl` and `audit:gcl` still decides merges and champions, as below. Run the
-sprint beside them, and report it when they disagree.
+25 minutes. It alone decides champions (`docs/EMPIRE.md`). Its short form, `npm run race:sprint`, is still being checked for
+noise, so for now links, gyms and `board:gcl` decide merges. Run the sprint beside them, and report it when they disagree.
 
 **Test behavior in links, then look for it in the long run** (owner, 2026-12-28). A fast empire test does not ask whether
 support pays. It cuts support into links, holds the rest fixed, and asks of each one: does it do its task at all? A fixed link
@@ -90,7 +89,8 @@ Not cut into links yet: claiming a room, its first spawn, shedding a room, two d
 | The score, short form | `npm run race:sprint -- --compare records/sprint-2x2-<base>.json` | faster, slower or tie |
 | Single-room guard | `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <baseline.json>` (~2 min) | no loss |
 | Something odd at tick T of a long run | `node scripts/drill-gcl.js records/gcl-<track>-<sha>-t<T>.json` (~10 s) | the room and window where it goes wrong |
-| New champion | `npm run audit:gcl`, then `node scripts/profit-graph.js record-gcl <json> "<note>"` | `docs/CHAMPIONS.md` |
+| A long look, with snapshots for the drill | `npm run audit:gcl -- --track open`, and `--track rcl8` beside it (~11 min) | where the rate flattens |
+| Champion | `npm run race:rcl8`, after about five merges or one large one | ticks; the rule is in `docs/EMPIRE.md` |
 
 Baselines are not in git (`records/` is ignored). Make both on `master` first: `npm run board:gcl` and the single-room board.
 `audit:gcl` saves a snapshot every 5,000 ticks, and a run resumed from one is the same run, tick for tick.
@@ -98,12 +98,6 @@ Baselines are not in git (`records/` is ignored). Make both on `master` first: `
 **Trap: a short board can reward emptying the bank.** Pooling looked like +20/t there and was about +6/t over 20,000 ticks.
 Net/t now charges for energy taken from banks, and the draws now differ in every cell. So a board made before that is no
 baseline for one made after: make it again.
-
-**Champion to beat** (`884a8f7`, one draw a track): `3x3-gcl-open` 59.26 net/t over 60,000 ticks, `3x3-gcl-rcl8` 63.18 net/t
-over 40,000. Run `--track open` and `--track rcl8` side by side: about 11 minutes. A challenger wins most draws of the board
-first, then one track by more than 1% without losing more than 1% on the other. `9a1bc21` (59.24, 63.29) is a tie. A new
-champion is recorded and pushed to `master` at once. Both numbers are from before Net/t charged for banks; measure `884a8f7`
-again before comparing a challenger with them.
 
 **Leads, in order**
 

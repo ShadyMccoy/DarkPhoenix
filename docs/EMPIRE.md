@@ -1,7 +1,7 @@
 # Empire track: every room to level 8
 
-The score, how it is tested, and the prompts for a swarm that improves it. How a swarm works in
-general (roles, worktrees, merging, the two-strike rule) is in `docs/SWARM.md`; this file replaces its scoring.
+The score, how it is tested, what counts as a champion, and the prompts for a swarm's workers. How a swarm works in
+general, and the prompt that starts one, is in `docs/SWARM.md`.
 
 ## The score
 
@@ -44,7 +44,7 @@ Not carried through a skip: roads and containers do not wear, minerals do not gr
 | Step | Command | For |
 |---|---|---|
 | 1. Pure test | `npm run test:fast` | a formula, a price, a choice |
-| 2. Gym | `npm run gym:expand`, `npm run gym:feed`, or a room of your own | one mechanism: claim, first spawn, feeding, terminals |
+| 2. Gym | `npm run gym:links`, `npm run gym:expand`, `npm run gym:feed`, or a room of your own | one mechanism: claim, first spawn, feeding, terminals |
 | 3. Sprint | `npm run race:sprint -- --compare records/sprint-2x2-<base>.json` | every change, before it merges |
 | 4. Race | `npm run race:rcl8`, in the background | the score, for champions |
 | 5. Old boards | `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <base>` | one room on its own must not get worse |
@@ -81,36 +81,17 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
 - **Where the time goes:** three rooms are level 8 by tick 1.28M; the last half of the race waits for the
   one-source room, which gets about 6 points a tick while each finished room burns up to 15 that do not count.
 
-Record a champion:
+## What counts as a champion
+
+A race on a `master` commit with the full world suite green, no errors, and at least 10% fewer ticks than the last champion:
+two draws of one bot can be that far apart. The 10% can come down once the noise has been measured again. If the race itself
+has changed since the last champion, race that one again first; the `9d036aa` row is from before two fixes.
 
     node scripts/profit-graph.js record-race records/race-rcl8-2x2-<sha>.json "<short note>"
 
 ## Prompts
 
-**Not in use yet.** They let the sprint and the race decide merges, and the noise of both is being measured again after two
-fixes. Until then start a swarm with the prompt in `docs/SWARM.md` section 6.
-
-### Orchestrator (paste to start a swarm)
-
-> Read `CLAUDE.md`, `docs/EMPIRE.md`, `docs/SWARM.md`, `docs/EXPERIMENTS.md` and `## Active Track` in
-> `test/backlog/README.md`. You run a swarm on `src/ops` and are the only one who writes to `master`.
->
-> Goal: fewer ticks until every room of the 2x2 is level 8 (`npm run race:rcl8`).
->
-> 1. If `docs/CHAMPIONS.md` has no `rcl8-2x2` row for the current `src`, have the evaluator run the
->    race with `--save-stages`, record it, and run the sprint as the base.
-> 2. Read the race record: which leg takes the most ticks, and what limits it there (energy mined, spawn
->    time, hauling, the 15 a tick cap, a room without a spawn)? Name the largest one with its numbers.
-> 3. Give each worker one claim: "change X makes leg Y faster because Z". Keep two or three workers on
->    different files, and one evaluator.
-> 4. Merge when the claim's own test passes, `npm run test:fast` and `npm run test:world` pass, the
->    sprint says faster (or tie, for a change with a proven gain in its gym), and the one-room board
->    is not worse. One branch at a time. Log every attempt, merged or not, in `docs/EXPERIMENTS.md`.
-> 5. After about five merges, or one large one, run the race. Record it if it is a new best. If the
->    sprint promised a gain the race does not show, stop merging and find out why.
-> 6. Two failed tries at one claim: save the patch in `docs/attempts/`, write down what was measured, move on.
->
-> Never run `push-*`. Ask the owner before changing the score, the world or the fast-forward.
+The orchestrator's prompt is in `docs/SWARM.md` section 6. These are for the workers it starts.
 
 ### Evaluator (one, long-lived, changes nothing in `src`)
 
