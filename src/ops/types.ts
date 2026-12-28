@@ -4,6 +4,7 @@
  * Nodes compress the world into places with real BFS travel distances and hold
  * the live game objects for the current tick. The op contract is contract.ts.
  */
+import type { TowerCare } from "./upkeep";
 import type { BodyShape } from "../sizing";
 import type { LabPlan } from "./labs";
 import type { Market } from "./worth";
@@ -171,6 +172,7 @@ export interface NodeGraph {
   obstaclePositions: Set<number>;
   roadPositions: Set<number>;
   damagedRoads: (StructureRoad | StructureContainer)[];
+  towerCare?: TowerCare;
   labPositions?: { x: number; y: number }[];
   terminalPosition?: { x: number; y: number };
 }
