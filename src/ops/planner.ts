@@ -898,9 +898,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     !hasLiveFill && bankedEt === 0 && energyAvailable < 800
       ? Math.min(budget, Math.max(energyAvailable, SPAWN_ENERGY_CAPACITY))
       : budget;
-  const priorBodyEt = prior?.ops.reduce((s, o) => (o.kind === "spawn" ? s + o.score.energyEt : s), 0);
-  const fillerDemandEt = spawnCount === 1 && priorBodyEt ? 2 * priorBodyEt : undefined;
-  const fBody = fillerBody(budget, energyCapacityAvailable, fillerDemandEt);
+  const fBody = fillerBody(budget, energyCapacityAvailable);
   // From a stocked bank one filler restarts the room, sooner than any miner can.
   const bankRestarts = fBody !== null && bankedEt > 0 && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS;
 
@@ -2042,7 +2040,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     feedsBank &&
     (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS
   ) {
-    const fCountLive = fillerCount(fBody, energyCapacityAvailable, spawnCount, extCap, FILLER_TRIP, fillerDemandEt);
     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
     ops.push(
       ...makeCrewedOp(
@@ -2052,16 +2049,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           spawnNodeId: spawnNode.id,
           supply: flow("energy", spawnNode.id, Math.max(1, totalBodyEnergyEt)),
           body: fBody,
-          count: fCountLive,
+          count: fCount,
           walk: 1,
           dist: FILLER_TRIP
         },
         { priority: 480, replaceLead: (fSpawn.deliveryTicks ?? 0) + 10 }
       )
     );
-    spawnUsed += fScore.consumes.spawnPartsEt * fCountLive;
-    totalBodyEnergyEt += fScore.consumes.energyEt * fCountLive;
-    chains.push(`filler: ${fCountLive}xF(${fBody.carry}C) bank -> sacs`);
+    spawnUsed += fScore.consumes.spawnPartsEt * fCount;
+    totalBodyEnergyEt += fScore.consumes.energyEt * fCount;
+    chains.push(`filler: ${fCount}xF(${fBody.carry}C) bank -> sacs`);
   }
 
   // --- Capital formation: the build op takes the best-paying site. The sink

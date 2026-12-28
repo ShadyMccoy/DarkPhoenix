@@ -194,16 +194,6 @@ describe("sizing", () => {
     assert.deepEqual(fillerBody(100, 300), { work: 0, carry: 1, move: 1 });
   });
 
-  it("scales fillerBody down to 4C4M/6C6M under low demandEt while keeping RCL5 capped at 6", () => {
-    assert.deepEqual(fillerBody(2300, 2300, 5.7), { work: 0, carry: 4, move: 4 }, "demandEt <= 11 -> 4C4M");
-    assert.deepEqual(fillerBody(2300, 2300, 11), { work: 0, carry: 4, move: 4 }, "boundary 11 -> 4C4M");
-    assert.deepEqual(fillerBody(2300, 2300, 12), { work: 0, carry: 6, move: 6 }, "11 < demandEt <= 15 -> 6C6M");
-    assert.deepEqual(fillerBody(2300, 2300, 15), { work: 0, carry: 6, move: 6 }, "boundary 15 -> 6C6M");
-    assert.deepEqual(fillerBody(2300, 2300, 16), { work: 0, carry: 8, move: 8 }, "demandEt > 15 -> 8C8M");
-    assert.deepEqual(fillerBody(1800, 1800, 5), { work: 0, carry: 4, move: 4 }, "RCL5 low demand drops to 4C4M");
-    assert.deepEqual(fillerBody(1800, 1800, 50), { work: 0, carry: 6, move: 6 }, "RCL5 high demand keeps cap 6");
-  });
-
   it("scales filler headcount with extension estate and spawn count, keeping one at RCL2-3 and capping at 2", () => {
     const f8 = fillerBody(9999, 1300)!;
     assert.equal(fillerCount(f8, 550, 1, 50), 1, "RCL2 5 exts");

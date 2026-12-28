@@ -271,11 +271,10 @@ export function tellerBody(flowEt: number, budget: number): BodyShape | null {
  * parts on saturated 1-spawn RCL5 without regressing RCL4, and 8 pairs (400e
  * a trip) otherwise.
  */
-export function fillerBody(budget: number, estate: number, demandEt?: number): BodyShape | null {
+export function fillerBody(budget: number, estate: number): BodyShape | null {
   const unitCost = PART_COST.carry + PART_COST.move;
   if (budget < unitCost) return null;
-  const lowCap = demandEt !== undefined && demandEt <= 11 ? 4 : demandEt !== undefined && demandEt <= 15 ? 6 : 8;
-  const cap = estate >= 1800 && budget < 2000 ? Math.min(lowCap, 6) : lowCap;
+  const cap = estate >= 1800 && budget < 2000 ? 6 : 8;
   const units = Math.max(1, Math.min(cap, Math.floor(budget / unitCost), Math.ceil(estate / (2 * CARRY_CAP))));
   return { work: 0, carry: units, move: units };
 }
