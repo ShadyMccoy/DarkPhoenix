@@ -87,6 +87,9 @@ Record a champion:
 
 ## Prompts
 
+**Not in use yet.** They let the sprint and the race decide merges, and the noise of both is being measured again after two
+fixes. Until then start a swarm with the prompt in `docs/SWARM.md` section 6.
+
 ### Orchestrator (paste to start a swarm)
 
 > Read `CLAUDE.md`, `docs/EMPIRE.md`, `docs/SWARM.md`, `docs/EXPERIMENTS.md` and `## Active Track` in
