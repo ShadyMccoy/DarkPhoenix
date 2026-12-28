@@ -1,4 +1,4 @@
-import { Problem, Solution, Step, VirtualOp, apart, roomFor, rulesOf, transport } from "./horizon";
+import { Problem, Solution, Step, VirtualOp, MAXED_UPGRADE, apart, roomFor, rulesOf, transport } from "./horizon";
 
 export interface Ambition {
   id: string;
@@ -39,9 +39,15 @@ export function orderSearch(problem: Problem, warm: Ambition[] = []): Ordered {
       const space = new Map<string, number>();
       const funded = new Set(done);
       const rates = new Map<number, number>();
+      let used = 0;
+      for (const r of rooms) {
+        if (rules.levelOf(r.name, done) < 8) continue;
+        const own = Math.min(MAXED_UPGRADE, left.get(r.name)!);
+        used += own;
+        left.set(r.name, left.get(r.name)! - own);
+      }
       const sent: [string, string, number][] = [];
       const funds: Record<string, string> = {};
-      let loss = 0;
       const shed = new Set<string>();
       for (const { id, alone, lean } of order) {
         if (!open.has(id)) continue;
@@ -69,7 +75,6 @@ export function orderSearch(problem: Problem, warm: Ambition[] = []): Ordered {
             room += share * freed;
             offer -= share * source.gain;
             left.set(to.name, left.get(to.name)! - share * source.gain);
-            loss += share * source.gain;
           }
         }
         for (const from of donors) {
@@ -89,7 +94,6 @@ export function orderSearch(problem: Problem, warm: Ambition[] = []): Ordered {
           if (from !== to) sent.push([from.name, to.name, lands]);
           left.set(from.name, spare - used);
           room -= lands;
-          loss += used - lands;
           rates.set(slot.get(id)!, (rates.get(slot.get(id)!) ?? 0) + lands);
           funded.add(id);
           if (record) funds[from.name] = funds[from.name] ? `${funds[from.name]}+${id}` : id;
@@ -110,7 +114,8 @@ export function orderSearch(problem: Problem, warm: Ambition[] = []): Ordered {
           credits[to] -= lands * dt;
         }
       }
-      earned += (rules.income(done) - loss) * dt;
+      for (const r of rates.values()) used += r;
+      earned += used * dt;
       for (const id of finished) done.add(id);
       t += dt;
     }

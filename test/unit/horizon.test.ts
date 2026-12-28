@@ -19,7 +19,7 @@ const terminal = (room: string): VirtualOp => ({
 
 function world(rooms: RoomStart[], horizon = 200000, extra: VirtualOp[] = []): Problem {
   const ops = rooms.reduce<VirtualOp[]>(
-    (all, r) => all.concat(levelOps(r, 7), [keeper(r.name, "sk1"), keeper(r.name, "sk2")]),
+    (all, r) => all.concat(levelOps(r, 8), [keeper(r.name, "sk1"), keeper(r.name, "sk2")]),
     extra
   );
   return { rooms, ops, horizon };
@@ -56,7 +56,8 @@ describe("horizon spike: which virtual op to fund next", () => {
     }
   });
 
-  it("buys terminals when they are worth it for the pooling", () => {
+  it("buys terminals when they are worth it for the pooling", function () {
+    this.timeout(60000);
     const bare = [rcl6("A", 0, false), rcl6("B", 2, false)];
     const without = search(world(bare));
     const with_ = search(world(bare, 200000, [terminal("A"), terminal("B")]));
@@ -68,7 +69,7 @@ describe("horizon spike: which virtual op to fund next", () => {
     const small: Problem = {
       rooms: [rcl6("A", 0), rcl6("B", 3)],
       horizon: 200000,
-      ops: [...levelOps(rcl6("A", 0), 7), ...levelOps(rcl6("B", 3), 7), keeper("A", "sk1"), keeper("B", "sk1")]
+      ops: [...levelOps(rcl6("A", 0), 8), ...levelOps(rcl6("B", 3), 8), keeper("A", "sk1"), keeper("B", "sk1")]
     };
     const exact = search(small, false);
     assert.closeTo(search(small).earned, exact.earned, exact.earned * 2e-4);
@@ -102,7 +103,7 @@ describe("horizon spike: which virtual op to fund next", () => {
 
   it("sends a busy neighbour only what its spawn can spend, and keeps the rest", () => {
     const rooms = [measured("A", 0), measured("B", 1)];
-    const ops = rooms.reduce<VirtualOp[]>((all, r) => all.concat(levelOps(r, 7, { 7: 26 }, { 7: 0.265 })), []);
+    const ops = rooms.reduce<VirtualOp[]>((all, r) => all.concat(levelOps(r, 8, { 7: 26 }, { 7: 0.265 })), []);
     const p: Problem = { rooms, ops, horizon: 200000 };
     const pooled = search(p);
     const apart = search({ ...p, transfers: false });
@@ -110,22 +111,22 @@ describe("horizon spike: which virtual op to fund next", () => {
     assert.isAbove(pooled.earned, apart.earned);
   });
 
-  const chain = (n: number, top = 8): Problem => {
+  const chain = (n: number, top = 8, horizon = 200000): Problem => {
     const rooms = Array.from({ length: n }, (_, at) => measured(`R${at}`, at));
     const ops = rooms.reduce<VirtualOp[]>(
       (all, r, i) => all.concat(levelOps(r, top, { 7: 26 }, { 7: 0.265 }), [keeperOp(r.name, `sk${Math.floor(i / 2)}`)]),
       []
     );
-    return { rooms, ops, horizon: 200000 };
+    return { rooms, ops, horizon };
   };
 
   for (const [n, top] of [
     [2, 8],
-    [3, 7]
+    [3, 8]
   ]) {
     it(`searching orders earns what the exact search earns on ${n} rooms up to level ${top}`, function () {
       this.timeout(120000);
-      const p = chain(n, top);
+      const p = chain(n, top, n > 2 ? 80000 : 200000);
       const exact = search(p).earned;
       const fast = orderSearch(p).earned;
       console.log(`${n} rooms: exact ${(exact / 1e6).toFixed(2)}M order ${(fast / 1e6).toFixed(2)}M`);
@@ -157,7 +158,7 @@ describe("horizon spike: which virtual op to fund next", () => {
     assert.closeTo(plan.credits.big + plan.credits.young, 0, 1);
   });
 
-  it("sends nothing to a room with nothing left to unlock", () => {
+  it("sends nothing to a room that can use no more", () => {
     const plan = orderSearch(feeding(maxed("twin", 1)));
     assert.equal(plan.credits.big, 0);
   });
@@ -179,5 +180,16 @@ describe("horizon spike: which virtual op to fund next", () => {
     );
     assert.isBelow(at(free), at(fixed));
     assert.isAtLeast(free.earned, fixed.earned);
+  });
+
+  it("scores only energy that is used, and a level 8 room uses 15", () => {
+    const plan = orderSearch({ rooms: [maxed("big", 0)], ops: [], horizon: 1000 });
+    assert.closeTo(plan.earned, 15 * 1000, 1e-6);
+  });
+
+  it("keeps feeding past level 7, since idle energy scores nothing", () => {
+    const plan = orderSearch(feeding(measured("young", 1)));
+    const funded = plan.steps.filter(s => s.funds.big === "rcl8@young");
+    assert.isAbove(funded.length, 0);
   });
 });

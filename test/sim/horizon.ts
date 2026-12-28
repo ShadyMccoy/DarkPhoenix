@@ -14,6 +14,7 @@ const KEEPER_REFILL = 4000;
 const KEEPER_WALK = 75;
 const KILLER = { parts: 50, cost: 25 * 50 + 19 * 80 + 6 * 250 };
 const KEEPER_CONTAINERS = 3 * 5000;
+export const MAXED_UPGRADE = 15;
 
 export interface RoomStart {
   name: string;
@@ -222,16 +223,15 @@ export const roomFor = (parts: number, level: number): number => Math.max(0, par
 
 export function search(problem: Problem, prune = true): Solution {
   const { rooms, ops, horizon, transfers = true } = problem;
-  const { index, home, hasTerminal, spareOf, freeParts, takes, fits, open, ceiling, income } = rulesOf(problem);
+  const { index, home, levelOf, hasTerminal, spareOf, freeParts, takes, fits, open, ceiling } = rulesOf(problem);
 
   const seen = new Map<string, State[]>();
   const beaten = (s: State): boolean => {
     const key = [...s.done].sort().join();
     const held = seen.get(key) ?? [];
-    const rate = income(s.done);
     const covers = (a: State, b: State): boolean =>
       a.t <= b.t + 1e-6 &&
-      a.earned + rate * (b.t - a.t) >= b.earned - 1e-6 &&
+      a.earned >= b.earned - 1e-6 &&
       a.progress.every((p, i) => p >= b.progress[i] - 1e-6);
     if (held.some(h => covers(h, s))) return true;
     seen.set(key, [...held.filter(h => !covers(s, h)), s]);
@@ -262,7 +262,10 @@ export function search(problem: Problem, prune = true): Solution {
   const advance = (s: State, funds: Record<string, string>): State => {
     const rates = new Map<number, number>();
     const room = new Map<string, number>();
-    let rate = income(s.done);
+    const own15 = new Map(
+      rooms.map(r => [r.name, levelOf(r.name, s.done) >= 8 ? Math.min(MAXED_UPGRADE, spareOf(r, s.done)) : 0])
+    );
+    const left = new Map(rooms.map(r => [r.name, spareOf(r, s.done) - own15.get(r.name)!]));
     const space = (to: string): number => room.get(to) ?? takes(to, s.done);
     const give = (i: number, amount: number): void => {
       rates.set(i, (rates.get(i) ?? 0) + amount);
@@ -274,20 +277,27 @@ export function search(problem: Problem, prune = true): Solution {
       const i = index.get(funds[name]) as number;
       const from = home.get(name) as RoomStart;
       const to = home.get(ops[i].room) as RoomStart;
-      const spare = spareOf(from, s.done);
+      const spare = left.get(name)!;
       if (from === to) {
-        give(i, Math.min(spare, space(name)));
+        const used = Math.min(spare, space(name));
+        left.set(name, spare - used);
+        give(i, used);
         continue;
       }
       const wired = hasTerminal(from.name, s.done) && hasTerminal(to.name, s.done);
       const whole = transport(spare, apart(from, to), wired, freeParts(from.name, s.done));
       if (whole.lands <= 0) continue;
       const share = Math.min(1, space(to.name) / whole.lands);
-      rate -= share * (whole.used - whole.lands);
       give(i, share * whole.lands);
+      left.set(name, spare - share * whole.used);
       const next = open(s.done).find(o => o.room === name && o.grants === "level");
-      if (next) give(index.get(next.id) as number, Math.min(spare - share * whole.used, space(name)));
+      if (next) {
+        const used = Math.min(spare - share * whole.used, space(name));
+        left.set(name, left.get(name)! - used);
+        give(index.get(next.id) as number, used);
+      }
     }
+    const rate = [...rates.values(), ...own15.values()].reduce((a, b) => a + b, 0);
     let dt = horizon - s.t;
     for (const [i, r] of rates) if (r > 0) dt = Math.min(dt, (ops[i].cost - s.progress[i]) / r);
     const progress = [...s.progress];
