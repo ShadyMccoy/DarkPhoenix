@@ -46,16 +46,17 @@ export function planUpgraders(
   budget: number,
   supplyDist: number,
   arrivalTtl: number,
-  maxCount: number
+  maxCount: number,
+  walk?: number
 ): { count: number; body: BodyShape; each: OpScore } | null {
   let best: { count: number; body: BodyShape; each: OpScore } | null = null;
   let bestNet = -Infinity;
-  const fullBody = upgraderBody(budget)?.work === 15;
+  const fullBody = upgraderBody(budget, 15, walk)?.work === 15;
   const cpuPrice = fullBody ? CPU_PRICE : 0;
   const limit = Math.max(1, Math.min(maxCount, Math.ceil(flowEt)));
   for (let count = 1; count <= limit; count++) {
     for (let work = 1; work <= 15; work++) {
-      const body = upgraderBody(budget, work);
+      const body = upgraderBody(budget, work, walk);
       if (!body || body.work !== work) break;
       const each = scoreUpgrade(body, supplyDist, arrivalTtl, flowEt / count);
       if (!each.ok) continue;

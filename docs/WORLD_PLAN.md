@@ -103,7 +103,7 @@ single-room result identical until the step that changes it.
 1. **Split the scalars.** `NodeGraph` gets `rooms[name]` for RCL, energy and
    creeps. Single-room plans must match the old plans exactly (golden test:
    same ops, same order, same expected e/t).
-   *Done (uncommitted):* `rooms[name]: RoomFacts` replaces the top-level
+   *Done:* `rooms[name]: RoomFacts` replaces the top-level
    `rcl`, `rclProgress`, `rclProgressTotal`, `energyAvailable`,
    `energyCapacityAvailable` and `creeps`; about 80 reads moved. Check: the
    two-room FastSim log is identical to the pre-change log once CPU timings
@@ -317,7 +317,7 @@ Without hysteresis, creeps switch jobs often.
 
 ## Spike result (step 2, mechanics only)
 
-Uncommitted on `claude/nifty-johnson-k2yw6h`:
+First tried on `claude/nifty-johnson-k2yw6h`; step 2 above records what replaced its `isHome` rule:
 
 - `NodeGraph` gains `ownedRooms`. `buildNodeGraph` fills it from owned rooms in view.
 - Nine "is this node in a home room?" checks in `planner.ts` now call `isHome(graph, room)`.
@@ -332,7 +332,7 @@ Uncommitted on `claude/nifty-johnson-k2yw6h`:
 
 ## Open work
 
-As of 2026-12-25. In the order I would take it: hiring first, because it moved the
+As of 2026-12-25, with W8 and the size question updated 2026-12-28. In the order I would take it: hiring first, because it moved the
 real rooms far more than the plan did.
 
 ### Hiring
@@ -355,7 +355,7 @@ real rooms far more than the plan did.
 | W5 | Race it against the champion | Only paper scores so far: about +10%. The script behind that figure was a throwaway and is not in the repo |
 | W6 | Shadow mode: the live bot feeds the search real numbers and logs `cpuPrice` and what it would pick, without acting on it | Parked by the owner 2026-12-26. `src/ops/cpu.ts` turns the ledger's measured CPU into `World.cpuRatios` and the CPU left for ops; nothing calls it yet. Answers W4 too. Going live needs a push the owner asks for |
 | W7 | Mining rounds in real rooms: one miner for up to three sources | `offers.ts` offers them (`test/unit/ops-rounds.test.ts`). Missing: source-to-source edges in `nodes.ts`, and a runner that walks the round |
-| W8 | Keeper rooms as offers | `worldOf` leaves their sources out, and no offer pays for the killer. Test world: `test/sim/keeperWorld.ts` |
+| W8 | Keeper rooms as offers | `worldOf` leaves their sources out, no offer pays for the killer, and the bot has no op that fights one. Test world `test/sim/keeperWorld.ts`; `npm run gym:keeper` measures what a keeper room adds (RCL7 near, 1 draw, 2026-12-28: -0.1 e/t, nothing mined). Its test crew's fighter (25 MOVE, 15 RANGED, 10 HEAL) costs 6,000, more than RCL7 can spawn. Old design: `b137c63:docs/specs/28-source-keeper-mining.md` |
 
 ### Tests and tools
 
@@ -370,5 +370,227 @@ real rooms far more than the plan did.
 1. What CPU cap fraction should D2 use? W1 needs it.
 2. Is a unit of control in a remote room worth the same as one at home?
 3. Should ownership (D1) be sticky, so crews do not switch spawns?
-4. The size budget says about 3k lines. `src` is about 7,200, 431 of them the unwired
-   search. Is the budget still the rule, and should the search stay in `src` until W1?
+4. The size budget says about 3k lines. `src` is about 15,200, about 570 of them
+   `search.ts`, `offers.ts`, `world.ts` and `cpu.ts`, which the bot does not use. Is the budget still the rule, and should the search stay in `src` until W1?
+
+## Horizon spike: which op to fund next
+
+Lab code, not in the bot: `test/sim/horizon.ts`, gyms in `test/unit/horizon.test.ts`.
+The owner's metric (2026-12-28) is total energy by a 200k-tick horizon.
+
+A virtual op has a room, an energy cost, a gain in e/t, a required level, spawn
+parts, CPU and optionally a node it claims. Each room funds one op at a time,
+time jumps to the next completion, and a best-first search picks the order.
+Energy sent to another room pays the terminal's cost or the haulers' bodies.
+
+### Measured inputs
+
+`test/fixtures/3x3v2-rcl{6,7}-ss.json`, 500 ticks warm-up then 3,000 ticks, one
+draw, code of `4b1f753`. Parts and energy are the plan's promises; the rest is
+counted by the sim.
+
+| | RCL6 | RCL7 |
+|---|---|---|
+| Spawns busy | 91% | 89% |
+| Spawn parts/t: hauling | 0.152 | 0.347 |
+| mining | 0.042 | 0.078 |
+| upgrading | 0.058 | 0.075 |
+| all else | 0.052 | 0.089 |
+| Upgraded + built, e/t | 57.0 | 83.3 |
+
+So at RCL6 a room has about 57 e/t to spend and a spawn with room to upgrade
+with about 23 e/t more. RCL7 is worth about 26 e/t by itself in this world.
+
+### Findings
+
+With those inputs, two RCL6 rooms one room apart, both with terminals, one
+keeper node: pooling gains 4.0%, 7.4% and 3.2% at horizons of 100k, 200k and 400k.
+
+### Not covered
+
+- The keeper op's killer body is assumed, never fought, and dearer ones may be
+  needed (see W8). At RCL7 it does not fit beside this world's remotes.
+- RCL8 has no gain, spawn crew or 15 e/t upgrade cap of its own.
+- CPU is limited only for ops the search adds.
+- Roads, decay, raids and ramp-up after a completion are left out.
+- The exact search tries every room's choice at once, so it grows as k^n:
+  three rooms about 4 s, four did not finish in 8 minutes.
+
+### Searching orders instead
+
+`test/sim/horizonOrder.ts` searches one priority list of ops. Each room's
+energy flows down the list, and a plan is improved by moving an op (with what
+it needs) earlier or later.
+
+| Rooms | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|
+| From nothing | 14 ms | 65 ms | 0.5 s | 10 s |
+| From the last plan | 1 ms | 7 ms | 20 ms | 0.3 s |
+| Before the speed-up, from nothing | 0.1 s | 1.2 s | 29 s | 640 s |
+
+The speed-up changes no plan. What each set of finished ops allows is worked
+out once; a changed list is simulated only from the first moment the change
+shows; a run stops when even using all energy could not beat the best.
+
+Climbing with short moves first was up to 3 times faster again, but moved
+results by up to 0.8% either way, so it is not used.
+
+Against the exact search on 100 random two-room worlds (mixed levels,
+terminals and lending) 98 are within 0.3%, and the worst is 4.8% short. It is
+not proven optimal. With level 8 in the list the exact search cannot finish
+three rooms, so there it is checked only up to level 7.
+
+Owner, 2026-12-28: think in nodes, not rooms. RCL is a room property, to be
+sidestepped where we can.
+
+
+### Nodes propose the ops
+
+`test/sim/horizonNodes.ts`, gyms in `test/unit/horizon-nodes.test.ts`. The menu
+is no longer written by hand. A source offers to be mined by each controller
+within 150 tiles, a keeper node the same, and a controller offers its next
+levels and a terminal. Each offer is priced by distance with the bot's miner
+and hauler sizing. A level has no gain of its own: it is worth the node ops the
+extra spawn then has room for.
+
+Price check (2026-12-28, `3x3v2-rcl6-ss.json`, nine sources): miner and hauler
+spawn parts total 0.209/t in the bot's plan and 0.221/t as proposed, one plan.
+Reservers cost the bot 5.0 e/t over 12,000 ticks for five rooms. The proposal
+first charged twice that, ignoring that a 2 CLAIM reserver is needed half the
+time.
+
+Still standing in for a room: a controller node holds the energy pool and the
+spawns. Checked in one world only: the source prices. Not modelled:
+terrain (distance is straight-line), reserving shared by real room, sources
+that need a level to be affordable.
+
+### Prices come from the op scores
+
+Owner, 2026-12-28: the search uses the ops' own scoring, never a second model.
+Sources are priced by `veinOffers` and transfers by `trips` (`offers.ts`),
+reserving by `scoreReserve`, upgrading by `scoreUpgrade`. This replaced the
+hand pricing described above.
+
+Still not from a score: the keeper guard (no op exists, so node proposals leave
+keeper nodes out), the 0.05 parts/t of other crew, and the structure costs.
+`planRoom` assembles the same scores into chains its own way, so the two can
+still differ.
+
+
+### Putting the search into the bot: agreed tests
+
+Agreed by the owner, 2026-12-28 ("I think we can start with that").
+
+1. In a two-room test where pooling should pay, the bot chooses it by itself
+   and reaches the next level at least 15% sooner than with sharing off.
+2. It does not reverse a choice unless something in the world changed,
+   including after a memory wipe between two near-equal options. A new plan
+   replaces the old only if it earns clearly more (start at 2%).
+3. Every price in the search comes from an op's score.
+4. With one room, the bot behaves as it does today.
+5. The search is spread across ticks and uses at most 2 CPU in any tick.
+
+No rule names a room to focus on.
+
+### Lab statistics: credit for deliveries
+
+Owner, 2026-12-28, for lab scoring and hill climbing only: a room is credited
+for energy it lands in another room and the receiver is debited the same, so a
+donor still scores well and a receiver's progress is not counted as its own.
+`orderSearch` returns `credits`; they sum to zero.
+
+A fed room may switch local sources off and spend the spawn time on upgrading
+(an `Ambition` marked `lean`; the exact search cannot). Gym, level 8 donor with
+150 e/t spare into a level 6 room: level 7 at 34k ticks keeping its sources,
+19k dropping far ones. Not modelled: the cost of stopping and restarting a
+source. Whether `planRoom` does this when fed is unchecked.
+
+### What scores, and the search's choices
+
+Owner, 2026-12-28. Energy scores only when used: funding an op, or upgrading a
+maxed controller (15 a tick). A maxed room's own upgrading is one more entry in
+the priority list, not a rule. With `lending`, a neighbour's idle spawn builds
+upgraders for the room it feeds, cut by the walk. `test/world/ops-full-storage.test.ts`
+measures the real bot: 900k banked buys 679k points at RCL6, 661k at RCL7 and
+73k at RCL8 in 5,000 ticks, so the model's limit of about 107 e/t for a fed
+RCL6 room is below what the bot already does.
+
+Under this score, eight equal rooms gain almost nothing by pooling.
+
+### Planning by node: step 1, one graph (2026-12-28)
+
+Owner: plan by node, not by room. `src/ops/nodes.ts` now builds each place once
+per tick (`worldNodes()`), and `buildNodeGraph(room)` copies its view out of that
+set. Old and new bots end four sim worlds in identical states. Edges are still
+computed per view, and the planner still plans one room at a time.
+
+Next: spawns and banks as their own nodes, then hauling as offer and ask.
+
+Owner, same day: a level only grants the right to build. Pooling for RCL 7 or 6
+should run on through the second spawn or the terminal, and the gyms decide how
+far. The spike builds terminals as their own op; it still grants the second
+spawn with the level.
+
+
+
+### Sending stored energy (2026-12-28)
+
+`planSend` in the planner hauls stored energy to other owned rooms: to the storage (`bank:<room>`), or to the spawn
+of a room that has none yet.
+
+- **What a room keeps.** Waiting costs a unit its share of the 200k horizon, a trip costs it the haul's loss, so a room
+  keeps `burn x loss x horizon` (`keepStock` in `src/ops/stock.ts`). Building counts as burn unless the controller is
+  capped, because it only puts upgrading off. Rooms without a cap burn all they have, so they send nothing.
+- **What a fed room plans with.** The living crews bringing it energy count as income (`inflowEt`, in `bankFlow`).
+- **Several donors.** Each takes off what the others already plan to send.
+- **No storage.** The donor only tops up a pile of 20k (`PILE_FLOAT`): more rots.
+
+Tests: `test/world/ops-{pooling,pingpong,feed}.test.ts`. Placeholder left: a fed storage is filled toward 200k.
+
+## Where this stands (2026-12-28, tie-off)
+
+**Goal (owner):** long-range planning by node, not by room, over a 200k horizon:
+pool resources where it pays, unlock what is worth unlocking, price everything
+with the ops' own scores, and stick to a choice unless the world changes.
+
+**Agreed acceptance tests for the search in the bot**
+
+| # | Test | State |
+|---|---|---|
+| 1 | two rooms: pools by itself, next level at least 15% sooner | passes, by placeholder rules rather than the search (`test/world/ops-pooling.test.ts`) |
+| 2 | no flip-flopping; a new plan must earn 2% more | equal rooms no longer trade (`ops-pingpong.test.ts`); the 2% rule waits for the search |
+| 3 | every price comes from an op's score | partly: hauls yes; level worth and search figures no |
+| 4 | one room behaves as before | holds so far |
+| 5 | search spread over ticks, at most 2 CPU | not started; the spike's search can be paused between simulations |
+
+**In the bot (branch only, not live):** one world graph with per-room views; a
+neighbour's storage as a node; idle stored energy hauled to it.
+
+**In tests only:** the horizon search (`test/sim/horizon*.ts`), and imagined
+rooms that ask the real planner in milliseconds (`test/sim/imagine.ts`).
+
+**Settled since the tie-off**
+
+- `6535b0a` is reverted: it cost over half of the pooling gain in `gym:feed`.
+- Ping-pong is fixed at its cause (see "Sending stored energy") and guarded.
+- `master` (`80ccd36`, the single-room champion) is merged in. One room plays as on master: `board:v2` RCL5-8 is
+  identical on all 12 draws.
+
+**Open ends**
+
+- Over 20,000 ticks (one draw each, against `master`): `multi-high-expand` 53.6 -> 59.7 net/t, `rcl8-expand` 58.0 -> 60.7,
+  `open-sprint` the same. The first number spends 29/t more of the bank; upgrading and building got 44% of it.
+- Only 44% of the extra energy pooling spends turns into upgrading or building. See the active track in
+  `test/backlog/README.md`.
+- Level 8 planned below level 7 in the saved worlds. In imagined rooms the gap is only its bigger miners, which pay in
+  less energy lost on the ground (`MINER-5W5C-R8`); the plan does not count that gain.
+- Level 5 plans less upgrading than level 4 (backlog).
+- A level's gains arrive only once built (second spawn, terminal).
+- No keeper op; spawn lending exists only in the spike; no terminal sends, and the bot builds no terminal.
+- The fast search can be 4.8% short of the exhaustive one.
+
+**Next steps, in order**
+
+1. Level worth from the planner itself (energy, spawn time, CPU).
+2. Use that worth to choose who gets energy first.
+3. Put the search in the bot, against acceptance tests 2, 3 and 5.

@@ -20,7 +20,7 @@ export interface OpsBodyShape extends BodyShape {
 /** What energy is carried to around the spawn. */
 export type Refill = StructureSpawn | StructureExtension | StructureTower;
 
-export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral" | "terminal" | "lab";
+export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral" | "terminal" | "lab" | "bank";
 
 export interface NodeEdge {
   to: string;
@@ -78,7 +78,7 @@ export interface WorldNode {
   piles?: Resource<RESOURCE_ENERGY>[];
   mineralPiles?: Resource[];
   /** Containers/storage at/near this node. */
-  stores?: (StructureContainer | StructureStorage)[];
+  stores?: (StructureContainer | StructureStorage | StructureTerminal)[];
   /** Standing link structure attached to this node (if built). */
   link?: StructureLink;
   linkFed?: boolean;
@@ -99,6 +99,8 @@ export interface WorldNode {
   /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking.
    * On the labs: the two tiles their tenders stand on. */
   posts?: { x: number; y: number }[];
+  /** Energy a tick from other rooms: on the own spawn what living crews bring, on a neighbour's bank what third rooms plan. */
+  inflowEt?: number;
   /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
   walks?: Record<string, Record<string, number>>;
 }
@@ -130,6 +132,7 @@ export interface NodeGraph {
   /** The owned room that mines each source (by source node id). */
   miningRoomOf: Record<string, string>;
   colony?: Colony;
+  shed?: { room: string; controllerNodeId: string };
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
   /** Hostile creeps in sight, by room. */
@@ -150,6 +153,9 @@ export interface NodeGraph {
   /** The home mineral, with its extractor once one stands. */
   mineralNode: WorldNode | null;
   terminalNode: WorldNode | null;
+  /** Other owned rooms' storages, seen by a room that has one of its own. */
+  banks?: WorldNode[];
+  terminalTargets?: WorldNode[];
   /** Three or more labs and a terminal that one tender can serve. */
   labNode: WorldNode | null;
   /** Read only when asked: orders are costly to list. Absent without a terminal. */

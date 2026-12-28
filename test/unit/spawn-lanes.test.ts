@@ -122,7 +122,7 @@ describe("planSpawns: road lane avoidance", () => {
 
   it("moves W1N1 Spawn2 off the congested NW trunk beside (24,22)-(23,21) in 3x3v2-rcl7", () => {
     const fixture = JSON.parse(
-      fs.readFileSync(path.join(__dirname, "../fixtures/3x3v2-rcl7.json"), "utf8")
+      fs.readFileSync(path.join(__dirname, "../fixtures/remodel/3x3v2-rcl7.json"), "utf8")
     );
     const terrainStr: string = fixture.terrainStrings.W1N1;
     const objs: any[] = Object.values(fixture.roomObjects).filter((o: any) => o && o.room === "W1N1");

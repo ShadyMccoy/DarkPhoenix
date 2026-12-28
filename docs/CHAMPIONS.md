@@ -47,6 +47,48 @@ xychart-beta
 | `5e09fbe` | 2026-12-27 | 983k | 2.46M | 5.47M | 10.46M | 15.45M | **20.63M** | 167.5k | 97.8 | 75.1 / 75.7 / 126.6 / 130.6 | MS#3: eff=104.60!! (+2.33 vs cc631b5), 0->R8 171.0k (-3.4kt! |
 | `f3e7792` | 2026-12-27 | 983k | 2.44M | 5.37M | 10.26M | 15.22M | **20.46M** | 169.4k | 96.7 | 74.8 / 74.0 / 125.6 / 133.4 | MS#4: eff=103.27 (R8 133.4 +2.8 vs 5e09fbe, 981k cap), 0->R8 |
 
+## rcl8-2x2
+
+Ticks until every room is level 8. **Lower is better.** Floor: every source mined in full from tick 0 and all of it upgraded.
+
+| Commit | Date | All rooms level 8 | Times the floor | First room level 8 | Spawn in every room | Intent CPU/t | Errors | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `9d036aa` | 2026-12-28 | **2591k** | 2.77 | 1124k | 9k | 4.5 | 0 | champion, raced again after two race fixes; one draw |
+| `baf469a` | 2026-12-28 | **2493k** | 2.66 | 1126k | 9k | 4.5 | 0 | shares energy; mean of 3 draws 2460k; no champion (5%) |
+| `6a40531` | 2026-12-28 | **1404k** | 1.50 | 1119k | 9k | 4.8 | 0 | LAST-ROOM + TERMINAL-USE + YOUNG-COLONY + UPGRADER-WALK-GATE |
+
+## 3x3-gcl-open
+
+```mermaid
+xychart-beta
+    title "3x3-gcl-open CPU-Net Global ΔGCL (millions)"
+    x-axis ["9a1bc21", "884a8f7"]
+    y-axis "Net Global ΔGCL (M)" 0 --> 5
+    bar [3.55, 3.56]
+    line [3.55, 3.56]
+```
+
+| Commit | Date | Ticks | Net ΔGCL | Raw ΔGCL | ΔGCL/t | iCPU/t | ΔGCL/iCPU | Rooms/Sp | Harv% | Rot/t | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|
+| `9a1bc21` | 2026-12-28 | 60k | **3.55M** | 4.13M | 68.8 | 11.09 | 6.2 | 9/9 | 93.1% | 3.66 | first empire champion; one draw |
+| `884a8f7` | 2026-12-28 | 60k | **3.56M** | 4.14M | 69.0 | 11.13 | 6.2 | 9/9 | 93.1% | 3.68 | empire champion on master; one draw |
+
+## 3x3-gcl-rcl8
+
+```mermaid
+xychart-beta
+    title "3x3-gcl-rcl8 CPU-Net Global ΔGCL (millions)"
+    x-axis ["9a1bc21", "884a8f7"]
+    y-axis "Net Global ΔGCL (M)" 0 --> 3
+    bar [2.53, 2.53]
+    line [2.53, 2.53]
+```
+
+| Commit | Date | Ticks | Net ΔGCL | Raw ΔGCL | ΔGCL/t | iCPU/t | ΔGCL/iCPU | Rooms/Sp | Harv% | Rot/t | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|
+| `9a1bc21` | 2026-12-28 | 40k | **2.53M** | 2.96M | 74.1 | 11.42 | 6.5 | 9/11 | 99.8% | 8.87 | first empire champion; one draw |
+| `884a8f7` | 2026-12-28 | 40k | **2.53M** | 2.95M | 73.8 | 11.30 | 6.5 | 9/11 | 99.9% | 9.21 | empire champion on master; one draw |
+
 ## 3x3-v2
 
 ```mermaid

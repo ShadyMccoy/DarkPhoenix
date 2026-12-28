@@ -6,7 +6,7 @@
  * objects directly to each node so ops never have to fish through Game.*.
  */
 import type { ObservedNode, ObservedRoom, Raid } from "./ambient";
-import { Land, sponsorColonies } from "./colonies";
+import { Land, shedColony, sponsorColonies } from "./colonies";
 import {
   Flood,
   Place,
@@ -69,7 +69,27 @@ interface TickWorldCache {
   realm: Realm;
   /** By the owned room each creep works for. */
   creepsByHome: Map<string, Creep[]>;
+  shared?: Shared;
+  places: Map<string, Places>;
 }
+
+interface Shared {
+  controllers: WorldNode[];
+  sources: WorldNode[];
+}
+
+interface Places {
+  topo: CachedRoomTopology;
+  spawnNode: WorldNode | null;
+  mineralNode: WorldNode | null;
+  relayNodes: WorldNode[];
+  terminalNode: WorldNode | null;
+  labNode: WorldNode | null;
+  bankNode: WorldNode | null;
+}
+
+const buffered = (piles: Resource[], stores: (StructureContainer | StructureStorage | StructureTerminal)[]): number =>
+  piles.reduce((sum, p) => sum + p.amount, 0) + stores.reduce((sum, st) => sum + st.store[RESOURCE_ENERGY], 0);
 
 let tickCache: TickWorldCache | null = null;
 
@@ -526,7 +546,8 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     rooms,
     hostiles,
     realm,
-    creepsByHome
+    creepsByHome,
+    places: new Map()
   };
 }
 
@@ -677,6 +698,7 @@ interface Realm {
   miningRoomOf: Record<string, string>;
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
+  sheds: Record<string, { room: string; controllerNodeId: string }>;
 }
 
 function readRealm(worldCache: Record<string, ObservedNode>, rooms: Map<string, RoomScan>, hubs: Place[]): Realm {
@@ -693,18 +715,30 @@ function readRealm(worldCache: Record<string, ObservedNode>, rooms: Map<string, 
       owned: Boolean(o.owned)
     }));
   const underway: Record<string, string> = {};
+  const blocked = new Set<string>(hubs.map(h => h.room));
   for (const c of Object.values(Game.creeps)) {
     if (c.memory.job?.startsWith("claim:") && c.memory.opRoom) underway[c.memory.job.slice(6)] = c.memory.opRoom;
+    const bm = /^build:([^:]+):/.exec(c.memory.job ?? "");
+    if (bm) blocked.add(bm[1]);
   }
+  for (const [name, scan] of rooms.entries()) {
+    if (getRoomSites(scan).some(s => s.structureType === STRUCTURE_SPAWN)) blocked.add(name);
+  }
+  const slots = Memory.claimRooms === false ? 0 : Game.gcl.level - owned;
+  const homes = hubs.map(h => ({ room: h.room, budget: Game.rooms[h.room].energyCapacityAvailable }));
+  const walk = (home: string, land: Land): number | null => {
+    const from = hubs.find(h => h.room === home);
+    const steps = from ? spawnTrail(from, worldCache[land.controllerNodeId]) : Infinity;
+    return steps < CREEP_CLAIM_LIFE_TIME ? steps : null;
+  };
+  const shedPick = Memory.claimRooms === false ? null : shedColony(homes, lands, slots, walk, blocked);
+  const sheds: Record<string, { room: string; controllerNodeId: string }> = {};
+  if (shedPick) sheds[shedPick.home] = { room: shedPick.room, controllerNodeId: shedPick.controllerNodeId };
   const sponsored = sponsorColonies(
-    hubs.map(h => ({ room: h.room, budget: Game.rooms[h.room].energyCapacityAvailable })),
-    lands,
-    Memory.claimRooms === false ? 0 : Game.gcl.level - owned,
-    (home, land) => {
-      const from = hubs.find(h => h.room === home);
-      const steps = from ? spawnTrail(from, worldCache[land.controllerNodeId]) : Infinity;
-      return steps < CREEP_CLAIM_LIFE_TIME ? steps : null;
-    },
+    homes,
+    shedPick ? lands.filter(l => l.room !== shedPick.room) : lands,
+    slots,
+    walk,
     underway
   );
   const colonies: Record<string, Colony> = {};
@@ -721,7 +755,7 @@ function readRealm(worldCache: Record<string, ObservedNode>, rooms: Map<string, 
     const { room, owned: ours } = colonies[home];
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
   }
-  return { hubs, miningRoomOf, colonies };
+  return { hubs, miningRoomOf, colonies, sheds };
 }
 
 /** The owned room a creep works for. Whoever works a source works for the room that mines it, and
@@ -783,23 +817,91 @@ function marketFor(home: string): Market {
   };
 }
 
-export function buildNodeGraph(room: Room): NodeGraph {
-  const worldCache = Memory.opsWorld ?? (Memory.opsWorld = {});
-
-  // 1. Refresh shared per-tick world scan & Memory.opsWorld once per tick.
-  if (
-    !tickCache ||
-    tickCache.tick !== Game.time ||
-    tickCache.gameRooms !== Game.rooms ||
-    tickCache.gameCreeps !== Game.creeps ||
-    tickCache.memory !== Memory ||
-    tickCache.worldCache !== worldCache
-  ) {
-    tickCache = buildTickCache(worldCache);
+const findLink = (list: StructureLink[], x: number, y: number, maxRange: number): StructureLink | undefined => {
+  let best: StructureLink | undefined;
+  let bestD = Infinity;
+  for (const l of list) {
+    const d = Math.max(Math.abs(l.pos.x - x), Math.abs(l.pos.y - y));
+    if (d <= maxRange && d < bestD) {
+      best = l;
+      bestD = d;
+    }
   }
-  const cache = tickCache;
+  return best;
+};
 
-  // 2. Gather live objects for the anchor (owned) room from the per-tick scan.
+/** Every controller and source known, once, as anyone sees it. */
+function sharedOf(cache: TickWorldCache): Shared {
+  if (cache.shared) return cache.shared;
+  const controllers: WorldNode[] = [];
+  const byId: Record<string, WorldNode> = {};
+  for (const obs of Object.values(cache.worldCache)) {
+    if (obs.kind !== "controller") continue;
+    const scan = cache.rooms.get(obs.room);
+    const isLive = Boolean(scan);
+    const liveCtrl = scan?.controller ?? undefined;
+    const pilesHere = scan ? near(scan.dropped, obs.x, obs.y, 3) : [];
+    const storesHere = scan ? near(scan.stores, obs.x, obs.y, 3) : [];
+    const node: WorldNode = {
+      id: obs.id,
+      kind: "controller",
+      room: obs.room,
+      x: obs.x,
+      y: obs.y,
+      spots: obs.spots,
+      edges: {},
+      bufferedEnergy: buffered(pilesHere, storesHere),
+      live: isLive,
+      owned: Boolean(liveCtrl ? liveCtrl.my : obs.owned),
+      reservedUntil: obs.reservedUntil,
+      controller: liveCtrl,
+      piles: pilesHere,
+      stores: storesHere,
+      link: scan ? findLink(scan.links, obs.x, obs.y, 3) : undefined
+    };
+    byId[obs.id] = node;
+    controllers.push(node);
+  }
+
+  const sources: WorldNode[] = [];
+  for (const obs of Object.values(cache.worldCache)) {
+    if (obs.kind !== "source" || isGuarded(obs.room)) continue;
+    const scan = cache.rooms.get(obs.room);
+    const isLive = Boolean(scan);
+    const liveSrc = scan ? scan.sourcesById[obs.id] : undefined;
+    const pilesHere = scan ? near(scan.dropped, obs.x, obs.y, 2) : [];
+    const storesHere = scan ? near(scan.stores, obs.x, obs.y, 2) : [];
+    const ctrl = obs.controllerNodeId ? byId[obs.controllerNodeId] : undefined;
+    const isReserved = Boolean(ctrl && ctrl.reservedUntil && ctrl.reservedUntil > Game.time);
+    const sourceCapEt = ctrl?.owned || isReserved ? 10 : obs.energyCapacity === 1500 ? 5 : ctrl && !ctrl.owned ? 5 : 10;
+    const node: WorldNode = {
+      id: obs.id,
+      kind: "source",
+      room: obs.room,
+      x: obs.x,
+      y: obs.y,
+      spots: obs.spots,
+      edges: {},
+      bufferedEnergy: buffered(pilesHere, storesHere),
+      live: isLive,
+      controllerNodeId: obs.controllerNodeId,
+      sourceCapEt,
+      source: liveSrc,
+      piles: pilesHere,
+      stores: storesHere,
+      link: scan ? findLink(scan.links, obs.x, obs.y, 2) : undefined
+    };
+    sources.push(node);
+  }
+
+  cache.shared = { controllers, sources };
+  return cache.shared;
+}
+
+/** One owned room's own places: spawn, mineral, relay links, terminal and labs. */
+function placesOf(cache: TickWorldCache, room: Room): Places {
+  const known = cache.places.get(room.name);
+  if (known) return known;
   const homeScan = cache.rooms.get(room.name) ?? scanRoom(room, safeGetTerrain(room.name));
   const rawSpawns = homeScan.activeSpawns ?? (homeScan.activeSpawns = room.find(FIND_MY_SPAWNS).filter(isActive));
   const spawns = rawSpawns
@@ -813,18 +915,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const containers = homeScan.containers;
   const links = homeScan.links;
   const stores = homeScan.stores;
-  const findLink = (list: StructureLink[], x: number, y: number, maxRange: number): StructureLink | undefined => {
-    let best: StructureLink | undefined;
-    let bestD = Infinity;
-    for (const l of list) {
-      const d = Math.max(Math.abs(l.pos.x - x), Math.abs(l.pos.y - y));
-      if (d <= maxRange && d < bestD) {
-        best = l;
-        bestD = d;
-      }
-    }
-    return best;
-  };
   const towers = myStructures.filter(s => s.structureType === STRUCTURE_TOWER && isActive(s)) as StructureTower[];
   const lowTower = (t: StructureTower): boolean =>
     t.store[RESOURCE_ENERGY] < (raidOn(room.name) ? TOWER_CAPACITY : TOWER_CAPACITY / 2);
@@ -862,15 +952,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
 
   const topo = getTopology(room, anchors);
-  const nodes: Record<string, WorldNode> = {};
+  const controllerNode = sharedOf(cache).controllers.find(c => c.id === ctrlNodeId) ?? null;
 
-  // 3. Instantiate spawnNode.
   let spawnNode: WorldNode | null = null;
   if (primarySpawn && spawnNodeId) {
     const ctrlPos = controller?.pos ?? null;
     const pilesHere = nearer(near(dropped, primarySpawn.pos.x, primarySpawn.pos.y, 4), primarySpawn.pos, ctrlPos, true);
     const storesHere = nearer(near(stores, primarySpawn.pos.x, primarySpawn.pos.y, 4), primarySpawn.pos, ctrlPos, true);
-    const buffered =
+    const stock =
       pilesHere.reduce((s, p) => s + p.amount, 0) + storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
     spawnNode = {
       id: spawnNodeId,
@@ -880,7 +969,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       y: primarySpawn.pos.y,
       spots: topo.spots[spawnNodeId] ?? 8,
       edges: {},
-      bufferedEnergy: buffered,
+      bufferedEnergy: stock,
       live: true,
       spawns,
       terminal: homeScan.terminal,
@@ -890,78 +979,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
       link: findLink(links, primarySpawn.pos.x, primarySpawn.pos.y, 3)
     };
     spawnNode.post = findTellerPost(room.name, primarySpawn, spawnNode.link, storesHere, allStructures);
-    nodes[spawnNodeId] = spawnNode;
-  }
-
-  // 4. Instantiate ALL known controllerNodes (owned and unowned alike!).
-  const controllerNodes: WorldNode[] = [];
-  let controllerNode: WorldNode | null = null;
-  const hub = primarySpawn?.pos ?? null;
-  for (const obs of Object.values(worldCache)) {
-    if (obs.kind !== "controller") continue;
-    const scan = cache.rooms.get(obs.room);
-    const isLive = Boolean(scan);
-    const liveCtrl = scan?.controller ?? undefined;
-    const here = { x: obs.x, y: obs.y, roomName: obs.room };
-    const pilesHere = scan ? nearer(near(scan.dropped, obs.x, obs.y, 3), here, hub, false) : [];
-    const storesHere = scan ? nearer(near(scan.stores, obs.x, obs.y, 3), here, hub, false) : [];
-    const buffered =
-      pilesHere.reduce((s, p) => s + p.amount, 0) + storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
-    const node: WorldNode = {
-      id: obs.id,
-      kind: "controller",
-      room: obs.room,
-      x: obs.x,
-      y: obs.y,
-      spots: obs.spots,
-      edges: {},
-      bufferedEnergy: buffered,
-      live: isLive,
-      owned: Boolean(liveCtrl ? liveCtrl.my : obs.owned),
-      reservedUntil: obs.reservedUntil,
-      controller: liveCtrl,
-      piles: pilesHere,
-      stores: storesHere,
-      link: scan ? findLink(scan.links, obs.x, obs.y, 3) : undefined
-    };
-    nodes[obs.id] = node;
-    controllerNodes.push(node);
-    if (obs.id === ctrlNodeId) controllerNode = node;
-  }
-
-  // 5. Instantiate ALL known sourceNodes (owned and unowned alike!).
-  const sourceNodes: WorldNode[] = [];
-  for (const obs of Object.values(worldCache)) {
-    if (obs.kind !== "source" || isGuarded(obs.room)) continue;
-    const scan = cache.rooms.get(obs.room);
-    const isLive = Boolean(scan);
-    const liveSrc = scan ? scan.sourcesById[obs.id] : undefined;
-    const pilesHere = scan ? near(scan.dropped, obs.x, obs.y, 2) : [];
-    const storesHere = scan ? near(scan.stores, obs.x, obs.y, 2) : [];
-    const buffered =
-      pilesHere.reduce((s, p) => s + p.amount, 0) + storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
-    const ctrl = obs.controllerNodeId ? nodes[obs.controllerNodeId] : undefined;
-    const isReserved = Boolean(ctrl && ctrl.reservedUntil && ctrl.reservedUntil > Game.time);
-    const sourceCapEt = ctrl?.owned || isReserved ? 10 : obs.energyCapacity === 1500 ? 5 : ctrl && !ctrl.owned ? 5 : 10;
-    const node: WorldNode = {
-      id: obs.id,
-      kind: "source",
-      room: obs.room,
-      x: obs.x,
-      y: obs.y,
-      spots: obs.spots,
-      edges: {},
-      bufferedEnergy: buffered,
-      live: isLive,
-      controllerNodeId: obs.controllerNodeId,
-      sourceCapEt,
-      source: liveSrc,
-      piles: pilesHere,
-      stores: storesHere,
-      link: scan ? findLink(scan.links, obs.x, obs.y, 2) : undefined
-    };
-    nodes[obs.id] = node;
-    sourceNodes.push(node);
   }
 
   let mineralNode: WorldNode | null = null;
@@ -997,15 +1014,13 @@ export function buildNodeGraph(room: Room): NodeGraph {
       mineralPiles: minPiles,
       stores: minStores
     };
-    nodes[mineralNodeId] = mineralNode;
   }
 
-  // 5b. Instantiate any free-standing home-room link as a mid-path relay node
-  //     (haulers from converging remote corridors drop straight in!).
+  // Any free-standing link is a mid-path relay node: haulers from converging remote corridors drop straight in.
   const attachedLinkIds = new Set<string>();
   if (spawnNode?.link) attachedLinkIds.add(spawnNode.link.id);
   if (controllerNode?.link) attachedLinkIds.add(controllerNode.link.id);
-  for (const s of sourceNodes) if (s.link) attachedLinkIds.add(s.link.id);
+  for (const s of sharedOf(cache).sources) if (s.link) attachedLinkIds.add(s.link.id);
   const relayNodes: WorldNode[] = [];
   for (const lk of links) {
     if (attachedLinkIds.has(lk.id)) continue;
@@ -1019,9 +1034,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
       edges: {},
       bufferedEnergy: lk.store[RESOURCE_ENERGY],
       live: true,
-      link: lk
+      link: lk,
+      piles: near(dropped, lk.pos.x, lk.pos.y, 2)
     };
-    nodes[rn.id] = rn;
     relayNodes.push(rn);
   }
 
@@ -1036,11 +1051,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
       y: desk.pos.y,
       spots: 8,
       edges: {},
-      bufferedEnergy: 0,
+      bufferedEnergy: desk.store[RESOURCE_ENERGY],
       live: true,
+      stores: [desk],
       terminal: desk
     };
-    nodes[terminalNode.id] = terminalNode;
   }
 
   let labNode: WorldNode | null = null;
@@ -1066,7 +1081,143 @@ export function buildNodeGraph(room: Room): NodeGraph {
         labs,
         posts
       };
-      nodes[labNode.id] = labNode;
+    }
+  }
+
+  const storage = controller?.my ? homeScan.storages[0] : undefined;
+  const bankNode: WorldNode | null = storage
+    ? {
+        id: `bank:${room.name}`,
+        kind: "bank",
+        room: room.name,
+        x: storage.pos.x,
+        y: storage.pos.y,
+        spots: 8,
+        edges: {},
+        bufferedEnergy: storage.store[RESOURCE_ENERGY],
+        live: true,
+        stores: [storage]
+      }
+    : null;
+
+  const places: Places = { topo, spawnNode, mineralNode, relayNodes, terminalNode, labNode, bankNode };
+  cache.places.set(room.name, places);
+  return places;
+}
+
+/** Hauls from other rooms that end in `room`, with the share of their crew that lives. */
+function sentTo(cache: TickWorldCache, room: string, except = room): { plannedEt: number; staffedEt: number } {
+  const ends = [`bank:${room}`, placesOf(cache, cache.gameRooms[room]).spawnNode?.id];
+  const sum = { plannedEt: 0, staffedEt: 0 };
+  for (const [from, plan] of Object.entries(Memory.opsPlans ?? {})) {
+    if (from === room || from === except) continue;
+    for (const op of plan.ops) {
+      if (op.retiring) continue;
+      if (op.kind === "send") {
+        if (op.inputs.toRoom !== room) continue;
+        const sendRate = op.score.gives[0].rate;
+        sum.plannedEt += sendRate;
+        sum.staffedEt += sendRate;
+        continue;
+      }
+      if (op.kind !== "haul" || !ends.includes(op.inputs.toNodeId)) continue;
+      const { rate } = op.score.gives[0];
+      const crew = (cache.creepsByHome.get(from) ?? []).filter(c => !c.spawning && c.memory.job === op.id).length;
+      sum.plannedEt += rate;
+      sum.staffedEt += (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+    }
+  }
+  return sum;
+}
+
+/** The one graph: every place we own or know of, once. Each room's graph is a view of it. */
+export function worldNodes(): Record<string, WorldNode> {
+  const world: Record<string, WorldNode> = {};
+  if (!tickCache) return world;
+  const cache = tickCache;
+  const { controllers, sources } = sharedOf(cache);
+  for (const n of controllers.concat(sources)) world[n.id] = n;
+  for (const name of Object.keys(cache.gameRooms)) {
+    const room = cache.gameRooms[name];
+    if (!room.controller?.my) continue;
+    const p = placesOf(cache, room);
+    for (const n of [p.spawnNode, p.mineralNode, p.terminalNode, p.labNode, p.bankNode, ...p.relayNodes]) {
+      if (n) world[n.id] = n;
+    }
+  }
+  return world;
+}
+
+export function buildNodeGraph(room: Room): NodeGraph {
+  const worldCache = Memory.opsWorld ?? (Memory.opsWorld = {});
+
+  // 1. Refresh shared per-tick world scan & Memory.opsWorld once per tick.
+  if (
+    !tickCache ||
+    tickCache.tick !== Game.time ||
+    tickCache.gameRooms !== Game.rooms ||
+    tickCache.gameCreeps !== Game.creeps ||
+    tickCache.memory !== Memory ||
+    tickCache.worldCache !== worldCache
+  ) {
+    tickCache = buildTickCache(worldCache);
+  }
+  const cache = tickCache;
+
+  // 2. Gather live objects for the anchor (owned) room from the per-tick scan.
+  const homeScan = cache.rooms.get(room.name) ?? scanRoom(room, safeGetTerrain(room.name));
+  const rawSpawns = homeScan.activeSpawns ?? (homeScan.activeSpawns = room.find(FIND_MY_SPAWNS).filter(isActive));
+  const spawns = rawSpawns
+    .slice()
+    .sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)));
+  const sources = homeScan.sources;
+  const controller = homeScan.controller;
+  const myStructures = homeScan.myStructures;
+  const allStructures = homeScan.allStructures;
+  const containers = homeScan.containers;
+  const towers = myStructures.filter(s => s.structureType === STRUCTURE_TOWER && isActive(s)) as StructureTower[];
+  const primarySpawn = spawns[0] ?? null;
+  const places = placesOf(cache, room);
+  const shared = sharedOf(cache);
+  const { topo, mineralNode: ownMineral } = places;
+  const ctrlNodeId = controller ? `ctrl:${controller.id}` : null;
+  const nodes: Record<string, WorldNode> = {};
+  const viewOf = (n: WorldNode): WorldNode => (nodes[n.id] = { ...n, edges: {} });
+
+  const spawnNode = places.spawnNode ? viewOf(places.spawnNode) : null;
+  if (spawnNode) spawnNode.inflowEt = sentTo(cache, room.name).staffedEt;
+
+  let controllerNode: WorldNode | null = null;
+  const hub = primarySpawn?.pos ?? null;
+  const controllerNodes = shared.controllers.map(c => {
+    const node = viewOf(c);
+    if (c.room === room.name) {
+      const here = { x: c.x, y: c.y, roomName: c.room };
+      node.piles = nearer(c.piles ?? [], here, hub, false);
+      node.stores = nearer(c.stores ?? [], here, hub, false);
+      node.bufferedEnergy = buffered(node.piles, node.stores);
+    }
+    if (c.id === ctrlNodeId) controllerNode = node;
+    return node;
+  }) as WorldNode[];
+  const sourceNodes = shared.sources.map(viewOf);
+  let mineralNode = ownMineral ? viewOf(ownMineral) : null;
+  const relayNodes = places.relayNodes.map(viewOf);
+  const terminalNode = places.terminalNode ? viewOf(places.terminalNode) : null;
+  let labNode = places.labNode ? viewOf(places.labNode) : null;
+  const banks: WorldNode[] = [];
+  const terminalTargets: WorldNode[] = [];
+  if (spawnNode && places.bankNode) {
+    for (const name of Object.keys(cache.gameRooms)) {
+      const other = cache.gameRooms[name];
+      if (name === room.name || !other.controller?.my) continue;
+      const { bankNode, spawnNode: theirSpawn, terminalNode: theirTerm } = placesOf(cache, other);
+      const theirs = bankNode ?? theirSpawn;
+      const inflowEt = sentTo(cache, name, room.name).plannedEt;
+      if (theirs) banks.push(Object.assign(viewOf(theirs), { inflowEt }));
+      if (places.terminalNode && theirTerm) {
+        terminalTargets.push(Object.assign(viewOf(theirTerm), { inflowEt }));
+      }
     }
   }
 
@@ -1252,7 +1403,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   // What the spawn's creeps cannot walk to is not part of this room's graph.
   if (spawnNode) {
     const cutOff = (n: WorldNode): boolean => n !== spawnNode && n !== controllerNode && !n.edges[spawnNode!.id];
-    for (const list of [sourceNodes, controllerNodes, relayNodes]) {
+    for (const list of [sourceNodes, controllerNodes, relayNodes, banks]) {
       for (const n of list.filter(cutOff)) {
         list.splice(list.indexOf(n), 1);
         delete nodes[n.id];
@@ -1364,6 +1515,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     roomName: room.name,
     miningRoomOf: realm.miningRoomOf,
     colony,
+    shed: realm.sheds[room.name],
     raids,
     hostiles: cache.hostiles,
     towers,
@@ -1387,6 +1539,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     mineralNode,
     terminalNode,
     labNode,
+    banks,
+    terminalTargets,
     ...(terminalNode ? { market: marketFor(room.name) } : {}),
     openSites,
     sitesById,

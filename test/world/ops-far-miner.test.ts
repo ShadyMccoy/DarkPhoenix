@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { minerBody } from "../../src/sizing";
+import { mobileMinerBody } from "../../src/sizing";
 import { FAR_COLONY, POCKET, addFarColony } from "../sim/keeperWorld";
 import { objects, opsBot, plan, runUntil } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
@@ -48,7 +48,7 @@ describe("ops far miner", function () {
     assert.isOk(sent, "no miner was ever sent");
     const op: any = plan(sim, POCKET.home).ops.find((o: any) => o.id === job);
     assert.isAbove(op.inputs.crew.walk, 200, "the walk this test is about");
-    assert.deepEqual(shape(sent.body), minerBody(BUDGET, 10, op.inputs.crew.walk) as any);
+    assert.deepEqual(shape(sent.body), mobileMinerBody(BUDGET) as any);
     const first = there();
     assert.isOk(first, `none got there: ${miners().map(o => `${o.room} ${o.x},${o.y}`)}`);
     assert.isAbove(first.ageTime - sim.gameTime, 750, "ticks left to dig");

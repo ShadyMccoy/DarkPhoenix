@@ -100,7 +100,7 @@ interface Trip {
 }
 
 /** Every way to move `flow` along a leg: wire, road or plain haul, whole fleet or one short. */
-function trips(budget: number, leg: Leg, flow: number, walk: number, ratios: CpuRatios = {}): Trip[] {
+export function trips(budget: number, leg: Leg, flow: number, walk: number, ratios: CpuRatios = {}): Trip[] {
   const out: Trip[] = [];
   if (leg.wire !== undefined && budget >= 600) {
     const wire = scoreLink(flow, leg.wire);
@@ -162,7 +162,7 @@ function carries(world: World, home: Home, vein: Vein, flow: number, walk: numbe
 const refillOf = (vein: Vein, share: number): number => (vein.refill ?? SOURCE_CAPACITY) * share;
 
 /** One source with miners of its own. */
-function veinOffers(world: World, home: Home, vein: Vein, share: number): Offer[] {
+export function veinOffers(world: World, home: Home, vein: Vein, share: number): Offer[] {
   const way = world.legs[home.hub]?.[vein.id];
   if (!way) return [];
   const rate = refillOf(vein, share) / SOURCE_REGEN_TICKS;

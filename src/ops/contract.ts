@@ -72,6 +72,7 @@ interface Fed extends Crewed {
 
 interface Carry extends Fed {
   toNodeId: string;
+  leave?: number;
 }
 
 export interface Inputs {
@@ -109,7 +110,15 @@ export interface Inputs {
     leave: number;
     shipEach: number;
   };
+  send: {
+    terminalNodeId: string;
+    toRoom: string;
+    amount: number;
+    cost: number;
+    range: number;
+  };
   claim: Crewed & { controllerNodeId: string };
+  unclaim: { controllerNodeId: string; room: string };
   scout: Crewed & { homeNodeId: string };
   guard: Crewed & { room: string };
   tower: { room: string; count: number; raided: boolean };
@@ -135,7 +144,9 @@ export interface Yields {
   dig: "mineral";
   react: "compound";
   sell: "credits";
+  send: "energy";
   claim: "room";
+  unclaim: "room";
   scout: "sight";
   guard: "damage";
   tower: "damage";
