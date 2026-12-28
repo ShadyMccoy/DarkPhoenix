@@ -123,7 +123,8 @@ export interface Inputs {
   guard: Crewed & { room: string };
   /** Kills the keeper of each of `lairs` lairs as it comes out. */
   hunt: Crewed & { room: string; lairs: number };
-  tower: { room: string; count: number; raided: boolean };
+  /** `decay` is the hits a tick lost by the roads and containers the towers look after. */
+  tower: { room: string; count: number; raided: boolean; decay: number };
 }
 
 export type OpKind = keyof Inputs;
@@ -152,7 +153,7 @@ export interface Yields {
   scout: "sight";
   guard: "damage";
   hunt: "damage";
-  tower: "damage";
+  tower: "damage" | "upkeep";
 }
 
 declare const scored: unique symbol;

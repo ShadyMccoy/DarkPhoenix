@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { opsBot } from "../sim/opsWorld";
+import { opsBot, runFor } from "../sim/opsWorld";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
 
@@ -12,7 +12,7 @@ function repairBodyOf(sim: any, room: string): { work: number; carry: number; mo
 function damageHomeRoad(sim: any, room: string): void {
   const road = Object.values<any>(sim.roomObjects).find(o => o && o.room === room && o.type === "road");
   assert.isOk(road, `expected a road in ${room}`);
-  road.hits = Math.floor(road.hitsMax * 0.2);
+  road.hits = Math.floor(road.hitsMax * 0.1);
 }
 
 describe("ops repair-small-wire: decay-scaled home repairer body", function () {
@@ -24,8 +24,10 @@ describe("ops repair-small-wire: decay-scaled home repairer body", function () {
       botFile: bot.file,
       logConsole: false
     });
-    for (const room of ["W0N0", "W0N1", "W1N0", "W1N1"]) damageHomeRoad(sim, room);
-    sim.run(60);
+    // Kept near breaking: once out of danger the road would be left to the towers.
+    runFor(sim, 60, () => {
+      for (const room of ["W0N0", "W0N1", "W1N0", "W1N1"]) damageHomeRoad(sim, room);
+    });
     assert.equal(sim.errors.length, 0, "no bot errors");
     for (const room of ["W0N0", "W0N1", "W1N0", "W1N1"]) {
       assert.deepEqual(

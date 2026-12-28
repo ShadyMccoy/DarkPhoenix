@@ -16,12 +16,17 @@ export const TIMINGS = [
   [300, 399, 498, 297]
 ];
 
-export function keeperWorld(file: string, c: { rcl: number; layout: string; centre?: boolean }, due: number[]): any {
+export function keeperWorld(
+  file: string,
+  c: { rcl: number; layout: string; centre?: boolean },
+  due: number[],
+  listed = true
+): any {
   const sim = keeperGymWorld({ botFile: file }, c);
   objects(sim)
     .filter(o => o.type === "keeperLair")
     .forEach((lair, i) => (lair.nextSpawnTime = due[i]));
-  sim.memoryData.keeperRooms = [KEEPER_ROOM];
+  if (listed) sim.memoryData.keeperRooms = [KEEPER_ROOM];
   return sim;
 }
 

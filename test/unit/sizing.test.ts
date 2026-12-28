@@ -1,6 +1,8 @@
 import { assert } from "chai";
 import { FighterShape, bodyCost, buildRate, fitToHunt, keeperDuel, keeperOutShare, nextLair } from "../../src/primitives";
+import { scoreMine, scoreSpawn } from "../../src/ops/ops";
 import {
+  BodyShape,
   builderBody,
   builderBodyFor,
   carryPartsFor,
@@ -60,6 +62,33 @@ describe("sizing", () => {
     assert.deepEqual(minerBody(550), { work: 5, carry: 0, move: 1 });
     assert.deepEqual(minerBody(9999), { work: 5, carry: 0, move: 1 }, "a sixth WORK mines nothing");
   });
+
+  it("sizes miners for the walk: MOVE is bought once it pays for itself in digging time", () => {
+    assert.deepEqual(minerBody(800, 10, 20), { work: 5, carry: 0, move: 1 }, "beside home one MOVE is enough");
+    assert.deepEqual(minerBody(800, 10, 277), { work: 5, carry: 0, move: 5 }, "live W4S28 to W1S27");
+    assert.deepEqual(minerBody(550, 10, 277), { work: 4, carry: 0, move: 2 }, "WORK gives way when both do not fit");
+    assert.deepEqual(carryingMinerBody(850, 10, 1, 277), { work: 5, carry: 1, move: 5 });
+    assert.isNull(minerBody(800, 10, 1500), "nothing arrives alive");
+  });
+
+  for (const budget of [300, 550, 800, 1300]) {
+    for (const walk of [0, 20, 60, 120, 277, 450]) {
+      it(`the miner for ${budget} energy and ${walk} tiles is the best scoreMine knows, within 0.05 e/t`, () => {
+        const net = (body: BodyShape): number => {
+          const score = scoreMine(body, scoreSpawn(body, walk).arrivalTtl ?? 0);
+          return score.ok ? score.value : 0;
+        };
+        let best = 0;
+        for (let work = 1; work <= 5; work++) {
+          for (let move = 1; move <= work; move++) {
+            const body = { work, carry: 0, move };
+            if (bodyCost(body) <= budget) best = Math.max(best, net(body));
+          }
+        }
+        assert.isAtLeast(net(minerBody(budget, 10, walk)!), best - 0.05);
+      });
+    }
+  }
 
   it("sizes mobile settling miners: 1:1 MOVE floor [1W,1M] at 150, capped at 5W5M", () => {
     assert.isNull(mobileMinerBody(149));

@@ -38,8 +38,10 @@ export interface Raid {
 export interface ObservedRoom {
   /** Last tick it was visible. */
   seen?: number;
-  /** Not to be entered before this tick: keepers, a stronghold or another player's room. */
+  /** Not to be entered before this tick: a stronghold or another player's room. */
   closedUntil?: number;
+  /** Lairs and what their keepers guard. The room may be crossed out of their reach. */
+  guards?: { x: number; y: number }[];
   raid?: Raid;
   /** The last scout sent, and when. */
   scout?: string;
@@ -68,6 +70,8 @@ declare global {
     toSpawn?: boolean;
     /** Scout: the room it is on its way to. */
     look?: string;
+    /** Repairer: the structure it stays with until whole. */
+    fix?: string;
     /** Last packed tile (x * 50 + y) and room name for idle / traffic-jam tracking. */
     lp?: number;
     lr?: string;
@@ -87,6 +91,8 @@ declare global {
     opsVariance?: Record<string, Variance[]>;
     opsWorld?: Record<string, ObservedNode>;
     opsRooms?: Record<string, ObservedRoom>;
+    /** Players who have hurt us, and when last. Nobody else is hostile. */
+    opsFoes?: Record<string, number>;
     /** Last spawn choice per room and why; overwritten, never read by the bot. */
     opsSpawn?: Record<string, SpawnReport>;
   }
