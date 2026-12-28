@@ -119,9 +119,11 @@ Checked from a world with three finished rooms. Points a tick in the last room, 
 
 ## What counts as a champion
 
-A race on a `master` commit with the full world suite green, no errors, and at least 10% fewer ticks than the last champion:
-two draws of one bot can be that far apart. The 10% can come down once the noise has been measured again. If the race itself
-has changed since the last champion, race that one again first.
+A race on a `master` commit with the full world suite green, no errors, and either:
+- a smoothed `race:rcl8` plus unanimous `race:sprint --draws 3` (or 2+ smoothed `race:rcl8` draws) faster by more than the spread (with a `>= 2%` floor), or
+- at least `10%` fewer ticks than the last champion as the single-unsmoothed-draw fallback.
+
+If the race itself has changed since the last champion, race that one again first.
 
     node scripts/profit-graph.js record-race records/race-rcl8-2x2-<sha>.json "<short note>"
 

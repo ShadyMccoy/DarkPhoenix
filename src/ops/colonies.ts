@@ -67,3 +67,43 @@ export function sponsorColonies(
   );
   return sponsored;
 }
+
+export const SHED_HYSTERESIS = 1.2;
+
+export function shedColony(
+  homes: Homestead[],
+  lands: Land[],
+  slots: number,
+  walk: (home: string, land: Land) => number | null,
+  blocked: Set<string>
+): { home: string; room: string; controllerNodeId: string } | null {
+  if (slots > 0) return null;
+  const able = homes.filter(h => h.budget >= CLAIMER_COST);
+  if (able.length === 0) return null;
+  const bestWorth = (land: Land): { home: string; worth: number } | null => {
+    let best: { home: string; worth: number } | null = null;
+    for (const { room: home } of able) {
+      const steps = walk(home, land);
+      if (steps === null) continue;
+      const worth = land.sources / (10 + steps);
+      if (!best || worth > best.worth || (worth === best.worth && home < best.home)) best = { home, worth };
+    }
+    return best;
+  };
+  let bestOpen: { home: string; room: string; worth: number } | null = null;
+  for (const land of lands.filter(l => !l.owned && l.sources > 0)) {
+    const pick = bestWorth(land);
+    if (pick && (!bestOpen || pick.worth > bestOpen.worth)) bestOpen = { ...pick, room: land.room };
+  }
+  if (!bestOpen) return null;
+  let worstOwned: { room: string; controllerNodeId: string; worth: number } | null = null;
+  for (const land of lands.filter(l => l.owned && !blocked.has(l.room))) {
+    const pick = bestWorth(land);
+    const worth = pick?.worth ?? 0;
+    if (!worstOwned || worth < worstOwned.worth || (worth === worstOwned.worth && land.room < worstOwned.room)) {
+      worstOwned = { room: land.room, controllerNodeId: land.controllerNodeId, worth };
+    }
+  }
+  if (!worstOwned || bestOpen.worth <= worstOwned.worth * SHED_HYSTERESIS) return null;
+  return { home: bestOpen.home, room: worstOwned.room, controllerNodeId: worstOwned.controllerNodeId };
+}
