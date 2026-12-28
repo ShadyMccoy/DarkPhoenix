@@ -211,6 +211,8 @@ export interface PlaceSiteOrder {
 export interface OpPlan {
   tick: number;
   room: string;
+  /** The room it settles. */
+  colony?: string;
   ops: Op[];
   /** Chain summaries for visibility & diagnostics. */
   chains: string[];
