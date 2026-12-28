@@ -246,6 +246,48 @@ const GCL_OPEN_BENCH = "3x3-gcl-open";
 const GCL_RCL8_BENCH = "3x3-gcl-rcl8";
 const isGclBench = name => name === GCL_OPEN_BENCH || name === GCL_RCL8_BENCH;
 
+const RACE_BENCHES = ["rcl8-2x2", "rcl8-3x3"];
+const isRaceBench = name => RACE_BENCHES.includes(name);
+
+/** Ticks until every room is level 8: lower is better. An unfinished race has no score and is not recorded. */
+function recordFromRace(file, label) {
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!isRaceBench(data.bench)) throw new Error(`Unsupported race bench "${data.bench}" in ${file}`);
+  if (!data.finished) throw new Error(`${file} did not finish (${data.donePct}% of the points): nothing to record`);
+  const { commit, date, label: note } = resolveCommitMeta(data.version, label, data.date);
+  const entry = {
+    bench: data.bench,
+    commit,
+    date,
+    label: note,
+    score: data.score,
+    floor: data.floor,
+    firstTop: data.firstTop,
+    allSpawns: Math.max(...Object.values(data.spawns)),
+    intentCpuPerTick: data.intentCpuPerTick,
+    simTicks: data.simTicks,
+    errors: data.errors
+  };
+  const entries = loadEntries().filter(e => !(e.bench === entry.bench && e.commit === entry.commit));
+  entries.push(entry);
+  saveEntries(entries);
+  console.log(`recorded ${entry.bench} ${entry.commit}: every room level 8 at tick ${entry.score.toLocaleString()}`);
+  return entries;
+}
+
+function raceSection(pts) {
+  const lines = ["Ticks until every room is level 8. **Lower is better.** Floor: every source mined in full from tick 0 and all of it upgraded.", ""];
+  lines.push("| Commit | Date | All rooms level 8 | Times the floor | First room level 8 | Spawn in every room | Intent CPU/t | Errors | Note |");
+  lines.push("|---|---|---:|---:|---:|---:|---:|---:|---|");
+  for (const p of pts) {
+    lines.push(
+      `| \`${p.commit}\` | ${p.date} | **${fmtK(p.score)}** | ${(p.score / p.floor).toFixed(2)} | ${fmtK(p.firstTop)} | ${fmtK(p.allSpawns)} | ${p.intentCpuPerTick.toFixed(1)} | ${p.errors} | ${p.label} |`
+    );
+  }
+  lines.push("");
+  return lines;
+}
+
 function recordFromGcl(file, label) {
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   const bench = data.bench;
@@ -320,6 +362,10 @@ function recordFromV2(file, label) {
 
 function asciiChart(title, points) {
   if (!points.length) return "";
+  if (isRaceBench(title)) {
+    const lines = points.map(p => `  ${p.commit.padEnd(8)} ${fmtK(p.score).padStart(6)} ticks  ${p.label}`);
+    return [`\n${title} (ticks until every room is level 8, lower is better)`, ...lines].join("\n");
+  }
   if (isGclBench(title)) {
     const max = Math.max(...points.map(p => Math.max(0, p.netGcl || 0)), 1);
     const width = 36;
@@ -393,6 +439,7 @@ function asciiChart(title, points) {
 
 function benchOrder(a, b) {
   const rank = name => {
+    if (isRaceBench(name)) return -4;
     if (name === GCL_OPEN_BENCH) return -3;
     if (name === GCL_RCL8_BENCH) return -2;
     if (name === V2_BENCH) return -1;
@@ -457,6 +504,10 @@ function renderMarkdownText(entries) {
     const pts = byBench[bench];
     sections.push(`## ${bench}`);
     sections.push("");
+    if (isRaceBench(bench)) {
+      sections.push(...raceSection(pts));
+      continue;
+    }
     if (isGclBench(bench)) {
       const maxM = Math.ceil(Math.max(...pts.map(p => Math.max(0, p.netGcl || 0) / 1e6), 1) * 1.15);
       if (pts.length >= 2) {
@@ -590,6 +641,8 @@ function main() {
     entries = recordFromRungs(rest[0], rest.slice(1).join(" "));
   } else if (cmd === "record-v2" && rest[0]) {
     entries = recordFromV2(rest[0], rest.slice(1).join(" "));
+  } else if (cmd === "record-race" && rest[0]) {
+    entries = recordFromRace(rest[0], rest.slice(1).join(" "));
   } else if (cmd === "record-gcl" && rest[0]) {
     entries = recordFromGcl(rest[0], rest.slice(1).join(" "));
   } else {
@@ -617,6 +670,7 @@ module.exports = {
   recordFromRungs,
   recordFromV2,
   recordFromGcl,
+  recordFromRace,
   renderMarkdownText,
   asciiChart,
   benchOrder

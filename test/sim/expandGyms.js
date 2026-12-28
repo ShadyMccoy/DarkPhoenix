@@ -641,8 +641,7 @@ function runClusterCase(
   const bankEnd = colonyBankEnergyOf(sim.roomObjects);
   const stockEnd = colonyNonEnergyStockOf(sim.roomObjects);
   const mineralCredit = resourceCredit(stockStart, stockEnd);
-  const netGcl = colonyNetGcl({ gclDelta, mineralCredit, intentCpu, cpuPrice });
-  const sens = colonyGclSensitivity({ gclDelta, mineralCredit, intentCpu, ticks: runTicks });
+  const bankDelta = bankEnd - bankStart;
 
   let harvested = 0;
   let built = 0;
@@ -656,13 +655,17 @@ function runClusterCase(
     rclCpRaw += a.upgraded || 0;
   }
 
+  const netGcl = colonyNetGcl({ gclDelta, built, mineralCredit, bankDelta, intentCpu, cpuPrice });
+  const sens = colonyGclSensitivity({ gclDelta, built, mineralCredit, bankDelta, intentCpu, ticks: runTicks });
   const { subRcl8Cp, rcl8Cp } = splitColonyGcl({ gclDelta, rclCpDelta: rclCpRaw });
   const weightedGcl = colonyWeightedGcl({ gclDelta, rclCpDelta: subRcl8Cp, rcl8CpWeight });
   const netWeightedGcl = colonyNetWeightedGcl({
     gclDelta,
     rclCpDelta: subRcl8Cp,
     rcl8CpWeight,
+    built,
     mineralCredit,
+    bankDelta,
     intentCpu,
     cpuPrice
   });
@@ -670,7 +673,9 @@ function runClusterCase(
     gclDelta,
     rclCpDelta: subRcl8Cp,
     rcl8CpWeight,
+    built,
     mineralCredit,
+    bankDelta,
     intentCpu,
     ticks: runTicks
   });
