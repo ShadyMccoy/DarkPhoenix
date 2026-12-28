@@ -517,3 +517,17 @@ RCL6 room is below what the bot already does.
 
 Under this score, eight equal rooms gain almost nothing by pooling.
 
+### Planning by node: step 1, one graph (2026-12-28)
+
+Owner: plan by node, not by room. `src/ops/nodes.ts` now builds each place once
+per tick (`worldNodes()`), and `buildNodeGraph(room)` copies its view out of that
+set. Old and new bots end four sim worlds in identical states. Edges are still
+computed per view, and the planner still plans one room at a time.
+
+Next: spawns and banks as their own nodes, then hauling as offer and ask.
+
+Owner, same day: a level only grants the right to build. Pooling for RCL 7 or 6
+should run on through the second spawn or the terminal, and the gyms decide how
+far. The spike builds terminals as their own op; it still grants the second
+spawn with the level.
+
