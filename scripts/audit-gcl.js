@@ -24,7 +24,8 @@
  *   --multi-ticks <n>       Override multi-high-expand board horizon (default 3500)
  *   --draws <n>             Draws per cell in --board mode (default 3)
  *   --cells <list>          Comma-separated board cells (open-sprint,rcl8-expand,multi-high-expand)
- *   --snapshot-every <n>    Snapshot cadence for Layer 3 / Layer 4 (default 20000, 0 disables)
+ *   --snapshot-every <n>    Snapshot cadence for Layer 3 / Layer 4 (default 5000, 0 disables).
+ *                           scripts/drill-gcl.js starts from one.
  *   --window <n>            Telemetry window size for --research JSONL (default 2000)
  *   --cpu-price <n>         Shadow price of 1 intentCpu in e-eq (default 3.0)
  *   --compare <json>        Compare --board output against a baseline board json
@@ -621,7 +622,7 @@ function main() {
   let multiTicks = DEFAULT_BOARD_MULTI_TICKS;
   let draws = 3;
   let cells = ["open-sprint", "rcl8-expand", "multi-high-expand"];
-  let snapshotEvery = 20000;
+  let snapshotEvery = 5000;
   let windowSize = 2000;
   let cpuPrice = DEFAULT_CPU_PRICE;
   let comparePath = null;

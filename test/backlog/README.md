@@ -59,15 +59,35 @@ Owner, 2026-12-28: hill climb on empire scores, not single-room ones. This block
 replaces the single-colony track below, which stays as history and as the non-regression guard. Its "Deferred" line on
 multi-room work no longer applies. Background: `docs/WORLD_PLAN.md`.
 
+**Test behavior in links, then look for it in the long run** (owner, 2026-12-28). A fast empire test does not ask whether
+support pays. It cuts support into links, holds the rest fixed, and asks of each one: does it do its task at all? A fixed link
+should then show in the long runs. If it does not, a link is missing from the gym: add it (`test/sim/links.js`).
+
+`npm run gym:links` (~45 s) on 2026-12-28:
+
+| Link | Reading | State |
+|---|---|---|
+| Start: a full room begins to feed a poor one, with or without a storage | planned at tick 1, first energy at tick 415 (from a cold start) | works |
+| Carry: what arrives against what was planned | 106% next door, 96% two rooms away | works |
+| Absorb: extra energy appears in the store; does the room grow into it? | level 6 and 7: 66% used, 19-25% still waiting in the store, 7-13% bodies | leaks |
+| Terminal: build, load, send, unload | nothing happens, all four | missing |
+
+Not cut into links yet: claiming a room, its first spawn, shedding a room, two donors for one child.
+
 **How to judge a change**
 
 | When | Run | Read |
 |---|---|---|
+| One behavior | `npm run gym:links` (~45 s) | the link's own reading |
 | Inner loop | `npm run gym:feed` (~25 s), `npm run gym:expand` (~45 s) | GCL/t per case, 0 errors |
 | Per merge | `npm run board:gcl -- --compare <baseline.json>` (~3 min) | Net/t **and** Bank/t |
 | Anything that moves stored energy | `npm run board:gcl -- --long` (20,000 ticks a cell) | Net/t |
 | Single-room guard | `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <baseline.json>` (~2 min) | no loss |
+| Something odd at tick T of a long run | `node scripts/drill-gcl.js records/gcl-<track>-<sha>-t<T>.json` (~10 s) | the room and window where it goes wrong |
 | New champion | `npm run audit:gcl`, then `node scripts/profit-graph.js record-gcl <json> "<note>"` | `docs/CHAMPIONS.md` |
+
+Baselines are not in git (`records/` is ignored). Make both on `master` first: `npm run board:gcl` and the single-room board.
+`audit:gcl` saves a snapshot every 5,000 ticks, and a run resumed from one is the same run, tick for tick.
 
 **Trap: the short board rewards emptying the bank.** Net/t does not charge for stored energy spent. Pooling looked like
 +20/t there and was about +6/t over 20,000 ticks. `--compare` warns when a gain is smaller than the extra bank drained.
@@ -78,15 +98,18 @@ draw; `9a1bc21` (59.24, 63.29) is a tie.
 
 **Leads, in order**
 
-| Id | What | Evidence |
-|---|---|---|
-| `POOL-CONVERT` | Turn more of the shipped energy into upgrading or building | 44% over 20,000 ticks on `multi-high-expand`; the rest is haul, spawn and rot |
-| `TERMINAL-SEND` | Build a terminal and send with it | `gym:feed` `term-1to1-d4` is 16.4 GCL/t, same as before pooling; 0 sends |
-| `YOUNG-COLONY` | A shorter wait for a new room's first spawn | about 1,175 ticks after the claim |
-| `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | needs 135k points, gets about 80k; the target may be out of reach |
-| `L5-UPGRADE` | Level 5 should not upgrade less than level 4 | last section of this file; planned, not measured |
-| `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | only in the search spike |
-| `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
+`Surface` is the file a lead locks. Two leads that name `planner.ts` cannot run side by side; the first three can.
+
+| Id | What | Surface | Evidence |
+|---|---|---|---|
+| `ABSORB` | A fed room spends what arrives instead of letting it wait | `stock.ts`, `planner.ts` | `absorb-*`: 19-25% waits. Pooling converts only 44% over 20,000 ticks. Suspect: `stockFlow` spends a stock over one creep life, so it lags what comes in |
+| `TERMINAL-BUILD` | A level 6 room places and builds its terminal | `sites.ts` | `terminal-build`; `placement.ts` already picks the tile |
+| `YOUNG-COLONY` | A shorter wait for a new room's first spawn | none: cut it into links first | about 1,175 ticks after the claim |
+| `TERMINAL-USE` | Load, send, unload, as ops with a score | `kinds.ts`, `planner.ts`, `ops.ts` | the other three `terminal-*`; `gym:feed` `term-1to1-d4` 16.4 GCL/t. After `ABSORB` and `TERMINAL-BUILD` |
+| `L5-UPGRADE` | Level 5 should not upgrade less than level 4 | `planner.ts` | last section of this file; planned, not measured |
+| `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: follows from `ABSORB` | needs 135k points, gets about 80k; may be out of reach |
+| `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | `planner.ts` | only in the search spike |
+| `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | owner first | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
 
