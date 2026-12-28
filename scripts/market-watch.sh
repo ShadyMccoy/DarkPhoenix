@@ -12,5 +12,5 @@ echo "saved $saved, failed $failed"
 git add -f records/market/*.json.gz
 git commit -qm "records: market snapshots to $(date -u +%FT%H:%MZ)
 
-Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01GGYELHQJSvYmB6xcp991dk" && git push -q origin claude/eager-pascal-o4m0ub
