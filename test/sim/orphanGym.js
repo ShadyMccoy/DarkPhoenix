@@ -1,0 +1,167 @@
+/**
+ * Orphan gym: the plan changes while creeps are alive. Does every one of them still have work?
+ *
+ * Each case runs one world twice from the same tick: with the change, and without it (the twin).
+ * A creep is abandoned on a tick when no op ran it and the bot gave it no order. Moving is no proof of work:
+ * a creep left on a room exit is carried back and forth by the game. The bot stamps `memory.lp` on every creep
+ * an op runs, so the gym erases the stamp and looks for a new one. That needs no copy of the bot's own rule for
+ * which room a creep works for, so a fix may change that rule.
+ */
+"use strict";
+
+const { FastSim } = require("./fastSim");
+const { BORDERED_TERRAIN, extensions, towers } = require("./gymStrip");
+
+const OPEN = BORDERED_TERRAIN.map((row, y) => (y === 0 || y === 49 ? row : `.${row.slice(1, 49)}.`));
+const OLD = "W2N1";
+const NEAR = "W1N1";
+const COLONY = "W0N1";
+const BUILDER = ["work", "work", "carry", "carry", "carry", "carry", "carry", "move", "move", "move", "move"];
+
+const objects = sim => Object.values(sim.roomObjects).filter(Boolean);
+const memoryOf = (sim, c) => (sim.memoryData.creeps || {})[c.name] || {};
+const crewOf = (sim, job) => objects(sim).filter(o => o.type === "creep" && job.test(memoryOf(sim, o).job || ""));
+const energyOf = c => (c.store && c.store.energy) || 0;
+
+function addHome(sim, name, level, spawn, extra) {
+  sim.addRoom(name, OPEN, [
+    { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
+    { type: "source", _id: `${name}a`, x: 15, y: 25 },
+    { type: "source", _id: `${name}b`, x: 35, y: 25 },
+    { type: "spawn", name: spawn, x: 25, y: 25, energy: 300 },
+    ...extra
+  ]);
+}
+
+/** Endless energy at home: the only limit on hiring is the headcount. */
+function fillHomes(sim) {
+  for (const o of objects(sim)) {
+    if (o.type === "spawn") o.store.energy = 300;
+    if (o.type === "extension") o.store.energy = 50;
+  }
+}
+
+/** Longest time a creep may go without work: two planning rounds. Proposed, not agreed with the owner. */
+const PATIENCE = 50;
+
+const CASES = [
+  {
+    id: "handover",
+    asks: "a nearer room takes over a colony: do the old room's builders keep building it?",
+    job: /^build:W0N1:/,
+    build(botFile) {
+      const sim = new FastSim({ botFile, logConsole: false });
+      addHome(sim, OLD, 4, "Old", [...extensions(10, 4), ...towers(4)]);
+      addHome(sim, NEAR, 2, "Near", extensions(5, 3));
+      sim.addRoom(COLONY, OPEN, [
+        { type: "controller", x: 25, y: 10, owned: true, level: 1, progress: 0 },
+        { type: "source", _id: "W0N1a", x: 15, y: 25 }
+      ]);
+      return sim;
+    },
+    ready: (sim, crew) => crew.filter(c => c.room === COLONY).length >= 2 && crew.some(c => energyOf(c) > 0),
+    change(sim) {
+      objects(sim).find(o => o.type === "controller" && o.room === NEAR).level = 3;
+      sim.addRoomObjects(NEAR, extensions(7, 3).slice(5));
+    }
+  },
+  {
+    id: "site-done",
+    asks: "one room, no handover: a site finishes and the next one wants fewer builders. Do the rest get work?",
+    job: /^build:W2N1:/,
+    build(botFile) {
+      const sim = new FastSim({ botFile, logConsole: false });
+      addHome(sim, OLD, 3, "Old", [...extensions(9, 3), ...towers(3)]);
+      return sim;
+    },
+    ready: (sim, crew) => crew.length >= 2 && crew.some(c => energyOf(c) > 0),
+    prepare(sim, crew) {
+      const { job, opRoom } = memoryOf(sim, crew[0]);
+      const extra = ["extra1", "extra2"];
+      sim.addRoomObjects(
+        OLD,
+        extra.map((name, i) => ({ type: "creep", name, body: BUILDER, x: 24 + i, y: 22, energy: 250 }))
+      );
+      for (const name of extra) sim.memoryData.creeps[name] = { job, opRoom, d: true };
+    },
+    change(sim) {
+      for (const o of objects(sim)) if (o.type === "constructionSite") o.progress = o.progressTotal - 1;
+    },
+    // The twin's site must outlast the run, or it finishes too.
+    hold(sim) {
+      for (const o of objects(sim)) if (o.type === "constructionSite") o.progressTotal = 30000;
+    }
+  }
+];
+
+function run(spec, botFile, changed, ticks) {
+  const sim = spec.build(botFile);
+  const step = () => {
+    sim.tick();
+    fillHomes(sim);
+  };
+  let waited = 0;
+  while (!spec.ready(sim, crewOf(sim, spec.job))) {
+    if (++waited > 3000) throw new Error(`${spec.id}: the crew never formed`);
+    step();
+  }
+  if (spec.prepare) spec.prepare(sim, crewOf(sim, spec.job));
+  if (changed) spec.change(sim);
+  else if (spec.hold) spec.hold(sim);
+
+  let orders = {};
+  const processRooms = sim._processRooms;
+  sim._processRooms = function (list) {
+    orders = Object.assign({}, ...Object.values(list));
+    return processRooms.call(this, list);
+  };
+
+  const tally = {};
+  const before = new Set(
+    objects(sim)
+      .filter(o => o.type === "creep")
+      .map(c => c.name)
+  );
+  let stamped = 0;
+  let lifeTicks = 0;
+  for (let t = 0; t < ticks; t++) {
+    for (const m of Object.values(sim.memoryData.creeps || {})) delete m.lp;
+    step();
+    for (const c of objects(sim)) {
+      if (c.type !== "creep" || c.spawning) continue;
+      const mine = tally[c.name] || (tally[c.name] = { abandoned: 0, held: 0, streak: 0, longest: 0 });
+      lifeTicks++;
+      const ran = memoryOf(sim, c).lp !== undefined;
+      if (ran) stamped++;
+      if (ran || orders[c._id]) {
+        mine.streak = 0;
+        continue;
+      }
+      mine.abandoned++;
+      mine.held += energyOf(c);
+      mine.longest = Math.max(mine.longest, ++mine.streak);
+    }
+  }
+  if (!stamped) throw new Error("the bot stamps no creep: this gym cannot see who has work");
+  const all = Object.values(tally);
+  const sum = f => all.reduce((s, x) => s + f(x), 0);
+  return {
+    creeps: all.length,
+    hired: Object.keys(tally).filter(name => !before.has(name)).length,
+    stranded: all.filter(x => x.longest > PATIENCE).length,
+    abandoned: sum(x => x.abandoned),
+    share: sum(x => x.abandoned) / lifeTicks,
+    longest: Math.max(...all.map(x => x.longest)),
+    heldPerTick: sum(x => x.held) / ticks,
+    errors: sim.errors.length,
+    tally
+  };
+}
+
+function runOrphanCase(spec, botFile, ticks = 300) {
+  const changed = run(spec, botFile, true, ticks);
+  const twin = run(spec, botFile, false, ticks);
+  return { id: spec.id, asks: spec.asks, changed, twin, pass: changed.stranded === 0 && changed.errors === 0 };
+}
+
+module.exports = { ORPHAN_CASES: CASES, PATIENCE, runOrphanCase };

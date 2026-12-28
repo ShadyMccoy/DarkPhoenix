@@ -28,6 +28,7 @@
     "gym:invaders": "npm run build:ops && node scripts/gym-invaders.js",
     "gym:towers": "node scripts/gym-towers.js",
     "gym:keeper": "npm run build:ops && node scripts/gym-keeper.js",
+    "gym:orphans": "npm run build:ops && node scripts/gym-orphans.js",
     "log:triage": "node scripts/log-query.js triage",
     "log:diff": "node scripts/log-query.js diff",
     "profit:graph": "node scripts/profit-graph.js",

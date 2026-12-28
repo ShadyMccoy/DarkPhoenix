@@ -5,6 +5,45 @@ Observed live in W2S28 (shard0), ticks 80025800 - 80027307, 2026-12-28. Status: 
 W2S28 is a new colony: controller level 1, no spawn yet, its first spawn under construction at 23,24.
 A richer room nearby (its *sponsor*) sends the miners and builders.
 
+## Root cause: the plan can drop a job without answering for its crew
+
+The frozen builders are a symptom. The planner decides which **jobs** exist, and creeps are matched to them
+afterwards. Nothing requires that every living creep comes out with work. That has two halves:
+
+1. **No rule for leftovers.** A creep whose job is gone gets a free slot in another job, or nothing. The exceptions were added
+   one kind at a time: `keepCrews` keeps mining and hauling crews, `finishLoad` rescues loaded upgraders and haulers,
+   `assignCreeps` lets spare haulers crowd in. Builders are in none of them.
+2. **Two answers to "whose creep is this?"** The plan says which room has the job; `homeOf` separately guesses, from
+   the job's name, which room has the creep. When they disagree, the new room hires again.
+
+`docs/JOB_LOCK.md` proposes the general answer: start planning from the living creeps, then decide only the next hire.
+
+## The gym
+
+`npm run gym:orphans` (about 10 seconds; `-- --who` names the creeps). It exits 1 while a creep goes more than 50 ticks
+in a row without work. That limit is two planning rounds: a proposal, not agreed.
+
+| Case | What changes | Which half |
+|---|---|---|
+| `handover` | a nearer room takes over the colony | both |
+| `site-done` | in one room, a site finishes and the next wants fewer builders (two builders are added by hand, to copy W1S27) | leftovers only |
+
+Two throwaway patches, not in the repo, show what it can tell apart. One deterministic run each, 300 ticks:
+
+| Bot | `handover`: stranded / longest / hired | `site-done`: stranded / longest | Verdict |
+|---|---|---|---|
+| master `d1fc3c1` | 4 / 125 ticks / 4 | 2 / 232 ticks | FAIL, FAIL |
+| A: builders follow the colony to its new sponsor | 0 / 25 / 2 | 2 / 232 | pass, FAIL |
+| B: a spare builder joins the least crowded build or upgrade job | 0 / 25 / 4 | 0 / 38 | pass, pass |
+
+- **A fixes the symptom only.** The same freeze stays in a room that has no colony at all.
+- **B gives everyone work but still hires twice**, because it leaves the second half alone. `hired` shows it; the verdict does not.
+- **Orphans push others out.** On master 4 creeps are stranded, not 2: the old colony builders take the home crew's next
+  job, and that crew is then left without one.
+
+The gym checks that creeps have work, not that the work is worth doing. Crowding may waste energy, so a real fix still
+needs a race.
+
 ## What happened
 
 | Tick | Event |
@@ -26,7 +65,7 @@ A richer room nearby (its *sponsor*) sends the miners and builders.
 
 They do shift a tile now and then. That is other creeps swapping places with them, not work.
 
-## Why
+## Why these three
 
 After the handover each builder belongs to one room and its job to another.
 
