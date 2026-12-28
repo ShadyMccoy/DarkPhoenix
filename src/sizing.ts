@@ -259,12 +259,15 @@ export function tellerBody(flowEt: number, budget: number): BodyShape | null {
 /**
  * Extension filler: paired C+M so it crosses the core at full speed, CARRY
  * enough that two trips refill the whole spawn estate. Floor [1C,1M] at 100;
- * capped at 8 pairs (400e a trip).
+ * capped at 6 pairs at RCL5 (estate >= 1800, budget < 2000) to free spawn
+ * parts on saturated 1-spawn RCL5 without regressing RCL4, and 8 pairs (400e
+ * a trip) otherwise.
  */
 export function fillerBody(budget: number, estate: number): BodyShape | null {
   const unitCost = PART_COST.carry + PART_COST.move;
   if (budget < unitCost) return null;
-  const units = Math.max(1, Math.min(8, Math.floor(budget / unitCost), Math.ceil(estate / (2 * CARRY_CAP))));
+  const cap = estate >= 1800 && budget < 2000 ? 6 : 8;
+  const units = Math.max(1, Math.min(cap, Math.floor(budget / unitCost), Math.ceil(estate / (2 * CARRY_CAP))));
   return { work: 0, carry: units, move: units };
 }
 
