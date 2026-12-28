@@ -319,4 +319,84 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
       "land loop must count energy sitting in target.terminal before spawning land-haulers (planner.ts:3144)"
     );
   });
+
+  function addTarget(graph: NodeGraph, roomName: string, inflowEt: number, targetTermEnergy = 0) {
+    const tStor: any = {
+      id: `stor_${roomName}`,
+      structureType: "storage",
+      store: { energy: 0, getFreeCapacity: () => 1000000 }
+    };
+    const tTerm: any = {
+      id: `term_${roomName}`,
+      structureType: "terminal",
+      cooldown: 0,
+      store: { energy: targetTermEnergy, getFreeCapacity: () => 300000 - targetTermEnergy },
+      send: () => 0
+    };
+    const tTermNode: any = {
+      id: `terminal:term_${roomName}`,
+      kind: "terminal",
+      room: roomName,
+      x: 25,
+      y: 25,
+      bufferedEnergy: targetTermEnergy,
+      inflowEt,
+      terminal: tTerm,
+      stores: [tTerm],
+      edges: {}
+    };
+    const tCtrl: any = {
+      id: `ctrl:${roomName}`,
+      kind: "controller",
+      room: roomName,
+      x: 25,
+      y: 10,
+      owned: true,
+      bufferedEnergy: 0,
+      controller: { level: 7, ticksToDowngrade: 20000 },
+      edges: {}
+    };
+    (graph.terminalTargets as any[]).push(tTermNode);
+    graph.controllerNodes.push(tCtrl);
+    graph.nodes[tTermNode.id] = tTermNode;
+    graph.nodes[tCtrl.id] = tCtrl;
+    (global as Record<string, any>).Game.rooms[roomName] = {
+      name: roomName,
+      controller: { my: true, level: 7 },
+      storage: tStor,
+      terminal: tTerm
+    };
+  }
+
+  it("prefers closer lower-loss target when both exceed donor sendCap (TERM-RANGE-RANK)", () => {
+    const graph = makeGraph({
+      storageEnergy: 0,
+      energyAvailable: 12900,
+      donorTermEnergy: 50000,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    graph.terminalTargets![0].inflowEt = 23.3; // want 133.3 - 23.3 = 110 (lin=3)
+    addTarget(graph, "W1N2", 33.3); // want 133.3 - 33.3 = 100 (lin=1)
+    const plan = planRoom(graph);
+    const send = plan.ops.find(op => op.kind === "send");
+    assert.isOk(send);
+    assert.equal(send!.kind === "send" && send!.inputs.toRoom, "W1N2");
+  });
+
+  it("still picks farther needy target when closer target needs less than sendCap (TERM-RANGE-RANK)", () => {
+    const graph = makeGraph({
+      storageEnergy: 0,
+      energyAvailable: 12900,
+      donorTermEnergy: 50000,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    graph.terminalTargets![0].inflowEt = 116.3; // want 17 (lin=3 -> 15.52 delivered)
+    addTarget(graph, "W1N2", 123.3); // want 10 (lin=1 -> 9.68 delivered)
+    const plan = planRoom(graph);
+    const send = plan.ops.find(op => op.kind === "send");
+    assert.isOk(send);
+    assert.equal(send!.kind === "send" && send!.inputs.toRoom, "W4N1");
+  });
 });

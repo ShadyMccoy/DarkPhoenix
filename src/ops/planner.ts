@@ -3004,23 +3004,27 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const ranked = (graph.terminalTargets ?? [])
         .map(target => {
           const theirs = levelOf(target.room);
-          if (rcl === 8 && theirs >= 8) return { target, theirBank: undefined, mostEt: 0 };
+          if (rcl === 8 && theirs >= 8) {
+            return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0 };
+          }
           const theirBank = (graph.banks ?? []).find(b => b.room === target.room);
           const theirStored = storedOf(target.room, theirBank) + target.bufferedEnergy;
           const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
           const wantEt = stockFlow(wanted, theirStored);
           const mostEt = Math.min(idle, wantEt - (target.inflowEt ?? 0));
-          return { target, theirBank, mostEt };
+          const range =
+            typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
+              ? Game.map.getRoomLinearDistance(roomName, target.room, true)
+              : 1;
+          const loss = shipShare(range);
+          const sendCap = liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss));
+          const effEt = Math.min(mostEt, sendCap) / (1 + loss);
+          return { target, theirBank, mostEt, range, loss, effEt };
         })
         .filter(c => c.mostEt >= 1)
-        .sort((a, b) => b.mostEt - a.mostEt);
+        .sort((a, b) => b.effEt - a.effEt || a.loss - b.loss);
 
-      for (const { target, theirBank, mostEt } of ranked) {
-        const range =
-          typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
-            ? Game.map.getRoomLinearDistance(roomName, target.room, true)
-            : 1;
-        const loss = shipShare(range);
+      for (const { target, theirBank, mostEt, range, loss } of ranked) {
         const landDist = theirBank ? spawnNode.edges[theirBank.id]?.dist : undefined;
         if (landDist !== undefined) {
           const hBody = haulerBodyFor(mostEt, landDist, budget);
@@ -3094,6 +3098,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               )
             );
             spawnUsed += count * each.consumes.spawnPartsEt;
+            totalBodyEnergyEt += count * each.consumes.energyEt;
             chains.push(
               `term-load: ${count}xH(${body.carry}C) bank -> terminal @ d=${dist} ${termLoadEt.toFixed(1)} e/t`
             );
@@ -3131,6 +3136,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               )
             );
             spawnUsed += count * each.consumes.spawnPartsEt;
+            totalBodyEnergyEt += count * each.consumes.energyEt;
             chains.push(
               `term-unload: ${count}xH(${body.carry}C) terminal -> bank @ d=${dist} ${unloadEt.toFixed(1)} e/t`
             );
