@@ -2991,6 +2991,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const termFuel = hasSale ? SHIPPING_FUEL : 0;
     const sentByTerm = new Set<string>();
     let sendingTerm = false;
+    let termTargetFull = false;
     let termLoadEt = 0;
     let termLoadNeed = 0;
 
@@ -3029,6 +3030,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const flowEt = Math.min(mostEt, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
         if (flowEt < 1) continue;
         const targetFree = target.terminal?.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
+        if (targetFree < MIN_LOT) {
+          sentByTerm.add(target.room);
+          termTargetFull = true;
+          continue;
+        }
         const amount = Math.min(Math.floor(flowEt * TERMINAL_COOLDOWN), targetFree);
         if (amount < MIN_LOT) continue;
         const cost =
@@ -3055,7 +3061,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
       const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
       const termFree = desk.store.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
-      if (sendingTerm && termDist !== undefined && termFree >= MIN_LOT && bankSpare(graph) > 0) {
+      if (sendingTerm && termDist !== undefined && termFree >= MIN_LOT && (liveSurplusEt > 0 || bankSpare(graph) > 0)) {
         const targetBuffer = Math.min(
           termFree + haveEnergy,
           Math.max(termLoadNeed, Math.ceil(termLoadEt * TERMINAL_COOLDOWN * 2))
@@ -3093,7 +3099,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             );
           }
         }
-      } else if (!sendingTerm && termDist !== undefined && storage && storageFree >= MIN_LOT) {
+      } else if (!sendingTerm && !termTargetFull && termDist !== undefined && storage && storageFree >= MIN_LOT) {
         const excess = haveEnergy - termFuel;
         const unloadMin = hasSale ? SHIPPING_FUEL : MIN_LOT;
         if (excess >= unloadMin) {
@@ -3140,8 +3146,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;
       if (dist === undefined) continue;
+      const theirTermEnergy = (graph.terminalTargets ?? []).find(t => t.room === bank.room)?.bufferedEnergy ?? 0;
       const wantEt = Math.min(
-        stockFlow(wanted, bank.bufferedEnergy),
+        stockFlow(wanted, bank.bufferedEnergy + theirTermEnergy),
         bank.kind === "bank" ? Infinity : Math.max(0, PILE_FLOAT - bank.bufferedEnergy) / (2 * dist)
       );
       const mostEt = Math.min(idle, wantEt - (bank.inflowEt ?? 0));

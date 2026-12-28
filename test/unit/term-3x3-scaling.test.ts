@@ -280,7 +280,31 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     );
   });
 
-  it("does not fall through to lin>=2 land-haulers or donor term-unload when target terminal is full", () => {
+  it("does not fall through to lin>=2 land-haulers or donor term-unload when target terminal is full (mineral-blocked free=0)", () => {
+    const graph = makeGraph({
+      storageEnergy: 200000,
+      energyAvailable: 12900,
+      donorTermEnergy: 50000,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0,
+      landDist: 120
+    });
+    const tTerm = graph.terminalTargets![0].terminal!;
+    (tTerm.store as any).getFreeCapacity = () => 0;
+    const plan = planRoom(graph);
+    assert.isFalse(
+      plan.ops.some(op => op.kind === "haul" && op.inputs.toNodeId === "bank:W4N1"),
+      "must not spawn expensive lin>=2 land-haulers when target.terminal is transiently full (planner.ts:3033,3136)"
+    );
+    assert.isFalse(
+      plan.ops.some(
+        op => op.kind === "haul" && op.inputs.supply.at === graph.terminalNode!.id && op.inputs.toNodeId === graph.spawnNode!.id
+      ),
+      "must not ping-pong donor terminal back into storage while waiting for target.terminal to drain (planner.ts:3096)"
+    );
+  });
+
+  it("does not fall through to lin>=2 land-haulers when target terminal already holds 300k energy", () => {
     const graph = makeGraph({
       storageEnergy: 200000,
       energyAvailable: 12900,
@@ -292,13 +316,7 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     const plan = planRoom(graph);
     assert.isFalse(
       plan.ops.some(op => op.kind === "haul" && op.inputs.toNodeId === "bank:W4N1"),
-      "must not spawn expensive lin>=2 land-haulers when target.terminal is transiently full (planner.ts:3033,3136)"
-    );
-    assert.isFalse(
-      plan.ops.some(
-        op => op.kind === "haul" && op.inputs.supply.at === graph.terminalNode!.id && op.inputs.toNodeId === graph.spawnNode!.id
-      ),
-      "must not ping-pong donor terminal back into storage while waiting for target.terminal to drain (planner.ts:3096)"
+      "land loop must count energy sitting in target.terminal before spawning land-haulers (planner.ts:3144)"
     );
   });
 });
