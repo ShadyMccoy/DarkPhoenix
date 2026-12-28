@@ -93,8 +93,9 @@ Baselines are not in git (`records/` is ignored). Make both on `master` first: `
 +20/t there and was about +6/t over 20,000 ticks. `--compare` warns when a gain is smaller than the extra bank drained.
 
 **Champion to beat** (`884a8f7`, one draw a track): `3x3-gcl-open` 59.26 net/t over 60,000 ticks, `3x3-gcl-rcl8` 63.18 net/t
-over 40,000. Run `--track open` and `--track rcl8` side by side: about 11 minutes. A challenger must win on more than one
-draw; `9a1bc21` (59.24, 63.29) is a tie.
+over 40,000. Run `--track open` and `--track rcl8` side by side: about 11 minutes. A challenger wins most draws of the board
+first, then one track by more than 1% without losing more than 1% on the other. `9a1bc21` (59.24, 63.29) is a tie. A new
+champion is recorded and pushed to `master` at once.
 
 **Leads, in order**
 
