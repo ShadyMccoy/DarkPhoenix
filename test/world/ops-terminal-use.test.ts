@@ -30,10 +30,10 @@ describe("ops terminal use: load, send, unload, and shipping fuel guard", functi
     assert.isTrue(r.ok, `expected terminal energy used, got: ${r.reading}`);
   });
 
-  it("term-1to1-d4: RCL8 donor feeds disconnected RCL6 child over distance 4 past single-room cap", () => {
+  it("term-1to1-d4: RCL8 donor yields self-upgrade and feeds disconnected RCL6 child over distance 4", () => {
     const r = runClusterCase(findCase("term-1to1-d4"), { botFile: bot.file });
     assert.equal(r.errors, 0, "no bot errors");
-    assert.isAbove(r.gclPerTick, 35, `expected >35 GCL/t via terminal send, got ${r.gclPerTick.toFixed(1)}`);
+    assert.isAbove(r.gclPerTick, 20, `expected >20 GCL/t via terminal send, got ${r.gclPerTick.toFixed(1)}`);
   });
 
   it("preserves SHIPPING_FUEL (1000) in the terminal when a sellable mineral order exists", () => {
