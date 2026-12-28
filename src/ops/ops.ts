@@ -2472,6 +2472,14 @@ function tileBlocked(room: Room, x: number, y: number, blocked: Set<number>): bo
     .some(c => c.my && (c.getActiveBodyparts(MOVE) === 0 || (Boolean(c.memory.arrived) && isMineJob(c.memory.job))));
 }
 
+/** The sac whose path leads home from here, if every tile of the way is open. */
+function openLaneHome(creep: Creep, sacs: Sac[], blocked: Set<number>): Sac | undefined {
+  return sacs.find(s => {
+    const here = s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y);
+    return here > 0 && s.path.slice(0, here).every(t => !tileBlocked(creep.room, t.x, t.y, blocked));
+  });
+}
+
 /** One step along the sac path toward `path[goal]`; pathfinds only when off it. */
 function followPath(
   creep: Creep,
@@ -2544,9 +2552,7 @@ function walkToRefill(
     if (!peerCloser) {
       // Out on a spine, come back down it first. Once the leg to the spawn has
       // started it is kept, or a route over another sac's path would flip it back.
-      const out = creep.memory.toSpawn
-        ? undefined
-        : sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
+      const out = creep.memory.toSpawn ? undefined : openLaneHome(creep, sacs, blocked);
       if (out) followPath(creep, out, 0, blocked, hub.room, { x: spawn.pos.x, y: spawn.pos.y, room: hub.room });
       else {
         creep.memory.toSpawn = true;
@@ -2657,7 +2663,7 @@ export function runFilling(
   const goHome = (): void => {
     if (atBank) return;
     const homeTarget = { x: at.x, y: at.y, room: hub.room };
-    const sac = sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
+    const sac = openLaneHome(creep, sacs, blocked);
     if (sac) followPath(creep, sac, 0, blocked, hub.room, homeTarget);
     else moveToward(creep, homeTarget, 1);
   };
