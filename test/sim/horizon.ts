@@ -109,8 +109,10 @@ export function keeperOp(room: string, node: string, dist = KEEPER_WALK): Virtua
 
 const spawnsAt = (level: number): number => (level >= 8 ? 3 : level === 7 ? 2 : 1);
 
-function upgradeParts(): number {
-  const body = upgraderBody(KEEPER_BUDGET);
+const BUDGET_AT: Record<number, number> = { 6: 2300, 7: 5600, 8: 12900 };
+
+function upgradeParts(level: number): number {
+  const body = upgraderBody(BUDGET_AT[level] ?? BUDGET_AT[6]);
   if (!body) throw new Error("no upgrader");
   const one = scoreUpgrade(body, 0, scoreSpawn(body, 0).arrivalTtl as number, Infinity);
   return one.consumes.spawnPartsEt / one.cpEt;
@@ -211,14 +213,15 @@ export function rulesOf(problem: Problem) {
   };
   const income = (done: Set<string>): number => rooms.reduce((n, r) => n + spareOf(r, done), 0);
 
-  return { index, home, levelOf, hasTerminal, spareOf, freeParts, fits, open, ceiling, income };
+  const takes = (room: string, done: Set<string>): number => roomFor(freeParts(room, done), levelOf(room, done));
+  return { index, home, levelOf, hasTerminal, spareOf, freeParts, takes, fits, open, ceiling, income };
 }
 
-export const roomFor = (parts: number): number => Math.max(0, parts) / upgradeParts();
+export const roomFor = (parts: number, level: number): number => Math.max(0, parts) / upgradeParts(level);
 
 export function search(problem: Problem, prune = true): Solution {
   const { rooms, ops, horizon, transfers = true } = problem;
-  const { index, home, hasTerminal, spareOf, freeParts, fits, open, ceiling, income } = rulesOf(problem);
+  const { index, home, hasTerminal, spareOf, freeParts, takes, fits, open, ceiling, income } = rulesOf(problem);
 
   const seen = new Map<string, State[]>();
   const beaten = (s: State): boolean => {
@@ -259,7 +262,7 @@ export function search(problem: Problem, prune = true): Solution {
     const rates = new Map<number, number>();
     const room = new Map<string, number>();
     let rate = income(s.done);
-    const space = (to: string): number => room.get(to) ?? roomFor(freeParts(to, s.done));
+    const space = (to: string): number => room.get(to) ?? takes(to, s.done);
     const give = (i: number, amount: number): void => {
       rates.set(i, (rates.get(i) ?? 0) + amount);
       room.set(ops[i].room, space(ops[i].room) - amount);

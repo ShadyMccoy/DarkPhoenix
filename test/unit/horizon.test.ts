@@ -138,4 +138,26 @@ describe("horizon spike: which virtual op to fund next", () => {
     const pooled = orderSearch(p);
     assert.isAbove(pooled.earned, orderSearch({ ...p, transfers: false }).earned * 1.03);
   });
+
+  const maxed = (name: string, at: number): RoomStart => ({ name, at, terminal: true, level: 8, spare: 150, baseParts: 0.6 });
+  const feeding = (receiver: RoomStart): Problem => {
+    const rooms = [maxed("big", 0), receiver];
+    const ops = levelOps(receiver, 8, { 7: 26 }, { 7: 0.265 });
+    return { rooms, ops, horizon: 200000 };
+  };
+
+  it("has a level 8 room feed a younger one, and credits it for what lands", () => {
+    const p = feeding(measured("young", 1));
+    const plan = orderSearch(p);
+    const alone = orderSearch({ ...p, transfers: false });
+    console.log(`alone ${(alone.earned / 1e6).toFixed(2)}M fed ${(plan.earned / 1e6).toFixed(2)}M\n${tell(plan)}\ncredit ${(plan.credits.big / 1e6).toFixed(2)}M`);
+    assert.isAbove(plan.earned, alone.earned);
+    assert.isAbove(plan.credits.big, 0);
+    assert.closeTo(plan.credits.big + plan.credits.young, 0, 1);
+  });
+
+  it("sends nothing to a room with nothing left to unlock", () => {
+    const plan = orderSearch(feeding(maxed("twin", 1)));
+    assert.equal(plan.credits.big, 0);
+  });
 });

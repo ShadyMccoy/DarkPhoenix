@@ -467,3 +467,25 @@ keeper nodes out), the 0.05 parts/t of other crew, and the structure costs.
 `planRoom` assembles the same scores into chains its own way, so the two can
 still differ.
 
+
+### Putting the search into the bot: agreed tests
+
+Agreed by the owner, 2026-12-28 ("I think we can start with that").
+
+1. In a two-room test where pooling should pay, the bot chooses it by itself
+   and reaches the next level at least 15% sooner than with sharing off.
+2. It does not reverse a choice unless something in the world changed,
+   including after a memory wipe between two near-equal options. A new plan
+   replaces the old only if it earns clearly more (start at 2%).
+3. Every price in the search comes from an op's score.
+4. With one room, the bot behaves as it does today.
+5. The search is spread across ticks and uses at most 2 CPU in any tick.
+
+No rule names a room to focus on.
+
+### Lab statistics: credit for deliveries
+
+Owner, 2026-12-28, for lab scoring and hill climbing only: a room is credited
+for energy it lands in another room and the receiver is debited the same, so a
+donor still scores well and a receiver's progress is not counted as its own.
+`orderSearch` returns `credits`; they sum to zero.
