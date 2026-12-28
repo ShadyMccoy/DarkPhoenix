@@ -3095,7 +3095,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           }
         }
       } else if (!sendingTerm && termDist !== undefined && storage && storageFree >= MIN_LOT) {
-        const excess = haveEnergy - termFuel;
+        const hasGoods = (Object.keys(desk.store) as ResourceConstant[]).some(
+          r => r !== RESOURCE_ENERGY && (desk.store[r] ?? 0) > 0
+        );
+        const unloadReserve =
+          hasGoods || hasSale || ops.some(o => o.kind === "dig") ? Math.max(termFuel, 5000) : termFuel;
+        const excess = haveEnergy - unloadReserve;
         const unloadMin = hasSale ? SHIPPING_FUEL : MIN_LOT;
         if (excess >= unloadMin) {
           const dist = Math.max(1, termDist);

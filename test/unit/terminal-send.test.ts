@@ -3,52 +3,16 @@ import { assert } from "chai";
 import { OP_TYPES } from "../../src/ops/kinds";
 import { buildNodeGraph } from "../../src/ops/nodes";
 import { INTENT_CPU } from "../../src/ops/ops";
+import { planRoom } from "../../src/ops/planner";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const C = require("@screeps/common/lib/constants");
 
 function installGlobals() {
   const g = global as any;
   const saved: Record<string, any> = {};
-  const keys = [
-    "Game",
-    "Memory",
-    "RoomPosition",
-    "OK",
-    "ERR_NO_PATH",
-    "ERR_INVALID_ARGS",
-    "FIND_SOURCES",
-    "FIND_MY_SPAWNS",
-    "FIND_MY_STRUCTURES",
-    "FIND_STRUCTURES",
-    "FIND_DROPPED_RESOURCES",
-    "FIND_MY_CONSTRUCTION_SITES",
-    "FIND_HOSTILE_CREEPS",
-    "FIND_MINERALS",
-    "FIND_EXIT_LEFT",
-    "FIND_EXIT_RIGHT",
-    "FIND_EXIT_TOP",
-    "FIND_EXIT_BOTTOM",
-    "RESOURCE_ENERGY",
-    "STRUCTURE_SPAWN",
-    "STRUCTURE_EXTENSION",
-    "STRUCTURE_CONTAINER",
-    "STRUCTURE_STORAGE",
-    "STRUCTURE_LINK",
-    "STRUCTURE_ROAD",
-    "STRUCTURE_RAMPART",
-    "STRUCTURE_LAB",
-    "STRUCTURE_TERMINAL",
-    "STRUCTURE_TOWER",
-    "STRUCTURE_KEEPER_LAIR",
-    "STRUCTURE_INVADER_CORE",
-    "TERRAIN_MASK_WALL",
-    "TERRAIN_MASK_SWAMP",
-    "TERMINAL_COOLDOWN"
-  ];
+  const keys = ["Game", "Memory", "RoomPosition", ...Object.keys(C)];
   for (const k of keys) saved[k] = g[k];
-  for (const k of keys) {
-    if (k !== "Game" && k !== "Memory" && k !== "RoomPosition") g[k] = C[k];
-  }
+  for (const k of Object.keys(C)) g[k] = C[k];
   g.RoomPosition = class MockRoomPosition {
     constructor(public x: number, public y: number, public roomName: string) {}
     getRangeTo(a: any, b?: number) {
@@ -268,5 +232,147 @@ describe("TERMINAL-USE infrastructure (send op, terminalTargets, sentTo, termina
 
     const w5Graph = buildNodeGraph(w5.room);
     assert.equal(w5Graph.spawnNode!.inflowEt, 50, "receiver spawnNode.inflowEt must count send ops from W2N1");
+  });
+
+  it("reserves 5000 energy in a mineral-bearing terminal against term-unload, while energy-only terminals still unload", () => {
+    const buildTestGraph = (store: Record<string, number>) => {
+      const g = global as any;
+      g.Game = {
+        time: tick,
+        cpu: { getUsed: () => 0 },
+        rooms: {},
+        spawns: {},
+        creeps: {},
+        constructionSites: {},
+        gcl: { level: 10 },
+        market: { getAllOrders: () => [], getHistory: () => [] },
+        map: {
+          describeExits: () => ({}),
+          getRoomTerrain: () => ({ get: () => 0 }),
+          getRoomLinearDistance: () => 0
+        }
+      };
+      const used = Object.values(store).reduce((s, n) => s + n, 0);
+      const stor: any = {
+        id: "st_W1N1",
+        structureType: "storage",
+        my: true,
+        pos: new g.RoomPosition(25, 23, "W1N1"),
+        store: { energy: 50000, getFreeCapacity: () => 950000 }
+      };
+      const desk: any = {
+        id: "term_W1N1",
+        structureType: "terminal",
+        my: true,
+        cooldown: 0,
+        pos: new g.RoomPosition(23, 23, "W1N1"),
+        store: { ...store, getFreeCapacity: () => 300000 - used }
+      };
+      const spawnObj: any = {
+        id: "sp_W1N1",
+        name: "Spawn_W1N1",
+        structureType: "spawn",
+        my: true,
+        spawning: null,
+        pos: new g.RoomPosition(25, 25, "W1N1"),
+        store: { energy: 300, getFreeCapacity: () => 0 }
+      };
+      const spawnNode: any = {
+        id: "spawn:W1N1",
+        kind: "spawn",
+        room: "W1N1",
+        x: 25,
+        y: 25,
+        spots: 8,
+        bufferedEnergy: 50000,
+        live: true,
+        spawns: [spawnObj],
+        stores: [stor],
+        refills: [],
+        piles: [],
+        edges: { "terminal:term_W1N1": { dist: 2, steps: 2, roaded: false, tiles: 0 }, "ctrl:c1": { dist: 5, steps: 5, roaded: false, tiles: 0 } }
+      };
+      const terminalNode: any = {
+        id: "terminal:term_W1N1",
+        kind: "terminal",
+        room: "W1N1",
+        x: 23,
+        y: 23,
+        spots: 8,
+        bufferedEnergy: store.energy ?? 0,
+        live: true,
+        terminal: desk,
+        stores: [desk],
+        edges: { "spawn:W1N1": { dist: 2, steps: 2, roaded: false, tiles: 0 } }
+      };
+      const ctrlNode: any = {
+        id: "ctrl:c1",
+        kind: "controller",
+        room: "W1N1",
+        x: 25,
+        y: 20,
+        spots: 8,
+        owned: true,
+        bufferedEnergy: 0,
+        controller: { level: 6, ticksToDowngrade: 20000 },
+        edges: {}
+      };
+      const src1: any = {
+        id: "src:s1",
+        kind: "source",
+        room: "W1N1",
+        x: 15,
+        y: 25,
+        spots: 3,
+        sourceCapEt: 10,
+        bufferedEnergy: 0,
+        live: true,
+        edges: { "spawn:W1N1": { dist: 10, steps: 10, roaded: false, tiles: 0 } }
+      };
+      spawnNode.edges["src:s1"] = { dist: 10, steps: 10, roaded: false, tiles: 0 };
+      return {
+        tick,
+        roomName: "W1N1",
+        rooms: { W1N1: { rcl: 6, energyAvailable: 2300, energyCapacityAvailable: 2300, creeps: [] } },
+        spawnNode,
+        controllerNode: ctrlNode,
+        terminalNode,
+        sourceNodes: [src1],
+        miningRoomOf: { "src:s1": "W1N1" },
+        controllerNodes: [ctrlNode],
+        relayNodes: [],
+        banks: [],
+        terminalTargets: [],
+        nodes: { "spawn:W1N1": spawnNode, "terminal:term_W1N1": terminalNode, "ctrl:c1": ctrlNode, "src:s1": src1 },
+        built: { extension: 40, storage: 1, terminal: 1, tower: 2, container: 2 },
+        openSites: [],
+        damagedRoads: [],
+        raids: {},
+        towers: [],
+        unseen: [],
+        occupiedPositions: new Set(),
+        obstaclePositions: new Set(),
+        roadPositions: new Set(),
+        containerPositions: new Set(),
+        hasStorage: true,
+        spawnCount: 1
+      } as any;
+    };
+
+    const withMineral = planRoom(buildTestGraph({ energy: 5000, Z: 4000 }));
+    assert.isFalse(
+      withMineral.ops.some(
+        op => op.kind === "haul" && op.inputs.supply.at === "terminal:term_W1N1" && op.inputs.toNodeId === "spawn:W1N1"
+      ),
+      "terminal holding minerals (Z: 4000, energy: 5000) must reserve 5000 energy against term-unload"
+    );
+
+    const energyOnly = planRoom(buildTestGraph({ energy: 5000 }));
+    assert.isTrue(
+      energyOnly.ops.some(
+        op => op.kind === "haul" && op.inputs.supply.at === "terminal:term_W1N1" && op.inputs.toNodeId === "spawn:W1N1"
+      ),
+      "energy-only terminal (energy: 5000, no minerals/dig) should still emit term-unload"
+    );
   });
 });
