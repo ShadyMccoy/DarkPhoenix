@@ -14,9 +14,9 @@ const OPEN = Array.from({ length: 50 }, (_, y) =>
 const YOUNG = { name: "young", rcl: 6, exts: 40, stock: 0, links: true, progress: RCL7_AT - TO_GO };
 const DONOR = { name: "full", rcl: 8, exts: 60, stock: 900000, links: true };
 
-describe("backlog: pooling across rooms", function () {
+describe("ops pooling: stored energy crosses rooms", function () {
   this.timeout(600000);
-  const bot = opsBot("ops-pooling-backlog");
+  const bot = opsBot("ops-pooling");
 
   const run = (cases: any[]): { levelled: number; errors: unknown[]; donorStock: number } => {
     let levelled = TICKS;
@@ -37,12 +37,24 @@ describe("backlog: pooling across rooms", function () {
     return { levelled, errors: result.errors, donorStock };
   };
 
+  let alone: ReturnType<typeof run>;
+
+  before(() => {
+    alone = run([YOUNG]);
+  });
+
   it("a young room beside a full maxed one reaches its next level at least 15% sooner", () => {
-    const alone = run([YOUNG]);
     const paired = run([YOUNG, DONOR]);
     console.log(`level 7 at tick ${alone.levelled} alone, ${paired.levelled} beside a full room (its storage ${paired.donorStock})`);
     assert.deepEqual(alone.errors.concat(paired.errors), []);
     assert.isBelow(alone.levelled, TICKS, "the young room must level on its own inside the run");
     assert.isAtMost(paired.levelled, 0.85 * alone.levelled);
+  });
+
+  it("a neighbour with nothing stored costs the young room nothing", () => {
+    const paired = run([YOUNG, { ...DONOR, stock: 0 }]);
+    console.log(`level 7 at tick ${paired.levelled} beside an empty room`);
+    assert.deepEqual(paired.errors, []);
+    assert.isAtMost(paired.levelled, 1.02 * alone.levelled);
   });
 });

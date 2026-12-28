@@ -531,3 +531,15 @@ should run on through the second spawn or the terminal, and the gyms decide how
 far. The spike builds terminals as their own op; it still grants the second
 spawn with the level.
 
+
+
+### Sending stored energy (2026-12-28)
+
+A neighbour's storage is a node (`bank:<room>`), and `planSend` in the planner
+sends stored energy the room's own plan leaves alone, as an ordinary `haul`, to
+a room with a lower controller level, until its bank holds about 200k. In
+`test/world/ops-pooling.test.ts` the young room levels at tick 1,854 instead of
+4,815. Three placeholder rules that the long-range search should replace: the
+sender serves its own plan first, only lower levels receive, and the 200k target.
+A room's own bank is still folded into its spawn node.
+\n

@@ -75,6 +75,7 @@ interface Places {
   relayNodes: WorldNode[];
   terminalNode: WorldNode | null;
   labNode: WorldNode | null;
+  bankNode: WorldNode | null;
 }
 
 const buffered = (piles: Resource[], stores: (StructureContainer | StructureStorage)[]): number =>
@@ -1006,7 +1007,23 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
     }
   }
 
-  const places: Places = { topo, spawnNode, mineralNode, relayNodes, terminalNode, labNode };
+  const storage = controller?.my ? homeScan.storages[0] : undefined;
+  const bankNode: WorldNode | null = storage
+    ? {
+        id: `bank:${room.name}`,
+        kind: "bank",
+        room: room.name,
+        x: storage.pos.x,
+        y: storage.pos.y,
+        spots: 8,
+        edges: {},
+        bufferedEnergy: storage.store[RESOURCE_ENERGY],
+        live: true,
+        stores: [storage]
+      }
+    : null;
+
+  const places: Places = { topo, spawnNode, mineralNode, relayNodes, terminalNode, labNode, bankNode };
   cache.places.set(room.name, places);
   return places;
 }
@@ -1022,7 +1039,9 @@ export function worldNodes(): Record<string, WorldNode> {
     const room = cache.gameRooms[name];
     if (!room.controller?.my) continue;
     const p = placesOf(cache, room);
-    for (const n of [p.spawnNode, p.mineralNode, p.terminalNode, p.labNode, ...p.relayNodes]) if (n) world[n.id] = n;
+    for (const n of [p.spawnNode, p.mineralNode, p.terminalNode, p.labNode, p.bankNode, ...p.relayNodes]) {
+      if (n) world[n.id] = n;
+    }
   }
   return world;
 }
@@ -1083,6 +1102,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const relayNodes = places.relayNodes.map(viewOf);
   const terminalNode = places.terminalNode ? viewOf(places.terminalNode) : null;
   let labNode = places.labNode ? viewOf(places.labNode) : null;
+  const banks: WorldNode[] = [];
+  if (spawnNode && places.bankNode) {
+    for (const name of Object.keys(cache.gameRooms)) {
+      const other = cache.gameRooms[name];
+      if (name === room.name || !other.controller?.my) continue;
+      const theirs = placesOf(cache, other).bankNode;
+      if (theirs) banks.push(viewOf(theirs));
+    }
+  }
 
   // 6. Wire edges between spawnNode, controllerNode, and EVERY source/controller node.
   //    (Same-room edges use cached Dijkstra; cross-room edges use world-tile distance.)
@@ -1265,7 +1293,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   // What the spawn's creeps cannot walk to is not part of this room's graph.
   if (spawnNode) {
     const cutOff = (n: WorldNode): boolean => n !== spawnNode && n !== controllerNode && !n.edges[spawnNode!.id];
-    for (const list of [sourceNodes, controllerNodes, relayNodes]) {
+    for (const list of [sourceNodes, controllerNodes, relayNodes, banks]) {
       for (const n of list.filter(cutOff)) {
         list.splice(list.indexOf(n), 1);
         delete nodes[n.id];
@@ -1400,6 +1428,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     mineralNode,
     terminalNode,
     labNode,
+    banks,
     ...(terminalNode ? { market: marketFor(room.name) } : {}),
     openSites,
     sitesById,
