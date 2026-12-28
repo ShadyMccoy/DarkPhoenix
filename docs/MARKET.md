@@ -57,17 +57,86 @@ Buying straight from the market also works for a start: GH costs about 13 energy
 paid for by accepting energy bids, against the 25 it saves. That needs a terminal and one lab, and
 proves the boosting step before the chemistry.
 
-## Pricing our orders
+## The trading framework
 
-- **Fair price:** `w * regional + (1 - w) * shard`, with `w = n / (n + k)`, `n` the offers
-  within 20 rooms, `k` about 5. The gap between the two is capped at the shipping cost.
-- **Tilt by stock:** `value = fair * (1 - tilt * (stock - target) / scale)`. This replaces
-  `keepWorth`, which already does a simpler version.
-- **Margin:** selling must stay at least 10.5% above buying to cover both 5% fees.
-- **Target:** what we use, plus what we expect to sell, over the days it takes to restock.
-- **Fees:** raising a price costs 5% of the increase, lowering is free. An order that
-  expires after 30 days refunds the fee on what is unsold; cancelling does not. So post
-  small orders and move them only when several percent off.
+Everything is measured in energy, as in `src/ops/worth.ts`. One rule drives it: **trade when
+a unit is worth more on the side it moves to, after all costs.**
+
+### 1. What one more unit is worth to us: `V`
+
+For each good and room, line up its uses from best to worst, each with a worth per unit and
+units per day, then resale last. `V` is the worth of the first use not yet covered by stock.
+So `V` falls as stock grows, and no separate low and high lines are needed. Past the last
+use and what we can expect to resell, `V` is zero.
+
+### 2. What a credit is worth: `c`
+
+Credits are one more good, held by the account instead of a room. Bids for energy give about
+83 credits per energy spent; posted bids of ours would pay about 142 per energy received.
+So `c` lies between 1/83 when credits are short and 1/142 when they are plentiful, and
+slides between the two with the balance.
+
+### 3. The five moves
+
+`p` is the price, `ship` the energy to move one unit between the two rooms.
+
+| Move | Gain per unit | Who ships | Speed |
+|---|---|---|---|
+| Accept a bid (sell) | `p*c - ship - V` | us | now |
+| Post a sell offer | `0.95*p*c - V` | them | waits |
+| Accept an offer (buy) | `V - p*c - ship` | us | now |
+| Post a bid (buy) | `V - 1.05*p*c` | them | waits |
+| Send to our own room | `V there - V here - ship` | us | now |
+
+Only moves with a positive gain are considered. Accepting and sending use the terminal, which
+then waits 10 ticks. Posted orders do not, so they are limited by credits instead.
+
+### 4. What price to post
+
+Pick the price with the most **gain per unit times units filled per day**. The fill rate at
+each price comes from the saved order books, counting nearby fills more, and falling back to
+the whole shard when there are few. The average price is never used: it mixes two markets.
+
+### 5. How much
+
+    target   = daily use * days a posted bid takes to fill, plus a safety margin
+    to buy   = target - stock - already on order
+    to sell  = stock - target
+
+Accept someone's order instead of waiting when we would run out first, or when space or
+credits run out first.
+
+### 6. Looking after posted orders
+
+- Bids start low and step up. Raising costs 5% of the increase only, so this loses nothing.
+- Sell offers start near the chosen price and step down. A cut gives no fee back.
+- Move only when the best price has shifted by more than about 5%.
+- Do not cancel; let an unwanted order expire, which refunds the fee on the unsold part.
+  Cancel a bid only if we must not receive the goods.
+
+### 7. Limits
+
+- Keep a credit reserve; at most a quarter of the balance in open bids.
+- Keep shipping energy in the terminal, and a share of its 300,000 units per good.
+- No order counts without a trading path (`Game.map.hasTerminalConnection`).
+- The game allows 300 open orders and 10 accepted deals a tick.
+
+### 8. Worked through, 28 December (credits short, `c` = 1/83)
+
+| Good | `V` | Cost or price now | Move |
+|---|---|---|---|
+| H | 23, inside GH | about 5 at 375 | Post a bid, up to our daily need |
+| L | needed for GH | under 1 at 15 | Post a bid |
+| Z | needed for GH | we mine it | Keep; selling costs more to ship than it earns |
+| X | 12, by resale | about 9 at 700 | Skip while credits are short |
+| GH | 25 | about 13 to 14 | Buy for the first proof, then make it |
+
+### 9. How it fits the bot
+
+One pure module gives `V`, `c` and the gains; it extends `worth.ts` and replaces `keepWorth`.
+The moves become op kinds beside today's `sell`: `buy`, `post` and `send`. Each promises
+goods and credits, and the ledger compares that with what was given. Open orders are read
+from the game, so nothing new is stored in Memory.
 
 ## What is uncertain
 
@@ -102,4 +171,4 @@ proves the boosting step before the chemistry.
    allows a terminal and labs.
 2. Boosting step, with bought GH.
 3. Own-use worth in the chemistry, then making GH and GH2O.
-4. Posting offers and bids with the pricing rule.
+4. The trading framework: worths first, then `buy`, `post` and `send`.
