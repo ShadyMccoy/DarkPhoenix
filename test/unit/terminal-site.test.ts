@@ -360,4 +360,28 @@ describe("terminal site strategy (TERMINAL-BUILD)", () => {
       "RCL8 0k <-> RCL6 0k should offer a terminal"
     );
   });
+
+  it("allows an RCL8 room (not RCL6) to build a terminal for an adjacent lin=1 partner that already has one", () => {
+    const g = global as any;
+    delete g.Game.rooms.W5N1;
+    g.Game.rooms.W0N0 = {
+      name: "W0N0",
+      controller: { my: true, level: 6 },
+      storage: { store: { energy: 0 } },
+      terminal: { store: { energy: 0 } },
+      lookForAt: () => []
+    };
+    const r6 = makeSurvey({ rcl: 6, storageEnergy: 100000 });
+    (r6.graph as any).banks = [{ id: "bank:W0N0", room: "W0N0" }];
+    assert.isFalse(
+      offeredSites(r6).some(o => o.structureType === "terminal"),
+      "RCL6 must still skip terminal for adjacent lin=1 reachable partner"
+    );
+    const r8 = makeSurvey({ rcl: 8, storageEnergy: 0 });
+    (r8.graph as any).banks = [{ id: "bank:W0N0", room: "W0N0" }];
+    assert.isTrue(
+      offeredSites(r8).some(o => o.structureType === "terminal"),
+      "RCL8 should build terminal to beam into adjacent lin=1 terminal partner"
+    );
+  });
 });
