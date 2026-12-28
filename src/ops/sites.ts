@@ -16,7 +16,7 @@ import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
 import { creditWorth } from "./worth";
 import { rateOf } from "./flow";
-import { TerrainOf, closedKey, isClosed, walkTiles } from "./paths";
+import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -160,7 +160,7 @@ let multiHopEntryCacheClosed = "";
 const multiHopEntryCache = new Map<string, { x: number; y: number }>();
 
 const safeTerrainOf: TerrainOf = name => {
-  if (isClosed(name)) return undefined;
+  if (isClosed(name) || isGuarded(name)) return undefined;
   try {
     const t = Game.map?.getRoomTerrain?.(name);
     return t && ((x, y) => t.get(x, y));
@@ -175,9 +175,9 @@ function multiHopEntryTile(
   from: NodeGraph["nodes"][string],
   dest: NodeGraph["nodes"][string]
 ): { x: number; y: number } | null {
-  if (Game.map !== multiHopEntryCacheMap || closedKey() !== multiHopEntryCacheClosed) {
+  if (Game.map !== multiHopEntryCacheMap || limitKey() !== multiHopEntryCacheClosed) {
     multiHopEntryCacheMap = Game.map;
-    multiHopEntryCacheClosed = closedKey();
+    multiHopEntryCacheClosed = limitKey();
     multiHopEntryCache.clear();
   }
   const key = `${from.room}:${from.x},${from.y}->${homeRoomName}:${dest.x},${dest.y}`;

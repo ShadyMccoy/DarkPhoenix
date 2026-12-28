@@ -25,6 +25,9 @@ const HOME_ROADS = [
   [24, 11], [25, 11], [25, 12]
 ];
 
+/** The one tower of the level, too far off to mend anything: near it, a tower would do the repairer's work. */
+const FAR_TOWER = { type: "tower", x: 3, y: 46, energy: 1000 };
+
 function homeContainerWorld(botFile: string, homeWear: number, remoteWear?: number, extraHome: object[] = []) {
   const sim = new FastSim({ botFile, logConsole: false });
   sim.addRoom(HOME, openTerrain(), [
@@ -80,7 +83,7 @@ describe("ops home container repair and consolidated controller drops", function
   const bot = opsBot("ops-ctrl-container-repair");
 
   it("repairs a home controller container below 50% up to at least 95%", () => {
-    const sim = homeContainerWorld(bot.file, 0.45);
+    const sim = homeContainerWorld(bot.file, 0.45, undefined, [FAR_TOWER]);
     const ctrlContainer = () => objects(sim).find(o => o._id === "c_ctrl");
     const reached = runUntil(sim, 2500, () => {
       const c = ctrlContainer();
@@ -89,6 +92,97 @@ describe("ops home container repair and consolidated controller drops", function
     const ratio = ctrlContainer() ? ctrlContainer()!.hits / ctrlContainer()!.hitsMax : 0;
     assert.isTrue(reached, `home controller container stopped at ${(ratio * 100).toFixed(1)}% (expected >=95%)`);
     assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  const isRepairer = (sim: any, c: any): boolean =>
+    c.type === "creep" && !c.spawning && (sim.memoryData.creeps?.[c.name]?.job ?? "").startsWith("repair:");
+
+  /** Both source containers worn alike, 28 tiles apart: where the repairer works until one is whole. */
+  function watchTwoWorn(ticks: number) {
+    const sim = homeContainerWorld(bot.file, 1, undefined, [FAR_TOWER]);
+    const worn = objects(sim).filter(o => o._id === "c_s1" || o._id === "c_s2");
+    for (const c of worn) c.hits = Math.round(c.hitsMax * 0.45);
+    let last = "";
+    let switches = 0;
+    let alive = 0;
+    let working = 0;
+    const whole = runUntil(sim, ticks, () => {
+      const crew = objects(sim).find(c => isRepairer(sim, c));
+      if (crew) alive++;
+      const at = crew?.actionLog?.repair;
+      const on = at && worn.find(c => c.x === at.x && c.y === at.y);
+      if (on) {
+        working++;
+        if (last && last !== on._id) switches++;
+        last = on._id;
+      }
+      return objects(sim).some(o => worn.some(c => c._id === o._id) && o.hits >= o.hitsMax * 0.95);
+    });
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+    return { whole: Boolean(whole), switches, used: working / Math.max(1, alive) };
+  }
+
+  it("a repairer stays with one worn container instead of bouncing to its twin", () => {
+    const seen = watchTwoWorn(2500);
+    if (process.env.SHOW) console.log(JSON.stringify(seen));
+    assert.isTrue(seen.whole, "neither container was made whole");
+    assert.equal(seen.switches, 0, `bounced between the two containers ${seen.switches} times`);
+    assert.isAtLeast(seen.used, 0.6, `repaired in only ${(seen.used * 100).toFixed(0)}% of its ticks`);
+  });
+
+  const isMended = (sim: any) => objects(sim).some(o => o.type === "tower" && o.actionLog?.repair);
+  const roadsNear = (sim: any, x: number, y: number, reach: number) =>
+    objects(sim).filter(o => o.type === "road" && o.room === HOME && Math.max(Math.abs(o.x - x), Math.abs(o.y - y)) <= reach);
+
+  it("a tower mends the worn roads around it and no repairer is hired", () => {
+    const sim = homeContainerWorld(bot.file, 1, undefined, [{ type: "tower", x: 27, y: 25, energy: 1000 }]);
+    const near = roadsNear(sim, 27, 25, 5);
+    assert.isAbove(near.length, 3);
+    for (const r of near) r.hits = Math.round(r.hitsMax * 0.4);
+    let hired = false;
+    const lifted = runUntil(sim, 400, () => {
+      if (objects(sim).some(c => isRepairer(sim, c))) hired = true;
+      return roadsNear(sim, 27, 25, 5).every(r => r.hits >= r.hitsMax * 0.5);
+    });
+    assert.isTrue(lifted, "the roads beside the tower were not mended");
+    assert.isFalse(hired, "hired a repairer for roads a tower covers");
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  it("a tower spends nothing on roads that are only half worn", () => {
+    const sim = homeContainerWorld(bot.file, 1, undefined, [{ type: "tower", x: 27, y: 25, energy: 1000 }]);
+    for (const r of roadsNear(sim, 27, 25, 5)) r.hits = Math.round(r.hitsMax * 0.7);
+    let mended = false;
+    runFor(sim, 200, () => {
+      if (isMended(sim)) mended = true;
+    });
+    assert.isFalse(mended, "paid for wear that could wait");
+  });
+
+  it("a tower leaves far containers to the repairer", () => {
+    const sim = homeContainerWorld(bot.file, 0.45, undefined, [{ type: "tower", x: 27, y: 28, energy: 1000 }]);
+    let shots = 0;
+    const lifted = runUntil(sim, 2500, () => {
+      for (const o of objects(sim)) if (o.type === "tower" && o.actionLog?.repair?.x === 25 && o.actionLog.repair.y === 12) shots++;
+      const c = objects(sim).find(o => o._id === "c_ctrl")!;
+      return c.hits >= c.hitsMax * 0.9;
+    });
+    assert.equal(shots, 0, "a tower spent energy on a container out of its reach");
+    assert.isTrue(lifted, "nobody repaired the far container");
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  it("a tower at half charge keeps it for a raid", () => {
+    const sim = homeContainerWorld(bot.file, 1, undefined, [{ _id: "t1", type: "tower", x: 27, y: 25, energy: 1000 }]);
+    for (const r of roadsNear(sim, 27, 25, 5)) r.hits = Math.round(r.hitsMax * 0.4);
+    let least = Infinity;
+    let mended = false;
+    runFor(sim, 200, () => {
+      if (isMended(sim)) mended = true;
+      least = Math.min(least, objects(sim).find(o => o._id === "t1")!.store.energy);
+    });
+    assert.isTrue(mended, "the tower never mended");
+    assert.isAtLeast(least, 1000 / 2 - 10, "mending drained the tower");
   });
 
   it("ignores a home container at 70% when no repairer is active", () => {

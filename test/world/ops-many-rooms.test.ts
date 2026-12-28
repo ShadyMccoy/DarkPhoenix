@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { BORDERED_TERRAIN, extensions, objects, opsBot, runFor } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, runFor, towers } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
 const { addGrid } = require("../sim/gridWorld");
 
@@ -80,6 +80,57 @@ describe("ops: many owned rooms", function () {
     });
     assert.isAtLeast(settlers.size, 1, "nobody mines for the new spawn");
     assert.isAtMost(settlers.size, 2 * 2, `miners hired for two sources in 1200 ticks: ${settlers.size}`);
+  });
+
+  it("when a nearer room takes over a colony, both rooms replan at once and nobody hires a second miner", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    const room = (name: string, extra: object[], level: number, sources: object[]) =>
+      sim.addRoom(name, OPEN, [
+        { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
+        ...sources,
+        ...extra
+      ]);
+    const two = (name: string) => [
+      { type: "source", _id: `${name}a`, x: 15, y: 25 },
+      { type: "source", _id: `${name}b`, x: 35, y: 25 }
+    ];
+    const grown = extensions(7, { energy: 50, level: 3 });
+    room("W2N1", [{ type: "spawn", name: "Old", x: 25, y: 25, energy: 300 }, ...extensions(10, { energy: 50, level: 3 }), ...towers(3)], 3, two("W2N1"));
+    room("W1N1", [{ type: "spawn", name: "Young", x: 25, y: 25, energy: 300 }, ...grown.slice(0, 5)], 2, two("W1N1"));
+    room("W0N1", [], 1, [{ type: "source", _id: "W0N1a", x: 15, y: 25 }]);
+    const mine = "mine:src:W0N1a";
+    const miners = (): any[] =>
+      objects(sim).filter(o => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job === mine);
+    const settles = (home: string): boolean => plan(sim, home).ops.some((op: any) => op.id === mine);
+    const step = (): void => {
+      sim.tick();
+      // Endless energy: the only limit on hiring is the headcount.
+      for (const o of objects(sim)) {
+        if (o.type === "spawn") o.store.energy = 300;
+        if (o.type === "extension") o.store.energy = 50;
+      }
+    };
+    const settled = (): boolean => miners().some(c => c.room === "W0N1" && sim.memoryData.creeps[c.name].arrived);
+    // Its own crew complete, its spawn idle and its plan fresh: a stale order would be filled at once.
+    let idle = 0;
+    const ready = (): boolean => settled() && idle > 10 && plan(sim, "W2N1").tick === sim.gameTime - 1;
+    for (let t = 0; t < 1200 && !ready(); t++) {
+      step();
+      idle = objects(sim).some(o => o.name === "Old" && o.spawning) ? 0 : idle + 1;
+    }
+    assert.isTrue(ready(), "the far room never has its colony mined and its spawn idle");
+    assert.isTrue(settles("W2N1"), "the far room is not the one settling");
+    const before = miners().map(c => c.name);
+
+    objects(sim).find(o => o.type === "controller" && o.room === "W1N1")!.level = 3;
+    sim.addRoomObjects("W1N1", grown.slice(5));
+    step();
+    const planned = { near: settles("W1N1"), far: settles("W2N1") };
+    for (let t = 0; t < 40; t++) step();
+    assert.deepEqual(miners().map(c => c.name), before, "a second miner was hired for a mined source");
+    assert.deepEqual(planned, { near: true, far: false }, "the plans lag the handover");
+    assert.isBelow(plan(sim, "W1N1").tick, sim.gameTime - 1, "replans every tick");
+    assert.equal(sim.errors.length, 0);
   });
 
   const claimersOf = (gcl: number, setup: (sim: any) => void, claim: boolean): string[] => {

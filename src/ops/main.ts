@@ -113,7 +113,7 @@ export const loop = (): void => {
       }
       const cached = plans[roomName];
       const hasLiveInflow = feedsSpawn(graph, cached?.ops ?? []);
-      // Replan immediately on cadence, survival flip, or when open sites change.
+      // Replan immediately on cadence, survival flip, or when the colony or open sites change.
       const cachedBuilds = cached?.ops.filter((o): o is OpOf<"build"> => o.kind === "build") ?? [];
       const cachedHasSite = cachedBuilds.length > 0;
       const worldHasSite = graph.openSites.length > 0;
@@ -125,6 +125,7 @@ export const loop = (): void => {
       const needsReplan =
         !cached ||
         Game.time - cached.tick >= PLAN_INTERVAL ||
+        cached.colony !== graph.colony?.room ||
         (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
         cachedSiteDone ||
         (worldHasSite && !cachedHasSite);

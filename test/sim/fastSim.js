@@ -703,6 +703,9 @@ class FastSim {
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;
     this.fog = !!opts.fog;
+    this.eventLogs = {};
+    /** Another player's code: (creep, roomObjects) => its intents this tick. */
+    this.strangers = null;
     this.consoleLines = [];
     this.errors = [];
     this.intentCpuTotal = 0;
@@ -1049,6 +1052,15 @@ class FastSim {
     return out;
   }
 
+  /** Last tick's events by room, turned into text only if the bot reads them. */
+  _eventLogView() {
+    const view = {};
+    for (const [room, events] of Object.entries(this.eventLogs)) {
+      Object.defineProperty(view, room, { enumerable: true, get: () => JSON.stringify(events) });
+    }
+    return view;
+  }
+
   /** What the bot may see this tick. */
   _view() {
     if (!this.fog) return { rooms: this.rooms, roomObjects: this.roomObjects };
@@ -1112,6 +1124,7 @@ class FastSim {
       userCodeTimestamp: this.codeTimestamp,
       terminalConnectivity: {},
       transactions: {},
+      roomEventLog: this._eventLogView(),
       market: this._marketView()
     };
 
@@ -1256,7 +1269,7 @@ class FastSim {
         gameTime: this.gameTime,
         roomInfo: this.roomInfo[roomName],
         users: this.users,
-        eventLog: [],
+        eventLog: (this.eventLogs[roomName] = []),
         roomController
       };
 
@@ -1310,6 +1323,14 @@ class FastSim {
         if (!invader || invader.type !== "creep" || invader.user !== INVADER_ID) continue;
         const orders = invaderPretick(invader, scope);
         for (const actor of Object.keys(orders)) creepIntents(roomObjects[actor], orders[actor], scope);
+      }
+
+      for (const id of this.strangers ? roomObjIds : []) {
+        const stranger = roomObjects[id];
+        if (!stranger || stranger.type !== "creep") continue;
+        if ([USER_ID, INVADER_ID, KEEPER_ID].includes(stranger.user)) continue;
+        const orders = this.strangers(stranger, roomObjects);
+        if (orders) creepIntents(stranger, orders, scope);
       }
 
       for (const id of roomObjIds) {

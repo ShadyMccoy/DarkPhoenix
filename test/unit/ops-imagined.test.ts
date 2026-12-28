@@ -38,7 +38,7 @@ describe("imagined rooms: what the planner says about rooms that do not exist", 
   });
 
   it("goes by what each room has and can use, not by which level is higher", () => {
-    assert.isAbove(send({ rcl: 8, bank: 100000 }, { rcl: 8 }), 0, "an equal with nothing stored");
+    assert.equal(send({ rcl: 8, bank: 100000 }, { rcl: 8 }), 0, "a finished room does not feed another");
     for (const rcl of [5, 7, 8]) {
       assert.equal(send({ rcl: 7, bank: 300000 }, { rcl }), 0, "a room that can burn its own bank keeps it");
     }
