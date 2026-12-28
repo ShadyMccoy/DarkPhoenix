@@ -532,7 +532,7 @@ function termMultiDonor(botFile) {
   };
   const isTermUnload = room => op =>
     op.kind === "haul" && op.inputs.toNodeId === `spawn:${room}` && (op.inputs.supply?.at || "").startsWith("terminal:");
-  sim.run(1000);
+  sim.run(1200);
   childUp = 0;
   termUnloadOps = 0;
   maxTermEnergy = 0;
