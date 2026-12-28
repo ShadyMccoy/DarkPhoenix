@@ -507,11 +507,11 @@ function termMultiDonor(botFile) {
   const { sim, used, store, plan } = world(
     botFile,
     {
-      [MOTHER]: { rcl: 8, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
-      W0N1: { rcl: 8, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
+      [MOTHER]: { rcl: 8, storageEnergy: 40000, terminal: true, terminalEnergy: 0 },
+      W0N1: { rcl: 8, storageEnergy: 40000, terminal: true, terminalEnergy: 0 },
       W2N1: null,
       W3N1: null,
-      W4N1: { rcl: 8, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
+      W4N1: { rcl: 8, storageEnergy: 40000, terminal: true, terminalEnergy: 0 },
       [NEAR]: { rcl: 6, storageEnergy: 0, terminal: true, terminalEnergy: 0 }
     },
     { gclLevel: 4, arrivalRoom: NEAR }
