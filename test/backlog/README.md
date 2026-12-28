@@ -123,8 +123,12 @@ baseline for one made after: make it again.
 | `PINGPONG-PEER-GUARD` | Merged (`3cf908a`): `>=5000e` stored lead between equal-RCL peers | `planner.ts` | `pingpong-peer-guard 2/2`, `ops-pingpong 2/2 {}`, `ops-feed 4/4` |
 | `TERM-3X3-SCALING` + `TERM-RANGE-RANK` | Merged (`a8c2443` + `977c3e7` + `2c3ab74` + `a0b3750`): flicker/fallthrough, `theirTermEnergy`, capped `effEt` rank, `MIN_LOT` clamp, `keepCrews` flip fix, 2 new links | `planner.ts`, `test/sim/links.js` | `term-multi-donor` **`45.4/t, 3/3 donors, unload 0`**, `term-vs-haul-far` **`sent 107210, 0/0/0`** |
 | `CLAIM-SHED` | Merged (`750f564`): `unclaim` op + `shedColony` + stale-`owned` clear | `colonies.ts`, `contract.ts`, `kinds.ts`, `main.ts`, `nodes.ts`, `planner.ts` | `claim-shed 7/7`, `ops-contract`/`graph-cache 17/17`, **`gym:links 18/18` (`shed-room ok`)** |
-| `FASTFORWARD-DRAIN` | Owner first: `fastForward.js:57-66` clamps RCL8 donor drain without charging `W0N0.cp`; `readRooms` ignores terminal energy | `fastForward.js` | #191: `<0.1%` on `6a40531` (clamp did not fire) |
+| `FASTFORWARD-DRAIN` | Owner first: `fastForward.js:57-66` clamps RCL8 donor drain without charging `W0N0.cp`; `readRooms` ignores terminal energy | `fastForward.js` | #191/#243: `<0.1%` on `6a40531`; `readRooms` ignores terminal capacity on `3x3` |
 | `MIN-CHAIN-MERGE` | Owner to rule: `ops-chain 5k` fails by `-312e` (`67,068 < 67,380`) identically on `6a40531` & `d769746` | none | `test/backlog/README.md:36` |
+| `SEND-FLEET-BALANCED` | Held Wave-3 branch `send-fleet-balanced` (`be6d555`): size `banks` send fleet with `haulerFleetFor(flowEt)` instead of uncapped `mostEt` | `planner.ts` | #246/#251: `-3.34 e/t` (`+8.3%` on `2x2` tail, `2x25C -> 2x15/17/20C`), `10/10` unit tests pass |
+| `SEND-SWAMP-PAVE` | Held `3x3` branch `send-swamp-pave` (`5377ee9`): pave unroaded swamp tiles (`cost=1500`) only on `lin=1` land-send corridors | `sites.ts` | #246/#252/#255: `~7.8k`t payback, `0` risk on `board:v2`/`lin>=2`/RCL2–5, `8/8` unit tests pass |
+| `NEXT-3X3-LINKS` | Held branch `next-3x3-links` (`f39ab7c`): `term-range-pick`, `claim-order-2src`, `donor-split-2children` | `test/sim/links.js` | #244/#248: syntax ok, pending Rule-3 verify |
+| `WAVE2-RACE` | Verified `4ca0b12`: `1,429,324` (`1.5270×`, `+1.78%` vs `6a40531` from 2 sawtooth dips; beat thru R6 & tail `41.2` vs `40.2 CP/t`) | none | `records/race-rcl8-2x2-4ca0b12.json` (`6a40531` stays champion) |
 | `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: check after `PILE-FLOAT-ROT` | needs 135k points, gets about 80k; may be out of reach |
 | `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | owner first | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
 
