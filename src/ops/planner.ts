@@ -1526,7 +1526,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     Boolean(priorSite && priorSite.room === roomName && graph.obstaclePositions.has(priorSite.x * 50 + priorSite.y)) &&
     (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0);
   const buildingSites =
-    graph.openSites.some(s => s.pos.roomName === roomName) ||
+    graph.openSites.length > 0 ||
     justFinishedExt ||
     (priorSiteBuilt && !storage && priorSite?.structureType !== STRUCTURE_ROAD);
   const r6HeavySite =
@@ -1745,7 +1745,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       hasLinkToCtrl &&
       (spawnDeliveredEt + bankedEt > spawnBodyNeedEt || orderedSources.slice(sIdx + 1).some(s => !s.link));
     const viaPinnedRelay =
-      (rcl === 6 || (rcl === 7 && !spawnNode.link)) &&
+      rcl === 6 &&
       sIdx > 0 &&
       hasRelayCapacity &&
       (spawnDeliveredEt + bankedEt > spawnBodyNeedEt ||
