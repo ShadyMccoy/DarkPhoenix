@@ -289,4 +289,20 @@ describe("LAST-ROOM and DONOR-RING", () => {
     );
     assert.isAbove(plan.expectedCpEt, 45, `expected >45 cp/t planned, got ${plan.expectedCpEt}`);
   });
+
+  it("RCL8 keeps upgrading when the only climbing room has no land edge and no own terminal", () => {
+    const graph = makeRoomGraph({
+      room: "W1N1",
+      rcl: 8,
+      storageEnergy: 20000,
+      neighbor: { room: "W0N0", rcl: 7, storageEnergy: 0, dist: 39 },
+      creeps: [
+        liveCreep("m1", "mine:src:W1N1:1", 5, 0, 1),
+        liveCreep("h1", "haul:src:W1N1:1->spawn:W1N1", 0, 5, 5)
+      ]
+    });
+    delete graph.spawnNode!.edges["bank:W0N0"];
+    const plan = planRoom(graph);
+    assert.isTrue(plan.ops.some(o => o.kind === "upgrade"), "RCL8 must keep upgrading when neighbor is unreachable");
+  });
 });
