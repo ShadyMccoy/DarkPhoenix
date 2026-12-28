@@ -69,8 +69,13 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
 - **Skipping agrees with simulating.** Up to tick 200,000 the same bot was run both ways. Of the 8 level-ups
   after the first skip, 7 came within 1.5% of the same tick and one came 7% late. Past that only the rate was
   checked: over 24,000 ticks from three later worlds (22%, 64%, 80% of the points) it settled at 50 to 52 a tick.
-- **Noise:** two draws of master scored 2,630,992 and 2,653,248, 0.8% apart. Two draws are few; treat a gain
-  under 3% as unproven.
+- **Noise:** two draws of master are 0.8% apart (2,630,992 and 2,653,248), but two draws of the hauling bot
+  `c487ab8` are 10% apart (2,320,546 and 2,549,961). Treat a gain under 10% as unproven.
+- **Known fault, race:** the last stretch, about 40% of the race, rests on one or two 3,000-tick measurements of a
+  room making 6 to 7 points a tick. Such a measurement wobbles by 5% to 12% from one window to the next.
+- **Known fault, sprint:** energy taken from the bank of a level 8 room is not charged. From the 86% stage the
+  sprint gave `c487ab8` 7.4 points a tick against 6.5 for master; over ticks 3,000 to 30,000 from the same world
+  it was 6.6 against 6.5. Do not trust a sprint verdict on the last stage until this is fixed.
 - **Cost:** a race simulates 130,000 to 165,000 ticks, 19 to 24 minutes with four running at once.
 - **Where the time goes:** three rooms are level 8 by tick 1.28M; the last half of the race waits for the
   one-source room, which gets about 6 points a tick while each finished room burns up to 15 that do not count.
