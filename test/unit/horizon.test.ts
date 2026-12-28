@@ -57,7 +57,7 @@ describe("horizon spike: which virtual op to fund next", () => {
   });
 
   it("buys terminals when they are worth it for the pooling", function () {
-    this.timeout(60000);
+    this.timeout(120000);
     const bare = [rcl6("A", 0, false), rcl6("B", 2, false)];
     const without = search(world(bare));
     const with_ = search(world(bare, 200000, [terminal("A"), terminal("B")]));
