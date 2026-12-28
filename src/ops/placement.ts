@@ -706,11 +706,13 @@ const RELAY_CAP_FACTOR = 0.8;
 const RELAY_MIN_SAVE = 6;
 const RELAY_MIN_SEP = 6;
 const RELAY_MIN_SCORE = 0.25;
+const RELAY_HUB_RANGE = 20;
 
 function bestRelaySpotFor(
   graph: NodeGraph,
   legs: RelayCandidateLeg[],
-  relays: { x: number; y: number }[]
+  relays: { x: number; y: number }[],
+  hubAnchor?: { x: number; y: number } | null
 ): PlacedSpot | null {
   if (legs.length === 0) return null;
   const terrain = Game.map.getRoomTerrain(graph.roomName);
@@ -724,6 +726,7 @@ function bestRelaySpotFor(
 
   for (let x = 2; x <= 47; x++) {
     for (let y = 2; y <= 47; y++) {
+      if (hubAnchor && cheb(x, y, hubAnchor.x, hubAnchor.y) > RELAY_HUB_RANGE) continue;
       const key = x * 50 + y;
       if (blocked.has(key)) continue;
       if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
@@ -788,7 +791,11 @@ function bestRelaySpotFor(
 /** Brute-force what-if over every open buildable tile in the 50x50 room to find
  *  the single relay link position that maximizes net saved hauling energy
  *  (whole-leg admission under 0.8 * 800/range, 3% link tax, and relay separation). */
-export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]): PlacedSpot | null {
+export function computeBestRelaySpot(
+  graph: NodeGraph,
+  legs: RelayCandidateLeg[],
+  hubAnchor?: { x: number; y: number } | null
+): PlacedSpot | null {
   if (legs.length === 0) return null;
   const relays = graph.relayNodes ?? [];
   if (relays.length > 0) {
@@ -799,9 +806,17 @@ export function computeBestRelaySpot(graph: NodeGraph, legs: RelayCandidateLeg[]
         )
     );
     if (uncovered.length > 0) {
+      if (hubAnchor) {
+        const hubSpot = bestRelaySpotFor(graph, uncovered, relays, hubAnchor);
+        if (hubSpot && hubSpot.score > RELAY_MIN_SCORE) return hubSpot;
+      }
       const spot = bestRelaySpotFor(graph, uncovered, relays);
       if (spot && spot.score > RELAY_MIN_SCORE) return spot;
     }
+  }
+  if (hubAnchor) {
+    const hubSpot = bestRelaySpotFor(graph, legs, relays, hubAnchor);
+    if (hubSpot && hubSpot.score > RELAY_MIN_SCORE) return hubSpot;
   }
   return bestRelaySpotFor(graph, legs, relays);
 }

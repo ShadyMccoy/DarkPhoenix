@@ -390,7 +390,7 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
   let projectedRelayCtrl = 0;
   if (ctrl.link || spawn.link) {
     const legs = relayLegs(graph, ops);
-    const relay = computeBestRelaySpot(graph, legs);
+    const relay = computeBestRelaySpot(graph, legs, spawn.link?.pos ?? placement.spawnLink ?? spawn);
     const site = labTiles(graph, placement);
     const taken = new Set([...placement.extensions, ...site.built, ...site.walked].map(tile));
     if (relay && relay.score > 0.25 && !taken.has(tile(relay))) {
