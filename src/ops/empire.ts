@@ -78,6 +78,7 @@ export interface EmpirePlan {
 
 export interface SearchJob {
   problemKey: string;
+  topoKey: string;
   starts: Ambition[][];
   startIdx: number;
   order: Ambition[];
@@ -557,6 +558,7 @@ export function startEmpireSearch(problem: Problem, warm?: Ambition[]): SearchJo
   const first = starts[0] ?? [];
   return {
     problemKey: problemKeyOf(problem),
+    topoKey: topoKeyOf(problem),
     starts,
     startIdx: 0,
     order: first.map(a => ({ ...a })),
@@ -572,13 +574,16 @@ export function startEmpireSearch(problem: Problem, warm?: Ambition[]): SearchJo
   };
 }
 
-let cachedEngine: { key: string; engine: Engine } | null = null;
-function engineFor(problem: Problem): Engine {
-  const key = problemKeyOf(problem);
+let cachedEngine: { key: string; problem: Problem; engine: Engine } | null = null;
+function engineFor(problem: Problem, key = problemKeyOf(problem)): Engine {
   if (cachedEngine && cachedEngine.key === key) return cachedEngine.engine;
   const engine = makeEngine(problem);
-  cachedEngine = { key, engine };
+  cachedEngine = { key, problem, engine };
   return engine;
+}
+
+export function pinnedProblemFor(job: SearchJob, fallback: Problem): Problem {
+  return cachedEngine && cachedEngine.key === job.problemKey ? cachedEngine.problem : fallback;
 }
 
 export function feedsFromSteps(steps: Step[], problem: Problem): Record<string, EmpireOrder> {
@@ -620,7 +625,8 @@ export function stepEmpireSearch(
   nowCpu: () => number = () => (typeof Game !== "undefined" ? Game.cpu.getUsed() : 0)
 ): { job: SearchJob; done: boolean; plan?: EmpirePlan } {
   if (job.done) return { job, done: true };
-  const engine = engineFor(problem);
+  const activeProblem = pinnedProblemFor(job, problem);
+  const engine = engineFor(activeProblem, job.problemKey);
   const startCpu = nowCpu();
   const nextJob: SearchJob = {
     ...job,
@@ -730,11 +736,11 @@ export function stepEmpireSearch(
   const steps: Step[] = [];
   const earned = engine.run(bestCodes, -Infinity, steps);
   const plan: EmpirePlan = {
-    problemKey: topoKeyOf(problem),
+    problemKey: topoKeyOf(activeProblem),
     order: nextJob.bestOrder,
     earned,
     steps: steps.slice(0, 1),
-    feeds: feedsFromSteps(steps, problem),
+    feeds: feedsFromSteps(steps, activeProblem),
     builtAt: typeof Game !== "undefined" ? Game.time : 0
   };
   return { job: nextJob, done: true, plan };
@@ -766,7 +772,8 @@ export function commitEmpirePlan(
       problemKey: topoKeyOf(problem),
       earned: rescored.earned,
       steps: rescored.steps.slice(0, 1),
-      feeds: feedsFromSteps(rescored.steps, problem)
+      feeds: feedsFromSteps(rescored.steps, problem),
+      builtAt: nowTick
     },
     switched: false
   };

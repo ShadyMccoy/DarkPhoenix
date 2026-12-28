@@ -16,6 +16,7 @@ import {
   RoomStart,
   buildEmpireProblem,
   commitEmpirePlan,
+  pinnedProblemFor,
   startEmpireSearch,
   stepEmpireSearch,
   topoKeyOf
@@ -115,12 +116,17 @@ export const loop = (): void => {
       };
       const starts: RoomStart[] = ownedRooms.map(r => {
         const p = plans[r.name];
+        const isEmpireCost = (id: string): boolean =>
+          id.startsWith("upgrade:") ||
+          id.startsWith(`haul:spawn:${r.name}->bank:`) ||
+          id.startsWith(`haul:spawn:${r.name}->terminal:`) ||
+          id.startsWith("haul:terminal:");
         const nonUpBodyEt = p.ops.reduce(
-          (sum, o) => (o.kind === "spawn" && !o.inputs.forId.startsWith("upgrade:") ? sum + o.score.energyEt : sum),
+          (sum, o) => (o.kind === "spawn" && !isEmpireCost(o.inputs.forId) ? sum + o.score.energyEt : sum),
           0
         );
         const nonUpPartsEt = p.ops.reduce(
-          (sum, o) => (o.kind === "spawn" && !o.inputs.forId.startsWith("upgrade:") ? sum + o.score.spawnPartsEt : sum),
+          (sum, o) => (o.kind === "spawn" && !isEmpireCost(o.inputs.forId) ? sum + o.score.spawnPartsEt : sum),
           0
         );
         const pos = roomCoord(r.name);
@@ -142,15 +148,16 @@ export const loop = (): void => {
       const pending = Memory.opsEmpireSearch;
       const shouldStart = !active || active.problemKey !== topoKey || Game.time - active.builtAt >= 500;
       const job =
-        pending && !pending.done && pending.problemKey.startsWith(`${topoKey}|`)
+        pending && !pending.done && pending.topoKey === topoKey
           ? pending
           : shouldStart
           ? startEmpireSearch(problem, active?.order)
           : null;
       if (job) {
-        const res = stepEmpireSearch(problem, job, 1.5);
+        const pinned = pinnedProblemFor(job, problem);
+        const res = stepEmpireSearch(pinned, job, 1.5);
         if (res.done && res.plan) {
-          Memory.opsEmpirePlan = commitEmpirePlan(active, res.plan, problem, Game.time).plan;
+          Memory.opsEmpirePlan = commitEmpirePlan(active, res.plan, pinned, Game.time).plan;
           delete Memory.opsEmpireSearch;
         } else {
           Memory.opsEmpireSearch = res.job;

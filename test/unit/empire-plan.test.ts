@@ -221,5 +221,11 @@ describe("EMPIRE-PLAN Step 1 (src/ops/empire.ts)", () => {
     assert.isOk(plan);
     assert.isAtMost(plan!.steps.length, 1, "steps stored in Memory must be sliced to <= 1");
     assert.isAtMost(plan!.feeds.W1N1?.targetStock ?? 0, 200000, "targetStock must clamp to SEND_STOCK 200k");
+
+    const started = startEmpireSearch(p7);
+    assert.equal(started.topoKey, topoKeyOf(p7), "SearchJob.topoKey must match topoKeyOf(problem)");
+    const kept = commitEmpirePlan({ ...plan!, builtAt: 100 }, { ...plan!, earned: plan!.earned * 1.01 }, p7, 650);
+    assert.isFalse(kept.switched);
+    assert.equal(kept.plan.builtAt, 650, "commitEmpirePlan must advance builtAt even when keeping active plan");
   });
 });
