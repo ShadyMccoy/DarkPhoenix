@@ -226,6 +226,16 @@ describe("sizing", () => {
     assert.equal(fillerCount(fillerBody(400, 12900)!, 12900, 3, 200), 2, "3-spawn cold-recovery capped at 2 fillers");
   });
 
+  it("scales fillerCount down to 1 when explicit demandEt fits inside one filler's capacity", () => {
+    const f8 = fillerBody(2300, 2300)!;
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 2.85), 1, "1-src W0N0 low demand needs 1 filler");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 4.3), 1, "2-src low demand needs 1 filler");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 19), 1, "demand right under 19.05 e/t needs 1 filler");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 20), 2, "demand over 19.05 e/t needs 2 fillers");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 100), 2, "capped at 2 even above spawn ceiling");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6), 2, "default keeps saturated 2-filler contract");
+  });
+
   it("every derived body fits its budget", () => {
     for (let budget = 100; budget <= 2000; budget += 50) {
       const bodies = [
