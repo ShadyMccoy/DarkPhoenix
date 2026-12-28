@@ -43,7 +43,7 @@ function world(botFile, rooms, opts = {}) {
     if (action === "transfer" || action === "drop") {
       const target = arrivalRoom ? creep.room === arrivalRoom : creep.room !== MOTHER;
       const m = /^haul:spawn:(W\d+N\d+)->/.exec(memory.job || "");
-      if (target && m && (arrivalRoom || m[1] === MOTHER)) {
+      if (target && m && m[1] !== creep.room && (arrivalRoom || m[1] === MOTHER)) {
         used.arrived -= delta;
         used.arrivedBy[m[1]] = (used.arrivedBy[m[1]] || 0) - delta;
         if (used.firstArrival === null) used.firstArrival = sim.gameTime;
@@ -388,6 +388,49 @@ function shedRoom(botFile) {
   };
 }
 
+/** An RCL 8 room (2 sources, healthy storage) beside a climbing RCL 7 room (1 source, empty storage):
+ * does the RCL 8 room stop burning energy on itself and forward it to the climbing room? */
+function lastRoom(botFile) {
+  const { sim, used } = world(
+    botFile,
+    {
+      [MOTHER]: { rcl: 8, storageEnergy: 50000 },
+      [NEAR]: { rcl: 7, sources: [[14, 21]], storageEnergy: 0 }
+    },
+    { gclLevel: 2, arrivalRoom: NEAR }
+  );
+  let selfUp = 0;
+  let childUp = 0;
+  const origAction = sim.onCreepAction;
+  sim.onCreepAction = (creep, action, delta) => {
+    origAction(creep, action, delta);
+    if (action === "upgradeController") {
+      if (creep.room === MOTHER) selfUp -= delta;
+      if (creep.room === NEAR) childUp -= delta;
+    }
+  };
+  const hold = ticks => {
+    sim.run(ticks);
+  };
+  hold(1000);
+  selfUp = 0;
+  childUp = 0;
+  used.arrivedBy = {};
+  used.sent = 0;
+  hold(1500);
+  const selfEt = selfUp / 1500;
+  const sentEt = ((used.arrivedBy[MOTHER] || 0) + used.sent) / 1500;
+  const childEt = childUp / 1500;
+  return {
+    reading: `R8 self ${selfEt.toFixed(1)}/t, sent ${sentEt.toFixed(1)}/t, child up ${childEt.toFixed(1)}/t`,
+    ok: sentEt >= 10 && selfEt <= 5,
+    selfEt,
+    sentEt,
+    childEt,
+    sim
+  };
+}
+
 const LINKS = [
   { id: "start-storage", ask: "a full room begins to feed a poor one", run: start({ rcl: 6 }) },
   { id: "start-young", ask: "... and one without a storage", run: start({ rcl: 3 }) },
@@ -401,6 +444,7 @@ const LINKS = [
   { id: "claim-room", ask: "a room with a free slot claims its neighbour", run: claimRoom },
   { id: "spawn1-build", ask: "a mother builds a claimed room's first spawn", run: spawn1Build },
   { id: "shed-room", ask: "GCL-capped room sheds weakest claim for better", run: shedRoom },
+  { id: "last-room", ask: "RCL 8 forwards energy instead of self-upgrade", run: lastRoom },
   { id: "terminal-build", ask: "level 6 places its terminal", run: terminalBuilt },
   { id: "terminal-load", ask: "a full room loads its terminal", run: terminal(0) },
   { id: "terminal-send", ask: "a loaded terminal sends to a poor room", run: terminal(100000) },
