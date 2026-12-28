@@ -1,6 +1,7 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
 import { Good, Report, amount, flow } from "./flow";
 import {
+  INTENT_CPU,
   noteIncomingLinkShot,
   opsBodyCost,
   opsPartCount,
@@ -19,6 +20,7 @@ import {
   runReserve,
   runScout,
   runSelling,
+  runSending,
   runSourceMining,
   runTeller,
   runTending,
@@ -482,6 +484,20 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i) => {
       const node = graph.nodes[i.terminalNodeId];
       return node ? runSelling(node, i, Game.market) : null;
+    }
+  },
+  send: {
+    actor: "structure",
+    id: i => `send:${i.toRoom}`,
+    score: i => ({
+      gives: [flow("energy", i.toRoom, i.amount / TERMINAL_COOLDOWN)],
+      energyEt: i.cost / TERMINAL_COOLDOWN,
+      spawnPartsEt: 0,
+      cpuPerBody: INTENT_CPU / TERMINAL_COOLDOWN
+    }),
+    run: ({ graph }, i) => {
+      const node = graph.nodes[i.terminalNodeId];
+      return node ? runSending(node, i) : null;
     }
   },
   claim: {

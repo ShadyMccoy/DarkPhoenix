@@ -109,6 +109,13 @@ export interface Inputs {
     leave: number;
     shipEach: number;
   };
+  send: {
+    terminalNodeId: string;
+    toRoom: string;
+    amount: number;
+    cost: number;
+    range: number;
+  };
   claim: Crewed & { controllerNodeId: string };
   scout: Crewed & { homeNodeId: string };
   guard: Crewed & { room: string };
@@ -135,6 +142,7 @@ export interface Yields {
   dig: "mineral";
   react: "compound";
   sell: "credits";
+  send: "energy";
   claim: "room";
   scout: "sight";
   guard: "damage";
