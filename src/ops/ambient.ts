@@ -83,6 +83,8 @@ declare global {
     opsRooms?: Record<string, ObservedRoom>;
     /** Last spawn choice per room and why; overwritten, never read by the bot. */
     opsSpawn?: Record<string, SpawnReport>;
+    opsEmpirePlan?: import("./empire").EmpirePlan;
+    opsEmpireSearch?: import("./empire").SearchJob;
   }
 }
 

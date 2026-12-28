@@ -970,7 +970,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const theirBank = (graph.banks ?? []).find(b => b.room === t.room);
         return wantsEnergy(t.room, storedOf(t.room, theirBank) + t.bufferedEnergy);
       }));
-  const yieldToClimbing = rcl === 8 && hasClimbingNeighbor && !downgrading;
+  const hasEmpireTarget =
+    graph.empire?.sendTo !== undefined &&
+    ((graph.banks ?? []).some(b => b.room === graph.empire!.sendTo && spawnNode.edges[b.id]?.dist !== undefined) ||
+      (Boolean(graph.terminalNode?.terminal) &&
+        (graph.terminalTargets ?? []).some(t => t.room === graph.empire!.sendTo)));
+  const yieldToClimbing =
+    !downgrading &&
+    (graph.empire?.yieldUpgrade !== undefined && hasEmpireTarget
+      ? graph.empire.yieldUpgrade
+      : rcl === 8 && hasClimbingNeighbor);
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
   // zero "home" vs "remote" split and path-independent once reserving is affordable!
@@ -3049,7 +3058,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           if (!yieldToClimbing && theirs === rcl && myStored < theirStored + 5000) {
             return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0 };
           }
-          const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
+          const baseStock =
+            target.room === graph.empire?.sendTo && graph.empire.targetStock !== undefined
+              ? Math.min(SEND_STOCK, Math.max(0, graph.empire.targetStock))
+              : SEND_STOCK;
+          const wanted = Math.min(baseStock, upgradeCap(theirs) * CREEP_LIFE_TIME);
           const wantEt = stockFlow(wanted, theirStored);
           const mostEt = Math.min(idle, wantEt - (target.inflowEt ?? 0));
           const range =
@@ -3062,7 +3075,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           return { target, theirBank, mostEt, range, loss, effEt };
         })
         .filter(c => c.mostEt >= 1)
-        .sort((a, b) => b.effEt - a.effEt || a.loss - b.loss);
+        .sort(
+          (a, b) =>
+            Number(b.target.room === graph.empire?.sendTo) - Number(a.target.room === graph.empire?.sendTo) ||
+            b.effEt - a.effEt ||
+            a.loss - b.loss
+        );
 
       for (const { target, theirBank, mostEt, range, loss } of ranked) {
         const landDist = theirBank ? spawnNode.edges[theirBank.id]?.dist : undefined;
@@ -3191,12 +3209,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
     }
 
-    for (const bank of graph.banks ?? []) {
+    const orderedBanks = [...(graph.banks ?? [])].sort(
+      (a, b) => Number(b.room === graph.empire?.sendTo) - Number(a.room === graph.empire?.sendTo)
+    );
+    for (const bank of orderedBanks) {
       if (sentByTerm.has(bank.room)) continue;
       const theirs = levelOf(bank.room);
       if (rcl === 8 && theirs >= 8) continue;
       if (!yieldToClimbing && theirs === rcl && spawnNode.bufferedEnergy < bank.bufferedEnergy + 5000) continue;
-      const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
+      const baseStock =
+        bank.room === graph.empire?.sendTo && graph.empire.targetStock !== undefined
+          ? Math.min(SEND_STOCK, Math.max(0, graph.empire.targetStock))
+          : SEND_STOCK;
+      const wanted = Math.min(baseStock, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;
       if (dist === undefined) continue;
       const theirTermEnergy = (graph.terminalTargets ?? []).find(t => t.room === bank.room)?.bufferedEnergy ?? 0;

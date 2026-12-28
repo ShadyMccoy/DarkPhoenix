@@ -4,9 +4,12 @@ import {
   commitEmpirePlan,
   evaluateOrder,
   levelCost,
+  problemKeyOf,
   startEmpireSearch,
   stepEmpireSearch,
   terminalCost,
+  topoKeyOf,
+  transport,
   budgetAt,
   spawnsAt,
   type EmpirePlan,
@@ -183,5 +186,40 @@ describe("EMPIRE-PLAN Step 1 (src/ops/empire.ts)", () => {
     assert.isTrue(warmJob.order.some(a => a.id === "rcl7@W1N0"), "new room op must be appended");
     assert.isTrue(warmJob.order.some(a => a.id === "maxed:W0N1"), "existing missing sink must be appended");
     assert.notEqual(warmJob.problemKey, startEmpireSearch(oldProblem).problemKey);
+  });
+
+  it("enforces Step 2 review guards: targetStock<=200k, steps<=1, topoKey stability, mode key, transport(0)", () => {
+    assert.deepEqual(transport(0, 1, false), { used: 0, lands: 0 });
+    const gcl = buildEmpireProblem(twoRooms(), 200000);
+    const race = { ...buildEmpireProblem(twoRooms(), 200000), sinkWeight: 0 };
+    assert.notEqual(problemKeyOf(gcl), problemKeyOf(race), "problemKeyOf must include sinkWeight");
+    assert.notEqual(topoKeyOf(gcl), topoKeyOf(race), "topoKeyOf must include sinkWeight");
+
+    const progressed = buildEmpireProblem(
+      twoRooms().map(r => ({ ...r, progress: 5000, spare: r.spare + 1.2 })),
+      200000
+    );
+    assert.equal(topoKeyOf(gcl), topoKeyOf(progressed), "topoKeyOf must ignore ticking progress/spare");
+
+    const p7 = {
+      ...buildEmpireProblem(
+        [
+          { name: "W1N1", level: 8, spare: 17, at: 0, y: 0 },
+          { name: "W0N1", level: 7, spare: 8, at: 1, y: 0 }
+        ],
+        200000
+      ),
+      sinkWeight: 0
+    };
+    let job = startEmpireSearch(p7);
+    let plan: EmpirePlan | undefined;
+    while (!job.done) {
+      const res = stepEmpireSearch(p7, job, Infinity);
+      job = res.job;
+      plan = res.plan;
+    }
+    assert.isOk(plan);
+    assert.isAtMost(plan!.steps.length, 1, "steps stored in Memory must be sliced to <= 1");
+    assert.isAtMost(plan!.feeds.W1N1?.targetStock ?? 0, 200000, "targetStock must clamp to SEND_STOCK 200k");
   });
 });

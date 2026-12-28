@@ -126,6 +126,12 @@ export interface Colony {
   site?: ConstructionSite;
 }
 
+export interface EmpireOrder {
+  sendTo?: string;
+  yieldUpgrade?: boolean;
+  targetStock?: number;
+}
+
 export interface NodeGraph {
   tick: number;
   roomName: string;
@@ -133,6 +139,7 @@ export interface NodeGraph {
   miningRoomOf: Record<string, string>;
   colony?: Colony;
   shed?: { room: string; controllerNodeId: string };
+  empire?: EmpireOrder;
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
   /** Hostile creeps in sight, by room. */

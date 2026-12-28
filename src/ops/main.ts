@@ -12,6 +12,14 @@ import "./ambient";
 import { buildNodeGraph } from "./nodes";
 import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
+import {
+  RoomStart,
+  buildEmpireProblem,
+  commitEmpirePlan,
+  startEmpireSearch,
+  stepEmpireSearch,
+  topoKeyOf
+} from "./empire";
 import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat, runUpgrading } from "./ops";
@@ -91,6 +99,64 @@ export const loop = (): void => {
     }
 
     const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
+    const ownedRooms = Object.values(Game.rooms).filter(
+      r => Boolean(r.controller?.my) && r.find(FIND_MY_SPAWNS).length > 0
+    );
+    if (ownedRooms.length <= 1) {
+      delete Memory.opsEmpirePlan;
+      delete Memory.opsEmpireSearch;
+    } else if (ownedRooms.every(r => Boolean(plans[r.name]))) {
+      const roomCoord = (name: string): { at: number; y: number } => {
+        const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
+        if (!m) return { at: 0, y: 0 };
+        const rx = Number(m[2]);
+        const ry = Number(m[4]);
+        return { at: m[1] === "W" ? -rx - 1 : rx, y: m[3] === "S" ? -ry - 1 : ry };
+      };
+      const starts: RoomStart[] = ownedRooms.map(r => {
+        const p = plans[r.name];
+        const nonUpBodyEt = p.ops.reduce(
+          (sum, o) => (o.kind === "spawn" && !o.inputs.forId.startsWith("upgrade:") ? sum + o.score.energyEt : sum),
+          0
+        );
+        const nonUpPartsEt = p.ops.reduce(
+          (sum, o) => (o.kind === "spawn" && !o.inputs.forId.startsWith("upgrade:") ? sum + o.score.spawnPartsEt : sum),
+          0
+        );
+        const pos = roomCoord(r.name);
+        return {
+          name: r.name,
+          level: r.controller?.level ?? 1,
+          progress: r.controller?.progress ?? 0,
+          spare: Math.max(0, p.expectedMinedEt - nonUpBodyEt),
+          baseParts: Math.max(0.05, nonUpPartsEt),
+          budget: r.energyCapacityAvailable,
+          terminal: Boolean(r.terminal),
+          at: pos.at,
+          y: pos.y
+        };
+      });
+      const problem = { ...buildEmpireProblem(starts, 200000), sinkWeight: 0 };
+      const topoKey = topoKeyOf(problem);
+      const active = Memory.opsEmpirePlan ?? null;
+      const pending = Memory.opsEmpireSearch;
+      const shouldStart = !active || active.problemKey !== topoKey || Game.time - active.builtAt >= 500;
+      const job =
+        pending && !pending.done && pending.problemKey.startsWith(`${topoKey}|`)
+          ? pending
+          : shouldStart
+          ? startEmpireSearch(problem, active?.order)
+          : null;
+      if (job) {
+        const res = stepEmpireSearch(problem, job, 1.5);
+        if (res.done && res.plan) {
+          Memory.opsEmpirePlan = commitEmpirePlan(active, res.plan, problem, Game.time).plan;
+          delete Memory.opsEmpireSearch;
+        } else {
+          Memory.opsEmpireSearch = res.job;
+        }
+      }
+    }
 
     for (const roomName of Object.keys(Game.rooms)) {
       const room = Game.rooms[roomName];

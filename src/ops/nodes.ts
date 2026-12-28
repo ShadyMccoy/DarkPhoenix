@@ -1453,6 +1453,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     miningRoomOf: realm.miningRoomOf,
     colony,
     shed: realm.sheds[room.name],
+    empire: Memory.opsEmpirePlan?.feeds?.[room.name],
     raids,
     hostiles: cache.hostiles,
     towers,

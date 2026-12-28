@@ -157,6 +157,7 @@ export function transport(
   freeParts = Infinity,
   budget = budgetAt(5)
 ): { used: number; lands: number } {
+  if (sent <= 0) return { used: 0, lands: 0 };
   if (rooms === 0) return { used: sent, lands: sent };
   if (terminals) return { used: sent, lands: sent / (1 + shipShare(rooms)) };
   const leg = { dist: rooms * TILES_PER_ROOM, steps: rooms * TILES_PER_ROOM };
@@ -202,6 +203,17 @@ export function buildEmpireProblem(rooms: RoomStart[], horizon = DEFAULT_HORIZON
   return { rooms, ops, horizon, transfers: rooms.length > 1 };
 }
 
+export function topoKeyOf(problem: Problem): string {
+  const rs = problem.rooms
+    .map(r => `${r.name}:${r.level}:${r.terminal ? 1 : 0}`)
+    .sort()
+    .join("|");
+  const mode = `${problem.sinkWeight ?? 1}:${problem.cpu ?? ""}:${problem.transfers === false ? 0 : 1}:${
+    problem.lending ? 1 : 0
+  }`;
+  return `${problem.horizon}|${mode}|${rs}`;
+}
+
 export function problemKeyOf(problem: Problem): string {
   const rs = problem.rooms
     .map(r => `${r.name}:${r.level}:${r.terminal ? 1 : 0}:${Math.round(r.spare * 10)}:${Math.round(r.progress ?? 0)}`)
@@ -211,7 +223,10 @@ export function problemKeyOf(problem: Problem): string {
     .map(o => o.id)
     .sort()
     .join(",");
-  return `${problem.horizon}|${rs}|${os}`;
+  const mode = `${problem.sinkWeight ?? 1}:${problem.cpu ?? ""}:${problem.transfers === false ? 0 : 1}:${
+    problem.lending ? 1 : 0
+  }`;
+  return `${problem.horizon}|${mode}|${rs}|${os}`;
 }
 
 function makeEngine(problem: Problem): Engine {
@@ -557,6 +572,15 @@ export function startEmpireSearch(problem: Problem, warm?: Ambition[]): SearchJo
   };
 }
 
+let cachedEngine: { key: string; engine: Engine } | null = null;
+function engineFor(problem: Problem): Engine {
+  const key = problemKeyOf(problem);
+  if (cachedEngine && cachedEngine.key === key) return cachedEngine.engine;
+  const engine = makeEngine(problem);
+  cachedEngine = { key, engine };
+  return engine;
+}
+
 export function feedsFromSteps(steps: Step[], problem: Problem): Record<string, EmpireOrder> {
   const feeds: Record<string, EmpireOrder> = {};
   if (problem.rooms.length <= 1 || steps.length === 0) return feeds;
@@ -571,7 +595,7 @@ export function feedsFromSteps(steps: Step[], problem: Problem): Record<string, 
     feeds[donor] = {
       sendTo: other.room,
       yieldUpgrade: Boolean(mine && mine.level >= 8 && !selfUpgrade),
-      targetStock: Math.max(0, other.cost)
+      targetStock: Math.min(200000, Math.max(0, other.cost))
     };
   }
   return feeds;
@@ -582,7 +606,7 @@ export function feedsFromPlan(plan: EmpirePlan, problem: Problem): Record<string
 }
 
 export function evaluateOrder(problem: Problem, order: Ambition[]): { earned: number; steps: Step[] } {
-  const engine = makeEngine(problem);
+  const engine = engineFor(problem);
   const codes = order.filter(a => engine.itemAt.has(a.id)).map(engine.code);
   const steps: Step[] = [];
   const earned = engine.run(codes, -Infinity, steps);
@@ -596,7 +620,7 @@ export function stepEmpireSearch(
   nowCpu: () => number = () => (typeof Game !== "undefined" ? Game.cpu.getUsed() : 0)
 ): { job: SearchJob; done: boolean; plan?: EmpirePlan } {
   if (job.done) return { job, done: true };
-  const engine = makeEngine(problem);
+  const engine = engineFor(problem);
   const startCpu = nowCpu();
   const nextJob: SearchJob = {
     ...job,
@@ -706,10 +730,10 @@ export function stepEmpireSearch(
   const steps: Step[] = [];
   const earned = engine.run(bestCodes, -Infinity, steps);
   const plan: EmpirePlan = {
-    problemKey: nextJob.problemKey,
+    problemKey: topoKeyOf(problem),
     order: nextJob.bestOrder,
     earned,
-    steps,
+    steps: steps.slice(0, 1),
     feeds: feedsFromSteps(steps, problem),
     builtAt: typeof Game !== "undefined" ? Game.time : 0
   };
@@ -730,18 +754,18 @@ export function commitEmpirePlan(
     active.order.every(a => validIds.has(a.id)) &&
     problem.rooms.every(r => active.order.some(a => a.id === SINK + r.name));
   if (!activeValid) {
-    return { plan: { ...candidate, builtAt: nowTick }, switched: true };
+    return { plan: { ...candidate, steps: candidate.steps.slice(0, 1), builtAt: nowTick }, switched: true };
   }
   const rescored = evaluateOrder(problem, active.order);
-  if (candidate.earned > rescored.earned * (1 + hysteresis)) {
-    return { plan: { ...candidate, builtAt: nowTick }, switched: true };
+  if (candidate.earned > rescored.earned + Math.abs(rescored.earned) * hysteresis) {
+    return { plan: { ...candidate, steps: candidate.steps.slice(0, 1), builtAt: nowTick }, switched: true };
   }
   return {
     plan: {
       ...active,
-      problemKey: problemKeyOf(problem),
+      problemKey: topoKeyOf(problem),
       earned: rescored.earned,
-      steps: rescored.steps,
+      steps: rescored.steps.slice(0, 1),
       feeds: feedsFromSteps(rescored.steps, problem)
     },
     switched: false
