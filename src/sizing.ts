@@ -278,15 +278,23 @@ export function fillerBody(budget: number, estate: number): BodyShape | null {
   return { work: 0, carry: units, move: units };
 }
 
-export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap = 50, dist = 6): number {
+export function fillerCount(
+  body: BodyShape,
+  estate: number,
+  spawns = 1,
+  extCap = 50,
+  dist = 6,
+  demandEt?: number
+): number {
   const tripEnergy = Math.max(CARRY_CAP, body.carry * CARRY_CAP);
   const spawnCount = Math.max(1, spawns);
   const extEstate = Math.max(0, estate - spawnCount * 300);
   if (spawns <= 1 && extEstate <= 2 * tripEnergy) return 1;
   const transfers = Math.max(1, Math.ceil(tripEnergy / Math.max(1, extCap)));
   const perFillerEt = tripEnergy / (2 * dist + 1 + transfers);
-  const demandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
-  return Math.max(1, Math.min(2, Math.ceil(demandEt / perFillerEt)));
+  const maxDemandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
+  const needEt = demandEt === undefined ? maxDemandEt : Math.min(maxDemandEt, Math.max(0, demandEt));
+  return Math.max(1, Math.min(2, Math.ceil(needEt / perFillerEt)));
 }
 
 /**
