@@ -1,8 +1,9 @@
-import { Problem, Solution, Step, VirtualOp, apart, rulesOf, transport } from "./horizon";
+import { Problem, Solution, Step, VirtualOp, apart, roomFor, rulesOf, transport } from "./horizon";
 
 export interface Ambition {
   id: string;
   alone: boolean;
+  lean?: boolean;
 }
 
 export interface Ordered extends Solution {
@@ -41,13 +42,37 @@ export function orderSearch(problem: Problem, warm: Ambition[] = []): Ordered {
       const sent: [string, string, number][] = [];
       const funds: Record<string, string> = {};
       let loss = 0;
-      for (const { id, alone } of order) {
+      const shed = new Set<string>();
+      for (const { id, alone, lean } of order) {
         if (!open.has(id)) continue;
         const op = byId.get(id) as VirtualOp;
         if ((op.takes || op.cpu) && !rules.fits(funded, op)) continue;
         const to = rules.home.get(op.room)!;
         let room = space.get(op.room) ?? rules.takes(op.room, done);
-        for (const from of alone || !transfers ? [to] : nearest.get(op.room)!) {
+        const donors = alone || !transfers ? [to] : nearest.get(op.room)!;
+        if (lean && !shed.has(op.room)) {
+          shed.add(op.room);
+          const level = rules.levelOf(op.room, done);
+          let offer = donors.reduce((n, from) => {
+            const spare = left.get(from.name)!;
+            if (from === to) return n + spare;
+            const wired = rules.hasTerminal(from.name, done) && rules.hasTerminal(to.name, done);
+            return n + transport(spare, apart(from, to), wired, rules.freeParts(from.name, done)).lands;
+          }, 0);
+          const held = (to.sheds ?? []).concat(
+            ops.filter(o => o.takes && o.room === op.room && done.has(o.id)).map(o => ({ gain: o.gain, parts: o.parts! }))
+          );
+          for (const source of held.sort((a, b) => a.gain / a.parts - b.gain / b.parts)) {
+            const freed = roomFor(source.parts, level);
+            if (offer <= room || freed <= source.gain) continue;
+            const share = Math.min(1, (offer - room) / (freed + source.gain));
+            room += share * freed;
+            offer -= share * source.gain;
+            left.set(to.name, left.get(to.name)! - share * source.gain);
+            loss += share * source.gain;
+          }
+        }
+        for (const from of donors) {
           const spare = left.get(from.name)!;
           if (room <= 1e-6) break;
           if (spare <= 1e-6) continue;
@@ -107,7 +132,8 @@ export function orderSearch(problem: Problem, warm: Ambition[] = []): Ordered {
       improved = false;
       for (let from = 0; from < order.length; from++) {
         const flipped = order.map((a, i) => (i === from ? { ...a, alone: !a.alone } : a));
-        const tries = [flipped];
+        const leaned = order.map((a, i) => (i === from ? { ...a, lean: !a.lean } : a));
+        const tries = [flipped, leaned];
         for (let to = 0; to < order.length; to++) if (to !== from) tries.push(lift(order, from, to));
         for (const next of tries) {
           const worth = run(next);
@@ -131,7 +157,7 @@ export function orderSearch(problem: Problem, warm: Ambition[] = []): Ordered {
   const byLevel = [...ops].sort((a, b) => a.level - b.level);
   const byPayback = [...ops].sort((a, b) => a.cost / (a.gain + 1e-9) - b.cost / (b.gain + 1e-9));
   const fresh = [byRoom, byLevel, byPayback, [...byRoom].reverse()].map(list => listed(list, false));
-  const starts = warm.length > 0 ? [warm] : fresh.concat([listed(byRoom, true)]);
+  const starts = warm.length > 0 ? [warm] : fresh.concat([listed(byRoom, true), listed(byRoom, false).map(a => ({ ...a, lean: true }))]);
   const best = starts.map(climb).reduce((a, b) => (b.earned > a.earned ? b : a));
   const steps: Step[] = [];
   const credits: Record<string, number> = {};

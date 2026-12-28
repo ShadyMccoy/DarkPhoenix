@@ -24,6 +24,7 @@ export interface RoomStart {
   terminal?: boolean;
   progress?: number;
   baseParts?: number;
+  sheds?: { gain: number; parts: number }[];
 }
 
 export const apart = (a: RoomStart, b: RoomStart): number =>

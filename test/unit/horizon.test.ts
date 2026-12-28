@@ -1,6 +1,7 @@
 import { assert } from "chai";
 import { SPAWN_RATE } from "../../src/primitives";
-import { Problem, RoomStart, VirtualOp, describe as tell, keeperOp, levelOps, search } from "../sim/horizon";
+import { Problem, RoomStart, VirtualOp, describe as tell, keeperOp, levelOps, search, sourceCrew } from "../sim/horizon";
+import { scoreReserve } from "../../src/ops/ops";
 import { orderSearch } from "../sim/horizonOrder";
 
 const rcl6 = (name: string, at: number, terminal = true): RoomStart => ({ name, at, terminal, level: 6, spare: 40 });
@@ -159,5 +160,24 @@ describe("horizon spike: which virtual op to fund next", () => {
   it("sends nothing to a room with nothing left to unlock", () => {
     const plan = orderSearch(feeding(maxed("twin", 1)));
     assert.equal(plan.credits.big, 0);
+  });
+
+  it("has a fed room drop far sources and put the spawn time into upgrading", () => {
+    const sheds = [35, 35, 40, 45, 59].map(dist => {
+      const crew = sourceCrew(2300, dist)!;
+      const reserve = scoreReserve({ work: 0, carry: 0, move: 2, claim: 2 }, dist, 1).consumes;
+      return { gain: crew.hub - reserve.energyEt / 2, parts: crew.parts + reserve.spawnPartsEt / 2 };
+    });
+    const fixed = orderSearch(feeding(measured("young", 1)));
+    const free = orderSearch(feeding({ ...measured("young", 1), sheds }));
+    const reached = (p: typeof free): number => p.steps.find(s => s.finished.includes("rcl7@young"))!;
+    const at = (p: typeof free): number => p.steps[p.steps.indexOf(reached(p)) + 1].t;
+    console.log(
+      `level 7 at ${Math.round(at(fixed) / 1000)}k keeping sources, ${Math.round(at(free) / 1000)}k dropping them; ` +
+        `total ${(fixed.earned / 1e6).toFixed(2)}M -> ${(free.earned / 1e6).toFixed(2)}M; ` +
+        `credit ${(fixed.credits.big / 1e6).toFixed(2)}M -> ${(free.credits.big / 1e6).toFixed(2)}M`
+    );
+    assert.isBelow(at(free), at(fixed));
+    assert.isAtLeast(free.earned, fixed.earned);
   });
 });

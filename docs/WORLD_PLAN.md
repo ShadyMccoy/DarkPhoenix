@@ -489,3 +489,9 @@ Owner, 2026-12-28, for lab scoring and hill climbing only: a room is credited
 for energy it lands in another room and the receiver is debited the same, so a
 donor still scores well and a receiver's progress is not counted as its own.
 `orderSearch` returns `credits`; they sum to zero.
+
+A fed room may switch local sources off and spend the spawn time on upgrading
+(an `Ambition` marked `lean`; the exact search cannot). Gym, level 8 donor with
+150 e/t spare into a level 6 room: level 7 at 34k ticks keeping its sources,
+19k dropping far ones. Not modelled: the cost of stopping and restarting a
+source. Whether `planRoom` does this when fed is unchecked.
