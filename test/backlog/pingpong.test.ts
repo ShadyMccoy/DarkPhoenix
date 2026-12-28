@@ -40,11 +40,11 @@ describe("backlog: two rooms shipping energy to each other", function () {
         for (const o of Object.values(sim.roomObjects) as any[]) {
           if (!o || o.type !== "creep") continue;
           const to = /->bank:(\w+)$/.exec((sim.memoryData.creeps[o.name] || {}).job || "")?.[1];
-          if (to) carried[to] = (carried[to] || 0) + 1;
+          if (to) carried[to] = (carried[to] || 0) + o.body.filter((b: any) => b.type === "carry").length;
         }
       }
     });
-    console.log(`hauler-ticks toward each room's bank: ${JSON.stringify(carried)}`);
+    console.log(`CARRY-part ticks toward each room's bank: ${JSON.stringify(carried)}`);
     assert.isBelow(Object.keys(carried).length, 2);
   });
 });

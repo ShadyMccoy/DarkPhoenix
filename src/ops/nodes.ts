@@ -1013,6 +1013,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
         id: `bank:${room.name}`,
         kind: "bank",
         room: room.name,
+        idleEt: Memory.opsPlans?.[room.name]?.idleEt,
         x: storage.pos.x,
         y: storage.pos.y,
         spots: 8,
