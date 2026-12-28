@@ -549,3 +549,9 @@ Measured with `b230953:scripts/audit-all.js` (plus `repro-relay-tiebreak.js` and
 
 Cold productive note: CP alone fell `22.39% -> 18.04% -> 15.16%`, while build capex rose to `20.02%` (90,070e) on `fb6a674`; combined CP + Build rose from `31.07%` (`b230953`) to `35.18%` (158,308e).
 
+
+## Pooling across rooms (2026-12-28)
+
+**Goal (owner-agreed acceptance test 1):** in a two-room world where pooling pays, the bot chooses it by itself and reaches the next level at least 15% sooner than without it.
+
+`test/backlog/pooling.test.ts`: an RCL6 room 30,000 points short of level 7 beside an RCL8 room with 900,000 in storage. Red when written: level 7 at tick 4,815 both with and without the neighbour.
