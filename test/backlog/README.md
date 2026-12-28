@@ -117,10 +117,13 @@ baseline for one made after: make it again.
 | `TERMINAL-USE` | Merged (`6d6b0fa`): scored `send`, load, and unload ops in `planSend` | `kinds.ts`, `planner.ts`, `ops.ts` | `terminal-load` `6472`, `send` `7972`, `unload` `64%` used; `gym:feed` `term-1to1-d4` `16.4->54.59 GCL/t` |
 | `LAST-ROOM` | Merged (`1bdff56`): RCL8 yields self-upgrade & forwards live surplus (+ `bridgeTopUp` fix) | `planner.ts` | `last-room` ok (`self 0.0, sent 21.0`); **`stage-86.39` `W0N0` `9.2->52.7 CP/t`**; queued for Stage 2 + Champion Race |
 | `L5-UPGRADE` | Closed (resolved by `upgrader-walk` `01824d1`) | none | #37: `W1N0` replans `2x9W1C1M` (`15.97`) at R5 and `1x15W1C2M` (`up=14.96`, 97.5%) at R6; dropping `CPU_PRICE=3` hurts R6 `-0.47 NV@3` |
-| `FILLER-OVERKILL` | Pass `demandEt` to `fillerCount` (prereq merged `1fde211`) | `planner.ts` | #33/#39 (`stage-22.17`): `2xF(8C)` costs `1.07 e/t` (`10.7%` of `W0N0` at `4%` busy); `~2.13 e/t` across 4 rooms |
-| `REPAIR-SMALL` | Size `repairerBody` to actual room decay (`1W1C1M` when decay `< 50 hits/t`) | `sizing.ts`, `planner.ts` | #40 (`stage-22.17`): `W0N0` decays `22.5 hits/t` yet runs `2W2C4M` (`200 hits/t`, `9x` oversized); saves `~0.8 e/t` across 4 rooms |
+| `FILLER-OVERKILL` | Pass `demandEt` to `fillerCount` (prereq `1fde211`; held branch `filler-overkill-wire` `7e5f799`) | `planner.ts` | #33/#39/#84 (`stage-22.17`): all 4 rooms `2->1` filler (`~2.13 e/t`), `v2 R5-8` stay `2` (`30/30` pass) |
+| `REPAIR-SMALL` | Size `repairerBody` to room decay (prereq `df555f0`; held branch `repair-small-wire` `3698ed9`) | `planner.ts` | #40/#78/#89 (`stage-22.17`): all 4 rooms `1W1C1M` (`0.80 e/t`), remote dmg keeps `2W2C4M` (`19/19` pass) |
+| `TERM-3X3-SCALING` | Fix `term-load` flicker at `stor~0` (`:3058`) & full `target.terminal` land-haul fallback + ping-pong (`:3031-3136`) | `planner.ts`, `test/sim/links.js` | #93 audit (prep for `3x3` after 2x2 Champion Race); add `term-multi-donor` & `term-vs-haul-far` links |
+| `UPGRADER-WALK-LONG` | Optional `walk` arg on `upgraderBody` (`work>=12 && walk>=15 -> move:2`; held branch `upgrader-walk-long` `d7619cd`) | `sizing.ts`, `planner.ts` | #88/#91: `W0N0 d=21` `14W1C1M -> 14W1C2M` (`~0.3-0.4 e/t`), leaves `v2 R7` `d=15` untouched |
+| `FASTFORWARD-DRAIN` | Owner first: `fastForward.js:57-66` clamps RCL8 donor drain without charging `W0N0.cp` | `fastForward.js` | #76/#91: steady `stage-86.39` `--no-skip` `delta=0.00 cp/t` (clamp did NOT fire), bites only during transient drains |
 | `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: check after `PILE-FLOAT-ROT` | needs 135k points, gets about 80k; may be out of reach |
-| `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | `planner.ts` | `shed-room` link FAIL (only in the search spike) |
+| `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | `planner.ts` | `shed-room` link FAIL (low ROI on 2x2; defer to 3x3+) |
 | `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | owner first | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
