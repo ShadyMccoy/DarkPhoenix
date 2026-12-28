@@ -146,21 +146,21 @@ export function hunterBody(budget: number, lairs: number, lap: number): FighterS
   return best;
 }
 
-/** Ticks of each refill a miner keeps off its source while the next keeper comes out and dies: 60 as a rule, and some to spare for a late hunter. */
-const KEEPER_PAUSE = 80;
+/** Ticks of each refill its miner must do without: the changeover to its successor or, beside keepers, the 60 it hides as a rule and some for a late hunter. */
+const RICH_SPARE = { calm: 20, keepers: 80 };
 
 /**
- * Miner of a keeper source: digs it out in what the keeper leaves of a refill. More WORK does so in fewer ticks, and
- * a tick of digging costs `digPrice`, so the cheapest of body and digging together. One MOVE to two WORK, to step away.
+ * Miner of a 4,000 source: alone, it digs it out with ticks to spare. More WORK does so in fewer ticks, and a tick of
+ * digging costs `digPrice`, so the cheapest of body and digging together. One MOVE to two WORK, to step away.
  */
-export function keeperMinerBody(budget: number, digPrice: number): BodyShape | null {
+export function richMinerBody(budget: number, digPrice: number, beside: keyof typeof RICH_SPARE): BodyShape | null {
   const digs = (work: number): number => KEEPER_SOURCE_ENERGY / (HARVEST_POWER * work);
   const price = (b: BodyShape): number => bodyCost(b) / CREEP_LIFE + (digPrice * digs(b.work)) / SOURCE_REGEN_TICKS;
   let best: BodyShape | null = null;
   for (let work = 1; work <= BODY_PART_LIMIT; work++) {
     const body = { work, carry: 0, move: Math.ceil(work / 2) };
     if (bodyCost(body) > budget || partCount(body) > BODY_PART_LIMIT) break;
-    if (digs(work) <= SOURCE_REGEN_TICKS - KEEPER_PAUSE && (!best || price(body) < price(best))) best = body;
+    if (digs(work) <= SOURCE_REGEN_TICKS - RICH_SPARE[beside] && (!best || price(body) < price(best))) best = body;
   }
   return best;
 }

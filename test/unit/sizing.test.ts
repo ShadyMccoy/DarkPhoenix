@@ -13,7 +13,7 @@ import {
   haulerBodyFor,
   haulerFleetFor,
   hunterBody,
-  keeperMinerBody,
+  richMinerBody,
   hubServiceBody,
   minerBody,
   mobileMinerBody,
@@ -380,19 +380,25 @@ describe("the round of a hunter", () => {
   });
 });
 
-describe("sizing: the miner of a keeper source", () => {
-  it("digs a refill out with 80 ticks to spare, and pays for no WORK beyond that", () => {
-    const body = keeperMinerBody(5600, 0.6)!;
+describe("sizing: the miner of a 4,000 source", () => {
+  it("beside keepers digs a refill out with 80 ticks to spare, and pays for no WORK beyond that", () => {
+    const body = richMinerBody(5600, 0.6, "keepers")!;
     assert.isAtMost(4000 / (2 * body.work), 220);
     assert.isAbove(4000 / (2 * (body.work - 1)), 220);
     assert.equal(body.move, Math.ceil(body.work / 2));
   });
 
+  it("needs less WORK where nothing drives it off", () => {
+    const body = richMinerBody(5600, 0.6, "calm")!;
+    assert.isAtMost(4000 / (2 * body.work), 280);
+    assert.isBelow(body.work, richMinerBody(5600, 0.6, "keepers")!.work);
+  });
+
   it("buys more WORK as the digging itself gets dear", () => {
-    assert.isAbove(keeperMinerBody(5600, 3)!.work, keeperMinerBody(5600, 0.6)!.work);
+    assert.isAbove(richMinerBody(5600, 3, "keepers")!.work, richMinerBody(5600, 0.6, "keepers")!.work);
   });
 
   it("is not built from a budget that cannot keep up", () => {
-    assert.isNull(keeperMinerBody(800, 0.6));
+    assert.isNull(richMinerBody(800, 0.6, "keepers"));
   });
 });

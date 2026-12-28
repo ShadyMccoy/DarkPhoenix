@@ -15,6 +15,8 @@ const { bankEnergyOf, bankCredit, nonEnergyStockOf, resourceCredit, netValuePerT
 
 const HOME = "W7S25";
 const KEEPER_ROOM = "W6S25";
+/** Behind the keeper room: three rich sources and no keepers. */
+const CENTRE_ROOM = "W5S25";
 const KEEPER = "3";
 const PLAYER = "bot";
 /** Small on purpose: a big bank is spent at a moment that varies by run, which swamped the gain. */
@@ -90,12 +92,13 @@ const CASES = [
   { rcl: 7, layout: "near, mineral only" },
   { rcl: 7, layout: "live W6S25" },
   { rcl: 7, layout: "live W6S26" },
+  { rcl: 7, layout: "live W6S25", centre: true },
   { rcl: 8, layout: "live W6S26" }
 ];
 
 /** The same home and nothing next door. */
 const controlOf = ({ rcl }) => ({ rcl, layout: null });
-const labelOf = ({ rcl, layout }) => `RCL${rcl} ${layout || "no keeper room"}`;
+const labelOf = ({ rcl, layout, centre }) => `RCL${rcl} ${layout || "no keeper room"}${centre ? " and centre" : ""}`;
 const neighbourOf = ({ layout }) => (layout ? LAYOUTS[layout]() : null);
 
 /** Open ground whose east wall opens where the neighbour's west wall does. */
@@ -145,6 +148,10 @@ function keeperGymWorld(bot, c, draw = 0) {
   const neighbour = neighbourOf(c);
   sim.addRoom(HOME, homeTerrain(neighbour), home(c.rcl));
   if (neighbour) sim.addRoom(KEEPER_ROOM, neighbour.terrain, staggered(neighbour.objects));
+  if (c.centre) {
+    const { terrain, objects } = live(CENTRE_ROOM);
+    sim.addRoom(CENTRE_ROOM, terrain, objects);
+  }
   sim.memoryData.creeps = JSON.parse(JSON.stringify(JOBS));
   for (const o of Object.values(sim.roomObjects)) {
     if (o.type === "creep") o.ageTime -= (draw * 17) % 45;
@@ -266,6 +273,7 @@ function bodiesIn(sim) {
 module.exports = {
   HOME,
   KEEPER_ROOM,
+  CENTRE_ROOM,
   KEEPER_MINERAL,
   SPAWN,
   BANK,

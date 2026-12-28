@@ -2,7 +2,7 @@
 /** test/sim/keeperCrew.ts — runs the bot beside a captured keeper room and books what its crew there does. */
 import { SimObject, objects, plan, rangeTo, runUntil } from "./opsWorld";
 import { keepers } from "./keeperWorld";
-const { HOME, KEEPER_ROOM, keeperGymWorld } = require("./keeperGym");
+const { CENTRE_ROOM, HOME, KEEPER_ROOM, keeperGymWorld } = require("./keeperGym");
 
 /** When each lair puts its first keeper out: all long before the hunter comes, or in turn as it arrives. */
 export const TIMINGS = [
@@ -16,20 +16,21 @@ export const TIMINGS = [
   [300, 399, 498, 297]
 ];
 
-export function keeperWorld(file: string, rcl: number, layout: string, due: number[], hunted = true): any {
-  const sim = keeperGymWorld({ botFile: file }, { rcl, layout });
+export function keeperWorld(file: string, c: { rcl: number; layout: string; centre?: boolean }, due: number[]): any {
+  const sim = keeperGymWorld({ botFile: file }, c);
   objects(sim)
     .filter(o => o.type === "keeperLair")
     .forEach((lair, i) => (lair.nextSpawnTime = due[i]));
-  if (hunted) sim.memoryData.keeperRooms = [KEEPER_ROOM];
+  sim.memoryData.keeperRooms = [KEEPER_ROOM];
   return sim;
 }
 
 export const jobOf = (sim: any, c: SimObject): string => sim.memoryData.creeps?.[c.name]?.job ?? "";
 export const ours = (sim: any): SimObject[] => objects(sim).filter(o => o.type === "creep" && o.user === "bot");
 export const hunters = (sim: any): SimObject[] => ours(sim).filter(c => jobOf(sim, c) === `hunt:${KEEPER_ROOM}`);
-export const denSources = (sim: any): SimObject[] =>
-  objects(sim).filter(o => o.type === "source" && o.room === KEEPER_ROOM);
+export const sourcesIn = (sim: any, room: string): SimObject[] =>
+  objects(sim).filter(o => o.type === "source" && o.room === room);
+export const denSources = (sim: any): SimObject[] => sourcesIn(sim, KEEPER_ROOM);
 export const loopErrors = (sim: any): string[] => [
   ...sim.errors,
   ...sim.consoleLines.filter((l: string) => l.includes("LOOP ERROR"))
@@ -56,12 +57,20 @@ export function settle(sim: any): boolean {
   );
 }
 
+/** And until every source of the centre room is dug and hauled as well. */
+export function settleBoth(sim: any): boolean {
+  const centre = sourcesIn(sim, CENTRE_ROOM);
+  const hauled = (s: SimObject): boolean =>
+    ours(sim).some(c => c.room === HOME && c.store?.energy > 0 && jobOf(sim, c).includes(`src:${s._id}->`));
+  return settle(sim) && runUntil(sim, 1500, () => centre.every(s => s.energy < 4000 && hauled(s)));
+}
+
 export interface Books {
-  /** Energy a tick dug from the keeper sources, left by dead keepers, brought into the home room, and promised to be. */
+  /** Energy a tick dug from the sources watched, left by dead keepers, brought into the home room, and promised to be. */
   dug: number;
   loot: number;
   landed: number;
-  /** Energy a tick put into roads in the keeper room, from what is dug there. */
+  /** Energy a tick put into roads outside the home, from what is dug there. */
   paved: number;
   promised: number;
   /** Share of the ticks a keeper stood by each source. */
@@ -70,57 +79,69 @@ export interface Books {
   killed: string[];
 }
 
-export function watchCrew(sim: any, ticks: number, onTick?: () => void): Books {
-  const sources = denSources(sim);
-  const nodes = new Set(sources.map(s => `src:${s._id}`));
-  const fromDen = (id: string): boolean =>
-    /^(haul|roadHaul):/.test(id) && nodes.has(/:(src:[^-]+)->/.exec(id)?.[1] ?? "");
+/** Books what is dug in `room` for `ticks`. */
+export function watchCrew(sim: any, ticks: number, onTick?: () => void, room: string = KEEPER_ROOM): Books {
+  return watchRooms(sim, ticks, [room], onTick)[room];
+}
+
+/** Books each of `rooms` over the same ticks. */
+export function watchRooms(sim: any, ticks: number, rooms: string[], onTick?: () => void): Record<string, Books> {
+  const books: Record<string, Books> = {};
+  const roomOf = new Map<string, string>();
+  const spentIn = (room: string): number => sim.getEnergyAudit(room).built + sim.getEnergyAudit(room).repaired;
+  const dig = rooms.map(room => ({ room, sources: sourcesIn(sim, room), spent: spentIn(room) }));
+  for (const { room, sources } of dig) {
+    for (const s of sources) roomOf.set(`src:${s._id}`, room);
+    const besetShare = sources.map(() => 0);
+    books[room] = { dug: 0, loot: 0, landed: 0, paved: 0, promised: 0, besetShare, killed: [] };
+  }
+  /** The books of the room this haul empties. */
+  const booksOf = (id: string): Books | undefined =>
+    /^(haul|roadHaul):/.test(id) ? books[roomOf.get(/:(src:[^-]+)->/.exec(id)?.[1] ?? "") ?? ""] : undefined;
   const seen = new Map<string, SimObject>();
   const last = new Map<string, { load: number; room: string }>();
   const graves = new Set(objects(sim).flatMap(o => (o.type === "tombstone" ? [o._id] : [])));
-  const books: Books = {
-    dug: 0,
-    loot: 0,
-    landed: 0,
-    paved: 0,
-    promised: 0,
-    besetShare: sources.map(() => 0),
-    killed: []
-  };
-  const spentThere = (): number => sim.getEnergyAudit(KEEPER_ROOM).built + sim.getEnergyAudit(KEEPER_ROOM).repaired;
-  const spentBefore = spentThere();
   for (let t = 0; t < ticks; t++) {
-    const before = sources.map(s => s.energy);
+    const before = dig.map(d => d.sources.map(s => s.energy));
     sim.tick();
     onTick?.();
-    sources.forEach((s, i) => {
-      books.dug += Math.max(0, before[i] - s.energy) / ticks;
-      books.besetShare[i] += Number(beset(sim, s)) / ticks;
-    });
+    dig.forEach(({ room, sources }, r) =>
+      sources.forEach((s, i) => {
+        books[room].dug += Math.max(0, before[r][i] - s.energy) / ticks;
+        books[room].besetShare[i] += Number(room === KEEPER_ROOM && beset(sim, s)) / ticks;
+      })
+    );
     for (const op of plan(sim, HOME)?.ops ?? []) {
-      if (fromDen(op.id)) books.promised += op.score.gives.reduce((n: number, f: any) => n + f.rate, 0) / ticks;
+      const book = booksOf(op.id);
+      if (book) book.promised += op.score.gives.reduce((n: number, f: any) => n + f.rate, 0) / ticks;
     }
     for (const o of objects(sim)) {
       if (o.type !== "tombstone" || o.user !== "3" || graves.has(o._id)) continue;
       graves.add(o._id);
-      books.loot += (o.store.energy ?? 0) / ticks;
+      if (books[o.room]) books[o.room].loot += (o.store.energy ?? 0) / ticks;
     }
     for (const c of ours(sim)) {
       const load = c.store?.energy ?? 0;
       const was = last.get(c._id);
       // It may hand its load over at the border and step across in one tick.
       const put = was?.room === HOME ? was.load - load : 0;
-      if (put > 0 && fromDen(jobOf(sim, c))) books.landed += put / ticks;
+      const book = booksOf(jobOf(sim, c));
+      if (put > 0 && book) book.landed += put / ticks;
       last.set(c._id, { load, room: c.room });
-      if (c.room === KEEPER_ROOM) seen.set(c._id, c);
+      if (c.room === HOME) seen.delete(c._id);
+      else seen.set(c._id, c);
     }
     for (const [id, c] of seen) {
       if (sim.roomObjects[id]) continue;
       seen.delete(id);
       const left = c.ageTime - sim.gameTime;
-      if (left > 1) books.killed.push(`${c.name} with ${left} ticks to live`);
+      if (left > 1) books[c.room]?.killed.push(`${c.name} with ${left} ticks to live`);
     }
   }
-  books.paved = (spentThere() - spentBefore) / ticks;
+  for (const { room, spent } of dig) books[room].paved = (spentIn(room) - spent) / ticks;
   return books;
 }
+
+/** What it says of one room, for a failed test. */
+export const spell = (b: Books): string =>
+  (["dug", "loot", "landed", "paved", "promised"] as const).map(k => `${k} ${b[k].toFixed(1)}`).join(", ");

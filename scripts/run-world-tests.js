@@ -28,6 +28,8 @@ const HEAVY_FILES = new Set([
   "ops-hunt.test.ts",
   "ops-keeper-mining-w6s25.test.ts",
   "ops-keeper-mining-w6s26.test.ts",
+  "ops-centre-mining.test.ts",
+  "ops-centre-worth.test.ts",
 ]);
 
 const WEIGHTS = {
@@ -37,6 +39,8 @@ const WEIGHTS = {
   "ops-hunt": 60,
   "ops-keeper-mining-w6s25": 290,
   "ops-keeper-mining-w6s26": 290,
+  "ops-centre-mining": 200,
+  "ops-centre-worth": 300,
   "ops-sell": 40,
   "ops-spawn-throughput": 132,
   "ops-spawn-headroom-rcl6": 123,

@@ -12,7 +12,7 @@
 const { execFile } = require("child_process");
 const os = require("os");
 const path = require("path");
-const { CASES, controlOf, labelOf, runKeeperCase } = require("../test/sim/keeperGym");
+const { CASES, KEEPER_ROOM, controlOf, labelOf, runKeeperCase } = require("../test/sim/keeperGym");
 const { printTable } = require("../test/sim/gymStrip");
 
 const WARM = 1000;
@@ -20,7 +20,10 @@ const DEFAULT_TICKS = 2500;
 
 if (process.argv[2] === "--one") {
   const { bot, c, ticks, draw } = JSON.parse(process.argv[3]);
-  process.stdout.write(JSON.stringify(runKeeperCase({ botFile: bot }, c, { warm: WARM, ticks, draw })));
+  const onWorld = sim => {
+    if (c.layout) sim.memoryData.keeperRooms = [KEEPER_ROOM];
+  };
+  process.stdout.write(JSON.stringify(runKeeperCase({ botFile: bot }, c, { warm: WARM, ticks, draw, onWorld })));
 } else {
   main().catch(err => {
     console.error(err);

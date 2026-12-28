@@ -40,7 +40,6 @@ import {
   guardCrew,
   haulerBodyFor,
   hunterBody,
-  keeperMinerBody,
   labTenderBody,
   haulerFleetFor,
   minerBody,
@@ -49,6 +48,7 @@ import {
   mobileMinerBody,
   postMinerBody,
   repairerBody,
+  richMinerBody,
   tellerBody,
   upgraderBody,
   workmanBody
@@ -989,8 +989,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : Math.min(edgeDist(graph, s.id, spawnNode.id), edgeDist(graph, s.id, ctrlNode.id));
   const estSourceRate = (s: WorldNode): number => {
     const sc = s.controllerNodeId ? graph.nodes[s.controllerNodeId] : undefined;
-    if (graph.dens?.[s.room]) return s.sourceCapEt ?? SOURCE_RATE;
-    if (sc?.owned || budget >= 650) return SOURCE_RATE;
+    if (sc?.owned || budget >= 650) return Math.max(SOURCE_RATE, s.sourceCapEt ?? 0);
     return s.sourceCapEt ?? 5;
   };
   const orderedSources = [...mineableSources(graph)].sort((a, b) => {
@@ -1424,16 +1423,17 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     for (const withLinkMiner of tryModes) {
       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
-      const mBody: BodyShape | null = graph.dens?.[src.room]
-        ? keeperMinerBody(budget, CPU_PRICE * INTENT_CPU)
-        : !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && spawnCount >= 3 && budget >= 10000
-        ? carryingMinerBody(budget, SOURCE_RATE, 5)
-        : withLinkMiner ||
-          (src.link && budget >= 600) ||
-          (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
-          (!hasContainer && rcl >= 7 && budget >= 5000)
-        ? carryingMinerBody(budget)
-        : minerBody(budget);
+      const mBody: BodyShape | null =
+        sourceRate > SOURCE_RATE
+          ? richMinerBody(budget, CPU_PRICE * INTENT_CPU, graph.dens?.[src.room] ? "keepers" : "calm")
+          : !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && spawnCount >= 3 && budget >= 10000
+          ? carryingMinerBody(budget, SOURCE_RATE, 5)
+          : withLinkMiner ||
+            (src.link && budget >= 600) ||
+            (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
+            (!hasContainer && rcl >= 7 && budget >= 5000)
+          ? carryingMinerBody(budget)
+          : minerBody(budget);
       if (!mBody) continue;
       const mSpawn = scoreSpawn(mBody, walkSteps);
       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
@@ -3622,14 +3622,13 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     (isSpawnFeed(op) && op.priority === 400) ||
     (isHaulLike(op) && op.inputs.supply.at === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
 
+  const minesIn = (room: string): Op[] =>
+    plan.ops.filter(m => m.kind === "mine" && graph.nodes[m.inputs.sourceNodeId]?.room === room);
   // Chain index derived directly from priority (0 for src0, 1 for src1, ...).
   const chainIdxOf = (op: Op): number => {
     if (op.kind === "hunt") {
       // Just ahead of all that works in the room it opens.
-      const mines = plan.ops.filter(
-        m => m.kind === "mine" && graph.nodes[m.inputs.sourceNodeId]?.room === op.inputs.room
-      );
-      return Math.min(999, ...mines.map(chainIdxOf)) - 0.5;
+      return Math.min(999, ...minesIn(op.inputs.room).map(chainIdxOf)) - 0.5;
     }
     if (op.kind === "mine") return Math.max(0, Math.round((500 - op.priority) / 10));
     if (isHaulLike(op) && !isCtrlHaul(op) && op.inputs.supply.at !== op.inputs.toNodeId) {
@@ -3770,9 +3769,14 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         graph.nodes[x.op.inputs.supply.at]?.kind === "source" &&
         countJobStaff(jobCreeps(`mine:${x.op.inputs.supply.at}`), 0) > 0) ||
       (x.have === 0 && x.op.kind === "mine" && sourceHasSupport(x.op.inputs.sourceNodeId)) ||
+      (x.have === 0 && x.op.kind === "hunt" && minesIn(x.op.inputs.room).some(m => crewOf(m.id) > 0)) ||
       (producing(x.op) && staffOf(x.op, 0) > x.have)
     );
   });
+
+  // Without them a whole room or a 4,000 source stands still, where one hauler of several only slows it.
+  const keystone = (op: Op): number =>
+    op.kind === "hunt" ? 2 : op.kind === "mine" && op.inputs.sourceRate > SOURCE_RATE ? 1 : 0;
 
   let rule = "expand";
   let pickList = incomplete;
@@ -3782,7 +3786,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     pickList = primaryIncomplete.sort(pairedOrder);
   } else if (unhauled.length > 0) {
     rule = "keep-producers-alive";
-    pickList = unhauled.sort(pairedOrder);
+    pickList = unhauled.sort((a, b) => keystone(b.op) - keystone(a.op) || pairedOrder(a, b));
   } else if (upBackpressure) {
     rule = "upgraders-for-direct-drop";
     pickList = upIncomplete;

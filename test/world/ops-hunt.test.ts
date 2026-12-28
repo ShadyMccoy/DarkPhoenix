@@ -11,7 +11,7 @@ describe("ops hunt: a source keeper room is held and mined", function () {
   const bot = opsBot("ops-hunt");
 
   it("one hunter at a time, and nobody goes in but its miners and haulers", () => {
-    const sim = world(bot.file, 7, ROOMS[0], TIMINGS[0]);
+    const sim = world(bot.file, { rcl: 7, layout: ROOMS[0] }, TIMINGS[0]);
     let both = 0;
     const cameAs = new Map<string, string>();
     runFor(sim, 2000, () => {
@@ -26,7 +26,7 @@ describe("ops hunt: a source keeper room is held and mined", function () {
   });
 
   it("deals the damage its score promises", () => {
-    const sim = world(bot.file, 7, ROOMS[0], TIMINGS[0]);
+    const sim = world(bot.file, { rcl: 7, layout: ROOMS[0] }, TIMINGS[0]);
     const windows: { planned: number; actual: number }[] = [];
     runFor(sim, 1700, () => {
       if (sim.gameTime < 700 || sim.gameTime % 100 !== 0) return;
@@ -40,21 +40,21 @@ describe("ops hunt: a source keeper room is held and mined", function () {
   });
 
   it("RCL6 never tries it", () => {
-    const sim = world(bot.file, 6, ROOMS[0], TIMINGS[0]);
+    const sim = world(bot.file, { rcl: 6, layout: ROOMS[0] }, TIMINGS[0]);
     runFor(sim, 400, () => assert.isFalse(plan(sim, HOME)?.ops.some((o: any) => o.kind === "hunt") ?? false));
     assert.isAbove(sim.memoryData.opsRooms?.[KEEPER_ROOM]?.seen ?? 0, 0, "the keeper room was never seen");
     assert.isEmpty(hunters(sim));
   });
 
   it("a keeper room nobody listed is left alone", () => {
-    const sim = world(bot.file, 7, ROOMS[0], TIMINGS[0], false);
+    const sim = world(bot.file, { rcl: 7, layout: ROOMS[0] }, TIMINGS[0], false);
     runFor(sim, 400, () => assert.isFalse(plan(sim, HOME)?.ops.some((o: any) => o.kind === "hunt") ?? false));
     assert.isAbove(sim.memoryData.opsRooms?.[KEEPER_ROOM]?.seen ?? 0, 0, "the keeper room was never seen");
   });
 
   for (const layout of ROOMS) {
     it(`${layout}: the crew outlives a hunter killed at work, and mines again behind the next`, () => {
-      const sim = world(bot.file, 7, layout, TIMINGS[1]);
+      const sim = world(bot.file, { rcl: 7, layout: layout }, TIMINGS[1]);
       assert.isTrue(settle(sim), "never settled");
       const [victim] = hunters(sim).filter(h => h.room === KEEPER_ROOM);
       delete sim.roomObjects[victim._id];
