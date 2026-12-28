@@ -608,6 +608,118 @@ function termVsHaulFar(botFile) {
   };
 }
 
+/** One RCL 8 donor facing a lin=3 target (listed first) and a lin=1 target: prefers the lower-tax lin=1 room. */
+function termRangePick(botFile) {
+  const FAR_TARGET = "W4N1";
+  const { sim, store } = world(
+    botFile,
+    {
+      [MOTHER]: { rcl: 8, storageEnergy: 40000, terminal: true, terminalEnergy: 0 },
+      W2N1: null,
+      W3N1: null,
+      [FAR_TARGET]: { rcl: 6, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
+      [NEAR]: { rcl: 6, storageEnergy: 0, terminal: true, terminalEnergy: 0 }
+    },
+    { gclLevel: 3, arrivalRoom: NEAR }
+  );
+  let sentNear = 0;
+  let sentFar = 0;
+  const origSend = sim.onTerminalSend;
+  sim.onTerminalSend = ev => {
+    origSend(ev);
+    if (ev.resourceType !== "energy" || ev.from !== MOTHER) return;
+    if (ev.to === NEAR) sentNear += ev.amount;
+    else if (ev.to === FAR_TARGET) sentFar += ev.amount;
+  };
+  for (let t = 0; t < 1000; t++) {
+    const sFar = store(FAR_TARGET, "storage");
+    const sNear = store(NEAR, "storage");
+    const tFar = store(FAR_TARGET, "terminal");
+    const tNear = store(NEAR, "terminal");
+    if (sFar) sFar.energy = 0;
+    if (sNear) sNear.energy = 0;
+    if (tFar) tFar.energy = 0;
+    if (tNear) tNear.energy = 0;
+    sim.tick();
+  }
+  const ok = sentNear > 0 && sentNear > sentFar * 2;
+  return {
+    reading: `near ${sentNear}, far ${sentFar}`,
+    ok,
+    sentNear,
+    sentFar,
+    sim
+  };
+}
+
+/** With one spare GCL slot, picks a farther 2-source room over a closer 1-source room. */
+function claimOrder2Src(botFile) {
+  const ONE_SRC = NEAR;
+  const TWO_SRC = "W0N1";
+  const { sim, store } = world(
+    botFile,
+    {
+      [MOTHER]: { rcl: 4, storageEnergy: 20000 },
+      [ONE_SRC]: { unowned: true, sources: [[25, 25]], controller: [25, 10] },
+      [TWO_SRC]: { unowned: true, sources: [[20, 42], [30, 42]], controller: [40, 10] }
+    },
+    { gclLevel: 2 }
+  );
+  const ctrl1 = Object.values(sim.roomObjects).find(o => o && o.room === ONE_SRC && o.type === "controller");
+  const ctrl2 = Object.values(sim.roomObjects).find(o => o && o.room === TWO_SRC && o.type === "controller");
+  let claimed1 = false;
+  let claimed2 = false;
+  for (let t = 0; t < 600; t++) {
+    const st = store(MOTHER, "storage");
+    if (st) st.energy = 20000;
+    sim.tick();
+    if (ctrl1 && ctrl1.user === "bot") claimed1 = true;
+    if (ctrl2 && ctrl2.user === "bot") claimed2 = true;
+    if (claimed1 || claimed2) break;
+  }
+  const ok = claimed2 && !claimed1;
+  return {
+    reading: claimed2 ? `claimed 2-src ${TWO_SRC}` : claimed1 ? `claimed 1-src ${ONE_SRC}` : "nothing claimed",
+    ok,
+    claimed1,
+    claimed2,
+    sim
+  };
+}
+
+/** One stocked RCL 8 donor balances terminal energy across two equal lin=1 RCL 6 climbing rooms. */
+function donorSplit2Children(botFile) {
+  const CHILD_A = NEAR;
+  const CHILD_B = "W0N1";
+  const { sim } = world(
+    botFile,
+    {
+      [MOTHER]: { rcl: 8, storageEnergy: 200000, terminal: true, terminalEnergy: 100000 },
+      [CHILD_A]: { rcl: 6, storageEnergy: 0, terminal: true, terminalEnergy: 0 },
+      [CHILD_B]: { rcl: 6, storageEnergy: 0, terminal: true, terminalEnergy: 0 }
+    },
+    { gclLevel: 3 }
+  );
+  let sentA = 0;
+  let sentB = 0;
+  const origSend = sim.onTerminalSend;
+  sim.onTerminalSend = ev => {
+    origSend(ev);
+    if (ev.resourceType !== "energy" || ev.from !== MOTHER) return;
+    if (ev.to === CHILD_A) sentA += ev.amount;
+    else if (ev.to === CHILD_B) sentB += ev.amount;
+  };
+  sim.run(1000);
+  const ok = sentA >= 10000 && sentB >= 10000;
+  return {
+    reading: `A ${sentA}, B ${sentB}`,
+    ok,
+    sentA,
+    sentB,
+    sim
+  };
+}
+
 const LINKS = [
   { id: "start-storage", ask: "a full room begins to feed a poor one", run: start({ rcl: 6 }) },
   { id: "start-young", ask: "... and one without a storage", run: start({ rcl: 3 }) },
@@ -628,7 +740,10 @@ const LINKS = [
   { id: "terminal-send", ask: "a loaded terminal sends to a poor room", run: terminal(100000) },
   { id: "terminal-unload", ask: "level 6 uses 60/t landing in its terminal", run: absorb(6, 60, "terminal") },
   { id: "term-multi-donor", ask: "three RCL 8 donors feed one RCL 6 room by terminal", run: termMultiDonor },
-  { id: "term-vs-haul-far", ask: "lin=3 donor prefers terminal over land haul even when target is full", run: termVsHaulFar }
+  { id: "term-vs-haul-far", ask: "lin=3 donor prefers terminal over land haul even when target is full", run: termVsHaulFar },
+  { id: "term-range-pick", ask: "donor prefers lower-tax lin=1 terminal over lin=3 target", run: termRangePick },
+  { id: "claim-order-2src", ask: "with one slot, picks farther 2-source room over closer 1-source", run: claimOrder2Src },
+  { id: "donor-split-2children", ask: "one RCL 8 donor balances terminal sends across two equal RCL 6 rooms", run: donorSplit2Children }
 ];
 
 /** Runs one link; `sim` stays out of the result so it can cross a process. */
