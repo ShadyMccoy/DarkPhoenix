@@ -22,11 +22,13 @@ averages with the 5% buying fee, and energy is bought at 151 credits.
 
 **At W8S26.** The plan upgrades at about 17 energy a tick, so about 17 WORK parts. Level 6
 gives 3 labs, which is not enough to put GH2O on all of them. The best mix is GH2O on
-about 9 parts and GH on the rest: **about +8 energy a tick, net.**
+about 9 parts and GH on the rest: **about +8 energy a tick, net,
+if we can sell energy at about 137 credits, and +5.5 if we accept today's bids.** The bids
+leave only about 83 credits per energy spent, because the seller pays the shipping.
 
 A source gives 10 gross. After its miner, hauler, roads and container it nets roughly 8 to
-9 at home and less in a remote room, so this is worth about one whole source. Still to come
-off the +8: the lab tender (about 0.4) and the time upgraders spend getting boosted.
+9 at home and less in a remote room, so this is worth between two thirds of a source and a
+whole one. Still to come off: the lab tender (about 0.4) and the time upgraders spend getting boosted.
 
 For comparison, at a guessed 10% share of the market: selling boosts from 3 labs earns 2 to
 4 a tick, and buying low to sell high earns about 0.5.
@@ -51,8 +53,8 @@ For comparison, at a guessed 10% share of the market: selling boosts from 3 labs
 4. **Selling to pay for it.** Today's bot only accepts bids. It must also post offers.
 5. **A path check.** `Game.map.hasTerminalConnection` before counting on any order.
 
-Buying straight from the market also works for a start: GH cost about 7 energy a unit and
-GH2O about 15, both still well below what they save. That needs a terminal and one lab, and
+Buying straight from the market also works for a start: GH costs about 13 energy a unit when
+paid for by accepting energy bids, against the 25 it saves. That needs a terminal and one lab, and
 proves the boosting step before the chemistry.
 
 ## Pricing our orders
@@ -73,7 +75,8 @@ proves the boosting step before the chemistry.
   a spread of 150. What we would really pay is not yet known.
 - **Where the credits come from.** Our own mineral is Z, which fell from 86 to 10 credits in
   two weeks and is not worth shipping. The real choices are selling energy or boosts. The
-  gains above already count ingredients as if paid for with energy.
+  table above prices energy at 151 credits, which is what buying it costs. Selling it into
+  bids brings only about 83, and then GH costs 11 energy to make, 13 to buy, and GH2O 20.
 - **Upgrader time.** The gain assumes boosted creeps work nearly all their lives.
 
 ## For the owner to rule on
