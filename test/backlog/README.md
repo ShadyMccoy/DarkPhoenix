@@ -113,8 +113,8 @@ baseline for one made after: make it again.
 | `TERMINAL-BUILD` | A level 6 room places and builds its terminal | `sites.ts` | `terminal-build`; branch `term-build` (`42d40b7`) ready for eval (`COST.terminal=100k`, `50k` stor gate, `gainEt=5`) |
 | `YOUNG-COLONY` | Merged (`41f8453`): mobile settling miners + settling-build priority | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t -> +974t (-107t)`, `first build +286t -> +146t`, `miner walk 259t -> 79t` |
 | `DONOR-RING` | Stop drained RCL8 donors from hauling 1-4 e/t in a ring to each other | `planner.ts` | `multi-high-expand` `t=5001`: `W1N1 16k -> W0N1:1@3`, `W0N1 14k -> W2N2:1@4`, `W2N2 17k -> W1N1:1@3` |
-| `PILE-FLOAT-ROT` | Lower storageless fed-room ground-pile rot during RCL2-3 | `planner.ts` | `PILE_FLOAT=20000` causes `12.5-20.2 e/t` rot per room (`~39 e/t` in `multi-high-expand`) |
-| `UPGRADER-WALK` | Reduce `14W1C1M` off-road walk cost for newly spawned upgraders | `planner.ts`, `sizing.ts` | `absorb-6` `t=5501..6001`: `2.27` of `7` upgraders walking (`~208t` walk) |
+| `PILE-FLOAT-ROT` | Lower storageless fed-room ground-pile rot during RCL2-3 | `planner.ts` | Confirmed (#23): `multi-high-expand` parks at `PILE_FLOAT=20000`, burning `~20 e/t` pure rot/room (`~40 e/t` combined) |
+| `UPGRADER-WALK` | Give heavy upgraders (`work >= 15`) `move: 2` instead of `move: 1` | `sizing.ts` | Confirmed (#23): `15W1C2M` vs `15W1C1M` @ `d=15` `+8.7%` plain / `+4.5%` road net CP/t, higher `cp/inE`; `W0N0` `walkToR3=17` saves `68-119t`/creep |
 | `TERMINAL-USE` | Load, send, unload, as ops with a score | `kinds.ts`, `planner.ts`, `ops.ts` | the other three `terminal-*`; `gym:feed` `term-1to1-d4` 16.4 GCL/t. Infra slice in progress (`term-use-infra`) |
 | `LAST-ROOM` | Send what finished rooms burn to the room still climbing | `planner.ts` | in the last 40% of a race each level 8 room upgrades 15 a tick that do not count, and the last room makes 6 to 7. Likely the largest gain in the score; needs hauling or a terminal to carry it |
 | `L5-UPGRADE` | Level 5 should not upgrade less than level 4 | `planner.ts` | last section of this file; planned, not measured |
