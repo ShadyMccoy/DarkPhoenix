@@ -2027,6 +2027,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     feedsBank &&
     (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS
   ) {
+    const priorBodyEt = prior?.ops.reduce((s, o) => (o.kind === "spawn" ? s + o.score.energyEt : s), 0);
+    const fCountLive = fillerCount(
+      fBody,
+      energyCapacityAvailable,
+      spawnCount,
+      extCap,
+      FILLER_TRIP,
+      priorBodyEt ? 2 * priorBodyEt : undefined
+    );
     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
     ops.push(
       ...makeCrewedOp(
@@ -2036,16 +2045,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           spawnNodeId: spawnNode.id,
           supply: flow("energy", spawnNode.id, Math.max(1, totalBodyEnergyEt)),
           body: fBody,
-          count: fCount,
+          count: fCountLive,
           walk: 1,
           dist: FILLER_TRIP
         },
         { priority: 480, replaceLead: (fSpawn.deliveryTicks ?? 0) + 10 }
       )
     );
-    spawnUsed += fScore.consumes.spawnPartsEt * fCount;
-    totalBodyEnergyEt += fScore.consumes.energyEt * fCount;
-    chains.push(`filler: ${fCount}xF(${fBody.carry}C) bank -> sacs`);
+    spawnUsed += fScore.consumes.spawnPartsEt * fCountLive;
+    totalBodyEnergyEt += fScore.consumes.energyEt * fCountLive;
+    chains.push(`filler: ${fCountLive}xF(${fBody.carry}C) bank -> sacs`);
   }
 
   // --- Capital formation: the build op takes the best-paying site. The sink
