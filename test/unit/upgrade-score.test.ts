@@ -71,4 +71,13 @@ describe("upgrader scoring", () => {
     const rcl4 = planUpgraders(20, 1300, 0, 1440, 10)!;
     assert.deepEqual({ count: rcl4.count, work: rcl4.body.work }, { count: 2, work: 11 });
   });
+
+  it("gives 12-14W upgraders move: 2 only when walk >= 15 (W0N0 vs v2 R7)", () => {
+    const w0n0 = planUpgraders(52.7, 5600, 0, 1350, 10, 21)!;
+    assert.deepEqual({ count: w0n0.count, body: w0n0.body }, { count: 4, body: { work: 14, carry: 1, move: 2 } });
+    const v2r7 = planUpgraders(52.7, 5600, 0, 1400, 10, 14)!;
+    assert.deepEqual({ count: v2r7.count, body: v2r7.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });
+    const omitted = planUpgraders(52.7, 5600, 0, 1400, 10)!;
+    assert.deepEqual({ count: omitted.count, body: omitted.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });
+  });
 });
