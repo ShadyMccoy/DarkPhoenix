@@ -75,8 +75,12 @@ should then show in the long runs. If it does not, a link is missing from the gy
 | Carry: what arrives against what was planned | 106% next door, 96% two rooms away | works |
 | Absorb: extra energy appears in the store; does the room grow into it? | level 6 and 7: 66% used, 19-25% still waiting in the store, 7-13% bodies | leaks |
 | Terminal: build, load, send, unload | nothing happens, all four | missing |
+| Claim: spare GCL slot claims adjacent unowned 2-source room | `184t`, 1 claimer | works |
+| First spawn: claim -> spawn1 built (`spawn1-build`) | `+1081t`, first build `+286t`, miner walk `259t` | works |
+| Two donors for one child (`carry-2donors`) | `149.7/133.3/t` (`112%`), 0 flips | works |
+| Shed: drop a spawnless room when a better one waits (`shed-room`) | shed none, claimed never | missing |
 
-Not cut into links yet: claiming a room, its first spawn, shedding a room, two donors for one child.
+Not cut into links yet: `last-room` (RCL8 room redirecting energy instead of burning 15 CP/t).
 
 **How to judge a change**
 
@@ -105,14 +109,17 @@ baseline for one made after: make it again.
 
 | Id | What | Surface | Evidence |
 |---|---|---|---|
-| `ABSORB` | A fed room spends what arrives instead of letting it wait | `stock.ts`, `planner.ts` | `absorb-*`: 19-25% waits. Pooling converts only 44% over 20,000 ticks. Suspect: `stockFlow` spends a stock over one creep life, so it lags what comes in |
-| `TERMINAL-BUILD` | A level 6 room places and builds its terminal | `sites.ts` | `terminal-build`; `placement.ts` already picks the tile |
-| `YOUNG-COLONY` | A shorter wait for a new room's first spawn | none: cut it into links first | about 1,175 ticks after the claim |
-| `TERMINAL-USE` | Load, send, unload, as ops with a score | `kinds.ts`, `planner.ts`, `ops.ts` | the other three `terminal-*`; `gym:feed` `term-1to1-d4` 16.4 GCL/t. After `ABSORB` and `TERMINAL-BUILD` |
+| `ABSORB` | Closed (Z false): `haul:`-fed rooms plan immediately via `inflowEt` | none | `absorb-6-donor` wait `-4.6..-5.0` at `t=3001..4001`; `absorb-*` gym injects directly with `inflowEt=0` |
+| `TERMINAL-BUILD` | A level 6 room places and builds its terminal | `sites.ts` | `terminal-build`; branch `term-build` (`42d40b7`) ready for eval (`COST.terminal=100k`, `50k` stor gate, `gainEt=5`) |
+| `YOUNG-COLONY` | A shorter wait for a new room's first spawn | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t`; `5W1M` settling miners walk `259t` off-road (teleport `-108t` warm, `-133..-157t` cold); builder #2 deferred `+180t` in queue |
+| `DONOR-RING` | Stop drained RCL8 donors from hauling 1-4 e/t in a ring to each other | `planner.ts` | `multi-high-expand` `t=5001`: `W1N1 16k -> W0N1:1@3`, `W0N1 14k -> W2N2:1@4`, `W2N2 17k -> W1N1:1@3` |
+| `PILE-FLOAT-ROT` | Lower storageless fed-room ground-pile rot during RCL2-3 | `planner.ts` | `PILE_FLOAT=20000` causes `12.5-20.2 e/t` rot per room (`~39 e/t` in `multi-high-expand`) |
+| `UPGRADER-WALK` | Reduce `14W1C1M` off-road walk cost for newly spawned upgraders | `planner.ts`, `sizing.ts` | `absorb-6` `t=5501..6001`: `2.27` of `7` upgraders walking (`~208t` walk) |
+| `TERMINAL-USE` | Load, send, unload, as ops with a score | `kinds.ts`, `planner.ts`, `ops.ts` | the other three `terminal-*`; `gym:feed` `term-1to1-d4` 16.4 GCL/t. Infra slice in progress (`term-use-infra`) |
 | `LAST-ROOM` | Send what finished rooms burn to the room still climbing | `planner.ts` | in the last 40% of a race each level 8 room upgrades 15 a tick that do not count, and the last room makes 6 to 7. Likely the largest gain in the score; needs hauling or a terminal to carry it |
 | `L5-UPGRADE` | Level 5 should not upgrade less than level 4 | `planner.ts` | last section of this file; planned, not measured |
-| `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: follows from `ABSORB` | needs 135k points, gets about 80k; may be out of reach |
-| `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | `planner.ts` | only in the search spike |
+| `FEED-RCL4` | Fed child reaches RCL4 in 2,000 ticks (`feed.test.ts`) | none: check after `PILE-FLOAT-ROT` | needs 135k points, gets about 80k; may be out of reach |
+| `CLAIM-SHED` | Drop a mine or a room when the CPU or a claim is worth more elsewhere | `planner.ts` | `shed-room` link FAIL (only in the search spike) |
 | `EMPIRE-PLAN` | One plan over all rooms, with the 200k search in the bot | owner first | largest; acceptance tests 2, 3 and 5 in `docs/WORLD_PLAN.md` |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
