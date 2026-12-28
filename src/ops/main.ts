@@ -255,6 +255,12 @@ export const loop = (): void => {
         const res = runOp(op, ctx);
         if (res) bookRun(ledger, op, res);
       }
+      for (const op of plan.ops) {
+        if (op.kind === "unclaim") {
+          const res = runOp(op, ctx);
+          if (res) bookRun(ledger, op, res);
+        }
+      }
 
       // --- Spawn op: one strict priority queue, each order to the nearest idle spawn ---
       if (graph.spawnNode && graph.spawnNode.spawns) {

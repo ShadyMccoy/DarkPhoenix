@@ -66,7 +66,10 @@ describe("ops road repair", function () {
       objects(sim).find(c => c.type === "creep" && (sim.memoryData.creeps?.[c.name]?.job ?? "").startsWith("repair:"));
     assert.isTrue(runUntil(sim, 800, repairer), "no repairer was hired");
     const count = (t: string) => repairer()!.body.filter((p: any) => p.type === t).length;
-    const derived = repairerBody(800)!;
+    const decayHitsEt =
+      (objects(sim).filter(o => o.type === "road").length * 100) / 1000 +
+      (objects(sim).filter(o => o.type === "container").length * 5000) / 500;
+    const derived = repairerBody(800, decayHitsEt)!;
     assert.deepEqual({ work: count("work"), carry: count("carry"), move: count("move") }, derived);
   });
 

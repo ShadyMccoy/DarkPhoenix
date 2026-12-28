@@ -510,6 +510,26 @@ export const OP_TYPES: OpTypes = {
       return ctrl ? runClaim(ctrl, creep) : null;
     }
   },
+  unclaim: {
+    actor: "structure",
+    id: i => `unclaim:${i.room}`,
+    score: i => ({
+      gives: [flow("room", i.controllerNodeId, 0)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: INTENT_CPU
+    }),
+    run: (_ctx, i) => {
+      const ctrl = Game.rooms[i.room]?.controller;
+      if (ctrl?.my && ctrl.unclaim() === OK) {
+        if (typeof Memory !== "undefined" && Memory.opsWorld?.[i.controllerNodeId]) {
+          Memory.opsWorld[i.controllerNodeId].owned = false;
+        }
+        return { gave: [amount("room", i.controllerNodeId, 1)], cpu: INTENT_CPU };
+      }
+      return null;
+    }
+  },
   scout: {
     actor: "creep",
     station: i => i.homeNodeId,
@@ -640,9 +660,9 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
 }
 
 /** Kinds that take no crew. */
-export const BODILESS: OpKind[] = ["spawn", "link", "sell", "tower"];
+export const BODILESS: OpKind[] = ["spawn", "link", "sell", "unclaim", "tower"];
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "tower">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "unclaim" | "tower">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

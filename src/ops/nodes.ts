@@ -6,7 +6,7 @@
  * objects directly to each node so ops never have to fish through Game.*.
  */
 import type { ObservedNode, ObservedRoom, Raid } from "./ambient";
-import { Land, sponsorColonies } from "./colonies";
+import { Land, shedColony, sponsorColonies } from "./colonies";
 import { Flood, Place, TerrainOf, closeRooms, closedKey, isClosed, roomsConnect } from "./paths";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
@@ -637,6 +637,7 @@ interface Realm {
   miningRoomOf: Record<string, string>;
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
+  sheds: Record<string, { room: string; controllerNodeId: string }>;
 }
 
 function readRealm(worldCache: Record<string, ObservedNode>, rooms: Map<string, RoomScan>, hubs: Place[]): Realm {
@@ -653,17 +654,29 @@ function readRealm(worldCache: Record<string, ObservedNode>, rooms: Map<string, 
       owned: Boolean(o.owned)
     }));
   const underway: Record<string, string> = {};
+  const blocked = new Set<string>(hubs.map(h => h.room));
   for (const c of Object.values(Game.creeps)) {
     if (c.memory.job?.startsWith("claim:") && c.memory.opRoom) underway[c.memory.job.slice(6)] = c.memory.opRoom;
+    const bm = /^build:([^:]+):/.exec(c.memory.job ?? "");
+    if (bm) blocked.add(bm[1]);
   }
+  for (const [name, scan] of rooms.entries()) {
+    if (getRoomSites(scan).some(s => s.structureType === STRUCTURE_SPAWN)) blocked.add(name);
+  }
+  const slots = Memory.claimRooms === false ? 0 : Game.gcl.level - owned;
+  const homes = hubs.map(h => ({ room: h.room, budget: Game.rooms[h.room].energyCapacityAvailable }));
+  const walk = (home: string, land: Land): number | null => {
+    const from = hubs.find(h => h.room === home);
+    return from ? spawnWalk(from, worldCache[land.controllerNodeId]) : null;
+  };
+  const shedPick = Memory.claimRooms === false ? null : shedColony(homes, lands, slots, walk, blocked);
+  const sheds: Record<string, { room: string; controllerNodeId: string }> = {};
+  if (shedPick) sheds[shedPick.home] = { room: shedPick.room, controllerNodeId: shedPick.controllerNodeId };
   const sponsored = sponsorColonies(
-    hubs.map(h => ({ room: h.room, budget: Game.rooms[h.room].energyCapacityAvailable })),
-    lands,
-    Memory.claimRooms === false ? 0 : Game.gcl.level - owned,
-    (home, land) => {
-      const from = hubs.find(h => h.room === home);
-      return from ? spawnWalk(from, worldCache[land.controllerNodeId]) : null;
-    },
+    homes,
+    shedPick ? lands.filter(l => l.room !== shedPick.room) : lands,
+    slots,
+    walk,
     underway
   );
   const colonies: Record<string, Colony> = {};
@@ -680,7 +693,7 @@ function readRealm(worldCache: Record<string, ObservedNode>, rooms: Map<string, 
     const { room, owned: ours } = colonies[home];
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
   }
-  return { hubs, miningRoomOf, colonies };
+  return { hubs, miningRoomOf, colonies, sheds };
 }
 
 /** The owned room a creep works for. Whoever works a source works for the room that mines it, and
@@ -1439,6 +1452,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     roomName: room.name,
     miningRoomOf: realm.miningRoomOf,
     colony,
+    shed: realm.sheds[room.name],
     raids,
     hostiles: cache.hostiles,
     towers,
