@@ -4,7 +4,14 @@ import { Node, propose } from "../sim/horizonNodes";
 import { orderSearch } from "../sim/horizonOrder";
 
 const controller = (id: string, x: number): Node => ({ id, x, y: 25, kind: "controller", level: 6, terminal: true });
-const source = (id: string, x: number, y: number, minedBy?: string): Node => ({ id, x, y, kind: "source", minedBy });
+const source = (id: string, x: number, y: number, minedBy?: string): Node => ({
+  id,
+  x,
+  y,
+  kind: "source",
+  minedBy,
+  reservedAt: minedBy ? undefined : `c-${id}`
+});
 
 const nodes: Node[] = [
   controller("A", 25),
@@ -19,10 +26,10 @@ const nodes: Node[] = [
   source("r4", 85, 90),
   source("r5", 50, 100),
   source("r6", 130, 30),
-  { id: "sk", x: 50, y: 110, kind: "keeper" }
+  ...[7, 8, 9, 10, 11, 12, 13, 14].map(i => source(`r${i}`, 10 * i - 60, 120))
 ];
 
-const taken = (ids: string[]): string[] => ids.filter(id => /^(r\d|sk)@/.test(id)).map(id => id.split("@")[0]);
+const taken = (ids: string[]): string[] => ids.filter(id => /^r\d+@/.test(id)).map(id => id.split("@")[0]);
 
 describe("horizon spike: nodes propose their own ops", function () {
   this.timeout(60000);

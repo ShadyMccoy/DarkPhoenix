@@ -1,14 +1,16 @@
-import { CREEP_LIFE, SPAWN_RATE } from "../../src/primitives";
-import { haulerFleetFor, minerBody, upgraderBody } from "../../src/sizing";
+import { SPAWN_RATE } from "../../src/primitives";
+import { upgraderBody } from "../../src/sizing";
+import { trips, veinOffers } from "../../src/ops/offers";
+import { scoreSpawn, scoreUpgrade } from "../../src/ops/ops";
+import { SPAWN_HEADROOM } from "../../src/ops/planner";
 import { shipShare } from "../../src/ops/worth";
 
 export const LEVEL_COST: Record<number, number> = { 2: 200, 3: 45000, 4: 135000, 5: 405000, 6: 1215000, 7: 3645000, 8: 10935000 };
 const HAUL_BUDGET = 1800;
 const TILES_PER_ROOM = 50;
-const SPAWN_HEADROOM = 0.98;
 const BASE_PARTS = 0.2;
 const KEEPER_BUDGET = 5600;
-const KEEPER_SOURCE_RATE = 4000 / 300;
+const KEEPER_REFILL = 4000;
 const KEEPER_WALK = 75;
 const KILLER = { parts: 50, cost: 25 * 50 + 19 * 80 + 6 * 250 };
 const KEEPER_CONTAINERS = 3 * 5000;
@@ -80,24 +82,28 @@ export const levelOps = (
     };
   });
 
+export function sourceCrew(budget: number, dist: number, refill?: number) {
+  const home = { name: "n", hub: "hub", controller: "ctrl", budget, spawns: 1 };
+  const vein = { id: "v", room: "n", spots: 3, controller: "c", refill };
+  const leg = { dist, steps: dist };
+  const offers = veinOffers({ homes: [home], veins: [vein], legs: { hub: { v: leg }, v: { hub: leg } } }, home, vein, 1);
+  return offers.sort((a, b) => b.hub - a.hub)[0] ?? null;
+}
+
 export function keeperOp(room: string, node: string, dist = KEEPER_WALK): VirtualOp {
-  const gross = 3 * KEEPER_SOURCE_RATE;
-  const miner = minerBody(KEEPER_BUDGET, KEEPER_SOURCE_RATE);
-  const haul = haulerFleetFor(gross, dist, KEEPER_BUDGET);
-  if (!miner || !haul) throw new Error("no keeper crew");
-  const life = CREEP_LIFE - dist;
-  const haulParts = haul.count * (haul.body.carry + haul.body.move);
-  const parts = 3 * (miner.work + miner.move) + haulParts + KILLER.parts;
-  const bodies = 3 * (miner.work * 100 + miner.move * 50) + haulParts * 50 + KILLER.cost;
+  const source = sourceCrew(KEEPER_BUDGET, dist, KEEPER_REFILL);
+  if (!source) throw new Error("no keeper crew");
+  const guard = scoreSpawn({ work: 0, carry: 0, move: KILLER.parts, claim: 0 }, 0);
+  const life = (guard.arrivalTtl as number) - dist;
   return {
     id: `${node}@${room}`,
     room,
     takes: node,
     level: 7,
     cost: KEEPER_CONTAINERS,
-    gain: gross - bodies / life,
-    parts: parts / life,
-    cpu: 3 * 0.25 + haul.count * 0.4 + 0.4
+    gain: 3 * source.hub - KILLER.cost / life,
+    parts: 3 * source.parts + KILLER.parts / life,
+    cpu: 3 * source.cpu + 0.4
   };
 }
 
@@ -106,7 +112,8 @@ const spawnsAt = (level: number): number => (level >= 8 ? 3 : level === 7 ? 2 : 
 function upgradeParts(): number {
   const body = upgraderBody(KEEPER_BUDGET);
   if (!body) throw new Error("no upgrader");
-  return (body.work + body.carry + body.move) / (body.work * CREEP_LIFE);
+  const one = scoreUpgrade(body, 0, scoreSpawn(body, 0).arrivalTtl as number, Infinity);
+  return one.consumes.spawnPartsEt / one.cpEt;
 }
 
 export function transport(
@@ -117,12 +124,11 @@ export function transport(
 ): { used: number; lands: number } {
   if (rooms === 0) return { used: sent, lands: sent };
   if (terminals) return { used: sent, lands: sent / (1 + shipShare(rooms)) };
-  const fleet = haulerFleetFor(sent, rooms * TILES_PER_ROOM, HAUL_BUDGET);
-  if (!fleet) return { used: 0, lands: 0 };
-  const parts = fleet.count * (fleet.body.carry + fleet.body.move);
-  const scale = Math.min(1, (Math.max(0, freeParts) * CREEP_LIFE) / parts);
-  const wear = (scale * fleet.count * (fleet.body.carry + fleet.body.move) * 50) / CREEP_LIFE;
-  return { used: sent * scale, lands: Math.max(0, sent * scale - wear) };
+  const leg = { dist: rooms * TILES_PER_ROOM, steps: rooms * TILES_PER_ROOM };
+  const best = trips(HAUL_BUDGET, leg, sent, 0).sort((a, b) => b.lands + b.cost.hub - (a.lands + a.cost.hub))[0];
+  if (!best) return { used: 0, lands: 0 };
+  const scale = Math.min(1, Math.max(0, freeParts) / best.cost.parts);
+  return { used: sent * scale, lands: Math.max(0, scale * (best.lands + best.cost.hub)) };
 }
 
 interface State {

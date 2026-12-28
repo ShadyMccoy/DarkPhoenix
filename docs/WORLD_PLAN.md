@@ -454,3 +454,16 @@ Still standing in for a room: a controller node holds the energy pool and the
 spawns. Checked in one world only: the source prices. Not modelled:
 terrain (distance is straight-line), reserving shared by real room, sources
 that need a level to be affordable.
+
+### Prices come from the op scores
+
+Owner, 2026-12-28: the search uses the ops' own scoring, never a second model.
+Sources are priced by `veinOffers` and transfers by `trips` (`offers.ts`),
+reserving by `scoreReserve`, upgrading by `scoreUpgrade`. This replaced the
+hand pricing described above.
+
+Still not from a score: the keeper guard (no op exists, so node proposals leave
+keeper nodes out), the 0.05 parts/t of other crew, and the structure costs.
+`planRoom` assembles the same scores into chains its own way, so the two can
+still differ.
+
