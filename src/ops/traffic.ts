@@ -54,6 +54,9 @@ const anchored = (c: Creep): boolean =>
   !c.my || (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
 const heavyWorker = (c: Creep): boolean => c.getActiveBodyparts(WORK) > c.getActiveBodyparts(MOVE);
 const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
+const LOADS_AT_SOURCE = /^(haul:src|roadHaul:src|haulMineral):/;
+const waitsForLoad = (c: Creep): boolean =>
+  LOADS_AT_SOURCE.test(jobOf(c)) && !c.memory.d && c.store.getUsedCapacity() === 0;
 
 function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): boolean {
   if (!blocker.my || blocker.spawning || blocker.fatigue > 0 || anchored(blocker)) return false;
@@ -184,12 +187,13 @@ export function resolveTraffic(): void {
     const [dx, dy] = DIRECTIONS[direction];
     const blocker = occupant.get(key(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
     if (!blocker) continue;
-    const passesEmpty =
-      Boolean(mover.memory.d) &&
-      !blocker.memory.d &&
-      blocker.store[RESOURCE_ENERGY] === 0 &&
-      (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
-    const pushes = hauler(mover) && (hauler(blocker) ? passesEmpty : !isMiner(blocker));
+    const held = (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
+    const passesEmpty = held && Boolean(mover.memory.d) && !blocker.memory.d && blocker.store[RESOURCE_ENERGY] === 0;
+    const pushes = hauler(mover)
+      ? hauler(blocker)
+        ? passesEmpty
+        : !isMiner(blocker)
+      : held && isMiner(mover) && waitsForLoad(blocker);
     if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;
     const back = (((direction + 3) % 8) + 1) as DirectionConstant;

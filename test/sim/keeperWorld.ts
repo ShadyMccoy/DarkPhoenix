@@ -4,6 +4,7 @@
  *
  * `lairRoom` is one lair and one source on open ground, for a claim about a single keeper.
  * `addFrontier` is the live map around W7S25 (shard0): the owner's claim and the two keeper rooms it reaches.
+ * `addOutpost` is live W3S27 (shard0) and the source it mined in W2S28, behind a gap one tile wide.
  * `addPocket` is the live way out of W4S27 (shard0): walled in but for a keeper room, W3S27 free beyond it.
  */
 import { readFileSync } from "fs";
@@ -24,6 +25,9 @@ const FRONTIER_SPAWN = { x: 13, y: 34 };
 
 export const POCKET = { home: "W4S27", keepers: "W4S26", reserved: "W3S26", free: "W3S27" };
 const POCKET_SPAWN = { x: 8, y: 10 };
+
+export const OUTPOST = { home: "W3S27", between: "W3S28", away: "W2S28" };
+const OUTPOST_SPAWN = { x: 8, y: 28 };
 
 export const keepers = (sim: any, room?: string): SimObject[] =>
   objects(sim).filter(o => o.type === "creep" && o.user === KEEPER && (!room || o.room === room));
@@ -60,7 +64,8 @@ function addCaptured(sim: any, rooms: string[], { home, spawn, level = 1, exts =
       if (o.type === "keeperLair") return lair(o.x, o.y);
       if (o.type === "source" && guarded) return keeperSource(o.x, o.y);
       if (o.type === "controller" && room === home) return { ...o, owned: true, level, progress: 0 };
-      if (o.type === "controller" && reserved.includes(room)) return { ...o, reservation: { user: INVADER, endTime: 1e6 } };
+      if (o.type === "controller" && reserved.includes(room))
+        return { ...o, reservation: { user: INVADER, endTime: 1e6 } };
       return { ...o, ...attributes };
     });
     const estate = [
@@ -86,6 +91,11 @@ export function addPocket(sim: any): void {
     exts: 10,
     reserved: [POCKET.reserved]
   });
+}
+
+/** W3S27 at RCL2 before its first extension, as on 2026-12-28. */
+export function addOutpost(sim: any): void {
+  addCaptured(sim, Object.values(OUTPOST), { home: OUTPOST.home, spawn: OUTPOST_SPAWN, level: 2 });
 }
 
 /** Moves `structures` to the plain tiles nearest the spawn, a checkerboard that leaves lanes to walk. */
