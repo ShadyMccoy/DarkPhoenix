@@ -117,6 +117,7 @@ export interface Inputs {
     range: number;
   };
   claim: Crewed & { controllerNodeId: string };
+  unclaim: { controllerNodeId: string; room: string };
   scout: Crewed & { homeNodeId: string };
   guard: Crewed & { room: string };
   tower: { room: string; count: number; raided: boolean };
@@ -144,6 +145,7 @@ export interface Yields {
   sell: "credits";
   send: "energy";
   claim: "room";
+  unclaim: "room";
   scout: "sight";
   guard: "damage";
   tower: "damage";
