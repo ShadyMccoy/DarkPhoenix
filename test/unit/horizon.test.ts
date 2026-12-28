@@ -95,4 +95,16 @@ describe("horizon spike: which virtual op to fund next", () => {
     assert.lengthOf(held({ ...pair, cpu: 5 }), 1);
     assert.lengthOf(held({ ...pair, cpu: 10 }), 2);
   });
+
+  const measured = (name: string, at: number): RoomStart => ({ name, at, terminal: true, level: 6, spare: 57, baseParts: 0.245 });
+
+  it("sends a busy neighbour only what its spawn can spend, and keeps the rest", () => {
+    const rooms = [measured("A", 0), measured("B", 1)];
+    const ops = rooms.reduce<VirtualOp[]>((all, r) => all.concat(levelOps(r, 7, { 7: 26 }, { 7: 0.265 })), []);
+    const p: Problem = { rooms, ops, horizon: 200000 };
+    const pooled = search(p);
+    const apart = search({ ...p, transfers: false });
+    console.log(`apart ${(apart.earned / 1e6).toFixed(2)}M pooled ${(pooled.earned / 1e6).toFixed(2)}M\n${tell(pooled)}`);
+    assert.isAbove(pooled.earned, apart.earned);
+  });
 });

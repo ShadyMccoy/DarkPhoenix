@@ -56,7 +56,12 @@ export interface Solution {
   expanded: number;
 }
 
-export const levelOps = (room: RoomStart, to: number, gain: Record<number, number> = {}): VirtualOp[] =>
+export const levelOps = (
+  room: RoomStart,
+  to: number,
+  gain: Record<number, number> = {},
+  parts: Record<number, number> = {}
+): VirtualOp[] =>
   Array.from({ length: Math.max(0, to - room.level) }, (_, i) => {
     const level = room.level + i;
     return {
@@ -64,6 +69,7 @@ export const levelOps = (room: RoomStart, to: number, gain: Record<number, numbe
       room: room.name,
       cost: LEVEL_COST[level + 1] - (i === 0 ? room.progress ?? 0 : 0),
       gain: gain[level + 1] ?? 0,
+      parts: parts[level + 1],
       level,
       grants: "level" as const,
       after: i === 0 ? [] : [`rcl${level}@${room.name}`]
@@ -181,7 +187,7 @@ export function search(problem: Problem, prune = true): Solution {
     if (op.takes && others.some(o => o.takes === op.takes)) return false;
     const parts = others.reduce((n, o) => (o.room === op.room ? n + (o.parts ?? 0) : n), op.parts ?? 0);
     const cpu = others.reduce((n, o) => n + (o.cpu ?? 0), op.cpu ?? 0);
-    const spawns = spawnsAt(levelOf(op.room, held));
+    const spawns = spawnsAt(levelOf(op.room, new Set([...held, op.id])));
     const free = spawns * SPAWN_RATE * SPAWN_HEADROOM - (home.get(op.room)?.baseParts ?? BASE_PARTS);
     return (!op.parts || parts <= free) && (!op.cpu || cpu <= (problem.cpu ?? Infinity));
   };
@@ -232,23 +238,32 @@ export function search(problem: Problem, prune = true): Solution {
 
   const advance = (s: State, funds: Record<string, string>): State => {
     const rates = new Map<number, number>();
+    const room = new Map<string, number>();
     let rate = income(s.done);
-    for (const [name, id] of Object.entries(funds)) {
-      const i = index.get(id) as number;
+    const space = (to: string): number => room.get(to) ?? Math.max(0, freeParts(to, s.done)) / upgradeParts();
+    const give = (i: number, amount: number): void => {
+      rates.set(i, (rates.get(i) ?? 0) + amount);
+      room.set(ops[i].room, space(ops[i].room) - amount);
+    };
+    const own = (name: string): boolean => ops[index.get(funds[name]) as number].room === name;
+    const names = Object.keys(funds).sort((a, b) => Number(own(b)) - Number(own(a)));
+    for (const name of names) {
+      const i = index.get(funds[name]) as number;
       const from = home.get(name) as RoomStart;
       const to = home.get(ops[i].room) as RoomStart;
+      const spare = spareOf(from, s.done);
+      if (from === to) {
+        give(i, Math.min(spare, space(name)));
+        continue;
+      }
       const wired = hasTerminal(from.name, s.done) && hasTerminal(to.name, s.done);
-      const { used, lands } = transport(
-        spareOf(from, s.done),
-        Math.abs(from.at - to.at),
-        wired,
-        freeParts(from.name, s.done)
-      );
-      rate -= used - lands;
-      rates.set(i, (rates.get(i) ?? 0) + lands);
-    }
-    for (const [i, r] of rates) {
-      rates.set(i, Math.min(r, Math.max(0, freeParts(ops[i].room, s.done)) / upgradeParts()));
+      const whole = transport(spare, Math.abs(from.at - to.at), wired, freeParts(from.name, s.done));
+      if (whole.lands <= 0) continue;
+      const share = Math.min(1, space(to.name) / whole.lands);
+      rate -= share * (whole.used - whole.lands);
+      give(i, share * whole.lands);
+      const next = open(s.done).find(o => o.room === name && o.grants === "level");
+      if (next) give(index.get(next.id) as number, Math.min(spare - share * whole.used, space(name)));
     }
     let dt = horizon - s.t;
     for (const [i, r] of rates) if (r > 0) dt = Math.min(dt, (ops[i].cost - s.progress[i]) / r);
