@@ -1266,6 +1266,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (!Number.isFinite(directDist)) return null;
     const ctrlLinkUsedEt = ctrlLinkInflowEt() + ctrlLinkRelayUsedEt;
     let best: ScoredLeg | null = null;
+    let bestOverflow = false;
     for (const rn of graph.relayNodes) {
       if (!rn.link) continue;
       const prev = relayFlow.get(rn.id);
@@ -1275,8 +1276,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const dist = Math.max(1, edge.dist) + 1;
       if (directDist - dist < 6) continue;
       const linkRange = linkRangeOf(rn.link, destNode.link);
-      const maxRelayEt = Math.min(
+      const softRelayEt = Math.min(
         0.8 * (LINK_CAPACITY / linkRange),
+        destNode.id === ctrlNode.id ? rclUpgradeCap : Infinity
+      );
+      const maxRelayEt = Math.min(
+        (rcl >= 8 ? 0.9 : 0.8) * (LINK_CAPACITY / linkRange),
         destNode.id === ctrlNode.id ? rclUpgradeCap : Infinity
       );
       const sizeDist = Math.min(directDist, dist + 3);
@@ -1298,6 +1303,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         ) {
           return;
         }
+        const overflow = (prev?.flowEt ?? 0) + legFlowEt > softRelayEt + 1e-9;
         const lScore = scoreLink(legFlowEt, linkRange);
         if (!lScore.ok || lScore.outputEt <= 0) return;
         const bodyCostEt = count * scored.consumes.energyEt;
@@ -1331,10 +1337,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         };
         if (
           !best ||
-          cand.spawnPartsEt < best.spawnPartsEt - 0.0005 ||
-          (Math.abs(cand.spawnPartsEt - best.spawnPartsEt) <= 0.0005 && cand.netEt > best.netEt + 0.01)
+          (!overflow && bestOverflow) ||
+          (overflow === bestOverflow &&
+            (cand.spawnPartsEt < best.spawnPartsEt - 0.0005 ||
+              (Math.abs(cand.spawnPartsEt - best.spawnPartsEt) <= 0.0005 && cand.netEt > best.netEt + 0.01)))
         ) {
           best = cand;
+          bestOverflow = overflow;
         }
       };
       tryKind("haul", 0);
