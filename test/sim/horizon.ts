@@ -18,10 +18,14 @@ export interface RoomStart {
   level: number;
   spare: number;
   at: number;
+  y?: number;
   terminal?: boolean;
   progress?: number;
   baseParts?: number;
 }
+
+export const apart = (a: RoomStart, b: RoomStart): number =>
+  Math.max(Math.abs(a.at - b.at), Math.abs((a.y ?? 0) - (b.y ?? 0)));
 
 export interface VirtualOp {
   id: string;
@@ -76,12 +80,12 @@ export const levelOps = (
     };
   });
 
-export function keeperOp(room: string, node: string): VirtualOp {
+export function keeperOp(room: string, node: string, dist = KEEPER_WALK): VirtualOp {
   const gross = 3 * KEEPER_SOURCE_RATE;
   const miner = minerBody(KEEPER_BUDGET, KEEPER_SOURCE_RATE);
-  const haul = haulerFleetFor(gross, KEEPER_WALK, KEEPER_BUDGET);
+  const haul = haulerFleetFor(gross, dist, KEEPER_BUDGET);
   if (!miner || !haul) throw new Error("no keeper crew");
-  const life = CREEP_LIFE - KEEPER_WALK;
+  const life = CREEP_LIFE - dist;
   const haulParts = haul.count * (haul.body.carry + haul.body.move);
   const parts = 3 * (miner.work + miner.move) + haulParts + KILLER.parts;
   const bodies = 3 * (miner.work * 100 + miner.move * 50) + haulParts * 50 + KILLER.cost;
@@ -266,7 +270,7 @@ export function search(problem: Problem, prune = true): Solution {
         continue;
       }
       const wired = hasTerminal(from.name, s.done) && hasTerminal(to.name, s.done);
-      const whole = transport(spare, Math.abs(from.at - to.at), wired, freeParts(from.name, s.done));
+      const whole = transport(spare, apart(from, to), wired, freeParts(from.name, s.done));
       if (whole.lands <= 0) continue;
       const share = Math.min(1, space(to.name) / whole.lands);
       rate -= share * (whole.used - whole.lands);

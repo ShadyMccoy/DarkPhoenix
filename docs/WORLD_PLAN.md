@@ -434,3 +434,17 @@ cannot finish three rooms, so there it is checked only up to level 7.
 Owner, 2026-12-28: think in nodes, not rooms. RCL is a room property, to be
 sidestepped where we can.
 
+
+### Nodes propose the ops
+
+`test/sim/horizonNodes.ts`, gyms in `test/unit/horizon-nodes.test.ts`. The menu
+is no longer written by hand. A source offers to be mined by each controller
+within 150 tiles, a keeper node the same, and a controller offers its next
+levels and a terminal. Each offer is priced by distance with the bot's miner
+and hauler sizing. A level has no gain of its own: it is worth the node ops the
+extra spawn then has room for.
+
+Still standing in for a room: a controller node holds the energy pool and the
+spawns. Not checked against a measured world: the source prices. Not modelled:
+terrain (distance is straight-line), reserving shared by real room, sources
+that need a level to be affordable.

@@ -1,4 +1,4 @@
-import { Problem, Solution, Step, VirtualOp, roomFor, rulesOf, transport } from "./horizon";
+import { Problem, Solution, Step, VirtualOp, apart, roomFor, rulesOf, transport } from "./horizon";
 
 export interface Ambition {
   id: string;
@@ -15,7 +15,7 @@ export function orderSearch(problem: Problem, warm: Ambition[] = []): Ordered {
   const byId = new Map(ops.map(o => [o.id, o]));
   const slot = rules.index;
   const nearest = new Map(
-    rooms.map(to => [to.name, [...rooms].sort((a, b) => Math.abs(a.at - to.at) - Math.abs(b.at - to.at))])
+    rooms.map(to => [to.name, [...rooms].sort((a, b) => apart(a, to) - apart(b, to))])
   );
   let expanded = 0;
 
@@ -53,7 +53,7 @@ export function orderSearch(problem: Problem, warm: Ambition[] = []): Ordered {
           let used = lands;
           if (from !== to) {
             const wired = rules.hasTerminal(from.name, done) && rules.hasTerminal(to.name, done);
-            const whole = transport(spare, Math.abs(from.at - to.at), wired, rules.freeParts(from.name, done));
+            const whole = transport(spare, apart(from, to), wired, rules.freeParts(from.name, done));
             if (whole.lands <= whole.used / 2) continue;
             const share = Math.min(1, room / whole.lands);
             lands = share * whole.lands;
