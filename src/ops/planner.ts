@@ -98,7 +98,7 @@ export const SPAWN_HEADROOM = 0.98;
 /** Energy a fed room is kept stocked toward. */
 const SEND_STOCK = 200000;
 /** Energy kept on the ground beside the spawn of a fed room without a storage: more only rots. */
-const PILE_FLOAT = 20000;
+const PILE_FLOAT = 10000;
 const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
@@ -3140,9 +3140,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;
       if (dist === undefined) continue;
+      const targetFloat = Math.min(PILE_FLOAT, Math.max(6000, 2 * dist * 60));
       const wantEt = Math.min(
         stockFlow(wanted, bank.bufferedEnergy),
-        bank.kind === "bank" ? Infinity : Math.max(0, PILE_FLOAT - bank.bufferedEnergy) / (2 * dist)
+        bank.kind === "bank" ? Infinity : Math.max(0, targetFloat - bank.bufferedEnergy) / (2 * dist)
       );
       const mostEt = Math.min(idle, wantEt - (bank.inflowEt ?? 0));
       if (mostEt < 1) continue;
