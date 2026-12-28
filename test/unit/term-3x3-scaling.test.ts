@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { planRoom } from "../../src/ops/planner";
+import { keepCrews, planRoom } from "../../src/ops/planner";
 import type { NodeGraph, WorldNode } from "../../src/ops/types";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const C = require("@screeps/common/lib/constants");
@@ -419,5 +419,113 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
       plan.ops.some(op => op.kind === "haul" && op.inputs.toNodeId === "bank:W4N1"),
       "must not fall through to expensive d=164 land haulers when terminal beats land"
     );
+  });
+
+  it("drops stale term-unload when send/term-load is active and stale term-load when term-unload is active (keepCrews)", () => {
+    const graph = makeGraph({
+      storageEnergy: 40000,
+      energyAvailable: 12900,
+      donorTermEnergy: 5000,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    const termUnloadOp: any = {
+      id: "haul:terminal:term_W1N1->spawn:W1N1",
+      kind: "haul",
+      room: "W1N1",
+      target: 1,
+      priority: 75,
+      inputs: {
+        spawnNodeId: "spawn:W1N1",
+        supply: { good: "energy", at: "terminal:term_W1N1", rate: 10 },
+        toNodeId: "spawn:W1N1",
+        body: { work: 0, carry: 2, move: 2 },
+        count: 1,
+        walk: 1,
+        dist: 2
+      },
+      score: { ok: true, gives: [{ good: "energy", at: "spawn:W1N1", rate: 10 }] }
+    };
+    const termLoadOp: any = {
+      id: "haul:spawn:W1N1->terminal:term_W1N1",
+      kind: "haul",
+      room: "W1N1",
+      target: 1,
+      priority: 70,
+      inputs: {
+        spawnNodeId: "spawn:W1N1",
+        supply: { good: "energy", at: "spawn:W1N1", rate: 10 },
+        toNodeId: "terminal:term_W1N1",
+        body: { work: 0, carry: 2, move: 2 },
+        count: 1,
+        walk: 1,
+        dist: 2
+      },
+      score: { ok: true, gives: [{ good: "energy", at: "terminal:term_W1N1", rate: 10 }] }
+    };
+    const srcId = graph.sourceNodes[0].id;
+    const srcHaulOp: any = {
+      id: `haul:${srcId}->spawn:W1N1`,
+      kind: "haul",
+      room: "W1N1",
+      target: 1,
+      priority: 400,
+      inputs: {
+        spawnNodeId: "spawn:W1N1",
+        supply: { good: "energy", at: srcId, rate: 10 },
+        toNodeId: "spawn:W1N1",
+        body: { work: 0, carry: 4, move: 4 },
+        count: 1,
+        walk: 1,
+        dist: 10
+      },
+      score: { ok: true, gives: [{ good: "energy", at: "spawn:W1N1", rate: 10 }] }
+    };
+    const sendOp: any = {
+      id: "send:W4N1",
+      kind: "send",
+      room: "W1N1",
+      target: 1,
+      priority: 70,
+      inputs: { terminalNodeId: "terminal:term_W1N1", toRoom: "W4N1", amount: 170, cost: 17, range: 3 },
+      score: { ok: true, gives: [{ good: "energy", at: "W4N1", rate: 17 }] }
+    };
+    (graph.rooms.W1N1 as any).creeps = [
+      { name: "u1", memory: { job: termUnloadOp.id }, getActiveBodyparts: () => 0 },
+      { name: "l1", memory: { job: termLoadOp.id }, getActiveBodyparts: () => 0 },
+      { name: "s1", memory: { job: srcHaulOp.id }, getActiveBodyparts: () => 0 }
+    ];
+    (graph.nodes[srcId] as any).bufferedEnergy = 500;
+    const basePlan: any = { tick: 1000, room: "W1N1", ops: [], chains: [] };
+
+    const keptSend = keepCrews(
+      graph,
+      { ...basePlan, ops: [sendOp] },
+      { ...basePlan, ops: [termUnloadOp, srcHaulOp] }
+    );
+    assert.isFalse(keptSend.ops.some(o => o.id === termUnloadOp.id), "stale term-unload must drop when send is active");
+    assert.isTrue(keptSend.ops.some(o => o.id === srcHaulOp.id), "unrelated src->spawn haul must be kept");
+
+    const keptLoad = keepCrews(
+      graph,
+      { ...basePlan, ops: [termLoadOp] },
+      { ...basePlan, ops: [termUnloadOp, srcHaulOp] }
+    );
+    assert.isFalse(
+      keptLoad.ops.some(o => o.id === termUnloadOp.id),
+      "stale term-unload must drop when term-load is active"
+    );
+    assert.isTrue(keptLoad.ops.some(o => o.id === srcHaulOp.id), "unrelated src->spawn haul must be kept");
+
+    const keptUnload = keepCrews(
+      graph,
+      { ...basePlan, ops: [termUnloadOp] },
+      { ...basePlan, ops: [termLoadOp, srcHaulOp] }
+    );
+    assert.isFalse(
+      keptUnload.ops.some(o => o.id === termLoadOp.id),
+      "stale term-load must drop when term-unload is active"
+    );
+    assert.isTrue(keptUnload.ops.some(o => o.id === srcHaulOp.id), "unrelated src->spawn haul must be kept");
   });
 });
