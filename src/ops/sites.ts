@@ -722,6 +722,42 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
   return routeOffers(graph, [...routes.values()], () => false);
 };
 
+const sendSwampRoads: Strategy = ({ graph, ops, budget }) => {
+  if (budget < 550 || !graph.spawnNode) return [];
+  const home = Game.rooms[graph.roomName];
+  if (!home) return [];
+  const routes: Route[] = [];
+  for (const op of ops) {
+    if (op.kind !== "haul") continue;
+    const from = graph.nodes[op.inputs.supply.at];
+    const to = graph.nodes[op.inputs.toNodeId];
+    if (!from || !to || from.room !== graph.roomName || to.room === graph.roomName || to.kind !== "bank") continue;
+    const lin = Game.map?.getRoomLinearDistance?.(graph.roomName, to.room, false) ?? 99;
+    if (lin !== 1) continue;
+    const crewEt = opHaulCost(ops, op);
+    if (crewEt <= 0) continue;
+    const dir = home.findExitTo(to.room);
+    if (dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
+    const exit = findClosestExitTile(home, dir, from.x, from.y);
+    if (!exit) continue;
+    const walked = corridorTiles(graph.roomName, from, exit);
+    const path = walked.filter(t => t.x > 0 && t.x < 49 && t.y > 0 && t.y < 49);
+    const fullDist = from.edges?.[to.id]?.dist ?? walked.length;
+    routes.push({
+      id: `${graph.roomName}:${from.id}->${to.id}:swamp`,
+      room: graph.roomName,
+      forNodeId: from.id,
+      path,
+      length: Math.max(walked.length, fullDist, Math.abs(exit.x - from.x), Math.abs(exit.y - from.y)),
+      crewEt,
+      roaded: false,
+      swampOnly: true,
+      why: "swamp on a send corridor"
+    });
+  }
+  return routeOffers(graph, routes, (t: Tile): boolean => graph.occupiedPositions.has(tile(t)));
+};
+
 function rcl8Hold(graph: NodeGraph, budget: number, excess: number): number {
   if (excess <= 0 || budget <= 0 || !graph.spawnNode || !graph.controllerNode) return 0;
   const ctrl = graph.controllerNode;
@@ -913,7 +949,8 @@ export const STRATEGIES: Strategy[] = [
   mineralContainer,
   towers,
   roads,
-  remoteRoads
+  remoteRoads,
+  sendSwampRoads
 ];
 
 /** The first spawn of the room being settled: worth what the room's own sources give. */
