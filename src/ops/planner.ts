@@ -948,7 +948,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     (typeof Game !== "undefined" ? Game.rooms?.[r]?.controller?.level : undefined) ??
     8;
   const hasClimbingNeighbor =
-    (graph.banks ?? []).some(b => levelOf(b.room) < 8) || (graph.terminalTargets ?? []).some(t => levelOf(t.room) < 8);
+    (graph.banks ?? []).some(b => spawnNode.edges[b.id]?.dist !== undefined && levelOf(b.room) < 8) ||
+    (Boolean(graph.terminalNode?.terminal) && (graph.terminalTargets ?? []).some(t => levelOf(t.room) < 8));
   const yieldToClimbing = rcl === 8 && hasClimbingNeighbor && !downgrading;
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
