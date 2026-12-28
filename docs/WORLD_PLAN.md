@@ -444,7 +444,13 @@ levels and a terminal. Each offer is priced by distance with the bot's miner
 and hauler sizing. A level has no gain of its own: it is worth the node ops the
 extra spawn then has room for.
 
+Price check (2026-12-28, `3x3v2-rcl6-ss.json`, nine sources): miner and hauler
+spawn parts total 0.209/t in the bot's plan and 0.221/t as proposed, one plan.
+Reservers cost the bot 5.0 e/t over 12,000 ticks for five rooms. The proposal
+first charged twice that, ignoring that a 2 CLAIM reserver is needed half the
+time.
+
 Still standing in for a room: a controller node holds the energy pool and the
-spawns. Not checked against a measured world: the source prices. Not modelled:
+spawns. Checked in one world only: the source prices. Not modelled:
 terrain (distance is straight-line), reserving shared by real room, sources
 that need a level to be affordable.

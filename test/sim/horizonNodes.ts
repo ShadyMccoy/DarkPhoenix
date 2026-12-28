@@ -4,7 +4,7 @@ import { Problem, RoomStart, VirtualOp, keeperOp, levelOps } from "./horizon";
 
 const BUDGET = 2300;
 const SOURCE_RATE = 10;
-const RESERVER = { parts: 4, cost: 1300, life: 600, sources: 2 };
+const RESERVER = { parts: 4, cost: 1300, life: 600, sources: 2, claims: 2 };
 const CONTAINER = 5000;
 const ROAD_PER_TILE = 300;
 const TERMINAL_COST = 100000;
@@ -22,14 +22,14 @@ type Controller = Extract<Node, { kind: "controller" }>;
 
 const walk = (a: Node, b: Node): number => Math.max(1, Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
-function sourceOp(node: Node, by: Controller, home: boolean): VirtualOp | null {
+export function sourceOp(node: Node, by: Controller, home: boolean): VirtualOp | null {
   const dist = walk(node, by);
   const miner = minerBody(BUDGET, SOURCE_RATE);
   const haul = haulerFleetFor(SOURCE_RATE, dist, BUDGET);
   if (!miner || !haul) return null;
   const life = CREEP_LIFE - dist;
   const haulParts = haul.count * (haul.body.carry + haul.body.move);
-  const share = home ? 0 : 1 / RESERVER.sources;
+  const share = home ? 0 : 1 / RESERVER.sources / RESERVER.claims;
   const reserveLife = Math.max(1, RESERVER.life - dist);
   const energy = (miner.work * 100 + miner.move * 50 + haulParts * 50) / life + (share * RESERVER.cost) / reserveLife;
   const gain = SOURCE_RATE - energy;
