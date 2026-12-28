@@ -2734,7 +2734,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   };
 
-  const { terminalNode, market } = graph;
+  const { terminalNode } = graph;
+  const market = terminalNode ? graph.market : undefined;
   const oreStock = (ore: ResourceConstant): number =>
     (storage?.store[ore] ?? 0) + (terminalNode?.terminal?.store[ore] ?? 0);
 

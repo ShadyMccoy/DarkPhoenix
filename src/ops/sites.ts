@@ -14,6 +14,7 @@ import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
+import { creditWorth } from "./worth";
 import { rateOf } from "./flow";
 import { TerrainOf, closedKey, isClosed, walkTiles } from "./paths";
 
@@ -435,7 +436,7 @@ const terminalSite: Strategy = ({ graph, placement }) => {
   if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
   if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[rcl] ?? 0)) return [];
   const myStore = graph.spawnNode.bufferedEnergy ?? 0;
-  const needsTerminal =
+  const feedsRooms =
     typeof Game !== "undefined" &&
     Object.values(Game.rooms).some(r => {
       if (r.name === graph.roomName || !r.controller?.my) return false;
@@ -453,7 +454,7 @@ const terminalSite: Strategy = ({ graph, placement }) => {
         (theirStore >= 50000 && myStore < 50000)
       );
     });
-  if (!needsTerminal) return [];
+  if (!feedsRooms && creditWorth(graph.market) === null) return [];
   return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];
 };
 

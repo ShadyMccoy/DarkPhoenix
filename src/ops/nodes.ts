@@ -1478,7 +1478,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     labNode,
     banks,
     terminalTargets,
-    ...(terminalNode ? { market: marketFor(room.name) } : {}),
+    market: marketFor(room.name),
     openSites,
     sitesById,
     built,

@@ -47,19 +47,27 @@ describe("ops terminal build", function () {
     assert.equal(sim.errors.length, 0, "bot threw errors while placing terminal");
   });
 
-  it("never places a terminal site in a solo RCL8 room even with 126k storage energy", () => {
+  const placesAlone = (rcl: number, energyPrices: number[]): boolean => {
     const sim = new FastSim({ botFile: bot.file, gclLevel: 1, logConsole: false, audit: true });
     sim.addRoom(
       ROOM,
       makeClusterTerrain(ROOM, [ROOM]),
-      roomWith({ rcl: 8, storageEnergy: 126000, towers: 2, sourceContainers: true })
+      roomWith({ rcl, storageEnergy: 126000, towers: 2, sourceContainers: true })
     );
+    if (energyPrices.length > 0) sim.setHistory("energy", energyPrices);
     sim.run(300);
-    const site = Object.values(sim.roomObjects).find(
+    assert.equal(sim.errors.length, 0, "bot threw errors in a lone room");
+    return Object.values(sim.roomObjects).some(
       (o: any) => o && o.room === ROOM && (o.type === "terminal" || o.structureType === "terminal")
-    ) as any;
-    assert.isNotOk(site, "solo RCL8 room should not place a 100k terminal with no other owned rooms");
-    assert.equal(sim.errors.length, 0, "bot threw errors on solo RCL8 room");
+    );
+  };
+
+  it("never places a terminal site in a lone room while the market has no energy price", () => {
+    assert.isFalse(placesAlone(8, []));
+  });
+
+  it("places a terminal site in a lone level 6 room once energy has a price", () => {
+    assert.isTrue(placesAlone(6, [0.02, 0.02, 0.02]));
   });
 
   it("never places a terminal site at RCL6 when the only other owned room is adjacent and connected (lin=1)", () => {
