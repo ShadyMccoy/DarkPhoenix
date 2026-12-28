@@ -134,6 +134,8 @@ export interface Den {
   walk: number;
   /** Ticks to walk from source to source and back to the first. */
   lap: number;
+  /** Ticks to walk from the source of each lair to that of each other, in the order of `lairs`. */
+  hops: number[][];
   sources: number;
   /** The lairs that guard a source. The mineral's is left alone. */
   lairs: StructureKeeperLair[];

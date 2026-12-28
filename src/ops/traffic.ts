@@ -14,9 +14,13 @@
  * good. A loaded hauler that has stood still for STUCK_TICKS moves an empty one back.
  */
 
+import { inPeril, perilIn } from "./perils";
+
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
 const CREEP_COST = 4;
 const HEAVY_WORKER_COST = 24;
+/** High enough to walk round a keeper, and no wall to a creep whose goal lies there. */
+const PERIL_COST = 100;
 const WORK_RANGE = {
   harvest: 1,
   upgradeController: 3,
@@ -49,6 +53,14 @@ const anchored = (c: Creep): boolean =>
   !c.my || (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
 const heavyWorker = (c: Creep): boolean => c.getActiveBodyparts(WORK) > c.getActiveBodyparts(MOVE);
 const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
+const hunter = (c: Creep): boolean => jobOf(c).startsWith("hunt:");
+
+/** From safety into a keeper's reach: everyone but the hunter waits instead. */
+function walksIntoPeril(c: Creep, direction: DirectionConstant): boolean {
+  const { roomName, x, y } = c.pos;
+  const [dx, dy] = DIRECTIONS[direction];
+  return !hunter(c) && inPeril(roomName, x + dx, y + dy) && !inPeril(roomName, x, y);
+}
 
 function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): boolean {
   if (!blocker.my || blocker.spawning || blocker.fatigue > 0 || anchored(blocker)) return false;
@@ -75,6 +87,7 @@ export function installTraffic(): void {
   } & Record<WorkVerb, WorkFn>;
   const move = proto.move;
   proto.move = function (this: Creep, target: DirectionConstant | Creep): ScreepsReturnCode {
+    if (typeof target === "number" && walksIntoPeril(this, target)) return OK;
     const rc = move.call(this, target);
     if (rc === OK && typeof target === "number") intents.set(this.name, target);
     return rc;
@@ -108,6 +121,10 @@ export function installTraffic(): void {
           if (other.id === this.id) continue;
           const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
           out.set(other.pos.x, other.pos.y, cost);
+        }
+        for (const tile of (!hunter(this) && perilIn(roomName)?.tiles) || []) {
+          const [x, y] = [Math.floor(tile / 50), tile % 50];
+          if (out.get(x, y) < PERIL_COST) out.set(x, y, PERIL_COST);
         }
         return out;
       }

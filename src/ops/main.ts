@@ -14,7 +14,15 @@ import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat, runUpgrading } from "./ops";
+import {
+  birthDirections,
+  opsBodyCost,
+  runCreepSpawning,
+  runFromKeepers,
+  runHauling,
+  runRetreat,
+  runUpgrading
+} from "./ops";
 import {
   assignCreeps,
   chooseSpawn,
@@ -27,6 +35,7 @@ import {
   raidedRoom,
   spawnShortfall
 } from "./planner";
+import { inPeril } from "./perils";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
@@ -179,6 +188,10 @@ export const loop = (): void => {
           continue;
         }
         orphanSince.delete(c.name);
+        if (op.kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
+          runFromKeepers(c);
+          continue;
+        }
         const raided = raidedRoom(graph, op);
         if (raided && graph.spawnNode && !(c.memory.d && c.room.name !== raided)) {
           runRetreat(graph.spawnNode, raided, c);

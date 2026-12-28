@@ -330,8 +330,11 @@ const PART_HITS = 100;
 
 /** A source keeper: TOUGH and MOVE take the first hits, then ATTACK and RANGED_ATTACK by turns. */
 export const KEEPER_HITS = 5000;
+/** Energy a keeper killed young leaves behind: a fifth of its body's price. */
+export const KEEPER_LOOT = 620;
+export const KEEPER_SOURCE_ENERGY = 4000;
 /** Energy a tick of a source in a keeper room. */
-export const KEEPER_SOURCE_RATE = 4000 / SOURCE_REGEN_TICKS;
+export const KEEPER_SOURCE_RATE = KEEPER_SOURCE_ENERGY / SOURCE_REGEN_TICKS;
 const KEEPER_SHIELD = 30;
 const KEEPER_ARMS = 10;
 
@@ -413,4 +416,38 @@ export function keeperOutShare(body: FighterShape, lairs: number, hop: number): 
     if (visit >= lairs) out += stood;
   }
   return Math.min(1, out / (lairs * (clock - from)));
+}
+
+/**
+ * Which lair a hunter goes to next: the first of the round that leaves the keepers out for the fewest ticks, twice
+ * round. `due` is when each keeper comes out (0 or less: it stands), `from` the walk to each, `hops` from each to each.
+ */
+export function nextLair(due: number[], from: number[], hops: number[][], fight: number): number {
+  let best = { out: Infinity, end: Infinity, first: 0 };
+  const tryRound = (order: number[], left: number[]): void => {
+    if (left.length > 0) {
+      for (const lair of left) {
+        tryRound(
+          [...order, lair],
+          left.filter(l => l !== lair)
+        );
+      }
+      return;
+    }
+    const next = due.slice();
+    let [clock, out] = [0, 0];
+    order.concat(order).forEach((lair, i) => {
+      clock += i === 0 ? from[lair] : hops[order[(i - 1) % order.length]][lair];
+      out += Math.max(0, clock - next[lair]);
+      clock = Math.max(clock, next[lair]);
+      next[lair] = clock + SOURCE_REGEN_TICKS;
+      clock += fight;
+    });
+    if (out < best.out || (out === best.out && clock < best.end)) best = { out, end: clock, first: order[0] };
+  };
+  tryRound(
+    [],
+    due.map((_, lair) => lair)
+  );
+  return best.first;
 }

@@ -3,7 +3,7 @@ import { BodyShape, upgraderBody } from "../sizing";
 import type { OpScore } from "./types";
 
 const INTENT_CPU = 0.2;
-const CPU_PRICE = 3;
+export const CPU_PRICE = 3;
 
 export function scoreUpgrade(body: BodyShape, supplyDist: number, arrivalTtl: number, maxEnergyEt: number): OpScore {
   if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) {

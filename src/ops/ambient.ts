@@ -54,6 +54,10 @@ declare global {
     opRoom?: string;
     spawnedAt?: number;
     arrived?: boolean;
+    /** Hunter: the lair it is on its way to. */
+    lair?: string;
+    /** Hunter: when the keeper of that lair comes out. */
+    lairDue?: number;
     /** Hauler: too old to deliver another load, so nobody hands it one. */
     retired?: boolean;
     /** Digger: what it is bringing from the storage to the terminal. */

@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { FighterShape, bodyCost, buildRate, fitToHunt, keeperDuel, keeperOutShare } from "../../src/primitives";
+import { FighterShape, bodyCost, buildRate, fitToHunt, keeperDuel, keeperOutShare, nextLair } from "../../src/primitives";
 import {
   builderBody,
   builderBodyFor,
@@ -13,6 +13,7 @@ import {
   haulerBodyFor,
   haulerFleetFor,
   hunterBody,
+  keeperMinerBody,
   hubServiceBody,
   minerBody,
   mobileMinerBody,
@@ -355,5 +356,43 @@ describe("sizing: the hunter of a keeper room", () => {
     assert.equal(keeperOutShare(fighter(8, 4), 3, 50), 1);
     assert.isTrue(fitToHunt(fighter(18, 6)));
     assert.isFalse(fitToHunt(fighter(18, 6), 2000));
+  });
+});
+
+describe("the round of a hunter", () => {
+  const HOPS = [
+    [0, 45, 90],
+    [45, 0, 65],
+    [90, 65, 0]
+  ];
+
+  it("clears the lair on its way before the far one that is due sooner", () => {
+    // Walking past the middle one to the far one, and back for it, cost a source 1,000 energy.
+    assert.equal(nextLair([285, 84, 12], HOPS[0], HOPS, 15), 1);
+  });
+
+  it("goes for a keeper that stands before one that is not yet out", () => {
+    assert.equal(nextLair([285, 200, 0], HOPS[0], HOPS, 15), 2);
+  });
+
+  it("goes on round when nothing presses", () => {
+    assert.equal(nextLair([285, 100, 185], HOPS[0], HOPS, 15), 1);
+  });
+});
+
+describe("sizing: the miner of a keeper source", () => {
+  it("digs a refill out with 80 ticks to spare, and pays for no WORK beyond that", () => {
+    const body = keeperMinerBody(5600, 0.6)!;
+    assert.isAtMost(4000 / (2 * body.work), 220);
+    assert.isAbove(4000 / (2 * (body.work - 1)), 220);
+    assert.equal(body.move, Math.ceil(body.work / 2));
+  });
+
+  it("buys more WORK as the digging itself gets dear", () => {
+    assert.isAbove(keeperMinerBody(5600, 3)!.work, keeperMinerBody(5600, 0.6)!.work);
+  });
+
+  it("is not built from a budget that cannot keep up", () => {
+    assert.isNull(keeperMinerBody(800, 0.6));
   });
 });
