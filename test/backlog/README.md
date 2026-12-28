@@ -109,7 +109,7 @@ baseline for one made after: make it again.
 | Id | What | Surface | Evidence |
 |---|---|---|---|
 | `ABSORB` | Closed (Z false): `haul:`-fed rooms plan immediately via `inflowEt` | none | `absorb-6-donor` wait `-4.6..-5.0` at `t=3001..4001`; `absorb-*` gym injects directly with `inflowEt=0` |
-| `TERMINAL-BUILD` | Merged (`f200b52`): empire-gated `terminalSite` (`otherOwned`, `gainEt=5`, `COST=100k`) | `sites.ts` | `terminal-build` ok (`site placed`); solo `board:v2` RCL8 protected; check `stage-22.17` timing |
+| `TERMINAL-BUILD` | Merged (`f200b52` + `c53923f`): `terminalSite` requires `lin>=2 \|\| !reachable` (`gainEt=5`, `COST=100k`) | `sites.ts` | `terminal-build` ok (`site placed`); solo `board:v2` RCL8 & `lin=1` 2x2 skip premature `400k` at RCL6 |
 | `YOUNG-COLONY` | Merged (`41f8453`): mobile settling miners + settling-build priority | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t -> +974t (-107t)`, `first build +286t -> +146t`, `miner walk 259t -> 79t` |
 | `DONOR-RING` | Stop drained RCL8 donors from hauling 1-4 e/t in a ring to each other | `planner.ts` | `multi-high-expand` `t=5001`: `W1N1 16k -> W0N1:1@3`, `W0N1 14k -> W2N2:1@4`, `W2N2 17k -> W1N1:1@3` |
 | `PILE-FLOAT-ROT` | Lower storageless fed-room ground-pile rot during RCL2-3 | `planner.ts` | Confirmed (#23): `multi-high-expand` parks at `PILE_FLOAT=20000`, burning `~20 e/t` pure rot/room (`~40 e/t` combined) |
