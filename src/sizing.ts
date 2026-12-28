@@ -149,7 +149,8 @@ export function labTenderBody(budget: number, labs: number): BodyShape | null {
 }
 
 /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */
-export function repairerBody(budget: number): BodyShape | null {
+export function repairerBody(budget: number, decayHitsEt?: number): BodyShape | null {
+  if (decayHitsEt !== undefined && decayHitsEt < 50 && budget >= 200) return { work: 1, carry: 1, move: 1 };
   if (budget >= 500) return { work: 2, carry: 2, move: 4 };
   if (budget >= 300) return { work: 1, carry: 2, move: 2 };
   return null;
