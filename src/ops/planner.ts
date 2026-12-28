@@ -2047,7 +2047,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       spawnCount,
       extCap,
       FILLER_TRIP,
-      priorBodyEt ? 2 * priorBodyEt : undefined
+      spawnCount === 1 && priorBodyEt ? 2 * priorBodyEt : undefined
     );
     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
     ops.push(
