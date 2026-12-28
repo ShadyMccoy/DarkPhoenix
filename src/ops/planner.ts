@@ -1586,6 +1586,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- The room being settled: a claimer, then builders fed by the source beside its spawn. ---
   const { colony } = graph;
+  if (graph.shed) {
+    ops.push(makeOp("unclaim", graph.roomName, graph.shed, { priority: 250, replaceLead: 0 }));
+    chains.push(`shed: unclaim ${graph.shed.room}`);
+  }
   const founding = colony?.owned ? colonySite(graph) : null;
   if (colony && !colony.owned) {
     ops.push(
