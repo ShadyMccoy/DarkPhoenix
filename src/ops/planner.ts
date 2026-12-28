@@ -3026,6 +3026,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     let termLoadEt = 0;
     let termLoadNeed = 0;
 
+    const myStored = spawnNode.bufferedEnergy + (desk?.store[RESOURCE_ENERGY] ?? 0);
     if (terminalNode && desk) {
       const ranked = (graph.terminalTargets ?? [])
         .map(target => {
@@ -3033,6 +3034,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           if (rcl === 8 && theirs >= 8) return { target, theirBank: undefined, mostEt: 0 };
           const theirBank = (graph.banks ?? []).find(b => b.room === target.room);
           const theirStored = storedOf(target.room, theirBank) + target.bufferedEnergy;
+          if (!yieldToClimbing && theirs === rcl && myStored < theirStored + 5000) {
+            return { target, theirBank: undefined, mostEt: 0 };
+          }
           const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
           const wantEt = stockFlow(wanted, theirStored);
           const mostEt = Math.min(idle, wantEt - (target.inflowEt ?? 0));
@@ -3170,6 +3174,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (sentByTerm.has(bank.room)) continue;
       const theirs = levelOf(bank.room);
       if (rcl === 8 && theirs >= 8) continue;
+      if (!yieldToClimbing && theirs === rcl && spawnNode.bufferedEnergy < bank.bufferedEnergy + 5000) continue;
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;
       if (dist === undefined) continue;
