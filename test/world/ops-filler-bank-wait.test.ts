@@ -49,7 +49,7 @@ const cheb = (a: { x: number; y: number }, b: { x: number; y: number }) =>
 const bodyOf = (parts: Record<string, number>): string[] =>
   Object.entries(parts).reduce<string[]>((out, [part, n]) => out.concat(Array(n).fill(part)), []);
 
-describe("two fillers at an empty storage", function () {
+describe("two fillers at a storage with little in it", function () {
   this.timeout(60000);
   let dir: string;
   let botFile: string;
@@ -66,7 +66,7 @@ describe("two fillers at an empty storage", function () {
   });
 
   /** One filler waits beside the storage, the other one step behind it on the lane. */
-  function waiting(): any {
+  function waiting(load = 0, nearby = 0): any {
     const plan = layout();
     const sac = plan.sacs[0];
     const sim = new FastSim({ botFile, logConsole: false });
@@ -76,15 +76,16 @@ describe("two fillers at an empty storage", function () {
       x,
       y,
       body: bodyOf(body),
-      energy: 0
+      energy: name.startsWith("fill") ? load : 0
     });
     sim.addRoom(ROOM, TERRAIN, [
       { type: "controller", ...CTRL, owned: true, level: 5, progress: 0 },
       { _id: SOURCE_ID, type: "source", ...SOURCES[0] },
       ...SOURCES.slice(1).map(s => ({ type: "source", ...s })),
-      { type: "spawn", name: "Spawn1", ...SPAWN, energy: 4 },
+      { type: "spawn", name: "Spawn1", ...SPAWN, energy: load > 0 ? 300 : 4 },
       { type: "storage", x: plan.storage!.x, y: plan.storage!.y, energy: 0 },
-      ...sac.extensions.map(t => ({ type: "extension", x: t.x, y: t.y, level: 5, energy: 0 })),
+      ...sac.extensions.map(t => ({ type: "extension", x: t.x, y: t.y, level: 5, energy: load > 0 ? 50 : 0 })),
+      ...(nearby > 0 ? [{ type: "container", x: SPAWN.x + 3, y: SPAWN.y + 3, energy: nearby }] : []),
       worker("mine_1_Spawn1", SOURCES[0].x + 1, SOURCES[0].y + 1, { work: 5, move: 3 }),
       worker("haul_1_Spawn1", 12, 12, { carry: 8, move: 8 }),
       worker("fill_1_Spawn1", sac.path[0].x, sac.path[0].y, { carry: 8, move: 8 }),
@@ -103,25 +104,33 @@ describe("two fillers at an empty storage", function () {
   const named = (sim: any, name: string): any =>
     (Object.values(sim.roomObjects) as any[]).find(o => o && o.type === "creep" && o.name === name);
 
-  it("wait there without trading places", () => {
-    const sim = waiting();
+  const storageOf = (sim: any): any => (Object.values(sim.roomObjects) as any[]).find(o => o && o.type === "storage");
+
+  function trades(sim: any): number {
     const spots = (): string[] => ["fill_1_Spawn1", "fill_2_Spawn1"].map(n => `${named(sim, n).x},${named(sim, n).y}`);
-    let trades = 0;
+    let count = 0;
     for (let t = 0; t < 12; t++) {
       const [a, b] = spots();
       sim.tick();
       const [c, d] = spots();
-      if (a === d && b === c) trades++;
+      if (a === d && b === c) count++;
     }
     assert.equal(sim.errors.length, 0, sim.errors[0]);
-    assert.equal(trades, 0, "the fillers traded places");
+    return count;
+  }
+
+  it("wait without trading places while it is empty", () => {
+    assert.equal(trades(waiting()), 0);
+  });
+
+  it("wait without trading places when only a container out of reach holds energy", () => {
+    assert.equal(trades(waiting(200, 30)), 0);
   });
 
   it("both load once energy arrives", () => {
     const sim = waiting();
     for (let t = 0; t < 5; t++) sim.tick();
-    const storage = (Object.values(sim.roomObjects) as any[]).find(o => o && o.type === "storage");
-    storage.store.energy = 5000;
+    storageOf(sim).store.energy = 5000;
     const loaded = new Set<string>();
     for (let t = 0; t < 15; t++) {
       sim.tick();

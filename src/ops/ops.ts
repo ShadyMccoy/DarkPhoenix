@@ -2566,6 +2566,7 @@ interface FillerPeer {
   toSpawn?: boolean;
   /** Still taking energy on, not yet bringing it out. */
   loading?: boolean;
+  hasRoom?: boolean;
 }
 
 /** Head for the next refill: the spawn, then sac by sac from the mouth out, then strays. */
@@ -2713,12 +2714,17 @@ export function runFilling(
   const atBank = range(creep.pos.x, creep.pos.y, at.x, at.y) <= 1;
   if (atBank) deliveredTtl = markArrived(creep);
 
-  /** Another filler waits for the empty bank: take a free tile beside it or stay, or the two trade places for good. */
+  /** Another filler still loads from a bank with too little for both: take a free tile there or stay, or the two trade places for good. */
   const waitForBank = (): boolean => {
+    const scarce = (pile?.amount ?? 0) + (store?.store[RESOURCE_ENERGY] ?? 0) < cap;
     const taken = peers.some(
-      p => p.loading && range(p.x, p.y, at.x, at.y) <= 1 && range(p.x, p.y, creep.pos.x, creep.pos.y) <= 1
+      p =>
+        p.hasRoom &&
+        (needy.length === 0 || (p.loading && scarce)) &&
+        range(p.x, p.y, at.x, at.y) <= 1 &&
+        range(p.x, p.y, creep.pos.x, creep.pos.y) <= 1
     );
-    if (pile || store || !taken) return false;
+    if (!taken) return false;
     const terrain = creep.room.getTerrain();
     for (let x = at.x - 1; x <= at.x + 1; x++) {
       for (let y = at.y - 1; y <= at.y + 1; y++) {

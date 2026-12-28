@@ -395,7 +395,8 @@ export const OP_TYPES: OpTypes = {
           energy: c.store[RESOURCE_ENERGY],
           slot: idx,
           toSpawn: Boolean(c.memory.toSpawn),
-          loading: !c.memory.d
+          loading: !c.memory.d,
+          hasRoom: c.store.getFreeCapacity(RESOURCE_ENERGY) > 0
         }));
       return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
     }
