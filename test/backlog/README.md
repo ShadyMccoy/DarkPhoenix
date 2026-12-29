@@ -769,7 +769,7 @@ Open for live claiming:
 
 | Id | Gap | Seen |
 |---|---|---|
-| X01 | Done: the `scout` op sees every room within two exits (`ops-scout.test.ts`). `new FastSim({ fog: true })` shows the bot only what the live server would | Fogged 3x3, 6,000 ticks: 182k CP + construction against 120k without a scout |
+| X01 | Done: the `scout` op sees every room its trails lead to, up to three rooms away on the map (`ops-scout.test.ts`). `new FastSim({ fog: true })` shows the bot only what the live server would | Fogged 3x3, 6,000 ticks: 182k CP + construction against 120k without a scout |
 | X02 | Partly done: keeper rooms, strongholds, rooms another player holds and raided rooms are never mined, claimed or walked through; invaders are met by towers and guards (`ops-defense.test.ts`). Still open: a target is ranked by sources and walk alone, safe mode is never used, and guards do not fight players | Fogged 3x3 with 7 raids in 10,000 ticks: 327k against 366k without raids |
 | X03 | CPU: the bot took 40-80 ms a tick at 9 rooms and 75-155 ms at 16 | Wall time on a busy PC, other races running. Measure alone, then against the account's limit |
 | X04 | Every race seeds the GCL to own the whole map. Nobody has raced with a GCL that starts at 1 and is earned | Assumption in `expand.js`; it decides whether upgrading or claiming should come first |
