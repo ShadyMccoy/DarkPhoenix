@@ -5,6 +5,7 @@
  * real terrain-BFS edge distances (cached per room) and attaches the live game
  * objects directly to each node so ops never have to fish through Game.*.
  */
+import { findStand } from "./boosting";
 import type { ObservedNode, ObservedRoom, Raid } from "./ambient";
 import { Land, sponsorColonies } from "./colonies";
 import { Flood, Place, TerrainOf, closeRooms, closedKey, isClosed, roomsConnect } from "./paths";
@@ -1002,7 +1003,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
         live: true,
         terminal: desk,
         labs,
-        posts
+        posts,
+        stand: findStand(labs.map(spots), spots(desk), posts, free) ?? undefined
       };
       nodes[labNode.id] = labNode;
     }

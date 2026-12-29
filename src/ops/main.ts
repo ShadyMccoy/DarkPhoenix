@@ -8,6 +8,7 @@
  *   4. Run the spawn queue (strict priority + one headcount)
  *   5. Accumulate actuals + CPU per op and reconcile against recorded predictions
  */
+import { pointsPerEnergy } from "./boosting";
 import "./ambient";
 import { buildNodeGraph } from "./nodes";
 import { computeRoomPlacement } from "./placement";
@@ -194,7 +195,7 @@ export const loop = (): void => {
         const sameTile = c.memory.lr === c.room.name && c.memory.lp === posKey;
         c.memory.lp = posKey;
         c.memory.lr = c.room.name;
-        const onPost = op.kind === "react" || (op.kind === "dig" && c.memory.arrived && !c.memory.d);
+        const onPost = op.kind === "react" || c.memory.boost || (op.kind === "dig" && c.memory.arrived && !c.memory.d);
         if (sameTile && !onPost && res.gave.every(a => a.amount === 0)) {
           const isHaul = op.kind === "haul" || op.kind === "roadHaul";
           const isMobile =
@@ -225,7 +226,10 @@ export const loop = (): void => {
       const stock: Record<string, number> = {};
       for (const node of Object.values(graph.nodes)) stock[node.id] = node.bufferedEnergy;
       if (graph.spawnNode) stock[graph.spawnNode.id] += graph.rooms[graph.roomName].energyAvailable;
-      bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation, stock);
+      const atWork = graph.rooms[graph.roomName].creeps.filter(
+        c => c.memory.arrived && c.memory.job?.startsWith("upgrade:")
+      );
+      bookPlan(ledger, plan.ops, plan.expectedCpEt * pointsPerEnergy(atWork), onStation, stock);
       for (const op of plan.ops) {
         const res = op.kind === "spawn" || op.kind === "tower" ? runOp(op, { ...ctx, onStation }) : null;
         if (res) bookRun(ledger, op, res);

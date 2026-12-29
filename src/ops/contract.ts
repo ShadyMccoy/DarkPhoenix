@@ -81,7 +81,8 @@ export interface Inputs {
   haul: Carry;
   roadHaul: Carry & { tiles: number; swampTiles?: number };
   link: { supply: Flow<"energy">; toNodeId: string; range: number };
-  upgrade: Fed & { controllerNodeId: string; eachCap: number };
+  /** `boost` is what a new upgrader fetches at the labs before it goes to work. */
+  upgrade: Fed & { controllerNodeId: string; eachCap: number; boost?: { labNodeId: string; good: string } };
   work: Crewed & {
     spawnNodeId: string;
     sourceNodeId: string;

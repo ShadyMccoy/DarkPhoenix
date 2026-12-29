@@ -1,4 +1,4 @@
-# Boosted upgrading, paid for by the market (draft, nothing ruled or built)
+# Boosted upgrading, paid for by the market (draft, nothing ruled, partly built)
 
 **The idea:** use the labs to make our own upgraders stronger, and use the market to pay
 for it. Sell what is spare, buy the missing ingredients, boost our upgraders first, and
@@ -45,9 +45,7 @@ For comparison, at a guessed 10% share of the market: selling boosts from 3 labs
 1. **A worth for our own use.** `chemistry.ts` picks the compound that gains most, but
    values it only at market price. Its worth should be the higher of the market price and
    what it saves us: 40 energy for GH2O, for as many units as our upgraders will use.
-2. **A boosting step.** Nothing in `src` boosts a creep. A new upgrader must stop at a lab
-   holding 30 units and 20 energy per WORK part before it starts. The labs currently all
-   react, so the lab plan must set one aside while that happens.
+2. **A boosting step.** Built, see "What is built".
 3. **Buying ingredients.** GH2O takes 2 H and one each of O, Z, K, U and L. Our own Z covers
    its share. The rest, for the mix above, costs very roughly 9 million credits a day.
 4. **Selling to pay for it.** Today's bot only accepts bids. It must also post offers.
@@ -146,8 +144,21 @@ ingredients are worth. The moves are not wired in yet, and `keepWorth` still sta
 The lab planner now counts what a boost saves our own upgraders (`upgraderUses`): two lives of
 30 units for every WORK part, less what stronger boosts in stock cover. It makes GH first, then
 turns it into GH2O for the difference, and stops when they have enough. The terminal does not
-sell that stock to a bid that pays less than it saves. **Do not push this live before the
-boosting step exists:** until then the boosts would only pile up, unused.
+sell that stock to a bid that pays less than it saves.
+
+The boosting step is `src/ops/boosting.ts`. A new upgrader takes the strongest boost the
+terminal can supply for its whole body, loads one lab itself, is boosted and walks on. The labs
+rest while it stands there. It goes to work unboosted if the terminal lacks the boost or the
+lab's energy, or 200 ticks after it set out.
+
+In the simulator (level 6, 3 labs, bank held steady, 1,500 ticks) a room with GH got 1.48 points
+per unit of energy spent on upgrading, against 1.00 without. About 90% of the upgraders' WORK parts
+were boosted. Energy for the bodies, the labs and the ingredients is not in that figure.
+The detour is the main cost: a slow upgrader (12 WORK, 1 MOVE) spent about 160 ticks more
+before it started, about a tenth of its life.
+
+The ledger counts "control" as energy spent, so a boosted upgrader's plan and actual still
+match. Only the room's expected points are raised, by the boosts the crew at work carries.
 
 Known flaw, older than this: a compound that hardly trades still gets a price from its few
 days of history (GH: about 2,800), so the labs may make more of it to sell than anyone buys.

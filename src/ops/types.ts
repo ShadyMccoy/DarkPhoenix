@@ -99,6 +99,8 @@ export interface WorldNode {
   /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking.
    * On the labs: the two tiles their tenders stand on. */
   posts?: { x: number; y: number }[];
+  /** On the labs: where a creep stands to be boosted. */
+  stand?: { x: number; y: number };
   /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
   walks?: Record<string, Record<string, number>>;
 }

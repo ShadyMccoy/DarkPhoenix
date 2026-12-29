@@ -60,6 +60,10 @@ declare global {
     fetch?: ResourceConstant;
     /** Lab tender: the reaction under way. */
     make?: string;
+    /** Upgrader: the boost it is fetching before it goes to work. */
+    boost?: string;
+    /** Upgrader: the tick by which it goes to work, boosted or not. */
+    boostBy?: number;
     /** Filler: committed to the walk to the spawn. */
     toSpawn?: boolean;
     /** Scout: the room it is on its way to. */

@@ -1,3 +1,4 @@
+import { boothTaken, restingPlan, runBoosting } from "./boosting";
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
 import { Good, Report, amount, flow } from "./flow";
 import {
@@ -254,6 +255,7 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
       const ctrl = graph.nodes[i.controllerNodeId];
+      if (graph.labNode && runBoosting(graph.labNode, i.boost?.good, creep, graph.tick)) return { gave: [], cpu: 0 };
       return from && ctrl ? runUpgrading(from, ctrl, creep) : null;
     }
   },
@@ -462,8 +464,11 @@ export const OP_TYPES: OpTypes = {
     score: i => crewed("compound", i.labNodeId, i.crew, ttl => scoreReact(i.crew.body, ttl, i.rate), i.rate),
     prepare: ({ graph }, i) => {
       const node = graph.nodes[i.labNodeId];
-      const crew = graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
-      if (node) prepareLabs(node, i.goal, crew);
+      const { creeps } = graph.rooms[graph.roomName];
+      const crew = creeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
+      if (node && boothTaken(node, creeps, graph.tick)) {
+        node.labPlan = restingPlan(node, crew, crew.find(c => c.memory.make)?.memory.make ?? null);
+      } else if (node) prepareLabs(node, i.goal, crew);
     },
     run: ({ graph }, i, creep) => {
       const node = graph.nodes[i.labNodeId];

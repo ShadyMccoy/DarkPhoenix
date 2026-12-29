@@ -87,6 +87,7 @@ import {
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
 import { mineableSources } from "./nodes";
 import { bankFlow, bankSpare } from "./stock";
+import { BOOST_TICKS, chooseBoost, worthDetour } from "./boosting";
 import { LabChoice, chooseGoal } from "./chemistry";
 import { totalStock } from "./labs";
 import { upgraderUses } from "./trade";
@@ -187,6 +188,24 @@ export function maxWalkTo(graph: NodeGraph, nodeId: string): number {
     .map(w => w[nodeId])
     .filter((d): d is number => d !== undefined && Number.isFinite(d));
   return walks.length > 0 ? Math.max(...walks) : walkTo(graph, nodeId);
+}
+
+/** The boost a new upgrader fetches on its way, with what the stop costs in steps and in ticks. */
+function boostFor(
+  graph: NodeGraph,
+  body: BodyShape,
+  ctrlId: string,
+  walk: number
+): { labNodeId: string; good: string; detour: number; ticks: number } | null {
+  const { labNode } = graph;
+  if (!labNode?.terminal || !labNode.stand || body.move <= 0) return null;
+  const good = chooseBoost(body.work, labNode.terminal.store as unknown as Record<string, number>);
+  const pace = walkPace(body);
+  const steps = maxWalkTo(graph, labNode.id) + edgeSteps(graph, labNode.id, ctrlId) - walk;
+  const ticks = Math.max(0, steps) * pace + BOOST_TICKS;
+  const arrivalTtl = scoreSpawn(body, walk).arrivalTtl ?? 0;
+  if (!good || !Number.isFinite(ticks) || !worthDetour(good, arrivalTtl, ticks)) return null;
+  return { labNodeId: labNode.id, good, detour: ticks / pace, ticks };
 }
 
 const EMPTY_CREEPS: Creep[] = [];
@@ -2542,6 +2561,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const cpRate = Math.min(supplyRate, fitCount * each.cpEt);
       const uSpawnLoad = fitCount * each.consumes.spawnPartsEt;
       const leadTicks = scoreSpawn(body, maxWalkTo(graph, ctrlNode.id)).deliveryTicks ?? 0;
+      const boost = boostFor(graph, body, ctrlNode.id, ctrlSteps);
       ops.push(
         ...makeCrewedOp(
           "upgrade",
@@ -2552,11 +2572,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             controllerNodeId: ctrlNode.id,
             body,
             count: fitCount,
-            walk: ctrlSteps,
+            walk: ctrlSteps + (boost?.detour ?? 0),
             dist,
-            eachCap
+            eachCap,
+            ...(boost && { boost: { labNodeId: boost.labNodeId, good: boost.good } })
           },
-          { priority: 100, replaceLead: leadTicks + 10 }
+          { priority: 100, replaceLead: leadTicks + 10 + (boost?.ticks ?? 0) }
         )
       );
       spawnUsed += uSpawnLoad;
