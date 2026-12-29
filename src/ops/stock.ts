@@ -25,6 +25,17 @@ export function bankSpare(graph: NodeGraph): number {
   return bankedEnergy(graph) - (energyCapacityAvailable - energyAvailable);
 }
 
+const BANK_RESERVE = 1000;
+
+/** Banked energy kept for the next bodies, so a spawn does not wait for income. Small on purpose: finished rooms that
+ * each kept a full load starved the room they fed. */
+export function bankReserve(graph: NodeGraph): number {
+  const { energyCapacityAvailable } = graph.rooms[graph.roomName];
+  const spawn = graph.spawnNode;
+  const stored = spawn?.stores?.some(s => s.structureType === "storage");
+  return spawn?.filler && stored ? Math.min(BANK_RESERVE, energyCapacityAvailable) : 0;
+}
+
 /** The bank as a flow, with what other rooms bring to it. One refill of the spawn and extensions stays behind. */
 export function bankFlow(graph: NodeGraph): number {
   const { energyCapacityAvailable } = graph.rooms[graph.roomName];

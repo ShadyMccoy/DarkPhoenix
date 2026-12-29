@@ -27,6 +27,7 @@ import {
   raidedRoom,
   spawnShortfall
 } from "./planner";
+import { bankReserve } from "./stock";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
@@ -110,6 +111,7 @@ export const loop = (): void => {
         graph.spawnNode.filler = graph.rooms[graph.roomName].creeps.some(
           c => !c.spawning && (c.memory.job?.startsWith("fill:") ?? false) && c.getActiveBodyparts(CARRY) > 0
         );
+        graph.spawnNode.reserve = bankReserve(graph);
       }
       const cached = plans[roomName];
       const hasLiveInflow = feedsSpawn(graph, cached?.ops ?? []);

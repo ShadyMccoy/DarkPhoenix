@@ -637,6 +637,9 @@ function refillNeed(node: WorldNode): number {
   return node.refills?.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0) ?? 0;
 }
 
+/** Energy at the spawn node that only the filler may take. */
+const heldForBodies = (node: WorldNode): number => refillNeed(node) + (node.reserve ?? 0);
+
 // =========================================================================
 // 1. creepSpawning — owns delivery! Pays walk distance in arrival TTL.
 // =========================================================================
@@ -1040,7 +1043,7 @@ export function runHauling(
   // A live filler serves the spawn and extensions; haulers only feed its bank.
   const toRefills = toNode.filler ? undefined : toNode.refills;
   const needsUrgentRefill = Boolean(toRefills && toRefills.length > 0);
-  const fromRefillNeed = fromNode.kind === "spawn" ? refillNeed(fromNode) : 0;
+  const fromRefillNeed = fromNode.kind === "spawn" ? heldForBodies(fromNode) : 0;
   const fromHasSurplus = fromNode.bufferedEnergy > fromRefillNeed;
   const localTender = creep.room.name === fromNode.room && fromRefillNeed > 0 && !fromHasSurplus && !fromNode.filler;
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
@@ -1639,7 +1642,7 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
   }
 
   if (!creep.memory.d) {
-    const reserved = Boolean(supplyNode.filler && refillNeed(supplyNode) >= supplyNode.bufferedEnergy);
+    const reserved = Boolean(supplyNode.filler && heldForBodies(supplyNode) >= supplyNode.bufferedEnergy);
     if (reserved || !takeEnergyAt(creep, supplyNode, 25).found) {
       if (carryEnergy > 0) creep.memory.d = true;
       else moveToward(creep, supplyNode, 2);
@@ -1867,7 +1870,7 @@ export function runBuilding(
     creep.room.lookForAt(LOOK_CREEPS, site.pos.x, site.pos.y).length > 0;
   const buildRemaining = Math.max(0, site.progressTotal - site.progress);
   const supplyLowForSpawn = (draw: number): boolean => {
-    const need = supplyNode.kind === "spawn" ? refillNeed(supplyNode) : 0;
+    const need = supplyNode.kind === "spawn" ? heldForBodies(supplyNode) : 0;
     return need > 0 && (supplyNode.bufferedEnergy <= need || (draw > 0 && supplyNode.bufferedEnergy - draw < need));
   };
   const tryBuild = (avail: number): number => {
@@ -2442,7 +2445,7 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
   // 2. Demand mode: feed hub link from storage/container to shoot to controllerLink.
   //    Do NOT fall through to drain mode when link is full — wait for runLink to fire!
   // With a filler alive the bank keeps what the extensions still need.
-  const reserved = hubNode.filler ? refillNeed(hubNode) : 0;
+  const reserved = hubNode.filler ? heldForBodies(hubNode) : 0;
   if (ctrlLinkNeeds && link && store && store.store[RESOURCE_ENERGY] > reserved) {
     if (link.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
       return done();
@@ -2870,7 +2873,8 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
   const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
   const ctrlTakes = Boolean(link && ctrlNode?.link && ctrlNode.linkFed && ctrlFree >= 400 && linkReady);
-  const feed = ctrlTakes && !hubNode.saving;
+  const aboveReserve = !hubNode.reserve || (bank?.store[RESOURCE_ENERGY] ?? 0) > heldForBodies(hubNode);
+  const feed = ctrlTakes && !hubNode.saving && aboveReserve;
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const carried = creep.store[RESOURCE_ENERGY];
