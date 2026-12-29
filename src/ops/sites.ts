@@ -1088,7 +1088,9 @@ export function colonySite(graph: NodeGraph): Site | null {
 
 function levelAllows(graph: NodeGraph, site: Site): boolean {
   if (site.room !== graph.roomName) return true;
-  const open = graph.openSites.filter(s => s.room?.name === site.room && s.structureType === site.structureType).length;
+  const open = graph.openSites.filter(
+    s => s.pos.roomName === site.room && s.structureType === site.structureType
+  ).length;
   const limit = CONTROLLER_STRUCTURES[site.structureType]?.[graph.rooms[graph.roomName].rcl] ?? 0;
   return (graph.built[site.structureType] ?? 0) + open < limit;
 }
