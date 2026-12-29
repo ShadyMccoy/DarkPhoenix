@@ -1,6 +1,6 @@
 # Crew rules: a plan change never wastes a living creep
 
-Status: **rule 1 is approved and built** (2026-12-29). **Rules 2 and 3 are drafts**: no bot code follows them.
+Status: **rule 1 is approved and built** (2026-12-29). **Rule 2 is approved, not built yet** (2026-12-29). **Rule 3 is a draft**: no bot code follows it.
 The problem, the root cause and the gym are in `docs/HANDOVER_ORPHANS.md`.
 
 A creep is paid for when it spawns. From then on every tick it spends without work is lost, and every hire that
@@ -85,13 +85,15 @@ the longest wait fell from 232 ticks to 38.
 
 ## Order, and the check on each
 
-One rule per change, in the order above, each with its gym case failing first. After each: the world tests stay green
-and `npm run race:rcl8` is no worse. The gym shows that creeps have work; only the race shows that it pays.
+One rule per change, in the order above, each with its gym case failing first. After each, the unit tests and the world
+tests stay green. Single changes are not raced (owner, 2026-12-28, `docs/EMPIRE.md`); the next long run over a batch
+of changes will include them.
 
-Rules 1 and 3 together, as throwaway patches, pass both gym cases. Rule 3 has not been raced.
+The gym shows that creeps have work, not that the work pays. Rules 1 and 3 together, as throwaway patches, pass both
+of the gym's first two cases.
 
 ## For the owner to decide
 
-1. Rules 2 and 3: build them next, in this order?
+1. Rule 3: build it after rule 2?
 2. Is 50 ticks (two planning rounds) the right limit for being without work?
 3. Rule 3: is crowding good enough for now, or should leftovers be recycled?
