@@ -2423,6 +2423,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
           const maxBuilders =
             isMineralSite ||
+            site.structureType === STRUCTURE_ROAD ||
             (storage && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_EXTENSION)
               ? 1
               : MAX_BUILDERS;
@@ -2448,7 +2449,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   walk,
                   dist: siteDist
                 },
-                { priority: 220, replaceLead }
+                { priority: site.structureType === STRUCTURE_ROAD ? 190 : 220, replaceLead }
               )
             );
             spawnUsed += bTarget * sizedScore.consumes.spawnPartsEt;
