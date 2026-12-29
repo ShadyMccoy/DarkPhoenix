@@ -172,6 +172,7 @@ describe("tail static audit fixes (sacs, empire, colonies, outposts)", () => {
           standing: true,
           rooms: 1
         }),
+        lostRooms: () => [],
         readOutposts: () => []
       });
       stub(opsPath, {

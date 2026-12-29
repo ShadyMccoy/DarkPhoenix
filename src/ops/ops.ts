@@ -2487,6 +2487,13 @@ export function runClaim(controllerNode: WorldNode, creep: Creep): Report<"room"
   return done(creep.claimController(ctrl) === OK ? 1 : 0, first ? creep.ticksToLive ?? 0 : undefined);
 }
 
+export function runUnclaim(ctrl: StructureController | undefined, nodeId = `ctrl:${ctrl?.id ?? ""}`): boolean {
+  if (!ctrl?.my || ctrl.unclaim() !== OK) return false;
+  const known = Memory.opsWorld?.[nodeId];
+  if (known) known.owned = false;
+  return true;
+}
+
 // =========================================================================
 // 11. scout — walks into rooms nobody sees
 // =========================================================================
