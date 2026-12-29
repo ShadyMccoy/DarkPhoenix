@@ -101,6 +101,7 @@ import { bankFlow, bankSpare, keepStock, stockFlow } from "./stock";
 import { BATCH, LabChoice, chooseGoal } from "./chemistry";
 import { planRecipe, totalStock } from "./labs";
 import { MIN_LOT, Market, ORE_CAP, bestSale, creditWorth, keepWorth, shipShare, usualWorth } from "./worth";
+import { needsClaimRefresh } from "./colonies";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -1580,9 +1581,25 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : budget >= 650
       ? { work: 0, carry: 0, move: 1, claim: 1 }
       : null;
+  const claimMinePlan: { room: string; controllerNodeId: string; walk: number }[] = [];
+  const claimMineIds = new Set<string>();
+  for (const target of graph.claimMine ?? []) {
+    if (target.controllerNodeId === graph.colony?.controllerNodeId || claimMineIds.has(target.controllerNodeId)) {
+      continue;
+    }
+    const targetCtrl = graph.nodes[target.controllerNodeId];
+    const owned = Boolean(targetCtrl?.controller?.my ?? targetCtrl?.owned);
+    const walk = walkTo(graph, target.controllerNodeId);
+    if (owned) {
+      const ttd = targetCtrl?.controller?.ticksToDowngrade;
+      if (ttd === undefined || !needsClaimRefresh(ttd, walk)) continue;
+    }
+    claimMineIds.add(target.controllerNodeId);
+    claimMinePlan.push({ room: target.room, controllerNodeId: target.controllerNodeId, walk });
+  }
   if (resBody) {
     for (const cNode of graph.controllerNodes) {
-      if (cNode.owned) continue;
+      if (cNode.owned || cNode.controller?.my || claimMineIds.has(cNode.id)) continue;
       const nSrc = sourcesByCtrl.get(cNode.id) ?? 0;
       if (nSrc <= 0) continue;
       const wSteps = walkTo(graph, cNode.id);
@@ -1682,6 +1699,23 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
     chains.push(`claim(${colony.room})`);
   }
+  for (const target of claimMinePlan) {
+    ops.push(
+      ...makeCrewedOp(
+        "claim",
+        graph.roomName,
+        {
+          spawnNodeId: spawnNode.id,
+          controllerNodeId: target.controllerNodeId,
+          body: { work: 0, carry: 0, move: 1, claim: 1 },
+          count: 1,
+          walk: target.walk
+        },
+        { priority: 381, replaceLead: 0 }
+      )
+    );
+    chains.push(`claimMine(${target.room})`);
+  }
   const reachOfSite = (s: WorldNode): number =>
     founding ? Math.max(1, Math.max(Math.abs(founding.x - s.x), Math.abs(founding.y - s.y))) : Infinity;
   const feeders = founding
@@ -1746,7 +1780,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const walkSteps = walkTo(graph, src.id);
     const srcCtrl = src.controllerNodeId ? graph.nodes[src.controllerNodeId] : undefined;
     const resPlan = srcCtrl && !srcCtrl.owned ? reserveDecision.get(srcCtrl.id) : undefined;
-    const sourceRate = srcCtrl?.owned || resPlan ? SOURCE_RATE : src.sourceCapEt ?? SOURCE_RATE;
+    const sourceRate =
+      srcCtrl?.owned || resPlan || (srcCtrl && claimMineIds.has(srcCtrl.id))
+        ? SOURCE_RATE
+        : src.sourceCapEt ?? SOURCE_RATE;
     const hunt = hunts.get(src.room);
     if (graph.dens?.[src.room] && !hunt) continue;
     const huntShare = hunt ? hunt[0].score.energyEt / graph.dens![src.room].sources : 0;
@@ -3626,7 +3663,10 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
   );
   const settlers = new Set(plan.ops.filter(op => settlingBuilds.has(op.id)).map(op => minersOf(op)?.id));
   const settles = (op: Op): boolean =>
-    op.kind === "claim" || op.kind === "cross" || settlers.has(op.id) || settlingBuilds.has(op.id);
+    (op.kind === "claim" && op.inputs.controllerNodeId === graph.colony?.controllerNodeId) ||
+    op.kind === "cross" ||
+    settlers.has(op.id) ||
+    settlingBuilds.has(op.id);
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
@@ -3974,8 +4014,13 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const mustHave = incomplete.filter(
       x =>
         (x.have === 0 || settlingBuilds.has(x.op.id)) &&
-        (surplus || (x.op.kind === "reserve" && !isCushionedReserve(x.op)) || x.op.kind === "scout" || settles(x.op)) &&
+        (surplus ||
+          (x.op.kind === "reserve" && !isCushionedReserve(x.op)) ||
+          x.op.kind === "claim" ||
+          x.op.kind === "scout" ||
+          settles(x.op)) &&
         (settles(x.op) ||
+          x.op.kind === "claim" ||
           x.op.kind === "scout" ||
           x.op.kind === "build" ||
           x.op.kind === "repair" ||
@@ -3995,7 +4040,8 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         (a, b) =>
           Number(settles(b.op)) - Number(settles(a.op)) ||
           kindRank(a.op) - kindRank(b.op) ||
-          urgentReserveDiff(a.op, b.op)
+          urgentReserveDiff(a.op, b.op) ||
+          b.op.priority - a.op.priority
       );
     } else if (filler) {
       rule = "filler";
@@ -4055,6 +4101,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
             if (ta === 50) {
               const diff = urgentReserveDiff(a.op, b.op);
               if (diff !== 0) return diff;
+              if (b.op.priority !== a.op.priority) return b.op.priority - a.op.priority;
             }
             if (ta < 999) return pairedOrder(a, b);
             if (ta === 1300) {
