@@ -104,6 +104,7 @@ function makeSurvey(opts: {
   budget?: number;
   spawnLink?: boolean;
   ctrlLink?: boolean;
+  hasTerminal?: boolean;
   spawnPost?: { x: number; y: number };
   ctrlDist?: number;
   sources: { id: string; x: number; y: number; dist: number; link?: boolean }[];
@@ -114,6 +115,7 @@ function makeSurvey(opts: {
     budget = 2300,
     spawnLink = false,
     ctrlLink = true,
+    hasTerminal = false,
     spawnPost = { x: 26, y: 24 },
     ctrlDist = 14,
     sources,
@@ -170,6 +172,9 @@ function makeSurvey(opts: {
       sourceNodes: srcNodes,
       controllerNode: ctrl,
       spawnNode: spawn,
+      terminalNode: hasTerminal
+        ? { id: "terminal:t1", kind: "terminal", room: "W1N1", x: 24, y: 25, edges: {}, terminal: { pos: { x: 24, y: 25 } } }
+        : null,
       relayNodes: [],
       raids: {},
       hasStorage: true,
@@ -345,6 +350,62 @@ describe("link-site-pricing (post-SRC-CTRL-LINK-DIRECT)", () => {
       assert.equal(srcOffers[0].forNodeId, "srcHigh");
       assert.closeTo(srcOffers[0].gainEt, 800 / 1500 - SRC_TAX, 0.005);
       assert.isAtMost(paybackTicks(srcOffers[0]), 25_000);
+    });
+
+    it("gates < 0.2 e/t sourceLinks at RCL8 or without terminal, and allows positive gain at RCL6/7 once core links and terminal exist", () => {
+      const lowOps = [
+        ...makeHaul("srcLow", "spawn", { work: 0, carry: 6, move: 6 }, 10),
+        ...makeHaul("srcNeg", "spawn", { work: 0, carry: 3, move: 3 }, 5)
+      ];
+      const sources = [
+        { id: "srcLow", x: 15, y: 25, dist: 10 },
+        { id: "srcNeg", x: 20, y: 25, dist: 5 }
+      ];
+
+      const rcl8WithTerm = makeSurvey({
+        rcl: 8,
+        budget: 5600,
+        spawnLink: true,
+        ctrlLink: true,
+        hasTerminal: true,
+        sources,
+        ops: lowOps
+      });
+      assert.deepEqual(
+        offeredSites(rcl8WithTerm).filter(s => s.why === "no haulers from this source"),
+        []
+      );
+
+      for (const rcl of [6, 7]) {
+        const ready = makeSurvey({
+          rcl,
+          budget: 2300,
+          spawnLink: true,
+          ctrlLink: true,
+          hasTerminal: true,
+          sources,
+          ops: lowOps
+        });
+        const readyOffers = offeredSites(ready).filter(s => s.why === "no haulers from this source");
+        assert.equal(readyOffers.length, 1, `RCL${rcl} with ctrl.link + spawn.link + terminal must allow gainEt > 0`);
+        assert.equal(readyOffers[0].forNodeId, "srcLow");
+        assert.closeTo(readyOffers[0].gainEt, 600 / 1500 - SRC_TAX, 0.005);
+
+        const noTerm = makeSurvey({
+          rcl,
+          budget: 2300,
+          spawnLink: true,
+          ctrlLink: true,
+          hasTerminal: false,
+          sources,
+          ops: lowOps
+        });
+        assert.deepEqual(
+          offeredSites(noTerm).filter(s => s.why === "no haulers from this source"),
+          [],
+          `RCL${rcl} missing terminal must still gate < 0.2 e/t`
+        );
+      }
     });
   });
 });
