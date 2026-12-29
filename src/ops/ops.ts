@@ -1221,7 +1221,9 @@ export function runHauling(
   const fromHasSurplus = fromNode.bufferedEnergy > fromRefillNeed;
   const localTender = creep.room.name === fromNode.room && fromRefillNeed > 0 && !fromHasSurplus && !fromNode.filler;
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
-  const atFrom = creep.room.name === fromNode.room && nodeRange(creep, fromNode) <= 2;
+  const atFrom =
+    creep.room.name === fromNode.room &&
+    (nodeRange(creep, fromNode) <= 2 || Boolean(fromNode.stores?.some(s => near(creep, s, 1))));
   const lastTrip = tripTicks > 0 && ttl <= tripTicks;
   const noRoundTrip = !localTender && !atFrom && roundTripTicks > 0 && ttl <= roundTripTicks;
   const canStartReturn = !(roundTripTicks > 0 && ttl <= roundTripTicks);
@@ -1377,7 +1379,7 @@ export function runHauling(
   if (!creep.memory.d && !localTender && lastTrip) {
     if (carried > 0) {
       creep.memory.d = true;
-    } else if (creep.room.name === fromNode.room && nodeRange(creep, fromNode) <= 2) {
+    } else if (atFrom) {
       moveToward(creep, toNode, 3, roadMoveOpts(creep, 10));
       return done();
     }
@@ -1397,7 +1399,7 @@ export function runHauling(
     if (fromRefillNeed > 0 && !fromHasSurplus) {
       if (fromNode.filler) {
         // The bank is the filler's until the extensions are full.
-        if (carried >= 50) creep.memory.d = true;
+        if (carried >= 50 && (fromNode.room === toNode.room || needsUrgentRefill)) creep.memory.d = true;
         else moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
       } else if (carried > 0 && fromNode.refills && fromNode.refills.length > 0) {
         const target = nearest(creep, fromNode.refills)!.item;
@@ -1452,7 +1454,7 @@ export function runHauling(
       fromNode.bufferedEnergy = Math.max(0, fromNode.bufferedEnergy - took);
     }
     if (!found) {
-      if ((needsUrgentRefill || fromNode.kind === "spawn") && carried >= 50) {
+      if ((needsUrgentRefill || (fromNode.kind === "spawn" && fromNode.room === toNode.room)) && carried >= 50) {
         creep.memory.d = true;
       } else {
         const carryMiner =
@@ -3456,11 +3458,13 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
   const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
   const ctrlTakes = Boolean(link && ctrlNode?.link && ctrlNode.linkFed && ctrlFree >= 400 && linkReady);
-  const aboveReserve = !hubNode.filler || (bank?.store[RESOURCE_ENERGY] ?? 0) > heldForBodies(hubNode);
+  const carried = creep.store[RESOURCE_ENERGY];
+  const reserve = hubNode.filler ? heldForBodies(hubNode) : 0;
+  const spare = (bank?.store[RESOURCE_ENERGY] ?? 0) - reserve;
+  const aboveReserve = !hubNode.filler || reserve === 0 || (carried > 0 ? spare >= 0 : spare > 0);
   const feed = ctrlTakes && !hubNode.saving && aboveReserve;
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
-  const carried = creep.store[RESOURCE_ENERGY];
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
   if (ttl <= 2 && carried === 0) creep.memory.retired = true;
 
@@ -3486,10 +3490,12 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
     else if (feed) {
       const linkFree = link!.store.getFreeCapacity(RESOURCE_ENERGY);
       if (bankHas && linkFree > 0) {
+        const avail = reserve > 0 ? spare : Infinity;
         if (hasInboundLinks && creep.store.getCapacity(RESOURCE_ENERGY) >= 800) {
           const need = Math.min(
             creep.store.getFreeCapacity(RESOURCE_ENERGY),
             linkFree,
+            avail,
             Math.max(400, ctrlFree + 30) - (link!.store[RESOURCE_ENERGY] ?? 0)
           );
           if (need > 0) {
@@ -3498,6 +3504,7 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
           }
         } else {
           from = bank;
+          if (Number.isFinite(avail)) want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), avail);
         }
       }
     } else if (linkHas) from = link;
