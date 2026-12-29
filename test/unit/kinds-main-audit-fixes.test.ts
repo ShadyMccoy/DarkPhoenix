@@ -339,5 +339,46 @@ describe("kinds.ts and main.ts static audit fixes", () => {
       assert.deepEqual(builtHomes, ["W1N1", "W3N1"]);
       assert.deepEqual(pioneerCalls, ["pio1"]);
     });
+
+    it("forgets the records of a room it lost or left, and keeps those of a room that only lost its spawn", () => {
+      const mkRoom = (name: string, my: boolean, spawns: any[]) => ({
+        name,
+        controller: { my },
+        find: (what: number) => (what === g.FIND_MY_SPAWNS ? spawns : []),
+        lookForAt: () => [],
+        createConstructionSite: () => 0
+      });
+      const records = (of: (room: string) => any) =>
+        Object.fromEntries(["W1N1", "W2N1", "W3N1", "W4N1"].map(r => [r, of(r)]));
+
+      reachableHubs.add("W2N1");
+      g.Memory = {
+        creeps: {},
+        opsPlans: records(() => ({ tick: 300, ops: [], colony: undefined, voyage: "" })),
+        opsLedger: records(() => ({ start: 299, ticks: 1, progress0: 0, rcl0: 2, plannedCp: 0, rows: {} })),
+        opsVariance: records(() => []),
+        opsSpawn: records(() => ({ tick: 299 })),
+        opsRooms: { W3N1: { seen: 300 }, W4N1: { seen: 200 } }
+      };
+      g.Game = {
+        time: 300,
+        rooms: {
+          W1N1: mkRoom("W1N1", true, [{ isActive: () => true, spawning: null }]),
+          W2N1: mkRoom("W2N1", true, []),
+          W3N1: mkRoom("W3N1", false, [])
+        },
+        creeps: {},
+        cpu: { getUsed: () => 0 }
+      };
+
+      loopFn();
+
+      assert.sameMembers(Object.keys(g.Memory.opsPlans), ["W1N1", "W2N1"], "opsPlans");
+      assert.sameMembers(Object.keys(g.Memory.opsLedger), ["W1N1", "W2N1"], "opsLedger");
+      assert.sameMembers(Object.keys(g.Memory.opsVariance), ["W1N1", "W2N1"], "opsVariance");
+      assert.notInclude(Object.keys(g.Memory.opsSpawn), "W3N1", "opsSpawn");
+      assert.notInclude(Object.keys(g.Memory.opsSpawn), "W4N1", "opsSpawn");
+      assert.sameMembers(Object.keys(g.Memory.opsRooms), ["W3N1", "W4N1"], "what was seen there is still true");
+    });
   });
 });
