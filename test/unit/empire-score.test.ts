@@ -7,10 +7,10 @@ import * as path from "path";
 const C = require("@screeps/common/lib/constants");
 const { colonyNetGcl } = require("../sim/profit");
 const { FastSim } = require("../sim/fastSim");
-const { add3x3v2, CORNER, HOME, QUAD } = require("../sim/world3x3v2");
+const { add3x3v2, CORNER, HOME, QUAD, GRID } = require("../sim/world3x3v2");
 const { summarizeGclRun, applyColonyJitter, buildMultiHighExpandSim } = require("../../scripts/audit-gcl");
 const { ROOM_CP, totalCp, readRooms, lastingRates, planSkip, applySkip } = require("../sim/fastForward");
-const { race, sprintTicks, sprintRate, sprintWindow, judge } = require("../../scripts/race-rcl8");
+const { race, buildWorld, sprintTicks, sprintRate, sprintWindow, judge } = require("../../scripts/race-rcl8");
 
 const NOOP = "module.exports.loop = () => {};";
 
@@ -138,6 +138,36 @@ describe("race to level 8 in every room", () => {
     const sides: Record<string, (i: number) => number> = { north: i => i, south: i => 2450 + i, west: i => i * 50, east: i => i * 50 + 49 };
     const exits = Object.fromEntries(QUAD.map((name: string) => [name, Object.keys(sides).filter(s => open(name, sides[s]))]));
     assert.deepEqual(exits, { W1N1: ["south", "east"], W0N1: ["south", "west"], W1N0: ["north", "east"], W0N0: ["north", "west"] });
+  });
+
+  it("the grid: our four rooms start built and staffed at level 5, the corners and the centre can only be mined", () => {
+    const { sim, goal } = buildWorld("grid", { botCode: NOOP, logConsole: false });
+    assert.sameMembers(goal, ["W1N2", "W2N1", "W0N1", "W1N0"]);
+    const objects = Object.values(sim.roomObjects) as any[];
+    const controllers = objects.filter(o => o.type === "controller");
+    assert.lengthOf(controllers, 9);
+    assert.sameMembers(controllers.filter(o => o.user === "bot").map(o => o.room), GRID);
+    for (const room of GRID) {
+      const count = (type: string) => objects.filter(o => o.room === room && o.type === type).length;
+      const { level, progress } = controllers.find(o => o.room === room);
+      assert.deepEqual([level, progress], [5, 0], room);
+      assert.deepEqual([count("spawn"), count("storage"), count("tower"), count("extension")], [1, 1, 2, 30], room);
+      assert.isAbove(count("creep"), 3, room);
+    }
+    const sourcesIn = (own: boolean) => objects.filter(o => o.type === "source" && GRID.includes(o.room) === own).length;
+    assert.deepEqual([sourcesIn(true), sourcesIn(false)], [7, 7]);
+    assert.isFalse(sim.memoryData.claimRooms);
+  });
+
+  it("the grid is finished when our four rooms are level 8", () => {
+    const { sim, goal } = buildWorld("grid", { botCode: NOOP, logConsole: false, audit: true });
+    for (const o of Object.values(sim.roomObjects) as any[]) {
+      if (o.type === "controller" && GRID.includes(o.room)) Object.assign(o, { level: 8, progress: 0, downgradeTime: sim.gameTime + 200000 });
+    }
+    const result = race(sim, { goal, maxSimTicks: 50 });
+    assert.isTrue(result.finished);
+    assert.equal(result.donePct, 100);
+    assert.lengthOf(result.rooms, 4);
   });
 
   it("no skip is longer than fifty times the ticks it was measured over", () => {

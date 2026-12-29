@@ -12,6 +12,7 @@ import {
   runGuard,
   runFilling,
   runHauling,
+  runHunting,
   runHubKeeper,
   runLink,
   runMineralHauling,
@@ -32,6 +33,7 @@ import {
   scoreDig,
   scoreHaul,
   scoreHaulMineral,
+  scoreHunt,
   scoreLink,
   scoreMine,
   scoreMineMineral,
@@ -46,6 +48,7 @@ import {
 } from "./ops";
 import { bankSpare } from "./stock";
 import { layRoad, spawnName } from "./sites";
+import { MEND_EVERY, nextRepair, towerMend } from "./upkeep";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 import { loadedTripTicks } from "../primitives";
 
@@ -350,20 +353,8 @@ export const OP_TYPES: OpTypes = {
     score: i => crewed("upkeep", i.supply.at, i.crew, ttl => scoreRepair(i.crew.body, i.dist, ttl, i.supply.rate)),
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
-      const damaged = graph.damagedRoads;
-      if (!from || damaged.length === 0) return null;
-      const first = damaged[0];
-      if (first.structureType === STRUCTURE_CONTAINER && first.hits < first.hitsMax * 0.5) {
-        const local = damaged.find(
-          r =>
-            r.structureType === STRUCTURE_CONTAINER &&
-            r.hits < r.hitsMax * 0.5 &&
-            r.pos.roomName === creep.room.name &&
-            creep.pos.getRangeTo(r.pos) <= 3
-        );
-        return runRepair(from, local ?? first, creep);
-      }
-      return runRepair(from, first, creep);
+      const worn = nextRepair(creep, graph.damagedRoads);
+      return from && worn ? runRepair(from, worn, creep) : null;
     }
   },
   reserve: {
@@ -405,7 +396,9 @@ export const OP_TYPES: OpTypes = {
           y: c.pos.y,
           energy: c.store[RESOURCE_ENERGY],
           slot: idx,
-          toSpawn: Boolean(c.memory.toSpawn)
+          toSpawn: Boolean(c.memory.toSpawn),
+          loading: !c.memory.d,
+          hasRoom: c.store.getFreeCapacity(RESOURCE_ENERGY) > 0
         }));
       return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
     }
@@ -558,17 +551,27 @@ export const OP_TYPES: OpTypes = {
     }),
     run: ({ graph }, i, creep) => runGuard(i.room, graph.hostiles[i.room] ?? [], creep)
   },
+  hunt: {
+    actor: "creep",
+    station: i => i.room,
+    id: i => `hunt:${i.room}`,
+    score: i => crewed("damage", i.room, i.crew, () => scoreHunt(i.lairs), scoreHunt(i.lairs).outputEt),
+    run: ({ graph }, i, creep) => runHunting(i.room, graph.dens?.[i.room], creep)
+  },
   tower: {
     actor: "structure",
     id: i => `tower:${i.room}`,
     // Promised at the far end of the room, where a raid comes in.
     score: i => ({
-      gives: [flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0)],
+      gives: [
+        flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0),
+        flow("upkeep", i.room, i.raided ? 0 : Math.min(i.decay, towerMend(0) / MEND_EVERY) / REPAIR_POWER)
+      ],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: 0.2 * i.count
     }),
-    run: ({ graph }, i) => runTowers(i.room, graph.towers, graph.hostiles[i.room] ?? [])
+    run: ({ graph }, i) => runTowers(i.room, graph.towers, graph.hostiles[i.room] ?? [], graph.towerCare?.worn)
   }
 };
 
@@ -642,7 +645,9 @@ const sameBody = (a: OpsBodyShape, b: OpsBodyShape): boolean =>
   a.carry === b.carry &&
   a.move === b.move &&
   (a.claim ?? 0) === (b.claim ?? 0) &&
-  (a.ranged ?? 0) === (b.ranged ?? 0);
+  (a.ranged ?? 0) === (b.ranged ?? 0) &&
+  (a.attack ?? 0) === (b.attack ?? 0) &&
+  (a.heal ?? 0) === (b.heal ?? 0);
 
 /** The op's score at the bodies on station, each counted as the share of a design body its own body yields. */
 export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
@@ -660,9 +665,9 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
 }
 
 /** Kinds that take no crew. */
-export const BODILESS: OpKind[] = ["spawn", "link", "sell", "unclaim", "tower"];
+export const BODILESS = (Object.keys(OP_TYPES) as OpKind[]).filter(kind => OP_TYPES[kind].actor === "structure");
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "unclaim" | "tower">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "send" | "unclaim" | "tower">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

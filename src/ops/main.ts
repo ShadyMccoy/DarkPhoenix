@@ -14,7 +14,15 @@ import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat, runUpgrading } from "./ops";
+import {
+  birthDirections,
+  opsBodyCost,
+  runCreepSpawning,
+  runFromKeepers,
+  runHauling,
+  runRetreat,
+  runUpgrading
+} from "./ops";
 import {
   assignCreeps,
   chooseSpawn,
@@ -27,6 +35,7 @@ import {
   raidedRoom,
   spawnShortfall
 } from "./planner";
+import { inPeril } from "./perils";
 import { bankReserve } from "./stock";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
@@ -182,6 +191,10 @@ export const loop = (): void => {
           continue;
         }
         orphanSince.delete(c.name);
+        if (op.kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
+          runFromKeepers(c);
+          continue;
+        }
         const raided = raidedRoom(graph, op);
         if (raided && graph.spawnNode && !(c.memory.d && c.room.name !== raided)) {
           runRetreat(graph.spawnNode, raided, c);
@@ -221,7 +234,9 @@ export const loop = (): void => {
           carry: c.getActiveBodyparts(CARRY),
           move: c.getActiveBodyparts(MOVE),
           claim: c.getActiveBodyparts(CLAIM),
-          ranged: c.getActiveBodyparts(RANGED_ATTACK)
+          ranged: c.getActiveBodyparts(RANGED_ATTACK),
+          attack: c.getActiveBodyparts(ATTACK),
+          heal: c.getActiveBodyparts(HEAL)
         };
         onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
       }

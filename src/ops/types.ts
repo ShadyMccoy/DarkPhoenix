@@ -4,6 +4,7 @@
  * Nodes compress the world into places with real BFS travel distances and hold
  * the live game objects for the current tick. The op contract is contract.ts.
  */
+import type { TowerCare } from "./upkeep";
 import type { BodyShape } from "../sizing";
 import type { LabPlan } from "./labs";
 import type { Market } from "./worth";
@@ -15,6 +16,8 @@ export type { Op, OpKind } from "./contract";
 export interface OpsBodyShape extends BodyShape {
   claim?: number;
   ranged?: number;
+  attack?: number;
+  heal?: number;
 }
 
 /** What energy is carried to around the spawn. */
@@ -128,6 +131,20 @@ export interface Colony {
   site?: ConstructionSite;
 }
 
+/** A keeper room this room hunts in. Its lairs and keepers are known only while someone is there. */
+export interface Den {
+  /** Ticks from the spawn to the nearest source. */
+  walk: number;
+  /** Ticks to walk from source to source and back to the first. */
+  lap: number;
+  /** Ticks to walk from the source of each lair to that of each other, in the order of `lairs`. */
+  hops: number[][];
+  sources: number;
+  /** The lairs that guard a source. The mineral's is left alone. */
+  lairs: StructureKeeperLair[];
+  keepers: Creep[];
+}
+
 export interface NodeGraph {
   tick: number;
   roomName: string;
@@ -139,6 +156,8 @@ export interface NodeGraph {
   raids: Record<string, Raid>;
   /** Hostile creeps in sight, by room. */
   hostiles: Record<string, Creep[]>;
+  /** Keeper rooms to hunt in, by room. */
+  dens?: Record<string, Den>;
   towers: StructureTower[];
   /** Rooms in scouting reach that need a look. */
   unseen: string[];
@@ -160,7 +179,7 @@ export interface NodeGraph {
   terminalTargets?: WorldNode[];
   /** Three or more labs and a terminal that one tender can serve. */
   labNode: WorldNode | null;
-  /** Read only when asked: orders are costly to list. Absent without a terminal. */
+  /** Read only when asked: orders are costly to list. */
   market?: Market;
   /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
@@ -173,6 +192,7 @@ export interface NodeGraph {
   obstaclePositions: Set<number>;
   roadPositions: Set<number>;
   damagedRoads: (StructureRoad | StructureContainer)[];
+  towerCare?: TowerCare;
   labPositions?: { x: number; y: number }[];
   terminalPosition?: { x: number; y: number };
 }

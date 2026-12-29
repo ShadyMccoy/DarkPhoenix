@@ -38,8 +38,10 @@ export interface Raid {
 export interface ObservedRoom {
   /** Last tick it was visible. */
   seen?: number;
-  /** Not to be entered before this tick: keepers, a stronghold or another player's room. */
+  /** Not to be entered before this tick: a stronghold or another player's room. */
   closedUntil?: number;
+  /** Lairs and what their keepers guard. The room may be crossed out of their reach. */
+  guards?: { x: number; y: number }[];
   raid?: Raid;
   /** The last scout sent, and when. */
   scout?: string;
@@ -54,6 +56,10 @@ declare global {
     opRoom?: string;
     spawnedAt?: number;
     arrived?: boolean;
+    /** Hunter: the lair it is on its way to. */
+    lair?: string;
+    /** Hunter: when the keeper of that lair comes out. */
+    lairDue?: number;
     /** Hauler: too old to deliver another load, so nobody hands it one. */
     retired?: boolean;
     /** Digger: what it is bringing from the storage to the terminal. */
@@ -64,6 +70,8 @@ declare global {
     toSpawn?: boolean;
     /** Scout: the room it is on its way to. */
     look?: string;
+    /** Repairer: the structure it stays with until whole. */
+    fix?: string;
     /** Last packed tile (x * 50 + y) and room name for idle / traffic-jam tracking. */
     lp?: number;
     lr?: string;
@@ -75,12 +83,16 @@ declare global {
   interface Memory {
     /** Set by hand: `false` stops the bot claiming new rooms. A room already claimed is settled either way. */
     claimRooms?: boolean;
+    /** Set by hand: source keeper rooms to keep clear. The nearest owned room sends the hunter; nothing is mined there yet. */
+    keeperRooms?: string[];
     opsPlans?: Record<string, OpPlan>;
     opsLedger?: Record<string, RoomLedger>;
     /** Last closed window per room. */
     opsVariance?: Record<string, Variance[]>;
     opsWorld?: Record<string, ObservedNode>;
     opsRooms?: Record<string, ObservedRoom>;
+    /** Players who have hurt us, and when last. Nobody else is hostile. */
+    opsFoes?: Record<string, number>;
     /** Last spawn choice per room and why; overwritten, never read by the bot. */
     opsSpawn?: Record<string, SpawnReport>;
   }

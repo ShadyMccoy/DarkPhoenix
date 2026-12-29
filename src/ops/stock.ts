@@ -27,13 +27,13 @@ export function bankSpare(graph: NodeGraph): number {
 
 const BANK_RESERVE = 1000;
 
-/** Banked energy kept for the next bodies, so a spawn does not wait for income. Small on purpose: finished rooms that
- * each kept a full load starved the room they fed. */
+/** Banked energy kept from upgrading, so that a room's only spawn does not wait for income. From RCL7 on there are more
+ * spawns and next to no such waits, and energy kept there is missed by the rooms it feeds. */
 export function bankReserve(graph: NodeGraph): number {
-  const { energyCapacityAvailable } = graph.rooms[graph.roomName];
+  const { rcl, energyCapacityAvailable } = graph.rooms[graph.roomName];
   const spawn = graph.spawnNode;
   const stored = spawn?.stores?.some(s => s.structureType === "storage");
-  return spawn?.filler && stored ? Math.min(BANK_RESERVE, energyCapacityAvailable) : 0;
+  return spawn?.filler && stored && rcl < 7 ? Math.min(BANK_RESERVE, energyCapacityAvailable) : 0;
 }
 
 /** The bank as a flow, with what other rooms bring to it. One refill of the spawn and extensions stays behind. */

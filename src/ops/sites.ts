@@ -14,8 +14,9 @@ import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
+import { creditWorth } from "./worth";
 import { rateOf } from "./flow";
-import { TerrainOf, closedKey, isClosed, walkTiles } from "./paths";
+import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -159,7 +160,7 @@ let multiHopEntryCacheClosed = "";
 const multiHopEntryCache = new Map<string, { x: number; y: number }>();
 
 const safeTerrainOf: TerrainOf = name => {
-  if (isClosed(name)) return undefined;
+  if (isClosed(name) || isGuarded(name)) return undefined;
   try {
     const t = Game.map?.getRoomTerrain?.(name);
     return t && ((x, y) => t.get(x, y));
@@ -174,9 +175,9 @@ function multiHopEntryTile(
   from: NodeGraph["nodes"][string],
   dest: NodeGraph["nodes"][string]
 ): { x: number; y: number } | null {
-  if (Game.map !== multiHopEntryCacheMap || closedKey() !== multiHopEntryCacheClosed) {
+  if (Game.map !== multiHopEntryCacheMap || limitKey() !== multiHopEntryCacheClosed) {
     multiHopEntryCacheMap = Game.map;
-    multiHopEntryCacheClosed = closedKey();
+    multiHopEntryCacheClosed = limitKey();
     multiHopEntryCache.clear();
   }
   const key = `${from.room}:${from.x},${from.y}->${homeRoomName}:${dest.x},${dest.y}`;
@@ -435,7 +436,7 @@ const terminalSite: Strategy = ({ graph, placement }) => {
   if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
   if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[rcl] ?? 0)) return [];
   const myStore = graph.spawnNode.bufferedEnergy ?? 0;
-  const needsTerminal =
+  const feedsRooms =
     typeof Game !== "undefined" &&
     Object.values(Game.rooms).some(r => {
       if (r.name === graph.roomName || !r.controller?.my) return false;
@@ -453,7 +454,7 @@ const terminalSite: Strategy = ({ graph, placement }) => {
         (theirStore >= 50000 && myStore < 50000)
       );
     });
-  if (!needsTerminal) return [];
+  if (!feedsRooms && creditWorth(graph.market) === null) return [];
   return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];
 };
 

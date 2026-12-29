@@ -14,9 +14,17 @@
  * good. A loaded hauler that has stood still for STUCK_TICKS moves an empty one back.
  */
 
+import { GUARDED_COST, eachGuardedTile, isClosed, isGuarded } from "./paths";
+import { inPeril, perilIn } from "./perils";
+
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
 const CREEP_COST = 4;
 const HEAVY_WORKER_COST = 24;
+/** High enough to walk round a keeper, and no wall to a creep whose goal lies there. */
+const PERIL_COST = 100;
+/** A plain tile costs 2 here and 1 in a priced walk. */
+const GUARDED_TILE_COST = 2 * GUARDED_COST;
+const WALL = 1;
 const WORK_RANGE = {
   harvest: 1,
   upgradeController: 3,
@@ -42,6 +50,8 @@ let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
 let stuck = new Map<string, { x: number; y: number; ticks: number }>();
 const STUCK_TICKS = 2;
+/** Shorter waits are normal in a crowd: serving them out of turn costs more than it saves. */
+const HELD_UP_TICKS = 20;
 
 const jobOf = (c: Creep): string => c.memory.job ?? "";
 const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:") || jobOf(c).startsWith("mineMineral:");
@@ -49,6 +59,17 @@ const anchored = (c: Creep): boolean =>
   !c.my || (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
 const heavyWorker = (c: Creep): boolean => c.getActiveBodyparts(WORK) > c.getActiveBodyparts(MOVE);
 const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
+const hunter = (c: Creep): boolean => jobOf(c).startsWith("hunt:");
+
+/** From safety into a keeper's reach: everyone but the hunter waits instead. */
+function walksIntoPeril(c: Creep, direction: DirectionConstant): boolean {
+  const { roomName, x, y } = c.pos;
+  const [dx, dy] = DIRECTIONS[direction];
+  return !hunter(c) && inPeril(roomName, x + dx, y + dy) && !inPeril(roomName, x, y);
+}
+const LOADS_AT_SOURCE = /^(haul:src|roadHaul:src|haulMineral):/;
+const waitsForLoad = (c: Creep): boolean =>
+  LOADS_AT_SOURCE.test(jobOf(c)) && !c.memory.d && c.store.getUsedCapacity() === 0;
 
 function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): boolean {
   if (!blocker.my || blocker.spawning || blocker.fatigue > 0 || anchored(blocker)) return false;
@@ -68,6 +89,24 @@ type MoveToFn = (
   c?: MoveToOpts
 ) => ScreepsReturnCode;
 
+let shutMatrix: CostMatrix | undefined;
+
+/** A room no path may enter: every border tile is blocked. */
+function shut(): CostMatrix {
+  if (shutMatrix) return shutMatrix;
+  shutMatrix = new PathFinder.CostMatrix();
+  for (let i = 0; i < 50; i++) {
+    for (const [x, y] of [
+      [0, i],
+      [49, i],
+      [i, 0],
+      [i, 49]
+    ])
+      shutMatrix.set(x, y, 255);
+  }
+  return shutMatrix;
+}
+
 export function installTraffic(): void {
   const proto = Creep.prototype as unknown as {
     move: MoveFn;
@@ -75,6 +114,7 @@ export function installTraffic(): void {
   } & Record<WorkVerb, WorkFn>;
   const move = proto.move;
   proto.move = function (this: Creep, target: DirectionConstant | Creep): ScreepsReturnCode {
+    if (typeof target === "number" && walksIntoPeril(this, target)) return OK;
     const rc = move.call(this, target);
     if (rc === OK && typeof target === "number") intents.set(this.name, target);
     return rc;
@@ -97,17 +137,35 @@ export function installTraffic(): void {
     c?: MoveToOpts
   ): ScreepsReturnCode {
     const byXY = typeof a === "number";
+    const goal = byXY ? this.pos : (a as RoomPosition | { pos: RoomPosition });
+    const goalRoom = ("pos" in goal ? goal.pos : goal).roomName;
     const opts: MoveToOpts = {
       ...((byXY ? c : b) as MoveToOpts | undefined),
       ignoreCreeps: true,
       costCallback: (roomName: string, matrix: CostMatrix) => {
         const room = Game.rooms[roomName];
-        if (!room) return matrix;
+        const guarded = isGuarded(roomName);
+        const closed = isClosed(roomName);
+        if (!room && !guarded && !closed) return matrix;
+        if (closed && roomName !== this.pos.roomName && roomName !== goalRoom) return shut();
         const out = matrix.clone();
+        if (guarded) {
+          // A cost overrides the terrain under it, walls included.
+          const terrain = Game.map.getRoomTerrain(roomName);
+          eachGuardedTile(roomName, (x, y) => {
+            if (terrain.get(x, y) === WALL || out.get(x, y) >= GUARDED_TILE_COST) return;
+            out.set(x, y, GUARDED_TILE_COST);
+          });
+        }
+        if (!room) return out;
         for (const other of room.find(FIND_CREEPS)) {
           if (other.id === this.id) continue;
           const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
           out.set(other.pos.x, other.pos.y, cost);
+        }
+        for (const tile of (!hunter(this) && perilIn(roomName)?.tiles) || []) {
+          const [x, y] = [Math.floor(tile / 50), tile % 50];
+          if (out.get(x, y) < PERIL_COST) out.set(x, y, PERIL_COST);
         }
         return out;
       }
@@ -138,8 +196,13 @@ export function resolveTraffic(): void {
   const key = (room: string, x: number, y: number): string => `${room}:${x},${y}`;
   for (const c of Object.values(Game.creeps)) occupant.set(key(c.pos.roomName, c.pos.x, c.pos.y), c);
 
+  // Whoever is held up for good asks first: a blocker makes one move a tick, and two creeps trading places use it up.
+  const waited = (name: string): number => {
+    const ticks = stuck.get(name)?.ticks ?? 0;
+    return ticks >= HELD_UP_TICKS ? ticks : 0;
+  };
   // Blockers ordered here join the queue, so a whole column shuffles forward.
-  const queue = [...intents.keys()];
+  const queue = [...intents.keys()].sort((a, b) => waited(b) - waited(a));
   for (const name of queue) {
     const mover = Game.creeps[name];
     const direction = intents.get(name);
@@ -147,12 +210,13 @@ export function resolveTraffic(): void {
     const [dx, dy] = DIRECTIONS[direction];
     const blocker = occupant.get(key(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
     if (!blocker) continue;
-    const passesEmpty =
-      Boolean(mover.memory.d) &&
-      !blocker.memory.d &&
-      blocker.store[RESOURCE_ENERGY] === 0 &&
-      (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
-    const pushes = hauler(mover) && (hauler(blocker) ? passesEmpty : !isMiner(blocker));
+    const held = (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
+    const passesEmpty = held && Boolean(mover.memory.d) && !blocker.memory.d && blocker.store[RESOURCE_ENERGY] === 0;
+    const pushes = hauler(mover)
+      ? hauler(blocker)
+        ? passesEmpty
+        : !isMiner(blocker)
+      : held && isMiner(mover) && waitsForLoad(blocker);
     if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;
     const back = (((direction + 3) % 8) + 1) as DirectionConstant;

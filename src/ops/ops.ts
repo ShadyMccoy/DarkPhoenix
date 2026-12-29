@@ -10,11 +10,15 @@
  * node arguments handed in by the loop.
  */
 import {
+  ATTACK_HIT,
   BUILD_POWER,
   CREEP_LIFE,
   EXTRACTOR_PERIOD,
+  FIGHT_PART_COST,
+  FighterShape,
   HARVEST_MINERAL_POWER,
   HARVEST_POWER,
+  KEEPER_HITS,
   ROAD_UPKEEP_ET_PER_TILE,
   ROAD_WEAR_ET_PER_PART,
   SOURCE_RATE,
@@ -25,7 +29,10 @@ import {
   bodyList,
   buildRate,
   digRate,
+  fitToHunt,
   haulRate,
+  keeperDuel,
+  nextLair,
   partCount,
   walkPace,
   workmanCycleRate
@@ -37,27 +44,40 @@ import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
 import type { Inputs, OpOf } from "./contract";
 import { FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
-import { OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
+import { Den, OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
+import { Worn, mendWithTower, towerReach } from "./upkeep";
 import { MIN_LOT } from "./worth";
-import { closedKey, isClosed, roomXY } from "./paths";
+import { isClosed, isGuarded, limitKey, roomXY } from "./paths";
+import { KEEPER_REACH, perilIn } from "./perils";
 
 export const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
 const RELAY_SHOT_MIN = 600;
 
 export function opsPartCount(body: OpsBodyShape): number {
-  return partCount(body) + (body.claim ?? 0) + (body.ranged ?? 0);
+  return partCount(body) + (body.claim ?? 0) + (body.ranged ?? 0) + (body.attack ?? 0) + (body.heal ?? 0);
 }
 
 export function opsBodyCost(body: OpsBodyShape): number {
-  return bodyCost(body) + (body.claim ?? 0) * 600 + (body.ranged ?? 0) * 150;
+  return (
+    bodyCost(body) +
+    (body.claim ?? 0) * 600 +
+    (body.ranged ?? 0) * 150 +
+    (body.attack ?? 0) * FIGHT_PART_COST.attack +
+    (body.heal ?? 0) * FIGHT_PART_COST.heal
+  );
 }
 
 export function opsBodyList(body: OpsBodyShape): BodyPartConstant[] {
-  const out = bodyList(body) as BodyPartConstant[];
+  // A healer keeps one MOVE behind its ATTACK, so that a wounded one can still walk.
+  const kept = body.heal ? 1 : 0;
+  const out = bodyList({ ...body, move: body.move - kept }) as BodyPartConstant[];
   const claims = body.claim ?? 0;
   for (let i = 0; i < claims; i++) out.push(CLAIM);
   for (let i = 0; i < (body.ranged ?? 0); i++) out.push(RANGED_ATTACK);
+  for (let i = 0; i < (body.attack ?? 0); i++) out.push(ATTACK);
+  for (let i = 0; i < kept; i++) out.push(MOVE);
+  for (let i = 0; i < (body.heal ?? 0); i++) out.push(HEAL);
   return out;
 }
 
@@ -232,14 +252,15 @@ function roomManhattan(a: string, b: string): number {
 }
 
 function nextExitsToward(fromRoom: string, toRoom: string): ExitConstant[] {
-  if (routedPast !== closedKey()) {
-    routedPast = closedKey();
+  if (routedPast !== limitKey()) {
+    routedPast = limitKey();
     routeCache.clear();
   }
   const key = `${fromRoom}->${toRoom}`;
   const cached = routeCache.get(key);
   if (cached !== undefined) return cached;
-  const routeCallback = (name: string): number => (isClosed(name) && name !== toRoom ? Infinity : 1);
+  const barred = (name: string): boolean => (isClosed(name) || isGuarded(name)) && name !== toRoom;
+  const routeCallback = (name: string): number => (barred(name) ? Infinity : 1);
   const route = Game.map.findRoute(fromRoom, toRoom, { routeCallback });
   if (!Array.isArray(route) || route.length === 0) {
     routeCache.set(key, []);
@@ -265,7 +286,7 @@ function nextExitsToward(fromRoom: string, toRoom: string): ExitConstant[] {
       out.push(dir);
       continue;
     }
-    if (isClosed(nextRoom) && nextRoom !== toRoom) continue;
+    if (barred(nextRoom)) continue;
     if (roomManhattan(nextRoom, toRoom) > minHops - 1) continue;
     if (minHops === 2) {
       const nextExits = Game.map.describeExits(nextRoom);
@@ -331,19 +352,28 @@ function moveToward(
   opts: MoveToOpts = { reusePath: 10 }
 ): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
+  const besideKeepers = Boolean(perilIn(creep.room.name) ?? perilIn(target.room));
+  if (besideKeepers && roomManhattan(creep.room.name, target.room) === 1) {
+    // Keeper rooms are mazes: the exit nearest in a straight line may be a long way round.
+    if (creep.moveTo(new RoomPosition(target.x, target.y, target.room), { ...opts, maxRooms: 2 }) !== ERR_NO_PATH)
+      return false;
+  }
   if (creep.room.name !== target.room) {
-    const exitDirs = nextExitsToward(creep.room.name, target.room);
-    if (exitDirs.length > 0) {
-      const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
-      for (const dir of exitDirs) {
-        const c = bestExitCandidate(creep, dir, target);
-        if (c) candidates.push(c);
-      }
-      candidates.sort((a, b) => a.total - b.total || a.there - b.there);
-      const localOpts = opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 };
-      for (const c of candidates) {
-        if (creep.moveTo(c.pos, localOpts) !== ERR_NO_PATH) return false;
-      }
+    // Among keepers the way is chosen tile by tile, not exit by exit.
+    const exitDirs = isGuarded(creep.room.name) ? [] : nextExitsToward(creep.room.name, target.room);
+    if (exitDirs.length === 0) {
+      creep.moveTo(new RoomPosition(target.x, target.y, target.room), { ...opts, range: stopRange, reusePath: 50 });
+      return false;
+    }
+    const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
+    for (const dir of exitDirs) {
+      const c = bestExitCandidate(creep, dir, target);
+      if (c) candidates.push(c);
+    }
+    candidates.sort((a, b) => a.total - b.total || a.there - b.there);
+    const localOpts = opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 };
+    for (const c of candidates) {
+      if (creep.moveTo(c.pos, localOpts) !== ERR_NO_PATH) return false;
     }
   }
   const pos = new RoomPosition(target.x, target.y, target.room);
@@ -637,7 +667,7 @@ function refillNeed(node: WorldNode): number {
   return node.refills?.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0) ?? 0;
 }
 
-/** Energy at the spawn node that only the filler may take. */
+/** Energy at the spawn node that upgrading may not take. Builders may dip into the reserve: what they build pays back too. */
 const heldForBodies = (node: WorldNode): number => refillNeed(node) + (node.reserve ?? 0);
 
 // =========================================================================
@@ -1870,7 +1900,7 @@ export function runBuilding(
     creep.room.lookForAt(LOOK_CREEPS, site.pos.x, site.pos.y).length > 0;
   const buildRemaining = Math.max(0, site.progressTotal - site.progress);
   const supplyLowForSpawn = (draw: number): boolean => {
-    const need = supplyNode.kind === "spawn" ? heldForBodies(supplyNode) : 0;
+    const need = supplyNode.kind === "spawn" ? refillNeed(supplyNode) : 0;
     return need > 0 && (supplyNode.bufferedEnergy <= need || (draw > 0 && supplyNode.bufferedEnergy - draw < need));
   };
   const tryBuild = (avail: number): number => {
@@ -1950,6 +1980,9 @@ export function scoreRepair(body: BodyShape, supplyDist: number, arrivalTtl: num
   };
 }
 
+/** Ticks of work a worn container must hold before its repairer draws from it. */
+const LARDER_TICKS = 10;
+
 export function runRepair(
   supplyNode: WorldNode,
   target: StructureRoad | StructureContainer,
@@ -1979,11 +2012,26 @@ export function runRepair(
     }
     return avail;
   };
+  const larder =
+    target.structureType === STRUCTURE_CONTAINER &&
+    target.store[RESOURCE_ENERGY] >= Math.min(cap - carried, workParts * LARDER_TICKS) &&
+    nodeRange(creep, targetPos) <= nodeRange(creep, supplyNode)
+      ? target
+      : undefined;
   const stepToSupply = (): void => {
-    moveToSupply(creep, supplyNode, 50, cap);
+    if (larder) moveToward(creep, targetPos, 1, roadMoveOpts(creep, 5, 0));
+    else moveToSupply(creep, supplyNode, 50, cap);
   };
 
   syncDelivery(creep);
+
+  if (larder && carried <= workParts * 2) {
+    const drawn =
+      moveToward(creep, targetPos, 1, roadMoveOpts(creep, 5, carried)) &&
+      creep.withdraw(larder, RESOURCE_ENERGY) === OK;
+    tryRepair(drawn ? Math.min(cap, carried + larder.store[RESOURCE_ENERGY]) : carried);
+    return done();
+  }
 
   if (!creep.memory.d) {
     if (creep.room.name !== supplyNode.room) {
@@ -2221,11 +2269,11 @@ export function runScout(home: WorldNode, unseen: string[], creep: Creep): Repor
 // =========================================================================
 const SHOT = 10;
 
-function stepAway(creep: Creep, foes: Creep[]): void {
+function stepAway(creep: Creep, foes: RoomPosition[], gap = 6): void {
   const { room } = creep;
   const { path } = PathFinder.search(
     creep.pos,
-    foes.map(h => ({ pos: h.pos, range: 6 })),
+    foes.map(pos => ({ pos, range: gap })),
     {
       flee: true,
       maxRooms: 1,
@@ -2267,7 +2315,11 @@ export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<
     const foes = hostiles.filter(h => away(h) <= 3).sort((a, b) => a.hits - b.hits);
     if (foes.length > 0) {
       if (creep.rangedAttack(foes[0]) === OK) output = SHOT * creep.getActiveBodyparts(RANGED_ATTACK);
-      if (foes.some(h => away(h) < 3)) stepAway(creep, foes);
+      if (foes.some(h => away(h) < 3))
+        stepAway(
+          creep,
+          foes.map(h => h.pos)
+        );
     } else if (hostiles.length > 0) {
       const { x, y } = hostiles.reduce((best, h) => (away(h) < away(best) ? h : best)).pos;
       moveToward(creep, { x, y, room }, 3, { reusePath: 2 });
@@ -2276,6 +2328,106 @@ export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<
     }
   }
   return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+/** Damage a tick that kills every keeper of `lairs` lairs as it comes out, one each every 300 ticks. */
+export function scoreHunt(lairs: number): OpScore {
+  const outputEt = (lairs * KEEPER_HITS) / SOURCE_REGEN_TICKS;
+  return {
+    ok: lairs > 0,
+    outputEt,
+    cpEt: 0,
+    consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 2 * INTENT_CPU },
+    value: outputEt,
+    note: `${lairs} lairs`
+  };
+}
+
+function fighterOf(creep: Creep): FighterShape {
+  const parts = (type: BodyPartConstant): number => creep.body.filter(p => p.type === type).length;
+  return { work: 0, carry: 0, move: parts(MOVE), attack: parts(ATTACK), heal: parts(HEAL) };
+}
+
+/**
+ * Takes on the nearest keeper once fit, and sees it through while it can win. It mends on the way there, out of reach of
+ * them all. With no keeper out it waits beside the lair that is due next.
+ */
+const keeperOf = (den: Den, lair: StructureKeeperLair): Creep | undefined =>
+  den.keepers.find(k => k.name === `Keeper${lair.id}`);
+
+const dueIn = (den: Den, lair: StructureKeeperLair): number => (keeperOf(den, lair) ? 0 : lair.ticksToSpawn ?? 0);
+
+/** The lair a hunter goes to, kept until its keeper is dead, whoever killed it: the next is then due later than this one was. */
+function lairToHunt(den: Den, creep: Creep, body: FighterShape): StructureKeeperLair | undefined {
+  const { lairs, hops } = den;
+  const { memory } = creep;
+  const bound = lairs.find(l => l.id === memory.lair);
+  if (lairs.length === 0 || (bound && Game.time + dueIn(den, bound) <= Math.max(Game.time, memory.lairDue ?? 0))) {
+    return bound;
+  }
+  const at = bound ?? creep.pos.findClosestByPath(lairs, { range: 1 }) ?? lairs[0];
+  const due = lairs.map(l => dueIn(den, l));
+  const next = nextLair(due, hops[lairs.indexOf(at)], hops, keeperDuel(body).ticks);
+  memory.lair = lairs[next].id;
+  memory.lairDue = Game.time + due[next];
+  return lairs[next];
+}
+
+export function runHunting(room: string, den: Den | undefined, creep: Creep): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const wounded = creep.hits < creep.hitsMax;
+  if (creep.room.name !== room || !den) {
+    if (wounded) creep.heal(creep);
+    moveToward(creep, { x: 25, y: 25, room }, 20);
+  } else {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const away = (o: { pos: RoomPosition }): number => range(creep.pos.x, creep.pos.y, o.pos.x, o.pos.y);
+    const closer = (best: Creep | undefined, k: Creep): Creep => (best && away(best) <= away(k) ? best : k);
+    const guards = new Set(den.lairs.map(l => `Keeper${l.id}`));
+    const prey = den.keepers.filter(k => guards.has(k.name)).reduce(closer, undefined);
+    const body = fighterOf(creep);
+    const hurt = creep.hitsMax - creep.hits;
+    const fit = fitToHunt(body, hurt);
+    const engaged =
+      prey &&
+      away(prey) <= 3 &&
+      keeperDuel(body, { hurt, foe: prey.hits, gap: Math.max(0, away(prey) - 1) }).lost < Infinity;
+    if (prey && engaged && away(prey) <= 1) {
+      const blow = ATTACK_HIT * creep.getActiveBodyparts(ATTACK);
+      const strikes = prey.getActiveBodyparts(ATTACK) > 0 ? 2 : 1;
+      if (creep.attack(prey) === OK) output = Math.min(prey.hits, strikes * blow);
+      creep.memory.lair = den.lairs.find(l => keeperOf(den, l) === prey)?.id;
+      creep.memory.lairDue = Game.time;
+      creep.move(creep.pos.getDirectionTo(prey));
+    } else {
+      if (wounded) creep.heal(creep);
+      const reach = den.keepers.filter(k => away(k) <= 3);
+      if (!engaged && !fit && reach.length > 0) {
+        stepAway(
+          creep,
+          reach.map(k => k.pos)
+        );
+      } else {
+        const close = prey && away(prey) <= 4 ? prey : undefined;
+        const lair = close ? undefined : lairToHunt(den, creep, body);
+        const next = close ?? (lair && keeperOf(den, lair)) ?? lair;
+        const gap = close && !engaged && !fit ? 4 : 1;
+        if (next) moveToward(creep, { x: next.pos.x, y: next.pos.y, room }, gap, { reusePath: 3, maxRooms: 1 });
+      }
+    }
+  }
+  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+/** Out of the reach of the keepers of this room, healing nothing and doing no work. */
+export function runFromKeepers(creep: Creep): void {
+  const peril = perilIn(creep.room.name);
+  if (peril) stepAway(creep, peril.from, KEEPER_REACH + 1);
 }
 
 /** Out of a raided room, and off its border. */
@@ -2287,8 +2439,7 @@ export function runRetreat(home: WorldNode, raided: string, creep: Creep): void 
 
 /** Damage of one tower shot at a distance. */
 export function towerPower(dist: number): number {
-  const fall = Math.min(1, Math.max(0, (dist - TOWER_OPTIMAL_RANGE) / (TOWER_FALLOFF_RANGE - TOWER_OPTIMAL_RANGE)));
-  return Math.floor(TOWER_POWER_ATTACK * (1 - TOWER_FALLOFF * fall));
+  return Math.floor(TOWER_POWER_ATTACK * towerReach(dist));
 }
 
 /** Ticks without a new low in a raid's hits, all told, before the towers aim another way. */
@@ -2376,9 +2527,15 @@ const givesUp = (hostiles: Creep[], healers: number): boolean =>
   healers === hostiles.length && hostiles.every(h => h.owner.username === "Invader");
 
 /** A raid that heals more than the towers do from afar is scanned. All other fire is focused, and so is a stalled scan. */
-export function runTowers(room: string, towers: StructureTower[], hostiles: Creep[]): Report<"damage"> {
+export function runTowers(
+  room: string,
+  towers: StructureTower[],
+  hostiles: Creep[],
+  worn: Worn[] = []
+): Report<"damage" | "upkeep"> {
   const c0 = nowCpu();
   let output = 0;
+  const mended = hostiles.length === 0 ? mendWithTower(worn, towers) : 0;
   const loaded = towers.filter(t => t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST);
   const healers = hostiles.filter(h => h.getActiveBodyparts(HEAL) > 0).length;
   if (loaded.length > 0 && hostiles.length > 0 && !givesUp(hostiles, healers)) {
@@ -2394,7 +2551,10 @@ export function runTowers(room: string, towers: StructureTower[], hostiles: Cree
       }
     });
   }
-  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0 };
+  return {
+    gave: [amount("damage", room, output), amount("upkeep", room, mended / REPAIR_POWER)],
+    cpu: nowCpu() - c0
+  };
 }
 
 // =========================================================================
@@ -2536,6 +2696,9 @@ interface FillerPeer {
   energy: number;
   slot?: number;
   toSpawn?: boolean;
+  /** Still taking energy on, not yet bringing it out. */
+  loading?: boolean;
+  hasRoom?: boolean;
 }
 
 /** Head for the next refill: the spawn, then sac by sac from the mouth out, then strays. */
@@ -2683,8 +2846,31 @@ export function runFilling(
   const atBank = range(creep.pos.x, creep.pos.y, at.x, at.y) <= 1;
   if (atBank) deliveredTtl = markArrived(creep);
 
+  /** Another filler still loads from a bank with too little for both: take a free tile there or stay, or the two trade places for good. */
+  const waitForBank = (): boolean => {
+    const scarce = (pile?.amount ?? 0) + (store?.store[RESOURCE_ENERGY] ?? 0) < cap;
+    const taken = peers.some(
+      p =>
+        p.hasRoom &&
+        (needy.length === 0 || p.loading) &&
+        range(p.x, p.y, at.x, at.y) <= 1 &&
+        range(p.x, p.y, creep.pos.x, creep.pos.y) <= 1
+    );
+    if (!scarce || !taken) return false;
+    const terrain = creep.room.getTerrain();
+    for (let x = at.x - 1; x <= at.x + 1; x++) {
+      for (let y = at.y - 1; y <= at.y + 1; y++) {
+        if (range(x, y, creep.pos.x, creep.pos.y) > 1 || terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+        if (blocked.has(x * 50 + y) || creep.room.lookForAt(LOOK_CREEPS, x, y).length > 0) continue;
+        creep.move(creep.pos.getDirectionTo(x, y));
+        return true;
+      }
+    }
+    return true;
+  };
+
   const goHome = (): void => {
-    if (atBank) return;
+    if (atBank || waitForBank()) return;
     const homeTarget = { x: at.x, y: at.y, room: hub.room };
     const sac = openLaneHome(creep, sacs, blocked);
     if (sac) followPath(creep, sac, 0, blocked, hub.room, homeTarget);

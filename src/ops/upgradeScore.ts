@@ -3,7 +3,7 @@ import { BodyShape, upgraderBody } from "../sizing";
 import type { OpScore } from "./types";
 
 const INTENT_CPU = 0.2;
-const CPU_PRICE = 3;
+export const CPU_PRICE = 3;
 
 export function scoreUpgrade(body: BodyShape, supplyDist: number, arrivalTtl: number, maxEnergyEt: number): OpScore {
   if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) {
@@ -41,6 +41,14 @@ export function scoreUpgrade(body: BodyShape, supplyDist: number, arrivalTtl: nu
   };
 }
 
+export interface UpgraderPlan {
+  count: number;
+  body: BodyShape;
+  each: OpScore;
+  /** Points less bodies and CPU, as ranked here. Compare crews by this: it grows evenly with the flow. */
+  net: number;
+}
+
 export function planUpgraders(
   flowEt: number,
   budget: number,
@@ -48,9 +56,8 @@ export function planUpgraders(
   arrivalTtl: number,
   maxCount: number,
   walk?: number
-): { count: number; body: BodyShape; each: OpScore } | null {
-  let best: { count: number; body: BodyShape; each: OpScore } | null = null;
-  let bestNet = -Infinity;
+): UpgraderPlan | null {
+  let best: UpgraderPlan | null = null;
   const fullBody = upgraderBody(budget, 15, walk)?.work === 15;
   const cpuPrice = fullBody ? CPU_PRICE : 0;
   const limit = Math.max(1, Math.min(maxCount, Math.ceil(flowEt)));
@@ -63,9 +70,8 @@ export function planUpgraders(
       const steady = fullBody && supplyDist <= 0 && (count === 1 || budget >= 5000);
       const cpEt = steady ? Math.min(body.work * UPGRADE_POWER, flowEt / count) : each.cpEt;
       const net = count * (cpEt - (each.consumes.energyEt - each.cpEt) - cpuPrice * each.consumes.cpuPerTick);
-      if (net > bestNet + 1e-9) {
-        best = { count, body, each };
-        bestNet = net;
+      if (net > (best?.net ?? -Infinity) + 1e-9) {
+        best = { count, body, each, net };
       }
     }
   }
