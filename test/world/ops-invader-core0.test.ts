@@ -71,7 +71,8 @@ describe("V05 lesser invader core (level 0) in a remote", function () {
       "level-0 core position is recorded on opsRooms"
     );
     assert.isTrue(ctrlFact()?.taken, "Invader reservation marks controller taken");
-    assert.isDefined(ctrlFact()?.reservedUntil, "Invader reservation records reservedUntil");
+    assert.isUndefined(ctrlFact()?.reservedUntil, "Invader reservation does not set reservedUntil");
+    assert.isDefined(ctrlFact()?.takenUntil, "Invader reservation records takenUntil");
 
     const spawnedBuster = runUntil(sim, 150, () => (stock(sim), mine(sim, "clearCore").length > 0));
     assert.isTrue(spawnedBuster, "bot spawns a clearCore creep");
