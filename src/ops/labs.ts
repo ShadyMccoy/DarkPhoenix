@@ -235,8 +235,13 @@ export function assignRoles(world: LabWorld, recipe: [string, string], reactionT
     if (pool.length < 3 || world.posts.length === 0) return { ring: [], crowd: [], holds: [], needs: [], boost };
   }
 
+  if (world.posts.length === 0 || pool.length < 3) {
+    return boost ? { ring: [], crowd: [], holds: [], needs: [], boost } : { ring: [], crowd: [], holds: [], needs: [] };
+  }
   const members = pickRing(pool, world.posts[0], ringSize(pool.length, reactionTime));
-  if (boost && members.length < 3) return { ring: [], crowd: [], holds: [], needs: [], boost };
+  if (members.length < 3) {
+    return boost ? { ring: [], crowd: [], holds: [], needs: [], boost } : { ring: [], crowd: [], holds: [], needs: [] };
+  }
   const soonest = (a: LabView, b: LabView): number => a.cooldown - b.cooldown || held(a) - held(b);
   const lead = [...members].sort(soonest)[0];
   const followers = members.filter(lab => lab !== lead);
@@ -264,7 +269,8 @@ export function assignRoles(world: LabWorld, recipe: [string, string], reactionT
     const turn = firesWith(lab);
     if (turn >= 0) firings[turn]++;
   }
-  const needs = ring.map((_lab, i) => FIRE * ((firings[i - 1] || 0) + (firings[i - 2] || 0)));
+  const n = ring.length;
+  const needs = ring.map((_lab, i) => FIRE * (firings[(i - 1 + n) % n] + firings[(i - 2 + n) % n]));
   return boost ? { ring, crowd, holds, needs, boost } : { ring, crowd, holds, needs };
 }
 
