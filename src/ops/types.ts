@@ -155,6 +155,7 @@ export interface NodeGraph {
   claimMine?: { room: string; controllerNodeId: string }[];
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
+  cores?: Record<string, { x: number; y: number; hits: number }>;
   /** Hostile creeps in sight, by room. */
   hostiles: Record<string, Creep[]>;
   /** Keeper rooms to hunt in, by room. */

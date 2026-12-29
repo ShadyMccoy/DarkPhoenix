@@ -844,6 +844,9 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
   const held = allStructures.some(
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) > 0
   );
+  const core = allStructures.find(
+    s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) === 0
+  );
   const lairs = allStructures.filter(s => s.structureType === STRUCTURE_KEEPER_LAIR);
   const guarded = lairs.length > 0 ? [...lairs, ...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS)] : [];
   const { portals, gates } = readPortals(allStructures);
@@ -854,7 +857,8 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
     ...(guarded.length > 0 ? { guards: guarded.map(g => ({ x: g.pos.x, y: g.pos.y })) } : {}),
     ...(portals.length > 0 ? { portals } : {}),
     ...(gates.length > 0 ? { gates } : {}),
-    raid: readRaid(hostiles)
+    raid: readRaid(hostiles),
+    ...(core ? { core: { x: core.pos.x, y: core.pos.y, hits: core.hits } } : {})
   };
 }
 
@@ -934,7 +938,12 @@ function lookoutsOf(hubs: Place[]): Record<string, string> {
 }
 
 /** With `lookouts`, only the rooms that fall to `home`. */
-function roomsToSee(home: Place, exits: number, lookouts?: Record<string, string>): string[] {
+function roomsToSee(
+  home: Place,
+  exits: number,
+  lookouts?: Record<string, string>,
+  worldCache?: Record<string, ObservedNode>
+): string[] {
   const rooms = roomFacts();
   for (const c of Object.values(Game.creeps)) {
     const { look } = c.memory;
@@ -948,8 +957,18 @@ function roomsToSee(home: Place, exits: number, lookouts?: Record<string, string
   }
   return [...reach, ...gates].filter(name => {
     if (name === home.room || Game.rooms[name]) return false;
-    const { seen, scout, tried } = rooms[name] ?? {};
-    if (seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
+    const { seen, scout, tried, closedUntil } = rooms[name] ?? {};
+    const ctrl = worldCache
+      ? Object.values(worldCache).find(o => o.kind === "controller" && o.room === name)
+      : undefined;
+    const expired = Boolean(
+      ctrl?.taken &&
+        !ctrl.owned &&
+        (closedUntil ?? 0) <= Game.time &&
+        ctrl.reservedUntil !== undefined &&
+        Game.time >= ctrl.reservedUntil
+    );
+    if (!expired && seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
     if (tried === undefined || Game.time - tried >= TRY_AGAIN) return true;
     return Game.time - tried < SCOUT_PATIENCE && Game.creeps[scout ?? ""]?.memory.look === name;
   });
@@ -1909,6 +1928,18 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const raid = raidOn(name);
     if (raid) raids[name] = raid;
   }
+  const cores: Record<string, { x: number; y: number; hits: number }> = {};
+  for (const [name, info] of Object.entries(roomFacts())) {
+    if (
+      info.core &&
+      (info.closedUntil ?? 0) <= Game.time &&
+      (name === room.name ||
+        ours.has(name) ||
+        (realm.lookoutOf[name] === room.name && sourceNodes.some(s => s.room === name)))
+    ) {
+      cores[name] = info.core;
+    }
+  }
 
   const dens: Record<string, Den> = {};
   for (const [name, hunt] of Object.entries(realm.hunts)) {
@@ -1979,11 +2010,17 @@ export function buildNodeGraph(room: Room): NodeGraph {
     claimMine: realm.claimMine[room.name],
     voyage: realm.voyages[room.name],
     raids,
+    cores,
     hostiles: cache.hostiles,
     dens,
     towers,
     unseen: primarySpawn
-      ? roomsToSee({ room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }, SCOUT_REACH, realm.lookoutOf)
+      ? roomsToSee(
+          { room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y },
+          SCOUT_REACH,
+          realm.lookoutOf,
+          cache.worldCache
+        )
       : [],
     rooms: {
       [room.name]: {

@@ -63,6 +63,7 @@ export interface ObservedRoom {
   portals?: Portal[];
   gates?: Gate[];
   raid?: Raid;
+  core?: { x: number; y: number; hits: number };
   /** The last scout sent, and when. All there is under an address on another shard. */
   scout?: string;
   tried?: number;

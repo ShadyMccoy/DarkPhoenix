@@ -2607,6 +2607,33 @@ export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<
   return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
 }
 
+export function runCoreBuster(room: string, at: { x: number; y: number }, creep: Creep): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  if (creep.room.name !== room) {
+    moveToward(creep, { x: at.x, y: at.y, room }, 1);
+  } else {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const core = creep.room
+      .find(FIND_HOSTILE_STRUCTURES)
+      .find(s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) === 0);
+    if (core) {
+      if (range(creep.pos.x, creep.pos.y, core.pos.x, core.pos.y) <= 1) {
+        if (creep.attack(core) === OK) output = ATTACK_HIT * creep.getActiveBodyparts(ATTACK);
+      } else {
+        moveToward(creep, { x: core.pos.x, y: core.pos.y, room }, 1, { reusePath: 4, maxRooms: 1 });
+      }
+    } else {
+      moveToward(creep, { x: at.x, y: at.y, room }, 2, { reusePath: 4, maxRooms: 1 });
+    }
+  }
+  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
 /** Damage a tick that kills every keeper of `lairs` lairs as it comes out, one each every 300 ticks. */
 export function scoreHunt(lairs: number): OpScore {
   const outputEt = (lairs * KEEPER_HITS) / SOURCE_REGEN_TICKS;

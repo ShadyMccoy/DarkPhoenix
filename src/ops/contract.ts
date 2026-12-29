@@ -128,6 +128,7 @@ export interface Inputs {
   /** Sends its crew through the gate to the address `to`. */
   cross: Crewed & { to: string; trade: Trade };
   guard: Crewed & { room: string };
+  clearCore: Crewed & { room: string; x: number; y: number };
   /** Kills the keeper of each of `lairs` lairs as it comes out. */
   hunt: Crewed & { room: string; lairs: number };
   /** `decay` is the hits a tick lost by the roads and containers the towers look after. */
@@ -161,6 +162,7 @@ export interface Yields {
   scout: "sight";
   cross: "crew";
   guard: "damage";
+  clearCore: "damage";
   hunt: "damage";
   tower: "damage" | "upkeep";
 }

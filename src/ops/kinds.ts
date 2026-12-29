@@ -10,6 +10,7 @@ import {
   unboostedWorkParts,
   runBuilding,
   runClaim,
+  runCoreBuster,
   runCrossing,
   runDigging,
   runFilling,
@@ -595,6 +596,18 @@ export const OP_TYPES: OpTypes = {
       cpuPerBody: 0.4
     }),
     run: ({ graph }, i, creep) => runGuard(i.room, graph.hostiles[i.room] ?? [], creep)
+  },
+  clearCore: {
+    actor: "creep",
+    station: i => i.room,
+    id: i => `clearCore:${i.room}`,
+    score: i => ({
+      gives: [flow("damage", i.room, 30 * (i.crew.body.attack ?? 0) * i.crew.rate)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0.3
+    }),
+    run: (_ctx, i, creep) => runCoreBuster(i.room, { x: i.x, y: i.y }, creep)
   },
   hunt: {
     actor: "creep",
