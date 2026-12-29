@@ -43,7 +43,9 @@ describe("sizing", () => {
     assert.isNull(guardCrew(500, ranged, 2), "a remote is not worth four guards");
     assert.deepEqual(guardCrew(500, ranged, 8), { body: pairs(2), count: 2 }, "home is");
     assert.isNull(guardCrew(300, melee, 8), "single pairs never win");
-    assert.isNull(guardCrew(800, { ...melee, heal: 60 }, 8), "healing that outruns the bite");
+    assert.deepEqual(guardCrew(800, { ...melee, heal: 60 }, 8), { body: pairs(4), count: 2 }, "pair outruns the heal");
+    assert.isNull(guardCrew(800, { ...melee, heal: 60 }, 1), "healing that outruns one guard");
+    assert.isNull(guardCrew(800, { ...melee, heal: 320 }, 8), "healing that outruns all guards");
   });
 
   it("sizes workman bodies: survival floor at 200, units of 250, cap at 5", () => {

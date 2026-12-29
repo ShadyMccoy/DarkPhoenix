@@ -2556,13 +2556,33 @@ function stepAway(creep: Creep, foes: RoomPosition[], gap = 6): void {
   if (path.length > 0) creep.move(creep.pos.getDirectionTo(path[0]));
 }
 
+function waitingForPair(creep: Creep, room: string): boolean {
+  const job = creep.memory.job;
+  if (!job || !Game.creeps) return false;
+  const peers = Object.values(Game.creeps).filter(c => c.memory.job === job && c.name !== creep.name);
+  if (peers.length === 0 || peers.some(p => p.room.name === room)) return false;
+  if ((creep.ticksToLive ?? 0) <= 200) return false;
+  return !peers.every(
+    p => !p.spawning && p.room.name === creep.room.name && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 3
+  );
+}
+
+function rallyForPair(creep: Creep, room: string): void {
+  const [dir] = nextExitsToward(creep.room.name, room, true);
+  const tiles = dir ? creep.room.find(dir) : [];
+  if (tiles.length === 0) return;
+  const gate = tiles[Math.floor(tiles.length / 2)];
+  moveToward(creep, { x: gate.x, y: gate.y, room: creep.room.name }, 4, { reusePath: 4, maxRooms: 1 });
+}
+
 /** Shoots from range 3 and backs off from anything closer. */
 export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<"damage"> {
   const c0 = nowCpu();
   let output = 0;
   let deliveredTtl: number | undefined;
   if (creep.room.name !== room) {
-    moveToward(creep, { x: 25, y: 25, room }, 20);
+    if (waitingForPair(creep, room)) rallyForPair(creep, room);
+    else moveToward(creep, { x: 25, y: 25, room }, 20);
   } else {
     if (!creep.memory.arrived) {
       creep.memory.arrived = true;
