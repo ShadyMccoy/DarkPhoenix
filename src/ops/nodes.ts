@@ -991,8 +991,8 @@ interface Realm {
   hunts: Record<string, Hunt & { home: string }>;
 }
 
-/** Books each creep on its way through a gate, and gives how many of a job are through and still to be counted on. */
-function readSent(): (job: string) => number {
+/** Books each creep on its way through a gate, and gives how long those of a job that are through can still be counted on. */
+function readSent(): (job: string) => number[] {
   const sent = Memory.opsSent ?? (Memory.opsSent = {});
   for (const c of Object.values(Game.creeps)) {
     const { job } = c.memory;
@@ -1002,7 +1002,10 @@ function readSent(): (job: string) => number {
     sent[c.name] = { job, until: Game.time + stands };
   }
   for (const name of Object.keys(sent)) if (sent[name].until <= Game.time) delete sent[name];
-  return job => Object.keys(sent).filter(name => sent[name].job === job && !Game.creeps[name]).length;
+  return job =>
+    Object.keys(sent)
+      .filter(name => sent[name].job === job && !Game.creeps[name])
+      .map(name => sent[name].until - Game.time);
 }
 
 /** For each other shard where we have no spawn yet: the room nearest to a gate there sends a claimer, then builders. */
@@ -1028,7 +1031,7 @@ function readVoyages(hubs: Place[], homes: Homestead[], free: number): Record<st
         for (const hub of able) {
           const walk = spawnTrail(hub, { id: `gate:${to}`, kind: "gate", room, x: gate.x, y: gate.y }) + goal.walk;
           if (walk >= CREEP_CLAIM_LIFE_TIME || (best && best.voyage.walk <= walk)) continue;
-          best = { home: hub.room, voyage: { to, trade, walk, spots: there.base?.spots ?? [], gone: 0 } };
+          best = { home: hub.room, voyage: { to, trade, walk, spots: there.base?.spots ?? [], gone: [] } };
         }
       }
     }
