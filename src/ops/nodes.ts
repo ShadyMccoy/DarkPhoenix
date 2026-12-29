@@ -1099,25 +1099,27 @@ function readRealm(
 /** The owned room a creep works for: the one that has its job now, whoever hired it. Whoever built a
  * room's spawn stays there, so a new room starts with the crew that settled it. */
 function homeOf(c: Creep, { hubs, miningRoomOf, hunts }: Realm, worldCache: Record<string, ObservedNode>): string {
+  const pick = (candidate: string): string =>
+    c.room.name !== candidate && !roomsConnect(trailOf, c.room.name, candidate) ? c.room.name : candidate;
   const job = c.memory.job ?? "";
   const { opRoom } = c.memory;
   const source = /(?:^(?:mine|work|haul|roadHaul):|<)(src:[^-]+)/.exec(job)?.[1];
   const miner = source && miningRoomOf[source];
-  if (miner) return miner;
+  if (miner) return pick(miner);
   const site = /^build:([^:]+):/.exec(job)?.[1];
-  if (site && hubs.some(h => h.room === site)) return site;
+  if (site && hubs.some(h => h.room === site)) return pick(site);
   const hunter = job.startsWith("hunt:") && hunts[job.slice(5)]?.home;
-  if (hunter) return hunter;
+  if (hunter) return pick(hunter);
   if (job.startsWith("reserve:")) {
     const miners = Object.values(worldCache)
       .filter(o => o.controllerNodeId === job.slice(8) && miningRoomOf[o.id])
       .map(o => miningRoomOf[o.id]);
-    if (miners.length > 0 && !miners.includes(opRoom ?? "")) return miners[0];
+    if (miners.length > 0 && !miners.includes(opRoom ?? "")) return pick(miners[0]);
   }
-  if (opRoom && hubs.some(h => h.room === opRoom)) return opRoom;
+  if (opRoom && hubs.some(h => h.room === opRoom)) return pick(opRoom);
   // Who comes through a gate knows nothing.
   const lost = !opRoom && !job && !hubs.some(h => h.room === c.room.name);
-  return lost && hubs.length > 0 ? hubs[0].room : c.room.name;
+  return lost && hubs.length > 0 ? pick(hubs[0].room) : c.room.name;
 }
 
 /** The owned room that builds in `room`: the one mining the source nearest to the site. */
@@ -1526,6 +1528,11 @@ function worldNow(): TickWorldCache {
     tickCache = buildTickCache(worldCache);
   }
   return tickCache;
+}
+
+export function hasReachableHub(roomName: string): boolean {
+  const { hubs } = worldNow().realm;
+  return hubs.some(h => h.room === roomName || roomsConnect(trailOf, roomName, h.room));
 }
 
 /** On a shard where nothing is ours: the gates creeps came in by, and the rooms round each still to be looked at. */
