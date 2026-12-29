@@ -147,8 +147,9 @@ It asked that the mineral room upgrade and build at least 99% of what its plain 
   guessed it did.
 
 New limit (owner 2026-12-29): the same 1%, over three banks and three starts taken together, with energy left over counted.
-The bot reads `1.015` (limit `0.99`); robbed of about 1,500 energy a room it reads `0.969` and fails. A bot that only
-hoards would pass this line; the other claims of the test would have to catch it. The test now takes about 3 minutes.
+The bot reads `1.015` (limit `0.99`); robbed of about 1,500 energy a room it reads `0.969` to `0.984`, depending on when
+it is taken, and fails. A bot that only hoards would pass this line; the other claims of the test would have to catch it.
+The test now takes about 3 minutes.
 
 Other loose ends of `BANK-RESERVE` (`docs/EXPERIMENTS.md`): the sprint read `-0.7%`, to watch at the next checkpoint; the
 busy room still waits on an empty bank `2.1%` of ticks at RCL5 and `0.8%` at RCL6 (goal 0.1%).
