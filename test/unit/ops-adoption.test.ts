@@ -180,7 +180,10 @@ describe("ops adoption: who goes where", () => {
     const local = creep("local", { work: 1, carry: 2, move: 6 }, { ttl: 1000, job: repairOp.id });
     local.memory.adopted = false;
     repairRoom.graph.rooms.W2N1.creeps.push(local);
-    assert.isFalse(Boolean(pickSpawn(repairRoom.graph, repairRoom.plan)?.op), "a hire of the room's own counts as before");
+    assert.isFalse(
+      Boolean(pickSpawn(repairRoom.graph, repairRoom.plan)?.op),
+      "a hire of the room's own counts as before"
+    );
   });
 });
 

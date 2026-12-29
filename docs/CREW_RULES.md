@@ -130,12 +130,18 @@ builders put into six of them, four starts each, points + construction + stored 
 
 | World | Before | Rule 3 | Change per start |
 |---|---:|---:|---|
-| `3x3-rcl5` | 60.2 | 64.2 | +6.0, +2.3, +3.0, +4.9 |
-| `3x3-t7601` | 49.1 | 48.1 | -1.4, +0.2, +1.3, -4.0 |
-| `3x3v2-rcl5` | 43.3 | 43.1 | -0.8, -1.3, +0.3, +0.9 |
+| `3x3-rcl5` | 60.6 | 65.0 | +5.2, +3.7, +1.8, +7.0 |
+| `3x3-t7601` | 47.9 | 48.3 | -0.6, +0.1, +0.3, +1.6 |
+| `3x3v2-rcl5` | 44.0 | 44.2 | -0.6, +1.0, +0.6, -0.2 |
 | the other three | | | identical: all three builders had found an open job anyway |
 
-That is no sign of a cost, and too few starts to claim a gain.
+Too few starts to claim a gain. Crowding can cost, though: see the road above, found only by `ops-feed`.
+
+**Tests that differ from master `704bd592`**, which has ten red world test files of its own:
+
+- `ops-react-10`: the old lab tender dies with 545 units of cargo, because its replacement stands on the tile it unloads
+  from. Master does the same once the two overlap for 12 ticks or more; with rule 3 the replacement comes on time.
+- `ops-hauler-ttl`: a hauler dies with 150 energy. Over 24 other starts this happened in 2 on master, 1 with rule 3.
 
 ## What this does not cover
 
