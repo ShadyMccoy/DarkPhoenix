@@ -1577,7 +1577,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const bridgeFlowEt = Math.min(Math.max(0, leg.outputEt - spawnNeedLeftEt), ctrlBridgeCapEt);
         if (hopDist >= 4 && bridgeFlowEt > 0.1) {
           const bridgeLeg = scoreEnergyLeg(spawnNode, ctrlNode, bridgeFlowEt, Infinity, spawnCanFeedCtrlLink, 0);
-          if (bridgeLeg) downstreamCost += bridgeLeg.bodyCostEt;
+          if (bridgeLeg) {
+            downstreamCost +=
+              bridgeLeg.bodyCostEt + (bridgeLeg.kind === "link" ? Math.max(0, bridgeFlowEt - bridgeLeg.outputEt) : 0);
+          }
         }
       }
       const netEt = leg.outputEt - totalBodyCost - downstreamCost;
@@ -1953,9 +1956,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const allowDirectCtrl =
       !bankInReach && !rcl8CtrlFull && !yieldToClimbing && (viaDirectCtrlTarget || viaLinkToCtrl || viaPinnedRelay);
     const viaCore = Boolean(src.link) && spawnCanFeedCtrlLink;
-    const allowSrcCtrlLink = ctrlLinkInflowEt() + sourceRate <= ctrlLinkSharedCapEt + 1e-6;
+    const allowSrcCtrlLink = ctrlLinkInflowEt() + ctrlLinkRelayUsedEt + sourceRate <= ctrlLinkSharedCapEt + 1e-6;
     const rawViaCtrl =
-      allowDirectCtrl && !viaCore
+      allowDirectCtrl && (!viaCore || allowSrcCtrlLink)
         ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, allowSrcCtrlLink, sourceRate)
         : null;
     const viaCtrl =
