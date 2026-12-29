@@ -45,6 +45,12 @@ const DIRECTIONS: Record<number, [number, number]> = {
   7: [-1, 0],
   8: [-1, -1]
 };
+const EXIT_BORDERS: [ExitKey, (i: number) => [number, number]][] = [
+  ["1", i => [i, 0]],
+  ["3", i => [49, i]],
+  ["5", i => [i, 49]],
+  ["7", i => [0, i]]
+];
 
 let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
@@ -151,25 +157,45 @@ export function installTraffic(): void {
         const room = Game.rooms[roomName];
         const guarded = isGuarded(roomName);
         const closed = isClosed(roomName);
-        if (!room && !guarded && !closed) return matrix;
         if (closed && roomName !== this.pos.roomName && roomName !== goalRoom) return shut();
+        let terrain: RoomTerrain | undefined;
+        const terrainOf = (): RoomTerrain => {
+          if (!terrain) terrain = Game.map.getRoomTerrain(roomName);
+          return terrain;
+        };
         if (guarded) {
           // A cost overrides the terrain under it, walls included.
-          const terrain = Game.map.getRoomTerrain(roomName);
+          const t = terrainOf();
           eachGuardedTile(roomName, (x, y) => {
-            if (terrain.get(x, y) === WALL || matrix.get(x, y) >= GUARDED_TILE_COST) return;
+            if (t.get(x, y) === WALL || matrix.get(x, y) >= GUARDED_TILE_COST) return;
             matrix.set(x, y, GUARDED_TILE_COST);
           });
         }
-        if (!room) return matrix;
-        for (const other of room.find(FIND_CREEPS)) {
-          if (other.id === this.id) continue;
-          const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
-          matrix.set(other.pos.x, other.pos.y, cost);
+        if (room) {
+          for (const other of room.find(FIND_CREEPS)) {
+            if (other.id === this.id) continue;
+            const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
+            matrix.set(other.pos.x, other.pos.y, cost);
+          }
+          for (const tile of (!hunter(this) && perilIn(roomName)?.tiles) || []) {
+            const [x, y] = [Math.floor(tile / 50), tile % 50];
+            if (matrix.get(x, y) < PERIL_COST) matrix.set(x, y, PERIL_COST);
+          }
         }
-        for (const tile of (!hunter(this) && perilIn(roomName)?.tiles) || []) {
-          const [x, y] = [Math.floor(tile / 50), tile % 50];
-          if (matrix.get(x, y) < PERIL_COST) matrix.set(x, y, PERIL_COST);
+        const exits = typeof Game.map.describeExits === "function" ? Game.map.describeExits(roomName) : null;
+        if (exits) {
+          for (const [key, at] of EXIT_BORDERS) {
+            const neighbor = exits[key];
+            if (!neighbor || neighbor === goalRoom) continue;
+            const penalty = isClosed(neighbor) ? 255 : isGuarded(neighbor) ? GUARDED_TILE_COST : 0;
+            if (!penalty) continue;
+            const t = terrainOf();
+            for (let i = 0; i < 50; i++) {
+              const [x, y] = at(i);
+              if (t.get(x, y) === WALL || matrix.get(x, y) >= penalty) continue;
+              matrix.set(x, y, penalty);
+            }
+          }
         }
         return matrix;
       }
