@@ -7,7 +7,7 @@
  */
 import { KEEPER_SOURCE_ENERGY, KEEPER_SOURCE_RATE } from "../primitives";
 import { hunterBody } from "../sizing";
-import type { ObservedNode, ObservedRoom, Raid } from "./ambient";
+import type { ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import { Land, shedColony, sponsorColonies } from "./colonies";
 import {
   Flood,
@@ -811,6 +811,18 @@ function readRaid(hostiles: Creep[]): Raid | undefined {
   };
 }
 
+function readPortals(structures: Structure[]): Portal[] {
+  const portals: Portal[] = [];
+  for (const s of structures) {
+    if (s.structureType !== STRUCTURE_PORTAL) continue;
+    const { pos, destination, ticksToDecay } = s as StructurePortal;
+    if ("shard" in destination) continue;
+    const to = { x: destination.x, y: destination.y, room: destination.roomName };
+    portals.push({ x: pos.x, y: pos.y, to, ...(ticksToDecay ? { closes: Game.time + ticksToDecay } : {}) });
+  }
+  return portals;
+}
+
 function lookAt({ room, allStructures, hostiles }: RoomScan): void {
   const rooms = roomFacts();
   const held = allStructures.some(
@@ -818,11 +830,13 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
   );
   const lairs = allStructures.filter(s => s.structureType === STRUCTURE_KEEPER_LAIR);
   const guarded = lairs.length > 0 ? [...lairs, ...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS)] : [];
+  const portals = readPortals(allStructures);
   const theirs = Boolean(room.controller?.owner && !room.controller.my);
   rooms[room.name] = {
     seen: Game.time,
     closedUntil: held ? Game.time + CLOSED_FOR_GOOD : theirs ? Game.time + CLOSED_BY_PLAYER : undefined,
     ...(guarded.length > 0 ? { guards: guarded.map(g => ({ x: g.pos.x, y: g.pos.y })) } : {}),
+    ...(portals.length > 0 ? { portals } : {}),
     raid: readRaid(hostiles)
   };
 }

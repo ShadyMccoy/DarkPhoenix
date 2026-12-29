@@ -73,6 +73,24 @@ describe("ops scout", function () {
     );
   });
 
+  it("a scout writes down each portal it sees, where it leads and when it closes, but none to another shard", () => {
+    const CLOSES = 30000;
+    const portals = [
+      { type: "portal", x: 5, y: 5, destination: { room: "W5N5", x: 20, y: 30 } },
+      { type: "portal", x: 6, y: 5, destination: { room: "E5N5", x: 21, y: 31 }, decayTime: CLOSES },
+      { type: "portal", x: 7, y: 5, destination: { shard: "shard1", room: "W0N0" } }
+    ];
+    const sim = row(bot.file, { W2N1: [...wild("a"), ...portals], W0N1: wild("b") });
+    const looked = (room: string): any => sim.memoryData.opsRooms?.[room];
+    assert.isTrue(runUntil(sim, 900, () => (stock(sim), looked("W2N1")?.seen > 0 && looked("W0N1")?.seen > 0)), "never seen");
+    assert.deepEqual(looked("W2N1").portals, [
+      { x: 5, y: 5, to: { room: "W5N5", x: 20, y: 30 } },
+      { x: 6, y: 5, to: { room: "E5N5", x: 21, y: 31 }, closes: CLOSES }
+    ]);
+    assert.notProperty(looked("W0N1"), "portals");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
+
   it("a scout that dies on the way is not rehired for the same room at once", () => {
     const sim = row(bot.file, { W2N1: wild("a") });
     const hired = new Set<string>();

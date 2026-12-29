@@ -35,6 +35,14 @@ export interface Raid {
   npc: boolean;
 }
 
+export interface Portal {
+  x: number;
+  y: number;
+  to: { x: number; y: number; room: string };
+  /** The tick it vanishes, if it is known to. */
+  closes?: number;
+}
+
 export interface ObservedRoom {
   /** Last tick it was visible. */
   seen?: number;
@@ -42,6 +50,8 @@ export interface ObservedRoom {
   closedUntil?: number;
   /** Lairs and what their keepers guard. The room may be crossed out of their reach. */
   guards?: { x: number; y: number }[];
+  /** Ways out to rooms that need not be neighbours, on this shard only. */
+  portals?: Portal[];
   raid?: Raid;
   /** The last scout sent, and when. */
   scout?: string;
