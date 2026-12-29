@@ -2360,7 +2360,7 @@ function linkCanFire(fromNode: WorldNode, toNode: WorldNode): number {
   const fitsController =
     toNode.kind === "controller" &&
     have >= cap / 2 &&
-    (to.store[RESOURCE_ENERGY] === 0 || (fromNode.kind !== "relay" && have <= free));
+    ((to.store[RESOURCE_ENERGY] === 0 && pending === 0) || (fromNode.kind !== "relay" && have <= free));
   if (
     free >= minFree &&
     (coreReady ||
