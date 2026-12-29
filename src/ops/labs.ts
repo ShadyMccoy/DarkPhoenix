@@ -269,8 +269,7 @@ export function assignRoles(world: LabWorld, recipe: [string, string], reactionT
     const turn = firesWith(lab);
     if (turn >= 0) firings[turn]++;
   }
-  const n = ring.length;
-  const needs = ring.map((_lab, i) => FIRE * (firings[(i - 1 + n) % n] + firings[(i - 2 + n) % n]));
+  const needs = ring.map((_lab, i) => FIRE * ((firings[i - 1] || 0) + (firings[i - 2] || 0)));
   return boost ? { ring, crowd, holds, needs, boost } : { ring, crowd, holds, needs };
 }
 
