@@ -6,6 +6,7 @@ import {
   opsBodyCost,
   opsPartCount,
   prepareLabs,
+  runBidding,
   runBuilding,
   runDigging,
   runClaim,
@@ -489,6 +490,20 @@ export const OP_TYPES: OpTypes = {
       return node ? runSelling(node, i, Game.market) : null;
     }
   },
+  bid: {
+    actor: "structure",
+    id: i => `bid:${i.resource}`,
+    score: i => ({
+      gives: [flow("mineral", i.terminalNodeId, i.rate)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: DEAL_CPU / PLAN_INTERVAL
+    }),
+    run: ({ graph }, i) => {
+      const node = graph.nodes[i.terminalNodeId];
+      return node ? runBidding(node, i, Game.market, graph.tick) : null;
+    }
+  },
   claim: {
     actor: "creep",
     station: i => i.controllerNodeId,
@@ -543,14 +558,19 @@ export const OP_TYPES: OpTypes = {
 
 function haulRun(
   graph: NodeGraph,
-  i: { supply: { at: string }; toNodeId: string; dist: number },
+  i: { supply: { at: string }; toNodeId: string; dist: number; upTo?: number },
   creep: Creep,
   roaded: boolean,
   tiles: number
 ): Report<"energy"> | null {
   const from = graph.nodes[i.supply.at];
-  const to = graph.nodes[i.toNodeId];
-  if (!from || !to) return null;
+  const end = graph.nodes[i.toNodeId];
+  if (!from || !end) return null;
+  const desk = end.kind === "terminal" ? end.terminal : undefined;
+  if (desk && creep.store[RESOURCE_ENERGY] === 0 && desk.store[RESOURCE_ENERGY] >= (i.upTo ?? Infinity)) {
+    return { gave: [], cpu: 0, idle: true };
+  }
+  const to = desk ? { ...end, stores: [desk as unknown as StructureStorage] } : end;
   if (from.id === to.id && from.kind === "spawn" && from.link) {
     const ctrl = graph.controllerNode ?? undefined;
     return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);
@@ -629,9 +649,9 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
 }
 
 /** Kinds that take no crew. */
-export const BODILESS: OpKind[] = ["spawn", "link", "sell", "tower"];
+export const BODILESS: OpKind[] = ["spawn", "link", "sell", "bid", "tower"];
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "tower">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "bid" | "tower">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

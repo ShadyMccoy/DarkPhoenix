@@ -139,7 +139,8 @@ from the game, so nothing new is stored in Memory.
 ### 10. What is built
 
 `src/ops/trade.ts` holds `V`, `c`, the gains of the five moves, and what boosts and their
-ingredients are worth. The moves are not wired in yet, and `keepWorth` still stands.
+ingredients are worth. Two moves are wired in: posting bids, and accepting bids for energy.
+Posting offers, accepting offers and `send` are not, and `keepWorth` still stands.
 
 The lab planner now counts what a boost saves our own upgraders (`upgraderUses`): two lives of
 30 units for every WORK part, less what stronger boosts in stock cover. It makes GH first, then
@@ -159,6 +160,34 @@ before it started, about a tenth of its life.
 
 The ledger counts "control" as energy spent, so a boosted upgrader's plan and actual still
 match. Only the room's expected points are raised, by the boosts the crew at work carries.
+
+**Buying** (`shopFor`, and the `bid` op). The bot buys what GH is made of: H, K, U, L and Z, as
+much as two lives of our upgraders still need, less what is in stock or half made. One order
+stands per good.
+
+- *Price.* Just over the first bid that leaves no more than 5,000 units ahead of us, but never
+  more, fee included, than accepting the cheapest offer costs. It reads the live book. The
+  5,000 was picked on the first 60% of the saved books, and still filled on the rest.
+- *Amount.* Open bids take at most a quarter of the balance. Nothing is bought when the
+  ingredients cost more than the GH saves, or when one of them has no price.
+- *Fees.* It raises a bid whenever the rule says so, and lowers it only past 5%.
+- *Paying.* When credits are short it sells energy to the best bid, if the credits gain more
+  than the energy. On 29 December the account held 12.8 million, so this would not start yet.
+- *Energy in the terminal.* A small hauler keeps 2,000 there for the boosting lab, and more
+  while energy is being sold. If the bank is empty the upgraders wait for it.
+
+`node scripts/market-buy-replay.js` runs that rule over the saved books, all fees included:
+524 credits for one GH by our bids, 1,203 by the cheapest offers (0.44 of the price). It
+assumes we win a quarter of the units sold at our price or less. At a twentieth the price is
+still 0.45, but U then fills 2,000 a day where 17 WORK of upgraders use 6,700. U and Z rest on
+only 12 saves.
+
+Still open:
+
+- No path check (`Game.map.hasTerminalConnection`) before selling to a bid.
+- A full bank makes the plan want more upgraders for a while, and it buys for that peak. In the
+  simulator about 1,100 of 2,900 units of each good were still unused when boosting began.
+- The rate at which real sellers take our bids is a guess until it has run live.
 
 Known flaw, older than this: a compound that hardly trades still gets a price from its few
 days of history (GH: about 2,800), so the labs may make more of it to sell than anyone buys.

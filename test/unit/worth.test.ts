@@ -5,7 +5,9 @@ const bid = (id: string, price: number, range: number, amount = 10000): Bid => (
 /** Energy usually costs 2 credits and Z 6, so Z is worth 3 energy. */
 const market = (bids: Bid[], usual: Record<string, number> = { energy: 2, Z: 6 }): Market => ({
   usual: r => usual[r] ?? null,
-  bids: () => bids
+  bids: () => bids,
+  offers: () => [],
+  credits: 0
 });
 
 describe("gym 3: what a mineral is worth", () => {

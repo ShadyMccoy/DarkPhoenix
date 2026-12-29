@@ -3291,9 +3291,45 @@ export function runSelling(
   const order = desk.cooldown ? null : market.getOrderById(sale.orderId);
   if (order && order.price >= sale.price) {
     const resource = sale.resource as ResourceConstant;
-    const ships = sale.shipEach > 0 ? desk.store[RESOURCE_ENERGY] / sale.shipEach : Infinity;
-    const lot = Math.floor(Math.min(order.amount, desk.store[resource] - sale.leave, ships));
+    const spare = desk.store[resource] - sale.leave;
+    const ships =
+      resource === RESOURCE_ENERGY
+        ? spare / (1 + sale.shipEach)
+        : sale.shipEach > 0
+        ? desk.store[RESOURCE_ENERGY] / sale.shipEach
+        : Infinity;
+    const lot = Math.floor(Math.min(order.amount, spare, ships));
     if (lot >= MIN_LOT && market.deal(order.id, lot, node.room) === OK) output = lot * order.price;
   }
   return { gave: [amount("credits", node.id, output)], cpu: nowCpu() - c0 };
+}
+
+/** A lower price is worth following only past this: lowering returns no fee, and raising again costs one. */
+const LOWER_BY = 0.05;
+
+/** Keeps one buy order standing for the good, and reports what the last tick's sellers brought. */
+export function runBidding(
+  node: WorldNode,
+  bid: Inputs["bid"],
+  market: typeof Game.market,
+  tick: number
+): Report<"mineral"> | null {
+  const c0 = nowCpu();
+  if (!node.terminal) return null;
+  const { price, amount: wanted } = bid;
+  const resourceType = bid.resource as MarketResourceConstant;
+  const bought = market.incomingTransactions
+    .filter(t => t.time === tick - 1 && t.order && t.to === node.room && t.resourceType === resourceType)
+    .reduce((sum, t) => sum + t.amount, 0);
+  if (tick === bid.planned) {
+    const order = Object.values(market.orders).find(
+      o => o.type === ORDER_BUY && o.resourceType === resourceType && o.roomName === node.room
+    );
+    if (!order) market.createOrder({ type: ORDER_BUY, resourceType, price, totalAmount: wanted, roomName: node.room });
+    else {
+      if (price > order.price || price < order.price * (1 - LOWER_BY)) market.changeOrderPrice(order.id, price);
+      if (wanted - order.remainingAmount >= MIN_LOT) market.extendOrder(order.id, wanted - order.remainingAmount);
+    }
+  }
+  return { gave: [amount("mineral", node.id, bought)], cpu: nowCpu() - c0 };
 }

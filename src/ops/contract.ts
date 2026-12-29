@@ -72,6 +72,8 @@ interface Fed extends Crewed {
 
 interface Carry extends Fed {
   toNodeId: string;
+  /** Stop once a terminal holds this much energy. */
+  upTo?: number;
 }
 
 export interface Inputs {
@@ -110,6 +112,8 @@ export interface Inputs {
     leave: number;
     shipEach: number;
   };
+  /** Keeps `amount` units on order at `price`. Set once, on the tick it was `planned`. `rate` is what the plan needs a tick. */
+  bid: { terminalNodeId: string; resource: string; price: number; amount: number; rate: number; planned: number };
   claim: Crewed & { controllerNodeId: string };
   scout: Crewed & { homeNodeId: string };
   guard: Crewed & { room: string };
@@ -136,6 +140,7 @@ export interface Yields {
   dig: "mineral";
   react: "compound";
   sell: "credits";
+  bid: "mineral";
   claim: "room";
   scout: "sight";
   guard: "damage";

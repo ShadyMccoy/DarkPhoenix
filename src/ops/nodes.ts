@@ -695,8 +695,26 @@ function mineableIn(sources: WorldNode[], miningRoomOf: Record<string, string>, 
 
 function marketFor(home: string): Market {
   const usual = new Map<string, number | null>();
-  const bids = new Map<string, Bid[]>();
+  const books = new Map<string, Bid[]>();
+  const book = (type: ORDER_BUY | ORDER_SELL, resource: string): Bid[] => {
+    const key = `${type}:${resource}`;
+    const known = books.get(key);
+    if (known) return known;
+    const mine = Game.market.orders;
+    const open = Game.market
+      .getAllOrders({ type, resourceType: resource as MarketResourceConstant })
+      .filter(o => o.roomName && o.amount > 0 && !mine[o.id])
+      .map(o => ({
+        id: o.id,
+        price: o.price,
+        amount: o.amount,
+        range: Game.map.getRoomLinearDistance(home, o.roomName!, true)
+      }));
+    books.set(key, open);
+    return open;
+  };
   return {
+    credits: Game.market.credits,
     usual: resource => {
       if (!usual.has(resource)) {
         const days = Object.values(Game.market.getHistory(resource as MarketResourceConstant) ?? {});
@@ -704,21 +722,8 @@ function marketFor(home: string): Market {
       }
       return usual.get(resource) ?? null;
     },
-    bids: resource => {
-      const known = bids.get(resource);
-      if (known) return known;
-      const open = Game.market
-        .getAllOrders({ type: ORDER_BUY, resourceType: resource as MarketResourceConstant })
-        .filter(o => o.roomName && o.amount > 0)
-        .map(o => ({
-          id: o.id,
-          price: o.price,
-          amount: o.amount,
-          range: Game.map.getRoomLinearDistance(home, o.roomName!, true)
-        }));
-      bids.set(resource, open);
-      return open;
-    }
+    bids: resource => book(ORDER_BUY, resource),
+    offers: resource => book(ORDER_SELL, resource)
   };
 }
 

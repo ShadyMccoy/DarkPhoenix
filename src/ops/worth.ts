@@ -30,7 +30,12 @@ export interface Bid {
 export interface Market {
   /** The usual price of a resource over the last days, in credits, or null when it has none. */
   usual(resource: string): number | null;
+  /** Other players' standing buy orders. */
   bids(resource: string): Bid[];
+  /** Other players' standing sell orders. */
+  offers(resource: string): Bid[];
+  /** Credits held. */
+  credits: number;
 }
 
 export interface Sale {

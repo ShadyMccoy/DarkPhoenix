@@ -105,12 +105,20 @@ describe("ops boost: upgraders stop at a lab on their way to work", function () 
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 
-  it("without energy in the terminal they go to work unboosted", () => {
+  it("without energy in the terminal the first go unboosted, and energy is brought for the next", () => {
     const sim = world(bot.file, { GH: 6000 });
     find(sim, "terminal")!.store.energy = 0;
-    runFor(sim, 600);
-    assert.isAbove(upgraders(sim).length, 0);
-    assert.isTrue(upgraders(sim).every((c: any) => c.body.every((p: any) => !p.boost)));
+    let first: any = null;
+    let later = false;
+    runFor(sim, 1500, () => {
+      const crew = upgraders(sim);
+      first = first ?? (crew[0] && { name: crew[0].name });
+      later = later || crew.some((c: any) => c.name !== first.name && c.body.some((p: any) => p.boost));
+      const c = crew.find((u: any) => u.name === first?.name);
+      if (c?.actionLog?.upgradeController) first.worked = c.body.some((p: any) => p.boost) ? "boosted" : "plain";
+    });
+    assert.equal(first.worked, "plain");
+    assert.isTrue(later, "no energy ever reached the lab");
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 });

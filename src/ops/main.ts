@@ -253,7 +253,7 @@ export const loop = (): void => {
       }
 
       for (const op of plan.ops) {
-        const res = op.kind === "sell" ? runOp(op, ctx) : null;
+        const res = op.kind === "sell" || op.kind === "bid" ? runOp(op, ctx) : null;
         if (res) bookRun(ledger, op, res);
       }
 

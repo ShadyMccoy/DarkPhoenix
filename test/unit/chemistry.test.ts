@@ -7,7 +7,9 @@ const C = require("@screeps/common/lib/constants");
 
 const market = (usual: Record<string, number>, bids: Record<string, Bid[]> = {}): Market => ({
   usual: r => (r === "energy" ? 1 : usual[r] ?? null),
-  bids: r => bids[r] ?? []
+  bids: r => bids[r] ?? [],
+  offers: () => [],
+  credits: 0
 });
 const plenty = { H: 10000, O: 10000, Z: 10000, K: 10000 };
 
