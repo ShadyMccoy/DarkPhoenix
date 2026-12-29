@@ -2,7 +2,7 @@ import { assert } from "chai";
 import { planRoom } from "../../src/ops/planner";
 import { BODILESS } from "../../src/ops/kinds";
 import { SPAWN_RATE } from "../../src/primitives";
-import { opsPartCount, scoreSpawn } from "../../src/ops/ops";
+import { scoreSpawn } from "../../src/ops/ops";
 import type { Op, OpOf } from "../../src/ops/contract";
 import type { NodeGraph, WorldNode } from "../../src/ops/types";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -276,13 +276,19 @@ function convergeCreeps(opts: Parameters<typeof makeGraph>[0], room: string, ski
   return { base, creeps: staffCreepsFor(base.ops, room, skip) };
 }
 
-function fillTarget(ops: Op[]): number {
+function fillInfo(ops: Op[]): { target: number; body: { work: number; carry: number; move: number }; spawn: OpOf<"spawn">; fill: OpOf<"fill"> } {
   const fill = ops.find((o): o is OpOf<"fill"> => o.kind === "fill");
-  const hire = fill ? ops.find((o): o is OpOf<"spawn"> => o.kind === "spawn" && o.inputs.forId === fill.id) : undefined;
+  const spawn = fill ? ops.find((o): o is OpOf<"spawn"> => o.kind === "spawn" && o.inputs.forId === fill.id) : undefined;
   assert.isOk(fill, "expected fill op");
-  assert.isOk(hire, "expected spawn:fill op");
-  assert.equal(hire!.inputs.count, fill!.target, "fill target and spawn:fill inputs.count must match");
-  return fill!.target;
+  assert.isOk(spawn, "expected spawn:fill op");
+  assert.equal(spawn!.inputs.count, fill!.target, "fill target and spawn:fill inputs.count must match");
+  assert.deepEqual(spawn!.inputs.body, fill!.body, "fill body and spawn:fill inputs.body must match");
+  assert.deepEqual(fill!.inputs.crew.body, fill!.body, "fill crew body and fill body must match");
+  return { target: fill!.target, body: fill!.body, spawn: spawn!, fill: fill! };
+}
+
+function fillTarget(ops: Op[]): number {
+  return fillInfo(ops).target;
 }
 
 describe("FILLER-DEMAND-STEADY", () => {
@@ -301,19 +307,24 @@ describe("FILLER-DEMAND-STEADY", () => {
     const { base: full, creeps } = convergeCreeps({ rcl: 6 }, "W0N0");
     assert.equal(fillTarget(full.ops), 1, `steady room should drop to 1 filler (${full.chains.join(" | ")})`);
     const steady = planRoom(makeGraph({ rcl: 6, creeps }));
-    const fHire = steady.ops.find((o): o is OpOf<"spawn"> => o.kind === "spawn" && o.inputs.forId === "fill:spawn:W0N0");
-    assert.equal(fillTarget(steady.ops), 1, `steady room should stay at 1 filler (${steady.chains.join(" | ")})`);
+    const steadyFill = fillInfo(steady.ops);
+    assert.equal(steadyFill.target, 1, `steady room should stay at 1 filler (${steady.chains.join(" | ")})`);
     assert.isTrue(
-      steady.chains.some(c => c.startsWith("filler: 1xF(")),
-      `expected filler chain to show 1xF, got ${steady.chains.join(" | ")}`
+      steady.chains.some(c => c.startsWith(`filler: 1xF(${steadyFill.body.carry}C)`)),
+      `expected filler chain to show 1xF(${steadyFill.body.carry}C), got ${steady.chains.join(" | ")}`
     );
     const unstaffed = planRoom(makeGraph({ rcl: 6, creeps: staffCreepsFor(full.ops, "W0N0", 2) }));
-    const oneFillerParts = opsPartCount(fHire!.inputs.body) / (scoreSpawn(fHire!.inputs.body, 1).arrivalTtl ?? 1);
+    const unstaffedFill = fillInfo(unstaffed.ops);
     assert.approximately(
       unstaffed.expectedSpawnLoad - steady.expectedSpawnLoad,
-      oneFillerParts,
+      unstaffedFill.spawn.score.spawnPartsEt - steadyFill.spawn.score.spawnPartsEt,
       1e-6,
-      "expectedSpawnLoad should drop by exactly one filler's spawnPartsEt"
+      "expectedSpawnLoad should drop by exact spawn:fill spawnPartsEt delta"
+    );
+    assert.equal(
+      steadyFill.fill.replaceLead,
+      (scoreSpawn(steadyFill.body, steadyFill.spawn.inputs.walk).deliveryTicks ?? 0) + 10,
+      "replaceLead should match trimmed filler body"
     );
   });
 
@@ -325,7 +336,48 @@ describe("FILLER-DEMAND-STEADY", () => {
     assert.equal(fillTarget(steady.ops), 1, steady.chains.join(" | "));
   });
 
-  it("keeps 2 fillers when openSites is non-empty", () => {
+  it("trims steady 1-spawn RCL8 donor (W1N0) filler body from 8C8M to 4C4M", () => {
+    const opts = {
+      room: "W1N0",
+      rcl: 8,
+      spawnCount: 1,
+      storageEnergy: 0,
+      ctrlLinkRange: 10,
+      withSourceContainers: true,
+      neighbor: { room: "W0N0", rcl: 7, storageEnergy: 0, dist: 39 }
+    };
+    const { base: full } = convergeCreeps(opts, "W1N0");
+    const steady = planRoom(makeGraph({ ...opts, creeps: staffCreepsFor(full.ops, "W1N0") }));
+    const info = fillInfo(steady.ops);
+    assert.equal(info.target, 1, steady.chains.join(" | "));
+    assert.deepEqual(info.body, { work: 0, carry: 4, move: 4 }, steady.chains.join(" | "));
+    assert.isTrue(
+      steady.chains.some(c => c.startsWith("filler: 1xF(4C)")),
+      `expected filler: 1xF(4C), got ${steady.chains.join(" | ")}`
+    );
+  });
+
+  it("trims steady 1-spawn RCL7 room (W0N0, extCap=100) to 5C5M instead of 4C4M when fillDemandEt falls in (13.33, 15.63]", () => {
+    const opts = {
+      room: "W0N0",
+      rcl: 7,
+      spawnCount: 1,
+      storageEnergy: 50000,
+      ctrlLinkRange: 10,
+      withSourceContainers: true
+    };
+    const { base: full } = convergeCreeps(opts, "W0N0");
+    const steady = planRoom(makeGraph({ ...opts, creeps: staffCreepsFor(full.ops, "W0N0") }));
+    const info = fillInfo(steady.ops);
+    assert.equal(info.target, 1, steady.chains.join(" | "));
+    assert.deepEqual(info.body, { work: 0, carry: 5, move: 5 }, steady.chains.join(" | "));
+    assert.isTrue(
+      steady.chains.some(c => c.startsWith("filler: 1xF(5C)")),
+      `expected filler: 1xF(5C), got ${steady.chains.join(" | ")}`
+    );
+  });
+
+  it("keeps 2x 8C8M fillers when openSites is non-empty", () => {
     const { creeps } = convergeCreeps({ rcl: 6 }, "W0N0");
     const plan = planRoom(
       makeGraph({
@@ -342,27 +394,35 @@ describe("FILLER-DEMAND-STEADY", () => {
         ]
       })
     );
-    assert.equal(fillTarget(plan.ops), 2, `openSites must keep 2 fillers (${plan.chains.join(" | ")})`);
+    const info = fillInfo(plan.ops);
+    assert.equal(info.target, 2, `openSites must keep 2 fillers (${plan.chains.join(" | ")})`);
+    assert.deepEqual(info.body, { work: 0, carry: 8, move: 8 }, "openSites must keep 8C8M");
   });
 
-  it("keeps 2 fillers when spawnCount >= 2", () => {
+  it("keeps 2x 8C8M fillers when spawnCount >= 2", () => {
     const { creeps } = convergeCreeps({ rcl: 7, spawnCount: 2 }, "W0N0");
     const steady = planRoom(makeGraph({ rcl: 7, spawnCount: 2, creeps }));
-    assert.equal(fillTarget(steady.ops), 2, `multi-spawn room must keep 2 fillers (${steady.chains.join(" | ")})`);
+    const info = fillInfo(steady.ops);
+    assert.equal(info.target, 2, `multi-spawn room must keep 2 fillers (${steady.chains.join(" | ")})`);
+    assert.deepEqual(info.body, { work: 0, carry: 8, move: 8 }, "multi-spawn must keep 8C8M");
   });
 
-  it("keeps 2 fillers when multi-creep spawn deficit > 1", () => {
+  it("keeps 2x 8C8M fillers when multi-creep spawn deficit > 1", () => {
     const { creeps } = convergeCreeps({ rcl: 6 }, "W0N0", 2);
     const plan = planRoom(makeGraph({ rcl: 6, creeps }));
-    assert.equal(fillTarget(plan.ops), 2, `deficit > 1 must keep 2 fillers (${plan.chains.join(" | ")})`);
+    const info = fillInfo(plan.ops);
+    assert.equal(info.target, 2, `deficit > 1 must keep 2 fillers (${plan.chains.join(" | ")})`);
+    assert.deepEqual(info.body, { work: 0, carry: 8, move: 8 }, "deficit > 1 must keep 8C8M");
   });
 
-  it("keeps 2 fillers when spawnUsed > 0.48 * spawnCapPartsEt", () => {
+  it("keeps 2x 8C8M fillers when spawnUsed > 0.48 * spawnCapPartsEt", () => {
     const { creeps } = convergeCreeps({ rcl: 6, extraSources: 10 }, "W0N0");
     const plan = planRoom(makeGraph({ rcl: 6, extraSources: 10, creeps }));
     const spawnCapPartsEt = SPAWN_RATE * 0.98;
     assert.isAbove(plan.expectedSpawnLoad, 0.48 * spawnCapPartsEt, "fixture must exceed 0.48 spawn load");
-    assert.equal(fillTarget(plan.ops), 2, `high spawn load must keep 2 fillers (${plan.chains.join(" | ")})`);
+    const info = fillInfo(plan.ops);
+    assert.equal(info.target, 2, `high spawn load must keep 2 fillers (${plan.chains.join(" | ")})`);
+    assert.deepEqual(info.body, { work: 0, carry: 8, move: 8 }, "high spawn load must keep 8C8M");
   });
 
   it("frees filler body energyEt before planSend() in a yielding RCL8 1-spawn donor", () => {

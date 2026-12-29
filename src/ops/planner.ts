@@ -3706,29 +3706,61 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       0
     );
     if (deficit <= 1) {
-      const fillDemandEt =
-        2.5 * Math.max(0, totalBodyEnergyEt - fillSpawnOp.score.energyEt) + (yieldToClimbing ? 8 : 0);
+      const nonFillEt = ops.reduce(
+        (sum, o) => (o.kind === "spawn" && o !== fillSpawnOp ? sum + o.score.energyEt : sum),
+        0
+      );
+      const fillDemandEt = 2.5 * nonFillEt + (yieldToClimbing ? 8 : 0);
       const steadyFCount = fillerCount(fBody, energyCapacityAvailable, spawnCount, extCap, FILLER_TRIP, fillDemandEt);
       if (steadyFCount >= 1 && steadyFCount < fillOp.target) {
-        const [newSpawn, newFill] = makeCrewedOp(
+        let steadyFBody = fBody;
+        let [newSpawn, newFill] = makeCrewedOp(
           "fill",
           roomName,
           {
             spawnNodeId: fillSpawnOp.inputs.spawnNodeId,
             supply: fillOp.inputs.supply,
-            body: fillSpawnOp.inputs.body,
+            body: fBody,
             count: steadyFCount,
             walk: fillSpawnOp.inputs.walk,
             dist: fillOp.inputs.dist
           },
           { priority: fillOp.priority, replaceLead: fillOp.replaceLead }
         );
+        if (steadyFCount === 1) {
+          for (let units = 4; units < fBody.carry; units++) {
+            const cand: BodyShape = { work: 0, carry: units, move: units };
+            if (fillerCount(cand, energyCapacityAvailable, spawnCount, extCap, FILLER_TRIP, fillDemandEt) !== 1) {
+              continue;
+            }
+            const candSpawn = scoreSpawn(cand, fillSpawnOp.inputs.walk);
+            const [candSpawnOp, candFillOp] = makeCrewedOp(
+              "fill",
+              roomName,
+              {
+                spawnNodeId: fillSpawnOp.inputs.spawnNodeId,
+                supply: fillOp.inputs.supply,
+                body: cand,
+                count: 1,
+                walk: fillSpawnOp.inputs.walk,
+                dist: fillOp.inputs.dist
+              },
+              { priority: fillOp.priority, replaceLead: (candSpawn.deliveryTicks ?? 0) + 10 }
+            );
+            if (candSpawnOp.score.energyEt < newSpawn.score.energyEt) {
+              steadyFBody = cand;
+              newSpawn = candSpawnOp;
+              newFill = candFillOp;
+              break;
+            }
+          }
+        }
         ops[ops.indexOf(fillSpawnOp)] = newSpawn;
         ops[ops.indexOf(fillOp)] = newFill;
         spawnUsed += newSpawn.score.spawnPartsEt - fillSpawnOp.score.spawnPartsEt;
         totalBodyEnergyEt += newSpawn.score.energyEt - fillSpawnOp.score.energyEt;
         const chainIdx = chains.findIndex(c => c.startsWith("filler: "));
-        if (chainIdx >= 0) chains[chainIdx] = `filler: ${steadyFCount}xF(${fBody.carry}C) bank -> sacs`;
+        if (chainIdx >= 0) chains[chainIdx] = `filler: ${steadyFCount}xF(${steadyFBody.carry}C) bank -> sacs`;
       }
     }
   }
