@@ -67,6 +67,7 @@ import {
   scoreHaul,
   scoreHaulMineral,
   scoreLink,
+  scoreMinHaul,
   scoreMine,
   scoreMineMineral,
   scoreReact,
@@ -584,9 +585,10 @@ function haulSupplied(graph: NodeGraph, at: string, jobOf: (c: Creep) => string 
   );
 }
 
-const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve", "dig", "react"];
+const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve", "dig", "react", "minHaul"];
 
-const carriesOre = (c: Creep): boolean => /^(dig|react):/.test(c.memory.job ?? "") && c.store.getUsedCapacity() > 0;
+const carriesOre = (c: Creep): boolean =>
+  /^(dig|react|minHaul):/.test(c.memory.job ?? "") && c.store.getUsedCapacity() > 0;
 
 /** Every place the op works at is still in the graph, and a haul still has something to carry. */
 function stands(graph: NodeGraph, op: Op): boolean {
@@ -598,6 +600,18 @@ function stands(graph: NodeGraph, op: Op): boolean {
     const labs = graph.nodes[op.inputs.labNodeId]?.labs;
     const { creeps } = graph.rooms[graph.roomName];
     return Boolean(labs && (labs.some(l => l.mineralType) || creeps.some(carriesOre)));
+  }
+  if (op.kind === "minHaul") {
+    const storage = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+    const desk = graph.nodes[op.inputs.terminalNodeId]?.terminal;
+    const { creeps } = graph.rooms[graph.roomName];
+    return Boolean(
+      desk &&
+        storage &&
+        (op.inputs.resources.some(r => (storage.store[r] ?? 0) > 0) ||
+          (desk.store[RESOURCE_ENERGY] ?? 0) < op.inputs.fuel ||
+          creeps.some(c => c.memory.job === op.id && c.store.getUsedCapacity() > 0))
+    );
   }
   const places =
     op.kind === "mine"
@@ -663,7 +677,14 @@ export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPla
 function canDo(graph: NodeGraph, op: Op, c: Creep): boolean {
   const hasWork = c.getActiveBodyparts(WORK) > 0;
   const hasCarry = c.getActiveBodyparts(CARRY) > 0;
-  if (BODILESS.includes(op.kind) || op.kind === "dig" || op.kind === "react" || op.kind === "cross") return false;
+  if (
+    BODILESS.includes(op.kind) ||
+    op.kind === "dig" ||
+    op.kind === "react" ||
+    op.kind === "minHaul" ||
+    op.kind === "cross"
+  )
+    return false;
   if (op.kind === "guard") return c.getActiveBodyparts(RANGED_ATTACK) > 0;
   if (op.kind === "hunt") return c.getActiveBodyparts(ATTACK) > 0;
   if (op.kind === "scout") return c.body.every(p => p.type === MOVE);
@@ -2877,6 +2898,20 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     return { labCount, held, owned, energyEt, hire, target, choice };
   })();
   const labChoice = labState?.choice ?? null;
+  const storageLabChoice =
+    labState &&
+    storage &&
+    (Object.keys(storage.store) as ResourceConstant[]).some(r => r !== RESOURCE_ENERGY && (storage.store[r] ?? 0) > 0)
+      ? chooseGoal(
+          labState.labCount,
+          labState.owned,
+          labState.owned,
+          labState.energyEt,
+          labState.hire,
+          market,
+          labState.target
+        )
+      : null;
 
   /** Some bid beats keeping it, once the terminal has the energy to ship. */
   const wouldSell = (good: ResourceConstant): boolean => {
@@ -2991,6 +3026,61 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
   };
   planDig();
+
+  const planMinHaul = (): void => {
+    const desk = terminalNode?.terminal;
+    if (!terminalNode || !desk || !storage || !hasStaffedSource) return;
+    const activeDig = ops.find(
+      (o): o is OpOf<"dig"> => o.kind === "dig" && !o.retiring && o.inputs.toNodeId === terminalNode.id
+    );
+    const activeDigOre = activeDig ? graph.nodes[activeDig.inputs.mineralNodeId]?.mineral?.mineralType : undefined;
+    const labUses =
+      storageLabChoice && labState
+        ? planRecipe(storageLabChoice.goal.target, storageLabChoice.goal.batch, labState.owned)?.uses ?? {}
+        : {};
+    const wantedGoods = (Object.keys(storage.store) as ResourceConstant[]).filter(
+      r =>
+        r !== RESOURCE_ENERGY &&
+        (storage.store[r] ?? 0) > 0 &&
+        r !== activeDigOre &&
+        (wouldSell(r) || (labUses[r] ?? 0) > 0)
+    );
+    const fuel =
+      !activeDig && [...wantedGoods, ...(Object.keys(desk.store) as ResourceConstant[])].some(wouldSell)
+        ? SHIPPING_FUEL
+        : 0;
+    if (wantedGoods.length === 0 && !(fuel > 0 && (desk.store[RESOURCE_ENERGY] ?? 0) < fuel)) return;
+    const dist = Math.max(1, edgeDist(graph, spawnNode.id, terminalNode.id));
+    if (!Number.isFinite(dist)) return;
+    const walk = walkTo(graph, spawnNode.id);
+    const body = haulerBodyFor(SOURCE_RATE, dist, Math.min(budget, 8 * (PART_COST.carry + PART_COST.move)), false);
+    if (!body) return;
+    const hire = scoreSpawn(body, walk);
+    const score = scoreMinHaul(body, dist, hire.arrivalTtl ?? 0, Infinity);
+    const { energyEt, spawnPartsEt } = score.consumes;
+    if (!score.ok || !leavesBurners(energyEt, spawnPartsEt)) return;
+    ops.push(
+      ...makeCrewedOp(
+        "minHaul",
+        roomName,
+        {
+          spawnNodeId: spawnNode.id,
+          terminalNodeId: terminalNode.id,
+          body,
+          count: 1,
+          walk,
+          dist,
+          resources: wantedGoods,
+          fuel
+        },
+        { priority: 65, replaceLead: 0 }
+      )
+    );
+    spawnUsed += spawnPartsEt;
+    spawnResidualEt -= energyEt;
+    chains.push(`minHaul: ${body.carry}C @ d=${dist.toFixed(0)} [${wantedGoods.join(",")}] fuel=${fuel}`);
+  };
+  planMinHaul();
 
   if (buildFirst) {
     planBuild();
@@ -3263,7 +3353,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           r => r !== RESOURCE_ENERGY && (desk.store[r] ?? 0) > 0
         );
         const unloadReserve =
-          hasGoods || hasSale || ops.some(o => o.kind === "dig") ? Math.max(termFuel, 5000) : termFuel;
+          hasGoods || hasSale || ops.some(o => o.kind === "dig" || (o.kind === "minHaul" && o.inputs.fuel > 0))
+            ? Math.max(termFuel, 5000)
+            : termFuel;
         const excess = haveEnergy - unloadReserve;
         const unloadMin = hasSale ? SHIPPING_FUEL : MIN_LOT;
         if (excess >= unloadMin) {
