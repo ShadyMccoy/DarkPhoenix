@@ -3906,7 +3906,12 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     // A tender goes into a gap: nobody else comes due before its spawn is free and all it left empty is refilled.
     const refill = (cost - bankSpare(graph)) / Math.max(1, plan.expectedMinedEt);
     const gap = Math.max(opsPartCount(waiting.op.body) * SPAWN_TICKS_PER_PART, refill);
-    const calm = staffed.every(op => op === waiting.op || staffOf(op, op.replaceLead + gap) >= op.target);
+    const freeSpawns = Math.max(1, graph.spawnNode?.spawns?.filter(s => !s.spawning).length ?? 1);
+    const dueDeficit = staffed.reduce(
+      (sum, op) => sum + (op === waiting.op ? 0 : Math.max(0, op.target - staffOf(op, op.replaceLead + gap))),
+      0
+    );
+    const calm = refill > 0 ? dueDeficit === 0 : dueDeficit < freeSpawns;
     return spawnPick(calm ? waiting.op : null, calm && cost <= energyAvailable, "gap", understaffed, 0);
   }
 
