@@ -3150,13 +3150,13 @@ function walkToRefill(
   let unreachable: Set<Refill> | undefined;
   const tryMoveRefill = (target: Refill): boolean => {
     if (typeof creep.pos.findPathTo !== "function") {
-      return creep.moveTo(target, { reusePath: 5 }) !== ERR_NO_PATH;
+      return creep.moveTo(target, { range: 1, maxRooms: 1, reusePath: 1 }) !== ERR_NO_PATH;
     }
     const path = creep.pos.findPathTo(target, { range: 1, maxRooms: 1 });
     if (path.length === 0) return false;
     const end = path[path.length - 1];
     if (range(end.x, end.y, target.pos.x, target.pos.y) > 1) return false;
-    return creep.moveTo(target, { reusePath: 5 }) !== ERR_NO_PATH;
+    return creep.moveTo(target, { range: 1, maxRooms: 1, reusePath: 1 }) !== ERR_NO_PATH;
   };
   for (const allowBusy of [false, true]) {
     for (let k = 0; k < sacs.length; k++) {
