@@ -3507,7 +3507,7 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
           if (Number.isFinite(avail)) want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), avail);
         }
       }
-    } else if (linkHas) from = link;
+    } else if (linkHas && (!ctrlTakes || hubNode.saving || spare < 0)) from = link;
     if (from) creep.withdraw(from, RESOURCE_ENERGY, want);
   }
   return done();
