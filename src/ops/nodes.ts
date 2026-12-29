@@ -10,9 +10,11 @@ import { hunterBody } from "../sizing";
 import type { ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import { Land, shedColony, sponsorColonies } from "./colonies";
 import {
+  Door,
   Flood,
   Place,
   TerrainOf,
+  doorKey,
   inKeeperRing,
   isClosed,
   isGuarded,
@@ -20,6 +22,7 @@ import {
   limitRooms,
   roomsConnect
 } from "./paths";
+import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
 import { KEEPER_REACH, setPerils } from "./perils";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
@@ -97,14 +100,6 @@ const buffered = (piles: Resource[], stores: (StructureContainer | StructureStor
 
 let tickCache: TickWorldCache | null = null;
 
-function safeGetTerrain(name: string): RoomTerrain | undefined {
-  try {
-    return Game.map.getRoomTerrain(name);
-  } catch {
-    return undefined;
-  }
-}
-
 function countSpots(terrain: RoomTerrain, x: number, y: number): number {
   let n = 0;
   for (let dx = -1; dx <= 1; dx++) {
@@ -118,25 +113,6 @@ function countSpots(terrain: RoomTerrain, x: number, y: number): number {
   }
   return n;
 }
-
-const masks = new Map<string, Uint8Array>();
-
-/** Reads a room's terrain once: a walk asks for the same tiles thousands of times. */
-const openTerrainOf: TerrainOf = name => {
-  let mask = masks.get(name);
-  if (!mask) {
-    const terrain = safeGetTerrain(name);
-    if (!terrain) return undefined;
-    mask = new Uint8Array(2500);
-    for (let x = 0; x < 50; x++) for (let y = 0; y < 50; y++) mask[x * 50 + y] = terrain.get(x, y);
-    masks.set(name, mask);
-  }
-  const known = mask;
-  return (x, y) => known[x * 50 + y];
-};
-
-/** The same, but a closed room has none. Scouts and settlers go by it. */
-const trailOf: TerrainOf = name => (isClosed(name) ? undefined : openTerrainOf(name));
 
 const roomFacts = (): Record<string, ObservedRoom> => Memory.opsRooms ?? (Memory.opsRooms = {});
 
@@ -620,7 +596,7 @@ const huntWalks = new Map<string, Hunt | null>();
 
 /** Walks to and round `sources` in a keeper room, past the `shut` rooms. Null when there is no way. */
 function huntWalk(from: Place, room: string, sources: ObservedNode[], shut: string[]): Hunt | null {
-  const key = `${from.room}:${from.x},${from.y}>${room}|${sources.length}|${shut.join()}`;
+  const key = `${from.room}:${from.x},${from.y}>${room}|${sources.length}|${shut.join()}|${doorKey()}`;
   const known = huntWalks.get(key);
   if (known !== undefined) return known;
   const inside: TerrainOf = name => (name === room ? openTerrainOf(name) : undefined);
@@ -844,17 +820,22 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
 let tradeStamp = "";
 
 /** Closed rooms count as unwalkable and guarded ground as a long way, so the walks measured before are measured again:
- * the trails at every change, trade's walks only when a room opens or shuts for trade. A hunted room is open. */
+ * the trails at every change, trade's walks only when a room or portal opens or shuts for trade. A hunted room is open. */
 function shutRooms(hunts: Record<string, unknown>): void {
   const rooms = roomFacts();
   const guards: Record<string, { x: number; y: number }[]> = {};
   for (const [name, { guards: spots }] of Object.entries(rooms)) if (spots && !hunts[name]) guards[name] = spots;
   const closed = closedNow().filter(r => !hunts[r]);
-  if (limitRooms(closed, guards)) for (const cache of [trailFloods, trailCache, spawnTrails]) cache.clear();
+  const doors: Door[] = [];
+  for (const [room, { portals = [] }] of Object.entries(rooms)) {
+    for (const { x, y, to, closes = Infinity } of portals) if (closes > Game.time) doors.push({ room, x, y, to });
+  }
+  if (limitRooms(closed, guards, doors)) for (const cache of [trailFloods, trailCache, spawnTrails]) cache.clear();
   const shut = new Set([...closed, ...Object.keys(guards)]);
   const stamp = Object.keys(rooms)
     .filter(r => rooms[r].seen && shut.has(r) !== inKeeperRing(r))
     .sort()
+    .concat(doorKey())
     .join();
   if (stamp === tradeStamp) return;
   tradeStamp = stamp;
@@ -872,7 +853,7 @@ function scoutReach(home: Place): string[] {
     const next: string[] = [];
     const from = [...edge];
     for (const r of from) {
-      for (const exit of Object.values(Game.map.describeExits(r) ?? {}) as string[]) {
+      for (const exit of exitsOf(r)) {
         if (found.has(exit) || isClosed(exit) || status(exit) !== status(home.room)) continue;
         found.add(exit);
         (isGuarded(exit) ? from : next).push(exit);

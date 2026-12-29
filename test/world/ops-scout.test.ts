@@ -91,6 +91,60 @@ describe("ops scout", function () {
     assert.deepEqual(LOOP_ERRORS(sim), []);
   });
 
+  const FAR = "E30N30";
+  const twins = (): object[][] => [
+    [{ type: "portal", x: 8, y: 25, destination: { room: FAR, x: 8, y: 25 } }],
+    [{ type: "portal", x: 8, y: 25, destination: { room: "W2N1", x: 8, y: 25 } }]
+  ];
+  const throughPortal = (gcl: number): any => {
+    const [here, there] = twins();
+    const sim = row(bot.file, { W2N1: [{ type: "source", _id: "a", x: 35, y: 25 }, ...here], [FAR]: [...wild("far"), ...there] });
+    setGcl(sim, gcl);
+    return sim;
+  };
+
+  it("a scout walks through a portal as through any exit, and sees the room beyond", () => {
+    const sim = throughPortal(1);
+    const hired = new Set<string>();
+    const watch = (): void => {
+      stock(sim);
+      for (const c of crew(sim, "scout")) hired.add(c.name);
+    };
+    assert.isTrue(runUntil(sim, 900, () => (watch(), sim.memoryData.opsRooms?.[FAR]?.seen > 0)), "never went through");
+    assert.equal(hired.size, 1, "scouts hired");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
+
+  it("with nothing left to see, a scout leaves the portal instead of going back and forth", () => {
+    const sim = throughPortal(1);
+    assert.isTrue(runUntil(sim, 900, () => (stock(sim), sim.memoryData.opsRooms?.[FAR]?.seen > 0)), "never went through");
+    runFor(sim, 100, () => stock(sim));
+    const rooms = new Set<string>();
+    runFor(sim, 50, () => {
+      stock(sim);
+      for (const c of crew(sim, "scout")) rooms.add(c.room);
+    });
+    assert.isAtMost(rooms.size, 1, `still moving: ${[...rooms].join()}`);
+  });
+
+  it("once the portal is gone, the room beyond is no longer in reach and nobody is sent there", () => {
+    const sim = throughPortal(1);
+    assert.isTrue(runUntil(sim, 900, () => (stock(sim), sim.memoryData.opsRooms?.W2N1?.portals)), "portal never seen");
+    for (const o of objects(sim)) if (o.type === "portal") delete sim.roomObjects[o._id];
+    runFor(sim, 600, () => stock(sim));
+    assert.isUndefined(sim.memoryData.opsRooms?.W2N1?.portals);
+    assert.isUndefined(sim.memoryData.opsRooms?.[FAR]?.seen);
+    assert.isEmpty(crew(sim, "scout").filter(c => sim.memoryData.creeps[c.name].look === FAR));
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
+
+  it("a good room beyond a portal is claimed like a neighbour", () => {
+    const sim = throughPortal(2);
+    const claimed = (): boolean => objects(sim).some(o => o.type === "controller" && o.room === FAR && o.user);
+    assert.isTrue(runUntil(sim, 1500, () => (stock(sim), claimed())), "never claimed");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
+
   it("a scout that dies on the way is not rehired for the same room at once", () => {
     const sim = row(bot.file, { W2N1: wild("a") });
     const hired = new Set<string>();
