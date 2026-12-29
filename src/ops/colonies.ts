@@ -110,3 +110,60 @@ export function shedColony(
   if (!worstOwned || bestOpen.worth <= worstOwned.worth * SHED_HYSTERESIS) return null;
   return { home: bestOpen.home, room: worstOwned.room, controllerNodeId: worstOwned.controllerNodeId };
 }
+
+export const CLAIM_REFRESH_MARGIN = 50;
+
+export const needsClaimRefresh = (ticksToDowngrade: number, walk: number): boolean =>
+  ticksToDowngrade <= walk + CLAIM_REFRESH_MARGIN;
+
+export interface ClaimMineOptions {
+  blocked?: Set<string>;
+  miningRooms?: Set<string>;
+  claimEnabled?: boolean;
+}
+
+export function claimMineTargets(
+  homes: Homestead[],
+  lands: Land[],
+  slots: number,
+  walk: (home: string, land: Land) => number | null,
+  sponsored: Record<string, Land> = {},
+  options: ClaimMineOptions = {}
+): Record<string, Land[]> {
+  if (options.claimEnabled === false) return {};
+  const able = homes.filter(h => h.budget >= CLAIMER_COST);
+  if (able.length === 0) return {};
+  const sponsoredList = Object.values(sponsored);
+  const reserved = sponsoredList.filter(l => !l.owned).length;
+  const left = slots - reserved;
+  if (left <= 0) return {};
+  const chosen = new Set(sponsoredList.map(l => l.room));
+  const blocked = options.blocked ?? new Set<string>();
+  const miningRooms = options.miningRooms ?? new Set<string>();
+  const open = lands.filter(l => !l.owned && l.sources > 0 && !blocked.has(l.room) && !chosen.has(l.room));
+  const pairs: { home: string; land: Land; worth: number; mined: boolean }[] = [];
+  for (const { room: home } of able) {
+    for (const land of open) {
+      const steps = walk(home, land);
+      if (steps !== null) {
+        pairs.push({ home, land, worth: landWorth(land.sources, steps), mined: miningRooms.has(land.room) });
+      }
+    }
+  }
+  pairs.sort((a, b) => {
+    if (a.mined !== b.mined) return a.mined ? -1 : 1;
+    if (b.worth !== a.worth) return b.worth - a.worth;
+    if (a.land.room !== b.land.room) return a.land.room < b.land.room ? -1 : 1;
+    return a.home < b.home ? -1 : a.home > b.home ? 1 : 0;
+  });
+  const taken = new Set<string>();
+  const targets: Record<string, Land[]> = {};
+  for (const { home, land } of pairs) {
+    if (taken.size >= left) break;
+    if (taken.has(land.room)) continue;
+    if (!targets[home]) targets[home] = [];
+    targets[home].push(land);
+    taken.add(land.room);
+  }
+  return targets;
+}
