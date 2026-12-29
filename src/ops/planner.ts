@@ -2413,10 +2413,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
           const maxBuilders =
             isMineralSite ||
-            (storage &&
-              (rcl < 8 || site.structureType === STRUCTURE_TERMINAL) &&
-              site.structureType !== STRUCTURE_SPAWN &&
-              site.structureType !== STRUCTURE_EXTENSION)
+            (storage && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_EXTENSION)
               ? 1
               : MAX_BUILDERS;
           const bTarget = covered
