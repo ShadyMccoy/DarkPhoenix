@@ -485,8 +485,9 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     const ctrl = scan.controller;
     const ctrlId = ctrl ? `ctrl:${ctrl.id}` : undefined;
     if (ctrl && ctrlId) {
-      const reservedUntil =
-        ctrl.reservation && ctrl.reservation.ticksToEnd > 0 ? Game.time + ctrl.reservation.ticksToEnd : undefined;
+      const res = ctrl.reservation && ctrl.reservation.ticksToEnd > 0 ? ctrl.reservation : undefined;
+      const reservedUntil = res && res.username === me ? Game.time + res.ticksToEnd : undefined;
+      const takenUntil = res && res.username !== me ? Game.time + res.ticksToEnd : undefined;
       const existingCtrl = worldCache[ctrlId];
       worldCache[ctrlId] = {
         id: ctrlId,
@@ -498,6 +499,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
         owned: Boolean(ctrl.my),
         taken: Boolean((ctrl.owner && !ctrl.my) || (ctrl.reservation && ctrl.reservation.username !== me)),
         reservedUntil,
+        takenUntil,
         ...(terrain && isSealed(scan, terrain, ctrl.pos) ? { sealed: true } : {})
       };
       if (ctrl.my) {
@@ -965,8 +967,8 @@ function roomsToSee(
       ctrl?.taken &&
         !ctrl.owned &&
         (closedUntil ?? 0) <= Game.time &&
-        ctrl.reservedUntil !== undefined &&
-        Game.time >= ctrl.reservedUntil
+        ctrl.takenUntil !== undefined &&
+        Game.time >= ctrl.takenUntil
     );
     if (!expired && seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
     if (tried === undefined || Game.time - tried >= TRY_AGAIN) return true;

@@ -23,6 +23,7 @@ export interface ObservedNode {
   /** Controller with something built on every tile round it: no claimer gets there. */
   sealed?: boolean;
   reservedUntil?: number;
+  takenUntil?: number;
   energyCapacity?: number;
 }
 
