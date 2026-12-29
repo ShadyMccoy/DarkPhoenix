@@ -139,6 +139,8 @@ function cheb(ax, ay, bx, by) {
   return dx > dy ? dx : dy;
 }
 
+const onEdge = v => (((v + 1) % 50) + 50) % 50 < 2;
+
 function posKey(x, y) {
   return x * 50 + y;
 }
@@ -154,8 +156,8 @@ function roomAt(wx, wy) {
   return `${rx < 0 ? "W" + (-rx - 1) : "E" + rx}${ry < 0 ? "N" + (-ry - 1) : "S" + ry}`;
 }
 
-// A search whose goals all lie in other rooms: one A* over world coordinates. A border is
-// crossed straight, from an edge tile to the tile facing it.
+// A search that may leave the room: one A* over world coordinates. A border is crossed straight,
+// from an edge tile to the tile facing it, and no step goes along an edge (pf.cc, astar).
 function searchAcrossRooms(origin, goals, opts) {
   const plainCost = opts.plainCost !== undefined ? opts.plainCost : 1;
   const swampCost = opts.swampCost !== undefined ? opts.swampCost : 5;
@@ -245,6 +247,7 @@ function searchAcrossRooms(origin, goals, opts) {
       const crossesX = Math.floor(x / 50) !== curRx;
       const crossesY = Math.floor(y / 50) !== curRy;
       if ((crossesX && dy !== 0) || (crossesY && dx !== 0)) continue;
+      if ((dx === 0 && onEdge(cur.x)) || (dy === 0 && onEdge(cur.y))) continue;
       const cost = tileCost(x, y);
       if (cost >= 255) continue;
       const key = coordKey(x, y);
@@ -305,6 +308,10 @@ exports.pathFinder = {
     if (goals.length === 0) {
       if (flee || allGoals.length === 0) return { path: [], ops: 0, cost: 0, incomplete: true };
       return searchAcrossRooms(origin, allGoals, opts);
+    }
+    // From an exit tile the real search may step back out and come in again elsewhere.
+    if (!flee && opts.maxRooms !== 1 && (onEdge(origin.x) || onEdge(origin.y))) {
+      return searchAcrossRooms(origin, goals, { ...opts, maxOps });
     }
 
     let costMatrix = null;
