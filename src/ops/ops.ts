@@ -260,6 +260,52 @@ function claimHarvest(src: Source, want: number): number {
 
 const routeCache = new Map<string, ExitConstant[]>();
 let routedPast = "";
+let raidTick = -1;
+let raidStamp = "";
+let activeRaids = new Set<string>();
+
+function raidsNow(): Set<string> {
+  if (raidTick === Game.time) return activeRaids;
+  raidTick = Game.time;
+  const rooms = typeof Memory !== "undefined" ? Memory.opsRooms : undefined;
+  const next = new Set<string>();
+  if (rooms) {
+    for (const [name, info] of Object.entries(rooms)) {
+      if ((info?.raid?.until ?? 0) > Game.time) next.add(name);
+    }
+  }
+  activeRaids = next;
+  raidStamp = next.size > 0 ? [...next].sort().join(",") : "";
+  return activeRaids;
+}
+
+function liveRaidIn(room: string): boolean {
+  const live = Game.rooms[room];
+  if (!live) return false;
+  return live.find(FIND_HOSTILE_CREEPS).some(c => {
+    const owner = c.owner.username;
+    if (owner === "Source Keeper") return false;
+    if (owner !== "Invader" && Memory.opsFoes?.[owner] === undefined) return false;
+    return [ATTACK, RANGED_ATTACK, HEAL].some(p => c.getActiveBodyparts(p) > 0);
+  });
+}
+
+function roomRaided(room: string): boolean {
+  return raidsNow().has(room) || liveRaidIn(room);
+}
+
+function routeCacheKey(): string {
+  raidsNow();
+  return `${limitKey()}#${raidStamp}`;
+}
+
+function stepOffBorder(creep: Creep, opts: MoveToOpts): void {
+  const { x, y, roomName: room } = creep.pos;
+  if (Math.min(x, y, 49 - x, 49 - y) >= 4) return;
+  const spawn = creep.room.find(FIND_MY_SPAWNS)[0];
+  const anchor = spawn ? { x: spawn.pos.x, y: spawn.pos.y } : { x: 25, y: 25 };
+  creep.moveTo(new RoomPosition(anchor.x, anchor.y, room), { ...opts, range: spawn ? 3 : 20, maxRooms: 1 });
+}
 
 function roomManhattan(a: string, b: string): number {
   const pa = roomXY(a);
@@ -267,15 +313,18 @@ function roomManhattan(a: string, b: string): number {
   return Math.abs(pa.rx - pb.rx) + Math.abs(pa.ry - pb.ry);
 }
 
-function nextExitsToward(fromRoom: string, toRoom: string): ExitConstant[] {
-  if (routedPast !== limitKey()) {
-    routedPast = limitKey();
+function nextExitsToward(fromRoom: string, toRoom: string, allowRaids = false): ExitConstant[] {
+  const stamp = routeCacheKey();
+  if (routedPast !== stamp) {
+    routedPast = stamp;
     routeCache.clear();
   }
-  const key = `${fromRoom}->${toRoom}`;
+  const raids = allowRaids ? undefined : raidsNow();
+  const key = `${allowRaids ? "g:" : ""}${fromRoom}->${toRoom}`;
   const cached = routeCache.get(key);
   if (cached !== undefined) return cached;
-  const barred = (name: string): boolean => (isClosed(name) || isGuarded(name)) && name !== toRoom;
+  const barred = (name: string): boolean =>
+    (isClosed(name) || isGuarded(name) || Boolean(raids?.has(name))) && name !== toRoom;
   const routeCallback = (name: string): number => (barred(name) ? Infinity : 1);
   const route = Game.map.findRoute(fromRoom, toRoom, { routeCallback });
   if (!Array.isArray(route) || route.length === 0) {
@@ -369,6 +418,12 @@ function moveToward(
 ): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
   const { x, y, roomName: room } = creep.pos;
+  const job = creep.memory.job ?? "";
+  const allowRaids = job.startsWith("guard:") || job.startsWith("scout:");
+  if (!allowRaids && room !== target.room && target.room !== creep.memory.opRoom && roomRaided(target.room)) {
+    stepOffBorder(creep, opts);
+    return false;
+  }
   if (doorToward({ room, x, y }, target.room)) {
     creep.moveTo(new RoomPosition(target.x, target.y, target.room), opts);
     return false;
@@ -381,8 +436,18 @@ function moveToward(
   }
   if (creep.room.name !== target.room) {
     // Among keepers the way is chosen tile by tile, not exit by exit.
-    const exitDirs = isGuarded(creep.room.name) ? [] : nextExitsToward(creep.room.name, target.room);
+    const guardedHere = isGuarded(creep.room.name);
+    const exitDirs = guardedHere ? [] : nextExitsToward(creep.room.name, target.room, allowRaids);
     if (exitDirs.length === 0) {
+      if (
+        !allowRaids &&
+        !guardedHere &&
+        raidsNow().size > 0 &&
+        nextExitsToward(creep.room.name, target.room, true).length > 0
+      ) {
+        stepOffBorder(creep, opts);
+        return false;
+      }
       creep.moveTo(new RoomPosition(target.x, target.y, target.room), { ...opts, range: stopRange, reusePath: 50 });
       return false;
     }
@@ -395,6 +460,10 @@ function moveToward(
     const localOpts = opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 };
     for (const c of candidates) {
       if (creep.moveTo(c.pos, localOpts) !== ERR_NO_PATH) return false;
+    }
+    if (!allowRaids && raidsNow().size > 0 && nextExitsToward(creep.room.name, target.room, true).length > 0) {
+      stepOffBorder(creep, opts);
+      return false;
     }
   }
   const pos = new RoomPosition(target.x, target.y, target.room);
@@ -2460,6 +2529,32 @@ export function runHunting(room: string, den: Den | undefined, creep: Creep): Re
   let output = 0;
   let deliveredTtl: number | undefined;
   const wounded = creep.hits < creep.hitsMax;
+  if (roomRaided(room)) {
+    if (wounded) creep.heal(creep);
+    creep.memory.arrived = false;
+    const homeRoom = creep.memory.opRoom;
+    const spawn = homeRoom && homeRoom !== room ? Game.rooms[homeRoom]?.find(FIND_MY_SPAWNS)[0] : undefined;
+    const retreat =
+      homeRoom && homeRoom !== room
+        ? spawn
+          ? { x: spawn.pos.x, y: spawn.pos.y, room: homeRoom }
+          : { x: 25, y: 25, room: homeRoom }
+        : undefined;
+    if (creep.room.name === room) {
+      if (retreat) {
+        moveToward(creep, retreat, 3);
+      } else {
+        const exit = creep.pos.findClosestByRange(FIND_EXIT);
+        if (exit) creep.moveTo(exit, { maxRooms: 2 });
+      }
+    } else if (
+      retreat &&
+      (creep.room.name !== retreat.room || Math.min(creep.pos.x, creep.pos.y, 49 - creep.pos.x, 49 - creep.pos.y) < 4)
+    ) {
+      moveToward(creep, retreat, 3);
+    }
+    return { gave: [amount("damage", room, 0)], cpu: nowCpu() - c0 };
+  }
   if (creep.room.name !== room || !den) {
     if (wounded) creep.heal(creep);
     moveToward(creep, { x: 25, y: 25, room }, 20);
