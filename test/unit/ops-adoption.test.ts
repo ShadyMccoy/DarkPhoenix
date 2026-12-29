@@ -226,6 +226,17 @@ describe("ops leftovers: which crew a creep joins when no open job wants it", ()
     assert.isUndefined(joins({}, { work: 5, move: 1 }));
   });
 
+  it("a slow upgrader does not walk off to build, but may join other upgraders", () => {
+    const h = home("W1N1", [1]);
+    const [build] = jobsOf(h);
+    const upgrade = { ...build, id: "upgrade:ctrl:c", kind: "upgrade" };
+    const joins = (op: any, parts: Parts): string | undefined =>
+      crowdedJob(h.graph, { ...h.plan, ops: [op] } as any, creep("left over", parts));
+    assert.isUndefined(joins(build, { work: 5, carry: 1, move: 1 }));
+    assert.equal(joins(upgrade, { work: 5, carry: 1, move: 1 }), upgrade.id);
+    assert.equal(joins(build, { work: 2, carry: 5, move: 4 }), build.id);
+  });
+
   it("a spare stays on offer while its crew is full, and is staff once it is needed", () => {
     const idleOf = (others: number, spare: boolean): string[] => {
       const h = home("W1N1", [1]);

@@ -103,13 +103,15 @@ still happen between rooms: a creep idle for a moment may leave, and its old roo
 ## Rule 3. Nobody is left over
 
 **A creep that no open job wants joins the least crowded job its body can do, and stays on offer.** Haulers already
-crowded in; this adds everyone with WORK and CARRY parts, on a build or upgrade job in their own room.
+crowded in; this adds workers with WORK and CARRY parts, on a build or upgrade job in their own room.
 
 - It is the fallback, after rule 2 (`crowdedJob` in `src/ops/planner.ts`, `joinCrowds` in `src/ops/main.ts`).
 - **Staying on offer matters.** The creep is marked `spare`. While its crew is over target, any job that opens, at home
   or in another room, may still have it. Without the mark it would count as busy, and rule 2 would never find it.
 - It keeps the job it joined while that lasts. It never joins a job that wants nobody (target 0).
-- Creeps that can do neither job, such as a miner without CARRY, are still left without work.
+- Only a builder-shaped body (2 CARRY or more, and not slow) joins a build job. Without this, an upgrader with 1 MOVE
+  walked off loaded when its job left the plan for a moment (`ops-parked-withdraw`). It now waits at the controller.
+- So some are still left without work: that upgrader while its job is gone, and a miner without CARRY.
 - Recycling at a spawn for part of the price does not exist in the ops bot. Not proposed now.
 
 **Passes when** (`test/world/ops-leftover.test.ts`): in `site-done` nobody is without work for more than 50 ticks in a row,
