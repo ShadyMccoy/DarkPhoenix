@@ -297,11 +297,13 @@ export const OP_TYPES: OpTypes = {
       `build:${i.site.id}${i.site.room !== room && i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
     score: i =>
       crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
-    prepare: ({ graph }, { site, supply }) => {
+    prepare: ({ graph }, inputs) => {
+      const { site, supply } = inputs;
       const from = graph.nodes[supply.at];
       if (from?.kind === "source") {
+        const job = OP_TYPES.build.id(inputs, graph.roomName);
         const crew = graph.rooms[graph.roomName].creeps.filter(
-          c => c.memory.job === `build:${site.id}` && !c.spawning && c.room.name === from.room
+          c => c.memory.job === job && !c.spawning && c.room.name === from.room
         );
         from.owed = crew.reduce((sum, c) => sum + c.store.getCapacity(RESOURCE_ENERGY), 0);
       }
