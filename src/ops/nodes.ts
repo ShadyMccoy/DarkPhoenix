@@ -1189,7 +1189,12 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
       refills,
       piles: pilesHere,
       stores: storesHere,
-      link: findLink(links, primarySpawn.pos.x, primarySpawn.pos.y, 3)
+      link: findLink(
+        links.filter(l => l.id !== controllerNode?.link?.id),
+        primarySpawn.pos.x,
+        primarySpawn.pos.y,
+        3
+      )
     };
     spawnNode.post = findTellerPost(room.name, primarySpawn, spawnNode.link, storesHere, allStructures);
   }

@@ -17,6 +17,7 @@
     "board:v2": "npm run build:ops && node scripts/audit-v2.js --board",
     "gym:expand": "npm run build:ops && node scripts/gym-expand.js",
     "gym:links": "npm run build:ops && node scripts/gym-links.js",
+    "gym:herd": "npm run build:ops && node scripts/gym-herd.js",
     "gym:feed": "npm run build:ops && node scripts/gym-feed.js",
     "board:gcl": "npm run build:ops && node scripts/audit-gcl.js --board",
     "race:rcl8": "npm run build:ops && node scripts/race-rcl8.js",
