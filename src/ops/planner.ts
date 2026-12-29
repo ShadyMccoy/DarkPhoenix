@@ -2444,7 +2444,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               ? 1
               : MAX_BUILDERS;
           const bTarget = covered
-            ? alive.length
+            ? Math.min(alive.length, maxBuilders)
             : Math.max(1, Math.min(maxBuilders, byRate, byStaffed, bySite, bySpawn));
           if (sizedScore.ok && (covered || bTarget * sizedScore.consumes.spawnPartsEt <= capexSpawnLimit)) {
             const crew = reusable.slice(0, bTarget);
@@ -2460,7 +2460,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                   spawnNodeId: spawnNode.id,
                   supply: flow("energy", buildFromNode.id, buildEnergyEt),
                   site,
-                  body: covered ? creepBody(alive[0]) : sizedBody,
+                  body: sizedBody,
                   count: bTarget,
                   walk,
                   dist: siteDist
@@ -2818,7 +2818,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             const covered = covers(haulHorizon(haulLeg.body, haulLeg.dist), Math.max(0, burn - wiredEt));
             const topNeed =
               haulLeg === bridgeTopUp && ctrlNode.link
-                ? Math.max(chOut, burn - staffedDirectCtrlEt - wiredEt)
+                ? Math.max(burn > 0 ? 1 : 0, burn - staffedDirectCtrlEt - wiredEt)
                 : burn - staffedDirectCtrlEt - wiredEt;
             const bought = covered ? 0 : Math.min(chTarget, Math.ceil(Math.max(0, topNeed) / each));
             if (bought > 0) {
@@ -3479,7 +3479,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const unloadMin = hasSale ? SHIPPING_FUEL : MIN_LOT;
         if (excess >= unloadMin) {
           const dist = Math.max(1, termDist);
-          const unloadEt = Math.min(150, Math.max(SOURCE_RATE, excess / 50));
+          const unloadEt = Math.min(150, Math.max(50, excess / 50));
           const body = haulerBodyFor(unloadEt, dist, budget, false);
           const hire = body ? scoreSpawn(body, dist) : null;
           const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, unloadEt) : null;
@@ -3919,6 +3919,37 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     const liveCarry = jobStaffedCarry(jc, op, lead) + (hired?.get(op.id) ?? 0) * op.body.carry;
     return liveCarry > 0 && haulRate(liveCarry, dist) >= need - 1e-6;
   };
+  const isSmallBuild = (op: OpOf<"build">): boolean => {
+    const site = op.inputs.site;
+    if (!site) return false;
+    if (site.structureType === STRUCTURE_ROAD) return true;
+    const open = graph.openSites?.find(
+      s =>
+        s.pos.roomName === site.room &&
+        s.pos.x === site.x &&
+        s.pos.y === site.y &&
+        s.structureType === site.structureType
+    );
+    return (open ? open.progressTotal - open.progress : site.cost ?? Infinity) <= 300;
+  };
+  const smallBuildStaff = (jc: Creep[], op: OpOf<"build">, lead: number): number => {
+    let whole = 0;
+    let pooled = 0;
+    for (const c of jc) {
+      if (!isAlive(c, lead)) continue;
+      const work = c.getActiveBodyparts(WORK);
+      const carry = c.getActiveBodyparts(CARRY);
+      const move = c.getActiveBodyparts(MOVE);
+      const share = c.spawning
+        ? 1
+        : work >= op.body.work && carry > 0 && move >= Math.ceil((work + carry) / 2)
+        ? 1
+        : bodyShare(c, op);
+      if (share >= 0.75) whole++;
+      else pooled += share;
+    }
+    return whole + Math.floor(pooled + 1e-9);
+  };
   const staffOf = (op: Op, lead: number): number => {
     const jc = jobCreeps(op.id);
     return op.kind === "upgrade"
@@ -3927,7 +3958,9 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       ? op.target
       : isHaulLike(op) && haulSaturated(op, lead)
       ? op.target
-      : (op.kind === "mine" || op.kind === "fill" || op.kind === "build" || isHaulLike(op)
+      : (op.kind === "build" && isSmallBuild(op)
+          ? smallBuildStaff(jc, op, lead)
+          : op.kind === "mine" || op.kind === "fill" || op.kind === "build" || isHaulLike(op)
           ? jobDesignStaff(jc, op, lead)
           : mixedStaff(jc, op, lead)) + (hired?.get(op.id) ?? 0);
   };
