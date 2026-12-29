@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, runFor, runUntil } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, runFor, runUntil, strangeSite } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
 const { setGcl } = require("../sim/gridWorld");
 
@@ -206,6 +206,16 @@ describe("ops scout", function () {
     assert.isAbove(sim.memoryData.opsRooms?.W0N1?.seen ?? 0, 0, "their room never scouted");
     const strayed = [...jobs].filter(j => !j.includes("->ctrl:") && !j.startsWith("haul:src:home"));
     assert.deepEqual(strayed, []);
+  });
+
+  it("a stranger's spawn site left in a room we claim does not keep ours out", () => {
+    const sim = row(bot.file, { W2N1: wild("a") });
+    setGcl(sim, 2);
+    sim.users.foe = { _id: "foe", username: "foe" };
+    sim.roomObjects.left = strangeSite("left", "W2N1");
+    const marked = (): boolean => objects(sim).some(o => o.type === "constructionSite" && o.room === "W2N1" && o.user !== "foe");
+    assert.isTrue(runUntil(sim, 1500, () => (stock(sim), marked())), "never marked its own");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
   });
 
   it("a room whose controller is walled in is passed over for a poorer one", () => {

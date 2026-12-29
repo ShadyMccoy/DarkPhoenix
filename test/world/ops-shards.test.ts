@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { BORDERED_TERRAIN, extensions, objects, opsBot } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, extensions, objects, opsBot, strangeSite } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
 const { joinShards } = require("../sim/twoShards");
 const { setGcl } = require("../sim/gridWorld");
@@ -52,7 +52,7 @@ function world(botFile: string, limits: Record<string, number>): any {
     return false;
   };
   const news = (): any => (both.notes.shard1 ? JSON.parse(both.notes.shard1) : undefined);
-  return { near, far, run, news, hired };
+  return { near, far, run, news, hired, splits: both.splits };
 }
 
 const scoutsOn = (sim: any): any[] => objects(sim).filter((o: any) => o.type === "creep" && o.body.every((p: any) => p.type === "move"));
@@ -124,6 +124,46 @@ describe("ops across shards", function () {
       assert.isAtLeast(there(far, "controller")[0].level, 2);
       assert.isEmpty(jobs(far).filter(j => j.startsWith("cross:")));
       assert.deepEqual([...loopErrors(near), ...loopErrors(far)], []);
+    });
+
+    it("once it is claimed the shard with most rooms splits the CPU by rooms", () => {
+      const both = world(bot.file, { shard0: 280, shard1: 20 });
+      const { near, far, run, splits } = both;
+      for (const sim of [near, far]) setGcl(sim, 2);
+      assert.isTrue(run(3500, () => splits.length > 0), "never split");
+      assert.deepEqual(splits, [{ shard0: 150, shard1: 150 }]);
+      assert.deepEqual([...loopErrors(near), ...loopErrors(far)], []);
+    });
+
+    it("rooms on the other shard count towards the GCL here", () => {
+      const both = world(bot.file, { shard0: 280, shard1: 20 });
+      const { near, far, run, splits } = both;
+      for (const sim of [near, far]) setGcl(sim, 2);
+      assert.isTrue(run(3500, () => splits.length > 0), "never claimed");
+      for (const [i, o] of wild("late", 2).entries()) near.roomObjects[`late${i}`] = { hits: 1, ...o, _id: `late${i}`, room: NORTH, level: 0 };
+      const claimers = new Set<string>();
+      run(800, () => (jobs(near).filter(j => j.startsWith("claim:")).forEach(j => claimers.add(j)), false));
+      assert.isTrue(Object.values<any>(near.memoryData.opsWorld).some(o => o.kind === "controller" && o.room === NORTH), "never noticed");
+      assert.deepEqual([...claimers], [], "claimers sent for a room the GCL does not allow");
+    });
+
+    it("a stranger's spawn site left in the room does not keep ours out", () => {
+      const both = world(bot.file, { shard0: 280, shard1: 20 });
+      const { near, far, run } = both;
+      for (const sim of [near, far]) setGcl(sim, 2);
+      far.users.foe = { _id: "foe", username: "foe" };
+      far.roomObjects.left = strangeSite("left", "W2S31");
+      assert.isTrue(run(3500, () => there(far, "constructionSite").length > 0), "never marked its own");
+      assert.isUndefined(far.roomObjects.left);
+      assert.deepEqual([...loopErrors(near), ...loopErrors(far)], []);
+    });
+
+    it("told not to share, the bot leaves the CPU as it was set by hand", () => {
+      const both = world(bot.file, { shard0: 280, shard1: 20 });
+      for (const sim of [both.near, both.far]) setGcl(sim, 2);
+      both.run(1500, () => ((both.near.memoryData.shareCpu = both.far.memoryData.shareCpu = false), false));
+      assert.isNotEmpty(there(both.far, "controller"), "nothing claimed");
+      assert.deepEqual(both.splits, []);
     });
 
     it("a claimer lost beyond the gate is not followed by another at once", () => {

@@ -1058,6 +1058,13 @@ export const STRATEGIES: Strategy[] = [
   sendSwampRoads
 ];
 
+/** Lays out the first spawn of a room of ours. A site another player left there takes up the one spawn allowed. */
+export function markFirstSpawn(room: Room, { x, y }: { x: number; y: number }): void {
+  const left = room.find(FIND_HOSTILE_CONSTRUCTION_SITES);
+  for (const site of left) site.remove();
+  if (left.length === 0) room.createConstructionSite(x, y, STRUCTURE_SPAWN);
+}
+
 /** The first spawn of the room being settled: worth what the room's own sources give. */
 export function colonySite(graph: NodeGraph): Site | null {
   const { colony } = graph;

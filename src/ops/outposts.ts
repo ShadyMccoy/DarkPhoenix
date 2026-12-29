@@ -5,14 +5,15 @@
 import { bestLand, newsOf, readBase, readOutposts } from "./nodes";
 import { runClaim, runPioneer, runScout } from "./ops";
 import { planSpawnSpot } from "./placement";
-import { NEWS_EVERY, tellNews } from "./shards";
+import { NEWS_EVERY, splitCpu, tellNews } from "./shards";
+import { markFirstSpawn } from "./sites";
 import { WorldNode } from "./types";
 
 type Settling = NonNullable<ReturnType<typeof readBase>>;
 
 function markSpawn({ controller, sources, site }: Settling): void {
   const spot = site ? null : planSpawnSpot(controller.room, [controller, ...sources]);
-  if (spot) Game.rooms[controller.room].createConstructionSite(spot.x, spot.y, STRUCTURE_SPAWN);
+  if (spot) markFirstSpawn(Game.rooms[controller.room], spot);
 }
 
 /** The source with the fewest workmen on it that has a tile left to dig from. */
@@ -50,5 +51,7 @@ export function runOutposts(): void {
       if (goal) runClaim(goal, c);
     }
   }
-  if (tells) tellNews(outposts.map(newsOf));
+  if (!tells) return;
+  tellNews(outposts.map(newsOf));
+  if (base) splitCpu(base.rooms);
 }
