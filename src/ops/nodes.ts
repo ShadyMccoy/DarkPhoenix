@@ -418,7 +418,7 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
     droppedMinerals,
     containers,
     storages,
-    stores: [...containers, ...storages],
+    stores: [...storages, ...containers],
     links,
     extractors,
     terminal,
