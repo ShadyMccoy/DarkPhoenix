@@ -15,12 +15,14 @@ import {
   Place,
   TerrainOf,
   doorKey,
+  hasDoors,
   inKeeperRing,
   isClosed,
   isGuarded,
   limitKey,
   limitRooms,
-  roomsConnect
+  roomsConnect,
+  tripBetween
 } from "./paths";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
 import { News, addressOf, worthLooking } from "./shards";
@@ -853,7 +855,9 @@ function shutRooms(hunts: Record<string, unknown>): void {
   const closed = closedNow().filter(r => !hunts[r]);
   const doors: Door[] = [];
   for (const [room, { portals = [] }] of Object.entries(rooms)) {
-    for (const { x, y, to, closes = Infinity } of portals) if (closes > Game.time) doors.push({ room, x, y, to });
+    for (const { x, y, to, closes } of portals) {
+      if ((closes ?? Infinity) > Game.time) doors.push({ room, x, y, to, closes });
+    }
   }
   if (limitRooms(closed, guards, doors)) for (const cache of [trailFloods, trailCache, spawnTrails]) cache.clear();
   const shut = new Set([...closed, ...Object.keys(guards)]);
@@ -983,7 +987,11 @@ function readRealm(
   const walk = (home: string, land: Land): number | null => {
     const from = hubs.find(h => h.room === home);
     const steps = from ? spawnTrail(from, worldCache[land.controllerNodeId]) : Infinity;
-    return steps < CREEP_CLAIM_LIFE_TIME ? steps : null;
+    if (steps >= CREEP_CLAIM_LIFE_TIME) return null;
+    if (!land.owned && hasDoors() && !tripBetween(trailOf, home, land.room, Game.time + steps + CREEP_LIFE_TIME)) {
+      return null;
+    }
+    return steps;
   };
   const shedPick = Memory.claimRooms === false ? null : shedColony(homes, lands, slots, walk, blocked);
   const sheds: Record<string, { room: string; controllerNodeId: string }> = {};
