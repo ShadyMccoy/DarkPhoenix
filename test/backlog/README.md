@@ -312,7 +312,7 @@ baseline for one made after: make it again.
 | `REFILL-MOVETO-OPTS` | Merged (`84f3b4b`, `bf74704`): `{ range: 1, maxRooms: 1, reusePath: 1 }` in `tryMoveRefill` (`ops.ts:3153,3159`) | `ops.ts` | **`terminal-unload 64->66%`**, `fed.up +0.61 e/t`, `termEnd 1810->30`, world `33/33` |
 | `FILLER-BODY-DEMAND` | Merged (`a307973`, `3a62c6b`, `STEADY-FILLER-BODY`): sum all non-fill `spawn` ops for `fillDemandEt` & trim `8C8M -> 4C4M/5C5M` strictly inside `FILLER-DEMAND-STEADY` gate | `planner.ts` | **`W0N0 51.73->52.87 CP/t (sust 52.38!)`**, **`SUM bodies -1.62 e/t`**, **`terminal-unload 67%`**, `gym:filler 10/10` |
 | `SKIP-DEAD-CONTAINERS` | Merged (`6cabcab`): skip tower & creep repair of linked energy-only `srcCont` and empty linked `ctrlCont` (`!ctrlHaul`) | `upkeep.ts`, `nodes.ts` | **`6666 +1.12 selfUp`**, **`7777 +1.27`**, **`7888 53.79 CP/t (+0.59, sust 52.44, iCPU -0.28)`**, world `37/37` |
-| `TELLER-SMALL-FLOW` | In flight (`swarm/teller-small-flow`): lower `tellerBody` `6C` floor for low `flowEt <= 20` | `sizing.ts` | `#111` Lead #3 (`~0.27-0.40 e/t`) |
+| `TELLER-HUB-FLOW` | Merged (`b7f53cb`, `bca1002`): reconcile post teller from `max(spawnLinkInEt, spawnLinkOutActualEt)` & lower floor `6->4` | `planner.ts`, `sizing.ts` | **`7777 -0.26 bodies / +0.19 selfUp`**, **`7888 53.74 CP/t, link spawn +1.83/t, upg noE 6.3->3.0%`** |
 | `R56-STEADY-UPGRADE` | In flight (`swarm/r56-steady-upgrade`): check `budget < 5000` `steady` overlap in `upgradeScore.ts:70` | `upgradeScore.ts` | `#111` Lead #2 (`~0.40 e/t` in `5555/6666`) |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
