@@ -3298,6 +3298,46 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       planBuild();
     }
   }
+  if (spawnNode.post) {
+    const tellerIdx = ops.findIndex(
+      o => o.kind === "haul" && o.inputs.supply.at === spawnNode.id && o.inputs.toNodeId === spawnNode.id
+    );
+    if (tellerIdx >= 0) {
+      const tellerOp = ops[tellerIdx] as OpOf<"haul">;
+      const tellerSpawnIdx = ops.findIndex(o => o.kind === "spawn" && o.inputs.forId === tellerOp.id);
+      const spawnLinkOutActualEt = ops.reduce(
+        (s, o) => (o.kind === "link" && o.inputs.supply.at === spawnNode.id ? s + o.inputs.supply.rate : s),
+        0
+      );
+      const hubFlowEt = Math.max(spawnLinkInEt, spawnLinkOutActualEt);
+      const nextBody = tellerBody(hubFlowEt, tellerBudget);
+      if (nextBody && tellerSpawnIdx >= 0 && nextBody.carry !== tellerOp.inputs.crew.body.carry) {
+        const oldSpawn = ops[tellerSpawnIdx] as OpOf<"spawn">;
+        const nextSpawn = scoreSpawn(nextBody, 0);
+        const [newSpawn, newTeller] = makeCrewedOp(
+          "haul",
+          roomName,
+          {
+            spawnNodeId: spawnNode.id,
+            supply: tellerOp.inputs.supply,
+            toNodeId: spawnNode.id,
+            body: nextBody,
+            count: 1,
+            walk: 0,
+            posts: [spawnNode.post],
+            dist: 2
+          },
+          { priority: tellerOp.priority, replaceLead: (nextSpawn.deliveryTicks ?? 0) + 2 }
+        );
+        ops[tellerSpawnIdx] = newSpawn;
+        ops[tellerIdx] = newTeller;
+        spawnUsed += newSpawn.score.spawnPartsEt - oldSpawn.score.spawnPartsEt;
+        totalBodyEnergyEt += newSpawn.score.energyEt - oldSpawn.score.energyEt;
+        const chainIdx = chains.findIndex(c => c.startsWith("teller: "));
+        if (chainIdx >= 0) chains[chainIdx] = `teller: 1xH(${nextBody.carry}C) spawn.link <-> bank`;
+      }
+    }
+  }
   if (!urgentRepair) planRepair();
 
   const planMineral = (): void => {
