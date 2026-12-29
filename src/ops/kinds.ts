@@ -1,26 +1,33 @@
-import { boothTaken, restingPlan, runBoosting } from "./boosting";
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
 import { Good, Report, amount, flow } from "./flow";
 import {
+  BOOST_MIN_TTL,
+  INTENT_CPU,
   noteIncomingLinkShot,
   opsBodyCost,
   opsPartCount,
   prepareLabs,
+  unboostedWorkParts,
   runBidding,
   runBuilding,
-  runDigging,
   runClaim,
-  runGuard,
+  runCoreBuster,
+  runCrossing,
+  runDigging,
   runFilling,
+  runGuard,
   runHauling,
   runHubKeeper,
+  runHunting,
   runLink,
+  runMinHaul,
   runMineralHauling,
   runMineralMining,
   runRepair,
   runReserve,
   runScout,
   runSelling,
+  runSending,
   runSourceMining,
   runTeller,
   runTending,
@@ -32,7 +39,9 @@ import {
   scoreDig,
   scoreHaul,
   scoreHaulMineral,
+  scoreHunt,
   scoreLink,
+  scoreMinHaul,
   scoreMine,
   scoreMineMineral,
   scoreReact,
@@ -44,8 +53,10 @@ import {
   scoreWork,
   towerPower
 } from "./ops";
-import { bankSpare } from "./stock";
-import { layRoad, spawnName } from "./sites";
+import { crossId } from "./shards";
+import { bankReserve, bankSpare } from "./stock";
+import { layRoad, markFirstSpawn, spawnName } from "./sites";
+import { MEND_EVERY, nextRepair, towerMend } from "./upkeep";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 import { loadedTripTicks } from "../primitives";
 
@@ -256,8 +267,9 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
       const ctrl = graph.nodes[i.controllerNodeId];
-      if (graph.labNode && runBoosting(graph.labNode, i.boost?.good, creep, graph.tick)) return { gave: [], cpu: 0 };
-      return from && ctrl ? runUpgrading(from, ctrl, creep) : null;
+      const labNode = i.boost ? graph.nodes[i.boost.labNodeId] : undefined;
+      const boost = i.boost && labNode ? { mineral: i.boost.mineral, labNode } : undefined;
+      return from && ctrl ? runUpgrading(from, ctrl, creep, graph.spawnNode, boost) : null;
     }
   },
   work: {
@@ -286,11 +298,13 @@ export const OP_TYPES: OpTypes = {
       `build:${i.site.id}${i.site.room !== room && i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
     score: i =>
       crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
-    prepare: ({ graph }, { site, supply }) => {
+    prepare: ({ graph }, inputs) => {
+      const { site, supply } = inputs;
       const from = graph.nodes[supply.at];
       if (from?.kind === "source") {
+        const job = OP_TYPES.build.id(inputs, graph.roomName);
         const crew = graph.rooms[graph.roomName].creeps.filter(
-          c => c.memory.job === `build:${site.id}` && !c.spawning && c.room.name === from.room
+          c => c.memory.job === job && !c.spawning && c.room.name === from.room
         );
         from.owed = crew.reduce((sum, c) => sum + c.store.getCapacity(RESOURCE_ENERGY), 0);
       }
@@ -324,7 +338,8 @@ export const OP_TYPES: OpTypes = {
       }
       if (obstacle) clearSiteTile(room, site);
       // A room's first spawn keeps the game's own name: the names given here mark the extra ones.
-      if (site.structureType === STRUCTURE_SPAWN && !settling) {
+      if (settling) markFirstSpawn(room, site);
+      else if (site.structureType === STRUCTURE_SPAWN) {
         const taken = (n: string): boolean =>
           Boolean(Game.spawns[n]) ||
           Object.values(Game.constructionSites).some(s => (s as { name?: string }).name === n);
@@ -351,20 +366,8 @@ export const OP_TYPES: OpTypes = {
     score: i => crewed("upkeep", i.supply.at, i.crew, ttl => scoreRepair(i.crew.body, i.dist, ttl, i.supply.rate)),
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
-      const damaged = graph.damagedRoads;
-      if (!from || damaged.length === 0) return null;
-      const first = damaged[0];
-      if (first.structureType === STRUCTURE_CONTAINER && first.hits < first.hitsMax * 0.5) {
-        const local = damaged.find(
-          r =>
-            r.structureType === STRUCTURE_CONTAINER &&
-            r.hits < r.hitsMax * 0.5 &&
-            r.pos.roomName === creep.room.name &&
-            creep.pos.getRangeTo(r.pos) <= 3
-        );
-        return runRepair(from, local ?? first, creep);
-      }
-      return runRepair(from, first, creep);
+      const worn = nextRepair(creep, graph.damagedRoads);
+      return from && worn ? runRepair(from, worn, creep) : null;
     }
   },
   reserve: {
@@ -406,7 +409,9 @@ export const OP_TYPES: OpTypes = {
           y: c.pos.y,
           energy: c.store[RESOURCE_ENERGY],
           slot: idx,
-          toSpawn: Boolean(c.memory.toSpawn)
+          toSpawn: Boolean(c.memory.toSpawn),
+          loading: !c.memory.d,
+          hasRoom: c.store.getFreeCapacity(RESOURCE_ENERGY) > 0
         }));
       return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
     }
@@ -458,6 +463,22 @@ export const OP_TYPES: OpTypes = {
       return runDigging({ mineral, to, hub, dist: i.dist, fuel: i.fuel, spare: bankSpare(graph) }, creep);
     }
   },
+  minHaul: {
+    actor: "creep",
+    station: i => i.terminalNodeId,
+    id: i => `minHaul:${i.terminalNodeId}`,
+    score: i =>
+      crewed("mineral", i.terminalNodeId, i.crew, ttl =>
+        scoreMinHaul(i.crew.body, i.dist, ttl, i.resources.length > 0 || i.fuel > 0 ? Infinity : 0)
+      ),
+    run: ({ graph }, i, creep) => {
+      const to = graph.nodes[i.terminalNodeId];
+      const hub = graph.spawnNode;
+      if (!to || !hub) return null;
+      const spare = Math.max(0, bankSpare(graph) - bankReserve(graph));
+      return runMinHaul({ hub, to, dist: i.dist, resources: i.resources, fuel: i.fuel, spare }, creep);
+    }
+  },
   react: {
     actor: "creep",
     station: i => i.labNodeId,
@@ -465,11 +486,21 @@ export const OP_TYPES: OpTypes = {
     score: i => crewed("compound", i.labNodeId, i.crew, ttl => scoreReact(i.crew.body, ttl, i.rate), i.rate),
     prepare: ({ graph }, i) => {
       const node = graph.nodes[i.labNodeId];
-      const { creeps } = graph.rooms[graph.roomName];
-      const crew = creeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
-      if (node && boothTaken(node, creeps, graph.tick)) {
-        node.labPlan = restingPlan(node, crew, crew.find(c => c.memory.make)?.memory.make ?? null);
-      } else if (node) prepareLabs(node, i.goal, crew);
+      const crew = graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
+      if (!node) return;
+      if (!i.boost) {
+        prepareLabs(node, i.goal, crew);
+        return;
+      }
+      const upgradeJob = graph.controllerNode ? `upgrade:${graph.controllerNode.id}` : "";
+      const upgraders = upgradeJob ? graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === upgradeJob) : [];
+      const active = upgraders.some(
+        c =>
+          (c.spawning || (c.ticksToLive ?? 0) > BOOST_MIN_TTL) &&
+          (!i.boost!.creepId || c.id === i.boost!.creepId) &&
+          unboostedWorkParts(c) >= i.boost!.parts
+      );
+      prepareLabs(node, i.goal, crew, active ? i.boost : undefined, upgraders);
     },
     run: ({ graph }, i, creep) => {
       const node = graph.nodes[i.labNodeId];
@@ -504,6 +535,20 @@ export const OP_TYPES: OpTypes = {
       return node ? runBidding(node, i, Game.market, graph.tick) : null;
     }
   },
+  send: {
+    actor: "structure",
+    id: i => `send:${i.toRoom}`,
+    score: i => ({
+      gives: [flow("energy", i.toRoom, i.amount / TERMINAL_COOLDOWN)],
+      energyEt: i.cost / TERMINAL_COOLDOWN,
+      spawnPartsEt: 0,
+      cpuPerBody: INTENT_CPU / TERMINAL_COOLDOWN
+    }),
+    run: ({ graph }, i) => {
+      const node = graph.nodes[i.terminalNodeId];
+      return node ? runSending(node, i) : null;
+    }
+  },
   claim: {
     actor: "creep",
     station: i => i.controllerNodeId,
@@ -512,6 +557,26 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i, creep) => {
       const ctrl = graph.nodes[i.controllerNodeId];
       return ctrl ? runClaim(ctrl, creep) : null;
+    }
+  },
+  unclaim: {
+    actor: "structure",
+    id: i => `unclaim:${i.room}`,
+    score: i => ({
+      gives: [flow("room", i.controllerNodeId, 0)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: INTENT_CPU
+    }),
+    run: (_ctx, i) => {
+      const ctrl = Game.rooms[i.room]?.controller;
+      if (ctrl?.my && ctrl.unclaim() === OK) {
+        if (typeof Memory !== "undefined" && Memory.opsWorld?.[i.controllerNodeId]) {
+          Memory.opsWorld[i.controllerNodeId].owned = false;
+        }
+        return { gave: [amount("room", i.controllerNodeId, 1)], cpu: INTENT_CPU };
+      }
+      return null;
     }
   },
   scout: {
@@ -527,8 +592,15 @@ export const OP_TYPES: OpTypes = {
     }),
     run: ({ graph }, i, creep) => {
       const home = graph.nodes[i.homeNodeId];
-      return home ? runScout(home, graph.unseen, creep) : null;
+      return home ? runScout(home.id, graph.unseen, creep) : null;
     }
+  },
+  cross: {
+    actor: "creep",
+    station: i => i.to,
+    id: i => crossId(i.trade, i.to),
+    score: i => ({ gives: [i.crew], energyEt: 0, spawnPartsEt: 0, cpuPerBody: INTENT_CPU }),
+    run: (_ctx, i, creep) => runCrossing(i.to, creep)
   },
   guard: {
     actor: "creep",
@@ -542,35 +614,52 @@ export const OP_TYPES: OpTypes = {
     }),
     run: ({ graph }, i, creep) => runGuard(i.room, graph.hostiles[i.room] ?? [], creep)
   },
+  clearCore: {
+    actor: "creep",
+    station: i => i.room,
+    id: i => `clearCore:${i.room}`,
+    score: i => ({
+      gives: [flow("damage", i.room, 30 * (i.crew.body.attack ?? 0) * i.crew.rate)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0.3
+    }),
+    run: (_ctx, i, creep) => runCoreBuster(i.room, { x: i.x, y: i.y }, creep)
+  },
+  hunt: {
+    actor: "creep",
+    station: i => i.room,
+    id: i => `hunt:${i.room}`,
+    score: i => crewed("damage", i.room, i.crew, () => scoreHunt(i.lairs), scoreHunt(i.lairs).outputEt),
+    run: ({ graph }, i, creep) => runHunting(i.room, graph.dens?.[i.room], creep)
+  },
   tower: {
     actor: "structure",
     id: i => `tower:${i.room}`,
     // Promised at the far end of the room, where a raid comes in.
     score: i => ({
-      gives: [flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0)],
+      gives: [
+        flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0),
+        flow("upkeep", i.room, i.raided ? 0 : Math.min(i.decay, towerMend(0) / MEND_EVERY) / REPAIR_POWER)
+      ],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: 0.2 * i.count
     }),
-    run: ({ graph }, i) => runTowers(i.room, graph.towers, graph.hostiles[i.room] ?? [])
+    run: ({ graph }, i) => runTowers(i.room, graph.towers, graph.hostiles[i.room] ?? [], graph.towerCare?.worn)
   }
 };
 
 function haulRun(
   graph: NodeGraph,
-  i: { supply: { at: string }; toNodeId: string; dist: number; upTo?: number },
+  i: { supply: { at: string }; toNodeId: string; dist: number; leave?: number },
   creep: Creep,
   roaded: boolean,
   tiles: number
 ): Report<"energy"> | null {
   const from = graph.nodes[i.supply.at];
-  const end = graph.nodes[i.toNodeId];
-  if (!from || !end) return null;
-  const desk = end.kind === "terminal" ? end.terminal : undefined;
-  if (desk && creep.store[RESOURCE_ENERGY] === 0 && desk.store[RESOURCE_ENERGY] >= (i.upTo ?? Infinity)) {
-    return { gave: [], cpu: 0, idle: true };
-  }
-  const to = desk ? { ...end, stores: [desk as unknown as StructureStorage] } : end;
+  const to = graph.nodes[i.toNodeId];
+  if (!from || !to) return null;
   if (from.id === to.id && from.kind === "spawn" && from.link) {
     const ctrl = graph.controllerNode ?? undefined;
     return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);
@@ -585,7 +674,7 @@ function haulRun(
   const emptySteps = roaded && work * 5 <= move ? Math.max(1, Math.min(steps, i.dist - 1)) : steps;
   const tripTicks = wait + loadedTicks;
   const roundTripTicks = wait + emptySteps * emptyPace + loadedTicks;
-  return runHauling(from, to, creep, tripTicks, roundTripTicks);
+  return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0);
 }
 
 export function typeOf<K extends OpKind>(kind: K): OpType<K> {
@@ -631,7 +720,9 @@ const sameBody = (a: OpsBodyShape, b: OpsBodyShape): boolean =>
   a.carry === b.carry &&
   a.move === b.move &&
   (a.claim ?? 0) === (b.claim ?? 0) &&
-  (a.ranged ?? 0) === (b.ranged ?? 0);
+  (a.ranged ?? 0) === (b.ranged ?? 0) &&
+  (a.attack ?? 0) === (b.attack ?? 0) &&
+  (a.heal ?? 0) === (b.heal ?? 0);
 
 /** The op's score at the bodies on station, each counted as the share of a design body its own body yields. */
 export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
@@ -649,9 +740,9 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
 }
 
 /** Kinds that take no crew. */
-export const BODILESS: OpKind[] = ["spawn", "link", "sell", "bid", "tower"];
+export const BODILESS = (Object.keys(OP_TYPES) as OpKind[]).filter(kind => OP_TYPES[kind].actor === "structure");
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "bid" | "tower">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "bid" | "send" | "unclaim" | "tower">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

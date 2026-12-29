@@ -181,3 +181,17 @@ export const towers: (level: number) => Record<string, unknown>[] = require("./g
 export function plan(sim: any, room: string): any {
   return sim.memoryData.opsPlans?.[room];
 }
+
+/** A spawn site another player left behind. */
+export const strangeSite = (_id: string, room: string): object => ({
+  _id,
+  type: "constructionSite",
+  structureType: "spawn",
+  name: "Spawn87",
+  room,
+  x: 6,
+  y: 6,
+  user: "foe",
+  progress: 0,
+  progressTotal: 15000
+});

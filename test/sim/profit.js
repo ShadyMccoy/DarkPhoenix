@@ -255,9 +255,9 @@ function colonyWeightedGcl({ gclDelta = 0, rclCpDelta = 0, rcl8CpWeight = DEFAUL
   return subRcl8Cp + rcl8CpWeight * rcl8Cp;
 }
 
-/** Total CPU-net colony GCL value over a window or full run. */
-function colonyNetGcl({ gclDelta = 0, built = 0, mineralCredit = 0, intentCpu = 0, cpuPrice = DEFAULT_CPU_PRICE }) {
-  return gclDelta + built + mineralCredit - cpuPrice * intentCpu;
+/** Total CPU-net colony GCL value over a window: energy taken out of the banks is charged in full, energy put in earns nothing. */
+function colonyNetGcl({ gclDelta = 0, built = 0, mineralCredit = 0, bankDelta = 0, intentCpu = 0, cpuPrice = DEFAULT_CPU_PRICE }) {
+  return gclDelta + built + mineralCredit + Math.min(0, bankDelta) - cpuPrice * intentCpu;
 }
 
 /** Total CPU-net weighted colony score (valuing < RCL 8 CP at 1.0 and RCL 8 CP at `rcl8CpWeight`). */
@@ -267,22 +267,25 @@ function colonyNetWeightedGcl({
   rcl8CpWeight = DEFAULT_RCL8_CP_WEIGHT,
   built = 0,
   mineralCredit = 0,
+  bankDelta = 0,
   intentCpu = 0,
   cpuPrice = DEFAULT_CPU_PRICE
 }) {
-  return colonyWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight }) + built + mineralCredit - cpuPrice * intentCpu;
+  return (
+    colonyWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight }) + built + mineralCredit + Math.min(0, bankDelta) - cpuPrice * intentCpu
+  );
 }
 
 /** Evaluate colonyNetGcl (total and per-tick) across the standard CPU shadow price grid. */
 function colonyGclSensitivity(
-  { gclDelta = 0, built = 0, mineralCredit = 0, intentCpu = 0, ticks = 1 },
+  { gclDelta = 0, built = 0, mineralCredit = 0, bankDelta = 0, intentCpu = 0, ticks = 1 },
   prices = CPU_PRICE_GRID
 ) {
   const denom = Math.max(1, ticks);
   const total = {};
   const perTick = {};
   for (const p of prices) {
-    const net = colonyNetGcl({ gclDelta, built, mineralCredit, intentCpu, cpuPrice: p });
+    const net = colonyNetGcl({ gclDelta, built, mineralCredit, bankDelta, intentCpu, cpuPrice: p });
     total[p] = Math.round(net);
     perTick[p] = Number((net / denom).toFixed(2));
   }
@@ -291,14 +294,23 @@ function colonyGclSensitivity(
 
 /** Evaluate colonyNetWeightedGcl (total and per-tick) across the standard CPU shadow price grid. */
 function colonyWeightedSensitivity(
-  { gclDelta = 0, rclCpDelta = 0, rcl8CpWeight = DEFAULT_RCL8_CP_WEIGHT, built = 0, mineralCredit = 0, intentCpu = 0, ticks = 1 },
+  {
+    gclDelta = 0,
+    rclCpDelta = 0,
+    rcl8CpWeight = DEFAULT_RCL8_CP_WEIGHT,
+    built = 0,
+    mineralCredit = 0,
+    bankDelta = 0,
+    intentCpu = 0,
+    ticks = 1
+  },
   prices = CPU_PRICE_GRID
 ) {
   const denom = Math.max(1, ticks);
   const total = {};
   const perTick = {};
   for (const p of prices) {
-    const net = colonyNetWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight, built, mineralCredit, intentCpu, cpuPrice: p });
+    const net = colonyNetWeightedGcl({ gclDelta, rclCpDelta, rcl8CpWeight, built, mineralCredit, bankDelta, intentCpu, cpuPrice: p });
     total[p] = Math.round(net);
     perTick[p] = Number((net / denom).toFixed(2));
   }

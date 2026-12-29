@@ -1,7 +1,7 @@
 import type { Sac, Tile } from "./sacs";
 import type { Flow, Good, Report } from "./flow";
-import type { LabGoal } from "./labs";
-import type { NodeGraph, OpsBodyShape } from "./types";
+import type { BoostRequest, LabGoal } from "./labs";
+import type { NodeGraph, OpsBodyShape, Trade } from "./types";
 
 type Given<G extends Good> = G extends "crew" ? Crew : Flow<G>;
 
@@ -72,8 +72,7 @@ interface Fed extends Crewed {
 
 interface Carry extends Fed {
   toNodeId: string;
-  /** Stop once a terminal holds this much energy. */
-  upTo?: number;
+  leave?: number;
 }
 
 export interface Inputs {
@@ -83,8 +82,11 @@ export interface Inputs {
   haul: Carry;
   roadHaul: Carry & { tiles: number; swampTiles?: number };
   link: { supply: Flow<"energy">; toNodeId: string; range: number };
-  /** `boost` is what a new upgrader fetches at the labs before it goes to work. */
-  upgrade: Fed & { controllerNodeId: string; eachCap: number; boost?: { labNodeId: string; good: string } };
+  upgrade: Fed & {
+    controllerNodeId: string;
+    eachCap: number;
+    boost?: { mineral: ResourceConstant; labNodeId: string };
+  };
   work: Crewed & {
     spawnNodeId: string;
     sourceNodeId: string;
@@ -100,8 +102,9 @@ export interface Inputs {
   haulMineral: Crewed & { supply: Flow<"mineral">; toNodeId: string; dist: number };
   /** `left` is what the mineral still holds that the storage has use for. `fuel` is the energy the digger keeps in the terminal for shipping. */
   dig: Crewed & { mineralNodeId: string; toNodeId: string; dist: number; left: number; fuel: number };
+  minHaul: Crewed & { terminalNodeId: string; dist: number; resources: ResourceConstant[]; fuel: number };
   /** `rate` is what the labs react a tick over all steps. With no goal the crew empties the labs. */
-  react: Crewed & { labNodeId: string; goal: LabGoal | null; rate: number };
+  react: Crewed & { labNodeId: string; goal: LabGoal | null; rate: number; boost?: BoostRequest };
   /** `amount` is what the plan expects to sell; the run sells down to `leave` at no less than `price`. */
   sell: {
     terminalNodeId: string;
@@ -114,10 +117,24 @@ export interface Inputs {
   };
   /** Keeps `amount` units on order at `price`. Set once, on the tick it was `planned`. `rate` is what the plan needs a tick. */
   bid: { terminalNodeId: string; resource: string; price: number; amount: number; rate: number; planned: number };
+  send: {
+    terminalNodeId: string;
+    toRoom: string;
+    amount: number;
+    cost: number;
+    range: number;
+  };
   claim: Crewed & { controllerNodeId: string };
+  unclaim: { controllerNodeId: string; room: string };
   scout: Crewed & { homeNodeId: string };
+  /** Sends its crew through the gate to the address `to`. */
+  cross: Crewed & { to: string; trade: Trade };
   guard: Crewed & { room: string };
-  tower: { room: string; count: number; raided: boolean };
+  clearCore: Crewed & { room: string; x: number; y: number };
+  /** Kills the keeper of each of `lairs` lairs as it comes out. */
+  hunt: Crewed & { room: string; lairs: number };
+  /** `decay` is the hits a tick lost by the roads and containers the towers look after. */
+  tower: { room: string; count: number; raided: boolean; decay: number };
 }
 
 export type OpKind = keyof Inputs;
@@ -138,13 +155,19 @@ export interface Yields {
   mineMineral: "mineral";
   haulMineral: "mineral";
   dig: "mineral";
+  minHaul: "mineral";
   react: "compound";
   sell: "credits";
   bid: "mineral";
+  send: "energy";
   claim: "room";
+  unclaim: "room";
   scout: "sight";
+  cross: "crew";
   guard: "damage";
-  tower: "damage";
+  clearCore: "damage";
+  hunt: "damage";
+  tower: "damage" | "upkeep";
 }
 
 declare const scored: unique symbol;

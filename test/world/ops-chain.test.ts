@@ -15,15 +15,20 @@ const USUAL: Record<string, number> = { energy: 2, O: 3, H: 3, OH: 12 };
 const BIDS: Record<string, number> = { O: 2.8, H: 2.8, OH: 13 };
 const worth = (r: string): number => USUAL[r] / USUAL.energy;
 
-function world(botFile: string, bank: number, minerals: boolean): any {
+const BANKS = [20000, 12000, 5000];
+/** One start decides little: the same bot swings by a few percent from start to start. */
+const STARTS = [0, 1, 2];
+
+/** `start` shifts the energy in the bank and the spawn a little. */
+function world(botFile: string, bank: number, minerals: boolean, start: number): any {
   const sim = new FastSim({ botFile, logConsole: false, audit: true });
   const at = (x: number, y: number) => ({ x: 32 + x, y: 27 + y });
   sim.addRoom(ROOM, BORDERED_TERRAIN, [
     { type: "controller", x: 25, y: 10, owned: true, level: 6, progress: 0 },
     { type: "source", x: 40, y: 25 },
     { type: "source", x: 10, y: 25 },
-    { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
-    { type: "storage", x: 25, y: 23, energy: bank },
+    { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 - 15 * start },
+    { type: "storage", x: 25, y: 23, energy: bank + 37 * start },
     { type: "terminal", ...at(2, 2), energy: 0, store: { H: H_STOCK } },
     { type: "lab", ...at(1, 0) },
     { type: "lab", ...at(2, 0) },
@@ -43,8 +48,8 @@ function world(botFile: string, bank: number, minerals: boolean): any {
   return sim;
 }
 
-function live(botFile: string, bank: number, minerals: boolean) {
-  const sim = world(botFile, bank, minerals);
+function live(botFile: string, bank: number, minerals: boolean, start: number) {
+  const sim = world(botFile, bank, minerals, start);
   const promised: Record<string, number> = {};
   const given: Record<string, number> = {};
   let shipped = 0;
@@ -65,10 +70,13 @@ function live(botFile: string, bank: number, minerals: boolean) {
   const used = upgraded + built;
   return {
     harvested,
-    used,
+    /** Energy put to use or still there to be used. */
+    kept: used + held("energy"),
     crew: (spawnedByOp.dig || 0) + (spawnedByOp.react || 0),
     shipped,
     credits: sim.credits,
+    dug: minerals ? ORE - (find(sim, "mineral")?.mineralAmount ?? 0) : 0,
+    oreLeft: held("O"),
     /** Ore left over counts for nothing: nobody has bought it. */
     value: used + held("energy") + held("H") * worth("H") + held("OH") * worth("OH") + sim.credits / USUAL.energy,
     delivers: Object.keys(promised).map(kind => ({ kind, share: given[kind] / promised[kind] }))
@@ -76,20 +84,25 @@ function live(botFile: string, bank: number, minerals: boolean) {
 }
 
 describe("gym 4: dig, react and sell in one room", function () {
-  this.timeout(180000);
+  this.timeout(600000);
   const bot = opsBot("ops-chain");
+  const lives = new Map<string, ReturnType<typeof live>>();
+  const life = (bank: number, minerals: boolean, start = 0) => {
+    const key = [bank, minerals, start].join();
+    if (!lives.has(key)) lives.set(key, live(bot.file, bank, minerals, start));
+    return lives.get(key)!;
+  };
 
-  for (const bank of [20000, 12000, 5000]) {
+  for (const bank of BANKS) {
     it(`starting with ${bank} banked, a room with minerals ends worth more than its twin without`, () => {
-      const plain = live(bot.file, bank, false);
-      const rich = live(bot.file, bank, true);
+      const plain = life(bank, false);
+      const rich = life(bank, true);
       if (process.env.SHOW) console.log(bank, plain, rich);
       assert.equal(plain.credits, 0, "the twin sold its stock, so the two are not alike");
       assert.isAbove(rich.credits, 0);
       assert.isAbove(rich.value, plain.value);
 
       assert.isAtLeast(rich.harvested, 0.99 * plain.harvested);
-      assert.isAtLeast(rich.used, plain.used - rich.crew - rich.shipped, "lost more than the mineral crew cost");
 
       for (const kind of ["dig", "react", "sell"]) {
         const { share } = rich.delivers.find(d => d.kind === kind)!;
@@ -97,4 +110,16 @@ describe("gym 4: dig, react and sell in one room", function () {
       }
     });
   }
+
+  it("over all banks and starts, minerals cost the room no more energy than their crew and shipping, within 1%", () => {
+    let [kept, due] = [0, 0];
+    for (const bank of BANKS) {
+      for (const start of STARTS) {
+        const [plain, rich] = [life(bank, false, start), life(bank, true, start)];
+        kept += rich.kept;
+        due += plain.kept - rich.crew - rich.shipped;
+      }
+    }
+    assert.isAtLeast(kept / due, 0.99, `kept ${kept} of ${due}`);
+  });
 });

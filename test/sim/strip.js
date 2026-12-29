@@ -66,7 +66,7 @@ function roomObjects(c, i) {
     ? [{ type: "container", ...BANK, energy: 2000, freezeDecay: true }, { type: "energy", ...BANK, energy: c.stock - 2000 }]
     : [{ type: "storage", ...BANK, energy: c.stock }];
   return [
-    { _id: `c${i}`, type: "controller", ...ctrl, owned: true, level: c.rcl, progress: 0 },
+    { _id: `c${i}`, type: "controller", ...ctrl, owned: true, level: c.rcl, progress: c.progress || 0 },
     { _id: `s${i}`, type: "source", ...SOURCE },
     { type: "spawn", name: `Spawn${i}`, ...SPAWN, energy: 300 },
     ...bank,
@@ -133,4 +133,4 @@ function runStrip(botFile, cases, ticks, watch) {
   });
 }
 
-module.exports = { runStrip, UPGRADE_ROOMS, BUILD_ROOMS, LIFE, roomName, POST };
+module.exports = { runStrip, roomObjects, jobsOf, UPGRADE_ROOMS, BUILD_ROOMS, LIFE, roomName, POST };

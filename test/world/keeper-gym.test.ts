@@ -17,7 +17,7 @@ const parts = (type: string, n: number): string[] => Array(n).fill(type);
 const IDLE = { botCode: "module.exports.loop = () => {};" };
 const NEAR = { rcl: 8, layout: "near" };
 
-/** Holds one source and the mineral of the near layout: kills what guards them, digs, and carries the mineral home. */
+/** Holds one source and the mineral of the near layout: kills what guards them, digs, and carries the mineral home. A wounded digger mends first. */
 const CREW = `
   const { fighter, miner, digger } = Game.creeps;
   const room = Game.rooms.${KEEPER_ROOM};
@@ -33,7 +33,8 @@ const CREW = `
   const danger = pos =>
     foes.some(k => k.pos.inRangeTo(pos, 7)) || lairs.some(l => l.pos.inRangeTo(pos, 5) && l.ticksToSpawn < 10);
   const work = (creep, target) => {
-    if (danger(target.pos)) creep.moveTo(15, 21);
+    if (creep.hits < creep.hitsMax) creep.heal(creep);
+    if (danger(target.pos) || creep.hits < creep.hitsMax) creep.moveTo(15, 21);
     else if (creep.harvest(target) === ERR_NOT_IN_RANGE) creep.moveTo(target);
   };
   if (miner) work(miner, source);
@@ -48,7 +49,7 @@ const CREW = `
 
 const FIGHTER = { name: "fighter", x: 14, y: 22, body: [...parts("move", 25), ...parts("ranged_attack", 15), ...parts("heal", 10)] };
 const MINER = { name: "miner", x: 15, y: 21, body: [...parts("work", 10), ...parts("move", 10)] };
-const DIGGER = { name: "digger", x: 15, y: 20, body: [...parts("work", 10), ...parts("carry", 4), ...parts("move", 14)] };
+const DIGGER = { name: "digger", x: 15, y: 20, body: [...parts("work", 10), ...parts("carry", 4), ...parts("move", 16), ...parts("heal", 2)] };
 
 function crewed(crew: object[], loop: string): any {
   return runKeeperCase({ botCode: `module.exports.loop = () => { ${loop} };` }, NEAR, {

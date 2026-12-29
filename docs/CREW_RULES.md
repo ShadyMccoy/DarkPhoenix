@@ -1,0 +1,135 @@
+# Crew rules: a plan change never wastes a living creep
+
+Status: **rule 1 is approved and built** (2026-12-29). **Rule 2 is approved and built** (2026-12-29). **Rule 3 is a draft**: no bot code follows it.
+The problem, the root cause and the gym are in `docs/HANDOVER_ORPHANS.md`.
+
+A creep is paid for when it spawns. From then on every tick it spends without work is lost, and every hire that
+an idle creep could have replaced is paid twice.
+
+## Rule 1. The crew goes with the job
+
+**The room whose plan holds a job runs every creep on that job.** One answer to "whose creep is this?", for every kind.
+
+- `homeOf` (`src/ops/nodes.ts`) gives it: a creep on a source, or building a colony on that source's energy, works for
+  the room that mines the source now; a hunter for the room that hunts there; a reserver for a room that mines there.
+- A handover then moves the job and its crew together. The new room counts them, and hires only when one is due
+  to be replaced.
+- It reads who owns the source, not the plans. A plan is up to 25 ticks old, so in the tick of a handover the new
+  room would not see the crew yet, and would hire.
+- This is why no price on switching sponsor is proposed: when the crew comes along, nothing is wasted.
+
+Measured in the `handover` case of `npm run gym:orphans`, 300 ticks after the change, one deterministic run each:
+
+| | Builders hired for the colony | Energy into its spawn site | Creeps stranded |
+|---|---:|---:|---:|
+| before | 2 | 2,220 | 4 |
+| rule 1 | 0 | 2,945 | 0 |
+| no handover at all | 0 | 2,945 | 0 |
+
+**Passes when:** in `handover` nobody is stranded, no colony builder is hired, and the site gains at least 95% of what
+it gains without a handover. `test/world/ops-handover.test.ts` holds this, and the same for a reserver and a hunter.
+
+**Not covered:** a road to a remote source is named after the room it leads to, so a handover makes it a different job.
+Its builders are left over, which is rule 3. A guard stays with the room that sent it.
+
+**Race: a tie.** `race:rcl8` in the 2x2, ticks until every room is level 8, two draws each:
+
+| | Draw 0 | Draw 1 | Mean |
+|---|---:|---:|---:|
+| master `a3b692a` | 1,338,780 | 1,337,796 | 1,338,288 |
+| rule 1 | 1,338,407 | 1,329,935 | 1,334,171 (0.3% fewer) |
+
+No colony changed sponsor while the 2x2 was being settled (draw 0, checked for both bots), so the race shows that the
+rule does no harm, not what it gains. The gain is shown only in the gym.
+
+## Rule 2. Fill an open job from idle creeps before spawning
+
+**Before a room spawns for a job, an idle creep in another of our rooms may take it.**
+
+An idle creep costs nothing more, so it is worth what it saves on a new body:
+
+    worth = price of the new body x fit x (life left - walk) / (life of a new creep on arrival)
+
+- `fit` is the share of the job's WORK, CARRY and CLAIM that its body has, at most 1. The walk is timed for its own body,
+  loaded as it is.
+- Any worth above zero beats leaving it idle. The number decides **who goes where**: best pairing first.
+- It counts as `fit` of a creep, not a whole one, so a weak body never blocks a proper hire. The rooms already pool miners
+  and haulers this way: three quarters of a body or more is a whole creep, smaller shares add up.
+- A creep too old to count as staff today (`replaceLead`) does not stop the hire of its successor.
+- A creep that has work is never taken. Nor is one still spawning, one that cannot walk, one that carries ore, or a hauler
+  that waits at the bridge for the pile to drain.
+
+Example: a new builder costs 1,300 energy and arrives with 1,400 ticks to live. An idle builder with the same body has
+800 ticks left and 100 to walk. It saves 1,300 x 700 / 1,400 = 650 energy.
+
+**How it works** (`bestAdoption` in `src/ops/planner.ts`). Every room first plans and gives work to its own creeps. Then
+all open jobs and all creeps left over are compared at once. The best pair is matched, the creep moves to the new
+room's list, and the search starts again until nothing is worth more than zero. Only then do creeps work and spawns hire.
+So one creep goes to one room, and that room counts it before it can spawn. Rule 1 keeps it there.
+
+**A creep's own room is left out.** The first version also offered leftovers to their own room. In one room with labs it
+sent an upgrader with 10 WORK and 1 CARRY to haul, and then had to hire a new upgrader, so another job waited for
+the spawn (`test/world/ops-react.test.ts`). The room had already had its pick; "any worth beats idle" is wrong when the
+creep's old job comes back a moment later.
+
+Measured with `npm run gym:orphans`, 300 ticks after the change, one deterministic run each. One room loses a builder
+while an idle builder stands in the next room:
+
+| Case | The idle builder | Before | Rule 2 |
+|---|---|---|---|
+| `next-door` | same body, 1,000 ticks left | stays idle for all 300 ticks, 1 hired | takes the job, 0 hired |
+| `too-old` | same body, 60 ticks left | stays, 1 hired | stays, 1 hired |
+| `too-small` | 1 WORK and 1 CARRY instead of 3 and 4 | stays idle, 1 hired | goes to help, 1 hired |
+
+The gym can fail: a bot that ignores the life left fails `too-old`, and one that counts a weak builder as a whole one
+fails `too-small`. `test/world/ops-adoption.test.ts` and `test/unit/ops-adoption.test.ts` hold the rule.
+
+**It is rarely needed in healthy rooms.** Over 3,000 ticks from four saved race worlds, 5 idle creeps changed rooms: all
+small repairers near the end of their life. No creep went back and forth.
+
+**CPU: too small to see in the whole tick.** Bot time per tick over 3,000 ticks, two runs each, order swapped:
+
+| World | Before | Rule 2 |
+|---|---:|---:|
+| `grid`, 4 rooms of ours | 8.89 / 8.74 ms | 8.66 / 8.49 ms |
+| 2x2, 4 rooms of ours | 4.97 / 5.02 ms | 4.79 / 4.70 ms |
+
+Timed alone, the step takes 0.003 ms when nobody is idle, and 0.3 ms with 12 creeps held idle in four rooms (10 ms at
+most, probably when it first measures a walk). So rule 2 does not make the bot faster; the gap in the table is noise.
+
+**Not covered:** jobs done in a whole room rather than at one spot (guard, hunt), diggers and lab tenders. And the same loss can
+still happen between rooms: a creep idle for a moment may leave, and its old room then hires again.
+
+## Rule 3. Nobody is left over
+
+**A creep that no open job wants joins the least crowded job its body can do.** Haulers already do this.
+
+- Only builders and upgraders are missing: WORK and CARRY parts, joining a build or upgrade job in their own room.
+- This is the fallback, after rule 2. Rule 2 did not change `site-done`: it never looks inside the creep's own room.
+- It gives work, not always useful work. Too many builders share the same energy.
+- The alternative, recycling at a spawn for part of the price, does not exist in the ops bot. Not proposed now.
+
+**Passes when:** in `site-done` nobody is without work for more than 50 ticks in a row. A throwaway patch does this:
+the longest wait fell from 232 ticks to 38.
+
+## What this does not cover
+
+- **Hiring too many in the first place.** `site-done` starts with more builders than the next site wants. A hire should
+  check that there is work for its whole life; that is an open question in `docs/JOB_LOCK.md`.
+- **Dropping a job that is still worth finishing.** `keepCrews` holds mining and hauling crews to their source. Locking
+  more than that has been tried: locking where haulers deliver lost about 9% at level 7.
+
+## Order, and the check on each
+
+One rule per change, in the order above, each with its gym case failing first. After each, the unit tests and the world
+tests stay green. Single changes are not raced (owner, 2026-12-28, `docs/EMPIRE.md`); the next long run over a batch
+of changes will include them.
+
+The gym shows that creeps have work, not that the work pays. Rules 1 and 3 together, as throwaway patches, pass both
+of the gym's first two cases.
+
+## For the owner to decide
+
+1. Rule 3: build it now that rule 2 is in?
+2. Is 50 ticks (two planning rounds) the right limit for being without work?
+3. Rule 3: is crowding good enough for now, or should leftovers be recycled?

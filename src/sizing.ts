@@ -12,7 +12,11 @@ import {
   CARRY_CAP,
   CORE_SERVICE_CARRY_PER_SENDER,
   CREEP_LIFE,
+  FIGHT_PART_COST,
+  FighterShape,
   HARVEST_POWER,
+  KEEPER_SOURCE_ENERGY,
+  KEEPER_SOURCE_RATE,
   LINK_PAYLOAD_CARRY,
   PART_COST,
   SOURCE_RATE,
@@ -23,6 +27,8 @@ import {
   buildRate,
   digRate,
   effectiveLife,
+  fitToHunt,
+  keeperOutShare,
   partCount,
   walkPace
 } from "./primitives";
@@ -46,14 +52,39 @@ export function workmanBody(budget: number): BodyShape | null {
 }
 
 /**
- * Static miner: WORK plus one MOVE — it walks to the mouth once and sits.
- * Floor [1W,1M] at 150; WORK capped at saturation (5) because a sixth WORK
- * on a source mines nothing. Returns null below the floor.
+ * Static miner for a source `walk` plain tiles from the spawn: the body that digs the most per tick after
+ * paying for itself over the life the walk leaves it. Near home that is WORK plus one MOVE; a long walk buys
+ * more MOVE. Floor [1W,1M] at 150; WORK capped at saturation (5) because a sixth WORK on a source mines
+ * nothing. Null below the floor, or when no body would earn its cost.
  */
-export function minerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
-  if (budget < PART_COST.work + PART_COST.move) return null;
-  const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor((budget - PART_COST.move) / PART_COST.work));
-  return { work, carry: 0, move: 1 };
+export function minerBody(budget: number, sourceRate = SOURCE_RATE, walk = 0): BodyShape | null {
+  const candidates: BodyShape[] = [];
+  for (let work = 1; work <= Math.ceil(sourceRate / HARVEST_POWER); work++) {
+    for (let move = 1; move <= work; move++) {
+      const body = { work, carry: 0, move };
+      if (bodyCost(body) <= budget) candidates.push(body);
+    }
+  }
+  candidates.sort((a, b) => bodyCost(a) - bodyCost(b) || partCount(a) - partCount(b));
+  let best: BodyShape | null = null;
+  let bestNet = 0;
+  for (const body of candidates) {
+    const life = CREEP_LIFE - walk * walkPace(body);
+    if (life <= 0) continue;
+    const net = Math.min(body.work * HARVEST_POWER, sourceRate) - bodyCost(body) / life;
+    if (net > (best ? bestNet + 0.05 : 0)) {
+      best = body;
+      bestNet = net;
+    }
+  }
+  return best;
+}
+
+export function mobileMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
+  const pairCost = PART_COST.work + PART_COST.move;
+  if (budget < pairCost) return null;
+  const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor(budget / pairCost));
+  return { work, carry: 0, move: work };
 }
 
 /**
@@ -69,9 +100,14 @@ export function roundMinerBody(budget: number, energy: number, lap: number, road
 }
 
 /** A miner that holds what it mines (no container under it, or a link beside it): one CARRY, the rest as minerBody. */
-export function carryingMinerBody(budget: number, sourceRate = SOURCE_RATE, carryParts = 1): BodyShape | null {
+export function carryingMinerBody(
+  budget: number,
+  sourceRate = SOURCE_RATE,
+  carryParts = 1,
+  walk = 0
+): BodyShape | null {
   const carry = Math.max(0, Math.floor(carryParts));
-  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate);
+  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate, walk);
   if (!rest) return null;
   const body = { ...rest, carry };
   return partCount(body) <= BODY_PART_LIMIT ? body : null;
@@ -97,7 +133,74 @@ export function guardCrew(
       return { body: { work: 0, carry: 0, move: ranged, ranged }, count: Math.min(2, Math.max(1, needed)) };
     }
   }
+  if (biggest >= 2 && most >= 2 && 10 * biggest - foe.heal <= 0) {
+    const lasts = Math.min(CREEP_LIFE, foe.shots > 0 ? (200 * biggest) / foe.shots : Infinity);
+    for (let count = 2; count <= most; count++) {
+      const bite = 10 * biggest * count - foe.heal;
+      if (bite > 0 && bite * lasts >= foe.hits) {
+        return { body: { work: 0, carry: 0, move: biggest, ranged: biggest }, count };
+      }
+    }
+  }
   return null;
+}
+
+export function coreBusterBody(budget: number): (BodyShape & { attack: number }) | null {
+  const pairs = Math.min(25, Math.floor(budget / 130));
+  return pairs >= 1 ? { work: 0, carry: 0, move: pairs, attack: pairs } : null;
+}
+
+/** A walk in the game takes this much longer than on the map. */
+const WALK_DRAG = 1.1;
+const hunters = new Map<string, FighterShape | null>();
+
+/**
+ * The hunter of a keeper room with `lairs` lairs to hold, `lap` ticks to walk round them all: of the bodies that beat
+ * a fresh keeper with hits to spare, the one whose price and the energy its keepers keep us from come to least.
+ * At least one MOVE to each other part. Null when none can be bought. Remembered, as every plan asks again.
+ */
+export function hunterBody(budget: number, lairs: number, lap: number): FighterShape | null {
+  if (lairs <= 0) return null;
+  const key = `${budget}:${lairs}:${lap}`;
+  const known = hunters.get(key);
+  if (known !== undefined) return known;
+  let best: FighterShape | null = null;
+  let least = Infinity;
+  for (let attack = 1; attack < BODY_PART_LIMIT / 2; attack++) {
+    for (let heal = 1; 2 * (attack + heal) <= BODY_PART_LIMIT; heal++) {
+      for (let move = attack + heal; move <= attack + heal + 2; move++) {
+        const body = { work: 0, carry: 0, move, attack, heal };
+        const cost = bodyCost(body) + attack * FIGHT_PART_COST.attack + heal * FIGHT_PART_COST.heal;
+        if (cost > budget || cost >= least || move + attack + heal > BODY_PART_LIMIT || !fitToHunt(body)) continue;
+        const out = keeperOutShare(body, lairs, (WALK_DRAG * lap) / lairs);
+        const price = cost + out * lairs * KEEPER_SOURCE_RATE * CREEP_LIFE;
+        if (price >= least) continue;
+        best = body;
+        least = price;
+      }
+    }
+  }
+  hunters.set(key, best);
+  return best;
+}
+
+/** Ticks of each refill its miner must do without: the changeover to its successor or, beside keepers, the 60 it hides as a rule and some for a late hunter. */
+const RICH_SPARE = { calm: 20, keepers: 80 };
+
+/**
+ * Miner of a 4,000 source: alone, it digs it out with ticks to spare. More WORK does so in fewer ticks, and a tick of
+ * digging costs `digPrice`, so the cheapest of body and digging together. One MOVE to two WORK, to step away.
+ */
+export function richMinerBody(budget: number, digPrice: number, beside: keyof typeof RICH_SPARE): BodyShape | null {
+  const digs = (work: number): number => KEEPER_SOURCE_ENERGY / (HARVEST_POWER * work);
+  const price = (b: BodyShape): number => bodyCost(b) / CREEP_LIFE + (digPrice * digs(b.work)) / SOURCE_REGEN_TICKS;
+  let best: BodyShape | null = null;
+  for (let work = 1; work <= BODY_PART_LIMIT; work++) {
+    const body = { work, carry: 0, move: Math.ceil(work / 2) };
+    if (bodyCost(body) > budget || partCount(body) > BODY_PART_LIMIT) break;
+    if (digs(work) <= SOURCE_REGEN_TICKS - RICH_SPARE[beside] && (!best || price(body) < price(best))) best = body;
+  }
+  return best;
 }
 
 /** A miner born on a tile touching both spawn and source: it never walks, so it buys no MOVE. */
@@ -111,7 +214,14 @@ export function postMinerBody(budget: number, sourceRate = SOURCE_RATE): BodySha
  * one life, at `worth` energy a unit and never more than the `left` units, beats its price by the most.
  * It digs and carries, since filling up takes far longer than the walk. Null when none pays.
  */
-export function diggerBody(budget: number, dist: number, worth: number, left: number, walk = dist): BodyShape | null {
+export function diggerBody(
+  budget: number,
+  dist: number,
+  worth: number,
+  left: number,
+  walk = dist,
+  maxRate = Infinity
+): BodyShape | null {
   let best: BodyShape | null = null;
   let bestGain = 0;
   for (let work = 1; work < BODY_PART_LIMIT; work++) {
@@ -121,7 +231,7 @@ export function diggerBody(budget: number, dist: number, worth: number, left: nu
         const cost = bodyCost(body);
         if (cost > budget || partCount(body) > BODY_PART_LIMIT) continue;
         const life = Math.max(0, CREEP_LIFE - walk * walkPace(body));
-        const gain = Math.min(digRate(body, dist) * life, left) * worth - cost;
+        const gain = Math.min(digRate(body, dist) * life, left, maxRate * life) * worth - cost;
         if (gain > bestGain) {
           best = body;
           bestGain = gain;
@@ -142,7 +252,8 @@ export function labTenderBody(budget: number, labs: number): BodyShape | null {
 }
 
 /** Road repairer: walks the network, so one MOVE per part; two WORK once the budget allows. */
-export function repairerBody(budget: number): BodyShape | null {
+export function repairerBody(budget: number, decayHitsEt?: number): BodyShape | null {
+  if (decayHitsEt !== undefined && decayHitsEt < 50 && budget >= 200) return { work: 1, carry: 1, move: 1 };
   if (budget >= 500) return { work: 2, carry: 2, move: 4 };
   if (budget >= 300) return { work: 1, carry: 2, move: 2 };
   return null;
@@ -271,15 +382,23 @@ export function fillerBody(budget: number, estate: number): BodyShape | null {
   return { work: 0, carry: units, move: units };
 }
 
-export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap = 50, dist = 6): number {
+export function fillerCount(
+  body: BodyShape,
+  estate: number,
+  spawns = 1,
+  extCap = 50,
+  dist = 6,
+  demandEt?: number
+): number {
   const tripEnergy = Math.max(CARRY_CAP, body.carry * CARRY_CAP);
   const spawnCount = Math.max(1, spawns);
   const extEstate = Math.max(0, estate - spawnCount * 300);
   if (spawns <= 1 && extEstate <= 2 * tripEnergy) return 1;
   const transfers = Math.max(1, Math.ceil(tripEnergy / Math.max(1, extCap)));
   const perFillerEt = tripEnergy / (2 * dist + 1 + transfers);
-  const demandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
-  return Math.max(1, Math.min(2, Math.ceil(demandEt / perFillerEt)));
+  const maxDemandEt = (spawns >= 3 ? 1.5 : spawnCount) * (PART_COST.work / SPAWN_TICKS_PER_PART);
+  const needEt = demandEt === undefined ? maxDemandEt : Math.min(maxDemandEt, Math.max(0, demandEt));
+  return Math.max(1, Math.min(2, Math.ceil(needEt / perFillerEt)));
 }
 
 /**
@@ -289,12 +408,29 @@ export function fillerCount(body: BodyShape, estate: number, spawns = 1, extCap 
  * 200; WORK capped at 15, the RCL8 throttle, so no body ever exceeds what
  * any controller can drink.
  */
-export function upgraderBody(budget: number, maxWork = 15): BodyShape | null {
+export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
-  if (budget < overhead + PART_COST.work) return null;
+  if (maxWork <= 0 || budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
   const carry = work === 15 && budget >= 5000 ? 2 : 1;
-  return { work, carry, move: 1 };
+  let move = 1;
+  if (work >= 12 && walk !== undefined && walk >= 15) {
+    const valid: { m: number; score: number }[] = [];
+    let bestScore = -1;
+    for (let m = 1; m <= work; m++) {
+      const candidate = { work, carry, move: m };
+      const cost = bodyCost(candidate);
+      if (cost > budget || partCount(candidate) > BODY_PART_LIMIT) break;
+      const life = CREEP_LIFE - walk * walkPace(candidate);
+      if (life <= 0) continue;
+      const score = (work * life) / cost;
+      valid.push({ m, score });
+      if (score > bestScore) bestScore = score;
+    }
+    const picked = valid.find(v => v.score >= bestScore * 0.99);
+    if (picked) move = picked.m;
+  }
+  return { work, carry, move };
 }
 
 /**

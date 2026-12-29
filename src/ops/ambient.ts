@@ -20,7 +20,10 @@ export interface ObservedNode {
   owned?: boolean;
   /** Controller held or reserved by another player. */
   taken?: boolean;
+  /** Controller with something built on every tile round it: no claimer gets there. */
+  sealed?: boolean;
   reservedUntil?: number;
+  takenUntil?: number;
   energyCapacity?: number;
 }
 
@@ -35,13 +38,34 @@ export interface Raid {
   npc: boolean;
 }
 
+export interface Portal {
+  x: number;
+  y: number;
+  to: { x: number; y: number; room: string };
+  /** The tick it vanishes, if it is known to. */
+  closes?: number;
+}
+
+/** A portal to another shard. */
+export interface Gate {
+  x: number;
+  y: number;
+  to: { shard: string; room: string };
+}
+
 export interface ObservedRoom {
   /** Last tick it was visible. */
   seen?: number;
-  /** Not to be entered before this tick: keepers, a stronghold or another player's room. */
+  /** Not to be entered before this tick: a stronghold or another player's room. */
   closedUntil?: number;
+  /** Lairs and what their keepers guard. The room may be crossed out of their reach. */
+  guards?: { x: number; y: number }[];
+  /** Ways out to rooms that need not be neighbours, on this shard only. */
+  portals?: Portal[];
+  gates?: Gate[];
   raid?: Raid;
-  /** The last scout sent, and when. */
+  core?: { x: number; y: number; hits: number };
+  /** The last scout sent, and when. All there is under an address on another shard. */
   scout?: string;
   tried?: number;
 }
@@ -52,25 +76,31 @@ declare global {
     /** Hysteresis bit: true = delivering. */
     d?: boolean;
     opRoom?: string;
+    /** Took an open job while idle: it counts by what its body can do, not as a whole hire. */
+    adopted?: boolean;
     spawnedAt?: number;
     arrived?: boolean;
+    /** Hunter: the lair it is on its way to. */
+    lair?: string;
+    /** Hunter: when the keeper of that lair comes out. */
+    lairDue?: number;
     /** Hauler: too old to deliver another load, so nobody hands it one. */
     retired?: boolean;
     /** Digger: what it is bringing from the storage to the terminal. */
     fetch?: ResourceConstant;
     /** Lab tender: the reaction under way. */
     make?: string;
-    /** Upgrader: the boost it is fetching before it goes to work. */
-    boost?: string;
-    /** Upgrader: the tick by which it goes to work, boosted or not. */
-    boostBy?: number;
     /** Filler: committed to the walk to the spawn. */
     toSpawn?: boolean;
-    /** Scout: the room it is on its way to. */
+    /** Scout: the room it is on its way to, or the address of one on another shard. */
     look?: string;
+    /** Repairer: the structure it stays with until whole. */
+    fix?: string;
     /** Last packed tile (x * 50 + y) and room name for idle / traffic-jam tracking. */
     lp?: number;
     lr?: string;
+    /** The path the engine's moveTo keeps between ticks. */
+    _move?: unknown;
     /** Set only by the traffic scenario harness. */
     moveGoal?: { x: number; y: number };
     goalRoom?: string;
@@ -79,12 +109,20 @@ declare global {
   interface Memory {
     /** Set by hand: `false` stops the bot claiming new rooms. A room already claimed is settled either way. */
     claimRooms?: boolean;
+    /** Set by hand: `false` stops the bot splitting the CPU between shards. */
+    shareCpu?: boolean;
+    /** Set by hand: source keeper rooms to keep clear. The nearest owned room sends the hunter; nothing is mined there yet. */
+    keeperRooms?: string[];
     opsPlans?: Record<string, OpPlan>;
     opsLedger?: Record<string, RoomLedger>;
     /** Last closed window per room. */
     opsVariance?: Record<string, Variance[]>;
     opsWorld?: Record<string, ObservedNode>;
     opsRooms?: Record<string, ObservedRoom>;
+    /** Creeps sent to another shard, where this one cannot see them, and the tick until which each stands for its job. */
+    opsSent?: Record<string, { job: string; until: number }>;
+    /** Players who have hurt us, and when last. Nobody else is hostile. */
+    opsFoes?: Record<string, number>;
     /** Last spawn choice per room and why; overwritten, never read by the bot. */
     opsSpawn?: Record<string, SpawnReport>;
   }

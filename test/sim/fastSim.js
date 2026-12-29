@@ -699,10 +699,16 @@ class FastSim {
    */
   constructor(opts = {}) {
     fastDriver.resetIds();
+    fastDriver.setRealBorders(!!opts.realBorders);
     this.gameTime = 1;
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;
     this.fog = !!opts.fog;
+    /** Set by test/sim/twoShards.js: { name, limits, inter, send(creep, destination) }. */
+    this.shard = null;
+    this.eventLogs = {};
+    /** Another player's code: (creep, roomObjects) => its intents this tick. */
+    this.strangers = null;
     this.consoleLines = [];
     this.errors = [];
     this.intentCpuTotal = 0;
@@ -1067,6 +1073,15 @@ class FastSim {
     return out;
   }
 
+  /** Last tick's events by room, turned into text only if the bot reads them. */
+  _eventLogView() {
+    const view = {};
+    for (const [room, events] of Object.entries(this.eventLogs)) {
+      Object.defineProperty(view, room, { enumerable: true, get: () => JSON.stringify(events) });
+    }
+    return view;
+  }
+
   /** What the bot may see this tick. */
   _view() {
     if (!this.fog) return { rooms: this.rooms, roomObjects: this.roomObjects };
@@ -1079,6 +1094,8 @@ class FastSim {
   }
 
   tick() {
+    // The driver holds one terrain map, and two shards have rooms of the same name.
+    if (this.shard) fastDriver.setTerrainMap(this.staticTerrainData);
     const t0 = process.hrtime.bigint();
     const intents = this._makeIntents();
     const rawMemory = this._makeMemoryBridge();
@@ -1130,6 +1147,7 @@ class FastSim {
       userCodeTimestamp: this.codeTimestamp,
       terminalConnectivity: {},
       transactions: { incoming: this.incoming.map(t => ({ ...t })) },
+      roomEventLog: this._eventLogView(),
       market: this._marketView()
     };
 
@@ -1154,6 +1172,13 @@ class FastSim {
         writable: true,
         value: this.memoryData
       });
+    }
+
+    if (this.shard) {
+      this.globals.Game.shard = { name: this.shard.name, type: "normal", ptr: false };
+      this.globals.Game.cpu.shardLimits = { ...this.shard.limits };
+      this.globals.Game.cpu.setShardLimits = this.shard.setLimits;
+      this.globals.InterShardMemory = this.shard.inter;
     }
 
     // Run bot loop
@@ -1274,7 +1299,7 @@ class FastSim {
         gameTime: this.gameTime,
         roomInfo: this.roomInfo[roomName],
         users: this.users,
-        eventLog: [],
+        eventLog: (this.eventLogs[roomName] = []),
         roomController
       };
 
@@ -1328,6 +1353,14 @@ class FastSim {
         if (!invader || invader.type !== "creep" || invader.user !== INVADER_ID) continue;
         const orders = invaderPretick(invader, scope);
         for (const actor of Object.keys(orders)) creepIntents(roomObjects[actor], orders[actor], scope);
+      }
+
+      for (const id of this.strangers ? roomObjIds : []) {
+        const stranger = roomObjects[id];
+        if (!stranger || stranger.type !== "creep") continue;
+        if ([USER_ID, INVADER_ID, KEEPER_ID].includes(stranger.user)) continue;
+        const orders = this.strangers(stranger, roomObjects);
+        if (orders) creepIntents(stranger, orders, scope);
       }
 
       for (const id of roomObjIds) {
@@ -1517,6 +1550,8 @@ class FastSim {
       for (const key in o) {
         if (key[0] === "_" && key !== "_id") delete o[key];
       }
+      // Body parts too, or a broken part fights on for good. The engine marks all of a body's parts at once.
+      if (o.body && o.body.length > 0 && o.body[0]._oldHits !== undefined) for (const p of o.body) delete p._oldHits;
     }
 
     // Commit cross-room creep border transitions (interRoom set by creeps/tick.js)
@@ -1524,7 +1559,9 @@ class FastSim {
       const o = allCreeps[ci];
       if (o && o.interRoom) {
         const dest = o.interRoom;
-        if (this.rooms[dest.room]) {
+        if (dest.shard) {
+          if (this.shard && this.shard.send(o, dest)) delete this.roomObjects[o._id];
+        } else if (this.rooms[dest.room]) {
           o.room = dest.room;
           o.x = dest.x;
           o.y = dest.y;

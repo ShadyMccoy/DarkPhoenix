@@ -13,7 +13,17 @@ function structure(structureType: string, x: number, y: number, energy: number, 
 }
 
 /** One tick of the teller; returns its intents as "verb target". */
-function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?: number; bank?: number; wired?: boolean }): string[] {
+function tick(opts: {
+  carried?: number;
+  spawn?: number;
+  link?: number;
+  ctrlLink?: number;
+  bank?: number;
+  wired?: boolean;
+  filler?: boolean;
+  reserve?: number;
+  extFree?: number;
+}): string[] {
   const g = global as any;
   const saved = g.Game;
   g.Game = { cpu: { getUsed: () => 0 } };
@@ -37,7 +47,9 @@ function tick(opts: { carried?: number; spawn?: number; link?: number; ctrlLink?
     moveTo: () => (intents.push("move"), 0),
     move: () => (intents.push("move"), 0)
   };
-  const hub = { room: "W0N0", link, stores: [bank], refills: (opts.spawn ?? 300) < 300 ? [spawn] : [] };
+  const refills = (opts.spawn ?? 300) < 300 ? [spawn] : [];
+  if ((opts.extFree ?? 0) > 0) refills.push(structure("extension", 20, 20, 0, opts.extFree!));
+  const hub = { room: "W0N0", link, stores: [bank], refills, filler: opts.filler, reserve: opts.reserve };
   const ctrl = { link: structure("link", 25, 10, opts.ctrlLink ?? 800, 800), linkFed: opts.wired ?? true };
   try {
     runTeller(hub as any, ctrl as any, creep as any);
@@ -83,5 +95,17 @@ describe("ops teller", function () {
       g.Game = saved;
     }
     assert.equal(sent, 776);
+  });
+
+  it("holds bank energy for extensions when a filler is alive even if reserve is 0 (RCL7+)", () => {
+    assert.deepEqual(tick({ filler: true, reserve: 0, bank: 400, extFree: 600, ctrlLink: 0 }), []);
+  });
+
+  it("feeds the core link when a filler is alive, reserve is 0, and bank exceeds extension need", () => {
+    assert.deepEqual(tick({ filler: true, reserve: 0, bank: 700, extFree: 600, ctrlLink: 0 }), ["withdraw bank"]);
+  });
+
+  it("does not hold bank energy for extensions without a filler", () => {
+    assert.deepEqual(tick({ filler: false, reserve: 0, bank: 400, extFree: 600, ctrlLink: 0 }), ["withdraw bank"]);
   });
 });

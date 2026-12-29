@@ -47,15 +47,58 @@ xychart-beta
 | `5e09fbe` | 2026-12-27 | 983k | 2.46M | 5.47M | 10.46M | 15.45M | **20.63M** | 167.5k | 97.8 | 75.1 / 75.7 / 126.6 / 130.6 | MS#3: eff=104.60!! (+2.33 vs cc631b5), 0->R8 171.0k (-3.4kt! |
 | `f3e7792` | 2026-12-27 | 983k | 2.44M | 5.37M | 10.26M | 15.22M | **20.46M** | 169.4k | 96.7 | 74.8 / 74.0 / 125.6 / 133.4 | MS#4: eff=103.27 (R8 133.4 +2.8 vs 5e09fbe, 981k cap), 0->R8 |
 
+## rcl8-2x2
+
+Ticks until every room is level 8. **Lower is better.** Floor: every source mined in full from tick 0 and all of it upgraded.
+
+| Commit | Date | All rooms level 8 | Times the floor | First room level 8 | Spawn in every room | Intent CPU/t | Errors | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `9d036aa` | 2026-12-28 | **2591k** | 2.77 | 1124k | 9k | 4.5 | 0 | champion, raced again after two race fixes; one draw |
+| `baf469a` | 2026-12-28 | **2493k** | 2.66 | 1126k | 9k | 4.5 | 0 | shares energy; mean of 3 draws 2460k; no champion (5%) |
+| `6a40531` | 2026-12-28 | **1404k** | 1.50 | 1119k | 9k | 4.8 | 0 | LAST-ROOM + TERMINAL-USE + YOUNG-COLONY + UPGRADER-WALK-GATE |
+| `e2f4a2e` | 2026-12-29 | **1334k** | 1.42 | 1114k | 9k | 4.3 | 0 | NEW CHAMP: d0 1,333,774 / d1 1,327,916 (mean 1,330,845, 0.44 |
+
+## 3x3-gcl-open
+
+```mermaid
+xychart-beta
+    title "3x3-gcl-open CPU-Net Global ΔGCL (millions)"
+    x-axis ["9a1bc21", "884a8f7"]
+    y-axis "Net Global ΔGCL (M)" 0 --> 5
+    bar [3.55, 3.56]
+    line [3.55, 3.56]
+```
+
+| Commit | Date | Ticks | Net ΔGCL | Raw ΔGCL | ΔGCL/t | iCPU/t | ΔGCL/iCPU | Rooms/Sp | Harv% | Rot/t | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|
+| `9a1bc21` | 2026-12-28 | 60k | **3.55M** | 4.13M | 68.8 | 11.09 | 6.2 | 9/9 | 93.1% | 3.66 | first empire champion; one draw |
+| `884a8f7` | 2026-12-28 | 60k | **3.56M** | 4.14M | 69.0 | 11.13 | 6.2 | 9/9 | 93.1% | 3.68 | empire champion on master; one draw |
+
+## 3x3-gcl-rcl8
+
+```mermaid
+xychart-beta
+    title "3x3-gcl-rcl8 CPU-Net Global ΔGCL (millions)"
+    x-axis ["9a1bc21", "884a8f7"]
+    y-axis "Net Global ΔGCL (M)" 0 --> 3
+    bar [2.53, 2.53]
+    line [2.53, 2.53]
+```
+
+| Commit | Date | Ticks | Net ΔGCL | Raw ΔGCL | ΔGCL/t | iCPU/t | ΔGCL/iCPU | Rooms/Sp | Harv% | Rot/t | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|
+| `9a1bc21` | 2026-12-28 | 40k | **2.53M** | 2.96M | 74.1 | 11.42 | 6.5 | 9/11 | 99.8% | 8.87 | first empire champion; one draw |
+| `884a8f7` | 2026-12-28 | 40k | **2.53M** | 2.95M | 73.8 | 11.30 | 6.5 | 9/11 | 99.9% | 9.21 | empire champion on master; one draw |
+
 ## 3x3-v2
 
 ```mermaid
 xychart-beta
     title "3x3-v2 CPU-Net Projected Total @ 200k (14-src realistic 3x3, millions)"
-    x-axis ["d6f3a3f", "31fd931", "479a8a7", "cc631b5", "5e09fbe", "a89b174", "f3e7792", "b348dcd"]
+    x-axis ["d6f3a3f", "31fd931", "479a8a7", "cc631b5", "5e09fbe", "a89b174", "f3e7792", "b348dcd", "80ccd36"]
     y-axis "Net Total @ 200k (M)" 0 --> 9
-    bar [5.13, 5.57, 5.79, 6.32, 6.79, 6.6, 7.01, 7.11]
-    line [5.13, 5.57, 5.79, 6.32, 6.79, 6.6, 7.01, 7.11]
+    bar [5.13, 5.57, 5.79, 6.32, 6.79, 6.6, 7.01, 7.11, 7.26]
+    line [5.13, 5.57, 5.79, 6.32, 6.79, 6.6, 7.01, 7.11, 7.26]
 ```
 
 | Commit | Date | Net @ 200k | Raw @ 200k | Proj 0->R8 | R5-7 NetVal/t | iCPU/t | RCL5/6/7/8 sust | Rot/t | Note |
@@ -68,6 +111,7 @@ xychart-beta
 | `a89b174` | 2026-12-27 | **6.60M** | 10.72M | 284.9k | 44.0 | 7.68 | 46.9 / 48.5 / 67.1 / 84.3 | 9.56 | Session baseline (post-origin/master merge + built credit) |
 | `f3e7792` | 2026-12-27 | **7.01M** | 11.19M | 273.2k | 46.5 | 7.70 | 45.5 / 49.9 / 71.5 / 90.0 | 8.84 | MS#4: 7.01M net (+410k, BROKE 7M!), 11.19M raw, 0->R8 273.2k |
 | `b348dcd` | 2026-12-28 | **7.11M** | 11.32M | 269.8k | 46.9 | 7.79 | 45.5 / 49.9 / 73.1 / 89.8 | 8.09 | Master: 7.11M net (+0.10M vs f3e7792), 11.32M raw, 0->R8 269 |
+| `80ccd36` | 2026-12-28 | **7.26M** | 11.36M | 271.6k | 46.5 | 7.51 | 47.6 / 51.7 / 70.8 / 92.7 | 7.98 | HUB-AWARE-RELAY-R20 + stack (7.26M net, +0.15M vs b348dcd, R |
 
 ## 3x3-20k
 

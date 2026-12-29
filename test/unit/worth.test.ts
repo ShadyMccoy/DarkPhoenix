@@ -6,7 +6,7 @@ const bid = (id: string, price: number, range: number, amount = 10000): Bid => (
 const market = (bids: Bid[], usual: Record<string, number> = { energy: 2, Z: 6 }): Market => ({
   usual: r => usual[r] ?? null,
   bids: () => bids,
-  offers: () => [],
+  asks: () => [],
   credits: 0
 });
 

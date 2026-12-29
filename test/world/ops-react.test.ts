@@ -54,7 +54,10 @@ const total = (sim: any, r: string): number => objects(sim).reduce((sum, o) => s
 
 /** Keeps the lab from boosting, so that what was made is still there to count. */
 const noBoosting = (sim: any): void => {
-  find(sim, "terminal")!.store.energy = 0;
+  for (const c of objects(sim)) {
+    if (!sim.memoryData.creeps?.[c.name]?.job?.startsWith("upgrade:")) continue;
+    for (const p of c.body) if (p.type === "work") p.boost = "GH";
+  }
 };
 
 /** Share of lab time spent reacting, from the first reaction on. */

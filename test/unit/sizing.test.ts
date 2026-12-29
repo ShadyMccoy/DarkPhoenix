@@ -1,6 +1,8 @@
 import { assert } from "chai";
-import { bodyCost, buildRate } from "../../src/primitives";
+import { FighterShape, bodyCost, buildRate, fitToHunt, keeperDuel, keeperOutShare, nextLair } from "../../src/primitives";
+import { scoreMine, scoreSpawn } from "../../src/ops/ops";
 import {
+  BodyShape,
   builderBody,
   builderBodyFor,
   carryPartsFor,
@@ -12,8 +14,11 @@ import {
   haulerBody,
   haulerBodyFor,
   haulerFleetFor,
+  hunterBody,
+  richMinerBody,
   hubServiceBody,
   minerBody,
+  mobileMinerBody,
   portTenderBody,
   repairerBody,
   tellerBody,
@@ -38,7 +43,9 @@ describe("sizing", () => {
     assert.isNull(guardCrew(500, ranged, 2), "a remote is not worth four guards");
     assert.deepEqual(guardCrew(500, ranged, 8), { body: pairs(2), count: 2 }, "home is");
     assert.isNull(guardCrew(300, melee, 8), "single pairs never win");
-    assert.isNull(guardCrew(800, { ...melee, heal: 60 }, 8), "healing that outruns the bite");
+    assert.deepEqual(guardCrew(800, { ...melee, heal: 60 }, 8), { body: pairs(4), count: 2 }, "pair outruns the heal");
+    assert.isNull(guardCrew(800, { ...melee, heal: 60 }, 1), "healing that outruns one guard");
+    assert.isNull(guardCrew(800, { ...melee, heal: 320 }, 8), "healing that outruns all guards");
   });
 
   it("sizes workman bodies: survival floor at 200, units of 250, cap at 5", () => {
@@ -56,6 +63,42 @@ describe("sizing", () => {
     assert.deepEqual(minerBody(300), { work: 2, carry: 0, move: 1 });
     assert.deepEqual(minerBody(550), { work: 5, carry: 0, move: 1 });
     assert.deepEqual(minerBody(9999), { work: 5, carry: 0, move: 1 }, "a sixth WORK mines nothing");
+  });
+
+  it("sizes miners for the walk: MOVE is bought once it pays for itself in digging time", () => {
+    assert.deepEqual(minerBody(800, 10, 20), { work: 5, carry: 0, move: 1 }, "beside home one MOVE is enough");
+    assert.deepEqual(minerBody(800, 10, 277), { work: 5, carry: 0, move: 5 }, "live W4S28 to W1S27");
+    assert.deepEqual(minerBody(550, 10, 277), { work: 4, carry: 0, move: 2 }, "WORK gives way when both do not fit");
+    assert.deepEqual(carryingMinerBody(850, 10, 1, 277), { work: 5, carry: 1, move: 5 });
+    assert.isNull(minerBody(800, 10, 1500), "nothing arrives alive");
+  });
+
+  for (const budget of [300, 550, 800, 1300]) {
+    for (const walk of [0, 20, 60, 120, 277, 450]) {
+      it(`the miner for ${budget} energy and ${walk} tiles is the best scoreMine knows, within 0.05 e/t`, () => {
+        const net = (body: BodyShape): number => {
+          const score = scoreMine(body, scoreSpawn(body, walk).arrivalTtl ?? 0);
+          return score.ok ? score.value : 0;
+        };
+        let best = 0;
+        for (let work = 1; work <= 5; work++) {
+          for (let move = 1; move <= work; move++) {
+            const body = { work, carry: 0, move };
+            if (bodyCost(body) <= budget) best = Math.max(best, net(body));
+          }
+        }
+        assert.isAtLeast(net(minerBody(budget, 10, walk)!), best - 0.05);
+      });
+    }
+  }
+
+  it("sizes mobile settling miners: 1:1 MOVE floor [1W,1M] at 150, capped at 5W5M", () => {
+    assert.isNull(mobileMinerBody(149));
+    assert.deepEqual(mobileMinerBody(150), { work: 1, carry: 0, move: 1 });
+    assert.deepEqual(mobileMinerBody(300), { work: 2, carry: 0, move: 2 });
+    assert.deepEqual(mobileMinerBody(550), { work: 3, carry: 0, move: 3 });
+    assert.deepEqual(mobileMinerBody(750), { work: 5, carry: 0, move: 5 });
+    assert.deepEqual(mobileMinerBody(9999), { work: 5, carry: 0, move: 5 }, "capped at saturation");
   });
 
   it("sizes a carrying miner: one CARRY, the rest of the budget on WORK up to saturation", () => {
@@ -80,18 +123,30 @@ describe("sizing", () => {
     assert.deepEqual(haulerBody(99999), { work: 0, carry: 25, move: 25 }, "50-part body limit");
   });
 
-  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, 2C at RCL8 15W", () => {
+  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, 2M for >=12W with walk >= 15, 2C at RCL8 15W", () => {
     assert.isNull(upgraderBody(199));
     assert.deepEqual(upgraderBody(200), { work: 1, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(300), { work: 2, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(550), { work: 4, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1550), { work: 14, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1600), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1650), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(2300), { work: 15, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(5600), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(10300), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(12300), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(12900, 14), { work: 14, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(99999), { work: 15, carry: 2, move: 1 }, "no body outdrinks a controller");
+    assert.deepEqual(upgraderBody(5600, 15, 14), { work: 15, carry: 2, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 15, 15), { work: 15, carry: 2, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 14, 14), { work: 14, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 14, 15), { work: 14, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 12, 21), { work: 12, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 11, 21), { work: 11, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1500, 14, 21), { work: 14, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1550, 14, 21), { work: 14, carry: 1, move: 2 });
+    assert.deepEqual(upgraderBody(1600, 15, 15), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(1650, 15, 15), { work: 15, carry: 1, move: 2 });
   });
 
   it("sizes haulers to route AND flow: the 24-CARRY body on a sliver route dies here", () => {
@@ -214,6 +269,16 @@ describe("sizing", () => {
     assert.equal(fillerCount(fillerBody(400, 12900)!, 12900, 3, 200), 2, "3-spawn cold-recovery capped at 2 fillers");
   });
 
+  it("scales fillerCount down to 1 when explicit demandEt fits inside one filler's capacity", () => {
+    const f8 = fillerBody(2300, 2300)!;
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 2.85), 1, "1-src W0N0 low demand needs 1 filler");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 4.3), 1, "2-src low demand needs 1 filler");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 19), 1, "demand right under 19.05 e/t needs 1 filler");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 20), 2, "demand over 19.05 e/t needs 2 fillers");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6, 100), 2, "capped at 2 even above spawn ceiling");
+    assert.equal(fillerCount(f8, 2300, 1, 50, 6), 2, "default keeps saturated 2-filler contract");
+  });
+
   it("every derived body fits its budget", () => {
     for (let budget = 100; budget <= 2000; budget += 50) {
       const bodies = [
@@ -275,5 +340,96 @@ describe("sizing", () => {
     assert.deepEqual(tellerBody(112, 300), { work: 0, carry: 6, move: 0 }, "cold recovery fits 300e spawn regen");
     assert.deepEqual(tellerBody(112, 500), { work: 0, carry: 10, move: 0 }, "intermediate budget caps at affordable CARRY");
     assert.deepEqual(tellerBody(112, 12900), { work: 0, carry: 16, move: 0 }, "high-flow drains one 800e volley per tick");
+  });
+
+  it("scales repairerBody down to 1W1C1M on low-decay networks while leaving omitted/high decay unchanged", () => {
+    assert.isNull(repairerBody(199, 22.5));
+    assert.deepEqual(repairerBody(200, 22.5), { work: 1, carry: 1, move: 1 });
+    assert.deepEqual(repairerBody(2300, 22.5), { work: 1, carry: 1, move: 1 });
+    assert.deepEqual(repairerBody(2300, 49.9), { work: 1, carry: 1, move: 1 });
+    assert.deepEqual(repairerBody(2300, 50), { work: 2, carry: 2, move: 4 });
+    assert.deepEqual(repairerBody(2300, 120), { work: 2, carry: 2, move: 4 });
+    assert.deepEqual(repairerBody(2300), { work: 2, carry: 2, move: 4 });
+    assert.deepEqual(repairerBody(300), { work: 1, carry: 2, move: 2 });
+    assert.isNull(repairerBody(299));
+  });
+});
+
+describe("sizing: the hunter of a keeper room", () => {
+  const [RCL6, RCL7] = [2300, 5600];
+  const price = (b: FighterShape): number => bodyCost(b) + b.attack * 80 + b.heal * 250;
+  const fighter = (attack: number, heal: number): FighterShape => ({ work: 0, carry: 0, move: attack + heal, attack, heal });
+  const LAPS = [60, 144, 200];
+
+  it("RCL6 cannot buy one and RCL7 can, for one source or three", () => {
+    for (const lairs of [1, 2, 3]) {
+      for (const lap of LAPS) {
+        assert.isNull(hunterBody(RCL6, lairs, lap));
+        const body = hunterBody(RCL7, lairs, lap)!;
+        assert.isAtMost(price(body), RCL7);
+        assert.isAtMost(body.move + body.attack + body.heal, 50);
+        assert.isAtLeast(body.move, body.attack + body.heal, "slower than a tile a tick");
+        assert.isTrue(fitToHunt(body));
+      }
+    }
+  });
+
+  it("keeps up with its keepers: each is out under 5% of the time", () => {
+    for (const lap of LAPS) assert.isBelow(keeperOutShare(hunterBody(RCL7, 3, lap)!, 3, lap / 3), 0.05);
+  });
+
+  it("a longer round buys more healing", () => {
+    assert.isAbove(hunterBody(RCL7, 3, 200)!.heal, hunterBody(RCL7, 3, 60)!.heal);
+  });
+
+  it("too few ATTACK lose the duel, and a wounded hunter must rest first", () => {
+    assert.equal(keeperDuel(fighter(8, 4)).lost, Infinity);
+    assert.equal(keeperOutShare(fighter(8, 4), 3, 50), 1);
+    assert.isTrue(fitToHunt(fighter(18, 6)));
+    assert.isFalse(fitToHunt(fighter(18, 6), 2000));
+  });
+});
+
+describe("the round of a hunter", () => {
+  const HOPS = [
+    [0, 45, 90],
+    [45, 0, 65],
+    [90, 65, 0]
+  ];
+
+  it("clears the lair on its way before the far one that is due sooner", () => {
+    // Walking past the middle one to the far one, and back for it, cost a source 1,000 energy.
+    assert.equal(nextLair([285, 84, 12], HOPS[0], HOPS, 15), 1);
+  });
+
+  it("goes for a keeper that stands before one that is not yet out", () => {
+    assert.equal(nextLair([285, 200, 0], HOPS[0], HOPS, 15), 2);
+  });
+
+  it("goes on round when nothing presses", () => {
+    assert.equal(nextLair([285, 100, 185], HOPS[0], HOPS, 15), 1);
+  });
+});
+
+describe("sizing: the miner of a 4,000 source", () => {
+  it("beside keepers digs a refill out with 80 ticks to spare, and pays for no WORK beyond that", () => {
+    const body = richMinerBody(5600, 0.6, "keepers")!;
+    assert.isAtMost(4000 / (2 * body.work), 220);
+    assert.isAbove(4000 / (2 * (body.work - 1)), 220);
+    assert.equal(body.move, Math.ceil(body.work / 2));
+  });
+
+  it("needs less WORK where nothing drives it off", () => {
+    const body = richMinerBody(5600, 0.6, "calm")!;
+    assert.isAtMost(4000 / (2 * body.work), 280);
+    assert.isBelow(body.work, richMinerBody(5600, 0.6, "keepers")!.work);
+  });
+
+  it("buys more WORK as the digging itself gets dear", () => {
+    assert.isAbove(richMinerBody(5600, 3, "keepers")!.work, richMinerBody(5600, 0.6, "keepers")!.work);
+  });
+
+  it("is not built from a budget that cannot keep up", () => {
+    assert.isNull(richMinerBody(800, 0.6, "keepers"));
   });
 });

@@ -7,15 +7,20 @@ import {
   RAW_MINERAL_CAP,
   SOURCE_RATE,
   SPAWN_RATE,
-  UPGRADE_POWER
+  UPGRADE_POWER,
+  bodyCost
 } from "../primitives";
-import { haulerBodyFor, haulerFleetFor, mineralMinerBody, upgraderBody } from "../sizing";
-import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
+import { haulerBodyFor, haulerFleetFor, labTenderBody, mineralMinerBody, upgraderBody } from "../sizing";
+import { scoreHaul, scoreReact, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
+import { chooseGoal } from "./chemistry";
+import type { Goods } from "./labs";
+import { Market, creditWorth } from "./worth";
 import { rateOf } from "./flow";
-import { TerrainOf, closedKey, isClosed, walkTiles } from "./paths";
+import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
+import { doorToward } from "./rooms";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -51,6 +56,8 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   link: 5000,
   spawn: 15000,
   storage: 30000,
+  terminal: 100000,
+  lab: 50000,
   extractor: 5000,
   road: 300,
   tower: 5000
@@ -158,7 +165,7 @@ let multiHopEntryCacheClosed = "";
 const multiHopEntryCache = new Map<string, { x: number; y: number }>();
 
 const safeTerrainOf: TerrainOf = name => {
-  if (isClosed(name)) return undefined;
+  if (isClosed(name) || isGuarded(name)) return undefined;
   try {
     const t = Game.map?.getRoomTerrain?.(name);
     return t && ((x, y) => t.get(x, y));
@@ -173,9 +180,9 @@ function multiHopEntryTile(
   from: NodeGraph["nodes"][string],
   dest: NodeGraph["nodes"][string]
 ): { x: number; y: number } | null {
-  if (Game.map !== multiHopEntryCacheMap || closedKey() !== multiHopEntryCacheClosed) {
+  if (Game.map !== multiHopEntryCacheMap || limitKey() !== multiHopEntryCacheClosed) {
     multiHopEntryCacheMap = Game.map;
-    multiHopEntryCacheClosed = closedKey();
+    multiHopEntryCacheClosed = limitKey();
     multiHopEntryCache.clear();
   }
   const key = `${from.room}:${from.x},${from.y}->${homeRoomName}:${dest.x},${dest.y}`;
@@ -218,7 +225,7 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
     if (dest !== graph.controllerNode && (dest !== graph.spawnNode || (graph.controllerNode?.link && rcl < 8))) {
       continue;
     }
-    const dir = home.findExitTo(from.room);
+    const dir = doorToward({ ...dest, room: home.name }, from.room) ? ERR_NO_PATH : home.findExitTo(from.room);
     const entry =
       dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
         ? multiHopEntryTile(home, graph.roomName, from, dest)
@@ -356,7 +363,14 @@ function spawnLinkGainEt(
   const tSpawn = tBody ? scoreSpawn(tBody, spawn.post ? 0 : 1) : null;
   const tScore = tBody && tSpawn ? scoreHaul(tBody, 2, tSpawn.arrivalTtl ?? 0, SOURCE_RATE) : null;
   const teller = tScore?.ok ? tScore.consumes.energyEt : 0;
-  return Math.max(0.3, bridge + wiredSources - teller);
+  const rcl = graph.rooms[graph.roomName].rcl;
+  const relayCount = graph.relayNodes?.length ?? 0;
+  let relayUnlock = 0;
+  if (rcl >= 8 && (spawn.spawns?.length ?? 0) >= 3 && relayCount > 0) {
+    const remoteDirect = haulCost(ops, l => l.to === spawn.id && graph.nodes[l.from]?.room !== graph.roomName);
+    relayUnlock = Math.max(relayCount * 2, remoteDirect * 0.25);
+  }
+  return Math.max(0.3, bridge + wiredSources + relayUnlock - teller);
 }
 
 const links: Strategy = ({ graph, placement, ops, budget }) => {
@@ -383,7 +397,7 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
   let projectedRelayCtrl = 0;
   if (ctrl.link || spawn.link) {
     const legs = relayLegs(graph, ops);
-    const relay = computeBestRelaySpot(graph, legs);
+    const relay = computeBestRelaySpot(graph, legs, spawn.link?.pos ?? placement.spawnLink ?? spawn);
     const site = labTiles(graph, placement);
     const taken = new Set([...placement.extensions, ...site.built, ...site.walked].map(tile));
     if (relay && relay.score > 0.25 && !taken.has(tile(relay))) {
@@ -413,6 +427,131 @@ const storage: Strategy = ({ graph, placement }) => {
   if (!bank || graph.hasStorage || storageCap(graph) === 0) return [];
   if (graph.occupiedPositions.has(tile(bank)) && !graph.containerPositions.has(tile(bank))) return [];
   return [{ ...bank, gainEt: 1.5, why: "bank" }];
+};
+
+const TERMINAL_GAIN_ET = 5;
+
+const terminalSite: Strategy = ({ graph, placement }) => {
+  const { rcl } = graph.rooms[graph.roomName];
+  if ((CONTROLLER_STRUCTURES.terminal?.[rcl] ?? 0) === 0 || (graph.built.terminal ?? 0) > 0 || graph.terminalPosition) {
+    return [];
+  }
+  if (!graph.hasStorage || !graph.spawnNode) return [];
+  if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[rcl] ?? 0)) return [];
+  const myStore = graph.spawnNode.bufferedEnergy ?? 0;
+  const feedsRooms =
+    typeof Game !== "undefined" &&
+    Object.values(Game.rooms).some(r => {
+      if (r.name === graph.roomName || !r.controller?.my) return false;
+      const theirRcl = r.controller.level ?? 0;
+      if (theirRcl < 6) return false;
+      const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, r.name, false) ?? 0;
+      const reachable = graph.banks === undefined || graph.banks.some(b => b.room === r.name);
+      if (dist < 2 && reachable && !(rcl === 8 && Boolean(r.terminal))) return false;
+      const theirStore = r.storage?.store?.[RESOURCE_ENERGY] ?? 0;
+      return (
+        Boolean(r.terminal) ||
+        (rcl === 8 && theirRcl < 8 && theirStore < 50000) ||
+        (theirRcl === 8 && rcl < 8 && myStore < 50000) ||
+        (myStore >= 50000 && theirStore < 50000) ||
+        (theirStore >= 50000 && myStore < 50000)
+      );
+    });
+  const marketOpen = creditWorth(graph.market) !== null;
+  if (!feedsRooms && !marketOpen) return [];
+  const labPlan = marketOpen ? computeLabSite(graph, placement) : null;
+  const labSpot =
+    labPlan && labPlan.labs.length >= 3 && !graph.occupiedPositions.has(tile(labPlan.terminal))
+      ? {
+          structureType: STRUCTURE_TERMINAL,
+          x: labPlan.terminal.x,
+          y: labPlan.terminal.y,
+          forNodeId: graph.spawnNode.id
+        }
+      : null;
+  const spot = labSpot ?? placement.terminal;
+  if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
+  return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];
+};
+
+function labStock(graph: NodeGraph, terminal: StructureTerminal): Goods {
+  const stock: Goods = {};
+  const add = (store: Record<string, unknown> | undefined): void => {
+    if (!store) return;
+    for (const r of Object.keys(store)) {
+      const n = store[r];
+      if (r !== RESOURCE_ENERGY && typeof n === "number" && n > 0) stock[r] = (stock[r] ?? 0) + n;
+    }
+  };
+  add(terminal.store as unknown as Record<string, unknown>);
+  const bank = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+  add(bank?.store as unknown as Record<string, unknown>);
+  for (const lab of graph.labNode?.labs ?? []) {
+    add(lab.store as unknown as Record<string, unknown>);
+  }
+  return stock;
+}
+
+function tenderUpkeep(budget: number, labs: number, walk: number): { upkeepEt: number; hire: number } | null {
+  const tender = labTenderBody(budget, labs);
+  if (!tender) return null;
+  const spawned = scoreSpawn(tender, walk);
+  if (!spawned.ok || !spawned.arrivalTtl) return null;
+  return {
+    upkeepEt: scoreReact(tender, spawned.arrivalTtl, 1).consumes.energyEt,
+    hire: bodyCost(tender)
+  };
+}
+
+function labGainEt(standing: number, stock: Goods, budget: number, walk: number, market: Market): number {
+  if (standing < 3) {
+    const t3 = tenderUpkeep(budget, 3, walk);
+    if (!t3) return 0;
+    const choice = chooseGoal(3, stock, stock, t3.upkeepEt, t3.hire, market);
+    if (!choice) return 0;
+    const net = choice.gainEt - t3.upkeepEt;
+    return net > 0 ? net / (3 - standing) : 0;
+  }
+  const tCur = tenderUpkeep(budget, standing, walk);
+  const tNext = tenderUpkeep(budget, standing + 1, walk);
+  if (!tCur || !tNext) return 0;
+  const cur = chooseGoal(standing, stock, stock, tCur.upkeepEt, 0, market);
+  const next = chooseGoal(standing + 1, stock, stock, tNext.upkeepEt, 0, market);
+  if (!next) return 0;
+  const curNet = cur ? Math.max(0, cur.gainEt - tCur.upkeepEt) : 0;
+  return Math.max(0, next.gainEt - tNext.upkeepEt - curNet);
+}
+
+const labSite: Strategy = ({ graph, placement, budget }) => {
+  const { rcl } = graph.rooms[graph.roomName];
+  const cap = CONTROLLER_STRUCTURES[STRUCTURE_LAB]?.[rcl] ?? 0;
+  const standing = graph.built.lab ?? 0;
+  if (cap === 0 || standing >= cap) return [];
+  if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0)) return [];
+  const terminal = graph.terminalNode?.terminal;
+  if (!graph.terminalNode || !terminal || !graph.hasStorage || !graph.spawnNode) return [];
+  if (!graph.market || creditWorth(graph.market) === null) return [];
+  if (typeof REACTION_TIME === "undefined" || typeof REACTIONS === "undefined") return [];
+  const termPos = graph.terminalPosition ?? graph.terminalNode;
+  const site = computeLabSite(graph, placement);
+  if (!site || site.labs.length < 3 || site.terminal.x !== termPos.x || site.terminal.y !== termPos.y) return [];
+  const spot = site.labs.slice(0, cap).find(s => !graph.occupiedPositions.has(tile(s)));
+  if (!spot) return [];
+  const walk =
+    graph.spawnNode.edges?.[graph.terminalNode.id]?.dist ??
+    Math.max(Math.abs(termPos.x - graph.spawnNode.x), Math.abs(termPos.y - graph.spawnNode.y));
+  const gainEt = labGainEt(standing, labStock(graph, terminal), budget, walk, graph.market);
+  if (gainEt <= 0) return [];
+  return [
+    {
+      structureType: STRUCTURE_LAB,
+      x: spot.x,
+      y: spot.y,
+      forNodeId: graph.terminalNode.id,
+      gainEt,
+      why: "react profitable compounds"
+    }
+  ];
 };
 
 /** A raid comes every INVADERS_ENERGY_GOAL mined and stops the room's work until its creeps die of age. */
@@ -658,9 +797,7 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
       continue;
     }
     const remote = Game.rooms[from.room];
-    const dir = remote?.findExitTo(graph.roomName);
-    if (!remote || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
-    const exit = findClosestExitTile(remote, dir, from.x, from.y);
+    const exit = remote && wayOut(remote, graph.roomName, from);
     if (!exit) continue;
     const walked = corridorTiles(from.room, from, exit);
     const path = walked.filter(t => t.x > 0 && t.x < 49 && t.y > 0 && t.y < 49);
@@ -678,6 +815,51 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
     });
   }
   return routeOffers(graph, [...routes.values()], () => false);
+};
+
+/** The border tile or portal by which the walk from `from` leaves its room. */
+function wayOut(room: Room, toRoom: string, from: Tile): Tile | null {
+  const door = doorToward({ room: room.name, x: from.x, y: from.y }, toRoom);
+  if (door && door.room === room.name) return door;
+  const dir = room.findExitTo(door?.room ?? toRoom);
+  if (dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) return null;
+  return findClosestExitTile(room, dir, from.x, from.y);
+}
+
+const sendSwampRoads: Strategy = ({ graph, ops, budget }) => {
+  if (budget < 550 || !graph.spawnNode) return [];
+  const home = Game.rooms[graph.roomName];
+  if (!home) return [];
+  const routes: Route[] = [];
+  for (const op of ops) {
+    if (op.kind !== "haul") continue;
+    const from = graph.nodes[op.inputs.supply.at];
+    const to = graph.nodes[op.inputs.toNodeId];
+    if (!from || !to || from.room !== graph.roomName || to.room === graph.roomName || to.kind !== "bank") continue;
+    const lin = Game.map?.getRoomLinearDistance?.(graph.roomName, to.room, false) ?? 99;
+    if (lin !== 1) continue;
+    const crewEt = opHaulCost(ops, op);
+    if (crewEt <= 0) continue;
+    const dir = home.findExitTo(to.room);
+    if (dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
+    const exit = findClosestExitTile(home, dir, from.x, from.y);
+    if (!exit) continue;
+    const walked = corridorTiles(graph.roomName, from, exit);
+    const path = walked.filter(t => t.x > 0 && t.x < 49 && t.y > 0 && t.y < 49);
+    const fullDist = from.edges?.[to.id]?.dist ?? walked.length;
+    routes.push({
+      id: `${graph.roomName}:${from.id}->${to.id}:swamp`,
+      room: graph.roomName,
+      forNodeId: from.id,
+      path,
+      length: Math.max(walked.length, fullDist, Math.abs(exit.x - from.x), Math.abs(exit.y - from.y)),
+      crewEt,
+      roaded: false,
+      swampOnly: true,
+      why: "swamp on a send corridor"
+    });
+  }
+  return routeOffers(graph, routes, (t: Tile): boolean => graph.occupiedPositions.has(tile(t)));
 };
 
 function rcl8Hold(graph: NodeGraph, budget: number, excess: number): number {
@@ -865,13 +1047,23 @@ export const STRATEGIES: Strategy[] = [
   controllerContainer,
   links,
   storage,
+  terminalSite,
+  labSite,
   spawns,
   extractor,
   mineralContainer,
   towers,
   roads,
-  remoteRoads
+  remoteRoads,
+  sendSwampRoads
 ];
+
+/** Lays out the first spawn of a room of ours. A site another player left there takes up the one spawn allowed. */
+export function markFirstSpawn(room: Room, { x, y }: { x: number; y: number }): void {
+  const left = room.find(FIND_HOSTILE_CONSTRUCTION_SITES);
+  for (const site of left) site.remove();
+  if (left.length === 0) room.createConstructionSite(x, y, STRUCTURE_SPAWN);
+}
 
 /** The first spawn of the room being settled: worth what the room's own sources give. */
 export function colonySite(graph: NodeGraph): Site | null {
@@ -896,7 +1088,9 @@ export function colonySite(graph: NodeGraph): Site | null {
 
 function levelAllows(graph: NodeGraph, site: Site): boolean {
   if (site.room !== graph.roomName) return true;
-  const open = graph.openSites.filter(s => s.room?.name === site.room && s.structureType === site.structureType).length;
+  const open = graph.openSites.filter(
+    s => s.pos.roomName === site.room && s.structureType === site.structureType
+  ).length;
   const limit = CONTROLLER_STRUCTURES[site.structureType]?.[graph.rooms[graph.roomName].rcl] ?? 0;
   return (graph.built[site.structureType] ?? 0) + open < limit;
 }

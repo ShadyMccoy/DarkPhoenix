@@ -4,6 +4,7 @@
  * Nodes compress the world into places with real BFS travel distances and hold
  * the live game objects for the current tick. The op contract is contract.ts.
  */
+import type { TowerCare } from "./upkeep";
 import type { BodyShape } from "../sizing";
 import type { LabPlan } from "./labs";
 import type { Market } from "./worth";
@@ -15,12 +16,14 @@ export type { Op, OpKind } from "./contract";
 export interface OpsBodyShape extends BodyShape {
   claim?: number;
   ranged?: number;
+  attack?: number;
+  heal?: number;
 }
 
 /** What energy is carried to around the spawn. */
 export type Refill = StructureSpawn | StructureExtension | StructureTower;
 
-export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral" | "terminal" | "lab";
+export type NodeKind = "spawn" | "source" | "controller" | "relay" | "mineral" | "terminal" | "lab" | "bank";
 
 export interface NodeEdge {
   to: string;
@@ -78,7 +81,7 @@ export interface WorldNode {
   piles?: Resource<RESOURCE_ENERGY>[];
   mineralPiles?: Resource[];
   /** Containers/storage at/near this node. */
-  stores?: (StructureContainer | StructureStorage)[];
+  stores?: (StructureContainer | StructureStorage | StructureTerminal)[];
   /** Standing link structure attached to this node (if built). */
   link?: StructureLink;
   linkFed?: boolean;
@@ -88,6 +91,8 @@ export interface WorldNode {
   bank?: { x: number; y: number; room: string };
   /** Spawn node only: a live filler is serving the extensions. */
   filler?: boolean;
+  /** Spawn node only: energy the bank keeps for the next bodies, on top of what the extensions are short of. */
+  reserve?: number;
   /** Spawn node only: the load a hauler loading for the spawn leaves with while the spawn waits on energy. */
   short?: number;
   /** Spawn node only: the bank is saving up, for a digger or its load of shipping energy, and feeds no upgraders. */
@@ -99,8 +104,8 @@ export interface WorldNode {
   /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking.
    * On the labs: the two tiles their tenders stand on. */
   posts?: { x: number; y: number }[];
-  /** On the labs: where a creep stands to be boosted. */
-  stand?: { x: number; y: number };
+  /** Energy a tick from other rooms: on the own spawn what living crews bring, on a neighbour's bank what third rooms plan. */
+  inflowEt?: number;
   /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
   walks?: Record<string, Record<string, number>>;
 }
@@ -126,19 +131,39 @@ export interface Colony {
   site?: ConstructionSite;
 }
 
+/** A keeper room this room hunts in. Its lairs and keepers are known only while someone is there. */
+export interface Den {
+  /** Ticks from the spawn to the nearest source. */
+  walk: number;
+  /** Ticks to walk from source to source and back to the first. */
+  lap: number;
+  /** Ticks to walk from the source of each lair to that of each other, in the order of `lairs`. */
+  hops: number[][];
+  sources: number;
+  /** The lairs that guard a source. The mineral's is left alone. */
+  lairs: StructureKeeperLair[];
+  keepers: Creep[];
+}
+
 export interface NodeGraph {
   tick: number;
   roomName: string;
   /** The owned room that mines each source (by source node id). */
   miningRoomOf: Record<string, string>;
   colony?: Colony;
+  shed?: { room: string; controllerNodeId: string };
+  claimMine?: { room: string; controllerNodeId: string }[];
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
+  cores?: Record<string, { x: number; y: number; hits: number }>;
   /** Hostile creeps in sight, by room. */
   hostiles: Record<string, Creep[]>;
+  /** Keeper rooms to hunt in, by room. */
+  dens?: Record<string, Den>;
   towers: StructureTower[];
   /** Rooms in scouting reach that need a look. */
   unseen: string[];
+  voyage?: Voyage;
   rooms: Record<string, RoomFacts>;
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;
@@ -152,9 +177,12 @@ export interface NodeGraph {
   /** The home mineral, with its extractor once one stands. */
   mineralNode: WorldNode | null;
   terminalNode: WorldNode | null;
+  /** Other owned rooms' storages, seen by a room that has one of its own. */
+  banks?: WorldNode[];
+  terminalTargets?: WorldNode[];
   /** Three or more labs and a terminal that one tender can serve. */
   labNode: WorldNode | null;
-  /** Read only when asked: orders are costly to list. Absent without a terminal. */
+  /** Read only when asked: orders are costly to list. */
   market?: Market;
   /** Open construction sites in the spawn's owned room (handles attached for build op). */
   openSites: ConstructionSite[];
@@ -167,6 +195,7 @@ export interface NodeGraph {
   obstaclePositions: Set<number>;
   roadPositions: Set<number>;
   damagedRoads: (StructureRoad | StructureContainer)[];
+  towerCare?: TowerCare;
   labPositions?: { x: number; y: number }[];
   terminalPosition?: { x: number; y: number };
 }
@@ -204,9 +233,28 @@ export interface PlaceSiteOrder {
   room?: string;
 }
 
+export type Trade = "claim" | "build";
+
+/** Creeps this room sends to found our first room on another shard. */
+export interface Voyage {
+  /** The address of the far side of the gate. */
+  to: string;
+  trade: Trade;
+  /** From the spawn to the controller there. */
+  walk: number;
+  /** For builders: tiles to dig from, for each source there. */
+  spots: number[];
+  /** Already sent through: how many ticks each can still be counted on. */
+  gone: number[];
+}
+
 export interface OpPlan {
   tick: number;
   room: string;
+  /** The room it settles. */
+  colony?: string;
+  /** Changes with each creep that is through the gate. */
+  voyage?: string;
   ops: Op[];
   /** Chain summaries for visibility & diagnostics. */
   chains: string[];

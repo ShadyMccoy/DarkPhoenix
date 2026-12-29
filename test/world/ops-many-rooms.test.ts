@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { BORDERED_TERRAIN, extensions, objects, opsBot, runFor } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, runFor, towers } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
 const { addGrid } = require("../sim/gridWorld");
 
@@ -66,20 +66,89 @@ describe("ops: many owned rooms", function () {
         { type: "source", _id: `${name}b`, x: 35, y: 25 },
         ...extra
       ]);
-    room("W2N1", [{ type: "spawn", name: "Old", x: 25, y: 25, energy: 300 }, ...extensions(20, { energy: 50, level: 4 })], 4);
+    room(
+      "W2N1",
+      [{ type: "spawn", name: "Old", x: 25, y: 25, energy: 300 }, ...extensions(20, { energy: 50, level: 4 })],
+      4
+    );
     room("W1N1", [{ type: "spawn", name: "Young", x: 25, y: 25, energy: 300 }], 2);
     room("W0N1", [], 1);
     const settlers = new Set<string>();
     runFor(sim, 1200, () => {
       for (const o of objects(sim)) {
         // Endless energy: the only limit on hiring is the headcount.
-        if (o.room === "W2N1" && (o.type === "spawn" || o.type === "extension")) o.store.energy = o.type === "spawn" ? 300 : 50;
+        if (o.room === "W2N1" && (o.type === "spawn" || o.type === "extension"))
+          o.store.energy = o.type === "spawn" ? 300 : 50;
         const job: string = (o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job) || "";
         if (job.startsWith("mine:src:W0N1") && o.name.endsWith("Old")) settlers.add(o.name);
       }
     });
     assert.isAtLeast(settlers.size, 1, "nobody mines for the new spawn");
     assert.isAtMost(settlers.size, 2 * 2, `miners hired for two sources in 1200 ticks: ${settlers.size}`);
+  });
+
+  it("when a nearer room takes over a colony, both rooms replan at once and nobody hires a second miner", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    const room = (name: string, extra: object[], level: number, sources: object[]) =>
+      sim.addRoom(name, OPEN, [
+        { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
+        ...sources,
+        ...extra
+      ]);
+    const two = (name: string) => [
+      { type: "source", _id: `${name}a`, x: 15, y: 25 },
+      { type: "source", _id: `${name}b`, x: 35, y: 25 }
+    ];
+    const grown = extensions(7, { energy: 50, level: 3 });
+    room(
+      "W2N1",
+      [
+        { type: "spawn", name: "Old", x: 25, y: 25, energy: 300 },
+        ...extensions(10, { energy: 50, level: 3 }),
+        ...towers(3)
+      ],
+      3,
+      two("W2N1")
+    );
+    room("W1N1", [{ type: "spawn", name: "Young", x: 25, y: 25, energy: 300 }, ...grown.slice(0, 5)], 2, two("W1N1"));
+    room("W0N1", [], 1, [{ type: "source", _id: "W0N1a", x: 15, y: 25 }]);
+    const mine = "mine:src:W0N1a";
+    const miners = (): any[] =>
+      objects(sim).filter(o => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job === mine);
+    const settles = (home: string): boolean => plan(sim, home).ops.some((op: any) => op.id === mine);
+    const step = (): void => {
+      sim.tick();
+      // Endless energy: the only limit on hiring is the headcount.
+      for (const o of objects(sim)) {
+        if (o.type === "spawn") o.store.energy = 300;
+        if (o.type === "extension") o.store.energy = 50;
+      }
+    };
+    const settled = (): boolean => miners().some(c => c.room === "W0N1" && sim.memoryData.creeps[c.name].arrived);
+    // Its own crew complete, its spawn idle and its plan fresh: a stale order would be filled at once.
+    let idle = 0;
+    const ready = (): boolean => settled() && idle > 10 && plan(sim, "W2N1").tick === sim.gameTime - 1;
+    for (let t = 0; t < 1200 && !ready(); t++) {
+      step();
+      idle = objects(sim).some(o => o.name === "Old" && o.spawning) ? 0 : idle + 1;
+    }
+    assert.isTrue(ready(), "the far room never has its colony mined and its spawn idle");
+    assert.isTrue(settles("W2N1"), "the far room is not the one settling");
+    const before = miners().map(c => c.name);
+
+    objects(sim).find(o => o.type === "controller" && o.room === "W1N1")!.level = 3;
+    sim.addRoomObjects("W1N1", grown.slice(5));
+    step();
+    const planned = { near: settles("W1N1"), far: settles("W2N1") };
+    for (let t = 0; t < 40; t++) step();
+    assert.deepEqual(
+      miners().map(c => c.name),
+      before,
+      "a second miner was hired for a mined source"
+    );
+    assert.deepEqual(planned, { near: true, far: false }, "the plans lag the handover");
+    assert.isBelow(plan(sim, "W1N1").tick, sim.gameTime - 1, "replans every tick");
+    assert.equal(sim.errors.length, 0);
   });
 
   const claimersOf = (gcl: number, setup: (sim: any) => void, claim: boolean): string[] => {
@@ -89,25 +158,84 @@ describe("ops: many owned rooms", function () {
     const claimers = new Set<string>();
     runFor(sim, 1000, () => {
       for (const c of objects(sim)) {
-        if (c.type === "creep" && String(sim.memoryData.creeps?.[c.name]?.job).startsWith("claim:")) claimers.add(c.name);
+        if (c.type === "creep" && String(sim.memoryData.creeps?.[c.name]?.job).startsWith("claim:"))
+          claimers.add(c.name);
       }
     });
     assert.equal(sim.errors.length, 0);
     return [...claimers];
   };
 
+  for (const [when, spoil] of [
+    ["plans", (sim: any, room: string) => [sim.memoryData.opsPlans[room], "tick"]],
+    ["works", (sim: any, room: string) => [sim.memoryData.opsLedger, room]]
+  ] as [string, (sim: any, room: string) => [any, string]][]) {
+    it(`a room that throws while it ${when} stops nobody else, and says which room it was`, () => {
+      const rooms = ["W0N1", "W2N1", "W4N1"];
+      const sim = new FastSim({ botFile: bot.file, logConsole: false });
+      for (const room of rooms) {
+        sim.addRoom(room, BORDERED_TERRAIN, [
+          { type: "controller", x: 25, y: 10, owned: true, level: 2, progress: 0 },
+          { type: "source", _id: `${room}a`, x: 15, y: 25 },
+          { type: "spawn", name: `Spawn${room}`, x: 25, y: 25, energy: 300 }
+        ]);
+      }
+      runFor(sim, 100);
+      const booked = (room: string): number => {
+        const { start, ticks } = sim.memoryData.opsLedger[room];
+        return start + ticks;
+      };
+      for (const bad of rooms) {
+        const others = rooms.filter(r => r !== bad);
+        const before = others.map(booked);
+        const [holder, key] = spoil(sim, bad);
+        const value = holder[key];
+        const boom = () => {
+          throw new Error("spoiled");
+        };
+        Object.defineProperty(holder, key, { configurable: true, enumerable: false, get: boom, set: boom });
+        sim.consoleLines.length = 0;
+        runFor(sim, 5);
+        Object.defineProperty(holder, key, { configurable: true, enumerable: true, writable: true, value });
+        assert.deepEqual(
+          others.map(booked),
+          before.map(t => t + 5),
+          `${bad} stopped another room`
+        );
+        const errors = sim.consoleLines.filter((l: string) => l.includes("LOOP ERROR"));
+        assert.lengthOf(errors, 5);
+        assert.isTrue(
+          errors.every((l: string) => l.includes(bad)),
+          errors[0]
+        );
+      }
+    });
+  }
+
   it("a room at its GCL hires no claimer", () => {
     assert.isEmpty(claimersOf(1, () => undefined, true));
   });
 
   it("with GCL to spare a claimer is hired, unless claiming is switched off", () => {
-    assert.isNotEmpty(claimersOf(2, sim => delete sim.memoryData.claimRooms, false), "claims nothing by itself");
-    assert.isEmpty(claimersOf(2, () => undefined, false), "claims although switched off");
+    assert.isNotEmpty(
+      claimersOf(2, sim => delete sim.memoryData.claimRooms, false),
+      "claims nothing by itself"
+    );
+    assert.isEmpty(
+      claimersOf(2, () => undefined, false),
+      "claims although switched off"
+    );
   });
 
   it("a room with GCL to spare claims its neighbour, builds it a spawn, and the new room levels itself", () => {
     const sim = new FastSim({ botFile: bot.file, logConsole: false });
-    addGrid(sim, 2, 1, { home: "W1N0", gcl: 2, claim: true, level: 4, extra: extensions(20, { energy: 50, level: 4 }) });
+    addGrid(sim, 2, 1, {
+      home: "W1N0",
+      gcl: 2,
+      claim: true,
+      level: 4,
+      extra: extensions(20, { energy: 50, level: 4 })
+    });
     const at: Record<string, number> = {};
     const mark = (what: string, done: boolean): void => {
       if (done && at[what] === undefined) at[what] = sim.gameTime;
@@ -117,7 +245,10 @@ describe("ops: many owned rooms", function () {
       const child = objects(sim).filter(o => o.room === "W0N0");
       const ctrl = child.find(o => o.type === "controller")!;
       mark("claimed", Boolean(ctrl.user));
-      mark("spawn", child.some(o => o.type === "spawn"));
+      mark(
+        "spawn",
+        child.some(o => o.type === "spawn")
+      );
       mark("levelled", ctrl.level >= 2);
     }
     const first = objects(sim).find(o => o.room === "W0N0" && o.type === "spawn");
