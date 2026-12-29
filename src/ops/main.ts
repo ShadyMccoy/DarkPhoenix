@@ -423,6 +423,14 @@ function runDisconnected(room: Room): void {
   }
 }
 
+function forgetLostRooms(): void {
+  for (const records of [Memory.opsPlans, Memory.opsLedger, Memory.opsVariance, Memory.opsSpawn]) {
+    for (const room of Object.keys(records ?? {})) {
+      if (!Game.rooms[room]?.controller?.my) delete records![room];
+    }
+  }
+}
+
 export const loop = (): void => {
   contain("empire", () => {
     beginTraffic();
@@ -443,6 +451,7 @@ export const loop = (): void => {
       if (!Game.creeps[name]) orphanSince.delete(name);
     }
 
+    forgetLostRooms();
     const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
     const homes: PlannedRoom[] = [];
     const spawnless: Room[] = [];
