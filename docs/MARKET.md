@@ -185,9 +185,12 @@ only 12 saves.
 Still open:
 
 - No path check (`Game.map.hasTerminalConnection`) before selling to a bid.
-- A full bank makes the plan want more upgraders for a while, and it buys for that peak. In the
-  simulator about 1,100 of 2,900 units of each good were still unused when boosting began.
 - The rate at which real sellers take our bids is a guess until it has run live.
+
+Ruled (owner, 2026-12-29): buying more than is needed at once is fine within reason, since it will
+be of use later and there is room for it. A full bank makes the bot buy for a peak of upgraders:
+in the simulator about 1,100 of 2,900 units of each good were unused when boosting began. The
+quarter of the balance is the limit.
 
 Known flaw, older than this: a compound that hardly trades still gets a price from its few
 days of history (GH: about 2,800), so the labs may make more of it to sell than anyone buys.
