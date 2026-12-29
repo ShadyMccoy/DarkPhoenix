@@ -139,8 +139,9 @@ Too few starts to claim a gain. Crowding can cost, though: see the road above, f
 
 **Tests that differ from master `704bd592`**, which has ten red world test files of its own:
 
-- `ops-react-10`: the old lab tender dies with 545 units of cargo, because its replacement stands on the tile it unloads
-  from. Master does the same once the two overlap for 12 ticks or more; with rule 3 the replacement comes on time.
+- `ops-react-10`: the old lab tender died with 545 units of cargo. It hands over to its replacement, but the order went
+  to the terminal, out of reach. Master had the same bug whenever the two overlapped for 12 ticks or more. **Fixed**
+  (`runTending`, LAB-HANDOVER in `docs/EXPERIMENTS.md`).
 - `ops-hauler-ttl`: a hauler dies with 150 energy. Over 24 other starts this happened in 2 on master, 1 with rule 3.
 
 ## What this does not cover

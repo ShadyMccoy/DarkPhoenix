@@ -503,7 +503,7 @@ export const OP_TYPES: OpTypes = {
     },
     run: ({ graph }, i, creep) => {
       const node = graph.nodes[i.labNodeId];
-      return node ? runTending(node, creep) : null;
+      return node ? runTending(node, creep, graph.rooms[graph.roomName].creeps) : null;
     }
   },
   sell: {
