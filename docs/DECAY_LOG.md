@@ -1,4 +1,6 @@
-# Decay work log
+# Decay work log (historical, 2026-12-24–25)
+
+> **Historical log:** Covers the `5072882`–`0516904` decay wave. Active ranked backlog lives in [`test/backlog/README.md`](../test/backlog/README.md); recent experiment results live in [`docs/EXPERIMENTS.md`](EXPERIMENTS.md).
 
 Unmerged attempts, their patches and what to try next: DECAY_ATTEMPTS.md.
 

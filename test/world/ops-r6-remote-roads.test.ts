@@ -59,7 +59,7 @@ describe("ops remoteRoads walked corridor (V2-R6-REMOTE-ROADS)", function () {
   const bot = opsBot("ops-r6-remote-roads");
 
   it("does not emit phantom wall-crossing swamp road sites in W0N1 on 3x3v2-rcl6-ss", () => {
-    const snap = path.join(__dirname, "../fixtures/3x3v2-rcl6-ss-jam-516f6d0.json");
+    const snap = path.join(__dirname, "../fixtures/remodel/3x3v2-rcl6-ss-jam-516f6d0.json");
     const sim = FastSim.loadSnapshot(snap, { botFile: bot.file, logConsole: false });
     const badBuilds: string[] = [];
     const badSites: string[] = [];

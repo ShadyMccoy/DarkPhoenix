@@ -162,6 +162,7 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
   const usual = market.usual("energy");
   const units = Math.floor(wanted - (stock[target] || 0));
   if (!usual || units <= 0) return NOTHING;
+  const credits = market.credits ?? 0;
   const credit = 1 / (energyBidNet(market.bids("energy")) || usual);
 
   const raws = new Set<string>();
@@ -174,7 +175,7 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
   const prices: Goods = {};
   const costs: Goods = {};
   for (const r of raws) {
-    const offers = market.offers(r).filter(o => o.amount >= MIN_LOT);
+    const offers = (market.asks?.(r) ?? []).filter(o => o.amount >= MIN_LOT);
     const price = bidPrice(market.bids(r), offers, credit, Infinity, QUEUE_AHEAD);
     if (price === null && (stock[r] || 0) < (uses[r] || 0)) return NOTHING;
     prices[r] = price ?? 0;
@@ -190,14 +191,14 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
 
   const missing = (r: string): number => Math.max(0, Math.ceil((uses[r] || 0) - (stock[r] || 0)));
   const bill = names.reduce((sum, r) => sum + missing(r) * prices[r] * (1 + MARKET_CUT), 0);
-  const fits = bill > 0 ? Math.min(1, (market.credits * BID_SHARE) / bill) : 1;
+  const fits = bill > 0 ? Math.min(1, (credits * BID_SHARE) / bill) : 1;
   const bids = names
     .map(r => ({ resource: r, price: prices[r], amount: Math.floor(missing(r) * fits) }))
     .filter(o => o.amount >= MIN_LOT);
   return {
     needs,
     bids,
-    short: Math.max(0, (wanted * unitCost) / credit / BID_SHARE - market.credits),
+    short: Math.max(0, (wanted * unitCost) / credit / BID_SHARE - credits),
     creditGain: unitCost > 0 ? (worth * credit) / unitCost : 0,
     gain
   };
@@ -263,4 +264,14 @@ export function shopForBoost(
     }
   }
   return best;
+}
+
+const factorOf = (boost?: string): number =>
+  (boost && (BOOSTS.work as Record<string, Record<string, number>>)[boost]?.upgradeController) || 1;
+
+/** Controller points one energy gives with these creeps at work. */
+export function pointsPerEnergy(creeps: Creep[]): number {
+  const work = creeps.reduce<BodyPartDefinition[]>((all, c) => all.concat(c.body.filter(p => p.type === WORK)), []);
+  if (work.length === 0) return 1;
+  return work.reduce((sum, p) => sum + factorOf(p.boost as string | undefined), 0) / work.length;
 }

@@ -1,0 +1,313 @@
+diff --git a/src/ops/ledger.ts b/src/ops/ledger.ts
+index db49d8a..1affa1a 100644
+--- a/src/ops/ledger.ts
++++ b/src/ops/ledger.ts
+@@ -3,6 +3,7 @@ import type { Good, Report } from "./flow";
+ import { scoreAt, typeOf } from "./kinds";
+ import { opsBodyCost, opsPartCount } from "./ops";
+ import type { OpsBodyShape } from "./types";
++import { SPAWN_RATE } from "../primitives";
+ 
+ /** Planned columns integrate the score in force on each tick, so a replan never
+  * rewrites what was already promised. A creep op is scored at its crew on station:
+@@ -142,6 +143,12 @@ export function bookSpawn(ledger: RoomLedger, op: OpOf<"spawn">): void {
+   r.spentParts += opsPartCount(op.inputs.body);
+ }
+ 
++export function bookRenewal(ledger: RoomLedger, op: OpOf<"spawn">, energy: number): void {
++  const r = row(ledger, op.id, op.kind);
++  r.spentEnergy += energy;
++  r.spentParts += SPAWN_RATE;
++}
++
+ const DRAWN: Good[] = ["energy", "control", "progress", "upkeep"];
+ 
+ function drawn(r: LedgerRow, place: string): number {
+diff --git a/src/ops/main.ts b/src/ops/main.ts
+index 6643c63..2ead401 100644
+--- a/src/ops/main.ts
++++ b/src/ops/main.ts
+@@ -13,18 +13,28 @@ import { buildNodeGraph } from "./nodes";
+ import { computeRoomPlacement } from "./placement";
+ import { OpOf, RunContext } from "./contract";
+ import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
+-import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
+-import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat, runUpgrading } from "./ops";
++import { bookPlan, bookRenewal, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
+ import {
++  birthDirections,
++  opsBodyCost,
++  runCreepSpawning,
++  runHauling,
++  runRenewing,
++  runRetreat,
++  runUpgrading
++} from "./ops";
++import {
++  SpawnPick,
+   assignCreeps,
+   chooseSpawn,
+   describeOpPlan,
+   feedsSpawn,
+   keepCrews,
++  pickRenewal,
+   pickSpawn,
+   planRoom,
+-  savesEnergy,
+   raidedRoom,
++  savesEnergy,
+   spawnShortfall
+ } from "./planner";
+ import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
+@@ -281,8 +291,10 @@ export const loop = (): void => {
+         const idle = graph.spawnNode.spawns.filter(s => !s.spawning);
+         const hired = new Map<string, number>();
+         let queue = plan;
++        let lastPick: SpawnPick | null = null;
+         while (idle.length > 0) {
+           const pick = pickSpawn(graph, queue, hired);
++          lastPick = pick;
+           if (pick) {
+             const { op, ...why } = pick;
+             (Memory.opsSpawn ?? (Memory.opsSpawn = {}))[roomName] = {
+@@ -315,6 +327,15 @@ export const loop = (): void => {
+           graph.rooms[graph.roomName].energyAvailable -= opsBodyCost(order.body);
+           idle.splice(idle.indexOf(spawn), 1);
+         }
++        const renewed = new Set<string>();
++        for (const spawn of idle) {
++          const due = pickRenewal(graph, plan, spawn, lastPick, hired, renewed);
++          const hire = due && opsById.get(`spawn:${due.op.id}`);
++          if (!due || hire?.kind !== "spawn" || !runRenewing(spawn, due.creep)) continue;
++          renewed.add(due.creep.name);
++          bookRenewal(ledger, hire, due.cost);
++          graph.rooms[graph.roomName].energyAvailable -= due.cost;
++        }
+       }
+ 
+       if (ledger.ticks >= RECONCILE_WINDOW) {
+diff --git a/src/ops/ops.ts b/src/ops/ops.ts
+index 06529f0..06cc752 100644
+--- a/src/ops/ops.ts
++++ b/src/ops/ops.ts
+@@ -708,6 +708,10 @@ export function runCreepSpawning(
+   return { spawned: rc === OK, name: rc === OK ? name : undefined, cpu: nowCpu() - c0 };
+ }
+ 
++export function runRenewing(spawn: StructureSpawn, creep: Creep): boolean {
++  return spawn.renewCreep(creep) === OK;
++}
++
+ // =========================================================================
+ // 2. sourceMining — static miner at sourceNode -> energyAt(sourceNode)
+ // =========================================================================
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index ac6d0fa..c43cf50 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -14,6 +14,7 @@
+ import {
+   BUILD_POWER,
+   CARRY_CAP,
++  CREEP_LIFE,
+   EXTRACTOR_PERIOD,
+   HARVEST_MINERAL_POWER,
+   HARVEST_POWER,
+@@ -26,6 +27,8 @@ import {
+   SPAWN_TICKS_PER_PART,
+   UPGRADE_POWER,
+   haulRate,
++  renewCost,
++  renewTicks,
+   walkPace
+ } from "../primitives";
+ import {
+@@ -3907,6 +3910,50 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<strin
+   return pick?.ready ? pick.op : null;
+ }
+ 
++/** The crew an idle spawn tops up, and what one tick of it costs. */
++export interface Renewal {
++  op: Op;
++  creep: Creep;
++  cost: number;
++}
++
++const RENEWED: readonly OpKind[] = ["fill"];
++/** Below this much life a crew is renewed even while another body saves up: its replacement would cost the same soon. */
++const RENEW_DUE = 300;
++
++/** The crew beside idle `spawn` with the least life left, if it still has the body the plan wants and nobody replaces it. */
++export function pickRenewal(
++  graph: NodeGraph,
++  plan: OpPlan,
++  spawn: StructureSpawn,
++  pick: SpawnPick | null,
++  hired?: Map<string, number>,
++  renewed?: Set<string>
++): Renewal | null {
++  const { creeps, energyAvailable, energyCapacityAvailable } = graph.rooms[graph.roomName];
++  const calm = pick === null || energyAvailable >= energyCapacityAvailable;
++  let best: Renewal | null = null;
++  for (const op of plan.ops) {
++    if (!RENEWED.includes(op.kind) || op.retiring) continue;
++    if (countOpStaff(creeps, op.id, 0) + (hired?.get(op.id) ?? 0) > op.target) continue;
++    const parts = opsPartCount(op.body);
++    const cost = renewCost(opsBodyCost(op.body), parts);
++    if (cost > energyAvailable) continue;
++    for (const creep of creeps) {
++      const ttl = creep.ticksToLive ?? CREEP_LIFE;
++      if (creep.memory.job !== op.id || creep.spawning || ttl + renewTicks(parts) > CREEP_LIFE) continue;
++      if (!calm && ttl > RENEW_DUE) continue;
++      if (renewed?.has(creep.name)) continue;
++      if (best && ttl >= (best.creep.ticksToLive ?? 0)) continue;
++      const { work, carry, move } = creepBody(creep);
++      if (creep.body.length !== parts || work !== op.body.work || carry !== op.body.carry || move !== op.body.move)
++        continue;
++      if (cheb(creep.pos, spawn.pos) <= 1) best = { op, creep, cost };
++    }
++  }
++  return best;
++}
++
+ /** The load each hauler still loading for the spawn should leave with, so a
+  * spawn held back by energy is paid as soon as possible: the shortfall split over them. */
+ export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
+diff --git a/src/primitives.ts b/src/primitives.ts
+index b665f1b..ee047eb 100644
+--- a/src/primitives.ts
++++ b/src/primitives.ts
+@@ -47,6 +47,15 @@ export const CARRY_CAP = 50;
+ export const SPAWN_TICKS_PER_PART = 3;
+ export const SPAWN_RATE = 1 / SPAWN_TICKS_PER_PART;
+ 
++/** One tick of renewing: a full life takes 2.5 ticks a part instead of 3, for the price of the body. */
++export const SPAWN_RENEW_RATIO = 1.2;
++export function renewTicks(parts: number): number {
++  return Math.floor((SPAWN_RENEW_RATIO * CREEP_LIFE) / SPAWN_TICKS_PER_PART / parts);
++}
++export function renewCost(price: number, parts: number): number {
++  return Math.ceil((SPAWN_RENEW_RATIO * price) / SPAWN_TICKS_PER_PART / parts);
++}
++
+ /** A dropped pile loses ceil(amount / this) energy per tick (Screeps
+  * ENERGY_DECAY; v1-hardened, ported with its docblock). */
+ export const ENERGY_DECAY_DIVISOR = 1000;
+diff --git a/test/unit/filler-renew.test.ts b/test/unit/filler-renew.test.ts
+new file mode 100644
+index 0000000..81f60b9
+--- /dev/null
++++ b/test/unit/filler-renew.test.ts
+@@ -0,0 +1,71 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import { pickRenewal } from "../../src/ops/planner";
++import { renewCost, renewTicks } from "../../src/primitives";
++
++const FILL = { work: 0, carry: 6, move: 6 };
++const fill: any = { id: "fill:hub", kind: "fill", body: FILL, target: 1, priority: 390, replaceLead: 40, inputs: {} };
++const spawn: any = { name: "Spawn1", pos: { x: 25, y: 25 } };
++const WAITING: any = { op: { id: "upgrade:c" }, ready: false, rule: "expand", queue: [], savings: 0 };
++
++const creep = (over: any = {}): any => {
++  const { body = FILL, ...rest } = over;
++  const parts = body.work + body.carry + body.move;
++  return {
++    name: "f1",
++    memory: { job: "fill:hub" },
++    spawning: false,
++    ticksToLive: 200,
++    pos: { x: 26, y: 25 },
++    body: Array.from({ length: parts }, () => ({})),
++    getActiveBodyparts: (p: string) => body[p] ?? 0,
++    ...rest
++  };
++};
++
++function renewed(creeps: any[], opts: any = {}): string | undefined {
++  const { energy = 1800, capacity = 1800, op = fill, pick = null, hired } = opts;
++  const graph: any = {
++    roomName: "W1N1",
++    rooms: { W1N1: { creeps, energyAvailable: energy, energyCapacityAvailable: capacity } }
++  };
++  return pickRenewal(graph, { ops: [op] } as any, spawn, pick, hired)?.creep.name;
++}
++
++describe("filler renewal: an idle spawn tops up the filler beside it", () => {
++  it("a renewal adds floor(600 / parts) ticks and costs a full life's share, rounded up", () => {
++    assert.equal(renewTicks(12), 50);
++    assert.equal(renewTicks(16), 37);
++    assert.equal(renewCost(600, 12), 20);
++    assert.equal(renewCost(650, 16), 17);
++  });
++
++  it("renews the filler beside an idle spawn", () => assert.equal(renewed([creep()]), "f1"));
++
++  it("renews the filler with the least life left first", () =>
++    assert.equal(
++      renewed([creep(), creep({ name: "f2", ticksToLive: 90 })], { op: { ...fill, target: 2 } }),
++      "f2"
++    ));
++
++  const NO: [string, any[], any?][] = [
++    ["out of reach", [creep({ pos: { x: 27, y: 25 } })]],
++    ["whose life would overflow", [creep({ ticksToLive: 1451 })]],
++    ["the room cannot pay for", [creep()], { energy: 19 }],
++    ["still in the spawn", [creep({ spawning: true })]],
++    ["of a smaller body than the plan now wants", [creep({ body: { work: 0, carry: 4, move: 4 } })]],
++    ["whose op is retiring", [creep()], { op: { ...fill, retiring: true } }],
++    ["on another job", [creep({ memory: { job: "haul:a->b" } })]],
++    ["whose replacement is already in the spawn", [creep(), creep({ name: "new", spawning: true, ticksToLive: undefined })]],
++    ["whose replacement was ordered this tick", [creep()], { hired: new Map([["fill:hub", 1]]) }]
++  ];
++  for (const [why, creeps, opts] of NO) {
++    it(`leaves a filler ${why}`, () => assert.isUndefined(renewed(creeps, opts)));
++  }
++
++  it("takes no energy from a body that is waiting for it while the filler has life left", () =>
++    assert.isUndefined(renewed([creep({ ticksToLive: 1000 })], { pick: WAITING, energy: 900 })));
++
++  it("renews beside a waiting body when the extensions are full", () =>
++    assert.equal(renewed([creep({ ticksToLive: 1000 })], { pick: WAITING }), "f1"));
++});
+diff --git a/test/world/ops-filler-renew.test.ts b/test/world/ops-filler-renew.test.ts
+new file mode 100644
+index 0000000..fbaaf33
+--- /dev/null
++++ b/test/world/ops-filler-renew.test.ts
+@@ -0,0 +1,35 @@
++import { assert } from "chai";
++import { extensions, objects, opsBot, runFor, runUntil } from "../sim/opsWorld";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++const ROOM = "W1N1";
++const OPEN = Array.from({ length: 50 }, (_, y) =>
++  Array.from({ length: 50 }, (__, x) => (x % 49 === 0 || y % 49 === 0 ? "#" : ".")).join("")
++);
++
++describe("ops filler renewal: a spawn with spare ticks keeps its filler alive", function () {
++  this.timeout(120000);
++  const bot = opsBot("ops-filler-renew");
++
++  it("a filler with 150 ticks left is still at work 600 ticks later and no second one was built", () => {
++    const sim = new FastSim({ botFile: bot.file, logConsole: false });
++    sim.addRoom(ROOM, OPEN, [
++      { type: "controller", x: 25, y: 10, owned: true, level: 5, progress: 0 },
++      { type: "source", x: 35, y: 25 },
++      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
++      { type: "storage", x: 25, y: 23, store: { energy: 50000 } },
++      ...extensions(30, { level: 5, energy: 50 })
++    ]);
++    const fillers = () => objects(sim).filter(o => o.type === "creep" && o.name.startsWith("fill_") && !o.spawning);
++    const calm = () => objects(sim).every(o => o.type !== "spawn" || !o.spawning);
++    assert.isTrue(runUntil(sim, 800, () => sim.gameTime > 400 && fillers().length > 0 && calm()), "never settled");
++    const crew = new Set(fillers().map(o => o.name));
++    for (const o of fillers()) o.ageTime = sim.gameTime + 150;
++    runFor(sim, 600, () => {
++      for (const o of fillers()) if (!crew.has(o.name)) assert.fail(`built ${o.name} beside or after ${[...crew].join()}`);
++    });
++    assert.deepEqual(fillers().map(o => o.name).sort(), [...crew].sort());
++    assert.deepEqual(sim.errors, []);
++  });
++});

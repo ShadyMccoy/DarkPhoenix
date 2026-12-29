@@ -166,8 +166,10 @@ function leftFor(ledger: RoomLedger, rows: LedgerRow[], r: LedgerRow, place: str
 export function reconcile(ledger: RoomLedger): Variance[] {
   const t = Math.max(1, ledger.ticks);
   const all = Object.values(ledger.rows);
-  return Object.entries(ledger.rows).map(([id, r]) => {
+  const out: Variance[] = [];
+  for (const [id, r] of Object.entries(ledger.rows)) {
     const keys = [...new Set([...Object.keys(r.promised), ...Object.keys(r.gave)])];
+    if (keys.length === 0) continue;
     const lines = keys.map(k => {
       const [good, at] = k.split("@") as [Good, string];
       return { good, at, planned: (r.promised[k] ?? 0) / t, actual: (r.gave[k] ?? 0) / t };
@@ -180,7 +182,7 @@ export function reconcile(ledger: RoomLedger): Variance[] {
     if (left !== undefined) lines[0] = { ...lines[0], planned: Math.min(lines[0].planned, left / t) };
     const [head, ...also] = lines;
     const { planned, actual } = head;
-    return {
+    out.push({
       id,
       kind: r.kind,
       good: head.good,
@@ -199,8 +201,9 @@ export function reconcile(ledger: RoomLedger): Variance[] {
       waitTicks: r.waitTicks,
       jamTicks: r.jamTicks,
       deliveredTtl: r.deliveries > 0 ? r.deliveredTtlSum / r.deliveries : undefined
-    };
-  });
+    });
+  }
+  return out;
 }
 
 export function describeVariance(v: Variance): string {

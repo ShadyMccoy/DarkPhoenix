@@ -7,7 +7,7 @@ const { FastSim } = require("../sim/fastSim");
 describe("balanced multi-hauler fleet splitting", function () {
   this.timeout(30000);
   it("splits long-range RCL7 multi-hauler fleets evenly instead of spawning 2x 25C25M", () => {
-    const snap = path.resolve(__dirname, "../fixtures/3x3v2-rcl7-ss.json");
+    const snap = path.resolve(__dirname, "../fixtures/remodel/3x3v2-rcl7-ss.json");
     const botFile = path.resolve(__dirname, "../../dist/ops-main.js");
     const sim = FastSim.loadSnapshot(snap, { botFile, logConsole: false, audit: false });
     // Force a fresh replan on the first tick

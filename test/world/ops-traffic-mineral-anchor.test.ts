@@ -36,6 +36,8 @@ const BOT = `
         if (capturedCostCallback && miner) {
           const fakeCosts = new Map<string, number>();
           const matrix = {
+            set(x: number, y: number, cost: number) { fakeCosts.set(x + "," + y, cost); },
+            get(x: number, y: number) { return fakeCosts.get(x + "," + y) ?? 0; },
             clone() {
               const copy = new Map(fakeCosts);
               return {

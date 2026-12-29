@@ -1,0 +1,128 @@
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index 658e399..c231c29 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -898,7 +898,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     !hasLiveFill && bankedEt === 0 && energyAvailable < 800
+       ? Math.min(budget, Math.max(energyAvailable, SPAWN_ENERGY_CAPACITY))
+       : budget;
+-  const fBody = fillerBody(budget, energyCapacityAvailable);
++  const priorBodyEt = prior?.ops.reduce((s, o) => (o.kind === "spawn" ? s + o.score.energyEt : s), 0);
++  const fillerDemandEt = spawnCount === 1 && priorBodyEt ? 2 * priorBodyEt : undefined;
++  const fBody = fillerBody(budget, energyCapacityAvailable, fillerDemandEt);
+   // From a stocked bank one filler restarts the room, sooner than any miner can.
+   const bankRestarts = fBody !== null && bankedEt > 0 && (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS;
+ 
+@@ -2040,6 +2042,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     feedsBank &&
+     (graph.built.extension ?? 0) >= FILLER_MIN_EXTENSIONS
+   ) {
++    const fCountLive = fillerCount(fBody, energyCapacityAvailable, spawnCount, extCap, FILLER_TRIP, fillerDemandEt);
+     const fScore = scoreHaul(fBody, FILLER_TRIP, fSpawn.arrivalTtl ?? 0, Math.max(1, totalBodyEnergyEt));
+     ops.push(
+       ...makeCrewedOp(
+@@ -2049,16 +2052,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+           spawnNodeId: spawnNode.id,
+           supply: flow("energy", spawnNode.id, Math.max(1, totalBodyEnergyEt)),
+           body: fBody,
+-          count: fCount,
++          count: fCountLive,
+           walk: 1,
+           dist: FILLER_TRIP
+         },
+         { priority: 480, replaceLead: (fSpawn.deliveryTicks ?? 0) + 10 }
+       )
+     );
+-    spawnUsed += fScore.consumes.spawnPartsEt * fCount;
+-    totalBodyEnergyEt += fScore.consumes.energyEt * fCount;
+-    chains.push(`filler: ${fCount}xF(${fBody.carry}C) bank -> sacs`);
++    spawnUsed += fScore.consumes.spawnPartsEt * fCountLive;
++    totalBodyEnergyEt += fScore.consumes.energyEt * fCountLive;
++    chains.push(`filler: ${fCountLive}xF(${fBody.carry}C) bank -> sacs`);
+   }
+ 
+   // --- Capital formation: the build op takes the best-paying site. The sink
+diff --git a/src/sizing.ts b/src/sizing.ts
+index 96c6f77..c9353c4 100644
+--- a/src/sizing.ts
++++ b/src/sizing.ts
+@@ -271,10 +271,11 @@ export function tellerBody(flowEt: number, budget: number): BodyShape | null {
+  * parts on saturated 1-spawn RCL5 without regressing RCL4, and 8 pairs (400e
+  * a trip) otherwise.
+  */
+-export function fillerBody(budget: number, estate: number): BodyShape | null {
++export function fillerBody(budget: number, estate: number, demandEt?: number): BodyShape | null {
+   const unitCost = PART_COST.carry + PART_COST.move;
+   if (budget < unitCost) return null;
+-  const cap = estate >= 1800 && budget < 2000 ? 6 : 8;
++  const lowCap = demandEt !== undefined && demandEt <= 11 ? 4 : demandEt !== undefined && demandEt <= 15 ? 6 : 8;
++  const cap = estate >= 1800 && budget < 2000 ? Math.min(lowCap, 6) : lowCap;
+   const units = Math.max(1, Math.min(cap, Math.floor(budget / unitCost), Math.ceil(estate / (2 * CARRY_CAP))));
+   return { work: 0, carry: units, move: units };
+ }
+diff --git a/test/unit/sizing.test.ts b/test/unit/sizing.test.ts
+index dce90f5..58f87c4 100644
+--- a/test/unit/sizing.test.ts
++++ b/test/unit/sizing.test.ts
+@@ -194,6 +194,16 @@ describe("sizing", () => {
+     assert.deepEqual(fillerBody(100, 300), { work: 0, carry: 1, move: 1 });
+   });
+ 
++  it("scales fillerBody down to 4C4M/6C6M under low demandEt while keeping RCL5 capped at 6", () => {
++    assert.deepEqual(fillerBody(2300, 2300, 5.7), { work: 0, carry: 4, move: 4 }, "demandEt <= 11 -> 4C4M");
++    assert.deepEqual(fillerBody(2300, 2300, 11), { work: 0, carry: 4, move: 4 }, "boundary 11 -> 4C4M");
++    assert.deepEqual(fillerBody(2300, 2300, 12), { work: 0, carry: 6, move: 6 }, "11 < demandEt <= 15 -> 6C6M");
++    assert.deepEqual(fillerBody(2300, 2300, 15), { work: 0, carry: 6, move: 6 }, "boundary 15 -> 6C6M");
++    assert.deepEqual(fillerBody(2300, 2300, 16), { work: 0, carry: 8, move: 8 }, "demandEt > 15 -> 8C8M");
++    assert.deepEqual(fillerBody(1800, 1800, 5), { work: 0, carry: 4, move: 4 }, "RCL5 low demand drops to 4C4M");
++    assert.deepEqual(fillerBody(1800, 1800, 50), { work: 0, carry: 6, move: 6 }, "RCL5 high demand keeps cap 6");
++  });
++
+   it("scales filler headcount with extension estate and spawn count, keeping one at RCL2-3 and capping at 2", () => {
+     const f8 = fillerBody(9999, 1300)!;
+     assert.equal(fillerCount(f8, 550, 1, 50), 1, "RCL2 5 exts");
+diff --git a/test/world/ops-filler-overkill.test.ts b/test/world/ops-filler-overkill.test.ts
+new file mode 100644
+index 0000000..fc17605
+--- /dev/null
++++ b/test/world/ops-filler-overkill.test.ts
+@@ -0,0 +1,39 @@
++import { assert } from "chai";
++import { opsBot } from "../sim/opsWorld";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const { FastSim } = require("../sim/fastSim");
++
++function fillerTarget(sim: any, room: string): number {
++  const plan = sim.memoryData.opsPlans?.[room];
++  const fill = (plan?.ops ?? []).find((o: any) => o.kind === "fill");
++  return fill?.target ?? 0;
++}
++
++describe("ops filler-overkill-wire: demand-scaled filler count", function () {
++  this.timeout(120000);
++  const bot = opsBot("ops-filler-overkill");
++
++  it("drops all 4 light-load stage-22.17 rooms from 2 fillers to 1 after replanning", () => {
++    const sim = FastSim.loadSnapshot("test/fixtures/race/2x2/stage-22.17.json", {
++      botFile: bot.file,
++      logConsole: false
++    });
++    sim.run(60);
++    assert.equal(sim.errors.length, 0, "no bot errors");
++    for (const room of ["W0N0", "W0N1", "W1N0", "W1N1"]) {
++      assert.equal(fillerTarget(sim, room), 1, `expected ${room} to hire 1 filler under light load`);
++    }
++  });
++
++  for (const rung of [5, 6, 7, 8]) {
++    it(`keeps 2 fillers on high-load 3x3v2-rcl${rung}-ss`, () => {
++      const sim = FastSim.loadSnapshot(`test/fixtures/3x3v2-rcl${rung}-ss.json`, {
++        botFile: bot.file,
++        logConsole: false
++      });
++      sim.run(60);
++      assert.equal(sim.errors.length, 0, "no bot errors");
++      assert.equal(fillerTarget(sim, "W1N1"), 2, `expected RCL${rung} W1N1 to keep 2 fillers`);
++    });
++  }
++});

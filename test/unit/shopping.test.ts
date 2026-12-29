@@ -12,7 +12,7 @@ const BIDS: Record<string, Bid[]> = {
 const market = (over: Partial<Market> = {}, bids = BIDS): Market => ({
   usual: r => (r === "energy" ? 150 : null),
   bids: r => bids[r] ?? [],
-  offers: () => [],
+  asks: () => [],
   credits: 1e9,
   ...over
 });

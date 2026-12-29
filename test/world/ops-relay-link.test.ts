@@ -84,11 +84,11 @@ describe("ops relay link beside a linked source", function () {
     };
     runFor(sim, 3000, watch);
     sim.resetAudit(ROOM);
-    runFor(sim, 1000, watch);
+    runFor(sim, 3000, watch);
     const audit = sim.getEnergyAudit(ROOM);
     assert.isAtMost(most, 1, `links crowd one source (${crowded})`);
     assert.isBelow(audit.unminedGap / audit.potential, 0.05, "a source sat unmined");
-    assert.isAtLeast(audit.upgraded / audit.potential, 0.6, "steady-state CP efficiency regressed");
+    assert.isAtLeast(audit.upgraded / audit.potential, 0.7, "steady-state CP efficiency regressed");
     assert.equal(sim.errors.length, 0);
   });
 

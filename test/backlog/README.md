@@ -1,12 +1,118 @@
-# Backlog: failing tests to farm out
+# Backlog: ranked open work & failing tests
 
-Every test here is red on purpose. Take one, make it pass, leave the normal
-suites green, and check the long run (`npm run audit:3x3`; 520,510 CP + construction when written; 883,185–890,464 CP + construction, RCL5 @ t=17,000, 12.48 e/t pile decay after Wave 5 at `a89c4fd`; 1,802,632 productive / 469,175 pile decay on `decay-11w-12k`).
+> **Updated 2026-12-28 (`HEAD` `ad9426f`).** Single-source ranked index of what is still open across the project, grouped by expected gain vs. effort and measurement noise. Historical waves, `DO-NOT-CHASE` tables, and older failing-test notes are kept below so workers do not repeat falsified experiments.
 
     npm run test:backlog -- -g Q01
 
-Goals are proposals, not agreed acceptance criteria. All runs are single
-deterministic draws, and small changes can swing a 3x3 window a lot.
+Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
+
+## Ranked Open Backlog (as of `ad9426f`)
+
+**Methodology (owner, 2026-12-28):** Match each change to the **smallest, fastest gym that directly tests its mechanism**. Do **not** use long-running sims (`race:rcl8`, `audit:gcl`, `audit:v2`, or multi-minute boards) to score or gate individual changes. Long sims are periodic trend checkpoints over batches of changes — just data points, and we can invent new scoring methods anytime. If a batch of gym-verified improvements makes a long sim worse, treat that as a signal to re-evaluate, isolate the interaction, or clean something up.
+
+### Tier 1 — Low-Hanging Fruit (High Signal, Fast Gyms, Low Risk)
+
+| Rank | Id | Expected Gain | Effort / Noise | Per-Change Verification Method | Where |
+|---:|---|---|---|---|---|
+| 1 | **`RES-SORT-URGENT400`** (merged `57003a8`) | **`+1.78 NV@3/t`** organic R6 (3/3), **`+0.35`** R7 (3/3), `+0.16` R5, 0 regressions | Done (`src/ops/planner.ts`, `res-sort-urgent400` `7/7`, `ops-res-*` `8/8`) | `test/unit/res-sort-urgent400.test.ts` | Row 59 below |
+| 2 | **`CREW_RULES`** (Rule 1 `fdd5466`, Rule 2 **upstream `26b3d87` + fix `3e5cb08`**, Rule 3 draft) | Stops frozen builders on handover (`0` stranded, `25t`), idle cross-room reuse (`next-door`/`too-old`/`too-small` pass), `ops-hunt 6/6`, `ops-react 7/7`, `term-multi-donor 44.1/t` | Rule 3 still needs owner approval | `npm run gym:orphans` (~15s) + `ops-adoption*` | `docs/CREW_RULES.md`, `docs/HANDOVER_ORPHANS.md` |
+| 3 | **`FILL-NOPATH-SKIP`** (merged `500e92a`) | **`+0.73 NV@3/t`** committed R7 (`55.23 -> 55.96`, `dBusy -2.17%`), `+0.00` elsewhere | Done (`src/ops/ops.ts`, `ops-filler-nopath` `3/3`, filler suites `42/42`) | `test/world/ops-filler-nopath.test.ts` | Row 60 below |
+| 4 | **`L02`, `L03`, `V06`** (all merged: `70ab226`, `3e185e7`, + `9dc03d7`) | Stops builders crossing keeper rooms (`L02` + border guard `9dc03d7`), weak miners blocking full ones (`L03`), post-throw `reconcile` loop (`V06`) | Done (`ops-live-l02-l03` `7/7`, `ledger-v06` `4/4`, `traffic-guarded-border` `6/6`) | `test/world/ops-live-l02-l03.test.ts`, `test/unit/ledger-v06.test.ts` | Live rooms & Invaders below |
+| 5 | **`TELLER-RESERVE`** (merged `440dbf9`) | RCL7+ `runTeller` now enforces `refillNeed` when filler is alive (`!hubNode.filler`, matching `runHubKeeper`) | Done (`src/ops/ops.ts`, `ops-teller`+`bank-reserve`+`r8-hub-teller` `20/20`) | `test/world/ops-teller.test.ts` | Minerals section below |
+| 6 | **`TRAFFIC-NO-DOUBLE-CLONE`** (merged `ae2b285`) | Free script-CPU savings, exact `+0.00` behavior across all 8 rungs | Done (`src/ops/traffic.ts`, `22/22` traffic tests green) | `test/unit/traffic-no-double-clone.test.ts` | Row 61 below |
+| 7 | **`WAVE3-BRIDGE-CHURN`** (merged `88b7f31`, scoped `3e5cb08`) | **~33k–50k+ ticks** on 2x2 (`a8c2443 54.76` vs `d769746 47.60 CP/t`, 3/3 draws) | Done (`src/ops/planner.ts`, `wave3-bridge-churn` `3/3`, `ops-adoption-fix` `4/4`) | `test/unit/wave3-bridge-churn.test.ts` + `stage-22.17` | `docs/EXPERIMENTS.md` (`WAVE3-BISECT`) |
+
+### Tier 2 — High-Impact New Levers (Medium Complexity, Fast Targeted Gyms)
+
+| Rank | Id | Expected Gain | Per-Change Verification Method | Where |
+|---:|---|---|---|---|
+| 8 | **Boosted upgrading + market trading** (`MIN-BOOST` PR1–PR2b **merged `dd9afcc`**; `MIN-BUY` PR1 **`a2d733d`**; PR3/PR4 & `MIN-BUY` PR2–4 owner-gated) | Real `opsBot` `GH` **`+50.0%` CP/e** (`1.5000`, `err 0`, `labGH=0`) at RCL6 + **+5–10 e/t** trading (owner-gated) | `ops-boost` `5/5`, `min-boost-wire` `6/6`, `labs-boost` `9/9`, `ops-boost-helpers` `8/8`, `market-buy` `17/17` | `docs/MARKET.md`, Minerals below |
+| 9 | **Keeper & centre raid safety + auto-pick** (`W8`, **merged: `103445f`, `0dbade6`, `392fa96`**) | Protects **+29–31 e/t net**; `ops-keeper-raid-safety` `4/4`, `readraid-boosts` `10/10`, `w8-planhunts-pause` `5/5`, `ops-hunt` `6/6` | Targeted raid-evacuation world test (~12s) + filtered `npm run gym:keeper` | `docs/WORLD_PLAN.md` (`W8` & invader note) |
+| 10 | **Mineral/lab pipeline** (`MIN-DIGSIZE`, `MIN-BUILD`, `LABSITE-CACHE`, `TERM-LAB-ALIGN`, `MIN-LABS10`, **`MIN-HAUL` `b7ed5f6`** **merged**; `MIN-PRICE` owner-gated) | `MIN-DIGSIZE` cut crew `-6.4k`, val **`+3.7k..+12.4k`**; 10-lab fit **`0/41 -> 41/41`**; `ops-react-10` `7/7`, `ops-react` `7/7`, `ops-min-haul` `3/3` | `ops-dig`, `ops-react-10`, `ops-min-haul`, `ops-chain`, `lab-site`, `term-lab-align` | Minerals below, `docs/LABS.md` |
+| 11 | **`CLAIM-MINE`** (**merged**: `dec2f19`, `e26c22b`, `97feb85`) | **`+1.45–1.85 NV@3/t`** + `+1.06%` spawn per spare GCL (~36× cheaper than reserving) | Done (`claim-shed-gcl3`: `W1N2` claimed @ `288t`, `shed-room ok`, `claim-mine*` `19/19`) | Phased Roadmap below |
+| 12 | **`R7-HOME-BUILD-RESERVE` + `R7-PINNED-RELAY`** (**parked**, 2 strikes) | Strike 2 (`!buildingSites`-gated, `docs/attempts/r7-strike2.patch`) still regressed `3x3v2-rcl7.json@1200t` (`ext -1, extBuiltE -535`) during brief `home=0` gaps | Parked (`docs/attempts/r7-home-pin-race.patch`, `r7-strike2.patch`) | Rows 54 & 56 below |
+
+### Tier 3 — High Complexity, Noisy, or Deferred
+
+| Rank | Id | Notes | Verification Method (when picked up) |
+|---:|---|---|---|
+| 13 | **`FASTFORWARD-FILL`** | Measurement sanity fix (skips extrapolate growing banks up to 150k ticks). Owner-gated | `race-rcl8` `--no-skip --until` comparison (`docs/EMPIRE.md`) |
+| 14 | **`EMPIRE-PLAN` Step 2 & `WORLD_PLAN` Step 3 (`search.ts`)** | `empire-plan-wire` tied master on 2x2 and failed `donor-split-2children` | `npm run gym:links -- --case donor-split-2children` (~5s) + pure `ops-search` / `horizon` unit tests (`test:fast`) |
+| 15 | **`JOB-LOCK` / `HIRE-1` / `BANK-1`** | Contracts-first planner redesign; high risk, overlaps `CREW_RULES` | `npm run gym:orphans` + `ops-job-lock` + `ops-spawn-headroom` |
+| 16 | **Rare invader edge cases (`V04`, `V05`, `V07`, `V08`)** | Remote healer (1/20), lesser core, RCL7–8 5-pack | `npm run gym:towers -- healer` (~15s) or filtered `scripts/gym-invaders.js` (1 case) |
+| 17 | **Commodities** | Parked; shallow buy depth, ~6 e/t gross for `alloy` (14d avg) | Pure market-math unit test before any sim (`docs/COMMODITIES.md`) |
+| 18 | **`SIM-BORDERS`** | FastSim lets creeps take shortcuts along room borders that the real game forbids, so multi-room readings are too high. `realBorders` corrects it but is off by default. Owner-gated: turning it on moves gym floors and champion records | Multi-room gyms and world tests with `realBorders` on (see *Invalid border shortcuts* below) |
+
+### Evaluation Guide: Per-Change Gyms vs. Periodic Checkpoints
+
+**1. Per-change verification (use these to iterate and merge — fast, high signal):**
+
+| Tool | Command | Runtime | What It Verifies |
+|---|---|---:|---|
+| Pure unit suite | `npm run test:fast` | ~2–5s | Formulas, pricing, sizing, planner choices, site offers |
+| Live repros | `npm run test:backlog -- -g "live rooms"` | ~2s | `L02`, `L03` (and any new live-server bug repro) |
+| Orphan gym | `npm run gym:orphans` | ~10s | `CREW_RULES` (`handover`, `site-done`) |
+| Filtered world test | `npx mocha --opts test/mocha-central.opts test/world/<file>.test.ts` | 2–15s | Exact mechanism regression guard for the seam you touched |
+| Restart / Stock / Filler | `npm run gym:restart`, `npm run gym:stock`, `scripts/gym-filler.js` | 10–30s | Cold recovery, bank drain, filler throughput |
+| Hub gym | `npm run gym:hub` (or `-- --only dry`) | ~20s | Why a spawn waits: bank empty, energy not carried yet, or saving up |
+| Links gym | `npm run gym:links` (or `-- --case <id>`) | 5–45s | Atomic multi-room behaviors (20–23 checks) |
+| Feed / Expand gyms | `npm run gym:feed`, `npm run gym:expand` (filter with `-- --case <id>`) | 10–45s | Inter-colony feeding, terminals, claiming, shedding |
+| Keeper / Tower gyms | `npm run gym:keeper`, `npm run gym:towers` (filter to 1 case) | 15–60s | Keeper + centre mining, tower aiming rules |
+
+**2. Periodic trend checkpoints (data points over time — do NOT gate individual changes on these):**
+
+| Tool | Command | Runtime | Role |
+|---|---|---:|---|
+| Single-room board | `npm run board:v2` | ~2–3 min | Periodic RCL5–8 single-room health check across a batch of changes |
+| Empire board | `npm run board:gcl` | ~3 min | Periodic multi-room trend check |
+| Race sprint | `npm run race:sprint` | ~3–5 min | Fast multi-stage empire trend check (or targeted bisect when a checkpoint drops) |
+| Full empire race | `npm run race:rcl8` (`2x2`, `grid`, `3x3`) | 25–34 min | Occasional macro trend data point over time — never per-change scoring |
+
+*New scoring methods can be added or swapped anytime. If a periodic checkpoint regresses after a batch of gym-verified improvements, treat it as a prompt to investigate, isolate the interaction into a new small gym, or clean up.*
+
+---
+
+## Invalid border shortcuts in FastSim (`SIM-BORDERS`, 2026-12-29)
+
+FastSim's path search breaks the border rules of the game's own pathfinder (`pf.cc` in `@screeps/driver`):
+
+- it steps along a room edge, from one exit tile to the next; the game never does;
+- it walks onto an exit tile and back in, or crosses a border and straight back; the game goes on across, then inward;
+- for a goal in the same room it never leaves the room; the game may step out and come in by a cheaper exit.
+
+The third hid a live bug: in W2S31 creeps bounced on exit tile 23,0 and no test could show it.
+
+`new FastSim({ realBorders: true })` applies the game's rules when a search starts in another room than its goal, or on
+an exit tile. Only `test/world/ops-swamp-door.test.ts` asks for it. Path cost equal to the native pathfinder's, of 700
+random searches each:
+
+| Search | Default | `realBorders` |
+|---|---:|---:|
+| exit tile to a goal in the same room | 550 | 693 |
+| exit tile to a goal in another room | 498 | 671 |
+| inside a room to a goal in another room | 627 | 699 |
+
+**What it moves, as far as known:** `feed-preterm` reads 21.9 GCL a tick instead of 25.7 (floor 25; one deterministic
+run each). With the first of the rules and the same-room search alone, `ops-centre-mining` timing 1 failed too, but
+only because `settleBoth` (`test/sim/keeperCrew.ts`) wants a loaded hauler of every centre source home on the same
+tick; digging and deliveries stayed inside the test's bands. No other gym, race or record has been read with
+`realBorders`.
+
+**To close (proposed):** make it the default, read every multi-room gym, floor and champion again in the same change,
+and let `settleBoth` count each source once it has been hauled. Until then compare multi-room numbers only with numbers
+taken under the same setting. Still open after that: a search from inside a room to a goal in the same room never
+leaves the room, though the game's may.
+
+## Two graphs (2026-12-29)
+
+A portal is an exit; when it closes, the rooms may fall into two graphs that must each live alone. A room that has its
+spawn does (`test/world/ops-split.test.ts`). In the same world a claim came at tick 375 and the spawn stood at tick
+1,450; cut off between the two, the room stood empty for the 3,000 ticks watched. Criteria are proposals. Test: `test/backlog/split.test.ts`.
+
+| Id | Lead | What is known | Passes when (proposed) |
+|---|---|---|---|
+| SPLIT-1 | **Fixed (`5faf416`, `test/world/ops-split-cut-builder.test.ts`):** `homeOf` keeps unreachable creeps in-room via `roomsConnect`, and `main.ts` drives unreachable spawnless owned rooms with `runPioneer` | it puts energy into the site within 600 ticks |
+| SPLIT-2 | **Fixed (`ffa27b0`, `test/world/ops-split-portal-close.test.ts`):** `Door` carries `closes` and `readRealm`'s `walk` checks `tripBetween(..., Game.time + steps + CREEP_LIFE_TIME)` | no claim when the portal closes before a spawn could stand |
 
 ## Minerals, labs and market (2026-12-27)
 
@@ -20,10 +126,10 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 | 1 | one digger, sized to pay, delivers what the plan says | `test/world/ops-dig.test.ts` | `63cfd01` |
 | 3 | sells only when it beats keeping, never with the spawn's energy | `test/world/ops-sell.test.ts`, `market-physics.test.ts` | `ee5f7e1` |
 | 2 | labs make what gains, are not idle, never delay the spawn queue | `test/world/ops-react.test.ts` | `6bcc726` |
-| 4 | dig, react and sell together: worth more than the same room without minerals, harvest no lower | `test/world/ops-chain.test.ts` | the commit that adds this line |
+| 4 | dig, react and sell together: worth more than the same room without minerals, harvest no lower | `test/world/ops-chain.test.ts` | `ops-chain` (`MIN-CHAIN-MERGE` closed 2026-12-28: allow 1%; `CHAIN-RED` closed 2026-12-29: over nine starts, energy left over counted) |
 
 Not live, and not run on the mockup server (`npm run test-integration`). The bot builds the
-extractor (`V2-MINERAL-HARVEST`), but not the terminal or labs (MIN-BUILD).
+extractor (`V2-MINERAL-HARVEST`) and lone-room terminals when the market is open (`48a87f2`), but not labs (`MIN-BUILD`) and has no market trading op yet.
 
 Two crews can work the home mineral; `minesInPair` in `src/ops/sites.ts` picks one. A grown room (RCL8, or two spawns
 and all extensions) without a terminal uses `mineMineral` with `haulMineral`; every other room uses `dig`, the only one
@@ -33,12 +139,11 @@ that supplies a terminal.
 
 | Id | Lead | What is known | Passes when (proposed) |
 |---|---|---|---|
-| MIN-CHAIN-MERGE | Gym 4 is red after the merge with `master` | Work given up against what the mineral crew cost, by starting bank: 20,000: 7,330 of 10,986 allowed; 12,000: 8,701 of 8,320; 5,000: 17,562 of 11,013. Energy still held at the end is not counted: 6,200 more than the twin at 12,000, 3,000 at 5,000. At 5,000 the digger delays construction by 1,000 ticks and the room buys 4,150 more of builders | owner to rule: hold the digger back in a poor room, or allow the delay |
-| MIN-BUILD | A strategy in `src/ops/sites.ts` that offers the terminal and labs | Tiles for terminal and labs exist (`labSite.ts`); costs are 100,000 and 50,000 a lab. Needs a `gainEt` from `worth.ts` and `chemistry.ts` | they are built when their payback is the shortest, and not before |
+| MIN-BOOST | Use compounds on our own creeps (see `docs/MARKET.md`) | Not counted in what a compound is worth. Estimate: +8 e/t net at RCL6 (`GH`/`GH2O`); 30 `XGH2O` on one WORK is ~+1,500 CP over a full life | a compound is worth the better of selling and using it; boosted room upgrades >=40% more per energy |
+| MIN-BUY | Buy ingredients, and post our own orders (plus market trading op) | Only standing buy orders are served. Posting costs a 5% fee; lone-room terminals earn 0 without a trading op | buys only when the compound still gains after price and shipping |
+| MIN-BUILD | A strategy in `src/ops/sites.ts` that offers labs (and market-priced terminals) | Tiles for terminal and labs exist (`labSite.ts`); costs are 100,000 and 50,000 a lab. Needs a `gainEt` from `worth.ts` and `chemistry.ts` | they are built when their payback is the shortest, and not before |
 | MIN-DIGSIZE | Size the digger to what is used or sold, not to the most it can dig | In gym 4 it digs about 2.4 O a tick, the labs use 0.4 and nobody buys the rest: about 8,000 O of 12,000 lie unsold after 6,000 ticks. Diggers cost 9,200 of the crew's 10,400 energy | gym 4 gains more, with less ore left over |
 | MIN-HAUL | Bring minerals from the storage to the terminal, and shipping energy, without a digger | Only the digger does either. It brings shipping energy for anything that would sell, but only its own ore. A room with labs and no digger cannot ship, and labs cannot see minerals kept in the storage | such a room sells and reacts what its storage holds |
-| MIN-BUY | Buy ingredients, and post our own orders | Only standing buy orders are served. Posting costs a 5% fee | buys only when the compound still gains after price and shipping |
-| MIN-BOOST | Use compounds on our own creeps | Not counted in what a compound is worth. Estimate, not measured: 30 XGH2O on one WORK of an upgrader is about +1,500 CP over a full life, at best 50 energy a unit | a compound is worth the better of selling and using it |
 | MIN-POOR | A poor room hardly sells | Empty bank at the start: about 780 of 8,900 ore sold in 3,000 ticks, because shipping energy waits for the spawn | decide first whether this matters |
 | MIN-BUSY | A spawn without gaps leaves the labs unstaffed | Follows from the rule that a tender never delays the queue (`pickSpawn`, rule `gap`); how often it happens in a real room is not measured | measure first |
 | MIN-PRICE | A product counts at its usual market price, before shipping | Nobody may be buying at that price, and a dear product can pile up. Raw minerals fall back to a hand-set price without a market | the labs stop when what they make does not sell |
@@ -51,11 +156,119 @@ while every link burst went to the upgraders. `savesEnergy` now stops that, but 
 gym's room without minerals still stalls after tick 6,100, when its fillers die at 350 energy; the likely cause is the
 same, not confirmed. Holding the bank until the extensions are *full* is too much: gym 3 fell from 93% to 71% sold. Race
 it over several starts before merging.
+Since `fdd5466` (`BANK-RESERVE`) the teller keeps back the refill and 1,000 more in rooms below RCL7 that have a filler
+and a storage; `ops-sell` passes with it. From RCL7 on nothing changed.
 
-## Next Thread Handoff (post-`3d44055`, 2026-12-26)
-## Active Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
+**CHAIN-RED, closed 2026-12-29: `ops-chain` failed from 12,000 and 5,000 banked since `BANK-RESERVE`.**
+It asked that the mineral room upgrade and build at least 99% of what its plain twin does, less the mineral crew's cost.
 
-This block controls the active `/swarm` session (see `docs/SWARM.md` §6). Edit this section to steer focus without editing the swarm prompt.
+| Banked at the start | Plain twin, before -> after | Mineral room, before -> after | Limit | Missed by |
+|---:|---|---|---:|---:|
+| 20,000 | 92,982 -> 93,876 | 83,152 -> 84,260 | 82,057 | passes |
+| 12,000 | 85,308 -> 89,130 | 75,844 -> 76,831 | 77,340 | 0.7% |
+| 5,000 | 78,780 -> 79,729 | 68,650 -> 67,602 | 68,027 | 0.6% |
+
+**Checked 2026-12-29: the bot is not worse, the limit is a coin toss.** Same rooms, five slightly different starts per bank:
+
+- Without the reserve the limit already fails 4 of 15 starts; the test runs one start per bank, and those three passed.
+  With it 8 of 15 fail.
+- The mineral room loses nothing: it upgrades and builds the same (75,509 -> 75,416), ends with more banked (5,590 ->
+  6,956), and is worth more (115,831 -> 117,071). The limit counts energy still in the bank as lost.
+- From 12,000 the plain twin does gain more (`+2,560`, error `470`), so that case misses on average too (`0.955`).
+- Not the teller: its part of the reserve alone gives the twin nothing (`-850`, `-680`, `-1,760`). An earlier note here
+  guessed it did. (Confirmed independently by `ae2b285` ablations: `runHauling` + `BANK-RESERVE-2` builder exemption finishes links 555–1,349t earlier and cuts decay in both rooms.)
+
+New limit (owner 2026-12-29): the same 1%, over three banks and three starts taken together, with energy left over counted.
+The bot reads `1.015` (limit `0.99`); robbed of about 1,500 energy a room it reads `0.969` to `0.984`, depending on when
+it is taken, and fails. A bot that only hoards would pass this line; the other claims of the test would have to catch it.
+The test now takes about 3 minutes.
+
+Other loose ends of `BANK-RESERVE` (`docs/EXPERIMENTS.md`): the sprint read `-0.7%`, to watch at the next checkpoint; the
+busy room still waits on an empty bank `2.1%` of ticks at RCL5 and `0.8%` at RCL6 (goal 0.1%).
+
+## Active Track: Empire (2026-12-28)
+
+Owner, 2026-12-28: hill climb on empire scores, not single-room ones. This block controls the next `/swarm` session and
+replaces the single-colony track below, which stays as history and as the non-regression guard. Its "Deferred" line on
+multi-room work no longer applies. Background: `docs/EMPIRE.md` and `docs/WORLD_PLAN.md`.
+
+**The score is ticks until every room of the 2x2 is level 8** (owner, 2026-12-28; lower is better): `npm run race:rcl8`, about
+25 minutes. It alone decides champions (`docs/EMPIRE.md`). Its short form, `npm run race:sprint`, is still being checked for
+noise, so for now links, gyms and `board:gcl` decide merges. Run the sprint beside them, and report it when they disagree.
+
+**Test behavior in links, then look for it in the long run** (owner, 2026-12-28). A fast empire test does not ask whether
+support pays. It cuts support into links, holds the rest fixed, and asks of each one: does it do its task at all? A fixed link
+should then show in the long runs. If it does not, a link is missing from the gym: add it (`test/sim/links.js`).
+
+`npm run gym:links` (**`20/20` ok**, `0` errors) on Wave-2 `a0b3750` (Champion `6a40531`: `1,404,367` ticks, `1.50×` floor, **`-46.6%`** vs `9d036aa` `2,631k`):
+
+| Link | Reading | State |
+|---|---|---|
+| Start: a full room begins to feed a poor one, with or without a storage | `start-storage 388t`, `start-young 383t` | works |
+| Carry: what arrives against what was planned | `102%` next door, `95%` two rooms away | works |
+| Absorb: extra energy appears in the store; does the room grow into it? | `absorb-6`: `66%` used, `25%` wait, `7%` bodies (`absorb-donor`: `89%` used, `-5%` wait) | works |
+| Terminal: build, load, send, unload | build `site placed`, load `27606`, send `66440`, unload `64%` used | works (4/4) |
+| Terminal 3x3: `term-multi-donor`, `term-vs-haul-far` | multi-donor `45.4/t, 3/3 donors, unload 0`; far `sent 107210, land 0/0, unload 0` | works (2/2) |
+| Choices: `term-range-pick`, `claim-order-2src`, `donor-split-2children` | near `1290`, far `0`; claims the 2-source room; children get `58170` and `30783` | works (3/3) |
+| Claim: spare GCL slot claims adjacent unowned 2-source room | `184t`, 1 claimer | works |
+| First spawn: claim -> spawn1 built (`spawn1-build`) | `+974t` (was `+1081t`), first build `+146t`, miner walk `79t` | works |
+| Two donors for one child (`carry-2donors`) | `110%`, 0 flips | works |
+| Shed: drop a spawnless room when a better one waits (`shed-room`) | `shed W2N1@1, claimed 203, owns W1N1,W0N1,W1N2` | works |
+| Last room: RCL8 yields self-upgrade & sends to climbing room (`last-room`) | R8 self `0.0/t`, sent `21.0/t`, child up `11.6/t` (was `12.9/0.3/0.0`) | works |
+
+**How to judge a change (per-change gyms vs. periodic checkpoints)**
+
+| When | Run | Read |
+|---|---|---|
+| Every change (unit/formula) | `npm run test:fast` (~2–5 s) | pure formulas, sizing, planner choices |
+| Every change (behavior) | Targeted gym: `npm run gym:orphans` (~10 s), `npm run gym:links -- --case <id>` (~5–45 s), `npm run gym:feed` / `gym:expand` (~10–45 s), `npm run gym:keeper`, or targeted `test/world/<file>.test.ts` | the specific mechanism's direct reading, 0 errors |
+| Periodic checkpoint (after a batch of merges) | `npm run board:gcl` (~3 min; `--long` if moving stored energy) and/or `npm run board:v2` (~2–3 min) | trend data point over time (Net/t and Bank/t) |
+| Periodic empire trend / bisect | `npm run race:sprint -- --compare records/sprint-2x2-<base>.json` (~3–5 min) | directional check or bisecting a checkpoint drop |
+| Occasional milestone data point | `npm run race:rcl8` (~25–34 min) | long-horizon trend over time; never per-change scoring |
+| Zooming in on a checkpoint drop | `node scripts/drill-gcl.js records/gcl-<track>-<sha>-t<T>.json` (~10 s) | the exact room and window where it diverges |
+
+Baselines are not in git (`records/` is ignored). Make both on `master` first: `npm run board:gcl` and the single-room board.
+`audit:gcl` saves a snapshot every 5,000 ticks, and a run resumed from one is the same run, tick for tick.
+
+**Trap: a short board can reward emptying the bank.** Pooling looked like +20/t there and was about +6/t over 20,000 ticks.
+Net/t now charges for energy taken from banks, and the draws now differ in every cell. So a board made before that is no
+baseline for one made after: make it again.
+
+**Leads, in order**
+
+`Surface` is the file a lead locks. Two leads that name `planner.ts` cannot run side by side; the first three can.
+
+| Id | What | Surface | Evidence |
+|---|---|---|---|
+| `ABSORB` | Closed (Z false): `haul:`-fed rooms plan immediately via `inflowEt` | none | `absorb-donor` `used 89%, wait -5%` |
+| `TERMINAL-BUILD` | Merged (`f200b52` + `c53923f` + `a7e61ea`): `terminalSite` requires `lin>=2 \|\| !reachable`, partner `rcl>=6`, `50k` need gate, `1` terminal builder cap | `sites.ts`, `planner.ts` | `terminal-build` ok; `ops-stock`/`full-storage`/`spawn-throughput` green |
+| `YOUNG-COLONY` | Merged (`41f8453`): mobile settling miners + settling-build priority | `planner.ts`, `sizing.ts` | `spawn1-build` `+1081t -> +974t (-107t)` |
+| `DONOR-RING` | Merged (`1bdff56`): `if (rcl===8 && theirs>=8) continue` in `terminalTargets` & `banks` | `planner.ts` | `ops-last-room` 2/2 (`sent=0`) |
+| `UPGRADER-WALK-GATED` | Merged (`01824d1` + `089185f`): `move: 2` gated on `work>=12 && walk>=15` via `ctrlSteps` | `sizing.ts`, `upgradeScore.ts`, `planner.ts` | Fixed `v2 R7 -1.01 -> -0.28` & `ops-relay-drain 4/4`; keeps `W0N0` (`walk=17`) on `2M` |
+| `TERMINAL-USE` | Merged (`6d6b0fa` + `10bacb7` + `b7e76bf`): scored `send`/load/unload + `5000e` `term-unload` reserve + `leave` guard | `kinds.ts`, `planner.ts`, `ops.ts`, `contract.ts` | `ops-sell 8/8`, `ops-chain 20k/12k` (`5k` `-312e` identical to `6a40531`), `ops-terminal-use 5/5` |
+| `LAST-ROOM` | Merged (`1bdff56` + `3819a2c` + `a7e61ea`): RCL8 yields self-upgrade when reachable partner `wantsEnergy` | `planner.ts` | **Champion `6a40531`: `1,404,367` (`1.50×` floor, `-46.6%` vs `2,631k`)!** Slowest leg: `W0N0 R6->R7 +646,612t` |
+| `L5-UPGRADE` | Closed (resolved by `upgrader-walk` `01824d1` / `089185f`) | none | #37 |
+| `FILLER-OVERKILL` + `FILLER-BODY-SMALL` | **Parked (2-Strike Stop, `d769746`)**: `docs/attempts/filler-overkill-small.patch` | none | Strike 1 (`46558e2`): `ops-spawn-throughput` R9 `603t`, R10 `334t`; Strike 2 (`68c6ea8`): `terminal-unload 64%->37%`; `d56acbe`: `64%->7%`, `ops-chain 0/3` |
+| `REPAIR-SMALL` | Merged (`6203cd9`): pass `decayHitsEt` to `repairerBody` | `planner.ts` | `20/20` repair/jam suites green; `board:v2` R8 `+0.15 (3/3 up)` |
+| `PILE-FLOAT-ROT` | Merged (`2af13ba`): `min(10000, max(6000, 2*dist*60))` | `planner.ts` | `multi-high-expand` **`+32.71 (3/3 up! Rot 18.82->9.93)`**, `ops-pooling` `-523t / -433t` |
+| `PINGPONG-PEER-GUARD` | Merged (`3cf908a`): `>=5000e` stored lead between equal-RCL peers | `planner.ts` | `pingpong-peer-guard 2/2`, `ops-pingpong 2/2 {}`, `ops-feed 4/4` |
+| `TERM-3X3-SCALING` + `TERM-RANGE-RANK` | Merged (`a8c2443` + `977c3e7` + `2c3ab74` + `a0b3750`): flicker/fallthrough, `theirTermEnergy`, capped `effEt` rank, `MIN_LOT` clamp, `keepCrews` flip fix, 2 new links | `planner.ts`, `test/sim/links.js` | `term-multi-donor` **`45.4/t, 3/3 donors, unload 0`**, `term-vs-haul-far` **`sent 107210, 0/0/0`** |
+| `CLAIM-SHED` | Merged (`750f564`): `unclaim` op + `shedColony` + stale-`owned` clear | `colonies.ts`, `contract.ts`, `kinds.ts`, `main.ts`, `nodes.ts`, `planner.ts` | `claim-shed 7/7`, `ops-contract`/`graph-cache 17/17`, **`gym:links 18/18` (`shed-room ok`)** |
+| `FASTFORWARD-DRAIN` | `terminal` bank merged (`eeb26be`, Rule-7 `99.6%` match `#291`); donor-drain clamping `fastForward.js:57-66` stays untouched (owner-gated) | `fastForward.js` | #191: `<0.1%` on `6a40531`; #291: `W0N0 R4 42,141 vs 41,970 (-0.41%)` |
+| `FASTFORWARD-FILL` | Owner first: a skip extends a growing bank for up to 150k ticks, and bots that ship energy spend the pile (`docs/EMPIRE.md`, "A skip can invent energy") | `fastForward.js` | last room 7.1 points/t with skips, 6.5 simulated (`c487ab8`); check `6a40531` tick by tick |
+| `MIN-CHAIN-MERGE` | Closed (owner 2026-12-28): the test allows 1% less upgrading and building; `ops-chain 5k` misses the exact limit by 0.5% (`67,068` of `67,380`) | none | `test/backlog/README.md:36` |
+| `SEND-FLEET-BALANCED` | Merged (`694969d`): size `banks` send fleet with `haulerFleetFor(flowEt)` instead of uncapped `mostEt` | `planner.ts` | #273: `stage-86.39` `42.33->45.66 CP/t (+3.33, pred +3.34)`, `20/20` unit+world green |
+| `SEND-SWAMP-PAVE` | Merged (`ba3c2b5` / `5377ee9`): pave unroaded swamp tiles (`cost=1500`) only on `lin=1` land-send corridors | `sites.ts` | #291: `send-swamp-pave 2/2`, `terminal-site 7/7`, `ops-terminal-build 3/3` |
+| `RCL8-TERM-INTO-EXISTING` | Merged (`ba3c2b5` / `663b9a1`): RCL8 builds terminal for `lin=1` partner that already has one (`3x3` center `W1N1`) | `sites.ts` | #291: `terminal-site 7/7`, `ops-terminal-build 3/3` |
+| `RACE-SMOOTHING` | Merged (`7796d74` / `8fd78c0`): 2–3 window confirmation (`>=30k`, `CONFIRM_SPREAD=0.04`), `LONGEST_SKIP=150k`, per-skip `opt.save`, spread-based champion bar (`docs/EMPIRE.md`) | `scripts/race-rcl8.js` | `race-smoothing 3/3`, `empire-score 22/22` |
+| `NEXT-3X3-LINKS` | Merged (`f39ab7c`): `term-range-pick`, `claim-order-2src`, `donor-split-2children` | `test/sim/links.js` | `gym:links 23/23` on `08712eb`; each new link fails a bot with only that choice broken |
+| `WAVE2-RACE` | Verified `4ca0b12`: `1,429,324` (`1.5270×`, `+1.78%` vs `6a40531` from 2 sawtooth dips; beat thru R6 & tail `41.2` vs `40.2 CP/t`) | none | `records/race-rcl8-2x2-4ca0b12.json` (`6a40531` stays champion) |
+| `FEED-RCL4` | Closed (`#287`): superseded by `feed-preterm` (`27.54 GCL/t, rot 4.30<=6`); `6k` float ceiling cannot hit 135k in 2,000t | none | `#287` |
+| `EMPIRE-PLAN` | Step 1 merged (`875bc0c`, `6/6` tests); Step 2 not merged (`empire-plan-wire` `19511df`): no gain in the 2x2 or in nine-room worlds, and `donor-split-2children` fails | `empire.ts`, `planner.ts`, `main.ts`, `nodes.ts`, `types.ts` | `875bc0c` race finished: `1,410,143` (docs/EXPERIMENTS.md) |
+
+## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
+
+This block controlled the sessions up to 2026-12-28; the Empire track above controls now.
 
 - **Owner Priority (2026-12-26):** Maximize **single-colony RCL 5–8 steady-state economy** first (`3x3-v2` CPU-priced realistic terrain + `3x3-rcl5-8` sustained CP/t & `0->RCL8`), then pivot to **Phase 2 multi-room expansion (`GCL2+`)** and other advanced features (Invaders, etc.). Treat `3x3-20k` (`1,163,857`, rot `9.98/t` on `ecbda4d`) as a healthy early-stage non-regression baseline rather than chasing RCL 1–4 micro-swings.
 - **Telescopes & cadence (`evaluator`):**
@@ -123,15 +336,32 @@ Launch up to 3 orthogonal slots immediately (e.g., **Slot 1: `V2-R8-HUB-TELLER` 
 | 41 | **`BRIDGE-REASSIGN-CHURN`** | `src/ops/planner.ts:644,655` | **Merged (`5381e97`, `e1b8549`):** scoped `assignCreeps` hold to `buildingCtrl` (`o.kind === "build" && o.inputs.supply.at === graph.controllerNode?.id`). Reverted Hunk B (`buildSupply` hysteresis caused `ops-relay-link:82` `0.5311`). **`test:fast` `432/432`, `test:world` `107/107 PASS` (first 100% green sweep! `ops-chain` `3/3 PASS` incl. `5k` + `ops-relay-link` `2/2 PASS`)!** Stage 2 `board:v2` vs `eda7856`: **exact `+0.00`** (`30.18/38.38/55.73/70.06`, `resD -3977/-6394/-8580/+501`, `twrBufD +0.26/+0.43/+0.01/+0.38`, Err 0, `records/v2-board-steady-5381e97.json`). | **Merged (`5381e97`)** |
 | 42 | **`MINER-CARRY-NODROP`** | `src/ops/ops.ts:900-912`, `src/ops/planner.ts:1371-1372` | **Merged (`eda7856`, `eb70c21`):** `else if (workParts < 5) creep.drop(RESOURCE_ENERGY)` + `5W1C1M` on bare sources at `rcl >= 7 && budget >= 5000`. `test:fast` `424/424`, `test:world` `106/107` (`ops-opening-jam` PASS, only `ops-chain`); `board:v2` vs `c39975a`: **R5 `30.18 (+0.04, NEW HIGH)`**, R6 `38.38 (+0.00)`, **R7 `55.73 (+1.04, 3/3!, rot -1.16, NEW HIGH >55!)`**, **R8 `70.06 (+1.15, 3/3!, rot 9.72 <10!, BROKE 70!)`** (`records/v2-board-steady-eda7856.json`; cum vs `a89b174`: `+0.50/+5.04/+1.55/+8.75`). | **Merged (`eda7856`)** |
 | 43 | **`UPGRADER-STEADY-R7`** | `src/ops/upgradeScore.ts:31-32,62-63`, `src/ops/planner.ts:2639-2640` | Part A **Merged (`c39975a`: R7 `+0.24`, `CP +1.62`, spread `±0.59`)**; Part B **Reverted & Parked (`c44fd1b`, `docs/attempts/r7-upmax-by-staffed.patch`: R7 `55.73->54.86 -0.87` on top of `eda7856`, `busy +3%`)**. | **Part A Merged (`c39975a`); Part B Parked** |
-| 44 | **`R6-RELAY-TRANS-BUILD`** | `src/ops/planner.ts:2115-2116,3419-3434,3552-3553` | **`ORGANIC-R6-GAP-AUDIT` (`#143`):** Minor organic R6 transition seam: `eastRelay(47,12)` stalled `600t` at `297/5000` (4 `reserve` + `repair` preempted `build`, then `savings=2,000` blocked `ready:false`; `buildSupply` restricts home-site feeding to `src.room === roomName`, forcing `spawn:W1N1` `d=22` vs active `W0N1(14,14)` `d≈17`). Low ROI; do NOT use `maxBuilders>1` on links. | Deferred (queued behind `planner.ts` lock) |
+| 44 | **`R6-RELAY-TRANS-BUILD`** | `src/ops/planner.ts:2115-2116,3419-3434,3552-3553` | **`ORGANIC-R6-GAP-AUDIT` (`#143`):** `eastRelay(47,12)` stalled `600t` at `297/5000` on `eda7856`. **`PLACEMENT-SITES-AUDIT` (`#212`):** did NOT reproduce on `3f10cac` (`1817/5000, stall=1t` post-`R5-FILLER-CAP-6C`). Low ROI; do NOT use `maxBuilders>1` on links. | Resolved / Low-priority |
 | 45 | **`MINER-5W5C-R8`** | `src/sizing.ts:72-78`, `src/ops/planner.ts:1370-1377`, `src/ops/ops.ts:903-934,1229-1250` | **Merged (`2c70444`, `0a475be`):** Living-container `5W5C1M` on bare sources at `rcl >= 8 && spawnCount >= 3 && budget >= 10000` (bulk handoff gated on `CARRY > 1`; room/range guard on `lookForAtArea`). **`test:fast` `436/436`, `test:world` `107/107 PASS`!** Stage 2 `board:v2` vs `5381e97`: R5/6/7 exact `+0.00`, **R8 `70.90 (±0.06, +0.84, 3/3!, CP 79.89 +0.74, rot 6.66 -3.06/t!, NEW R8 HIGH!)`** (`records/v2-board-steady-2c70444.json`; cum vs `a89b174`: `+0.50/+5.04/+1.55/+9.59`); organic R8 `71.68->71.82 (+0.14, rot -2.21/t)`. | **Merged (`2c70444`)** |
 | 46 | **`CTRL-SIZE-PAD-R5`** | `src/ops/planner.ts:1033` | **Rejected / DO-NOT-CHASE (`ctrl-size-pad-r5`, `#203`):** regressed ALL 3 gates post-`R5-FILLER-CAP-6C`: `3x3-20k` `59.56->58.85 (-0.71)` (`rcl<=5`) / `59.12 (-0.44)` (`rcl===5`); committed R5 3d `30.93->30.76 (-0.17, 1/3)`; organic R5 3d `31.08->30.60 (-0.48, 1/3)` (`#156`'s `+0.54` was d0 only). | **DO-NOT-CHASE (`#203`)** |
 | 47 | **`HAUL-RETIRE-SUICIDE-R8`** | `src/ops/ops.ts:1037-1055,2925-2936` | **Merged (`3f10cac`, `0cb43b5`):** Variant C (`rcl === 8 && storage >= 10000 && toNode.kind !== "relay"`, eliminating R7 leak & `W1N1(22,47)` tombstone spike). `test:fast` `459/459`, `tower-range` `7/7`, **`test:world` `107/107 PASS`!** Stage 2 `board:v2` vs `0a7d31d`: R5/6/7 exact `+0.00`, **R8 `70.95 (±0.05, +0.05, 2/3!, iCPU 7.58 -0.03, NEW R8 HIGH!)`** (`records/v2-board-steady-3f10cac.json`; cum vs `a89b174`: `+1.25/+5.04/+1.55/+9.64`); organic R8 **`71.88->72.19 (+0.31, 3/3!, CP +0.16, iCPU -0.053, rot -0.10)`**. | **Merged (`3f10cac`)** |
 | 48 | **`R8-RELAY-CAP-090`** | `src/ops/planner.ts:1268-1346` | **Merged (`0a7d31d`, `ef36d5f`):** `softRelayEt = 0.8`, `maxRelayEt = rcl >= 8 ? 0.9 : 0.8`, `bestOverflow` tier preference in `scoreRelayLeg`. `test:fast` `453/453`, **`test:world` `107/107 PASS`!** Stage 2 `board:v2` vs `c574c26`: committed exact **`0.00` (`30.93/38.38/55.73/70.90`, `records/v2-board-steady-0a7d31d.json`)**; organic R8 **`71.88->72.67 (+0.79, 3/3!, NV@0 +0.43, NV@6 +1.15, iCPU -0.12)`**. | **Merged (`0a7d31d`)** |
 | 49 | **`R5-FILLER-CAP-6C`** | `src/sizing.ts:264-272` | **Merged (`c574c26`, `5f22a83`):** narrowed to `const cap = estate >= 1800 && budget < 2000 ? 6 : 8;` (broad `<2000` regressed RCL4 `3x3-20k` `59.07->58.03`). **`3x3-20k`: `59.07->59.56 (+0.49/t, +9,778 CP!)`**; `test:fast` `450/450`, `test:world` `107/107 PASS`! Stage 2 `board:v2` vs `2c70444`: **R5 `30.93 (±0.85, +0.75, 2/3!, rot 7.84 -0.71, busy 85%, NEW R5 HIGH!)`**, R6/7/8 exact `+0.00` (`records/v2-board-steady-c574c26.json`; cum vs `a89b174`: `+1.25/+5.04/+1.55/+9.59`); organic R5 **`29.78->31.08 (+1.30, 3/3!)`**. | **Merged (`c574c26`)** |
 | 50 | **`R8-RELAY-CAP-090-NO-LINKFED`** | `src/ops/planner.ts:1278,1283` | **`ORGANIC-SS-SITES-AUDIT` (`#171`):** `0.90` + `linkFed=false` collapses all 12 remotes `2x->1x`: 3d organic R8 **`+2.03 (3/3!, iCPU -1.13/t, NV@6 +5.43)`**, **but `cp -1.35 / rot +1.48 / NV@0 -1.35`** (`P_cpu>=3` tradeoff only). Do NOT bundle with Row 48! | Hold (evaluate after Row 48; owner tradeoff) |
+| 51 | **`R8-SPAWNLINK-AFTER-SP3`** | `src/ops/sites.ts:356-366` | **Merged (`bc56570`, `5e43c6b`):** credits `Math.max(relayCount * 2, remoteDirect * 0.25)` in `spawnLinkGainEt` gated strictly on `rcl >= 8 && spawnCount >= 3 && relayCount > 0`. `test:fast` `463/463`, **`test:world` `108/108 PASS`!** Organic R8 trans: **`NV@3 53.40 (+3.68, +11,040 e-eq!)`**, net `+8,790 e-eq` over 8kt; `audit:v2` `7.09M`/`11.21M` (`records/v2-bc56570.json`, R5–7 exact, R8 ss `79.14`); organic `--board` `30.72/34.73/50.98/76.66` (`Twr 2->2, twrBufD +0.00`, `records/v2-board-steady-bc56570.json`). | **Merged (`bc56570`)** |
+| 52 | **`HUB-AWARE-RELAY-R20`** | `src/ops/placement.ts:710-807`, `src/ops/sites.ts:393` | **Merged (`80ccd36`, `0cd613a`):** optional `hubAnchor = spawn.link?.pos ?? placement.spawnLink ?? spawn` preferring `cheb <= 20` (`ops-r7-spawnlink-priority` updated `(2,21)->(3,21)`). `test:fast` `467/467`, **`test:world` `108/108 PASS`!** Committed `board:v2` `30.93/38.38/55.23 (-0.50, resD -7003 vs -8580)/70.95` (`records/v2-board-steady-80ccd36.json`); **Organic `audit:v2`: `7.26M` net (`+0.15M vs b348dcd!`), `11.36M` raw, `0->R8 271.6kt`, `iCPU 7.51`, R6 `36.09 (+2.46!)`, R8 `80.38 (+1.24!, BROKE 80!)` (`records/v2-80ccd36.json`)!** | **Merged (`80ccd36`)** |
+| 53 | **`RELAY-SCAVENGE-R2`** | `src/ops/nodes.ts:959-961`, `src/ops/ops.ts:1088-1103,1200-1205` | **Merged (`96f4538`, `6df0b54`):** attach `piles: near(dropped, lk.pos.x, lk.pos.y, 2)` on `relayNodes` (leaving `bufferedEnergy` link-only) + scavenge piles `>= 20` within `range <= 2` strictly gated `rcl >= 8` & `linkFree > 0` (holds in place on transfer tick). `test:fast` `470/470`, **`test:world` `108/108 PASS`!** Pre-merge 3d R8: **`com8 +0.53 (3/3!, dRot -0.57)`**, **`org8-eda7 +0.40 (3/3!, dRot -0.37)`**, **`org8-3f10 +0.17 (2/3)`**, `com7 +0.00`. *(Stage 2 `board:v2`/`audit:v2` deferred on wind-down.)* | **Merged (`96f4538`)** |
+| 54 | **`R7-HOME-BUILD-RESERVE`** | `src/ops/planner.ts:1529` | **Strike 1 Reverted (`e4f05a8`, `docs/attempts/r7-home-pin-race.patch`, `#244`):** w/ Row 56 `A+B` committed R7 hit `55.85 (+0.62)`, **but organic `audit:v2` regressed `7.26M->7.11M (-0.15M)`, R7 `51.59->49.17 (-2.42, rot 16.99, links 4->3)`** because R7 `viaPinnedRelay` bypassed `reserveForBuild` (`transBuilt 36,300->21,231`, 42 vs 47 exts at `t=39006`). Strike 2 (`r7-home-pin-v2`) to race `A`, `B2` (`!buildingSites`), `A+B2`, `A+B3` (`!r6HeavySite`) on `v2-<champ>-rcl7` `trans+ss`. | **Strike 1 Reverted** (Strike 2 queued behind `planner.ts` lock) |
+| 55 | **`R7-UPG-15W2C-FLOOR`** | `src/ops/upgradeScore.ts:57` | **`MS-BURST-4` (`#230`) -> REJECTED (`#236`):** `dHarv/dCP/dNV0` negative on **5/5 organic R7 runs** (`v2-3f10cac-rcl7 trans+ss -4.59, dHarv -9.30`, `v2-80ccd36-rcl7 trans+ss -0.07`, `ORG3F-R7 ss +0.12 2/3`), `1650e/18p` adds spawn load at ~90% busy triggering `reserve=0` collapse. Also breaks `test/unit/upgrade-score.test.ts:11,42`. | **DO-NOT-CHASE (`#236`)** |
+| 56 | **`R7-PINNED-RELAY`** | `src/ops/planner.ts:1748` | **Strike 1 Reverted (`e4f05a8`, `docs/attempts/r7-home-pin-race.patch`, `#244`):** unguarded R7 `viaPinnedRelay` starved `transBuilt` (`-15,069`) on `v2-80ccd36-rcl7` (`transCpRate 31.43->36.63`), blocking 4th link (`links 4->3`). Retry gated on `!buildingSites` or `!r6HeavySite` in Strike 2 w/ Row 54. | **Strike 1 Reverted** (Strike 2 queued behind `planner.ts` lock) |
+| 57 | **`REPAIR-BODY-2W4C3M`** | `src/sizing.ts:146` | **`MS-BURST-4` (`#230`) -> REJECTED (`#246`):** 24-draw mean `-0.03/t` (`CMT -0.16`, `ORG +0.10`, `12/24` up, `11/24` down); `CMT-R6 -0.11 (1/3)`, `CMT-R7 -1.31` (`d0 -4.64`, latent `f=2->f=1` starvation w/ `stor=19,344e`), `ORG-R8 -0.14 (0/3)`, `3x3-20k -1,059 (-0.05/t)`. | **DO-NOT-CHASE (`#246`)** |
+| 58 | **`REPAIR-LEAD0`** | `src/ops/planner.ts:2326` | **Merged (`527d092`, `8768e4d`, synced w/ reverted `e4f05a8`):** `replaceLead: urgent ? (rSpawn.deliveryTicks ?? 0) + 10 : 0`. `test:fast` `472/472`, `ops-repair` `6/6` post-sync (`10/10` branch targeted w/ `ops-opening-jam`/`ops-chain`); `3x3-20k` exact `+0`, **27-draw board `0` regressions + `ORG-R5 +0.51 (2u/1=/0d)`**. *(Full `test:world` & Stage 2 deferred on wind-down.)* | **Merged (`527d092`)** |
+| 59 | **`RES-SORT-URGENT400`** | `src/ops/planner.ts:145,3546,3821,3881` | **`MS-BURST-5` (`#249`):** Break `kindRank` ties between two `reserve` ops in `mustHave` by `ra - rb` when `ra < 400 || rb < 400`, and extend `expand` tier 50 sort when either reserve has `reserveRemTicks < 400`. Fixes `W0N0` `1,449/3,500t` reservation starvation (`-2.31 e/t`). 24 SS draws + 2 trans runs, **`0` regressions**: **`ORG80-R6-ss +1.78 (3/3!, dCP +2.10)`**, **`ORG80-R7-ss +0.35 (3/3!, dCP +0.40)`**. | **Merged (`57003a8`)** |
+| 60 | **`FILL-NOPATH-SKIP`** | `src/ops/ops.ts:2767-2815` | **`MS-BURST-5` (`#249`):** Skip unreachable needy extensions in `walkToRefill` (`tryMoveRefill` w/ `findPathTo` `range:1, maxRooms:1` reach check) and fall back to `findClosestByPath`. Fixes `#246` `COM-R7` filler freeze on blocked `(29,26)` and partial-path wall oscillation. | **Merged (`500e92a`)** |
+| 61 | **`TRAFFIC-NO-DOUBLE-CLONE`** | `src/ops/traffic.ts:156` | **`MS-BURST-5` (`#249`):** Remove redundant `const out = matrix.clone();` (`@screeps/engine/dist/game/rooms.js:245,339` and `src/game/rooms.js:246,342` always clone before `costCallback`). Exact `+0.00` across all 8 SS rungs (`ORG80-R5..R8`, `COM-R5..R8`). | **Merged (`ae2b285`)** |
 
-**DO-NOT-CHASE (from `ms-rcl58-v2` `#63`, `ms-rcl58-v3` `#124`, `ms-rcl58-v4` `#187`, `MS-BURST-A89` `#32`, Stage 2 `#38`, `MS-BURST-2` `#98`, Stage 2 `#129`, `TOWER-REPAIR-AUDIT` `#131`, `ORGANIC-R6-GAP-AUDIT` `#143`, `MS-BURST-3` `#156`, `TRAFFIC-MOVE-AUDIT` `#166`, `ORGANIC-SS-SITES-AUDIT` `#171`):**
+**DO-NOT-CHASE (from `ms-rcl58-v2` `#63`, `ms-rcl58-v3` `#124`, `ms-rcl58-v4` `#187`, `MS-BURST-A89` `#32`, Stage 2 `#38`, `MS-BURST-2` `#98`, Stage 2 `#129`, `TOWER-REPAIR-AUDIT` `#131`, `ORGANIC-R6-GAP-AUDIT` `#143`, `MS-BURST-3` `#156`, `TRAFFIC-MOVE-AUDIT` `#166`, `ORGANIC-SS-SITES-AUDIT` `#171`, `PLACEMENT-SITES-AUDIT` `#212`, `ROT-XRAY-3F10` `#226`, `MS-BURST-4` `#230`, `r7-upg-15w2c-floor` `#236`, `repair-body-2w4c3m` `#246`, `MS-BURST-5` `#249`):**
+- **`MS-BURST-5` (`#249`) DO-NOT-CHASE (post-`80ccd36`, `P_cpu=3.0`):** `HAUL-TRIP-TICKS-SWAMP+4` (`kinds.ts:553-563`: `ORG80-R5 -0.82`, `ORG80-R7 -0.66`, `COM-R8 -0.20`); `ASSIGN-HOLD-LOADED-HAUL` (`planner.ts:652`: `ORG80-R7 -2.23, dBusy +5.70%`, `COM-R7 -0.53`); `HAUL-LASTTRIP-STOP` (`ops.ts:1176-1183`: un-gated `ORG80-R6 -0.62`, `COM-R7 -0.77`; `rcl>=8` `ORG80-R8-trans -0.33, dRot +0.75`; w/ `noRoundTrip` `ORG80-R8 -0.15`; R8 relay suicide `COM-R8 -0.11 0/3`); `UPG-LINK-SEAT-STABLE` (`ops.ts:1417-1476`: `ORG80-R6 -0.34`, `ORG80-R7 -0.81`); `TRAFFIC-NO-PUSH-HEAVY` (`traffic.ts:155`: `!heavyWorker` `ORG80-R7 -0.58`, `COM-R6 -0.81`; `arrived` `ORG80-R7 -0.43 0/3`); `SITES-R8-SPAWNLINK-BEFORE-EXTRACTOR` (`ORG80-R8-trans -0.29`); `SITES-R78-LINKS-BEFORE-TAIL-EXT` (**`ORG80-R7-trans -4.82`**, `ORG80-R8-trans -0.36`); `SITES-REM-SWAMP-STOR6K` (`ORG80-R7 -0.43`, `COM-R7 -0.53`); `FILLER2-BANKED-PRIO` (`ORG80-R6 -0.65 0/3`); `SOURCE-ORDER-2SRC-PREF` (`ORG80-R5 -0.31`, `COM-R5 -2.88`); `RES-URGENT-PRIORITY-460` (`+0.00` — superseded by Row 59).
+- **`REPAIR-BODY-2W4C3M` (`#246`, post-`80ccd36`, `P_cpu=3.0`):** `budget >= 1300 -> 2W4C3M` gave 24-draw mean `-0.03/t` (`CMT -0.16`, `ORG +0.10`, `12/24` up, `11/24` down), `CMT-R6 -0.11 (1/3)`, `CMT-R7 -1.31` (`dNV0 -2.05`, `dBld -1.14`, `dRot +1.84`), `ORG-R8 -0.14 (0/3)`, `3x3-20k -1,059 (-0.05/t)`. *(Side finding: `CMT-R7 d0` at `t+2500..t+3750` dropped fillers `f=2->f=1` while storage ballooned `1,560->19,344e`, starving `extE=216..1106e` / `sp=0/2` / creeps `55->27` — root cause fixed by Row 60 `FILL-NOPATH-SKIP`.)*
+- **`R7-UPG-15W2C-FLOOR` (`#236`, post-`80ccd36`, `P_cpu=3.0`):** `minWork = fullBody && supplyDist <= 0 && budget >= 5000 ? 15 : 1` saved `0.15–0.26 iCPU/t` & `0.4–1.5 rot/t`, **but `dHarv/dCP/dNV0` negative on 5/5 organic R7 runs** (`v2-3f10cac-rcl7 trans+ss -4.59, dHarv -9.30, dCP -7.60`, `v2-80ccd36-rcl7 trans+ss -0.07, dHarv -2.62`, `ORG-EDA-R7 3d +0.61 1/3`, `ORG3F-R7 3d +0.12 2/3`) because `15W2C1M` (`1650e/18p`) triggers `reserve=0` lapses at ~90% spawn busy; also breaks `test/unit/upgrade-score.test.ts:11,42`.
+- **`MS-BURST-4` (`#230`) DO-NOT-CHASE (post-`3f10cac`, `P_cpu=3.0`):** `MINER-5W1C` at R5 even w/ `6C6M` fillers (`ORG-R5 -2.05`, `CMT-R5 -0.53`); `R8` miner carry `5W{3,4,8,10,12}C1M` (`5W5C1M` is exact optimum; `3C/4C` CMT `-0.97/-0.42`, `8C/10C/12C` CMT `-0.83/-1.53/-2.10`); `R67-RELAY-CAP-090/085` (R6 `-1.94/-1.08`, CMT-R7 `-2.63/-2.56`); `HAUL-1X-TOL1/2` (R6 `-0.53/-2.77`, **CMT-R7 `-21.11`**); `R7-RES-EARLY` (`CMT-R7 -1.80`); `R7-UNLINKED-CTRL` (`CMT-R7 -3.18`); `R7-UPG15-NET` (`CMT-R7 -0.29`); `HOLD-DISCOUNT-STOR` (`ORG-R6 -0.81`); `REPAIR-2W4C6M`/`1W4C3M` (R6 `-0.08..-0.58`, CMT-R6 `-0.51/-0.09`).
+- **`ROT-XRAY-3F10` (`#226`) DO-NOT-CHASE (`src/ops/{ops,nodes}.ts`):** `ORPHAN_PILE_MIN=50/25` (`com7 -0.09 1/3`, `com8 -0.12 1/3`, fails 0-regression bar); `relay_scav r<=4` (dominated by `r<=2`: `com8 +0.34 2/3` vs `+0.53 3/3`, `org6 -0.30 0/3`); `5W5C1M` handoff/`takeEnergyAt`/`besideMiner`/`runTeller`/`runHubKeeper` already at floor (`hub:pile 0.01–0.12 e/t`, `ctrl:upg_adj 0.01–0.08 e/t`). *(Unprobed note: `COM7` had 4 `ctrl`-bound haulers `750–1250e` die `8–17` tiles short of `ctrl`.)*
+- **`PLACEMENT-SITES-AUDIT` (`#212`) DO-NOT-CHASE (`src/ops/sites.ts`):** `S1_NO_SP3_GATE` (`spawnLink` before `Spawn3` at RCL8 drops busy `<0.7`, suppressing `Spawn3`: R8 SS `79.59->77.89, rot 5.80->9.14`); `S2_TOWER2_AFTER_RELAY` (R5 SS `-2.35`, net `-5,400 e-eq`); `S3_R6_RELAY_FIRST` (`eastRelay` before exts #31–40: R6 trans `-0.89`, SS `-0.11`, net `-3,220 e-eq`); `S6_R8_EXT_BEFORE_EXTRACTOR` alone (R8 SS `-1.00, stor -5,526`). Also `P1a` anchoring to `spawn` instead of `placement.spawnLink` regressed R8 SS `-0.76`.
 - **`ORGANIC-SS-SITES-AUDIT` (`#171`) DO-NOT-CHASE (`sizing.ts`, `sites.ts`, `placement.ts` on organic R5–R8):** `haul-no-sizedist` (R7 `+0.12`, R8 `+0.18`, high variance); `haul-max20` (**R7 `-1.72`**); `upg-r7-c4` (R7 `-0.17`), `upg-c4`/`c6` (R8 `-0.78`/`-0.29`); `fill-r56-cap1`/`12c1`/`6c` (**R6 `-2.37`/`-2.00`/`-0.93`**); `fill-r8-10c`/`12c` (R8 `-0.27`/`-0.46`); `minhaul-nofloor` (R8 `+0.02`); `relay-linkfed-false-r8` alone at `0.8` (R8 `-0.20`); 0 unpaved remote corridor swamps; all 6 RCL8 links already used.
 - **`TRAFFIC-MOVE-AUDIT` (`#166`) DO-NOT-CHASE (`src/ops/{traffic,ops,paths,nodes}.ts`, `P_cpu=3.0`):** `move` CPU (`2.12–3.58/t`) is within ~3–4% of physical floor. `L1_RETIRE_SUICIDE` un-gated (R5 `-0.32`, **R7 `-1.89`**, breaks `planner.ts:3400` `staffOf>have`); `L1_RETIRE_STOP`/`PARK_CLEAR`/`HYBRID_SAFE` (R5 `-0.23..-0.51`, R7 `-0.16..-1.62`); `L2_PLAIN1_SWAMP5` (R5 `-0.50`, **R7 `-3.53`**, R8 `-0.26`); `C2b_PLAIN1_HEAVY2` (**R7 `-4.14`**, R8 `-0.46`); `C3_PF_EXIT` (R6 `-2.55`, R7 `-2.72`, R8 `-3.67`); `C4_CTRL_STABLE` (0/4 up: `-0.64..-3.85`); `C5_REUSE_RANGE_PARK` (**R7 `-6.63`**, R8 `-1.16`); `C6_TRAFFIC_COST2` (**R7 `-8.66`**, R8 `-0.81`); `C7_FILL_CLEAN` (**R7 `-6.53`**, R8 `-0.55`); `C8_MINE_PARK_BORDER` (R6 `-0.78`, R8 `-0.89`); `C9_REPAIR_BUILD_R3` (R7 `-2.79`). *(Minor non-iCPU note: `traffic.ts:106` double-clones `matrix`.)*
 - **`MS-BURST-3` (`#156`) DO-NOT-CHASE (post-`eda7856`, `P_cpu=3.0`):** `RES-R7-3C/4C/5C/6C` (even `openSites===0`: `3C -0.31`, `4C 3d -0.26`, `5C +0.13`, `6C -0.10`, unconditional `4C -1.99`/`6C -10.12` — `2,600e` bursts starve 2-spawn refills while storage `<6k`); `CTRL-SIZE-PAD` at R6/R7 (stale R6 `+0.96` trap vs **organic R6 `-2.90`**, R7 `-1.31`); `REPAIR-INRANGE-LOCAL` (`<=0.49`: R7 `-0.75`, R8 `-0.89`); `UPG-ROAD-REPLACELEAD` + `R8-UPG-CAP15` (R5 `-0.93`, R7 `-1.59`, R8 `-0.53`); `MINER-5W1C/5W4C` at R5 (`5W1C` 3d `-0.27`, `5W4C -0.60`; organic R5 `+1.31` — revisit only after fixture refresh) and `5W2C/3C/4C` at R7 (`-0.59/-0.89/-4.24`); `R8-RELAY-1X-TOL17` (R8 `-0.34`, `rot +0.84`); `RES-8C-R8` (R8 `-2.92`); `CTRL-LINK-MINFREE-400` (R5 `-0.16`, R6 `-0.34`, R7 `-0.01`); `mineralHaulerBody 16C16M` (`+0.67 e/t` vs max `0.165 e-eq/t`).
@@ -275,10 +505,10 @@ Regime summary: `3x3-20k` **`1,080,195`** (CP `900,095`, rot `11.5/t`), `3x3-rcl
 |---|---|---|---|
 | MS-SOURCE-ROT | `src/ops/{nodes,planner,sites,main}.ts` (`spike/source-rot-history` @ `9c1751a`) | **User idea (2026-12-26), spiked (`#150`):** Baseline source rot is 81% of 3x3 rot (96–99% RCL5–8), bare floor `0.8–1.1 e/t`, outliers `1.5–3.1 e/t` (`W2N4 16,29 = 2.27 e/t`). 4-lever ablation (`1.5k/5k/15k` + topoReset, `~41 B/src`, ~0 CPU): **A1** ranking inversion/churn (`-4.01..-20.63`), **A2** 1-spawn knee (`R6 -6.06..-7.36`, `R7 +1.44`), **B_REM** 25k+0.5/t payback lag (`R5 -2.30`), **C** discrete-upgrader cliff (`-1.09..-2.78`), **15k** stale inertia (`-12.57` vs `1.5k -10.23`, `+1.05` w/ topoReset). Only **passive telemetry (5k EWMA + topoReset)** and **`B_SAFE`** (home floor `>=1.0`) are regression-free (`0.00` delta). | **Spike done (`9c1751a`, DO-NOT-CHASE closed-loop)** |
 | SAME-TICK | `src/ops/{ops,kinds}.ts` | **`B_H1H2_F1` merged (`ff71bd7`, `554273d`; full `B1-B3`/`R1-R3`/`W1-W4` kept on `fix/same-tick-ops` `4f80ad7`):** `H1+H2` hauling + `F1` filling + `roadMoveOpts(expectedEnergy)` + `noteIncomingLinkShot` + `chokedByStationary`. **`3x3-20k = 1,163,857` (+15,318, rot `9.98/t`)**, **`R5-8 eff = 99.03` (`0->RCL8=179.5k`, rot `16.00/t` low, R5 `73.75`, R6 `73.01`, R7 `117.87`, R8 `147.47`)**. Follow-up: isolate `B1-B3` vs `W1-W4` on RCL5–7 (`A_F1_B_W` showed `R7 123.05`). | **Merged (`ff71bd7`)** |
-| RES-EARLY | `src/ops/planner.ts:1393-1410,2438-2450,2541-2561` | **User idea (2026-12-26):** Remote room reservation (`5,000t` cap) acts as a **spawn-time battery** because a `2C 2M` reserver (`12` spawn ticks, `600t` TTL) banks the exact same `+(claim - 1) * arrivalTtl` (~`+550` net ticks) with **zero wasted energy** whenever `remTicks + netGain <= 5000` (e.g. `<= 4,400t`). Currently `planner.ts:1394` uses a rigid `remTicks >= 3500 ? 0 : 1` cliff and `pickSpawn` treats `reserve` as rule-2 urgent regardless of bank height. **Two complementary levers:** (1) **Opportunistic early spawn in idle valleys:** when `pickSpawn` would otherwise return `null` (spawn idle + energy full, like `earlyVital` at `:2558`) and an active remote controller has `remTicks + netGain <= 5000` with no live reserver, spawn its reserver early to recover otherwise-lost idle spawn ticks; (2) **Peak-deferral:** when `remTicks` is comfortably cushioned (e.g., `> 1,500–2,000t`), drop `reserve` behind busy-peak miners/haulers/upgraders so reservers naturally fill spawn troughs instead of colliding with renewal bursts. **Guard:** only top up remotes currently in the plan (not dropped/marginal remotes) and never waste ticks past the `5,000t` cap. | Queued (ready after W6-18b) |
-| CLAIM-MINE | `src/ops/{main,nodes,planner,ops,kinds,offers,search}.ts` | **User idea (2026-12-26 — Phase 2 / spare GCL):** **Opportunistic claim-mining + ops-scored `controller.unclaim()` shedding (`claim-shed-gcl3` in `test/sim/expandGyms.js`, `npm run test:backlog -- -g claim-shed-gcl3`).** Reserving at walk `d = 50` (`arrivalTtl = 550t`) costs **`1.18 e/t`** (`650 / 550`), **`0.00364 parts/t`** (`1.09%` of 1 spawn per room), and **`0.10–0.20 iCPU/t`** (`2C2M` active half-time = `0.10 iCPU/t` -> `0.30 NetVal@3/t` per room). By contrast, a single `1C1M` (`650e`, `2` parts) calling `claimController` once (`1` intent total!) lifts sources to `3,000` cap (`10 e/t`) and starts RCL 1's **`20,000`-tick** `CONTROLLER_DOWNGRADE[1]` timer with zero upgrading (`0.0325 e/t`, `0.00010 parts/t` = `0.03%` spawn, `0.00001 iCPU/t` — **~36× cheaper in energy & spawn time, ~0 intent CPU, netting `+1.45..1.85 NetVal@3/t` + `+1.06%` freed spawn per spare GCL slot**; plus 5× slower owned container decay and immunity to lesser `invaderCore` reservation `V05`). **Why ops planning & scoring is the key for shedding (`claim-shed-gcl3`):** `controller.unclaim()` is an instant, 0-energy, 0-creep intent (`fastsim-physics.test.ts:176`), and `planner.ts`/`nodes.ts` already claim-mine spawnless owned rooms passively (`cNode.owned === true`). Naive heuristics fail: in `claim-shed-gcl3` (`gclLevel: 3`, 4 rooms, 3 claimed: `W1N1` RCL4 mother, `W0N1` plain, `W2N1` behind vertical swamp, `W1N2` unclaimed north), **all 4 rooms have 2 sources** (source-counting ties!), and if both remotes were reserved whenever unclaimed, swapping claims would barely move steady state. Instead, toggling `v.unowned = !S.has(v.room)` across candidate GCL subsets `S` (keeping `Spawn1+` rooms) and evaluating `solve(offers(world), cpuCap)` (`worth - P_cpu * cpu`) prices the whole downstream plan (swamp haul parts/CPU, spawn saturation dropping `W2N1` to unreserved `5 e/t`, and `0` reservers needed on `{W1N1, W0N1, W1N2}`: **`34.35` vs `31.73 NetVal@3/t`** uncapped, **`45.33` vs `42.62 cp/t`** at `cpu<=4.5`). Shed `worst.unclaim()` only when `best.netVal - current.netVal` clears a hysteresis margin (`> 650e` switching cost), and `unclaim() + re-claim` when `ticksToDowngrade <= walkDist + 50`. **Two guards:** (1) `main.ts:79` must skip `Spawn1` placement on passive `claim-mine` rooms (distinguishing them from Phase 2 `bootstrap` targets); (2) keep un-towered `claim-mine` rooms `< RCL 4` so NPC raids stay `"small"` (`test/sim/raids.js:29`). | Red gym ready (`claim-shed-gcl3`; Phase 2) |
+| RES-EARLY | `src/ops/planner.ts:1393-1410,2438-2450,2541-2561` | **User idea (2026-12-26):** Remote room reservation (`5,000t` cap) acts as a **spawn-time battery** because a `2C 2M` reserver (`12` spawn ticks, `600t` TTL) banks the exact same `+(claim - 1) * arrivalTtl` (~`+550` net ticks) with **zero wasted energy** whenever `remTicks + netGain <= 5000` (e.g. `<= 4,400t`). Currently `planner.ts:1394` uses a rigid `remTicks >= 3500 ? 0 : 1` cliff and `pickSpawn` treats `reserve` as rule-2 urgent regardless of bank height. **Two complementary levers:** (1) **Opportunistic early spawn in idle valleys:** when `pickSpawn` would otherwise return `null` (spawn idle + energy full, like `earlyVital` at `:2558`) and an active remote controller has `remTicks + netGain <= 5000` with no live reserver, spawn its reserver early to recover otherwise-lost idle spawn ticks; (2) **Peak-deferral:** when `remTicks` is comfortably cushioned (e.g., `> 1,500–2,000t`), drop `reserve` behind busy-peak miners/haulers/upgraders so reservers naturally fill spawn troughs instead of colliding with renewal bursts. **Guard:** only top up remotes currently in the plan (not dropped/marginal remotes) and never waste ticks past the `5,000t` cap. | **Merged (`429938e`, `57003a8`)** |
+| CLAIM-MINE | `src/ops/{main,nodes,planner,ops,kinds,offers,search}.ts` | **User idea (2026-12-26 — Phase 2 / spare GCL):** **Opportunistic claim-mining + ops-scored `controller.unclaim()` shedding (`claim-shed-gcl3` in `test/sim/expandGyms.js`, `npm run test:backlog -- -g claim-shed-gcl3`).** Reserving at walk `d = 50` (`arrivalTtl = 550t`) costs **`1.18 e/t`** (`650 / 550`), **`0.00364 parts/t`** (`1.09%` of 1 spawn per room), and **`0.10–0.20 iCPU/t`** (`2C2M` active half-time = `0.10 iCPU/t` -> `0.30 NetVal@3/t` per room). By contrast, a single `1C1M` (`650e`, `2` parts) calling `claimController` once (`1` intent total!) lifts sources to `3,000` cap (`10 e/t`) and starts RCL 1's **`20,000`-tick** `CONTROLLER_DOWNGRADE[1]` timer with zero upgrading (`0.0325 e/t`, `0.00010 parts/t` = `0.03%` spawn, `0.00001 iCPU/t` — **~36× cheaper in energy & spawn time, ~0 intent CPU, netting `+1.45..1.85 NetVal@3/t` + `+1.06%` freed spawn per spare GCL slot**; plus 5× slower owned container decay — note: NOT immune to lesser `invaderCore` `V05`, which runs `attackController` at `2×300 = 600` downgrade ticks/t, downgrading an RCL1 room in ~34t). **Why ops planning & scoring is the key for shedding (`claim-shed-gcl3`):** `controller.unclaim()` is an instant, 0-energy, 0-creep intent (`fastsim-physics.test.ts:176`), and `planner.ts`/`nodes.ts` already claim-mine spawnless owned rooms passively (`cNode.owned === true`). Naive heuristics fail: in `claim-shed-gcl3` (`gclLevel: 3`, 4 rooms, 3 claimed: `W1N1` RCL4 mother, `W0N1` plain, `W2N1` behind vertical swamp, `W1N2` unclaimed north), **all 4 rooms have 2 sources** (source-counting ties!), and if both remotes were reserved whenever unclaimed, swapping claims would barely move steady state. Instead, toggling `v.unowned = !S.has(v.room)` across candidate GCL subsets `S` (keeping `Spawn1+` rooms) and evaluating `solve(offers(world), cpuCap)` (`worth - P_cpu * cpu`) prices the whole downstream plan (swamp haul parts/CPU, spawn saturation dropping `W2N1` to unreserved `5 e/t`, and `0` reservers needed on `{W1N1, W0N1, W1N2}`: **`34.35` vs `31.73 NetVal@3/t`** uncapped, **`45.33` vs `42.62 cp/t`** at `cpu<=4.5`). Shed `worst.unclaim()` only when `best.netVal - current.netVal` clears a hysteresis margin (`> 650e` switching cost), and `unclaim() + re-claim` when `ticksToDowngrade <= walkDist + 50`. **Two guards:** (1) `main.ts:79` must skip `Spawn1` placement on passive `claim-mine` rooms (distinguishing them from Phase 2 `bootstrap` targets); (2) keep un-towered `claim-mine` rooms `< RCL 4` so NPC raids stay `"small"` (`test/sim/raids.js:29`). | Red gym ready (`claim-shed-gcl3`; Phase 2) |
 | GCL-PLUS1-COORD | `src/ops/{world,offers,search,planner,kinds}.ts`, `test/sim/{profit,expandGyms}.js` | **User idea (2026-12-26 — Phase 2 `R+1` claim slot & `<RCL8` vs `RCL8` CP weighting):** **When `1` claim slot opens (`gclLevel = R + 1` via GCL level-up or `unclaim()` shedding) beside 2–3 RCL8-capped rooms in a 3×3, coordinate nearby nodes to pump the new `< RCL 8` room as fast as possible (`plus1-1x8-3x3`, `plus1-2x8-3x3`, `plus1-3x8-3x3`, `plus1-shed-2x8-3x3` in `test/sim/expandGyms.js`, `node scripts/gym-expand.js --case plus1`).** **Core scoring & planner law (`DEFAULT_RCL8_CP_WEIGHT = 0.5`, tunable via `--rcl8-weight`):** value `< RCL 8` control points at **`1.0`** (they unlock spawns, extensions, links, storage, terminals, and uncapped upgrade sinks) and capped `RCL 8` GCL points at **`0.5`** — both in training/eval (`colonyWeightedGcl` / `colonyNetWeightedGcl` in `test/sim/profit.js`) and in the multi-room planner (`RCL8_CP_WEIGHT = 0.5` on `Home.cpWeight` in `src/ops/world.ts` & `src/ops/offers.ts`). With `w_8 = 0.5`, sending energy from RCL 8 donors into a `< RCL 8` sister room (`1.0` worth/CP) beats burning or hoarding at RCL 8 (`0.5` worth/CP) even after 15–35% pioneer walk or terminal transfer tax, and naturally yields shared border remotes + scarce CPU to the growing room (`ops-world.test.ts`). **Coordination bonus checks (`test/backlog/expand.test.ts`):** `3× RCL8` (`GCL 4`) pumps strictly more `< RCL 8` CP into the new 2-source room than `2× RCL8` (`GCL 3`), which pumps strictly more than `1× RCL8` (`GCL 2`), while `plus1-shed-2x8-3x3` sheds weak 1-source `W2N0` to free the 1 slot and coordinate `2× RCL8` pumping into a 2-source room. | Red gyms ready (`plus1-*-3x3`; planner `cpWeight=0.5` wired in `world.ts`/`offers.ts`) |
-| TOWER-REPAIR | `src/ops/{ops,kinds,nodes}.ts` | **Optimization (owner, 2026-12-27):** towers can repair roads; today they only shoot (`runTowers`), and only the `repair` crew mends. A shot costs 10 energy and restores 800 hits at range <=5, 600 at 10, 200 at >=20 (80 / 60 / 20 hits per energy; a creep gets 100), but spends no spawn time or walking. Built once before the cut (`22f91ec`): in peace only, range <=10, never below a defense reserve. Its trap (`b137c63:docs/specs/14-telemetry-observability.md`, incident 2026-07-30): the refill trigger must sit above the repair floor, or the tower stalls at it. Weigh tower refill hauling against the repair creep it saves; not measured on the ops bot. | DO-NOT-CHASE for `3x3-v2` R5–8 (`#131`; home-only rooms only) |
+| TOWER-REPAIR | `src/ops/{ops,kinds,nodes}.ts` | **Optimization (owner, 2026-12-27):** towers can repair roads; today they only shoot (`runTowers`), and only the `repair` crew mends. A shot costs 10 energy and restores 800 hits at range <=5, 600 at 10, 200 at >=20 (80 / 60 / 20 hits per energy; a creep gets 100), but spends no spawn time or walking. Built once before the cut (`22f91ec`): in peace only, range <=10, never below a defense reserve. Its trap (`b137c63:docs/specs/14-telemetry-observability.md`, incident 2026-07-30): the refill trigger must sit above the repair floor, or the tower stalls at it. Weigh tower refill hauling against the repair creep it saves; not measured on the ops bot. | **Implemented (`upkeep.ts:66-91`, `kinds.ts:619`, `ops.ts:2819`)** |
 
 ## Runtime, Harness & Swarm Hygiene Leads (`PERF-1..PERF-7`, 2026-12-26)
 
@@ -400,7 +630,9 @@ Four rooms traced to tick 7,000: W37N29, W43N24, W23N3, W21N9.
   5. *Opportunistic `CLAIM-MINE` + `controller.unclaim()` shedding:* spend spare GCL slots claiming active remotes (`~36×` cheaper energy/spawn than `reserve`, `~0` intent CPU) and shed weakest claims via instant `unclaim()` whenever a full `Spawn1` colony or higher-value remote needs the GCL slot (see `CLAIM-MINE` in `Explorations / Spikes` above).
   6. *`R+1` claim-slot multi-node coordination & `0.5×` RCL 8 CP discount (`GCL-PLUS1-COORD`):* value `< RCL 8` CP at `1.0` and capped `RCL 8` CP at `0.5` (`DEFAULT_RCL8_CP_WEIGHT` / `RCL8_CP_WEIGHT`, tunable via `--rcl8-weight`) across both planner (`world.ts`/`offers.ts`) and training gyms (`plus1-{1,2,3}x8-3x3`, `plus1-shed-2x8-3x3`) so 2–3 RCL 8 neighbors coordinate to bootstrap and pump a newly claimed room faster than a lone mother.
 
-## Isolated (start here)
+## Isolated (historical — mostly fixed; see Ranked Open Backlog above)
+
+> `B01`, `B05–B09`, and `Q02–Q05` are fixed on `master`; `Q01` is intentionally kept red (owner call). Kept for history and `B02–B04` context.
 
 | Id | Gap | Cause | How sure |
 |---|---|---|---|
@@ -459,24 +691,24 @@ A raid comes per ~105k energy mined in a room; nine in ten are one melee raider,
 | V01 | Done in `89ca8a2`: an invader in sight no longer stops the whole bot. That alone does not save a home: the bot then keeps hiring creeps into the raider | Guard in `ops-traffic.test.ts` |
 | V02 | Towers are never built or fired | Fixed on the branch |
 | V03 | Nobody fights in a remote | Fixed on the branch |
-| V04 | A raider with a healer outlasts the guards, and the remote stands idle for the raid's 1,500 ticks | Red on the branch too. One remote raid in twenty brings a healer |
-| V05 | A lesser core reserves a remote and nobody can mine it until the core is destroyed and the reservation runs out. No test yet | A third of the energy goes unmined with and without the branch |
-| V06 | One throw in the middle of a tick can stop the loop again long after its cause is gone. `bookRun` leaves a ledger row with nothing promised or given, `reconcile` (`src/ops/ledger.ts`) throws on it before the ledger is reset, and so it throws every tick | master, `home RCL4: big melee`, third start: 944 more ticks after the raider left. Same code on the branch, not seen there. No test yet |
-| V07 | Boosted groups at RCL7-8 are beaten, but at 16-26% of the colony's income. Rare: under one raid in fifty | Only a few creeps die and almost all sources stay mined, so look at tower energy first. Not investigated |
-| V08 | Towers still fail to clear some raids that heal more than they hurt. They scan such a raid (as many targets as towers, then fewer by the number of healers each tick, down to one), change aim after 12 ticks without progress, and leave invader healers alone once no fighter is left | `gym:towers`: a boosted raider and its healer far out still stands at half the baits, and one tower is weak against any healer. `toolbox` in `test/sim/towerRules.ts` does better on just those two |
+| V04 | **Fixed (`85ad58b` / `3718832`):** `guardCrew` sizes parallel pairs (`2x6R6M` at RCL4) and `runGuard` rallies multi-guard ops (`waitingForPair`/`rallyForPair`) before entering raided rooms. `invaders -g V04`: `'killed'`, `goneAt: 142`, `guards: 2400`, `0` killed/razed/errors; `ops-defense` `15/15`, unit `87/87` | Closed |
+| V05 | **Fixed (`2342397` / `f284647`):** detects level-0 `STRUCTURE_INVADER_CORE` in `lookAt`/`buildNodeGraph`, revisits `taken` rooms once `reservedUntil` expires, and dispatches `1:1` `ATTACK:MOVE` `clearCore` op (`priority: 500`). `gym-invaders "lesser core"`: `stays` -> `killed 453`, lost `29.9% -> 3.3%`, unmined `28.3% -> -1.1%`, `0` killed/razed/stopped (`1300e`); `ops-invader-core0` + `ops-defense` `18/18` | Closed |
+| V06 | **Fixed (`3e185e7`, `test/unit/ledger-v06.test.ts`):** `reconcile` skipped empty `promised`/`gave` rows left by a mid-tick throw so it no longer loops | master, `home RCL4: big melee`, third start: 944 more ticks after the raider left |
+| V07 | **Closed (`c8f4bc4`, 1600t / 3 starts):** RCL7 (`3/3 killed`, `19t`, `0` killed/guards/razed/errors) averages **`5.45%`** lost (worst `8.78%`, tower `2.40%` worth / `1.70%` mined, `lostMined 0.36%`); RCL8 (`3/3 killed`, `20t`, `0` killed/guards/razed/errors) averages **`3.59%`** lost (worst `4.37%` < drift `5.24%`, tower `5.08%` worth / `3.38%` mined, `lostMined 0%`) | Closed |
+| V08 | **Fixed (`80b90ed` / `2e1c737`):** `splitFire` in `runTowers` splits fire on unhealed targets when `loaded.length === 1` or `healers === 1` and towers don't overpower `healing` (`hitsLost <= healing`). `gym:towers`: rung 5 `3/32 -> 0/32` (`457e`), rung 8 `44 -> 34t` (`952e`), rung 10 `6/12 -> 0/12` (`219 -> 82t`, `6480 -> 2220e`), rungs 6/7/9 unchanged; `invaders -g V08` `1/1`, `v08-tower-split` `10/10`, `tower-aim` `12/12`, `ops-defense` `15/15` | Closed |
 
 ## Live rooms (`live.test.ts`, about 2 s)
 
     npm run test:backlog -- -g "live rooms"
 
-Seen on shard0 on 2026-12-27 while the bot settled its eighth and ninth room. Repros only: nothing is fixed.
+Seen on shard0 on 2026-12-27 while the bot settled its eighth and ninth room. `L01` is fixed; `L02` and `L03` remain open.
 Green rows are controls: the same world without the fault.
 
 | Id | Gap | Seen live |
 |---|---|---|
-| L01 | `minerBody` and `upgraderBody` are never told how far the creep will walk, so they always buy one MOVE. `scoreSpawn` and `scoreMine` do charge for the walk, but only score the one body they are given. `builderBodyFor` already takes the `walk`. The tests pass it as the last argument, which is a proposal | W7S25 kept 5-6 miners alive for one far source: each walked over 1,000 of its 1,500 ticks. A new room also waits that long for its first miner |
-| L02 | `moveToward` goes around closed rooms, but `moveOrPickup` and other plain `moveTo` calls do not. A builder that can see a pile in the far room takes the shortest way, through source keepers | Builders for W4S27 crossed W6S26 and W5S26. W7S27 hired one every ~90 ticks and none reached the site for 500 ticks. No death was watched, so keepers as the cause is likely, not proven |
-| L03 | A miner holds its spot until it dies, even when it digs less than the full one waiting beside it, or cannot dig at all after a raid | W5S27: a 3 WORK miner kept a 5 WORK one waiting, 6 energy a tick instead of 10. The raid case is `home RCL7: boosted melee, 2 healers`, first start |
+| L01 | **Fixed** (`b53692d` miners, `089185f` upgraders, merged `8919cd3`): `minerBody` and `upgraderBody` now size `MOVE` for `walk` | W7S25 kept 5-6 miners alive for one far source: each walked over 1,000 of its 1,500 ticks. A new room also waits that long for its first miner |
+| L02 | **Fixed (`70ab226`, `test/world/ops-live-l02-l03.test.ts`):** `moveToPos` routes cross-room `moveOrPickup`/`moveOrWithdraw`/`moveOrTransfer`/`takeEnergyAt`/`runBuilding` via `moveToward` (follow-up: border-tile penalty in `src/ops/traffic.ts`) | Builders for W4S27 crossed W6S26 and W5S26 |
+| L03 | **Fixed (`70ab226`, `test/world/ops-live-l02-l03.test.ts`):** `strongerBeside`/`yieldTo` yields container/link/bare spots to adjacent strictly stronger same-job miners and prevents weaker ones from bumping | W5S27: 3 WORK miner kept a 5 WORK one waiting |
 
 ## Stock (`stock.test.ts`, `npm run gym:stock`)
 
@@ -564,3 +796,7 @@ Measured with `b230953:scripts/audit-all.js` (plus `repro-relay-tiebreak.js` and
 
 Cold productive note: CP alone fell `22.39% -> 18.04% -> 15.16%`, while build capex rose to `20.02%` (90,070e) on `fb6a674`; combined CP + Build rose from `31.07%` (`b230953`) to `35.18%` (158,308e).
 
+
+## Level 5 upgrades less than level 4 (2026-12-28) — Closed
+
+**Closed** (`L5-UPGRADE`, resolved by `upgrader-walk` `01824d1` / `089185f`). Originally found with `test/sim/imagine.ts`: two home sources and fourteen remote ones. Level 5 spent 6% less spawn time and 18% less CPU than level 4 for the same energy left, yet planned 7.0 control points a tick against 10.3.

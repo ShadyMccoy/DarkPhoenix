@@ -12,6 +12,8 @@
  * Options:
  *   --track open|rcl8|all   Select Layer 3 track(s) (default all)
  *   --board                 Run Layer 2 multi-draw parallel board
+ *   --long                  With --board: 20,000 ticks a cell. Net/t charges for energy taken from banks but gives
+ *                           none for energy put in, so judge pooling on this longer one.
  *   --research              Run Layer 4 long research / telescope run
  *   --world 3x3|5x5         World for --research (default 3x3)
  *   --start open|rcl8       Starting state for --research (default open)
@@ -22,7 +24,8 @@
  *   --multi-ticks <n>       Override multi-high-expand board horizon (default 3500)
  *   --draws <n>             Draws per cell in --board mode (default 3)
  *   --cells <list>          Comma-separated board cells (open-sprint,rcl8-expand,multi-high-expand)
- *   --snapshot-every <n>    Snapshot cadence for Layer 3 / Layer 4 (default 20000, 0 disables)
+ *   --snapshot-every <n>    Snapshot cadence for Layer 3 / Layer 4 (default 5000, 0 disables).
+ *                           scripts/drill-gcl.js starts from one.
  *   --window <n>            Telemetry window size for --research JSONL (default 2000)
  *   --cpu-price <n>         Shadow price of 1 intentCpu in e-eq (default 3.0)
  *   --compare <json>        Compare --board output against a baseline board json
@@ -54,8 +57,9 @@ const DEFAULT_RCL8_TICKS = 40000;
 const DEFAULT_BOARD_OPEN_TICKS = 10000;
 const DEFAULT_BOARD_RCL8_TICKS = 5000;
 const DEFAULT_BOARD_MULTI_TICKS = 3500;
+const LONG_BOARD_TICKS = 20000;
 const DEFAULT_RESEARCH_TICKS = 100000;
-const RCL8_FIXTURE = path.resolve(__dirname, "../test/fixtures/3x3v2-rcl8-ss.json");
+const RCL8_FIXTURE = path.resolve(__dirname, "../test/fixtures/remodel/3x3v2-rcl8-ss.json");
 const RECORDS_DIR = path.resolve(__dirname, "../records");
 
 function getVersion() {
@@ -67,15 +71,19 @@ function getBotGcl(sim) {
   return (sim.users && sim.users.bot && sim.users.bot.gcl) || (sim.user && sim.user.gcl) || 0;
 }
 
-/** Deterministic draw jitter across all owned rooms' spawns and creeps. */
+/** Deterministic draw jitter across all owned rooms: emptied extensions, spawn energy and creep ages. */
 function applyColonyJitter(sim, drawIndex) {
   if (drawIndex <= 0) return;
   const shift = drawIndex * 19;
+  const emptied = {};
   for (const id in sim.roomObjects) {
     const o = sim.roomObjects[id];
     if (!o) continue;
     if (o.type === "spawn" && o.user === "bot" && o.store && o.store.energy > 0) {
       o.store.energy = Math.max(0, o.store.energy - drawIndex * 15);
+    } else if (o.type === "extension" && o.user === "bot" && o.store && o.store.energy > 0) {
+      emptied[o.room] = (emptied[o.room] || 0) + 1;
+      if (emptied[o.room] <= drawIndex * 3) o.store.energy = 0;
     } else if (o.type === "creep" && typeof o.ageTime === "number") {
       o.ageTime = Math.max(sim.gameTime + 20, o.ageTime - (shift % 45));
     }
@@ -138,8 +146,9 @@ function summarizeGclRun({
   cpuPrice = DEFAULT_CPU_PRICE
 }) {
   const denom = Math.max(1, ticks);
-  const netGcl = Math.round(colonyNetGcl({ gclDelta, built: builtTotal, mineralCredit, intentCpu, cpuPrice }));
-  const sens = colonyGclSensitivity({ gclDelta, built: builtTotal, mineralCredit, intentCpu, ticks });
+  const bankDelta = bankEnd - bankStart;
+  const netGcl = Math.round(colonyNetGcl({ gclDelta, built: builtTotal, mineralCredit, bankDelta, intentCpu, cpuPrice }));
+  const sens = colonyGclSensitivity({ gclDelta, built: builtTotal, mineralCredit, bankDelta, intentCpu, ticks });
   const harvestEt = harvestedTotal / denom;
   const gclPerTick = gclDelta / denom;
   const intentCpuPerTick = intentCpu / denom;
@@ -153,6 +162,8 @@ function summarizeGclRun({
     gclLevelStart,
     cpuPrice,
     maxHarvestEt,
+    score: Math.round(gclDelta),
+    horizons: Object.fromEntries(checkpoints.filter(c => c.tick % 20000 === 0).map(c => [c.tick / 1000, c.gclDelta])),
     gclDelta: Math.round(gclDelta),
     gclPerTick: Number(gclPerTick.toFixed(2)),
     mineralCredit: Math.round(mineralCredit),
@@ -198,7 +209,7 @@ function runColonySim(
     checkpointStep = 10000,
     snapshotEvery = 0,
     snapshotPrefix = null,
-    jsonlStream = null,
+    jsonlFile = null,
     windowSize = 2000,
     quiet = false
   }
@@ -294,13 +305,14 @@ function runColonySim(
       if (milestones.t50pctHarv === null && wHarvEt >= 0.5 * maxHarvestEt) milestones.t50pctHarv = i;
       if (milestones.t80pctHarv === null && wHarvEt >= 0.8 * maxHarvestEt) milestones.t80pctHarv = i;
 
-      if (jsonlStream) {
+      if (jsonlFile) {
         const owned = ownedRoomsOf(sim.roomObjects);
         const wGcl = gclNow - winGclPrev;
         const wBuilt = totals.built - winBuiltPrev;
         const wIntent = intentNow - winIntentPrev;
         const wNet = colonyNetGcl({ gclDelta: wGcl, built: wBuilt, intentCpu: wIntent, cpuPrice });
-        jsonlStream.write(
+        fs.appendFileSync(
+          jsonlFile,
           JSON.stringify({
             type: "window",
             tick: i,
@@ -529,6 +541,7 @@ async function runBoard({ botPath, version, cells, draws, cellTicks, gclLevel, c
       roomsMean: Number(mean(rows, r => r.ownedRoomsEnd).toFixed(1)),
       spawnsMean: Number(mean(rows, r => r.totalSpawnsEnd).toFixed(1)),
       rotMean: Number(mean(rows, r => r.rotPerTick).toFixed(2)),
+      bankRateMean: Number(mean(rows, r => r.bufDelta / Math.max(1, r.ticks)).toFixed(2)),
       termTaxMean: Number(mean(rows, r => r.terminalTaxPerTick).toFixed(2)),
       reverseSends: rows.reduce((s, r) => s + r.reverseSends, 0),
       wallMsMean: Number(mean(rows, r => r.wallMsPerTick).toFixed(2)),
@@ -539,7 +552,7 @@ async function runBoard({ botPath, version, cells, draws, cellTicks, gclLevel, c
   const base = comparePath ? JSON.parse(fs.readFileSync(comparePath, "utf8")) : null;
   console.log(`\nGCL Multi-Room Board (${version}, ${draws} draws, GCL=${gclLevel}, P_cpu=${cpuPrice}, ${elapsedSec}s wall)`);
   console.log(
-    "Cell              | Ticks | Net/t (±spr)     | GCL/t (±spr)     | iCPU/t | Rms/Sp | Rot/t | Tax/t | Pong | Wall  | Err" +
+    "Cell              | Ticks | Net/t (±spr)     | GCL/t (±spr)     | iCPU/t | Rms/Sp | Rot/t | Bank/t  | Tax/t | Pong | Wall  | Err" +
       (base ? " | Delta Net/t (DrawsUp)" : "")
   );
   for (const cell of cells) {
@@ -554,7 +567,8 @@ async function runBoard({ botPath, version, cells, draws, cellTicks, gclLevel, c
     console.log(
       `${cell.padEnd(17)} | ${String(r.ticks).padStart(5)} | ${r.netRateMean.toFixed(2).padStart(6)} (±${r.netRateSpread.toFixed(2).padEnd(5)}) | ` +
         `${r.gclRateMean.toFixed(2).padStart(6)} (±${r.gclRateSpread.toFixed(2).padEnd(5)}) | ${r.intentCpuMean.toFixed(2).padStart(6)} | ` +
-        `${r.roomsMean.toFixed(1)}/${r.spawnsMean.toFixed(1).padEnd(3)} | ${r.rotMean.toFixed(2).padStart(5)} | ${r.termTaxMean.toFixed(2).padStart(5)} | ` +
+        `${r.roomsMean.toFixed(1)}/${r.spawnsMean.toFixed(1).padEnd(3)} | ${r.rotMean.toFixed(2).padStart(5)} | ` +
+        `${r.bankRateMean.toFixed(1).padStart(7)} | ${r.termTaxMean.toFixed(2).padStart(5)} | ` +
         `${String(r.reverseSends).padStart(4)} | ${r.wallMsMean.toFixed(2).padStart(5)} | ${String(r.errors).padStart(3)}${cmp}`
     );
   }
@@ -571,8 +585,8 @@ function runResearch({ botPath, version, world, start, ticks, gclLevel, cpuPrice
   fs.mkdirSync(RECORDS_DIR, { recursive: true });
   const jsonlFile = path.join(RECORDS_DIR, `${bench}-${version}.jsonl`);
   const snapPrefix = snapshotEvery > 0 ? path.join(RECORDS_DIR, `${bench}-${version}`) : null;
-  const stream = fs.createWriteStream(jsonlFile, { flags: "w" });
-  stream.write(JSON.stringify({ type: "meta", bench, startLabel, world, start, version, ticks, gclLevel, cpuPrice, maxHarvestEt }) + "\n");
+  const meta = { type: "meta", bench, startLabel, world, start, version, ticks, gclLevel, cpuPrice, maxHarvestEt };
+  fs.writeFileSync(jsonlFile, JSON.stringify(meta) + "\n");
 
   console.log(`\n=== Layer 4 Research Run: ${bench} (${version}, ${ticks.toLocaleString()}t, GCL=${gclLevel}, P_cpu=${cpuPrice}) ===`);
   const summary = runColonySim(sim, {
@@ -585,11 +599,10 @@ function runResearch({ botPath, version, world, start, ticks, gclLevel, cpuPrice
     checkpointStep: Math.min(10000, Math.max(2000, Math.floor(ticks / 5))),
     snapshotEvery,
     snapshotPrefix: snapPrefix,
-    jsonlStream: stream,
+    jsonlFile,
     windowSize
   });
-  stream.write(JSON.stringify({ type: "summary", ...summary }) + "\n");
-  stream.end();
+  fs.appendFileSync(jsonlFile, JSON.stringify({ type: "summary", ...summary }) + "\n");
 
   const summaryFile = path.join(RECORDS_DIR, `${bench}-${version}.json`);
   fs.writeFileSync(summaryFile, JSON.stringify(summary, null, 2) + "\n");
@@ -602,6 +615,7 @@ function main() {
   let botArg = null;
   let track = "all";
   let boardMode = false;
+  let longBoard = false;
   let boardOne = null;
   let researchMode = false;
   let world = "3x3";
@@ -613,7 +627,7 @@ function main() {
   let multiTicks = DEFAULT_BOARD_MULTI_TICKS;
   let draws = 3;
   let cells = ["open-sprint", "rcl8-expand", "multi-high-expand"];
-  let snapshotEvery = 20000;
+  let snapshotEvery = 5000;
   let windowSize = 2000;
   let cpuPrice = DEFAULT_CPU_PRICE;
   let comparePath = null;
@@ -623,11 +637,12 @@ function main() {
     const a = args[i];
     if (a === "-h" || a === "--help") {
       console.log(
-        "Usage: node scripts/audit-gcl.js [bot] [--track open|rcl8|all] [--board] [--research] [--world 3x3|5x5] [--start open|rcl8] [--gcl 30] [--ticks N] [--draws N] [--cells list] [--snapshot-every N] [--cpu-price 3] [--compare json] [--version tag]"
+        "Usage: node scripts/audit-gcl.js [bot] [--track open|rcl8|all] [--board [--long]] [--research] [--world 3x3|5x5] [--start open|rcl8] [--gcl 30] [--ticks N] [--draws N] [--cells list] [--snapshot-every N] [--cpu-price 3] [--compare json] [--version tag]"
       );
       return;
     } else if (a === "--track") track = args[++i];
     else if (a === "--board") boardMode = true;
+    else if (a === "--long") longBoard = true;
     else if (a === "--research") researchMode = true;
     else if (a === "--world") world = args[++i];
     else if (a === "--start") start = args[++i];
@@ -663,6 +678,10 @@ function main() {
   require("./stale-bundle")(botPath);
   const version = versionArg || getVersion();
 
+  if (boardMode && longBoard) {
+    ticksOverride = ticksOverride || LONG_BOARD_TICKS;
+    multiTicks = ticksOverride;
+  }
   if (boardMode) {
     const cellTicks = {
       "open-sprint": openTicks || ticksOverride || DEFAULT_BOARD_OPEN_TICKS,

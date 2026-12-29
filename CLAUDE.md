@@ -3,7 +3,8 @@
 This branch is the **ops bot only**. `src/ops` is the whole bot; everything
 older was removed in one cut. The pre-cut tree (v1, the v2 spine, the grid,
 the lab, the fiscal archive, every spec) is commit `b137c63`: look there with
-`git show b137c63:<path>`, never re-add it to this branch.
+`git show b137c63:<path>`, never re-add it to this branch. In a shallow clone
+fetch it first: `git fetch origin b137c633221d225d690de1060d5921fd97de5642`.
 
 REBOOT.md (at `b137c63:docs/REBOOT.md`) is the constitution — the why, the
 architecture bet, the milestone ladder. OPS_VISION.md (at `b137c63:docs/OPS_VISION.md`)
@@ -49,7 +50,7 @@ one `Game.*` reader is `src/ops/nodes.ts`, and the ops loop in
    pure module that every job kind calls; a second sizing site anywhere is
    the v1 thrash coming back. Its unit suite is the exhaustive one.
 6. **Size budget:** the original ~3k-line v2 budget is stale (`src/**/*.ts`
-   is now ~9.1k lines — 9,105 lines at `7fecdcd`). Keep growing the planner's
+   is now ~15.2k lines, counted 2026-12-28). Keep growing the planner's
    vocabulary, not new mechanisms. A change that needs a trap-list entry to be
    safe is the wrong change.
 7. **Tests assert outcomes WITH an economic oracle** — survival alone is
@@ -84,6 +85,10 @@ given per commit in `records/`; `node scripts/record.js --diff a b` compares.
 The bot does not tune itself from variance (owner 2026-12-24, for now). The
 data is harvested for an agent to reason against, prototype a change, and race
 it against the champion; a winner becomes the new live bot.
+
+## The score (owner 2026-12-28)
+
+Long-horizon trend checkpoint: ticks until every room of a 2x2 is level 8, from one spawn (`npm run race:rcl8`; lower is better, 3x3 later). **Do not use long sims to score individual changes** — they are periodic data points to track how the bot evolves over time (and scoring methods can be added or changed anytime). Individual changes are verified with pure tests (`npm run test:fast`) and fast, targeted gyms (`docs/EMPIRE.md`, `test/backlog/README.md`). If a batch of gym-verified improvements makes a long checkpoint worse, re-evaluate, isolate the interaction, or clean up.
 
 ## Workflow
 

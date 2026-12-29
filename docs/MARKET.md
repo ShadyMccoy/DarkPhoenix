@@ -147,22 +147,22 @@ The lab planner now counts what a boost saves our own upgraders (`upgraderUses`)
 turns it into GH2O for the difference, and stops when they have enough. The terminal does not
 sell that stock to a bid that pays less than it saves.
 
-The boosting step is `src/ops/boosting.ts`. A new upgrader takes the strongest boost the
-terminal can supply for its whole body, loads one lab itself, is boosted and walks on. The labs
-rest while it stands there. It goes to work unboosted if the terminal lacks the boost or the
-lab's energy, or 200 ticks after it set out.
+The boosting step (`boostState` in `src/ops/planner.ts`, `runUpgrading`) takes the strongest boost
+in stock that covers a whole upgrader. The lab tender loads one lab, the upgrader walks to it and
+is boosted, and the other labs go on reacting when at least 3 are left. A step on the way to the
+goal is not used up while the labs still need it. The `minHaul` op brings minerals and energy
+from the storage. Level 8 is no exception: its cap of 15 a tick is on the energy spent, and the
+points of a boost come on top.
 
-In the simulator (level 6, 3 labs, bank held steady, 1,500 ticks) a room with GH got 1.48 points
-per unit of energy spent on upgrading, against 1.00 without. About 90% of the upgraders' WORK parts
-were boosted. Energy for the bodies, the labs and the ingredients is not in that figure.
-The detour is the main cost: a slow upgrader (12 WORK, 1 MOVE) spent about 160 ticks more
-before it started, about a tenth of its life.
+In the simulator (level 6, 3 labs, bank held steady, 1,500 ticks) a room with GH got 1.46 points
+per unit of energy spent on upgrading, against 1.00 without, with 92% of the upgraders' WORK
+parts boosted. Energy for the bodies, the labs and the ingredients is not in that figure.
 
 The ledger counts "control" as energy spent, so a boosted upgrader's plan and actual still
 match. Only the room's expected points are raised, by the boosts the crew at work carries.
 
 **Which boost** (`shopForBoost`). Making and using are separate. An upgrader takes the strongest
-boost in the terminal, wherever it came from. What to make depends on lab time and stock, never
+boost in stock, wherever it came from. What to make depends on lab time and stock, never
 on the room's level: the boost with the most gain in all, counting only the units the labs can
 add before they are used up. WORK parts the labs keep boosted, with no stock to start from:
 
@@ -188,8 +188,8 @@ so one in stock is worth what it costs to buy again.
 - *Fees.* It raises a bid whenever the rule says so, and lowers it only past 5%.
 - *Paying.* When credits are short it sells energy to the best bid, if the credits gain more
   than the energy. On 29 December the account held 12.8 million, so this would not start yet.
-- *Energy in the terminal.* A small hauler keeps 2,000 there for the boosting lab, and more
-  while energy is being sold. If the bank is empty the upgraders wait for it.
+- *Energy in the terminal.* `minHaul` brings what the boosting lab needs, and 12,000 while energy
+  is being sold. If the bank is empty the upgraders wait for it.
 
 `node scripts/market-buy-replay.js` runs that rule over the saved books, all fees included:
 524 credits for one GH by our bids, 1,203 by the cheapest offers (0.44 of the price). It

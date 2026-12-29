@@ -10,11 +10,15 @@
  * node arguments handed in by the loop.
  */
 import {
+  ATTACK_HIT,
   BUILD_POWER,
   CREEP_LIFE,
   EXTRACTOR_PERIOD,
+  FIGHT_PART_COST,
+  FighterShape,
   HARVEST_MINERAL_POWER,
   HARVEST_POWER,
+  KEEPER_HITS,
   ROAD_UPKEEP_ET_PER_TILE,
   ROAD_WEAR_ET_PER_PART,
   SOURCE_RATE,
@@ -25,7 +29,10 @@ import {
   bodyList,
   buildRate,
   digRate,
+  fitToHunt,
   haulRate,
+  keeperDuel,
+  nextLair,
   partCount,
   walkPace,
   workmanCycleRate
@@ -36,28 +43,43 @@ export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
 import type { Inputs, OpOf } from "./contract";
-import { FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
-import { OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
+import { BoostRequest, FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
+import { Den, OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
+import { Worn, mendWithTower, towerReach } from "./upkeep";
 import { MIN_LOT } from "./worth";
-import { closedKey, isClosed, roomXY } from "./paths";
+import { doorsOf, isClosed, isGuarded, limitKey, roomXY } from "./paths";
+import { doorToward, hopsBetween } from "./rooms";
+import { gateTo } from "./shards";
+import { KEEPER_REACH, perilIn } from "./perils";
 
-const INTENT_CPU = 0.2;
+export const INTENT_CPU = 0.2;
 const CLAIM_LIFE = 600;
 const RELAY_SHOT_MIN = 600;
 
 export function opsPartCount(body: OpsBodyShape): number {
-  return partCount(body) + (body.claim ?? 0) + (body.ranged ?? 0);
+  return partCount(body) + (body.claim ?? 0) + (body.ranged ?? 0) + (body.attack ?? 0) + (body.heal ?? 0);
 }
 
 export function opsBodyCost(body: OpsBodyShape): number {
-  return bodyCost(body) + (body.claim ?? 0) * 600 + (body.ranged ?? 0) * 150;
+  return (
+    bodyCost(body) +
+    (body.claim ?? 0) * 600 +
+    (body.ranged ?? 0) * 150 +
+    (body.attack ?? 0) * FIGHT_PART_COST.attack +
+    (body.heal ?? 0) * FIGHT_PART_COST.heal
+  );
 }
 
 export function opsBodyList(body: OpsBodyShape): BodyPartConstant[] {
-  const out = bodyList(body) as BodyPartConstant[];
+  // A healer keeps one MOVE behind its ATTACK, so that a wounded one can still walk.
+  const kept = body.heal ? 1 : 0;
+  const out = bodyList({ ...body, move: body.move - kept }) as BodyPartConstant[];
   const claims = body.claim ?? 0;
   for (let i = 0; i < claims; i++) out.push(CLAIM);
   for (let i = 0; i < (body.ranged ?? 0); i++) out.push(RANGED_ATTACK);
+  for (let i = 0; i < (body.attack ?? 0); i++) out.push(ATTACK);
+  for (let i = 0; i < kept; i++) out.push(MOVE);
+  for (let i = 0; i < (body.heal ?? 0); i++) out.push(HEAL);
   return out;
 }
 
@@ -65,8 +87,11 @@ function range(ax: number, ay: number, bx: number, by: number): number {
   return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
 }
 
-function near(creep: Creep, target: { pos: { x: number; y: number } }, dist = 1): boolean {
-  return range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) <= dist;
+function near(creep: Creep, target: { pos: { x: number; y: number; roomName?: string } }, dist = 1): boolean {
+  return (
+    (!target.pos.roomName || creep.room.name === target.pos.roomName) &&
+    range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) <= dist
+  );
 }
 
 /** Cross-room-safe Chebyshev range: Infinity if creep and target are in different rooms! */
@@ -114,6 +139,13 @@ function hasMinerAt(room: Room | undefined, pos: RoomPosition): boolean {
   return room.lookForAt(LOOK_CREEPS, pos.x, pos.y).some(c => c.my && c.memory.job?.startsWith("mine:"));
 }
 
+const isMineJob = (job: string | undefined): boolean =>
+  Boolean(job?.startsWith("mine:") || job?.startsWith("mineMineral:"));
+
+/** Close enough that whoever sits at the source should make way. */
+const hasMinerNear = (source: Source): boolean =>
+  source.room.find(FIND_MY_CREEPS).some(c => isMineJob(c.memory.job) && near(c, source, 3));
+
 /** At a source with split ground piles, prefer clearing an unmanned secondary pile before biggestPile ignores it. */
 function orphanSourcePile(
   node: WorldNode,
@@ -127,9 +159,23 @@ function orphanSourcePile(
   return biggestPile(node.piles, p => p.amount >= minAmount && p !== anchor && !hasMinerAt(room, p.pos) && keep(p));
 }
 
+function moveToPos(
+  creep: Creep,
+  target: { pos: RoomPosition },
+  stopRange: number,
+  opts: MoveToOpts | number = 5
+): void {
+  const moveOpts = typeof opts === "number" ? { reusePath: opts } : opts;
+  if (creep.room.name !== target.pos.roomName) {
+    moveToward(creep, { x: target.pos.x, y: target.pos.y, room: target.pos.roomName }, stopRange, moveOpts);
+    return;
+  }
+  creep.moveTo(target, moveOpts);
+}
+
 function moveOrPickup(creep: Creep, pile: Resource<RESOURCE_ENERGY>, opts: MoveToOpts | number = 5): number {
-  if (!near(creep, pile)) {
-    creep.moveTo(pile, typeof opts === "number" ? { reusePath: opts } : opts);
+  if (creep.room.name !== pile.pos.roomName || !near(creep, pile)) {
+    moveToPos(creep, pile, 1, opts);
     return 0;
   }
   return creep.pickup(pile) === OK ? Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), pile.amount) : 0;
@@ -137,27 +183,31 @@ function moveOrPickup(creep: Creep, pile: Resource<RESOURCE_ENERGY>, opts: MoveT
 
 function moveOrWithdraw(
   creep: Creep,
-  target: StructureLink | StructureContainer | StructureStorage,
-  opts: MoveToOpts | number
+  target: StructureLink | StructureContainer | StructureStorage | StructureTerminal,
+  opts: MoveToOpts | number,
+  maxDraw = Infinity
 ): number {
-  if (!near(creep, target)) {
-    creep.moveTo(target, typeof opts === "number" ? { reusePath: opts } : opts);
+  if (creep.room.name !== target.pos.roomName || !near(creep, target)) {
+    moveToPos(creep, target, 1, opts);
     return 0;
   }
-  return creep.withdraw(target, RESOURCE_ENERGY) === OK
-    ? Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), target.store[RESOURCE_ENERGY])
-    : 0;
+  const want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), target.store[RESOURCE_ENERGY], maxDraw);
+  if (want <= 0) return 0;
+  const rc = Number.isFinite(maxDraw)
+    ? creep.withdraw(target, RESOURCE_ENERGY, want)
+    : creep.withdraw(target, RESOURCE_ENERGY);
+  return rc === OK ? want : 0;
 }
 
 function moveOrTransfer(
   creep: Creep,
-  target: Refill | StructureLink | StructureContainer | StructureStorage,
+  target: Refill | StructureLink | StructureContainer | StructureStorage | StructureTerminal,
   carried: number,
   opts: MoveToOpts,
   mode: "before" | "check" | "after" = "before"
 ): number {
-  if (!near(creep, target)) {
-    creep.moveTo(target, opts);
+  if (creep.room.name !== target.pos.roomName || !near(creep, target)) {
+    moveToPos(creep, target, 1, opts);
     return 0;
   }
   if (mode === "after") {
@@ -220,6 +270,52 @@ function claimHarvest(src: Source, want: number): number {
 
 const routeCache = new Map<string, ExitConstant[]>();
 let routedPast = "";
+let raidTick = -1;
+let raidStamp = "";
+let activeRaids = new Set<string>();
+
+function raidsNow(): Set<string> {
+  if (raidTick === Game.time) return activeRaids;
+  raidTick = Game.time;
+  const rooms = typeof Memory !== "undefined" ? Memory.opsRooms : undefined;
+  const next = new Set<string>();
+  if (rooms) {
+    for (const [name, info] of Object.entries(rooms)) {
+      if ((info?.raid?.until ?? 0) > Game.time) next.add(name);
+    }
+  }
+  activeRaids = next;
+  raidStamp = next.size > 0 ? [...next].sort().join(",") : "";
+  return activeRaids;
+}
+
+function liveRaidIn(room: string): boolean {
+  const live = Game.rooms[room];
+  if (!live) return false;
+  return live.find(FIND_HOSTILE_CREEPS).some(c => {
+    const owner = c.owner.username;
+    if (owner === "Source Keeper") return false;
+    if (owner !== "Invader" && Memory.opsFoes?.[owner] === undefined) return false;
+    return [ATTACK, RANGED_ATTACK, HEAL].some(p => c.getActiveBodyparts(p) > 0);
+  });
+}
+
+function roomRaided(room: string): boolean {
+  return raidsNow().has(room) || liveRaidIn(room);
+}
+
+function routeCacheKey(): string {
+  raidsNow();
+  return `${limitKey()}#${raidStamp}`;
+}
+
+function stepOffBorder(creep: Creep, opts: MoveToOpts): void {
+  const { x, y, roomName: room } = creep.pos;
+  if (Math.min(x, y, 49 - x, 49 - y) >= 4) return;
+  const spawn = creep.room.find(FIND_MY_SPAWNS)[0];
+  const anchor = spawn ? { x: spawn.pos.x, y: spawn.pos.y } : { x: 25, y: 25 };
+  creep.moveTo(new RoomPosition(anchor.x, anchor.y, room), { ...opts, range: spawn ? 3 : 20, maxRooms: 1 });
+}
 
 function roomManhattan(a: string, b: string): number {
   const pa = roomXY(a);
@@ -227,15 +323,19 @@ function roomManhattan(a: string, b: string): number {
   return Math.abs(pa.rx - pb.rx) + Math.abs(pa.ry - pb.ry);
 }
 
-function nextExitsToward(fromRoom: string, toRoom: string): ExitConstant[] {
-  if (routedPast !== closedKey()) {
-    routedPast = closedKey();
+function nextExitsToward(fromRoom: string, toRoom: string, allowRaids = false): ExitConstant[] {
+  const stamp = routeCacheKey();
+  if (routedPast !== stamp) {
+    routedPast = stamp;
     routeCache.clear();
   }
-  const key = `${fromRoom}->${toRoom}`;
+  const raids = allowRaids ? undefined : raidsNow();
+  const key = `${allowRaids ? "g:" : ""}${fromRoom}->${toRoom}`;
   const cached = routeCache.get(key);
   if (cached !== undefined) return cached;
-  const routeCallback = (name: string): number => (isClosed(name) && name !== toRoom ? Infinity : 1);
+  const barred = (name: string): boolean =>
+    (isClosed(name) || isGuarded(name) || Boolean(raids?.has(name))) && name !== toRoom;
+  const routeCallback = (name: string): number => (barred(name) ? Infinity : 1);
   const route = Game.map.findRoute(fromRoom, toRoom, { routeCallback });
   if (!Array.isArray(route) || route.length === 0) {
     routeCache.set(key, []);
@@ -261,7 +361,7 @@ function nextExitsToward(fromRoom: string, toRoom: string): ExitConstant[] {
       out.push(dir);
       continue;
     }
-    if (isClosed(nextRoom) && nextRoom !== toRoom) continue;
+    if (barred(nextRoom)) continue;
     if (roomManhattan(nextRoom, toRoom) > minHops - 1) continue;
     if (minHops === 2) {
       const nextExits = Game.map.describeExits(nextRoom);
@@ -327,19 +427,53 @@ function moveToward(
   opts: MoveToOpts = { reusePath: 10 }
 ): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
+  const { x, y, roomName: room } = creep.pos;
+  const job = creep.memory.job ?? "";
+  const allowRaids = job.startsWith("guard:") || job.startsWith("scout:");
+  if (!allowRaids && room !== target.room && target.room !== creep.memory.opRoom && roomRaided(target.room)) {
+    stepOffBorder(creep, opts);
+    return false;
+  }
+  if (doorToward({ room, x, y }, target.room)) {
+    creep.moveTo(new RoomPosition(target.x, target.y, target.room), opts);
+    return false;
+  }
+  const besideKeepers = Boolean(perilIn(creep.room.name) ?? perilIn(target.room));
+  if (besideKeepers && roomManhattan(creep.room.name, target.room) === 1) {
+    // Keeper rooms are mazes: the exit nearest in a straight line may be a long way round.
+    if (creep.moveTo(new RoomPosition(target.x, target.y, target.room), { ...opts, maxRooms: 2 }) !== ERR_NO_PATH)
+      return false;
+  }
   if (creep.room.name !== target.room) {
-    const exitDirs = nextExitsToward(creep.room.name, target.room);
-    if (exitDirs.length > 0) {
-      const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
-      for (const dir of exitDirs) {
-        const c = bestExitCandidate(creep, dir, target);
-        if (c) candidates.push(c);
+    // Among keepers the way is chosen tile by tile, not exit by exit.
+    const guardedHere = isGuarded(creep.room.name);
+    const exitDirs = guardedHere ? [] : nextExitsToward(creep.room.name, target.room, allowRaids);
+    if (exitDirs.length === 0) {
+      if (
+        !allowRaids &&
+        !guardedHere &&
+        raidsNow().size > 0 &&
+        nextExitsToward(creep.room.name, target.room, true).length > 0
+      ) {
+        stepOffBorder(creep, opts);
+        return false;
       }
-      candidates.sort((a, b) => a.total - b.total || a.there - b.there);
-      const localOpts = opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 };
-      for (const c of candidates) {
-        if (creep.moveTo(c.pos, localOpts) !== ERR_NO_PATH) return false;
-      }
+      creep.moveTo(new RoomPosition(target.x, target.y, target.room), { ...opts, range: stopRange, reusePath: 50 });
+      return false;
+    }
+    const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
+    for (const dir of exitDirs) {
+      const c = bestExitCandidate(creep, dir, target);
+      if (c) candidates.push(c);
+    }
+    candidates.sort((a, b) => a.total - b.total || a.there - b.there);
+    const localOpts = opts.maxRooms !== undefined ? opts : { ...opts, maxRooms: 1 };
+    for (const c of candidates) {
+      if (creep.moveTo(c.pos, localOpts) !== ERR_NO_PATH) return false;
+    }
+    if (!allowRaids && raidsNow().size > 0 && nextExitsToward(creep.room.name, target.room, true).length > 0) {
+      stepOffBorder(creep, opts);
+      return false;
     }
   }
   const pos = new RoomPosition(target.x, target.y, target.room);
@@ -378,8 +512,12 @@ function takeEnergyAt(
   creep: Creep,
   node: WorldNode,
   minAmount = 1,
-  opts?: MoveToOpts
+  opts?: MoveToOpts,
+  maxDraw = Infinity
 ): { found: boolean; took: number } {
+  if (maxDraw <= 0) return { found: false, took: 0 };
+  const capped = Number.isFinite(maxDraw);
+  const fits = (p: Resource<RESOURCE_ENERGY>): boolean => !capped || p.amount <= maxDraw;
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
   const besideLink =
@@ -399,30 +537,31 @@ function takeEnergyAt(
     node.link &&
     node.link.store[RESOURCE_ENERGY] > 0
   ) {
-    return { found: true, took: moveOrWithdraw(creep, node.link, opts ?? 5) };
+    return { found: true, took: moveOrWithdraw(creep, node.link, opts ?? 5, maxDraw) };
   }
-  const piles = node.piles;
+  const piles = capped ? node.piles?.filter(fits) : node.piles;
   const stores = node.stores;
-  const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
-  const adjOrphan = orphanSourcePile(node, adjMin, p => near(creep, p));
-  if (adjOrphan) {
-    return { found: true, took: creep.pickup(adjOrphan) === OK ? Math.min(free, adjOrphan.amount) : 0 };
-  }
-  const adjPile = biggestPile(piles, p => p.amount >= adjMin && near(creep, p));
-  if (adjPile) {
-    return { found: true, took: creep.pickup(adjPile) === OK ? Math.min(free, adjPile.amount) : 0 };
-  }
-  if (stores && stores.length > 0) {
-    for (const st of stores) {
-      if (st.store[RESOURCE_ENERGY] >= threshold && near(creep, st)) {
-        return {
-          found: true,
-          took: creep.withdraw(st, RESOURCE_ENERGY) === OK ? Math.min(free, st.store[RESOURCE_ENERGY]) : 0
-        };
+  if (creep.room.name === node.room) {
+    const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
+    const adjOrphan = orphanSourcePile(node, adjMin, p => near(creep, p) && fits(p));
+    if (adjOrphan) {
+      return { found: true, took: creep.pickup(adjOrphan) === OK ? Math.min(free, adjOrphan.amount) : 0 };
+    }
+    const adjPile = biggestPile(piles, p => p.amount >= adjMin && near(creep, p));
+    if (adjPile) {
+      return { found: true, took: creep.pickup(adjPile) === OK ? Math.min(free, adjPile.amount) : 0 };
+    }
+    if (stores && stores.length > 0) {
+      for (const st of stores) {
+        if (st.store[RESOURCE_ENERGY] >= threshold && near(creep, st)) {
+          const want = Math.min(free, st.store[RESOURCE_ENERGY], maxDraw);
+          const rc = capped ? creep.withdraw(st, RESOURCE_ENERGY, want) : creep.withdraw(st, RESOURCE_ENERGY);
+          return { found: true, took: rc === OK ? want : 0 };
+        }
       }
     }
   }
-  const orphan = orphanSourcePile(node, Math.min(free, Math.max(threshold, ORPHAN_PILE_MIN)));
+  const orphan = orphanSourcePile(node, Math.min(free, Math.max(threshold, ORPHAN_PILE_MIN)), fits);
   if (orphan) {
     return { found: true, took: moveOrPickup(creep, orphan, opts ?? 5) };
   }
@@ -433,7 +572,7 @@ function takeEnergyAt(
   if (stores && stores.length > 0) {
     for (const st of stores) {
       if (st.store[RESOURCE_ENERGY] >= threshold) {
-        return { found: true, took: moveOrWithdraw(creep, st, opts ?? 5) };
+        return { found: true, took: moveOrWithdraw(creep, st, opts ?? 5, maxDraw) };
       }
     }
   }
@@ -441,7 +580,7 @@ function takeEnergyAt(
   if (best) {
     const waitMin = Math.min(threshold, 40);
     if (best.amount < waitMin) {
-      if (!near(creep, best)) creep.moveTo(best, opts ?? { reusePath: 5 });
+      if (creep.room.name !== best.pos.roomName || !near(creep, best)) moveToPos(creep, best, 1, opts ?? 5);
       return { found: true, took: 0 };
     }
     return { found: true, took: moveOrPickup(creep, best, opts ?? 5) };
@@ -454,7 +593,7 @@ function pickupTargetAt(
   node: WorldNode,
   minAmount: number,
   expectedFree: number
-): StructureLink | StructureContainer | StructureStorage | Resource<RESOURCE_ENERGY> | null {
+): StructureLink | StructureContainer | StructureStorage | StructureTerminal | Resource<RESOURCE_ENERGY> | null {
   const threshold = Math.min(minAmount, expectedFree);
   const besideLink =
     node.link !== undefined &&
@@ -506,7 +645,10 @@ function adjacentEnergySource(
   node: WorldNode,
   minAmount: number,
   free: number
-): { target: StructureLink | StructureContainer | StructureStorage | Resource<RESOURCE_ENERGY>; draw: number } | null {
+): {
+  target: StructureLink | StructureContainer | StructureStorage | StructureTerminal | Resource<RESOURCE_ENERGY>;
+  draw: number;
+} | null {
   if (free <= 0 || creep.room.name !== node.room) return null;
   if (
     node.kind !== "source" &&
@@ -541,9 +683,6 @@ function storeRingFull(room: Room, st: Structure): boolean {
   }
   return true;
 }
-
-const isMineJob = (job: string | undefined): boolean =>
-  Boolean(job?.startsWith("mine:") || job?.startsWith("mineMineral:"));
 
 function isStationaryCreep(c: Creep): boolean {
   return (
@@ -626,6 +765,9 @@ const storageOf = (node: WorldNode): StructureStorage | undefined =>
 function refillNeed(node: WorldNode): number {
   return node.refills?.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0) ?? 0;
 }
+
+/** Energy at the spawn node that upgrading may not take. Builders may dip into the reserve: what they build pays back too. */
+const heldForBodies = (node: WorldNode): number => refillNeed(node) + (node.reserve ?? 0);
 
 // =========================================================================
 // 1. creepSpawning — owns delivery! Pays walk distance in arrival TTL.
@@ -774,10 +916,46 @@ export function runSourceMining(
     // cargo straight into the link (zero tender creep, zero ground decay!).
     const link = sourceNode.link;
     const workParts = creep.getActiveBodyparts(WORK);
+    const strongerBeside = (spot: (c: Creep) => boolean): Creep | undefined => {
+      const job = creep.memory.job;
+      if (!job || creep.fatigue > 0 || creep.getActiveBodyparts(MOVE) === 0) return undefined;
+      const { x, y } = creep.pos;
+      const entries = creep.room.lookForAtArea(
+        LOOK_CREEPS,
+        Math.max(0, y - 1),
+        Math.max(0, x - 1),
+        Math.min(49, y + 1),
+        Math.min(49, x + 1),
+        true
+      );
+      for (const e of entries) {
+        const other = e.creep;
+        if (
+          other.id !== creep.id &&
+          other.my &&
+          !other.spawning &&
+          other.memory.job === job &&
+          other.fatigue === 0 &&
+          other.getActiveBodyparts(MOVE) > 0 &&
+          !spot(other) &&
+          other.getActiveBodyparts(WORK) > workParts
+        ) {
+          return other;
+        }
+      }
+      return undefined;
+    };
+    const yieldTo = (other: Creep): Report<"energy"> => {
+      delete creep.memory.arrived;
+      creep.move(creep.pos.getDirectionTo(other));
+      return done();
+    };
     if (link && creep.getActiveBodyparts(CARRY) > 0) {
       const atSrc = near(creep, src);
       const atLink = near(creep, link);
       if (atSrc && atLink) {
+        const replacement = strongerBeside(c => near(c, src) && near(c, link));
+        if (replacement) return yieldTo(replacement);
         deliveredTtl = markArrived(creep);
         // Screeps executes transfer BEFORE harvest with no conflict: batch until
         // the next harvest would overflow CARRY so we get 100% harvest uptime
@@ -843,15 +1021,28 @@ export function runSourceMining(
     const park = sourceNode.stores?.find(
       st => st.structureType === STRUCTURE_CONTAINER && range(st.pos.x, st.pos.y, src.pos.x, src.pos.y) <= 1
     );
-    if (park && creep.getActiveBodyparts(CARRY) === 0 && (creep.pos.x !== park.pos.x || creep.pos.y !== park.pos.y)) {
-      creep.moveTo(park, { reusePath: 10 });
-      if (near(creep, src) && src.energy > 0) {
-        if (creep.harvest(src) === OK) output = claimHarvest(src, workParts * HARVEST_POWER);
+    if (park) {
+      if (creep.pos.x === park.pos.x && creep.pos.y === park.pos.y) {
+        const replacement = strongerBeside(c => c.pos.x === park.pos.x && c.pos.y === park.pos.y);
+        if (replacement) return yieldTo(replacement);
+      } else if (creep.getActiveBodyparts(CARRY) === 0) {
+        const occ = creep.room.lookForAt(LOOK_CREEPS, park.pos.x, park.pos.y)[0];
+        if (occ && occ.my && occ.memory.job === creep.memory.job && occ.getActiveBodyparts(WORK) > workParts) {
+          return done();
+        }
+        creep.moveTo(park, { reusePath: 10 });
+        if (near(creep, src) && src.energy > 0) {
+          if (creep.harvest(src) === OK) output = claimHarvest(src, workParts * HARVEST_POWER);
+        }
+        return done();
       }
-      return done();
     }
     // Bare-source pile consolidation: step onto an unoccupied mainPile tile instead of creating a 2nd pile.
     if (!park && !link && creep.getActiveBodyparts(MOVE) > 0) {
+      if (near(creep, src)) {
+        const replacement = strongerBeside(c => near(c, src));
+        if (replacement) return yieldTo(replacement);
+      }
       const mainPile = biggestPile(
         sourceNode.piles,
         p => p.amount > 0 && range(p.pos.x, p.pos.y, src.pos.x, src.pos.y) <= 1
@@ -1012,7 +1203,8 @@ export function runHauling(
   toNode: WorldNode,
   creep: Creep,
   tripTicks = 0,
-  roundTripTicks = tripTicks
+  roundTripTicks = tripTicks,
+  leave = 0
 ): Report<"energy"> {
   const c0 = nowCpu();
   let output = 0;
@@ -1029,7 +1221,7 @@ export function runHauling(
   // A live filler serves the spawn and extensions; haulers only feed its bank.
   const toRefills = toNode.filler ? undefined : toNode.refills;
   const needsUrgentRefill = Boolean(toRefills && toRefills.length > 0);
-  const fromRefillNeed = fromNode.kind === "spawn" ? refillNeed(fromNode) : 0;
+  const fromRefillNeed = fromNode.kind === "spawn" ? heldForBodies(fromNode) : 0;
   const fromHasSurplus = fromNode.bufferedEnergy > fromRefillNeed;
   const localTender = creep.room.name === fromNode.room && fromRefillNeed > 0 && !fromHasSurplus && !fromNode.filler;
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
@@ -1085,7 +1277,20 @@ export function runHauling(
     moveToSupply(creep, fromNode, fromRefillNeed > 0 && !fromHasSurplus ? 1 : 50, cap);
   };
 
+  const relayScavengePile =
+    toNode.kind === "relay" &&
+    depositLink !== undefined &&
+    linkFree > 0 &&
+    (Game.rooms[toNode.room]?.controller?.level ?? 0) >= 8 &&
+    creep.room.name === toNode.room &&
+    nodeRange(creep, toNode) <= 2 &&
+    !lastTrip &&
+    !noRoundTrip
+      ? biggestPile(toNode.piles, p => p.amount >= 20 && range(p.pos.x, p.pos.y, toNode.x, toNode.y) <= 2)
+      : null;
+
   const finishDeliveryReturn = (): void => {
+    if (canStartReturn && relayScavengePile) return;
     if (canStartReturn) moveToReturn();
     else creep.memory.retired = true;
   };
@@ -1182,6 +1387,11 @@ export function runHauling(
     }
   }
   if (!creep.memory.d) {
+    if (carried === 0 && relayScavengePile) {
+      if (!near(creep, relayScavengePile)) creep.moveTo(relayScavengePile, roadMoveOpts(creep, 5));
+      else if (creep.pickup(relayScavengePile) === OK) creep.memory.d = true;
+      return done();
+    }
     if (creep.room.name !== fromNode.room) {
       moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
       return done();
@@ -1235,7 +1445,16 @@ export function runHauling(
       }
       if (nodeRange(creep, fromNode) <= 2) fromNode.bufferedEnergy -= free;
     }
-    const { found, took } = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5));
+    const maxDraw =
+      fromNode.kind === "spawn" && fromRefillNeed > 0
+        ? Math.max(0, fromNode.bufferedEnergy - fromRefillNeed)
+        : fromNode.kind === "terminal" && leave > 0
+        ? Math.max(0, fromNode.bufferedEnergy - leave)
+        : Infinity;
+    const { found, took } = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5), maxDraw);
+    if (found && took > 0 && Number.isFinite(maxDraw)) {
+      fromNode.bufferedEnergy = Math.max(0, fromNode.bufferedEnergy - took);
+    }
     if (!found) {
       if ((needsUrgentRefill || fromNode.kind === "spawn") && carried >= 50) {
         creep.memory.d = true;
@@ -1529,7 +1748,75 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
   return null;
 }
 
-export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, creep: Creep): Report<"control"> {
+/** Draws a parked upgrader's next load from the bank when it stands beside it: no hauler has to carry that. */
+function drawFromBank(creep: Creep, hub: WorldNode | null, spend: number): boolean {
+  const bank = hub && !hub.saving && creep.room.name === hub.room ? storageOf(hub) : undefined;
+  if (!hub || !bank || !near(creep, bank)) return false;
+  const want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), bank.store[RESOURCE_ENERGY]);
+  if (want <= 0 || hub.bufferedEnergy - heldForBodies(hub) < want) return false;
+  if (creep.store[RESOURCE_ENERGY] <= spend && creep.withdraw(bank, RESOURCE_ENERGY) === OK) hub.bufferedEnergy -= want;
+  return true;
+}
+
+export const boostOf = (p: BodyPartDefinition): Record<string, number> =>
+  p.boost && typeof BOOSTS !== "undefined"
+    ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[p.type]?.[p.boost] ?? {}
+    : {};
+
+/** Controller points gained for `energy = Math.min(spend, carryEnergy)`, matching engine Math.floor on boosts. */
+export function upgradeCp(creep: Creep, spend: number, carryEnergy: number): number {
+  const energy = Math.min(spend, carryEnergy);
+  if (energy <= 0 || !creep.body?.length) return energy;
+  const bonuses: number[] = [];
+  for (const p of creep.body) {
+    if (p.type === WORK && p.hits > 0) {
+      const mult = boostOf(p).upgradeController;
+      bonuses.push(mult && mult > 0 ? mult - 1 : 0);
+    }
+  }
+  if (bonuses.every(b => b === 0)) return energy;
+  bonuses.sort((a, b) => b - a);
+  let bonus = 0;
+  for (let i = 0; i < Math.min(energy, bonuses.length); i++) bonus += bonuses[i];
+  return Math.floor(energy + bonus);
+}
+
+export const BOOST_MIN_TTL = 100;
+
+export function unboostedWorkParts(creep: Creep): number {
+  if (!creep.body?.length) return 0;
+  return creep.body.filter(p => p.type === WORK && (creep.spawning || p.hits > 0) && !p.boost).length;
+}
+
+function boostLabFor(creep: Creep, boost?: { mineral: ResourceConstant; labNode: WorldNode }): StructureLab | null {
+  if (!boost || creep.spawning || (creep.ticksToLive ?? 0) <= BOOST_MIN_TTL) return null;
+  const labs = boost.labNode.labs;
+  if (!labs?.length) return null;
+  const unboosted = unboostedWorkParts(creep);
+  if (unboosted <= 0) return null;
+  const plan = boost.labNode.labPlan;
+  const lab = plan?.boostLab ? labs.find(l => l.id === plan.boostLab) : undefined;
+  if (!lab) return null;
+  if (plan?.boostReady) return lab;
+  const term = boost.labNode.terminal;
+  const inLabs = labs.reduce((sum, l) => sum + (l.mineralType === boost.mineral ? l.store[boost.mineral] ?? 0 : 0), 0);
+  const energyInLabs = labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+  if (
+    inLabs + (term?.store[boost.mineral] ?? 0) < LAB_BOOST_MINERAL * unboosted ||
+    energyInLabs + (term?.store[RESOURCE_ENERGY] ?? 0) < LAB_BOOST_ENERGY * unboosted
+  ) {
+    return null;
+  }
+  return lab;
+}
+
+export function runUpgrading(
+  supplyNode: WorldNode,
+  controllerNode: WorldNode,
+  creep: Creep,
+  hub: WorldNode | null = null,
+  boost?: { mineral: ResourceConstant; labNode: WorldNode }
+): Report<"control"> {
   const c0 = nowCpu();
   let cp = 0;
   let deliveredTtl: number | undefined;
@@ -1539,10 +1826,26 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
     deliveredTtl
   });
 
+  const boostLab = boostLabFor(creep, boost);
+  if (boostLab) {
+    moveToBoostLab(creep, boostLab);
+    return done();
+  }
+
   const ctrl = controllerNode.controller;
   const workParts = creep.getActiveBodyparts(WORK);
   const carryEnergy = creep.store[RESOURCE_ENERGY];
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+
+  if (ctrl && supplyNode.id === controllerNode.id && near(creep, ctrl, 3)) {
+    const spend = Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity);
+    if (drawFromBank(creep, hub, spend)) {
+      deliveredTtl = markArrived(creep);
+      creep.memory.d = true;
+      if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) cp = upgradeCp(creep, spend, carryEnergy);
+      return done();
+    }
+  }
 
   // Fast path: when parked beside a fed supplyNode within range 3 of the controller,
   // Screeps executes withdraw/pickup BEFORE upgradeController on the same tick — so keep
@@ -1560,7 +1863,7 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
       takeEnergyAt(creep, supplyNode, 1);
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
-      cp = Math.min(spend, carryEnergy);
+      cp = upgradeCp(creep, spend, carryEnergy);
     }
     return done();
   }
@@ -1577,7 +1880,7 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
     if (near(creep, ctrl, 3)) {
       deliveredTtl = deliveredTtl ?? markArrived(creep);
       if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
-        cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+        cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
       }
     }
     return done();
@@ -1590,7 +1893,7 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
       takeEnergyAt(creep, supplyNode, 1);
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
-      cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+      cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
     }
     return done();
   }
@@ -1601,7 +1904,7 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
   }
 
   if (!creep.memory.d) {
-    const reserved = Boolean(supplyNode.filler && refillNeed(supplyNode) >= supplyNode.bufferedEnergy);
+    const reserved = Boolean(supplyNode.filler && heldForBodies(supplyNode) >= supplyNode.bufferedEnergy);
     if (reserved || !takeEnergyAt(creep, supplyNode, 25).found) {
       if (carryEnergy > 0) creep.memory.d = true;
       else moveToward(creep, supplyNode, 2);
@@ -1616,7 +1919,7 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
       deliveredTtl = markArrived(creep);
       const rc = creep.upgradeController(ctrl);
       if (rc === OK) {
-        cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+        cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
       }
     }
   }
@@ -1843,7 +2146,7 @@ export function runBuilding(
     return avail;
   };
   const stepToSite = (expectedEnergy: number): void => {
-    if (!atSite) creep.moveTo(site, roadMoveOpts(creep, 8, expectedEnergy));
+    if (!atSite) moveToPos(creep, site, 3, roadMoveOpts(creep, 8, expectedEnergy));
   };
   const stepToSupply = (): void => {
     moveToSupply(creep, supplyNode, 25, cap);
@@ -1852,6 +2155,10 @@ export function runBuilding(
   syncDelivery(creep);
 
   if (!creep.memory.d) {
+    if (creep.room.name !== supplyNode.room) {
+      moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
+      return done();
+    }
     const freeCap = creep.store.getFreeCapacity(RESOURCE_ENERGY);
     const adj = adjacentEnergySource(creep, supplyNode, 25, freeCap);
     const draw = adj?.draw ?? 0;
@@ -1866,7 +2173,14 @@ export function runBuilding(
     if (!creep.memory.d) {
       const { found, took } = takeEnergyAt(creep, supplyNode, 25, roadMoveOpts(creep, 5, carried));
       if (found && draw > 0) supplyNode.bufferedEnergy = Math.max(0, supplyNode.bufferedEnergy - draw);
-      if (!found) {
+      const { source } = supplyNode;
+      if (!found && source && !hasMinerNear(source)) {
+        if (!near(creep, source)) moveToward(creep, supplyNode, 1, roadMoveOpts(creep, 10, carried));
+        else if (creep.harvest(source) === OK) {
+          const expected = carried + claimHarvest(source, workParts * HARVEST_POWER);
+          if (expected >= cap) stepToSite(cap);
+        }
+      } else if (!found) {
         moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
       } else if (took > 0) {
         const expected = Math.min(cap, carried + took);
@@ -1909,6 +2223,9 @@ export function scoreRepair(body: BodyShape, supplyDist: number, arrivalTtl: num
   };
 }
 
+/** Ticks of work a worn container must hold before its repairer draws from it. */
+const LARDER_TICKS = 10;
+
 export function runRepair(
   supplyNode: WorldNode,
   target: StructureRoad | StructureContainer,
@@ -1938,11 +2255,27 @@ export function runRepair(
     }
     return avail;
   };
+  const larder =
+    target.structureType === STRUCTURE_CONTAINER &&
+    target.store[RESOURCE_ENERGY] >= Math.min(cap - carried, workParts * LARDER_TICKS) &&
+    creep.room.name === targetPos.room &&
+    nodeRange(creep, targetPos) <= nodeRange(creep, supplyNode)
+      ? target
+      : undefined;
   const stepToSupply = (): void => {
-    moveToSupply(creep, supplyNode, 50, cap);
+    if (larder) moveToward(creep, targetPos, 1, roadMoveOpts(creep, 5, 0));
+    else moveToSupply(creep, supplyNode, 50, cap);
   };
 
   syncDelivery(creep);
+
+  if (larder && carried <= workParts * 2) {
+    const drawn =
+      moveToward(creep, targetPos, 1, roadMoveOpts(creep, 5, carried)) &&
+      creep.withdraw(larder, RESOURCE_ENERGY) === OK;
+    tryRepair(drawn ? Math.min(cap, carried + larder.store[RESOURCE_ENERGY]) : carried);
+    return done();
+  }
 
   if (!creep.memory.d) {
     if (creep.room.name !== supplyNode.room) {
@@ -2157,7 +2490,7 @@ export function runClaim(controllerNode: WorldNode, creep: Creep): Report<"room"
 // =========================================================================
 // 11. scout — walks into rooms nobody sees
 // =========================================================================
-export function runScout(home: WorldNode, unseen: string[], creep: Creep): Report<"sight"> {
+export function runScout(homeId: string, unseen: string[], creep: Creep): Report<"sight"> {
   const c0 = nowCpu();
   const { memory } = creep;
   let seen = 0;
@@ -2167,12 +2500,40 @@ export function runScout(home: WorldNode, unseen: string[], creep: Creep): Repor
     seen = 1;
   }
   if (!memory.look || !unseen.includes(memory.look)) {
-    const hops = (room: string): number => Game.map.getRoomLinearDistance(creep.room.name, room);
+    const hops = (to: string): number => hopsBetween(creep.room.name, gateTo(to)?.room ?? to);
     memory.look = unseen.length > 0 ? unseen.reduce((best, r) => (hops(r) < hops(best) ? r : best)) : undefined;
   }
-  // With nothing left to see, off the border and out of the way.
-  moveToward(creep, { x: 25, y: 25, room: memory.look ?? creep.room.name }, 20);
-  return { gave: [amount("sight", home.id, seen)], cpu: nowCpu() - c0 };
+  const gate = memory.look && gateTo(memory.look);
+  if (gate) {
+    moveToward(creep, gate, 0);
+    return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };
+  }
+  // With nothing left to see, off the exit and out of the way.
+  const onDoor = doorsOf(creep.room.name).some(d => d.x === creep.pos.x && d.y === creep.pos.y);
+  moveToward(creep, { x: 25, y: 25, room: memory.look ?? creep.room.name }, onDoor ? 0 : 20);
+  return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };
+}
+
+// =========================================================================
+// 11b. crossing — to found a room on another shard
+// =========================================================================
+export function runCrossing(to: string, creep: Creep): Report<"crew"> | null {
+  const c0 = nowCpu();
+  const gate = gateTo(to);
+  if (!gate) return null;
+  const through = !creep.memory.arrived && nodeRange(creep, gate) <= 1;
+  if (through) creep.memory.arrived = true;
+  moveToward(creep, gate, 0);
+  return { gave: [amount("crew", to, through ? 1 : 0)], cpu: nowCpu() - c0 };
+}
+
+/** On the far side, before there is a spawn: digs at `source` and builds `site` with it. */
+export function runPioneer(source: WorldNode, site: ConstructionSite | undefined, creep: Creep): void {
+  syncDelivery(creep);
+  if (creep.memory.d) {
+    if (site) runBuilding(source, site, source.id, creep);
+  } else if (!source.source || !near(creep, source.source)) moveToward(creep, source, 1);
+  else creep.harvest(source.source);
 }
 
 // =========================================================================
@@ -2180,11 +2541,11 @@ export function runScout(home: WorldNode, unseen: string[], creep: Creep): Repor
 // =========================================================================
 const SHOT = 10;
 
-function stepAway(creep: Creep, foes: Creep[]): void {
+function stepAway(creep: Creep, foes: RoomPosition[], gap = 6): void {
   const { room } = creep;
   const { path } = PathFinder.search(
     creep.pos,
-    foes.map(h => ({ pos: h.pos, range: 6 })),
+    foes.map(pos => ({ pos, range: gap })),
     {
       flee: true,
       maxRooms: 1,
@@ -2210,13 +2571,33 @@ function stepAway(creep: Creep, foes: Creep[]): void {
   if (path.length > 0) creep.move(creep.pos.getDirectionTo(path[0]));
 }
 
+function waitingForPair(creep: Creep, room: string): boolean {
+  const job = creep.memory.job;
+  if (!job || !Game.creeps) return false;
+  const peers = Object.values(Game.creeps).filter(c => c.memory.job === job && c.name !== creep.name);
+  if (peers.length === 0 || peers.some(p => p.room.name === room)) return false;
+  if ((creep.ticksToLive ?? 0) <= 200) return false;
+  return !peers.every(
+    p => !p.spawning && p.room.name === creep.room.name && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 3
+  );
+}
+
+function rallyForPair(creep: Creep, room: string): void {
+  const [dir] = nextExitsToward(creep.room.name, room, true);
+  const tiles = dir ? creep.room.find(dir) : [];
+  if (tiles.length === 0) return;
+  const gate = tiles[Math.floor(tiles.length / 2)];
+  moveToward(creep, { x: gate.x, y: gate.y, room: creep.room.name }, 4, { reusePath: 4, maxRooms: 1 });
+}
+
 /** Shoots from range 3 and backs off from anything closer. */
 export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<"damage"> {
   const c0 = nowCpu();
   let output = 0;
   let deliveredTtl: number | undefined;
   if (creep.room.name !== room) {
-    moveToward(creep, { x: 25, y: 25, room }, 20);
+    if (waitingForPair(creep, room)) rallyForPair(creep, room);
+    else moveToward(creep, { x: 25, y: 25, room }, 20);
   } else {
     if (!creep.memory.arrived) {
       creep.memory.arrived = true;
@@ -2226,7 +2607,11 @@ export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<
     const foes = hostiles.filter(h => away(h) <= 3).sort((a, b) => a.hits - b.hits);
     if (foes.length > 0) {
       if (creep.rangedAttack(foes[0]) === OK) output = SHOT * creep.getActiveBodyparts(RANGED_ATTACK);
-      if (foes.some(h => away(h) < 3)) stepAway(creep, foes);
+      if (foes.some(h => away(h) < 3))
+        stepAway(
+          creep,
+          foes.map(h => h.pos)
+        );
     } else if (hostiles.length > 0) {
       const { x, y } = hostiles.reduce((best, h) => (away(h) < away(best) ? h : best)).pos;
       moveToward(creep, { x, y, room }, 3, { reusePath: 2 });
@@ -2235,6 +2620,159 @@ export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<
     }
   }
   return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+export function runCoreBuster(room: string, at: { x: number; y: number }, creep: Creep): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  if (creep.room.name !== room) {
+    moveToward(creep, { x: at.x, y: at.y, room }, 1);
+  } else {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const core = creep.room
+      .find(FIND_HOSTILE_STRUCTURES)
+      .find(s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) === 0);
+    if (core) {
+      if (range(creep.pos.x, creep.pos.y, core.pos.x, core.pos.y) <= 1) {
+        if (creep.attack(core) === OK) output = ATTACK_HIT * creep.getActiveBodyparts(ATTACK);
+      } else {
+        moveToward(creep, { x: core.pos.x, y: core.pos.y, room }, 1, { reusePath: 4, maxRooms: 1 });
+      }
+    } else {
+      moveToward(creep, { x: at.x, y: at.y, room }, 2, { reusePath: 4, maxRooms: 1 });
+    }
+  }
+  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+/** Damage a tick that kills every keeper of `lairs` lairs as it comes out, one each every 300 ticks. */
+export function scoreHunt(lairs: number): OpScore {
+  const outputEt = (lairs * KEEPER_HITS) / SOURCE_REGEN_TICKS;
+  return {
+    ok: lairs > 0,
+    outputEt,
+    cpEt: 0,
+    consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 2 * INTENT_CPU },
+    value: outputEt,
+    note: `${lairs} lairs`
+  };
+}
+
+function fighterOf(creep: Creep): FighterShape {
+  const parts = (type: BodyPartConstant): number => creep.body.filter(p => p.type === type).length;
+  return { work: 0, carry: 0, move: parts(MOVE), attack: parts(ATTACK), heal: parts(HEAL) };
+}
+
+/**
+ * Takes on the nearest keeper once fit, and sees it through while it can win. It mends on the way there, out of reach of
+ * them all. With no keeper out it waits beside the lair that is due next.
+ */
+const keeperOf = (den: Den, lair: StructureKeeperLair): Creep | undefined =>
+  den.keepers.find(k => k.name === `Keeper${lair.id}`);
+
+const dueIn = (den: Den, lair: StructureKeeperLair): number => (keeperOf(den, lair) ? 0 : lair.ticksToSpawn ?? 0);
+
+/** The lair a hunter goes to, kept until its keeper is dead, whoever killed it: the next is then due later than this one was. */
+function lairToHunt(den: Den, creep: Creep, body: FighterShape): StructureKeeperLair | undefined {
+  const { lairs, hops } = den;
+  const { memory } = creep;
+  const bound = lairs.find(l => l.id === memory.lair);
+  if (lairs.length === 0 || (bound && Game.time + dueIn(den, bound) <= Math.max(Game.time, memory.lairDue ?? 0))) {
+    return bound;
+  }
+  const at = bound ?? creep.pos.findClosestByPath(lairs, { range: 1 }) ?? lairs[0];
+  const due = lairs.map(l => dueIn(den, l));
+  const next = nextLair(due, hops[lairs.indexOf(at)], hops, keeperDuel(body).ticks);
+  memory.lair = lairs[next].id;
+  memory.lairDue = Game.time + due[next];
+  return lairs[next];
+}
+
+export function runHunting(room: string, den: Den | undefined, creep: Creep): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const wounded = creep.hits < creep.hitsMax;
+  if (roomRaided(room)) {
+    if (wounded) creep.heal(creep);
+    creep.memory.arrived = false;
+    const homeRoom = creep.memory.opRoom;
+    const spawn = homeRoom && homeRoom !== room ? Game.rooms[homeRoom]?.find(FIND_MY_SPAWNS)[0] : undefined;
+    const retreat =
+      homeRoom && homeRoom !== room
+        ? spawn
+          ? { x: spawn.pos.x, y: spawn.pos.y, room: homeRoom }
+          : { x: 25, y: 25, room: homeRoom }
+        : undefined;
+    if (creep.room.name === room) {
+      if (retreat) {
+        moveToward(creep, retreat, 3);
+      } else {
+        const exit = creep.pos.findClosestByRange(FIND_EXIT);
+        if (exit) creep.moveTo(exit, { maxRooms: 2 });
+      }
+    } else if (
+      retreat &&
+      (creep.room.name !== retreat.room || Math.min(creep.pos.x, creep.pos.y, 49 - creep.pos.x, 49 - creep.pos.y) < 4)
+    ) {
+      moveToward(creep, retreat, 3);
+    }
+    return { gave: [amount("damage", room, 0)], cpu: nowCpu() - c0 };
+  }
+  if (creep.room.name !== room || !den) {
+    if (wounded) creep.heal(creep);
+    moveToward(creep, { x: 25, y: 25, room }, 20);
+  } else {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const away = (o: { pos: RoomPosition }): number => range(creep.pos.x, creep.pos.y, o.pos.x, o.pos.y);
+    const closer = (best: Creep | undefined, k: Creep): Creep => (best && away(best) <= away(k) ? best : k);
+    const guards = new Set(den.lairs.map(l => `Keeper${l.id}`));
+    const prey = den.keepers.filter(k => guards.has(k.name)).reduce(closer, undefined);
+    const body = fighterOf(creep);
+    const hurt = creep.hitsMax - creep.hits;
+    const fit = fitToHunt(body, hurt);
+    const engaged =
+      prey &&
+      away(prey) <= 3 &&
+      keeperDuel(body, { hurt, foe: prey.hits, gap: Math.max(0, away(prey) - 1) }).lost < Infinity;
+    if (prey && engaged && away(prey) <= 1) {
+      const blow = ATTACK_HIT * creep.getActiveBodyparts(ATTACK);
+      const strikes = prey.getActiveBodyparts(ATTACK) > 0 ? 2 : 1;
+      if (creep.attack(prey) === OK) output = Math.min(prey.hits, strikes * blow);
+      creep.memory.lair = den.lairs.find(l => keeperOf(den, l) === prey)?.id;
+      creep.memory.lairDue = Game.time;
+      creep.move(creep.pos.getDirectionTo(prey));
+    } else {
+      if (wounded) creep.heal(creep);
+      const reach = den.keepers.filter(k => away(k) <= 3);
+      if (!engaged && !fit && reach.length > 0) {
+        stepAway(
+          creep,
+          reach.map(k => k.pos)
+        );
+      } else {
+        const close = prey && away(prey) <= 4 ? prey : undefined;
+        const lair = close ? undefined : lairToHunt(den, creep, body);
+        const next = close ?? (lair && keeperOf(den, lair)) ?? lair;
+        const gap = close && !engaged && !fit ? 4 : 1;
+        if (next) moveToward(creep, { x: next.pos.x, y: next.pos.y, room }, gap, { reusePath: 3, maxRooms: 1 });
+      }
+    }
+  }
+  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+/** Out of the reach of the keepers of this room, healing nothing and doing no work. */
+export function runFromKeepers(creep: Creep): void {
+  const peril = perilIn(creep.room.name);
+  if (peril) stepAway(creep, peril.from, KEEPER_REACH + 1);
 }
 
 /** Out of a raided room, and off its border. */
@@ -2246,8 +2784,7 @@ export function runRetreat(home: WorldNode, raided: string, creep: Creep): void 
 
 /** Damage of one tower shot at a distance. */
 export function towerPower(dist: number): number {
-  const fall = Math.min(1, Math.max(0, (dist - TOWER_OPTIMAL_RANGE) / (TOWER_FALLOFF_RANGE - TOWER_OPTIMAL_RANGE)));
-  return Math.floor(TOWER_POWER_ATTACK * (1 - TOWER_FALLOFF * fall));
+  return Math.floor(TOWER_POWER_ATTACK * towerReach(dist));
 }
 
 /** Ticks without a new low in a raid's hits, all told, before the towers aim another way. */
@@ -2290,10 +2827,36 @@ function focusFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
     .map(t => t.h);
 }
 
-const boostOf = (p: BodyPartDefinition): Record<string, number> =>
-  p.boost ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[p.type][p.boost] : {};
 const healsOf = (h: Creep): number =>
   h.body.reduce((n, p) => n + (p.type === HEAL && p.hits > 0 ? HEAL_POWER * (boostOf(p).heal ?? 1) : 0), 0);
+
+function healedNow(hostiles: Creep[]): Map<string, number> {
+  const got = new Map<string, number>();
+  for (const h of hostiles) {
+    const inReach = hostiles
+      .map(c => ({ c, away: range(h.pos.x, h.pos.y, c.pos.x, c.pos.y) }))
+      .filter(x => x.away <= 3);
+    const heal = healsOf(h);
+    if (inReach.length === 0 || heal === 0) continue;
+    const patient = inReach.reduce((best, x) => (x.c.hitsMax - x.c.hits > best.c.hitsMax - best.c.hits ? x : best));
+    const amt = patient.away <= 1 ? heal : Math.floor(heal / 3);
+    got.set(patient.c.id, (got.get(patient.c.id) ?? 0) + amt);
+  }
+  return got;
+}
+
+function splitFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
+  const healed = healedNow(hostiles);
+  const dmg = (h: Creep): number =>
+    towers.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0);
+  const open = hostiles
+    .filter(h => (healed.get(h.id) ?? 0) === 0)
+    .sort((a, b) => a.hits - b.hits || (a.id < b.id ? -1 : 1));
+  if (open.length > 0) return open;
+  return [...hostiles]
+    .sort((a, b) => dmg(b) - (healed.get(b.id) ?? 0) - (dmg(a) - (healed.get(a.id) ?? 0)))
+    .slice(0, 1);
+}
 
 /** Hits a creep loses to `dealt`: boosted TOUGH lets only a part of it through. */
 function hitsLost(h: Creep, dealt: number): number {
@@ -2335,9 +2898,15 @@ const givesUp = (hostiles: Creep[], healers: number): boolean =>
   healers === hostiles.length && hostiles.every(h => h.owner.username === "Invader");
 
 /** A raid that heals more than the towers do from afar is scanned. All other fire is focused, and so is a stalled scan. */
-export function runTowers(room: string, towers: StructureTower[], hostiles: Creep[]): Report<"damage"> {
+export function runTowers(
+  room: string,
+  towers: StructureTower[],
+  hostiles: Creep[],
+  worn: Worn[] = []
+): Report<"damage" | "upkeep"> {
   const c0 = nowCpu();
   let output = 0;
+  const mended = hostiles.length === 0 ? mendWithTower(worn, towers) : 0;
   const loaded = towers.filter(t => t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST);
   const healers = hostiles.filter(h => h.getActiveBodyparts(HEAL) > 0).length;
   if (loaded.length > 0 && hostiles.length > 0 && !givesUp(hostiles, healers)) {
@@ -2345,7 +2914,19 @@ export function runTowers(room: string, towers: StructureTower[], hostiles: Cree
     const healing = hostiles.reduce((n, h) => n + healsOf(h), 0);
     const scans = healers > 0 && healing >= loaded.length * towerPower(TOWER_FALLOFF_RANGE);
     const targets =
-      scans && fight.scan ? scanFire(loaded, hostiles, healers, Game.time - fight.began) : focusFire(loaded, hostiles);
+      scans && fight.scan
+        ? loaded.length === 1 ||
+          (healers === 1 &&
+            !hostiles.some(
+              h =>
+                hitsLost(
+                  h,
+                  loaded.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0)
+                ) > healing
+            ))
+          ? splitFire(loaded, hostiles)
+          : scanFire(loaded, hostiles, healers, Game.time - fight.began)
+        : focusFire(loaded, hostiles);
     loaded.forEach((t, i) => {
       const target = targets[i % targets.length];
       if (target && t.attack(target) === OK) {
@@ -2353,7 +2934,10 @@ export function runTowers(room: string, towers: StructureTower[], hostiles: Cree
       }
     });
   }
-  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0 };
+  return {
+    gave: [amount("damage", room, output), amount("upkeep", room, mended / REPAIR_POWER)],
+    cpu: nowCpu() - c0
+  };
 }
 
 // =========================================================================
@@ -2404,7 +2988,7 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
   // 2. Demand mode: feed hub link from storage/container to shoot to controllerLink.
   //    Do NOT fall through to drain mode when link is full — wait for runLink to fire!
   // With a filler alive the bank keeps what the extensions still need.
-  const reserved = hubNode.filler ? refillNeed(hubNode) : 0;
+  const reserved = hubNode.filler ? heldForBodies(hubNode) : 0;
   if (ctrlLinkNeeds && link && store && store.store[RESOURCE_ENERGY] > reserved) {
     if (link.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
       return done();
@@ -2454,6 +3038,14 @@ function tileBlocked(room: Room, x: number, y: number, blocked: Set<number>): bo
     .some(c => c.my && (c.getActiveBodyparts(MOVE) === 0 || (Boolean(c.memory.arrived) && isMineJob(c.memory.job))));
 }
 
+/** The sac whose path leads home from here, if every tile of the way is open. */
+function openLaneHome(creep: Creep, sacs: Sac[], blocked: Set<number>): Sac | undefined {
+  return sacs.find(s => {
+    const here = s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y);
+    return here > 0 && s.path.slice(0, here).every(t => !tileBlocked(creep.room, t.x, t.y, blocked));
+  });
+}
+
 /** One step along the sac path toward `path[goal]`; pathfinds only when off it. */
 function followPath(
   creep: Creep,
@@ -2487,6 +3079,9 @@ interface FillerPeer {
   energy: number;
   slot?: number;
   toSpawn?: boolean;
+  /** Still taking energy on, not yet bringing it out. */
+  loading?: boolean;
+  hasRoom?: boolean;
 }
 
 /** Head for the next refill: the spawn, then sac by sac from the mouth out, then strays. */
@@ -2526,9 +3121,7 @@ function walkToRefill(
     if (!peerCloser) {
       // Out on a spine, come back down it first. Once the leg to the spawn has
       // started it is kept, or a route over another sac's path would flip it back.
-      const out = creep.memory.toSpawn
-        ? undefined
-        : sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
+      const out = creep.memory.toSpawn ? undefined : openLaneHome(creep, sacs, blocked);
       if (out) followPath(creep, out, 0, blocked, hub.room, { x: spawn.pos.x, y: spawn.pos.y, room: hub.room });
       else {
         creep.memory.toSpawn = true;
@@ -2541,30 +3134,55 @@ function walkToRefill(
   const byTile = new Map(needy.map(r => [r.pos.x * 50 + r.pos.y, r]));
   const peerBusyAt = (t: { x: number; y: number }): boolean =>
     peers.some(p => p.energy > 0 && range(p.x, p.y, t.x, t.y) <= 1);
+  let unreachable: Set<Refill> | undefined;
+  const tryMoveRefill = (target: Refill): boolean => {
+    if (typeof creep.pos.findPathTo !== "function") {
+      return creep.moveTo(target, { reusePath: 5 }) !== ERR_NO_PATH;
+    }
+    const path = creep.pos.findPathTo(target, { range: 1, maxRooms: 1 });
+    if (path.length === 0) return false;
+    const end = path[path.length - 1];
+    if (range(end.x, end.y, target.pos.x, target.pos.y) > 1) return false;
+    creep.moveByPath(path);
+    return true;
+  };
   for (const allowBusy of [false, true]) {
     for (let k = 0; k < sacs.length; k++) {
       const sac = sacs[(k + slot) % sacs.length];
       for (const t of sac.extensions) {
         const ext = byTile.get(t.x * 50 + t.y);
-        if (!ext || (!allowBusy && peerBusyAt(t))) continue;
+        if (!ext || unreachable?.has(ext) || (!allowBusy && peerBusyAt(t))) continue;
         const goal = sac.path.findIndex(p => range(p.x, p.y, t.x, t.y) <= 1);
         const open = goal >= 0 && sac.path.slice(0, goal + 1).every(p => !tileBlocked(creep.room, p.x, p.y, blocked));
-        if (open) followPath(creep, sac, goal, blocked, hub.room);
-        else creep.moveTo(ext, { reusePath: 5 });
-        return;
+        if (open) {
+          followPath(creep, sac, goal, blocked, hub.room);
+          return;
+        }
+        if (tryMoveRefill(ext)) return;
+        if (!unreachable) unreachable = new Set();
+        unreachable.add(ext);
       }
     }
   }
+  const candidates = unreachable ? needy.filter(r => !unreachable!.has(r)) : needy;
+  if (candidates.length === 0) return;
   const activePeers = peers.filter(p => p.energy > 0);
   const unclaimed =
     activePeers.length > 0
-      ? needy.filter(r => {
+      ? candidates.filter(r => {
           const myD = range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y);
           return !activePeers.some(p => range(p.x, p.y, r.pos.x, r.pos.y) < myD);
         })
-      : needy;
-  const best = nearest(creep, unclaimed)?.item ?? nearest(creep, needy)?.item ?? needy[0];
-  creep.moveTo(best, { reusePath: 5 });
+      : candidates;
+  const best = nearest(creep, unclaimed)?.item ?? nearest(creep, candidates)?.item ?? candidates[0];
+  if (!tryMoveRefill(best)) {
+    const restUnclaimed = unclaimed.filter(r => r !== best);
+    const restAll = candidates.filter(r => r !== best);
+    const reachable =
+      (restUnclaimed.length > 0 ? creep.pos.findClosestByPath(restUnclaimed) : null) ??
+      (restAll.length > 0 ? creep.pos.findClosestByPath(restAll) : null);
+    if (reachable) creep.moveTo(reachable, { reusePath: 5 });
+  }
 }
 
 /** What the filler draws on: the storage, else the bank tile. While a storage
@@ -2636,10 +3254,33 @@ export function runFilling(
   const atBank = range(creep.pos.x, creep.pos.y, at.x, at.y) <= 1;
   if (atBank) deliveredTtl = markArrived(creep);
 
+  /** Another filler still loads from a bank with too little for both: take a free tile there or stay, or the two trade places for good. */
+  const waitForBank = (): boolean => {
+    const scarce = (pile?.amount ?? 0) + (store?.store[RESOURCE_ENERGY] ?? 0) < cap;
+    const taken = peers.some(
+      p =>
+        p.hasRoom &&
+        (needy.length === 0 || p.loading) &&
+        range(p.x, p.y, at.x, at.y) <= 1 &&
+        range(p.x, p.y, creep.pos.x, creep.pos.y) <= 1
+    );
+    if (!scarce || !taken) return false;
+    const terrain = creep.room.getTerrain();
+    for (let x = at.x - 1; x <= at.x + 1; x++) {
+      for (let y = at.y - 1; y <= at.y + 1; y++) {
+        if (range(x, y, creep.pos.x, creep.pos.y) > 1 || terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+        if (blocked.has(x * 50 + y) || creep.room.lookForAt(LOOK_CREEPS, x, y).length > 0) continue;
+        creep.move(creep.pos.getDirectionTo(x, y));
+        return true;
+      }
+    }
+    return true;
+  };
+
   const goHome = (): void => {
-    if (atBank) return;
+    if (atBank || waitForBank()) return;
     const homeTarget = { x: at.x, y: at.y, room: hub.room };
-    const sac = sacs.find(s => s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y) > 0);
+    const sac = openLaneHome(creep, sacs, blocked);
     if (sac) followPath(creep, sac, 0, blocked, hub.room, homeTarget);
     else moveToward(creep, homeTarget, 1);
   };
@@ -2826,7 +3467,8 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
   const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
   const ctrlTakes = Boolean(link && ctrlNode?.link && ctrlNode.linkFed && ctrlFree >= 400 && linkReady);
-  const feed = ctrlTakes && !hubNode.saving;
+  const aboveReserve = !hubNode.filler || (bank?.store[RESOURCE_ENERGY] ?? 0) > heldForBodies(hubNode);
+  const feed = ctrlTakes && !hubNode.saving && aboveReserve;
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const carried = creep.store[RESOURCE_ENERGY];
@@ -2849,7 +3491,7 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
       if (to === link) noteLinkInflow(link, output);
     }
   } else if (ttl > 2) {
-    let from: StructureLink | StructureContainer | StructureStorage | undefined;
+    let from: StructureLink | StructureContainer | StructureStorage | StructureTerminal | undefined;
     let want: number | undefined;
     if (spawn) from = linkHas && (!feed || !bankHas) ? link : bankHas ? bank : undefined;
     else if (feed) {
@@ -3193,6 +3835,95 @@ export function runDigging({ mineral: node, to, hub, dist, fuel, spare }: DigPla
   return done();
 }
 
+export function scoreMinHaul(body: BodyShape, dist: number, arrivalTtl: number, total: number): OpScore {
+  if (arrivalTtl <= 0 || body.carry <= 0 || body.move <= 0) return invalidScore("no arrival ttl, CARRY, or MOVE");
+  const step = Math.max(dist, 1);
+  const load = body.carry * 50;
+  const capacityRate = haulRate(body.carry, step);
+  const rate = Math.min(capacityRate, Math.max(0, total) / arrivalTtl);
+  const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
+  const walkingIntents = (2 * step * rate) / load;
+  return {
+    ok: rate > 0,
+    outputEt: rate,
+    arrivalTtl,
+    cpEt: 0,
+    consumes: { energyEt, spawnPartsEt, cpuPerTick: INTENT_CPU * walkingIntents + 0.02 },
+    value: rate,
+    note: `${body.carry}C @ d=${dist} hauls ${rate.toFixed(2)}/t`
+  };
+}
+
+export interface MinHaulPlaces {
+  hub: WorldNode;
+  to: WorldNode;
+  dist: number;
+  resources: ResourceConstant[];
+  fuel: number;
+  spare: number;
+}
+
+export function runMinHaul(
+  { hub, to, dist, resources, fuel, spare }: MinHaulPlaces,
+  creep: Creep
+): Report<"mineral"> | null {
+  const c0 = nowCpu();
+  const bank = storageOf(hub);
+  const desk = to.terminal;
+  if (!bank || !desk) return null;
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const done = (): Report<"mineral"> => ({
+    gave: [amount("mineral", to.id, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  });
+
+  const cargo = (Object.keys(creep.store) as ResourceConstant[]).find(r => (creep.store[r] ?? 0) > 0);
+  if (cargo) {
+    if (!near(creep, desk)) creep.moveTo(desk, { reusePath: 10 });
+    else {
+      deliveredTtl = markArrived(creep);
+      const sent = Math.min(
+        creep.store[cargo] ?? 0,
+        desk.store.getFreeCapacity(cargo) ?? desk.store.getFreeCapacity() ?? 0
+      );
+      if (creep.transfer(desk, cargo) === OK && cargo !== RESOURCE_ENERGY) output = sent;
+    }
+    return done();
+  }
+
+  const work = creep.getActiveBodyparts(WORK);
+  const carry = creep.getActiveBodyparts(CARRY);
+  const move = Math.max(1, creep.getActiveBodyparts(MOVE));
+  const pace = Math.ceil((work + carry) / move);
+  if ((creep.ticksToLive ?? 0) <= dist * pace + HOMEWARD_SPARE) return done();
+
+  const free = creep.store.getFreeCapacity();
+  if (free <= 0) return done();
+
+  for (const r of resources) {
+    const have = bank.store[r] ?? 0;
+    const deskFree = desk.store.getFreeCapacity(r) ?? 0;
+    if (have > 0 && deskFree > 0) {
+      if (!near(creep, bank)) creep.moveTo(bank, { reusePath: 10 });
+      else creep.withdraw(bank, r, Math.min(free, have, deskFree));
+      return done();
+    }
+  }
+
+  const deskEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
+  const missing = fuel - deskEnergy;
+  if (deskEnergy < fuel && Math.min(missing, spare) >= FUEL_LOAD) {
+    const draw = Math.min(free, missing, spare, bank.store[RESOURCE_ENERGY] ?? 0);
+    if (draw > 0) {
+      if (!near(creep, bank)) creep.moveTo(bank, { reusePath: 10 });
+      else creep.withdraw(bank, RESOURCE_ENERGY, draw);
+    }
+  }
+  return done();
+}
+
 // =========================================================================
 // 12. reacting — the labs fire on a plan, and a tender carries between them and the terminal
 // =========================================================================
@@ -3213,7 +3944,52 @@ export function scoreReact(body: BodyShape, arrivalTtl: number, rate: number): O
   };
 }
 
-export function labWorld(node: WorldNode, tenders: Creep[]): LabWorld | null {
+function boostPartType(mineral: ResourceConstant): BodyPartConstant | null {
+  if (typeof BOOSTS === "undefined") return null;
+  const table = BOOSTS as Record<string, Record<string, Record<string, number>>>;
+  for (const part of Object.keys(table)) {
+    if (table[part]?.[mineral]) return part as BodyPartConstant;
+  }
+  return null;
+}
+
+function matchesBoostRequest(creep: Creep, request: BoostRequest): boolean {
+  if (creep.spawning || request.parts <= 0) return false;
+  if (request.creepId && creep.id !== request.creepId) return false;
+  const part = boostPartType(request.mineral);
+  if (!part) return false;
+  const unboosted = creep.body?.length ? creep.body.filter(p => p.type === part && p.hits > 0 && !p.boost).length : 0;
+  return unboosted >= request.parts;
+}
+
+/** Pre-checks full energy and mineral thresholds before calling lab.boostCreep (engine returns OK on partial boosts). */
+export function tryBoostCreep(
+  lab: StructureLab,
+  creep: Creep,
+  mineral: ResourceConstant,
+  parts: number
+): ScreepsReturnCode | null {
+  if (parts <= 0) return null;
+  if (lab.mineralType && lab.mineralType !== mineral) return null;
+  const energy = lab.store[RESOURCE_ENERGY] ?? 0;
+  const held = lab.store[mineral] ?? 0;
+  if (energy < LAB_BOOST_ENERGY * parts || held < LAB_BOOST_MINERAL * parts) return null;
+  return lab.boostCreep(creep, parts);
+}
+
+/** Steps a creep toward `boostLab` until adjacent (range 1). Returns true once already beside the lab. */
+export function moveToBoostLab(creep: Creep, boostLab: StructureLab): boolean {
+  const sameRoom = !boostLab.pos.roomName || creep.room?.name === boostLab.pos.roomName;
+  if (sameRoom && near(creep, boostLab)) return true;
+  if (!sameRoom) {
+    moveToward(creep, { x: boostLab.pos.x, y: boostLab.pos.y, room: boostLab.pos.roomName }, 1);
+  } else {
+    creep.moveTo(boostLab, roadMoveOpts(creep, 5));
+  }
+  return false;
+}
+
+export function labWorld(node: WorldNode, tenders: Creep[], boostRequest?: BoostRequest): LabWorld | null {
   const { terminal, labs, posts } = node;
   if (!terminal || !labs || !posts) return null;
   const goods = (store: StoreDefinition): Goods => ({ ...(store as unknown as Goods) });
@@ -3223,8 +3999,9 @@ export function labWorld(node: WorldNode, tenders: Creep[]): LabWorld | null {
       x: l.pos.x,
       y: l.pos.y,
       mineral: l.mineralType ?? null,
-      amount: l.mineralType ? l.store[l.mineralType] : 0,
-      cooldown: l.cooldown
+      amount: l.mineralType ? l.store[l.mineralType] ?? 0 : 0,
+      cooldown: l.cooldown,
+      energy: l.store[RESOURCE_ENERGY] ?? 0
     })),
     terminal: { id: terminal.id, x: terminal.pos.x, y: terminal.pos.y, store: goods(terminal.store) },
     tenders: tenders
@@ -3237,13 +4014,20 @@ export function labWorld(node: WorldNode, tenders: Creep[]): LabWorld | null {
         capacity: c.store.getCapacity(),
         store: goods(c.store)
       })),
-    posts
+    posts,
+    ...(boostRequest ? { boostRequest } : {})
   };
 }
 
 /** Plans the tick for labs and tenders together, and fires the labs that are ready. */
-export function prepareLabs(node: WorldNode, goal: LabGoal | null, tenders: Creep[]): void {
-  const world = labWorld(node, tenders);
+export function prepareLabs(
+  node: WorldNode,
+  goal: LabGoal | null,
+  tenders: Creep[],
+  boostRequest?: BoostRequest,
+  boostCandidates?: Creep[]
+): void {
+  const world = labWorld(node, tenders, boostRequest);
   if (!world || !node.labs) return;
   const making = tenders.find(c => c.memory.make)?.memory.make ?? null;
   const plan = planLabs(world, goal, making);
@@ -3253,6 +4037,19 @@ export function prepareLabs(node: WorldNode, goal: LabGoal | null, tenders: Cree
     const [a, b] = from.map(id => byId.get(id)!);
     return byId.get(lab)!.runReaction(a, b) === OK;
   });
+  if (boostRequest && plan.boostReady && plan.boostLab) {
+    const boostLab = byId.get(plan.boostLab);
+    if (boostLab) {
+      const pool = boostCandidates ?? (boostLab.room?.find ? boostLab.room.find(FIND_MY_CREEPS) : tenders);
+      const target = pool.find(
+        c =>
+          (!boostLab.pos.roomName || !c.room?.name || c.room.name === boostLab.pos.roomName) &&
+          near(c, boostLab) &&
+          matchesBoostRequest(c, boostRequest)
+      );
+      if (target) tryBoostCreep(boostLab, target, boostRequest.mineral, boostRequest.parts);
+    }
+  }
   node.labPlan = plan;
 }
 
@@ -3332,4 +4129,16 @@ export function runBidding(
     }
   }
   return { gave: [amount("mineral", node.id, bought)], cpu: nowCpu() - c0 };
+}
+
+export function runSending(node: WorldNode, req: Inputs["send"]): Report<"energy"> | null {
+  const c0 = nowCpu();
+  const desk = node.terminal;
+  if (!desk) return null;
+  let output = 0;
+  const have = desk.store[RESOURCE_ENERGY] ?? 0;
+  if (!desk.cooldown && req.amount > 0 && have >= req.amount + req.cost) {
+    if (desk.send(RESOURCE_ENERGY, req.amount, req.toRoom) === OK) output = req.amount;
+  }
+  return { gave: [amount("energy", req.toRoom, output)], cpu: nowCpu() - c0 };
 }

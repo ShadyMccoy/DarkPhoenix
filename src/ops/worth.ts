@@ -26,6 +26,16 @@ export interface Bid {
   range: number;
 }
 
+export interface MyOrder {
+  id: string;
+  type: "buy" | "sell";
+  resourceType: string;
+  roomName: string;
+  price: number;
+  remainingAmount: number;
+  active: boolean;
+}
+
 /** The market as the plan reads it. */
 export interface Market {
   /** The usual price of a resource over the last days, in credits, or null when it has none. */
@@ -33,9 +43,10 @@ export interface Market {
   /** Other players' standing buy orders. */
   bids(resource: string): Bid[];
   /** Other players' standing sell orders. */
-  offers(resource: string): Bid[];
+  asks?(resource: string): Bid[];
   /** Credits held. */
-  credits: number;
+  credits?: number;
+  myOrders?: MyOrder[];
 }
 
 export interface Sale {
@@ -108,4 +119,149 @@ export function bestSale(
     }
   }
   return best;
+}
+
+const MARKET_FEE = 0.05;
+const SPREAD_RATIO = (1 + MARKET_FEE) / (1 - MARKET_FEE);
+const INVERSE_SPREAD_RATIO = (1 - MARKET_FEE) / (1 + MARKET_FEE);
+
+export interface Buy {
+  ask: Bid;
+  amount: number;
+  unitCost: number;
+  netGain: number;
+}
+
+export interface OrderPlan {
+  action: "none" | "create" | "reprice" | "extend";
+  price: number;
+  amount: number;
+  fee: number;
+}
+
+export const buyCostEach = (ask: Bid, credit: number): number => ask.price * credit + shipShare(ask.range);
+
+export function bestBuy(
+  resource: string,
+  market: Market | undefined,
+  targetWorth: number,
+  need: number,
+  fuel: number,
+  maxCredits: number
+): Buy | null {
+  if (!market?.asks || need < MIN_LOT || maxCredits < 0) return null;
+  const credit = creditWorth(market);
+  if (credit === null) return null;
+  let best: Buy | null = null;
+  let bestGain = 0;
+  for (const ask of market.asks(resource)) {
+    const ship = shipShare(ask.range);
+    const unitCost = buyCostEach(ask, credit);
+    if (unitCost >= targetWorth) continue;
+    const amount = Math.floor(
+      Math.min(need, ask.amount, ship > 0 ? fuel / ship : Infinity, ask.price > 0 ? maxCredits / ask.price : Infinity)
+    );
+    if (amount < MIN_LOT) continue;
+    const netGain = amount * (targetWorth - unitCost);
+    if (netGain > bestGain) {
+      best = { ask, amount, unitCost, netGain };
+      bestGain = netGain;
+    }
+  }
+  return best;
+}
+
+export function fairPrice(
+  regionalAvg: number,
+  shardAvg: number,
+  nRegional: number,
+  shipCredits: number,
+  k = 5
+): number {
+  const n = Math.max(0, nRegional);
+  const w = n + k > 0 ? n / (n + k) : 0;
+  const cap = Math.max(0, shipCredits);
+  const diff = Math.max(-cap, Math.min(cap, regionalAvg - shardAvg));
+  return shardAvg + w * diff;
+}
+
+export function tiltedValue(fair: number, stock: number, target: number, scale: number, tilt: number): number {
+  if (scale <= 0) return Math.max(0, fair);
+  return Math.max(0, fair * (1 - (tilt * (stock - target)) / scale));
+}
+
+const feeOf = (price: number, amount: number): number => Math.ceil(price * amount * MARKET_FEE);
+
+function capOrderAmount(
+  wanted: number,
+  price: number,
+  creditsFree: number,
+  budget: number,
+  includeNotional: boolean
+): number {
+  if (wanted <= 0 || price <= 0 || creditsFree < 0) return 0;
+  let qty = Math.min(wanted, Math.floor(Math.floor(creditsFree) / (price * MARKET_FEE)));
+  if (includeNotional) {
+    if (budget <= 0) return 0;
+    qty = Math.min(qty, Math.floor(budget / (price * (1 + MARKET_FEE))));
+    if (qty > 0 && qty * price + feeOf(price, qty) > budget) {
+      qty = Math.max(0, Math.floor((budget - feeOf(price, qty)) / price));
+    }
+  }
+  if (qty > 0 && feeOf(price, qty) > creditsFree) {
+    qty = Math.max(0, Math.floor((Math.floor(creditsFree) - 1) / (price * MARKET_FEE)));
+  }
+  return Math.max(0, qty);
+}
+
+export function orderAction(
+  side: "buy" | "sell",
+  fair: number,
+  existingOrder: MyOrder | null,
+  amount: number,
+  creditsFree: number,
+  creditCapShare = 0.25,
+  repriceThreshold = 0.03,
+  pairedPrice?: number
+): OrderPlan {
+  let price = fair;
+  if (pairedPrice !== undefined && pairedPrice > 0) {
+    price =
+      side === "sell"
+        ? Math.max(price, pairedPrice * SPREAD_RATIO)
+        : Math.min(price, pairedPrice * INVERSE_SPREAD_RATIO);
+  }
+  if (!Number.isFinite(price) || price <= 0) return { action: "none", price: 0, amount: 0, fee: 0 };
+
+  const wanted = Math.floor(Math.max(0, amount));
+  const cap = Math.max(0, creditCapShare * Math.max(0, creditsFree));
+  const hasOrder = existingOrder !== null && existingOrder.active && existingOrder.remainingAmount > 0;
+
+  if (!hasOrder) {
+    const qty = capOrderAmount(wanted, price, creditsFree, cap, side === "buy");
+    if (qty <= 0) return { action: "none", price, amount: 0, fee: 0 };
+    return { action: "create", price, amount: qty, fee: feeOf(price, qty) };
+  }
+
+  const oldPrice = existingOrder.price;
+  const rem = existingOrder.remainingAmount;
+  const outsideDeadband = oldPrice <= 0 || Math.abs(price - oldPrice) > oldPrice * Math.max(0, repriceThreshold);
+
+  if (outsideDeadband) {
+    if (price > oldPrice) {
+      const fee = Math.ceil((price - oldPrice) * rem * MARKET_FEE);
+      if (fee > creditsFree) return { action: "none", price: oldPrice, amount: 0, fee: 0 };
+      if (side === "buy" && price * rem + fee > cap) return { action: "none", price: oldPrice, amount: 0, fee: 0 };
+      return { action: "reprice", price, amount: rem, fee };
+    }
+    return { action: "reprice", price, amount: rem, fee: 0 };
+  }
+
+  if (wanted > rem) {
+    const budget = side === "buy" ? Math.max(0, cap - oldPrice * rem) : Infinity;
+    const qty = capOrderAmount(wanted - rem, oldPrice, creditsFree, budget, side === "buy");
+    if (qty > 0) return { action: "extend", price: oldPrice, amount: qty, fee: feeOf(oldPrice, qty) };
+  }
+
+  return { action: "none", price: oldPrice, amount: 0, fee: 0 };
 }

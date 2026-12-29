@@ -1,0 +1,165 @@
+diff --git a/src/ops/main.ts b/src/ops/main.ts
+index 6643c63..7171443 100644
+--- a/src/ops/main.ts
++++ b/src/ops/main.ts
+@@ -14,7 +14,15 @@ import { computeRoomPlacement } from "./placement";
+ import { OpOf, RunContext } from "./contract";
+ import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
+ import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
+-import { birthDirections, opsBodyCost, runCreepSpawning, runHauling, runRetreat, runUpgrading } from "./ops";
++import {
++  birthDirections,
++  drainOrder,
++  opsBodyCost,
++  runCreepSpawning,
++  runHauling,
++  runRetreat,
++  runUpgrading
++} from "./ops";
+ import {
+   assignCreeps,
+   chooseSpawn,
+@@ -281,6 +289,15 @@ export const loop = (): void => {
+         const idle = graph.spawnNode.spawns.filter(s => !s.spawning);
+         const hired = new Map<string, number>();
+         let queue = plan;
++        const fillers = graph.rooms[roomName].creeps.filter(c => !c.spawning && c.memory.job?.startsWith("fill:"));
++        const drain =
++          fillers.length > 0
++            ? drainOrder(
++                graph.spawnNode,
++                ctx.sacs,
++                fillers.map(c => c.pos)
++              )
++            : undefined;
+         while (idle.length > 0) {
+           const pick = pickSpawn(graph, queue, hired);
+           if (pick) {
+@@ -309,7 +326,7 @@ export const loop = (): void => {
+             continue;
+           }
+           const spawn = chooseSpawn(able, hire.inputs, walks, postTiles);
+-          if (!runCreepSpawning(spawn, hire, Game.time, reserved).spawned) break;
++          if (!runCreepSpawning(spawn, hire, Game.time, reserved, drain).spawned) break;
+           bookSpawn(ledger, hire);
+           hired.set(order.id, (hired.get(order.id) ?? 0) + 1);
+           graph.rooms[graph.roomName].energyAvailable -= opsBodyCost(order.body);
+diff --git a/src/ops/nodes.ts b/src/ops/nodes.ts
+index f02da0e..04111ce 100644
+--- a/src/ops/nodes.ts
++++ b/src/ops/nodes.ts
+@@ -865,6 +865,12 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
+     ) as (StructureSpawn | StructureExtension)[]),
+     ...towers.filter(lowTower)
+   ];
++  const larder = myStructures.filter(
++    s =>
++      (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
++      isActive(s) &&
++      (s as StructureSpawn | StructureExtension).store[RESOURCE_ENERGY] > 0
++  ) as (StructureSpawn | StructureExtension)[];
+ 
+   const primarySpawn = spawns[0] ?? null;
+   const spawnNodeId = primarySpawn ? `spawn:${room.name}` : null;
+@@ -912,6 +918,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
+       spawns,
+       terminal: homeScan.terminal,
+       refills,
++      larder,
+       piles: pilesHere,
+       stores: storesHere,
+       link: findLink(links, primarySpawn.pos.x, primarySpawn.pos.y, 3)
+diff --git a/src/ops/ops.ts b/src/ops/ops.ts
+index 06529f0..495606f 100644
+--- a/src/ops/ops.ts
++++ b/src/ops/ops.ts
+@@ -684,11 +684,40 @@ export function birthDirections(
+   return kept.length > 0 && open.length > 0 ? open : undefined;
+ }
+ 
++const DRAIN_BY: string = "filler";
++
++/** The order a body is paid from: spawns, which haulers fill, then the extensions the filler reaches soonest. */
++export function drainOrder(
++  hub: Pick<WorldNode, "larder" | "bank" | "x" | "y">,
++  sacs: Sac[],
++  fillers: { x: number; y: number }[] = []
++): (StructureSpawn | StructureExtension)[] {
++  const bank = hub.bank ?? hub;
++  const steps = new Map<number, number>();
++  sacs.forEach((sac, k) =>
++    sac.extensions.forEach(t => {
++      const reach = sac.path.findIndex(p => range(p.x, p.y, t.x, t.y) <= 1);
++      if (reach >= 0) steps.set(t.x * 50 + t.y, reach + (DRAIN_BY === "sac" ? k * 100 : 0));
++    })
++  );
++  const far = (s: StructureSpawn | StructureExtension): number => {
++    if (s.structureType === STRUCTURE_SPAWN) return -1;
++    if (DRAIN_BY === "filler" && fillers.length > 0)
++      return Math.min(...fillers.map(f => range(f.x, f.y, s.pos.x, s.pos.y)));
++    return steps.get(s.pos.x * 50 + s.pos.y) ?? 1000 + range(bank.x, bank.y, s.pos.x, s.pos.y);
++  };
++  return (hub.larder ?? [])
++    .map(s => ({ s, d: far(s) }))
++    .sort((a, b) => a.d - b.d)
++    .map(x => x.s);
++}
++
+ export function runCreepSpawning(
+   spawn: StructureSpawn,
+   op: OpOf<"spawn">,
+   tick: number,
+-  reserved: { x: number; y: number }[] = []
++  reserved: { x: number; y: number }[] = [],
++  drain?: (StructureSpawn | StructureExtension)[]
+ ): { spawned: boolean; name?: string; cpu: number } {
+   const c0 = nowCpu();
+   if (spawn.spawning) return { spawned: false, cpu: nowCpu() - c0 };
+@@ -698,6 +727,7 @@ export function runCreepSpawning(
+   const parts = opsBodyList(op.inputs.body);
+   const rc = spawn.spawnCreep(parts, name, {
+     ...(directions ? { directions } : {}),
++    ...(drain ? { energyStructures: drain } : {}),
+     memory: {
+       job: op.inputs.forId,
+       opRoom: op.room,
+diff --git a/src/ops/types.ts b/src/ops/types.ts
+index f542fbe..c0e9a0e 100644
+--- a/src/ops/types.ts
++++ b/src/ops/types.ts
+@@ -74,6 +74,8 @@ export interface WorldNode {
+   spawns?: StructureSpawn[];
+   /** Spawns & extensions with free capacity, and towers running low (heartbeat targets). */
+   refills?: Refill[];
++  /** Spawns and extensions holding energy, for the spawn to draw on. */
++  larder?: (StructureSpawn | StructureExtension)[];
+   /** Ground energy piles at/near this node. */
+   piles?: Resource<RESOURCE_ENERGY>[];
+   mineralPiles?: Resource[];
+diff --git a/test/unit/drain-order.test.ts b/test/unit/drain-order.test.ts
+new file mode 100644
+index 0000000..4e80356
+--- /dev/null
++++ b/test/unit/drain-order.test.ts
+@@ -0,0 +1,21 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import { drainOrder } from "../../src/ops/ops";
++
++const store = (id: string, structureType: string, x: number, y: number): any => ({ id, structureType, pos: { x, y } });
++const SPAWN = store("spawn", "spawn", 25, 25);
++const FAR = store("far", "extension", 25, 14);
++const NEAR = store("near", "extension", 24, 21);
++const STRAY = store("stray", "extension", 26, 24);
++const PATH = Array.from({ length: 9 }, (_, i) => ({ x: 25, y: 22 - i }));
++const SAC = { path: PATH, mouth: 1, extensions: [{ x: 24, y: 21 }, { x: 25, y: 14 }] };
++
++describe("drain order: a body is paid from what the filler refills soonest", () => {
++  const hub: any = { x: 25, y: 25, bank: { x: 25, y: 23 }, larder: [FAR, STRAY, NEAR, SPAWN] };
++
++  it("takes the spawn, then a filler lane from the bank outward, then extensions on no lane", () =>
++    assert.deepEqual(drainOrder(hub, [SAC]).map(s => s.id as string), ["spawn", "near", "far", "stray"]));
++
++  it("lists every store, so no body is refused for a partial list", () =>
++    assert.sameMembers(drainOrder(hub, []).map(s => s.id as string), ["spawn", "near", "far", "stray"]));
++});

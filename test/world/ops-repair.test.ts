@@ -66,7 +66,10 @@ describe("ops road repair", function () {
       objects(sim).find(c => c.type === "creep" && (sim.memoryData.creeps?.[c.name]?.job ?? "").startsWith("repair:"));
     assert.isTrue(runUntil(sim, 800, repairer), "no repairer was hired");
     const count = (t: string) => repairer()!.body.filter((p: any) => p.type === t).length;
-    const derived = repairerBody(800)!;
+    const decayHitsEt =
+      (objects(sim).filter(o => o.type === "road").length * 100) / 1000 +
+      (objects(sim).filter(o => o.type === "container").length * 5000) / 500;
+    const derived = repairerBody(800, decayHitsEt)!;
     assert.deepEqual({ work: count("work"), carry: count("carry"), move: count("move") }, derived);
   });
 
@@ -88,6 +91,8 @@ describe("ops road repair", function () {
       { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
       ...extensions(20, { level: 4, energy: 50 }),
       { type: "storage", x: 25, y: 27, store: { energy: 5000 } },
+      // Too far off to mend the roads itself.
+      { type: "tower", x: 3, y: 46, energy: 1000 },
       { type: "container", x: 39, y: 25, store: { energy: 500 } },
       { type: "container", x: 11, y: 25, store: { energy: 500 } },
       { type: "container", x: 25, y: 12, store: { energy: 500 } },
