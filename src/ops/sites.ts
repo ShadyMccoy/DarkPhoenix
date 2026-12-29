@@ -437,8 +437,6 @@ const terminalSite: Strategy = ({ graph, placement }) => {
     return [];
   }
   if (!graph.hasStorage || !graph.spawnNode) return [];
-  const spot = placement.terminal;
-  if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
   if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[rcl] ?? 0)) return [];
   const myStore = graph.spawnNode.bufferedEnergy ?? 0;
   const feedsRooms =
@@ -459,7 +457,20 @@ const terminalSite: Strategy = ({ graph, placement }) => {
         (theirStore >= 50000 && myStore < 50000)
       );
     });
-  if (!feedsRooms && creditWorth(graph.market) === null) return [];
+  const marketOpen = creditWorth(graph.market) !== null;
+  if (!feedsRooms && !marketOpen) return [];
+  const labPlan = marketOpen ? computeLabSite(graph, placement) : null;
+  const labSpot =
+    labPlan && labPlan.labs.length >= 3 && !graph.occupiedPositions.has(tile(labPlan.terminal))
+      ? {
+          structureType: STRUCTURE_TERMINAL,
+          x: labPlan.terminal.x,
+          y: labPlan.terminal.y,
+          forNodeId: graph.spawnNode.id
+        }
+      : null;
+  const spot = labSpot ?? placement.terminal;
+  if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
   return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];
 };
 
