@@ -64,6 +64,8 @@ export interface ObservedRoom {
   portals?: Portal[];
   gates?: Gate[];
   raid?: Raid;
+  /** When another player's fighters were last seen there. */
+  foeAt?: number;
   core?: { x: number; y: number; hits: number };
   /** The last scout sent, and when. All there is under an address on another shard. */
   scout?: string;

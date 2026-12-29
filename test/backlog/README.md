@@ -103,6 +103,28 @@ and let `settleBoth` count each source once it has been hauled. Until then compa
 taken under the same setting. Still open after that: a search from inside a room to a goal in the same room never
 leaves the room, though the game's may.
 
+## Rebuilding after a spawn is lost (`REBUILD`, 2026-12-29)
+
+Seen live on shard1: two players razed both spawns there (W3S32, then W2S32) while the bot held 11 rooms. None had a
+spawn left, and eight had nobody working on one. Those eight were unclaimed by hand from the console, once. W1S32 was
+kept, with five workmen on its site. The bot already gives up a room by itself, but only while a foe's fighters stand
+in it (`lostRooms`, `src/ops/nodes.ts`).
+
+On a shard without any spawn of ours (read from the code and seen live, no failing test yet):
+
+| Id | What goes wrong | Where |
+|---|---|---|
+| `REBUILD-ONE` | Only one room is rebuilt. The others get no site and no workmen, and hold GCL slots until they decay | `runOutposts` (`src/ops/outposts.ts`) |
+| `REBUILD-PICK` | That one room is the first in the list, not the best: W1S32 with one source was taken before W1S33 and W5S32 with two | `readBase` (`src/ops/nodes.ts`) |
+| `REBUILD-IDLE` | Haulers and guards that outlive the last spawn get no work: about 15 haulers stood idle while five workmen dug and carried for themselves | `runOutposts` |
+| `REBUILD-HOPELESS` | A room nobody can rebuild is kept. The rule wanted (owner): give it up | `lostRooms` |
+
+Related gaps in holding rooms:
+
+- `CLAIM-NEIGHBOUR`: an attack counts only against rooms where the bot saw the fighters, not against the rooms next door.
+- `CLAIM-PACE`: shard1 went to 11 rooms while only two ever had a spawn. Nothing holds back claims until the last ones stand.
+- `SAFE-MODE`: the bot never turns safe mode on. W2S32 fell with two charges unused.
+
 ## Two graphs (2026-12-29)
 
 A portal is an exit; when it closes, the rooms may fall into two graphs that must each live alone. A room that has its
