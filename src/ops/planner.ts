@@ -142,6 +142,7 @@ const UPGRADE_RANGE = 3;
 const CLAIM_LIFE = 600;
 const RESERVE_CAP = 5000;
 const RESERVE_CUSHION = 1500;
+const RESERVE_URGENT = 400;
 /** Energy kept in the terminal to ship ore with. */
 const SHIPPING_FUEL = 1000;
 /** Ticks a new lab tender has to find a free tile beside the old one. */
@@ -3542,6 +3543,12 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     return (claim - 1) * Math.max(0, CLAIM_LIFE - walk);
   };
   const isCushionedReserve = (op: Op): boolean => op.kind === "reserve" && reserveRemTicks(op) > RESERVE_CUSHION;
+  const urgentReserveDiff = (a: Op, b: Op): number => {
+    if (a.kind !== "reserve" || b.kind !== "reserve") return 0;
+    const ra = reserveRemTicks(a);
+    const rb = reserveRemTicks(b);
+    return ra < RESERVE_URGENT || rb < RESERVE_URGENT ? ra - rb : 0;
+  };
   const crewOf = (id: string): number =>
     countOpStaff(graph.rooms[graph.roomName].creeps, id, 0) + (hired?.get(id) ?? 0);
   const minersOf = (op: Op): Op | undefined =>
@@ -3811,7 +3818,10 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     if (mustHave.length > 0) {
       rule = "one-of-each-sink";
       pickList = mustHave.sort(
-        (a, b) => Number(settles(b.op)) - Number(settles(a.op)) || kindRank(a.op) - kindRank(b.op)
+        (a, b) =>
+          Number(settles(b.op)) - Number(settles(a.op)) ||
+          kindRank(a.op) - kindRank(b.op) ||
+          urgentReserveDiff(a.op, b.op)
       );
     } else if (filler) {
       rule = "filler";
@@ -3868,6 +3878,10 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
             const ta = tier(a.op);
             const tb = tier(b.op);
             if (ta !== tb) return ta - tb;
+            if (ta === 50) {
+              const diff = urgentReserveDiff(a.op, b.op);
+              if (diff !== 0) return diff;
+            }
             if (ta < 999) return pairedOrder(a, b);
             if (ta === 1300) {
               const diff = reserveRemTicks(a.op) - reserveRemTicks(b.op);
