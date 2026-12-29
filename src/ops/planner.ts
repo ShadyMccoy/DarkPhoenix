@@ -745,6 +745,11 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
   const upgrading = plan.ops.some(o => o.kind === "upgrade");
   const buildingCtrl = plan.ops.some(o => o.kind === "build" && o.inputs.supply.at === graph.controllerNode?.id);
   const bridgeRoute = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
+  const termLoadRoute = graph.spawnNode && graph.terminalNode ? `:${graph.spawnNode.id}->${graph.terminalNode.id}` : "";
+  const termSending = plan.ops.some(o => o.kind === "send" || (Boolean(termLoadRoute) && o.id.endsWith(termLoadRoute)));
+  const termUnloading = plan.ops.some(
+    o => o.kind === "haul" && o.inputs.supply.at.startsWith("terminal:") && o.inputs.toNodeId.startsWith("spawn:")
+  );
   const starved = (op: Op): boolean => isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, jobOf);
 
   for (const c of creeps) {
@@ -755,6 +760,16 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     if (haulRoute) {
       const sameRoute = plan.ops.find(o => isHaulLike(o) && o.id.endsWith(haulRoute));
       if ((upgrading || buildingCtrl) && (!pureWire || sameRoute) && haulRoute === bridgeRoute) {
+        if (sameRoute) moves.set(c, sameRoute.id);
+        continue;
+      }
+      if (
+        termLoadRoute &&
+        haulRoute === termLoadRoute &&
+        termSending &&
+        !termUnloading &&
+        (c.spawning || c.getActiveBodyparts(CARRY) > 0)
+      ) {
         if (sameRoute) moves.set(c, sameRoute.id);
         continue;
       }
@@ -3388,15 +3403,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
       const termFree = desk.store.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
       if (sendingTerm && termDist !== undefined && termFree >= MIN_LOT && (liveSurplusEt > 0 || bankSpare(graph) > 0)) {
+        const termLoadId = `haul:${spawnNode.id}->${terminalNode.id}`;
+        const wasLoadingTerm = prior?.ops.some(o => o.id === termLoadId && !o.retiring) ?? false;
         const targetBuffer = Math.min(
           termFree + haveEnergy,
-          Math.max(termLoadNeed, Math.ceil(termLoadEt * TERMINAL_COOLDOWN * 2))
+          Math.max(termLoadNeed * 3, Math.ceil(termLoadEt * 50), 2000)
         );
-        if (haveEnergy < targetBuffer) {
+        const stopBuffer = Math.min(termFree + haveEnergy, targetBuffer + 1000);
+        if (haveEnergy < (wasLoadingTerm ? stopBuffer : targetBuffer)) {
           const dist = Math.max(1, termDist);
-          const body = haulerBodyFor(termLoadEt, dist, budget, false);
+          const loadEt = Math.max(termLoadEt, 50);
+          const body = haulerBodyFor(loadEt, dist, budget, false);
           const hire = body ? scoreSpawn(body, dist) : null;
-          const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, termLoadEt) : null;
+          const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, loadEt) : null;
           const spare = Math.max(0, spawnCapPartsEt - spawnUsed);
           const count =
             each && each.ok
@@ -3431,7 +3450,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           r => r !== RESOURCE_ENERGY && (desk.store[r] ?? 0) > 0
         );
         const unloadReserve =
-          hasGoods || hasSale || ops.some(o => o.kind === "dig" || (o.kind === "minHaul" && o.inputs.fuel > 0))
+          hasGoods ||
+          hasSale ||
+          (yieldToClimbing && bankSpare(graph) > 0) ||
+          ops.some(o => o.kind === "dig" || (o.kind === "minHaul" && o.inputs.fuel > 0))
             ? Math.max(termFuel, 5000)
             : termFuel;
         const excess = haveEnergy - unloadReserve;
