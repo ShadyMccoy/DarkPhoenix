@@ -14,6 +14,7 @@
 import {
   BUILD_POWER,
   CARRY_CAP,
+  CREEP_LIFE,
   EXTRACTOR_PERIOD,
   HARVEST_MINERAL_POWER,
   HARVEST_POWER,
@@ -95,9 +96,9 @@ import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "
 import { mineableSources } from "./nodes";
 import { roomXY } from "./paths";
 import { bankFlow, bankSpare, keepStock, stockFlow } from "./stock";
-import { LabChoice, chooseGoal } from "./chemistry";
-import { totalStock } from "./labs";
-import { MIN_LOT, ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
+import { BATCH, LabChoice, chooseGoal } from "./chemistry";
+import { planRecipe, totalStock } from "./labs";
+import { MIN_LOT, Market, ORE_CAP, bestSale, creditWorth, keepWorth, shipShare, usualWorth } from "./worth";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -2888,7 +2889,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const labCount = labNode?.labs?.length ?? 0;
   const tender = labNode && labTenderBody(budget, labCount);
   const tenderHire = labNode && tender && scoreSpawn(tender, walkTo(graph, labNode.id));
-  const labChoice = ((): LabChoice | null => {
+  const labState = (() => {
     if (!labNode || !tender || !tenderHire) return null;
     const crew = graph.rooms[roomName].creeps.filter(c => c.memory.job === `react:${labNode.id}`);
     const world = labWorld(labNode, crew);
@@ -2900,16 +2901,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
     const before = prior?.ops.find((op): op is OpOf<"react"> => op.kind === "react" && !op.retiring);
     const { energyEt } = scoreReact(tender, tenderHire.arrivalTtl ?? 0, 1).consumes;
-    return chooseGoal(
-      labCount,
-      held,
-      owned,
-      energyEt,
-      crew.length > 0 ? 0 : opsBodyCost(tender),
-      market,
-      before?.inputs.goal?.target
-    );
+    const hire = crew.length > 0 ? 0 : opsBodyCost(tender);
+    const target = before?.inputs.goal?.target;
+    const choice = chooseGoal(labCount, held, owned, energyEt, hire, market, target);
+    return { labCount, held, owned, energyEt, hire, target, choice };
   })();
+  const labChoice = labState?.choice ?? null;
 
   /** Some bid beats keeping it, once the terminal has the energy to ship. */
   const wouldSell = (good: ResourceConstant): boolean => {
@@ -2992,7 +2989,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const worth = keepWorth(usualWorth(ore.mineralType, market), stock);
     const goods = [ore.mineralType, ...(Object.keys(terminalNode?.terminal?.store ?? {}) as ResourceConstant[])];
     const fuel = to === terminalNode && goods.some(wouldSell) ? SHIPPING_FUEL : 0;
-    const body = diggerBody(budget, dist, worth, left, walk);
+    const maxRate = oreDemandRate(ore.mineralType, ore.mineralAmount, stock, walk, market, labState);
+    const body = diggerBody(budget, dist, worth, left, walk, maxRate);
     if (!body) return;
     const hire = scoreSpawn(body, walk);
     const score = scoreDig(body, dist, hire.arrivalTtl ?? 0, left);
@@ -4290,6 +4288,66 @@ export function savesEnergy(graph: NodeGraph, plan: OpPlan): boolean {
   if (!desk || !dig || countOpStaff(graph.rooms[graph.roomName].creeps, dig.id, 0) === 0) return false;
   const load = Math.min(dig.inputs.fuel - desk.store[RESOURCE_ENERGY], dig.body.carry * CARRY_CAP);
   return load > 0 && bankSpare(graph) < load;
+}
+
+export interface OreLabState {
+  labCount: number;
+  held: Record<string, number>;
+  owned: Record<string, number>;
+  energyEt: number;
+  hire: number;
+  target?: string;
+  choice: LabChoice | null;
+}
+
+export function oreDemandRate(
+  oreType: string,
+  amount: number,
+  stock: number,
+  walk: number,
+  market?: Market,
+  labState?: OreLabState | null
+): number | undefined {
+  const credit = creditWorth(market);
+  if (!market || credit === null) return undefined;
+  const usual = Math.max(labState?.choice?.inUse[oreType] ?? 0, usualWorth(oreType, market));
+  const keep = keepWorth(usual, stock);
+  const sellable = market
+    .bids(oreType)
+    .filter(b => b.amount >= MIN_LOT && b.price * credit - shipShare(b.range) > keep)
+    .reduce((sum, b) => sum + b.amount, 0);
+
+  let labRate = 0;
+  if (labState) {
+    const rateFor = (choice: LabChoice | null, stockIn: Record<string, number>): number => {
+      if (!choice) return 0;
+      const recipe = planRecipe(choice.goal.target, choice.goal.batch, stockIn);
+      const used = recipe?.uses[oreType] ?? 0;
+      if (used <= 0) return 0;
+      const made = Object.values(recipe!.makes).reduce((sum, n) => sum + n, 0);
+      return made > 0 ? (used / made) * choice.reactEt : 0;
+    };
+    if (labState.choice) {
+      labRate = rateFor(labState.choice, labState.held);
+    } else if (amount > 0 && sellable < amount) {
+      const extra = Math.min(amount, BATCH);
+      const held = { ...labState.held, [oreType]: (labState.held[oreType] || 0) + extra };
+      const owned = { ...labState.owned, [oreType]: (labState.owned[oreType] || 0) + extra };
+      const next = chooseGoal(
+        labState.labCount,
+        held,
+        owned,
+        labState.energyEt,
+        labState.hire,
+        market,
+        labState.target
+      );
+      labRate = rateFor(next, held);
+    }
+  }
+
+  const life = Math.max(1, CREEP_LIFE - walk);
+  return labRate + sellable / life;
 }
 
 export function describeOpPlan(plan: OpPlan): string {
