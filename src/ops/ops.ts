@@ -2768,6 +2768,34 @@ function focusFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
 const healsOf = (h: Creep): number =>
   h.body.reduce((n, p) => n + (p.type === HEAL && p.hits > 0 ? HEAL_POWER * (boostOf(p).heal ?? 1) : 0), 0);
 
+function healedNow(hostiles: Creep[]): Map<string, number> {
+  const got = new Map<string, number>();
+  for (const h of hostiles) {
+    const inReach = hostiles
+      .map(c => ({ c, away: range(h.pos.x, h.pos.y, c.pos.x, c.pos.y) }))
+      .filter(x => x.away <= 3);
+    const heal = healsOf(h);
+    if (inReach.length === 0 || heal === 0) continue;
+    const patient = inReach.reduce((best, x) => (x.c.hitsMax - x.c.hits > best.c.hitsMax - best.c.hits ? x : best));
+    const amt = patient.away <= 1 ? heal : Math.floor(heal / 3);
+    got.set(patient.c.id, (got.get(patient.c.id) ?? 0) + amt);
+  }
+  return got;
+}
+
+function splitFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
+  const healed = healedNow(hostiles);
+  const dmg = (h: Creep): number =>
+    towers.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0);
+  const open = hostiles
+    .filter(h => (healed.get(h.id) ?? 0) === 0)
+    .sort((a, b) => a.hits - b.hits || (a.id < b.id ? -1 : 1));
+  if (open.length > 0) return open;
+  return [...hostiles]
+    .sort((a, b) => dmg(b) - (healed.get(b.id) ?? 0) - (dmg(a) - (healed.get(a.id) ?? 0)))
+    .slice(0, 1);
+}
+
 /** Hits a creep loses to `dealt`: boosted TOUGH lets only a part of it through. */
 function hitsLost(h: Creep, dealt: number): number {
   let left = dealt;
@@ -2824,7 +2852,19 @@ export function runTowers(
     const healing = hostiles.reduce((n, h) => n + healsOf(h), 0);
     const scans = healers > 0 && healing >= loaded.length * towerPower(TOWER_FALLOFF_RANGE);
     const targets =
-      scans && fight.scan ? scanFire(loaded, hostiles, healers, Game.time - fight.began) : focusFire(loaded, hostiles);
+      scans && fight.scan
+        ? loaded.length === 1 ||
+          (healers === 1 &&
+            !hostiles.some(
+              h =>
+                hitsLost(
+                  h,
+                  loaded.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0)
+                ) > healing
+            ))
+          ? splitFire(loaded, hostiles)
+          : scanFire(loaded, hostiles, healers, Game.time - fight.began)
+        : focusFire(loaded, hostiles);
     loaded.forEach((t, i) => {
       const target = targets[i % targets.length];
       if (target && t.attack(target) === OK) {
