@@ -2363,7 +2363,11 @@ function linkCanFire(fromNode: WorldNode, toNode: WorldNode): number {
     (to.store[RESOURCE_ENERGY] === 0 || (fromNode.kind !== "relay" && have <= free));
   if (
     free >= minFree &&
-    (coreReady || have >= cap || relayReady || fitsController || (free < cap && have >= free && free >= 400))
+    (coreReady ||
+      (have >= cap && (toNode.kind !== "controller" || free >= 400)) ||
+      relayReady ||
+      fitsController ||
+      (free < cap && have >= free && free >= 400))
   ) {
     return Math.min(have, free);
   }
