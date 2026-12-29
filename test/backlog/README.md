@@ -306,7 +306,9 @@ baseline for one made after: make it again.
 | `YOUNG-COLONY-PAIR` | Merged (`8be325f`, `ea17459`): `settleRank` pairs settling miner #1 with settling builder #1 in `pickSpawn` | `planner.ts` | **`ops-young-colony 1/1`**, `spawn1-build +177t <= 180t` |
 | `OPS-CHAIN-BID` | Merged (`79a615f`): lower `BIDS.H` from `2.8` to `2.4` in `test/world/ops-chain.test.ts:15` | `test/world/ops-chain.test.ts` | `ops-chain 3/3` (worth-more checks) |
 | `HAUL-DIST-6C3M` | Merged (`79a615f`): account for unpaved plain tiles on `route.roaded` routes (`5474f77`) in `test/world/ops-haul-distance.test.ts:102-106` | `test/world/ops-haul-distance.test.ts` | `ops-haul-distance 10/10` |
-| `TERM-LOAD-DIST-FLOOR` | In flight (`swarm/term-load-sizing`): measure `termDist` from `storage` (`d=3->1`) and floor body at `2C2M` instead of `Math.max(termLoadEt, 50)` | `planner.ts` | `#83` Leak #2 (`+0.40..+0.53 e/t` on settled `7888`) |
+| `TERM-LOAD-DIST-FLOOR` | Merged (`74396a0`, `bdf4b36`): measure `termDist` from `storage` (`d=3->1`) and floor body directly at `2C2M` | `planner.ts` | **`+0.533 e/t`**, **`arrv 49.29->49.95/t`**, `term-multi-donor 45.2/t` |
+| `POST-BIRTH-STALL` | In flight (`swarm/fix-post-birth-stall`): prevent mobile haulers stepping onto stationary teller's post/birth tile during relief (`ops.ts:800-817`, stalled `W0N0 Spawn4` 609t!) | `ops.ts` / `traffic.ts` | `#87` (`CP/t 50.5->41.7`) |
+| `TERMINAL-UNLOAD-59` | Queued (watch `board:v2`): `gym:links terminal-unload` dipped `60%->59%` on `27ca63b` | TBD | `#87` |
 | `FILLER-BODY-DEMAND` | Queued (after `board:v2`): optional `demandEt` cap in `fillerBody` (`sizing.ts:377-383`, caller `planner.ts:1035`) | `sizing.ts`, `planner.ts` | `#83` Leak #1 (`+1.07..+1.27 e/t` on settled `7888`) |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
