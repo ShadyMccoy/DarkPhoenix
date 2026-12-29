@@ -81,6 +81,7 @@ import {
   scoreWork,
   unboostedWorkParts
 } from "./ops";
+import { roomXY } from "./paths";
 import type { Raid } from "./ambient";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { CPU_PRICE } from "./upgradeScore";
@@ -173,6 +174,13 @@ function edgeSteps(graph: NodeGraph, fromId: string, toId: string): number {
 
 function cheb(a: { x: number; y: number }, b: { x: number; y: number }): number {
   return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+function worldCheb(a: { x: number; y: number; roomName?: string }, b: { x: number; y: number; room: string }): number {
+  if (!a.roomName || a.roomName === b.room) return cheb(a, b);
+  const pa = roomXY(a.roomName);
+  const pb = roomXY(b.room);
+  return Math.max(Math.abs(pa.rx * 50 + a.x - (pb.rx * 50 + b.x)), Math.abs(pa.ry * 50 + a.y - (pb.ry * 50 + b.y)));
 }
 
 function linkRangeOf(a: { pos: RoomPosition }, b: { pos: RoomPosition }): number {
@@ -2494,7 +2502,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           (graph.containerPositions.size * CONTAINER_DECAY) / CONTAINER_DECAY_TIME_OWNED;
       const rBody = repairerBody(budget, decayHitsEt);
       if ((!hasActiveBuild || urgent) && rBody) {
-        const rDist = Math.max(1, cheb(worst.pos, spawnNode));
+        const rDist = Math.max(1, worldCheb(worst.pos, spawnNode));
         const rSpawn = scoreSpawn(rBody, rDist);
         const rScore = scoreRepair(rBody, rDist, rSpawn.arrivalTtl ?? 0, residualEnergyEt);
         const repairSpawnLimit = Math.max(
@@ -4218,6 +4226,18 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   } else {
     // 2. Keep active build + bridge + first upgrader + active reserve ops alive.
     const surplus = (graph.spawnNode?.bufferedEnergy ?? 0) > 0 || !incomplete.some(x => producing(x.op));
+    const buildingSpawn = incomplete.some(
+      x =>
+        x.op.kind === "build" &&
+        x.op.inputs.site?.structureType === STRUCTURE_SPAWN &&
+        x.op.inputs.site.room === graph.roomName
+    );
+    const hasDeadHomeMine =
+      energyCapacityAvailable >= 550 &&
+      !buildingSpawn &&
+      incomplete.some(
+        x => x.op.kind === "mine" && x.have === 0 && graph.nodes[x.op.inputs.sourceNodeId]?.room === graph.roomName
+      );
     const mustHave = incomplete.filter(
       x =>
         (x.have === 0 || settlingBuilds.has(x.op.id)) &&
@@ -4229,7 +4249,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         (settles(x.op) ||
           x.op.kind === "claim" ||
           x.op.kind === "scout" ||
-          x.op.kind === "build" ||
+          (x.op.kind === "build" && !hasDeadHomeMine) ||
           x.op.kind === "repair" ||
           isCtrlHaul(x.op) ||
           x.op.kind === "upgrade" ||
@@ -4254,12 +4274,6 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       rule = "filler";
       pickList = [filler];
     } else {
-      const buildingSpawn = incomplete.some(
-        x =>
-          x.op.kind === "build" &&
-          x.op.inputs.site?.structureType === STRUCTURE_SPAWN &&
-          x.op.inputs.site.room === graph.roomName
-      );
       const needDeadMine =
         energyCapacityAvailable >= 550 &&
         !buildingSpawn &&
@@ -4268,7 +4282,8 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         incomplete.some(x => x.op.kind === "mine" && x.have === 0);
       // 3. Match upgraders to energy already arriving DIRECTLY at ctrlNode,
       //    and keep active build ops staffed fast (never trickled!) ahead of extra sinks.
-      const buildIncomplete = !needDeadMine ? incomplete.filter(x => x.op.kind === "build" && surplus) : [];
+      const buildIncomplete =
+        !needDeadMine && !hasDeadHomeMine ? incomplete.filter(x => x.op.kind === "build" && surplus) : [];
       const directUpIncomplete = needDirectCtrlUp ? incomplete.filter(x => x.op.kind === "upgrade") : [];
       if (directUpIncomplete.length > 0) {
         rule = "upgraders-for-direct-drop";
@@ -4398,7 +4413,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
           countJobStaff(jobCreeps(op.id), 0) + (hired?.get(op.id) ?? 0) === 0 &&
           reserveNetGain(op) > 0 &&
           reserveRemTicks(op) + reserveNetGain(op) <= RESERVE_CAP &&
-          opsBodyCost(op.body) <= energyAvailable
+          opsBodyCost(op.body) <= energyAvailable - reserve
       )
       .sort((a, b) => reserveRemTicks(a) - reserveRemTicks(b) || b.priority - a.priority);
     for (const op of earlyResCandidates) {

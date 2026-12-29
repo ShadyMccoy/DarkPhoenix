@@ -87,8 +87,11 @@ function range(ax: number, ay: number, bx: number, by: number): number {
   return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
 }
 
-function near(creep: Creep, target: { pos: { x: number; y: number } }, dist = 1): boolean {
-  return range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) <= dist;
+function near(creep: Creep, target: { pos: { x: number; y: number; roomName?: string } }, dist = 1): boolean {
+  return (
+    (!target.pos.roomName || creep.room.name === target.pos.roomName) &&
+    range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) <= dist
+  );
 }
 
 /** Cross-room-safe Chebyshev range: Infinity if creep and target are in different rooms! */
@@ -2244,6 +2247,7 @@ export function runRepair(
   const larder =
     target.structureType === STRUCTURE_CONTAINER &&
     target.store[RESOURCE_ENERGY] >= Math.min(cap - carried, workParts * LARDER_TICKS) &&
+    creep.room.name === targetPos.room &&
     nodeRange(creep, targetPos) <= nodeRange(creep, supplyNode)
       ? target
       : undefined;
