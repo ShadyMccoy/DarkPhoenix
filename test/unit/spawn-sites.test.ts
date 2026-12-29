@@ -276,4 +276,47 @@ describe("spawn sites: payback", () => {
     const s = survey(7, 2, 20, 4, capOf(2) / 20);
     assert.notEqual(bestSite(s)?.structureType, "spawn");
   });
+
+  it("RCL7 donor-fed 1-source room counts spawnNode.inflowEt toward steady-state saturation", () => {
+    const s = survey(7, 1, 1, 0, (0.04 * capOf(1)), 120);
+    (s.graph.spawnNode as any).inflowEt = 120;
+    s.ops.push({
+      kind: "spawn",
+      id: "spawn:upgrade:",
+      inputs: {},
+      score: { gives: [], energyEt: 12, spawnPartsEt: 0.76 * capOf(1), cpuPerBody: 0 }
+    } as any);
+    const gain = spawnGainEt(s.graph, s.ops);
+    const grossNet = 10 + 120 - 1.5;
+    const sinkScale = 1;
+    const net = grossNet - 12 * sinkScale;
+    const busy = 0.04 + 0.76 * sinkScale;
+    const ramp = Math.min(1, (busy - 0.7) / 0.15);
+    const expected = ramp * Math.min((SPAWN_RATE * net) / (busy * capOf(1)), (busy - 0.7) * net);
+    assert.closeTo(gain, expected, 1e-9);
+    assert.isAbove(gain, 0);
+  });
+
+  it("RCL7 donor-fed 1-source room below 70% busy stays at 1 spawn even with high inflowEt", () => {
+    const s = survey(7, 1, 1, 0, 0.04 * capOf(1), 56);
+    (s.graph.spawnNode as any).inflowEt = 55;
+    s.ops.push({
+      kind: "spawn",
+      id: "spawn:upgrade:",
+      inputs: {},
+      score: { gives: [], energyEt: 6, spawnPartsEt: 0.27 * capOf(1), cpuPerBody: 0 }
+    } as any);
+    assert.equal(spawnGainEt(s.graph, s.ops), 0);
+    assert.equal(bestSite(s)?.structureType, "extension");
+  });
+
+  it("RCL7 donor inflow does not multiply idle local source demand", () => {
+    const plain = survey(7, 1, 1, 1, 0.85 * capOf(1), 8.5);
+    const fed = survey(7, 1, 1, 1, 0.85 * capOf(1), 8.5);
+    (fed.graph.spawnNode as any).inflowEt = 100;
+    const plainGain = spawnGainEt(plain.graph, plain.ops);
+    const fedGain = spawnGainEt(fed.graph, fed.ops);
+    assert.isAbove(fedGain, plainGain);
+    assert.closeTo(fedGain, 8.5 + (108.5 - 8.5) + (0.85 - 0.7) * 108.5, 1e-9);
+  });
 });
