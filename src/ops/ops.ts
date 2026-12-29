@@ -1774,11 +1774,41 @@ export function upgradeCp(creep: Creep, spend: number, carryEnergy: number): num
   return Math.floor(energy + bonus);
 }
 
+export const BOOST_MIN_TTL = 100;
+
+export function unboostedWorkParts(creep: Creep): number {
+  if (!creep.body?.length) return 0;
+  return creep.body.filter(p => p.type === WORK && (creep.spawning || p.hits > 0) && !p.boost).length;
+}
+
+function boostLabFor(creep: Creep, boost?: { mineral: ResourceConstant; labNode: WorldNode }): StructureLab | null {
+  if (!boost || creep.spawning || (creep.ticksToLive ?? 0) <= BOOST_MIN_TTL) return null;
+  const labs = boost.labNode.labs;
+  if (!labs?.length) return null;
+  const unboosted = unboostedWorkParts(creep);
+  if (unboosted <= 0) return null;
+  const plan = boost.labNode.labPlan;
+  const lab = plan?.boostLab ? labs.find(l => l.id === plan.boostLab) : undefined;
+  if (!lab) return null;
+  if (plan?.boostReady) return lab;
+  const term = boost.labNode.terminal;
+  const inLabs = labs.reduce((sum, l) => sum + (l.mineralType === boost.mineral ? l.store[boost.mineral] ?? 0 : 0), 0);
+  const energyInLabs = labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+  if (
+    inLabs + (term?.store[boost.mineral] ?? 0) < LAB_BOOST_MINERAL * unboosted ||
+    energyInLabs + (term?.store[RESOURCE_ENERGY] ?? 0) < LAB_BOOST_ENERGY * unboosted
+  ) {
+    return null;
+  }
+  return lab;
+}
+
 export function runUpgrading(
   supplyNode: WorldNode,
   controllerNode: WorldNode,
   creep: Creep,
-  hub: WorldNode | null = null
+  hub: WorldNode | null = null,
+  boost?: { mineral: ResourceConstant; labNode: WorldNode }
 ): Report<"control"> {
   const c0 = nowCpu();
   let cp = 0;
@@ -1788,6 +1818,12 @@ export function runUpgrading(
     cpu: nowCpu() - c0,
     deliveredTtl
   });
+
+  const boostLab = boostLabFor(creep, boost);
+  if (boostLab) {
+    moveToBoostLab(creep, boostLab);
+    return done();
+  }
 
   const ctrl = controllerNode.controller;
   const workParts = creep.getActiveBodyparts(WORK);
