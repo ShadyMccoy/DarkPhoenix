@@ -3,6 +3,8 @@ import { BORDERED_TERRAIN, extensions, find, findAll, objects, opsBot, plan, run
 import { assert } from "chai";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const C = require("@screeps/common/lib/constants");
 
 const ROOM = "W0N0";
 /** Energy costs 2 credits, so half of these is what each is worth in energy. */
@@ -49,6 +51,14 @@ const tenders = (sim: any) => objects(sim).filter(o => o.type === "creep" && job
 const inLabs = (sim: any, r: string): number => findAll(sim, "lab").reduce((sum, l) => sum + (l.store[r] || 0), 0);
 /** Everything the room holds of `r`, wherever it is. */
 const total = (sim: any, r: string): number => objects(sim).reduce((sum, o) => sum + (o.store?.[r] || 0), 0);
+
+/** Keeps the lab from boosting, so that what was made is still there to count. */
+const noBoosting = (sim: any): void => {
+  for (const c of objects(sim)) {
+    if (!sim.memoryData.creeps?.[c.name]?.job?.startsWith("upgrade:")) continue;
+    for (const p of c.body) if (p.type === "work") p.boost = "GH";
+  }
+};
 
 /** Share of lab time spent reacting, from the first reaction on. */
 function labWatch(sim: any) {
@@ -135,9 +145,34 @@ describe("gym 2: labs in a working room", function () {
     const goods = { X: n, Z: n, K: n, U: n, L: n, O: n, H: 2 * n };
     const sim = world(bot.file, { labs: 6, level: 7, goods, prices: { XGH2O: 200 } });
     const watch = labWatch(sim);
-    runFor(sim, 3500, watch.look);
+    runFor(sim, 3500, () => {
+      noBoosting(sim);
+      watch.look();
+    });
     if (process.env.SHOW) console.log(find(sim, "terminal")!.store, total(sim, "XGH2O"), watch.busy());
     assert.isAtLeast(total(sim, "XGH2O"), 0.95 * n);
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  it("a boost without a market is made for our own upgraders, until they have enough", () => {
+    const n = 4000;
+    const sim = world(bot.file, { goods: { Z: n, K: n, U: n, L: n, H: n } });
+    const made: number[] = [];
+    let most = 0;
+    runFor(sim, 4500, tick => {
+      noBoosting(sim);
+      if (tick % 100 !== 0) return;
+      made.push(total(sim, "GH"));
+      const ops = plan(sim, ROOM).ops.filter((o: any) => o.kind === "upgrade");
+      const control = ops.reduce((n: number, o: any) => n + o.score.gives[0].rate, 0);
+      most = Math.max(most, 2 * C.LAB_BOOST_MINERAL * control);
+    });
+    if (process.env.SHOW) console.log(made.join(" "), most);
+    assert.isAbove(made[made.length - 1], 300, "hardly any GH was made");
+    assert.equal(made[made.length - 1], made[made.length - 5], "never stopped");
+    assert.isBelow(made[made.length - 1], n / 2, "went on until the minerals ran out");
+    assert.isAtMost(made[made.length - 1], 1.2 * most, "more than the upgraders want");
+    assert.equal(tenders(sim).length, 0, "the tender was kept");
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 

@@ -101,7 +101,13 @@ describe("gym 2: 10 labs (RCL8) in a working room", function () {
     runFor(sim, 3000, watch.look);
     if (process.env.SHOW) {
       const row = sim.memoryData.opsVariance[ROOM]?.find((v: any) => v.kind === "react");
-      console.log("10-lab OH:", { busy: watch.busy(), ticks: watch.ticks(), made: total(sim, "OH"), O: total(sim, "O"), row });
+      console.log("10-lab OH:", {
+        busy: watch.busy(),
+        ticks: watch.ticks(),
+        made: total(sim, "OH"),
+        O: total(sim, "O"),
+        row
+      });
     }
     assert.equal(sim.errors.length, 0, sim.errors[0]);
     assert.isAbove(watch.busy(), 0.95);
@@ -111,6 +117,32 @@ describe("gym 2: 10 labs (RCL8) in a working room", function () {
     const made = total(sim, "OH");
     assert.closeTo(20000 - total(sim, "O"), made, 100);
   });
+
+  for (const extra of [0, 15, 25, 40]) {
+    it(`an old tender whose relief is there ${extra} ticks sooner still loses no cargo`, () => {
+      const sim = world(bot.file, { prices: { OH: 12 } });
+      let old = "";
+      let aged = false;
+      let cargo = 0;
+      let overlap = 0;
+      runFor(sim, 1950, () => {
+        const crew = tenders(sim).filter(c => sim.memoryData.creeps[c.name].arrived);
+        old = old || crew[0]?.name || "";
+        const c = crew.find(x => x.name === old);
+        if (!c) return;
+        if (crew.length > 1) overlap++;
+        cargo = Object.keys(c.store).reduce((sum, r) => sum + c.store[r], 0);
+        if (!aged && c.ageTime - sim.gameTime <= 20) {
+          c.ageTime += extra;
+          aged = true;
+        }
+      });
+      assert.isTrue(aged && !objects(sim).some(o => o.name === old), "the old tender never died");
+      if (extra > 10) assert.isAbove(overlap, 5, "the two never met");
+      assert.equal(cargo, 0, "cargo lost with the old tender");
+      assert.equal(sim.errors.length, 0, sim.errors[0]);
+    });
+  }
 
   it("a compound worth less than its ingredients is not made, and nobody is hired for it", () => {
     const sim = world(bot.file, { prices: { OH: 3 } });

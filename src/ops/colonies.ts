@@ -14,10 +14,24 @@ export interface Land {
   sources: number;
   /** Ours already, but without a spawn. */
   owned: boolean;
+  /** How much of the memory of other players' attacks there is left: 1 is under attack now, 0 or none is never. */
+  danger?: number;
 }
 
 /** Source energy for the length of the walk there. */
 export const landWorth = (sources: number, walk: number): number => sources / (10 + walk);
+
+/** Ticks in which the memory of an attack halves: about five days. */
+const DANGER_HALVES = 100000;
+/** What losing a room costs, in units of worth: four times the best of rooms. That one is tried again after about
+ * eleven quiet days, a poor one after a month. */
+const WIPE_COST = 0.13;
+
+export const dangerAfter = (quiet: number): number => 2 ** (-Math.max(0, quiet) / DANGER_HALVES);
+
+/** What claiming a free room is worth, when `danger` is the chance to lose it again. Not above 0: leave it. */
+export const claimWorth = ({ sources, danger = 0 }: Pick<Land, "sources" | "danger">, walk: number): number =>
+  (1 - danger) * landWorth(sources, walk) - danger * WIPE_COST;
 
 /**
  * One new room per home at a time, and only for homes that could hire a claimer. Rooms already claimed come first, then rooms a claimer is
@@ -36,7 +50,9 @@ export function sponsorColonies(
     for (const { room: home } of from) {
       for (const land of over) {
         const steps = walk(home, land);
-        if (steps !== null) pairs.push({ home, land, worth: landWorth(land.sources, steps) });
+        if (steps === null) continue;
+        const worth = land.owned ? landWorth(land.sources, steps) : claimWorth(land, steps);
+        if (worth > 0 || land.owned) pairs.push({ home, land, worth });
       }
     }
     pairs.sort((a, b) => {
@@ -92,7 +108,7 @@ export function shedColony(
     for (const { room: home } of able) {
       const steps = walk(home, land);
       if (steps === null) continue;
-      const worth = landWorth(land.sources, steps);
+      const worth = land.owned ? landWorth(land.sources, steps) : claimWorth(land, steps);
       if (!best || worth > best.worth || (worth === best.worth && home < best.home)) best = { home, worth };
     }
     return best;
@@ -100,7 +116,7 @@ export function shedColony(
   let bestOpen: { home: string; room: string; worth: number } | null = null;
   for (const land of lands.filter(l => !l.owned && l.sources > 0)) {
     const pick = bestWorth(land);
-    if (pick && (!bestOpen || pick.worth > bestOpen.worth)) bestOpen = { ...pick, room: land.room };
+    if (pick && pick.worth > 0 && (!bestOpen || pick.worth > bestOpen.worth)) bestOpen = { ...pick, room: land.room };
   }
   if (!bestOpen) return null;
   let worstOwned: { room: string; controllerNodeId: string; worth: number } | null = null;
@@ -149,9 +165,8 @@ export function claimMineTargets(
   for (const { room: home } of able) {
     for (const land of open) {
       const steps = walk(home, land);
-      if (steps !== null) {
-        pairs.push({ home, land, worth: landWorth(land.sources, steps), mined: miningRooms.has(land.room) });
-      }
+      const worth = steps === null ? 0 : claimWorth(land, steps);
+      if (worth > 0) pairs.push({ home, land, worth, mined: miningRooms.has(land.room) });
     }
   }
   pairs.sort((a, b) => {

@@ -2,7 +2,7 @@
 import { assert } from "chai";
 import { makeCrewedOp } from "../../src/ops/kinds";
 import { opsBodyCost } from "../../src/ops/ops";
-import { Home, adoptionWorth, assignCreeps, bestAdoption, pickSpawn } from "../../src/ops/planner";
+import { Home, adoptionWorth, assignCreeps, bestAdoption, crowdedJob, pickSpawn } from "../../src/ops/planner";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const constants = require("@screeps/common/lib/constants");
 
@@ -180,7 +180,10 @@ describe("ops adoption: who goes where", () => {
     const local = creep("local", { work: 1, carry: 2, move: 6 }, { ttl: 1000, job: repairOp.id });
     local.memory.adopted = false;
     repairRoom.graph.rooms.W2N1.creeps.push(local);
-    assert.isFalse(Boolean(pickSpawn(repairRoom.graph, repairRoom.plan)?.op), "a hire of the room's own counts as before");
+    assert.isFalse(
+      Boolean(pickSpawn(repairRoom.graph, repairRoom.plan)?.op),
+      "a hire of the room's own counts as before"
+    );
   });
 });
 
@@ -219,5 +222,71 @@ describe("ops adoption: who is idle", () => {
     const on = (job: string): any => creep("hauler", { carry: 4, move: 4 }, { job });
     assert.deepEqual(idleOf(on("haul:spawn:W1N1->ctrl:c"), [upgrade]), []);
     assert.deepEqual(idleOf(on("haul:src:a->spawn:W1N1"), [upgrade]), ["hauler"]);
+  });
+});
+
+describe("ops leftovers: which crew a creep joins when no open job wants it", () => {
+  const jobsOf = (h: Home): any[] => h.plan.ops.filter(o => o.kind === "build");
+
+  it("the least crowded job, and the one it is in while that lasts", () => {
+    const h = home("W1N1", [1, 2]);
+    const [small, large] = jobsOf(h);
+    const crew = [creep("a", BODY, { job: small.id }), creep("b", BODY, { job: small.id })];
+    h.graph.rooms.W1N1.creeps.push(...crew);
+    assert.equal(crowdedJob(h.graph, h.plan, creep("left over", BODY)), large.id);
+    assert.equal(crowdedJob(h.graph, h.plan, creep("settled", BODY, { job: small.id })), small.id);
+  });
+
+  it("never a job that wants nobody, one that is ending, or one its body cannot do", () => {
+    const h = home("W1N1", [1]);
+    const [job] = jobsOf(h);
+    const joins = (change: object, parts: Parts = BODY): string | undefined =>
+      crowdedJob(h.graph, { ...h.plan, ops: [{ ...job, ...change }] } as any, creep("left over", parts));
+    assert.equal(joins({}), job.id);
+    assert.isUndefined(joins({ target: 0 }));
+    assert.isUndefined(joins({ retiring: true }));
+    assert.isUndefined(joins({}, { work: 5, move: 1 }));
+  });
+
+  it("a slow upgrader does not walk off to build, but may join other upgraders", () => {
+    const h = home("W1N1", [1]);
+    const [build] = jobsOf(h);
+    const upgrade = { ...build, id: "upgrade:ctrl:c", kind: "upgrade" };
+    const joins = (op: any, parts: Parts): string | undefined =>
+      crowdedJob(h.graph, { ...h.plan, ops: [op] } as any, creep("left over", parts));
+    assert.isUndefined(joins(build, { work: 5, carry: 1, move: 1 }));
+    assert.equal(joins(upgrade, { work: 5, carry: 1, move: 1 }), upgrade.id);
+    assert.equal(joins(build, { work: 2, carry: 5, move: 4 }), build.id);
+  });
+
+  it("never a road: extra hands there eat the energy the upgraders need", () => {
+    const h = home("W1N1", [1]);
+    const [build] = jobsOf(h);
+    const road = {
+      ...build,
+      id: "build:W1N1:0,9:road",
+      inputs: { ...build.inputs, site: { ...build.inputs.site, structureType: "road" } }
+    };
+    const upgrade = { ...build, id: "upgrade:ctrl:c", kind: "upgrade" };
+    const joins = (ops: any[]): string | undefined =>
+      crowdedJob(h.graph, { ...h.plan, ops } as any, creep("left over", BODY));
+    assert.isUndefined(joins([road]));
+    assert.equal(joins([road, upgrade]), upgrade.id);
+  });
+
+  it("a spare stays on offer while its crew is full, and is staff once it is needed", () => {
+    const idleOf = (others: number, spare: boolean): string[] => {
+      const h = home("W1N1", [1]);
+      const [{ id: job }] = jobsOf(h);
+      const c = creep("spare", BODY, { job });
+      c.memory.spare = spare;
+      h.graph.rooms.W1N1.creeps.push(c, ...Array.from({ length: others }, (_, i) => creep(`hired${i}`, BODY, { job })));
+      const idle: Creep[] = [];
+      assert.equal(assignCreeps(h.graph, h.plan, idle).size, 0);
+      return idle.map(x => x.name);
+    };
+    assert.deepEqual(idleOf(1, true), ["spare"]);
+    assert.deepEqual(idleOf(0, true), []);
+    assert.deepEqual(idleOf(1, false), []);
   });
 });

@@ -8,7 +8,16 @@
 import { KEEPER_SOURCE_ENERGY, KEEPER_SOURCE_RATE } from "../primitives";
 import { hunterBody } from "../sizing";
 import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
-import { CLAIMER_COST, Homestead, Land, claimMineTargets, landWorth, shedColony, sponsorColonies } from "./colonies";
+import {
+  CLAIMER_COST,
+  Homestead,
+  Land,
+  claimMineTargets,
+  claimWorth,
+  dangerAfter,
+  shedColony,
+  sponsorColonies
+} from "./colonies";
 import {
   Door,
   Flood,
@@ -726,6 +735,24 @@ function raidOn(room: string): Raid | undefined {
   return raid && raid.until > Game.time ? raid : undefined;
 }
 
+/** A free room worth sending a claimer to. */
+const canClaim = (o: ObservedNode): boolean => !o.taken && !o.owned && !o.sealed && !raidOn(o.room);
+
+function dangerIn(room: string): number {
+  const { foeAt } = roomFacts()[room] ?? {};
+  return foeAt === undefined ? 0 : dangerAfter(Game.time - foeAt);
+}
+
+/** Our rooms not worth holding: no spawn, no storage, and another player's fighters inside. */
+export function lostRooms(): StructureController[] {
+  const bare = Object.values(Game.rooms).filter(
+    r => r.controller?.my && !r.storage && r.find(FIND_MY_SPAWNS).length === 0
+  );
+  if (bare.length === 0) return [];
+  worldNow();
+  return bare.filter(r => raidOn(r.name)?.npc === false).map(r => r.controller as StructureController);
+}
+
 const isPlayer = (c: Creep): boolean => c.owner.username !== KEEPER && c.owner.username !== INVADER;
 const canHurt = (c: Creep): boolean => [ATTACK, RANGED_ATTACK].some(p => c.getActiveBodyparts(p) > 0);
 
@@ -857,13 +884,16 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
   const guarded = lairs.length > 0 ? [...lairs, ...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS)] : [];
   const { portals, gates } = readPortals(allStructures);
   const theirs = Boolean(room.controller?.owner && !room.controller.my);
+  const raid = readRaid(hostiles);
+  const foeAt = raid && !raid.npc ? Game.time : rooms[room.name]?.foeAt;
   rooms[room.name] = {
     seen: Game.time,
     closedUntil: held ? Game.time + CLOSED_FOR_GOOD : theirs ? Game.time + CLOSED_BY_PLAYER : undefined,
     ...(guarded.length > 0 ? { guards: guarded.map(g => ({ x: g.pos.x, y: g.pos.y })) } : {}),
     ...(portals.length > 0 ? { portals } : {}),
     ...(gates.length > 0 ? { gates } : {}),
-    raid: readRaid(hostiles),
+    raid,
+    ...(foeAt === undefined ? {} : { foeAt }),
     ...(core ? { core: { x: core.pos.x, y: core.pos.y, hits: core.hits } } : {})
   };
 }
@@ -1055,12 +1085,13 @@ function readRealm(
   const sources = known.filter(o => o.kind === "source");
   const lands: Land[] = known
     .filter(o => o.kind === "controller" && !o.taken && !hubs.some(h => h.room === o.room))
-    .filter(o => o.owned || !(o.sealed || raidOn(o.room)))
+    .filter(o => o.owned || canClaim(o))
     .map(o => ({
       room: o.room,
       controllerNodeId: o.id,
       sources: sources.filter(s => s.controllerNodeId === o.id).length,
-      owned: Boolean(o.owned)
+      owned: Boolean(o.owned),
+      danger: dangerIn(o.room)
     }));
   const underway: Record<string, string> = {};
   const blocked = new Set<string>(hubs.map(h => h.room));
@@ -1170,8 +1201,28 @@ function mineableIn(sources: WorldNode[], miningRoomOf: Record<string, string>, 
 
 function marketFor(home: string): Market {
   const usual = new Map<string, number | null>();
-  const bids = new Map<string, Bid[]>();
+  const books = new Map<string, Bid[]>();
+  const book = (type: ORDER_BUY | ORDER_SELL, resource: string): Bid[] => {
+    const key = `${type}:${resource}`;
+    const known = books.get(key);
+    if (known) return known;
+    const mine = Game.market.orders;
+    const open = Game.market
+      .getAllOrders({ type, resourceType: resource as MarketResourceConstant })
+      .filter(o => o.roomName && o.amount > 0 && !mine[o.id])
+      .map(o => ({
+        id: o.id,
+        price: o.price,
+        amount: o.amount,
+        range: Game.map.getRoomLinearDistance(home, o.roomName!, true)
+      }));
+    books.set(key, open);
+    return open;
+  };
   return {
+    get credits() {
+      return Game.market.credits;
+    },
     usual: resource => {
       if (!usual.has(resource)) {
         const days = Object.values(Game.market.getHistory(resource as MarketResourceConstant) ?? {});
@@ -1179,21 +1230,8 @@ function marketFor(home: string): Market {
       }
       return usual.get(resource) ?? null;
     },
-    bids: resource => {
-      const known = bids.get(resource);
-      if (known) return known;
-      const open = Game.market
-        .getAllOrders({ type: ORDER_BUY, resourceType: resource as MarketResourceConstant })
-        .filter(o => o.roomName && o.amount > 0)
-        .map(o => ({
-          id: o.id,
-          price: o.price,
-          amount: o.amount,
-          range: Game.map.getRoomLinearDistance(home, o.roomName!, true)
-        }));
-      bids.set(resource, open);
-      return open;
-    }
+    bids: resource => book(ORDER_BUY, resource),
+    asks: resource => book(ORDER_SELL, resource)
   };
 }
 
@@ -1601,14 +1639,15 @@ export function readBase(): {
 function landsFrom(gate: Place): { ctrl: ObservedNode; sources: number; walk: number }[] {
   const known = Object.values(Memory.opsWorld ?? {});
   return known
-    .filter(o => o.kind === "controller" && !o.taken && !o.owned && !o.sealed && !raidOn(o.room))
+    .filter(o => o.kind === "controller" && canClaim(o))
     .map(ctrl => ({
       ctrl,
       sources: known.filter(s => s.kind === "source" && s.controllerNodeId === ctrl.id).length,
       walk: spawnTrail(gate, ctrl)
     }))
-    .filter(l => l.sources > 0 && l.walk < CREEP_CLAIM_LIFE_TIME)
-    .sort((a, b) => landWorth(b.sources, b.walk) - landWorth(a.sources, a.walk));
+    .map(l => ({ ...l, worth: claimWorth({ sources: l.sources, danger: dangerIn(l.ctrl.room) }, l.walk) }))
+    .filter(l => l.worth > 0 && l.walk < CREEP_CLAIM_LIFE_TIME)
+    .sort((a, b) => b.worth - a.worth);
 }
 
 /** The controller a claimer from `gate` goes to. */

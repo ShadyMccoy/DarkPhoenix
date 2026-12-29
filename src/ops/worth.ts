@@ -11,6 +11,12 @@ export const MIN_LOT = 100;
 
 export const worthOf = (resource: string): number => WORTH[resource] ?? 0;
 
+/** One use of a good: energy worth a unit, and how much stock it calls for. */
+export interface Use {
+  worth: number;
+  amount: number;
+}
+
 export interface Bid {
   id: string;
   /** Credits a unit. */
@@ -34,8 +40,11 @@ export interface MyOrder {
 export interface Market {
   /** The usual price of a resource over the last days, in credits, or null when it has none. */
   usual(resource: string): number | null;
+  /** Other players' standing buy orders. */
   bids(resource: string): Bid[];
+  /** Other players' standing sell orders. */
   asks?(resource: string): Bid[];
+  /** Credits held. */
   credits?: number;
   myOrders?: MyOrder[];
 }
@@ -77,7 +86,8 @@ export const keepWorth = (usual: number, stock: number): number => usual * Math.
 
 /**
  * The bid that gains the most over keeping the ore, and how much of it to serve: down to the stock at which
- * keeping is worth as much, and no more than `fuel` ships. `inUse` is what a unit is worth to the labs. Null when keeping beats every bid.
+ * keeping is worth as much, and no more than `fuel` ships. `inUse` is what a unit is worth to the labs. What our own
+ * creeps want (`own`) goes only to a bid that pays more than it saves them. Null when keeping beats every bid.
  */
 export function bestSale(
   ore: string,
@@ -85,7 +95,8 @@ export function bestSale(
   stock: number,
   atTerminal: number,
   fuel: number,
-  inUse = 0
+  inUse = 0,
+  own?: Use
 ): Sale | null {
   const credit = creditWorth(market);
   if (credit === null) return null;
@@ -97,7 +108,8 @@ export function bestSale(
     const net = bid.price * credit - ship;
     if (net <= keepWorth(usual, stock)) continue;
     const keep = usual > 0 ? Math.max(0, ORE_CAP * (1 - net / usual)) : 0;
-    const leave = Math.max(0, Math.ceil(keep - (stock - atTerminal)));
+    const wanted = own && net <= own.worth ? own.amount : 0;
+    const leave = Math.max(0, Math.ceil(Math.max(keep, wanted) - (stock - atTerminal)));
     const amount = Math.floor(Math.min(bid.amount, atTerminal - leave, ship > 0 ? fuel / ship : Infinity));
     if (amount < MIN_LOT) continue;
     const gain = amount * (net - keepWorth(usual, stock - amount / 2));

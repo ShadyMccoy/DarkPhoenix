@@ -300,13 +300,13 @@ describe("min-boost wiring (MIN-BOOST PR2b-wire)", () => {
     assert.equal(lowOnly.ops.find((o): o is OpOf<"upgrade"> => o.kind === "upgrade")?.inputs.boost?.mineral, "GH");
   });
 
-  it("skips boosting at RCL8", () => {
+  it("boosts at RCL8 too: the cap there is on energy, and a boost adds points on top", () => {
     const up = makeCreep("u1", `upgrade:ctrl:${ROOM}`, workBody(15));
     const plan = planRoom(
       makeGraph({ rcl: 8, budget: 5600, creeps: [...staffed(), up], terminalStore: { energy: 5000, XGH2O: 3000 } })
     );
-    assert.isUndefined(plan.ops.find((o): o is OpOf<"upgrade"> => o.kind === "upgrade")?.inputs.boost);
-    assert.isUndefined(plan.ops.find(o => o.kind === "react"));
+    assert.equal(plan.ops.find((o): o is OpOf<"upgrade"> => o.kind === "upgrade")?.inputs.boost?.mineral, "XGH2O");
+    assert.isOk(plan.ops.find(o => o.kind === "react"));
   });
 
   it("omits boostRequest when all upgraders are already boosted or dying, and emits for spawning upgraders", () => {

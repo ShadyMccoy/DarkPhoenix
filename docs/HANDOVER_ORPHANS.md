@@ -1,7 +1,7 @@
 # Builders freeze when a colony changes hands
 
 Observed live in W2S28 (shard0), ticks 80025800 - 80027307, 2026-12-28. Status: **the handover is
-fixed by rule 1 of `docs/CREW_RULES.md` (2026-12-29), but not live yet. Builders left over inside one room are not fixed.**
+fixed by rule 1 of `docs/CREW_RULES.md` (2026-12-29), and builders left over inside one room by rule 3. Not live yet.**
 
 W2S28 is a new colony: controller level 1, no spawn yet, its first spawn under construction at 23,24.
 A richer room nearby (its *sponsor*) sends the miners and builders.
@@ -13,16 +13,16 @@ afterwards. Nothing requires that every living creep comes out with work. That h
 
 1. **No rule for leftovers.** A creep whose job is gone gets a free slot in another job, or nothing. The exceptions were added
    one kind at a time: `keepCrews` keeps mining and hauling crews, `finishLoad` rescues loaded upgraders and haulers,
-   `assignCreeps` lets spare haulers crowd in. Builders are in none of them.
+   `assignCreeps` lets spare haulers crowd in. Builders were in none of them, until rules 2 and 3.
 2. **Two answers to "whose creep is this?"** The plan says which room has the job; `homeOf` separately worked out which
    room has the creep, and for a colony's builders it said the old one. The new room then hired again. Rule 1 ended this.
 
-The rules are in `docs/CREW_RULES.md`: 1 and 2 are built, 3 is a draft. `docs/JOB_LOCK.md` has a wider idea: start
+The rules are in `docs/CREW_RULES.md`: all three are built. `docs/JOB_LOCK.md` has a wider idea: start
 planning from the living creeps, then decide only the next hire.
 
 ## The gym
 
-`npm run gym:orphans` (about 20 seconds; `-- --who` names the creeps). It exits 1 while a creep goes more than 50 ticks
+`npm run gym:orphans` (about 25 seconds; `-- --who` names the creeps). It exits 1 while a creep goes more than 50 ticks
 in a row without work. That limit is two planning rounds: a proposal, not agreed. `handover` also fails if a builder is
 hired for the colony, or if its site gets less than 95% of the energy it gets without a handover.
 
@@ -31,12 +31,13 @@ hired for the colony, or if its site gets less than 95% of the energy it gets wi
 | `handover` | a nearer room takes over the colony | both |
 | `site-done` | in one room, a site finishes and the next wants fewer builders (two builders are added by hand, to copy W1S27) | leftovers only |
 | `next-door` | a room loses a builder while an idle one stands in the next room | leftovers only |
+| `job-later` | the same, but the job opens 100 ticks after the builder went idle: it must work at home first, then go | leftovers only |
 | `too-old` | the same, but the idle builder would die on the way: it must stay | leftovers only |
 | `too-small` | the same, but the idle builder has a far smaller body: it must go, and a whole one is still hired | leftovers only |
 
-The last three belong to rule 2 and pass with it; their numbers are in `docs/CREW_RULES.md`. `site-done` still fails.
+All six pass with the three rules. The numbers for rules 2 and 3 are in `docs/CREW_RULES.md`.
 
-The first two, one deterministic run each, 300 ticks. Bot B is a throwaway patch, not in the repo:
+The first two at the time of rule 1, one deterministic run each, 300 ticks. Bot B was a throwaway patch, a first sketch of rule 3:
 
 | Bot | `handover`: stranded / longest / colony builders hired | `site-done`: stranded / longest | Verdict |
 |---|---|---|---|
@@ -49,8 +50,8 @@ The first two, one deterministic run each, 300 ticks. Bot B is a throwaway patch
 - **Orphans push others out.** Before rule 1 4 creeps were stranded, not 2: the old colony builders take the home crew's next
   job, and that crew was then left without one.
 
-The gym checks that creeps have work, not that the work is worth doing. Crowding may waste energy, so B would still
-need a race.
+The gym checks that creeps have work, not that the work is worth doing. What crowding costs is
+measured in `docs/CREW_RULES.md`.
 
 ## What happened
 

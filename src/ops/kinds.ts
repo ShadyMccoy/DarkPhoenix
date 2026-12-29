@@ -8,6 +8,7 @@ import {
   opsPartCount,
   prepareLabs,
   unboostedWorkParts,
+  runBidding,
   runBuilding,
   runClaim,
   runCoreBuster,
@@ -31,6 +32,7 @@ import {
   runTeller,
   runTending,
   runTowers,
+  runUnclaim,
   runUpgrading,
   runWork,
   scoreBuild,
@@ -503,7 +505,7 @@ export const OP_TYPES: OpTypes = {
     },
     run: ({ graph }, i, creep) => {
       const node = graph.nodes[i.labNodeId];
-      return node ? runTending(node, creep) : null;
+      return node ? runTending(node, creep, graph.rooms[graph.roomName].creeps) : null;
     }
   },
   sell: {
@@ -518,6 +520,20 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i) => {
       const node = graph.nodes[i.terminalNodeId];
       return node ? runSelling(node, i, Game.market) : null;
+    }
+  },
+  bid: {
+    actor: "structure",
+    id: i => `bid:${i.resource}`,
+    score: i => ({
+      gives: [flow("mineral", i.terminalNodeId, i.rate)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: DEAL_CPU / PLAN_INTERVAL
+    }),
+    run: ({ graph }, i) => {
+      const node = graph.nodes[i.terminalNodeId];
+      return node ? runBidding(node, i, Game.market, graph.tick) : null;
     }
   },
   send: {
@@ -553,16 +569,10 @@ export const OP_TYPES: OpTypes = {
       spawnPartsEt: 0,
       cpuPerBody: INTENT_CPU
     }),
-    run: (_ctx, i) => {
-      const ctrl = Game.rooms[i.room]?.controller;
-      if (ctrl?.my && ctrl.unclaim() === OK) {
-        if (typeof Memory !== "undefined" && Memory.opsWorld?.[i.controllerNodeId]) {
-          Memory.opsWorld[i.controllerNodeId].owned = false;
-        }
-        return { gave: [amount("room", i.controllerNodeId, 1)], cpu: INTENT_CPU };
-      }
-      return null;
-    }
+    run: (_ctx, i) =>
+      runUnclaim(Game.rooms[i.room]?.controller, i.controllerNodeId)
+        ? { gave: [amount("room", i.controllerNodeId, 1)], cpu: INTENT_CPU }
+        : null
   },
   scout: {
     actor: "creep",
@@ -727,7 +737,7 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
 /** Kinds that take no crew. */
 export const BODILESS = (Object.keys(OP_TYPES) as OpKind[]).filter(kind => OP_TYPES[kind].actor === "structure");
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "send" | "unclaim" | "tower">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "bid" | "send" | "unclaim" | "tower">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

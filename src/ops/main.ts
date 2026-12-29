@@ -4,7 +4,7 @@
  * Every tick:
  *   1. Build the NodeGraph (the one Game.* reader; attaches live handles)
  *   2. Replan (pure hypothetical chain search, cached for PLAN_INTERVAL)
- *   3. Once every room has planned, hand open jobs to idle creeps of other rooms
+ *   3. Once every room has planned, hand open jobs to idle creeps of other rooms; the rest join a crew at home
  *   4. Run each op directly from its node & creep handles
  *   5. Run the spawn queue (strict priority + one headcount)
  *   6. Accumulate actuals + CPU per op and reconcile against recorded predictions
@@ -31,6 +31,7 @@ import {
   assignCreeps,
   bestAdoption,
   chooseSpawn,
+  crowdedJob,
   describeOpPlan,
   feedsSpawn,
   keepCrews,
@@ -43,6 +44,7 @@ import {
 } from "./planner";
 import { inPeril } from "./perils";
 import { bankReserve } from "./stock";
+import { pointsPerEnergy } from "./trade";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
@@ -94,6 +96,7 @@ function takeJob(c: Creep, job: string, room: string): void {
   c.memory.job = job;
   c.memory.opRoom = room;
   c.memory.arrived = false;
+  delete c.memory.spare;
 }
 
 /** Open jobs go to idle creeps first, the best saving first. What is left over is spawned. */
@@ -110,6 +113,16 @@ function adoptIdle(homes: Home[]): void {
 }
 
 installTraffic();
+
+/** Whoever no open job wants helps where the crowd is smallest, and stays on offer. */
+function joinCrowds({ graph, plan, idle }: Home): void {
+  for (const c of idle) {
+    const job = crowdedJob(graph, plan, c);
+    if (!job) continue;
+    if (job !== c.memory.job) takeJob(c, job, graph.roomName);
+    c.memory.spare = true;
+  }
+}
 
 /** One room's error must not stop the others. */
 function contain(where: string, work: () => void): void {
@@ -263,7 +276,10 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
   const stock: Record<string, number> = {};
   for (const node of Object.values(graph.nodes)) stock[node.id] = node.bufferedEnergy;
   if (graph.spawnNode) stock[graph.spawnNode.id] += graph.rooms[graph.roomName].energyAvailable;
-  bookPlan(ledger, plan.ops, plan.expectedCpEt, onStation, stock);
+  const atWork = graph.rooms[graph.roomName].creeps.filter(
+    c => c.memory.arrived && c.memory.job?.startsWith("upgrade:")
+  );
+  bookPlan(ledger, plan.ops, plan.expectedCpEt * pointsPerEnergy(atWork), onStation, stock);
   for (const op of plan.ops) {
     const res = op.kind === "spawn" || op.kind === "tower" ? runOp(op, { ...ctx, onStation }) : null;
     if (res) bookRun(ledger, op, res);
@@ -287,7 +303,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
   }
 
   const termOps = plan.ops
-    .filter(op => op.kind === "send" || op.kind === "sell")
+    .filter(op => op.kind === "send" || op.kind === "sell" || op.kind === "bid")
     .sort((a, b) => b.priority - a.priority);
   for (const op of termOps) {
     const res = runOp(op, ctx);
@@ -443,7 +459,12 @@ export const loop = (): void => {
     }
 
     contain("adoption", () => adoptIdle(homes));
-    for (const home of homes) contain(home.room.name, () => runHome(home));
+    for (const home of homes) {
+      contain(home.room.name, () => {
+        joinCrowds(home);
+        runHome(home);
+      });
+    }
 
     if (homes.length > 0) {
       for (const room of spawnless) {

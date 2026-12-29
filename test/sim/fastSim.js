@@ -744,6 +744,7 @@ class FastSim {
     };
     /** Orders by id, prices in thousandths of a credit as the server keeps them. */
     this.marketOrders = {};
+    this.incoming = [];
     this.marketHistory = { all: [] };
     /** Terminals of trading partners, in rooms the bot cannot see. */
     this.farTerminals = {};
@@ -957,6 +958,23 @@ class FastSim {
     return _id;
   }
 
+  /** Another player sells `amount` into one of our buy orders. Returns the units that changed hands. */
+  sellInto(orderId, amount) {
+    const order = this.marketOrders[orderId];
+    const desk = Object.values(this.roomObjects).find(o => o.type === "terminal" && o.room === order.roomName);
+    const units = Math.min(amount, order.remainingAmount, Math.floor(this.user.money / order.price));
+    if (!desk || units <= 0) return 0;
+    order.remainingAmount -= units;
+    this.user.money -= units * order.price;
+    desk.store[order.resourceType] = (desk.store[order.resourceType] || 0) + units;
+    this.incoming.unshift({
+      _id: fastDriver.makeId(), time: this.gameTime - 1, resourceType: order.resourceType, amount: units,
+      from: "E9N9", to: order.roomName, order: { id: orderId, type: "buy", price: order.price / 1000 }
+    });
+    this.incoming.length = Math.min(this.incoming.length, 100);
+    return units;
+  }
+
   /** What `resourceType` traded for on each of the last days. */
   setHistory(resourceType, prices) {
     const days = prices.map((avgPrice, i) => ({
@@ -1128,7 +1146,7 @@ class FastSim {
       userPowerCreeps: {},
       userCodeTimestamp: this.codeTimestamp,
       terminalConnectivity: {},
-      transactions: {},
+      transactions: { incoming: this.incoming.map(t => ({ ...t })) },
       roomEventLog: this._eventLogView(),
       market: this._marketView()
     };
