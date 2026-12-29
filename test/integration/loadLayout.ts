@@ -17,6 +17,8 @@
 // screeps-server-mockup ships no type definitions, so require it directly.
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { TerrainMatrix } = require("screeps-server-mockup");
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { seatController } = require("../sim/controllerRock");
 import * as fs from "fs";
 import * as path from "path";
 
@@ -75,17 +77,18 @@ export function terrainMatrixFromPattern(pattern: string[]): any {
 /**
  * Apply a single room layout (terrain + objects) to a mock server's world.
  * The room is created if needed. Object tiles are forced to plain so a source
- * or controller is never buried in a wall.
+ * is never buried in a wall; the controller sits in rock, as in real rooms.
  */
 export async function applyRoomLayout(world: any, layout: RoomLayout): Promise<void> {
   await world.addRoom(layout.room);
 
   if (layout.terrain && layout.terrain.length > 0) {
-    const matrix = terrainMatrixFromPattern(layout.terrain);
-    for (const obj of layout.objects ?? []) {
-      matrix.set(obj.x, obj.y, "plain");
-    }
-    await world.setTerrain(layout.room, matrix);
+    const { terrain, objects = [] } = layout;
+    const plain = new Set(objects.filter(o => o.type !== "controller").map(o => `${o.x},${o.y}`));
+    const rows = Array.from({ length: 50 }, (_, y) =>
+      [...(terrain[y] ?? "").padEnd(50, ".")].map((ch, x) => (plain.has(`${x},${y}`) ? "." : ch)).join("")
+    );
+    await world.setTerrain(layout.room, terrainMatrixFromPattern(seatController(rows, objects)));
   }
 
   for (const obj of layout.objects ?? []) {

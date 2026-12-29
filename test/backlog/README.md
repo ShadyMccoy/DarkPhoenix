@@ -6,6 +6,17 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
+## Crowded controllers (2026-12-29)
+
+Every test world now has its controller in rock, as real rooms do (`docs/EMPIRE.md`). Three claims in `test/world/` that held
+in the open no longer do. Their bars are unchanged, so they are red until the bot copes:
+
+| Test | In the open | In rock | Bar |
+|---|---:|---:|---:|
+| `ops-feed` `feed-preterm`: points a tick in a level 3 room fed by its level 8 neighbour | 26.2 | 21.8 (14.2 to 24.6 with the rock turned four ways) | above 25 |
+| `ops-shared-link`: share of upgrader work standing empty beside a full bank | 7.9% | 13.2% (3.9% to 13.2%) | below 10% |
+| `ops-react-10`: hires made to wait by a lab tender, in 5,000 ticks | 0 | 1 | 0 |
+
 ## Ranked Open Backlog (as of `ad9426f`)
 
 **Methodology (owner, 2026-12-28):** Match each change to the **smallest, fastest gym that directly tests its mechanism**. Do **not** use long-running sims (`race:rcl8`, `audit:gcl`, `audit:v2`, or multi-minute boards) to score or gate individual changes. Long sims are periodic trend checkpoints over batches of changes — just data points, and we can invent new scoring methods anytime. If a batch of gym-verified improvements makes a long sim worse, treat that as a signal to re-evaluate, isolate the interaction, or clean something up.
