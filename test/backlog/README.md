@@ -304,8 +304,8 @@ baseline for one made after: make it again.
 | `LABS-RING-WRAP` | Merged (`d17127a`, `02f1f5e`): revert `labs.ts:272` modulo wrap overfilling `ring[1]` | `labs.ts`, `test/unit/static-audit-fixes.test.ts` | **`ops-labs 15/15`**, **`ops-react 8/8`**, unit `30/30` |
 | `REFILL-MOVETO-TRAFFIC` | Merged (`dcc1952`, `d69fa4f`): replace `moveByPath` with `moveTo(target, {reusePath:5}) !== ERR_NO_PATH` in `tryMoveRefill` (`ops.ts:3159`) | `ops.ts` | `ops-mineral-anchor 6/6`, filler/bank suites `33/33` |
 | `YOUNG-COLONY-PAIR` | Merged (`8be325f`, `ea17459`): `settleRank` pairs settling miner #1 with settling builder #1 in `pickSpawn` | `planner.ts` | **`ops-young-colony 1/1`**, `spawn1-build +177t <= 180t` |
-| `OPS-CHAIN-BID` | In flight (`swarm/fix-test-world-2`): lower `BIDS.H` from `2.8` to `2.4` in `test/world/ops-chain.test.ts:15` | `test/world/ops-chain.test.ts` | Stage 2A `ops-chain` `twin sold 4337.2` (`#72`) |
-| `HAUL-DIST-6C3M` | In flight (`swarm/fix-test-world-2`): account for unpaved plain tiles on `route.roaded` routes (`5474f77`) in `test/world/ops-haul-distance.test.ts:102` | `test/world/ops-haul-distance.test.ts` | Stage 2A `ops-haul-distance 7/10` (`#83`) |
+| `OPS-CHAIN-BID` | Merged (`79a615f`): lower `BIDS.H` from `2.8` to `2.4` in `test/world/ops-chain.test.ts:15` | `test/world/ops-chain.test.ts` | `ops-chain 3/3` (worth-more checks) |
+| `HAUL-DIST-6C3M` | Merged (`79a615f`): account for unpaved plain tiles on `route.roaded` routes (`5474f77`) in `test/world/ops-haul-distance.test.ts:102-106` | `test/world/ops-haul-distance.test.ts` | `ops-haul-distance 10/10` |
 | `TERM-LOAD-DIST-FLOOR` | In flight (`swarm/term-load-sizing`): measure `termDist` from `storage` (`d=3->1`) and floor body at `2C2M` instead of `Math.max(termLoadEt, 50)` | `planner.ts` | `#83` Leak #2 (`+0.40..+0.53 e/t` on settled `7888`) |
 | `FILLER-BODY-DEMAND` | Queued (after `board:v2`): optional `demandEt` cap in `fillerBody` (`sizing.ts:377-383`, caller `planner.ts:1035`) | `sizing.ts`, `planner.ts` | `#83` Leak #1 (`+1.07..+1.27 e/t` on settled `7888`) |
 
