@@ -17,7 +17,7 @@ import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
 import { chooseGoal } from "./chemistry";
 import type { Goods } from "./labs";
-import { Market, creditWorth } from "./worth";
+import { Market, creditWorth, shipShare } from "./worth";
 import { rateOf } from "./flow";
 import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
 import { doorToward } from "./rooms";
@@ -430,8 +430,65 @@ const storage: Strategy = ({ graph, placement }) => {
 };
 
 const TERMINAL_GAIN_ET = 5;
+const DONOR_LOCAL_OVERHEAD_ET = 4.5;
+const DONOR_SURPLUS_CAP_ET = 16;
 
-const terminalSite: Strategy = ({ graph, placement }) => {
+function lin1TerminalGainEt(graph: NodeGraph, partner: Room, rcl: number, theirRcl: number, budget: number): number {
+  const isDonor = rcl === 8 && theirRcl === 7;
+  const isClimber = rcl === 7 && theirRcl === 8;
+  if ((!isDonor && !isClimber) || !graph.spawnNode) return 0;
+  const bank = graph.banks?.find(b => b.room === partner.name);
+  const edge = bank ? graph.spawnNode.edges[bank.id] : undefined;
+  const landDist = edge?.dist;
+  if (landDist === undefined || landDist <= 0) return 0;
+  const climberName = isClimber ? graph.roomName : partner.name;
+  const remCp = isClimber
+    ? Math.max(0, graph.rooms[graph.roomName].rclProgressTotal - graph.rooms[graph.roomName].rclProgress)
+    : Math.max(
+        0,
+        (partner.controller?.progressTotal ?? (typeof CONTROLLER_LEVELS !== "undefined" ? CONTROLLER_LEVELS[7] : 0)) -
+          (partner.controller?.progress ?? 0)
+      );
+  if (remCp <= 0) return 0;
+  const donorRoom = isDonor ? Game.rooms[graph.roomName] : partner;
+  const donorSources = isDonor
+    ? Math.max(1, graph.sourceNodes.filter(s => graph.miningRoomOf[s.id] === graph.roomName).length)
+    : donorRoom?.find?.(FIND_SOURCES)?.length ?? 2;
+  const flowEt = Math.max(0, donorSources * SOURCE_RATE - DONOR_LOCAL_OVERHEAD_ET);
+  if (flowEt < 1) return 0;
+  const fleet = haulerFleetFor(flowEt, landDist, budget, Boolean(edge?.roaded));
+  const fleetHire = fleet ? scoreSpawn(fleet.body, 1) : null;
+  const fleetScore = fleet && fleetHire ? scoreHaul(fleet.body, landDist, fleetHire.arrivalTtl ?? 0, flowEt) : null;
+  const landEt = fleet && fleetScore?.ok ? fleet.count * fleetScore.consumes.energyEt : 0;
+  if (landEt <= 0) return 0;
+  const range = Game.map?.getRoomLinearDistance?.(graph.roomName, partner.name, true) ?? 1;
+  const loss = shipShare(range);
+  const taxEt = flowEt * loss;
+  const loadFlowEt = flowEt * (1 + loss);
+  const loadBody = haulerBodyFor(loadFlowEt, 2, budget, false);
+  const loadHire = loadBody ? scoreSpawn(loadBody, 2) : null;
+  const loadScore = loadBody && loadHire ? scoreHaul(loadBody, 2, loadHire.arrivalTtl ?? 0, loadFlowEt) : null;
+  const loaderEt = loadScore?.ok ? loadScore.consumes.energyEt * 2 : 0;
+  const netGainEt = landEt - taxEt - loaderEt;
+  if (netGainEt <= 0) return 0;
+  const climberRoom = isClimber ? Game.rooms[graph.roomName] : partner;
+  const climberSources = isClimber
+    ? Math.max(1, graph.sourceNodes.filter(s => s.room === graph.roomName).length)
+    : climberRoom?.find?.(FIND_SOURCES)?.length ?? 1;
+  const otherRooms = Object.values(Game.rooms).filter(r => r.name !== climberName && r.controller?.my);
+  const liveInflow = isClimber ? Math.max(0, graph.spawnNode.inflowEt ?? 0) : 0;
+  const estClimberRate = Math.max(
+    SOURCE_RATE,
+    climberSources * SOURCE_RATE +
+      otherRooms.reduce((sum, r) => sum + ((r.controller?.level ?? 0) >= 7 ? DONOR_SURPLUS_CAP_ET : 0), 0),
+    climberSources * SOURCE_RATE + liveInflow
+  );
+  const remTicks = remCp / estClimberRate;
+  const buildCost = (COST.terminal ?? 100000) * (partner.terminal ? 1 : 2);
+  return buildCost / netGainEt < remTicks ? netGainEt : 0;
+}
+
+const terminalSite: Strategy = ({ graph, placement, budget }) => {
   const { rcl } = graph.rooms[graph.roomName];
   if ((CONTROLLER_STRUCTURES.terminal?.[rcl] ?? 0) === 0 || (graph.built.terminal ?? 0) > 0 || graph.terminalPosition) {
     return [];
@@ -439,26 +496,35 @@ const terminalSite: Strategy = ({ graph, placement }) => {
   if (!graph.hasStorage || !graph.spawnNode) return [];
   if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[rcl] ?? 0)) return [];
   const myStore = graph.spawnNode.bufferedEnergy ?? 0;
-  const feedsRooms =
-    typeof Game !== "undefined" &&
-    Object.values(Game.rooms).some(r => {
-      if (r.name === graph.roomName || !r.controller?.my) return false;
+  let feedsRooms = false;
+  let lin1Gain = 0;
+  if (typeof Game !== "undefined") {
+    for (const r of Object.values(Game.rooms)) {
+      if (r.name === graph.roomName || !r.controller?.my) continue;
       const theirRcl = r.controller.level ?? 0;
-      if (theirRcl < 6) return false;
+      if (theirRcl < 6) continue;
       const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, r.name, false) ?? 0;
       const reachable = graph.banks === undefined || graph.banks.some(b => b.room === r.name);
-      if (dist < 2 && reachable && !(rcl === 8 && Boolean(r.terminal))) return false;
+      if (dist < 2 && reachable && !(rcl === 8 && Boolean(r.terminal))) {
+        const gain = lin1TerminalGainEt(graph, r, rcl, theirRcl, budget);
+        if (gain > lin1Gain) lin1Gain = gain;
+        continue;
+      }
       const theirStore = r.storage?.store?.[RESOURCE_ENERGY] ?? 0;
-      return (
+      if (
         Boolean(r.terminal) ||
         (rcl === 8 && theirRcl < 8 && theirStore < 50000) ||
         (theirRcl === 8 && rcl < 8 && myStore < 50000) ||
         (myStore >= 50000 && theirStore < 50000) ||
         (theirStore >= 50000 && myStore < 50000)
-      );
-    });
+      ) {
+        feedsRooms = true;
+        break;
+      }
+    }
+  }
   const marketOpen = creditWorth(graph.market) !== null;
-  if (!feedsRooms && !marketOpen) return [];
+  if (!feedsRooms && lin1Gain <= 0 && !marketOpen) return [];
   const labPlan = marketOpen ? computeLabSite(graph, placement) : null;
   const labSpot =
     labPlan && labPlan.labs.length >= 3 && !graph.occupiedPositions.has(tile(labPlan.terminal))
@@ -471,7 +537,7 @@ const terminalSite: Strategy = ({ graph, placement }) => {
       : null;
   const spot = labSpot ?? placement.terminal;
   if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
-  return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];
+  return [{ ...spot, gainEt: feedsRooms || marketOpen ? TERMINAL_GAIN_ET : lin1Gain, why: "shipping and market" }];
 };
 
 function labStock(graph: NodeGraph, terminal: StructureTerminal): Goods {
