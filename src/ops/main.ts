@@ -9,7 +9,7 @@
  *   5. Accumulate actuals + CPU per op and reconcile against recorded predictions
  */
 import "./ambient";
-import { buildNodeGraph } from "./nodes";
+import { buildNodeGraph, newsOf, readOutposts } from "./nodes";
 import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
@@ -21,6 +21,7 @@ import {
   runFromKeepers,
   runHauling,
   runRetreat,
+  runScout,
   runUpgrading
 } from "./ops";
 import {
@@ -36,6 +37,8 @@ import {
   spawnShortfall
 } from "./planner";
 import { inPeril } from "./perils";
+import { bankReserve } from "./stock";
+import { NEWS_EVERY, tellNews } from "./shards";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
@@ -80,6 +83,21 @@ function finishLoad(c: Creep, graph: NodeGraph): void {
   runHauling(from, to, c);
 }
 
+/** On a shard without a spawn of ours: whoever came through a gate looks round, and the news goes home. */
+function lookRound(): void {
+  const crew = Object.values(Game.creeps);
+  const tells = Game.time % NEWS_EVERY === 0;
+  if (crew.length === 0 && !tells) return;
+  const outposts = readOutposts();
+  for (const c of crew) {
+    const post = outposts.find(({ gate }) => gate.room === (c.memory.opRoom ?? c.room.name));
+    if (!post) continue;
+    c.memory.opRoom = post.gate.room;
+    if (c.body.every(p => p.type === MOVE)) runScout(post.gate.room, post.unseen, c);
+  }
+  if (tells) tellNews(outposts.map(newsOf));
+}
+
 installTraffic();
 
 export const loop = (): void => {
@@ -119,6 +137,7 @@ export const loop = (): void => {
         graph.spawnNode.filler = graph.rooms[graph.roomName].creeps.some(
           c => !c.spawning && (c.memory.job?.startsWith("fill:") ?? false) && c.getActiveBodyparts(CARRY) > 0
         );
+        graph.spawnNode.reserve = bankReserve(graph);
       }
       const cached = plans[roomName];
       const hasLiveInflow = feedsSpawn(graph, cached?.ops ?? []);
@@ -353,6 +372,8 @@ export const loop = (): void => {
         );
       }
     }
+
+    if (Object.keys(Game.spawns).length === 0) lookRound();
 
     resolveTraffic();
   } catch (err) {

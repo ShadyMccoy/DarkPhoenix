@@ -240,6 +240,9 @@ link vs. haul, filler saturation), pack them into a single FastSim world with
   Trust a loss only above the printed drift; use `--starts 3` before claiming a gain, `--long` for repeated raids.
   `test/sim/raids.js` holds the server's raid rules: `sendRaid` for one exact raid, `raidClock` for raids the bot's
   own mining brings on in a long run.
+- **Spawns that wait for energy** (`npm run gym:hub`, 20 seconds): `test/sim/hubGym.js` splits a spawn's waits into bank
+  empty, not carried yet and saving up, in small rooms and in the busy room of `board:v2`. `--float 1000` shows the most a
+  reserve of that size could do. `npm run gym:filler` holds the bank full and drains the extensions as fast as spawns can.
 - **Tower aim** (`npm run gym:towers`, half a minute): `test/sim/towerRange.js` puts towers and a raid in a room with
   no economy, on ten rungs; `-- --count` holds the raid and varies the towers (over a minute). Add a way of aiming to `test/sim/towerRules.ts`; `live` is the bot's own. Climb here
   first, then show with `gym:invaders` that the colony gains.

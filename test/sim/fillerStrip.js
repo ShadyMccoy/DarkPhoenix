@@ -40,6 +40,8 @@ function sacLayout(room, ctrl, sources, bank, extraObstacles = []) {
     STRUCTURE_LINK: "link",
     STRUCTURE_TERMINAL: "terminal",
     STRUCTURE_CONTAINER: "container",
+    STRUCTURE_SPAWN: "spawn",
+    STRUCTURE_TOWER: "tower",
     Game: {
       cpu: { getUsed: () => 0 },
       map: {

@@ -16,6 +16,7 @@
 
 import { GUARDED_COST, eachGuardedTile, isClosed, isGuarded } from "./paths";
 import { inPeril, perilIn } from "./perils";
+import { doorToward } from "./rooms";
 
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
 const CREEP_COST = 4;
@@ -137,10 +138,14 @@ export function installTraffic(): void {
     c?: MoveToOpts
   ): ScreepsReturnCode {
     const byXY = typeof a === "number";
-    const goal = byXY ? this.pos : (a as RoomPosition | { pos: RoomPosition });
+    const target = byXY ? this.pos : (a as RoomPosition | { pos: RoomPosition });
+    const here = { room: this.pos.roomName, x: this.pos.x, y: this.pos.y };
+    const door = doorToward(here, ("pos" in target ? target.pos : target).roomName);
+    const goal = door ? new RoomPosition(door.x, door.y, door.room) : target;
     const goalRoom = ("pos" in goal ? goal.pos : goal).roomName;
     const opts: MoveToOpts = {
       ...((byXY ? c : b) as MoveToOpts | undefined),
+      ...(door ? { range: 0, maxRooms: undefined } : {}),
       ignoreCreeps: true,
       costCallback: (roomName: string, matrix: CostMatrix) => {
         const room = Game.rooms[roomName];
@@ -170,7 +175,7 @@ export function installTraffic(): void {
         return out;
       }
     };
-    return byXY ? moveTo.call(this, a, b, opts) : moveTo.call(this, a, opts);
+    return byXY ? moveTo.call(this, a, b, opts) : moveTo.call(this, goal, opts);
   };
 }
 
