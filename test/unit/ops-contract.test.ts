@@ -203,7 +203,7 @@ describe("ops sites", () => {
     const limit = CONTROLLER_STRUCTURES.container[3];
     assert.equal(bestSite(atLimit({ container: limit - 1 }))?.structureType, "container");
     assert.isNull(bestSite(atLimit({ container: limit })), "standing containers fill the level");
-    const site = { room: { name: "W0N0" }, structureType: "container" };
+    const site = { pos: { roomName: "W0N0" }, room: { name: "W0N0" }, structureType: "container" };
     assert.isNull(bestSite(atLimit({ container: limit - 1 }, [site])), "an open site takes the last slot");
   });
 

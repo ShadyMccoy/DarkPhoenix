@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
 import * as C from "@screeps/common/lib/constants";
-import { BORDERED_TERRAIN, extensions, find, findAll, runFor } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, extensions, find, findAll, objects, opsBot, runFor } from "../sim/opsWorld";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { FastSim } = require("../sim/fastSim");
 
@@ -385,3 +385,98 @@ describe("gym: lab GH boost physics & depletion (MIN-BOOST PR1)", function () {
     assert.closeTo(oddRun.grossCpPerEnergy, 13 / 9, 0.001);
   });
 });
+
+describe("gym: end-to-end real opsBot GH upgrader boosting (MIN-BOOST PR2b-wire)", function () {
+  this.timeout(120000);
+  const bot = opsBot("ops-boost-e2e");
+
+  function runBotScenario(terminalGH: number, ticks: number) {
+    const at = (dx: number, dy: number) => ({ x: 32 + dx, y: 27 + dy });
+    const terminalStore: Record<string, number> = { energy: 5000 };
+    if (terminalGH > 0) terminalStore.GH = terminalGH;
+    const sim = new FastSim({ botFile: bot.file, logConsole: false, audit: true });
+    sim.addRoom(ROOM, BORDERED_TERRAIN, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 6, progress: 0 },
+      { type: "source", x: 40, y: 25 },
+      { type: "source", x: 10, y: 25 },
+      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
+      { type: "storage", x: 25, y: 23, energy: 50000 },
+      { type: "terminal", ...TERMINAL_POS, store: terminalStore },
+      ...LAB_OFFSETS.map(([dx, dy]) => ({ type: "lab", ...at(dx, dy) })),
+      ...extensions(40, { energy: 50, level: 6 })
+    ]);
+
+    let cpGained = 0;
+    let energySpent = 0;
+    let events = 0;
+    let boostedCp = 0;
+    let boostedEnergy = 0;
+    let boostedEvents = 0;
+    let firstBoostTick: number | null = null;
+    const totalGH = (s: any): number => objects(s).reduce((sum, o) => sum + (o.store?.GH || 0), 0);
+
+    const startGH = totalGH(sim);
+    runFor(sim, ticks, tick => {
+      if (firstBoostTick === null && terminalGH > 0 && totalGH(sim) < startGH) {
+        firstBoostTick = tick;
+      }
+      const logs: any[] = sim.eventLogs?.[ROOM] || [];
+      for (const ev of logs) {
+        if (ev.event === C.EVENT_UPGRADE_CONTROLLER) {
+          cpGained += ev.data.amount;
+          energySpent += ev.data.energySpent;
+          events++;
+          if (firstBoostTick !== null) {
+            boostedCp += ev.data.amount;
+            boostedEnergy += ev.data.energySpent;
+            boostedEvents++;
+          }
+        }
+      }
+    });
+
+    const endGH = totalGH(sim);
+    const labGH = findAll(sim, "lab").reduce((sum, l) => sum + (l.store.GH || 0), 0);
+    const labEnergy = findAll(sim, "lab").reduce((sum, l) => sum + (l.store.energy || 0), 0);
+    return {
+      sim,
+      cpGained,
+      energySpent,
+      events,
+      cpPerEnergy: energySpent > 0 ? cpGained / energySpent : 0,
+      boostedCp,
+      boostedEnergy,
+      boostedEvents,
+      boostedCpPerEnergy: boostedEnergy > 0 ? boostedCp / boostedEnergy : 0,
+      firstBoostTick,
+      ghConsumed: startGH - endGH,
+      labGH,
+      labEnergy
+    };
+  }
+
+  it("boosts RCL6 upgrader with pre-stocked GH and achieves >= +40% CP/energy without stalling", () => {
+    const TICKS = 2200;
+    const control = runBotScenario(0, TICKS);
+    const boosted = runBotScenario(3000, TICKS);
+
+    assert.equal(control.sim.errors.length, 0, control.sim.errors[0]);
+    assert.equal(boosted.sim.errors.length, 0, boosted.sim.errors[0]);
+    assert.isAbove(control.energySpent, 5000, "control upgraded too little");
+    assert.isAbove(boosted.boostedEnergy, 5000, "boosted upgraded too little after boosting");
+    assert.isAtLeast(boosted.ghConsumed, 300, "expected GH to be consumed by boostCreep");
+    assert.isNotNull(boosted.firstBoostTick);
+    assert.isAtLeast(boosted.boostedCpPerEnergy, control.cpPerEnergy * 1.4);
+    assert.equal(boosted.labGH, 0, "boost lab GH should deplete cleanly");
+    assert.equal(boosted.labEnergy, 0, "boost lab energy should deplete cleanly");
+
+    // eslint-disable-next-line no-console
+    console.log(
+      `[ops-boost-e2e] control: cp=${control.cpGained} e=${control.energySpent} cp/e=${control.cpPerEnergy.toFixed(4)} | ` +
+        `boosted: firstBoostTick=${boosted.firstBoostTick} gh=${boosted.ghConsumed} full=${boosted.cpPerEnergy.toFixed(4)} ` +
+        `postBoost=${boosted.boostedCpPerEnergy.toFixed(4)} (cp=${boosted.boostedCp} e=${boosted.boostedEnergy}) ` +
+        `gain=+${(((boosted.boostedCpPerEnergy / control.cpPerEnergy) - 1) * 100).toFixed(1)}% labGH=${boosted.labGH} labE=${boosted.labEnergy}`
+    );
+  });
+});
+

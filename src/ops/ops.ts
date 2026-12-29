@@ -87,8 +87,11 @@ function range(ax: number, ay: number, bx: number, by: number): number {
   return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
 }
 
-function near(creep: Creep, target: { pos: { x: number; y: number } }, dist = 1): boolean {
-  return range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) <= dist;
+function near(creep: Creep, target: { pos: { x: number; y: number; roomName?: string } }, dist = 1): boolean {
+  return (
+    (!target.pos.roomName || creep.room.name === target.pos.roomName) &&
+    range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) <= dist
+  );
 }
 
 /** Cross-room-safe Chebyshev range: Infinity if creep and target are in different rooms! */
@@ -1774,11 +1777,41 @@ export function upgradeCp(creep: Creep, spend: number, carryEnergy: number): num
   return Math.floor(energy + bonus);
 }
 
+export const BOOST_MIN_TTL = 100;
+
+export function unboostedWorkParts(creep: Creep): number {
+  if (!creep.body?.length) return 0;
+  return creep.body.filter(p => p.type === WORK && (creep.spawning || p.hits > 0) && !p.boost).length;
+}
+
+function boostLabFor(creep: Creep, boost?: { mineral: ResourceConstant; labNode: WorldNode }): StructureLab | null {
+  if (!boost || creep.spawning || (creep.ticksToLive ?? 0) <= BOOST_MIN_TTL) return null;
+  const labs = boost.labNode.labs;
+  if (!labs?.length) return null;
+  const unboosted = unboostedWorkParts(creep);
+  if (unboosted <= 0) return null;
+  const plan = boost.labNode.labPlan;
+  const lab = plan?.boostLab ? labs.find(l => l.id === plan.boostLab) : undefined;
+  if (!lab) return null;
+  if (plan?.boostReady) return lab;
+  const term = boost.labNode.terminal;
+  const inLabs = labs.reduce((sum, l) => sum + (l.mineralType === boost.mineral ? l.store[boost.mineral] ?? 0 : 0), 0);
+  const energyInLabs = labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+  if (
+    inLabs + (term?.store[boost.mineral] ?? 0) < LAB_BOOST_MINERAL * unboosted ||
+    energyInLabs + (term?.store[RESOURCE_ENERGY] ?? 0) < LAB_BOOST_ENERGY * unboosted
+  ) {
+    return null;
+  }
+  return lab;
+}
+
 export function runUpgrading(
   supplyNode: WorldNode,
   controllerNode: WorldNode,
   creep: Creep,
-  hub: WorldNode | null = null
+  hub: WorldNode | null = null,
+  boost?: { mineral: ResourceConstant; labNode: WorldNode }
 ): Report<"control"> {
   const c0 = nowCpu();
   let cp = 0;
@@ -1788,6 +1821,12 @@ export function runUpgrading(
     cpu: nowCpu() - c0,
     deliveredTtl
   });
+
+  const boostLab = boostLabFor(creep, boost);
+  if (boostLab) {
+    moveToBoostLab(creep, boostLab);
+    return done();
+  }
 
   const ctrl = controllerNode.controller;
   const workParts = creep.getActiveBodyparts(WORK);
@@ -2208,6 +2247,7 @@ export function runRepair(
   const larder =
     target.structureType === STRUCTURE_CONTAINER &&
     target.store[RESOURCE_ENERGY] >= Math.min(cap - carried, workParts * LARDER_TICKS) &&
+    creep.room.name === targetPos.room &&
     nodeRange(creep, targetPos) <= nodeRange(creep, supplyNode)
       ? target
       : undefined;
@@ -2520,13 +2560,33 @@ function stepAway(creep: Creep, foes: RoomPosition[], gap = 6): void {
   if (path.length > 0) creep.move(creep.pos.getDirectionTo(path[0]));
 }
 
+function waitingForPair(creep: Creep, room: string): boolean {
+  const job = creep.memory.job;
+  if (!job || !Game.creeps) return false;
+  const peers = Object.values(Game.creeps).filter(c => c.memory.job === job && c.name !== creep.name);
+  if (peers.length === 0 || peers.some(p => p.room.name === room)) return false;
+  if ((creep.ticksToLive ?? 0) <= 200) return false;
+  return !peers.every(
+    p => !p.spawning && p.room.name === creep.room.name && range(creep.pos.x, creep.pos.y, p.pos.x, p.pos.y) <= 3
+  );
+}
+
+function rallyForPair(creep: Creep, room: string): void {
+  const [dir] = nextExitsToward(creep.room.name, room, true);
+  const tiles = dir ? creep.room.find(dir) : [];
+  if (tiles.length === 0) return;
+  const gate = tiles[Math.floor(tiles.length / 2)];
+  moveToward(creep, { x: gate.x, y: gate.y, room: creep.room.name }, 4, { reusePath: 4, maxRooms: 1 });
+}
+
 /** Shoots from range 3 and backs off from anything closer. */
 export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<"damage"> {
   const c0 = nowCpu();
   let output = 0;
   let deliveredTtl: number | undefined;
   if (creep.room.name !== room) {
-    moveToward(creep, { x: 25, y: 25, room }, 20);
+    if (waitingForPair(creep, room)) rallyForPair(creep, room);
+    else moveToward(creep, { x: 25, y: 25, room }, 20);
   } else {
     if (!creep.memory.arrived) {
       creep.memory.arrived = true;
@@ -2546,6 +2606,33 @@ export function runGuard(room: string, hostiles: Creep[], creep: Creep): Report<
       moveToward(creep, { x, y, room }, 3, { reusePath: 2 });
     } else {
       moveToward(creep, { x: 25, y: 25, room }, 20);
+    }
+  }
+  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+export function runCoreBuster(room: string, at: { x: number; y: number }, creep: Creep): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  if (creep.room.name !== room) {
+    moveToward(creep, { x: at.x, y: at.y, room }, 1);
+  } else {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const core = creep.room
+      .find(FIND_HOSTILE_STRUCTURES)
+      .find(s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) === 0);
+    if (core) {
+      if (range(creep.pos.x, creep.pos.y, core.pos.x, core.pos.y) <= 1) {
+        if (creep.attack(core) === OK) output = ATTACK_HIT * creep.getActiveBodyparts(ATTACK);
+      } else {
+        moveToward(creep, { x: core.pos.x, y: core.pos.y, room }, 1, { reusePath: 4, maxRooms: 1 });
+      }
+    } else {
+      moveToward(creep, { x: at.x, y: at.y, room }, 2, { reusePath: 4, maxRooms: 1 });
     }
   }
   return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
@@ -2732,6 +2819,34 @@ function focusFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
 const healsOf = (h: Creep): number =>
   h.body.reduce((n, p) => n + (p.type === HEAL && p.hits > 0 ? HEAL_POWER * (boostOf(p).heal ?? 1) : 0), 0);
 
+function healedNow(hostiles: Creep[]): Map<string, number> {
+  const got = new Map<string, number>();
+  for (const h of hostiles) {
+    const inReach = hostiles
+      .map(c => ({ c, away: range(h.pos.x, h.pos.y, c.pos.x, c.pos.y) }))
+      .filter(x => x.away <= 3);
+    const heal = healsOf(h);
+    if (inReach.length === 0 || heal === 0) continue;
+    const patient = inReach.reduce((best, x) => (x.c.hitsMax - x.c.hits > best.c.hitsMax - best.c.hits ? x : best));
+    const amt = patient.away <= 1 ? heal : Math.floor(heal / 3);
+    got.set(patient.c.id, (got.get(patient.c.id) ?? 0) + amt);
+  }
+  return got;
+}
+
+function splitFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
+  const healed = healedNow(hostiles);
+  const dmg = (h: Creep): number =>
+    towers.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0);
+  const open = hostiles
+    .filter(h => (healed.get(h.id) ?? 0) === 0)
+    .sort((a, b) => a.hits - b.hits || (a.id < b.id ? -1 : 1));
+  if (open.length > 0) return open;
+  return [...hostiles]
+    .sort((a, b) => dmg(b) - (healed.get(b.id) ?? 0) - (dmg(a) - (healed.get(a.id) ?? 0)))
+    .slice(0, 1);
+}
+
 /** Hits a creep loses to `dealt`: boosted TOUGH lets only a part of it through. */
 function hitsLost(h: Creep, dealt: number): number {
   let left = dealt;
@@ -2788,7 +2903,19 @@ export function runTowers(
     const healing = hostiles.reduce((n, h) => n + healsOf(h), 0);
     const scans = healers > 0 && healing >= loaded.length * towerPower(TOWER_FALLOFF_RANGE);
     const targets =
-      scans && fight.scan ? scanFire(loaded, hostiles, healers, Game.time - fight.began) : focusFire(loaded, hostiles);
+      scans && fight.scan
+        ? loaded.length === 1 ||
+          (healers === 1 &&
+            !hostiles.some(
+              h =>
+                hitsLost(
+                  h,
+                  loaded.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0)
+                ) > healing
+            ))
+          ? splitFire(loaded, hostiles)
+          : scanFire(loaded, hostiles, healers, Game.time - fight.began)
+        : focusFire(loaded, hostiles);
     loaded.forEach((t, i) => {
       const target = targets[i % targets.length];
       if (target && t.attack(target) === OK) {
@@ -3329,7 +3456,7 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
   const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
   const ctrlTakes = Boolean(link && ctrlNode?.link && ctrlNode.linkFed && ctrlFree >= 400 && linkReady);
-  const aboveReserve = !hubNode.reserve || (bank?.store[RESOURCE_ENERGY] ?? 0) > heldForBodies(hubNode);
+  const aboveReserve = !hubNode.filler || (bank?.store[RESOURCE_ENERGY] ?? 0) > heldForBodies(hubNode);
   const feed = ctrlTakes && !hubNode.saving && aboveReserve;
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;

@@ -435,6 +435,9 @@ export const loop = (): void => {
     for (const name of Object.keys(Memory.creeps ?? {})) {
       if (!Game.creeps[name]) delete Memory.creeps[name];
     }
+    for (const name of orphanSince.keys()) {
+      if (!Game.creeps[name]) orphanSince.delete(name);
+    }
 
     const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
     const homes: PlannedRoom[] = [];
@@ -443,7 +446,7 @@ export const loop = (): void => {
     for (const roomName of Object.keys(Game.rooms)) {
       const room = Game.rooms[roomName];
       if (!room.controller || !room.controller.my) continue;
-      if (room.find(FIND_MY_SPAWNS).length === 0) {
+      if (!room.find(FIND_MY_SPAWNS).some(s => typeof s.isActive !== "function" || s.isActive())) {
         spawnless.push(room);
         continue;
       }

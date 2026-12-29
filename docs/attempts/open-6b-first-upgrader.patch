@@ -1,0 +1,23 @@
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index 8259b88..9895dd0 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -4213,6 +4213,18 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
+   const keystone = (op: Op): number =>
+     op.kind === "hunt" ? 2 : op.kind === "mine" && op.inputs.sourceRate > SOURCE_RATE ? 1 : 0;
+ 
++  const firstUp =
++    energyCapacityAvailable < 550 ? incomplete.find(x => x.op.kind === "upgrade" && x.have === 0) : undefined;
++  const primaryMine = primaryIncomplete.find(x => isPrimaryFeedMine(x.op));
++  const hasLivePrimary = primaryMine ? primaryMine.have >= Math.min(2, primaryMine.op.target) : plan.ops.some(isPrimaryFeedMine);
++  if (
++    firstUp &&
++    !primaryIncomplete.some(x => x.have === 0) &&
++    hasLivePrimary &&
++    energyAvailable >= opsBodyCost(firstUp.op.body)
++  ) {
++    return spawnPick(firstUp.op, true, "first-upgrader", [firstUp], 0);
++  }
+   let rule = "expand";
+   let pickList = incomplete;
+   if (primaryIncomplete.length > 0) {

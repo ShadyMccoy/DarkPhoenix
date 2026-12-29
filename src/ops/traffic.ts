@@ -55,7 +55,7 @@ const EXIT_BORDERS: [ExitKey, (i: number) => [number, number]][] = [
 let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
-let stuck = new Map<string, { x: number; y: number; ticks: number }>();
+let stuck = new Map<string, { room: string; x: number; y: number; ticks: number }>();
 const STUCK_TICKS = 2;
 /** Shorter waits are normal in a crowd: serving them out of turn costs more than it saves. */
 const HELD_UP_TICKS = 20;
@@ -206,13 +206,13 @@ export function installTraffic(): void {
 
 /** Call before any creep acts. */
 export function beginTraffic(): void {
-  const still = new Map<string, { x: number; y: number; ticks: number }>();
+  const still = new Map<string, { room: string; x: number; y: number; ticks: number }>();
   for (const name of intents.keys()) {
     const c = Game.creeps[name];
     if (!c || c.fatigue > 0) continue;
     const was = stuck.get(name);
-    const same = was !== undefined && was.x === c.pos.x && was.y === c.pos.y;
-    still.set(name, { x: c.pos.x, y: c.pos.y, ticks: same ? was!.ticks + 1 : 0 });
+    const same = was !== undefined && was.room === c.pos.roomName && was.x === c.pos.x && was.y === c.pos.y;
+    still.set(name, { room: c.pos.roomName, x: c.pos.x, y: c.pos.y, ticks: same ? was!.ticks + 1 : 0 });
   }
   stuck = still;
   intents = new Map();
@@ -241,7 +241,7 @@ export function resolveTraffic(): void {
     const blocker = occupant.get(key(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
     if (!blocker) continue;
     const held = (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
-    const passesEmpty = held && Boolean(mover.memory.d) && !blocker.memory.d && blocker.store[RESOURCE_ENERGY] === 0;
+    const passesEmpty = held && Boolean(mover.memory.d) && !blocker.memory.d && blocker.store.getUsedCapacity() === 0;
     const pushes = hauler(mover)
       ? hauler(blocker)
         ? passesEmpty

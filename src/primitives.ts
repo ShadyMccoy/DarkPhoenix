@@ -305,6 +305,7 @@ export function bodyList(s: WorkmanShape): ("work" | "carry" | "move")[] {
  * exists precisely to measure how wrong this model is before M3 refines it.
  */
 export function workmanCycleRate(s: WorkmanShape, distance: number): number {
+  if (s.work <= 0 || s.carry <= 0) return 0;
   const fill = (s.carry * CARRY_CAP) / (HARVEST_POWER * s.work);
   const cycle = fill + 2 * distance + 1;
   return (s.carry * CARRY_CAP) / cycle;
@@ -316,6 +317,7 @@ export function workmanCycleRate(s: WorkmanShape, distance: number): number {
  * per body = work · fill/cycle. Clamped to the source's standing room.
  */
 export function workmenPerSource(s: WorkmanShape, distance: number, spots: number): number {
+  if (s.work <= 0 || s.carry <= 0) return Math.max(1, spots);
   const fill = (s.carry * CARRY_CAP) / (HARVEST_POWER * s.work);
   const cycle = fill + 2 * distance + 1;
   const effectiveWork = s.work * (fill / cycle);
@@ -392,7 +394,7 @@ export function fitToHunt(body: FighterShape, hurt = 0): boolean {
  * keeper 300 ticks after the last was first hurt. 1 when it is no match for a keeper.
  */
 export function keeperOutShare(body: FighterShape, lairs: number, hop: number): number {
-  if (!fitToHunt(body)) return 1;
+  if (lairs <= 0 || !fitToHunt(body)) return 1;
   const { move, attack, heal } = body;
   const due = new Array<number>(lairs).fill(0);
   let clock = 0;

@@ -37,7 +37,9 @@ describe("SWAMP-DIST-PHYSICS measureRoad asymmetric empty-return and paved swamp
     STRUCTURE_PORTAL: "portal",
     STRUCTURE_INVADER_CORE: "invaderCore",
     TERRAIN_MASK_WALL: 1,
-    TERRAIN_MASK_SWAMP: 2
+    TERRAIN_MASK_SWAMP: 2,
+    CREEP_LIFE_TIME: 1500,
+    CREEP_CLAIM_LIFE_TIME: 600
   };
 
   beforeEach(() => {

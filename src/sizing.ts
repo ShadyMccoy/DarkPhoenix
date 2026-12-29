@@ -133,7 +133,21 @@ export function guardCrew(
       return { body: { work: 0, carry: 0, move: ranged, ranged }, count: Math.min(2, Math.max(1, needed)) };
     }
   }
+  if (biggest >= 2 && most >= 2 && 10 * biggest - foe.heal <= 0) {
+    const lasts = Math.min(CREEP_LIFE, foe.shots > 0 ? (200 * biggest) / foe.shots : Infinity);
+    for (let count = 2; count <= most; count++) {
+      const bite = 10 * biggest * count - foe.heal;
+      if (bite > 0 && bite * lasts >= foe.hits) {
+        return { body: { work: 0, carry: 0, move: biggest, ranged: biggest }, count };
+      }
+    }
+  }
   return null;
+}
+
+export function coreBusterBody(budget: number): (BodyShape & { attack: number }) | null {
+  const pairs = Math.min(25, Math.floor(budget / 130));
+  return pairs >= 1 ? { work: 0, carry: 0, move: pairs, attack: pairs } : null;
 }
 
 /** A walk in the game takes this much longer than on the map. */
@@ -146,6 +160,7 @@ const hunters = new Map<string, FighterShape | null>();
  * At least one MOVE to each other part. Null when none can be bought. Remembered, as every plan asks again.
  */
 export function hunterBody(budget: number, lairs: number, lap: number): FighterShape | null {
+  if (lairs <= 0) return null;
   const key = `${budget}:${lairs}:${lap}`;
   const known = hunters.get(key);
   if (known !== undefined) return known;
@@ -395,15 +410,27 @@ export function fillerCount(
  */
 export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
-  if (budget < overhead + PART_COST.work) return null;
+  if (maxWork <= 0 || budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
   const carry = work === 15 && budget >= 5000 ? 2 : 1;
-  const extraMove =
-    work >= 12 &&
-    walk !== undefined &&
-    walk >= 15 &&
-    budget >= work * PART_COST.work + carry * PART_COST.carry + 2 * PART_COST.move;
-  return { work, carry, move: extraMove ? 2 : 1 };
+  let move = 1;
+  if (work >= 12 && walk !== undefined && walk >= 15) {
+    const valid: { m: number; score: number }[] = [];
+    let bestScore = -1;
+    for (let m = 1; m <= work; m++) {
+      const candidate = { work, carry, move: m };
+      const cost = bodyCost(candidate);
+      if (cost > budget || partCount(candidate) > BODY_PART_LIMIT) break;
+      const life = CREEP_LIFE - walk * walkPace(candidate);
+      if (life <= 0) continue;
+      const score = (work * life) / cost;
+      valid.push({ m, score });
+      if (score > bestScore) bestScore = score;
+    }
+    const picked = valid.find(v => v.score >= bestScore * 0.99);
+    if (picked) move = picked.m;
+  }
+  return { work, carry, move };
 }
 
 /**

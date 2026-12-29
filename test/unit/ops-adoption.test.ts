@@ -161,7 +161,26 @@ describe("ops adoption: who goes where", () => {
     assert.isFalse(hires(BODY), "a whole creep has the job");
     assert.isTrue(hires({ work: 1, carry: 2, move: 6 }), "half a creep");
     assert.isTrue(hires(BODY, 30), "one about to die");
-    assert.isFalse(hires({ work: 1, carry: 2, move: 6 }, 1000, false), "a hire of the room's own counts as before");
+    const repairRoom = home("W2N1", []);
+    repairRoom.graph.damagedRoads = [{ hits: 100, hitsMax: 5000 }] as any;
+    repairRoom.plan.ops = makeCrewedOp(
+      "repair",
+      "W2N1",
+      {
+        spawnNodeId: "spawn:W2N1",
+        room: "W2N1",
+        supply: { good: "energy", at: "spawn:W2N1", rate: 10 } as any,
+        body: BODY,
+        count: 1,
+        walk: 10
+      } as any,
+      { priority: 200, replaceLead: 50 }
+    );
+    const repairOp = repairRoom.plan.ops.find(o => o.kind === "repair")!;
+    const local = creep("local", { work: 1, carry: 2, move: 6 }, { ttl: 1000, job: repairOp.id });
+    local.memory.adopted = false;
+    repairRoom.graph.rooms.W2N1.creeps.push(local);
+    assert.isFalse(Boolean(pickSpawn(repairRoom.graph, repairRoom.plan)?.op), "a hire of the room's own counts as before");
   });
 });
 
