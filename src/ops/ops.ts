@@ -43,7 +43,7 @@ export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
 import type { Inputs, OpOf } from "./contract";
-import { FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
+import { BoostRequest, FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
 import { Den, OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
 import { Worn, mendWithTower, towerReach } from "./upkeep";
 import { MIN_LOT } from "./worth";
@@ -1751,6 +1751,29 @@ function drawFromBank(creep: Creep, hub: WorldNode | null, spend: number): boole
   return true;
 }
 
+export const boostOf = (p: BodyPartDefinition): Record<string, number> =>
+  p.boost && typeof BOOSTS !== "undefined"
+    ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[p.type]?.[p.boost] ?? {}
+    : {};
+
+/** Controller points gained for `energy = Math.min(spend, carryEnergy)`, matching engine Math.floor on boosts. */
+export function upgradeCp(creep: Creep, spend: number, carryEnergy: number): number {
+  const energy = Math.min(spend, carryEnergy);
+  if (energy <= 0 || !creep.body?.length) return energy;
+  const bonuses: number[] = [];
+  for (const p of creep.body) {
+    if (p.type === WORK && p.hits > 0) {
+      const mult = boostOf(p).upgradeController;
+      bonuses.push(mult && mult > 0 ? mult - 1 : 0);
+    }
+  }
+  if (bonuses.every(b => b === 0)) return energy;
+  bonuses.sort((a, b) => b - a);
+  let bonus = 0;
+  for (let i = 0; i < Math.min(energy, bonuses.length); i++) bonus += bonuses[i];
+  return Math.floor(energy + bonus);
+}
+
 export function runUpgrading(
   supplyNode: WorldNode,
   controllerNode: WorldNode,
@@ -1776,7 +1799,7 @@ export function runUpgrading(
     if (drawFromBank(creep, hub, spend)) {
       deliveredTtl = markArrived(creep);
       creep.memory.d = true;
-      if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) cp = Math.min(spend, carryEnergy);
+      if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) cp = upgradeCp(creep, spend, carryEnergy);
       return done();
     }
   }
@@ -1797,7 +1820,7 @@ export function runUpgrading(
       takeEnergyAt(creep, supplyNode, 1);
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
-      cp = Math.min(spend, carryEnergy);
+      cp = upgradeCp(creep, spend, carryEnergy);
     }
     return done();
   }
@@ -1814,7 +1837,7 @@ export function runUpgrading(
     if (near(creep, ctrl, 3)) {
       deliveredTtl = deliveredTtl ?? markArrived(creep);
       if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
-        cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+        cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
       }
     }
     return done();
@@ -1827,7 +1850,7 @@ export function runUpgrading(
       takeEnergyAt(creep, supplyNode, 1);
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
-      cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+      cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
     }
     return done();
   }
@@ -1853,7 +1876,7 @@ export function runUpgrading(
       deliveredTtl = markArrived(creep);
       const rc = creep.upgradeController(ctrl);
       if (rc === OK) {
-        cp = Math.min(workParts * UPGRADE_POWER, carryEnergy, ctrl.level === 8 ? 15 : Infinity);
+        cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
       }
     }
   }
@@ -2706,8 +2729,6 @@ function focusFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
     .map(t => t.h);
 }
 
-const boostOf = (p: BodyPartDefinition): Record<string, number> =>
-  p.boost ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[p.type][p.boost] : {};
 const healsOf = (h: Creep): number =>
   h.body.reduce((n, p) => n + (p.type === HEAL && p.hits > 0 ? HEAL_POWER * (boostOf(p).heal ?? 1) : 0), 0);
 
@@ -3696,7 +3717,52 @@ export function scoreReact(body: BodyShape, arrivalTtl: number, rate: number): O
   };
 }
 
-export function labWorld(node: WorldNode, tenders: Creep[]): LabWorld | null {
+function boostPartType(mineral: ResourceConstant): BodyPartConstant | null {
+  if (typeof BOOSTS === "undefined") return null;
+  const table = BOOSTS as Record<string, Record<string, Record<string, number>>>;
+  for (const part of Object.keys(table)) {
+    if (table[part]?.[mineral]) return part as BodyPartConstant;
+  }
+  return null;
+}
+
+function matchesBoostRequest(creep: Creep, request: BoostRequest): boolean {
+  if (creep.spawning || request.parts <= 0) return false;
+  if (request.creepId && creep.id !== request.creepId) return false;
+  const part = boostPartType(request.mineral);
+  if (!part) return false;
+  const unboosted = creep.body?.length ? creep.body.filter(p => p.type === part && p.hits > 0 && !p.boost).length : 0;
+  return unboosted >= request.parts;
+}
+
+/** Pre-checks full energy and mineral thresholds before calling lab.boostCreep (engine returns OK on partial boosts). */
+export function tryBoostCreep(
+  lab: StructureLab,
+  creep: Creep,
+  mineral: ResourceConstant,
+  parts: number
+): ScreepsReturnCode | null {
+  if (parts <= 0) return null;
+  if (lab.mineralType && lab.mineralType !== mineral) return null;
+  const energy = lab.store[RESOURCE_ENERGY] ?? 0;
+  const held = lab.store[mineral] ?? 0;
+  if (energy < LAB_BOOST_ENERGY * parts || held < LAB_BOOST_MINERAL * parts) return null;
+  return lab.boostCreep(creep, parts);
+}
+
+/** Steps a creep toward `boostLab` until adjacent (range 1). Returns true once already beside the lab. */
+export function moveToBoostLab(creep: Creep, boostLab: StructureLab): boolean {
+  const sameRoom = !boostLab.pos.roomName || creep.room?.name === boostLab.pos.roomName;
+  if (sameRoom && near(creep, boostLab)) return true;
+  if (!sameRoom) {
+    moveToward(creep, { x: boostLab.pos.x, y: boostLab.pos.y, room: boostLab.pos.roomName }, 1);
+  } else {
+    creep.moveTo(boostLab, roadMoveOpts(creep, 5));
+  }
+  return false;
+}
+
+export function labWorld(node: WorldNode, tenders: Creep[], boostRequest?: BoostRequest): LabWorld | null {
   const { terminal, labs, posts } = node;
   if (!terminal || !labs || !posts) return null;
   const goods = (store: StoreDefinition): Goods => ({ ...(store as unknown as Goods) });
@@ -3706,8 +3772,9 @@ export function labWorld(node: WorldNode, tenders: Creep[]): LabWorld | null {
       x: l.pos.x,
       y: l.pos.y,
       mineral: l.mineralType ?? null,
-      amount: l.mineralType ? l.store[l.mineralType] : 0,
-      cooldown: l.cooldown
+      amount: l.mineralType ? l.store[l.mineralType] ?? 0 : 0,
+      cooldown: l.cooldown,
+      energy: l.store[RESOURCE_ENERGY] ?? 0
     })),
     terminal: { id: terminal.id, x: terminal.pos.x, y: terminal.pos.y, store: goods(terminal.store) },
     tenders: tenders
@@ -3720,13 +3787,20 @@ export function labWorld(node: WorldNode, tenders: Creep[]): LabWorld | null {
         capacity: c.store.getCapacity(),
         store: goods(c.store)
       })),
-    posts
+    posts,
+    ...(boostRequest ? { boostRequest } : {})
   };
 }
 
 /** Plans the tick for labs and tenders together, and fires the labs that are ready. */
-export function prepareLabs(node: WorldNode, goal: LabGoal | null, tenders: Creep[]): void {
-  const world = labWorld(node, tenders);
+export function prepareLabs(
+  node: WorldNode,
+  goal: LabGoal | null,
+  tenders: Creep[],
+  boostRequest?: BoostRequest,
+  boostCandidates?: Creep[]
+): void {
+  const world = labWorld(node, tenders, boostRequest);
   if (!world || !node.labs) return;
   const making = tenders.find(c => c.memory.make)?.memory.make ?? null;
   const plan = planLabs(world, goal, making);
@@ -3736,6 +3810,19 @@ export function prepareLabs(node: WorldNode, goal: LabGoal | null, tenders: Cree
     const [a, b] = from.map(id => byId.get(id)!);
     return byId.get(lab)!.runReaction(a, b) === OK;
   });
+  if (boostRequest && plan.boostReady && plan.boostLab) {
+    const boostLab = byId.get(plan.boostLab);
+    if (boostLab) {
+      const pool = boostCandidates ?? (boostLab.room?.find ? boostLab.room.find(FIND_MY_CREEPS) : tenders);
+      const target = pool.find(
+        c =>
+          (!boostLab.pos.roomName || !c.room?.name || c.room.name === boostLab.pos.roomName) &&
+          near(c, boostLab) &&
+          matchesBoostRequest(c, boostRequest)
+      );
+      if (target) tryBoostCreep(boostLab, target, boostRequest.mineral, boostRequest.parts);
+    }
+  }
   node.labPlan = plan;
 }
 
