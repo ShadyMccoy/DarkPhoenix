@@ -4090,6 +4090,10 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       : []
   );
   const settlers = new Set(plan.ops.filter(op => settlingBuilds.has(op.id)).map(op => minersOf(op)?.id));
+  const settlingMinerStaffed = (op: Op): boolean => {
+    const miner = minersOf(op);
+    return miner !== undefined && crewOf(miner.id) > 0;
+  };
   const settles = (op: Op): boolean =>
     (op.kind === "claim" && op.inputs.controllerNodeId === graph.colony?.controllerNodeId) ||
     op.kind === "cross" ||
@@ -4138,6 +4142,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     isCushionedReserve,
     crewOf,
     settlingBuilds,
+    settlingMinerStaffed,
     settles,
     isCtrlHaul,
     spawnNode,
@@ -4226,6 +4231,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     isCushionedReserve,
     crewOf,
     settlingBuilds,
+    settlingMinerStaffed,
     settles,
     isCtrlHaul,
     spawnNode,
@@ -4483,11 +4489,16 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       const rb = reserveRemTicks(b);
       return ra < RESERVE_URGENT || rb < RESERVE_URGENT ? ra - rb : 0;
     };
+    const settleRank = (x: { op: Op; have: number }): number => {
+      if (!settles(x.op)) return 3;
+      if (settlingBuilds.has(x.op.id)) return x.have === 0 && settlingMinerStaffed(x.op) ? 0 : 2;
+      return x.op.kind === "mine" ? 1 : 0;
+    };
     if (mustHave.length > 0) {
       rule = "one-of-each-sink";
       pickList = mustHave.sort(
         (a, b) =>
-          Number(settles(b.op)) - Number(settles(a.op)) ||
+          settleRank(a) - settleRank(b) ||
           kindRank(a.op) - kindRank(b.op) ||
           urgentReserveDiff(a.op, b.op) ||
           b.op.priority - a.op.priority
