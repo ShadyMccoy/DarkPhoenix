@@ -88,9 +88,7 @@ it against the champion; a winner becomes the new live bot.
 
 ## The score (owner 2026-12-28)
 
-Ticks until every room of a 2x2 is level 8, from one spawn: `npm run race:rcl8`. Lower is better; the
-3x3 comes later. `docs/EMPIRE.md` has the definition, the short version (`npm run race:sprint`) and what counts
-as a champion; the swarm prompt is in `docs/SWARM.md` section 6. The single-room records stay as a guard, not the goal.
+Long-horizon trend checkpoint: ticks until every room of a 2x2 is level 8, from one spawn (`npm run race:rcl8`; lower is better, 3x3 later). **Do not use long sims to score individual changes** — they are periodic data points to track how the bot evolves over time (and scoring methods can be added or changed anytime). Individual changes are verified with pure tests (`npm run test:fast`) and fast, targeted gyms (`docs/EMPIRE.md`, `test/backlog/README.md`). If a batch of gym-verified improvements makes a long checkpoint worse, re-evaluate, isolate the interaction, or clean up.
 
 ## Workflow
 
