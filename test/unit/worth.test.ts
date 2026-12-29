@@ -5,7 +5,9 @@ const bid = (id: string, price: number, range: number, amount = 10000): Bid => (
 /** Energy usually costs 2 credits and Z 6, so Z is worth 3 energy. */
 const market = (bids: Bid[], usual: Record<string, number> = { energy: 2, Z: 6 }): Market => ({
   usual: r => usual[r] ?? null,
-  bids: () => bids
+  bids: () => bids,
+  asks: () => [],
+  credits: 0
 });
 
 describe("gym 3: what a mineral is worth", () => {
@@ -66,4 +68,17 @@ describe("gym 3: which bid to serve", () => {
   it("a dust order at a great price loses to a deep one", () => {
     assert.equal(sell([bid("dust", 20, 1, 100), bid("deep", 9, 1, 5000)])!.bid.id, "deep");
   });
+});
+
+describe("trade: what our own creeps want is not sold cheaply", () => {
+  const own = { worth: 24, amount: 600 };
+  const m = (price: number): Market => market([bid("b", price, 0)], { energy: 2, GH: 6 });
+  it("a low bid gets only what is left over", () => {
+    assert.equal(bestSale("GH", m(20), 1000, 1000, 1e6, 0, own)!.amount, 400);
+    assert.isNull(bestSale("GH", m(20), 600, 600, 1e6, 0, own));
+  });
+  it("what lies in the storage covers part of the want", () =>
+    assert.equal(bestSale("GH", m(20), 1000, 700, 1e6, 0, own)!.amount, 400));
+  it("a bid worth more than it saves gets all of it", () =>
+    assert.equal(bestSale("GH", m(60), 600, 600, 1e6, 0, own)!.amount, 600));
 });

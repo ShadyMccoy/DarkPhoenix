@@ -115,6 +115,8 @@ export interface Inputs {
     leave: number;
     shipEach: number;
   };
+  /** Keeps `amount` units on order at `price`. Set once, on the tick it was `planned`. `rate` is what the plan needs a tick. */
+  bid: { terminalNodeId: string; resource: string; price: number; amount: number; rate: number; planned: number };
   send: {
     terminalNodeId: string;
     toRoom: string;
@@ -156,6 +158,7 @@ export interface Yields {
   minHaul: "mineral";
   react: "compound";
   sell: "credits";
+  bid: "mineral";
   send: "energy";
   claim: "room";
   unclaim: "room";

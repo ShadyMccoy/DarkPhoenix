@@ -102,12 +102,13 @@ import {
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, Voyage, WorldNode } from "./types";
 import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
-import { bankFlow, bankSpare, keepStock, stockFlow } from "./stock";
+import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock";
 import { BATCH, LabChoice, chooseGoal } from "./chemistry";
-import { BoostRequest, planRecipe, totalStock } from "./labs";
-import { MIN_LOT, Market, ORE_CAP, bestSale, creditWorth, keepWorth, shipShare, usualWorth } from "./worth";
+import { BoostRequest, planRecipe, recipeChain, totalStock } from "./labs";
+import { MIN_LOT, Market, ORE_CAP, Use, bestSale, creditWorth, keepWorth, shipShare, usualWorth } from "./worth";
 import { needsClaimRefresh } from "./colonies";
 import { towerMend } from "./upkeep";
+import { BOOST_CYCLE, energySale, shopForBoost, upgraderUses } from "./trade";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -120,6 +121,9 @@ const UPGRADE_BOOSTS: ResourceConstant[] = ["XGH2O", "GH2O", "GH"];
 const BOOST_MINERAL_PER_PART = 30;
 const BOOST_ENERGY_PER_PART = 20;
 const BOOST_MAX_HAUL_ENERGY = 4000;
+/** Energy kept in the terminal for the lab that boosts, and what is brought on top to sell. */
+const BOOST_FUEL = 2000;
+const ENERGY_LOT = 10000;
 const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
@@ -716,6 +720,12 @@ function canDo(graph: NodeGraph, op: Op, c: Creep): boolean {
   return hasWork;
 }
 
+function builderShaped(c: Creep): boolean {
+  const work = c.getActiveBodyparts(WORK);
+  const carry = c.getActiveBodyparts(CARRY);
+  return work >= 1 && carry >= 2 && c.getActiveBodyparts(MOVE) * 2 >= work + carry;
+}
+
 /** Which creep changes job: the plan's staffing, never the loop's choice. Whoever is left without one joins `idle`. */
 export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = []): Map<Creep, string> {
   const { creeps } = graph.rooms[graph.roomName];
@@ -752,11 +762,12 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     o => o.kind === "haul" && o.inputs.supply.at.startsWith("terminal:") && o.inputs.toNodeId.startsWith("spawn:")
   );
   const starved = (op: Op): boolean => isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, jobOf);
+  const surplusIn = (id: string): boolean => plan.ops.some(o => o.id === id && haveOf(id) > o.target);
 
   for (const c of creeps) {
     // A teller cannot walk to another job.
     if (!c.spawning && c.getActiveBodyparts(MOVE) === 0) continue;
-    if (c.memory.job && ids.has(c.memory.job)) continue;
+    if (c.memory.job && ids.has(c.memory.job) && !(c.memory.spare && surplusIn(c.memory.job))) continue;
     const haulRoute = c.memory.job && isHaulJob(c.memory.job) ? routeOf(c.memory.job) : undefined;
     if (haulRoute) {
       const sameRoute = plan.ops.find(o => isHaulLike(o) && o.id.endsWith(haulRoute));
@@ -864,16 +875,26 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     for (const c of creeps) {
       if (have >= build.target) break;
       if (c.spawning || !jobOf(c)?.startsWith("upgrade:")) continue;
-      const work = c.getActiveBodyparts(WORK);
-      const carry = c.getActiveBodyparts(CARRY);
-      const move = c.getActiveBodyparts(MOVE);
-      if (work >= 1 && carry >= 2 && move * 2 >= work + carry && (c.ticksToLive ?? 0) > 60) {
+      if (builderShaped(c) && (c.ticksToLive ?? 0) > 60) {
         moves.set(c, build.id);
         have++;
       }
     }
   }
   return moves;
+}
+
+/** The job of its own room that a worker no open job wants joins: the one it is in, or else the least crowded. */
+export function crowdedJob(graph: NodeGraph, plan: OpPlan, c: Creep): string | undefined {
+  const { creeps } = graph.rooms[graph.roomName];
+  const surplus = (op: Op): number => creeps.filter(x => x.memory.job === op.id).length - op.target;
+  const suits = (op: Op): boolean =>
+    op.kind === "build"
+      ? builderShaped(c) && op.inputs.site.structureType !== STRUCTURE_ROAD
+      : op.kind === "upgrade" && canDo(graph, op, c);
+  const jobs = plan.ops.filter(op => suits(op) && op.target > 0 && !op.retiring);
+  const own = jobs.find(op => op.id === c.memory.job);
+  return (own ?? jobs.sort((a, b) => surplus(a) - surplus(b) || b.priority - a.priority)[0])?.id;
 }
 
 /** An open site keeps the claim it was chosen on. */
@@ -2911,7 +2932,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const oreStock = (ore: ResourceConstant): number =>
     (storage?.store[ore] ?? 0) + (terminalNode?.terminal?.store[ore] ?? 0);
 
+  const burnable = (): number => Math.min(rclUpgradeCap, spawnResidualEt + directCtrlEt);
+
   const { labNode } = graph;
+  const boostsHeld: Record<string, number> = {};
+  for (const good of UPGRADE_BOOSTS) boostsHeld[good] = oreStock(good);
+  const ownUses = labNode ? upgraderUses(burnable(), boostsHeld) : {};
   const labCount = labNode?.labs?.length ?? 0;
   const tender = labNode && labTenderBody(budget, labCount);
   const tenderHire = labNode && tender && scoreSpawn(tender, walkTo(graph, labNode.id));
@@ -2929,15 +2955,24 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const { energyEt } = scoreReact(tender, tenderHire.arrivalTtl ?? 0, 1).consumes;
     const hire = crew.length > 0 ? 0 : opsBodyCost(tender);
     const target = before?.inputs.goal?.target;
-    const choice = chooseGoal(labCount, held, owned, energyEt, hire, market, target);
-    return { labCount, held, owned, energyEt, hire, target, choice };
+    const shopped = market && hasStaffedSource ? shopForBoost(labCount, ownUses, owned, market) : null;
+    const wants = { ...shopped?.list.needs, ...ownUses };
+    const choice = chooseGoal(labCount, held, owned, energyEt, hire, market, target, wants);
+    return { labCount, held, owned, energyEt, hire, target, choice, reserved: wants, shopped };
   })();
+  const shopping = labState?.shopped?.list ?? null;
+  /** What our own creeps want, and the raw goods it is made of. */
+  const reserved = labState?.reserved ?? {};
   const labChoice = labState?.choice ?? null;
   const boostState = (() => {
-    if (rcl >= 8 || !labNode || !terminalNode || labCount < 1 || !uBody || uBody.work <= 0 || !labState) return null;
+    if (!labNode || !terminalNode || labCount < 1 || !uBody || uBody.work <= 0 || !labState) return null;
     const needMineral = BOOST_MINERAL_PER_PART * uBody.work;
     const needEnergy = BOOST_ENERGY_PER_PART * uBody.work;
-    const mineral = UPGRADE_BOOSTS.find(r => (labState.owned[r] ?? 0) >= needMineral);
+    const goal = labState.choice?.goal;
+    const steps = goal ? recipeChain(goal.target) : [];
+    /** What the labs still turn into a stronger boost is not used up on the way. */
+    const inWork = (r: string): number => (goal && r !== goal.target && steps.includes(r) ? goal.batch : 0);
+    const mineral = UPGRADE_BOOSTS.find(r => (labState.owned[r] ?? 0) - inWork(r) >= needMineral);
     if (!mineral) return null;
     const labs = labNode.labs ?? [];
     const labEnergy = labs.reduce((s, l) => s + (l.store[RESOURCE_ENERGY] ?? 0), 0);
@@ -2984,7 +3019,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           labState.energyEt,
           labState.hire,
           market,
-          labState.target
+          labState.target,
+          reserved
         )
       : null;
 
@@ -2992,16 +3028,46 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const wouldSell = (good: ResourceConstant): boolean => {
     if (!market || good === RESOURCE_ENERGY || usualWorth(good, market) === 0) return false;
     const stock = oreStock(good);
-    return bestSale(good, market, stock, stock, SHIPPING_FUEL, labChoice?.inUse[good]) !== null;
+    return bestSale(good, market, stock, stock, SHIPPING_FUEL, labChoice?.inUse[good], reserved[good]) !== null;
   };
 
   const planSale = (): void => {
     const desk = terminalNode?.terminal;
     if (!terminalNode || !desk || !market) return;
+    const spare = (desk.store[RESOURCE_ENERGY] ?? 0) - BOOST_FUEL;
+    const paying = shopping && energySale(shopping, market, spare);
+    if (paying && paying.amount >= MIN_LOT) {
+      ops.push(
+        makeOp(
+          "sell",
+          roomName,
+          {
+            terminalNodeId: terminalNode.id,
+            resource: RESOURCE_ENERGY,
+            orderId: paying.order,
+            price: paying.price,
+            amount: paying.amount,
+            leave: desk.store[RESOURCE_ENERGY] - Math.ceil(paying.amount * (1 + paying.ship)),
+            shipEach: paying.ship
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      );
+      chains.push(`sell: ${paying.amount} energy @ ${paying.price} for credits`);
+      return;
+    }
     for (const ore of Object.keys(desk.store) as ResourceConstant[]) {
       if (ore === RESOURCE_ENERGY || usualWorth(ore, market) === 0) continue;
       const inUse = labChoice?.inUse[ore];
-      const sale = bestSale(ore, market, oreStock(ore), desk.store[ore], desk.store[RESOURCE_ENERGY], inUse);
+      const sale = bestSale(
+        ore,
+        market,
+        oreStock(ore),
+        desk.store[ore],
+        desk.store[RESOURCE_ENERGY],
+        inUse,
+        reserved[ore]
+      );
       if (!sale) continue;
       const { bid, amount, leave, net } = sale;
       ops.push(
@@ -3026,11 +3092,29 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   planSale();
 
+  /** Standing orders for the ingredients of our own boost. */
+  const planBids = (): void => {
+    if (!terminalNode || !shopping) return;
+    for (const { resource, price, amount } of shopping.bids) {
+      const rate = shopping.needs[resource].amount / BOOST_CYCLE;
+      ops.push(
+        makeOp(
+          "bid",
+          roomName,
+          { terminalNodeId: terminalNode.id, resource, price, amount, rate, planned: graph.tick },
+          { priority: 50, replaceLead: 0 }
+        )
+      );
+      chains.push(`bid: ${amount} ${resource} @ ${price} for ${String(labState?.shopped?.target)}`);
+    }
+  };
+  planBids();
+
   /** What this costs is energy left over, and spawn time that burning the rest does not need. */
   const leavesBurners = (energyEt: number, spawnPartsEt: number): boolean => {
     if (!uBody) return false;
     const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlSteps).arrivalTtl ?? 0, 100);
-    const burnt = Math.min(rclUpgradeCap, spawnResidualEt + directCtrlEt);
+    const burnt = burnable();
     const burnParts = burn.cpEt > 0 ? (burnt * burn.consumes.spawnPartsEt) / burn.cpEt : 0;
     return energyEt <= spawnResidualEt && spawnUsed + burnParts + spawnPartsEt <= spawnCapPartsEt;
   };
@@ -3145,7 +3229,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (boostState?.storageMineral && !wantedGoods.includes(boostState.storageMineral)) {
       wantedGoods.push(boostState.storageMineral);
     }
-    const fuel = boostState?.storageEnergy ? Math.max(sellFuel, boostState.storageEnergy) : sellFuel;
+    const boostFuel = boostState?.storageEnergy ? Math.max(sellFuel, boostState.storageEnergy) : sellFuel;
+    const paying = shopping !== null && market !== undefined && energySale(shopping, market, ENERGY_LOT) !== null;
+    const fuel = paying ? BOOST_FUEL + ENERGY_LOT : boostFuel;
     if (wantedGoods.length === 0 && !(fuel > 0 && (desk.store[RESOURCE_ENERGY] ?? 0) < fuel)) return;
     const dist = Math.max(1, edgeDist(graph, spawnNode.id, terminalNode.id));
     if (!Number.isFinite(dist)) return;
@@ -3476,7 +3562,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           hasSale ||
           (yieldToClimbing && bankSpare(graph) > 0) ||
           ops.some(o => o.kind === "dig" || (o.kind === "minHaul" && o.inputs.fuel > 0))
-            ? Math.max(termFuel, 5000)
+            ? Math.max(termFuel, 5000, ...ops.map(o => (o.kind === "minHaul" ? o.inputs.fuel : 0)))
             : termFuel;
         const excess = haveEnergy - unloadReserve;
         const unloadMin = hasSale ? SHIPPING_FUEL : MIN_LOT;
@@ -4582,16 +4668,21 @@ export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
 }
 
 /** With a mineral crew planned, the bank feeds no upgraders while the next hire waits for its price, or while the
- * terminal is short of shipping energy and the bank could not spare the digger a load of it. */
+ * terminal is short of energy and the bank could not spare the creep that brings it a load. */
 export function savesEnergy(graph: NodeGraph, plan: OpPlan): boolean {
-  if (!plan.ops.some(op => op.kind === "dig" || op.kind === "react")) return false;
+  if (!plan.ops.some(op => op.kind === "dig" || op.kind === "react" || op.kind === "minHaul")) return false;
   const pick = pickSpawn(graph, plan);
   if (pick?.op && !pick.ready) return true;
   const desk = graph.terminalNode?.terminal;
-  const dig = plan.ops.find((op): op is OpOf<"dig"> => op.kind === "dig" && !op.retiring);
-  if (!desk || !dig || countOpStaff(graph.rooms[graph.roomName].creeps, dig.id, 0) === 0) return false;
-  const load = Math.min(dig.inputs.fuel - desk.store[RESOURCE_ENERGY], dig.body.carry * CARRY_CAP);
-  return load > 0 && bankSpare(graph) < load;
+  if (!desk) return false;
+  const { creeps } = graph.rooms[graph.roomName];
+  return plan.ops.some(op => {
+    if ((op.kind !== "dig" && op.kind !== "minHaul") || op.retiring || countOpStaff(creeps, op.id, 0) === 0)
+      return false;
+    const load = Math.min(op.inputs.fuel - (desk.store[RESOURCE_ENERGY] ?? 0), op.body.carry * CARRY_CAP);
+    const spare = op.kind === "minHaul" ? bankSpare(graph) - bankReserve(graph) : bankSpare(graph);
+    return load > 0 && spare < load;
+  });
 }
 
 export interface OreLabState {
@@ -4602,6 +4693,7 @@ export interface OreLabState {
   hire: number;
   target?: string;
   choice: LabChoice | null;
+  reserved?: Record<string, Use>;
 }
 
 export function oreDemandRate(
@@ -4644,7 +4736,8 @@ export function oreDemandRate(
         labState.energyEt,
         labState.hire,
         market,
-        labState.target
+        labState.target,
+        labState.reserved
       );
       labRate = rateFor(next, held);
     }

@@ -165,6 +165,39 @@ describe("ops across shards", function () {
       assert.deepEqual([...loopErrors(near), ...loopErrors(far)], []);
     });
 
+    const settled = (): any => {
+      const both = world(bot.file, { shard0: 280, shard1: 20 });
+      for (const sim of [both.near, both.far]) setGcl(sim, 2);
+      const owned = (): string[] => there(both.far, "controller").map(c => c.room);
+      assert.isTrue(both.run(3500, () => there(both.far, "constructionSite").length > 0), "never settled");
+      assert.deepEqual(owned(), ["W2S31"]);
+      const raid = (user: string): void => {
+        both.far.users.foe = { _id: "foe", username: "foe" };
+        both.far.memoryData.opsFoes = { foe: both.far.gameTime };
+        const body = ["ranged_attack", "move"];
+        both.far.addRoomObjects("W2S31", [{ type: "creep", name: "raider", x: 40, y: 40, body, user }]);
+      };
+      return { ...both, owned, raid };
+    };
+
+    it("a room without a spawn that a foe comes into is given up, and another one is taken", () => {
+      const { near, far, run, owned, raid } = settled();
+      raid("foe");
+      run(3);
+      assert.deepEqual(owned(), [], "still held");
+      const back: string[] = [];
+      assert.isTrue(run(4000, () => (back.push(...owned()), owned().includes("W1S31"))), "never settled elsewhere");
+      assert.notInclude(back, "W2S31");
+      assert.deepEqual([...loopErrors(near), ...loopErrors(far)], []);
+    });
+
+    it("invaders do not make us give a room up", () => {
+      const { run, owned, raid } = settled();
+      raid("2");
+      run(50);
+      assert.deepEqual(owned(), ["W2S31"]);
+    });
+
     it("a stranger's spawn site left in the room does not keep ours out", () => {
       const both = world(bot.file, { shard0: 280, shard1: 20 });
       const { near, far, run } = both;

@@ -41,6 +41,7 @@ Goals in older sections are proposals, not agreed acceptance criteria. All singl
 | 15 | **`JOB-LOCK` / `HIRE-1` / `BANK-1`** | Contracts-first planner redesign; high risk, overlaps `CREW_RULES` | `npm run gym:orphans` + `ops-job-lock` + `ops-spawn-headroom` |
 | 16 | **Rare invader edge cases (`V04`, `V05`, `V07`, `V08`)** | Remote healer (1/20), lesser core, RCL7–8 5-pack | `npm run gym:towers -- healer` (~15s) or filtered `scripts/gym-invaders.js` (1 case) |
 | 17 | **Commodities** | Parked; shallow buy depth, ~6 e/t gross for `alloy` (14d avg) | Pure market-math unit test before any sim (`docs/COMMODITIES.md`) |
+| 18 | **`SIM-BORDERS`** | FastSim lets creeps take shortcuts along room borders that the real game forbids, so multi-room readings are too high. `realBorders` corrects it but is off by default. Owner-gated: turning it on moves gym floors and champion records | Multi-room gyms and world tests with `realBorders` on (see *Invalid border shortcuts* below) |
 
 ### Evaluation Guide: Per-Change Gyms vs. Periodic Checkpoints
 
@@ -70,6 +71,59 @@ Goals in older sections are proposals, not agreed acceptance criteria. All singl
 *New scoring methods can be added or swapped anytime. If a periodic checkpoint regresses after a batch of gym-verified improvements, treat it as a prompt to investigate, isolate the interaction into a new small gym, or clean up.*
 
 ---
+
+## Invalid border shortcuts in FastSim (`SIM-BORDERS`, 2026-12-29)
+
+FastSim's path search breaks the border rules of the game's own pathfinder (`pf.cc` in `@screeps/driver`):
+
+- it steps along a room edge, from one exit tile to the next; the game never does;
+- it walks onto an exit tile and back in, or crosses a border and straight back; the game goes on across, then inward;
+- for a goal in the same room it never leaves the room; the game may step out and come in by a cheaper exit.
+
+The third hid a live bug: in W2S31 creeps bounced on exit tile 23,0 and no test could show it.
+
+`new FastSim({ realBorders: true })` applies the game's rules when a search starts in another room than its goal, or on
+an exit tile. Only `test/world/ops-swamp-door.test.ts` asks for it. Path cost equal to the native pathfinder's, of 700
+random searches each:
+
+| Search | Default | `realBorders` |
+|---|---:|---:|
+| exit tile to a goal in the same room | 550 | 693 |
+| exit tile to a goal in another room | 498 | 671 |
+| inside a room to a goal in another room | 627 | 699 |
+
+**What it moves, as far as known:** `feed-preterm` reads 21.9 GCL a tick instead of 25.7 (floor 25; one deterministic
+run each). With the first of the rules and the same-room search alone, `ops-centre-mining` timing 1 failed too, but
+only because `settleBoth` (`test/sim/keeperCrew.ts`) wants a loaded hauler of every centre source home on the same
+tick; digging and deliveries stayed inside the test's bands. No other gym, race or record has been read with
+`realBorders`.
+
+**To close (proposed):** make it the default, read every multi-room gym, floor and champion again in the same change,
+and let `settleBoth` count each source once it has been hauled. Until then compare multi-room numbers only with numbers
+taken under the same setting. Still open after that: a search from inside a room to a goal in the same room never
+leaves the room, though the game's may.
+
+## Rebuilding after a spawn is lost (`REBUILD`, 2026-12-29)
+
+Seen live on shard1: two players razed both spawns there (W3S32, then W2S32) while the bot held 11 rooms. None had a
+spawn left, and eight had nobody working on one. Those eight were unclaimed by hand from the console, once. W1S32 was
+kept, with five workmen on its site. The bot already gives up a room by itself, but only while a foe's fighters stand
+in it (`lostRooms`, `src/ops/nodes.ts`).
+
+On a shard without any spawn of ours (read from the code and seen live, no failing test yet):
+
+| Id | What goes wrong | Where |
+|---|---|---|
+| `REBUILD-ONE` | Only one room is rebuilt. The others get no site and no workmen, and hold GCL slots until they decay | `runOutposts` (`src/ops/outposts.ts`) |
+| `REBUILD-PICK` | That one room is the first in the list, not the best: W1S32 with one source was taken before W1S33 and W5S32 with two | `readBase` (`src/ops/nodes.ts`) |
+| `REBUILD-IDLE` | Haulers and guards that outlive the last spawn get no work: about 15 haulers stood idle while five workmen dug and carried for themselves | `runOutposts` |
+| `REBUILD-HOPELESS` | A room nobody can rebuild is kept. The rule wanted (owner): give it up | `lostRooms` |
+
+Related gaps in holding rooms:
+
+- `CLAIM-NEIGHBOUR`: an attack counts only against rooms where the bot saw the fighters, not against the rooms next door.
+- `CLAIM-PACE`: shard1 went to 11 rooms while only two ever had a spawn. Nothing holds back claims until the last ones stand.
+- `SAFE-MODE`: the bot never turns safe mode on. W2S32 fell with two charges unused.
 
 ## Two graphs (2026-12-29)
 

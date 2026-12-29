@@ -1,6 +1,6 @@
 # Crew rules: a plan change never wastes a living creep
 
-Status: **rule 1 is approved and built** (2026-12-29). **Rule 2 is approved and built** (2026-12-29). **Rule 3 is a draft**: no bot code follows it.
+Status: **rule 1 is approved and built** (2026-12-29). **Rules 2 and 3 are approved and built** (2026-12-29).
 The problem, the root cause and the gym are in `docs/HANDOVER_ORPHANS.md`.
 
 A creep is paid for when it spawns. From then on every tick it spends without work is lost, and every hire that
@@ -102,15 +102,47 @@ still happen between rooms: a creep idle for a moment may leave, and its old roo
 
 ## Rule 3. Nobody is left over
 
-**A creep that no open job wants joins the least crowded job its body can do.** Haulers already do this.
+**A creep that no open job wants joins the least crowded job its body can do, and stays on offer.** Haulers already
+crowded in; this adds workers with WORK and CARRY parts, on a build or upgrade job in their own room.
 
-- Only builders and upgraders are missing: WORK and CARRY parts, joining a build or upgrade job in their own room.
-- This is the fallback, after rule 2. Rule 2 did not change `site-done`: it never looks inside the creep's own room.
-- It gives work, not always useful work. Too many builders share the same energy.
-- The alternative, recycling at a spawn for part of the price, does not exist in the ops bot. Not proposed now.
+- It is the fallback, after rule 2 (`crowdedJob` in `src/ops/planner.ts`, `joinCrowds` in `src/ops/main.ts`).
+- **Staying on offer matters.** The creep is marked `spare`. While its crew is over target, any job that opens, at home
+  or in another room, may still have it. Without the mark it would count as busy, and rule 2 would never find it.
+- It keeps the job it joined while that lasts. It never joins a job that wants nobody (target 0).
+- Only a builder-shaped body (2 CARRY or more, and not slow) joins a build job. Without this, an upgrader with 1 MOVE
+  walked off loaded when its job left the plan for a moment (`ops-parked-withdraw`). It now waits at the controller.
+- It never joins a road. A road wants one builder on purpose: in `feed-preterm` leftovers on one took the energy the
+  upgraders needed, 22.1 GCL a tick against 25.7 without rule 3. Kept off roads: 26.2 (one run each).
+- So some are still left without work: that upgrader while its job is gone, and a miner without CARRY.
+- Recycling at a spawn for part of the price does not exist in the ops bot. Not proposed now.
 
-**Passes when:** in `site-done` nobody is without work for more than 50 ticks in a row. A throwaway patch does this:
-the longest wait fell from 232 ticks to 38.
+**Passes when** (`test/world/ops-leftover.test.ts`): in `site-done` nobody is without work for more than 50 ticks in a row,
+and in `job-later` a leftover works at home until a job opens next door, then takes it, and nobody is hired.
+
+| 300 ticks, one deterministic run each | `site-done`: stranded / longest | `job-later`: longest without work / hired |
+|---|---|---|
+| before | 2 / 232 ticks | 100 ticks / 0 |
+| crowding without the `spare` mark | 0 / 38 | 1 tick / 1 |
+| rule 3 | 0 / 38 | 0 ticks / 0 |
+
+**What it costs.** Nothing where nobody is left over: ten worlds gave identical numbers, 1,000 ticks each. With three jobless
+builders put into six of them, four starts each, points + construction + stored energy per tick:
+
+| World | Before | Rule 3 | Change per start |
+|---|---:|---:|---|
+| `3x3-rcl5` | 60.6 | 65.0 | +5.2, +3.7, +1.8, +7.0 |
+| `3x3-t7601` | 47.9 | 48.3 | -0.6, +0.1, +0.3, +1.6 |
+| `3x3v2-rcl5` | 44.0 | 44.2 | -0.6, +1.0, +0.6, -0.2 |
+| the other three | | | identical: all three builders had found an open job anyway |
+
+Too few starts to claim a gain. Crowding can cost, though: see the road above, found only by `ops-feed`.
+
+**Tests that differ from master `704bd592`**, which has ten red world test files of its own:
+
+- `ops-react-10`: the old lab tender died with 545 units of cargo. It hands over to its replacement, but the order went
+  to the terminal, out of reach. Master had the same bug whenever the two overlapped for 12 ticks or more. **Fixed**
+  (`runTending`, LAB-HANDOVER in `docs/EXPERIMENTS.md`).
+- `ops-hauler-ttl`: a hauler dies with 150 energy. Over 24 other starts this happened in 2 on master, 1 with rule 3.
 
 ## What this does not cover
 
@@ -125,11 +157,9 @@ One rule per change, in the order above, each with its gym case failing first. A
 tests stay green. Single changes are not raced (owner, 2026-12-28, `docs/EMPIRE.md`); the next long run over a batch
 of changes will include them.
 
-The gym shows that creeps have work, not that the work pays. Rules 1 and 3 together, as throwaway patches, pass both
-of the gym's first two cases.
+The gym shows that creeps have work, not that the work pays.
 
 ## For the owner to decide
 
-1. Rule 3: build it now that rule 2 is in?
-2. Is 50 ticks (two planning rounds) the right limit for being without work?
-3. Rule 3: is crowding good enough for now, or should leftovers be recycled?
+1. Is 50 ticks (two planning rounds) the right limit for being without work?
+2. Is crowding good enough for now, or should leftovers be recycled?

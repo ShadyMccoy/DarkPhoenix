@@ -139,6 +139,13 @@ function hasMinerAt(room: Room | undefined, pos: RoomPosition): boolean {
   return room.lookForAt(LOOK_CREEPS, pos.x, pos.y).some(c => c.my && c.memory.job?.startsWith("mine:"));
 }
 
+const isMineJob = (job: string | undefined): boolean =>
+  Boolean(job?.startsWith("mine:") || job?.startsWith("mineMineral:"));
+
+/** Close enough that whoever sits at the source should make way. */
+const hasMinerNear = (source: Source): boolean =>
+  source.room.find(FIND_MY_CREEPS).some(c => isMineJob(c.memory.job) && near(c, source, 3));
+
 /** At a source with split ground piles, prefer clearing an unmanned secondary pile before biggestPile ignores it. */
 function orphanSourcePile(
   node: WorldNode,
@@ -676,9 +683,6 @@ function storeRingFull(room: Room, st: Structure): boolean {
   }
   return true;
 }
-
-const isMineJob = (job: string | undefined): boolean =>
-  Boolean(job?.startsWith("mine:") || job?.startsWith("mineMineral:"));
 
 function isStationaryCreep(c: Creep): boolean {
   return (
@@ -2171,7 +2175,14 @@ export function runBuilding(
     if (!creep.memory.d) {
       const { found, took } = takeEnergyAt(creep, supplyNode, 25, roadMoveOpts(creep, 5, carried));
       if (found && draw > 0) supplyNode.bufferedEnergy = Math.max(0, supplyNode.bufferedEnergy - draw);
-      if (!found) {
+      const { source } = supplyNode;
+      if (!found && source && !hasMinerNear(source)) {
+        if (!near(creep, source)) moveToward(creep, supplyNode, 1, roadMoveOpts(creep, 10, carried));
+        else if (creep.harvest(source) === OK) {
+          const expected = carried + claimHarvest(source, workParts * HARVEST_POWER);
+          if (expected >= cap) stepToSite(cap);
+        }
+      } else if (!found) {
         moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
       } else if (took > 0) {
         const expected = Math.min(cap, carried + took);
@@ -2480,6 +2491,13 @@ export function runClaim(controllerNode: WorldNode, creep: Creep): Report<"room"
   const first = !creep.memory.arrived;
   creep.memory.arrived = true;
   return done(creep.claimController(ctrl) === OK ? 1 : 0, first ? creep.ticksToLive ?? 0 : undefined);
+}
+
+export function runUnclaim(ctrl: StructureController | undefined, nodeId = `ctrl:${ctrl?.id ?? ""}`): boolean {
+  if (!ctrl?.my || ctrl.unclaim() !== OK) return false;
+  const known = Memory.opsWorld?.[nodeId];
+  if (known) known.owned = false;
+  return true;
 }
 
 // =========================================================================
@@ -4053,16 +4071,17 @@ export function prepareLabs(
   node.labPlan = plan;
 }
 
-export function runTending(node: WorldNode, creep: Creep): Report<"compound"> | null {
+export function runTending(node: WorldNode, creep: Creep, crew: Creep[]): Report<"compound"> | null {
   const c0 = nowCpu();
   const { labPlan, terminal, labs } = node;
   if (!labPlan || !terminal || !labs) return null;
   const at = (id: string): StructureLab | StructureTerminal => labs.find(l => l.id === id) ?? terminal;
+  const taker = (id: string): Creep | StructureLab | StructureTerminal => crew.find(c => c.id === id) ?? at(id);
   const order = labPlan.orders.find(o => o.tender === creep.id);
   if (order) {
     const { withdraw: w, transfer: t, goTo } = order;
     if (w) creep.withdraw(at(w.target), w.resource as ResourceConstant, w.amount);
-    if (t) creep.transfer(at(t.target), t.resource as ResourceConstant, t.amount);
+    if (t) creep.transfer(taker(t.target), t.resource as ResourceConstant, t.amount);
     if (goTo) creep.moveTo(goTo.x, goTo.y);
     if (order.retire) creep.suicide();
   }
@@ -4088,11 +4107,47 @@ export function runSelling(
   const order = desk.cooldown ? null : market.getOrderById(sale.orderId);
   if (order && order.price >= sale.price) {
     const resource = sale.resource as ResourceConstant;
-    const ships = sale.shipEach > 0 ? desk.store[RESOURCE_ENERGY] / sale.shipEach : Infinity;
-    const lot = Math.floor(Math.min(order.amount, desk.store[resource] - sale.leave, ships));
+    const spare = desk.store[resource] - sale.leave;
+    const ships =
+      resource === RESOURCE_ENERGY
+        ? spare / (1 + sale.shipEach)
+        : sale.shipEach > 0
+        ? desk.store[RESOURCE_ENERGY] / sale.shipEach
+        : Infinity;
+    const lot = Math.floor(Math.min(order.amount, spare, ships));
     if (lot >= MIN_LOT && market.deal(order.id, lot, node.room) === OK) output = lot * order.price;
   }
   return { gave: [amount("credits", node.id, output)], cpu: nowCpu() - c0 };
+}
+
+/** A lower price is worth following only past this: lowering returns no fee, and raising again costs one. */
+const LOWER_BY = 0.05;
+
+/** Keeps one buy order standing for the good, and reports what the last tick's sellers brought. */
+export function runBidding(
+  node: WorldNode,
+  bid: Inputs["bid"],
+  market: typeof Game.market,
+  tick: number
+): Report<"mineral"> | null {
+  const c0 = nowCpu();
+  if (!node.terminal) return null;
+  const { price, amount: wanted } = bid;
+  const resourceType = bid.resource as MarketResourceConstant;
+  const bought = market.incomingTransactions
+    .filter(t => t.time === tick - 1 && t.order && t.to === node.room && t.resourceType === resourceType)
+    .reduce((sum, t) => sum + t.amount, 0);
+  if (tick === bid.planned) {
+    const order = Object.values(market.orders).find(
+      o => o.type === ORDER_BUY && o.resourceType === resourceType && o.roomName === node.room
+    );
+    if (!order) market.createOrder({ type: ORDER_BUY, resourceType, price, totalAmount: wanted, roomName: node.room });
+    else {
+      if (price > order.price || price < order.price * (1 - LOWER_BY)) market.changeOrderPrice(order.id, price);
+      if (wanted - order.remainingAmount >= MIN_LOT) market.extendOrder(order.id, wanted - order.remainingAmount);
+    }
+  }
+  return { gave: [amount("mineral", node.id, bought)], cpu: nowCpu() - c0 };
 }
 
 export function runSending(node: WorldNode, req: Inputs["send"]): Report<"energy"> | null {

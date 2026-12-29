@@ -2,7 +2,7 @@
 import { assert } from "chai";
 import { BORDERED_TERRAIN, extensions, objects, opsBot, plan, runFor, towers } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
-const { addGrid } = require("../sim/gridWorld");
+const { addGrid, setGcl } = require("../sim/gridWorld");
 
 const WEST = "W1N1";
 const EAST = "W0N1";
@@ -225,6 +225,56 @@ describe("ops: many owned rooms", function () {
       claimersOf(2, () => undefined, false),
       "claims although switched off"
     );
+  });
+
+  describe("a foe among us", () => {
+    const beside = (extra: object[]): any => {
+      const sim = new FastSim({ botFile: bot.file, logConsole: false });
+      sim.addRoom(WEST, OPEN, [
+        { type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
+        { type: "source", _id: "west", x: 15, y: 25 },
+        { type: "spawn", name: "SpawnW", x: 25, y: 25, energy: 300 },
+        ...extensions(20, { energy: 50, level: 4 })
+      ]);
+      sim.addRoom(EAST, OPEN, [
+        { type: "controller", _id: "eastCtrl", x: 25, y: 10, owned: true, level: 4, progress: 0 },
+        { type: "source", _id: "east", x: 15, y: 25 },
+        ...extra
+      ]);
+      setGcl(sim, 2);
+      sim.users.foe = { _id: "foe", username: "foe" };
+      sim.memoryData.opsFoes = { foe: 1 };
+      sim.addRoomObjects(EAST, [
+        { type: "creep", name: "raider", x: 40, y: 40, body: ["ranged_attack", "move"], user: "foe" }
+      ]);
+      return sim;
+    };
+    const holds = (sim: any): boolean => objects(sim).some(o => o._id === "eastCtrl" && o.user === sim.user._id);
+
+    it("a room without a spawn is given up, left alone for long, and tried again when the attack is long past", () => {
+      const sim = beside([]);
+      runFor(sim, 3);
+      assert.isFalse(holds(sim), "still held");
+      sim.roomObjects = Object.fromEntries(Object.entries(sim.roomObjects).filter(([, o]: any) => o.name !== "raider"));
+      let back = false;
+      runFor(sim, 3000, () => (back = back || holds(sim)));
+      assert.isFalse(back, "claimed again");
+      sim.memoryData.opsRooms[EAST].foeAt -= 1000000;
+      runFor(sim, 1000, () => (back = back || holds(sim)));
+      assert.isTrue(back, "never tried again");
+    });
+
+    it("a room whose spawn stands is held", () => {
+      const sim = beside([{ type: "spawn", name: "SpawnE", x: 25, y: 25, energy: 300 }]);
+      runFor(sim, 20);
+      assert.isTrue(holds(sim));
+    });
+
+    it("a room with a storage is held, spawn or no spawn", () => {
+      const sim = beside([{ type: "storage", x: 28, y: 25, store: { energy: 5000 } }]);
+      runFor(sim, 20);
+      assert.isTrue(holds(sim));
+    });
   });
 
   it("a room with GCL to spare claims its neighbour, builds it a spawn, and the new room levels itself", () => {
