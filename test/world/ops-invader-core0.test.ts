@@ -21,7 +21,7 @@ const stock = (sim: any): void => {
 };
 
 function remoteColony(botFile: string) {
-  const sim = new FastSim({ botFile, logConsole: false, fog: true });
+  const sim = new FastSim({ botFile, logConsole: false, fog: true, audit: true });
   sim.memoryData.claimRooms = false;
   sim.addRoom(HOME, OPEN, [
     { type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
@@ -44,7 +44,7 @@ describe("V05 lesser invader core (level 0) in a remote", function () {
   this.timeout(120000);
   const bot = opsBot("ops-invader-core0");
 
-  it("repro: level-0 core reserves the remote, nodes.ts marks it taken without closedUntil/raid, and bot abandons it", () => {
+  it("detects level-0 core without closedUntil/raid, sends a coreBuster, destroys it, and resumes mining", () => {
     const sim = remoteColony(bot.file);
     const mining = (): boolean =>
       mine(sim, "mine").some(c => jobOf(sim, c).startsWith("mine:src:r") && c.room === REMOTE);
@@ -60,25 +60,37 @@ describe("V05 lesser invader core (level 0) in a remote", function () {
     assert.equal(core().hits, 100000);
 
     runFor(sim, 10, () => stock(sim));
-    const roomFact = sim.memoryData.opsRooms?.[REMOTE];
-    const ctrlFact = sim.memoryData.opsWorld?.["ctrl:rctrl"];
+    const roomFact = () => sim.memoryData.opsRooms?.[REMOTE];
+    const ctrlFact = () => sim.memoryData.opsWorld?.["ctrl:rctrl"];
     assert.equal(ctrl().reservation?.user, INVADER, "core should reserve controller as Invader");
-    assert.isUndefined(roomFact?.closedUntil, "nodes.ts:845 ignores level===0 cores");
-    assert.isUndefined(roomFact?.raid, "level-0 core has no creeps so no raid");
-    assert.isTrue(ctrlFact?.taken, "nodes.ts:499 marks Invader reservation as taken");
-    assert.isDefined(ctrlFact?.reservedUntil, "nodes.ts:489 also records Invader reservation in reservedUntil");
-
-    const hitsBefore = core().hits;
-    const minedBefore = sim.getEnergyAudit(REMOTE).harvested;
-    runFor(sim, 200, () => stock(sim));
-    const activeRemoteOps = plan(sim, HOME).ops.filter(
-      (o: any) => !o.retiring && (String(o.id).includes("src:r") || String(o.id).includes("rctrl"))
+    assert.isUndefined(roomFact()?.closedUntil, "level-0 core does not close the room");
+    assert.isUndefined(roomFact()?.raid, "level-0 core has no creeps so no raid");
+    assert.deepEqual(
+      { x: roomFact()?.core?.x, y: roomFact()?.core?.y },
+      CORE_POS,
+      "level-0 core position is recorded on opsRooms"
     );
-    assert.isEmpty(activeRemoteOps, "bot keeps only retiring ops for stranded creeps and emits no replacement/attack ops");
-    const minedAfter = sim.getEnergyAudit(REMOTE).harvested;
-    assert.equal(core().hits, hitsBefore, "nothing attacks the lesser core");
-    assert.equal(minedAfter, minedBefore, "zero energy mined while Invader holds the reservation");
-    assert.isAbove(ctrl().reservation.endTime - sim.gameTime, 150, "Invader reservation keeps climbing");
+    assert.isTrue(ctrlFact()?.taken, "Invader reservation marks controller taken");
+    assert.isDefined(ctrlFact()?.reservedUntil, "Invader reservation records reservedUntil");
+
+    const spawnedBuster = runUntil(sim, 150, () => (stock(sim), mine(sim, "clearCore").length > 0));
+    assert.isTrue(spawnedBuster, "bot spawns a clearCore creep");
+    assert.isTrue(
+      plan(sim, HOME).ops.some((o: any) => o.id === `clearCore:${REMOTE}` && o.target === 1),
+      "plan emits clearCore op"
+    );
+
+    const destroyed = runUntil(sim, 600, () => (stock(sim), !core()));
+    assert.isTrue(destroyed, "coreBuster destroys the level-0 core");
+    runFor(sim, 2, () => stock(sim));
+    assert.isUndefined(roomFact()?.core, "core fact clears once destroyed");
+
+    const harvestedAtKill = sim.getEnergyAudit(REMOTE).harvested;
+    const resumed = runUntil(sim, 900, () => {
+      stock(sim);
+      return sim.getEnergyAudit(REMOTE).harvested > harvestedAtKill;
+    });
+    assert.isTrue(resumed, "remote mining resumes once Invader reservation expires");
     assert.isEmpty(
       sim.consoleLines.filter((l: string) => l.includes("LOOP ERROR")),
       "no loop errors"

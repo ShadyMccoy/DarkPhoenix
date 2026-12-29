@@ -145,6 +145,11 @@ export function guardCrew(
   return null;
 }
 
+export function coreBusterBody(budget: number): (BodyShape & { attack: number }) | null {
+  const pairs = Math.min(25, Math.floor(budget / 130));
+  return pairs >= 1 ? { work: 0, carry: 0, move: pairs, attack: pairs } : null;
+}
+
 /** A walk in the game takes this much longer than on the map. */
 const WALK_DRAG = 1.1;
 const hunters = new Map<string, FighterShape | null>();

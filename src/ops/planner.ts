@@ -37,6 +37,7 @@ import {
   BodyShape,
   builderBodyFor,
   carryingMinerBody,
+  coreBusterBody,
   diggerBody,
   fillerBody,
   fillerCount,
@@ -692,6 +693,7 @@ function canDo(graph: NodeGraph, op: Op, c: Creep): boolean {
   )
     return false;
   if (op.kind === "guard") return c.getActiveBodyparts(RANGED_ATTACK) > 0;
+  if (op.kind === "clearCore") return c.getActiveBodyparts(ATTACK) > 0;
   if (op.kind === "hunt") return c.getActiveBodyparts(ATTACK) > 0;
   if (op.kind === "scout") return c.body.every(p => p.type === MOVE);
   if (op.kind === "reserve" || op.kind === "claim") return c.getActiveBodyparts(CLAIM) > 0;
@@ -3663,6 +3665,36 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
     );
     if (inTime) notes.push(`guard(${room}): ${crew.count}x${crew.body.ranged}R`);
   }
+  const coreRooms = graph.rooms[roomName].creeps
+    .map(c => c.memory.job ?? "")
+    .filter(job => job.startsWith("clearCore:"))
+    .map(job => job.slice(10));
+  for (const room of new Set([...Object.keys(graph.cores ?? {}), ...coreRooms])) {
+    const core = graph.cores?.[room];
+    const active = Boolean(core && !raids[room]);
+    const body = coreBusterBody(graph.rooms[roomName].energyCapacityAvailable);
+    if ((!active || !body) && !crewOn(graph, `clearCore:${room}`)) continue;
+    const useBody = body ?? { work: 0, carry: 0, move: 1, attack: 1 };
+    const walks = graph.sourceNodes.filter(s => s.room === room).map(s => walkTo(graph, s.id));
+    const walk = room === roomName || walks.length === 0 ? 0 : Math.min(...walks);
+    ops.push(
+      ...makeCrewedOp(
+        "clearCore",
+        roomName,
+        {
+          spawnNodeId: spawnNode.id,
+          room,
+          x: core?.x ?? 25,
+          y: core?.y ?? 25,
+          body: useBody,
+          count: active && body ? 1 : 0,
+          walk
+        },
+        { priority: 500, replaceLead: 0 }
+      )
+    );
+    if (active && body) notes.push(`clearCore(${room}): ${body.attack}A`);
+  }
   return notes;
 }
 
@@ -3688,7 +3720,14 @@ function planHunts(graph: NodeGraph, spawnNode: WorldNode): Map<string, [OpOf<"s
 
 /** The raided room, other than home, this op sends its creeps into. */
 export function raidedRoom(graph: NodeGraph, op: Op): string | undefined {
-  if (op.kind === "guard" || op.kind === "scout" || op.kind === "cross" || op.kind === "spawn") return undefined;
+  if (
+    op.kind === "guard" ||
+    op.kind === "clearCore" ||
+    op.kind === "scout" ||
+    op.kind === "cross" ||
+    op.kind === "spawn"
+  )
+    return undefined;
   const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
     supply?: { at: string };
     site?: { room: string };
@@ -4031,10 +4070,13 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     if (cost <= energyAvailable) return spawnPick(filler.op, true, "filler", [filler], 0);
     if (cost <= energyCapacityAvailable) return spawnPick(filler.op, false, "filler", [filler], 0);
   }
-  const guard = incomplete.find(x => x.op.kind === "guard");
-  if (guard && (graph.raids[graph.roomName] || !primaryIncomplete.some(x => x.have === 0))) {
+  const guard = incomplete.find(x => x.op.kind === "guard") ?? incomplete.find(x => x.op.kind === "clearCore");
+  if (
+    guard &&
+    ((guard.op.kind === "guard" && graph.raids[graph.roomName]) || !primaryIncomplete.some(x => x.have === 0))
+  ) {
     const ready = opsBodyCost(guard.op.body) <= graph.rooms[graph.roomName].energyAvailable;
-    return spawnPick(guard.op, ready, "guard", [guard], 0);
+    return spawnPick(guard.op, ready, guard.op.kind, [guard], 0);
   }
   const kindRank = (op: Op): number => {
     if (op.heartbeat) return 0;
