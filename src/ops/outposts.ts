@@ -2,8 +2,8 @@
  * A shard on which we have no spawn: creeps come in by a gate, scouts look round, a claimer takes the best room, and
  * workmen dig there and build the first spawn. From then on the room plans for itself like any other.
  */
-import { bestLand, newsOf, readBase, readOutposts } from "./nodes";
-import { runClaim, runPioneer, runScout } from "./ops";
+import { bestLand, lostRooms, newsOf, readBase, readOutposts } from "./nodes";
+import { runClaim, runPioneer, runScout, runUnclaim } from "./ops";
 import { planSpawnSpot } from "./placement";
 import { NEWS_EVERY, splitCpu, tellNews } from "./shards";
 import { markFirstSpawn } from "./sites";
@@ -34,6 +34,7 @@ function sourceFor(c: Creep, { sources }: Settling): WorldNode | undefined {
 }
 
 export function runOutposts(): void {
+  for (const ctrl of lostRooms()) runUnclaim(ctrl);
   const tells = Game.time % NEWS_EVERY === 0;
   const crew = Object.keys(Game.spawns).length === 0 ? Object.values(Game.creeps) : [];
   if (crew.length === 0 && !tells) return;

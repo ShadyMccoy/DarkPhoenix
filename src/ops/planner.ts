@@ -719,6 +719,12 @@ function canDo(graph: NodeGraph, op: Op, c: Creep): boolean {
   return hasWork;
 }
 
+function builderShaped(c: Creep): boolean {
+  const work = c.getActiveBodyparts(WORK);
+  const carry = c.getActiveBodyparts(CARRY);
+  return work >= 1 && carry >= 2 && c.getActiveBodyparts(MOVE) * 2 >= work + carry;
+}
+
 /** Which creep changes job: the plan's staffing, never the loop's choice. Whoever is left without one joins `idle`. */
 export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = []): Map<Creep, string> {
   const { creeps } = graph.rooms[graph.roomName];
@@ -750,11 +756,12 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
   const buildingCtrl = plan.ops.some(o => o.kind === "build" && o.inputs.supply.at === graph.controllerNode?.id);
   const bridgeRoute = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
   const starved = (op: Op): boolean => isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, jobOf);
+  const surplusIn = (id: string): boolean => plan.ops.some(o => o.id === id && haveOf(id) > o.target);
 
   for (const c of creeps) {
     // A teller cannot walk to another job.
     if (!c.spawning && c.getActiveBodyparts(MOVE) === 0) continue;
-    if (c.memory.job && ids.has(c.memory.job)) continue;
+    if (c.memory.job && ids.has(c.memory.job) && !(c.memory.spare && surplusIn(c.memory.job))) continue;
     const haulRoute = c.memory.job && isHaulJob(c.memory.job) ? routeOf(c.memory.job) : undefined;
     if (haulRoute) {
       const sameRoute = plan.ops.find(o => isHaulLike(o) && o.id.endsWith(haulRoute));
@@ -852,16 +859,26 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     for (const c of creeps) {
       if (have >= build.target) break;
       if (c.spawning || !jobOf(c)?.startsWith("upgrade:")) continue;
-      const work = c.getActiveBodyparts(WORK);
-      const carry = c.getActiveBodyparts(CARRY);
-      const move = c.getActiveBodyparts(MOVE);
-      if (work >= 1 && carry >= 2 && move * 2 >= work + carry && (c.ticksToLive ?? 0) > 60) {
+      if (builderShaped(c) && (c.ticksToLive ?? 0) > 60) {
         moves.set(c, build.id);
         have++;
       }
     }
   }
   return moves;
+}
+
+/** The job of its own room that a worker no open job wants joins: the one it is in, or else the least crowded. */
+export function crowdedJob(graph: NodeGraph, plan: OpPlan, c: Creep): string | undefined {
+  const { creeps } = graph.rooms[graph.roomName];
+  const surplus = (op: Op): number => creeps.filter(x => x.memory.job === op.id).length - op.target;
+  const suits = (op: Op): boolean =>
+    op.kind === "build"
+      ? builderShaped(c) && op.inputs.site.structureType !== STRUCTURE_ROAD
+      : op.kind === "upgrade" && canDo(graph, op, c);
+  const jobs = plan.ops.filter(op => suits(op) && op.target > 0 && !op.retiring);
+  const own = jobs.find(op => op.id === c.memory.job);
+  return (own ?? jobs.sort((a, b) => surplus(a) - surplus(b) || b.priority - a.priority)[0])?.id;
 }
 
 /** An open site keeps the claim it was chosen on. */

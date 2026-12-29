@@ -4,7 +4,7 @@
  * Every tick:
  *   1. Build the NodeGraph (the one Game.* reader; attaches live handles)
  *   2. Replan (pure hypothetical chain search, cached for PLAN_INTERVAL)
- *   3. Once every room has planned, hand open jobs to idle creeps of other rooms
+ *   3. Once every room has planned, hand open jobs to idle creeps of other rooms; the rest join a crew at home
  *   4. Run each op directly from its node & creep handles
  *   5. Run the spawn queue (strict priority + one headcount)
  *   6. Accumulate actuals + CPU per op and reconcile against recorded predictions
@@ -31,6 +31,7 @@ import {
   assignCreeps,
   bestAdoption,
   chooseSpawn,
+  crowdedJob,
   describeOpPlan,
   feedsSpawn,
   keepCrews,
@@ -95,6 +96,7 @@ function takeJob(c: Creep, job: string, room: string): void {
   c.memory.job = job;
   c.memory.opRoom = room;
   c.memory.arrived = false;
+  delete c.memory.spare;
 }
 
 /** Open jobs go to idle creeps first, the best saving first. What is left over is spawned. */
@@ -111,6 +113,16 @@ function adoptIdle(homes: Home[]): void {
 }
 
 installTraffic();
+
+/** Whoever no open job wants helps where the crowd is smallest, and stays on offer. */
+function joinCrowds({ graph, plan, idle }: Home): void {
+  for (const c of idle) {
+    const job = crowdedJob(graph, plan, c);
+    if (!job) continue;
+    if (job !== c.memory.job) takeJob(c, job, graph.roomName);
+    c.memory.spare = true;
+  }
+}
 
 /** One room's error must not stop the others. */
 function contain(where: string, work: () => void): void {
@@ -447,7 +459,12 @@ export const loop = (): void => {
     }
 
     contain("adoption", () => adoptIdle(homes));
-    for (const home of homes) contain(home.room.name, () => runHome(home));
+    for (const home of homes) {
+      contain(home.room.name, () => {
+        joinCrowds(home);
+        runHome(home);
+      });
+    }
 
     if (homes.length > 0) {
       for (const room of spawnless) {

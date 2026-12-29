@@ -64,6 +64,8 @@ export interface ObservedRoom {
   portals?: Portal[];
   gates?: Gate[];
   raid?: Raid;
+  /** When another player's fighters were last seen there. */
+  foeAt?: number;
   core?: { x: number; y: number; hits: number };
   /** The last scout sent, and when. All there is under an address on another shard. */
   scout?: string;
@@ -78,6 +80,8 @@ declare global {
     opRoom?: string;
     /** Took an open job while idle: it counts by what its body can do, not as a whole hire. */
     adopted?: boolean;
+    /** Joined a full crew for want of an open job: any job that opens may still have it. */
+    spare?: boolean;
     spawnedAt?: number;
     arrived?: boolean;
     /** Hunter: the lair it is on its way to. */

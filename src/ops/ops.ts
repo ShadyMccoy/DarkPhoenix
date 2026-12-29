@@ -2487,6 +2487,13 @@ export function runClaim(controllerNode: WorldNode, creep: Creep): Report<"room"
   return done(creep.claimController(ctrl) === OK ? 1 : 0, first ? creep.ticksToLive ?? 0 : undefined);
 }
 
+export function runUnclaim(ctrl: StructureController | undefined, nodeId = `ctrl:${ctrl?.id ?? ""}`): boolean {
+  if (!ctrl?.my || ctrl.unclaim() !== OK) return false;
+  const known = Memory.opsWorld?.[nodeId];
+  if (known) known.owned = false;
+  return true;
+}
+
 // =========================================================================
 // 11. scout — walks into rooms nobody sees
 // =========================================================================
@@ -4053,16 +4060,17 @@ export function prepareLabs(
   node.labPlan = plan;
 }
 
-export function runTending(node: WorldNode, creep: Creep): Report<"compound"> | null {
+export function runTending(node: WorldNode, creep: Creep, crew: Creep[]): Report<"compound"> | null {
   const c0 = nowCpu();
   const { labPlan, terminal, labs } = node;
   if (!labPlan || !terminal || !labs) return null;
   const at = (id: string): StructureLab | StructureTerminal => labs.find(l => l.id === id) ?? terminal;
+  const taker = (id: string): Creep | StructureLab | StructureTerminal => crew.find(c => c.id === id) ?? at(id);
   const order = labPlan.orders.find(o => o.tender === creep.id);
   if (order) {
     const { withdraw: w, transfer: t, goTo } = order;
     if (w) creep.withdraw(at(w.target), w.resource as ResourceConstant, w.amount);
-    if (t) creep.transfer(at(t.target), t.resource as ResourceConstant, t.amount);
+    if (t) creep.transfer(taker(t.target), t.resource as ResourceConstant, t.amount);
     if (goTo) creep.moveTo(goTo.x, goTo.y);
     if (order.retire) creep.suicide();
   }

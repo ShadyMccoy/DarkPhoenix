@@ -51,7 +51,7 @@ const IDLER = "idler";
 
 /** Two homes with enough hands. The nearer one loses a builder while an idle one stands next door: the same body
  * unless `body` says otherwise, with `ttl` ticks left. */
-const nextDoor = ({ ttl = 1000, body } = {}) => ({
+const nextDoor = ({ ttl = 1000, body, wait = 0 } = {}) => ({
   job: /^build:W1N1:/,
   build(botFile) {
     const sim = new FastSim({ botFile, logConsole: false });
@@ -67,11 +67,13 @@ const nextDoor = ({ ttl = 1000, body } = {}) => ({
   },
   change(sim, crew) {
     const [lost] = crew;
-    delete sim.roomObjects[lost._id];
+    const lose = () => delete sim.roomObjects[lost._id];
+    if (!wait) lose();
     const same = body || lost.body.map(p => p.type);
     const energy = 50 * same.filter(p => p === "carry").length;
     sim.addRoomObjects(OLD, [{ type: "creep", name: IDLER, body: same, x: 30, y: 20, energy, ttl }]);
     sim.memoryData.creeps[IDLER] = { job: `build:${OLD}:gone`, opRoom: OLD, d: true };
+    return t => t === wait && lose();
   }
 });
 
@@ -131,6 +133,12 @@ const CASES = [
     passes: ({ took, crewHired, stranded }) => took && crewHired === 0 && stranded === 0
   },
   {
+    id: "job-later",
+    asks: "the same, but the job opens 100 ticks after the builder went idle: is it busy until then, and does it go?",
+    ...nextDoor({ wait: 100 }),
+    passes: ({ took, crewHired, stranded }) => took && crewHired === 0 && stranded === 0
+  },
+  {
     id: "too-old",
     asks: "the same, but the idle builder would die on the way: does it stay, and the room hire?",
     ...nextDoor({ ttl: 60 }),
@@ -161,7 +169,8 @@ function run(spec, botFile, changed, ticks) {
     step();
   }
   if (spec.prepare) spec.prepare(sim, crewOf(sim, spec.job));
-  if (changed) spec.change(sim, crewOf(sim, spec.job));
+  let later;
+  if (changed) later = spec.change(sim, crewOf(sim, spec.job));
   else if (spec.hold) spec.hold(sim);
 
   let orders = {};
@@ -184,6 +193,7 @@ function run(spec, botFile, changed, ticks) {
   let lifeTicks = 0;
   for (let t = 0; t < ticks; t++) {
     for (const m of Object.values(sim.memoryData.creeps || {})) delete m.lp;
+    if (later) later(t);
     step();
     for (const c of objects(sim)) {
       if (c.type !== "creep") continue;
