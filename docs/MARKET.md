@@ -161,9 +161,24 @@ before it started, about a tenth of its life.
 The ledger counts "control" as energy spent, so a boosted upgrader's plan and actual still
 match. Only the room's expected points are raised, by the boosts the crew at work carries.
 
-**Buying** (`shopFor`, and the `bid` op). The bot buys what GH is made of: H, K, U, L and Z, as
-much as two lives of our upgraders still need, less what is in stock or half made. One order
-stands per good.
+**Which boost** (`shopForBoost`). Making and using are separate. An upgrader takes the strongest
+boost in the terminal, wherever it came from. What to make depends on lab time and stock, never
+on the room's level: the boost with the most gain in all, counting only the units the labs can
+add before they are used up. WORK parts the labs keep boosted, with no stock to start from:
+
+| Boost | Effect | 3 labs | 6 labs | 10 labs |
+|---|---|---|---|---|
+| GH | 1.5 | 20 | 60 | 100 |
+| GH2O | 1.8 | 10 | 25 | 42 |
+| XGH2O | 2 | 5 | 11 | 18 |
+
+So from nothing 3 labs make GH, 6 GH2O and 10 XGH2O, while 3 labs that are given GH2O buy X and
+make XGH2O. All of these end with boosted upgraders in `test/world/ops-buy.test.ts`.
+
+**Buying** (`shopFor`, and the `bid` op). The bot buys the raw goods of that boost, as much as
+two lives of our upgraders still need, less what is in stock or half made. One order stands per
+good. Raw minerals are taken to be always available, by market or by mining (owner, 2026-12-29),
+so one in stock is worth what it costs to buy again.
 
 - *Price.* Just over the first bid that leaves no more than 5,000 units ahead of us, but never
   more, fee included, than accepting the cheapest offer costs. It reads the live book. The
@@ -184,6 +199,7 @@ only 12 saves.
 
 Still open:
 
+- Nothing sends compounds between our own rooms yet, and ready-made ones are not bought.
 - No path check (`Game.map.hasTerminalConnection`) before selling to a bid.
 - The rate at which real sellers take our bids is a guess until it has run live.
 

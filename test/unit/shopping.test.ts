@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { MARKET_CUT, QUEUE_AHEAD, bidPrice, energySale, offerCost, shopFor } from "../../src/ops/trade";
+import { MARKET_CUT, QUEUE_AHEAD, bidPrice, energySale, labTicks, offerCost, shopFor, shopForBoost, upgraderUses } from "../../src/ops/trade";
 import { Bid, Market, shipShare } from "../../src/ops/worth";
 const C = require("@screeps/common/lib/constants");
 
@@ -20,9 +20,10 @@ const RAWS = ["H", "K", "L", "U", "Z"];
 
 describe("shopping: what to bid, and for how much", () => {
   const scope = global as any;
-  const saved = scope.REACTIONS;
-  before(() => (scope.REACTIONS = C.REACTIONS));
-  after(() => (scope.REACTIONS = saved));
+  const names = ["REACTIONS", "REACTION_TIME", "BOOSTS", "LAB_BOOST_MINERAL", "LAB_BOOST_ENERGY", "CREEP_LIFE_TIME"];
+  const saved = names.map(n => scope[n]);
+  before(() => names.forEach(n => (scope[n] = C[n])));
+  after(() => names.forEach((n, i) => (scope[n] = saved[i])));
 
   describe("the price", () => {
     it("is just over the first bid with too many units before it", () => {
@@ -61,10 +62,10 @@ describe("shopping: what to bid, and for how much", () => {
       const s = shopFor("GH", 1000, 24, { GH: 200, G: 300, ZK: 100, H: 500 }, market());
       assert.deepEqual(asked(s), { H: 300, U: 500, L: 500, Z: 400, K: 400 });
     });
-    it("keeping the ingredients is worth less than the GH they make", () => {
+    it("a kept ingredient is worth what it costs to buy again, so making the GH always pays", () => {
       const { needs } = shopFor("GH", 1000, 24, {}, market());
       assert.isBelow(RAWS.reduce((n, r) => n + needs[r].worth, 0), 24);
-      for (const r of RAWS) assert.isAbove(needs[r].worth, BIDS[r][0].price * CREDIT);
+      for (const r of RAWS) assert.closeTo(needs[r].worth, BIDS[r][0].price * CREDIT * (1 + MARKET_CUT), 1e-4);
     });
     it("nothing when the ingredients cost more than the product, or one cannot be had at all", () => {
       assert.deepEqual(shopFor("GH", 1000, 5, {}, market()).bids, []);
@@ -77,6 +78,30 @@ describe("shopping: what to bid, and for how much", () => {
       assert.isAtMost(open, 250000);
       assert.isAbove(open, 240000);
     });
+  });
+
+  describe("which boost", () => {
+    const books = { ...BIDS, O: [q(250)], X: [q(600)] };
+    const pick = (labs: number, parts: number, stock: Record<string, number> = {}, over = books) =>
+      shopForBoost(labs, upgraderUses(parts, stock), stock, market({}, over))?.target;
+    for (const [labs, parts, target] of [
+      [3, 17, "GH"],
+      [6, 17, "GH2O"],
+      [10, 15, "XGH2O"]
+    ] as [number, number, string][])
+      it(`from nothing, for ${parts} WORK: ${labs} labs make ${target}`, () => assert.equal(pick(labs, parts), target));
+
+    it("the labs decide against the number of upgraders: more of them, and a weaker boost for all is better", () => {
+      assert.equal(pick(6, 60), "GH");
+      assert.equal(pick(3, 4), "XGH2O");
+    });
+    it("3 labs given GH2O from elsewhere take the last step to XGH2O", () => {
+      assert.isBelow(labTicks("XGH2O", 900, { GH2O: 900 }, 3), 0.6 * labTicks("XGH2O", 900, {}, 3));
+      assert.equal(pick(3, 10, { GH2O: 600 }), "XGH2O");
+    });
+    it("a boost whose ingredients cost more than it saves is passed over", () =>
+      assert.equal(pick(10, 15, {}, { ...books, X: [q(6000)] }), "GH2O"));
+    it("nothing once the strongest is in stock", () => assert.isUndefined(pick(10, 15, { XGH2O: 900 })));
   });
 
   describe("selling energy for credits", () => {

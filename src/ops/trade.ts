@@ -1,4 +1,4 @@
-import { Goods, planRecipe, recipeChain, recipeOf } from "./labs";
+import { FIRE, Goods, firingPeriod, planRecipe, recipeChain, recipeOf } from "./labs";
 import { MIN_LOT, Market, Use, shipShare } from "./worth";
 
 /** The market's share of every order posted. */
@@ -144,16 +144,18 @@ export interface Order {
 }
 
 export interface Shopping {
-  /** The raw goods the target still takes, and what a unit is worth kept for it. */
+  /** The raw goods the target still takes, each worth what it costs to buy again. */
   needs: Record<string, Use>;
   bids: Order[];
   /** Credits missing before the bids for a full stock fit in their share of the balance. */
   short: number;
   /** Energy worth gained by each credit spent on the target. */
   creditGain: number;
+  /** Energy worth gained by each unit of the target. */
+  gain: number;
 }
 
-const NOTHING: Shopping = { needs: {}, bids: [], short: 0, creditGain: 0 };
+const NOTHING: Shopping = { needs: {}, bids: [], short: 0, creditGain: 0, gain: 0 };
 
 /** What to bid for so that the labs can keep `wanted` of `target`, worth `worth` energy each, in stock. */
 export function shopFor(target: string, wanted: number, worth: number, stock: Goods, market: Market): Shopping {
@@ -184,8 +186,7 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
   if (gain <= 0) return NOTHING;
 
   const needs: Record<string, Use> = {};
-  // Half the gain stays with the labs, so that making the target still beats keeping its ingredients.
-  for (const r of names) needs[r] = { worth: costs[r] + gain / (2 * names.length * each[r]), amount: uses[r] || 0 };
+  for (const r of names) needs[r] = { worth: costs[r], amount: uses[r] || 0 };
 
   const missing = (r: string): number => Math.max(0, Math.ceil((uses[r] || 0) - (stock[r] || 0)));
   const bill = names.reduce((sum, r) => sum + missing(r) * prices[r] * (1 + MARKET_CUT), 0);
@@ -197,7 +198,8 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
     needs,
     bids,
     short: Math.max(0, (wanted * unitCost) / credit / BID_SHARE - market.credits),
-    creditGain: unitCost > 0 ? (worth * credit) / unitCost : 0
+    creditGain: unitCost > 0 ? (worth * credit) / unitCost : 0,
+    gain
   };
 }
 
@@ -220,4 +222,45 @@ export function energySale(shopping: Shopping, market: Market, spare: number): E
   const ship = shipShare(best.range);
   const amount = Math.floor(Math.min(best.amount, spare / (1 + ship), Math.ceil(shopping.short / best.price)));
   return { order: best.id, price: best.price, amount: Math.max(0, amount), ship };
+}
+
+/** Ticks in which our upgraders use up the stock kept of a boost. */
+export const BOOST_CYCLE = BOOST_LIVES * 1500;
+
+/** Ticks `labs` need for `units` of the target when every raw good is at hand and `stock` holds the rest. */
+export function labTicks(target: string, units: number, stock: Goods, labs: number): number {
+  const goods: Goods = { ...stock, [target]: 0 };
+  for (const product of recipeChain(target)) for (const r of recipeOf(product)!) if (!recipeOf(r)) goods[r] = Infinity;
+  const { makes } = planRecipe(target, units, goods)!;
+  return Object.keys(makes).reduce(
+    (sum, p) => sum + (makes[p] * firingPeriod(labs, (REACTION_TIME as Goods)[p])) / (FIRE * labs),
+    0
+  );
+}
+
+/**
+ * The boost to shop for: what the units in stock, and those the labs can add before they are used up, gain in all.
+ * A stronger boost wins when the labs are many enough, or when the stock already holds part of the way to it.
+ */
+export function shopForBoost(
+  labs: number,
+  uses: Record<string, Use>,
+  stock: Goods,
+  market: Market
+): { target: string; list: Shopping } | null {
+  let best: { target: string; list: Shopping } | null = null;
+  let most = 0;
+  for (const target of Object.keys(uses)) {
+    const { worth, amount } = uses[target];
+    const units = Math.floor(amount - (stock[target] || 0));
+    if (units < MIN_LOT) continue;
+    const list = shopFor(target, amount, worth, stock, market);
+    const made = Math.min(units, (units * BOOST_CYCLE) / labTicks(target, units, stock, labs));
+    const total = ((stock[target] || 0) + made) * list.gain;
+    if (total > most) {
+      best = { target, list };
+      most = total;
+    }
+  }
+  return best;
 }

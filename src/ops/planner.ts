@@ -90,7 +90,7 @@ import { bankFlow, bankSpare } from "./stock";
 import { BOOST_TICKS, chooseBoost, worthDetour } from "./boosting";
 import { LabChoice, chooseGoal } from "./chemistry";
 import { totalStock } from "./labs";
-import { energySale, shopFor, upgraderUses } from "./trade";
+import { BOOST_CYCLE, energySale, shopForBoost, upgraderUses } from "./trade";
 import { MIN_LOT, ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
@@ -137,8 +137,6 @@ const BOOST_FUEL = 2000;
 const ENERGY_LOT = 10000;
 const DESK_HAULER: BodyShape = { work: 0, carry: 4, move: 4 };
 const CREEP_TICKS = 1500;
-/** Ticks over which the stock of a boost is used up. */
-const BOOST_CYCLE = 2 * CREEP_TICKS;
 /** Ticks a new lab tender has to find a free tile beside the old one. */
 const RELIEF_OVERLAP = 20;
 
@@ -214,9 +212,6 @@ function boostFor(
   if (!good || !Number.isFinite(ticks) || !worthDetour(good, arrivalTtl, ticks)) return null;
   return { labNodeId: labNode.id, good, detour: ticks / pace, ticks };
 }
-
-/** The boost whose ingredients are bought: the first our upgraders can use, and never for sale ready-made. */
-const OWN_BOOST = "GH";
 
 const EMPTY_CREEPS: Creep[] = [];
 
@@ -2728,11 +2723,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   for (const good of Object.keys(storage?.store ?? {}) as ResourceConstant[]) {
     owned[good] = (owned[good] || 0) + (storage?.store[good] ?? 0);
   }
-  const wantedBoost = ownUses[OWN_BOOST];
-  const shopping =
-    market && labStock && wantedBoost && hasStaffedSource
-      ? shopFor(OWN_BOOST, wantedBoost.amount, wantedBoost.worth, owned, market)
-      : null;
+  const shopped = market && labStock && hasStaffedSource ? shopForBoost(labCount, ownUses, owned, market) : null;
+  const shopping = shopped?.list ?? null;
   /** What our own creeps want, and the raw goods it is made of. */
   const reserved = { ...shopping?.needs, ...ownUses };
   const labChoice = ((): LabChoice | null => {
@@ -2832,7 +2824,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           { priority: 50, replaceLead: 0 }
         )
       );
-      chains.push(`bid: ${amount} ${resource} @ ${price}`);
+      chains.push(`bid: ${amount} ${resource} @ ${price} for ${String(shopped?.target)}`);
     }
   };
   planBids();
@@ -2871,8 +2863,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const planDeskHaul = (): void => {
     const desk = terminalNode?.terminal;
     if (!terminalNode || !desk || !market || !hasStaffedSource) return;
-    const shopped = shopping !== null && Object.keys(shopping.needs).length > 0;
-    const boosting = shopped || Object.keys(ownUses).some(b => (owned[b] || 0) >= MIN_LOT);
+    const boosting = shopping !== null || Object.keys(ownUses).some(b => (owned[b] || 0) >= MIN_LOT);
     const paying = shopping !== null && energySale(shopping, market, ENERGY_LOT) !== null;
     const upTo = (boosting ? BOOST_FUEL : 0) + (paying ? BOOST_FUEL + ENERGY_LOT : 0);
     const short = upTo - desk.store[RESOURCE_ENERGY];
