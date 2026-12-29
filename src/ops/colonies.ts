@@ -39,7 +39,11 @@ export function sponsorColonies(
         if (steps !== null) pairs.push({ home, land, worth: landWorth(land.sources, steps) });
       }
     }
-    pairs.sort((a, b) => b.worth - a.worth || (a.land.room + a.home < b.land.room + b.home ? -1 : 1));
+    pairs.sort((a, b) => {
+      if (b.worth !== a.worth) return b.worth - a.worth;
+      if (a.land.room !== b.land.room) return a.land.room < b.land.room ? -1 : 1;
+      return a.home < b.home ? -1 : a.home > b.home ? 1 : 0;
+    });
     const taken = new Set<string>();
     for (const { home, land } of pairs) {
       if (taken.size >= most) break;

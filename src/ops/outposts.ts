@@ -23,7 +23,12 @@ function sourceFor(c: Creep, { sources }: Settling): WorldNode | undefined {
   if (own) return own;
   const crewOf = (s: WorldNode): number =>
     Object.values(Game.creeps).filter(o => o.memory.job === jobOf(s)).length + (s.spots > 0 ? 0 : Infinity);
-  const pick = sources.slice().sort((a, b) => crewOf(a) / a.spots - crewOf(b) / b.spots)[0];
+  const rate = (s: WorldNode): number => (s.spots > 0 ? crewOf(s) / s.spots : Infinity);
+  const pick = sources.slice().sort((a, b) => {
+    const ra = rate(a);
+    const rb = rate(b);
+    return ra === rb ? 0 : ra < rb ? -1 : 1;
+  })[0];
   if (pick) c.memory.job = jobOf(pick);
   return pick;
 }

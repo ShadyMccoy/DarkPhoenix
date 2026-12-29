@@ -284,7 +284,7 @@ export function planSacs(input: SacInput): Sac[] {
             if (i > 0 && (spines[k] || roads[k] || approachStamp[k] === aStamp)) break;
             spineBuf[spineLen++] = k;
             spineStamp[k] = sStamp;
-            if (t === SWAMP) swamps++;
+            if (i > 0 && t === SWAMP) swamps++;
             if (claimedStamp[k] === cStamp) {
               claimedStamp[k] = 0;
               for (let ei = 0; ei < extLen; ei++) {

@@ -414,7 +414,7 @@ function makeEngine(problem: Problem): Engine {
             const share = Math.min(1, (offer - room) / (freed + source.gain));
             room += share * freed;
             offer -= share * source.gain;
-            left[to] -= share * source.gain;
+            left[to] = Math.max(0, left[to] - share * source.gain);
           }
         }
         const each = state.each[to];
@@ -450,7 +450,7 @@ function makeEngine(problem: Problem): Engine {
         else space[to] = room;
       }
       for (let r = 0; r < n; r++)
-        if (state.level[r] >= 8) value += Math.min(spare15[r], left[r]) * (problem.sinkWeight ?? 1);
+        if (state.level[r] >= 8) value += Math.max(0, Math.min(spare15[r], left[r])) * (problem.sinkWeight ?? 1);
       let dt = horizon - t;
       for (const i of rated) dt = Math.min(dt, (ops[i].cost - progress[i]) / rates[i]);
       finished.length = 0;
