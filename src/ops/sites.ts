@@ -922,17 +922,19 @@ export function spawnGainEt(graph: NodeGraph, ops: Op[], budget = 0): number {
   const idle = graph.sourceNodes
     .filter(s => graph.miningRoomOf[s.id] === graph.roomName && !worked.has(s.id))
     .reduce((sum, s) => sum + (s.sourceCapEt ?? SOURCE_RATE), 0);
-  const grossNet = Math.max(0, mined - harvestBodies);
+  const inflow = Math.max(0, graph.spawnNode?.inflowEt ?? 0);
+  const grossNet = Math.max(0, mined + inflow - harvestBodies);
   const sinkScale = idle === 0 && control > grossNet && control > 0 ? grossNet / control : 1;
   const load = harvestLoad + sinkLoad * sinkScale;
   const net = Math.max(0, grossNet - sinkBodies * sinkScale);
+  const localNet = Math.max(0, mined - harvestBodies - sinkBodies * sinkScale);
   const rcl = graph.rooms[graph.roomName].rcl;
   const held = rcl === 8 && idle > 0 ? rcl8Hold(graph, budget, Math.max(0, net - 15)) : 0;
   const effLoad = load + held;
   const busy = effLoad / (live * SPAWN_RATE);
   if (busy < SPAWN_SATURATION || effLoad <= 0) return 0;
   const unburned = rcl < 8 ? Math.max(0, net - control) : 0;
-  const demand = (idle * net) / mined + unburned + (busy - SPAWN_SATURATION) * net;
+  const demand = (idle * localNet) / mined + unburned + (busy - SPAWN_SATURATION) * net;
   const ramp = Math.min(1, (busy - SPAWN_SATURATION) / (SPAWN_FULL - SPAWN_SATURATION));
   return ramp * Math.min((SPAWN_RATE * net) / effLoad, demand);
 }
