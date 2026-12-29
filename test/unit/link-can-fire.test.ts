@@ -126,4 +126,54 @@ describe("linkCanFire controller partial-shot guard", () => {
     assert.deepEqual(relay.sent, [600]);
     assert.equal(rSent.gave[0].amount, 600 - Math.ceil(600 * 0.03));
   });
+
+  it("refuses a same-tick partial shot from spawn link into empty ctrl link with pending source inflow", () => {
+    const src = makeLink("src_l", 700);
+    const spawn = makeLink("spawn_l", 400);
+    const ctrl = makeLink("ctrl_l", 0);
+    const origTransfer = src.link.transferEnergy;
+    src.link.transferEnergy = (_target: any, amount: number): number => {
+      const dummy = { store: { [RESOURCE_ENERGY]: 0 } };
+      return origTransfer(dummy, amount);
+    };
+    const ctrlNode = makeNode("ctrl:W1N1", "controller", ctrl.link);
+
+    const r1 = runLink(makeNode("src:1", "source", src.link), ctrlNode);
+    assert.deepEqual(src.sent, [700]);
+    assert.equal(r1.gave[0].amount, 700 - Math.ceil(700 * 0.03));
+
+    const r2 = runLink(makeNode("spawn:W1N1", "spawn", spawn.link), ctrlNode);
+    assert.deepEqual(spawn.sent, []);
+    assert.equal(r2.gave[0].amount, 0);
+  });
+
+  it("refuses a same-tick partial shot from source link into empty ctrl link with pending spawn inflow", () => {
+    const spawn = makeLink("spawn_l", 700);
+    const src = makeLink("src_l", 400);
+    const ctrl = makeLink("ctrl_l", 0);
+    const origTransfer = spawn.link.transferEnergy;
+    spawn.link.transferEnergy = (_target: any, amount: number): number => {
+      const dummy = { store: { [RESOURCE_ENERGY]: 0 } };
+      return origTransfer(dummy, amount);
+    };
+    const ctrlNode = makeNode("ctrl:W1N1", "controller", ctrl.link);
+
+    const r1 = runLink(makeNode("spawn:W1N1", "spawn", spawn.link), ctrlNode);
+    assert.deepEqual(spawn.sent, [700]);
+    assert.equal(r1.gave[0].amount, 700 - Math.ceil(700 * 0.03));
+
+    const r2 = runLink(makeNode("src:1", "source", src.link), ctrlNode);
+    assert.deepEqual(src.sent, []);
+    assert.equal(r2.gave[0].amount, 0);
+  });
+
+  it("still allows a >= cap/2 shot into an empty ctrl link with zero pending inflow", () => {
+    const src = makeLink("src_l", 500);
+    const ctrl = makeLink("ctrl_l", 0);
+
+    const r = runLink(makeNode("src:1", "source", src.link), makeNode("ctrl:W1N1", "controller", ctrl.link));
+
+    assert.deepEqual(src.sent, [500]);
+    assert.equal(r.gave[0].amount, 500 - Math.ceil(500 * 0.03));
+  });
 });
