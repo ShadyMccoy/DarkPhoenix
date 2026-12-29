@@ -28,7 +28,8 @@ import {
   SPAWN_TICKS_PER_PART,
   UPGRADE_POWER,
   haulRate,
-  walkPace
+  walkPace,
+  workmenPerSource
 } from "../primitives";
 import {
   BodyShape,
@@ -39,9 +40,9 @@ import {
   fillerCount,
   guardCrew,
   haulerBodyFor,
+  haulerFleetFor,
   hunterBody,
   labTenderBody,
-  haulerFleetFor,
   minerBody,
   mineralHaulerBody,
   mineralMinerBody,
@@ -91,7 +92,8 @@ import {
   siteId,
   tilesLeft
 } from "./sites";
-import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, WorldNode } from "./types";
+import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, Voyage, WorldNode } from "./types";
+import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
 import { bankFlow, bankSpare, keepStock, stockFlow } from "./stock";
 import { LabChoice, chooseGoal } from "./chemistry";
@@ -504,6 +506,11 @@ function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
   return carried;
 }
 
+export const voyageKey = (v?: Voyage): string | undefined => v && `${v.trade}:${v.to}:${v.gone}`;
+
+const crewOn = (graph: NodeGraph, job: string): boolean =>
+  graph.rooms[graph.roomName].creeps.some(c => c.memory.job === job);
+
 /** Something alive brings energy to the spawn: a workman, a filler with a stocked bank, or a haul (spawning counts: it is paid for) or link into it.
  * A miner alone does not - what it mines sits at the source. */
 export function feedsSpawn(graph: NodeGraph, ops: Op[]): boolean {
@@ -721,7 +728,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan): Map<Creep, string>
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
     const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
     const fits = (op: Op): boolean => {
-      if (BODILESS.includes(op.kind) || op.kind === "dig" || op.kind === "react") return false;
+      if (BODILESS.includes(op.kind) || op.kind === "dig" || op.kind === "react" || op.kind === "cross") return false;
       if (op.kind === "guard") return c.getActiveBodyparts(RANGED_ATTACK) > 0;
       if (op.kind === "hunt") return c.getActiveBodyparts(ATTACK) > 0;
       if (op.kind === "scout") return c.body.every(p => p.type === MOVE);
@@ -3289,7 +3296,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   planSend();
 
   ops.push(...carriedWorkers(graph, ops));
-  chains.push(...planDefence(graph, spawnNode, ops), ...planScout(graph, spawnNode, ops));
+  chains.push(
+    ...planDefence(graph, spawnNode, ops),
+    ...planScout(graph, spawnNode, ops),
+    ...planVoyage(graph, spawnNode, ops)
+  );
 
   for (const rn of graph.relayNodes) {
     if (!rn.link || (rn.link.store?.[RESOURCE_ENERGY] ?? 0) <= 0) continue;
@@ -3322,6 +3333,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     tick: graph.tick,
     room: roomName,
     colony: graph.colony?.room,
+    voyage: voyageKey(graph.voyage),
     ops,
     chains,
     expectedCpEt,
@@ -3331,8 +3343,31 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
 }
 
-const crewOn = (graph: NodeGraph, job: string): boolean =>
-  graph.rooms[graph.roomName].creeps.some(c => c.memory.job === job);
+/** From a source to the first spawn of a new room. */
+const PIONEER_HAUL = 8;
+
+/** A claimer, or enough workmen to dig out the sources of the room claimed, less those already sent. */
+function planVoyage(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
+  const { voyage } = graph;
+  if (!voyage) return [];
+  const { to, trade, walk, gone } = voyage;
+  const settler = workmanBody(graph.rooms[graph.roomName].energyCapacityAvailable);
+  const body = trade === "claim" ? { work: 0, carry: 0, move: 1, claim: 1 } : settler;
+  if (!body) return [];
+  const wanted =
+    trade === "claim" ? 1 : voyage.spots.reduce((sum, spots) => sum + workmenPerSource(body, PIONEER_HAUL, spots), 0);
+  const count = Math.max(0, wanted - gone);
+  if (count === 0 && !crewOn(graph, crossId(trade, to))) return [];
+  ops.push(
+    ...makeCrewedOp(
+      "cross",
+      graph.roomName,
+      { spawnNodeId: spawnNode.id, to, trade, body, count, walk },
+      { priority: 385, replaceLead: 0 }
+    )
+  );
+  return [`cross(${count} to ${trade} beyond ${to})`];
+}
 
 /** One scout while a room in reach needs a look. A living one keeps its job until it dies. */
 function planScout(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
@@ -3423,7 +3458,7 @@ function planHunts(graph: NodeGraph, spawnNode: WorldNode): Map<string, [OpOf<"s
 
 /** The raided room, other than home, this op sends its creeps into. */
 export function raidedRoom(graph: NodeGraph, op: Op): string | undefined {
-  if (op.kind === "guard" || op.kind === "scout" || op.kind === "spawn") return undefined;
+  if (op.kind === "guard" || op.kind === "scout" || op.kind === "cross" || op.kind === "spawn") return undefined;
   const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
     supply?: { at: string };
     site?: { room: string };
@@ -3559,7 +3594,8 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       : []
   );
   const settlers = new Set(plan.ops.filter(op => settlingBuilds.has(op.id)).map(op => minersOf(op)?.id));
-  const settles = (op: Op): boolean => op.kind === "claim" || settlers.has(op.id) || settlingBuilds.has(op.id);
+  const settles = (op: Op): boolean =>
+    op.kind === "claim" || op.kind === "cross" || settlers.has(op.id) || settlingBuilds.has(op.id);
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
@@ -3656,7 +3692,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const kindRank = (op: Op): number => {
     if (op.heartbeat) return 0;
     if (op.kind === "mine") return 1;
-    if (op.kind === "reserve" || op.kind === "claim" || op.kind === "scout") return 2;
+    if (op.kind === "reserve" || op.kind === "claim" || op.kind === "cross" || op.kind === "scout") return 2;
     if (op.kind === "build" || op.kind === "repair") return 4;
     if (isCtrlHaul(op)) return 5;
     if (isHaulLike(op)) return 3;
@@ -3860,7 +3896,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
               if (ci < 999) return ci;
               if (op.kind === "fill") return 1;
               if (op.kind === "reserve") return isCushionedReserve(op) ? 1300 : 50;
-              if (op.kind === "claim" || op.kind === "scout") return 50;
+              if (op.kind === "claim" || op.kind === "cross" || op.kind === "scout") return 50;
               if (isCtrlHaul(op)) return 1000;
               if (op.kind === "upgrade") return 1100;
               return 1200;

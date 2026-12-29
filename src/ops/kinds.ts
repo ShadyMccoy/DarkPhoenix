@@ -7,13 +7,14 @@ import {
   opsPartCount,
   prepareLabs,
   runBuilding,
-  runDigging,
   runClaim,
-  runGuard,
+  runCrossing,
+  runDigging,
   runFilling,
+  runGuard,
   runHauling,
-  runHunting,
   runHubKeeper,
+  runHunting,
   runLink,
   runMineralHauling,
   runMineralMining,
@@ -46,6 +47,7 @@ import {
   scoreWork,
   towerPower
 } from "./ops";
+import { crossId } from "./shards";
 import { bankSpare } from "./stock";
 import { layRoad, spawnName } from "./sites";
 import { MEND_EVERY, nextRepair, towerMend } from "./upkeep";
@@ -538,6 +540,13 @@ export const OP_TYPES: OpTypes = {
       const home = graph.nodes[i.homeNodeId];
       return home ? runScout(home.id, graph.unseen, creep) : null;
     }
+  },
+  cross: {
+    actor: "creep",
+    station: i => i.to,
+    id: i => crossId(i.trade, i.to),
+    score: i => ({ gives: [i.crew], energyEt: 0, spawnPartsEt: 0, cpuPerBody: INTENT_CPU }),
+    run: (_ctx, i, creep) => runCrossing(i.to, creep)
   },
   guard: {
     actor: "creep",

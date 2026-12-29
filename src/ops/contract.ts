@@ -1,7 +1,7 @@
 import type { Sac, Tile } from "./sacs";
 import type { Flow, Good, Report } from "./flow";
 import type { LabGoal } from "./labs";
-import type { NodeGraph, OpsBodyShape } from "./types";
+import type { NodeGraph, OpsBodyShape, Trade } from "./types";
 
 type Given<G extends Good> = G extends "crew" ? Crew : Flow<G>;
 
@@ -120,6 +120,8 @@ export interface Inputs {
   claim: Crewed & { controllerNodeId: string };
   unclaim: { controllerNodeId: string; room: string };
   scout: Crewed & { homeNodeId: string };
+  /** Sends its crew through the gate to the address `to`. */
+  cross: Crewed & { to: string; trade: Trade };
   guard: Crewed & { room: string };
   /** Kills the keeper of each of `lairs` lairs as it comes out. */
   hunt: Crewed & { room: string; lairs: number };
@@ -151,6 +153,7 @@ export interface Yields {
   claim: "room";
   unclaim: "room";
   scout: "sight";
+  cross: "crew";
   guard: "damage";
   hunt: "damage";
   tower: "damage" | "upkeep";

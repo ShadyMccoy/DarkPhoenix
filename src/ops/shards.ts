@@ -4,6 +4,7 @@
  * once it has some, set by hand with Game.cpu.setShardLimits (once in 12 hours).
  */
 import type { Gate } from "./ambient";
+import type { Trade } from "./types";
 
 /** Ticks between two readings, and two writings, of the news. */
 export const NEWS_EVERY = 50;
@@ -16,6 +17,17 @@ export interface Land {
   walk: number;
 }
 
+/** Our first room there. */
+export interface Base {
+  room: string;
+  /** Its spawn stands: it lives by itself. */
+  standing: boolean;
+  /** From the gate to its controller. */
+  walk: number;
+  /** Tiles to dig from, for each of its sources. */
+  spots: number[];
+}
+
 /** What is known round the room where creeps from another shard arrive. */
 export interface News {
   room: string;
@@ -23,6 +35,7 @@ export interface News {
   unseen: number;
   /** Free rooms, the best first. */
   lands: Land[];
+  base?: Base;
 }
 
 /** The far side of a gate, named like a room. */
@@ -38,9 +51,11 @@ export function gateTo(address: string): (Gate & { room: string }) | undefined {
   return undefined;
 }
 
+export const crossId = (trade: Trade, to: string): string => `cross:${trade}:${to}`;
+
 const heard = new Map<string, { tick: number; news: News[] }>();
 
-function newsFrom(shard: string): News[] {
+export function newsFrom(shard: string): News[] {
   const last = heard.get(shard);
   if (last && Game.time - last.tick < NEWS_EVERY) return last.news;
   let news: News[] = [];
@@ -57,8 +72,14 @@ export function tellNews(news: News[]): void {
   if (typeof InterShardMemory !== "undefined") InterShardMemory.setLocal(JSON.stringify(news));
 }
 
+/** The other shards that run our code. */
+export function liveShards(): string[] {
+  if (typeof InterShardMemory === "undefined") return [];
+  const limits = Game.cpu.shardLimits ?? {};
+  return Object.keys(limits).filter(shard => shard !== Game.shard.name && limits[shard] > 0);
+}
+
 /** Whether a scout is of use beyond: the shard runs our code, and has not said that all is seen. */
 export function worthLooking({ to }: Gate): boolean {
-  if (typeof InterShardMemory === "undefined" || !((Game.cpu.shardLimits?.[to.shard] ?? 0) > 0)) return false;
-  return newsFrom(to.shard).find(n => n.room === to.room)?.unseen !== 0;
+  return liveShards().includes(to.shard) && newsFrom(to.shard).find(n => n.room === to.room)?.unseen !== 0;
 }

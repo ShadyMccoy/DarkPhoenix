@@ -3,6 +3,7 @@ import { assert } from "chai";
 import { BORDERED_TERRAIN, extensions, objects, opsBot } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
 const { joinShards } = require("../sim/twoShards");
+const { setGcl } = require("../sim/gridWorld");
 
 const HOME = "W1S29";
 const GATE = "W0S30";
@@ -86,6 +87,72 @@ describe("ops across shards", function () {
     const sent = hired.size;
     run(2500);
     assert.equal(hired.size, sent);
+  });
+
+  describe("a first base beyond the gate", () => {
+    const LIFETIME = 1500;
+    const jobs = (sim: any): string[] => Object.values(sim.memoryData.creeps ?? {}).map((m: any) => String(m.job ?? ""));
+    const there = (sim: any, type: string): any[] => objects(sim).filter((o: any) => o.type === type && o.user === sim.user._id);
+    const abroad = (both: any): { sent: Record<string, Set<string>>; watch: () => void } => {
+      const sent: Record<string, Set<string>> = { claim: new Set(), build: new Set() };
+      const watch = (): void => {
+        for (const [name, m] of Object.entries<any>(both.near.memoryData.creeps ?? {})) {
+          const trade = /^cross:(\w+):/.exec(m.job ?? "")?.[1];
+          if (trade) sent[trade].add(name);
+        }
+      };
+      return { sent, watch };
+    };
+
+    it("one claimer takes the best room, builders put up its spawn, and it lives on alone", () => {
+      const both = world(bot.file, { shard0: 280, shard1: 20 });
+      const { near, far, run } = both;
+      for (const sim of [near, far]) setGcl(sim, 2);
+      const { sent, watch } = abroad(both);
+      const standing = (): boolean => there(far, "spawn").length > 0;
+      assert.isTrue(run(3500, () => (watch(), there(far, "controller").length > 0)), "nothing claimed");
+      assert.isTrue(run(2500, () => (watch(), standing())), `no spawn: sent ${sent.build.size} builders`);
+      assert.deepEqual(there(far, "spawn").map(s => s.room), ["W2S31"]);
+      assert.equal(sent.claim.size, 1, "claimers sent");
+      assert.isAtMost(sent.build.size, 8, "builders sent");
+
+      run(200, () => (watch(), false));
+      const crew = sent.build.size;
+      run(LIFETIME + 300, () => (watch(), false));
+      assert.equal(sent.build.size, crew, "home went on sending builders");
+      assert.isTrue(jobs(far).some(j => j.startsWith("mine:") || j.startsWith("work:")), `nobody mines: ${jobs(far).join()}`);
+      assert.isAtLeast(there(far, "controller")[0].level, 2);
+      assert.isEmpty(jobs(far).filter(j => j.startsWith("cross:")));
+      assert.deepEqual([...loopErrors(near), ...loopErrors(far)], []);
+    });
+
+    it("a claimer lost beyond the gate is not followed by another at once", () => {
+      const both = world(bot.file, { shard0: 280, shard1: 20 });
+      const { near, far, run } = both;
+      for (const sim of [near, far]) setGcl(sim, 2);
+      const { sent, watch } = abroad(both);
+      const kill = (): void => {
+        for (const c of objects(far)) if (c.type === "creep" && c.body.some((p: any) => p.type === "claim")) delete far.roomObjects[c._id];
+      };
+      assert.isTrue(run(3500, () => (watch(), kill(), sent.claim.size > 0)), "no claimer sent");
+      run(1500, () => (watch(), kill(), false));
+      assert.equal(sent.claim.size, 1);
+    });
+
+    it("without a GCL level to spare, or when told not to claim, nobody is sent to claim", () => {
+      for (const told of [false, true]) {
+        const both = world(bot.file, { shard0: 280, shard1: 20 });
+        if (told) for (const sim of [both.near, both.far]) setGcl(sim, 2);
+        const { sent, watch } = abroad(both);
+        both.run(2500, () => {
+          if (told) both.near.memoryData.claimRooms = false;
+          watch();
+          return false;
+        });
+        assert.equal(both.news()?.[0]?.unseen, 0, "never done looking");
+        assert.equal(sent.claim.size, 0, told ? "told not to" : "no level");
+      }
+    });
   });
 
   it("a shard without CPU is left alone: nobody would wake up there", () => {
