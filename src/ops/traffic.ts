@@ -153,26 +153,25 @@ export function installTraffic(): void {
         const closed = isClosed(roomName);
         if (!room && !guarded && !closed) return matrix;
         if (closed && roomName !== this.pos.roomName && roomName !== goalRoom) return shut();
-        const out = matrix.clone();
         if (guarded) {
           // A cost overrides the terrain under it, walls included.
           const terrain = Game.map.getRoomTerrain(roomName);
           eachGuardedTile(roomName, (x, y) => {
-            if (terrain.get(x, y) === WALL || out.get(x, y) >= GUARDED_TILE_COST) return;
-            out.set(x, y, GUARDED_TILE_COST);
+            if (terrain.get(x, y) === WALL || matrix.get(x, y) >= GUARDED_TILE_COST) return;
+            matrix.set(x, y, GUARDED_TILE_COST);
           });
         }
-        if (!room) return out;
+        if (!room) return matrix;
         for (const other of room.find(FIND_CREEPS)) {
           if (other.id === this.id) continue;
           const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
-          out.set(other.pos.x, other.pos.y, cost);
+          matrix.set(other.pos.x, other.pos.y, cost);
         }
         for (const tile of (!hunter(this) && perilIn(roomName)?.tiles) || []) {
           const [x, y] = [Math.floor(tile / 50), tile % 50];
-          if (out.get(x, y) < PERIL_COST) out.set(x, y, PERIL_COST);
+          if (matrix.get(x, y) < PERIL_COST) matrix.set(x, y, PERIL_COST);
         }
-        return out;
+        return matrix;
       }
     };
     return byXY ? moveTo.call(this, a, b, opts) : moveTo.call(this, goal, opts);
