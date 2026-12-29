@@ -2634,13 +2634,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const existingCtrlLinkInEt = ctrlLinkInflowEt();
     const ctrlLinkTotalCapEt = existingCtrlLinkInEt > 0 ? ctrlLinkSharedCapEt : ctrlLinkMaxDrainEt;
     const spawnLinkRemEt = Math.max(0, ctrlLinkTotalCapEt - existingCtrlLinkInEt);
+    const ctrlHasHaulIn = ops.some(op => isHaulLike(op) && op.inputs.toNodeId === ctrlNode.id);
+    const ctrlLinkEmpty = Boolean(ctrlNode.link) && ctrlNode.bufferedEnergy <= 0 && !ctrlHasHaulIn && bankedEt <= 0;
     if (!bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
       const allowBridgeLink = spawnCanFeedCtrlLink && spawnLinkRemEt > 0.5;
       const upPartsPerCp = singleParked.consumes.spawnPartsEt / Math.max(singleParked.cpEt, 0.1);
-      const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number): number => {
+      const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number, linkOnly: boolean): number => {
         const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, outputEt - bodyCostEt));
         const upCap = maxUpgraders(spareSpawn - spawnPartsEt, singleParked);
-        const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps);
+        const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps, linkOnly);
         if (upPlan) return upPlan.net;
         const upWanted = Math.max(1, Math.min(Math.ceil(availAtCtrl / singleParked.cpEt), upCap));
         const upCost = singleParked.consumes.energyEt - singleParked.cpEt;
@@ -2648,13 +2650,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       };
       const bridgeCands: { leg: ScoredLeg; top: ScoredLeg | null; net: number }[] = [];
       const pushCand = (leg: ScoredLeg, top: ScoredLeg | null): void => {
+        const linkOnly =
+          ctrlLinkEmpty && leg.kind === "link" && !top && (existingCtrlLinkInEt > 0 || directCtrlEt <= 0.5);
         bridgeCands.push({
           leg,
           top,
           net: netAtCtrl(
             leg.outputEt + (top?.outputEt ?? 0),
             top ? top.bodyCostEt : leg.bodyCostEt,
-            top ? top.spawnPartsEt : leg.spawnPartsEt
+            top ? top.spawnPartsEt : leg.spawnPartsEt,
+            linkOnly
           )
         });
       };
@@ -2882,7 +2887,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       );
       const upCap = maxUpgraders(spareSpawn - usedByBridgeSpawn, singleParked);
       const minMaxBodies = Math.ceil(combinedCtrlEt / Math.max(singleParked.cpEt, 0.1));
-      let best = planUpgraders(combinedCtrlEt, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps);
+      const bridgeIsLinkOnly = !useBridge || (bridgeHaulLeg?.kind === "link" && !bridgeTopUp);
+      const ctrlLinkOnly = ctrlLinkEmpty && bridgeIsLinkOnly && ctrlLinkInflowEt() > 0;
+      let best = planUpgraders(combinedCtrlEt, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps, ctrlLinkOnly);
       if (best && best.body.work !== uBody.work && best.count > minMaxBodies) {
         best = planUpgraders(
           combinedCtrlEt,
@@ -2890,7 +2897,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           0,
           scoreSpawn(best.body, ctrlSteps).arrivalTtl ?? 0,
           upCap,
-          ctrlSteps
+          ctrlSteps,
+          ctrlLinkOnly
         );
       }
       const fitBody = best?.body ?? uBody;
