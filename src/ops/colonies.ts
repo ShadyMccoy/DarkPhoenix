@@ -16,6 +16,9 @@ export interface Land {
   owned: boolean;
 }
 
+/** Source energy for the length of the walk there. */
+export const landWorth = (sources: number, walk: number): number => sources / (10 + walk);
+
 /**
  * One new room per home at a time, and only for homes that could hire a claimer. Rooms already claimed come first, then rooms a claimer is
  * walking to, then as many open rooms as GCL has slots left, best source energy per walk first.
@@ -33,7 +36,7 @@ export function sponsorColonies(
     for (const { room: home } of from) {
       for (const land of over) {
         const steps = walk(home, land);
-        if (steps !== null) pairs.push({ home, land, worth: land.sources / (10 + steps) });
+        if (steps !== null) pairs.push({ home, land, worth: landWorth(land.sources, steps) });
       }
     }
     pairs.sort((a, b) => b.worth - a.worth || (a.land.room + a.home < b.land.room + b.home ? -1 : 1));
@@ -85,7 +88,7 @@ export function shedColony(
     for (const { room: home } of able) {
       const steps = walk(home, land);
       if (steps === null) continue;
-      const worth = land.sources / (10 + steps);
+      const worth = landWorth(land.sources, steps);
       if (!best || worth > best.worth || (worth === best.worth && home < best.home)) best = { home, worth };
     }
     return best;

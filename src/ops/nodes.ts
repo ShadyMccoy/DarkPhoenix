@@ -7,8 +7,8 @@
  */
 import { KEEPER_SOURCE_ENERGY, KEEPER_SOURCE_RATE } from "../primitives";
 import { hunterBody } from "../sizing";
-import type { ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
-import { Land, shedColony, sponsorColonies } from "./colonies";
+import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
+import { Land, landWorth, shedColony, sponsorColonies } from "./colonies";
 import {
   Door,
   Flood,
@@ -23,6 +23,7 @@ import {
   roomsConnect
 } from "./paths";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
+import { News, addressOf, worthLooking } from "./shards";
 import { KEEPER_REACH, setPerils } from "./perils";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
@@ -575,6 +576,10 @@ const CLOSED_FOR_GOOD = 1e9;
 const CLOSED_BY_PLAYER = 20000;
 /** Exits a scout goes out from an owned room, and how old a look may get. */
 const SCOUT_REACH = 2;
+/** The same from a gate on a shard where nothing is ours. Farther than this is not walked. */
+const GATE_REACH = 3;
+/** Free rooms worth telling another shard about. */
+const LANDS_TOLD = 5;
 const LOOK_AGAIN = 5000;
 /** How long a scout may take to a room before it is given up, and until the next one tries. */
 const SCOUT_PATIENCE = 500;
@@ -787,16 +792,20 @@ function readRaid(hostiles: Creep[]): Raid | undefined {
   };
 }
 
-function readPortals(structures: Structure[]): Portal[] {
+function readPortals(structures: Structure[]): { portals: Portal[]; gates: Gate[] } {
   const portals: Portal[] = [];
+  const gates: Gate[] = [];
   for (const s of structures) {
     if (s.structureType !== STRUCTURE_PORTAL) continue;
     const { pos, destination, ticksToDecay } = s as StructurePortal;
-    if ("shard" in destination) continue;
+    if ("shard" in destination) {
+      gates.push({ x: pos.x, y: pos.y, to: { shard: destination.shard, room: destination.room } });
+      continue;
+    }
     const to = { x: destination.x, y: destination.y, room: destination.roomName };
     portals.push({ x: pos.x, y: pos.y, to, ...(ticksToDecay ? { closes: Game.time + ticksToDecay } : {}) });
   }
-  return portals;
+  return { portals, gates };
 }
 
 function lookAt({ room, allStructures, hostiles }: RoomScan): void {
@@ -806,13 +815,14 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
   );
   const lairs = allStructures.filter(s => s.structureType === STRUCTURE_KEEPER_LAIR);
   const guarded = lairs.length > 0 ? [...lairs, ...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS)] : [];
-  const portals = readPortals(allStructures);
+  const { portals, gates } = readPortals(allStructures);
   const theirs = Boolean(room.controller?.owner && !room.controller.my);
   rooms[room.name] = {
     seen: Game.time,
     closedUntil: held ? Game.time + CLOSED_FOR_GOOD : theirs ? Game.time + CLOSED_BY_PLAYER : undefined,
     ...(guarded.length > 0 ? { guards: guarded.map(g => ({ x: g.pos.x, y: g.pos.y })) } : {}),
     ...(portals.length > 0 ? { portals } : {}),
+    ...(gates.length > 0 ? { gates } : {}),
     raid: readRaid(hostiles)
   };
 }
@@ -845,11 +855,11 @@ function shutRooms(hunts: Record<string, unknown>): void {
 const reaches = new Map<string, string[]>();
 
 /** Rooms a scout from `home` can walk to, nearest first. A keeper room is a way through, not an exit spent. */
-function scoutReach(home: Place): string[] {
+function scoutReach(home: Place, exits: number): string[] {
   const status = (room: string): string => Game.map.getRoomStatus(room).status;
   const found = new Set([home.room]);
   let edge = [home.room];
-  for (let hop = 0; hop < SCOUT_REACH; hop++) {
+  for (let hop = 0; hop < exits; hop++) {
     const next: string[] = [];
     const from = [...edge];
     for (const r of from) {
@@ -865,16 +875,23 @@ function scoutReach(home: Place): string[] {
   return [...found].filter(room => trailFrom(home, { room, x: 25, y: 25 }, 23) < CREEP_LIFE_TIME);
 }
 
-function roomsToSee(home: Place): string[] {
+function roomsToSee(home: Place, exits = SCOUT_REACH): string[] {
   const rooms = roomFacts();
   for (const c of Object.values(Game.creeps)) {
     const { look } = c.memory;
     if (look && rooms[look]?.scout !== c.name) rooms[look] = { ...rooms[look], scout: c.name, tried: Game.time };
   }
-  const key = `${home.room}:${home.x},${home.y}|${limitKey()}`;
+  const key = `${home.room}:${home.x},${home.y}|${exits}|${limitKey()}`;
   let reach = reaches.get(key);
-  if (!reach) reaches.set(key, (reach = scoutReach(home)));
-  return reach.filter(name => {
+  if (!reach) reaches.set(key, (reach = scoutReach(home, exits)));
+  // Who came through a gate stays on this side of it.
+  const gates: string[] = [];
+  if (exits === SCOUT_REACH) {
+    for (const room of [home.room, ...reach]) {
+      for (const g of rooms[room]?.gates ?? []) if (worthLooking(g)) gates.push(addressOf(g));
+    }
+  }
+  return [...reach, ...gates].filter(name => {
     if (Game.rooms[name]) return false;
     const { seen, scout, tried } = rooms[name] ?? {};
     if (seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
@@ -1356,10 +1373,9 @@ export function worldNodes(): Record<string, WorldNode> {
   return world;
 }
 
-export function buildNodeGraph(room: Room): NodeGraph {
+/** The shared world scan, and with it Memory.opsWorld, refreshed once per tick. */
+function worldNow(): TickWorldCache {
   const worldCache = Memory.opsWorld ?? (Memory.opsWorld = {});
-
-  // 1. Refresh shared per-tick world scan & Memory.opsWorld once per tick.
   if (
     !tickCache ||
     tickCache.tick !== Game.time ||
@@ -1370,7 +1386,39 @@ export function buildNodeGraph(room: Room): NodeGraph {
   ) {
     tickCache = buildTickCache(worldCache);
   }
-  const cache = tickCache;
+  return tickCache;
+}
+
+/** On a shard where nothing is ours: the gates creeps came in by, and the rooms round each still to be looked at. */
+export function readOutposts(): { gate: Place; unseen: string[] }[] {
+  worldNow();
+  const rooms = roomFacts();
+  return Object.keys(rooms).reduce<{ gate: Place; unseen: string[] }[]>((out, room) => {
+    const [first] = rooms[room].gates ?? [];
+    const gate = first && { room, x: first.x, y: first.y };
+    return gate ? [...out, { gate, unseen: roomsToSee(gate, GATE_REACH) }] : out;
+  }, []);
+}
+
+/** The free rooms a claimer could reach from `gate`, by the rule colonies are chosen by. */
+export function newsOf({ gate, unseen }: { gate: Place; unseen: string[] }): News {
+  const known = Object.values(Memory.opsWorld ?? {});
+  const lands = known
+    .filter(o => o.kind === "controller" && !o.taken && !o.owned && !raidOn(o.room))
+    .map(o => ({
+      room: o.room,
+      sources: known.filter(s => s.kind === "source" && s.controllerNodeId === o.id).length,
+      walk: spawnTrail(gate, o)
+    }))
+    .filter(l => l.sources > 0 && l.walk < CREEP_CLAIM_LIFE_TIME)
+    .sort((a, b) => landWorth(b.sources, b.walk) - landWorth(a.sources, a.walk));
+  return { room: gate.room, unseen: unseen.length, lands: lands.slice(0, LANDS_TOLD) };
+}
+
+export function buildNodeGraph(room: Room): NodeGraph {
+  // 1. Everything seen this tick, shared by all rooms.
+  const cache = worldNow();
+  const { worldCache } = cache;
 
   // 2. Gather live objects for the anchor (owned) room from the per-tick scan.
   const homeScan = cache.rooms.get(room.name) ?? scanRoom(room, safeGetTerrain(room.name));
