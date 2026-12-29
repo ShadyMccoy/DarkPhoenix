@@ -1,6 +1,6 @@
 # Crew rules: a plan change never wastes a living creep
 
-Status: **rule 1 is approved and built** (2026-12-29). **Rule 2 is approved and built** (2026-12-29). **Rule 3 is a draft**: no bot code follows it.
+Status: **rule 1 is approved and built** (2026-12-29). **Rules 2 and 3 are approved and built** (2026-12-29).
 The problem, the root cause and the gym are in `docs/HANDOVER_ORPHANS.md`.
 
 A creep is paid for when it spawns. From then on every tick it spends without work is lost, and every hire that
@@ -102,15 +102,36 @@ still happen between rooms: a creep idle for a moment may leave, and its old roo
 
 ## Rule 3. Nobody is left over
 
-**A creep that no open job wants joins the least crowded job its body can do.** Haulers already do this.
+**A creep that no open job wants joins the least crowded job its body can do, and stays on offer.** Haulers already
+crowded in; this adds everyone with WORK and CARRY parts, on a build or upgrade job in their own room.
 
-- Only builders and upgraders are missing: WORK and CARRY parts, joining a build or upgrade job in their own room.
-- This is the fallback, after rule 2. Rule 2 did not change `site-done`: it never looks inside the creep's own room.
-- It gives work, not always useful work. Too many builders share the same energy.
-- The alternative, recycling at a spawn for part of the price, does not exist in the ops bot. Not proposed now.
+- It is the fallback, after rule 2 (`crowdedJob` in `src/ops/planner.ts`, `joinCrowds` in `src/ops/main.ts`).
+- **Staying on offer matters.** The creep is marked `spare`. While its crew is over target, any job that opens, at home
+  or in another room, may still have it. Without the mark it would count as busy, and rule 2 would never find it.
+- It keeps the job it joined while that lasts. It never joins a job that wants nobody (target 0).
+- Creeps that can do neither job, such as a miner without CARRY, are still left without work.
+- Recycling at a spawn for part of the price does not exist in the ops bot. Not proposed now.
 
-**Passes when:** in `site-done` nobody is without work for more than 50 ticks in a row. A throwaway patch does this:
-the longest wait fell from 232 ticks to 38.
+**Passes when** (`test/world/ops-leftover.test.ts`): in `site-done` nobody is without work for more than 50 ticks in a row,
+and in `job-later` a leftover works at home until a job opens next door, then takes it, and nobody is hired.
+
+| 300 ticks, one deterministic run each | `site-done`: stranded / longest | `job-later`: longest without work / hired |
+|---|---|---|
+| before | 2 / 232 ticks | 100 ticks / 0 |
+| crowding without the `spare` mark | 0 / 38 | 1 tick / 1 |
+| rule 3 | 0 / 38 | 0 ticks / 0 |
+
+**What it costs.** Nothing where nobody is left over: ten saved worlds gave identical numbers, 1,000 ticks each. With three jobless
+builders put into six of them, four starts each, points + construction + stored energy per tick:
+
+| World | Before | Rule 3 | Change per start |
+|---|---:|---:|---|
+| `3x3-rcl5` | 60.2 | 64.2 | +6.0, +2.3, +3.0, +4.9 |
+| `3x3-t7601` | 49.1 | 48.1 | -1.4, +0.2, +1.3, -4.0 |
+| `3x3v2-rcl5` | 43.3 | 43.1 | -0.8, -1.3, +0.3, +0.9 |
+| the other three | | | identical: all three builders had found an open job anyway |
+
+That is no sign of a cost, and too few starts to claim a gain.
 
 ## What this does not cover
 
@@ -125,11 +146,9 @@ One rule per change, in the order above, each with its gym case failing first. A
 tests stay green. Single changes are not raced (owner, 2026-12-28, `docs/EMPIRE.md`); the next long run over a batch
 of changes will include them.
 
-The gym shows that creeps have work, not that the work pays. Rules 1 and 3 together, as throwaway patches, pass both
-of the gym's first two cases.
+The gym shows that creeps have work, not that the work pays.
 
 ## For the owner to decide
 
-1. Rule 3: build it now that rule 2 is in?
-2. Is 50 ticks (two planning rounds) the right limit for being without work?
-3. Rule 3: is crowding good enough for now, or should leftovers be recycled?
+1. Is 50 ticks (two planning rounds) the right limit for being without work?
+2. Is crowding good enough for now, or should leftovers be recycled?

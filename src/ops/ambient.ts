@@ -76,6 +76,8 @@ declare global {
     opRoom?: string;
     /** Took an open job while idle: it counts by what its body can do, not as a whole hire. */
     adopted?: boolean;
+    /** Joined a full crew for want of an open job: any job that opens may still have it. */
+    spare?: boolean;
     spawnedAt?: number;
     arrived?: boolean;
     /** Hunter: the lair it is on its way to. */
