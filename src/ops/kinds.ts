@@ -49,7 +49,7 @@ import {
 } from "./ops";
 import { crossId } from "./shards";
 import { bankSpare } from "./stock";
-import { layRoad, spawnName } from "./sites";
+import { layRoad, markFirstSpawn, spawnName } from "./sites";
 import { MEND_EVERY, nextRepair, towerMend } from "./upkeep";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 import { loadedTripTicks } from "../primitives";
@@ -328,7 +328,8 @@ export const OP_TYPES: OpTypes = {
       }
       if (obstacle) clearSiteTile(room, site);
       // A room's first spawn keeps the game's own name: the names given here mark the extra ones.
-      if (site.structureType === STRUCTURE_SPAWN && !settling) {
+      if (settling) markFirstSpawn(room, site);
+      else if (site.structureType === STRUCTURE_SPAWN) {
         const taken = (n: string): boolean =>
           Boolean(Game.spawns[n]) ||
           Object.values(Game.constructionSites).some(s => (s as { name?: string }).name === n);

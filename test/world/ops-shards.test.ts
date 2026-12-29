@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { BORDERED_TERRAIN, extensions, objects, opsBot } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, extensions, objects, opsBot, strangeSite } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
 const { joinShards } = require("../sim/twoShards");
 const { setGcl } = require("../sim/gridWorld");
@@ -145,6 +145,17 @@ describe("ops across shards", function () {
       run(800, () => (jobs(near).filter(j => j.startsWith("claim:")).forEach(j => claimers.add(j)), false));
       assert.isTrue(Object.values<any>(near.memoryData.opsWorld).some(o => o.kind === "controller" && o.room === NORTH), "never noticed");
       assert.deepEqual([...claimers], [], "claimers sent for a room the GCL does not allow");
+    });
+
+    it("a stranger's spawn site left in the room does not keep ours out", () => {
+      const both = world(bot.file, { shard0: 280, shard1: 20 });
+      const { near, far, run } = both;
+      for (const sim of [near, far]) setGcl(sim, 2);
+      far.users.foe = { _id: "foe", username: "foe" };
+      far.roomObjects.left = strangeSite("left", "W2S31");
+      assert.isTrue(run(3500, () => there(far, "constructionSite").length > 0), "never marked its own");
+      assert.isUndefined(far.roomObjects.left);
+      assert.deepEqual([...loopErrors(near), ...loopErrors(far)], []);
     });
 
     it("told not to share, the bot leaves the CPU as it was set by hand", () => {
