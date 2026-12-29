@@ -1,11 +1,13 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
 import { Good, Report, amount, flow } from "./flow";
 import {
+  BOOST_MIN_TTL,
   INTENT_CPU,
   noteIncomingLinkShot,
   opsBodyCost,
   opsPartCount,
   prepareLabs,
+  unboostedWorkParts,
   runBuilding,
   runClaim,
   runCrossing,
@@ -263,7 +265,9 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
       const ctrl = graph.nodes[i.controllerNodeId];
-      return from && ctrl ? runUpgrading(from, ctrl, creep, graph.spawnNode) : null;
+      const labNode = i.boost ? graph.nodes[i.boost.labNodeId] : undefined;
+      const boost = i.boost && labNode ? { mineral: i.boost.mineral, labNode } : undefined;
+      return from && ctrl ? runUpgrading(from, ctrl, creep, graph.spawnNode, boost) : null;
     }
   },
   work: {
@@ -479,7 +483,20 @@ export const OP_TYPES: OpTypes = {
     prepare: ({ graph }, i) => {
       const node = graph.nodes[i.labNodeId];
       const crew = graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
-      if (node) prepareLabs(node, i.goal, crew);
+      if (!node) return;
+      if (!i.boost) {
+        prepareLabs(node, i.goal, crew);
+        return;
+      }
+      const upgradeJob = graph.controllerNode ? `upgrade:${graph.controllerNode.id}` : "";
+      const upgraders = upgradeJob ? graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === upgradeJob) : [];
+      const active = upgraders.some(
+        c =>
+          (c.spawning || (c.ticksToLive ?? 0) > BOOST_MIN_TTL) &&
+          (!i.boost!.creepId || c.id === i.boost!.creepId) &&
+          unboostedWorkParts(c) >= i.boost!.parts
+      );
+      prepareLabs(node, i.goal, crew, active ? i.boost : undefined, upgraders);
     },
     run: ({ graph }, i, creep) => {
       const node = graph.nodes[i.labNodeId];
