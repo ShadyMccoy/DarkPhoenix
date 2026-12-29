@@ -779,15 +779,30 @@ function noteFoes(): void {
   for (const player of guilty) (Memory.opsFoes ?? (Memory.opsFoes = {}))[player] = Game.time;
 }
 
-function readRaid(hostiles: Creep[]): Raid | undefined {
+const boostOf = (p: BodyPartDefinition): Record<string, number> =>
+  p.boost && typeof BOOSTS !== "undefined"
+    ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[p.type]?.[p.boost] ?? {}
+    : {};
+
+const effectiveHits = (c: Creep): number =>
+  c.body?.length
+    ? c.body.reduce((n, p) => n + (p.hits > 0 ? p.hits / (p.type === TOUGH ? boostOf(p).damage ?? 1 : 1) : 0), 0)
+    : c.hits;
+
+const boostedPower = (c: Creep, part: BodyPartConstant, base: number, key: string): number =>
+  c.body?.length
+    ? c.body.reduce((n, p) => n + (p.type === part && p.hits > 0 ? base * (boostOf(p)[key] ?? 1) : 0), 0)
+    : c.getActiveBodyparts(part) * base;
+
+export function readRaid(hostiles: Creep[]): Raid | undefined {
   const armed = hostiles.filter(c => [ATTACK, RANGED_ATTACK, HEAL].some(p => c.getActiveBodyparts(p) > 0));
   if (armed.length === 0) return undefined;
   const sum = (of: (c: Creep) => number): number => armed.reduce((n, c) => n + of(c), 0);
   return {
     until: Game.time + Math.max(...armed.map(c => c.ticksToLive ?? CREEP_LIFE_TIME)),
-    hits: sum(c => c.hits),
-    shots: sum(c => c.getActiveBodyparts(RANGED_ATTACK) * RANGED_ATTACK_POWER),
-    heal: sum(c => c.getActiveBodyparts(HEAL) * HEAL_POWER),
+    hits: sum(effectiveHits),
+    shots: sum(c => boostedPower(c, RANGED_ATTACK, RANGED_ATTACK_POWER, "rangedAttack")),
+    heal: sum(c => boostedPower(c, HEAL, HEAL_POWER, "heal")),
     npc: armed.every(c => c.owner.username === INVADER)
   };
 }
