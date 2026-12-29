@@ -301,11 +301,13 @@ baseline for one made after: make it again.
 | `SRC-CTRL-LINK-DIRECT` | Merged (`2a07b7f`, `d968aad`): 3% `spawn->ctrl` tax in `evalSourceChain`, `ctrlLinkRelayUsedEt` in `allowSrcCtrlLink`, `(!viaCore \|\| allowSrcCtrlLink)` | `planner.ts` | `6666 +0.57` (`lnkTax -0.91`), `7777 +1.34 (-0.91)`, `7778 +3.58 (-0.52)`; watch `W0N1 idleLow` on `board:v2` |
 | `LINK-SITE-PRICING` | Merged (`e3eeee1`, `7a33447`): `cappedUnmet===0` guard & skip direct `src->ctrl` in `spawnLinkGainEt`, `MIN_SOURCE_LINK_GAIN_ET=0.2` (`<=25,000t` payback); `-srcTax` omission deferred (preempted `TERMINAL_GAIN_ET=5`) | `sites.ts` | **`term-multi-donor 37.8->45.6/t (+7.8/t!, maxTerm 1551)`**, `last-room sent 19.9/t`, `terminal-build ok`, `ops-terminal-build 4/4` |
 | `OPS-REACT-10-SWITCHAT` | Merged (`438a4b2`, `db8d047`): derive `switchAt = nextMiner.from - 30` (`1364`) from `plain` run instead of hardcoded `1650` | `test/world/ops-react-10.test.ts` | `ops-react-10 7/7` (`#65`, `#67`) |
-| `LABS-RING-WRAP` | In flight (`swarm/fix-labs-ring`): revert `labs.ts:272-273` modulo wrap overfilling `ring[1]` | `labs.ts`, `test/unit/static-audit-fixes.test.ts` | Stage 2A `ops-labs 2/15` (`#72`) |
+| `LABS-RING-WRAP` | Merged (`d17127a`, `02f1f5e`): revert `labs.ts:272` modulo wrap overfilling `ring[1]` | `labs.ts`, `test/unit/static-audit-fixes.test.ts` | **`ops-labs 15/15`**, **`ops-react 8/8`**, unit `30/30` |
 | `REFILL-MOVETO-TRAFFIC` | Merged (`dcc1952`, `d69fa4f`): replace `moveByPath` with `moveTo(target, {reusePath:5}) !== ERR_NO_PATH` in `tryMoveRefill` (`ops.ts:3159`) | `ops.ts` | `ops-mineral-anchor 6/6`, filler/bank suites `33/33` |
-| `YOUNG-COLONY-PAIR` | In flight (`swarm/fix-young-colony`): pair each settling miner with its settling builder in `pickSpawn` (`planner.ts:4488-4494`) | `planner.ts` | Stage 2A `ops-young-colony` `+206t` vs `<=180t` (`#72`) |
-| `OPS-CHAIN-BID` | Queued: lower `BIDS.H` below break-even in `test/world/ops-chain.test.ts:15` | `test/world/ops-chain.test.ts` | Stage 2A `ops-chain` `twin sold 4337.2` (`#72`) |
-| `HAUL-DIST-6C3M` | Queued (investigate): `ops-haul-distance` `medium 11/13 paved` returned `8C4M` vs `6C3M` (`#76`) | TBD | Stage 2A `ops-haul-distance 7/10` (`#76`) |
+| `YOUNG-COLONY-PAIR` | Merged (`8be325f`, `ea17459`): `settleRank` pairs settling miner #1 with settling builder #1 in `pickSpawn` | `planner.ts` | **`ops-young-colony 1/1`**, `spawn1-build +177t <= 180t` |
+| `OPS-CHAIN-BID` | In flight (`swarm/fix-test-world-2`): lower `BIDS.H` from `2.8` to `2.4` in `test/world/ops-chain.test.ts:15` | `test/world/ops-chain.test.ts` | Stage 2A `ops-chain` `twin sold 4337.2` (`#72`) |
+| `HAUL-DIST-6C3M` | In flight (`swarm/fix-test-world-2`): account for unpaved plain tiles on `route.roaded` routes (`5474f77`) in `test/world/ops-haul-distance.test.ts:102` | `test/world/ops-haul-distance.test.ts` | Stage 2A `ops-haul-distance 7/10` (`#83`) |
+| `TERM-LOAD-DIST-FLOOR` | In flight (`swarm/term-load-sizing`): measure `termDist` from `storage` (`d=3->1`) and floor body at `2C2M` instead of `Math.max(termLoadEt, 50)` | `planner.ts` | `#83` Leak #2 (`+0.40..+0.53 e/t` on settled `7888`) |
+| `FILLER-BODY-DEMAND` | Queued (after `board:v2`): optional `demandEt` cap in `fillerBody` (`sizing.ts:377-383`, caller `planner.ts:1035`) | `sizing.ts`, `planner.ts` | `#83` Leak #1 (`+1.07..+1.27 e/t` on settled `7888`) |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
 
