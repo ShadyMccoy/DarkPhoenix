@@ -79,8 +79,8 @@ spawn does (`test/world/ops-split.test.ts`). In the same world a claim came at t
 
 | Id | Lead | What is known | Passes when (proposed) |
 |---|---|---|---|
-| SPLIT-1 | A builder cut off from home | Home gives it a job it cannot walk to, so it idles beside the spawn site until it dies | it puts energy into the site within 600 ticks |
-| SPLIT-2 | Claiming through a portal about to close | `closes` is recorded, and nothing asks for it | no claim when the portal closes before a spawn could stand |
+| SPLIT-1 | A builder cut off from home | Home gives it a job it cannot walk to, so it idles beside the spawn site until it dies. *(Seams traced: `planner.ts` `assignCreeps`, `main.ts` `finishLoad`/spawnless room, `nodes.ts` `realm`/`homeOf`)* | it puts energy into the site within 600 ticks |
+| SPLIT-2 | **Fixed (`ffa27b0`, `test/world/ops-split-portal-close.test.ts`):** `Door` carries `closes` and `readRealm`'s `walk` checks `tripBetween(..., Game.time + steps + CREEP_LIFE_TIME)` | no claim when the portal closes before a spawn could stand |
 
 ## Minerals, labs and market (2026-12-27)
 
