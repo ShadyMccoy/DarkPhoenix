@@ -133,6 +133,15 @@ export function guardCrew(
       return { body: { work: 0, carry: 0, move: ranged, ranged }, count: Math.min(2, Math.max(1, needed)) };
     }
   }
+  if (biggest >= 2 && most >= 2 && 10 * biggest - foe.heal <= 0) {
+    const lasts = Math.min(CREEP_LIFE, foe.shots > 0 ? (200 * biggest) / foe.shots : Infinity);
+    for (let count = 2; count <= most; count++) {
+      const bite = 10 * biggest * count - foe.heal;
+      if (bite > 0 && bite * lasts >= foe.hits) {
+        return { body: { work: 0, carry: 0, move: biggest, ranged: biggest }, count };
+      }
+    }
+  }
   return null;
 }
 
