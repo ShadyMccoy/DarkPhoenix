@@ -663,7 +663,7 @@ A raid comes per ~105k energy mined in a room; nine in ten are one melee raider,
 | V05 | A lesser core reserves a remote and nobody can mine it until the core is destroyed and the reservation runs out. No test yet | A third of the energy goes unmined with and without the branch |
 | V06 | **Fixed (`3e185e7`, `test/unit/ledger-v06.test.ts`):** `reconcile` skipped empty `promised`/`gave` rows left by a mid-tick throw so it no longer loops | master, `home RCL4: big melee`, third start: 944 more ticks after the raider left |
 | V07 | Boosted groups at RCL7-8 are beaten, but at 16-26% of the colony's income. Rare: under one raid in fifty | Only a few creeps die and almost all sources stay mined, so look at tower energy first. Not investigated |
-| V08 | Towers still fail to clear some raids that heal more than they hurt. They scan such a raid (as many targets as towers, then fewer by the number of healers each tick, down to one), change aim after 12 ticks without progress, and leave invader healers alone once no fighter is left | `gym:towers`: a boosted raider and its healer far out still stands at half the baits, and one tower is weak against any healer. `toolbox` in `test/sim/towerRules.ts` does better on just those two |
+| V08 | **Fixed (`80b90ed` / `2e1c737`):** `splitFire` in `runTowers` splits fire on unhealed targets when `loaded.length === 1` or `healers === 1` and towers don't overpower `healing` (`hitsLost <= healing`). `gym:towers`: rung 5 `3/32 -> 0/32` (`457e`), rung 8 `44 -> 34t` (`952e`), rung 10 `6/12 -> 0/12` (`219 -> 82t`, `6480 -> 2220e`), rungs 6/7/9 unchanged; `invaders -g V08` `1/1`, `v08-tower-split` `10/10`, `tower-aim` `12/12`, `ops-defense` `15/15` | Closed |
 
 ## Live rooms (`live.test.ts`, about 2 s)
 
