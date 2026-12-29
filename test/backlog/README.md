@@ -299,8 +299,13 @@ baseline for one made after: make it again.
 | `NODES-STORAGE-FIRST` | Merged (`32f9281`, `b8484dc`): order `RoomScan.stores` as `[...storages, ...containers]` | `nodes.ts` | `stage-86.39` `W1N0` `builtEt 11.31->15.90/t (+40.5%)`, `storage` max `9,368->3,788`, `fatTicks -62.6%` |
 | `PLANNER-GUARDS-4` | Merged (`ad9855a`, `0f74e2c`): covered-build ratchet cap, `isSmallBuild` road staff, `term-unload` `50 e/t` floor, `bridgeTopUp` burn cap | `planner.ts` | `ops-last-room 2/2`, `ops-stock 13/13`, `ops-hybrid-link 11/11`, `term-multi-donor maxTerm 5110->1879` (`37.8/t`, donor `0.03 e/t` link warmup) |
 | `SRC-CTRL-LINK-DIRECT` | Merged (`2a07b7f`, `d968aad`): 3% `spawn->ctrl` tax in `evalSourceChain`, `ctrlLinkRelayUsedEt` in `allowSrcCtrlLink`, `(!viaCore \|\| allowSrcCtrlLink)` | `planner.ts` | `6666 +0.57` (`lnkTax -0.91`), `7777 +1.34 (-0.91)`, `7778 +3.58 (-0.52)`; watch `W0N1 idleLow` on `board:v2` |
-| `LINK-SITE-PRICING` | Queued after Stage 2: fix `spawnLinkGainEt` double-hop over-credit (`sites.ts:348,350-355`), `sourceLinks` `-10/33` (`:411`) only when replacing `spawn->ctrl` hop, and add real `sourceLinks` payback/gain floor (`0.03 e/t` donor stall in `term-multi-donor`) | `sites.ts` | `#61`, `#65` |
+| `LINK-SITE-PRICING` | Merged (`e3eeee1`, `7a33447`): `cappedUnmet===0` guard & skip direct `src->ctrl` in `spawnLinkGainEt`, `MIN_SOURCE_LINK_GAIN_ET=0.2` (`<=25,000t` payback); `-srcTax` omission deferred (preempted `TERMINAL_GAIN_ET=5`) | `sites.ts` | **`term-multi-donor 37.8->45.6/t (+7.8/t!, maxTerm 1551)`**, `last-room sent 19.9/t`, `terminal-build ok`, `ops-terminal-build 4/4` |
 | `OPS-REACT-10-SWITCHAT` | Merged (`438a4b2`, `db8d047`): derive `switchAt = nextMiner.from - 30` (`1364`) from `plain` run instead of hardcoded `1650` | `test/world/ops-react-10.test.ts` | `ops-react-10 7/7` (`#65`, `#67`) |
+| `LABS-RING-WRAP` | In flight (`swarm/fix-labs-ring`): revert `labs.ts:272-273` modulo wrap overfilling `ring[1]` | `labs.ts`, `test/unit/static-audit-fixes.test.ts` | Stage 2A `ops-labs 2/15` (`#72`) |
+| `REFILL-MOVETO-TRAFFIC` | In flight (`swarm/fix-refill-moveto`): replace `moveByPath` with `moveTo(target, {reusePath:5})` in `tryMoveRefill` (`ops.ts:3159`) | `ops.ts` | Stage 2A `ops-mineral-anchor 5/6` (`#72`) |
+| `YOUNG-COLONY-PAIR` | Queued: pair each settling miner with its settling builder in `pickSpawn` (`planner.ts:4488-4494`) | `planner.ts` | Stage 2A `ops-young-colony` `+206t` vs `<=180t` (`#72`) |
+| `OPS-CHAIN-BID` | Queued: lower `BIDS.H` below break-even in `test/world/ops-chain.test.ts:15` | `test/world/ops-chain.test.ts` | Stage 2A `ops-chain` `twin sold 4337.2` (`#72`) |
+| `HAUL-DIST-6C3M` | Queued (investigate): `ops-haul-distance` `medium 11/13 paved` returned `8C4M` vs `6C3M` (`#76`) | TBD | Stage 2A `ops-haul-distance 7/10` (`#76`) |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
 
