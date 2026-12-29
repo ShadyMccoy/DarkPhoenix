@@ -520,7 +520,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   const creepsByHome = new Map<string, Creep[]>();
   for (const name of Object.keys(Game.creeps)) {
     const c = Game.creeps[name];
-    const home = homeOf(c, realm);
+    const home = homeOf(c, realm, worldCache);
     const crew = creepsByHome.get(home);
     if (crew) crew.push(c);
     else creepsByHome.set(home, [c]);
@@ -974,15 +974,24 @@ function readRealm(
   return { hubs, miningRoomOf, colonies, sheds, hunts };
 }
 
-/** The owned room a creep works for. Whoever works a source works for the room that mines it, and
- * whoever built a room's spawn stays there, so a new room starts with the crew that settled it. */
-function homeOf(c: Creep, { hubs, miningRoomOf }: Realm): string {
-  const source = /^(?:mine|work|haul|roadHaul):(src:[^-]+)/.exec(c.memory.job ?? "")?.[1];
+/** The owned room a creep works for: the one that has its job now, whoever hired it. Whoever built a
+ * room's spawn stays there, so a new room starts with the crew that settled it. */
+function homeOf(c: Creep, { hubs, miningRoomOf, hunts }: Realm, worldCache: Record<string, ObservedNode>): string {
+  const job = c.memory.job ?? "";
+  const { opRoom } = c.memory;
+  const source = /(?:^(?:mine|work|haul|roadHaul):|<)(src:[^-]+)/.exec(job)?.[1];
   const miner = source && miningRoomOf[source];
   if (miner) return miner;
-  const site = /^build:([^:]+):/.exec(c.memory.job ?? "")?.[1];
+  const site = /^build:([^:]+):/.exec(job)?.[1];
   if (site && hubs.some(h => h.room === site)) return site;
-  const { opRoom } = c.memory;
+  const hunter = job.startsWith("hunt:") && hunts[job.slice(5)]?.home;
+  if (hunter) return hunter;
+  if (job.startsWith("reserve:")) {
+    const miners = Object.values(worldCache)
+      .filter(o => o.controllerNodeId === job.slice(8) && miningRoomOf[o.id])
+      .map(o => miningRoomOf[o.id]);
+    if (miners.length > 0 && !miners.includes(opRoom ?? "")) return miners[0];
+  }
   return opRoom && hubs.some(h => h.room === opRoom) ? opRoom : c.room.name;
 }
 

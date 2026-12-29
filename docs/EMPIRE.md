@@ -48,13 +48,12 @@ Not carried through a skip: roads and containers do not wear, minerals do not gr
 
 ## What to run when
 
-| Step | Command | For |
+| Step | Command | When |
 |---|---|---|
-| 1. Pure test | `npm run test:fast` | a formula, a price, a choice |
-| 2. Gym | `npm run gym:links`, `npm run gym:expand`, `npm run gym:feed`, or a room of your own | one mechanism: claim, first spawn, feeding, terminals |
-| 3. Sprint | `npm run race:sprint -- --compare records/sprint-2x2-<base>.json` | every change, before it merges |
-| 4. Race | `npm run race:rcl8`, in the background | the score, for champions |
-| 5. Old boards | `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <base>` | one room on its own must not get worse |
+| 1. Pure test | `npm run test:fast` | **Every change**: a formula, a price, a choice (~2–5s) |
+| 2. Targeted gym | `npm run gym:links`, `npm run gym:orphans`, `npm run gym:expand`, `npm run gym:feed`, `npm run gym:keeper`, or a small world test | **Every change**: verify the specific mechanism directly (seconds to ~1 min) |
+| 3. Periodic boards / sprint | `npm run board:gcl`, `npm run board:v2`, `npm run race:sprint` | **Periodic checkpoint** (after a batch of merges, not per change): check that accumulated improvements trend upward |
+| 4. Full race | `npm run race:rcl8` (in the background) | **Occasional milestone data point**: track long-horizon progress over time |
 
 The sprint starts from worlds saved along a champion's race (`test/fixtures/race/<world>`), measures points a
 tick in each, and adds up points in the leg / rate. A leg that would last longer is measured for longer (1 tick
@@ -63,8 +62,7 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
 
 ## Rules that keep the numbers honest
 
-1. **The race is the score, everything else is a hint.** When sprint and race disagree, the race wins and
-   the sprint has a fault to find.
+1. **Small gyms drive individual changes; long sims are trend data points (owner, 2026-12-28).** Do not use a 25-minute race or multi-minute board to score individual changes — small, deterministic gyms give far cleaner, actionable signal. Run long sims periodically over batches of changes to watch how the bot evolves over time. If a batch of gym-verified improvements makes a long sim worse, treat it as a signal to re-evaluate, isolate the interaction, or clean something up (or update the scoring method itself).
 2. **An unfinished race has no score.** `record-race` refuses it.
 3. **A gym must be able to fail.** Before trusting a new one, show a bot it calls worse and one it calls better.
 4. **Rooms that raise points by emptying a bank gain nothing.** Boards charge for energy taken out of banks.
@@ -150,14 +148,13 @@ The orchestrator's prompt is in `docs/SWARM.md` section 6. These are for the wor
 
 ### Worker
 
-> Claim: `<change X makes leg Y faster because Z>`. Files you may change: `<files>`.
+> Claim: `<change X improves mechanism Y because Z>`. Files you may change: `<files>`.
 >
 > 1. Look in `docs/EXPERIMENTS.md` and `docs/attempts/` for earlier tries.
-> 2. Show Z first, in the cheapest world that has it: a pure test, a two-room gym, or a stage world run
->    for 500-3,000 ticks. Write two explanations and one experiment that tells them apart.
+> 2. Show Z first, in the cheapest world that has it: a pure test, a targeted gym (`gym:links`, `gym:orphans`, `gym:feed`, `gym:expand`, `gym:keeper`), or a short snapshot window (300–1,500 ticks). Write two explanations and one experiment that tells them apart.
 > 3. Write the failing test (`.claude/skills/op-scenario/SKILL.md`), then the change. Fix the plan or the
->    price, not the creep's behaviour. No tuning against the sprint.
-> 4. Report: the cause in one sentence, the test before and after, `test:fast`, and the sprint against the base.
+>    price, not the creep's behaviour. No tuning against long sims or sprints.
+> 4. Report: the cause in one sentence, the targeted test/gym before and after, `test:fast`, and any relevant targeted `test/world/` files.
 >
 > If Z turns out false, say so and stop. That is a result.
 

@@ -1,6 +1,6 @@
 # Crew rules: a plan change never wastes a living creep
 
-Status: **draft for the owner to approve. No bot code follows it yet.** Drafted 2026-12-28.
+Status: **rule 1 is approved and built** (2026-12-29). **Rules 2 and 3 are drafts**: no bot code follows them.
 The problem, the root cause and the gym are in `docs/HANDOVER_ORPHANS.md`.
 
 A creep is paid for when it spawns. From then on every tick it spends without work is lost, and every hire that
@@ -10,21 +10,37 @@ an idle creep could have replaced is paid twice.
 
 **The room whose plan holds a job runs every creep on that job.** One answer to "whose creep is this?", for every kind.
 
-- Today miners and haulers follow their source, but builders of a colony stay with the room that hired them (`homeOf`).
-- A handover then moves the job and its builders together. The new room counts them, and hires only when one is due
+- `homeOf` (`src/ops/nodes.ts`) gives it: a creep on a source, or building a colony on that source's energy, works for
+  the room that mines the source now; a hunter for the room that hunts there; a reserver for a room that mines there.
+- A handover then moves the job and its crew together. The new room counts them, and hires only when one is due
   to be replaced.
+- It reads who owns the source, not the plans. A plan is up to 25 ticks old, so in the tick of a handover the new
+  room would not see the crew yet, and would hire.
 - This is why no price on switching sponsor is proposed: when the crew comes along, nothing is wasted.
 
-Measured with a throwaway patch, in the `handover` case, 300 ticks after the change, one deterministic run each:
+Measured in the `handover` case of `npm run gym:orphans`, 300 ticks after the change, one deterministic run each:
 
-| | Builders hired for the colony | Energy into its spawn site |
-|---|---:|---:|
-| master | 2 | 2,220 |
-| crew goes with the job | 0 | 2,945 |
-| no handover at all | 0 | 2,945 |
+| | Builders hired for the colony | Energy into its spawn site | Creeps stranded |
+|---|---:|---:|---:|
+| before | 2 | 2,220 | 4 |
+| rule 1 | 0 | 2,945 | 0 |
+| no handover at all | 0 | 2,945 | 0 |
 
 **Passes when:** in `handover` nobody is stranded, no colony builder is hired, and the site gains at least 95% of what
-it gains without a handover.
+it gains without a handover. `test/world/ops-handover.test.ts` holds this, and the same for a reserver and a hunter.
+
+**Not covered:** a road to a remote source is named after the room it leads to, so a handover makes it a different job.
+Its builders are left over, which is rule 3. A guard stays with the room that sent it.
+
+**Race: a tie.** `race:rcl8` in the 2x2, ticks until every room is level 8, two draws each:
+
+| | Draw 0 | Draw 1 | Mean |
+|---|---:|---:|---:|
+| master `a3b692a` | 1,338,780 | 1,337,796 | 1,338,288 |
+| rule 1 | 1,338,407 | 1,329,935 | 1,334,171 (0.3% fewer) |
+
+No colony changed sponsor while the 2x2 was being settled (draw 0, checked for both bots), so the race shows that the
+rule does no harm, not what it gains. The gain is shown only in the gym.
 
 ## Rule 2. Fill an open job from idle creeps before spawning
 
@@ -72,10 +88,10 @@ the longest wait fell from 232 ticks to 38.
 One rule per change, in the order above, each with its gym case failing first. After each: the world tests stay green
 and `npm run race:rcl8` is no worse. The gym shows that creeps have work; only the race shows that it pays.
 
-Rules 1 and 3 together, as throwaway patches, pass both gym cases. Neither has been raced.
+Rules 1 and 3 together, as throwaway patches, pass both gym cases. Rule 3 has not been raced.
 
 ## For the owner to decide
 
-1. Are these the right three rules, in this order?
+1. Rules 2 and 3: build them next, in this order?
 2. Is 50 ticks (two planning rounds) the right limit for being without work?
 3. Rule 3: is crowding good enough for now, or should leftovers be recycled?

@@ -1,4 +1,6 @@
-# Build-loop queue — DRAFT, not yet approved by the owner
+# Build-loop queue — SUPERSEDED (historical draft)
+
+> **Superseded (2026-12-28):** The active ranked backlog lives in [`test/backlog/README.md`](test/backlog/README.md). The six claims below were an early unapproved ops-line draft and are kept for history only.
 
 One claim per loop cycle: write the failing scenario, make it pass, run the
 gate, compare `npm run record`, commit. Stop when the queue is empty, a change
