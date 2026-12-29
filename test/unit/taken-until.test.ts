@@ -125,8 +125,8 @@ describe("takenUntil vs reservedUntil (nodes.ts)", () => {
   function setupGame(time: number, rooms: Record<string, any>) {
     const terrainFor = (name: string) => ({
       get: (x: number, y: number) => {
-        if (name === "W1N1" && x === 0 && y === 25) return 0;
-        if (name === "W2N1" && x === 49 && y === 25) return 0;
+        if (name === "W71N71" && x === 0 && y === 25) return 0;
+        if (name === "W72N71" && x === 49 && y === 25) return 0;
         return x === 0 || x === 49 || y === 0 || y === 49 ? 1 : 0;
       }
     });
@@ -140,10 +140,10 @@ describe("takenUntil vs reservedUntil (nodes.ts)", () => {
       getObjectById: () => null,
       map: {
         describeExits: (name: string) =>
-          name === "W1N1"
-            ? { [globals.FIND_EXIT_LEFT]: "W2N1" }
-            : name === "W2N1"
-            ? { [globals.FIND_EXIT_RIGHT]: "W1N1" }
+          name === "W71N71"
+            ? { [globals.FIND_EXIT_LEFT]: "W72N71" }
+            : name === "W72N71"
+            ? { [globals.FIND_EXIT_RIGHT]: "W71N71" }
             : {},
         getRoomStatus: () => ({ status: "normal" }),
         getRoomTerrain: terrainFor
@@ -152,18 +152,18 @@ describe("takenUntil vs reservedUntil (nodes.ts)", () => {
   }
 
   it("keeps hostile/Invader reservations in takenUntil, leaving reservedUntil undefined and sourceCapEt at 5", () => {
-    const home = mkRoom("W1N1", {
+    const home = mkRoom("W71N71", {
       owned: true,
       spawn: { x: 25, y: 25, name: "Spawn1" },
       ctrl: { id: "c_home", x: 25, y: 30 },
       sources: [{ id: "s_home", x: 20, y: 25 }]
     });
-    const remote = mkRoom("W2N1", {
+    const remote = mkRoom("W72N71", {
       ctrl: { id: "c_rem", x: 25, y: 25, reservation: { username: "Invader", ticksToEnd: 400 } },
       sources: [{ id: "s_rem", x: 20, y: 25, energyCapacity: 3000 }]
     });
     g.Memory = { creeps: {} };
-    setupGame(100, { W1N1: home, W2N1: remote });
+    setupGame(100, { W71N71: home, W72N71: remote });
 
     const graph = buildNodeGraph(home as any);
     const cached = g.Memory.opsWorld["ctrl:c_rem"];
@@ -173,27 +173,27 @@ describe("takenUntil vs reservedUntil (nodes.ts)", () => {
     assert.isUndefined(graph.nodes["ctrl:c_rem"].reservedUntil);
     assert.equal(graph.nodes["src:s_rem"].sourceCapEt, 5);
 
-    setupGame(499, { W1N1: home });
-    assert.notInclude(buildNodeGraph(home as any).unseen, "W2N1");
+    setupGame(499, { W71N71: home });
+    assert.notInclude(buildNodeGraph(home as any).unseen, "W72N71");
 
-    setupGame(500, { W1N1: home });
-    assert.include(buildNodeGraph(home as any).unseen, "W2N1");
+    setupGame(500, { W71N71: home });
+    assert.include(buildNodeGraph(home as any).unseen, "W72N71");
   });
 
   it("keeps our own reservations in reservedUntil with takenUntil undefined and sourceCapEt at 10", () => {
-    const home = mkRoom("W1N1", {
+    const home = mkRoom("W71N71", {
       owned: true,
       spawn: { x: 25, y: 25, name: "Spawn1" },
       ctrl: { id: "c_home", x: 25, y: 30 },
       sources: [{ id: "s_home", x: 20, y: 25 }]
     });
-    const remote = mkRoom("W2N1", {
+    const remote = mkRoom("W72N71", {
       ctrl: { id: "c_rem", x: 25, y: 25, reservation: { username: "ShadyMccoy", ticksToEnd: 800 } },
       sources: [{ id: "s_rem", x: 20, y: 25, energyCapacity: 3000 }]
     });
     home.find(globals.FIND_MY_SPAWNS)[0].owner = { username: "ShadyMccoy" };
     g.Memory = { creeps: {} };
-    setupGame(100, { W1N1: home, W2N1: remote });
+    setupGame(100, { W71N71: home, W72N71: remote });
 
     const graph = buildNodeGraph(home as any);
     const cached = g.Memory.opsWorld["ctrl:c_rem"];
