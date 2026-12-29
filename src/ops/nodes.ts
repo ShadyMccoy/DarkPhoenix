@@ -205,6 +205,8 @@ interface SameRoadGeom {
   tiles: number[];
   swamps: number;
   pavedSwamps: number;
+  unpavedPlain: number;
+  unpavedSwamps: number;
   edgeSteps: number;
   roaded: boolean;
   roadCoverage: number;
@@ -221,6 +223,8 @@ interface CrossRoadGeom {
   rooms: RoomRoadTiles[];
   swamps: number;
   pavedSwamps: number;
+  unpavedPlain: number;
+  unpavedSwamps: number;
   total: number;
   roadSigs: string[];
   edgeSteps: number;
@@ -1702,8 +1706,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const roadPositions = homeScan.roadPositions;
   const roadSig = homeScan.roadSig;
   const { obstaclePositions, obsSig } = getRoomObstacles(homeScan);
-  const haulDist = (e: NodeEdge, pavedSwamps = 0): number =>
-    e.dist <= e.steps ? e.dist : Math.ceil((Math.max(e.steps, e.dist - 4 * pavedSwamps) + e.steps) / 2);
+  const haulDist = (e: NodeEdge, pavedSwamps = 0, unpavedPlain = 0, unpavedSwamps = 0): number => {
+    const extra = unpavedPlain + 5 * unpavedSwamps;
+    if (e.dist <= e.steps && extra <= 0) return e.dist;
+    const loaded = Math.max(e.steps, e.dist - 4 * pavedSwamps) + extra;
+    return Math.ceil((loaded + e.steps) / 2);
+  };
   const unpavedEdge = (e: NodeEdge): NodeEdge => {
     const dist = haulDist(e);
     return dist === e.dist ? e : { ...e, dist };
@@ -1761,6 +1769,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
           rooms,
           swamps,
           pavedSwamps: 0,
+          unpavedPlain: total - swamps,
+          unpavedSwamps: swamps,
           total,
           roadSigs: rooms.map(() => ""),
           edgeSteps: -1,
@@ -1793,8 +1803,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
           geom.roadSigs[i] = scan.roadSig;
         }
         const coverage = hits / geom.total;
+        const unpavedSwamps = geom.swamps - pavedSwamps;
         geom.edgeSteps = edge.steps;
         geom.pavedSwamps = pavedSwamps;
+        geom.unpavedSwamps = unpavedSwamps;
+        geom.unpavedPlain = geom.total - hits - unpavedSwamps;
         geom.roaded = coverage >= 0.8;
         geom.roadCoverage = coverage;
         geom.swampTiles = Math.round((geom.swamps / geom.total) * edge.steps);
@@ -1804,7 +1817,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
       }
       return {
         ...edge,
-        dist: haulDist(edge, geom.pavedSwamps),
+        dist: haulDist(
+          edge,
+          geom.pavedSwamps,
+          geom.roaded ? geom.unpavedPlain : 0,
+          geom.roaded ? geom.unpavedSwamps : 0
+        ),
         roaded: geom.roaded,
         roadCoverage: geom.roadCoverage,
         swampTiles: geom.swampTiles
@@ -1832,12 +1850,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
         }
       }
       const coverage = tiles.length === 0 ? 0 : hits / tiles.length;
+      const unpavedSwamps = swamps - pavedSwamps;
       entry = {
         obsSig,
         roadSig,
         tiles,
         swamps,
         pavedSwamps,
+        unpavedSwamps,
+        unpavedPlain: tiles.length - hits - unpavedSwamps,
         edgeSteps: edge.steps,
         roaded: tiles.length > 0 && coverage >= 0.8,
         roadCoverage: coverage,
@@ -1850,7 +1871,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
     return {
       ...edge,
-      dist: haulDist(edge, entry.pavedSwamps),
+      dist: haulDist(
+        edge,
+        entry.pavedSwamps,
+        entry.roaded ? entry.unpavedPlain : 0,
+        entry.roaded ? entry.unpavedSwamps : 0
+      ),
       roaded: entry.roaded,
       roadCoverage: entry.roadCoverage,
       swampTiles: entry.swampTiles
