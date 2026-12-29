@@ -205,6 +205,8 @@ interface SameRoadGeom {
   tiles: number[];
   swamps: number;
   pavedSwamps: number;
+  unpavedPlain: number;
+  unpavedSwamps: number;
   edgeSteps: number;
   roaded: boolean;
   roadCoverage: number;
@@ -221,6 +223,8 @@ interface CrossRoadGeom {
   rooms: RoomRoadTiles[];
   swamps: number;
   pavedSwamps: number;
+  unpavedPlain: number;
+  unpavedSwamps: number;
   total: number;
   roadSigs: string[];
   edgeSteps: number;
@@ -485,8 +489,9 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     const ctrl = scan.controller;
     const ctrlId = ctrl ? `ctrl:${ctrl.id}` : undefined;
     if (ctrl && ctrlId) {
-      const reservedUntil =
-        ctrl.reservation && ctrl.reservation.ticksToEnd > 0 ? Game.time + ctrl.reservation.ticksToEnd : undefined;
+      const res = ctrl.reservation && ctrl.reservation.ticksToEnd > 0 ? ctrl.reservation : undefined;
+      const reservedUntil = res && res.username === me ? Game.time + res.ticksToEnd : undefined;
+      const takenUntil = res && res.username !== me ? Game.time + res.ticksToEnd : undefined;
       const existingCtrl = worldCache[ctrlId];
       worldCache[ctrlId] = {
         id: ctrlId,
@@ -498,6 +503,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
         owned: Boolean(ctrl.my),
         taken: Boolean((ctrl.owner && !ctrl.my) || (ctrl.reservation && ctrl.reservation.username !== me)),
         reservedUntil,
+        takenUntil,
         ...(terrain && isSealed(scan, terrain, ctrl.pos) ? { sealed: true } : {})
       };
       if (ctrl.my) {
@@ -844,6 +850,9 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
   const held = allStructures.some(
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) > 0
   );
+  const core = allStructures.find(
+    s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) === 0
+  );
   const lairs = allStructures.filter(s => s.structureType === STRUCTURE_KEEPER_LAIR);
   const guarded = lairs.length > 0 ? [...lairs, ...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS)] : [];
   const { portals, gates } = readPortals(allStructures);
@@ -854,7 +863,8 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
     ...(guarded.length > 0 ? { guards: guarded.map(g => ({ x: g.pos.x, y: g.pos.y })) } : {}),
     ...(portals.length > 0 ? { portals } : {}),
     ...(gates.length > 0 ? { gates } : {}),
-    raid: readRaid(hostiles)
+    raid: readRaid(hostiles),
+    ...(core ? { core: { x: core.pos.x, y: core.pos.y, hits: core.hits } } : {})
   };
 }
 
@@ -934,7 +944,12 @@ function lookoutsOf(hubs: Place[]): Record<string, string> {
 }
 
 /** With `lookouts`, only the rooms that fall to `home`. */
-function roomsToSee(home: Place, exits: number, lookouts?: Record<string, string>): string[] {
+function roomsToSee(
+  home: Place,
+  exits: number,
+  lookouts?: Record<string, string>,
+  worldCache?: Record<string, ObservedNode>
+): string[] {
   const rooms = roomFacts();
   for (const c of Object.values(Game.creeps)) {
     const { look } = c.memory;
@@ -948,8 +963,18 @@ function roomsToSee(home: Place, exits: number, lookouts?: Record<string, string
   }
   return [...reach, ...gates].filter(name => {
     if (name === home.room || Game.rooms[name]) return false;
-    const { seen, scout, tried } = rooms[name] ?? {};
-    if (seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
+    const { seen, scout, tried, closedUntil } = rooms[name] ?? {};
+    const ctrl = worldCache
+      ? Object.values(worldCache).find(o => o.kind === "controller" && o.room === name)
+      : undefined;
+    const expired = Boolean(
+      ctrl?.taken &&
+        !ctrl.owned &&
+        (closedUntil ?? 0) <= Game.time &&
+        ctrl.takenUntil !== undefined &&
+        Game.time >= ctrl.takenUntil
+    );
+    if (!expired && seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
     if (tried === undefined || Game.time - tried >= TRY_AGAIN) return true;
     return Game.time - tried < SCOUT_PATIENCE && Game.creeps[scout ?? ""]?.memory.look === name;
   });
@@ -1681,8 +1706,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const roadPositions = homeScan.roadPositions;
   const roadSig = homeScan.roadSig;
   const { obstaclePositions, obsSig } = getRoomObstacles(homeScan);
-  const haulDist = (e: NodeEdge, pavedSwamps = 0): number =>
-    e.dist <= e.steps ? e.dist : Math.ceil((Math.max(e.steps, e.dist - 4 * pavedSwamps) + e.steps) / 2);
+  const haulDist = (e: NodeEdge, pavedSwamps = 0, unpavedPlain = 0, unpavedSwamps = 0): number => {
+    const extra = unpavedPlain + 5 * unpavedSwamps;
+    if (e.dist <= e.steps && extra <= 0) return e.dist;
+    const loaded = Math.max(e.steps, e.dist - 4 * pavedSwamps) + extra;
+    return Math.ceil((loaded + e.steps) / 2);
+  };
   const unpavedEdge = (e: NodeEdge): NodeEdge => {
     const dist = haulDist(e);
     return dist === e.dist ? e : { ...e, dist };
@@ -1740,6 +1769,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
           rooms,
           swamps,
           pavedSwamps: 0,
+          unpavedPlain: total - swamps,
+          unpavedSwamps: swamps,
           total,
           roadSigs: rooms.map(() => ""),
           edgeSteps: -1,
@@ -1772,8 +1803,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
           geom.roadSigs[i] = scan.roadSig;
         }
         const coverage = hits / geom.total;
+        const unpavedSwamps = geom.swamps - pavedSwamps;
         geom.edgeSteps = edge.steps;
         geom.pavedSwamps = pavedSwamps;
+        geom.unpavedSwamps = unpavedSwamps;
+        geom.unpavedPlain = geom.total - hits - unpavedSwamps;
         geom.roaded = coverage >= 0.8;
         geom.roadCoverage = coverage;
         geom.swampTiles = Math.round((geom.swamps / geom.total) * edge.steps);
@@ -1783,7 +1817,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
       }
       return {
         ...edge,
-        dist: haulDist(edge, geom.pavedSwamps),
+        dist: haulDist(
+          edge,
+          geom.pavedSwamps,
+          geom.roaded ? geom.unpavedPlain : 0,
+          geom.roaded ? geom.unpavedSwamps : 0
+        ),
         roaded: geom.roaded,
         roadCoverage: geom.roadCoverage,
         swampTiles: geom.swampTiles
@@ -1811,12 +1850,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
         }
       }
       const coverage = tiles.length === 0 ? 0 : hits / tiles.length;
+      const unpavedSwamps = swamps - pavedSwamps;
       entry = {
         obsSig,
         roadSig,
         tiles,
         swamps,
         pavedSwamps,
+        unpavedSwamps,
+        unpavedPlain: tiles.length - hits - unpavedSwamps,
         edgeSteps: edge.steps,
         roaded: tiles.length > 0 && coverage >= 0.8,
         roadCoverage: coverage,
@@ -1829,7 +1871,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
     return {
       ...edge,
-      dist: haulDist(edge, entry.pavedSwamps),
+      dist: haulDist(
+        edge,
+        entry.pavedSwamps,
+        entry.roaded ? entry.unpavedPlain : 0,
+        entry.roaded ? entry.unpavedSwamps : 0
+      ),
       roaded: entry.roaded,
       roadCoverage: entry.roadCoverage,
       swampTiles: entry.swampTiles
@@ -1912,6 +1959,18 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const raid = raidOn(name);
     if (raid) raids[name] = raid;
   }
+  const cores: Record<string, { x: number; y: number; hits: number }> = {};
+  for (const [name, info] of Object.entries(roomFacts())) {
+    if (
+      info.core &&
+      (info.closedUntil ?? 0) <= Game.time &&
+      (name === room.name ||
+        ours.has(name) ||
+        (realm.lookoutOf[name] === room.name && sourceNodes.some(s => s.room === name)))
+    ) {
+      cores[name] = info.core;
+    }
+  }
 
   const dens: Record<string, Den> = {};
   for (const [name, hunt] of Object.entries(realm.hunts)) {
@@ -1982,11 +2041,17 @@ export function buildNodeGraph(room: Room): NodeGraph {
     claimMine: realm.claimMine[room.name],
     voyage: realm.voyages[room.name],
     raids,
+    cores,
     hostiles: cache.hostiles,
     dens,
     towers,
     unseen: primarySpawn
-      ? roomsToSee({ room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }, SCOUT_REACH, realm.lookoutOf)
+      ? roomsToSee(
+          { room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y },
+          SCOUT_REACH,
+          realm.lookoutOf,
+          cache.worldCache
+        )
       : [],
     rooms: {
       [room.name]: {

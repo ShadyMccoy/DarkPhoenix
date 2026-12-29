@@ -42,8 +42,12 @@ const desk = (sim: any) => find(sim, "terminal")!.store;
 /** Every load of shipping energy, and those that left the spawn, extensions and storage short of one full refill. */
 function fuelWatch(sim: any) {
   const carried = new Map<string, number>();
+  let lastSpent = sim._ensureAudit(ROOM).spawnedTotal;
   const seen = { loads: 0, robbed: [] as string[], look };
   function look(): void {
+    const spentNow = sim._ensureAudit(ROOM).spawnedTotal;
+    const spawned = spentNow - lastSpent;
+    lastSpent = spentNow;
     const all = objects(sim);
     for (const c of all) {
       if (c.type !== "creep" || !sim.memoryData.creeps?.[c.name]?.job?.startsWith("dig:")) continue;
@@ -55,7 +59,8 @@ function fuelWatch(sim: any) {
       const held = all
         .filter(o => ["storage", "spawn", "extension"].includes(o.type))
         .reduce((sum, o) => sum + (o.store.energy || 0), 0);
-      if (held < REFILL) seen.robbed.push(`t${sim.gameTime}: took ${took}, left ${held}`);
+      if (held + spawned < REFILL)
+        seen.robbed.push(`t${sim.gameTime}: took ${took}, left ${held} (+${spawned} spent)`);
     }
   }
   return seen;

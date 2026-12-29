@@ -23,6 +23,7 @@ export interface ObservedNode {
   /** Controller with something built on every tile round it: no claimer gets there. */
   sealed?: boolean;
   reservedUntil?: number;
+  takenUntil?: number;
   energyCapacity?: number;
 }
 
@@ -63,6 +64,7 @@ export interface ObservedRoom {
   portals?: Portal[];
   gates?: Gate[];
   raid?: Raid;
+  core?: { x: number; y: number; hits: number };
   /** The last scout sent, and when. All there is under an address on another shard. */
   scout?: string;
   tried?: number;

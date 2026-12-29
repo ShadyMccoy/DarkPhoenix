@@ -1,13 +1,16 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
 import { Good, Report, amount, flow } from "./flow";
 import {
+  BOOST_MIN_TTL,
   INTENT_CPU,
   noteIncomingLinkShot,
   opsBodyCost,
   opsPartCount,
   prepareLabs,
+  unboostedWorkParts,
   runBuilding,
   runClaim,
+  runCoreBuster,
   runCrossing,
   runDigging,
   runFilling,
@@ -263,7 +266,9 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
       const ctrl = graph.nodes[i.controllerNodeId];
-      return from && ctrl ? runUpgrading(from, ctrl, creep, graph.spawnNode) : null;
+      const labNode = i.boost ? graph.nodes[i.boost.labNodeId] : undefined;
+      const boost = i.boost && labNode ? { mineral: i.boost.mineral, labNode } : undefined;
+      return from && ctrl ? runUpgrading(from, ctrl, creep, graph.spawnNode, boost) : null;
     }
   },
   work: {
@@ -292,11 +297,13 @@ export const OP_TYPES: OpTypes = {
       `build:${i.site.id}${i.site.room !== room && i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
     score: i =>
       crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
-    prepare: ({ graph }, { site, supply }) => {
+    prepare: ({ graph }, inputs) => {
+      const { site, supply } = inputs;
       const from = graph.nodes[supply.at];
       if (from?.kind === "source") {
+        const job = OP_TYPES.build.id(inputs, graph.roomName);
         const crew = graph.rooms[graph.roomName].creeps.filter(
-          c => c.memory.job === `build:${site.id}` && !c.spawning && c.room.name === from.room
+          c => c.memory.job === job && !c.spawning && c.room.name === from.room
         );
         from.owed = crew.reduce((sum, c) => sum + c.store.getCapacity(RESOURCE_ENERGY), 0);
       }
@@ -479,7 +486,20 @@ export const OP_TYPES: OpTypes = {
     prepare: ({ graph }, i) => {
       const node = graph.nodes[i.labNodeId];
       const crew = graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
-      if (node) prepareLabs(node, i.goal, crew);
+      if (!node) return;
+      if (!i.boost) {
+        prepareLabs(node, i.goal, crew);
+        return;
+      }
+      const upgradeJob = graph.controllerNode ? `upgrade:${graph.controllerNode.id}` : "";
+      const upgraders = upgradeJob ? graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === upgradeJob) : [];
+      const active = upgraders.some(
+        c =>
+          (c.spawning || (c.ticksToLive ?? 0) > BOOST_MIN_TTL) &&
+          (!i.boost!.creepId || c.id === i.boost!.creepId) &&
+          unboostedWorkParts(c) >= i.boost!.parts
+      );
+      prepareLabs(node, i.goal, crew, active ? i.boost : undefined, upgraders);
     },
     run: ({ graph }, i, creep) => {
       const node = graph.nodes[i.labNodeId];
@@ -578,6 +598,18 @@ export const OP_TYPES: OpTypes = {
       cpuPerBody: 0.4
     }),
     run: ({ graph }, i, creep) => runGuard(i.room, graph.hostiles[i.room] ?? [], creep)
+  },
+  clearCore: {
+    actor: "creep",
+    station: i => i.room,
+    id: i => `clearCore:${i.room}`,
+    score: i => ({
+      gives: [flow("damage", i.room, 30 * (i.crew.body.attack ?? 0) * i.crew.rate)],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0.3
+    }),
+    run: (_ctx, i, creep) => runCoreBuster(i.room, { x: i.x, y: i.y }, creep)
   },
   hunt: {
     actor: "creep",
