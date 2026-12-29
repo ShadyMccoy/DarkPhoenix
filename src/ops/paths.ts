@@ -6,6 +6,11 @@ export interface Place {
   y: number;
 }
 
+/** An exit in the middle of a room: a portal. */
+export interface Door extends Place {
+  to: Place;
+}
+
 /** Terrain mask at a tile: 1 wall, 2 swamp, 0 plain. Undefined for a room that cannot be read. */
 export type TerrainOf = (room: string) => ((x: number, y: number) => number) | undefined;
 
@@ -56,25 +61,38 @@ export function inKeeperRing(room: string): boolean {
 
 let closedRooms = new Set<string>();
 let guardedRooms = new Map<string, Spot[]>();
+let doorsIn = new Map<string, Door[]>();
+let doorStamp = "";
 let limitStamp = "";
 
-/** Rooms no creep may enter, and the spots keepers hold in rooms a creep may cross. Returns whether
- * anything changed: every walk measured before is then void. */
-export function limitRooms(closed: string[], guards: Record<string, Spot[]>): boolean {
+export const doorsOf = (room: string): Door[] => doorsIn.get(room) ?? [];
+
+/** Rooms no creep may enter, the spots keepers hold in rooms a creep may cross, and the portals that are open.
+ * Returns whether anything changed: every walk measured before is then void. */
+export function limitRooms(closed: string[], guards: Record<string, Spot[]>, doors: Door[] = []): boolean {
   const held = Object.keys(guards)
     .sort()
     .map(room => `${room}:${guards[room].map(g => `${g.x}-${g.y}`).join("+")}`);
-  const stamp = `${[...closed].sort().join()}|${held.join()}`;
+  const ways = doors.map(d => `${d.room}:${d.x}-${d.y}>${d.to.room}:${d.to.x}-${d.to.y}`).sort();
+  const stamp = `${[...closed].sort().join()}|${held.join()}|${ways.join()}`;
   if (stamp === limitStamp) return false;
   limitStamp = stamp;
+  doorStamp = ways.join();
   closedRooms = new Set(closed);
   guardedRooms = new Map(Object.entries(guards));
+  doorsIn = new Map();
+  for (const d of doors) {
+    if (!closedRooms.has(d.room) && !closedRooms.has(d.to.room)) doorsIn.set(d.room, [...doorsOf(d.room), d]);
+  }
   return true;
 }
 
 export const isClosed = (room: string): boolean => closedRooms.has(room);
 export const isGuarded = (room: string): boolean => guardedRooms.has(room);
 export const limitKey = (): string => limitStamp;
+/** Changes when a portal opens or closes. */
+export const doorKey = (): string => doorStamp;
+export const hasDoors = (): boolean => doorsIn.size > 0;
 
 /** Every tile of a room within its keepers' reach. */
 export function eachGuardedTile(room: string, visit: (x: number, y: number) => void): void {
@@ -90,27 +108,37 @@ const roomAt = (rx: number, ry: number): string =>
 
 const SPAN = 2 * (MAX_ROOMS_APART + DETOUR) + 1;
 const SIDE = SPAN * 50;
+const SHEET = SIDE * SIDE;
 
-/** Every tile in walking order from one place, explored only as far as the walks asked for. */
+/** The square of rooms round one room, by its north-west corner. */
+interface Sheet {
+  middle: string;
+  rx: number;
+  ry: number;
+}
+
+/**
+ * Every tile in walking order from one place, explored only as far as the walks asked for. The rooms round the start
+ * are the first sheet; a portal reached that leads off it adds the rooms round its far side as one more sheet below.
+ */
 export class Flood {
-  private readonly cost = new Uint8Array(SIDE * SIDE);
-  private readonly read = new Uint8Array(SPAN * SPAN);
-  private readonly dist = new Uint16Array(SIDE * SIDE).fill(0xffff);
-  private readonly steps = new Uint16Array(SIDE * SIDE);
+  private readonly sheets: Sheet[] = [];
+  private cost = new Uint8Array(0);
+  private read = new Uint8Array(0);
+  private dist = new Uint16Array(0);
+  private steps = new Uint16Array(0);
   /** When each tile was settled, from 1. */
-  private readonly rank = new Uint32Array(SIDE * SIDE);
+  private rank = new Uint32Array(0);
   private readonly buckets: number[][];
   private settled = 0;
   private d = 0;
   private i = 0;
-  private readonly rx: number;
-  private readonly ry: number;
+  private readonly doors = new Map<number, Place>();
+  /** The portals that led to a tile. */
+  private readonly landings = new Map<number, number[]>();
 
   public constructor(private readonly terrainOf: TerrainOf, from: Place) {
-    const { rx, ry } = roomXY(from.room);
-    this.rx = rx - MAX_ROOMS_APART - DETOUR;
-    this.ry = ry - MAX_ROOMS_APART - DETOUR;
-    const start = this.tile(from);
+    const start = this.tile(from, this.addSheet(from.room));
     this.dist[start] = 0;
     this.buckets = [[start]];
   }
@@ -130,8 +158,8 @@ export class Flood {
       const wy = Math.floor(tile / SIDE);
       const x = wx % 50;
       const y = wy % 50;
-      if (x === 0 || x === 49 || y === 0 || y === 49) continue;
-      out.push({ room: roomAt(this.rx + (wx - x) / 50, this.ry + (wy - y) / 50), x, y });
+      if (x === 0 || x === 49 || y === 0 || y === 49 || this.doors.has(tile)) continue;
+      out.push({ room: this.roomOf((wx - x) / 50, (wy - y) / 50), x, y });
     }
     return out.reverse();
   }
@@ -149,8 +177,9 @@ export class Flood {
     };
     if (x === 0 && wx > 0) consider(tile - 1, 0);
     if (x === 49 && wx < SIDE - 1) consider(tile + 1, 0);
-    if (y === 0 && wy > 0) consider(tile - SIDE, 0);
-    if (y === 49 && wy < SIDE - 1) consider(tile + SIDE, 0);
+    if (y === 0 && wy % SIDE > 0) consider(tile - SIDE, 0);
+    if (y === 49 && wy % SIDE < SIDE - 1) consider(tile + SIDE, 0);
+    for (const door of this.landings.get(tile) ?? []) consider(door, 0);
     for (const [dx, dy] of DIRS) {
       if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
       consider(tile + dy * SIDE + dx, this.cost[tile]);
@@ -159,37 +188,80 @@ export class Flood {
   }
 
   private arrive(to: Place, range: number): number {
-    const { rx, ry } = roomXY(to.room);
-    const col = rx - this.rx;
-    const row = ry - this.ry;
-    if (Math.min(col, row) < DETOUR || Math.max(col, row) >= SPAN - DETOUR) return -1;
-    const goalX = col * 50 + to.x;
-    const goalY = row * 50 + to.y;
+    let goals = this.copiesOf(to);
+    if (goals.length === 0 && !hasDoors()) return -1;
     let best = -1;
-    for (let y = Math.max(0, goalY - range); y <= Math.min(SIDE - 1, goalY + range); y++) {
-      for (let x = Math.max(0, goalX - range); x <= Math.min(SIDE - 1, goalX + range); x++) {
-        const tile = y * SIDE + x;
-        if (this.rank[tile] && (best < 0 || this.rank[tile] < this.rank[best])) best = tile;
+    for (const goal of goals) {
+      const goalX = goal % SIDE;
+      const goalY = Math.floor(goal / SIDE);
+      for (let y = goalY - range; y <= goalY + range; y++) {
+        for (let x = goalX - range; x <= goalX + range; x++) {
+          const tile = y * SIDE + x;
+          if (this.rank[tile] && (best < 0 || this.rank[tile] < this.rank[best])) best = tile;
+        }
       }
     }
+    let known = this.sheets.length;
     while (best < 0) {
       const tile = this.settle();
       if (tile < 0) return -1;
-      if (Math.abs((tile % SIDE) - goalX) <= range && Math.abs(Math.floor(tile / SIDE) - goalY) <= range) best = tile;
+      if (this.sheets.length !== known) {
+        known = this.sheets.length;
+        goals = this.copiesOf(to);
+      }
+      const x = tile % SIDE;
+      const y = Math.floor(tile / SIDE);
+      for (const goal of goals) {
+        if (Math.abs(x - (goal % SIDE)) <= range && Math.abs(y - Math.floor(goal / SIDE)) <= range) best = tile;
+      }
     }
     return best;
   }
 
-  private tile({ room, x, y }: Place): number {
+  private addSheet(middle: string): number {
+    const { rx, ry } = roomXY(middle);
+    const sheet = this.sheets.push({
+      middle,
+      rx: rx - MAX_ROOMS_APART - DETOUR,
+      ry: ry - MAX_ROOMS_APART - DETOUR
+    });
+    const larger = <T extends Uint8Array | Uint16Array | Uint32Array>(was: T, now: T): T => (now.set(was), now);
+    this.cost = larger(this.cost, new Uint8Array(sheet * SHEET));
+    this.read = larger(this.read, new Uint8Array(sheet * SPAN * SPAN));
+    this.dist = larger(this.dist, new Uint16Array(sheet * SHEET).fill(0xffff));
+    this.steps = larger(this.steps, new Uint16Array(sheet * SHEET));
+    this.rank = larger(this.rank, new Uint32Array(sheet * SHEET));
+    return sheet - 1;
+  }
+
+  /** The place on every sheet that has its room, short of the rim kept for detours. */
+  private copiesOf(place: Place): number[] {
+    const { rx, ry } = roomXY(place.room);
+    const out: number[] = [];
+    this.sheets.forEach((sheet, n) => {
+      const col = rx - sheet.rx;
+      const row = ry - sheet.ry;
+      if (Math.min(col, row) >= DETOUR && Math.max(col, row) < SPAN - DETOUR) out.push(this.tile(place, n));
+    });
+    return out;
+  }
+
+  private tile({ room, x, y }: Place, n: number): number {
     const { rx, ry } = roomXY(room);
-    return ((ry - this.ry) * 50 + y) * SIDE + (rx - this.rx) * 50 + x;
+    const sheet = this.sheets[n];
+    return ((n * SPAN + ry - sheet.ry) * 50 + y) * SIDE + (rx - sheet.rx) * 50 + x;
+  }
+
+  private roomOf(col: number, row: number): string {
+    const sheet = this.sheets[Math.floor(row / SPAN)];
+    return roomAt(sheet.rx + col, sheet.ry + (row % SPAN));
   }
 
   private load(col: number, row: number): void {
     const at = row * SPAN + col;
     if (this.read[at]) return;
     this.read[at] = 1;
-    const room = roomAt(this.rx + col, this.ry + row);
+    const room = this.roomOf(col, row);
     const terrain = this.terrainOf(room);
     if (!terrain) return;
     for (let y = 0; y < 50; y++) {
@@ -202,6 +274,19 @@ export class Flood {
       const tile = (row * 50 + y) * SIDE + col * 50 + x;
       if (this.cost[tile]) this.cost[tile] = GUARDED_COST;
     });
+    for (const { x, y, to } of doorsOf(room)) this.doors.set((row * 50 + y) * SIDE + col * 50 + x, to);
+  }
+
+  /** Out on the far side of a portal, unless a way as short is known already. */
+  private pass(door: number, to: Place, d: number, steps: number): void {
+    if (this.copiesOf(to).some(copy => this.dist[copy] <= d)) return;
+    const known = this.sheets.findIndex(sheet => sheet.middle === to.room);
+    const n = known < 0 ? this.addSheet(to.room) : known;
+    const tile = this.tile(to, n);
+    this.load(MAX_ROOMS_APART + DETOUR, n * SPAN + MAX_ROOMS_APART + DETOUR);
+    if (!this.cost[tile]) return;
+    this.landings.set(tile, [...(this.landings.get(tile) ?? []), door]);
+    this.reach(tile, d, steps);
   }
 
   private reach(tile: number, d: number, steps: number): void {
@@ -245,10 +330,12 @@ export class Flood {
       this.load(col + over, row);
       if (this.cost[tile + over]) this.reach(tile + over, d, steps);
     }
-    if (down && row + down >= 0 && row + down < SPAN) {
+    if (down && (row % SPAN) + down >= 0 && (row % SPAN) + down < SPAN) {
       this.load(col, row + down);
       if (this.cost[tile + down * SIDE]) this.reach(tile + down * SIDE, d, steps);
     }
+    const beyond = this.doors.size > 0 && this.doors.get(tile);
+    if (beyond) this.pass(tile, beyond, d, steps);
     for (const [dx, dy] of DIRS) {
       if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
       const next = tile + dy * SIDE + dx;
@@ -258,12 +345,12 @@ export class Flood {
   }
 }
 
-/** Whether open exits lead from one room to another. Cheap: it reads only the borders. */
-export function roomsConnect(terrainOf: TerrainOf, from: string, to: string): boolean {
+/** How many open borders lie between two rooms, or Infinity. Cheap: it reads only the borders. */
+function overland(terrainOf: TerrainOf, from: string, to: string): number {
   const a = roomXY(from);
   const b = roomXY(to);
-  if (Math.max(Math.abs(a.rx - b.rx), Math.abs(a.ry - b.ry)) > MAX_ROOMS_APART) return false;
-  if (from === to) return true;
+  if (Math.max(Math.abs(a.rx - b.rx), Math.abs(a.ry - b.ry)) > MAX_ROOMS_APART) return Infinity;
+  if (from === to) return 0;
   const minX = Math.min(a.rx, b.rx) - DETOUR;
   const minY = Math.min(a.ry, b.ry) - DETOUR;
   const wide = Math.max(a.rx, b.rx) + DETOUR - minX + 1;
@@ -283,7 +370,7 @@ export function roomsConnect(terrainOf: TerrainOf, from: string, to: string): bo
 
   const fromKey = (a.ry - minY) * wide + (a.rx - minX);
   const toKey = (b.ry - minY) * wide + (b.rx - minX);
-  if (!getRoomTerrain(fromKey) || !getRoomTerrain(toKey)) return false;
+  if (!getRoomTerrain(fromKey) || !getRoomTerrain(toKey)) return Infinity;
 
   const exitOpen = new Int8Array(roomCount * 4).fill(-1);
   const hasAnyExit = new Int8Array(roomCount).fill(-1);
@@ -331,15 +418,15 @@ export function roomsConnect(terrainOf: TerrainOf, from: string, to: string): bo
   };
 
   loadExits(fromKey);
-  if (!hasAnyExit[fromKey]) return false;
+  if (!hasAnyExit[fromKey]) return Infinity;
   loadExits(toKey);
-  if (!hasAnyExit[toKey]) return false;
+  if (!hasAnyExit[toKey]) return Infinity;
   const seen = new Uint8Array(roomCount);
   seen[fromKey] = 1;
+  const hops = new Uint8Array(roomCount);
   const queue = [fromKey];
   let connected = false;
-  for (let qi = 0; qi < queue.length && !connected; qi++) {
-    const cur = queue[qi];
+  for (const cur of queue) {
     const col = cur % wide;
     const row = (cur - col) / wide;
     loadExits(cur);
@@ -349,6 +436,7 @@ export function roomsConnect(terrainOf: TerrainOf, from: string, to: string): bo
       if (next === toKey) connected = true;
       else {
         seen[next] = 1;
+        hops[next] = hops[cur] + 1;
         queue.push(next);
       }
     };
@@ -356,9 +444,47 @@ export function roomsConnect(terrainOf: TerrainOf, from: string, to: string): bo
     if (!connected && col + 1 < wide && exitOpen[base + 1]) tryStep(cur + 1, 1);
     if (!connected && row + 1 < tall && exitOpen[base + 2]) tryStep(cur + wide, 2);
     if (!connected && col > 0 && exitOpen[base + 3]) tryStep(cur - 1, 3);
+    if (connected) return hops[cur] + 1;
   }
-  return connected;
+  return Infinity;
 }
+
+export interface Trip {
+  /** Exits passed, portals among them. */
+  hops: number;
+  /** The first portal on the way. */
+  by?: Door;
+}
+
+/** The way through the fewest rooms, over land when a portal saves none. Undefined when there is no short way. */
+export function tripBetween(terrainOf: TerrainOf, from: string, to: string): Trip | undefined {
+  const direct = overland(terrainOf, from, to);
+  let best: Trip | undefined = direct < Infinity ? { hops: direct } : undefined;
+  if (from === to || !hasDoors()) return best;
+  const landed = new Map<string, Trip>([[from, { hops: 0 }]]);
+  const queue = [from];
+  for (const at of queue) {
+    const trip = landed.get(at)!;
+    for (const [room, doors] of doorsIn) {
+      const there = trip.hops + overland(terrainOf, at, room) + 1;
+      if (there >= (best?.hops ?? Infinity)) continue;
+      for (const door of doors) {
+        const beyond = door.to.room;
+        if (there >= (landed.get(beyond)?.hops ?? Infinity)) continue;
+        const next = { hops: there, by: trip.by ?? door };
+        landed.set(beyond, next);
+        queue.push(beyond);
+        const hops = there + overland(terrainOf, beyond, to);
+        if (hops < (best?.hops ?? Infinity)) best = { hops, by: next.by };
+      }
+    }
+  }
+  return best;
+}
+
+/** Whether open exits lead from one room to another. */
+export const roomsConnect = (terrainOf: TerrainOf, from: string, to: string): boolean =>
+  overland(terrainOf, from, to) < Infinity || (hasDoors() && tripBetween(terrainOf, from, to) !== undefined);
 
 export function walkPath(
   terrainOf: TerrainOf,

@@ -103,6 +103,7 @@ describe("ops inactive spawns and structures", function () {
       STRUCTURE_LINK: "link",
       STRUCTURE_TOWER: "tower",
       STRUCTURE_KEEPER_LAIR: "keeperLair",
+      STRUCTURE_PORTAL: "portal",
       STRUCTURE_INVADER_CORE: "invaderCore",
       STRUCTURE_ROAD: "road",
       STRUCTURE_RAMPART: "rampart",

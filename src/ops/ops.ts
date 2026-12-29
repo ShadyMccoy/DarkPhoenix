@@ -47,7 +47,9 @@ import { FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
 import { Den, OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
 import { Worn, mendWithTower, towerReach } from "./upkeep";
 import { MIN_LOT } from "./worth";
-import { isClosed, isGuarded, limitKey, roomXY } from "./paths";
+import { doorsOf, isClosed, isGuarded, limitKey, roomXY } from "./paths";
+import { doorToward, hopsBetween } from "./rooms";
+import { gateTo } from "./shards";
 import { KEEPER_REACH, perilIn } from "./perils";
 
 export const INTENT_CPU = 0.2;
@@ -352,6 +354,11 @@ function moveToward(
   opts: MoveToOpts = { reusePath: 10 }
 ): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
+  const { x, y, roomName: room } = creep.pos;
+  if (doorToward({ room, x, y }, target.room)) {
+    creep.moveTo(new RoomPosition(target.x, target.y, target.room), opts);
+    return false;
+  }
   const besideKeepers = Boolean(perilIn(creep.room.name) ?? perilIn(target.room));
   if (besideKeepers && roomManhattan(creep.room.name, target.room) === 1) {
     // Keeper rooms are mazes: the exit nearest in a straight line may be a long way round.
@@ -2243,7 +2250,7 @@ export function runClaim(controllerNode: WorldNode, creep: Creep): Report<"room"
 // =========================================================================
 // 11. scout — walks into rooms nobody sees
 // =========================================================================
-export function runScout(home: WorldNode, unseen: string[], creep: Creep): Report<"sight"> {
+export function runScout(homeId: string, unseen: string[], creep: Creep): Report<"sight"> {
   const c0 = nowCpu();
   const { memory } = creep;
   let seen = 0;
@@ -2253,12 +2260,18 @@ export function runScout(home: WorldNode, unseen: string[], creep: Creep): Repor
     seen = 1;
   }
   if (!memory.look || !unseen.includes(memory.look)) {
-    const hops = (room: string): number => Game.map.getRoomLinearDistance(creep.room.name, room);
+    const hops = (to: string): number => hopsBetween(creep.room.name, gateTo(to)?.room ?? to);
     memory.look = unseen.length > 0 ? unseen.reduce((best, r) => (hops(r) < hops(best) ? r : best)) : undefined;
   }
-  // With nothing left to see, off the border and out of the way.
-  moveToward(creep, { x: 25, y: 25, room: memory.look ?? creep.room.name }, 20);
-  return { gave: [amount("sight", home.id, seen)], cpu: nowCpu() - c0 };
+  const gate = memory.look && gateTo(memory.look);
+  if (gate) {
+    moveToward(creep, gate, 0);
+    return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };
+  }
+  // With nothing left to see, off the exit and out of the way.
+  const onDoor = doorsOf(creep.room.name).some(d => d.x === creep.pos.x && d.y === creep.pos.y);
+  moveToward(creep, { x: 25, y: 25, room: memory.look ?? creep.room.name }, onDoor ? 0 : 20);
+  return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };
 }
 
 // =========================================================================

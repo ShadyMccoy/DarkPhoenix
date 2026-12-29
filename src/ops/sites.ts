@@ -17,6 +17,7 @@ import { computeLabSite } from "./labSite";
 import { creditWorth } from "./worth";
 import { rateOf } from "./flow";
 import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
+import { doorToward } from "./rooms";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -220,7 +221,7 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
     if (dest !== graph.controllerNode && (dest !== graph.spawnNode || (graph.controllerNode?.link && rcl < 8))) {
       continue;
     }
-    const dir = home.findExitTo(from.room);
+    const dir = doorToward({ ...dest, room: home.name }, from.room) ? ERR_NO_PATH : home.findExitTo(from.room);
     const entry =
       dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
         ? multiHopEntryTile(home, graph.roomName, from, dest)
@@ -701,9 +702,7 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
       continue;
     }
     const remote = Game.rooms[from.room];
-    const dir = remote?.findExitTo(graph.roomName);
-    if (!remote || dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) continue;
-    const exit = findClosestExitTile(remote, dir, from.x, from.y);
+    const exit = remote && wayOut(remote, graph.roomName, from);
     if (!exit) continue;
     const walked = corridorTiles(from.room, from, exit);
     const path = walked.filter(t => t.x > 0 && t.x < 49 && t.y > 0 && t.y < 49);
@@ -722,6 +721,15 @@ const remoteRoads: Strategy = ({ graph, ops, budget }) => {
   }
   return routeOffers(graph, [...routes.values()], () => false);
 };
+
+/** The border tile or portal by which the walk from `from` leaves its room. */
+function wayOut(room: Room, toRoom: string, from: Tile): Tile | null {
+  const door = doorToward({ room: room.name, x: from.x, y: from.y }, toRoom);
+  if (door && door.room === room.name) return door;
+  const dir = room.findExitTo(door?.room ?? toRoom);
+  if (dir === undefined || dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS) return null;
+  return findClosestExitTile(room, dir, from.x, from.y);
+}
 
 const sendSwampRoads: Strategy = ({ graph, ops, budget }) => {
   if (budget < 550 || !graph.spawnNode) return [];
