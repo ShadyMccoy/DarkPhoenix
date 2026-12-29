@@ -302,8 +302,8 @@ baseline for one made after: make it again.
 | `LINK-SITE-PRICING` | Merged (`e3eeee1`, `7a33447`): `cappedUnmet===0` guard & skip direct `src->ctrl` in `spawnLinkGainEt`, `MIN_SOURCE_LINK_GAIN_ET=0.2` (`<=25,000t` payback); `-srcTax` omission deferred (preempted `TERMINAL_GAIN_ET=5`) | `sites.ts` | **`term-multi-donor 37.8->45.6/t (+7.8/t!, maxTerm 1551)`**, `last-room sent 19.9/t`, `terminal-build ok`, `ops-terminal-build 4/4` |
 | `OPS-REACT-10-SWITCHAT` | Merged (`438a4b2`, `db8d047`): derive `switchAt = nextMiner.from - 30` (`1364`) from `plain` run instead of hardcoded `1650` | `test/world/ops-react-10.test.ts` | `ops-react-10 7/7` (`#65`, `#67`) |
 | `LABS-RING-WRAP` | In flight (`swarm/fix-labs-ring`): revert `labs.ts:272-273` modulo wrap overfilling `ring[1]` | `labs.ts`, `test/unit/static-audit-fixes.test.ts` | Stage 2A `ops-labs 2/15` (`#72`) |
-| `REFILL-MOVETO-TRAFFIC` | In flight (`swarm/fix-refill-moveto`): replace `moveByPath` with `moveTo(target, {reusePath:5})` in `tryMoveRefill` (`ops.ts:3159`) | `ops.ts` | Stage 2A `ops-mineral-anchor 5/6` (`#72`) |
-| `YOUNG-COLONY-PAIR` | Queued: pair each settling miner with its settling builder in `pickSpawn` (`planner.ts:4488-4494`) | `planner.ts` | Stage 2A `ops-young-colony` `+206t` vs `<=180t` (`#72`) |
+| `REFILL-MOVETO-TRAFFIC` | Merged (`dcc1952`, `d69fa4f`): replace `moveByPath` with `moveTo(target, {reusePath:5}) !== ERR_NO_PATH` in `tryMoveRefill` (`ops.ts:3159`) | `ops.ts` | `ops-mineral-anchor 6/6`, filler/bank suites `33/33` |
+| `YOUNG-COLONY-PAIR` | In flight (`swarm/fix-young-colony`): pair each settling miner with its settling builder in `pickSpawn` (`planner.ts:4488-4494`) | `planner.ts` | Stage 2A `ops-young-colony` `+206t` vs `<=180t` (`#72`) |
 | `OPS-CHAIN-BID` | Queued: lower `BIDS.H` below break-even in `test/world/ops-chain.test.ts:15` | `test/world/ops-chain.test.ts` | Stage 2A `ops-chain` `twin sold 4337.2` (`#72`) |
 | `HAUL-DIST-6C3M` | Queued (investigate): `ops-haul-distance` `medium 11/13 paved` returned `8C4M` vs `6C3M` (`#76`) | TBD | Stage 2A `ops-haul-distance 7/10` (`#76`) |
 
