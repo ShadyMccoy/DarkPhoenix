@@ -44,4 +44,33 @@ describe("imagined rooms: what the planner says about rooms that do not exist", 
     }
     assert.equal(send(full, { rcl: 8, bank: 100000 }), 0, "a maxed room with all it can burn");
   });
+
+  const far = (room: string, ...walks: number[]) => walks.map(walk => ({ room, walk }));
+  const rooms = { remotes: [...far("W93N91", 70, 75), ...far("W92N92", 110)], reserves: { W93N91: 70, W92N92: 110 } };
+
+  it("charges a big reserver for the ticks it banks, not for its whole life", () => {
+    const bare = plan({ rcl: 8, sources: [17] });
+    const wide = plan({ rcl: 8, sources: [17], ...rooms });
+    assert.equal(wide.ops.filter(o => o.kind === "reserve").length, 2);
+    assert.isAbove(wide.net, bare.net + 10);
+  });
+
+  it("mines a keeper room when its hunter pays, and charges for the hunter", () => {
+    const rich = far("W94N94", 60, 70, 80).map(s => ({ ...s, rich: true }));
+    const held = plan({ rcl: 8, remotes: rich, dens: { W94N94: { walk: 60, lap: 90 } } });
+    const calm = plan({ rcl: 8, remotes: rich });
+    assert.isTrue(held.ops.some(o => o.kind === "hunt"));
+    assert.isAbove(held.net, plan({ rcl: 8 }).net + 10);
+    assert.isBelow(held.net, calm.net);
+  });
+
+  it("counts the home mineral at its worth, resting while it grows back", () => {
+    const dug = (type: string, amount = 70000) => plan({ rcl: 8, mineral: { type, amount, walk: 15 } });
+    const bare = plan({ rcl: 8 });
+    assert.isTrue(dug("H").ops.some(o => o.kind === "dig"));
+    assert.isAbove(dug("H").net, bare.net);
+    assert.isAbove(dug("X").net, dug("H").net);
+    assert.isAbove(dug("H", 100000).net, dug("H", 15000).net);
+    assert.isBelow(dug("H").net - bare.net, (70000 * 1.5) / 50000);
+  });
 });

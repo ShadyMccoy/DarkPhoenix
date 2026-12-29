@@ -622,7 +622,7 @@ interface Hunt {
 const huntWalks = new Map<string, Hunt | null>();
 
 /** Walks to and round `sources` in a keeper room, past the `shut` rooms. Null when there is no way. */
-function huntWalk(from: Place, room: string, sources: ObservedNode[], shut: string[]): Hunt | null {
+export function huntWalk(from: Place, room: string, sources: ObservedNode[], shut: string[]): Hunt | null {
   const key = `${from.room}:${from.x},${from.y}>${room}|${sources.length}|${shut.join()}|${doorKey()}`;
   const known = huntWalks.get(key);
   if (known !== undefined) return known;

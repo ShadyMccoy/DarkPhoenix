@@ -649,6 +649,13 @@ neighbour's storage as a node; idle stored energy hauled to it.
 **In tests only:** the horizon search (`test/sim/horizon*.ts`), and imagined
 rooms that ask the real planner in milliseconds (`test/sim/imagine.ts`).
 
+**Ranking rooms** (owner 2026-12-29): `npm run rank:rooms` makes the plan each room would have at level 8, keeper
+rooms and the home mineral included, and ranks by the mean of what it earns alone (our other rooms given up) and what
+it adds to them. The bot does not use it yet: it still picks by sources over walk (`landWorth`). Checked: a keeper
+room comes to +19 to +21 e/t at level 7, against +20 and +22 measured (W8). Left out: roads, links, raids, the
+minerals of keeper and centre rooms, what a level 8 room can use (15 e/t of upgrading), and that two rooms may want the
+same sources, so rank again after each claim.
+
 **Settled since the tie-off**
 
 - `6535b0a` is reverted: it cost over half of the pooling gain in `gym:feed`.
