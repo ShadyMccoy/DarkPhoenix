@@ -860,10 +860,13 @@ function shutRooms(hunts: Record<string, unknown>): void {
   for (const cache of [topologyCache, floods, pathCache, spawnWalks, crossRoadGeomCache]) cache.clear();
 }
 
-const reaches = new Map<string, string[]>();
+const reaches = new Map<string, Record<string, number>>();
 
-/** Rooms a scout from `home` can walk to, nearest first. A keeper room is a way through, not an exit spent. */
-function scoutReach(home: Place, exits: number): string[] {
+/** The walk to each room a scout from `home` can get to. A keeper room is a way through, not an exit spent. */
+function scoutReach(home: Place, exits: number): Record<string, number> {
+  const key = `${home.room}:${home.x},${home.y}|${exits}|${limitKey()}`;
+  const known = reaches.get(key);
+  if (known) return known;
   const status = (room: string): string => Game.map.getRoomStatus(room).status;
   const found = new Set([home.room]);
   let edge = [home.room];
@@ -879,28 +882,47 @@ function scoutReach(home: Place, exits: number): string[] {
     }
     edge = next;
   }
-  found.delete(home.room);
-  return [...found].filter(room => trailFrom(home, { room, x: 25, y: 25 }, 23) < CREEP_LIFE_TIME);
+  const reach: Record<string, number> = {};
+  for (const room of found) {
+    const walk = room === home.room ? 0 : trailFrom(home, { room, x: 25, y: 25 }, 23);
+    if (walk < CREEP_LIFE_TIME) reach[room] = walk;
+  }
+  reaches.set(key, reach);
+  return reach;
 }
 
-function roomsToSee(home: Place, exits = SCOUT_REACH): string[] {
+/** The owned room that looks at each room in reach: the nearest, so that no two send a scout. */
+function lookoutsOf(hubs: Place[]): Record<string, string> {
+  const nearest: Record<string, { room: string; walk: number }> = {};
+  for (const hub of hubs) {
+    const reach = scoutReach(hub, SCOUT_REACH);
+    for (const room of Object.keys(reach)) {
+      const best = nearest[room];
+      const walk = reach[room];
+      if (!best || walk < best.walk || (walk === best.walk && hub.room < best.room))
+        nearest[room] = { room: hub.room, walk };
+    }
+  }
+  const lookouts: Record<string, string> = {};
+  for (const room of Object.keys(nearest)) lookouts[room] = nearest[room].room;
+  return lookouts;
+}
+
+/** With `lookouts`, only the rooms that fall to `home`. */
+function roomsToSee(home: Place, exits: number, lookouts?: Record<string, string>): string[] {
   const rooms = roomFacts();
   for (const c of Object.values(Game.creeps)) {
     const { look } = c.memory;
     if (look && rooms[look]?.scout !== c.name) rooms[look] = { ...rooms[look], scout: c.name, tried: Game.time };
   }
-  const key = `${home.room}:${home.x},${home.y}|${exits}|${limitKey()}`;
-  let reach = reaches.get(key);
-  if (!reach) reaches.set(key, (reach = scoutReach(home, exits)));
+  const reach = Object.keys(scoutReach(home, exits)).filter(room => !lookouts || lookouts[room] === home.room);
   // Who came through a gate stays on this side of it.
   const gates: string[] = [];
-  if (exits === SCOUT_REACH) {
-    for (const room of [home.room, ...reach]) {
-      for (const g of rooms[room]?.gates ?? []) if (worthLooking(g)) gates.push(addressOf(g));
-    }
+  if (lookouts) {
+    for (const room of reach) for (const g of rooms[room]?.gates ?? []) if (worthLooking(g)) gates.push(addressOf(g));
   }
   return [...reach, ...gates].filter(name => {
-    if (Game.rooms[name]) return false;
+    if (name === home.room || Game.rooms[name]) return false;
     const { seen, scout, tried } = rooms[name] ?? {};
     if (seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
     if (tried === undefined || Game.time - tried >= TRY_AGAIN) return true;
@@ -913,6 +935,8 @@ interface Realm {
   /** One spawn of each owned room that has one. */
   hubs: Place[];
   miningRoomOf: Record<string, string>;
+  /** Which owned room scouts it. */
+  lookoutOf: Record<string, string>;
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
   sheds: Record<string, { room: string; controllerNodeId: string }>;
@@ -979,7 +1003,7 @@ function readRealm(
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
   }
   for (const s of sources) if (hunts[s.room]) miningRoomOf[s.id] = hunts[s.room].home;
-  return { hubs, miningRoomOf, colonies, sheds, hunts };
+  return { hubs, miningRoomOf, lookoutOf: lookoutsOf(hubs), colonies, sheds, hunts };
 }
 
 /** The owned room a creep works for: the one that has its job now, whoever hired it. Whoever built a
@@ -1801,7 +1825,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
     hostiles: cache.hostiles,
     dens,
     towers,
-    unseen: primarySpawn ? roomsToSee({ room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }) : [],
+    unseen: primarySpawn
+      ? roomsToSee({ room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }, SCOUT_REACH, realm.lookoutOf)
+      : [],
     rooms: {
       [room.name]: {
         rcl: controller?.level ?? 0,
