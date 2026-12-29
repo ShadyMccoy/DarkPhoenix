@@ -868,12 +868,11 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
 export function crowdedJob(graph: NodeGraph, plan: OpPlan, c: Creep): string | undefined {
   const { creeps } = graph.rooms[graph.roomName];
   const surplus = (op: Op): number => creeps.filter(x => x.memory.job === op.id).length - op.target;
-  const jobs = plan.ops.filter(
-    op =>
-      (op.kind === "build" ? builderShaped(c) : op.kind === "upgrade" && canDo(graph, op, c)) &&
-      op.target > 0 &&
-      !op.retiring
-  );
+  const suits = (op: Op): boolean =>
+    op.kind === "build"
+      ? builderShaped(c) && op.inputs.site.structureType !== STRUCTURE_ROAD
+      : op.kind === "upgrade" && canDo(graph, op, c);
+  const jobs = plan.ops.filter(op => suits(op) && op.target > 0 && !op.retiring);
   const own = jobs.find(op => op.id === c.memory.job);
   return (own ?? jobs.sort((a, b) => surplus(a) - surplus(b) || b.priority - a.priority)[0])?.id;
 }

@@ -111,6 +111,8 @@ crowded in; this adds workers with WORK and CARRY parts, on a build or upgrade j
 - It keeps the job it joined while that lasts. It never joins a job that wants nobody (target 0).
 - Only a builder-shaped body (2 CARRY or more, and not slow) joins a build job. Without this, an upgrader with 1 MOVE
   walked off loaded when its job left the plan for a moment (`ops-parked-withdraw`). It now waits at the controller.
+- It never joins a road. A road wants one builder on purpose: in `feed-preterm` leftovers on one took the energy the
+  upgraders needed, 22.1 GCL a tick against 25.7 without rule 3. Kept off roads: 26.2 (one run each).
 - So some are still left without work: that upgrader while its job is gone, and a miner without CARRY.
 - Recycling at a spawn for part of the price does not exist in the ops bot. Not proposed now.
 

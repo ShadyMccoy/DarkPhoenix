@@ -256,6 +256,21 @@ describe("ops leftovers: which crew a creep joins when no open job wants it", ()
     assert.equal(joins(build, { work: 2, carry: 5, move: 4 }), build.id);
   });
 
+  it("never a road: extra hands there eat the energy the upgraders need", () => {
+    const h = home("W1N1", [1]);
+    const [build] = jobsOf(h);
+    const road = {
+      ...build,
+      id: "build:W1N1:0,9:road",
+      inputs: { ...build.inputs, site: { ...build.inputs.site, structureType: "road" } }
+    };
+    const upgrade = { ...build, id: "upgrade:ctrl:c", kind: "upgrade" };
+    const joins = (ops: any[]): string | undefined =>
+      crowdedJob(h.graph, { ...h.plan, ops } as any, creep("left over", BODY));
+    assert.isUndefined(joins([road]));
+    assert.equal(joins([road, upgrade]), upgrade.id);
+  });
+
   it("a spare stays on offer while its crew is full, and is staff once it is needed", () => {
     const idleOf = (others: number, spare: boolean): string[] => {
       const h = home("W1N1", [1]);
