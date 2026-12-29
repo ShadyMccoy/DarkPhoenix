@@ -789,7 +789,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
       graph.rooms[graph.roomName].rcl === 8 &&
       storage !== undefined &&
       (storage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 10000;
-    if (haulRoute === bridgeRoute) continue;
+    if (pureWire && (upgrading || buildingCtrl) && haulRoute === bridgeRoute) continue;
     if (storageCapped) {
       idle.push(c);
       continue;
@@ -3702,6 +3702,13 @@ export function adoptionWorth(graph: NodeGraph, op: Op, c: Creep, dist: number):
   const fresh = "crew" in op.inputs ? op.inputs.crew.arrivalTtl : 0;
   const carried = c.store.getUsedCapacity();
   if (fresh <= 0 || !canDo(graph, op, c) || carried > c.store[RESOURCE_ENERGY]) return 0;
+  if (isHaulLike(op) && c.getActiveBodyparts(WORK) > 0) return 0;
+  if (op.kind === "mine" && !(op.body.carry > 0) && c.getActiveBodyparts(CARRY) > 0) return 0;
+  const colon = c.memory.job?.indexOf(":") ?? -1;
+  if (colon > 0 && c.memory.job) {
+    const group = (kind: string): string => (kind === "haul" || kind === "roadHaul" ? "haul" : kind);
+    if (group(c.memory.job.slice(0, colon)) !== group(op.kind)) return 0;
+  }
   const load = Math.ceil(carried / CARRY_CAP);
   const heavy = c.body.filter(p => p.type !== MOVE && p.type !== CARRY).length;
   const walk = loadedTripTicks(heavy, load, c.getActiveBodyparts(MOVE), dist, false);
@@ -3719,6 +3726,7 @@ export function bestAdoption(
     const offers = homes.filter(from => from !== to && from.idle.length > 0);
     if (offers.length === 0) continue;
     for (const { op } of headcount(to.graph, to.plan).understaffed) {
+      if (isHaulLike(op) && !haulSupplied(to.graph, op.inputs.supply.at, j => j.memory.job)) continue;
       const hire = to.plan.ops.find((o): o is OpOf<"spawn"> => o.kind === "spawn" && o.inputs.forId === op.id);
       const station = op.kind === "build" ? op.inputs.site : to.graph.nodes[hire?.inputs.at ?? ""];
       if (!station) continue;
