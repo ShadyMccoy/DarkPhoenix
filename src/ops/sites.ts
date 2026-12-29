@@ -428,9 +428,11 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
   }
   if (srcCandidates.length > 0) {
     const srcTax = SOURCE_ENERGY_CAPACITY / 300 / 33;
+    const allowPositiveGain =
+      graph.rooms[graph.roomName].rcl < 8 && Boolean(ctrl.link && spawn.link && graph.terminalNode);
     for (const { spot, totalHaul } of srcCandidates) {
       const gainEt = totalHaul - srcTax;
-      if (gainEt >= MIN_SOURCE_LINK_GAIN_ET) {
+      if (allowPositiveGain ? gainEt > 0 : gainEt >= MIN_SOURCE_LINK_GAIN_ET) {
         offers.push({ ...spot, gainEt, why: "no haulers from this source" });
       }
     }
