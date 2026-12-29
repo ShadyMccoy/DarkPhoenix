@@ -43,8 +43,8 @@ describe("ops scout", function () {
   this.timeout(120000);
   const bot = opsBot("ops-scout");
 
-  it("one MOVE-only scout sees every reachable room within two exits, then no more are hired", () => {
-    const sim = row(bot.file, { W2N1: wild("a"), W0N1: wild("b"), W3N1: wild("c") });
+  it("one MOVE-only scout sees every room its trails lead to, then no more are hired", () => {
+    const sim = row(bot.file, { W2N1: wild("a"), W0N1: wild("b"), W3N1: wild("c"), W4N1: wild("d") });
     const hired = new Set<string>();
     const bodies = new Set<string>();
     const watch = (): void => {
@@ -54,7 +54,7 @@ describe("ops scout", function () {
         bodies.add(c.body.map((p: any) => p.type).join());
       }
     };
-    const seen = (): boolean => ["W2N1", "W0N1", "W3N1"].every(r => sim.memoryData.opsRooms?.[r]?.seen > 0);
+    const seen = (): boolean => ["W2N1", "W0N1", "W3N1", "W4N1"].every(r => sim.memoryData.opsRooms?.[r]?.seen > 0);
     assert.isTrue(
       runUntil(sim, 900, () => (watch(), seen())),
       `seen: ${JSON.stringify(sim.memoryData.opsRooms)}`
@@ -62,6 +62,14 @@ describe("ops scout", function () {
     runFor(sim, 200, watch);
     assert.deepEqual([...bodies], ["move"]);
     assert.equal(hired.size, 1, "scouts hired");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
+
+  it("a free room three rooms away is found and claimed", () => {
+    const sim = row(bot.file, { W2N1: [], W3N1: [], W4N1: wild("a") });
+    setGcl(sim, 2);
+    const claimed = (): boolean => objects(sim).some(o => o.type === "controller" && o.room === "W4N1" && o.user);
+    assert.isTrue(runUntil(sim, 1500, () => (stock(sim), claimed())), "never claimed");
     assert.deepEqual(LOOP_ERRORS(sim), []);
   });
 
