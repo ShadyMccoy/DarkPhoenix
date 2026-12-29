@@ -2764,30 +2764,55 @@ function walkToRefill(
   const byTile = new Map(needy.map(r => [r.pos.x * 50 + r.pos.y, r]));
   const peerBusyAt = (t: { x: number; y: number }): boolean =>
     peers.some(p => p.energy > 0 && range(p.x, p.y, t.x, t.y) <= 1);
+  let unreachable: Set<Refill> | undefined;
+  const tryMoveRefill = (target: Refill): boolean => {
+    if (typeof creep.pos.findPathTo !== "function") {
+      return creep.moveTo(target, { reusePath: 5 }) !== ERR_NO_PATH;
+    }
+    const path = creep.pos.findPathTo(target, { range: 1, maxRooms: 1 });
+    if (path.length === 0) return false;
+    const end = path[path.length - 1];
+    if (range(end.x, end.y, target.pos.x, target.pos.y) > 1) return false;
+    creep.moveByPath(path);
+    return true;
+  };
   for (const allowBusy of [false, true]) {
     for (let k = 0; k < sacs.length; k++) {
       const sac = sacs[(k + slot) % sacs.length];
       for (const t of sac.extensions) {
         const ext = byTile.get(t.x * 50 + t.y);
-        if (!ext || (!allowBusy && peerBusyAt(t))) continue;
+        if (!ext || unreachable?.has(ext) || (!allowBusy && peerBusyAt(t))) continue;
         const goal = sac.path.findIndex(p => range(p.x, p.y, t.x, t.y) <= 1);
         const open = goal >= 0 && sac.path.slice(0, goal + 1).every(p => !tileBlocked(creep.room, p.x, p.y, blocked));
-        if (open) followPath(creep, sac, goal, blocked, hub.room);
-        else creep.moveTo(ext, { reusePath: 5 });
-        return;
+        if (open) {
+          followPath(creep, sac, goal, blocked, hub.room);
+          return;
+        }
+        if (tryMoveRefill(ext)) return;
+        if (!unreachable) unreachable = new Set();
+        unreachable.add(ext);
       }
     }
   }
+  const candidates = unreachable ? needy.filter(r => !unreachable!.has(r)) : needy;
+  if (candidates.length === 0) return;
   const activePeers = peers.filter(p => p.energy > 0);
   const unclaimed =
     activePeers.length > 0
-      ? needy.filter(r => {
+      ? candidates.filter(r => {
           const myD = range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y);
           return !activePeers.some(p => range(p.x, p.y, r.pos.x, r.pos.y) < myD);
         })
-      : needy;
-  const best = nearest(creep, unclaimed)?.item ?? nearest(creep, needy)?.item ?? needy[0];
-  creep.moveTo(best, { reusePath: 5 });
+      : candidates;
+  const best = nearest(creep, unclaimed)?.item ?? nearest(creep, candidates)?.item ?? candidates[0];
+  if (!tryMoveRefill(best)) {
+    const restUnclaimed = unclaimed.filter(r => r !== best);
+    const restAll = candidates.filter(r => r !== best);
+    const reachable =
+      (restUnclaimed.length > 0 ? creep.pos.findClosestByPath(restUnclaimed) : null) ??
+      (restAll.length > 0 ? creep.pos.findClosestByPath(restAll) : null);
+    if (reachable) creep.moveTo(reachable, { reusePath: 5 });
+  }
 }
 
 /** What the filler draws on: the storage, else the bank tile. While a storage
