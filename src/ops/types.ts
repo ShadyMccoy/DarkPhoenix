@@ -161,6 +161,7 @@ export interface NodeGraph {
   towers: StructureTower[];
   /** Rooms in scouting reach that need a look. */
   unseen: string[];
+  voyage?: Voyage;
   rooms: Record<string, RoomFacts>;
   nodes: Record<string, WorldNode>;
   spawnNode: WorldNode | null;
@@ -230,11 +231,28 @@ export interface PlaceSiteOrder {
   room?: string;
 }
 
+export type Trade = "claim" | "build";
+
+/** Creeps this room sends to found our first room on another shard. */
+export interface Voyage {
+  /** The address of the far side of the gate. */
+  to: string;
+  trade: Trade;
+  /** From the spawn to the controller there. */
+  walk: number;
+  /** For builders: tiles to dig from, for each source there. */
+  spots: number[];
+  /** Already sent through, and still to be counted on. */
+  gone: number;
+}
+
 export interface OpPlan {
   tick: number;
   room: string;
   /** The room it settles. */
   colony?: string;
+  /** Changes with each creep that is through the gate. */
+  voyage?: string;
   ops: Op[];
   /** Chain summaries for visibility & diagnostics. */
   chains: string[];

@@ -1607,7 +1607,22 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
   return null;
 }
 
-export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, creep: Creep): Report<"control"> {
+/** Draws a parked upgrader's next load from the bank when it stands beside it: no hauler has to carry that. */
+function drawFromBank(creep: Creep, hub: WorldNode | null, spend: number): boolean {
+  const bank = hub && !hub.saving && creep.room.name === hub.room ? storageOf(hub) : undefined;
+  if (!hub || !bank || !near(creep, bank)) return false;
+  const want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), bank.store[RESOURCE_ENERGY]);
+  if (want <= 0 || hub.bufferedEnergy - heldForBodies(hub) < want) return false;
+  if (creep.store[RESOURCE_ENERGY] <= spend && creep.withdraw(bank, RESOURCE_ENERGY) === OK) hub.bufferedEnergy -= want;
+  return true;
+}
+
+export function runUpgrading(
+  supplyNode: WorldNode,
+  controllerNode: WorldNode,
+  creep: Creep,
+  hub: WorldNode | null = null
+): Report<"control"> {
   const c0 = nowCpu();
   let cp = 0;
   let deliveredTtl: number | undefined;
@@ -1621,6 +1636,16 @@ export function runUpgrading(supplyNode: WorldNode, controllerNode: WorldNode, c
   const workParts = creep.getActiveBodyparts(WORK);
   const carryEnergy = creep.store[RESOURCE_ENERGY];
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+
+  if (ctrl && supplyNode.id === controllerNode.id && near(creep, ctrl, 3)) {
+    const spend = Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity);
+    if (drawFromBank(creep, hub, spend)) {
+      deliveredTtl = markArrived(creep);
+      creep.memory.d = true;
+      if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) cp = Math.min(spend, carryEnergy);
+      return done();
+    }
+  }
 
   // Fast path: when parked beside a fed supplyNode within range 3 of the controller,
   // Screeps executes withdraw/pickup BEFORE upgradeController on the same tick — so keep
@@ -2275,6 +2300,28 @@ export function runScout(homeId: string, unseen: string[], creep: Creep): Report
   const onDoor = doorsOf(creep.room.name).some(d => d.x === creep.pos.x && d.y === creep.pos.y);
   moveToward(creep, { x: 25, y: 25, room: memory.look ?? creep.room.name }, onDoor ? 0 : 20);
   return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };
+}
+
+// =========================================================================
+// 11b. crossing — to found a room on another shard
+// =========================================================================
+export function runCrossing(to: string, creep: Creep): Report<"crew"> | null {
+  const c0 = nowCpu();
+  const gate = gateTo(to);
+  if (!gate) return null;
+  const through = !creep.memory.arrived && nodeRange(creep, gate) <= 1;
+  if (through) creep.memory.arrived = true;
+  moveToward(creep, gate, 0);
+  return { gave: [amount("crew", to, through ? 1 : 0)], cpu: nowCpu() - c0 };
+}
+
+/** On the far side, before there is a spawn: digs at `source` and builds `site` with it. */
+export function runPioneer(source: WorldNode, site: ConstructionSite | undefined, creep: Creep): void {
+  syncDelivery(creep);
+  if (creep.memory.d) {
+    if (site) runBuilding(source, site, source.id, creep);
+  } else if (!source.source || !near(creep, source.source)) moveToward(creep, source, 1);
+  else creep.harvest(source.source);
 }
 
 // =========================================================================

@@ -20,6 +20,8 @@ export interface ObservedNode {
   owned?: boolean;
   /** Controller held or reserved by another player. */
   taken?: boolean;
+  /** Controller with something built on every tile round it: no claimer gets there. */
+  sealed?: boolean;
   reservedUntil?: number;
   energyCapacity?: number;
 }
@@ -111,6 +113,8 @@ declare global {
     opsVariance?: Record<string, Variance[]>;
     opsWorld?: Record<string, ObservedNode>;
     opsRooms?: Record<string, ObservedRoom>;
+    /** Creeps sent to another shard, where this one cannot see them, and the tick until which each stands for its job. */
+    opsSent?: Record<string, { job: string; until: number }>;
     /** Players who have hurt us, and when last. Nobody else is hostile. */
     opsFoes?: Record<string, number>;
     /** Last spawn choice per room and why; overwritten, never read by the bot. */
