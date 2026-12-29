@@ -41,6 +41,9 @@ function fillHomes(sim) {
   }
 }
 
+/** Share of the energy the twin's builders put in that a colony must still get after a handover. */
+const HANDOVER_GAIN = 0.95;
+
 /** Longest time a creep may go without work: two planning rounds. Proposed, not agreed with the owner. */
 const PATIENCE = 50;
 
@@ -49,6 +52,7 @@ const CASES = [
     id: "handover",
     asks: "a nearer room takes over a colony: do the old room's builders keep building it?",
     job: /^build:W0N1:/,
+    site: COLONY,
     build(botFile) {
       const sim = new FastSim({ botFile, logConsole: false });
       addHome(sim, OLD, 4, "Old", [...extensions(10, 4), ...towers(4)]);
@@ -94,6 +98,11 @@ const CASES = [
   }
 ];
 
+const progressOf = (sim, room) =>
+  objects(sim)
+    .filter(o => o.type === "constructionSite" && o.room === room)
+    .reduce((s, o) => s + o.progress, 0);
+
 function run(spec, botFile, changed, ticks) {
   const sim = spec.build(botFile);
   const step = () => {
@@ -122,13 +131,17 @@ function run(spec, botFile, changed, ticks) {
       .filter(o => o.type === "creep")
       .map(c => c.name)
   );
+  const begun = spec.site && progressOf(sim, spec.site);
+  const crewHired = new Set();
   let stamped = 0;
   let lifeTicks = 0;
   for (let t = 0; t < ticks; t++) {
     for (const m of Object.values(sim.memoryData.creeps || {})) delete m.lp;
     step();
     for (const c of objects(sim)) {
-      if (c.type !== "creep" || c.spawning) continue;
+      if (c.type !== "creep") continue;
+      if (!before.has(c.name) && spec.job.test(memoryOf(sim, c).job || "")) crewHired.add(c.name);
+      if (c.spawning) continue;
       const mine = tally[c.name] || (tally[c.name] = { abandoned: 0, held: 0, streak: 0, longest: 0 });
       lifeTicks++;
       const ran = memoryOf(sim, c).lp !== undefined;
@@ -148,6 +161,8 @@ function run(spec, botFile, changed, ticks) {
   return {
     creeps: all.length,
     hired: Object.keys(tally).filter(name => !before.has(name)).length,
+    crewHired: crewHired.size,
+    gained: spec.site && progressOf(sim, spec.site) - begun,
     stranded: all.filter(x => x.longest > PATIENCE).length,
     abandoned: sum(x => x.abandoned),
     share: sum(x => x.abandoned) / lifeTicks,
@@ -161,7 +176,9 @@ function run(spec, botFile, changed, ticks) {
 function runOrphanCase(spec, botFile, ticks = 300) {
   const changed = run(spec, botFile, true, ticks);
   const twin = run(spec, botFile, false, ticks);
-  return { id: spec.id, asks: spec.asks, changed, twin, pass: changed.stranded === 0 && changed.errors === 0 };
+  const kept = !spec.site || (changed.crewHired === 0 && changed.gained >= HANDOVER_GAIN * twin.gained);
+  const pass = kept && changed.stranded === 0 && changed.errors === 0;
+  return { id: spec.id, asks: spec.asks, changed, twin, pass };
 }
 
-module.exports = { ORPHAN_CASES: CASES, PATIENCE, runOrphanCase };
+module.exports = { ORPHAN_CASES: CASES, HANDOVER_GAIN, PATIENCE, runOrphanCase };

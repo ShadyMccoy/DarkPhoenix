@@ -1,6 +1,7 @@
 # Builders freeze when a colony changes hands
 
-Observed live in W2S28 (shard0), ticks 80025800 - 80027307, 2026-12-28. Status: **documented, not fixed.**
+Observed live in W2S28 (shard0), ticks 80025800 - 80027307, 2026-12-28. Status: **the handover is
+fixed by rule 1 of `docs/CREW_RULES.md` (2026-12-29), but not live yet. Builders left over inside one room are not fixed.**
 
 W2S28 is a new colony: controller level 1, no spawn yet, its first spawn under construction at 23,24.
 A richer room nearby (its *sponsor*) sends the miners and builders.
@@ -13,36 +14,38 @@ afterwards. Nothing requires that every living creep comes out with work. That h
 1. **No rule for leftovers.** A creep whose job is gone gets a free slot in another job, or nothing. The exceptions were added
    one kind at a time: `keepCrews` keeps mining and hauling crews, `finishLoad` rescues loaded upgraders and haulers,
    `assignCreeps` lets spare haulers crowd in. Builders are in none of them.
-2. **Two answers to "whose creep is this?"** The plan says which room has the job; `homeOf` separately guesses, from
-   the job's name, which room has the creep. When they disagree, the new room hires again.
+2. **Two answers to "whose creep is this?"** The plan says which room has the job; `homeOf` separately worked out which
+   room has the creep, and for a colony's builders it said the old one. The new room then hired again. Rule 1 ended this.
 
-The proposed rules, waiting for approval, are in `docs/CREW_RULES.md`. `docs/JOB_LOCK.md` has a wider idea: start planning from the living creeps, then decide only the next hire.
+The rules are in `docs/CREW_RULES.md`: 1 is built, 2 and 3 are drafts. `docs/JOB_LOCK.md` has a wider idea: start
+planning from the living creeps, then decide only the next hire.
 
 ## The gym
 
 `npm run gym:orphans` (about 10 seconds; `-- --who` names the creeps). It exits 1 while a creep goes more than 50 ticks
-in a row without work. That limit is two planning rounds: a proposal, not agreed.
+in a row without work. That limit is two planning rounds: a proposal, not agreed. `handover` also fails if a builder is
+hired for the colony, or if its site gets less than 95% of the energy it gets without a handover.
 
 | Case | What changes | Which half |
 |---|---|---|
 | `handover` | a nearer room takes over the colony | both |
 | `site-done` | in one room, a site finishes and the next wants fewer builders (two builders are added by hand, to copy W1S27) | leftovers only |
 
-Two throwaway patches, not in the repo, show what it can tell apart. One deterministic run each, 300 ticks:
+One deterministic run each, 300 ticks. Bot B is a throwaway patch, not in the repo:
 
-| Bot | `handover`: stranded / longest / hired | `site-done`: stranded / longest | Verdict |
+| Bot | `handover`: stranded / longest / colony builders hired | `site-done`: stranded / longest | Verdict |
 |---|---|---|---|
-| master `d1fc3c1` | 4 / 125 ticks / 4 | 2 / 232 ticks | FAIL, FAIL |
-| A: builders follow the colony to its new sponsor | 0 / 25 / 2 | 2 / 232 | pass, FAIL |
-| B: a spare builder joins the least crowded build or upgrade job | 0 / 25 / 4 | 0 / 38 | pass, pass |
+| before rule 1 (`d1fc3c1`) | 4 / 125 ticks / 2 | 2 / 232 ticks | FAIL, FAIL |
+| rule 1: the crew goes with the job | 0 / 25 / 0 | 2 / 232 | pass, FAIL |
+| B: a spare builder joins the least crowded build or upgrade job | 0 / 25 / 2 | 0 / 38 | FAIL, pass |
 
-- **A fixes the symptom only.** The same freeze stays in a room that has no colony at all.
-- **B gives everyone work but still hires twice**, because it leaves the second half alone. `hired` shows it; the verdict does not.
-- **Orphans push others out.** On master 4 creeps are stranded, not 2: the old colony builders take the home crew's next
-  job, and that crew is then left without one.
+- **Rule 1 does not fix the first half.** The same freeze stays in a room that has no colony at all.
+- **B gives everyone work but still hires twice**, because it leaves the second half alone.
+- **Orphans push others out.** Before rule 1 4 creeps were stranded, not 2: the old colony builders take the home crew's next
+  job, and that crew was then left without one.
 
-The gym checks that creeps have work, not that the work is worth doing. Crowding may waste energy, so a real fix still
-needs a race.
+The gym checks that creeps have work, not that the work is worth doing. Crowding may waste energy, so B would still
+need a race.
 
 ## What happened
 
@@ -67,6 +70,8 @@ They do shift a tile now and then. That is other creeps swapping places with the
 
 ## Why these three
 
+This is the code as it was then, before rule 1.
+
 After the handover each builder belongs to one room and its job to another.
 
 1. `homeOf` (`src/ops/nodes.ts`) decides which room runs a creep. A **miner** follows its source, so it moves to
@@ -79,7 +84,7 @@ After the handover each builder belongs to one room and its job to another.
 
 Meanwhile the new sponsor does not count them, and hires its own crew.
 
-## Does deploying master fix it?
+## Did deploying master fix it, before rule 1?
 
 **No.** Live is behind master: it lacks `2f72bab`, "replan both rooms the tick a colony changes hands". That commit
 stops a second *miner* being hired. It does not touch `homeOf`, which is the same in both.
