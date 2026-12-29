@@ -345,13 +345,23 @@ function spawnLinkGainEt(
   const unmet = Math.max(0, upgradeEt - linkToCtrl);
   const ctrlLinkRoom = Math.max(0, ctrlLinkSharedCapEt(graph, ctrl, budget) - linkToCtrl - projectedRelayCtrl);
   const cappedUnmet = Math.min(unmet, ctrlLinkRoom);
-  const steadyBridgeFlow = Math.max(SOURCE_RATE, wireCap > 0 ? Math.min(wireCap, cappedUnmet) : cappedUnmet);
+  const rawBridgeFlow = wireCap > 0 ? Math.min(wireCap, cappedUnmet) : cappedUnmet;
+  const steadyBridgeFlow = cappedUnmet > 0 ? Math.max(SOURCE_RATE, rawBridgeFlow) : 0;
   const bridge = ctrl.link ? Math.max(liveBridge, haulCostFor(steadyBridgeFlow, nodeDist(spawn, ctrl), budget)) : 0;
   let wiredSources = 0;
   for (const src of homeSources) {
     if (!src.link) continue;
     const liveSrc = haulCost(ops, l => l.from === src.id && l.to === spawn.id);
-    wiredSources += liveSrc > 0 ? liveSrc : haulCostFor(src.sourceCapEt ?? SOURCE_RATE, nodeDist(src, spawn), budget);
+    if (liveSrc > 0) {
+      wiredSources += liveSrc;
+      continue;
+    }
+    const directToCtrl = ops.some(
+      o => o.kind === "link" && o.inputs.supply.at === src.id && o.inputs.toNodeId === ctrl.id
+    );
+    if (!directToCtrl) {
+      wiredSources += haulCostFor(src.sourceCapEt ?? SOURCE_RATE, nodeDist(src, spawn), budget);
+    }
   }
   const tBody = spawn.post
     ? { work: 0, carry: 6, move: 0 }
@@ -372,6 +382,8 @@ function spawnLinkGainEt(
   }
   return Math.max(0.3, bridge + wiredSources + relayUnlock - teller);
 }
+
+const MIN_SOURCE_LINK_GAIN_ET = 0.2;
 
 const links: Strategy = ({ graph, placement, ops, budget }) => {
   const ctrl = graph.controllerNode;
@@ -405,11 +417,23 @@ const links: Strategy = ({ graph, placement, ops, budget }) => {
       projectedRelayCtrl = projectedRelayFlowEt(ctrl, relay, legs);
     }
   }
+  const srcCandidates: { spot: Offer; totalHaul: number }[] = [];
   for (const src of graph.sourceNodes) {
     const spot = placement.sourceLinks[src.id];
     if (src.room !== graph.roomName || src.link || !spot || !free(spot)) continue;
-    const gainEt = haulCost(ops, l => l.from === src.id) - SOURCE_ENERGY_CAPACITY / 300 / 33;
-    offers.push({ ...spot, gainEt, why: "no haulers from this source" });
+    srcCandidates.push({
+      spot: spot as unknown as Offer,
+      totalHaul: haulCost(ops, l => l.from === src.id)
+    });
+  }
+  if (srcCandidates.length > 0) {
+    const srcTax = SOURCE_ENERGY_CAPACITY / 300 / 33;
+    for (const { spot, totalHaul } of srcCandidates) {
+      const gainEt = totalHaul - srcTax;
+      if (gainEt >= MIN_SOURCE_LINK_GAIN_ET) {
+        offers.push({ ...spot, gainEt, why: "no haulers from this source" });
+      }
+    }
   }
   const hub = placement.spawnLink;
   if (hub && !spawn.link && free(hub)) {
