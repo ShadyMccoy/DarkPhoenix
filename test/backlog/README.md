@@ -313,7 +313,7 @@ baseline for one made after: make it again.
 | `FILLER-BODY-DEMAND` | Merged (`a307973`, `3a62c6b`, `STEADY-FILLER-BODY`): sum all non-fill `spawn` ops for `fillDemandEt` & trim `8C8M -> 4C4M/5C5M` strictly inside `FILLER-DEMAND-STEADY` gate | `planner.ts` | **`W0N0 51.73->52.87 CP/t (sust 52.38!)`**, **`SUM bodies -1.62 e/t`**, **`terminal-unload 67%`**, `gym:filler 10/10` |
 | `SKIP-DEAD-CONTAINERS` | Merged (`6cabcab`): skip tower & creep repair of linked energy-only `srcCont` and empty linked `ctrlCont` (`!ctrlHaul`) | `upkeep.ts`, `nodes.ts` | **`6666 +1.12 selfUp`**, **`7777 +1.27`**, **`7888 53.79 CP/t (+0.59, sust 52.44, iCPU -0.28)`**, world `37/37` |
 | `TELLER-HUB-FLOW` | Merged (`b7f53cb`, `bca1002`): reconcile post teller from `max(spawnLinkInEt, spawnLinkOutActualEt)` & lower floor `6->4` | `planner.ts`, `sizing.ts` | **`7777 -0.26 bodies / +0.19 selfUp`**, **`7888 53.74 CP/t, link spawn +1.83/t, upg noE 6.3->3.0%`** |
-| `R56-STEADY-UPGRADE` | In flight (`swarm/r56-steady-upgrade`): check `budget < 5000` `steady` overlap in `upgradeScore.ts:70` | `upgradeScore.ts` | `#111` Lead #2 (`~0.40 e/t` in `5555/6666`) |
+| `R56-STEADY-UPGRADE` | In flight (`swarm/r56-link-steady`): enable `steady` overlap below `5000` ONLY when controller is purely link-fed (`#124`: unconditional regressed hauled `5555`/`ops-stock`, link-fed `6666` won `-0.47 bodies / +0.24 selfUp`) | `planner.ts`, `upgradeScore.ts` | `#124` |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
 
