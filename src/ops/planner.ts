@@ -80,7 +80,7 @@ import {
 import type { Raid } from "./ambient";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { CPU_PRICE } from "./upgradeScore";
-import { BODILESS, makeCrewedOp, makeOp } from "./kinds";
+import { BODILESS, PLAN_INTERVAL, makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
 import {
@@ -523,7 +523,7 @@ function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
   return carried;
 }
 
-export const voyageKey = (v?: Voyage): string | undefined => v && `${v.trade}:${v.to}:${v.gone}`;
+export const voyageKey = (v?: Voyage): string | undefined => v && `${v.trade}:${v.to}:${v.gone.length}`;
 
 const crewOn = (graph: NodeGraph, job: string): boolean =>
   graph.rooms[graph.roomName].creeps.some(c => c.memory.job === job);
@@ -3424,7 +3424,9 @@ function planVoyage(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[]
   if (!body) return [];
   const wanted =
     trade === "claim" ? 1 : voyage.spots.reduce((sum, spots) => sum + workmenPerSource(body, PIONEER_HAUL, spots), 0);
-  const count = Math.max(0, wanted - gone);
+  // The next builder arrives before the last one dies, even when that falls just after a plan.
+  const lead = trade === "claim" ? 0 : (scoreSpawn(body, walk).deliveryTicks ?? 0) + PLAN_INTERVAL;
+  const count = Math.max(0, wanted - gone.filter(left => left > lead).length);
   if (count === 0 && !crewOn(graph, crossId(trade, to))) return [];
   ops.push(
     ...makeCrewedOp(
