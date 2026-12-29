@@ -208,6 +208,23 @@ describe("ops scout", function () {
     assert.deepEqual(strayed, []);
   });
 
+  it("a room whose controller is walled in is passed over for a poorer one", () => {
+    const walls = [-1, 0, 1].flatMap(dx =>
+      [-1, 0, 1].filter(dy => dx !== 0 || dy !== 0).map(dy => ({ type: "constructedWall", x: 25 + dx, y: 10 + dy, hits: 1e6, hitsMax: 3e8 }))
+    );
+    const sim = row(bot.file, { W0N1: [...wild("a"), { type: "source", _id: "a2", x: 10, y: 25 }, ...walls], W2N1: wild("b") });
+    setGcl(sim, 2);
+    const claimed = (): any => objects(sim).find(o => o.type === "controller" && o.room !== HOME && o.user);
+    const targets = new Set<string>();
+    const watch = (): void => {
+      stock(sim);
+      for (const c of crew(sim, "claim")) targets.add(jobOf(sim, c));
+    };
+    assert.isTrue(runUntil(sim, 1500, () => (watch(), claimed())), `never claimed: ${[...targets].join()}`);
+    assert.equal(claimed().room, "W2N1");
+    assert.equal(targets.size, 1);
+  });
+
   it("with GCL to spare, a neighbour is scouted and then claimed without any switch", () => {
     const sim = row(bot.file, { W2N1: wild("a") });
     setGcl(sim, 2);

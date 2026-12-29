@@ -2303,6 +2303,28 @@ export function runScout(homeId: string, unseen: string[], creep: Creep): Report
 }
 
 // =========================================================================
+// 11b. crossing — to found a room on another shard
+// =========================================================================
+export function runCrossing(to: string, creep: Creep): Report<"crew"> | null {
+  const c0 = nowCpu();
+  const gate = gateTo(to);
+  if (!gate) return null;
+  const through = !creep.memory.arrived && nodeRange(creep, gate) <= 1;
+  if (through) creep.memory.arrived = true;
+  moveToward(creep, gate, 0);
+  return { gave: [amount("crew", to, through ? 1 : 0)], cpu: nowCpu() - c0 };
+}
+
+/** On the far side, before there is a spawn: digs at `source` and builds `site` with it. */
+export function runPioneer(source: WorldNode, site: ConstructionSite | undefined, creep: Creep): void {
+  syncDelivery(creep);
+  if (creep.memory.d) {
+    if (site) runBuilding(source, site, source.id, creep);
+  } else if (!source.source || !near(creep, source.source)) moveToward(creep, source, 1);
+  else creep.harvest(source.source);
+}
+
+// =========================================================================
 // 12. defence — guards and towers
 // =========================================================================
 const SHOT = 10;

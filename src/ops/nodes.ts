@@ -8,7 +8,7 @@
 import { KEEPER_SOURCE_ENERGY, KEEPER_SOURCE_RATE } from "../primitives";
 import { hunterBody } from "../sizing";
 import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
-import { Land, landWorth, shedColony, sponsorColonies } from "./colonies";
+import { CLAIMER_COST, Homestead, Land, landWorth, shedColony, sponsorColonies } from "./colonies";
 import {
   Door,
   Flood,
@@ -23,13 +23,13 @@ import {
   roomsConnect
 } from "./paths";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
-import { News, addressOf, worthLooking } from "./shards";
+import { Base, News, addressOf, crossId, liveShards, newsFrom, worthLooking } from "./shards";
 import { KEEPER_REACH, setPerils } from "./perils";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
 import { findPosts } from "./labs";
 import { Bid, Market, median } from "./worth";
-import { Colony, Den, NodeEdge, NodeGraph, Refill, WorldNode } from "./types";
+import { Colony, Den, NodeEdge, NodeGraph, Refill, Trade, Voyage, WorldNode } from "./types";
 import { Worn, leftToCrew, towerCare } from "./upkeep";
 
 interface CachedRoomTopology {
@@ -452,6 +452,11 @@ function getRoomSites(scan: RoomScan): ConstructionSite[] {
   return scan.mySites;
 }
 
+function isSealed(scan: RoomScan, terrain: RoomTerrain, at: { x: number; y: number }): boolean {
+  const walls = scan.allStructures.filter(s => s.structureType === STRUCTURE_WALL && s.pos.inRangeTo(at.x, at.y, 1));
+  return walls.length > 0 && walls.length >= countSpots(terrain, at.x, at.y);
+}
+
 function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldCache {
   const rooms = new Map<string, RoomScan>();
   const hostiles: Record<string, Creep[]> = {};
@@ -482,7 +487,8 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
         spots: existingCtrl ? existingCtrl.spots : terrain ? countSpots(terrain, ctrl.pos.x, ctrl.pos.y) : 0,
         owned: Boolean(ctrl.my),
         taken: Boolean((ctrl.owner && !ctrl.my) || (ctrl.reservation && ctrl.reservation.username !== me)),
-        reservedUntil
+        reservedUntil,
+        ...(terrain && isSealed(scan, terrain, ctrl.pos) ? { sealed: true } : {})
       };
       if (ctrl.my) {
         const spawns = r.find(FIND_MY_SPAWNS).filter(isActive);
@@ -932,7 +938,55 @@ interface Realm {
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
   sheds: Record<string, { room: string; controllerNodeId: string }>;
+  /** By the owned room that sends the creeps. */
+  voyages: Record<string, Voyage>;
   hunts: Record<string, Hunt & { home: string }>;
+}
+
+/** Books each creep on its way through a gate, and gives how many of a job are through and still to be counted on. */
+function readSent(): (job: string) => number {
+  const sent = Memory.opsSent ?? (Memory.opsSent = {});
+  for (const c of Object.values(Game.creeps)) {
+    const { job } = c.memory;
+    if (!job?.startsWith("cross:")) continue;
+    // A claimer that comes to nothing is not followed at once.
+    const stands = job.startsWith(crossId("claim", "")) ? TRY_AGAIN : c.ticksToLive ?? CREEP_LIFE_TIME;
+    sent[c.name] = { job, until: Game.time + stands };
+  }
+  for (const name of Object.keys(sent)) if (sent[name].until <= Game.time) delete sent[name];
+  return job => Object.keys(sent).filter(name => sent[name].job === job && !Game.creeps[name]).length;
+}
+
+/** For each other shard where we have no spawn yet: the room nearest to a gate there sends a claimer, then builders. */
+function readVoyages(hubs: Place[], homes: Homestead[], free: number): Record<string, Voyage> {
+  const voyages: Record<string, Voyage> = {};
+  const shards = liveShards();
+  if (shards.length === 0) return voyages;
+  const goneOf = readSent();
+  const able = hubs.filter(h => homes.some(o => o.room === h.room && o.budget >= CLAIMER_COST));
+  const rooms = roomFacts();
+  for (const shard of shards) {
+    const news = newsFrom(shard);
+    const settled = news.some(n => n.base);
+    let best: { home: string; voyage: Voyage } | null = null;
+    for (const room of Object.keys(rooms)) {
+      for (const gate of rooms[room].gates ?? []) {
+        const there = gate.to.shard === shard ? news.find(n => n.room === gate.to.room) : undefined;
+        if (!there || there.base?.standing) continue;
+        const goal = settled ? there.base : there.unseen === 0 && free > 0 ? there.lands[0] : undefined;
+        if (!goal) continue;
+        const trade: Trade = settled ? "build" : "claim";
+        const to = addressOf(gate);
+        for (const hub of able) {
+          const walk = spawnTrail(hub, { id: `gate:${to}`, kind: "gate", room, x: gate.x, y: gate.y }) + goal.walk;
+          if (walk >= CREEP_CLAIM_LIFE_TIME || (best && best.voyage.walk <= walk)) continue;
+          best = { home: hub.room, voyage: { to, trade, walk, spots: there.base?.spots ?? [], gone: 0 } };
+        }
+      }
+    }
+    if (best) voyages[best.home] = { ...best.voyage, gone: goneOf(crossId(best.voyage.trade, best.voyage.to)) };
+  }
+  return voyages;
 }
 
 function readRealm(
@@ -946,7 +1000,7 @@ function readRealm(
   const sources = known.filter(o => o.kind === "source");
   const lands: Land[] = known
     .filter(o => o.kind === "controller" && !o.taken && !hubs.some(h => h.room === o.room))
-    .filter(o => o.owned || !raidOn(o.room))
+    .filter(o => o.owned || !(o.sealed || raidOn(o.room)))
     .map(o => ({
       room: o.room,
       controllerNodeId: o.id,
@@ -987,6 +1041,8 @@ function readRealm(
     const site = scan && getRoomSites(scan).find(s => s.structureType === STRUCTURE_SPAWN);
     colonies[home] = { room, controllerNodeId, owned: ours, site };
   }
+  const claiming = Object.values(colonies).filter(c => !c.owned).length;
+  const voyages = readVoyages(hubs, homes, slots - claiming);
   const miningRoomOf = miningOwners(sources, hubs, s =>
     Boolean(isClosed(s.room) || isGuarded(s.room) || (s.controllerNodeId && worldCache[s.controllerNodeId]?.taken))
   );
@@ -995,7 +1051,7 @@ function readRealm(
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
   }
   for (const s of sources) if (hunts[s.room]) miningRoomOf[s.id] = hunts[s.room].home;
-  return { hubs, miningRoomOf, lookoutOf: lookoutsOf(hubs), colonies, sheds, hunts };
+  return { hubs, miningRoomOf, lookoutOf: lookoutsOf(hubs), colonies, sheds, voyages, hunts };
 }
 
 /** The owned room a creep works for: the one that has its job now, whoever hired it. Whoever built a
@@ -1016,7 +1072,10 @@ function homeOf(c: Creep, { hubs, miningRoomOf, hunts }: Realm, worldCache: Reco
       .map(o => miningRoomOf[o.id]);
     if (miners.length > 0 && !miners.includes(opRoom ?? "")) return miners[0];
   }
-  return opRoom && hubs.some(h => h.room === opRoom) ? opRoom : c.room.name;
+  if (opRoom && hubs.some(h => h.room === opRoom)) return opRoom;
+  // Who comes through a gate knows nothing.
+  const lost = !opRoom && !job && !hubs.some(h => h.room === c.room.name);
+  return lost && hubs.length > 0 ? hubs[0].room : c.room.name;
 }
 
 /** The owned room that builds in `room`: the one mining the source nearest to the site. */
@@ -1438,19 +1497,66 @@ export function readOutposts(): { gate: Place; unseen: string[] }[] {
   }, []);
 }
 
+/** Our first room on this shard, with or without its spawn. */
+export function readBase(): {
+  controller: WorldNode;
+  sources: WorldNode[];
+  site?: ConstructionSite;
+  standing: boolean;
+} | null {
+  const cache = worldNow();
+  const { controllers, sources } = sharedOf(cache);
+  const { hubs } = cache.realm;
+  const controller = controllers.find(c => c.controller?.my && (hubs.length === 0 || c.room === hubs[0].room));
+  const scan = controller && cache.rooms.get(controller.room);
+  if (!controller || !scan) return null;
+  return {
+    controller,
+    sources: sources.filter(s => s.room === controller.room),
+    site: getRoomSites(scan).find(s => s.structureType === STRUCTURE_SPAWN),
+    standing: hubs.length > 0
+  };
+}
+
 /** The free rooms a claimer could reach from `gate`, by the rule colonies are chosen by. */
-export function newsOf({ gate, unseen }: { gate: Place; unseen: string[] }): News {
+function landsFrom(gate: Place): { ctrl: ObservedNode; sources: number; walk: number }[] {
   const known = Object.values(Memory.opsWorld ?? {});
-  const lands = known
-    .filter(o => o.kind === "controller" && !o.taken && !o.owned && !raidOn(o.room))
-    .map(o => ({
-      room: o.room,
-      sources: known.filter(s => s.kind === "source" && s.controllerNodeId === o.id).length,
-      walk: spawnTrail(gate, o)
+  return known
+    .filter(o => o.kind === "controller" && !o.taken && !o.owned && !o.sealed && !raidOn(o.room))
+    .map(ctrl => ({
+      ctrl,
+      sources: known.filter(s => s.kind === "source" && s.controllerNodeId === ctrl.id).length,
+      walk: spawnTrail(gate, ctrl)
     }))
     .filter(l => l.sources > 0 && l.walk < CREEP_CLAIM_LIFE_TIME)
     .sort((a, b) => landWorth(b.sources, b.walk) - landWorth(a.sources, a.walk));
-  return { room: gate.room, unseen: unseen.length, lands: lands.slice(0, LANDS_TOLD) };
+}
+
+/** The controller a claimer from `gate` goes to. */
+export function bestLand(gate: Place): WorldNode | undefined {
+  const [best] = landsFrom(gate);
+  return best && sharedOf(worldNow()).controllers.find(c => c.id === best.ctrl.id);
+}
+
+/** What the shards beyond `gate` need to know. */
+export function newsOf({ gate, unseen }: { gate: Place; unseen: string[] }): News {
+  const ours = readBase();
+  const base: Base | undefined = ours
+    ? {
+        room: ours.controller.room,
+        standing: ours.standing,
+        walk: ours.standing ? 0 : spawnTrail(gate, ours.controller),
+        spots: ours.sources.map(s => s.spots)
+      }
+    : undefined;
+  if (base?.standing) return { room: gate.room, unseen: 0, lands: [], base };
+  const lands = landsFrom(gate).slice(0, LANDS_TOLD);
+  return {
+    room: gate.room,
+    unseen: unseen.length,
+    lands: lands.map(({ ctrl, sources, walk }) => ({ room: ctrl.room, sources, walk })),
+    ...(base ? { base } : {})
+  };
 }
 
 export function buildNodeGraph(room: Room): NodeGraph {
@@ -1818,6 +1924,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     miningRoomOf: realm.miningRoomOf,
     colony,
     shed: realm.sheds[room.name],
+    voyage: realm.voyages[room.name],
     raids,
     hostiles: cache.hostiles,
     dens,
