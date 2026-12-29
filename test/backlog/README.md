@@ -307,7 +307,7 @@ baseline for one made after: make it again.
 | `OPS-CHAIN-BID` | Merged (`79a615f`): lower `BIDS.H` from `2.8` to `2.4` in `test/world/ops-chain.test.ts:15` | `test/world/ops-chain.test.ts` | `ops-chain 3/3` (worth-more checks) |
 | `HAUL-DIST-6C3M` | Merged (`79a615f`): account for unpaved plain tiles on `route.roaded` routes (`5474f77`) in `test/world/ops-haul-distance.test.ts:102-106` | `test/world/ops-haul-distance.test.ts` | `ops-haul-distance 10/10` |
 | `TERM-LOAD-DIST-FLOOR` | Merged (`74396a0`, `bdf4b36`): measure `termDist` from `storage` (`d=3->1`) and floor body directly at `2C2M` | `planner.ts` | **`+0.533 e/t`**, **`arrv 49.29->49.95/t`**, `term-multi-donor 45.2/t` |
-| `POST-BIRTH-STALL` | In flight (`swarm/fix-post-birth-stall`): prevent mobile haulers stepping onto stationary teller's post/birth tile during relief (`ops.ts:800-817`, stalled `W0N0 Spawn4` 609t!) | `ops.ts` / `traffic.ts` | `#87` (`CP/t 50.5->41.7`) |
+| `POST-BIRTH-STALL` | Merged (`dee2ad0`): guard spawning `MOVE===0` birth tiles in `traffic.ts` (`costCallback`, `proto.move`, `resolveTraffic`) | `traffic.ts` | **`W0N0 41.73->51.73 CP/t (sust 50.84, rot 0.02)`**, unit `29/29`, world `26/26` |
 | `TERMINAL-UNLOAD-59` | Queued (watch `board:v2`): `gym:links terminal-unload` dipped `60%->59%` on `27ca63b` | TBD | `#87` |
 | `FILLER-BODY-DEMAND` | Queued (after `board:v2`): optional `demandEt` cap in `fillerBody` (`sizing.ts:377-383`, caller `planner.ts:1035`) | `sizing.ts`, `planner.ts` | `#83` Leak #1 (`+1.07..+1.27 e/t` on settled `7888`) |
 
