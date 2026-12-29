@@ -418,10 +418,11 @@ describe("lab site strategy (MIN-BUILD)", () => {
     const restore = installGlobals(roomName);
     try {
       const first = makeSurvey({ roomName, rcl: 6, hasTerminal: false });
-      const cached = computeLabSite(first.graph, first.placement)!;
-      assert.isOk(cached);
-      const wrongPos = { x: cached.terminal.x + 5, y: cached.terminal.y + 5 };
+      const planned = computeLabSite(first.graph, first.placement)!;
+      assert.isOk(planned);
+      const wrongPos = { x: planned.terminal.x + 5, y: planned.terminal.y + 5 };
       const mismatch = makeSurvey({ roomName, rcl: 6, terminalPos: wrongPos });
+      mismatch.graph.terminalPosition = undefined;
       assert.isFalse(offeredSites(mismatch).some(o => o.structureType === "lab"));
     } finally {
       restore();

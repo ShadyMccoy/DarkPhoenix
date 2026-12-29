@@ -573,15 +573,24 @@ function planLabSite(whole: LabGround, standingTerminal?: Tile): LabSite | null 
   return best;
 }
 
+const optKey = (t: Tile | null | undefined): number => (t ? key(t) : -1);
 const siteCache = new Map<string, LabSite | null>();
+
+function siteCacheKey(graph: NodeGraph, placement: RoomPlacement): string {
+  const spawnsKey = placement.spawns.map(key).join(",");
+  return `${graph.roomName}|${optKey(graph.terminalPosition)}|${optKey(placement.terminal)}|${optKey(
+    placement.storage
+  )}|${optKey(graph.spawnNode)}|${optKey(graph.controllerNode)}|${spawnsKey}`;
+}
 
 /** Labs and their terminal take ground the rest of the base leaves over, so nothing moves for them. */
 export function computeLabSite(graph: NodeGraph, placement: RoomPlacement): LabSite | null {
   const { spawnNode: spawn, controllerNode: ctrl, roomName } = graph;
   const { storage: bank, sacs } = placement;
-  const cached = siteCache.get(roomName);
-  if (cached !== undefined) return cached;
   if (!spawn || !ctrl || !bank) return null;
+  const cacheKey = siteCacheKey(graph, placement);
+  const cached = siteCache.get(cacheKey);
+  if (cached !== undefined) return cached;
 
   const standingLabs = graph.labPositions ?? [];
   const sources = graph.sourceNodes.filter(s => s.room === roomName);
@@ -616,6 +625,6 @@ export function computeLabSite(graph: NodeGraph, placement: RoomPlacement): LabS
     { terrain, bank, taken, solid, mustReach: [...sources, ctrl], standingLabs },
     graph.terminalPosition
   );
-  siteCache.set(roomName, site);
+  siteCache.set(cacheKey, site);
   return site;
 }
