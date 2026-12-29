@@ -47,7 +47,9 @@ import { FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
 import { Den, OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
 import { Worn, mendWithTower, towerReach } from "./upkeep";
 import { MIN_LOT } from "./worth";
-import { isClosed, isGuarded, limitKey, roomXY } from "./paths";
+import { doorsOf, isClosed, isGuarded, limitKey, roomXY } from "./paths";
+import { doorToward, hopsBetween } from "./rooms";
+import { gateTo } from "./shards";
 import { KEEPER_REACH, perilIn } from "./perils";
 
 export const INTENT_CPU = 0.2;
@@ -352,6 +354,11 @@ function moveToward(
   opts: MoveToOpts = { reusePath: 10 }
 ): boolean {
   if (nodeRange(creep, target) <= stopRange) return true;
+  const { x, y, roomName: room } = creep.pos;
+  if (doorToward({ room, x, y }, target.room)) {
+    creep.moveTo(new RoomPosition(target.x, target.y, target.room), opts);
+    return false;
+  }
   const besideKeepers = Boolean(perilIn(creep.room.name) ?? perilIn(target.room));
   if (besideKeepers && roomManhattan(creep.room.name, target.room) === 1) {
     // Keeper rooms are mazes: the exit nearest in a straight line may be a long way round.
@@ -666,6 +673,9 @@ const storageOf = (node: WorldNode): StructureStorage | undefined =>
 function refillNeed(node: WorldNode): number {
   return node.refills?.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0) ?? 0;
 }
+
+/** Energy at the spawn node that upgrading may not take. Builders may dip into the reserve: what they build pays back too. */
+const heldForBodies = (node: WorldNode): number => refillNeed(node) + (node.reserve ?? 0);
 
 // =========================================================================
 // 1. creepSpawning — owns delivery! Pays walk distance in arrival TTL.
@@ -1070,7 +1080,7 @@ export function runHauling(
   // A live filler serves the spawn and extensions; haulers only feed its bank.
   const toRefills = toNode.filler ? undefined : toNode.refills;
   const needsUrgentRefill = Boolean(toRefills && toRefills.length > 0);
-  const fromRefillNeed = fromNode.kind === "spawn" ? refillNeed(fromNode) : 0;
+  const fromRefillNeed = fromNode.kind === "spawn" ? heldForBodies(fromNode) : 0;
   const fromHasSurplus = fromNode.bufferedEnergy > fromRefillNeed;
   const localTender = creep.room.name === fromNode.room && fromRefillNeed > 0 && !fromHasSurplus && !fromNode.filler;
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
@@ -1602,7 +1612,7 @@ function drawFromBank(creep: Creep, hub: WorldNode | null, spend: number): boole
   const bank = hub && !hub.saving && creep.room.name === hub.room ? storageOf(hub) : undefined;
   if (!hub || !bank || !near(creep, bank)) return false;
   const want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), bank.store[RESOURCE_ENERGY]);
-  if (want <= 0 || hub.bufferedEnergy - refillNeed(hub) < want) return false;
+  if (want <= 0 || hub.bufferedEnergy - heldForBodies(hub) < want) return false;
   if (creep.store[RESOURCE_ENERGY] <= spend && creep.withdraw(bank, RESOURCE_ENERGY) === OK) hub.bufferedEnergy -= want;
   return true;
 }
@@ -1694,7 +1704,7 @@ export function runUpgrading(
   }
 
   if (!creep.memory.d) {
-    const reserved = Boolean(supplyNode.filler && refillNeed(supplyNode) >= supplyNode.bufferedEnergy);
+    const reserved = Boolean(supplyNode.filler && heldForBodies(supplyNode) >= supplyNode.bufferedEnergy);
     if (reserved || !takeEnergyAt(creep, supplyNode, 25).found) {
       if (carryEnergy > 0) creep.memory.d = true;
       else moveToward(creep, supplyNode, 2);
@@ -2268,7 +2278,7 @@ export function runClaim(controllerNode: WorldNode, creep: Creep): Report<"room"
 // =========================================================================
 // 11. scout — walks into rooms nobody sees
 // =========================================================================
-export function runScout(home: WorldNode, unseen: string[], creep: Creep): Report<"sight"> {
+export function runScout(homeId: string, unseen: string[], creep: Creep): Report<"sight"> {
   const c0 = nowCpu();
   const { memory } = creep;
   let seen = 0;
@@ -2278,12 +2288,18 @@ export function runScout(home: WorldNode, unseen: string[], creep: Creep): Repor
     seen = 1;
   }
   if (!memory.look || !unseen.includes(memory.look)) {
-    const hops = (room: string): number => Game.map.getRoomLinearDistance(creep.room.name, room);
+    const hops = (to: string): number => hopsBetween(creep.room.name, gateTo(to)?.room ?? to);
     memory.look = unseen.length > 0 ? unseen.reduce((best, r) => (hops(r) < hops(best) ? r : best)) : undefined;
   }
-  // With nothing left to see, off the border and out of the way.
-  moveToward(creep, { x: 25, y: 25, room: memory.look ?? creep.room.name }, 20);
-  return { gave: [amount("sight", home.id, seen)], cpu: nowCpu() - c0 };
+  const gate = memory.look && gateTo(memory.look);
+  if (gate) {
+    moveToward(creep, gate, 0);
+    return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };
+  }
+  // With nothing left to see, off the exit and out of the way.
+  const onDoor = doorsOf(creep.room.name).some(d => d.x === creep.pos.x && d.y === creep.pos.y);
+  moveToward(creep, { x: 25, y: 25, room: memory.look ?? creep.room.name }, onDoor ? 0 : 20);
+  return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };
 }
 
 // =========================================================================
@@ -2627,7 +2643,7 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
   // 2. Demand mode: feed hub link from storage/container to shoot to controllerLink.
   //    Do NOT fall through to drain mode when link is full — wait for runLink to fire!
   // With a filler alive the bank keeps what the extensions still need.
-  const reserved = hubNode.filler ? refillNeed(hubNode) : 0;
+  const reserved = hubNode.filler ? heldForBodies(hubNode) : 0;
   if (ctrlLinkNeeds && link && store && store.store[RESOURCE_ENERGY] > reserved) {
     if (link.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
       return done();
@@ -3081,7 +3097,8 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
   const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
   const ctrlTakes = Boolean(link && ctrlNode?.link && ctrlNode.linkFed && ctrlFree >= 400 && linkReady);
-  const feed = ctrlTakes && !hubNode.saving;
+  const aboveReserve = !hubNode.reserve || (bank?.store[RESOURCE_ENERGY] ?? 0) > heldForBodies(hubNode);
+  const feed = ctrlTakes && !hubNode.saving && aboveReserve;
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const carried = creep.store[RESOURCE_ENERGY];

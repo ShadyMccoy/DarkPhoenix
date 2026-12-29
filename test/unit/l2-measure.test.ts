@@ -34,6 +34,7 @@ describe("L2 cross-room measureRoad walked corridor", () => {
     STRUCTURE_TERMINAL: "terminal",
     STRUCTURE_TOWER: "tower",
     STRUCTURE_KEEPER_LAIR: "keeperLair",
+    STRUCTURE_PORTAL: "portal",
     STRUCTURE_INVADER_CORE: "invaderCore",
     TERRAIN_MASK_WALL: 1,
     TERRAIN_MASK_SWAMP: 2

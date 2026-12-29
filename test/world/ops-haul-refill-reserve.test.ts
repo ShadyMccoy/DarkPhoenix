@@ -188,4 +188,24 @@ describe("HAUL-REFILL-RESERVE: protect donor storage refill reserve from haulers
     assert.deepEqual(hFull.withdrawn, [500]);
     assert.equal(full.storeObj.store.energy, 0);
   });
+
+  it("BANK-RESERVE: keeps the reserve on top of the refill, and lets a hauler have only what lies above both", () => {
+    const { fromNode, toNode, storeObj } = makeNodes(2300, 400, true);
+    fromNode.reserve = 1800;
+    const h1 = makeHauler("h1", 24, 23, "W1N1", 500);
+    const h2 = makeHauler("h2", 26, 23, "W1N1", 500);
+    runHauling(fromNode, toNode, h1.creep, 40, 80);
+    runHauling(fromNode, toNode, h2.creep, 40, 80);
+    assert.deepEqual([...h1.withdrawn, ...h2.withdrawn], [100]);
+    assert.equal(storeObj.store.energy, 2200);
+  });
+
+  it("BANK-RESERVE: holds with the extensions full", () => {
+    const { fromNode, toNode, storeObj } = makeNodes(1500, 0, true);
+    fromNode.reserve = 1800;
+    const h1 = makeHauler("h1", 24, 23, "W1N1", 500);
+    runHauling(fromNode, toNode, h1.creep, 40, 80);
+    assert.deepEqual(h1.withdrawn, []);
+    assert.equal(storeObj.store.energy, 1500);
+  });
 });

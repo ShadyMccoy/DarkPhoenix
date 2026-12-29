@@ -339,7 +339,7 @@ real rooms far more than the plan did.
 
 | # | What | Known | Done when |
 |---|---|---|---|
-| H1 | **B07**: the only hauler is sent to a source nobody mines and the room stops dead | Cause verified, small repro. Two candidate fixes: `assignCreeps` gives a hauler only a source that has a miner; or `hasLiveHaul` counts only haulers whose source is mined, so the heartbeat fires. The first prevents the stall, the second recovers from it. Neither is tried | B07 green, W3N5 moves in `scripts/real-rooms.js`, no loss on `scripts/decay-board.js` |
+| H1 | **B07**: the only hauler is sent to a source nobody mines and the room stops dead | **Fixed (`a625f46`)**: hauler goes where energy waits and heartbeat requires a mined source | Done |
 | H2 | W43N23 still mines 42 of the 63 e/t it plans | Cold start over 4,000 ticks, so part of the gap is ramp-up. How much is not measured | The gap is split into ramp-up and loss |
 | H3 | 5 to 8.5 e/t rots on the ground in all four real rooms | Measured, not investigated. May overlap decay gyms D2 and S2 | Attributed to a place and a cause |
 | H4 | `bebafb0` (sinks wait while a source is unopened) was not raced here on the 3x3 grids | The wider form of the idea cost 6-8% there | Three draws a grid against its parent |
@@ -370,7 +370,7 @@ real rooms far more than the plan did.
 1. What CPU cap fraction should D2 use? W1 needs it.
 2. Is a unit of control in a remote room worth the same as one at home?
 3. Should ownership (D1) be sticky, so crews do not switch spawns?
-4. The size budget says about 3k lines. `src` is about 15,200, about 570 of them
+4. The size budget says about 3k lines. `src` is now about 18,100 lines (`ad9426f`), about 570 of them
    `search.ts`, `offers.ts`, `world.ts` and `cpu.ts`, which the bot does not use. Is the budget still the rule, and should the search stay in `src` until W1?
 
 ## Horizon spike: which op to fund next
@@ -664,9 +664,9 @@ rooms that ask the real planner in milliseconds (`test/sim/imagine.ts`).
   `test/backlog/README.md`.
 - Level 8 planned below level 7 in the saved worlds. In imagined rooms the gap is only its bigger miners, which pay in
   less energy lost on the ground (`MINER-5W5C-R8`); the plan does not count that gain.
-- Level 5 plans less upgrading than level 4 (backlog).
+- Level 5 upgrading below level 4 (`L5-UPGRADE`): **resolved** (`01824d1` / `089185f`).
 - A level's gains arrive only once built (second spawn, terminal).
-- No keeper mining op; spawn lending exists only in the spike; no terminal sends, and the bot builds no terminal.
+- Keeper mining (`hunt`, `2a968b8` / `c023304`), terminal building (`f200b52` / `48a87f2`), and terminal sends (`6d6b0fa` / `10bacb7`) have since landed; spawn lending still exists only in the spike, and keeper raid evacuation/auto-selection remain open (`W8`).
 - The fast search can be 4.8% short of the exhaustive one.
 
 **Next steps, in order**

@@ -91,6 +91,8 @@ export interface WorldNode {
   bank?: { x: number; y: number; room: string };
   /** Spawn node only: a live filler is serving the extensions. */
   filler?: boolean;
+  /** Spawn node only: energy the bank keeps for the next bodies, on top of what the extensions are short of. */
+  reserve?: number;
   /** Spawn node only: the load a hauler loading for the spawn leaves with while the spawn waits on energy. */
   short?: number;
   /** Spawn node only: the bank is saving up, for a digger or its load of shipping energy, and feeds no upgraders. */

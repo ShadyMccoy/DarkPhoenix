@@ -536,7 +536,7 @@ export const OP_TYPES: OpTypes = {
     }),
     run: ({ graph }, i, creep) => {
       const home = graph.nodes[i.homeNodeId];
-      return home ? runScout(home, graph.unseen, creep) : null;
+      return home ? runScout(home.id, graph.unseen, creep) : null;
     }
   },
   guard: {

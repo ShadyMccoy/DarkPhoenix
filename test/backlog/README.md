@@ -1,12 +1,85 @@
-# Backlog: failing tests to farm out
+# Backlog: ranked open work & failing tests
 
-Every test here is red on purpose. Take one, make it pass, leave the normal
-suites green, and check the long run (`npm run audit:3x3`; 520,510 CP + construction when written; 883,185–890,464 CP + construction, RCL5 @ t=17,000, 12.48 e/t pile decay after Wave 5 at `a89c4fd`; 1,802,632 productive / 469,175 pile decay on `decay-11w-12k`).
+> **Updated 2026-12-28 (`HEAD` `ad9426f`).** Single-source ranked index of what is still open across the project, grouped by expected gain vs. effort and measurement noise. Historical waves, `DO-NOT-CHASE` tables, and older failing-test notes are kept below so workers do not repeat falsified experiments.
 
     npm run test:backlog -- -g Q01
 
-Goals are proposals, not agreed acceptance criteria. All runs are single
-deterministic draws, and small changes can swing a 3x3 window a lot.
+Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
+
+## Ranked Open Backlog (as of `ad9426f`)
+
+**Methodology (owner, 2026-12-28):** Match each change to the **smallest, fastest gym that directly tests its mechanism**. Do **not** use long-running sims (`race:rcl8`, `audit:gcl`, `audit:v2`, or multi-minute boards) to score or gate individual changes. Long sims are periodic trend checkpoints over batches of changes — just data points, and we can invent new scoring methods anytime. If a batch of gym-verified improvements makes a long sim worse, treat that as a signal to re-evaluate, isolate the interaction, or clean something up.
+
+### Tier 1 — Low-Hanging Fruit (High Signal, Fast Gyms, Low Risk)
+
+| Rank | Id | Expected Gain | Effort / Noise | Per-Change Verification Method | Where |
+|---:|---|---|---|---|---|
+| 1 | **`RES-SORT-URGENT400`** | **`+1.78 NV@3/t`** organic R6 (3/3), **`+0.35`** R7 (3/3), `+0.16` R5, 0 regressions | Trivial (~10 lines in `src/ops/planner.ts`); already validated in `MS-BURST-5` | Unit test on `pickSpawn` tie-break (`test:fast`, ~2s) + targeted reserve world test | Row 59 below |
+| 2 | **`CREW_RULES` (Rules 1–3 / orphans)** | Stops frozen builders on colony handover (`+725e`/300t, `0` double-hires) & `site-done` (`232t -> 38t`) | Low; prototype patches already pass both gym cases. Needs owner approval | `npm run gym:orphans` (~10s) + `test:fast` | `docs/CREW_RULES.md`, `docs/HANDOVER_ORPHANS.md` |
+| 3 | **`FILL-NOPATH-SKIP`** | **`+0.73 NV@3/t`** committed R7 (`55.23 -> 55.96`, `dBusy -2.17%`), `+0.00` elsewhere | Trivial (~10 lines in `walkToRefill`, `src/ops/ops.ts`); already validated | Targeted blocked-extension world test (~2s) + `test:fast` | Row 60 below |
+| 4 | **`L02`, `L03`, `V06`** | Stops builders crossing keeper rooms (`L02`), weak miners blocking full ones (`L03`), post-throw `reconcile` loop (`V06`) | Low; deterministic repros (`L01` is already fixed) | `test/backlog/live.test.ts` (~2s) + unit test for `reconcile` (`test:fast`) | Live rooms & Invaders below |
+| 5 | **`TELLER-RESERVE`** | Fixes RCL6+ extension-starvation stall (`88k -> 127k` CP in 9k-tick run) | Low; check no `ops-sell` dip | Targeted `ops-chain` & `ops-sell` world tests (~10s) + `test:fast` | Minerals section below |
+| 6 | **`TRAFFIC-NO-DOUBLE-CLONE`** | Free script-CPU savings, exact `+0.00` behavior across all 8 rungs | Trivial (1 line in `src/ops/traffic.ts`) | `test:fast` + `ops-traffic` world test (~5s) | Row 61 below |
+| 7 | **`WAVE3-REMATCH` 22%–64% bisect** | **~33k ticks saved** on 2x2 `race:rcl8` (likely beats champion `6a40531`) | Low–Med; **3/3 sprint draws** slower on 22%–64% (`47.0–48.7` vs `50.2–50.9` CP/t) | Bisect via `race:sprint --stage 22` / `64` only to find the commit, then pin root cause in a fast unit/world test | `docs/EXPERIMENTS.md` (`WAVE3-REMATCH`) |
+
+### Tier 2 — High-Impact New Levers (Medium Complexity, Fast Targeted Gyms)
+
+| Rank | Id | Expected Gain | Per-Change Verification Method | Where |
+|---:|---|---|---|---|
+| 8 | **Boosted upgrading + market trading** (`MIN-BOOST`, `MIN-BUY`, `TERMINAL-LONE-ROOM`) | **+8 e/t net** at RCL6 (`GH`/`GH2O`, ≈1 extra source) + **+5–10 e/t** trading; lone rooms build terminals (`48a87f2`) that earn `0` today | New small boosting gym (same room ± `GH`, ~5s) + `ops-sell` / order-book replay unit tests (`test:fast`) | `docs/MARKET.md`, Minerals below |
+| 9 | **Keeper & centre raid safety + auto-pick** (`W8`) | Protects **+29–31 e/t net** (`+20–22` keeper, `+9` centre) and recovers part of **~11 e/t** lost to raids; hunters currently suicide into raids | Targeted raid-evacuation world test (~5s) + `npm run gym:keeper` (~1m, filtered to 1 case during iteration) | `docs/WORLD_PLAN.md` (`W8` & invader note) |
+| 10 | **Mineral/lab pipeline** (`MIN-BUILD`, `MIN-DIGSIZE`, `MIN-HAUL`) | Cuts wasted ore (8k/12k unsold; diggers = 9.2k/10.4k crew cost) and lets rooms build labs & react storage minerals | `ops-dig`, `ops-react`, `ops-chain` (~10s) + `npm run sim:labs` + pure site-offer unit tests (`test:fast`) | Minerals below, `docs/LABS.md` |
+| 11 | **`CLAIM-MINE`** | **`+1.45–1.85 NV@3/t`** + `+1.06%` spawn per spare GCL (~36× cheaper than reserving) | `npm run gym:expand -- --case claim-shed-gcl3` (~10s) + unit tests (`test:fast`) | Phased Roadmap below |
+| 12 | **`R7-HOME-BUILD-RESERVE` + `R7-PINNED-RELAY` (Strike 2)** | Committed R7 `+0.62 NV@3/t` in Strike 1 if gated on `!buildingSites` | Single targeted R7 transition snapshot test (~10s) + `test:fast` | Rows 54 & 56 below |
+
+### Tier 3 — High Complexity, Noisy, or Deferred
+
+| Rank | Id | Notes | Verification Method (when picked up) |
+|---:|---|---|---|
+| 13 | **`FASTFORWARD-FILL`** | Measurement sanity fix (skips extrapolate growing banks up to 150k ticks). Owner-gated | `race-rcl8` `--no-skip --until` comparison (`docs/EMPIRE.md`) |
+| 14 | **`EMPIRE-PLAN` Step 2 & `WORLD_PLAN` Step 3 (`search.ts`)** | `empire-plan-wire` tied master on 2x2 and failed `donor-split-2children` | `npm run gym:links -- --case donor-split-2children` (~5s) + pure `ops-search` / `horizon` unit tests (`test:fast`) |
+| 15 | **`JOB-LOCK` / `HIRE-1` / `BANK-1`** | Contracts-first planner redesign; high risk, overlaps `CREW_RULES` | `npm run gym:orphans` + `ops-job-lock` + `ops-spawn-headroom` |
+| 16 | **Rare invader edge cases (`V04`, `V05`, `V07`, `V08`)** | Remote healer (1/20), lesser core, RCL7–8 5-pack | `npm run gym:towers -- healer` (~15s) or filtered `scripts/gym-invaders.js` (1 case) |
+| 17 | **Commodities** | Parked; shallow buy depth, ~6 e/t gross for `alloy` (14d avg) | Pure market-math unit test before any sim (`docs/COMMODITIES.md`) |
+
+### Evaluation Guide: Per-Change Gyms vs. Periodic Checkpoints
+
+**1. Per-change verification (use these to iterate and merge — fast, high signal):**
+
+| Tool | Command | Runtime | What It Verifies |
+|---|---|---:|---|
+| Pure unit suite | `npm run test:fast` | ~2–5s | Formulas, pricing, sizing, planner choices, site offers |
+| Live repros | `npm run test:backlog -- -g "live rooms"` | ~2s | `L02`, `L03` (and any new live-server bug repro) |
+| Orphan gym | `npm run gym:orphans` | ~10s | `CREW_RULES` (`handover`, `site-done`) |
+| Filtered world test | `npx mocha --opts test/mocha-central.opts test/world/<file>.test.ts` | 2–15s | Exact mechanism regression guard for the seam you touched |
+| Restart / Stock / Filler | `npm run gym:restart`, `npm run gym:stock`, `scripts/gym-filler.js` | 10–30s | Cold recovery, bank drain, filler throughput |
+| Links gym | `npm run gym:links` (or `-- --case <id>`) | 5–45s | Atomic multi-room behaviors (20–23 checks) |
+| Feed / Expand gyms | `npm run gym:feed`, `npm run gym:expand` (filter with `-- --case <id>`) | 10–45s | Inter-colony feeding, terminals, claiming, shedding |
+| Keeper / Tower gyms | `npm run gym:keeper`, `npm run gym:towers` (filter to 1 case) | 15–60s | Keeper + centre mining, tower aiming rules |
+
+**2. Periodic trend checkpoints (data points over time — do NOT gate individual changes on these):**
+
+| Tool | Command | Runtime | Role |
+|---|---|---:|---|
+| Single-room board | `npm run board:v2` | ~2–3 min | Periodic RCL5–8 single-room health check across a batch of changes |
+| Empire board | `npm run board:gcl` | ~3 min | Periodic multi-room trend check |
+| Race sprint | `npm run race:sprint` | ~3–5 min | Fast multi-stage empire trend check (or targeted bisect when a checkpoint drops) |
+| Full empire race | `npm run race:rcl8` (`2x2`, `grid`, `3x3`) | 25–34 min | Occasional macro trend data point over time — never per-change scoring |
+
+*New scoring methods can be added or swapped anytime. If a periodic checkpoint regresses after a batch of gym-verified improvements, treat it as a prompt to investigate, isolate the interaction into a new small gym, or clean up.*
+
+---
+
+## Two graphs (2026-12-29)
+
+A portal is an exit; when it closes, the rooms may fall into two graphs that must each live alone. A room that has its
+spawn does (`test/world/ops-split.test.ts`). In the same world a claim came at tick 375 and the spawn stood at tick
+1,450; cut off between the two, the room stood empty for the 3,000 ticks watched. Criteria are proposals. Test: `test/backlog/split.test.ts`.
+
+| Id | Lead | What is known | Passes when (proposed) |
+|---|---|---|---|
+| SPLIT-1 | A builder cut off from home | Home gives it a job it cannot walk to, so it idles beside the spawn site until it dies | it puts energy into the site within 600 ticks |
+| SPLIT-2 | Claiming through a portal about to close | `closes` is recorded, and nothing asks for it | no claim when the portal closes before a spawn could stand |
 
 ## Minerals, labs and market (2026-12-27)
 
@@ -20,10 +93,10 @@ deterministic draws, and small changes can swing a 3x3 window a lot.
 | 1 | one digger, sized to pay, delivers what the plan says | `test/world/ops-dig.test.ts` | `63cfd01` |
 | 3 | sells only when it beats keeping, never with the spawn's energy | `test/world/ops-sell.test.ts`, `market-physics.test.ts` | `ee5f7e1` |
 | 2 | labs make what gains, are not idle, never delay the spawn queue | `test/world/ops-react.test.ts` | `6bcc726` |
-| 4 | dig, react and sell together: worth more than the same room without minerals, harvest no lower | `test/world/ops-chain.test.ts` | the commit that adds this line |
+| 4 | dig, react and sell together: worth more than the same room without minerals, harvest no lower | `test/world/ops-chain.test.ts` | `ops-chain` (`MIN-CHAIN-MERGE` closed 2026-12-28: allow 1%) |
 
 Not live, and not run on the mockup server (`npm run test-integration`). The bot builds the
-extractor (`V2-MINERAL-HARVEST`), but not the terminal or labs (MIN-BUILD).
+extractor (`V2-MINERAL-HARVEST`) and lone-room terminals when the market is open (`48a87f2`), but not labs (`MIN-BUILD`) and has no market trading op yet.
 
 Two crews can work the home mineral; `minesInPair` in `src/ops/sites.ts` picks one. A grown room (RCL8, or two spawns
 and all extensions) without a terminal uses `mineMineral` with `haulMineral`; every other room uses `dig`, the only one
@@ -33,12 +106,11 @@ that supplies a terminal.
 
 | Id | Lead | What is known | Passes when (proposed) |
 |---|---|---|---|
-| MIN-CHAIN-MERGE | Gym 4 is red after the merge with `master` | Work given up against what the mineral crew cost, by starting bank: 20,000: 7,330 of 10,986 allowed; 12,000: 8,701 of 8,320; 5,000: 17,562 of 11,013. Energy still held at the end is not counted: 6,200 more than the twin at 12,000, 3,000 at 5,000. At 5,000 the digger delays construction by 1,000 ticks and the room buys 4,150 more of builders | ruled 2026-12-28: allow 1% |
-| MIN-BUILD | A strategy in `src/ops/sites.ts` that offers the terminal and labs | Tiles for terminal and labs exist (`labSite.ts`); costs are 100,000 and 50,000 a lab. Needs a `gainEt` from `worth.ts` and `chemistry.ts` | they are built when their payback is the shortest, and not before |
+| MIN-BOOST | Use compounds on our own creeps (see `docs/MARKET.md`) | Not counted in what a compound is worth. Estimate: +8 e/t net at RCL6 (`GH`/`GH2O`); 30 `XGH2O` on one WORK is ~+1,500 CP over a full life | a compound is worth the better of selling and using it; boosted room upgrades >=40% more per energy |
+| MIN-BUY | Buy ingredients, and post our own orders (plus market trading op) | Only standing buy orders are served. Posting costs a 5% fee; lone-room terminals earn 0 without a trading op | buys only when the compound still gains after price and shipping |
+| MIN-BUILD | A strategy in `src/ops/sites.ts` that offers labs (and market-priced terminals) | Tiles for terminal and labs exist (`labSite.ts`); costs are 100,000 and 50,000 a lab. Needs a `gainEt` from `worth.ts` and `chemistry.ts` | they are built when their payback is the shortest, and not before |
 | MIN-DIGSIZE | Size the digger to what is used or sold, not to the most it can dig | In gym 4 it digs about 2.4 O a tick, the labs use 0.4 and nobody buys the rest: about 8,000 O of 12,000 lie unsold after 6,000 ticks. Diggers cost 9,200 of the crew's 10,400 energy | gym 4 gains more, with less ore left over |
 | MIN-HAUL | Bring minerals from the storage to the terminal, and shipping energy, without a digger | Only the digger does either. It brings shipping energy for anything that would sell, but only its own ore. A room with labs and no digger cannot ship, and labs cannot see minerals kept in the storage | such a room sells and reacts what its storage holds |
-| MIN-BUY | Buy ingredients, and post our own orders | Only standing buy orders are served. Posting costs a 5% fee | buys only when the compound still gains after price and shipping |
-| MIN-BOOST | Use compounds on our own creeps | Not counted in what a compound is worth. Estimate, not measured: 30 XGH2O on one WORK of an upgrader is about +1,500 CP over a full life, at best 50 energy a unit | a compound is worth the better of selling and using it |
 | MIN-POOR | A poor room hardly sells | Empty bank at the start: about 780 of 8,900 ore sold in 3,000 ticks, because shipping energy waits for the spawn | decide first whether this matters |
 | MIN-BUSY | A spawn without gaps leaves the labs unstaffed | Follows from the rule that a tender never delays the queue (`pickSpawn`, rule `gap`); how often it happens in a real room is not measured | measure first |
 | MIN-PRICE | A product counts at its usual market price, before shipping | Nobody may be buying at that price, and a dear product can pile up. Raw minerals fall back to a hand-set price without a market | the labs stop when what they make does not sell |
@@ -52,7 +124,6 @@ gym's room without minerals still stalls after tick 6,100, when its fillers die 
 same, not confirmed. Holding the bank until the extensions are *full* is too much: gym 3 fell from 93% to 71% sold. Race
 it over several starts before merging.
 
-## Next Thread Handoff (post-`3d44055`, 2026-12-26)
 ## Active Track: Empire (2026-12-28)
 
 Owner, 2026-12-28: hill climb on empire scores, not single-room ones. This block controls the next `/swarm` session and
@@ -83,19 +154,16 @@ should then show in the long runs. If it does not, a link is missing from the gy
 | Shed: drop a spawnless room when a better one waits (`shed-room`) | `shed W2N1@1, claimed 203, owns W1N1,W0N1,W1N2` | works |
 | Last room: RCL8 yields self-upgrade & sends to climbing room (`last-room`) | R8 self `0.0/t`, sent `21.0/t`, child up `11.6/t` (was `12.9/0.3/0.0`) | works |
 
-**How to judge a change**
+**How to judge a change (per-change gyms vs. periodic checkpoints)**
 
 | When | Run | Read |
 |---|---|---|
-| One behavior | `npm run gym:links` (~45 s) | the link's own reading |
-| Inner loop | `npm run gym:feed` (~25 s), `npm run gym:expand` (~45 s) | GCL/t per case, 0 errors |
-| Per merge | `npm run board:gcl -- --compare <baseline.json>` (~3 min) | Net/t **and** Bank/t |
-| Anything that moves stored energy | `npm run board:gcl -- --long` (20,000 ticks a cell) | Net/t |
-| The score, short form | `npm run race:sprint -- --compare records/sprint-2x2-<base>.json` | faster, slower or tie |
-| Single-room guard | `node scripts/audit-v2.js --board --rungs 5,6,7,8 --compare <baseline.json>` (~2 min) | no loss |
-| Something odd at tick T of a long run | `node scripts/drill-gcl.js records/gcl-<track>-<sha>-t<T>.json` (~10 s) | the room and window where it goes wrong |
-| A long look, with snapshots for the drill | `npm run audit:gcl -- --track open`, and `--track rcl8` beside it (~11 min) | where the rate flattens |
-| Champion | `npm run race:rcl8`, after about five merges or one large one | ticks; the rule is in `docs/EMPIRE.md` |
+| Every change (unit/formula) | `npm run test:fast` (~2–5 s) | pure formulas, sizing, planner choices |
+| Every change (behavior) | Targeted gym: `npm run gym:orphans` (~10 s), `npm run gym:links -- --case <id>` (~5–45 s), `npm run gym:feed` / `gym:expand` (~10–45 s), `npm run gym:keeper`, or targeted `test/world/<file>.test.ts` | the specific mechanism's direct reading, 0 errors |
+| Periodic checkpoint (after a batch of merges) | `npm run board:gcl` (~3 min; `--long` if moving stored energy) and/or `npm run board:v2` (~2–3 min) | trend data point over time (Net/t and Bank/t) |
+| Periodic empire trend / bisect | `npm run race:sprint -- --compare records/sprint-2x2-<base>.json` (~3–5 min) | directional check or bisecting a checkpoint drop |
+| Occasional milestone data point | `npm run race:rcl8` (~25–34 min) | long-horizon trend over time; never per-change scoring |
+| Zooming in on a checkpoint drop | `node scripts/drill-gcl.js records/gcl-<track>-<sha>-t<T>.json` (~10 s) | the exact room and window where it diverges |
 
 Baselines are not in git (`records/` is ignored). Make both on `master` first: `npm run board:gcl` and the single-room board.
 `audit:gcl` saves a snapshot every 5,000 ticks, and a run resumed from one is the same run, tick for tick.
@@ -500,7 +568,9 @@ Four rooms traced to tick 7,000: W37N29, W43N24, W23N3, W21N9.
   5. *Opportunistic `CLAIM-MINE` + `controller.unclaim()` shedding:* spend spare GCL slots claiming active remotes (`~36×` cheaper energy/spawn than `reserve`, `~0` intent CPU) and shed weakest claims via instant `unclaim()` whenever a full `Spawn1` colony or higher-value remote needs the GCL slot (see `CLAIM-MINE` in `Explorations / Spikes` above).
   6. *`R+1` claim-slot multi-node coordination & `0.5×` RCL 8 CP discount (`GCL-PLUS1-COORD`):* value `< RCL 8` CP at `1.0` and capped `RCL 8` CP at `0.5` (`DEFAULT_RCL8_CP_WEIGHT` / `RCL8_CP_WEIGHT`, tunable via `--rcl8-weight`) across both planner (`world.ts`/`offers.ts`) and training gyms (`plus1-{1,2,3}x8-3x3`, `plus1-shed-2x8-3x3`) so 2–3 RCL 8 neighbors coordinate to bootstrap and pump a newly claimed room faster than a lone mother.
 
-## Isolated (start here)
+## Isolated (historical — mostly fixed; see Ranked Open Backlog above)
+
+> `B01`, `B05–B09`, and `Q02–Q05` are fixed on `master`; `Q01` is intentionally kept red (owner call). Kept for history and `B02–B04` context.
 
 | Id | Gap | Cause | How sure |
 |---|---|---|---|
@@ -569,12 +639,12 @@ A raid comes per ~105k energy mined in a room; nine in ten are one melee raider,
 
     npm run test:backlog -- -g "live rooms"
 
-Seen on shard0 on 2026-12-27 while the bot settled its eighth and ninth room. Repros only: nothing is fixed.
+Seen on shard0 on 2026-12-27 while the bot settled its eighth and ninth room. `L01` is fixed; `L02` and `L03` remain open.
 Green rows are controls: the same world without the fault.
 
 | Id | Gap | Seen live |
 |---|---|---|
-| L01 | `minerBody` and `upgraderBody` are never told how far the creep will walk, so they always buy one MOVE. `scoreSpawn` and `scoreMine` do charge for the walk, but only score the one body they are given. `builderBodyFor` already takes the `walk`. The tests pass it as the last argument, which is a proposal | W7S25 kept 5-6 miners alive for one far source: each walked over 1,000 of its 1,500 ticks. A new room also waits that long for its first miner |
+| L01 | **Fixed** (`b53692d` miners, `089185f` upgraders, merged `8919cd3`): `minerBody` and `upgraderBody` now size `MOVE` for `walk` | W7S25 kept 5-6 miners alive for one far source: each walked over 1,000 of its 1,500 ticks. A new room also waits that long for its first miner |
 | L02 | `moveToward` goes around closed rooms, but `moveOrPickup` and other plain `moveTo` calls do not. A builder that can see a pile in the far room takes the shortest way, through source keepers | Builders for W4S27 crossed W6S26 and W5S26. W7S27 hired one every ~90 ticks and none reached the site for 500 ticks. No death was watched, so keepers as the cause is likely, not proven |
 | L03 | A miner holds its spot until it dies, even when it digs less than the full one waiting beside it, or cannot dig at all after a raid | W5S27: a 3 WORK miner kept a 5 WORK one waiting, 6 energy a tick instead of 10. The raid case is `home RCL7: boosted melee, 2 healers`, first start |
 
@@ -665,6 +735,6 @@ Measured with `b230953:scripts/audit-all.js` (plus `repro-relay-tiebreak.js` and
 Cold productive note: CP alone fell `22.39% -> 18.04% -> 15.16%`, while build capex rose to `20.02%` (90,070e) on `fb6a674`; combined CP + Build rose from `31.07%` (`b230953`) to `35.18%` (158,308e).
 
 
-## Level 5 upgrades less than level 4 (2026-12-28)
+## Level 5 upgrades less than level 4 (2026-12-28) — Closed
 
-Found with `test/sim/imagine.ts`: two home sources and fourteen remote ones. Level 5 spends 6% less spawn time and 18% less CPU than level 4 for the same energy left, yet plans 7.0 control points a tick against 10.3. Planned, not measured in the simulator.
+**Closed** (`L5-UPGRADE`, resolved by `upgrader-walk` `01824d1` / `089185f`). Originally found with `test/sim/imagine.ts`: two home sources and fourteen remote ones. Level 5 spent 6% less spawn time and 18% less CPU than level 4 for the same energy left, yet planned 7.0 control points a tick against 10.3.
