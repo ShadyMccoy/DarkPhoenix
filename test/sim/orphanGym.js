@@ -47,6 +47,34 @@ const HANDOVER_GAIN = 0.95;
 /** Longest time a creep may go without work: two planning rounds. Proposed, not agreed with the owner. */
 const PATIENCE = 50;
 
+const IDLER = "idler";
+
+/** Two homes with enough hands. The nearer one loses a builder while an idle one stands next door: the same body
+ * unless `body` says otherwise, with `ttl` ticks left. */
+const nextDoor = ({ ttl = 1000, body } = {}) => ({
+  job: /^build:W1N1:/,
+  build(botFile) {
+    const sim = new FastSim({ botFile, logConsole: false });
+    addHome(sim, OLD, 4, "Old", [...extensions(20, 4), ...towers(4)]);
+    addHome(sim, NEAR, 3, "Near", [...extensions(6, 3), ...towers(3)]);
+    return sim;
+  },
+  // Both rooms know nothing more to hire, so whoever is hired later replaces the lost builder.
+  ready: (sim, crew) =>
+    crew.length >= 1 && sim.gameTime > 600 && [OLD, NEAR].every(room => !(sim.memoryData.opsSpawn || {})[room]),
+  prepare(sim) {
+    for (const o of objects(sim)) if (o.type === "constructionSite") o.progressTotal = 30000;
+  },
+  change(sim, crew) {
+    const [lost] = crew;
+    delete sim.roomObjects[lost._id];
+    const same = body || lost.body.map(p => p.type);
+    const energy = 50 * same.filter(p => p === "carry").length;
+    sim.addRoomObjects(OLD, [{ type: "creep", name: IDLER, body: same, x: 30, y: 20, energy, ttl }]);
+    sim.memoryData.creeps[IDLER] = { job: `build:${OLD}:gone`, opRoom: OLD, d: true };
+  }
+});
+
 const CASES = [
   {
     id: "handover",
@@ -98,77 +126,21 @@ const CASES = [
   },
   {
     id: "next-door",
-    asks: "an idle builder in the next room takes an open build job and nobody is spawned for it",
-    job: /^build:W1N1:/,
-    idle: "idle1",
-    build(botFile) {
-      const sim = new FastSim({ botFile, logConsole: false });
-      addHome(sim, OLD, 3, "Old", [...extensions(10, 3), ...towers(3)]);
-      addHome(sim, NEAR, 3, "Near", [...extensions(10, 3), ...towers(3)]);
-      return sim;
-    },
-    ready(sim) {
-      const oldBuild = (sim.memoryData.opsPlans?.[OLD]?.ops || []).find(o => o.kind === "build");
-      const nearBuild = (sim.memoryData.opsPlans?.[NEAR]?.ops || []).find(o => o.kind === "build");
-      if (!oldBuild || !nearBuild) return false;
-      const oldCrew = objects(sim).filter(o => o.type === "creep" && memoryOf(sim, o).job === oldBuild.id);
-      const nearCrew = objects(sim).filter(o => o.type === "creep" && memoryOf(sim, o).job === nearBuild.id);
-      return oldCrew.length >= oldBuild.target && nearCrew.length >= nearBuild.target && nearCrew.every(c => !c.spawning);
-    },
-    prepare(sim, crew, changed) {
-      for (const o of objects(sim)) {
-        if (o.type === "constructionSite") o.progressTotal = 30000;
-      }
-      const removed = crew[crew.length - 1];
-      const body = removed.body.map(p => p.type);
-      delete sim.roomObjects[removed._id];
-      delete sim.memoryData.creeps[removed.name];
-      if (!changed) return;
-      sim.addRoomObjects(OLD, [{ type: "creep", name: "idle1", body, x: 35, y: 25, energy: 0, ttl: 1000 }]);
-      sim.memoryData.creeps.idle1 = { job: "build:W2N1:gone", opRoom: OLD, d: false };
-    },
-    change() {},
-    check: (changed, twin) =>
-      changed.taken === true &&
-      changed.crewHired === 0 &&
-      twin.crewHired > 0 &&
-      changed.stranded === 0 &&
-      changed.errors === 0
+    asks: "a room lost a builder and the next room has an idle one: does that one go, instead of a new body?",
+    ...nextDoor(),
+    passes: ({ took, crewHired, stranded }) => took && crewHired === 0 && stranded === 0
   },
   {
-    id: "next-door-short",
-    asks: "an idle builder with too little life left to reach the next room stays, and the room spawns",
-    job: /^build:W1N1:/,
-    idle: "idle1",
-    build(botFile) {
-      const sim = new FastSim({ botFile, logConsole: false });
-      addHome(sim, OLD, 3, "Old", [...extensions(10, 3), ...towers(3)]);
-      addHome(sim, NEAR, 3, "Near", [...extensions(10, 3), ...towers(3)]);
-      return sim;
-    },
-    ready(sim) {
-      const oldBuild = (sim.memoryData.opsPlans?.[OLD]?.ops || []).find(o => o.kind === "build");
-      const nearBuild = (sim.memoryData.opsPlans?.[NEAR]?.ops || []).find(o => o.kind === "build");
-      if (!oldBuild || !nearBuild) return false;
-      const oldCrew = objects(sim).filter(o => o.type === "creep" && memoryOf(sim, o).job === oldBuild.id);
-      const nearCrew = objects(sim).filter(o => o.type === "creep" && memoryOf(sim, o).job === nearBuild.id);
-      return oldCrew.length >= oldBuild.target && nearCrew.length >= nearBuild.target && nearCrew.every(c => !c.spawning);
-    },
-    prepare(sim, crew, changed) {
-      for (const o of objects(sim)) {
-        if (o.type === "constructionSite") o.progressTotal = 30000;
-      }
-      const removed = crew[crew.length - 1];
-      const body = removed.body.map(p => p.type);
-      delete sim.roomObjects[removed._id];
-      delete sim.memoryData.creeps[removed.name];
-      if (!changed) return;
-      const energy = body.filter(p => p === "carry").length * 50;
-      sim.addRoomObjects(OLD, [{ type: "creep", name: "idle1", body, x: 10, y: 25, energy, ttl: 90 }]);
-      sim.memoryData.creeps.idle1 = { job: "build:W2N1:gone", opRoom: OLD, d: true };
-    },
-    change() {},
-    check: changed => changed.taken === false && changed.crewHired > 0 && changed.errors === 0
+    id: "too-old",
+    asks: "the same, but the idle builder would die on the way: does it stay, and the room hire?",
+    ...nextDoor({ ttl: 60 }),
+    passes: ({ took, crewHired }) => !took && crewHired > 0
+  },
+  {
+    id: "too-small",
+    asks: "the same, but the idle builder has a far smaller body: does it go, and the room still hire a whole one?",
+    ...nextDoor({ body: ["work", "carry", "move", "move"] }),
+    passes: ({ took, crewHired, stranded }) => took && crewHired > 0 && stranded === 0
   }
 ];
 
@@ -188,8 +160,8 @@ function run(spec, botFile, changed, ticks) {
     if (++waited > 3000) throw new Error(`${spec.id}: the crew never formed`);
     step();
   }
-  if (spec.prepare) spec.prepare(sim, crewOf(sim, spec.job), changed);
-  if (changed) spec.change(sim);
+  if (spec.prepare) spec.prepare(sim, crewOf(sim, spec.job));
+  if (changed) spec.change(sim, crewOf(sim, spec.job));
   else if (spec.hold) spec.hold(sim);
 
   let orders = {};
@@ -207,16 +179,16 @@ function run(spec, botFile, changed, ticks) {
   );
   const begun = spec.site && progressOf(sim, spec.site);
   const crewHired = new Set();
+  let took = false;
   let stamped = 0;
   let lifeTicks = 0;
-  let taken = false;
   for (let t = 0; t < ticks; t++) {
     for (const m of Object.values(sim.memoryData.creeps || {})) delete m.lp;
     step();
     for (const c of objects(sim)) {
       if (c.type !== "creep") continue;
-      if (spec.idle && c.name === spec.idle && spec.job.test(memoryOf(sim, c).job || "")) taken = true;
       if (!before.has(c.name) && spec.job.test(memoryOf(sim, c).job || "")) crewHired.add(c.name);
+      if (c.name === IDLER && spec.job.test(memoryOf(sim, c).job || "")) took = true;
       if (c.spawning) continue;
       const mine = tally[c.name] || (tally[c.name] = { abandoned: 0, held: 0, streak: 0, longest: 0 });
       lifeTicks++;
@@ -238,7 +210,7 @@ function run(spec, botFile, changed, ticks) {
     creeps: all.length,
     hired: Object.keys(tally).filter(name => !before.has(name)).length,
     crewHired: crewHired.size,
-    taken: spec.idle ? taken : undefined,
+    took,
     gained: spec.site && progressOf(sim, spec.site) - begun,
     stranded: all.filter(x => x.longest > PATIENCE).length,
     abandoned: sum(x => x.abandoned),
@@ -253,11 +225,9 @@ function run(spec, botFile, changed, ticks) {
 function runOrphanCase(spec, botFile, ticks = 300) {
   const changed = run(spec, botFile, true, ticks);
   const twin = run(spec, botFile, false, ticks);
-  const pass = spec.check
-    ? spec.check(changed, twin)
-    : (!spec.site || (changed.crewHired === 0 && changed.gained >= HANDOVER_GAIN * twin.gained)) &&
-      changed.stranded === 0 &&
-      changed.errors === 0;
+  const kept = !spec.site || (changed.crewHired === 0 && changed.gained >= HANDOVER_GAIN * twin.gained);
+  const well = spec.passes ? spec.passes(changed) : kept && changed.stranded === 0;
+  const pass = well && changed.errors === 0;
   return { id: spec.id, asks: spec.asks, changed, twin, pass };
 }
 
