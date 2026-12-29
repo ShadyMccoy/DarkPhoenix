@@ -12,6 +12,10 @@
  * The engine gives a contested tile to the creep with the longest queue behind
  * it, so a ring of loaded and empty haulers in a narrow pass can freeze for
  * good. A loaded hauler that has stood still for STUCK_TICKS moves an empty one back.
+ *
+ * From an exit tile the cheapest way into the same room may lead back out and in by a drier exit. The engine cuts a
+ * path where it leaves the room, so that one is empty and the border throws the creep to and fro. It then takes the
+ * way that stays inside, if there is one.
  */
 
 import { GUARDED_COST, eachGuardedTile, isClosed, isGuarded } from "./paths";
@@ -96,6 +100,8 @@ type MoveToFn = (
   c?: MoveToOpts
 ) => ScreepsReturnCode;
 
+const onBorder = ({ x, y }: RoomPosition): boolean => x === 0 || x === 49 || y === 0 || y === 49;
+
 let shutMatrix: CostMatrix | undefined;
 
 /** A room no path may enter: every border tile is blocked. */
@@ -148,7 +154,8 @@ export function installTraffic(): void {
     const here = { room: this.pos.roomName, x: this.pos.x, y: this.pos.y };
     const door = doorToward(here, ("pos" in target ? target.pos : target).roomName);
     const goal = door ? new RoomPosition(door.x, door.y, door.room) : target;
-    const goalRoom = ("pos" in goal ? goal.pos : goal).roomName;
+    const goalPos = "pos" in goal ? goal.pos : goal;
+    const goalRoom = goalPos.roomName;
     const opts: MoveToOpts = {
       ...((byXY ? c : b) as MoveToOpts | undefined),
       ...(door ? { range: 0, maxRooms: undefined } : {}),
@@ -200,7 +207,17 @@ export function installTraffic(): void {
         return matrix;
       }
     };
-    return byXY ? moveTo.call(this, a, b, opts) : moveTo.call(this, goal, opts);
+    const rc = byXY ? moveTo.call(this, a, b, opts) : moveTo.call(this, goal, opts);
+    if (!onBorder(this.pos) || rc !== ERR_NO_PATH || goalRoom !== here.room || opts.maxRooms === 1) return rc;
+    const end = byXY
+      ? new RoomPosition(a as number, b as number, here.room)
+      : new RoomPosition(goalPos.x, goalPos.y, here.room);
+    const inside = { ...opts, maxRooms: 1 };
+    const last = this.pos.findPathTo(end, inside).pop();
+    if (!last || Math.max(Math.abs(last.x - end.x), Math.abs(last.y - end.y)) > (opts.range ?? 0)) return rc;
+    // eslint-disable-next-line no-underscore-dangle
+    delete this.memory._move;
+    return moveTo.call(this, end, inside);
   };
 }
 

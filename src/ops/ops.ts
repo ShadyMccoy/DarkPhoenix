@@ -139,6 +139,13 @@ function hasMinerAt(room: Room | undefined, pos: RoomPosition): boolean {
   return room.lookForAt(LOOK_CREEPS, pos.x, pos.y).some(c => c.my && c.memory.job?.startsWith("mine:"));
 }
 
+const isMineJob = (job: string | undefined): boolean =>
+  Boolean(job?.startsWith("mine:") || job?.startsWith("mineMineral:"));
+
+/** Close enough that whoever sits at the source should make way. */
+const hasMinerNear = (source: Source): boolean =>
+  source.room.find(FIND_MY_CREEPS).some(c => isMineJob(c.memory.job) && near(c, source, 3));
+
 /** At a source with split ground piles, prefer clearing an unmanned secondary pile before biggestPile ignores it. */
 function orphanSourcePile(
   node: WorldNode,
@@ -676,9 +683,6 @@ function storeRingFull(room: Room, st: Structure): boolean {
   }
   return true;
 }
-
-const isMineJob = (job: string | undefined): boolean =>
-  Boolean(job?.startsWith("mine:") || job?.startsWith("mineMineral:"));
 
 function isStationaryCreep(c: Creep): boolean {
   return (
@@ -2169,7 +2173,14 @@ export function runBuilding(
     if (!creep.memory.d) {
       const { found, took } = takeEnergyAt(creep, supplyNode, 25, roadMoveOpts(creep, 5, carried));
       if (found && draw > 0) supplyNode.bufferedEnergy = Math.max(0, supplyNode.bufferedEnergy - draw);
-      if (!found) {
+      const { source } = supplyNode;
+      if (!found && source && !hasMinerNear(source)) {
+        if (!near(creep, source)) moveToward(creep, supplyNode, 1, roadMoveOpts(creep, 10, carried));
+        else if (creep.harvest(source) === OK) {
+          const expected = carried + claimHarvest(source, workParts * HARVEST_POWER);
+          if (expected >= cap) stepToSite(cap);
+        }
+      } else if (!found) {
         moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
       } else if (took > 0) {
         const expected = Math.min(cap, carried + took);

@@ -101,6 +101,8 @@ declare global {
     /** Last packed tile (x * 50 + y) and room name for idle / traffic-jam tracking. */
     lp?: number;
     lr?: string;
+    /** The path the engine's moveTo keeps between ticks. */
+    _move?: unknown;
     /** Set only by the traffic scenario harness. */
     moveGoal?: { x: number; y: number };
     goalRoom?: string;
