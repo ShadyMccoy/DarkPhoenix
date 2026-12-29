@@ -42,6 +42,7 @@ printTable(
     { header: "creeps", width: 6, value: r => r.creeps },
     { header: "hired", width: 5, value: r => r.hired },
     { header: "crew+", width: 5, value: r => r.crewHired },
+    { header: "took", width: 4, value: r => (r.took ? "yes" : "") },
     { header: "site+", width: 5, value: r => (r.gained === undefined ? "" : r.gained) },
     { header: "stranded", width: 8, value: r => r.stranded },
     { header: "longest", width: 7, value: r => `${r.longest}t` },
@@ -54,6 +55,7 @@ printTable(
 );
 for (const r of results) console.log(`${r.id}: ${r.asks}`);
 console.log("crew+: hired for the job that changed; site+: energy built into the colony's spawn");
+console.log("took: the idle builder from the next room took the job");
 console.log(
   `stranded: creeps left without work for more than ${PATIENCE} ticks in a row; held: energy they sit on, per tick`
 );
