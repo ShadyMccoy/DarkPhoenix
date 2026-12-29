@@ -9,6 +9,7 @@ export interface Place {
 /** An exit in the middle of a room: a portal. */
 export interface Door extends Place {
   to: Place;
+  closes?: number;
 }
 
 /** Terrain mask at a tile: 1 wall, 2 swamp, 0 plain. Undefined for a room that cannot be read. */
@@ -73,7 +74,7 @@ export function limitRooms(closed: string[], guards: Record<string, Spot[]>, doo
   const held = Object.keys(guards)
     .sort()
     .map(room => `${room}:${guards[room].map(g => `${g.x}-${g.y}`).join("+")}`);
-  const ways = doors.map(d => `${d.room}:${d.x}-${d.y}>${d.to.room}:${d.to.x}-${d.to.y}`).sort();
+  const ways = doors.map(d => `${d.room}:${d.x}-${d.y}>${d.to.room}:${d.to.x}-${d.to.y}@${d.closes ?? ""}`).sort();
   const stamp = `${[...closed].sort().join()}|${held.join()}|${ways.join()}`;
   if (stamp === limitStamp) return false;
   limitStamp = stamp;
@@ -457,7 +458,7 @@ export interface Trip {
 }
 
 /** The way through the fewest rooms, over land when a portal saves none. Undefined when there is no short way. */
-export function tripBetween(terrainOf: TerrainOf, from: string, to: string): Trip | undefined {
+export function tripBetween(terrainOf: TerrainOf, from: string, to: string, openAt = -Infinity): Trip | undefined {
   const direct = overland(terrainOf, from, to);
   let best: Trip | undefined = direct < Infinity ? { hops: direct } : undefined;
   if (from === to || !hasDoors()) return best;
@@ -469,6 +470,7 @@ export function tripBetween(terrainOf: TerrainOf, from: string, to: string): Tri
       const there = trip.hops + overland(terrainOf, at, room) + 1;
       if (there >= (best?.hops ?? Infinity)) continue;
       for (const door of doors) {
+        if ((door.closes ?? Infinity) <= openAt) continue;
         const beyond = door.to.room;
         if (there >= (landed.get(beyond)?.hops ?? Infinity)) continue;
         const next = { hops: there, by: trip.by ?? door };
