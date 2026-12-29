@@ -3553,6 +3553,53 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       chains.push(`send: ${count}xH(${body.carry}C) bank -> ${bank.room} @ d=${dist} ${sent.toFixed(1)} e/t`);
     }
   };
+  const fillOp = ops.find((o): o is OpOf<"fill"> => o.kind === "fill");
+  const fillSpawnOp = fillOp
+    ? ops.find((o): o is OpOf<"spawn"> => o.kind === "spawn" && o.inputs.forId === fillOp.id)
+    : undefined;
+  if (
+    fBody &&
+    fillOp &&
+    fillSpawnOp &&
+    fillOp.target > 1 &&
+    spawnCount === 1 &&
+    graph.openSites.length === 0 &&
+    spawnUsed <= 0.48 * spawnCapPartsEt
+  ) {
+    const deficit = ops.reduce(
+      (sum, o) =>
+        o.kind === "spawn" || o.kind === "fill" || BODILESS.includes(o.kind) || o.retiring
+          ? sum
+          : sum + Math.max(0, o.target - countOpStaff(creeps, o.id, o.replaceLead)),
+      0
+    );
+    if (deficit <= 1) {
+      const fillDemandEt =
+        2.5 * Math.max(0, totalBodyEnergyEt - fillSpawnOp.score.energyEt) + (yieldToClimbing ? 8 : 0);
+      const steadyFCount = fillerCount(fBody, energyCapacityAvailable, spawnCount, extCap, FILLER_TRIP, fillDemandEt);
+      if (steadyFCount >= 1 && steadyFCount < fillOp.target) {
+        const [newSpawn, newFill] = makeCrewedOp(
+          "fill",
+          roomName,
+          {
+            spawnNodeId: fillSpawnOp.inputs.spawnNodeId,
+            supply: fillOp.inputs.supply,
+            body: fillSpawnOp.inputs.body,
+            count: steadyFCount,
+            walk: fillSpawnOp.inputs.walk,
+            dist: fillOp.inputs.dist
+          },
+          { priority: fillOp.priority, replaceLead: fillOp.replaceLead }
+        );
+        ops[ops.indexOf(fillSpawnOp)] = newSpawn;
+        ops[ops.indexOf(fillOp)] = newFill;
+        spawnUsed += newSpawn.score.spawnPartsEt - fillSpawnOp.score.spawnPartsEt;
+        totalBodyEnergyEt += newSpawn.score.energyEt - fillSpawnOp.score.energyEt;
+        const chainIdx = chains.findIndex(c => c.startsWith("filler: "));
+        if (chainIdx >= 0) chains[chainIdx] = `filler: ${steadyFCount}xF(${fBody.carry}C) bank -> sacs`;
+      }
+    }
+  }
   planSend();
 
   ops.push(...carriedWorkers(graph, ops));
