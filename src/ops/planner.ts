@@ -327,7 +327,7 @@ export function creepFit(creep: Creep, op: Op): number {
     }
     case "haul":
     case "roadHaul":
-      if (carry <= 0) return 0;
+      if (carry <= 0 || work > 0) return 0;
       return Math.min(1, ratio(carry, want.carry));
     case "fill":
     case "haulMineral":
@@ -3624,6 +3624,8 @@ function openSpawnContext(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       ? op.target
       : (op.kind === "mine" || op.kind === "fill" || op.kind === "build" || isHaulLike(op)
           ? jobDesignStaff(jc, op, lead)
+          : op.kind === "dig" || op.kind === "mineMineral"
+          ? countJobStaff(jc, lead)
           : jobFitStaff(jc, op, lead)) + (hired?.get(op.id) ?? 0);
   };
   const idleReservation = (op: Op): boolean => {
@@ -4215,6 +4217,7 @@ export function matchIdleCreeps(
   for (const { room, graph, plan } of rooms) {
     const { understaffed } = openSpawnContext(graph, plan);
     for (const { op, have } of understaffed) {
+      if (isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, c => c.memory.job)) continue;
       const target = jobTarget(graph, op);
       if (!target) continue;
       const key = `${room}\0${op.id}`;
@@ -4224,13 +4227,22 @@ export function matchIdleCreeps(
   }
   if (open.length === 0) return [];
 
+  const jobKindOf = (job?: string): string => {
+    const colon = job?.indexOf(":") ?? -1;
+    return colon > 0 && job ? job.slice(0, colon) : "";
+  };
+  const roleGroup = (kind: string): string => (kind === "haul" || kind === "roadHaul" ? "haul" : kind);
   const candidates: (IdleMatch & { key: string })[] = [];
   for (const creep of idleCreeps) {
     if (creep.spawning || (creep.ticksToLive ?? 0) <= 0) continue;
     const from = { room: creep.pos.roomName, x: creep.pos.x, y: creep.pos.y };
+    const home = creep.memory?.opRoom ?? creep.pos.roomName;
+    const fromGroup = roleGroup(jobKindOf(creep.memory?.job));
     for (const slot of open) {
+      if (slot.room !== home && fromGroup && fromGroup !== roleGroup(slot.op.kind)) continue;
       const fit = creepFit(creep, slot.op);
       if (fit <= 0) continue;
+      if (slot.op.kind === "dig" && fit < 0.75) continue;
       const lower = worldSteps(from, slot.target.place, slot.target.range);
       if (creepWalkTicks(creep, lower) >= (creep.ticksToLive ?? 0)) continue;
       const walk = walkOf ? walkOf(creep, slot.target.place, slot.target.range) : creepWalkTicks(creep, lower);
@@ -4238,8 +4250,10 @@ export function matchIdleCreeps(
       if (worth > 0) candidates.push({ creep, room: slot.room, op: slot.op, key: slot.key, fit, worth });
     }
   }
+  const sameRoom = (m: IdleMatch): number => (m.room === (m.creep.memory?.opRoom ?? m.creep.pos.roomName) ? 1 : 0);
   candidates.sort(
     (a, b) =>
+      sameRoom(b) - sameRoom(a) ||
       b.worth - a.worth ||
       b.op.priority - a.op.priority ||
       a.creep.name.localeCompare(b.creep.name) ||
