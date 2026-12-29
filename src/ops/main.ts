@@ -10,9 +10,9 @@
  *   6. Accumulate actuals + CPU per op and reconcile against recorded predictions
  */
 import "./ambient";
-import { buildNodeGraph, distTo } from "./nodes";
+import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
 import { runOutposts } from "./outposts";
-import { computeRoomPlacement } from "./placement";
+import { computeRoomPlacement, planSpawnSpot } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
@@ -22,6 +22,7 @@ import {
   runCreepSpawning,
   runFromKeepers,
   runHauling,
+  runPioneer,
   runRetreat,
   runUpgrading
 } from "./ops";
@@ -383,6 +384,41 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
   }
 }
 
+function runDisconnected(room: Room): void {
+  const nodes = worldNodes();
+  const sources = Object.values(nodes).filter(n => n.kind === "source" && n.room === room.name);
+  if (sources.length === 0) return;
+  const site = room.find(FIND_MY_CONSTRUCTION_SITES).find(s => s.structureType === STRUCTURE_SPAWN);
+  if (!site && room.controller) {
+    const spot = planSpawnSpot(room.name, [room.controller.pos, ...sources]);
+    if (spot) room.createConstructionSite(spot.x, spot.y, STRUCTURE_SPAWN);
+  }
+  const crew = room.find(FIND_MY_CREEPS).filter(c => !c.spawning && c.getActiveBodyparts(WORK) > 0);
+  const load = new Map<string, number>();
+  const jobSource = (c: Creep): WorldNode | undefined => {
+    const id = /(?:^(?:mine|work|haul|roadHaul):|<)(src:[^-]+)/.exec(c.memory.job ?? "")?.[1];
+    return id ? sources.find(s => s.id === id) : undefined;
+  };
+  for (const c of crew) {
+    const own = jobSource(c);
+    if (own) load.set(own.id, (load.get(own.id) ?? 0) + 1);
+  }
+  for (const c of crew) {
+    let source = jobSource(c);
+    if (!source) {
+      source = sources
+        .slice()
+        .sort(
+          (a, b) =>
+            (a.spots > 0 ? (load.get(a.id) ?? 0) / a.spots : Infinity) -
+            (b.spots > 0 ? (load.get(b.id) ?? 0) / b.spots : Infinity)
+        )[0];
+      load.set(source.id, (load.get(source.id) ?? 0) + 1);
+    }
+    runPioneer(source, site, c);
+  }
+}
+
 export const loop = (): void => {
   contain("empire", () => {
     beginTraffic();
@@ -402,11 +438,15 @@ export const loop = (): void => {
 
     const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
     const homes: PlannedRoom[] = [];
+    const spawnless: Room[] = [];
 
     for (const roomName of Object.keys(Game.rooms)) {
       const room = Game.rooms[roomName];
       if (!room.controller || !room.controller.my) continue;
-      if (room.find(FIND_MY_SPAWNS).length === 0) continue;
+      if (room.find(FIND_MY_SPAWNS).length === 0) {
+        spawnless.push(room);
+        continue;
+      }
 
       contain(roomName, () => homes.push(planHome(room, plans)));
     }
@@ -417,6 +457,14 @@ export const loop = (): void => {
         joinCrowds(home);
         runHome(home);
       });
+    }
+
+    if (homes.length > 0) {
+      for (const room of spawnless) {
+        contain(room.name, () => {
+          if (!hasReachableHub(room.name)) runDisconnected(room);
+        });
+      }
     }
 
     runOutposts();

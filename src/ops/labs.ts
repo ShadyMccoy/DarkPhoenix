@@ -10,6 +10,13 @@ export interface LabView extends Spot {
   mineral: string | null;
   amount: number;
   cooldown: number;
+  energy?: number;
+}
+
+export interface BoostRequest {
+  mineral: ResourceConstant;
+  creepId?: string;
+  parts: number;
 }
 
 export interface TenderView extends Spot {
@@ -24,6 +31,7 @@ export interface LabWorld {
   terminal: Spot & { id: string; store: Goods };
   tenders: TenderView[];
   posts: Spot[];
+  boostRequest?: BoostRequest;
 }
 
 export interface LabGoal {
@@ -54,12 +62,17 @@ export interface LabPlan {
   make: string | null;
   reactions: Reaction[];
   orders: TenderOrder[];
+  boostLab?: string;
+  boostReady?: boolean;
 }
 
 /** Units one reaction makes. */
 export const FIRE = 5;
 const REACH = 2;
 const LAB_CAP = 3000;
+const BOOST_MINERAL = 30;
+const BOOST_ENERGY = 20;
+const ENERGY = "energy";
 const TURNAROUND = 3;
 const RETIRE_TTL = 12;
 const LOAD_SHARE = 0.35;
@@ -172,29 +185,58 @@ export function totalStock(world: LabWorld): Goods {
   return stock;
 }
 
-interface Roles {
+export interface Roles {
   ring: LabView[];
   crowd: LabView[];
   holds: string[];
   needs: number[];
+  boost?: LabView;
 }
 
-function pickRing(world: LabWorld, size: number): LabView[] {
-  const reach = (lab: LabView): number => world.labs.filter(o => range(o, lab) <= REACH).length;
+function pickRing(labs: LabView[], home: Spot, size: number): LabView[] {
+  const reach = (lab: LabView): number => labs.filter(o => range(o, lab) <= REACH).length;
   const ring: LabView[] = [];
-  const home = world.posts[0];
-  for (const lab of [...world.labs].sort((a, b) => reach(b) - reach(a) || range(a, home) - range(b, home))) {
+  for (const lab of [...labs].sort((a, b) => reach(b) - reach(a) || range(a, home) - range(b, home))) {
     if (ring.length < size && ring.every(o => range(o, lab) <= REACH)) ring.push(lab);
   }
   return ring;
 }
 
-function assignRoles(world: LabWorld, recipe: [string, string], reactionTime: number): Roles {
+function pickBoostLab(labs: LabView[], mineral: string, ringIds: Set<string>): LabView {
+  const tier = (l: LabView): number =>
+    l.mineral === mineral && l.amount > 0 ? 0 : !l.mineral || l.amount === 0 ? 1 : 2;
+  const inRing = (l: LabView): number => (ringIds.has(l.id) ? 1 : 0);
+  return [...labs].sort(
+    (a, b) => tier(a) - tier(b) || (tier(a) === 0 ? b.amount - a.amount : inRing(a) - inRing(b) || a.amount - b.amount)
+  )[0];
+}
+
+function isBoostReady(lab: LabView, request: BoostRequest): boolean {
+  if (lab.mineral && lab.mineral !== request.mineral && lab.amount > 0) return false;
+  const mineralHeld = lab.mineral === request.mineral && lab.amount > 0 ? lab.amount : 0;
+  const energyHeld = lab.energy ?? 0;
+  return mineralHeld >= BOOST_MINERAL * request.parts && energyHeld >= BOOST_ENERGY * request.parts;
+}
+
+export function assignRoles(world: LabWorld, recipe: [string, string], reactionTime: number): Roles {
   const isReagent = (r: string | null): boolean => r === recipe[0] || r === recipe[1];
   const other = (r: string): string => (r === recipe[0] ? recipe[1] : recipe[0]);
   const held = (lab: LabView): number => (isReagent(lab.mineral) ? lab.amount : 0);
 
-  const members = pickRing(world, ringSize(world.labs.length, reactionTime));
+  let boost: LabView | undefined;
+  let pool = world.labs;
+  if (world.boostRequest && world.labs.length > 0) {
+    const nominal =
+      world.posts.length > 0 && world.labs.length >= 3
+        ? pickRing(world.labs, world.posts[0], ringSize(world.labs.length, reactionTime))
+        : [];
+    boost = pickBoostLab(world.labs, world.boostRequest.mineral, new Set(nominal.map(l => l.id)));
+    pool = world.labs.filter(l => l !== boost);
+    if (pool.length < 3 || world.posts.length === 0) return { ring: [], crowd: [], holds: [], needs: [], boost };
+  }
+
+  const members = pickRing(pool, world.posts[0], ringSize(pool.length, reactionTime));
+  if (boost && members.length < 3) return { ring: [], crowd: [], holds: [], needs: [], boost };
   const soonest = (a: LabView, b: LabView): number => a.cooldown - b.cooldown || held(a) - held(b);
   const lead = [...members].sort(soonest)[0];
   const followers = members.filter(lab => lab !== lead);
@@ -203,7 +245,7 @@ function assignRoles(world: LabWorld, recipe: [string, string], reactionTime: nu
     ...followers.filter(lab => held(lab) > 0).sort(soonest),
     ...followers.filter(lab => held(lab) === 0).sort(soonest)
   ];
-  const crowd = world.labs.filter(lab => !ring.includes(lab));
+  const crowd = pool.filter(lab => !ring.includes(lab));
 
   const second = ring[1].mineral;
   const third = ring[2].mineral;
@@ -223,10 +265,11 @@ function assignRoles(world: LabWorld, recipe: [string, string], reactionTime: nu
     if (turn >= 0) firings[turn]++;
   }
   const needs = ring.map((_lab, i) => FIRE * ((firings[i - 1] || 0) + (firings[i - 2] || 0)));
-  return { ring, crowd, holds, needs };
+  return boost ? { ring, crowd, holds, needs, boost } : { ring, crowd, holds, needs };
 }
 
 function react(roles: Roles, recipe: [string, string], product: string): Reaction[] {
+  if (roles.ring.length < 3) return [];
   const left = new Map(roles.ring.map(lab => [lab.id, lab.amount]));
   const reactions: Reaction[] = [];
   for (const lab of [roles.ring[0], ...roles.crowd, ...roles.ring.slice(1)]) {
@@ -242,11 +285,70 @@ function react(roles: Roles, recipe: [string, string], product: string): Reactio
   return reactions;
 }
 
-interface Task extends Move {
+export interface Task extends Move {
   at: Spot;
 }
 
-function serviceTasks(
+function boostTasks(
+  world: LabWorld,
+  tender: TenderView,
+  lab: LabView,
+  request: BoostRequest
+): { withdraws: Task[]; transfers: Task[] } {
+  const { terminal } = world;
+  const { mineral, parts } = request;
+  const withdraws: Task[] = [];
+  const transfers: Task[] = [];
+  const carried = (r: string): number => tender.store[r] || 0;
+  const free = tender.capacity - sum(tender.store);
+  const take = (from: Spot & { id: string }, resource: string, amount: number): void => {
+    const fits = Math.min(amount, free);
+    if (fits > 0) withdraws.push({ at: from, target: from.id, resource, amount: fits });
+  };
+  const give = (to: Spot & { id: string }, resource: string, amount: number): void => {
+    const has = Math.min(amount, carried(resource));
+    if (has > 0) transfers.push({ at: to, target: to.id, resource, amount: has });
+  };
+  const dump = (keep: (r: string) => number): void => {
+    const cargo = Object.keys(tender.store)
+      .map(r => ({ r, excess: carried(r) - keep(r) }))
+      .filter(c => c.excess > 0)
+      .sort((a, b) => b.excess - a.excess);
+    for (const c of cargo) give(terminal, c.r, c.excess);
+  };
+
+  if (lab.mineral && lab.mineral !== mineral && lab.amount > 0) {
+    const wrong = lab.mineral;
+    if (free > 0) take(lab, wrong, lab.amount);
+    if (carried(wrong) > 0) give(terminal, wrong, carried(wrong));
+    else if (free === 0) dump(() => 0);
+    return { withdraws, transfers };
+  }
+
+  const targetMineral = BOOST_MINERAL * parts;
+  const targetEnergy = BOOST_ENERGY * parts;
+  const mineralHeld = lab.mineral === mineral && lab.amount > 0 ? lab.amount : 0;
+  const energyHeld = lab.energy ?? 0;
+  const mineralShort = Math.max(0, targetMineral - mineralHeld);
+  const energyShort = Math.max(0, targetEnergy - energyHeld);
+  if (mineralShort === 0 && energyShort === 0) return { withdraws, transfers };
+
+  const needMineral = Math.max(0, mineralShort - carried(mineral));
+  const needEnergy = Math.max(0, energyShort - carried(ENERGY));
+  const availMineral = Math.min(needMineral, terminal.store[mineral] || 0);
+  const availEnergy = Math.min(needEnergy, terminal.store[ENERGY] || 0);
+
+  if (availMineral > 0) take(terminal, mineral, availMineral);
+  if (availEnergy > 0) take(terminal, ENERGY, availEnergy);
+  if (mineralShort > 0) give(lab, mineral, mineralShort);
+  if (energyShort > 0) give(lab, ENERGY, energyShort);
+  if ((availMineral > 0 || availEnergy > 0) && free < availMineral + availEnergy) {
+    dump(r => (r === mineral ? mineralShort : r === ENERGY ? energyShort : 0));
+  }
+  return { withdraws, transfers };
+}
+
+export function serviceTasks(
   world: LabWorld,
   tender: TenderView,
   roles: Roles,
@@ -255,6 +357,11 @@ function serviceTasks(
   remaining: number,
   upcoming: string[]
 ): { withdraws: Task[]; transfers: Task[] } {
+  if (roles.boost && world.boostRequest) {
+    const boost = boostTasks(world, tender, roles.boost, world.boostRequest);
+    if (boost.withdraws.length > 0 || boost.transfers.length > 0) return boost;
+  }
+  if (roles.ring.length < 3) return { withdraws: [], transfers: [] };
   const { ring, crowd, holds, needs } = roles;
   const { terminal } = world;
   const withdraws: Task[] = [];
@@ -356,10 +463,10 @@ export function findPosts(labs: Spot[], terminal: Spot, free: (x: number, y: num
 }
 
 /** With nothing to make, one tender carries what the labs hold back to the terminal. */
-function clearLabs(world: LabWorld, tender: TenderView): TenderOrder {
+function clearLabs(world: LabWorld, tender: TenderView, exclude?: LabView): TenderOrder {
   const cargo = Object.keys(tender.store).filter(r => tender.store[r] > 0);
   const free = tender.capacity - sum(tender.store);
-  const full = world.labs.filter(l => l.mineral && l.amount > 0);
+  const full = world.labs.filter(l => l !== exclude && l.mineral && l.amount > 0);
   const withdraws = full.map(l => ({ at: l, target: l.id, resource: l.mineral!, amount: Math.min(l.amount, free) }));
   const transfers = cargo.map(r => ({
     at: world.terminal,
@@ -381,18 +488,35 @@ export function planLabs(world: LabWorld, goal: LabGoal | null, making: string |
     const open = world.posts.find(p => !world.tenders.some(o => sameSpot(o, p)));
     if (!onPost(t) && open) orders.push({ tender: t.id, goTo: open });
   }
-  if (!goal && worker) orders.push(clearLabs(world, worker));
-  if (!goal || !make) return { make, reactions: [], orders };
+  const request = world.boostRequest;
+  const boostFields = (lab: LabView | undefined): Pick<LabPlan, "boostLab" | "boostReady"> =>
+    lab && request ? { boostLab: lab.id, boostReady: isBoostReady(lab, request) } : {};
+  if (!goal || !make) {
+    const boost = request && world.labs.length > 0 ? pickBoostLab(world.labs, request.mineral, new Set()) : undefined;
+    if (worker) {
+      const bt = boost && request ? boostTasks(world, worker, boost, request) : null;
+      if (bt && (bt.withdraws.length > 0 || bt.transfers.length > 0)) {
+        orders.push(orderFor(world, worker, bt.withdraws, bt.transfers));
+      } else if (!goal) {
+        orders.push(clearLabs(world, worker, boost));
+      }
+    }
+    return { make, reactions: [], orders, ...boostFields(boost) };
+  }
 
   const recipe = recipeOf(make)!;
   const roles = assignRoles(world, recipe, (REACTION_TIME as Goods)[make]);
   if (worker) {
     const remaining = make === goal.target ? Infinity : goal.batch - (stock[make] || 0);
-    const closing = remaining <= CLOSING_ROUNDS * FIRE * world.labs.length;
-    const next = closing && chooseReaction(goal, null, world.labs.length, { ...stock, [make]: goal.batch });
+    const activeCount = roles.ring.length + roles.crowd.length;
+    const closing = remaining <= CLOSING_ROUNDS * FIRE * activeCount;
+    const next = closing && chooseReaction(goal, null, activeCount, { ...stock, [make]: goal.batch });
     const upcoming = (next && recipeOf(next)) || [];
     const { withdraws, transfers } = serviceTasks(world, worker, roles, recipe, make, remaining, upcoming);
-    orders.push(orderFor(world, worker, withdraws, transfers));
+    if (withdraws.length > 0 || transfers.length > 0 || !roles.boost || roles.ring.length >= 3) {
+      orders.push(orderFor(world, worker, withdraws, transfers));
+    }
   }
-  return { make, reactions: react(roles, recipe, make), orders };
+  const reactions = react(roles, recipe, make);
+  return { make: roles.boost && roles.ring.length < 3 ? null : make, reactions, orders, ...boostFields(roles.boost) };
 }

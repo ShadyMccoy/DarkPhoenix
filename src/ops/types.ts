@@ -152,6 +152,7 @@ export interface NodeGraph {
   miningRoomOf: Record<string, string>;
   colony?: Colony;
   shed?: { room: string; controllerNodeId: string };
+  claimMine?: { room: string; controllerNodeId: string }[];
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
   /** Hostile creeps in sight, by room. */
@@ -242,8 +243,8 @@ export interface Voyage {
   walk: number;
   /** For builders: tiles to dig from, for each source there. */
   spots: number[];
-  /** Already sent through, and still to be counted on. */
-  gone: number;
+  /** Already sent through: how many ticks each can still be counted on. */
+  gone: number[];
 }
 
 export interface OpPlan {

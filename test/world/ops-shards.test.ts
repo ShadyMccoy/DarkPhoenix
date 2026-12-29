@@ -147,6 +147,24 @@ describe("ops across shards", function () {
       assert.deepEqual([...claimers], [], "claimers sent for a room the GCL does not allow");
     });
 
+    it("while the spawn is not done, a new builder is there before the old one dies, and no more than that are sent", () => {
+      const both = world(bot.file, { shard0: 280, shard1: 20 });
+      const { near, far, run } = both;
+      for (const sim of [near, far]) setGcl(sim, 2);
+      const { sent, watch } = abroad(both);
+      const atWork = (): number => there(far, "creep").filter(c => c.room === "W2S31" && c.body.some((p: any) => p.type === "work")).length;
+      const hold = (): void => {
+        for (const site of there(far, "constructionSite")) site.progress = 0;
+      };
+      const CREW = 4;
+      assert.isTrue(run(4000, () => (watch(), hold(), atWork() === CREW)), "never fully staffed");
+      let fewest = CREW;
+      run(2 * LIFETIME, () => (watch(), hold(), (fewest = Math.min(fewest, atWork())), false));
+      assert.equal(fewest, CREW, "builders at work at the worst moment");
+      assert.isAtMost(sent.build.size, 4 * CREW, "builders sent");
+      assert.deepEqual([...loopErrors(near), ...loopErrors(far)], []);
+    });
+
     it("a stranger's spawn site left in the room does not keep ours out", () => {
       const both = world(bot.file, { shard0: 280, shard1: 20 });
       const { near, far, run } = both;

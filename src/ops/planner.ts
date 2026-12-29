@@ -14,6 +14,7 @@
 import {
   BUILD_POWER,
   CARRY_CAP,
+  CREEP_LIFE,
   EXTRACTOR_PERIOD,
   HARVEST_MINERAL_POWER,
   HARVEST_POWER,
@@ -79,7 +80,7 @@ import {
 import type { Raid } from "./ambient";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { CPU_PRICE } from "./upgradeScore";
-import { BODILESS, makeCrewedOp, makeOp } from "./kinds";
+import { BODILESS, PLAN_INTERVAL, makeCrewedOp, makeOp } from "./kinds";
 import { flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
 import {
@@ -97,9 +98,10 @@ import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, Voyage, WorldNode 
 import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
 import { bankFlow, bankSpare, keepStock, stockFlow } from "./stock";
-import { LabChoice, chooseGoal } from "./chemistry";
-import { totalStock } from "./labs";
-import { MIN_LOT, ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
+import { BATCH, LabChoice, chooseGoal } from "./chemistry";
+import { planRecipe, totalStock } from "./labs";
+import { MIN_LOT, Market, ORE_CAP, bestSale, creditWorth, keepWorth, shipShare, usualWorth } from "./worth";
+import { needsClaimRefresh } from "./colonies";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */
@@ -145,6 +147,7 @@ const UPGRADE_RANGE = 3;
 const CLAIM_LIFE = 600;
 const RESERVE_CAP = 5000;
 const RESERVE_CUSHION = 1500;
+const RESERVE_URGENT = 400;
 /** Energy kept in the terminal to ship ore with. */
 const SHIPPING_FUEL = 1000;
 /** Ticks a new lab tender has to find a free tile beside the old one. */
@@ -520,7 +523,7 @@ function carriedWorkers(graph: NodeGraph, ops: Op[]): Op[] {
   return carried;
 }
 
-export const voyageKey = (v?: Voyage): string | undefined => v && `${v.trade}:${v.to}:${v.gone}`;
+export const voyageKey = (v?: Voyage): string | undefined => v && `${v.trade}:${v.to}:${v.gone.length}`;
 
 const crewOn = (graph: NodeGraph, job: string): boolean =>
   graph.rooms[graph.roomName].creeps.some(c => c.memory.job === job);
@@ -794,6 +797,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
       graph.rooms[graph.roomName].rcl === 8 &&
       storage !== undefined &&
       (storage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 10000;
+    if (pureWire && (upgrading || buildingCtrl) && haulRoute === bridgeRoute) continue;
     if (storageCapped) {
       idle.push(c);
       continue;
@@ -1595,9 +1599,25 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : budget >= 650
       ? { work: 0, carry: 0, move: 1, claim: 1 }
       : null;
+  const claimMinePlan: { room: string; controllerNodeId: string; walk: number }[] = [];
+  const claimMineIds = new Set<string>();
+  for (const target of graph.claimMine ?? []) {
+    if (target.controllerNodeId === graph.colony?.controllerNodeId || claimMineIds.has(target.controllerNodeId)) {
+      continue;
+    }
+    const targetCtrl = graph.nodes[target.controllerNodeId];
+    const owned = Boolean(targetCtrl?.controller?.my ?? targetCtrl?.owned);
+    const walk = walkTo(graph, target.controllerNodeId);
+    if (owned) {
+      const ttd = targetCtrl?.controller?.ticksToDowngrade;
+      if (ttd === undefined || !needsClaimRefresh(ttd, walk)) continue;
+    }
+    claimMineIds.add(target.controllerNodeId);
+    claimMinePlan.push({ room: target.room, controllerNodeId: target.controllerNodeId, walk });
+  }
   if (resBody) {
     for (const cNode of graph.controllerNodes) {
-      if (cNode.owned) continue;
+      if (cNode.owned || cNode.controller?.my || claimMineIds.has(cNode.id)) continue;
       const nSrc = sourcesByCtrl.get(cNode.id) ?? 0;
       if (nSrc <= 0) continue;
       const wSteps = walkTo(graph, cNode.id);
@@ -1697,6 +1717,23 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
     chains.push(`claim(${colony.room})`);
   }
+  for (const target of claimMinePlan) {
+    ops.push(
+      ...makeCrewedOp(
+        "claim",
+        graph.roomName,
+        {
+          spawnNodeId: spawnNode.id,
+          controllerNodeId: target.controllerNodeId,
+          body: { work: 0, carry: 0, move: 1, claim: 1 },
+          count: 1,
+          walk: target.walk
+        },
+        { priority: 381, replaceLead: 0 }
+      )
+    );
+    chains.push(`claimMine(${target.room})`);
+  }
   const reachOfSite = (s: WorldNode): number =>
     founding ? Math.max(1, Math.max(Math.abs(founding.x - s.x), Math.abs(founding.y - s.y))) : Infinity;
   const feeders = founding
@@ -1761,7 +1798,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const walkSteps = walkTo(graph, src.id);
     const srcCtrl = src.controllerNodeId ? graph.nodes[src.controllerNodeId] : undefined;
     const resPlan = srcCtrl && !srcCtrl.owned ? reserveDecision.get(srcCtrl.id) : undefined;
-    const sourceRate = srcCtrl?.owned || resPlan ? SOURCE_RATE : src.sourceCapEt ?? SOURCE_RATE;
+    const sourceRate =
+      srcCtrl?.owned || resPlan || (srcCtrl && claimMineIds.has(srcCtrl.id))
+        ? SOURCE_RATE
+        : src.sourceCapEt ?? SOURCE_RATE;
     const hunt = hunts.get(src.room);
     if (graph.dens?.[src.room] && !hunt) continue;
     const huntShare = hunt ? hunt[0].score.energyEt / graph.dens![src.room].sources : 0;
@@ -2837,7 +2877,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const labCount = labNode?.labs?.length ?? 0;
   const tender = labNode && labTenderBody(budget, labCount);
   const tenderHire = labNode && tender && scoreSpawn(tender, walkTo(graph, labNode.id));
-  const labChoice = ((): LabChoice | null => {
+  const labState = (() => {
     if (!labNode || !tender || !tenderHire) return null;
     const crew = graph.rooms[roomName].creeps.filter(c => c.memory.job === `react:${labNode.id}`);
     const world = labWorld(labNode, crew);
@@ -2849,16 +2889,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
     const before = prior?.ops.find((op): op is OpOf<"react"> => op.kind === "react" && !op.retiring);
     const { energyEt } = scoreReact(tender, tenderHire.arrivalTtl ?? 0, 1).consumes;
-    return chooseGoal(
-      labCount,
-      held,
-      owned,
-      energyEt,
-      crew.length > 0 ? 0 : opsBodyCost(tender),
-      market,
-      before?.inputs.goal?.target
-    );
+    const hire = crew.length > 0 ? 0 : opsBodyCost(tender);
+    const target = before?.inputs.goal?.target;
+    const choice = chooseGoal(labCount, held, owned, energyEt, hire, market, target);
+    return { labCount, held, owned, energyEt, hire, target, choice };
   })();
+  const labChoice = labState?.choice ?? null;
 
   /** Some bid beats keeping it, once the terminal has the energy to ship. */
   const wouldSell = (good: ResourceConstant): boolean => {
@@ -2941,7 +2977,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const worth = keepWorth(usualWorth(ore.mineralType, market), stock);
     const goods = [ore.mineralType, ...(Object.keys(terminalNode?.terminal?.store ?? {}) as ResourceConstant[])];
     const fuel = to === terminalNode && goods.some(wouldSell) ? SHIPPING_FUEL : 0;
-    const body = diggerBody(budget, dist, worth, left, walk);
+    const maxRate = oreDemandRate(ore.mineralType, ore.mineralAmount, stock, walk, market, labState);
+    const body = diggerBody(budget, dist, worth, left, walk, maxRate);
     if (!body) return;
     const hire = scoreSpawn(body, walk);
     const score = scoreDig(body, dist, hire.arrivalTtl ?? 0, left);
@@ -3405,7 +3442,9 @@ function planVoyage(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[]
   if (!body) return [];
   const wanted =
     trade === "claim" ? 1 : voyage.spots.reduce((sum, spots) => sum + workmenPerSource(body, PIONEER_HAUL, spots), 0);
-  const count = Math.max(0, wanted - gone);
+  // The next builder arrives before the last one dies, even when that falls just after a plan.
+  const lead = trade === "claim" ? 0 : (scoreSpawn(body, walk).deliveryTicks ?? 0) + PLAN_INTERVAL;
+  const count = Math.max(0, wanted - gone.filter(left => left > lead).length);
   if (count === 0 && !crewOn(graph, crossId(trade, to))) return [];
   ops.push(
     ...makeCrewedOp(
@@ -3644,7 +3683,10 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
   );
   const settlers = new Set(plan.ops.filter(op => settlingBuilds.has(op.id)).map(op => minersOf(op)?.id));
   const settles = (op: Op): boolean =>
-    op.kind === "claim" || op.kind === "cross" || settlers.has(op.id) || settlingBuilds.has(op.id);
+    (op.kind === "claim" && op.inputs.controllerNodeId === graph.colony?.controllerNodeId) ||
+    op.kind === "cross" ||
+    settlers.has(op.id) ||
+    settlingBuilds.has(op.id);
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
@@ -3669,6 +3711,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       !op.retiring &&
       !BODILESS.includes(op.kind) &&
       !raidedRoom(graph, op) &&
+      !(op.kind === "hunt" && op.inputs.room !== graph.roomName && graph.raids[op.inputs.room]) &&
       !idleReservation(op) &&
       !unfedBuild(op) &&
       !sinkWaitsForBuild(op) &&
@@ -3720,6 +3763,13 @@ export function adoptionWorth(graph: NodeGraph, op: Op, c: Creep, dist: number):
   const fresh = "crew" in op.inputs ? op.inputs.crew.arrivalTtl : 0;
   const carried = c.store.getUsedCapacity();
   if (fresh <= 0 || !canDo(graph, op, c) || carried > c.store[RESOURCE_ENERGY]) return 0;
+  if (isHaulLike(op) && c.getActiveBodyparts(WORK) > 0) return 0;
+  if (op.kind === "mine" && !(op.body.carry > 0) && c.getActiveBodyparts(CARRY) > 0) return 0;
+  const colon = c.memory.job?.indexOf(":") ?? -1;
+  if (colon > 0 && c.memory.job) {
+    const group = (kind: string): string => (kind === "haul" || kind === "roadHaul" ? "haul" : kind);
+    if (group(c.memory.job.slice(0, colon)) !== group(op.kind)) return 0;
+  }
   const load = Math.ceil(carried / CARRY_CAP);
   const heavy = c.body.filter(p => p.type !== MOVE && p.type !== CARRY).length;
   const walk = loadedTripTicks(heavy, load, c.getActiveBodyparts(MOVE), dist, false);
@@ -3737,6 +3787,7 @@ export function bestAdoption(
     const offers = homes.filter(from => from !== to && from.idle.length > 0);
     if (offers.length === 0) continue;
     for (const { op } of headcount(to.graph, to.plan).understaffed) {
+      if (isHaulLike(op) && !haulSupplied(to.graph, op.inputs.supply.at, j => j.memory.job)) continue;
       const hire = to.plan.ops.find((o): o is OpOf<"spawn"> => o.kind === "spawn" && o.inputs.forId === op.id);
       const station = op.kind === "build" ? op.inputs.site : to.graph.nodes[hire?.inputs.at ?? ""];
       if (!station) continue;
@@ -3984,8 +4035,13 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const mustHave = incomplete.filter(
       x =>
         (x.have === 0 || settlingBuilds.has(x.op.id)) &&
-        (surplus || (x.op.kind === "reserve" && !isCushionedReserve(x.op)) || x.op.kind === "scout" || settles(x.op)) &&
+        (surplus ||
+          (x.op.kind === "reserve" && !isCushionedReserve(x.op)) ||
+          x.op.kind === "claim" ||
+          x.op.kind === "scout" ||
+          settles(x.op)) &&
         (settles(x.op) ||
+          x.op.kind === "claim" ||
           x.op.kind === "scout" ||
           x.op.kind === "build" ||
           x.op.kind === "repair" ||
@@ -3993,10 +4049,20 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
           x.op.kind === "upgrade" ||
           (x.op.kind === "reserve" && !isCushionedReserve(x.op)))
     );
+    const urgentReserveDiff = (a: Op, b: Op): number => {
+      if (a.kind !== "reserve" || b.kind !== "reserve") return 0;
+      const ra = reserveRemTicks(a);
+      const rb = reserveRemTicks(b);
+      return ra < RESERVE_URGENT || rb < RESERVE_URGENT ? ra - rb : 0;
+    };
     if (mustHave.length > 0) {
       rule = "one-of-each-sink";
       pickList = mustHave.sort(
-        (a, b) => Number(settles(b.op)) - Number(settles(a.op)) || kindRank(a.op) - kindRank(b.op)
+        (a, b) =>
+          Number(settles(b.op)) - Number(settles(a.op)) ||
+          kindRank(a.op) - kindRank(b.op) ||
+          urgentReserveDiff(a.op, b.op) ||
+          b.op.priority - a.op.priority
       );
     } else if (filler) {
       rule = "filler";
@@ -4053,6 +4119,11 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
             const ta = tier(a.op);
             const tb = tier(b.op);
             if (ta !== tb) return ta - tb;
+            if (ta === 50) {
+              const diff = urgentReserveDiff(a.op, b.op);
+              if (diff !== 0) return diff;
+              if (b.op.priority !== a.op.priority) return b.op.priority - a.op.priority;
+            }
             if (ta < 999) return pairedOrder(a, b);
             if (ta === 1300) {
               const diff = reserveRemTicks(a.op) - reserveRemTicks(b.op);
@@ -4184,6 +4255,66 @@ export function savesEnergy(graph: NodeGraph, plan: OpPlan): boolean {
   if (!desk || !dig || countOpStaff(graph.rooms[graph.roomName].creeps, dig.id, 0) === 0) return false;
   const load = Math.min(dig.inputs.fuel - desk.store[RESOURCE_ENERGY], dig.body.carry * CARRY_CAP);
   return load > 0 && bankSpare(graph) < load;
+}
+
+export interface OreLabState {
+  labCount: number;
+  held: Record<string, number>;
+  owned: Record<string, number>;
+  energyEt: number;
+  hire: number;
+  target?: string;
+  choice: LabChoice | null;
+}
+
+export function oreDemandRate(
+  oreType: string,
+  amount: number,
+  stock: number,
+  walk: number,
+  market?: Market,
+  labState?: OreLabState | null
+): number | undefined {
+  const credit = creditWorth(market);
+  if (!market || credit === null) return undefined;
+  const usual = Math.max(labState?.choice?.inUse[oreType] ?? 0, usualWorth(oreType, market));
+  const keep = keepWorth(usual, stock);
+  const sellable = market
+    .bids(oreType)
+    .filter(b => b.amount >= MIN_LOT && b.price * credit - shipShare(b.range) > keep)
+    .reduce((sum, b) => sum + b.amount, 0);
+
+  let labRate = 0;
+  if (labState) {
+    const rateFor = (choice: LabChoice | null, stockIn: Record<string, number>): number => {
+      if (!choice) return 0;
+      const recipe = planRecipe(choice.goal.target, choice.goal.batch, stockIn);
+      const used = recipe?.uses[oreType] ?? 0;
+      if (used <= 0) return 0;
+      const made = Object.values(recipe!.makes).reduce((sum, n) => sum + n, 0);
+      return made > 0 ? (used / made) * choice.reactEt : 0;
+    };
+    if (labState.choice) {
+      labRate = rateFor(labState.choice, labState.held);
+    } else if (amount > 0 && sellable < amount) {
+      const extra = Math.min(amount, BATCH);
+      const held = { ...labState.held, [oreType]: (labState.held[oreType] || 0) + extra };
+      const owned = { ...labState.owned, [oreType]: (labState.owned[oreType] || 0) + extra };
+      const next = chooseGoal(
+        labState.labCount,
+        held,
+        owned,
+        labState.energyEt,
+        labState.hire,
+        market,
+        labState.target
+      );
+      labRate = rateFor(next, held);
+    }
+  }
+
+  const life = Math.max(1, CREEP_LIFE - walk);
+  return labRate + sellable / life;
 }
 
 export function describeOpPlan(plan: OpPlan): string {

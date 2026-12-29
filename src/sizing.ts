@@ -199,7 +199,14 @@ export function postMinerBody(budget: number, sourceRate = SOURCE_RATE): BodySha
  * one life, at `worth` energy a unit and never more than the `left` units, beats its price by the most.
  * It digs and carries, since filling up takes far longer than the walk. Null when none pays.
  */
-export function diggerBody(budget: number, dist: number, worth: number, left: number, walk = dist): BodyShape | null {
+export function diggerBody(
+  budget: number,
+  dist: number,
+  worth: number,
+  left: number,
+  walk = dist,
+  maxRate = Infinity
+): BodyShape | null {
   let best: BodyShape | null = null;
   let bestGain = 0;
   for (let work = 1; work < BODY_PART_LIMIT; work++) {
@@ -209,7 +216,7 @@ export function diggerBody(budget: number, dist: number, worth: number, left: nu
         const cost = bodyCost(body);
         if (cost > budget || partCount(body) > BODY_PART_LIMIT) continue;
         const life = Math.max(0, CREEP_LIFE - walk * walkPace(body));
-        const gain = Math.min(digRate(body, dist) * life, left) * worth - cost;
+        const gain = Math.min(digRate(body, dist) * life, left, maxRate * life) * worth - cost;
         if (gain > bestGain) {
           best = body;
           bestGain = gain;

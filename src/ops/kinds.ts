@@ -16,6 +16,7 @@ import {
   runHubKeeper,
   runHunting,
   runLink,
+  runMinHaul,
   runMineralHauling,
   runMineralMining,
   runRepair,
@@ -36,6 +37,7 @@ import {
   scoreHaulMineral,
   scoreHunt,
   scoreLink,
+  scoreMinHaul,
   scoreMine,
   scoreMineMineral,
   scoreReact,
@@ -48,7 +50,7 @@ import {
   towerPower
 } from "./ops";
 import { crossId } from "./shards";
-import { bankSpare } from "./stock";
+import { bankReserve, bankSpare } from "./stock";
 import { layRoad, markFirstSpawn, spawnName } from "./sites";
 import { MEND_EVERY, nextRepair, towerMend } from "./upkeep";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
@@ -451,6 +453,22 @@ export const OP_TYPES: OpTypes = {
       const hub = graph.spawnNode;
       if (!mineral || !to || !hub) return null;
       return runDigging({ mineral, to, hub, dist: i.dist, fuel: i.fuel, spare: bankSpare(graph) }, creep);
+    }
+  },
+  minHaul: {
+    actor: "creep",
+    station: i => i.terminalNodeId,
+    id: i => `minHaul:${i.terminalNodeId}`,
+    score: i =>
+      crewed("mineral", i.terminalNodeId, i.crew, ttl =>
+        scoreMinHaul(i.crew.body, i.dist, ttl, i.resources.length > 0 || i.fuel > 0 ? Infinity : 0)
+      ),
+    run: ({ graph }, i, creep) => {
+      const to = graph.nodes[i.terminalNodeId];
+      const hub = graph.spawnNode;
+      if (!to || !hub) return null;
+      const spare = Math.max(0, bankSpare(graph) - bankReserve(graph));
+      return runMinHaul({ hub, to, dist: i.dist, resources: i.resources, fuel: i.fuel, spare }, creep);
     }
   },
   react: {

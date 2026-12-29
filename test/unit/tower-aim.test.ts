@@ -55,7 +55,7 @@ const widths = (ticks: number, towers: number, raid: any[]): number[] =>
 
 describe("tower aim", () => {
   before(() => {
-    for (const [name, value] of Object.entries(constants)) if (/^TOWER_|^HEAL|^BOOSTS$/.test(name)) g[name] = value;
+    for (const [name, value] of Object.entries(constants)) if (/^TOWER_|^HEAL|^BOOSTS$|^REPAIR_POWER$/.test(name)) g[name] = value;
   });
   const oldGame = g.Game;
   beforeEach(() => {
