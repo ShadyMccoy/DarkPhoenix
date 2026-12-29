@@ -160,6 +160,7 @@ const hunters = new Map<string, FighterShape | null>();
  * At least one MOVE to each other part. Null when none can be bought. Remembered, as every plan asks again.
  */
 export function hunterBody(budget: number, lairs: number, lap: number): FighterShape | null {
+  if (lairs <= 0) return null;
   const key = `${budget}:${lairs}:${lap}`;
   const known = hunters.get(key);
   if (known !== undefined) return known;
@@ -409,7 +410,7 @@ export function fillerCount(
  */
 export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
-  if (budget < overhead + PART_COST.work) return null;
+  if (maxWork <= 0 || budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
   const carry = work === 15 && budget >= 5000 ? 2 : 1;
   const extraMove =
