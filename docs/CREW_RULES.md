@@ -1,6 +1,6 @@
 # Crew rules: a plan change never wastes a living creep
 
-Status: **rule 1 is approved and built** (2026-12-29). **Rule 2 is approved, not built yet** (2026-12-29). **Rule 3 is a draft**: no bot code follows it.
+Status: **rule 1 is approved and built** (`fdd5466`, 2026-12-29). **Rule 2 is approved and built** (`171651d`, 2026-12-29). **Rule 3 is a draft**: no bot code follows it.
 The problem, the root cause and the gym are in `docs/HANDOVER_ORPHANS.md`.
 
 A creep is paid for when it spawns. From then on every tick it spends without work is lost, and every hire that
