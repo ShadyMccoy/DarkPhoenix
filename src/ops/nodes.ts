@@ -8,7 +8,7 @@
 import { KEEPER_SOURCE_ENERGY, KEEPER_SOURCE_RATE } from "../primitives";
 import { hunterBody } from "../sizing";
 import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
-import { Land, landWorth, shedColony, sponsorColonies } from "./colonies";
+import { Land, claimMineTargets, landWorth, shedColony, sponsorColonies } from "./colonies";
 import {
   Door,
   Flood,
@@ -951,6 +951,7 @@ interface Realm {
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
   sheds: Record<string, { room: string; controllerNodeId: string }>;
+  claimMine: Record<string, { room: string; controllerNodeId: string }[]>;
   hunts: Record<string, Hunt & { home: string }>;
 }
 
@@ -1018,7 +1019,18 @@ function readRealm(
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
   }
   for (const s of sources) if (hunts[s.room]) miningRoomOf[s.id] = hunts[s.room].home;
-  return { hubs, miningRoomOf, lookoutOf: lookoutsOf(hubs), colonies, sheds, hunts };
+  const miningRooms = new Set<string>();
+  for (const s of sources) if (miningRoomOf[s.id]) miningRooms.add(s.room);
+  const claimMineRaw = claimMineTargets(homes, lands, slots, walk, sponsored, {
+    blocked,
+    miningRooms,
+    claimEnabled: Memory.claimRooms !== false
+  });
+  const claimMine: Realm["claimMine"] = {};
+  for (const home of Object.keys(claimMineRaw)) {
+    claimMine[home] = claimMineRaw[home].map(({ room, controllerNodeId }) => ({ room, controllerNodeId }));
+  }
+  return { hubs, miningRoomOf, lookoutOf: lookoutsOf(hubs), colonies, sheds, claimMine, hunts };
 }
 
 /** The owned room a creep works for: the one that has its job now, whoever hired it. Whoever built a
@@ -1836,6 +1848,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     miningRoomOf: realm.miningRoomOf,
     colony,
     shed: realm.sheds[room.name],
+    claimMine: realm.claimMine[room.name],
     raids,
     hostiles: cache.hostiles,
     dens,

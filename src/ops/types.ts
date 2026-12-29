@@ -152,6 +152,7 @@ export interface NodeGraph {
   miningRoomOf: Record<string, string>;
   colony?: Colony;
   shed?: { room: string; controllerNodeId: string };
+  claimMine?: { room: string; controllerNodeId: string }[];
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
   /** Hostile creeps in sight, by room. */
