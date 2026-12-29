@@ -413,12 +413,24 @@ export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyS
   if (maxWork <= 0 || budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
   const carry = work === 15 && budget >= 5000 ? 2 : 1;
-  const extraMove =
-    work >= 12 &&
-    walk !== undefined &&
-    walk >= 15 &&
-    budget >= work * PART_COST.work + carry * PART_COST.carry + 2 * PART_COST.move;
-  return { work, carry, move: extraMove ? 2 : 1 };
+  let move = 1;
+  if (work >= 12 && walk !== undefined && walk >= 15) {
+    const valid: { m: number; score: number }[] = [];
+    let bestScore = -1;
+    for (let m = 1; m <= work; m++) {
+      const candidate = { work, carry, move: m };
+      const cost = bodyCost(candidate);
+      if (cost > budget || partCount(candidate) > BODY_PART_LIMIT) break;
+      const life = CREEP_LIFE - walk * walkPace(candidate);
+      if (life <= 0) continue;
+      const score = (work * life) / cost;
+      valid.push({ m, score });
+      if (score > bestScore) bestScore = score;
+    }
+    const picked = valid.find(v => v.score >= bestScore * 0.99);
+    if (picked) move = picked.m;
+  }
+  return { work, carry, move };
 }
 
 /**
