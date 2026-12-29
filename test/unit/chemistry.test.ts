@@ -93,6 +93,31 @@ describe("gym 2: what the labs make", () => {
     assert.isAtMost(inUse.O, 3);
   });
 
+  describe("what our own creeps save counts as worth", () => {
+    const raw = { Z: 9000, K: 9000, U: 9000, L: 9000, H: 9000, O: 9000 };
+    const plain = market({ Z: 1, K: 1, U: 1, L: 1, H: 1, O: 1 });
+    const goal = (stock: Record<string, number>, own: any, m = plain) =>
+      chooseGoal(3, stock, stock, 0.2, 300, m, undefined, own)?.goal ?? null;
+    const GH = { worth: 24, amount: 600 };
+
+    it("a boost nobody trades is made, as much as is wanted and no more", () => {
+      assert.isNull(goal(raw, {}));
+      assert.deepEqual(goal(raw, { GH }), { target: "GH", batch: 600 });
+      assert.deepEqual(goal({ ...raw, GH: 500 }, { GH }), { target: "GH", batch: 100 });
+      assert.isNull(goal({ ...raw, GH: 600 }, { GH }));
+    });
+    it("not when it saves less than its ingredients are worth", () =>
+      assert.isNull(goal(raw, { GH: { worth: 4, amount: 600 } })));
+    it("a buyer who pays more than we save still gets a full batch", () =>
+      assert.deepEqual(goal(raw, { GH }, market({ Z: 1, K: 1, U: 1, L: 1, H: 1, O: 1, GH: 50 })), { target: "GH", batch: BATCH }));
+    it("GH first; once upgraders have it, it becomes GH2O only for the difference", () => {
+      const own = (gh2o: number) => ({ GH: { worth: 24, amount: 600 }, GH2O: { worth: gh2o, amount: 600 } });
+      assert.equal(goal(raw, own(39))!.target, "GH");
+      assert.deepEqual(goal({ ...raw, GH: 600 }, own(39)), { target: "GH2O", batch: 600 });
+      assert.isNull(goal({ ...raw, GH: 600 }, own(25)), "a step up of 1 does not pay for O and H");
+    });
+  });
+
   it("small remainders of a chain are worked off, not left lying", () => {
     const stock = { Z: 25, K: 25, U: 25, L: 25, O: 20, H: 80, UL: 25, ZK: 25, GH: 20, G: 10, OH: 60, X: 105, GH2O: 25 };
     const goal = { target: "XGH2O", batch: 105 };

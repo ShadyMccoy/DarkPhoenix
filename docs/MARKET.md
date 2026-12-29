@@ -141,7 +141,17 @@ from the game, so nothing new is stored in Memory.
 ### 10. What is built
 
 `src/ops/trade.ts` holds `V`, `c`, the gains of the five moves, and what boosts and their
-ingredients are worth. Nothing in the bot calls it yet, and `keepWorth` still stands.
+ingredients are worth. The moves are not wired in yet, and `keepWorth` still stands.
+
+The lab planner now counts what a boost saves our own upgraders (`upgraderUses`): two lives of
+30 units for every WORK part, less what stronger boosts in stock cover. It makes GH first, then
+turns it into GH2O for the difference, and stops when they have enough. The terminal does not
+sell that stock to a bid that pays less than it saves. **Do not push this live before the
+boosting step exists:** until then the boosts would only pile up, unused.
+
+Known flaw, older than this: a compound that hardly trades still gets a price from its few
+days of history (GH: about 2,800), so the labs may make more of it to sell than anyone buys.
+
 `node scripts/market-replay.js` runs it over the saved books. First result, 28 December:
 
 - An energy sold gave 81 to 104 credits over the day, about 95 in the middle.

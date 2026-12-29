@@ -37,8 +37,8 @@ import {
   fillerCount,
   guardCrew,
   haulerBodyFor,
-  labTenderBody,
   haulerFleetFor,
+  labTenderBody,
   minerBody,
   mineralHaulerBody,
   mineralMinerBody,
@@ -89,6 +89,7 @@ import { mineableSources } from "./nodes";
 import { bankFlow, bankSpare } from "./stock";
 import { LabChoice, chooseGoal } from "./chemistry";
 import { totalStock } from "./labs";
+import { upgraderUses } from "./trade";
 import { ORE_CAP, bestSale, keepWorth, shipShare, usualWorth } from "./worth";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
@@ -2680,7 +2681,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const oreStock = (ore: ResourceConstant): number =>
     (storage?.store[ore] ?? 0) + (terminalNode?.terminal?.store[ore] ?? 0);
 
+  const burnEt = (): number => Math.min(rclUpgradeCap, spawnResidualEt + directCtrlEt);
+
   const { labNode } = graph;
+  const boostsHeld = { ...storage?.store, ...terminalNode?.terminal?.store } as Record<string, number>;
+  for (const good of Object.keys(boostsHeld)) boostsHeld[good] = oreStock(good as ResourceConstant);
+  const ownUses = labNode ? upgraderUses(burnEt(), boostsHeld) : {};
   const labCount = labNode?.labs?.length ?? 0;
   const tender = labNode && labTenderBody(budget, labCount);
   const tenderHire = labNode && tender && scoreSpawn(tender, walkTo(graph, labNode.id));
@@ -2703,7 +2709,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       energyEt,
       crew.length > 0 ? 0 : opsBodyCost(tender),
       market,
-      before?.inputs.goal?.target
+      before?.inputs.goal?.target,
+      ownUses
     );
   })();
 
@@ -2711,7 +2718,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const wouldSell = (good: ResourceConstant): boolean => {
     if (!market || good === RESOURCE_ENERGY || usualWorth(good, market) === 0) return false;
     const stock = oreStock(good);
-    return bestSale(good, market, stock, stock, SHIPPING_FUEL, labChoice?.inUse[good]) !== null;
+    return bestSale(good, market, stock, stock, SHIPPING_FUEL, labChoice?.inUse[good], ownUses[good]) !== null;
   };
 
   const planSale = (): void => {
@@ -2720,7 +2727,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     for (const ore of Object.keys(desk.store) as ResourceConstant[]) {
       if (ore === RESOURCE_ENERGY || usualWorth(ore, market) === 0) continue;
       const inUse = labChoice?.inUse[ore];
-      const sale = bestSale(ore, market, oreStock(ore), desk.store[ore], desk.store[RESOURCE_ENERGY], inUse);
+      const sale = bestSale(
+        ore,
+        market,
+        oreStock(ore),
+        desk.store[ore],
+        desk.store[RESOURCE_ENERGY],
+        inUse,
+        ownUses[ore]
+      );
       if (!sale) continue;
       const { bid, amount, leave, net } = sale;
       ops.push(
@@ -2749,7 +2764,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const leavesBurners = (energyEt: number, spawnPartsEt: number): boolean => {
     if (!uBody) return false;
     const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlSteps).arrivalTtl ?? 0, 100);
-    const burnt = Math.min(rclUpgradeCap, spawnResidualEt + directCtrlEt);
+    const burnt = burnEt();
     const burnParts = burn.cpEt > 0 ? (burnt * burn.consumes.spawnPartsEt) / burn.cpEt : 0;
     return energyEt <= spawnResidualEt && spawnUsed + burnParts + spawnPartsEt <= spawnCapPartsEt;
   };

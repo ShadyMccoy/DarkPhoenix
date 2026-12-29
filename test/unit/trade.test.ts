@@ -1,12 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { MARKET_CUT, boostWorth, creditRate, energyBidNet, gainOf, ingredientWorth, nextWorth } from "../../src/ops/trade";
+import { MARKET_CUT, boostWorth, creditRate, energyBidNet, gainOf, ingredientWorth, nextWorth, upgraderUses } from "../../src/ops/trade";
 import { shipShare } from "../../src/ops/worth";
 const C = require("@screeps/common/lib/constants");
 
 describe("trade: what a unit is worth and what a move gains", () => {
   const scope = global as any;
-  const names = ["CREEP_LIFE_TIME", "LAB_BOOST_MINERAL", "LAB_BOOST_ENERGY"];
+  const names = ["CREEP_LIFE_TIME", "LAB_BOOST_MINERAL", "LAB_BOOST_ENERGY", "BOOSTS"];
   const saved = names.map(n => scope[n]);
   before(() => names.forEach(n => (scope[n] = C[n])));
   after(() => names.forEach((n, i) => (scope[n] = saved[i])));
@@ -50,6 +50,22 @@ describe("trade: what a unit is worth and what a move gains", () => {
     assert.closeTo(boostWorth(C.BOOSTS.work.GH.upgradeController, 1), 25 - 20 / 30, 1e-9);
     assert.closeTo(boostWorth(C.BOOSTS.work.GH2O.upgradeController, 1), 40 - 20 / 30, 1e-9);
     assert.closeTo(boostWorth(C.BOOSTS.work.LH.build, 5), 125 - 20 / 30, 1e-9);
+  });
+
+  describe("what our own upgraders want of each boost", () => {
+    const amounts = (held: Record<string, number>): number[] => {
+      const uses = upgraderUses(10, held);
+      return ["GH", "GH2O", "XGH2O"].map(b => uses[b].amount);
+    };
+    it("two lives of every WORK part, with nothing in stock", () => assert.deepEqual(amounts({}), [600, 600, 600]));
+    it("a stronger boost in stock leaves less for the weaker ones", () => {
+      assert.deepEqual(amounts({ GH2O: 200 }), [400, 600, 600]);
+      assert.deepEqual(amounts({ XGH2O: 100, GH2O: 900 }), [0, 500, 600]);
+    });
+    it("each at what it saves", () => {
+      assert.closeTo(upgraderUses(10, {}).GH2O.worth, boostWorth(1.8, 1), 1e-9);
+      assert.deepEqual(Object.keys(upgraderUses(10, {})).sort(), ["GH", "GH2O", "XGH2O"]);
+    });
   });
 
   it("an ingredient is worth what the product leaves after paying for the others", () => {

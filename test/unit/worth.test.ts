@@ -67,3 +67,16 @@ describe("gym 3: which bid to serve", () => {
     assert.equal(sell([bid("dust", 20, 1, 100), bid("deep", 9, 1, 5000)])!.bid.id, "deep");
   });
 });
+
+describe("trade: what our own creeps want is not sold cheaply", () => {
+  const own = { worth: 24, amount: 600 };
+  const m = (price: number): Market => market([bid("b", price, 0)], { energy: 2, GH: 6 });
+  it("a low bid gets only what is left over", () => {
+    assert.equal(bestSale("GH", m(20), 1000, 1000, 1e6, 0, own)!.amount, 400);
+    assert.isNull(bestSale("GH", m(20), 600, 600, 1e6, 0, own));
+  });
+  it("what lies in the storage covers part of the want", () =>
+    assert.equal(bestSale("GH", m(20), 1000, 700, 1e6, 0, own)!.amount, 400));
+  it("a bid worth more than it saves gets all of it", () =>
+    assert.equal(bestSale("GH", m(60), 600, 600, 1e6, 0, own)!.amount, 600));
+});

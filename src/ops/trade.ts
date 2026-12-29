@@ -1,13 +1,7 @@
-import { shipShare } from "./worth";
+import { Use, shipShare } from "./worth";
 
 /** The market's share of every order posted. */
 export const MARKET_CUT = 0.05;
-
-/** One use of a good: energy worth a unit, and how much stock it calls for. */
-export interface Use {
-  worth: number;
-  amount: number;
-}
 
 /** What one more unit is worth: stock covers the best uses first, and beyond the last use it is worth nothing. */
 export function nextWorth(uses: Use[], stock: number): number {
@@ -76,3 +70,22 @@ const GAINS: Record<Move, (t: Trade) => number> = {
 
 /** Energy worth gained by each unit a move trades. */
 export const gainOf = (move: Move, trade: Trade): number => GAINS[move](trade);
+
+/** Lives of every WORK part for which a boost is kept in stock. */
+const BOOST_LIVES = 2;
+
+/** What our own upgraders want of each boost: two lives of every WORK part, less what stronger boosts in stock cover. */
+export function upgraderUses(workParts: number, held: Record<string, number>): Record<string, Use> {
+  const wanted = workParts * LAB_BOOST_MINERAL * BOOST_LIVES;
+  const factors = Object.entries(BOOSTS.work as Record<string, Record<string, number>>)
+    .map(([boost, effects]) => ({ boost, factor: effects.upgradeController ?? 1 }))
+    .filter(b => b.factor > 1)
+    .sort((a, b) => b.factor - a.factor);
+  const uses: Record<string, Use> = {};
+  let covered = 0;
+  for (const { boost, factor } of factors) {
+    uses[boost] = { worth: boostWorth(factor, 1), amount: Math.max(0, wanted - covered) };
+    covered += held[boost] || 0;
+  }
+  return uses;
+}
