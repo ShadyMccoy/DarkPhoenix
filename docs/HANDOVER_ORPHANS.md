@@ -17,12 +17,12 @@ afterwards. Nothing requires that every living creep comes out with work. That h
 2. **Two answers to "whose creep is this?"** The plan says which room has the job; `homeOf` separately worked out which
    room has the creep, and for a colony's builders it said the old one. The new room then hired again. Rule 1 ended this.
 
-The rules are in `docs/CREW_RULES.md`: 1 is built, 2 and 3 are drafts. `docs/JOB_LOCK.md` has a wider idea: start
+The rules are in `docs/CREW_RULES.md`: 1 and 2 are built, 3 is a draft. `docs/JOB_LOCK.md` has a wider idea: start
 planning from the living creeps, then decide only the next hire.
 
 ## The gym
 
-`npm run gym:orphans` (about 10 seconds; `-- --who` names the creeps). It exits 1 while a creep goes more than 50 ticks
+`npm run gym:orphans` (about 20 seconds; `-- --who` names the creeps). It exits 1 while a creep goes more than 50 ticks
 in a row without work. That limit is two planning rounds: a proposal, not agreed. `handover` also fails if a builder is
 hired for the colony, or if its site gets less than 95% of the energy it gets without a handover.
 
@@ -30,8 +30,13 @@ hired for the colony, or if its site gets less than 95% of the energy it gets wi
 |---|---|---|
 | `handover` | a nearer room takes over the colony | both |
 | `site-done` | in one room, a site finishes and the next wants fewer builders (two builders are added by hand, to copy W1S27) | leftovers only |
+| `next-door` | a room loses a builder while an idle one stands in the next room | leftovers only |
+| `too-old` | the same, but the idle builder would die on the way: it must stay | leftovers only |
+| `too-small` | the same, but the idle builder has a far smaller body: it must go, and a whole one is still hired | leftovers only |
 
-One deterministic run each, 300 ticks. Bot B is a throwaway patch, not in the repo:
+The last three belong to rule 2 and pass with it; their numbers are in `docs/CREW_RULES.md`. `site-done` still fails.
+
+The first two, one deterministic run each, 300 ticks. Bot B is a throwaway patch, not in the repo:
 
 | Bot | `handover`: stranded / longest / colony builders hired | `site-done`: stranded / longest | Verdict |
 |---|---|---|---|

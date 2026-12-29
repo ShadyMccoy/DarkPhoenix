@@ -4,12 +4,13 @@
  * Every tick:
  *   1. Build the NodeGraph (the one Game.* reader; attaches live handles)
  *   2. Replan (pure hypothetical chain search, cached for PLAN_INTERVAL)
- *   3. Run each op directly from its node & creep handles
- *   4. Run the spawn queue (strict priority + one headcount)
- *   5. Accumulate actuals + CPU per op and reconcile against recorded predictions
+ *   3. Once every room has planned, hand open jobs to idle creeps of other rooms
+ *   4. Run each op directly from its node & creep handles
+ *   5. Run the spawn queue (strict priority + one headcount)
+ *   6. Accumulate actuals + CPU per op and reconcile against recorded predictions
  */
 import "./ambient";
-import { buildNodeGraph, newsOf, readOutposts } from "./nodes";
+import { buildNodeGraph, distTo, newsOf, readOutposts } from "./nodes";
 import { computeRoomPlacement } from "./placement";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
@@ -25,7 +26,9 @@ import {
   runUpgrading
 } from "./ops";
 import {
+  Home,
   assignCreeps,
+  bestAdoption,
   chooseSpawn,
   describeOpPlan,
   feedsSpawn,
@@ -83,6 +86,28 @@ function finishLoad(c: Creep, graph: NodeGraph): void {
   runHauling(from, to, c);
 }
 
+function takeJob(c: Creep, job: string, room: string): void {
+  if (c.memory.job?.startsWith("upgrade:") && job.startsWith("build:")) {
+    c.memory.d = c.store.getFreeCapacity(RESOURCE_ENERGY) === 0;
+  }
+  c.memory.job = job;
+  c.memory.opRoom = room;
+  c.memory.arrived = false;
+}
+
+/** Open jobs go to idle creeps first, the best saving first. What is left over is spawned. */
+function adoptIdle(homes: Home[]): void {
+  for (let best = bestAdoption(homes, distTo); best; best = bestAdoption(homes, distTo)) {
+    const { creep, op, from, to } = best;
+    takeJob(creep, op.id, to.graph.roomName);
+    creep.memory.adopted = true;
+    from.idle.splice(from.idle.indexOf(creep), 1);
+    const old = from.graph.rooms[from.graph.roomName].creeps;
+    old.splice(old.indexOf(creep), 1);
+    to.graph.rooms[to.graph.roomName].creeps.push(creep);
+  }
+}
+
 /** On a shard without a spawn of ours: whoever came through a gate looks round, and the news goes home. */
 function lookRound(): void {
   const crew = Object.values(Game.creeps);
@@ -118,6 +143,7 @@ export const loop = (): void => {
     }
 
     const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
+    const homes: (Home & { room: Room; placement: ReturnType<typeof computeRoomPlacement> | null })[] = [];
 
     for (const roomName of Object.keys(Game.rooms)) {
       const room = Game.rooms[roomName];
@@ -166,17 +192,17 @@ export const loop = (): void => {
         }
       }
 
+      const idle: Creep[] = [];
+      for (const [c, job] of assignCreeps(graph, plan, idle)) takeJob(c, job, roomName);
+      homes.push({ graph, plan, idle, room, placement });
+    }
+
+    adoptIdle(homes);
+
+    for (const { graph, plan, room, placement } of homes) {
+      const roomName = room.name;
       const opsById = new Map<string, Op>();
       for (const op of plan.ops) opsById.set(op.id, op);
-
-      for (const [c, job] of assignCreeps(graph, plan)) {
-        if (c.memory.job?.startsWith("upgrade:") && job.startsWith("build:")) {
-          c.memory.d = c.store.getFreeCapacity(RESOURCE_ENERGY) === 0;
-        }
-        c.memory.job = job;
-        c.memory.opRoom = roomName;
-        c.memory.arrived = false;
-      }
 
       const ledgers = Memory.opsLedger ?? (Memory.opsLedger = {});
       const ledger =

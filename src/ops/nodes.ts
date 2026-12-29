@@ -259,6 +259,14 @@ function edgeBetween(
   return edge;
 }
 
+const NO_TOPOLOGY: CachedRoomTopology = { spots: {}, edges: {} };
+
+/** How far `c` is from where a job is done, or Infinity. */
+export function distTo(graph: NodeGraph, station: Place & { id: string }, c: Creep): number {
+  const at = { id: "creep", room: c.pos.roomName, x: c.pos.x, y: c.pos.y };
+  return edgeBetween(station, at, 1, NO_TOPOLOGY, graph.colony?.room)?.dist ?? Infinity;
+}
+
 /** Build the unified world NodeGraph anchored at `room`'s spawn (the ONE Game.* reader).
  *
  * Every source & controller across all visible/previously-observed rooms enters

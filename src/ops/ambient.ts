@@ -72,6 +72,8 @@ declare global {
     /** Hysteresis bit: true = delivering. */
     d?: boolean;
     opRoom?: string;
+    /** Took an open job while idle: it counts by what its body can do, not as a whole hire. */
+    adopted?: boolean;
     spawnedAt?: number;
     arrived?: boolean;
     /** Hunter: the lair it is on its way to. */
