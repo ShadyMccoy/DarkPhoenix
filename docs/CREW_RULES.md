@@ -121,7 +121,7 @@ and in `job-later` a leftover works at home until a job opens next door, then ta
 | crowding without the `spare` mark | 0 / 38 | 1 tick / 1 |
 | rule 3 | 0 / 38 | 0 ticks / 0 |
 
-**What it costs.** Nothing where nobody is left over: ten saved worlds gave identical numbers, 1,000 ticks each. With three jobless
+**What it costs.** Nothing where nobody is left over: ten worlds gave identical numbers, 1,000 ticks each. With three jobless
 builders put into six of them, four starts each, points + construction + stored energy per tick:
 
 | World | Before | Rule 3 | Change per start |
