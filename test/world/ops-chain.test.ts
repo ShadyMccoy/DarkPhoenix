@@ -69,6 +69,8 @@ function live(botFile: string, bank: number, minerals: boolean) {
     crew: (spawnedByOp.dig || 0) + (spawnedByOp.react || 0),
     shipped,
     credits: sim.credits,
+    dug: minerals ? ORE - (find(sim, "mineral")?.mineralAmount ?? 0) : 0,
+    oreLeft: held("O"),
     /** Ore left over counts for nothing: nobody has bought it. */
     value: used + held("energy") + held("H") * worth("H") + held("OH") * worth("OH") + sim.credits / USUAL.energy,
     delivers: Object.keys(promised).map(kind => ({ kind, share: given[kind] / promised[kind] }))
