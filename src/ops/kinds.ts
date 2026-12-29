@@ -261,7 +261,7 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
       const ctrl = graph.nodes[i.controllerNodeId];
-      return from && ctrl ? runUpgrading(from, ctrl, creep) : null;
+      return from && ctrl ? runUpgrading(from, ctrl, creep, graph.spawnNode) : null;
     }
   },
   work: {
