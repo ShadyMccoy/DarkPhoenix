@@ -8,6 +8,17 @@ suites green, and check the long run (`npm run audit:3x3`; 520,510 CP + construc
 Goals are proposals, not agreed acceptance criteria. All runs are single
 deterministic draws, and small changes can swing a 3x3 window a lot.
 
+## Two graphs (2026-12-29)
+
+A portal is an exit; when it closes, the rooms may fall into two graphs that must each live alone. A room that has its
+spawn does (`test/world/ops-split.test.ts`). In the same world a claim came at tick 375 and the spawn stood at tick
+1,450; cut off between the two, the room stood empty for the 3,000 ticks watched. Criteria are proposals. Test: `test/backlog/split.test.ts`.
+
+| Id | Lead | What is known | Passes when (proposed) |
+|---|---|---|---|
+| SPLIT-1 | A builder cut off from home | Home gives it a job it cannot walk to, so it idles beside the spawn site until it dies | it puts energy into the site within 600 ticks |
+| SPLIT-2 | Claiming through a portal about to close | `closes` is recorded, and nothing asks for it | no claim when the portal closes before a spawn could stand |
+
 ## Minerals, labs and market (2026-12-27)
 
 **Goal (owner):** get mining, labs, terminal and market to work properly, every resource valued in one unit (energy).

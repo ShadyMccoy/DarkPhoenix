@@ -35,6 +35,21 @@ export interface Raid {
   npc: boolean;
 }
 
+export interface Portal {
+  x: number;
+  y: number;
+  to: { x: number; y: number; room: string };
+  /** The tick it vanishes, if it is known to. */
+  closes?: number;
+}
+
+/** A portal to another shard. */
+export interface Gate {
+  x: number;
+  y: number;
+  to: { shard: string; room: string };
+}
+
 export interface ObservedRoom {
   /** Last tick it was visible. */
   seen?: number;
@@ -42,8 +57,11 @@ export interface ObservedRoom {
   closedUntil?: number;
   /** Lairs and what their keepers guard. The room may be crossed out of their reach. */
   guards?: { x: number; y: number }[];
+  /** Ways out to rooms that need not be neighbours, on this shard only. */
+  portals?: Portal[];
+  gates?: Gate[];
   raid?: Raid;
-  /** The last scout sent, and when. */
+  /** The last scout sent, and when. All there is under an address on another shard. */
   scout?: string;
   tried?: number;
 }
@@ -68,7 +86,7 @@ declare global {
     make?: string;
     /** Filler: committed to the walk to the spawn. */
     toSpawn?: boolean;
-    /** Scout: the room it is on its way to. */
+    /** Scout: the room it is on its way to, or the address of one on another shard. */
     look?: string;
     /** Repairer: the structure it stays with until whole. */
     fix?: string;
