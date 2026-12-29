@@ -42,7 +42,7 @@ import { nearer } from "./stock";
 import { findPosts } from "./labs";
 import { Bid, Market, median } from "./worth";
 import { Colony, Den, NodeEdge, NodeGraph, Refill, Trade, Voyage, WorldNode } from "./types";
-import { Worn, leftToCrew, towerCare } from "./upkeep";
+import { Worn, deadLinkContainers, leftToCrew, towerCare } from "./upkeep";
 
 interface CachedRoomTopology {
   spots: Record<string, number>;
@@ -2028,6 +2028,17 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
   if (mineralNode) occupiedPositions.add(mineralNode.x * 50 + mineralNode.y);
 
+  const ctrlRoute = controller ? `->ctrl:${controller.id}` : "";
+  const ctrlHaul =
+    ctrlRoute !== "" &&
+    (creeps.some(c => {
+      const job = c.memory.job ?? "";
+      return (job.startsWith("haul:") || job.startsWith("roadHaul:")) && job.endsWith(ctrlRoute);
+    }) ||
+      (Memory.opsPlans?.[room.name]?.ops ?? []).some(
+        op => (op.kind === "haul" || op.kind === "roadHaul") && op.id.endsWith(ctrlRoute)
+      ));
+  const deadContainers = deadLinkContainers(allStructures, { sources, controller, links: homeScan.links, ctrlHaul });
   const repairCeiling = creeps.some(c => c.memory.job === `repair:${room.name}`) ? 0.95 : 0.5;
   const damagedRoads: (StructureRoad | StructureContainer)[] = [];
   const collectDamagedRoads = (structures: Structure[], includeContainers: boolean): void => {
@@ -2035,7 +2046,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       if (
         (s.structureType === STRUCTURE_ROAD || (includeContainers && s.structureType === STRUCTURE_CONTAINER)) &&
         s.hits < s.hitsMax * repairCeiling &&
-        leftToCrew(s as Worn, towers)
+        leftToCrew(s as Worn, towers, deadContainers)
       ) {
         damagedRoads.push(s as StructureRoad | StructureContainer);
       }
@@ -2098,6 +2109,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
     obstaclePositions,
     roadPositions,
     damagedRoads,
-    towerCare: towerCare(allStructures, towers)
+    towerCare: towerCare(allStructures, towers, deadContainers)
   };
 }
