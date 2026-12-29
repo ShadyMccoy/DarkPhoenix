@@ -103,6 +103,8 @@ declare global {
   interface Memory {
     /** Set by hand: `false` stops the bot claiming new rooms. A room already claimed is settled either way. */
     claimRooms?: boolean;
+    /** Set by hand: `false` stops the bot splitting the CPU between shards. */
+    shareCpu?: boolean;
     /** Set by hand: source keeper rooms to keep clear. The nearest owned room sends the hunter; nothing is mined there yet. */
     keeperRooms?: string[];
     opsPlans?: Record<string, OpPlan>;

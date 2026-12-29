@@ -1158,6 +1158,7 @@ class FastSim {
     if (this.shard) {
       this.globals.Game.shard = { name: this.shard.name, type: "normal", ptr: false };
       this.globals.Game.cpu.shardLimits = { ...this.shard.limits };
+      this.globals.Game.cpu.setShardLimits = this.shard.setLimits;
       this.globals.InterShardMemory = this.shard.inter;
     }
 

@@ -23,7 +23,7 @@ import {
   roomsConnect
 } from "./paths";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
-import { Base, News, addressOf, crossId, liveShards, newsFrom, worthLooking } from "./shards";
+import { Base, News, addressOf, crossId, liveShards, newsFrom, roomsElsewhere, worthLooking } from "./shards";
 import { KEEPER_REACH, setPerils } from "./perils";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { nearer } from "./stock";
@@ -1017,7 +1017,7 @@ function readRealm(
   for (const [name, scan] of rooms.entries()) {
     if (getRoomSites(scan).some(s => s.structureType === STRUCTURE_SPAWN)) blocked.add(name);
   }
-  const slots = Memory.claimRooms === false ? 0 : Game.gcl.level - owned;
+  const slots = Memory.claimRooms === false ? 0 : Game.gcl.level - owned - roomsElsewhere();
   const homes = hubs.map(h => ({ room: h.room, budget: Game.rooms[h.room].energyCapacityAvailable }));
   const walk = (home: string, land: Land): number | null => {
     const from = hubs.find(h => h.room === home);
@@ -1498,6 +1498,7 @@ export function readBase(): {
   sources: WorldNode[];
   site?: ConstructionSite;
   standing: boolean;
+  rooms: number;
 } | null {
   const cache = worldNow();
   const { controllers, sources } = sharedOf(cache);
@@ -1509,7 +1510,8 @@ export function readBase(): {
     controller,
     sources: sources.filter(s => s.room === controller.room),
     site: getRoomSites(scan).find(s => s.structureType === STRUCTURE_SPAWN),
-    standing: hubs.length > 0
+    standing: hubs.length > 0,
+    rooms: controllers.filter(c => c.controller?.my).length
   };
 }
 
@@ -1540,6 +1542,7 @@ export function newsOf({ gate, unseen }: { gate: Place; unseen: string[] }): New
     ? {
         room: ours.controller.room,
         standing: ours.standing,
+        rooms: ours.rooms,
         walk: ours.standing ? 0 : spawnTrail(gate, ours.controller),
         spots: ours.sources.map(s => s.spots)
       }

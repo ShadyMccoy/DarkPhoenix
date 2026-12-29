@@ -5,7 +5,7 @@
 import { bestLand, newsOf, readBase, readOutposts } from "./nodes";
 import { runClaim, runPioneer, runScout } from "./ops";
 import { planSpawnSpot } from "./placement";
-import { NEWS_EVERY, tellNews } from "./shards";
+import { NEWS_EVERY, splitCpu, tellNews } from "./shards";
 import { WorldNode } from "./types";
 
 type Settling = NonNullable<ReturnType<typeof readBase>>;
@@ -50,5 +50,7 @@ export function runOutposts(): void {
       if (goal) runClaim(goal, c);
     }
   }
-  if (tells) tellNews(outposts.map(newsOf));
+  if (!tells) return;
+  tellNews(outposts.map(newsOf));
+  if (base) splitCpu(base.rooms);
 }
