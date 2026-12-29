@@ -3329,7 +3329,7 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
   const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
   const ctrlTakes = Boolean(link && ctrlNode?.link && ctrlNode.linkFed && ctrlFree >= 400 && linkReady);
-  const aboveReserve = !hubNode.reserve || (bank?.store[RESOURCE_ENERGY] ?? 0) > heldForBodies(hubNode);
+  const aboveReserve = !hubNode.filler || (bank?.store[RESOURCE_ENERGY] ?? 0) > heldForBodies(hubNode);
   const feed = ctrlTakes && !hubNode.saving && aboveReserve;
   const linkHas = (link?.store[RESOURCE_ENERGY] ?? 0) > 0;
   const bankHas = (bank?.store[RESOURCE_ENERGY] ?? 0) > 0;
