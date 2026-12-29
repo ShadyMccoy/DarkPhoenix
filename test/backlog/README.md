@@ -309,7 +309,8 @@ baseline for one made after: make it again.
 | `TERM-LOAD-DIST-FLOOR` | Merged (`74396a0`, `bdf4b36`): measure `termDist` from `storage` (`d=3->1`) and floor body directly at `2C2M` | `planner.ts` | **`+0.533 e/t`**, **`arrv 49.29->49.95/t`**, `term-multi-donor 45.2/t` |
 | `POST-BIRTH-STALL` | Merged (`dee2ad0`): guard spawning `MOVE===0` birth tiles in `traffic.ts` (`costCallback`, `proto.move`, `resolveTraffic`) | `traffic.ts` | **`W0N0 41.73->51.73 CP/t (sust 50.84, rot 0.02)`**, unit `29/29`, world `26/26` |
 | `TERMINAL-UNLOAD-59` | Merged (`f93c212`): allow `gainEt > 0` `sourceLinks` once `rcl < 8 && ctrl.link && spawn.link && graph.terminalNode` | `sites.ts` | **`terminal-unload 59->64% ok`**, `term-multi-donor 44.5/t ok`, **`gym:links 23/23`** |
-| `FILLER-BODY-DEMAND` | Queued (after `board:v2`): optional `demandEt` cap in `fillerBody` (`sizing.ts:377-383`, caller `planner.ts:1035`) | `sizing.ts`, `planner.ts` | `#83` Leak #1 (`+1.07..+1.27 e/t` on settled `7888`) |
+| `REFILL-MOVETO-OPTS` | Merged (`84f3b4b`, `bf74704`): `{ range: 1, maxRooms: 1, reusePath: 1 }` in `tryMoveRefill` (`ops.ts:3153,3159`) | `ops.ts` | **`terminal-unload 64->66%`**, `fed.up +0.61 e/t`, `termEnd 1810->30`, world `33/33` |
+| `FILLER-BODY-DEMAND` | Merged (`a307973`, `3a62c6b`, `STEADY-FILLER-BODY`): sum all non-fill `spawn` ops for `fillDemandEt` & trim `8C8M -> 4C4M/5C5M` strictly inside `FILLER-DEMAND-STEADY` gate | `planner.ts` | **`W0N0 51.73->52.87 CP/t (sust 52.38!)`**, **`SUM bodies -1.62 e/t`**, **`terminal-unload 67%`**, `gym:filler 10/10` |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
 
