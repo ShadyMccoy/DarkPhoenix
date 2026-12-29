@@ -18,8 +18,7 @@ Goals in older sections are proposals, not agreed acceptance criteria. All singl
 | 2 | **`CREW_RULES`** (Rule 1 & 2 **built**: `fdd5466`, `171651d`; Rule 3 draft) | Stops frozen builders on handover (`site+ 3015`, `0` stranded) & idle cross-room reuse (`next-door` pass); `site-done` improved `232t/15.1% -> 173t/5.9%` | Rule 3 still needs owner approval | `npm run gym:orphans` (~15s) + `test/unit/crew-rule-2.test.ts` | `docs/CREW_RULES.md`, `docs/HANDOVER_ORPHANS.md` |
 | 3 | **`FILL-NOPATH-SKIP`** (merged `500e92a`) | **`+0.73 NV@3/t`** committed R7 (`55.23 -> 55.96`, `dBusy -2.17%`), `+0.00` elsewhere | Done (`src/ops/ops.ts`, `ops-filler-nopath` `3/3`, filler suites `42/42`) | `test/world/ops-filler-nopath.test.ts` | Row 60 below |
 | 4 | **`L02`, `L03`, `V06`** (all merged: `70ab226`, `3e185e7`, + `9dc03d7`) | Stops builders crossing keeper rooms (`L02` + border guard `9dc03d7`), weak miners blocking full ones (`L03`), post-throw `reconcile` loop (`V06`) | Done (`ops-live-l02-l03` `7/7`, `ledger-v06` `4/4`, `traffic-guarded-border` `6/6`) | `test/world/ops-live-l02-l03.test.ts`, `test/unit/ledger-v06.test.ts` | Live rooms & Invaders below |
-| 5 | **`CHAIN-RED`** (investigated; owner-gated) | `runTeller` hypothesis **falsified**: `BANK-RESERVE-2` improves decay in both rooms (`12k P -1,887`, `5k R -1,210`); `6,000t` cutoff ignores non-mineral `sp` (`5k R +1,800`) & `heldE` (`+491`) | Owner decision: (1) credit `non-mineral sp + heldE` in `ops-chain`, (2) widen `0.99->0.98`, or (3) `runHauling` follow-up | `ops-chain` world test (~1.5 min) | Minerals section below |
-| 5b | **`TELLER-RESERVE`** | RCL6+ extension-starvation stall (`88k -> 127k` CP in 9k-tick run). **Below RCL7 done by `BANK-RESERVE`; RCL7+ still open** | Low; check no `ops-sell` dip | Targeted `ops-chain` & `ops-sell` world tests (~2 min) + `test:fast` | Minerals section below |
+| 5 | **`TELLER-RESERVE`** | RCL6+ extension-starvation stall (`88k -> 127k` CP in 9k-tick run). **Below RCL7 done by `BANK-RESERVE`; RCL7+ still open** (`CHAIN-RED` resolved upstream by `0fbc175`) | Low; check no `ops-sell` dip | Targeted `ops-chain` & `ops-sell` world tests (~3 min) + `test:fast` | Minerals section below |
 | 6 | **`TRAFFIC-NO-DOUBLE-CLONE`** (merged `ae2b285`) | Free script-CPU savings, exact `+0.00` behavior across all 8 rungs | Done (`src/ops/traffic.ts`, `22/22` traffic tests green) | `test/unit/traffic-no-double-clone.test.ts` | Row 61 below |
 | 7 | **`WAVE3-REMATCH` 22%–64% bisect** | **~33k ticks saved** on 2x2 `race:rcl8` (likely beats champion `6a40531`) | Low–Med; **3/3 sprint draws** slower on 22%–64% (`47.0–48.7` vs `50.2–50.9` CP/t) | Bisect via `race:sprint --stage 22` / `64` only to find the commit, then pin root cause in a fast unit/world test | `docs/EXPERIMENTS.md` (`WAVE3-REMATCH`) |
 
@@ -95,7 +94,7 @@ spawn does (`test/world/ops-split.test.ts`). In the same world a claim came at t
 | 1 | one digger, sized to pay, delivers what the plan says | `test/world/ops-dig.test.ts` | `63cfd01` |
 | 3 | sells only when it beats keeping, never with the spawn's energy | `test/world/ops-sell.test.ts`, `market-physics.test.ts` | `ee5f7e1` |
 | 2 | labs make what gains, are not idle, never delay the spawn queue | `test/world/ops-react.test.ts` | `6bcc726` |
-| 4 | dig, react and sell together: worth more than the same room without minerals, harvest no lower | `test/world/ops-chain.test.ts`, **red, see `CHAIN-RED`** | `ops-chain` (`MIN-CHAIN-MERGE` closed 2026-12-28: allow 1%) |
+| 4 | dig, react and sell together: worth more than the same room without minerals, harvest no lower | `test/world/ops-chain.test.ts` | `ops-chain` (`MIN-CHAIN-MERGE` closed 2026-12-28: allow 1%; `CHAIN-RED` closed 2026-12-29: over nine starts, energy left over counted) |
 
 Not live, and not run on the mockup server (`npm run test-integration`). The bot builds the
 extractor (`V2-MINERAL-HARVEST`) and lone-room terminals when the market is open (`48a87f2`), but not labs (`MIN-BUILD`) and has no market trading op yet.
@@ -128,8 +127,8 @@ it over several starts before merging.
 Since `fdd5466` (`BANK-RESERVE`) the teller keeps back the refill and 1,000 more in rooms below RCL7 that have a filler
 and a storage; `ops-sell` passes with it. From RCL7 on nothing changed.
 
-**CHAIN-RED: `ops-chain` fails from 12,000 and 5,000 banked since `BANK-RESERVE`** (merged red, owner's call 2026-12-29).
-It asks that the mineral room upgrade and build at least 99% of what its plain twin does, less the mineral crew's cost.
+**CHAIN-RED, closed 2026-12-29: `ops-chain` failed from 12,000 and 5,000 banked since `BANK-RESERVE`.**
+It asked that the mineral room upgrade and build at least 99% of what its plain twin does, less the mineral crew's cost.
 
 | Banked at the start | Plain twin, before -> after | Mineral room, before -> after | Limit | Missed by |
 |---:|---|---|---:|---:|
@@ -137,7 +136,20 @@ It asks that the mineral room upgrade and build at least 99% of what its plain t
 | 12,000 | 85,308 -> 89,130 | 75,844 -> 76,831 | 77,340 | 0.7% |
 | 5,000 | 78,780 -> 79,729 | 68,650 -> 67,602 | 68,027 | 0.6% |
 
-**Investigated (2026-12-29, `ae2b285`, owner-gated):** The `runTeller` hypothesis above is **falsified** — `teller-only-reserve` actually drops `12k P` (`85,308 -> 85,075`) and `5k P` (`78,780 -> 77,230`). Instead, `runHauling` holding `refillNeed + 1,000` while `runBuilding` is exempted (`BANK-RESERVE-2`) finishes `47,800` build and 3 links `555–1,349t` earlier and cuts decay in **both** rooms (`12k P -1,887`, `5k R -1,210`). The `6,000t` cutoff snapshots `used = upgraded + built` mid-transition without crediting non-mineral spawns (`5k R sp +1,800`) or unspent energy (`+491`). Do not revert `BANK-RESERVE`. Owner-gated options: (1) credit `non-mineral sp + heldE` in `ops-chain.test.ts`, (2) widen `0.99 -> 0.98`, or (3) separately test `runHauling` reserve exemption.
+**Checked 2026-12-29: the bot is not worse, the limit is a coin toss.** Same rooms, five slightly different starts per bank:
+
+- Without the reserve the limit already fails 4 of 15 starts; the test runs one start per bank, and those three passed.
+  With it 8 of 15 fail.
+- The mineral room loses nothing: it upgrades and builds the same (75,509 -> 75,416), ends with more banked (5,590 ->
+  6,956), and is worth more (115,831 -> 117,071). The limit counts energy still in the bank as lost.
+- From 12,000 the plain twin does gain more (`+2,560`, error `470`), so that case misses on average too (`0.955`).
+- Not the teller: its part of the reserve alone gives the twin nothing (`-850`, `-680`, `-1,760`). An earlier note here
+  guessed it did. (Confirmed independently by `ae2b285` ablations: `runHauling` + `BANK-RESERVE-2` builder exemption finishes links 555–1,349t earlier and cuts decay in both rooms.)
+
+New limit (owner 2026-12-29): the same 1%, over three banks and three starts taken together, with energy left over counted.
+The bot reads `1.015` (limit `0.99`); robbed of about 1,500 energy a room it reads `0.969` to `0.984`, depending on when
+it is taken, and fails. A bot that only hoards would pass this line; the other claims of the test would have to catch it.
+The test now takes about 3 minutes.
 
 Other loose ends of `BANK-RESERVE` (`docs/EXPERIMENTS.md`): the sprint read `-0.7%`, to watch at the next checkpoint; the
 busy room still waits on an empty bank `2.1%` of ticks at RCL5 and `0.8%` at RCL6 (goal 0.1%).
