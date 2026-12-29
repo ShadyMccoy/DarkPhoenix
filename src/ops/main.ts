@@ -27,9 +27,11 @@ import {
 import {
   assignCreeps,
   chooseSpawn,
+  creepWalkTicks,
   describeOpPlan,
   feedsSpawn,
   keepCrews,
+  matchIdleCreeps,
   pickSpawn,
   planRoom,
   savesEnergy,
@@ -37,6 +39,8 @@ import {
   spawnShortfall
 } from "./planner";
 import { inPeril } from "./perils";
+import { walkPath } from "./paths";
+import { openTerrainOf } from "./rooms";
 import { bankReserve } from "./stock";
 import { NEWS_EVERY, tellNews } from "./shards";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
@@ -83,6 +87,22 @@ function finishLoad(c: Creep, graph: NodeGraph): void {
   runHauling(from, to, c);
 }
 
+function isFinishingLoad(c: Creep, graph: NodeGraph): boolean {
+  const job = c.memory.job ?? "";
+  if (job.startsWith("upgrade:")) {
+    return (
+      Boolean(graph.nodes[job.slice("upgrade:".length)]) &&
+      c.store[RESOURCE_ENERGY] > 0 &&
+      c.getActiveBodyparts(WORK) > 0
+    );
+  }
+  const route = /^(?:haul|roadHaul):(.+)->(.+)$/.exec(job);
+  if (!route || c.store[RESOURCE_ENERGY] === 0 || c.getActiveBodyparts(MOVE) === 0) return false;
+  const from = graph.nodes[route[1]];
+  const to = graph.nodes[route[2]];
+  return Boolean(from && to && from.id !== to.id);
+}
+
 /** On a shard without a spawn of ours: whoever came through a gate looks round, and the news goes home. */
 function lookRound(): void {
   const crew = Object.values(Game.creeps);
@@ -118,6 +138,16 @@ export const loop = (): void => {
     }
 
     const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
+
+    interface RoomState {
+      roomName: string;
+      room: Room;
+      graph: NodeGraph;
+      placement: ReturnType<typeof computeRoomPlacement> | null;
+      plan: OpPlan;
+      opsById: Map<string, Op>;
+    }
+    const states: RoomState[] = [];
 
     for (const roomName of Object.keys(Game.rooms)) {
       const room = Game.rooms[roomName];
@@ -178,6 +208,55 @@ export const loop = (): void => {
         c.memory.arrived = false;
       }
 
+      states.push({ roomName, room, graph, placement, plan, opsById });
+    }
+
+    const ownerState = new Map<string, RoomState>();
+    const idleCreeps: Creep[] = [];
+    for (const s of states) {
+      for (const c of s.graph.rooms[s.roomName].creeps) {
+        if (c.spawning || (c.ticksToLive ?? 0) <= 0) continue;
+        if (c.memory.job && s.opsById.has(c.memory.job)) continue;
+        if (/^(dig|react):/.test(c.memory.job ?? "") && c.store.getUsedCapacity() > 0) continue;
+        if (isFinishingLoad(c, s.graph)) continue;
+        ownerState.set(c.name, s);
+        idleCreeps.push(c);
+      }
+    }
+    if (idleCreeps.length > 0) {
+      const stateByRoom = new Map(states.map(s => [s.roomName, s]));
+      const matches = matchIdleCreeps(
+        states.map(s => ({ room: s.roomName, graph: s.graph, plan: s.plan })),
+        idleCreeps,
+        (creep, place, range) => {
+          const path = walkPath(
+            openTerrainOf,
+            { room: creep.pos.roomName, x: creep.pos.x, y: creep.pos.y },
+            place,
+            range
+          );
+          return path ? creepWalkTicks(creep, path.steps, path.dist) : Infinity;
+        }
+      );
+      for (const { creep, room, op } of matches) {
+        const from = ownerState.get(creep.name);
+        const to = stateByRoom.get(room);
+        if (!from || !to) continue;
+        const fromCrew = from.graph.rooms[from.roomName].creeps;
+        const idx = fromCrew.indexOf(creep);
+        if (idx >= 0) fromCrew.splice(idx, 1);
+        to.graph.rooms[to.roomName].creeps.push(creep);
+        if (op.kind === "build") {
+          creep.memory.d = creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0;
+        }
+        creep.memory.job = op.id;
+        creep.memory.opRoom = room;
+        creep.memory.arrived = false;
+        orphanSince.delete(creep.name);
+      }
+    }
+
+    for (const { roomName, room, graph, placement, plan, opsById } of states) {
       const ledgers = Memory.opsLedger ?? (Memory.opsLedger = {});
       const ledger =
         ledgers[roomName] ??
