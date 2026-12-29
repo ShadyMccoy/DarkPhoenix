@@ -78,6 +78,34 @@ function walksIntoPeril(c: Creep, direction: DirectionConstant): boolean {
   const [dx, dy] = DIRECTIONS[direction];
   return !hunter(c) && inPeril(roomName, x + dx, y + dy) && !inPeril(roomName, x, y);
 }
+
+function eachBirthTile(roomName: string, fn: (x: number, y: number) => void): void {
+  const spawns = Game.spawns;
+  if (!spawns) return;
+  for (const s of Object.values(spawns)) {
+    if (s.pos.roomName !== roomName || !s.spawning?.directions) continue;
+    const baby = Game.creeps?.[s.spawning.name];
+    if (!baby || baby.getActiveBodyparts?.(MOVE) !== 0) continue;
+    for (const d of s.spawning.directions) {
+      const offset = DIRECTIONS[d];
+      if (offset) fn(s.pos.x + offset[0], s.pos.y + offset[1]);
+    }
+  }
+}
+
+function isBirthTile(roomName: string, x: number, y: number): boolean {
+  let hit = false;
+  eachBirthTile(roomName, (bx, by) => {
+    if (bx === x && by === y) hit = true;
+  });
+  return hit;
+}
+
+function walksIntoBirth(c: Creep, direction: DirectionConstant): boolean {
+  const offset = DIRECTIONS[direction];
+  if (!offset) return false;
+  return isBirthTile(c.pos.roomName, c.pos.x + offset[0], c.pos.y + offset[1]);
+}
 const LOADS_AT_SOURCE = /^(haul:src|roadHaul:src|haulMineral):/;
 const waitsForLoad = (c: Creep): boolean =>
   LOADS_AT_SOURCE.test(jobOf(c)) && !c.memory.d && c.store.getUsedCapacity() === 0;
@@ -128,6 +156,13 @@ export function installTraffic(): void {
   const move = proto.move;
   proto.move = function (this: Creep, target: DirectionConstant | Creep): ScreepsReturnCode {
     if (typeof target === "number" && walksIntoPeril(this, target)) return OK;
+    if (typeof target === "number" && walksIntoBirth(this, target)) {
+      if (this.memory) {
+        // eslint-disable-next-line no-underscore-dangle
+        delete this.memory._move;
+      }
+      return OK;
+    }
     const rc = move.call(this, target);
     if (rc === OK && typeof target === "number") intents.set(this.name, target);
     return rc;
@@ -184,6 +219,7 @@ export function installTraffic(): void {
             const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
             matrix.set(other.pos.x, other.pos.y, cost);
           }
+          eachBirthTile(roomName, (x, y) => matrix.set(x, y, 255));
           for (const tile of (!hunter(this) && perilIn(roomName)?.tiles) || []) {
             const [x, y] = [Math.floor(tile / 50), tile % 50];
             if (matrix.get(x, y) < PERIL_COST) matrix.set(x, y, PERIL_COST);
@@ -264,6 +300,7 @@ export function resolveTraffic(): void {
         ? passesEmpty
         : !isMiner(blocker)
       : held && isMiner(mover) && waitsForLoad(blocker);
+    if (isBirthTile(mover.pos.roomName, mover.pos.x, mover.pos.y)) continue;
     if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;
     const back = (((direction + 3) % 8) + 1) as DirectionConstant;
