@@ -3691,6 +3691,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       !op.retiring &&
       !BODILESS.includes(op.kind) &&
       !raidedRoom(graph, op) &&
+      !(op.kind === "hunt" && op.inputs.room !== graph.roomName && graph.raids[op.inputs.room]) &&
       !idleReservation(op) &&
       !unfedBuild(op) &&
       !sinkWaitsForBuild(op) &&
