@@ -25,11 +25,14 @@ import {
   TerrainOf,
   doorKey,
   hasDoors,
+  inKeeperCentre,
   inKeeperRing,
   isClosed,
   isGuarded,
+  leastWalk,
   limitKey,
   limitRooms,
+  roomsApart,
   roomsConnect,
   tripBetween
 } from "./paths";
@@ -131,20 +134,45 @@ const roomFacts = (): Record<string, ObservedRoom> => Memory.opsRooms ?? (Memory
 /** Trade keeps out of keeper rooms, seen or not: every load would run past the keepers, and pricing those legs
  * costs whole ticks. */
 const terrainOf: TerrainOf = name =>
-  isGuarded(name) || (inKeeperRing(name) && !roomFacts()[name]?.seen) ? undefined : trailOf(name);
+  roomFacts()[name]?.guards || (inKeeperRing(name) && !roomFacts()[name]?.seen) ? undefined : trailOf(name);
+
+/** The keeper rooms a home could hunt in, and those one hunts in now. */
+let denRooms = new Set<string>();
+let heldDens = new Set<string>();
+/** A keeper room that is not held is priced as if it were, and shut to everyone meanwhile. */
+const isOffered = (room: string): boolean => denRooms.has(room) && !heldDens.has(room);
+
+/** The keeper rooms a walk between two rooms may cross. A walk remembered goes by them too, so that a room taken or
+ * given up voids no other walk. */
+function waysThrough(a: string, b: string): string[] {
+  const ends = [a, b].filter(r => denRooms.has(r));
+  return ends.length > 0 || ![a, b].some(inKeeperCentre) ? ends : [...heldDens].sort();
+}
+
+const walkKey = (a: Place, b: Place): string => waysThrough(a.room, b.room).join();
 
 const FLOODS_KEPT = 8;
 const floods = new Map<string, Flood>();
 const trailFloods = new Map<string, Flood>();
 
-const floodFrom = (from: Place, to: Place): Flood | null => floodOver(terrainOf, floods, from, to);
+const floodFrom = (from: Place, to: Place): Flood | null => {
+  const tamed = waysThrough(from.room, to.room);
+  const over: TerrainOf = name => (tamed.includes(name) ? trailOf(name) : terrainOf(name));
+  return floodOver(over, floods, from, to, tamed);
+};
 const trailFloodFrom = (from: Place, to: Place): Flood | null => floodOver(trailOf, trailFloods, from, to);
 
 /** Walks from one place share a flood; only the last few places asked about keep theirs. */
-function floodOver(over: TerrainOf, kept: Map<string, Flood>, from: Place, to: Place): Flood | null {
+function floodOver(
+  over: TerrainOf,
+  kept: Map<string, Flood>,
+  from: Place,
+  to: Place,
+  tamed: string[] = []
+): Flood | null {
   if (!roomsConnect(over, from.room, to.room)) return null;
-  const key = `${from.room}:${from.x},${from.y}`;
-  const flood = kept.get(key) ?? new Flood(over, from);
+  const key = `${from.room}:${from.x},${from.y}|${tamed.join()}`;
+  const flood = kept.get(key) ?? new Flood(over, from, tamed);
   kept.delete(key);
   kept.set(key, flood);
   if (kept.size > FLOODS_KEPT) kept.delete(kept.keys().next().value as string);
@@ -262,7 +290,7 @@ function edgeBetween(
     const known = sameRoomTopo.edges[a.id]?.[b.id];
     if (known) return known;
   }
-  const key = `${a.id}@${a.room}:${a.x},${a.y}>${b.id}@${b.room}:${b.x},${b.y}`;
+  const key = `${a.id}@${a.room}:${a.x},${a.y}>${b.id}@${b.room}:${b.x},${b.y}|${walkKey(a, b)}`;
   const onTrail = settling !== undefined && (a.room === settling || b.room === settling);
   const measured = onTrail ? trailCache : pathCache;
   let edge = measured.get(key);
@@ -350,7 +378,7 @@ const spawnWalks = new Map<string, number | null>();
 
 /** Walking distance from a spawn to a source, or null when no walk reaches it. Cached: terrain never changes. */
 function spawnWalk(from: Place, to: Place & { id: string; kind: string }): number | null {
-  const key = `${from.room}:${from.x},${from.y}>${to.id}`;
+  const key = `${from.room}:${from.x},${from.y}>${to.id}|${walkKey(from, to)}`;
   let dist = spawnWalks.get(key);
   if (dist === undefined) {
     dist = walkFrom(from, to, reachOf(to.kind))?.dist ?? null;
@@ -545,8 +573,9 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     Object.values(worldCache).filter(o => o.kind === "source"),
     hubs
   );
-  shutRooms(hunts);
-  setPerils(readPerils(hunts, rooms));
+  const held = heldRooms(hunts, hubs);
+  shutRooms(hunts, held);
+  setPerils(readPerils(held, rooms));
   const realm = readRealm(worldCache, rooms, hubs, hunts);
   const creepsByHome = new Map<string, Creep[]>();
   for (const name of Object.keys(Game.creeps)) {
@@ -590,7 +619,9 @@ function miningOwners(
     }
     if (offLimits(src)) continue;
     let best: { room: string; d: number } | null = null;
-    for (const s of spawnsAt) {
+    const least = new Map(spawnsAt.map(s => [s, leastWalk(s, src, reachOf(src.kind))]));
+    for (const s of [...spawnsAt].sort((a, b) => least.get(a)! - least.get(b)!)) {
+      if (best && least.get(s)! > best.d) break;
       const d = spawnWalk(s, src);
       if (d === null) continue;
       if (!best || d < best.d || (d === best.d && s.room < best.room)) best = { room: s.room, d };
@@ -638,7 +669,7 @@ export function huntWalk(from: Place, room: string, sources: ObservedNode[], shu
   const inside: TerrainOf = name => (name === room ? openTerrainOf(name) : undefined);
   const ticks = (terrain: TerrainOf, start: Place, ends: ObservedNode[]): number[] => {
     if (ends.length === 0 || !roomsConnect(terrain, start.room, room)) return [];
-    const flood = new Flood(terrain, start);
+    const flood = new Flood(terrain, start, [room]);
     return ends.map(s => flood.walk(s, 1)?.dist ?? Infinity);
   };
   const open: TerrainOf = name => (name !== room && shut.includes(name) ? undefined : openTerrainOf(name));
@@ -671,21 +702,37 @@ const barredNow = (): string[] => {
   return [...closedNow(), ...Object.keys(rooms).filter(r => rooms[r].guards)];
 };
 
-/** Each listed keeper room by the owned room nearest to it that can buy its hunter. */
+/** Each keeper room within reach by the owned room nearest to it that can buy its hunter. */
 function readHunts(sources: ObservedNode[], hubs: Place[]): Record<string, Hunt & { home: string }> {
   const hunts: Record<string, Hunt & { home: string }> = {};
   const shut = barredNow();
-  for (const room of Memory.keeperRooms ?? []) {
+  const rooms = roomFacts();
+  for (const room of Object.keys(rooms)) {
+    if (!rooms[room].guards || (rooms[room].closedUntil ?? 0) > Game.time) continue;
     const here = sources.filter(s => s.room === room);
-    if (here.length === 0) continue;
-    for (const hub of hubs) {
+    const able = hubs.filter(
+      hub =>
+        roomsApart(hub.room, room) <= SCOUT_REACH &&
+        hunterBody(Game.rooms[hub.room].energyCapacityAvailable, here.length, 0)
+    );
+    for (const hub of able) {
       const hunt = huntWalk(hub, room, here, shut);
-      const budget = Game.rooms[hub.room].energyCapacityAvailable;
-      if (!hunt || !hunterBody(budget, here.length, hunt.lap)) continue;
+      if (!hunt) continue;
       if (!hunts[room] || hunt.walk < hunts[room].walk) hunts[room] = { ...hunt, home: hub.room };
     }
   }
   return hunts;
+}
+
+/** Those a plan hunts in now. Only there may anyone but the hunter go. */
+function heldRooms(hunts: Record<string, unknown>, hubs: Place[]): Set<string> {
+  const held = new Set<string>();
+  for (const { room } of hubs) {
+    for (const op of Memory.opsPlans?.[room]?.ops ?? []) {
+      if (op.kind === "hunt" && hunts[op.inputs.room]) held.add(op.inputs.room);
+    }
+  }
+  return held;
 }
 
 function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomScan | undefined): Den {
@@ -700,9 +747,9 @@ function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomSca
 }
 
 /** In each hunted room, a keeper's reach all the way from its lair to what it guards: while it is out, and from shortly before. */
-function readPerils(hunts: Record<string, unknown>, rooms: Map<string, RoomScan>): Parameters<typeof setPerils>[0] {
+function readPerils(held: Set<string>, rooms: Map<string, RoomScan>): Parameters<typeof setPerils>[0] {
   const perils: Parameters<typeof setPerils>[0] = new Map();
-  for (const name of Object.keys(hunts)) {
+  for (const name of held) {
     const scan = rooms.get(name);
     const terrain = openTerrainOf(name);
     if (!scan || !terrain) continue;
@@ -901,12 +948,14 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
 let tradeStamp = "";
 
 /** Closed rooms count as unwalkable and guarded ground as a long way, so the walks measured before are measured again:
- * the trails at every change, trade's walks only when a room or portal opens or shuts for trade. A hunted room is open. */
-function shutRooms(hunts: Record<string, unknown>): void {
+ * the trails at every change, trade's walks only when a room or portal opens or shuts for good. Only trails cross keeper rooms, but for those held. */
+function shutRooms(hunts: Record<string, unknown>, held: Set<string>): void {
   const rooms = roomFacts();
   const guards: Record<string, { x: number; y: number }[]> = {};
-  for (const [name, { guards: spots }] of Object.entries(rooms)) if (spots && !hunts[name]) guards[name] = spots;
-  const closed = closedNow().filter(r => !hunts[r]);
+  for (const [name, { guards: spots }] of Object.entries(rooms)) if (spots && !held.has(name)) guards[name] = spots;
+  const closed = closedNow();
+  denRooms = new Set(Object.keys(hunts));
+  heldDens = held;
   const doors: Door[] = [];
   for (const [room, { portals = [] }] of Object.entries(rooms)) {
     for (const { x, y, to, closes } of portals) {
@@ -914,7 +963,7 @@ function shutRooms(hunts: Record<string, unknown>): void {
     }
   }
   if (limitRooms(closed, guards, doors)) for (const cache of [trailFloods, trailCache, spawnTrails]) cache.clear();
-  const shut = new Set([...closed, ...Object.keys(guards)]);
+  const shut = new Set([...closed, ...Object.keys(rooms).filter(r => rooms[r].guards)]);
   const stamp = Object.keys(rooms)
     .filter(r => rooms[r].seen && shut.has(r) !== inKeeperRing(r))
     .sort()
@@ -1283,7 +1332,7 @@ function sharedOf(cache: TickWorldCache): Shared {
 
   const sources: WorldNode[] = [];
   for (const obs of Object.values(cache.worldCache)) {
-    if (obs.kind !== "source" || isGuarded(obs.room)) continue;
+    if (obs.kind !== "source" || (isGuarded(obs.room) && !isOffered(obs.room))) continue;
     const scan = cache.rooms.get(obs.room);
     const isLive = Boolean(scan);
     const liveSrc = scan ? scan.sourcesById[obs.id] : undefined;
@@ -1719,7 +1768,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (c.id === ctrlNodeId) controllerNode = node;
     return node;
   }) as WorldNode[];
-  const sourceNodes = shared.sources.map(viewOf);
+  const sourceNodes = shared.sources
+    .filter(s => !(denRooms.has(s.room) || inKeeperCentre(s.room)) || cache.realm.miningRoomOf[s.id] === room.name)
+    .map(viewOf);
   let mineralNode = ownMineral ? viewOf(ownMineral) : null;
   const relayNodes = places.relayNodes.map(viewOf);
   const terminalNode = places.terminalNode ? viewOf(places.terminalNode) : null;
@@ -1766,7 +1817,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       if (fromScan.roadPositions.size === 0 && toScan.roadPositions.size === 0) return unpavedEdge(edge);
       const fromGoal = roadGoal(a);
       const toGoal = roadGoal(b);
-      const crossKey = `${a.room}:${fromGoal.x},${fromGoal.y}>${b.room}:${toGoal.x},${toGoal.y}`;
+      const crossKey = `${a.room}:${fromGoal.x},${fromGoal.y}>${b.room}:${toGoal.x},${toGoal.y}|${walkKey(a, b)}`;
       let geom = crossRoadGeomCache.get(crossKey);
       if (geom === undefined) {
         const end = { room: b.room, x: toGoal.x, y: toGoal.y };
@@ -1789,7 +1840,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
           }
           list.push(key);
           total++;
-          const terrain = terrainOf(t.room);
+          const terrain = openTerrainOf(t.room);
           if (terrain && terrain(t.x, t.y) === TERRAIN_MASK_SWAMP) {
             swamps++;
             let sList = swampsByRoom.get(t.room);
@@ -2020,7 +2071,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   // Home sites first, then those in the remote rooms we mine.
   const openSites = getRoomSites(homeScan).slice();
-  const remoteRooms = new Set(sourceNodes.map(s => s.room).filter(r => r !== room.name));
+  const remoteRooms = new Set(sourceNodes.map(s => s.room).filter(r => r !== room.name && !isOffered(r)));
   const observed = Object.values(worldCache).filter(o => o.kind === "source");
   for (const name of Array.from(remoteRooms)) {
     const remoteScan = cache.rooms.get(name);
@@ -2065,7 +2116,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   };
   collectDamagedRoads(allStructures, true);
   for (const name of Array.from(ours)) {
-    if (name === room.name || raids[name]) continue;
+    if (name === room.name || raids[name] || isOffered(name)) continue;
     const remoteScan = cache.rooms.get(name);
     if (remoteScan) collectDamagedRoads(remoteScan.allStructures, false);
   }
