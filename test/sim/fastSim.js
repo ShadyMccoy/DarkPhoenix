@@ -703,6 +703,8 @@ class FastSim {
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;
     this.fog = !!opts.fog;
+    /** Set by test/sim/twoShards.js: { name, limits, inter, send(creep, destination) }. */
+    this.shard = null;
     this.eventLogs = {};
     /** Another player's code: (creep, roomObjects) => its intents this tick. */
     this.strangers = null;
@@ -1073,6 +1075,8 @@ class FastSim {
   }
 
   tick() {
+    // The driver holds one terrain map, and two shards have rooms of the same name.
+    if (this.shard) fastDriver.setTerrainMap(this.staticTerrainData);
     const t0 = process.hrtime.bigint();
     const intents = this._makeIntents();
     const rawMemory = this._makeMemoryBridge();
@@ -1149,6 +1153,12 @@ class FastSim {
         writable: true,
         value: this.memoryData
       });
+    }
+
+    if (this.shard) {
+      this.globals.Game.shard = { name: this.shard.name, type: "normal", ptr: false };
+      this.globals.Game.cpu.shardLimits = { ...this.shard.limits };
+      this.globals.InterShardMemory = this.shard.inter;
     }
 
     // Run bot loop
@@ -1529,7 +1539,9 @@ class FastSim {
       const o = allCreeps[ci];
       if (o && o.interRoom) {
         const dest = o.interRoom;
-        if (this.rooms[dest.room]) {
+        if (dest.shard) {
+          if (this.shard && this.shard.send(o, dest)) delete this.roomObjects[o._id];
+        } else if (this.rooms[dest.room]) {
           o.room = dest.room;
           o.x = dest.x;
           o.y = dest.y;

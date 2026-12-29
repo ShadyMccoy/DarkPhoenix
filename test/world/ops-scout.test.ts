@@ -73,7 +73,7 @@ describe("ops scout", function () {
     );
   });
 
-  it("a scout writes down each portal it sees, where it leads and when it closes, but none to another shard", () => {
+  it("a scout writes down each portal it sees, where it leads and when it closes, and gates to other shards apart", () => {
     const CLOSES = 30000;
     const portals = [
       { type: "portal", x: 5, y: 5, destination: { room: "W5N5", x: 20, y: 30 } },
@@ -87,7 +87,9 @@ describe("ops scout", function () {
       { x: 5, y: 5, to: { room: "W5N5", x: 20, y: 30 } },
       { x: 6, y: 5, to: { room: "E5N5", x: 21, y: 31 }, closes: CLOSES }
     ]);
+    assert.deepEqual(looked("W2N1").gates, [{ x: 7, y: 5, to: { shard: "shard1", room: "W0N0" } }]);
     assert.notProperty(looked("W0N1"), "portals");
+    assert.notProperty(looked("W0N1"), "gates");
     assert.deepEqual(LOOP_ERRORS(sim), []);
   });
 
