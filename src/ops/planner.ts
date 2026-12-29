@@ -3414,14 +3414,27 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       bankedEt + (yieldToClimbing ? spawnDeliveredEt - totalBodyEnergyEt - workEt : -drawEt(expectedCpEt + workEt));
     const burnEt = drawEt(Math.min(rclUpgradeCap, expectedCpEt + workEt));
     const desk = terminalNode?.terminal;
-    const termDist = terminalNode ? spawnNode.edges[terminalNode.id]?.dist : undefined;
+    const termDist = terminalNode
+      ? storage
+        ? cheb(storage.pos, terminalNode) <= 2
+          ? 1
+          : spawnNode.edges[terminalNode.id]?.dist ?? cheb(storage.pos, terminalNode) - 1
+        : spawnNode.edges[terminalNode.id]?.dist
+      : undefined;
+    const termLoadBody = (capEt: number, dist: number): BodyShape | null => {
+      const body = haulerBodyFor(capEt, dist, budget, false);
+      if (!body) return null;
+      if (budget >= 2 * (PART_COST.carry + PART_COST.move)) {
+        return { work: 0, carry: Math.max(2, body.carry), move: Math.max(2, body.move) };
+      }
+      return body;
+    };
     const termLoadBodyEt = (capEt: number): number => {
-      if (termDist === undefined) return 0;
+      if (termDist === undefined || capEt <= 0) return 0;
       const dist = Math.max(1, termDist);
-      const loadEt = Math.max(capEt, 50);
-      const body = haulerBodyFor(loadEt, dist, budget, false);
+      const body = termLoadBody(capEt, dist);
       const hire = body ? scoreSpawn(body, dist) : null;
-      const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, loadEt) : null;
+      const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, capEt) : null;
       return each?.ok ? each.consumes.energyEt : 0;
     };
     const hasSale =
@@ -3517,10 +3530,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const stopBuffer = Math.min(termFree + haveEnergy, targetBuffer + 1000);
         if (haveEnergy < (wasLoadingTerm ? stopBuffer : targetBuffer)) {
           const dist = Math.max(1, termDist);
-          const loadEt = Math.max(termLoadEt, 50);
-          const body = haulerBodyFor(loadEt, dist, budget, false);
+          const body = termLoadBody(termLoadEt, dist);
           const hire = body ? scoreSpawn(body, dist) : null;
-          const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, loadEt) : null;
+          const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, termLoadEt) : null;
           const spare = Math.max(0, spawnCapPartsEt - spawnUsed);
           const count =
             each && each.ok
@@ -3568,8 +3580,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const unloadMin = hasSale ? SHIPPING_FUEL : MIN_LOT;
         if (excess >= unloadMin) {
           const dist = Math.max(1, termDist);
-          const unloadEt = Math.min(150, Math.max(50, excess / 50));
-          const body = haulerBodyFor(unloadEt, dist, budget, false);
+          const unloadEt = Math.min(150, Math.max(1, excess / 50));
+          const body = termLoadBody(unloadEt, dist);
           const hire = body ? scoreSpawn(body, dist) : null;
           const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, unloadEt) : null;
           const spare = Math.max(0, spawnCapPartsEt - spawnUsed);
