@@ -308,7 +308,7 @@ baseline for one made after: make it again.
 | `HAUL-DIST-6C3M` | Merged (`79a615f`): account for unpaved plain tiles on `route.roaded` routes (`5474f77`) in `test/world/ops-haul-distance.test.ts:102-106` | `test/world/ops-haul-distance.test.ts` | `ops-haul-distance 10/10` |
 | `TERM-LOAD-DIST-FLOOR` | Merged (`74396a0`, `bdf4b36`): measure `termDist` from `storage` (`d=3->1`) and floor body directly at `2C2M` | `planner.ts` | **`+0.533 e/t`**, **`arrv 49.29->49.95/t`**, `term-multi-donor 45.2/t` |
 | `POST-BIRTH-STALL` | Merged (`dee2ad0`): guard spawning `MOVE===0` birth tiles in `traffic.ts` (`costCallback`, `proto.move`, `resolveTraffic`) | `traffic.ts` | **`W0N0 41.73->51.73 CP/t (sust 50.84, rot 0.02)`**, unit `29/29`, world `26/26` |
-| `TERMINAL-UNLOAD-59` | Queued (watch `board:v2`): `gym:links terminal-unload` dipped `60%->59%` on `27ca63b` | TBD | `#87` |
+| `TERMINAL-UNLOAD-59` | Merged (`f93c212`): allow `gainEt > 0` `sourceLinks` once `rcl < 8 && ctrl.link && spawn.link && graph.terminalNode` | `sites.ts` | **`terminal-unload 59->64% ok`**, `term-multi-donor 44.5/t ok`, **`gym:links 23/23`** |
 | `FILLER-BODY-DEMAND` | Queued (after `board:v2`): optional `demandEt` cap in `fillerBody` (`sizing.ts:377-383`, caller `planner.ts:1035`) | `sizing.ts`, `planner.ts` | `#83` Leak #1 (`+1.07..+1.27 e/t` on settled `7888`) |
 
 ## Earlier Track: RCL 5–8 Single-Colony Steady-State Mastery (updated 2026-12-26, HEAD `ecbda4d`)
