@@ -65,6 +65,30 @@ describe("ops scout", function () {
     assert.deepEqual(LOOP_ERRORS(sim), []);
   });
 
+  it("a room in reach of two homes is looked at by one of them", () => {
+    const OTHER = "W4N1";
+    const sim = row(bot.file, { W2N1: wild("a"), W3N1: wild("b"), W0N1: wild("c"), W5N1: wild("d") });
+    sim.addRoom(OTHER, OPEN, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
+      { type: "source", _id: "other", x: 15, y: 25 },
+      { type: "spawn", name: "Spawn2", x: 25, y: 25, energy: 300 },
+      ...extensions(20, { energy: 50, level: 4 })
+    ]);
+    const looks = (): string[] => crew(sim, "scout").flatMap((c: any) => sim.memoryData.creeps[c.name].look ?? []);
+    const seen = (): boolean => ["W2N1", "W3N1", "W0N1", "W5N1"].every(r => sim.memoryData.opsRooms?.[r]?.seen > 0);
+    const doubled = new Set<string>();
+    assert.isTrue(
+      runUntil(sim, 900, () => {
+        stock(sim);
+        looks().forEach((r, i, all) => all.indexOf(r) !== i && doubled.add(r));
+        return seen();
+      }),
+      `seen: ${JSON.stringify(sim.memoryData.opsRooms)}`
+    );
+    assert.deepEqual([...doubled], [], "rooms two scouts went to at once");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
+
   it("a room nobody could see is mined once the scout has found its source", () => {
     const sim = row(bot.file, { W2N1: wild("remote") });
     assert.isTrue(

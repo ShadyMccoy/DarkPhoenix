@@ -33,7 +33,7 @@ const HEAVY_FILES = new Set([
 ]);
 
 const WEIGHTS = {
-  "ops-chain": 150,
+  "ops-chain": 300,
   "ops-react": 120,
   "ops-dig": 160,
   "ops-hunt": 60,
