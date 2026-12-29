@@ -7,14 +7,17 @@ import {
   RAW_MINERAL_CAP,
   SOURCE_RATE,
   SPAWN_RATE,
-  UPGRADE_POWER
+  UPGRADE_POWER,
+  bodyCost
 } from "../primitives";
-import { haulerBodyFor, haulerFleetFor, mineralMinerBody, upgraderBody } from "../sizing";
-import { scoreHaul, scoreSpawn, scoreUpgrade } from "./ops";
+import { haulerBodyFor, haulerFleetFor, labTenderBody, mineralMinerBody, upgraderBody } from "../sizing";
+import { scoreHaul, scoreReact, scoreSpawn, scoreUpgrade } from "./ops";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
 import { computeLabSite } from "./labSite";
-import { creditWorth } from "./worth";
+import { chooseGoal } from "./chemistry";
+import type { Goods } from "./labs";
+import { Market, creditWorth } from "./worth";
 import { rateOf } from "./flow";
 import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
 import { doorToward } from "./rooms";
@@ -54,6 +57,7 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   spawn: 15000,
   storage: 30000,
   terminal: 100000,
+  lab: 50000,
   extractor: 5000,
   road: 300,
   tower: 5000
@@ -457,6 +461,86 @@ const terminalSite: Strategy = ({ graph, placement }) => {
     });
   if (!feedsRooms && creditWorth(graph.market) === null) return [];
   return [{ ...spot, gainEt: TERMINAL_GAIN_ET, why: "shipping and market" }];
+};
+
+function labStock(graph: NodeGraph, terminal: StructureTerminal): Goods {
+  const stock: Goods = {};
+  const add = (store: Record<string, unknown> | undefined): void => {
+    if (!store) return;
+    for (const r of Object.keys(store)) {
+      const n = store[r];
+      if (r !== RESOURCE_ENERGY && typeof n === "number" && n > 0) stock[r] = (stock[r] ?? 0) + n;
+    }
+  };
+  add(terminal.store as unknown as Record<string, unknown>);
+  const bank = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
+  add(bank?.store as unknown as Record<string, unknown>);
+  for (const lab of graph.labNode?.labs ?? []) {
+    add(lab.store as unknown as Record<string, unknown>);
+  }
+  return stock;
+}
+
+function tenderUpkeep(budget: number, labs: number, walk: number): { upkeepEt: number; hire: number } | null {
+  const tender = labTenderBody(budget, labs);
+  if (!tender) return null;
+  const spawned = scoreSpawn(tender, walk);
+  if (!spawned.ok || !spawned.arrivalTtl) return null;
+  return {
+    upkeepEt: scoreReact(tender, spawned.arrivalTtl, 1).consumes.energyEt,
+    hire: bodyCost(tender)
+  };
+}
+
+function labGainEt(standing: number, stock: Goods, budget: number, walk: number, market: Market): number {
+  if (standing < 3) {
+    const t3 = tenderUpkeep(budget, 3, walk);
+    if (!t3) return 0;
+    const choice = chooseGoal(3, stock, stock, t3.upkeepEt, t3.hire, market);
+    if (!choice) return 0;
+    const net = choice.gainEt - t3.upkeepEt;
+    return net > 0 ? net / (3 - standing) : 0;
+  }
+  const tCur = tenderUpkeep(budget, standing, walk);
+  const tNext = tenderUpkeep(budget, standing + 1, walk);
+  if (!tCur || !tNext) return 0;
+  const cur = chooseGoal(standing, stock, stock, tCur.upkeepEt, 0, market);
+  const next = chooseGoal(standing + 1, stock, stock, tNext.upkeepEt, 0, market);
+  if (!next) return 0;
+  const curNet = cur ? Math.max(0, cur.gainEt - tCur.upkeepEt) : 0;
+  return Math.max(0, next.gainEt - tNext.upkeepEt - curNet);
+}
+
+const labSite: Strategy = ({ graph, placement, budget }) => {
+  const { rcl } = graph.rooms[graph.roomName];
+  const cap = CONTROLLER_STRUCTURES[STRUCTURE_LAB]?.[rcl] ?? 0;
+  const standing = graph.built.lab ?? 0;
+  if (cap === 0 || standing >= cap) return [];
+  if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0)) return [];
+  const terminal = graph.terminalNode?.terminal;
+  if (!graph.terminalNode || !terminal || !graph.hasStorage || !graph.spawnNode) return [];
+  if (!graph.market || creditWorth(graph.market) === null) return [];
+  if (typeof REACTION_TIME === "undefined" || typeof REACTIONS === "undefined") return [];
+  const termPos = graph.terminalPosition ?? graph.terminalNode;
+  const site = computeLabSite(graph, placement);
+  if (!site || site.labs.length < 3 || site.terminal.x !== termPos.x || site.terminal.y !== termPos.y) return [];
+  const spot = site.labs.slice(0, cap).find(s => !graph.occupiedPositions.has(tile(s)));
+  if (!spot) return [];
+  const walk =
+    graph.spawnNode.edges?.[graph.terminalNode.id]?.dist ??
+    Math.max(Math.abs(termPos.x - graph.spawnNode.x), Math.abs(termPos.y - graph.spawnNode.y));
+  const gainEt = labGainEt(standing, labStock(graph, terminal), budget, walk, graph.market);
+  if (gainEt <= 0) return [];
+  return [
+    {
+      structureType: STRUCTURE_LAB,
+      x: spot.x,
+      y: spot.y,
+      forNodeId: graph.terminalNode.id,
+      gainEt,
+      why: "react profitable compounds"
+    }
+  ];
 };
 
 /** A raid comes every INVADERS_ENERGY_GOAL mined and stops the room's work until its creeps die of age. */
@@ -953,6 +1037,7 @@ export const STRATEGIES: Strategy[] = [
   links,
   storage,
   terminalSite,
+  labSite,
   spawns,
   extractor,
   mineralContainer,
