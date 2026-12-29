@@ -67,12 +67,7 @@ export function settleBoth(sim: any): boolean {
   const centre = sourcesIn(sim, CENTRE_ROOM);
   const hauled = (s: SimObject): boolean =>
     ours(sim).some(c => c.room === HOME && c.store?.energy > 0 && jobOf(sim, c).includes(`src:${s._id}->`));
-  const done = new Set<SimObject>();
-  const all = (): boolean => {
-    for (const s of centre) if (s.energy < 4000 && hauled(s)) done.add(s);
-    return done.size === centre.length;
-  };
-  return settle(sim) && runUntil(sim, 1500, all);
+  return settle(sim) && runUntil(sim, 1500, () => centre.every(s => s.energy < 4000 && hauled(s)));
 }
 
 export interface Books {

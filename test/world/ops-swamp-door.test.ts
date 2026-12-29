@@ -24,7 +24,7 @@ const body = (parts: Record<string, number>): { type: string; hits: number }[] =
   );
 
 function world(botFile: string): any {
-  const sim = new FastSim({ botFile, logConsole: false, fog: true });
+  const sim = new FastSim({ botFile, logConsole: false, fog: true, realBorders: true });
   sim.addRoom(HOME, HOME_TERRAIN, [
     { type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
     { type: "source", _id: "home1", x: 15, y: 25 },

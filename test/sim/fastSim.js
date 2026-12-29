@@ -699,6 +699,7 @@ class FastSim {
    */
   constructor(opts = {}) {
     fastDriver.resetIds();
+    fastDriver.setRealBorders(!!opts.realBorders);
     this.gameTime = 1;
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;

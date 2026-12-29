@@ -156,8 +156,17 @@ function roomAt(wx, wy) {
   return `${rx < 0 ? "W" + (-rx - 1) : "E" + rx}${ry < 0 ? "N" + (-ry - 1) : "S" + ry}`;
 }
 
-// A search that may leave the room: one A* over world coordinates. A border is crossed straight,
-// from an edge tile to the tile facing it, and no step goes along an edge (pf.cc, astar).
+// Off by default: the gym floors and champion records were measured without it. On, border searches
+// cost what the game's own pathfinder (pf.cc) says: no step goes along an edge, whoever walks onto an
+// edge goes on across it, whoever has crossed goes on inward, and from an exit tile the way to a goal
+// in the same room may lead out and back in.
+let realBorders = false;
+exports.setRealBorders = on => {
+  realBorders = on;
+};
+
+// A search whose goals all lie in other rooms: one A* over world coordinates. A border is
+// crossed straight, from an edge tile to the tile facing it.
 function searchAcrossRooms(origin, goals, opts) {
   const plainCost = opts.plainCost !== undefined ? opts.plainCost : 1;
   const swampCost = opts.swampCost !== undefined ? opts.swampCost : 5;
@@ -239,6 +248,8 @@ function searchAcrossRooms(origin, goals, opts) {
     }
     const curRx = Math.floor(cur.x / 50);
     const curRy = Math.floor(cur.y / 50);
+    const atEdge = realBorders && cur.parent !== null && (onEdge(cur.x) || onEdge(cur.y));
+    const mustCross = atEdge && Math.floor(cur.parent.x / 50) === curRx && Math.floor(cur.parent.y / 50) === curRy;
     for (let d = 0; d < 8; d++) {
       const dx = DIRS[d][0];
       const dy = DIRS[d][1];
@@ -247,7 +258,8 @@ function searchAcrossRooms(origin, goals, opts) {
       const crossesX = Math.floor(x / 50) !== curRx;
       const crossesY = Math.floor(y / 50) !== curRy;
       if ((crossesX && dy !== 0) || (crossesY && dx !== 0)) continue;
-      if ((dx === 0 && onEdge(cur.x)) || (dy === 0 && onEdge(cur.y))) continue;
+      if (realBorders && ((dx === 0 && onEdge(cur.x)) || (dy === 0 && onEdge(cur.y)))) continue;
+      if (atEdge && (crossesX || crossesY) !== mustCross) continue;
       const cost = tileCost(x, y);
       if (cost >= 255) continue;
       const key = coordKey(x, y);
@@ -309,8 +321,7 @@ exports.pathFinder = {
       if (flee || allGoals.length === 0) return { path: [], ops: 0, cost: 0, incomplete: true };
       return searchAcrossRooms(origin, allGoals, opts);
     }
-    // From an exit tile the real search may step back out and come in again elsewhere.
-    if (!flee && opts.maxRooms !== 1 && (onEdge(origin.x) || onEdge(origin.y))) {
+    if (realBorders && !flee && opts.maxRooms !== 1 && (onEdge(origin.x) || onEdge(origin.y))) {
       return searchAcrossRooms(origin, goals, { ...opts, maxOps });
     }
 
