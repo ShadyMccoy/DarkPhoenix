@@ -17,11 +17,47 @@ import type { BodyShape } from "../../sizing";
 import { CREEP_LIFE } from "../../primitives";
 import type { CreepOpType } from "../contract";
 
-export const BOOST_MIN_TTL = 100;
+export const BOOST_MIN_TTL = 450;
+
+const BOOST_MIN_TTL_BY_MINERAL: Partial<Record<ResourceConstant, number>> = {
+  GH: 450,
+  GH2O: 450,
+  XGH2O: 450,
+  UO: 450,
+  UHO2: 450,
+  XUHO2: 450,
+  KH: 450,
+  KH2O: 450,
+  XKH2O: 450,
+  ZO: 450,
+  ZHO2: 450,
+  XZHO2: 450,
+  UH: 450,
+  UH2O: 450,
+  XUH2O: 450,
+  LH: 450,
+  LH2O: 450,
+  XLH2O: 450
+};
+
+export interface BoostSpec {
+  mineral?: ResourceConstant;
+  minerals?: ResourceConstant[];
+  labNode?: WorldNode;
+}
+
+export function boostMinTtl(mineral?: ResourceConstant): number {
+  if (mineral && BOOST_MIN_TTL_BY_MINERAL[mineral] !== undefined) return BOOST_MIN_TTL_BY_MINERAL[mineral]!;
+  return BOOST_MIN_TTL;
+}
+
+export function unboostedParts(creep: Creep, part: BodyPartConstant): number {
+  if (!creep.body?.length) return 0;
+  return creep.body.filter(p => p.type === part && (creep.spawning || p.hits > 0) && !p.boost).length;
+}
 
 export function unboostedWorkParts(creep: Creep): number {
-  if (!creep.body?.length) return 0;
-  return creep.body.filter(p => p.type === WORK && (creep.spawning || p.hits > 0) && !p.boost).length;
+  return unboostedParts(creep, WORK);
 }
 
 const TENDER_CPU = 2 * INTENT_CPU + 0.1;
@@ -40,11 +76,34 @@ export function scoreReact(body: BodyShape, arrivalTtl: number, rate: number): O
   };
 }
 
-function boostPartType(mineral: ResourceConstant): BodyPartConstant | null {
+export function boostPartType(mineral: ResourceConstant): BodyPartConstant | null {
   if (typeof BOOSTS === "undefined") return null;
   const table = BOOSTS as Record<string, Record<string, Record<string, number>>>;
   for (const part of Object.keys(table)) {
     if (table[part]?.[mineral]) return part as BodyPartConstant;
+  }
+  return null;
+}
+
+export function boostMinerals(boost?: {
+  mineral?: ResourceConstant;
+  minerals?: ResourceConstant[];
+}): ResourceConstant[] {
+  if (!boost) return [];
+  if (boost.minerals?.length) return boost.minerals;
+  return boost.mineral ? [boost.mineral] : [];
+}
+
+export function nextBoostMineral(
+  creep: Creep,
+  boost?: { mineral?: ResourceConstant; minerals?: ResourceConstant[] }
+): ResourceConstant | null {
+  if (!boost) return null;
+  for (const mineral of boostMinerals(boost)) {
+    const part = boostPartType(mineral);
+    if (!part) continue;
+    if (!creep.spawning && (creep.ticksToLive ?? 0) <= boostMinTtl(mineral)) continue;
+    if (unboostedParts(creep, part) > 0) return mineral;
   }
   return null;
 }
@@ -54,8 +113,7 @@ function matchesBoostRequest(creep: Creep, request: BoostRequest): boolean {
   if (request.creepId && creep.id !== request.creepId) return false;
   const part = boostPartType(request.mineral);
   if (!part) return false;
-  const unboosted = creep.body?.length ? creep.body.filter(p => p.type === part && p.hits > 0 && !p.boost).length : 0;
-  return unboosted >= request.parts;
+  return unboostedParts(creep, part) >= request.parts;
 }
 
 export function tryBoostCreep(
@@ -129,6 +187,61 @@ export function moveToBoostLab(
     creep.moveTo(boostLab, { ...roadMoveOpts(creep, 5), range: HOLD_RANGE });
   }
   return false;
+}
+
+export function stepBoost(
+  creep: Creep,
+  boost: BoostSpec | undefined,
+  labs: StructureLab[] | undefined,
+  posts: Spot[] = [],
+  turn?: Turn
+): boolean {
+  if (!boost || creep.spawning || !labs?.length) return false;
+  const mineral = nextBoostMineral(creep, boost);
+  if (!mineral) return false;
+  const part = boostPartType(mineral);
+  if (!part) return false;
+  const unboosted = unboostedParts(creep, part);
+  if (unboosted <= 0) return false;
+  const isReady = (l: StructureLab): boolean =>
+    l.mineralType === mineral &&
+    (l.store[mineral] ?? 0) >= LAB_BOOST_MINERAL * unboosted &&
+    (l.store[RESOURCE_ENERGY] ?? 0) >= LAB_BOOST_ENERGY * unboosted;
+  if (boost.labNode) {
+    const plan = boost.labNode.labPlan;
+    const planned = plan?.boostLab ? labs.find(l => l.id === plan.boostLab) : undefined;
+    if (!planned) return false;
+    if (planned.mineralType && planned.mineralType !== mineral && (planned.store[planned.mineralType] ?? 0) > 0) {
+      const alt = labs.find(isReady);
+      if (!alt) return false;
+      moveToBoostLab(creep, alt, posts, turn ?? { next: false, ready: true });
+      return true;
+    }
+    if (!plan?.boostReady) {
+      const term = boost.labNode.terminal;
+      const inLabs = labs.reduce((sum, l) => sum + (l.mineralType === mineral ? l.store[mineral] ?? 0 : 0), 0);
+      const energyInLabs = labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+      if (
+        inLabs + (term?.store[mineral] ?? 0) < LAB_BOOST_MINERAL * unboosted ||
+        energyInLabs + (term?.store[RESOURCE_ENERGY] ?? 0) < LAB_BOOST_ENERGY * unboosted
+      ) {
+        return false;
+      }
+    }
+    moveToBoostLab(
+      creep,
+      planned,
+      posts,
+      turn ?? { next: plan?.boostFor === creep.id, ready: Boolean(plan?.boostReady) }
+    );
+    return true;
+  }
+  const lab =
+    labs.find(isReady) ??
+    (turn && !turn.ready ? labs.find(l => l.mineralType === mineral && (l.store[mineral] ?? 0) > 0) : undefined);
+  if (!lab) return false;
+  moveToBoostLab(creep, lab, posts, turn ?? { next: true, ready: true });
+  return true;
 }
 
 export function labWorld(node: WorldNode, tenders: Creep[], boostRequest?: BoostRequest): LabWorld | null {
@@ -237,22 +350,37 @@ export const reactOp: CreepOpType<"react"> = {
   score: i => crewed("compound", i.labNodeId, i.crew, ttl => scoreReact(i.crew.body, ttl, i.rate), i.rate),
   prepare: ({ graph }, i) => {
     const node = graph.nodes[i.labNodeId];
-    const crew = graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
+    const allCreeps = graph.rooms[graph.roomName].creeps;
+    const crew = allCreeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
     if (!node) return;
     const boost = i.boost;
     if (!boost) {
       prepareLabs(node, i.goal, crew);
       return;
     }
+    const part = boostPartType(boost.mineral);
+    const minTtl = boostMinTtl(boost.mineral);
     const upgradeJob = graph.controllerNode ? `upgrade:${graph.controllerNode.id}` : "";
-    const upgraders = upgradeJob ? graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === upgradeJob) : [];
-    const active = upgraders.some(
-      c =>
-        (c.spawning || (c.ticksToLive ?? 0) > BOOST_MIN_TTL) &&
-        (!boost.creepId || c.id === boost.creepId) &&
-        unboostedWorkParts(c) >= boost.parts
-    );
-    prepareLabs(node, i.goal, crew, active ? boost : undefined, upgraders);
+    const workEffects =
+      part === WORK && typeof BOOSTS !== "undefined"
+        ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[WORK]?.[boost.mineral]
+        : undefined;
+    const candidates = allCreeps.filter(c => {
+      if (boost.creepId) return c.id === boost.creepId;
+      if (workEffects?.upgradeController) return c.memory.job === upgradeJob;
+      if (workEffects?.harvest) return Boolean(c.memory.job?.startsWith("mine:"));
+      if (workEffects?.build) return Boolean(c.memory.job?.startsWith("build:"));
+      return true;
+    });
+    const active =
+      part !== null &&
+      candidates.some(
+        c =>
+          (c.spawning || (c.ticksToLive ?? 0) > minTtl) &&
+          (!boost.creepId || c.id === boost.creepId) &&
+          unboostedParts(c, part) >= boost.parts
+      );
+    prepareLabs(node, i.goal, crew, active ? boost : undefined, candidates);
   },
   run: ({ graph }, i, creep) => {
     const node = graph.nodes[i.labNodeId];
