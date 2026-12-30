@@ -1,3 +1,4 @@
+import { BUILD_POWER, FIGHT_PART_COST, HARVEST_POWER, PART_COST, SOURCE_RATE } from "../primitives";
 import { FIRE, Goods, firingPeriod, planRecipe, recipeChain, recipeOf } from "./labs";
 import { MIN_LOT, Market, Use, shipShare } from "./worth";
 
@@ -285,4 +286,301 @@ export function pointsPerEnergy(creeps: Creep[]): number {
     count += work.length;
   }
   return count === 0 ? 1 : points / count;
+}
+
+export interface BoostDemand {
+  upgraderWork?: number;
+  builderWork?: number;
+  builderDuty?: number;
+  minerSources?: number;
+  minerSourceRate?: number;
+  haulerCarry?: number;
+  haulerMove?: number;
+  haulerRoaded?: boolean;
+  hunterAttack?: number;
+  hunterGainEt?: number;
+}
+
+const boostFactorsOf = (part: string, effect: string): { boost: string; factor: number }[] => {
+  const table = (BOOSTS as Record<string, Record<string, Record<string, number>>>)[part];
+  if (!table) return [];
+  return Object.entries(table)
+    .map(([boost, effects]) => ({ boost, factor: effects[effect] ?? 1 }))
+    .filter(b => b.factor > 1)
+    .sort((a, b) => b.factor - a.factor);
+};
+
+const addPartUses = (
+  uses: Record<string, Use>,
+  part: string,
+  effect: string,
+  parts: number,
+  worthOfFactor: (factor: number) => number,
+  held: Record<string, number>
+): void => {
+  if (parts <= 0) return;
+  const wanted = parts * LAB_BOOST_MINERAL * BOOST_LIVES;
+  let covered = 0;
+  for (const { boost, factor } of boostFactorsOf(part, effect)) {
+    const worth = worthOfFactor(factor);
+    if (worth > 0) uses[boost] = { worth, amount: Math.max(0, wanted - covered) };
+    covered += held[boost] || 0;
+  }
+};
+
+const addScaledUses = (
+  uses: Record<string, Use>,
+  part: string,
+  effect: string,
+  plainParts: number,
+  partsPerLife: (factor: number) => number,
+  worthOfFactor: (factor: number) => number,
+  held: Record<string, number>,
+  keep: (boost: string, factor: number, boostedParts: number) => boolean = () => true
+): void => {
+  if (plainParts <= 0) return;
+  let coveredLives = 0;
+  for (const { boost, factor } of boostFactorsOf(part, effect)) {
+    const boostedParts = partsPerLife(factor);
+    if (boostedParts <= 0) continue;
+    if (keep(boost, factor, boostedParts)) {
+      const worth = worthOfFactor(factor);
+      if (worth > 0) {
+        const remainingLives = Math.max(0, BOOST_LIVES - coveredLives);
+        uses[boost] = { worth, amount: Math.ceil(remainingLives * boostedParts) * LAB_BOOST_MINERAL };
+      }
+    }
+    coveredLives += (held[boost] || 0) / (LAB_BOOST_MINERAL * boostedParts);
+  }
+};
+
+export function roleBoostUses(demand: BoostDemand, held: Record<string, number>): Record<string, Use> {
+  const uses: Record<string, Use> = {};
+  if ((demand.upgraderWork ?? 0) > 0) {
+    Object.assign(uses, upgraderUses(demand.upgraderWork!, held));
+  }
+  const builderWork = demand.builderWork ?? 0;
+  if (builderWork > 0) {
+    const duty = Math.max(0, Math.min(1, demand.builderDuty ?? 1));
+    addPartUses(uses, WORK, "build", builderWork, f => boostWorth(f, BUILD_POWER * duty), held);
+  }
+  const minerSources = demand.minerSources ?? 0;
+  if (minerSources > 0) {
+    const sourceRate = demand.minerSourceRate ?? SOURCE_RATE;
+    const plainWork = Math.ceil(sourceRate / HARVEST_POWER);
+    const minerWork = (factor: number): number => Math.ceil(sourceRate / (HARVEST_POWER * factor));
+    const dominated = new Set<string>();
+    let bestWork = plainWork;
+    for (const { boost, factor } of [...boostFactorsOf(WORK, "harvest")].reverse()) {
+      const work = minerWork(factor);
+      if (work >= bestWork) dominated.add(boost);
+      else bestWork = work;
+    }
+    addScaledUses(
+      uses,
+      WORK,
+      "harvest",
+      minerSources,
+      f => minerSources * minerWork(f),
+      f => {
+        const work = minerWork(f);
+        return (
+          (((plainWork - work) * (PART_COST.work + PART_COST.move / 2)) / work - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL
+        );
+      },
+      held,
+      boost => !dominated.has(boost)
+    );
+  }
+  const haulerCarry = demand.haulerCarry ?? 0;
+  if (haulerCarry > 0) {
+    const moveCost = demand.haulerRoaded ? PART_COST.move / 2 : PART_COST.move;
+    addScaledUses(
+      uses,
+      CARRY,
+      "capacity",
+      haulerCarry,
+      f => Math.ceil(haulerCarry / f),
+      f => ((f - 1) * (PART_COST.carry + moveCost) - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
+      held
+    );
+  }
+  const haulerMove = demand.haulerMove ?? 0;
+  if (haulerMove > 0) {
+    addScaledUses(
+      uses,
+      MOVE,
+      "fatigue",
+      haulerMove,
+      f => Math.ceil(haulerMove / f),
+      f => ((f - 1) * PART_COST.move - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
+      held
+    );
+  }
+  const hunterAttack = demand.hunterAttack ?? 0;
+  if (hunterAttack > 0) {
+    const extraPerDose =
+      (demand.hunterGainEt ?? 0) > 0 ? ((demand.hunterGainEt ?? 0) * CREEP_LIFE_TIME) / hunterAttack : 0;
+    addPartUses(
+      uses,
+      ATTACK,
+      "attack",
+      hunterAttack,
+      f => ((f - 1) * (FIGHT_PART_COST.attack + PART_COST.move) + extraPerDose - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
+      held
+    );
+  }
+  return uses;
+}
+
+export interface BoostDose {
+  mineral: string;
+  parts: number;
+}
+
+export interface BoostOption {
+  boosts: BoostDose[];
+  plainBillEt: number;
+  boostedBillEt: number;
+  extraOutputEt?: number;
+  lifeTicks?: number;
+  mineralCosts?: Record<string, number>;
+  credit?: number;
+  market?: Market;
+  stock?: Goods;
+  labs?: number;
+}
+
+export interface BoostPrice {
+  boosts: string[];
+  billSavingsEt: number;
+  extraOutputEt: number;
+  mineralCostEt: number;
+  labEnergyEt: number;
+  netGainEt: number;
+  labTicksNeeded: number;
+  worthwhile: boolean;
+}
+
+const compoundUnitCost = (target: string, market: Market, creditOverride?: number): number | null => {
+  const energyRate = energyBidNet(market.bids("energy")) || market.usual("energy") || 0;
+  const credit = creditOverride ?? (energyRate > 0 ? 1 / energyRate : 0);
+  if (credit <= 0) return null;
+  const raws = new Set<string>();
+  for (const product of recipeChain(target)) for (const r of recipeOf(product)!) if (!recipeOf(r)) raws.add(r);
+  if (raws.size === 0) return null;
+  const plenty: Goods = {};
+  for (const r of raws) plenty[r] = Infinity;
+  const each = planRecipe(target, 1, plenty)?.uses;
+  if (!each) return null;
+  let total = 0;
+  for (const r of raws) {
+    const offers = (market.asks?.(r) ?? []).filter(o => o.amount >= MIN_LOT);
+    const price = bidPrice(market.bids(r), offers, credit, Infinity, QUEUE_AHEAD);
+    if (price === null) return null;
+    total += (each[r] || 0) * price * credit * (1 + MARKET_CUT);
+  }
+  return total;
+};
+
+export function boostNetGainEt(option: BoostOption): BoostPrice {
+  const boosts = option.boosts.filter(b => b.parts > 0);
+  const names = boosts.map(b => b.mineral);
+  const billSavingsEt = option.plainBillEt - option.boostedBillEt;
+  const extraOutputEt = option.extraOutputEt ?? 0;
+  const life = option.lifeTicks ?? CREEP_LIFE_TIME;
+  if (life <= 0) {
+    return {
+      boosts: names,
+      billSavingsEt,
+      extraOutputEt,
+      mineralCostEt: 0,
+      labEnergyEt: 0,
+      netGainEt: 0,
+      labTicksNeeded: 0,
+      worthwhile: false
+    };
+  }
+  let mineralCostEt = 0;
+  let labEnergyEt = 0;
+  let labTicksNeeded = 0;
+  const stockLeft: Goods = { ...(option.stock ?? {}) };
+  for (const { mineral, parts } of boosts) {
+    const units = parts * LAB_BOOST_MINERAL;
+    labEnergyEt += (parts * LAB_BOOST_ENERGY) / life;
+    let unitCost: number | null;
+    if (option.mineralCosts && option.mineralCosts[mineral] !== undefined) {
+      unitCost = option.mineralCosts[mineral];
+    } else if (option.market) {
+      unitCost = compoundUnitCost(mineral, option.market, option.credit);
+    } else {
+      unitCost = 0;
+    }
+    if (unitCost === null) {
+      return {
+        boosts: names,
+        billSavingsEt,
+        extraOutputEt,
+        mineralCostEt: Infinity,
+        labEnergyEt,
+        netGainEt: -Infinity,
+        labTicksNeeded: Infinity,
+        worthwhile: false
+      };
+    }
+    mineralCostEt += (units * unitCost) / life;
+    if (option.labs && option.labs >= 3) {
+      const held = stockLeft[mineral] || 0;
+      const needed = Math.max(0, units - held);
+      stockLeft[mineral] = Math.max(0, held - units);
+      if (needed > 0) labTicksNeeded += labTicks(mineral, needed, stockLeft, option.labs);
+    }
+  }
+  const netGainEt = billSavingsEt + extraOutputEt - mineralCostEt - labEnergyEt;
+  return {
+    boosts: names,
+    billSavingsEt,
+    extraOutputEt,
+    mineralCostEt,
+    labEnergyEt,
+    netGainEt,
+    labTicksNeeded,
+    worthwhile: Number.isFinite(netGainEt) && netGainEt > 0
+  };
+}
+
+export interface BoostPick {
+  target: string;
+  list: Shopping;
+  units: number;
+  labTicks: number;
+  gainEt: number;
+  gainPerLabTick: number;
+}
+
+export interface BoostPlan {
+  uses: Record<string, Use>;
+  ranked: BoostPick[];
+  best: BoostPick | null;
+}
+
+export function bestBoostPlan(labs: number, demand: BoostDemand, held: Goods, owned: Goods, market: Market): BoostPlan {
+  const uses = roleBoostUses(demand, held);
+  if (labs < 3) return { uses, ranked: [], best: null };
+  const ranked: BoostPick[] = [];
+  for (const target of Object.keys(uses)) {
+    const { worth, amount } = uses[target];
+    const units = Math.floor(amount - (owned[target] || 0));
+    if (units < LAB_BOOST_MINERAL || worth <= 0) continue;
+    const list = shopFor(target, amount, worth, owned, market);
+    if (list.gain <= 0) continue;
+    const ticks = labTicks(target, units, owned, labs);
+    if (!Number.isFinite(ticks) || ticks <= 0) continue;
+    const made = Math.min(units, (units * BOOST_CYCLE) / ticks);
+    const gainEt = (((owned[target] || 0) + made) * list.gain) / BOOST_CYCLE;
+    const gainPerLabTick = (units * list.gain) / ticks;
+    ranked.push({ target, list, units, labTicks: ticks, gainEt, gainPerLabTick });
+  }
+  ranked.sort((a, b) => b.gainEt - a.gainEt || b.gainPerLabTick - a.gainPerLabTick);
+  return { uses, ranked, best: ranked[0] ?? null };
 }
