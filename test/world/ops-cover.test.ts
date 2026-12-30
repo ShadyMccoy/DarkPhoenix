@@ -57,8 +57,12 @@ describe("ops cover through turnover", function () {
     const sim = staggered(bot.file);
     const creeps = (): any[] => Object.values<any>(sim.roomObjects).filter(o => o && o.type === "creep");
     const jobOf = (c: any): string => sim.memoryData.creeps?.[c.name]?.job ?? "";
+    // A worn-out hauler that asked to be recycled did no more work: its post is due when it would have died.
+    const recycled = new Map<string, { job: string; dies: number }>();
+    const spared = new Map<string, number>();
     const onStation = (job: string): number =>
-      creeps().filter(c => !c.spawning && jobOf(c) === job && sim.memoryData.creeps[c.name].arrived).length;
+      creeps().filter(c => !c.spawning && jobOf(c) === job && sim.memoryData.creeps[c.name].arrived).length +
+      [...recycled.values()].filter(r => r.job === job).length;
     const cell = (job: string, side: "promised" | "gave") => (): number => {
       const r = sim.memoryData.opsLedger?.[ROOM]?.rows?.[`spawn:${job}`];
       return r ? Object.values<number>(r[side]).reduce((s, n) => s + n, 0) : 0;
@@ -85,14 +89,25 @@ describe("ops cover through turnover", function () {
         promised: increments(cell(job, "promised")),
         gave: increments(cell(job, "gave"))
       });
-    let alive = new Map<string, string>();
+    let alive = new Map<string, { job: string; dies: number }>();
     runFor(sim, 700, tick => {
-      const now = new Map(creeps().map(c => [c.name, jobOf(c)] as [string, string]));
-      for (const [name, job] of alive) {
+      const now = new Map(creeps().map(c => [c.name, { job: jobOf(c), dies: c.ageTime }]));
+      const gone = (job: string): void => {
         const post = posts.get(job);
-        if (now.has(name) || !post) continue;
+        if (!post) return;
         post.deaths.push(tick);
         post.due = true;
+      };
+      for (const [name, was] of alive) {
+        if (was.job.startsWith("recycle:")) continue;
+        if (String(sim.memoryData.creeps?.[name]?.job).startsWith("recycle:")) recycled.set(name, was);
+        else if (!now.has(name)) gone(was.job);
+      }
+      for (const [name, { job, dies }] of recycled) {
+        spared.set(job, (spared.get(job) ?? 0) + 1);
+        if (sim.gameTime < dies) continue;
+        recycled.delete(name);
+        gone(job);
       }
       alive = now;
       const ops: any[] = plan(sim, ROOM)?.ops ?? [];
@@ -117,7 +132,7 @@ describe("ops cover through turnover", function () {
       assert.isAtMost(post.worst, post.allowed, `${id} sat short of its crew ${post.worst} ticks after a death, the plan allows ${post.allowed}`);
       const [death] = post.deaths;
       const promised = post.promised.between(death - post.delivery, death + post.delivery);
-      const gave = post.gave.between(death - post.delivery, death + post.delivery);
+      const gave = post.gave.between(death - post.delivery, death + post.delivery) + (spared.get(id) ?? 0);
       assert.isAbove(promised, 0, `${id} was promised no crew around its turnover`);
       assert.isAtLeast(gave / promised, 0.97, `spawn:${id} delivered ${gave} of ${promised} crew-ticks around its turnover`);
     }

@@ -57,13 +57,12 @@ function makeCreep(opts: {
   carry?: number;
   energy?: number;
   used?: number;
-}): { creep: any; suicides: number; moves: number } {
+}): { creep: any; moves: number } {
   const carry = opts.carry ?? 4;
   const capacity = carry * 50;
   const energy = opts.energy ?? 0;
   const used = opts.used ?? energy;
   const roomName = opts.roomName ?? "W1N1";
-  let suicides = 0;
   let moves = 0;
   const room: any = {
     name: roomName,
@@ -100,8 +99,7 @@ function makeCreep(opts: {
     },
     getActiveBodyparts: (type: string) => (type === CARRY ? carry : type === MOVE ? carry : 0),
     suicide: () => {
-      suicides++;
-      return OK;
+      throw new Error("only the recycler ends a creep");
     },
     moveTo: () => {
       moves++;
@@ -117,9 +115,6 @@ function makeCreep(opts: {
   };
   return {
     creep,
-    get suicides() {
-      return suicides;
-    },
     get moves() {
       return moves;
     }
@@ -145,16 +140,16 @@ describe("HAUL-RETIRE-SUICIDE-R8", () => {
   });
 
   describe("runHauling", () => {
-    it("does not suicide when richHub is false (missing storage, < 10000, or RCL < 8)", () => {
+    it("asks to be recycled in any room, whatever its level and stock, and never ends itself", () => {
       const fromNode = makeNode({ id: "src:1", kind: "source", x: 10, y: 10 });
       const toNoStorage = makeNode({ id: "spawn:W1N1", kind: "spawn", x: 25, y: 25, stores: [] });
       const c1 = makeCreep({ ttl: 10, retired: false });
       runHauling(fromNode, toNoStorage, c1.creep, 20, 40);
       assert.isTrue(Boolean(c1.creep.memory.retired));
-      assert.equal(c1.suicides, 0);
+      assert.equal(Boolean(c1.creep.memory.recycle), false);
 
       runHauling(fromNode, toNoStorage, c1.creep, 20, 40);
-      assert.equal(c1.suicides, 0);
+      assert.equal(Boolean(c1.creep.memory.recycle), true);
 
       const toLowStorage = makeNode({
         id: "spawn:W1N1",
@@ -165,9 +160,8 @@ describe("HAUL-RETIRE-SUICIDE-R8", () => {
       });
       const c2 = makeCreep({ ttl: 10, retired: true });
       runHauling(fromNode, toLowStorage, c2.creep, 20, 40);
-      assert.equal(c2.suicides, 0);
+      assert.equal(Boolean(c2.creep.memory.recycle), true);
 
-      // RCL7 with >= 10000 storage must NOT suicide.
       (global as any).Game.rooms.W1N1 = { controller: { level: 7 } };
       const toRichR7 = makeNode({
         id: "spawn:W1N1",
@@ -178,10 +172,10 @@ describe("HAUL-RETIRE-SUICIDE-R8", () => {
       });
       const c3 = makeCreep({ ttl: 10, roomLevel: 7, retired: true });
       runHauling(fromNode, toRichR7, c3.creep, 20, 40);
-      assert.equal(c3.suicides, 0);
+      assert.equal(Boolean(c3.creep.memory.recycle), true);
     });
 
-    it("sets retired=true without dying on first tick with richHub=true, then suicides on next tick", () => {
+    it("retires on the first tick and asks on the next", () => {
       const fromNode = makeNode({ id: "src:1", kind: "source", x: 10, y: 10 });
       const toNode = makeNode({
         id: "spawn:W1N1",
@@ -194,15 +188,13 @@ describe("HAUL-RETIRE-SUICIDE-R8", () => {
 
       runHauling(fromNode, toNode, c.creep, 20, 40);
       assert.isTrue(Boolean(c.creep.memory.retired));
-      assert.equal(c.suicides, 0);
+      assert.equal(Boolean(c.creep.memory.recycle), false);
 
-      const movesBefore = c.moves;
       runHauling(fromNode, toNode, c.creep, 20, 40);
-      assert.equal(c.suicides, 1);
-      assert.equal(c.moves, movesBefore);
+      assert.equal(Boolean(c.creep.memory.recycle), true);
     });
 
-    it("suicides on second tick when richHub comes from fromNode storage at RCL8, and skips relay destinations", () => {
+    it("asks on the way to the controller too, but not at a relay", () => {
       const richFrom = makeNode({
         id: "spawn:W1N1",
         kind: "spawn",
@@ -213,16 +205,16 @@ describe("HAUL-RETIRE-SUICIDE-R8", () => {
       const ctrl = makeNode({ id: "ctrl:W1N1", kind: "controller", x: 40, y: 40 });
       const cFrom = makeCreep({ ttl: 10, retired: true });
       runHauling(richFrom, ctrl, cFrom.creep, 20, 40);
-      assert.equal(cFrom.suicides, 1);
+      assert.equal(Boolean(cFrom.creep.memory.recycle), true);
 
       const remoteSrc = makeNode({ id: "src:r", kind: "source", room: "W2N1", x: 10, y: 10 });
       const relay = makeNode({ id: "relay:W1N1", kind: "relay", room: "W1N1", x: 2, y: 25 });
       const cRelay = makeCreep({ ttl: 10, roomName: "W1N1", roomStorageEnergy: 50000, retired: true });
       runHauling(remoteSrc, relay, cRelay.creep, 20, 40);
-      assert.equal(cRelay.suicides, 0);
+      assert.equal(Boolean(cRelay.creep.memory.recycle), false);
     });
 
-    it("does not suicide when localTender is true even if richHub is true", () => {
+    it("does not ask while it tends a spawn that has no filler", () => {
       const fromNode = makeNode({
         id: "spawn:W1N1",
         kind: "spawn",
@@ -235,12 +227,12 @@ describe("HAUL-RETIRE-SUICIDE-R8", () => {
       const toNode = makeNode({ id: "ctrl:W1N1", kind: "controller", x: 40, y: 40 });
       const c = makeCreep({ ttl: 10, x: 30, y: 30, retired: true });
       runHauling(fromNode, toNode, c.creep, 20, 40);
-      assert.equal(c.suicides, 0);
+      assert.equal(Boolean(c.creep.memory.recycle), false);
     });
   });
 
   describe("runMineralHauling", () => {
-    it("does not suicide when storage is missing, < 10000, or RCL < 8", () => {
+    it("asks to be recycled in any room, whatever its level and stock, and never ends itself", () => {
       const fromNode = makeNode({
         id: "min:W1N1",
         kind: "mineral" as any,
@@ -259,10 +251,10 @@ describe("HAUL-RETIRE-SUICIDE-R8", () => {
 
       runMineralHauling(fromNode, toLow, c.creep, 20);
       assert.isTrue(Boolean(c.creep.memory.retired));
-      assert.equal(c.suicides, 0);
+      assert.equal(Boolean(c.creep.memory.recycle), false);
 
       runMineralHauling(fromNode, toLow, c.creep, 20);
-      assert.equal(c.suicides, 0);
+      assert.equal(Boolean(c.creep.memory.recycle), true);
 
       (global as any).Game.rooms.W1N1 = { controller: { level: 7 } };
       const toRichR7 = makeNode({
@@ -274,10 +266,10 @@ describe("HAUL-RETIRE-SUICIDE-R8", () => {
       });
       const cR7 = makeCreep({ ttl: 10, roomLevel: 7, retired: true });
       runMineralHauling(fromNode, toRichR7, cR7.creep, 20);
-      assert.equal(cR7.suicides, 0);
+      assert.equal(Boolean(cR7.creep.memory.recycle), true);
     });
 
-    it("sets retired=true without dying on first tick with richHub=true, then suicides on next tick", () => {
+    it("retires on the first tick and asks on the next", () => {
       const fromNode = makeNode({
         id: "min:W1N1",
         kind: "mineral" as any,
@@ -296,12 +288,10 @@ describe("HAUL-RETIRE-SUICIDE-R8", () => {
 
       runMineralHauling(fromNode, toRich, c.creep, 20);
       assert.isTrue(Boolean(c.creep.memory.retired));
-      assert.equal(c.suicides, 0);
+      assert.equal(Boolean(c.creep.memory.recycle), false);
 
-      const movesBefore = c.moves;
       runMineralHauling(fromNode, toRich, c.creep, 20);
-      assert.equal(c.suicides, 1);
-      assert.equal(c.moves, movesBefore);
+      assert.equal(Boolean(c.creep.memory.recycle), true);
     });
   });
 });

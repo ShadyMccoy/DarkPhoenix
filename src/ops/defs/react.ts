@@ -154,7 +154,7 @@ export function runTending(node: WorldNode, creep: Creep, crew: Creep[]): Report
       if (w) creep.withdraw(at(w.target), w.resource as ResourceConstant, w.amount);
       if (t) creep.transfer(taker(t.target), t.resource as ResourceConstant, t.amount);
       if (goTo) creep.moveTo(goTo.x, goTo.y);
-      if (order.retire) creep.suicide();
+      if (order.retire) creep.memory.recycle = true;
     }
     if (!order?.goTo && !order?.retire && creep.room && node.room && exitEdgeOf(creep.pos)) {
       moveToward(creep, node, 0, { reusePath: 4, maxRooms: 1 });

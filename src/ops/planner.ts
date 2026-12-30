@@ -82,9 +82,11 @@ import {
   walkPace,
   workmenPerSource
 } from "../primitives";
+import { BANK_KEEP_FREE, storageOf } from "./defs/shared";
 import { BoostRequest, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
+import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { MIN_LOT, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import type { Raid, Wall } from "./ambient";
@@ -96,7 +98,7 @@ import { computeRoomPlacement } from "./placement";
 import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
 import { needsClaimRefresh } from "./colonies";
-import { roomXY } from "./paths";
+import { roomXY, roomsRange } from "./paths";
 import { towerMend } from "./upkeep";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
@@ -118,7 +120,6 @@ const BOOST_MAX_HAUL_ENERGY = 4000;
 /** Energy kept in the terminal for the lab that boosts, and what is brought on top to sell. */
 const BOOST_FUEL = 2000;
 const ENERGY_LOT = 10000;
-const BANK_KEEP_FREE = 10000;
 const BANK_NEW_FREE = 15000;
 const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
@@ -177,13 +178,6 @@ function edgeSteps(graph: NodeGraph, fromId: string, toId: string): number {
 
 function cheb(a: { x: number; y: number }, b: { x: number; y: number }): number {
   return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
-}
-
-function worldCheb(a: { x: number; y: number; roomName?: string }, b: { x: number; y: number; room: string }): number {
-  if (!a.roomName || a.roomName === b.room) return cheb(a, b);
-  const pa = roomXY(a.roomName);
-  const pb = roomXY(b.room);
-  return Math.max(Math.abs(pa.rx * 50 + a.x - (pb.rx * 50 + b.x)), Math.abs(pa.ry * 50 + a.y - (pb.ry * 50 + b.y)));
 }
 
 function linkRangeOf(a: { pos: RoomPosition }, b: { pos: RoomPosition }): number {
@@ -765,7 +759,7 @@ function canReachStation(c: Creep, station: { room: string; x: number; y: number
   const move = c.getActiveBodyparts(MOVE);
   if (move <= 0) return false;
   const from = c.pos ?? { x: 25, y: 25, roomName: c.room.name };
-  const dist = worldCheb(from, station) + Math.max(0, extra);
+  const dist = roomsRange(from, station) + Math.max(0, extra);
   const carried = c.store?.getUsedCapacity ? c.store.getUsedCapacity() : c.store?.[RESOURCE_ENERGY] ?? 0;
   const load = Math.ceil(carried / CARRY_CAP);
   const heavy = c.body
@@ -916,7 +910,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
         continue;
       }
     }
-    if (c.spawning || carriesOre(c)) continue;
+    if (c.spawning || c.memory.recycle || carriesOre(c)) continue;
     const hasWork = c.getActiveBodyparts(WORK) > 0;
     const hasCarry = c.getActiveBodyparts(CARRY) > 0;
     const hasClaim = c.getActiveBodyparts(CLAIM) > 0;
@@ -1009,6 +1003,29 @@ export function crowdedJob(graph: NodeGraph, plan: OpPlan, c: Creep): string | u
   const jobs = plan.ops.filter(op => suits(op) && op.target > 0 && !op.retiring);
   const own = jobs.find(op => op.id === c.memory.job);
   return (own ?? jobs.sort((a, b) => surplus(a) - surplus(b) || b.priority - a.priority)[0])?.id;
+}
+
+/** Whoever has been without work too long goes back to the spawn, if it gives back more than the walk costs. A job that
+ * opens on the way may still have it. Nobody goes while the room recovers: it may have no hands left to carry the energy. */
+export function offerRecycling(
+  graph: NodeGraph,
+  plan: OpPlan,
+  distOf: (graph: NodeGraph, station: Station, c: Creep) => number
+): OpPlan {
+  const hub = graph.spawnNode;
+  if (!hub) return plan;
+  const nobody = isFull(storageOf(hub)) || plan.ops.some(o => o.heartbeat);
+  const creeps: Inputs["recycle"]["creeps"] = [];
+  for (const c of nobody ? [] : graph.rooms[graph.roomName].creeps) {
+    const carried = c.store[RESOURCE_ENERGY];
+    if (!givenUpOn(c, graph.tick) || c.store.getUsedCapacity() > carried) continue;
+    const dist = distOf(graph, hub, c);
+    if (recycleWorth(c, dist) <= 0) continue;
+    const walk = walkTicks(c, dist);
+    creeps.push({ name: c.name, refund: refundOf(c.body, (c.ticksToLive ?? 0) - walk) + carried, walk });
+  }
+  const op = makeOp("recycle", graph.roomName, { spawnNodeId: hub.id, creeps }, { priority: 0, replaceLead: 0 });
+  return { ...plan, ops: [...plan.ops, op] };
 }
 
 /** An open site keeps the claim it was chosen on. */
@@ -2733,7 +2750,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           (graph.containerPositions.size * CONTAINER_DECAY) / CONTAINER_DECAY_TIME_OWNED;
       const rBody = repairerBody(budget, decayHitsEt);
       if ((!hasActiveBuild || urgent) && rBody) {
-        const rDist = Math.max(1, worldCheb(worst.pos, spawnNode));
+        const rDist = Math.max(1, roomsRange(worst.pos, spawnNode));
         const rSpawn = scoreSpawn(rBody, rDist);
         const rScore = scoreRepair(rBody, rDist, rSpawn.arrivalTtl ?? 0, residualEnergyEt);
         const repairSpawnLimit = Math.max(
@@ -3340,7 +3357,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const deskMineral = terminalNode.terminal?.store[mineral] ?? 0;
     const storageMineral = storage?.store[mineral] ?? 0;
     const needStorageMineral = storageMineral > 0 && deskMineral + heldInLabs < BOOST_MINERAL_PER_PART * parts;
-    const energyShort = Math.max(0, BOOST_ENERGY_PER_PART * parts - (deskEnergy + labEnergy));
+    const energyAtBoost = labs.reduce(
+      (most, l) => (l.mineralType === mineral ? Math.max(most, l.store[RESOURCE_ENERGY] ?? 0) : most),
+      0
+    );
+    const energyShort = Math.max(0, BOOST_ENERGY_PER_PART * parts - (deskEnergy + energyAtBoost));
     return {
       mineral,
       labNodeId: labNode.id,

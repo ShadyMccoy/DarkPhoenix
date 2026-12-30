@@ -82,6 +82,14 @@ within 5,000 ticks counts as no way there. The room is taken to give 10 energy a
 sends the breaker first and the claimer once the wall is down. Settlers from another shard still pass walled rooms over: they
 bring no breaker. Guard: `test/world/ops-walled-claim.test.ts`.
 
+## Recycle a hauler at the end of its last trip (`HAUL-RECYCLE`, owner idea 2026-12-30, built the same day)
+
+A hauler too old to go round again asks for the recycler instead of ending itself. Once its relief is there it is
+recycled where it stands, if that room has a spawn (`docs/CREW_RULES.md`, rule 4).
+
+- **Still open:** a filler (`src/ops/defs/fill.ts`) also marks itself `retired` in its last 54 ticks or fewer, but does not
+  ask yet. It stands by the storage until it dies, though it is close to a spawn.
+
 ## Crowded controllers (2026-12-29)
 
 Every test world now has its controller in rock, as real rooms do (`docs/EMPIRE.md`). Three claims in `test/world/` that held
@@ -102,7 +110,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | Rank | Id | Expected Gain | Effort / Noise | Per-Change Verification Method | Where |
 |---:|---|---|---|---|---|
 | 1 | **`RES-SORT-URGENT400`** (merged `57003a8`) | **`+1.78 NV@3/t`** organic R6 (3/3), **`+0.35`** R7 (3/3), `+0.16` R5, 0 regressions | Done (`src/ops/planner.ts`, `res-sort-urgent400` `7/7`, `ops-res-*` `8/8`) | `test/unit/res-sort-urgent400.test.ts` | Row 59 below |
-| 2 | **`CREW_RULES`** (Rule 1 `fdd5466`, Rules 2–3 **approved & built `2026-12-29`** `1dcae8a`/`26b3d87`/`3e5cb08`, `assignCreeps:834` TTL guard `0e28535`) | Stops frozen builders on handover (`0` stranded, `25t`), idle cross-room reuse (`next-door`/`too-old`/`too-small` pass), `ops-hunt 7/7`, `term-multi-donor 48.5/t` | Done (settled: 50t idle, keep crowding, skip recycling) | `npm run gym:orphans` (~15s) + `ops-adoption*` | `docs/CREW_RULES.md`, `docs/HANDOVER_ORPHANS.md` |
+| 2 | **`CREW_RULES`** (Rule 1 `fdd5466`, Rules 2–3 **approved & built `2026-12-29`** `1dcae8a`/`26b3d87`/`3e5cb08`, `assignCreeps:834` TTL guard `0e28535`) | Stops frozen builders on handover (`0` stranded, `25t`), idle cross-room reuse (`next-door`/`too-old`/`too-small` pass), `ops-hunt 7/7`, `term-multi-donor 48.5/t` | Done (settled: 50t idle, keep crowding; recycling came as rule 4, `2026-12-30`) | `npm run gym:orphans` (~15s) + `ops-adoption*` | `docs/CREW_RULES.md`, `docs/HANDOVER_ORPHANS.md` |
 | 3 | **`FILL-NOPATH-SKIP`** (merged `500e92a`) | **`+0.73 NV@3/t`** committed R7 (`55.23 -> 55.96`, `dBusy -2.17%`), `+0.00` elsewhere | Done (`src/ops/ops.ts`, `ops-filler-nopath` `3/3`, filler suites `42/42`) | `test/world/ops-filler-nopath.test.ts` | Row 60 below |
 | 4 | **`L02`, `L03`, `V06`** (all merged: `70ab226`, `3e185e7`, + `9dc03d7`) | Stops builders crossing keeper rooms (`L02` + border guard `9dc03d7`), weak miners blocking full ones (`L03`), post-throw `reconcile` loop (`V06`) | Done (`ops-live-l02-l03` `7/7`, `ledger-v06` `4/4`, `traffic-guarded-border` `6/6`) | `test/world/ops-live-l02-l03.test.ts`, `test/unit/ledger-v06.test.ts` | Live rooms & Invaders below |
 | 5 | **`TELLER-RESERVE`** (merged `440dbf9`) | RCL7+ `runTeller` now enforces `refillNeed` when filler is alive (`!hubNode.filler`, matching `runHubKeeper`) | Done (`src/ops/ops.ts`, `ops-teller`+`bank-reserve`+`r8-hub-teller` `20/20`) | `test/world/ops-teller.test.ts` | Minerals section below |

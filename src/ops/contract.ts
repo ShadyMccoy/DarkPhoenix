@@ -137,6 +137,8 @@ export interface Inputs {
   hunt: Crewed & { room: string; lairs: number };
   /** `decay` is the hits a tick lost by the roads and containers the towers look after. */
   tower: { room: string; count: number; raided: boolean; decay: number };
+  /** Creeps no job wants. `refund` is what each gives back once it is at the spawn, `walk` ticks from now. */
+  recycle: { spawnNodeId: string; creeps: { name: string; refund: number; walk: number }[] };
 }
 
 export type OpKind = keyof Inputs;
@@ -170,6 +172,7 @@ export interface Yields {
   breach: "damage" | "energy";
   hunt: "damage";
   tower: "damage" | "upkeep";
+  recycle: "energy";
 }
 
 declare const scored: unique symbol;
@@ -197,6 +200,8 @@ export interface RunContext {
   graph: NodeGraph;
   sacs: Sac[];
   onStation: Map<string, OpsBodyShape[]>;
+  /** How many creeps each job of the plan wants. */
+  wanted?: ReadonlyMap<string, number>;
 }
 
 export type OpDomain = "energy" | "mineral" | "upgrade" | "territory" | "build" | "defense" | "logistics" | "meta";

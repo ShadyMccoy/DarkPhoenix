@@ -1,6 +1,7 @@
 # Crew rules: a plan change never wastes a living creep
 
 Status: **rule 1 is approved and built** (2026-12-29). **Rules 2 and 3 are approved and built** (2026-12-29).
+**Rule 4, recycling, was asked for by the owner and built on 2026-12-30.**
 The problem, the root cause and the gym are in `docs/HANDOVER_ORPHANS.md`.
 
 A creep is paid for when it spawns. From then on every tick it spends without work is lost, and every hire that
@@ -114,7 +115,7 @@ crowded in; this adds workers with WORK and CARRY parts, on a build or upgrade j
 - It never joins a road. A road wants one builder on purpose: in `feed-preterm` leftovers on one took the energy the
   upgraders needed, 22.1 GCL a tick against 25.7 without rule 3. Kept off roads: 26.2 (one run each).
 - So some are still left without work: that upgrader while its job is gone, and a miner without CARRY.
-- Recycling at a spawn for part of the price does not exist in the ops bot. Not proposed now.
+- Whoever is still without work after that is recycled: rule 4.
 
 **Passes when** (`test/world/ops-leftover.test.ts`): in `site-done` nobody is without work for more than 50 ticks in a row,
 and in `job-later` a leftover works at home until a job opens next door, then takes it, and nobody is hired.
@@ -144,6 +145,64 @@ Too few starts to claim a gain. Crowding can cost, though: see the road above, f
   (`runTending`, LAB-HANDOVER in `docs/EXPERIMENTS.md`).
 - `ops-hauler-ttl`: a hauler dies with 150 energy. Over 24 other starts this happened in 2 on master, 1 with rule 3.
 
+## Rule 4. Whoever stays without work goes back to the spawn
+
+**A creep that no op has run for 50 ticks (a hauler: 400) is recycled, if what it gives back beats the walk.**
+
+A spawn pays back the price for the share of life that is left:
+
+    refund = sum over parts of min(125, price of the part x life left on arrival / whole life)
+    worth  = refund - 3 energy per CPU x 0.2 CPU x steps to the spawn
+
+**Why not wait for a job instead?** Taking a job later saves about the same share of a new body's price (rule 2), and that
+share shrinks every tick it waits. So waiting costs price / 1,500 a tick, and all it can win is the spawn time.
+
+- The `recycle` op (`src/ops/defs/recycle.ts`) is offered with each new plan, so a creep goes up to 24 ticks after its limit.
+- It stays on offer while it walks: a job that opens takes it back.
+- Its load comes home with it. One that carries minerals stays.
+- Nobody goes while the room recovers (there may be no hands left to carry the energy), or while the storage is full.
+- The energy lands in a tombstone, which becomes a pile 5 ticks per part later, where haulers and fillers already look.
+
+**Passes when** (`test/world/ops-recycle.test.ts`): a leftover miner and a leftover claimer die beside the spawn, give
+back what the formula says, and the energy is used; one too old to give anything back does not walk.
+
+**Whoever is done asks; the recycler decides** (owner, 2026-12-30). A hauler too old for another round, a mineral hauler
+too old for another trip and a worn-out lab tender used to end themselves (the haulers only in a rich level 8 room; elsewhere
+they stood until they died). Now each only sets `memory.recycle`. The recycler answers every tick, without the idle limit:
+
+- **Not yet**, while its job would be short of a creep without it. Its job then runs it as before. The plan has a
+  replacement ready for the tick a creep dies, so one that goes earlier leaves a gap: a poor room bought an emergency worker
+  to fill it (`ops-turnover`). One in the spawn counts as there.
+- **Recycle**, walking there first, while the spawn still gives back more than the corpse: `worth > 0.2 x refund where it stands`.
+- **End it on the spot** when it does not, or when the storage is full.
+
+The spawn is that of the room the creep stands in, else the one at home, so a load between rooms can end at the destination.
+From then on `recycle:ROOM` is its job. The walk is judged as the crow flies, again each tick. What it gives back is
+booked but not promised: the plan does not know who will ask in the next 25 ticks.
+
+**What it changes.** Saved worlds, points + construction + stored energy per tick, against the bot without rule 4:
+
+| World | Before (1,500 ticks) | Change, three starts | Change over 5,000 ticks, one start | Creeps without work (1,500) |
+|---|---:|---|---:|---|
+| `3x3-t13001` | 42.7 | -0.41, +0.93, +0.86 | -1.75 | 1.08 -> 0.75 |
+| `3x3v2-rcl7` | 35.1 | +0.11, +0.11, -1.13 | -1.54 | 1.33 -> 0.62 |
+| `3x3-rcl6` | 69.3 | +0.09, +0.09, +0.09 | +2.93 | 0.53 -> 0.22 |
+| `3x3v2-rcl6` | 49.2 | -0.50, +0.04, +0.85 | | 0.60 -> 0.55 |
+| `3x3v2-rcl8` | 57.7 | -1.30, 0.00, -0.01 | +0.76 | 0.39 -> 0.31 |
+
+Fewer creeps stand idle everywhere. The income goes both ways and averages out near zero: no gain is shown.
+
+**Watch:** `ops-centre-mining` was red before in 2 of its 6 timings and is now in 4. Its centre room lands 33.9 energy a tick
+instead of 34.8, mean of the six; single timings move by up to 3 either way, so this may be chance. The bar (0.85 of 40) is unchanged.
+
+**Why haulers wait longer.** The first version gave them 50 ticks too, and `ops-ctrl-container-repair` went red: a hauler with
+1,359 ticks left was sold, and the room was short of it. A hauler between the spawn and the controller waits for piles to
+drain and fill. On the bot before this rule, in six saved worlds, about half of those idle for 62 ticks were wanted again,
+most of them within 375 ticks, and often then worked for 80 to 300. Of the few wanted after 400 ticks, one did more than 15
+ticks of work. The 400 is fitted to those worlds.
+
+**Not covered:** guards and core breakers. Their job stays in the plan, wanting nobody, for as long as they live.
+
 ## What this does not cover
 
 - **Hiring too many in the first place.** `site-done` starts with more builders than the next site wants. A hire should
@@ -162,4 +221,4 @@ The gym shows that creeps have work, not that the work pays.
 ## Owner decisions (2026-12-30)
 
 1. **50 ticks (two planning rounds)** stays the idle limit (tightening risks churn).
-2. **Keep crowding; skip recycling.** Recycling is not proposed now — leftover workers still produce CP/progress, while recycling only recoups partial spawn cost and spends walk/spawn ticks. *(Over-hiring belongs to `BANK-1` / life-ahead hiring in `docs/JOB_LOCK.md`.)*
+2. **Keep crowding; skip recycling.** *(Recycling: replaced the same day by rule 4, for creeps that crowding leaves without work. Crowding itself stays.)* Recycling is not proposed now — leftover workers still produce CP/progress, while recycling only recoups partial spawn cost and spends walk/spawn ticks. *(Over-hiring belongs to `BANK-1` / life-ahead hiring in `docs/JOB_LOCK.md`.)*
