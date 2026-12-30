@@ -631,6 +631,15 @@ function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
         notifyWhenAttacked: true
       };
     }
+    case "observer":
+      return {
+        ...base,
+        user: spec.user || userId,
+        hits: spec.hits !== undefined ? spec.hits : C.OBSERVER_HITS,
+        hitsMax: C.OBSERVER_HITS,
+        observeRoom: spec.observeRoom || null,
+        notifyWhenAttacked: true
+      };
     case "invaderCore":
       return {
         ...base,
@@ -715,6 +724,7 @@ class FastSim {
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;
     this.fog = !!opts.fog;
+    this.observedRooms = new Set();
     this.cpuLimit = opts.cpuLimit !== undefined ? opts.cpuLimit : 500;
     this.bucket = opts.bucket !== undefined ? opts.bucket : 10000;
     /** Set by test/sim/twoShards.js: { name, limits, inter, send(creep, destination) }. */
@@ -1101,6 +1111,7 @@ class FastSim {
     const rooms = {};
     const all = Object.values(this.roomObjects);
     for (const o of all) if (o && o.user === USER_ID && this.rooms[o.room]) rooms[o.room] = this.rooms[o.room];
+    for (const r of this.observedRooms) if (this.rooms[r]) rooms[r] = this.rooms[r];
     const roomObjects = {};
     for (const o of all) if (o && rooms[o.room]) roomObjects[o._id] = o;
     return { rooms, roomObjects };
@@ -1220,6 +1231,7 @@ class FastSim {
   }
 
   _processRooms(intentList) {
+    this.observedRooms = new Set();
     const bulk = fastDriver.makeBulk(this.roomObjects);
     const bulkUsers = fastDriver.makeBulk(this.users);
     const bulkFlags = fastDriver.makeBulk({});
@@ -1293,6 +1305,8 @@ class FastSim {
         } else if (obj.type === "lab") {
           obj._actionLog = obj.actionLog;
           obj.actionLog = { runReaction: null, reverseReaction: null };
+        } else if (obj.type === "observer") {
+          obj.observeRoom = null;
         } else if (obj.type === "invaderCore") {
           obj._actionLog = obj.actionLog;
           obj.actionLog = { transferEnergy: null, reserveController: null, attackController: null, upgradeController: null };
@@ -1464,6 +1478,9 @@ class FastSim {
         } else if (obj.type === "tower") towerIntents(obj, objIntents, scope);
         else if (obj.type === "lab") labIntents(obj, objIntents, scope);
         else if (obj.type === "terminal" && objIntents.send) terminalSend(obj, objIntents.send, scope);
+        else if (obj.type === "observer" && objIntents.observeRoom) {
+          this._processObserverIntent(obj, objIntents.observeRoom, roomObjects, roomController);
+        }
         else if (obj.type === "controller") {
           if (objIntents.unclaim) controllerUnclaim(obj, objIntents.unclaim, scope);
           if (objIntents.activateSafeMode) controllerSafeMode(obj, objIntents.activateSafeMode, scope);
@@ -1652,6 +1669,22 @@ class FastSim {
         });
       }
     }
+  }
+
+  _processObserverIntent(obj, intent, roomObjects, roomController) {
+    if (!obj || obj.user !== USER_ID) return;
+    if (!roomController || roomController.user !== USER_ID || (roomController.level || 0) < 8) return;
+    if (!engineUtils.checkStructureAgainstController(obj, roomObjects, roomController)) return;
+    const roomName = intent && intent.roomName;
+    if (typeof roomName !== "string" || !/^(W|E)\d+(S|N)\d+$/.test(roomName)) return;
+    const [tx, ty] = engineUtils.roomNameToXY(roomName);
+    const [x, y] = engineUtils.roomNameToXY(obj.room);
+    const effect =
+      Array.isArray(obj.effects) &&
+      obj.effects.find(e => e && e.power === C.PWR_OPERATE_OBSERVER && e.ticksRemaining > 0);
+    if (!effect && (Math.abs(tx - x) > C.OBSERVER_RANGE || Math.abs(ty - y) > C.OBSERVER_RANGE)) return;
+    obj.observeRoom = roomName;
+    this.observedRooms.add(roomName);
   }
 
   _controllerTotalCp(controller) {
@@ -1845,7 +1878,8 @@ class FastSim {
       marketOrders: this.marketOrders,
       marketHistory: this.marketHistory,
       incoming: this.incoming,
-      farTerminals: this.farTerminals
+      farTerminals: this.farTerminals,
+      observedRooms: [...this.observedRooms]
     };
     fs.writeFileSync(abs, JSON.stringify(snap));
     return abs;
@@ -1897,6 +1931,7 @@ class FastSim {
       snap.farTerminals && typeof snap.farTerminals === "object" && !Array.isArray(snap.farTerminals)
         ? snap.farTerminals
         : {};
+    sim.observedRooms = new Set(Array.isArray(snap.observedRooms) ? snap.observedRooms : []);
     sim._syncUserRooms();
     if (opts.initialGcl !== undefined) sim.user.gcl = Number(opts.initialGcl);
     else if (opts.gclLevel !== undefined) sim.setGclLevel(opts.gclLevel);
