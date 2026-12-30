@@ -315,3 +315,23 @@ export function maybeActivateSafeMode(rooms: Room[]): string | undefined {
   }
   return undefined;
 }
+
+const holdsGoods = (s: Structure): boolean => {
+  const store = ((s as StructureStorage).store ?? {}) as unknown as Record<string, unknown>;
+  return Object.keys(store).some(r => typeof store[r] === "number" && (store[r] as number) > 0);
+};
+
+/** Another player's old building counts against our own limit for its type. Its goods wait until we need the slot. */
+export function clearForeign(room: Room): void {
+  const ctrl = room.controller;
+  if (!ctrl?.my) return;
+  for (const s of room.find(FIND_HOSTILE_STRUCTURES) as Structure[]) {
+    if (!(s.structureType in CONSTRUCTION_COST)) continue;
+    const bank = s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_TERMINAL;
+    const slotNeeded =
+      (CONTROLLER_STRUCTURES[s.structureType as BuildableStructureConstant]?.[ctrl.level] ?? 0) > 0 &&
+      room.find(FIND_MY_SPAWNS).length > 0;
+    if (bank && !slotNeeded && holdsGoods(s)) continue;
+    s.destroy();
+  }
+}
