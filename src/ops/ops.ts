@@ -3192,7 +3192,15 @@ function followPath(
     return;
   }
   // Off the circuit: rejoin it at the bank end.
-  const join = here < 0 ? 0 : goal;
+  const isObstacleAt = (t: { x: number; y: number }): boolean =>
+    blocked.has(t.x * 50 + t.y) ||
+    creep.room.lookForAt(LOOK_STRUCTURES, t.x, t.y).some(s => isObstacle(s.structureType));
+  let join = here < 0 ? 0 : goal;
+  if (here < 0) {
+    const step = goal >= join ? 1 : -1;
+    while (join !== goal && isObstacleAt(sac.path[join])) join += step;
+  }
+  if (isObstacleAt(sac.path[join])) return;
   creep.moveTo(new RoomPosition(sac.path[join].x, sac.path[join].y, room), { reusePath: 5 });
 }
 

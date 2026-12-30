@@ -59,7 +59,7 @@ const EXIT_BORDERS: [ExitKey, (i: number) => [number, number]][] = [
 let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
-let stuck = new Map<string, { room: string; x: number; y: number; ticks: number }>();
+let stuck = new Map<string, { room: string; x: number; y: number; ticks: number; dir: DirectionConstant }>();
 const STUCK_TICKS = 2;
 /** Shorter waits are normal in a crowd: serving them out of turn costs more than it saves. */
 const HELD_UP_TICKS = 20;
@@ -248,9 +248,25 @@ export function installTraffic(): void {
           });
         }
         if (room) {
+          const wait = stuck.get(this.name);
+          const off =
+            wait &&
+            wait.ticks >= STUCK_TICKS &&
+            wait.room === roomName &&
+            wait.x === this.pos.x &&
+            wait.y === this.pos.y
+              ? DIRECTIONS[wait.dir]
+              : undefined;
+          const bx = off ? wait!.x + off[0] : -1;
+          const by = off ? wait!.y + off[1] : -1;
           for (const other of room.find(FIND_CREEPS)) {
             if (other.id === this.id) continue;
-            const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
+            const cost =
+              !other.my || anchored(other)
+                ? 255
+                : heavyWorker(other) || (other.pos.x === bx && other.pos.y === by)
+                ? HEAVY_WORKER_COST
+                : CREEP_COST;
             matrix.set(other.pos.x, other.pos.y, cost);
           }
           eachBirthTile(roomName, (x, y) => matrix.set(x, y, 255));
@@ -293,13 +309,13 @@ export function installTraffic(): void {
 
 /** Call before any creep acts. */
 export function beginTraffic(): void {
-  const still = new Map<string, { room: string; x: number; y: number; ticks: number }>();
-  for (const name of intents.keys()) {
+  const still = new Map<string, { room: string; x: number; y: number; ticks: number; dir: DirectionConstant }>();
+  for (const [name, dir] of intents.entries()) {
     const c = Game.creeps[name];
     if (!c || c.fatigue > 0) continue;
     const was = stuck.get(name);
     const same = was !== undefined && was.room === c.pos.roomName && was.x === c.pos.x && was.y === c.pos.y;
-    still.set(name, { room: c.pos.roomName, x: c.pos.x, y: c.pos.y, ticks: same ? was!.ticks + 1 : 0 });
+    still.set(name, { room: c.pos.roomName, x: c.pos.x, y: c.pos.y, ticks: same ? was!.ticks + 1 : 0, dir });
   }
   stuck = still;
   intents = new Map();
