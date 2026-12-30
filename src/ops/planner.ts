@@ -1574,6 +1574,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const ctrlLinkUsedEt = ctrlLinkInflowEt() + ctrlLinkRelayUsedEt;
     let best: ScoredLeg | null = null;
     let bestOverflow = false;
+    let bestLoad = Infinity;
     for (const rn of graph.relayNodes) {
       if (!rn.link) continue;
       const prev = relayFlow.get(rn.id);
@@ -1583,12 +1584,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const dist = Math.max(1, edge.dist) + 1;
       if (directDist - dist < 6) continue;
       const linkRange = linkRangeOf(rn.link, destNode.link);
-      const softRelayEt = Math.min(
-        0.8 * (LINK_CAPACITY / linkRange),
-        destNode.id === ctrlNode.id ? rclUpgradeCap : Infinity
-      );
+      const linkCapEt = LINK_CAPACITY / linkRange;
+      const softRelayEt = Math.min(0.8 * linkCapEt, destNode.id === ctrlNode.id ? rclUpgradeCap : Infinity);
       const maxRelayEt = Math.min(
-        (rcl >= 8 ? 0.9 : 0.8) * (LINK_CAPACITY / linkRange),
+        (rcl >= 8 ? 0.9 : 0.8) * linkCapEt,
         destNode.id === ctrlNode.id ? rclUpgradeCap : Infinity
       );
       const sizeDist = Math.min(directDist, dist + 3);
@@ -1611,6 +1610,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           return;
         }
         const overflow = (prev?.flowEt ?? 0) + legFlowEt > softRelayEt + 1e-9;
+        const load = ((prev?.flowEt ?? 0) + legFlowEt) / linkCapEt;
         const lScore = scoreLink(legFlowEt, linkRange);
         if (!lScore.ok || lScore.outputEt <= 0) return;
         const bodyCostEt = count * scored.consumes.energyEt;
@@ -1642,15 +1642,23 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           relay: rn,
           relayFlowEt: legFlowEt
         };
-        if (
+        const spawnDiff = best ? cand.spawnPartsEt - best.spawnPartsEt : 0;
+        const loadDiff = load - bestLoad;
+        const better =
           !best ||
           (!overflow && bestOverflow) ||
           (overflow === bestOverflow &&
-            (cand.spawnPartsEt < best.spawnPartsEt - 0.0005 ||
-              (Math.abs(cand.spawnPartsEt - best.spawnPartsEt) <= 0.0005 && cand.netEt > best.netEt + 0.01)))
-        ) {
+            (Math.abs(spawnDiff) <= 0.005 && Math.abs(loadDiff) > 0.15
+              ? loadDiff < 0
+              : Math.abs(spawnDiff) > 0.0005
+              ? spawnDiff < 0
+              : Math.abs(loadDiff) > 0.05
+              ? loadDiff < 0
+              : cand.netEt > best.netEt + 0.01));
+        if (better) {
           best = cand;
           bestOverflow = overflow;
+          bestLoad = load;
         }
       };
       tryKind("haul", 0);
@@ -2132,7 +2140,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               relaysToCtrl.has(o.inputs.toNodeId)
           )
       );
-    const viaDirectCtrlTarget = sIdx > 0 && spawnDeliveredEt > directCtrlTarget;
+    const ctrlTargetHyst = wasDirectCtrl && !r6UnlinkedCtrl ? -2 : 0;
+    const netEtHyst = wasDirectCtrl ? -0.15 : 0.01;
+    const viaDirectCtrlTarget = sIdx > 0 && spawnDeliveredEt > directCtrlTarget + ctrlTargetHyst;
     const viaLinkToCtrl =
       hasLinkToCtrl &&
       (spawnDeliveredEt + bankedEt > spawnBodyNeedEt || orderedSources.slice(sIdx + 1).some(s => !s.link));
@@ -2159,7 +2169,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         : null;
 
     const chosen =
-      viaCtrl && (!viaSpawn || viaCtrl.netEt > viaSpawn.netEt + 0.01 || (viaPinnedRelay && Boolean(viaCtrl.leg.relay)))
+      viaCtrl &&
+      (!viaSpawn || viaCtrl.netEt > viaSpawn.netEt + netEtHyst || (viaPinnedRelay && Boolean(viaCtrl.leg.relay)))
         ? { chain: viaCtrl, dest: ctrlNode }
         : viaSpawn
         ? { chain: viaSpawn, dest: spawnNode }
@@ -5496,12 +5507,28 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     if (staffOf(op, op.replaceLead + REPLACE_HORIZON) < op.target) reserve = cost;
   }
   // With one spawn, nothing else may still be in it when the core crew needs replacing.
-  const singleSpawn = (spawnNode?.spawns?.length ?? 1) <= 1;
-  const vital = singleSpawn
-    ? staffed.filter(op => op.kind === "fill" || isPrimaryFeedMine(op) || isPrimaryFeedHaul(op))
-    : [];
+  const spawns = spawnNode?.spawns ?? [];
+  const singleSpawn = spawns.length <= 1;
+  const postTile = spawnNode?.post;
+  const postSpawns = postTile ? spawns.filter(s => s.pos && cheb(s.pos, postTile) <= 1) : [];
+  const idleSpawns = spawns.filter(s => !s.spawning);
+  const onlyPostSpawnIdle = postSpawns.length === 1 && idleSpawns.length === 1 && idleSpawns[0] === postSpawns[0];
+  const tellerVital =
+    singleSpawn || onlyPostSpawnIdle
+      ? staffed.filter(
+          op =>
+            op.kind === "haul" &&
+            op.inputs.supply.at === spawnNode?.id &&
+            op.inputs.toNodeId === spawnNode?.id &&
+            op.body.move === 0
+        )
+      : [];
+  const vital = [
+    ...(singleSpawn ? staffed.filter(op => op.kind === "fill" || isPrimaryFeedMine(op) || isPrimaryFeedHaul(op)) : []),
+    ...tellerVital
+  ];
   const imminentVital = (op: Op): { op: Op; slack: number } | null => {
-    if (!singleSpawn || op.heartbeat || vital.includes(op)) return null;
+    if (vital.length === 0 || op.heartbeat || vital.includes(op)) return null;
     const ticks = opsPartCount(op.body) * SPAWN_TICKS_PER_PART;
     let best: { op: Op; slack: number } | null = null;
     for (const v of vital) {
