@@ -1594,6 +1594,53 @@ export function readOutposts(): { gate: Place; unseen: string[] }[] {
   }, []);
 }
 
+interface BaseCandidate {
+  controller: WorldNode;
+  scan: RoomScan;
+  site?: ConstructionSite;
+  raided: boolean;
+  progressing: boolean;
+  sourceCount: number;
+  level: number;
+  energy?: number;
+}
+
+function storedEnergyOf(scan: RoomScan): number {
+  let total = 0;
+  for (const s of scan.allStructures) {
+    if (
+      s.structureType === STRUCTURE_STORAGE ||
+      s.structureType === STRUCTURE_TERMINAL ||
+      s.structureType === STRUCTURE_CONTAINER
+    ) {
+      total += (s as StructureStorage | StructureTerminal | StructureContainer).store.getUsedCapacity(RESOURCE_ENERGY);
+    }
+  }
+  const ruins = typeof FIND_RUINS !== "undefined" ? scan.room.find(FIND_RUINS) : [];
+  for (const r of ruins) {
+    total += r.store.getUsedCapacity(RESOURCE_ENERGY);
+  }
+  return total;
+}
+
+function energyOfCandidate(candidate: BaseCandidate): number {
+  if (candidate.energy === undefined) candidate.energy = storedEnergyOf(candidate.scan);
+  return candidate.energy;
+}
+
+function pickRebuildRoom(candidates: BaseCandidate[]): BaseCandidate | undefined {
+  if (candidates.length <= 1) return candidates[0];
+  return candidates.sort((a, b) => {
+    if (a.raided !== b.raided) return a.raided ? 1 : -1;
+    if (a.progressing !== b.progressing) return a.progressing ? -1 : 1;
+    if (a.sourceCount !== b.sourceCount) return b.sourceCount - a.sourceCount;
+    if (a.level !== b.level) return b.level - a.level;
+    const energyDiff = energyOfCandidate(b) - energyOfCandidate(a);
+    if (energyDiff !== 0) return energyDiff;
+    return a.controller.room < b.controller.room ? -1 : a.controller.room > b.controller.room ? 1 : 0;
+  })[0];
+}
+
 /** Our first room on this shard, with or without its spawn. */
 export function readBase(): {
   controller: WorldNode;
@@ -1605,15 +1652,45 @@ export function readBase(): {
   const cache = worldNow();
   const { controllers, sources } = sharedOf(cache);
   const { hubs } = cache.realm;
-  const controller = controllers.find(c => c.controller?.my && (hubs.length === 0 || c.room === hubs[0].room));
-  const scan = controller && cache.rooms.get(controller.room);
-  if (!controller || !scan) return null;
+  const mine = controllers.filter(c => c.controller?.my);
+  const standing = hubs.length > 0;
+  let chosen: { controller: WorldNode; site?: ConstructionSite } | undefined;
+  if (standing) {
+    const ctrl = mine.find(c => c.room === hubs[0].room);
+    const scan = ctrl && cache.rooms.get(ctrl.room);
+    if (ctrl && scan) {
+      chosen = {
+        controller: ctrl,
+        site: getRoomSites(scan).find(s => s.structureType === STRUCTURE_SPAWN)
+      };
+    }
+  } else {
+    const candidates: BaseCandidate[] = [];
+    for (const ctrl of mine) {
+      const scan = cache.rooms.get(ctrl.room);
+      if (!scan) continue;
+      const spawnSites = getRoomSites(scan).filter(s => s.structureType === STRUCTURE_SPAWN);
+      const spawnSite = spawnSites.find(s => s.progress > 0) ?? spawnSites[0];
+      candidates.push({
+        controller: ctrl,
+        scan,
+        site: spawnSite,
+        raided: Boolean(raidOn(ctrl.room)),
+        progressing: Boolean(spawnSite && spawnSite.progress > 0),
+        sourceCount: sources.filter(s => s.room === ctrl.room).length,
+        level: ctrl.controller?.level ?? 0
+      });
+    }
+    chosen = pickRebuildRoom(candidates);
+  }
+  if (!chosen) return null;
+  const { controller, site } = chosen;
   return {
     controller,
     sources: sources.filter(s => s.room === controller.room),
-    site: getRoomSites(scan).find(s => s.structureType === STRUCTURE_SPAWN),
-    standing: hubs.length > 0,
-    rooms: controllers.filter(c => c.controller?.my).length
+    site,
+    standing,
+    rooms: mine.length
   };
 }
 
