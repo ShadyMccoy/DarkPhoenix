@@ -51,6 +51,16 @@ describe("CLAIM-SHED (shedColony)", () => {
     assert.deepEqual(res, { home: "W1N1", room: "W0N1", controllerNodeId: "ctrl:W0N1" });
   });
 
+  it("falls back to sources in shedColony when owned and open rooms mix ranked and unranked entries", () => {
+    const ownedUnranked = { ...makeLand("W0N1", 2, true) };
+    const openRanked = { ...makeLand("W1N2", 2, false), rank: 40 };
+    assert.isNull(shedColony(homes, [ownedUnranked, openRanked], 0, walk, new Set()));
+
+    const ownedRanked = { ...makeLand("W0N1", 2, true), rank: 40 };
+    const openUnranked = { ...makeLand("W1N2", 2, false) };
+    assert.isNull(shedColony(homes, [ownedRanked, openUnranked], 0, walk, new Set()));
+  });
+
   it("clears Memory.opsWorld[controllerNodeId].owned = false when unclaim succeeds", () => {
     const g = global as Record<string, unknown>;
     const saved = { Game: g.Game, Memory: g.Memory, OK: g.OK };

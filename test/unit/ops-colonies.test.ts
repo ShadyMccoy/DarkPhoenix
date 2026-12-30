@@ -3,10 +3,12 @@ import { assert } from "chai";
 import {
   CLAIMER_COST,
   Land,
-  RANK_PER_SOURCE,
+  RANK_WALK_SCALE,
+  RANK_WORTH_SCALE,
   claimMineTargets,
   claimWorth,
   dangerAfter,
+  rankedWorth,
   shedColony,
   sponsorColonies
 } from "../../src/ops/colonies";
@@ -95,24 +97,28 @@ describe("ops colonies: who settles what", () => {
     assert.deepEqual(rooms(sponsorColonies([big("A")], [land("near", { sources: 0 })], 5, walk)), {});
   });
 
-  describe("ROOM-RANK-3: claim by normalized rank instead of raw sources", () => {
+  describe("ROOM-RANK-3: claim by rankedWorth instead of landWorth(rank/8, walk)", () => {
     const DAY = 20000;
     const after = (days: number): Partial<Land> => ({ danger: dangerAfter(days * DAY) });
 
-    it("uses rank normalized by RANK_PER_SOURCE when present and positive", () => {
-      assert.equal(claimWorth({ sources: 2, rank: 2 * RANK_PER_SOURCE }, 50), claimWorth({ sources: 2 }, 50));
-      assert.equal(claimWorth({ sources: 1, rank: RANK_PER_SOURCE }, 300), claimWorth({ sources: 1 }, 300));
-      assert.isAbove(claimWorth({ sources: 1, rank: 100 }, 50), claimWorth({ sources: 2, rank: 40 }, 50));
+    it("scores ranked rooms with rank / (RANK_WORTH_SCALE * (1 + walk / RANK_WALK_SCALE))", () => {
+      assert.equal(RANK_WORTH_SCALE, 500);
+      assert.equal(RANK_WALK_SCALE, 1000);
+      assert.closeTo(rankedWorth(16.72, 50), 16.72 / (500 * 1.05), 1e-12);
+      assert.equal(claimWorth({ sources: 2, rank: 16.72 }, 50), rankedWorth(16.72, 50));
+      assert.isAbove(claimWorth({ sources: 2, rank: 123 }, 140), claimWorth({ sources: 2, rank: 45 }, 40) * 2.4);
+      assert.isAbove(claimWorth({ sources: 2, rank: 19.88 }, 64), claimWorth({ sources: 1, rank: 18.25 }, 34));
+      assert.isAbove(claimWorth({ sources: 2, rank: 40 }, 35), claimWorth({ sources: 2, rank: 40 }, 65));
     });
 
-    it("preserves danger and WIPE_COST calibration under normalization", () => {
+    it("preserves danger and WIPE_COST calibration under rankedWorth", () => {
       const daysUntil = (entry: Pick<Land, "sources" | "rank">, steps: number): number => {
         let days = 0;
         while (claimWorth({ ...entry, ...after(days) }, steps) <= 0) days++;
         return days;
       };
-      assert.equal(daysUntil({ sources: 2, rank: 2 * RANK_PER_SOURCE }, 50), daysUntil({ sources: 2 }, 50));
-      assert.equal(daysUntil({ sources: 1, rank: RANK_PER_SOURCE }, 300), daysUntil({ sources: 1 }, 300));
+      assert.closeTo(claimWorth({ sources: 2, rank: 16.72 }, 50), claimWorth({ sources: 2 }, 50), 0.002);
+      assert.equal(daysUntil({ sources: 2, rank: 16.72 }, 50), daysUntil({ sources: 2 }, 50));
       assert.equal(claimWorth({ sources: 2, rank: 120, danger: 1 }, 50), claimWorth({ sources: 2, danger: 1 }, 50));
       assert.isBelow(claimWorth({ sources: 2, rank: 120, danger: 1 }, 50), 0);
       assert.isBelow(daysUntil({ sources: 2, rank: 113 }, 50), daysUntil({ sources: 2, rank: 40 }, 50));
@@ -127,23 +133,64 @@ describe("ops colonies: who settles what", () => {
     });
 
     it("sponsors and claim-mines a farther higher-ranked room over a closer poorer room", () => {
-      const near = land("near", { sources: 2, rank: 25 });
-      const far = land("far", { sources: 2, rank: 115 });
-      assert.deepEqual(rooms(sponsorColonies([big("A")], [near, far], 1, walk)), { A: "far" });
+      const near = land("near", { sources: 2, rank: 45 });
+      const far = land("far", { sources: 2, rank: 123 });
+      const rankWalk = (_home: string, l: Land): number => (l.room === "near" ? 40 : 140);
+      assert.deepEqual(rooms(sponsorColonies([big("A")], [near, far], 1, rankWalk)), { A: "far" });
       assert.deepEqual(
-        claimMineTargets([big("A")], [near, far], 1, walk).A.map(l => l.room),
+        claimMineTargets([big("A")], [near, far], 1, rankWalk).A.map(l => l.room),
         ["far"]
       );
+
+      const closeOne = land("near", { sources: 1, rank: 18.25 });
+      const farTwo = land("mid", { sources: 2, rank: 19.88 });
+      const claimOrderWalk = (_home: string, l: Land): number => (l.room === "near" ? 34 : 64);
+      assert.deepEqual(rooms(sponsorColonies([big("A")], [closeOne, farTwo], 1, claimOrderWalk)), { A: "mid" });
     });
 
     it("keeps shedColony on the same rank scale when both owned and open rooms are ranked", () => {
       const owned = land("near", { owned: true, sources: 2, rank: 42 });
-      const slightlyBetter = land("near", { room: "mid", controllerNodeId: "ctrl:mid", owned: false, sources: 2, rank: 44 });
+      const slightlyBetter = land("mid", { owned: false, sources: 2, rank: 44 });
       const sameWalk = (): number => 50;
       assert.isNull(shedColony([big("A")], [owned, slightlyBetter], 0, sameWalk, new Set()));
 
       const muchBetter = land("mid", { owned: false, sources: 2, rank: 100 });
       assert.equal(shedColony([big("A")], [owned, muchBetter], 0, sameWalk, new Set())?.room, "near");
+    });
+
+    it("falls back to sources across the pool when ranked and unranked rooms are mixed", () => {
+      const closeOneSrc = land("near", { sources: 1, rank: 40 });
+      const farTwoSrc = land("mid", { sources: 2 });
+      const mixedWalk = (_home: string, l: Land): number => (l.room === "near" ? 35 : 65);
+      assert.deepEqual(rooms(sponsorColonies([big("A")], [closeOneSrc, farTwoSrc], 1, mixedWalk)), { A: "mid" });
+      assert.deepEqual(
+        claimMineTargets([big("A")], [closeOneSrc, farTwoSrc], 1, mixedWalk).A.map(l => l.room),
+        ["mid"]
+      );
+
+      const closeOneSrcHigherRank = land("near", { sources: 1, rank: 40 });
+      const farTwoSrcLowerRank = land("mid", { sources: 2, rank: 20 });
+      assert.deepEqual(rooms(sponsorColonies([big("A")], [closeOneSrcHigherRank, farTwoSrcLowerRank], 1, mixedWalk)), {
+        A: "near"
+      });
+      assert.deepEqual(
+        claimMineTargets([big("A")], [closeOneSrcHigherRank, farTwoSrcLowerRank], 1, mixedWalk).A.map(l => l.room),
+        ["near"]
+      );
+    });
+
+    it("ignores unreachable unranked rooms when deciding whether to score reachable rooms by rank", () => {
+      const near = land("near", { sources: 2, rank: 25 });
+      const far = land("far", { sources: 2, rank: 115 });
+      const unreachableUnranked = land("mid", { sources: 2 });
+      const partialWalk = (home: string, l: Land): number | null => (l.room === "mid" ? null : walk(home, l));
+      assert.deepEqual(rooms(sponsorColonies([big("A")], [near, far, unreachableUnranked], 1, partialWalk)), {
+        A: "far"
+      });
+      assert.deepEqual(
+        claimMineTargets([big("A")], [near, far, unreachableUnranked], 1, partialWalk).A.map(l => l.room),
+        ["far"]
+      );
     });
   });
 });
