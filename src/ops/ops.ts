@@ -42,22 +42,24 @@ import "./ambient";
 import { BodyShape } from "../sizing";
 export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 export { runBidding } from "./defs/bid";
+export { noteIncomingLinkShot, runLink, scoreLink } from "./defs/link";
 export { runSelling } from "./defs/sell";
+export { runSending } from "./defs/send";
+export { STALL, runTowers, towerPower } from "./defs/tower";
 import { Sac } from "./sacs";
 import { Amount, Report, amount } from "./flow";
-import type { Inputs, OpOf } from "./contract";
-import { nowCpu } from "./defs/shared";
+import type { OpOf } from "./contract";
+import { INTENT_CPU, RELAY_SHOT_MIN, boostOf, nowCpu, range } from "./defs/shared";
+import { linkExpectingShot, noteLinkInflow } from "./defs/link";
 import { BoostRequest, FIRE, Goods, LabGoal, LabWorld, planLabs } from "./labs";
 import { Den, OpScore, OpsBodyShape, Refill, WorldNode } from "./types";
-import { Worn, mendWithTower, towerReach } from "./upkeep";
 import { doorsOf, isClosed, isGuarded, limitKey, roomXY } from "./paths";
 import { doorToward, hopsBetween } from "./rooms";
 import { gateTo } from "./shards";
 import { KEEPER_REACH, perilIn } from "./perils";
 
-export const INTENT_CPU = 0.2;
+export { INTENT_CPU, boostOf };
 const CLAIM_LIFE = 600;
-const RELAY_SHOT_MIN = 600;
 
 export function opsPartCount(body: OpsBodyShape): number {
   return partCount(body) + (body.claim ?? 0) + (body.ranged ?? 0) + (body.attack ?? 0) + (body.heal ?? 0);
@@ -84,10 +86,6 @@ export function opsBodyList(body: OpsBodyShape): BodyPartConstant[] {
   for (let i = 0; i < kept; i++) out.push(MOVE);
   for (let i = 0; i < (body.heal ?? 0); i++) out.push(HEAL);
   return out;
-}
-
-function range(ax: number, ay: number, bx: number, by: number): number {
-  return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
 }
 
 function near(creep: Creep, target: { pos: { x: number; y: number; roomName?: string } }, dist = 1): boolean {
@@ -2033,11 +2031,6 @@ function drawFromBank(creep: Creep, hub: WorldNode | null, spend: number): boole
   return true;
 }
 
-export const boostOf = (p: BodyPartDefinition): Record<string, number> =>
-  p.boost && typeof BOOSTS !== "undefined"
-    ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[p.type]?.[p.boost] ?? {}
-    : {};
-
 /** Controller points gained for `energy = Math.min(spend, carryEnergy)`, matching engine Math.floor on boosts. */
 export function upgradeCp(creep: Creep, spend: number, carryEnergy: number): number {
   const energy = Math.min(spend, carryEnergy);
@@ -2622,103 +2615,6 @@ export function runRepair(
 }
 
 // =========================================================================
-// 7. link — teleports energy between two standing links (0.97x output!)
-// =========================================================================
-export function scoreLink(flowEt: number, linkRange: number): OpScore {
-  const r = Math.max(linkRange, 1);
-  const capEt = 800 / r;
-  const sent = Math.min(flowEt, capEt);
-  // Real 3% Screeps transfer loss lives RIGHT on the output (zero shadow fee ledger!).
-  const netOut = sent * 0.97;
-  const cpuPerTick = INTENT_CPU / r + 0.01;
-  return {
-    ok: sent > 0,
-    outputEt: netOut,
-    cpEt: 0,
-    consumes: { energyEt: sent - netOut, spawnPartsEt: 0, cpuPerTick },
-    value: netOut,
-    note: `link r=${r} cap=${capEt.toFixed(1)} e/t => ${netOut.toFixed(2)} e/t (3% loss)`
-  };
-}
-
-let linkShotTick = -1;
-const linkShotTargets = new Set<string>();
-let linkInflowTick = -1;
-const linkAddedEnergy = new Map<string, number>();
-
-function noteLinkInflow(link: StructureLink | undefined, delta: number): void {
-  if (!link?.id || delta <= 0 || typeof Game === "undefined" || Game.time === undefined) return;
-  if (linkInflowTick !== Game.time) {
-    linkInflowTick = Game.time;
-    linkAddedEnergy.clear();
-  }
-  linkAddedEnergy.set(link.id, (linkAddedEnergy.get(link.id) ?? 0) + delta);
-}
-
-function linkCanFire(fromNode: WorldNode, toNode: WorldNode): number {
-  const from = fromNode.link;
-  const to = toNode.link;
-  if (!from || !to || from.cooldown !== 0) return 0;
-  const have = from.store[RESOURCE_ENERGY];
-  const cap = from.store.getCapacity(RESOURCE_ENERGY) || 800;
-  const pending =
-    to.id && typeof Game !== "undefined" && linkInflowTick === Game.time ? linkAddedEnergy.get(to.id) ?? 0 : 0;
-  const free = Math.max(0, to.store.getFreeCapacity(RESOURCE_ENERGY) - pending);
-  // Electron-shell discipline: wait for a FULL 800e volley so every cooldown
-  // and 0.2-CPU intent delivers max energy (776 net e / intent = 3,880 e/CPU!).
-  // One source volley lands 776e in the core link. That counts as full there:
-  // with an empty bank nothing would ever top up the last 24.
-  const coreReady = fromNode.kind === "spawn" && have >= cap - Math.ceil(cap * 0.03) && free >= cap / 2;
-  const minFree = fromNode.kind === "relay" ? RELAY_SHOT_MIN : 1;
-  const relayReady = fromNode.kind === "relay" && have >= RELAY_SHOT_MIN;
-  const fitsController =
-    toNode.kind === "controller" &&
-    have >= cap / 2 &&
-    ((to.store[RESOURCE_ENERGY] === 0 && pending === 0) || (fromNode.kind !== "relay" && have <= free));
-  if (
-    free >= minFree &&
-    (coreReady ||
-      (have >= cap && (toNode.kind !== "controller" || free >= 400)) ||
-      relayReady ||
-      fitsController ||
-      (free < cap && have >= free && free >= 400))
-  ) {
-    return Math.min(have, free);
-  }
-  return 0;
-}
-
-export function noteIncomingLinkShot(fromNode: WorldNode, toNode: WorldNode): void {
-  if (linkShotTick !== Game.time) {
-    linkShotTick = Game.time;
-    linkShotTargets.clear();
-  }
-  if (
-    (fromNode.kind === "relay" || (fromNode.kind === "spawn" && toNode.kind === "controller")) &&
-    toNode.link &&
-    linkCanFire(fromNode, toNode) > 0
-  ) {
-    linkShotTargets.add(toNode.link.id);
-  }
-}
-
-function linkExpectingShot(link: StructureLink | undefined): boolean {
-  return link !== undefined && linkShotTick === Game.time && linkShotTargets.has(link.id);
-}
-
-export function runLink(fromNode: WorldNode, toNode: WorldNode): Report<"energy"> {
-  const c0 = nowCpu();
-  let output = 0;
-  const done = (): Report<"energy"> => ({ gave: [amount("energy", toNode.id, output)], cpu: nowCpu() - c0 });
-  const sent = linkCanFire(fromNode, toNode);
-  if (sent > 0 && fromNode.link!.transferEnergy(toNode.link!, sent) === OK) {
-    output = sent - Math.ceil(sent * 0.03);
-    noteLinkInflow(toNode.link, sent);
-  }
-  return done();
-}
-
-// =========================================================================
 // 8. reserve — reserves an unowned controller node (doubles its sources 5->10 e/t!)
 // =========================================================================
 export function scoreReserve(body: OpsBodyShape, walkDist: number, numSources: number): OpScore {
@@ -3181,164 +3077,6 @@ export function runRetreat(home: WorldNode, raided: string, creep: Creep): void 
   const { x, y } = creep.pos;
   creep.memory.arrived = false;
   if (creep.room.name === raided || Math.min(x, y, 49 - x, 49 - y) < 4) moveToward(creep, home, 3);
-}
-
-/** Damage of one tower shot at a distance. */
-export function towerPower(dist: number): number {
-  return Math.floor(TOWER_POWER_ATTACK * towerReach(dist));
-}
-
-/** Ticks without a new low in a raid's hits, all told, before the towers aim another way. */
-export const STALL = 12;
-interface Fight {
-  seen: number;
-  least: number;
-  since: number;
-  began: number;
-  scan: boolean;
-}
-const fights = new Map<string, Fight>();
-
-function followFight(room: string, hostiles: Creep[]): Fight {
-  const now = Game.time;
-  const hits = hostiles.reduce((n, h) => n + h.hits, 0);
-  let fight = fights.get(room);
-  if (!fight || now - fight.seen > 1) fight = { seen: now, least: Infinity, since: now, began: now, scan: true };
-  if (hits < fight.least) Object.assign(fight, { least: hits, since: now });
-  else if (now - fight.since >= STALL) Object.assign(fight, { least: hits, since: now, began: now, scan: !fight.scan });
-  fight.seen = now;
-  fights.set(room, fight);
-  return fight;
-}
-
-/** All at the hostile they hurt most, unless it is healed faster than that. */
-function focusFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
-  const hurt = (h: Creep): number => {
-    const dealt = towers.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0);
-    const healed = hostiles
-      .filter(o => range(o.pos.x, o.pos.y, h.pos.x, h.pos.y) <= 1)
-      .reduce((n, o) => n + HEAL_POWER * o.getActiveBodyparts(HEAL), 0);
-    return dealt - healed;
-  };
-  return hostiles
-    .map(h => ({ h, worth: hurt(h) }))
-    .filter(t => t.worth > 0)
-    .sort((a, b) => b.worth - a.worth || a.h.hits - b.h.hits)
-    .slice(0, 1)
-    .map(t => t.h);
-}
-
-const healsOf = (h: Creep): number =>
-  h.body.reduce((n, p) => n + (p.type === HEAL && p.hits > 0 ? HEAL_POWER * (boostOf(p).heal ?? 1) : 0), 0);
-
-function healedNow(hostiles: Creep[]): Map<string, number> {
-  const got = new Map<string, number>();
-  for (const h of hostiles) {
-    const inReach = hostiles
-      .map(c => ({ c, away: range(h.pos.x, h.pos.y, c.pos.x, c.pos.y) }))
-      .filter(x => x.away <= 3);
-    const heal = healsOf(h);
-    if (inReach.length === 0 || heal === 0) continue;
-    const patient = inReach.reduce((best, x) => (x.c.hitsMax - x.c.hits > best.c.hitsMax - best.c.hits ? x : best));
-    const amt = patient.away <= 1 ? heal : Math.floor(heal / 3);
-    got.set(patient.c.id, (got.get(patient.c.id) ?? 0) + amt);
-  }
-  return got;
-}
-
-function splitFire(towers: StructureTower[], hostiles: Creep[]): Creep[] {
-  const healed = healedNow(hostiles);
-  const dmg = (h: Creep): number =>
-    towers.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0);
-  const open = hostiles
-    .filter(h => (healed.get(h.id) ?? 0) === 0)
-    .sort((a, b) => a.hits - b.hits || (a.id < b.id ? -1 : 1));
-  if (open.length > 0) return open;
-  return [...hostiles]
-    .sort((a, b) => dmg(b) - (healed.get(b.id) ?? 0) - (dmg(a) - (healed.get(a.id) ?? 0)))
-    .slice(0, 1);
-}
-
-/** Hits a creep loses to `dealt`: boosted TOUGH lets only a part of it through. */
-function hitsLost(h: Creep, dealt: number): number {
-  let left = dealt;
-  let lost = 0;
-  for (const p of h.body) {
-    const share = p.type === TOUGH ? boostOf(p).damage ?? 1 : 1;
-    const bite = Math.min(p.hits, left * share);
-    lost += bite;
-    left -= bite / share;
-  }
-  return lost;
-}
-
-/** Each healer covers one target a tick, so each tick has that many targets fewer, down to one. */
-function scanWidths(targets: number, healers: number): number[] {
-  return targets <= 1 ? [1] : [targets, ...scanWidths(targets - healers, healers)];
-}
-
-/** Those worst off, whom the healers passed over, ever fewer of them. */
-function scanFire(towers: StructureTower[], hostiles: Creep[], healers: number, beat: number): Creep[] {
-  const widths = scanWidths(Math.min(towers.length, hostiles.length), healers);
-  return hostiles
-    .map(h => ({
-      h,
-      hurt: h.hitsMax - h.hits,
-      lost: hitsLost(
-        h,
-        towers.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0)
-      )
-    }))
-    .sort((a, b) => b.hurt - a.hurt || b.lost - a.lost)
-    .slice(0, widths[beat % widths.length])
-    .map(t => t.h);
-}
-
-/** An invader healer with nobody hurt and no fighter to follow gives up, so once alone they are left to it. */
-const givesUp = (hostiles: Creep[], healers: number): boolean =>
-  healers === hostiles.length && hostiles.every(h => h.owner.username === "Invader");
-
-/** A raid that heals more than the towers do from afar is scanned. All other fire is focused, and so is a stalled scan. */
-export function runTowers(
-  room: string,
-  towers: StructureTower[],
-  hostiles: Creep[],
-  worn: Worn[] = []
-): Report<"damage" | "upkeep"> {
-  const c0 = nowCpu();
-  let output = 0;
-  const mended = hostiles.length === 0 ? mendWithTower(worn, towers) : 0;
-  const loaded = towers.filter(t => t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST);
-  const healers = hostiles.filter(h => h.getActiveBodyparts(HEAL) > 0).length;
-  if (loaded.length > 0 && hostiles.length > 0 && !givesUp(hostiles, healers)) {
-    const fight = followFight(room, hostiles);
-    const healing = hostiles.reduce((n, h) => n + healsOf(h), 0);
-    const scans = healers > 0 && healing >= loaded.length * towerPower(TOWER_FALLOFF_RANGE);
-    const targets =
-      scans && fight.scan
-        ? loaded.length === 1 ||
-          (healers === 1 &&
-            !hostiles.some(
-              h =>
-                hitsLost(
-                  h,
-                  loaded.reduce((n, t) => n + towerPower(range(t.pos.x, t.pos.y, h.pos.x, h.pos.y)), 0)
-                ) > healing
-            ))
-          ? splitFire(loaded, hostiles)
-          : scanFire(loaded, hostiles, healers, Game.time - fight.began)
-        : focusFire(loaded, hostiles);
-    loaded.forEach((t, i) => {
-      const target = targets[i % targets.length];
-      if (target && t.attack(target) === OK) {
-        output += towerPower(range(t.pos.x, t.pos.y, target.pos.x, target.pos.y));
-      }
-    });
-  }
-  return {
-    gave: [amount("damage", room, output), amount("upkeep", room, mended / REPAIR_POWER)],
-    cpu: nowCpu() - c0
-  };
 }
 
 // =========================================================================
@@ -4506,16 +4244,4 @@ export function runTending(node: WorldNode, creep: Creep, crew: Creep[]): Report
   const made = labPlan.reactions.length * FIRE;
   labPlan.reactions = [];
   return { gave: [amount("compound", node.id, made)], cpu: nowCpu() - c0, deliveredTtl };
-}
-
-export function runSending(node: WorldNode, req: Inputs["send"]): Report<"energy"> | null {
-  const c0 = nowCpu();
-  const desk = node.terminal;
-  if (!desk) return null;
-  let output = 0;
-  const have = desk.store[RESOURCE_ENERGY] ?? 0;
-  if (!desk.cooldown && req.amount > 0 && have >= req.amount + req.cost) {
-    if (desk.send(RESOURCE_ENERGY, req.amount, req.toRoom) === OK) output = req.amount;
-  }
-  return { gave: [amount("energy", req.toRoom, output)], cpu: nowCpu() - c0 };
 }
