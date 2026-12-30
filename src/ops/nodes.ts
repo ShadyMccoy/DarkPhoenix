@@ -149,7 +149,7 @@ function waysThrough(a: string, b: string): string[] {
   return ends.length > 0 || ![a, b].some(inKeeperCentre) ? ends : [...heldDens].sort();
 }
 
-const FLOODS_KEPT = 8;
+const FLOODS_KEPT = 24;
 const floods = new Map<string, Flood>();
 const trailFloods = new Map<string, Flood>();
 
@@ -299,6 +299,11 @@ function edgeBetween(
   const key = `${a.id}@${a.room}:${a.x},${a.y}>${b.id}@${b.room}:${b.x},${b.y}`;
   const onTrail = settling !== undefined && (a.room === settling || b.room === settling);
   const [kept, now] = onTrail ? [trailCache, limitKey()] : [pathCache, tradeNow(a, b)];
+  if (!hasDoors() && range === 1 && !a.id.startsWith("ctrl:") && !b.id.startsWith("ctrl:")) {
+    const revKey = `${b.id}@${b.room}:${b.x},${b.y}>${a.id}@${a.room}:${a.x},${a.y}`;
+    const rev = kept.get(revKey);
+    if (rev?.past === now) return rev.value ? { ...rev.value, to: b.id } : null;
+  }
   return lastMeasured(kept, key, now, a, () => {
     const path = (onTrail ? trailFloodFrom : floodFrom)(a, b)?.walk(b, range);
     return path ? { to: b.id, ...path } : null;
@@ -2051,10 +2056,27 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const edge = edgeBetween(a, b, reachOf(b.kind), topo, settling);
     if (edge) a.edges[b.id] = measureRoad(a, b, edge);
   };
+  const { realm } = cache;
+  const doors = hasDoors();
   for (const n of Object.values(nodes)) {
-    for (const t of keyTargets) {
-      connect(n, t);
-      connect(t, n);
+    const remote = n.room !== room.name;
+    const spawnOnly =
+      remote &&
+      (n.kind === "controller" ||
+        n.kind === "bank" ||
+        n.kind === "terminal" ||
+        n.kind === "spawn" ||
+        (n.kind === "source" && realm.miningRoomOf[n.id] !== room.name));
+    if (spawnOnly) {
+      if (spawnNode) {
+        connect(spawnNode, n);
+        if (doors || n.kind !== "controller") connect(n, spawnNode);
+      }
+    } else {
+      for (const t of keyTargets) {
+        connect(t, n);
+        connect(n, t);
+      }
     }
     if (n.kind === "source" && n.controllerNodeId && nodes[n.controllerNodeId]) connect(n, nodes[n.controllerNodeId]);
   }
@@ -2063,7 +2085,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   // What the spawn's creeps cannot walk to is not part of this room's graph.
   if (spawnNode) {
-    const cutOff = (n: WorldNode): boolean => n !== spawnNode && n !== controllerNode && !n.edges[spawnNode!.id];
+    const cutOff = (n: WorldNode): boolean =>
+      n !== spawnNode &&
+      n !== controllerNode &&
+      !n.edges[spawnNode!.id] &&
+      (doors || n.kind !== "controller" || !spawnNode!.edges[n.id]);
     for (const list of [sourceNodes, controllerNodes, relayNodes, banks]) {
       for (const n of list.filter(cutOff)) {
         list.splice(list.indexOf(n), 1);
@@ -2083,34 +2109,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
     labNode = null;
   }
 
-  if (spawnNode) {
-    const walks: Record<string, Record<string, number>> = {};
-    for (const s of spawns) {
-      const from =
-        s === primarySpawn ? spawnNode : { id: `spawnat:${s.name}`, room: room.name, x: s.pos.x, y: s.pos.y };
-      const steps: Record<string, number> = {};
-      for (const n of Object.values(nodes)) {
-        const edge = edgeBetween(from, n, reachOf(n.kind), topo, settling);
-        if (edge) steps[n.id] = edge.dist;
-      }
-      walks[s.name] = steps;
-    }
-    spawnNode.walks = walks;
-  }
-
-  if (primarySpawn && homeScan.terrain) {
-    const taken = new Set([...obstaclePositions, ...sources.map(s => s.pos.x * 50 + s.pos.y)]);
-    for (const n of sourceNodes) {
-      if (n.room === room.name) n.posts = sharedTiles(homeScan.terrain, primarySpawn.pos, n, taken);
-    }
-  }
-
-  // 7. Collect all creeps operating for this spawn (regardless of which room they currently stand in!).
-  const { realm } = cache;
-  const creeps = (cache.creepsByHome.get(room.name) ?? EMPTY_ITEMS).slice();
-
   const colony = realm.colonies[room.name];
-  const ours = new Set(mineableIn(sourceNodes, realm.miningRoomOf, room.name).map(s => s.room));
+  const mineable = mineableIn(sourceNodes, realm.miningRoomOf, room.name);
+  const ours = new Set(mineable.map(s => s.room));
   ours.add(room.name);
   if (colony) ours.add(colony.room);
   const raids: Record<string, Raid> = {};
@@ -2130,6 +2131,46 @@ export function buildNodeGraph(room: Room): NodeGraph {
       cores[name] = info.core;
     }
   }
+
+  if (spawnNode) {
+    const mineableIds = new Set(mineable.map(s => s.id));
+    const mineableCtrlIds = new Set(mineable.map(s => s.controllerNodeId).filter(Boolean) as string[]);
+    const claimMineRooms = new Set((realm.claimMine[room.name] ?? []).map(t => t.room));
+    const walks: Record<string, Record<string, number>> = {};
+    for (const s of spawns) {
+      const from =
+        s === primarySpawn ? spawnNode : { id: `spawnat:${s.name}`, room: room.name, x: s.pos.x, y: s.pos.y };
+      const steps: Record<string, number> = {};
+      for (const n of Object.values(nodes)) {
+        if (
+          s !== primarySpawn &&
+          n.room !== room.name &&
+          n.room !== settling &&
+          !(n.room in raids) &&
+          !(n.room in cores) &&
+          !claimMineRooms.has(n.room) &&
+          !mineableIds.has(n.id) &&
+          !(n.kind === "controller" && mineableCtrlIds.has(n.id))
+        ) {
+          continue;
+        }
+        const edge = edgeBetween(from, n, reachOf(n.kind), topo, settling);
+        if (edge) steps[n.id] = edge.dist;
+      }
+      walks[s.name] = steps;
+    }
+    spawnNode.walks = walks;
+  }
+
+  if (primarySpawn && homeScan.terrain) {
+    const taken = new Set([...obstaclePositions, ...sources.map(s => s.pos.x * 50 + s.pos.y)]);
+    for (const n of sourceNodes) {
+      if (n.room === room.name) n.posts = sharedTiles(homeScan.terrain, primarySpawn.pos, n, taken);
+    }
+  }
+
+  // 7. Collect all creeps operating for this spawn (regardless of which room they currently stand in!).
+  const creeps = (cache.creepsByHome.get(room.name) ?? EMPTY_ITEMS).slice();
 
   const dens: Record<string, Den> = {};
   for (const [name, hunt] of Object.entries(realm.hunts)) {
