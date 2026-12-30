@@ -233,11 +233,15 @@ describe("runUpgrading linkFed ctrl.link yo-yo guard", () => {
     assert.equal(rep.gave[0].amount, 15);
   });
 
-  it("holds at (33,37) beside empty linkFed ctrl.link when no 1-step combo tile exists", () => {
+  it("holds at (33,37) beside empty linkFed ctrl.link when all combo tiles are occupied", () => {
     const { room, roomName, ctrlNode } = setupW0N0({
       linkEnergy: 0,
       contEnergy: 1930,
-      creeps: []
+      creeps: [
+        { id: "c1", x: 33, y: 35, work: 15, move: 3 },
+        { id: "c2", x: 34, y: 35, work: 15, move: 3 },
+        { id: "c3", x: 35, y: 35, work: 15, move: 3 }
+      ]
     });
     const upg = makeCreep(room, roomName, { x: 33, y: 37, energy: 0 });
     runUpgrading(ctrlNode, ctrlNode, upg.creep);
@@ -246,14 +250,114 @@ describe("runUpgrading linkFed ctrl.link yo-yo guard", () => {
     assert.isUndefined(upg.calls.upgrade);
   });
 
-  it("steps onto an open 1-step combo tile inside range 3 when linkFed ctrl.link is empty", () => {
+  it("steps toward open d=2 combo tile (35,35) from (33,36) when d=1 combo tiles are occupied", () => {
     const { room, roomName, ctrlNode } = setupW0N0({
       linkEnergy: 0,
       contEnergy: 1930,
       creeps: [
-        { id: "c2", x: 34, y: 35, work: 15, move: 3 },
-        { id: "c3", x: 35, y: 35, work: 15, move: 3 }
+        { id: "c1", x: 33, y: 35, work: 15, move: 3 },
+        { id: "c2", x: 34, y: 35, work: 15, move: 3 }
       ]
+    });
+    const upg = makeCreep(room, roomName, { x: 33, y: 36, energy: 15 });
+    const rep = runUpgrading(ctrlNode, ctrlNode, upg.creep);
+
+    assert.deepEqual(upg.calls.moveTo, { x: 35, y: 35, roomName });
+    assert.equal(upg.calls.upgrade, 1);
+    assert.equal(rep.gave[0].amount, 15);
+  });
+
+  it("steps toward nearest open d=2 combo tile from (33,37) when no d=1 combo tile is open", () => {
+    const { room, roomName, ctrlNode } = setupW0N0({
+      linkEnergy: 0,
+      contEnergy: 1930,
+      creeps: []
+    });
+    const upg = makeCreep(room, roomName, { x: 33, y: 37, energy: 0 });
+    runUpgrading(ctrlNode, ctrlNode, upg.creep);
+
+    assert.deepEqual(upg.calls.moveTo, { x: 33, y: 35, roomName });
+    assert.isUndefined(upg.calls.upgrade);
+  });
+
+  it("skips d=2 combo tiles that are walled or outside near(ctrl, 3)", () => {
+    const roomName = "W0N0";
+    const { room, terrain } = makeRoom(roomName, {
+      walls: [[35, 35]],
+      structures: [
+        { x: 34, y: 36, structureType: "link" },
+        { x: 34, y: 34, structureType: "container" }
+      ],
+      creeps: [
+        { id: "c1", x: 33, y: 35, work: 15, move: 3 },
+        { id: "c2", x: 34, y: 35, work: 15, move: 3 }
+      ]
+    });
+    g.Game = {
+      time: 1000,
+      cpu: { getUsed: () => 0 },
+      map: { getRoomTerrain: () => terrain }
+    };
+    const ctrlNode: WorldNode = {
+      id: "ctrl:c0",
+      kind: "controller",
+      room: roomName,
+      x: 36,
+      y: 36,
+      spots: 3,
+      edges: {},
+      bufferedEnergy: 1930,
+      owned: true,
+      linkFed: true,
+      controller: { id: "c0", level: 7, my: true, pos: { x: 36, y: 36, roomName } } as unknown as StructureController,
+      link: makeLink(34, 36, roomName, 0),
+      stores: [makeContainer(34, 34, roomName, 1930)],
+      piles: []
+    };
+    const upgWalled = makeCreep(room, roomName, { x: 33, y: 36, energy: 15 });
+    runUpgrading(ctrlNode, ctrlNode, upgWalled.creep);
+    assert.isUndefined(upgWalled.calls.moveTo);
+
+    const outOfRange = setupW0N0({
+      linkEnergy: 0,
+      contEnergy: 1930,
+      creeps: []
+    });
+    outOfRange.ctrlNode.controller = {
+      id: "c0",
+      level: 7,
+      my: true,
+      pos: { x: 39, y: 36, roomName }
+    } as unknown as StructureController;
+    outOfRange.ctrlNode.link = makeLink(35, 35, roomName, 0);
+    outOfRange.ctrlNode.stores = [makeContainer(34, 34, roomName, 1930)];
+    const upgOut = makeCreep(outOfRange.room, roomName, { x: 36, y: 36, energy: 15 });
+    runUpgrading(outOfRange.ctrlNode, outOfRange.ctrlNode, upgOut.creep);
+    assert.isUndefined(upgOut.calls.moveTo);
+  });
+
+  it("skips d=2 combo tile when a friendly non-combo upgrader is already adjacent to it", () => {
+    const { room, roomName, ctrlNode } = setupW0N0({
+      linkEnergy: 0,
+      contEnergy: 1930,
+      creeps: [
+        { id: "c1", x: 33, y: 35, work: 15, move: 3 },
+        { id: "c2", x: 34, y: 35, work: 15, move: 3 },
+        { id: "rival", x: 35, y: 36, work: 15, move: 3 }
+      ]
+    });
+    const upg = makeCreep(room, roomName, { x: 33, y: 36, energy: 15 });
+    runUpgrading(ctrlNode, ctrlNode, upg.creep);
+
+    assert.isUndefined(upg.calls.moveTo);
+    assert.equal(upg.calls.upgrade, 1);
+  });
+
+  it("prefers an open d=1 combo tile over a d=2 combo tile inside range 3 when linkFed ctrl.link is empty", () => {
+    const { room, roomName, ctrlNode } = setupW0N0({
+      linkEnergy: 0,
+      contEnergy: 1930,
+      creeps: [{ id: "c2", x: 34, y: 35, work: 15, move: 3 }]
     });
     const upg = makeCreep(room, roomName, { x: 33, y: 36, energy: 15 });
     const rep = runUpgrading(ctrlNode, ctrlNode, upg.creep);
