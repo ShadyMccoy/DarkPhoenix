@@ -509,6 +509,7 @@ function moveToward(
 
 /** True when friendly creeps sharing this job beside `link` lack enough WORK to keep a relay draining. */
 function linkUnderstaffed(link: StructureLink, self: Creep, inflowEt?: number): boolean {
+  if (!link.room?.lookForAtArea) return true;
   const needWork = Math.max(30, Math.ceil((inflowEt ?? 30) * 1.15));
   const { x, y } = link.pos;
   const entries = link.room.lookForAtArea(
@@ -555,6 +556,17 @@ function pileReachable(creep: Creep, p: Resource<RESOURCE_ENERGY>): boolean {
   return false;
 }
 
+function preferStoreAtCtrl(creep: Creep, node: WorldNode, threshold: number, besideLink: boolean): boolean {
+  if (node.kind !== "controller" || besideLink || !node.link || near(creep, node.link)) return false;
+  return Boolean(
+    node.stores?.some(
+      s =>
+        s.store[RESOURCE_ENERGY] >= threshold &&
+        (near(creep, s) || !linkUnderstaffed(node.link!, creep, node.linkInflowEt))
+    )
+  );
+}
+
 function takeEnergyAt(
   creep: Creep,
   node: WorldNode,
@@ -587,6 +599,7 @@ function takeEnergyAt(
   // Where a teller post exists the core link is the teller's; walkers use the bank.
   if (
     !pileRotsAtController &&
+    !preferStoreAtCtrl(creep, node, threshold, besideLink) &&
     node.kind !== "source" &&
     !node.post &&
     node.link &&
@@ -668,6 +681,7 @@ function pickupTargetAt(
     Boolean(node.piles?.some(p => p.amount >= threshold && pileReachable(creep, p)));
   if (
     !pileRotsAtController &&
+    !preferStoreAtCtrl(creep, node, threshold, besideLink) &&
     node.kind !== "source" &&
     !node.post &&
     node.link &&
@@ -1331,11 +1345,13 @@ export function runHauling(
   }
 
   const linkFree = toNode.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+  const ctrlLinkMinFree =
+    (toNode.stores?.length ?? 0) > 0 && (creep.ticksToLive ?? CREEP_LIFE_TIME) > 5 ? Math.min(carried, 200) : 1;
   const bareCtrlLinkDeposit =
     fromNode.kind !== "spawn" && (toNode.stores?.length ?? 0) === 0 && linkFree >= Math.min(carried, 200);
   const depositLink =
     toNode.kind === "relay" ||
-    (toNode.kind === "controller" && ((!toNode.linkFed && linkFree > 0) || bareCtrlLinkDeposit))
+    (toNode.kind === "controller" && ((!toNode.linkFed && linkFree >= ctrlLinkMinFree) || bareCtrlLinkDeposit))
       ? toNode.link
       : undefined;
   // Otherwise deposit into a store at toNode if available; a filler draws only from the bank.
@@ -1832,9 +1848,14 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
     anchors.push(pos);
   };
 
+  const linkNeedsWork = Boolean(
+    !controllerNode.post &&
+      controllerNode.link &&
+      linkUnderstaffed(controllerNode.link, creep, controllerNode.linkInflowEt)
+  );
   pushAnchor(pickupTargetAt(creep, controllerNode, 1, free)?.pos);
-  if (!controllerNode.post && controllerNode.link && controllerNode.link.store[RESOURCE_ENERGY] > 0) {
-    pushAnchor(controllerNode.link.pos);
+  if (linkNeedsWork && controllerNode.link!.store[RESOURCE_ENERGY] > 0) {
+    pushAnchor(controllerNode.link!.pos);
   }
   for (const st of controllerNode.stores ?? []) {
     if (st.store[RESOURCE_ENERGY] > 0) pushAnchor(st.pos);
@@ -1844,9 +1865,7 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
   }
 
   const linkFirst =
-    !controllerNode.post &&
-    controllerNode.link &&
-    (Boolean(controllerNode.linkFed) || Boolean(controllerNode.linkWired) || !controllerNode.stores?.length);
+    linkNeedsWork || (!controllerNode.post && Boolean(controllerNode.link) && !controllerNode.stores?.length);
   if (linkFirst) pushAnchor(controllerNode.link?.pos);
   for (const st of controllerNode.stores ?? []) pushAnchor(st.pos);
   if (!linkFirst && !controllerNode.post) pushAnchor(controllerNode.link?.pos);
@@ -1879,12 +1898,28 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
     if (t === TERRAIN_MASK_SWAMP && !hasRoad) score -= 30;
     else if (hasRoad) score -= 4;
     if (hasContainer) score -= 6;
+    if (
+      !linkNeedsWork &&
+      !controllerNode.post &&
+      controllerNode.link &&
+      controllerNode.stores?.length &&
+      range(x, y, controllerNode.link.pos.x, controllerNode.link.pos.y) <= 1
+    ) {
+      score -= 5;
+    }
     return { ok: true, score };
   };
 
   for (const anchor of anchors) {
     const anchorDist = range(anchor.x, anchor.y, ctrl.pos.x, ctrl.pos.y);
-    if (anchorDist <= 2) return null;
+    if (
+      anchorDist <= 2 &&
+      (linkNeedsWork ||
+        !(controllerNode.link && controllerNode.stores?.length) ||
+        (near(creep, ctrl, 3) && anchors.some(a => range(creep.pos.x, creep.pos.y, a.x, a.y) <= 1)))
+    ) {
+      return null;
+    }
     if (range(creep.pos.x, creep.pos.y, anchor.x, anchor.y) <= 1 && validTile(creep.pos.x, creep.pos.y).ok) {
       return { x: creep.pos.x, y: creep.pos.y, room: room.name };
     }
