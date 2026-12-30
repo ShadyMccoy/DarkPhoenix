@@ -7,6 +7,7 @@ import {
   TenderOrder,
   TenderView,
   assignRoles,
+  firingPeriod,
   planLabs,
   serviceTasks
 } from "../../src/ops/labs";
@@ -311,5 +312,13 @@ describe("labs boost scheduling", () => {
       tasks.transfers.map(tr => ({ target: tr.target, resource: tr.resource, amount: tr.amount })),
       [{ target: "term", resource: "O", amount: 400 }]
     );
+  });
+
+  it("firingPeriod returns Infinity for fewer than 3 labs and finite for 3 or more", () => {
+    assert.equal(firingPeriod(0, 10), Infinity);
+    assert.equal(firingPeriod(1, 10), Infinity);
+    assert.equal(firingPeriod(2, 10), Infinity);
+    assert.equal(firingPeriod(3, 10), 10);
+    assert.equal(firingPeriod(3, 5), 9);
   });
 });
