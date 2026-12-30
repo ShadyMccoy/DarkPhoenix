@@ -15,6 +15,10 @@
  *   --until <n>            Stop at this tick of game time
  *   --resume               Go on from the last saved state of this version
  *   --version <tag>        Name of the run (default: git short hash)
+ *   --market <scale>       Other players trade (test/sim/market.js); minerals cost this many times the saved books.
+ *                          We start without credits, so minerals are paid with our own energy and ore.
+ *                          "sell": they buy, but sell no minerals, which leaves trading without boosts
+ *   --depth <share>        How much of the minerals trades against the saved books (default 1)
  *
  *   npm run race:sprint                            the short version, for every change
  *   node scripts/race-rcl8.js [bot.js] --sprint [--draws 3] [--compare records/sprint-2x2-<version>.json]
@@ -35,6 +39,7 @@ const { execSync, execFile } = require("child_process");
 const { FastSim } = require("../test/sim/fastSim");
 const { add3x3v2, HOME, CORNER, QUAD, GRID } = require("../test/sim/world3x3v2");
 const { TOP, ROOM_CP, totalCp, readRooms, lastingRates, planSkip, applySkip } = require("../test/sim/fastForward");
+const { syntheticMarket, purseRate, ENERGY_PER_CREDIT } = require("../test/sim/market");
 const { applyColonyJitter } = require("./audit-gcl");
 
 const RECORDS_DIR = path.resolve(__dirname, "../records");
@@ -60,6 +65,8 @@ const LONGEST_SKIP = 150000;
 const LONG_SKIP = 30000;
 const CONFIRM_SPREAD = 0.04;
 const MARGIN_CP = 100;
+/** The most points an energy makes, so a purse that shrinks is charged in full. */
+const POINTS_PER_ENERGY = 1.5;
 const SHORTEST_SKIP = 500;
 /** Building still takes over this share of the energy spent: not settled yet. */
 const BUILDING_SHARE = 0.1;
@@ -147,6 +154,9 @@ function race(sim, options = {}) {
   let lastEvent = state.simTicks;
   let from = null;
   let windows = [];
+  const { market } = opt;
+  const read = () => ({ ...reading(sim, rooms), purse: market ? market.purse(sim) : null });
+  let purseAt = null;
   const clock = () => state.simTicks + state.skipped;
   const stateKey = list => list.map(r => `${r.level}/${r.spawns}`).join();
   let key = stateKey(rooms);
@@ -154,6 +164,7 @@ function race(sim, options = {}) {
 
   while (!done() && state.simTicks < opt.maxSimTicks && clock() < opt.until) {
     sim.tick();
+    if (market) market.step(sim);
     state.simTicks += 1;
     if (state.simTicks % SAMPLE_EVERY !== 0) continue;
     rooms = goalRooms(sim, opt.goal);
@@ -179,12 +190,13 @@ function race(sim, options = {}) {
     const quiet = state.simTicks - lastEvent;
     if (quiet < opt.settle) continue;
     if (!from) {
-      from = reading(sim, rooms);
+      from = read();
+      purseAt = from;
       continue;
     }
     if (sim.gameTime - from.tick < opt.measure) continue;
 
-    const end = reading(sim, rooms);
+    const end = read();
     const sample = ratesBetween(from, end);
     if (sample.built > BUILDING_SHARE * (sample.gcl + sample.built) && quiet < opt.longestSettle) {
       from = null;
@@ -200,6 +212,13 @@ function race(sim, options = {}) {
     const rates = averageRates(windows);
     from = end;
     const lasting = lastingRates(rooms, rates.rooms, SHORTEST_SKIP);
+    const credits = market ? purseRate(purseAt.purse, end.purse, end.tick - purseAt.tick) : 0;
+    const broke = credits < 0 && sim.credits < -credits * SHORTEST_SKIP;
+    if (broke) {
+      const all = Object.values(lasting).reduce((n, r) => n + r.cp, 0);
+      const left = Math.max(0, 1 + (credits * ENERGY_PER_CREDIT * POINTS_PER_ENERGY) / Math.max(1e-6, all));
+      for (const r of Object.values(lasting)) r.cp *= left;
+    }
     const lost = rooms.reduce((n, r) => n + rates.rooms[r.room].cp - lasting[r.room].cp, 0);
     const gclRate = Math.max(0, rates.gcl - lost);
     const skip = planSkip(rooms, lasting, MARGIN_CP);
@@ -209,6 +228,9 @@ function race(sim, options = {}) {
       continue;
     }
     const longest = Math.min(LONGEST_SKIP, SKIP_PER_MEASURED * rates.ticks);
+    if (credits < 0 && !broke && sim.credits / -credits < skip.ticks) {
+      Object.assign(skip, { ticks: Math.floor(sim.credits / -credits), why: "credits spent" });
+    }
     if (skip.ticks > longest) Object.assign(skip, { ticks: longest, why: "measure again" });
     if (opt.confirmLong && skip.ticks >= LONG_SKIP && windows.length < 3) {
       if (windows.length === 1) continue;
@@ -227,10 +249,11 @@ function race(sim, options = {}) {
       opt.saveStage(sim, Number(pct.toFixed(2)));
     }
     applySkip(sim, lasting, gclRate, skip.ticks);
-    state.skips.push({ at: clock(), ...skip, gclRate: Number(gclRate.toFixed(2)) });
+    if (market && !broke) sim.user.money = Math.max(0, Math.round(sim.user.money + credits * skip.ticks * 1000));
+    state.skips.push({ at: clock(), ...skip, gclRate: Number(gclRate.toFixed(2)), ...(market ? { credits: Math.round(credits) } : {}) });
     state.skipped += skip.ticks;
     state.skippedCpu += rates.intentCpu * skip.ticks;
-    say(`  skipped ${skip.ticks} to ${skip.room} (${skip.why}) at ${gclRate.toFixed(1)} points/t, ${rates.intentCpu.toFixed(1)} intent CPU/t`);
+    say(`  skipped ${skip.ticks} to ${skip.room} (${skip.why}) at ${gclRate.toFixed(1)} points/t, ${rates.intentCpu.toFixed(1)} intent CPU/t${market ? `, ${credits.toFixed(0)} credits/t` : ""}`);
     state.intentCpu = intentBefore + (sim.intentCpuTotal || 0);
     if (opt.save) opt.save(sim, state);
   }
@@ -376,6 +399,8 @@ function parse(argv) {
     const a = argv[i];
     if (numbers[a]) out.race[numbers[a]] = Number(argv[++i]);
     else if (a === "--world") out.world = argv[++i];
+    else if (a === "--market") out.market = argv[++i];
+    else if (a === "--depth") out.depth = Number(argv[++i]);
     else if (a === "--draw") out.draw = Number(argv[++i]);
     else if (a === "--version") out.version = argv[++i];
     else if (a === "--no-skip") out.race.skip = false;
@@ -390,6 +415,13 @@ function parse(argv) {
     else throw new Error(`unknown option ${a}; the header of scripts/race-rcl8.js lists them`);
   }
   if (!WORLDS[out.world]) throw new Error("--world is 2x2, 3x3 or grid");
+  if (out.market !== undefined) {
+    const sellers = out.market !== "sell";
+    const scale = sellers ? Number(out.market) : 1;
+    if (!(scale > 0)) throw new Error("--market is a number above 0, or sell");
+    if (out.sprint) throw new Error("the sprint's stage worlds were grown without a market; race instead");
+    out.trade = { scale, sellers, depth: out.depth };
+  }
   return out;
 }
 
@@ -411,12 +443,14 @@ function main() {
     });
     return;
   }
-  const name = `race-rcl8-${args.world}-${version}${args.draw ? `-d${args.draw}` : ""}`;
+  const trade = args.trade ? `-m${args.market}${args.depth ? `x${args.depth}` : ""}` : "";
+  const name = `race-rcl8-${args.world}${trade}-${version}${args.draw ? `-d${args.draw}` : ""}`;
   fs.mkdirSync(RECORDS_DIR, { recursive: true });
   const file = ext => path.join(RECORDS_DIR, `${name}${ext}`);
   const { goal } = WORLDS[args.world];
   const simOptions = { botFile: bot, logConsole: false, audit: true };
 
+  const market = args.trade && syntheticMarket(args.trade);
   let sim;
   let state;
   if (args.resume) {
@@ -425,6 +459,7 @@ function main() {
   } else {
     sim = buildWorld(args.world, simOptions).sim;
     applyColonyJitter(sim, args.draw);
+    if (market) market.open(sim);
   }
   if (args.saveStages) {
     fs.mkdirSync(path.join(STAGES_DIR, args.world), { recursive: true });
@@ -434,6 +469,7 @@ function main() {
     ...args.race,
     goal,
     state,
+    market,
     saveStage: args.saveStages && ((world, pct) => world.saveSnapshot(path.join(STAGES_DIR, args.world, `stage-${pct}.json`))),
     say: line => console.log(line),
     save: (world, at) => {
@@ -441,7 +477,7 @@ function main() {
       fs.writeFileSync(file("-state.json"), JSON.stringify(at));
     }
   });
-  const record = { bench: `rcl8-${args.world}`, version, date: new Date().toISOString().slice(0, 10), draw: args.draw, ...result };
+  const record = { bench: `rcl8-${args.world}${trade}`, version, date: new Date().toISOString().slice(0, 10), draw: args.draw, ...result };
   fs.writeFileSync(file(".json"), JSON.stringify(record, null, 2) + "\n");
   console.log(
     result.finished
