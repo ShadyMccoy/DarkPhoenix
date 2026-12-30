@@ -56,7 +56,7 @@ export interface WorldNode {
   controllerNodeId?: string;
   /** For source nodes: current regen cap (10 e/t owned/reserved, 5 e/t neutral). */
   sourceCapEt?: number;
-  /** Source node only: another player's walls stand on every tile to dig from. */
+  /** Source or controller node: another player's walls stand on every open tile next to it. */
   sealed?: boolean;
   /** The one to break to open it. None when no creep can walk up to any. */
   wall?: Wall;
@@ -161,6 +161,8 @@ export interface NodeGraph {
   claimMine?: { room: string; controllerNodeId: string }[];
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
+  /** Rooms this one mines or settles that no creep sets out for: every way there goes through a raid. */
+  cutOff?: Record<string, true>;
   /** In safe mode, where no raid can hurt anyone. */
   safe?: boolean;
   cores?: Record<string, { x: number; y: number; hits: number }>;

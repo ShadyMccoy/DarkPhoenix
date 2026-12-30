@@ -506,7 +506,7 @@ describe("op-ledger", () => {
         makeCrewedOp("cross", "W0N0", { spawnNodeId: "hub", to: "shard1:W1N1", trade: "claim", body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
         makeCrewedOp("guard", "W0N0", { spawnNodeId: "hub", room: "W1N0", body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
         makeCrewedOp("clearCore", "W0N0", { spawnNodeId: "hub", room: "W1N0", x: 25, y: 25, body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
-        makeCrewedOp("breach", "W0N0", { spawnNodeId: "hub", sourceNodeId: "src", wall: { x: 10, y: 10 }, hits: 10000, body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
+        makeCrewedOp("breach", "W0N0", { spawnNodeId: "hub", nodeId: "src", wall: { x: 10, y: 10 }, hits: 10000, body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
         makeCrewedOp("hunt", "W0N0", { spawnNodeId: "hub", room: "W1N0", lairs: 3, body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1]
       ];
       const expectedKinds = Object.keys(OP_TYPES).filter(k => OP_TYPES[k as keyof typeof OP_TYPES].actor === "creep").sort();
@@ -526,7 +526,7 @@ describe("op-ledger", () => {
       const [, breachZero] = makeCrewedOp(
         "breach",
         "W0N0",
-        { spawnNodeId: "hub", sourceNodeId: "src", wall: { x: 10, y: 10 }, hits: 10000, body: zeroBody, count: 1, walk: 10 },
+        { spawnNodeId: "hub", nodeId: "src", wall: { x: 10, y: 10 }, hits: 10000, body: zeroBody, count: 1, walk: 10 },
         { priority: 1, replaceLead: 0 }
       );
       const realBreaker = { work: 4, carry: 0, move: 1 };
@@ -537,7 +537,7 @@ describe("op-ledger", () => {
       const [, breachSplit] = makeCrewedOp(
         "breach",
         "W0N0",
-        { spawnNodeId: "hub", sourceNodeId: "src", wall: { x: 10, y: 10 }, hits: 10000, body: realBreaker, count: 1, walk: 10 },
+        { spawnNodeId: "hub", nodeId: "src", wall: { x: 10, y: 10 }, hits: 10000, body: realBreaker, count: 1, walk: 10 },
         { priority: 1, replaceLead: 0 }
       );
       const splitScore = scoreAt(breachSplit, [

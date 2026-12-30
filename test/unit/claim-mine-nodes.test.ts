@@ -168,7 +168,8 @@ describe("CLAIM-MINE-NODES (buildNodeGraph & readRealm wiring)", () => {
       map: {
         getRoomTerrain: (name: string) => ({ get: terrainFor(name) }),
         getRoomStatus: () => ({ status: "normal" }),
-        describeExits: () => ({})
+        describeExits: () => ({}),
+        findRoute: () => []
       },
       market: {
         getHistory: () => [],

@@ -131,8 +131,8 @@ export interface Inputs {
   cross: Crewed & { to: string; trade: Trade };
   guard: Crewed & { room: string };
   clearCore: Crewed & { room: string; x: number; y: number };
-  /** Takes down one of the walls that seal a source. */
-  breach: Crewed & { sourceNodeId: string; wall: Tile; hits: number };
+  /** Takes down one of the walls that seal a source or a controller. */
+  breach: Crewed & { nodeId: string; wall: Tile; hits: number };
   /** Kills the keeper of each of `lairs` lairs as it comes out. */
   hunt: Crewed & { room: string; lairs: number };
   /** `decay` is the hits a tick lost by the roads and containers the towers look after. */

@@ -37,30 +37,14 @@ import {
   unboostedWorkParts
 } from "./ops";
 import {
-  BUILD_POWER,
-  CARRY_CAP,
-  CREEP_LIFE,
-  HARVEST_POWER,
-  KEEPER_LOOT,
-  LINK_CAPACITY,
-  PART_COST,
-  SOURCE_RATE,
-  SOURCE_REGEN_TICKS,
-  SOURCE_SATURATION_WORK,
-  SPAWN_RATE,
-  SPAWN_TICKS_PER_PART,
-  UPGRADE_POWER,
-  haulRate,
-  loadedTripTicks,
-  walkPace,
-  workmenPerSource
-} from "../primitives";
-import {
+  BREACH_HORIZON,
   BodyShape,
+  CONTROLLER_BREAKER,
   MineralCrew,
   breakerBody,
   builderBodyFor,
   carryingMinerBody,
+  claimGainEt,
   coreBusterBody,
   fillerBody,
   fillerCount,
@@ -79,6 +63,25 @@ import {
   upgraderBody,
   workmanBody
 } from "../sizing";
+import {
+  BUILD_POWER,
+  CARRY_CAP,
+  CREEP_LIFE,
+  HARVEST_POWER,
+  KEEPER_LOOT,
+  LINK_CAPACITY,
+  PART_COST,
+  SOURCE_RATE,
+  SOURCE_REGEN_TICKS,
+  SOURCE_SATURATION_WORK,
+  SPAWN_RATE,
+  SPAWN_TICKS_PER_PART,
+  UPGRADE_POWER,
+  haulRate,
+  loadedTripTicks,
+  walkPace,
+  workmenPerSource
+} from "../primitives";
 import { BoostRequest, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
@@ -135,6 +138,8 @@ const ROAD_BODY_SHARE = 0.25;
 const ROAD_FINISH_WINDOW = 1000;
 /** A route half paved changes where it is fed from only for this much more. */
 const SUPPLY_STICKS = 1.15;
+/** Share of a remote source's energy that may never arrive: its crew must pay for itself without it. */
+const REMOTE_LOSS = 0.2;
 /** Income the spawn keeps beyond its bodies' bill, so a wave of replacements is still paid. */
 const SPAWN_SLACK_ET = 6;
 /** A road crew this close to the pace wanted is enough of a crew. */
@@ -153,8 +158,6 @@ const FILLER_TRIP = 6;
 /** Longest wait for a hauler while the room has no extensions. */
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
-/** Ticks an opened source has to pay for breaking its wall (owner 2026-12-30). */
-const BREACH_HORIZON = 5000;
 const CLAIM_LIFE = 600;
 const RESERVE_CAP = 5000;
 const RESERVE_CUSHION = 1500;
@@ -660,6 +663,7 @@ function stands(graph: NodeGraph, op: Op): boolean {
           creeps.some(c => c.memory.job === op.id && c.store.getUsedCapacity() > 0))
     );
   }
+  if (op.kind === "reserve" && graph.nodes[op.inputs.controllerNodeId]?.sealed) return false;
   const from = fromNodeOf(op) ?? (op.kind === "mine" ? op.inputs.sourceNodeId : "");
   if (graph.nodes[from]?.sealed && !graph.nodes[from].bufferedEnergy) return false;
   const places =
@@ -780,6 +784,35 @@ function canReachStation(c: Creep, station: { room: string; x: number; y: number
 function canReachOp(graph: NodeGraph, op: Op, c: Creep): boolean {
   return canReachStation(c, stationOfOp(graph, op), isHaulLike(op) ? op.inputs.dist ?? 0 : 0);
 }
+
+/** The first room in `rooms`, other than home, this op sends its creeps into. */
+function awayRoomIn(graph: NodeGraph, op: Op, rooms: Record<string, unknown>): string | undefined {
+  const kind = op.kind;
+  if (kind === "guard" || kind === "clearCore" || kind === "scout" || kind === "cross" || kind === "spawn")
+    return undefined;
+  const home = graph.roomName;
+  const nodes = graph.nodes;
+  const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
+    supply?: { at: string };
+    site?: { room: string };
+  };
+  let r: string | undefined = nodes[at.sourceNodeId ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = nodes[at.controllerNodeId ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = nodes[at.toNodeId ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = nodes[at.supply?.at ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = at.site?.room;
+  return r !== undefined && r !== home && rooms[r] ? r : undefined;
+}
+
+/** The raided room, other than home, this op sends its creeps into. */
+export const raidedRoom = (graph: NodeGraph, op: Op): string | undefined => awayRoomIn(graph, op, graph.raids);
+
+const isCutOff = (graph: NodeGraph, op: Op): boolean =>
+  graph.cutOff !== undefined && awayRoomIn(graph, op, graph.cutOff) !== undefined;
 
 /** Which creep changes job: the plan's staffing, never the loop's choice. Whoever is left without one joins `idle`. */
 export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = []): Map<Creep, string> {
@@ -911,6 +944,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
     const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
     const fits = (op: Op): boolean => {
+      if (isCutOff(graph, op) && c.room.name === graph.roomName) return false;
       if (op.kind === "mine" && producer) return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
       if (op.kind === "fill" && haveOf(op.id) > 0 && isHaulJob(c.memory.job ?? "")) return false;
       if (!canReachOp(graph, op, c)) return false;
@@ -1753,6 +1787,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     { body: OpsBodyShape; score: ReturnType<typeof scoreReserve>; walkSteps: number; ctrl: WorldNode }
   >();
   const reserveEmitted = new Set<string>();
+  /** Controllers worth reserving once a wall in front of them is down. */
+  const shutControllers = new Map<string, { walk: number; gainEt: number }>();
   const hunts = planHunts(graph, spawnNode);
   const hunted = new Set<string>();
   const resBody: OpsBodyShape | null =
@@ -1783,10 +1819,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     for (const cNode of graph.controllerNodes) {
       if (cNode.owned || cNode.controller?.my || claimMineIds.has(cNode.id)) continue;
       const nSrc = sourcesByCtrl.get(cNode.id) ?? 0;
-      if (nSrc <= 0) continue;
+      if (nSrc <= 0 || (cNode.sealed && !cNode.wall)) continue;
       const wSteps = walkTo(graph, cNode.id);
       const rScore = scoreReserve(resBody, wSteps, nSrc);
-      if (rScore.ok) {
+      if (rScore.ok && cNode.wall) {
+        shutControllers.set(cNode.id, { walk: wSteps, gainEt: rScore.value ?? 0 });
+      } else if (rScore.ok) {
         reserveDecision.set(cNode.id, { body: resBody, score: rScore, walkSteps: wSteps, ctrl: cNode });
       }
     }
@@ -1863,8 +1901,28 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     ops.push(makeOp("unclaim", graph.roomName, graph.shed, { priority: 250, replaceLead: 0 }));
     chains.push(`shed: unclaim ${graph.shed.room}`);
   }
+  /** Whether the controller is walled in. Hires the breaker, if one pays. */
+  const breaksFirst = (ctrl: WorldNode | undefined, walk: number, gainEt: number, priority: number): boolean => {
+    if (!ctrl?.sealed) return false;
+    shutControllers.delete(ctrl.id);
+    const breach =
+      ctrl.wall &&
+      planBreach(graph, spawnNode, ctrl, ctrl.wall, { atLeast: CONTROLLER_BREAKER, walk, gainEt, priority });
+    if (breach) {
+      ops.push(...breach.ops);
+      spawnUsed += breach.ops[0].score.spawnPartsEt;
+      totalBodyEnergyEt += breach.ops[0].score.energyEt;
+      chains.push(breach.note);
+    }
+    return true;
+  };
+  const claimWaits = (id: string, walk: number, priority: number): boolean => {
+    const sources = graph.sourceNodes.filter(s => s.controllerNodeId === id).length;
+    return breaksFirst(graph.nodes[id], walk, claimGainEt(sources), priority);
+  };
   const founding = colony?.owned ? colonySite(graph) : null;
-  if (colony && !colony.owned) {
+  const colonyWalk = colony ? walkTo(graph, colony.controllerNodeId) : 0;
+  if (colony && !colony.owned && !claimWaits(colony.controllerNodeId, colonyWalk, 385)) {
     ops.push(
       ...makeCrewedOp(
         "claim",
@@ -1874,7 +1932,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           controllerNodeId: colony.controllerNodeId,
           body: { work: 0, carry: 0, move: 1, claim: 1 },
           count: 1,
-          walk: walkTo(graph, colony.controllerNodeId)
+          walk: colonyWalk
         },
         { priority: 385, replaceLead: 0 }
       )
@@ -1882,6 +1940,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     chains.push(`claim(${colony.room})`);
   }
   for (const target of claimMinePlan) {
+    if (claimWaits(target.controllerNodeId, target.walk, 381)) continue;
     ops.push(
       ...makeCrewedOp(
         "claim",
@@ -2103,9 +2162,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const wBody = workmanBody(budget);
     const wSpawn = wBody ? scoreSpawn(wBody, walkSteps) : null;
     const wScore = wBody && wSpawn ? scoreWork(wBody, dist, wSpawn.arrivalTtl ?? 0) : null;
+    const lossEt = chosen && src.room !== roomName ? chosen.chain.leg.outputEt * REMOTE_LOSS : 0;
     const specializedWins =
       chosen !== null &&
-      chosen.chain.leg.outputEt - chosen.chain.totalBodyCost > huntShare &&
+      chosen.chain.leg.outputEt - chosen.chain.totalBodyCost > Math.max(huntShare, lossEt) &&
       (!wScore ||
         (chosen.chain.leg.outputEt - chosen.chain.totalBodyCost) / Math.max(chosen.chain.totalSpawn, 0.01) >=
           wScore.value / Math.max(wScore.consumes.spawnPartsEt, 0.01));
@@ -2128,7 +2188,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (src.wall) {
         const claimEt = resPlan ? resPlan.score.consumes.energyEt / (sourcesByCtrl.get(resPlan.ctrl.id) ?? 1) : 0;
         const breach = planBreach(graph, spawnNode, src, src.wall, {
-          miner: chain.mineBody,
+          atLeast: chain.mineBody,
           walk: walkSteps,
           gainEt: chain.leg.outputEt - chain.totalBodyCost - huntShare - claimEt,
           priority: 500 - sIdx * 10
@@ -2141,6 +2201,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         }
         continue;
       }
+
+      const shut = srcCtrl && shutControllers.get(srcCtrl.id);
+      if (shut) breaksFirst(srcCtrl, shut.walk, shut.gainEt, 380);
 
       // Emit the shared reserve op for this source's unowned controller (if winning!).
       if (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id)) {
@@ -4251,17 +4314,17 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
   return notes;
 }
 
-/** A breaker for the wall in front of a source, when the source nets more than the breaking costs in time. */
+/** A breaker for the wall in front of a source or a controller, when what it opens nets more than the breaking costs. */
 function planBreach(
   graph: NodeGraph,
   spawnNode: WorldNode,
-  src: WorldNode,
+  shut: WorldNode,
   wall: Wall,
-  open: { miner: BodyShape; walk: number; gainEt: number; priority: number }
+  open: { atLeast: BodyShape; walk: number; gainEt: number; priority: number }
 ): { ops: [OpOf<"spawn">, OpOf<"breach">]; note: string } | null {
   const { hits, x, y } = wall;
-  const { miner, walk, gainEt, priority } = open;
-  const plan = breakerBody(graph.rooms[graph.roomName].energyCapacityAvailable, miner, {
+  const { atLeast, walk, gainEt, priority } = open;
+  const plan = breakerBody(graph.rooms[graph.roomName].energyCapacityAvailable, atLeast, {
     hits,
     walk,
     gainEt,
@@ -4274,10 +4337,10 @@ function planBreach(
     ops: makeCrewedOp(
       "breach",
       graph.roomName,
-      { spawnNodeId: spawnNode.id, sourceNodeId: src.id, wall: { x, y }, hits, body, count: 1, walk },
+      { spawnNodeId: spawnNode.id, nodeId: shut.id, wall: { x, y }, hits, body, count: 1, walk },
       { priority, replaceLead: lead }
     ),
-    note: `breach(${src.room} ${x},${y}): ${hits} hits, ${body.work}W, open in ${opensIn}t, worth ${worth.toFixed(0)}`
+    note: `breach(${shut.room} ${x},${y}): ${hits} hits, ${body.work}W, open in ${opensIn}t, worth ${worth.toFixed(0)}`
   };
 }
 
@@ -4299,30 +4362,6 @@ function planHunts(graph: NodeGraph, spawnNode: WorldNode): Map<string, [OpOf<"s
     );
   }
   return hunts;
-}
-
-/** The raided room, other than home, this op sends its creeps into. */
-export function raidedRoom(graph: NodeGraph, op: Op): string | undefined {
-  const kind = op.kind;
-  if (kind === "guard" || kind === "clearCore" || kind === "scout" || kind === "cross" || kind === "spawn")
-    return undefined;
-  const home = graph.roomName;
-  const raids = graph.raids;
-  const nodes = graph.nodes;
-  const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
-    supply?: { at: string };
-    site?: { room: string };
-  };
-  let r: string | undefined = nodes[at.sourceNodeId ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = nodes[at.controllerNodeId ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = nodes[at.toNodeId ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = nodes[at.supply?.at ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = at.site?.room;
-  return r !== undefined && r !== home && raids[r] ? r : undefined;
 }
 
 /** Pick the single next spawn order using one headcount and chain-first priority:
@@ -4537,6 +4576,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
   };
   const settles = (op: Op): boolean =>
     (op.kind === "claim" && op.inputs.controllerNodeId === graph.colony?.controllerNodeId) ||
+    (op.kind === "breach" && op.inputs.nodeId === graph.colony?.controllerNodeId) ||
     op.kind === "cross" ||
     Boolean(settlers?.has(op.id)) ||
     settlingBuilds.has(op.id);
@@ -4578,6 +4618,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       op.retiring ||
       BODILESS_SET.has(op.kind) ||
       raidedRoom(graph, op) ||
+      isCutOff(graph, op) ||
       (op.kind === "hunt" && op.inputs.room !== graph.roomName && graph.raids[op.inputs.room]) ||
       idleReservation(op) ||
       unfedBuild(op) ||

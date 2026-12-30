@@ -32,7 +32,7 @@ export interface ObservedNode {
   ground?: number;
   /** Walls are built on every open tile round it: no creep gets there. */
   sealed?: boolean;
-  /** Sealed source only: the weakest of those walls a creep can walk up to. */
+  /** Sealed only: the weakest of those walls a creep can walk up to. */
   wall?: Wall;
   reservedUntil?: number;
   takenUntil?: number;
