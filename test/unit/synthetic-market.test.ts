@@ -63,6 +63,17 @@ describe("the synthetic market of the 2x2 race", () => {
     assert.equal(others(sim, "buy", "U").amount, Math.ceil(RAWS.U.flow * 50));
   });
 
+  it("an offer shipped home costs more than winning by bid, as it did at W8S26 in every save", () => {
+    const sim = book();
+    syntheticMarket({ scale: 1 }).step(sim);
+    for (const good of ["H", "K", "U", "L", "Z"]) {
+      const { price, roomName } = others(sim, "sell", good);
+      const rooms = Number(/W(\d+)/.exec(roomName)![1]);
+      const shipped = price / 1000 + (1 - Math.exp(-rooms / 30)) * energyNet();
+      assert.isAbove(shipped, RAWS[good].bid * 1.05, good);
+    }
+  });
+
   it("energy sells at the books' price, and leaves W8S26's 80 to 95 credits once we have paid to ship it", () => {
     assert.closeTo(ENERGY.bid, 148, 10);
     assert.isAtLeast(energyNet(), 80);

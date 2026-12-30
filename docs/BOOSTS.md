@@ -90,10 +90,13 @@ Whole races, one draw each, all rooms level 8:
 | market, prototype with the jam cleared | 1,210,712 |
 
 A tie: 0.1% is far inside the noise. The model above promised 20%, with minerals without limit, labs in every room and
-no extra spawning. U bought by bids alone keeps about 29 WORK parts on GH, and the 2x2 burns about 52; the saved books
-also show U sold from offers, 74k a day against 51k into bids, at about the same price (58 against 60). The synthetic
-market asks 84 for it, so it may be too strict on U. It rests on 1.6 days of books, with Z in only 12 saves. The prototype
-race ran without the road fix and needed `--max-sim 700000`, since new labs hold back the skips.
+no extra spawning. The prototype race ran without the road fix and needed `--max-sim 700000`, since new labs hold back
+the skips.
+
+**Prices.** Buyers pay 148 credits for energy, but the seller ships it: at W8S26 that leaves 82 to 90. Offers are
+shipped at our cost too. In all saves from 28 to 30 December, an offer of H, K, U, L or Z shipped to W8S26 cost more
+than the top bid with its fee (U 84 against 64), so buying by bid is right. The races and tables above used an earlier
+fit, with energy leaving 78 and U won at 0.58 a tick; counting only the hours U was watched, it is 1.04.
 
 ## Left out of the model
 
