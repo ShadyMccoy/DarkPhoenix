@@ -10,24 +10,6 @@
  *   6. Accumulate actuals + CPU per op and reconcile against recorded predictions
  */
 import "./ambient";
-import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
-import { runOutposts } from "./outposts";
-import { computeRoomPlacement, planSpawnSpot } from "./placement";
-import { OpOf, RunContext } from "./contract";
-import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
-import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import {
-  birthDirections,
-  opsBodyCost,
-  runCreepSpawning,
-  runEvacuation,
-  runFromKeepers,
-  runHauling,
-  runPioneer,
-  runRetreat,
-  runUnload,
-  runUpgrading
-} from "./ops";
 import {
   Home,
   assignCreeps,
@@ -45,17 +27,35 @@ import {
   spawnShortfall,
   voyageKey
 } from "./planner";
-import { inPeril } from "./perils";
-import { tickRoomRanks } from "./roomRank";
-import { keepMemory } from "./keptMemory";
-import { wakes } from "./waking";
-import { bankReserve } from "./stock";
-import { pointsPerEnergy } from "./trade";
-import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
-import { Tile } from "./sacs";
-import { tilesLeft } from "./sites";
-import { maybeActivateSafeMode } from "./upkeep";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
+import { OpOf, RunContext } from "./contract";
+import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
+import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
+import {
+  birthDirections,
+  opsBodyCost,
+  runCreepSpawning,
+  runEvacuation,
+  runFromKeepers,
+  runHauling,
+  runPioneer,
+  runRetreat,
+  runUnload,
+  runUpgrading
+} from "./ops";
+import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
+import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
+import { computeRoomPlacement, planSpawnSpot } from "./placement";
+import { Tile } from "./sacs";
+import { bankReserve } from "./stock";
+import { inPeril } from "./perils";
+import { keepMemory } from "./keptMemory";
+import { maybeActivateSafeMode } from "./upkeep";
+import { pointsPerEnergy } from "./trade";
+import { runOutposts } from "./outposts";
+import { tickRoomRanks } from "./roomRank";
+import { tilesLeft } from "./sites";
+import { wakes } from "./waking";
 
 const RECONCILE_WINDOW = 100;
 const ORPHAN_GRACE = 30;

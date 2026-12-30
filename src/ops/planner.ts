@@ -11,6 +11,31 @@
  *   - Strict priority order during waves (heartbeat > mines > hauls > upgraders)
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
+import { BODILESS, PLAN_INTERVAL, kindOfId, makeCrewedOp, makeOp, typeOf } from "./kinds";
+import { BOOST_CYCLE, energySale, shopForBoost, upgraderUses } from "./trade";
+import {
+  BOOST_MIN_TTL,
+  INTENT_CPU,
+  labWorld,
+  opsBodyCost,
+  opsPartCount,
+  planUpgraders,
+  scoreBuild,
+  scoreHaul,
+  scoreHaulMineral,
+  scoreLink,
+  scoreMinHaul,
+  scoreMine,
+  scoreMineMineral,
+  scoreReact,
+  scoreRepair,
+  scoreReserve,
+  scoreRoadHaul,
+  scoreSpawn,
+  scoreUpgrade,
+  scoreWork,
+  unboostedWorkParts
+} from "./ops";
 import {
   BUILD_POWER,
   CARRY_CAP,
@@ -54,47 +79,22 @@ import {
   upgraderBody,
   workmanBody
 } from "../sizing";
-import {
-  BOOST_MIN_TTL,
-  INTENT_CPU,
-  labWorld,
-  opsBodyCost,
-  opsPartCount,
-  planUpgraders,
-  scoreBuild,
-  scoreHaul,
-  scoreHaulMineral,
-  scoreLink,
-  scoreMinHaul,
-  scoreMine,
-  scoreMineMineral,
-  scoreReact,
-  scoreRepair,
-  scoreReserve,
-  scoreRoadHaul,
-  scoreSpawn,
-  scoreUpgrade,
-  scoreWork,
-  unboostedWorkParts
-} from "./ops";
-import { roomXY } from "./paths";
-import type { Raid, Wall } from "./ambient";
-import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
-import { CPU_PRICE } from "./upgradeScore";
-import { BODILESS, PLAN_INTERVAL, kindOfId, makeCrewedOp, makeOp, typeOf } from "./kinds";
+import { BoostRequest, planRecipe, recipeChain, totalStock } from "./labs";
 import { Flow, flow, flowOf, rateOf } from "./flow";
-import { computeRoomPlacement } from "./placement";
+import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
+import { MIN_LOT, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
+import { NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
+import type { Raid, Wall } from "./ambient";
 import { Survey, bestSite, colonySite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
-import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, Voyage, WorldNode } from "./types";
+import { bankFlow, bankReserve, bankSpare, bankedEnergy, keepStock, stockFlow } from "./stock";
+import { CPU_PRICE } from "./upgradeScore";
+import { chooseGoal } from "./chemistry";
+import { computeRoomPlacement } from "./placement";
 import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
-import { bankFlow, bankReserve, bankSpare, bankedEnergy, keepStock, stockFlow } from "./stock";
-import { chooseGoal } from "./chemistry";
-import { BoostRequest, planRecipe, recipeChain, totalStock } from "./labs";
-import { MIN_LOT, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
 import { needsClaimRefresh } from "./colonies";
+import { roomXY } from "./paths";
 import { towerMend } from "./upkeep";
-import { BOOST_CYCLE, energySale, shopForBoost, upgraderUses } from "./trade";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
  * naturally instead of spiraling. */

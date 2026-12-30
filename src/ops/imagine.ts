@@ -1,7 +1,7 @@
-import type { Op, OpKind, Score } from "./contract";
-import type { Flow } from "./flow";
 import { NodeGraph, OpPlan, WorldNode } from "./types";
+import type { Op, OpKind, Score } from "./contract";
 import { kindOfId, scoreAt, targetKindOf, typeOf } from "./kinds";
+import type { Flow } from "./flow";
 import { KEEPER_SOURCE_RATE } from "../primitives";
 import { planRoom } from "./planner";
 import { rateOf } from "./flow";

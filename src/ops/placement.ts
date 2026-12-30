@@ -6,8 +6,8 @@
  * heuristics. Results are cached per room so the one-time CPU burst pays back
  * over the entire life of the colony.
  */
-import { Sac, Tile, planSacs } from "./sacs";
 import { NodeGraph, WorldNode } from "./types";
+import { Sac, Tile, planSacs } from "./sacs";
 
 export interface PlacedSpot {
   structureType: BuildableStructureConstant;

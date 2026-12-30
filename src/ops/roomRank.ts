@@ -1,10 +1,10 @@
-import { rankOwnerSig } from "./colonies";
 import { Far, plan } from "./imagine";
 import { Flood, Place, TerrainOf, limitRooms, roomsApart, roomsConnect } from "./paths";
 import { ObservedNode, RoomRankEntry } from "./ambient";
 import { huntWalk } from "./nodes";
-import { planSpawnSpot } from "./placement";
 import { openTerrainOf } from "./rooms";
+import { planSpawnSpot } from "./placement";
+import { rankOwnerSig } from "./colonies";
 
 interface Spot {
   x: number;

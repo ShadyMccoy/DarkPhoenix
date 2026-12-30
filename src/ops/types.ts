@@ -4,12 +4,12 @@
  * Nodes compress the world into places with real BFS travel distances and hold
  * the live game objects for the current tick. The op contract is contract.ts.
  */
-import type { TowerCare } from "./upkeep";
+import type { Raid, Wall } from "./ambient";
 import type { BodyShape } from "../sizing";
 import type { LabPlan } from "./labs";
 import type { Market } from "./worth";
-import type { Raid, Wall } from "./ambient";
 import type { Op } from "./contract";
+import type { TowerCare } from "./upkeep";
 
 export type { Op, OpKind } from "./contract";
 
