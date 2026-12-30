@@ -1,5 +1,5 @@
 import { BodyShape, upgraderBody } from "../sizing";
-import { CREEP_LIFE, UPGRADE_POWER, partCount } from "../primitives";
+import { CREEP_LIFE, UPGRADE_POWER, partCount, walkPace } from "../primitives";
 import type { OpScore } from "./types";
 
 const INTENT_CPU = 0.2;
@@ -49,31 +49,30 @@ export interface UpgraderPlan {
   net: number;
 }
 
+/** The crew that nets most. Where CPU has no price, one more body must net over 1% more. */
 export function planUpgraders(
   flowEt: number,
   budget: number,
   supplyDist: number,
-  arrivalTtl: number,
+  walk: number,
   maxCount: number,
-  walk?: number,
   linkFed = false
 ): UpgraderPlan | null {
   let best: UpgraderPlan | null = null;
-  const fullBody = upgraderBody(budget, 15, walk)?.work === 15;
+  const sized = Array.from({ length: upgraderBody(budget)?.work ?? 0 }, (_, i) => upgraderBody(budget, i + 1, walk)!);
+  const fullBody = sized.length === 15;
   const cpuPrice = fullBody ? CPU_PRICE : 0;
+  const slack = fullBody ? 1 : 1.01;
   const limit = Math.max(1, Math.min(maxCount, Math.ceil(flowEt)));
   for (let count = 1; count <= limit; count++) {
-    for (let work = 1; work <= 15; work++) {
-      const body = upgraderBody(budget, work, walk);
-      if (!body || body.work !== work) break;
-      const each = scoreUpgrade(body, supplyDist, arrivalTtl, flowEt / count);
+    for (const body of sized) {
+      const each = scoreUpgrade(body, supplyDist, CREEP_LIFE - walk * walkPace(body), flowEt / count);
       if (!each.ok) continue;
       const steady = fullBody && supplyDist <= 0 && (count === 1 || budget >= 5000 || linkFed);
       const cpEt = steady ? Math.min(body.work * UPGRADE_POWER, flowEt / count) : each.cpEt;
       const net = count * (cpEt - (each.consumes.energyEt - each.cpEt) - cpuPrice * each.consumes.cpuPerTick);
-      if (net > (best?.net ?? -Infinity) + 1e-9) {
-        best = { count, body, each, net };
-      }
+      const bar = best ? best.net * (count > best.count ? slack : 1) : -Infinity;
+      if (net > bar + 1e-9) best = { count, body, each, net };
     }
   }
   return best;

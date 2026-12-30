@@ -123,7 +123,7 @@ describe("sizing", () => {
     assert.deepEqual(haulerBody(99999), { work: 0, carry: 25, move: 25 }, "50-part body limit");
   });
 
-  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, 2M for >=12W with walk >= 15, 2C for >=10W at budget >= 5000", () => {
+  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, MOVE by the walk from 15 tiles, 2C for >=10W at budget >= 5000", () => {
     assert.isNull(upgraderBody(199));
     assert.deepEqual(upgraderBody(200), { work: 1, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(300), { work: 2, carry: 1, move: 1 });
@@ -145,7 +145,7 @@ describe("sizing", () => {
     assert.deepEqual(upgraderBody(5600, 14, 14), { work: 14, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(5600, 14, 15), { work: 14, carry: 2, move: 2 });
     assert.deepEqual(upgraderBody(5600, 12, 21), { work: 12, carry: 2, move: 2 });
-    assert.deepEqual(upgraderBody(5600, 11, 21), { work: 11, carry: 2, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 11, 21), { work: 11, carry: 2, move: 2 });
     assert.deepEqual(upgraderBody(1500, 14, 21), { work: 14, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1550, 14, 21), { work: 14, carry: 1, move: 2 });
     assert.deepEqual(upgraderBody(1600, 15, 15), { work: 15, carry: 1, move: 1 });

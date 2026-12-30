@@ -411,35 +411,29 @@ export function fillerCount(
   return Math.max(1, Math.min(2, Math.ceil(needEt / perFillerEt)));
 }
 
+/** From here an upgrader's MOVE follows its walk. Shorter ones lose under 5%, but would put off a second spawn. */
+const LONG_WALK = 15;
+
 /**
  * Upgrader: parks at the bank branch and self-feeds — WORK-heavy, one
- * CARRY buffer, one MOVE (the founding kernel co-locates bank and
- * controller draw, so the last leg is its own body). Floor [1W,1C,1M] at
- * 200; WORK capped at 15, the RCL8 throttle, so no body ever exceeds what
- * any controller can drink.
+ * CARRY buffer, one MOVE, and for a long walk the fewest within 1% of the
+ * most work for its price after `walk` plain tiles. Floor [1W,1C,1M] at 200; WORK
+ * capped at 15, the RCL8 throttle, so no body ever exceeds what any
+ * controller can drink.
  */
-export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyShape | null {
+export function upgraderBody(budget: number, maxWork = 15, walk = 0): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
   if (maxWork <= 0 || budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
   const carry = work >= 10 && budget >= 5000 && bodyCost({ work, carry: 2, move: 1 }) <= budget ? 2 : 1;
-  let move = 1;
-  if (work >= 12 && walk !== undefined && walk >= 15) {
-    const valid: { m: number; score: number }[] = [];
-    let bestScore = -1;
-    for (let m = 1; m <= work; m++) {
-      const candidate = { work, carry, move: m };
-      const cost = bodyCost(candidate);
-      if (cost > budget || partCount(candidate) > BODY_PART_LIMIT) break;
-      const life = CREEP_LIFE - walk * walkPace(candidate);
-      if (life <= 0) continue;
-      const score = (work * life) / cost;
-      valid.push({ m, score });
-      if (score > bestScore) bestScore = score;
-    }
-    const picked = valid.find(v => v.score >= bestScore * 0.99);
-    if (picked) move = picked.m;
-  }
+  const worth = (count: number): number => {
+    const body = { work, carry, move: count };
+    const price = bodyCost(body);
+    return price > budget || partCount(body) > BODY_PART_LIMIT ? 0 : (CREEP_LIFE - walk * walkPace(body)) / price;
+  };
+  const moves = Array.from({ length: work }, (_, i) => i + 1);
+  const best = Math.max(...moves.map(worth));
+  const move = walk >= LONG_WALK && best > 0 ? moves.find(m => worth(m) >= best * 0.99)! : 1;
   return { work, carry, move };
 }
 

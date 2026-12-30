@@ -58,7 +58,7 @@ function moduleChoice(op: any, capacity: number, maxCount = Number.MAX_SAFE_INTE
     op.inputs.supply.rate,
     capacity,
     op.inputs.dist,
-    op.inputs.crew.arrivalTtl,
+    op.inputs.crew.walk,
     maxCount
   );
   assert.isNotNull(best, "the module would staff nobody on this flow");
@@ -113,7 +113,7 @@ describe("ops upgrader staffing", function () {
         // A big bank asks for more upgraders than one spawn can keep alive: size for the count it can.
         const count = Math.round(op.inputs.supply.rate / op.inputs.eachCap);
         const { work } = moduleChoice(op, capacity, count).body;
-        assert.deepEqual(body, upgraderBody(capacity, work));
+        assert.deepEqual(body, upgraderBody(capacity, work, op.inputs.crew.walk));
       });
     });
   }

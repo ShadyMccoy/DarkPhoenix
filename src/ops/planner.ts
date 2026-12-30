@@ -79,6 +79,7 @@ import {
   UPGRADE_POWER,
   haulRate,
   loadedTripTicks,
+  plainWalk,
   walkPace,
   workmenPerSource
 } from "../primitives";
@@ -1503,8 +1504,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     };
   };
 
-  const ctrlSteps = walkTo(graph, ctrlNode.id);
-  const estUpBody = upgraderBody(budget, 15, ctrlSteps);
+  const ctrlWalk = plainWalk(walkTo(graph, ctrlNode.id), spawnNode.edges[ctrlNode.id]?.roadCoverage);
+  const estUpBody = upgraderBody(budget, 15, ctrlWalk);
   const ctrlLinkSpots = (): number => {
     if (!ctrlNode.link) return 0;
     let terrain: RoomTerrain | undefined;
@@ -1761,7 +1762,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
     return best;
   };
-  const estUpSpawn = estUpBody ? scoreSpawn(estUpBody, ctrlSteps) : null;
+  const estUpSpawn = estUpBody ? scoreSpawn(estUpBody, ctrlWalk) : null;
   const estUpScore = estUpBody && estUpSpawn ? scoreUpgrade(estUpBody, 0, estUpSpawn.arrivalTtl ?? 0, 100) : null;
   const upSpawnPerEt =
     estUpScore && estUpScore.ok && estUpScore.cpEt > 0 ? estUpScore.consumes.spawnPartsEt / estUpScore.cpEt : 0;
@@ -2779,7 +2780,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
-  const uBody: BodyShape | null = upgraderBody(budget, 15, ctrlSteps);
+  const uBody: BodyShape | null = upgraderBody(budget, 15, ctrlWalk);
   const ctrlUpgradeSpots = (parked = false, hauled = false, overflow = false): number => {
     let terrain: RoomTerrain | undefined;
     try {
@@ -2832,7 +2833,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   const parkedUpBodyEt = (availAtCtrl: number, partsLeft: number, linkOnly: boolean): number => {
     if (!uBody) return 0;
-    const uSpawn = scoreSpawn(uBody, ctrlSteps);
+    const uSpawn = scoreSpawn(uBody, ctrlWalk);
     const single = scoreUpgrade(uBody, 0, uSpawn.arrivalTtl ?? 0, 100);
     if (!single.ok || single.cpEt <= 0) return 0;
     const spots = ctrlUpgradeSpots(true, !linkOnly);
@@ -2840,7 +2841,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       1,
       Math.min(spots, Math.floor(Math.max(0, partsLeft) / Math.max(single.consumes.spawnPartsEt, 0.001)))
     );
-    const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawn.arrivalTtl ?? 0, upCap, ctrlSteps, linkOnly);
+    const upPlan = planUpgraders(availAtCtrl, budget, 0, ctrlWalk, upCap, linkOnly);
     if (upPlan) return upPlan.count * (upPlan.each.consumes.energyEt - upPlan.each.cpEt);
     const upWanted = Math.max(1, Math.min(Math.ceil(availAtCtrl / single.cpEt), upCap));
     return upWanted * (single.consumes.energyEt - single.cpEt);
@@ -2855,7 +2856,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const maxUpgraders = (spare: number, single: { consumes: { spawnPartsEt: number } }, spots = upSpots): number =>
       Math.max(1, Math.min(spots, Math.floor(Math.max(0, spare) / Math.max(single.consumes.spawnPartsEt, 0.001))));
 
-    const uSpawnDirect = scoreSpawn(uBody, ctrlSteps);
+    const uSpawnDirect = scoreSpawn(uBody, ctrlWalk);
     const singleDirect = scoreUpgrade(uBody, ctrlDist, uSpawnDirect.arrivalTtl ?? 0, 100);
     const singleParked = scoreUpgrade(uBody, 0, uSpawnDirect.arrivalTtl ?? 0, 100);
 
@@ -2892,7 +2893,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           singleParked,
           ctrlSpotsFor(availAtCtrl, !linkOnly, linkFed)
         );
-        const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps, linkOnly);
+        const upPlan = planUpgraders(availAtCtrl, budget, 0, ctrlWalk, upCap, linkOnly);
         if (upPlan) return upPlan.net;
         const upWanted = Math.max(1, Math.min(Math.ceil(availAtCtrl / singleParked.cpEt), upCap));
         const upCost = singleParked.consumes.energyEt - singleParked.cpEt;
@@ -3005,9 +3006,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         cappedRes,
         budget,
         ctrlDist,
-        uSpawnDirect.arrivalTtl ?? 0,
-        maxUpgraders(spareSpawn, singleDirect, directSpots),
-        ctrlSteps
+        ctrlWalk,
+        maxUpgraders(spareSpawn, singleDirect, directSpots)
       );
       if (best) {
         direct = best;
@@ -3102,7 +3102,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             controllerNodeId: ctrlNode.id,
             body,
             count: fitCount,
-            walk: ctrlSteps,
+            walk: ctrlWalk,
             dist,
             eachCap,
             ...(upgradeBoostRef.value ? { boost: upgradeBoostRef.value } : {})
@@ -3206,19 +3206,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         (existingCtrlLinkInEt > 0 || (useBridge && bridgeHaulLeg?.kind === "link" && !bridgeTopUp));
       const parkedSpots = ctrlSpotsFor(combinedCtrlEt, ctrlHauled, ctrlLinkFed);
       const upCap = maxUpgraders(spareSpawn - usedByBridgeSpawn, singleParked, parkedSpots);
-      const minMaxBodies = Math.ceil(combinedCtrlEt / Math.max(singleParked.cpEt, 0.1));
-      let best = planUpgraders(combinedCtrlEt, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps, ctrlLinkOnly);
-      if (best && best.body.work !== uBody.work && best.count > minMaxBodies) {
-        best = planUpgraders(
-          combinedCtrlEt,
-          budget,
-          0,
-          scoreSpawn(best.body, ctrlSteps).arrivalTtl ?? 0,
-          upCap,
-          ctrlSteps,
-          ctrlLinkOnly
-        );
-      }
+      const best = planUpgraders(combinedCtrlEt, budget, 0, ctrlWalk, upCap, ctrlLinkOnly);
       const fitBody = best?.body ?? uBody;
       const fit = best?.each ?? singleParked;
       const upMaxByStaffed = Math.max(1, Math.ceil(Math.max(staffedCtrlTotalEt, fit.cpEt) / fit.cpEt));
@@ -3458,7 +3446,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   /** The energy upgrading can still use, and the spawn time its bodies take. */
   const burning = (): { energyEt: number; parts: number } | null => {
     if (!uBody) return null;
-    const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlSteps).arrivalTtl ?? 0, 100);
+    const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlWalk).arrivalTtl ?? 0, 100);
     const energyEt = burnable();
     const share = burn.cpEt > 0 ? energyEt / burn.cpEt : 0;
     return { energyEt: energyEt + share * burn.consumes.energyEt, parts: share * burn.consumes.spawnPartsEt };

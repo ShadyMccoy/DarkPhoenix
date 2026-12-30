@@ -33,7 +33,7 @@ const BASELINE = {
     sent: 0,
     ore: 0,
     expectedMinedEt: 60,
-    expectedCpEt: 10.961503866820344
+    expectedCpEt: 10.848
   },
   rcl6: {
     net: 45.979170904239346,
@@ -96,14 +96,14 @@ const BASELINE = {
     sent: 0,
     ore: 1.13474622255614,
     expectedMinedEt: 20,
-    expectedCpEt: 10.56
+    expectedCpEt: 10.848
   },
   mineralX: {
     net: 20.89309866659273,
     sent: 0,
     ore: 4.0273082060272145,
     expectedMinedEt: 20,
-    expectedCpEt: 10.56
+    expectedCpEt: 10.848
   }
 };
 

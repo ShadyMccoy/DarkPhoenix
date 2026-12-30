@@ -223,6 +223,11 @@ export function walkPace(s: WorkmanShape & { claim?: number }): number {
   return Math.max(1, Math.ceil((s.work + (s.claim ?? 0)) / s.move));
 }
 
+/** A walk in plain tiles: a road halves the fatigue of the `paved` share of it. */
+export function plainWalk(tiles: number, paved = 0): number {
+  return Math.ceil(tiles * (1 - paved / 2));
+}
+
 export function loadedTripTicks(work: number, carry: number, move: number, steps: number, roaded: boolean): number {
   const pace = move <= 0 ? 1 : Math.max(1, Math.ceil((work + carry) / (move * (roaded ? 2 : 1))));
   const offRoad = roaded && work + carry > move ? 3 : 0;
