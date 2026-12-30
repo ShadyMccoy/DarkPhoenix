@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import { keepCrews, planRoom } from "../../src/ops/planner";
+import { shipShare } from "../../src/ops/worth";
 import type { NodeGraph, WorldNode } from "../../src/ops/types";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const C = require("@screeps/common/lib/constants");
@@ -440,14 +441,15 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     return { send, load };
   };
 
-  it("fills a send of 200 up to what its fee ships, and loads the terminal for all of it", () => {
+  it("fills a send of 200 up to what its fee ships, and hires no hauler parts for the extra", () => {
     const { send, load } = sendOf200();
     assert.equal(send.inputs.cost, Math.ceil(200 * (1 - Math.exp(-3 / 30))));
     assert.equal(send.inputs.amount, 210);
-    assert.isAtLeast(
+    assert.closeTo(
       load.inputs.supply.rate,
-      send.inputs.amount / C.TERMINAL_COOLDOWN,
-      "the haulers must bring the filled-up lot, or the terminal waits for it"
+      20 * (1 + shipShare(3)),
+      0.1,
+      "the extra comes out of what the terminal holds, not out of a bigger hauler"
     );
   });
 

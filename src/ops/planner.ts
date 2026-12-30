@@ -3460,7 +3460,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         }
         const asked = Math.max(MIN_LOT, Math.floor(flowEt * TERMINAL_COOLDOWN));
         const amount = Math.min(fullLot(asked, range), targetFree);
-        const sentEt = flowEt + Math.max(0, amount - asked) / TERMINAL_COOLDOWN;
         const cost =
           typeof Game !== "undefined" && Game.market?.calcTransactionCost
             ? Game.market.calcTransactionCost(amount, roomName, target.room)
@@ -3475,10 +3474,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         );
         sentByTerm.add(target.room);
         sendingTerm = true;
-        termLoadEt = sentEt * (1 + loss);
+        termLoadEt = flowEt * (1 + loss);
         termLoadNeed = amount + cost + termFuel;
-        liveLeft = Math.max(0, liveLeft - sentEt);
-        idle -= sentEt;
+        liveLeft = Math.max(0, liveLeft - flowEt);
+        idle -= flowEt;
         chains.push(`send: terminal -> ${target.room} ${amount}+${cost} /${TERMINAL_COOLDOWN}t (r=${range})`);
         break;
       }
