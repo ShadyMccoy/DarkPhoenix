@@ -2722,9 +2722,23 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
       return innerSpots;
     };
+    const spawnLinkCapEt =
+      spawnCanFeedCtrlLink && spawnNode.link && ctrlNode.link
+        ? Math.min(spawnLinkRemEt, LINK_CAPACITY / Math.max(1, linkRangeOf(spawnNode.link, ctrlNode.link)))
+        : 0;
+    const overflowEt = Math.max(0, spawnResidualEt - spawnLinkCapEt);
+    const reserveForMineral = mineralActive();
+    const reserveForLinkOverflow = rcl >= 7 && Boolean(ctrlNode.link && spawnCanFeedCtrlLink) && overflowEt > 0;
     const bridgeReserveEt =
-      mineralActive() && !bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0
-        ? parkedUpBodyEt(Math.min(rclUpgradeCap, directCtrlEt + spawnResidualEt), spareSpawn, false)
+      (reserveForMineral || reserveForLinkOverflow) &&
+      !bankInReach &&
+      spawnResidualEt > 0.5 &&
+      singleParked.ok &&
+      singleParked.cpEt > 0
+        ? Math.min(
+            parkedUpBodyEt(Math.min(rclUpgradeCap, directCtrlEt + spawnResidualEt), spareSpawn, false),
+            reserveForMineral ? Infinity : overflowEt
+          )
         : 0;
     const bridgeBudgetEt = Math.max(0, spawnResidualEt - bridgeReserveEt);
     if (!bankInReach && bridgeBudgetEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
