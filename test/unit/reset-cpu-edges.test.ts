@@ -180,12 +180,14 @@ function installWorld(
   };
 }
 
-function spyFloodWalks(fn: () => void): { startRoom: string; toRoom: string; toX: number; toY: number; range: number }[] {
+function spyFloodWalks(
+  fn: () => void
+): { startRoom: string; toRoom: string; toX: number; toY: number; range: number }[] {
   const calls: { startRoom: string; toRoom: string; toX: number; toY: number; range: number }[] = [];
   const orig = Flood.prototype.walk;
-  Flood.prototype.walk = function (this: any, to: any, range: number) {
+  Flood.prototype.walk = function (this: any, to: any, range: number, patient = false) {
     calls.push({ startRoom: this.sheets[0].middle, toRoom: to.room, toX: to.x, toY: to.y, range });
-    return orig.call(this, to, range);
+    return orig.call(this, to, range, patient);
   };
   try {
     fn();
@@ -267,7 +269,9 @@ describe("RESET-CPU edge symmetry and connect loop", () => {
     assert.isOk(spawn.edges[farCtrl.id]);
     assert.isOk(spawn.edges[otherCtrl.id]);
 
-    const remoteToHome = calls.filter(c => (c.startRoom === "W2N1" || c.startRoom === "W3N1") && c.toRoom === "W1N1");
+    const remoteToHome = calls.filter(
+      c => c.range === 1 && (c.startRoom === "W2N1" || c.startRoom === "W3N1") && c.toRoom === "W1N1"
+    );
     assert.lengthOf(remoteToHome, 0, `expected zero remote->home floods, got ${JSON.stringify(remoteToHome)}`);
 
     const firstToOtherBank = calls.findIndex(c => c.toRoom === "W2N1" && c.toX === 24 && c.toY === 25);

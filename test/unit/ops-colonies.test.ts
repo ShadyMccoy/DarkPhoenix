@@ -92,6 +92,43 @@ describe("ops colonies: who settles what", () => {
     });
   });
 
+  describe("walks are dear", () => {
+    const names = (letter: string, n: number): string[] => Array.from({ length: n }, (_, i) => `${letter}${i}`);
+    const homes = names("H", 20).map(big);
+    const lands = names("L", 20).map(room => land(room));
+    const apart = (home: string, { room }: Land): number =>
+      20 + 40 * Math.abs(Number(home.slice(1)) - Number(room.slice(1)));
+    const counting = () => {
+      const walked = new Set<string>();
+      const far = (home: string, l: Land): number => (walked.add(home + l.room), apart(home, l) + 5);
+      return { walked, far };
+    };
+
+    it("only pairs that could be the best are walked, and the choice stays the same", () => {
+      const { walked, far } = counting();
+      const all = counting();
+      const got = sponsorColonies(homes, lands, 3, far, {}, apart);
+      assert.deepEqual(got, sponsorColonies(homes, lands, 3, all.far));
+      assert.equal(all.walked.size, 400);
+      assert.isAtMost(walked.size, 20);
+    });
+
+    it("no room is walked to when there is no slot to claim it with, nor a room to give up", () => {
+      const { walked, far } = counting();
+      sponsorColonies(homes, lands, 0, far, {}, apart);
+      claimMineTargets(homes, lands, 0, far, {}, {}, apart);
+      shedColony(homes, lands, 0, far, new Set(), apart);
+      assert.equal(walked.size, 0);
+    });
+
+    it("nothing is chosen while a walk that matters is not known", () => {
+      const unknown = (): undefined => undefined;
+      assert.isUndefined(sponsorColonies(homes, lands, 1, unknown));
+      assert.isUndefined(claimMineTargets(homes, lands, 1, unknown));
+      assert.isUndefined(shedColony(homes, [...lands, land("L30", { owned: true })], 0, unknown, new Set()));
+    });
+  });
+
   it("a room no home can walk to, or without sources, is left alone", () => {
     assert.deepEqual(rooms(sponsorColonies([big("A")], [land("near")], 5, () => null)), {});
     assert.deepEqual(rooms(sponsorColonies([big("A")], [land("near", { sources: 0 })], 5, walk)), {});

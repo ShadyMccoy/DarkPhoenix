@@ -61,6 +61,20 @@ const orphanSince = new Map<string, number>();
 
 const deserted = new Set<string>();
 
+/** After a restart every home is worked out from scratch, about 20 ms each, so only this many start in one tick. */
+const WAKE_A_TICK = 4;
+const awake = new Set<string>();
+
+/** Those still asleep stand still. A room under attack is never one of them, nor one without a plan to go on with. */
+function wakes(room: string, plans: NonNullable<Memory["opsPlans"]>, woken: string[]): boolean {
+  if (awake.has(room)) return true;
+  const raided = (Memory.opsRooms?.[room]?.raid?.until ?? 0) > Game.time;
+  if (plans[room] && !raided && woken.length >= WAKE_A_TICK) return false;
+  awake.add(room);
+  woken.push(room);
+  return true;
+}
+
 /** Once left, a home stays left until the raid is gone: turning back halfway meets it on the road. */
 function leavesHome(graph: NodeGraph): boolean {
   const { roomName, raids } = graph;
@@ -160,9 +174,11 @@ interface PlannedRoom extends Home {
   placement: ReturnType<typeof computeRoomPlacement> | null;
 }
 
-function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRoom {
+/** Null when the room has no plan yet and it is too early to make one. */
+function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRoom | null {
   const roomName = room.name;
   const graph = buildNodeGraph(room);
+  if (graph.pending && !plans[roomName]) return null;
   const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
   if (graph.spawnNode) {
     const spot = placement?.storage;
@@ -198,8 +214,9 @@ function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRo
     cached.ops.some(o => o.kind === "breach" && !graph.nodes[o.inputs.sourceNodeId]?.sealed) ||
     (worldHasSite && !cachedHasSite);
 
-  const plan: OpPlan = needsReplan ? keepCrews(graph, planRoom(graph, cached), cached) : cached;
-  if (needsReplan) {
+  const replans = needsReplan && !graph.pending;
+  const plan: OpPlan = replans ? keepCrews(graph, planRoom(graph, cached), cached) : cached;
+  if (replans) {
     plans[roomName] = plan;
     if (Game.time === 1 || Game.time % 100 === 1) {
       console.log(describeOpPlan(plan));
@@ -482,6 +499,7 @@ export const loop = (): void => {
     const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
     const homes: PlannedRoom[] = [];
     const spawnless: Room[] = [];
+    const woken: string[] = [];
 
     const owned: Room[] = [];
     for (const roomName of Object.keys(Game.rooms)) {
@@ -493,7 +511,11 @@ export const loop = (): void => {
         continue;
       }
 
-      contain(roomName, () => homes.push(planHome(room, plans)));
+      if (!wakes(roomName, plans, woken)) continue;
+      contain(roomName, () => {
+        const home = planHome(room, plans);
+        if (home) homes.push(home);
+      });
     }
 
     contain("safeMode", () => maybeActivateSafeMode(owned));
