@@ -2650,35 +2650,56 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   const links = homeScan.links;
   const stores = homeScan.stores;
   const towers = homeScan.activeTowers;
-  const lowTower = (t: StructureTower): boolean =>
-    t.store[RESOURCE_ENERGY] < (raidOn(room.name) ? TOWER_CAPACITY : TOWER_CAPACITY / 2);
-  const spawnStates = homeScan.spawnRefillCount
-    ? getActiveMap(
-        room.name,
-        controller,
-        STRUCTURE_SPAWN,
-        homeScan.spawnRefillCount,
-        homeScan.spawnRefillSum,
-        homeScan.spawnRefillSq
-      )
-    : undefined;
-  const extStates = homeScan.extRefillCount
-    ? getActiveMap(
-        room.name,
-        controller,
-        STRUCTURE_EXTENSION,
-        homeScan.extRefillCount,
-        homeScan.extRefillSum,
-        homeScan.extRefillSq
-      )
-    : undefined;
-  const refills: Refill[] = [
-    ...homeScan.refillStructures.filter(s => {
-      const states = s.structureType === STRUCTURE_SPAWN ? spawnStates : extStates;
-      return (states ? memoActive(s, states) : isActive(s)) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
-    }),
-    ...towers.filter(lowTower)
-  ];
+  const refills: Refill[] = [];
+  if (!(room.energyAvailable >= room.energyCapacityAvailable)) {
+    const refCands = homeScan.refillStructures;
+    if (refCands.length > 0) {
+      const spawnCap = typeof SPAWN_ENERGY_CAPACITY === "number" ? SPAWN_ENERGY_CAPACITY : undefined;
+      const extCap =
+        typeof EXTENSION_ENERGY_CAPACITY === "object" && controller
+          ? EXTENSION_ENERGY_CAPACITY[controller.level]
+          : undefined;
+      const spawnStates = homeScan.spawnRefillCount
+        ? getActiveMap(
+            room.name,
+            controller,
+            STRUCTURE_SPAWN,
+            homeScan.spawnRefillCount,
+            homeScan.spawnRefillSum,
+            homeScan.spawnRefillSq
+          )
+        : undefined;
+      const extStates = homeScan.extRefillCount
+        ? getActiveMap(
+            room.name,
+            controller,
+            STRUCTURE_EXTENSION,
+            homeScan.extRefillCount,
+            homeScan.extRefillSum,
+            homeScan.extRefillSq
+          )
+        : undefined;
+      for (let i = 0; i < refCands.length; i++) {
+        const s = refCands[i];
+        const isSpawn = s.structureType === STRUCTURE_SPAWN;
+        const cap = isSpawn ? spawnCap : extCap;
+        const energy = s.store[RESOURCE_ENERGY];
+        const needs =
+          typeof energy === "number" && typeof cap === "number"
+            ? energy < cap
+            : s.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
+        if (!needs) continue;
+        const states = isSpawn ? spawnStates : extStates;
+        if (states ? memoActive(s, states) : isActive(s)) refills.push(s);
+      }
+    }
+  }
+  if (towers.length > 0) {
+    const towerThreshold = raidOn(room.name) ? TOWER_CAPACITY : TOWER_CAPACITY / 2;
+    for (let i = 0; i < towers.length; i++) {
+      if (towers[i].store[RESOURCE_ENERGY] < towerThreshold) refills.push(towers[i]);
+    }
+  }
 
   const primarySpawn = spawns[0] ?? null;
   const spawnNodeId = primarySpawn ? `spawn:${room.name}` : null;
