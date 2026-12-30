@@ -3537,7 +3537,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const termLoadBody = (capEt: number, dist: number): BodyShape | null => {
       const body = haulerBodyFor(capEt, dist, budget, false);
       if (!body) return null;
-      if (budget >= 2 * (PART_COST.carry + PART_COST.move)) {
+      if (dist > 1 && budget >= 2 * (PART_COST.carry + PART_COST.move)) {
         return { work: 0, carry: Math.max(2, body.carry), move: Math.max(2, body.move) };
       }
       return body;
@@ -3843,14 +3843,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     graph.openSites.length === 0 &&
     spawnUsed <= 0.48 * spawnCapPartsEt
   ) {
-    const deficit = ops.reduce(
+    const deficitOps = ops.reduce(
       (sum, o) =>
         o.kind === "spawn" || o.kind === "fill" || BODILESS.includes(o.kind) || o.retiring
           ? sum
-          : sum + Math.max(0, o.target - countOpStaff(creeps, o.id, o.replaceLead)),
+          : sum + (countOpStaff(creeps, o.id, 0) < o.target ? 1 : 0),
       0
     );
-    if (deficit <= 1) {
+    if (deficitOps <= 1) {
       const nonFillEt = ops.reduce(
         (sum, o) => (o.kind === "spawn" && o !== fillSpawnOp ? sum + o.score.energyEt : sum),
         0

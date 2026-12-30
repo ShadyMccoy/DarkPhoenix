@@ -455,4 +455,54 @@ describe("FILLER-DEMAND-STEADY", () => {
       `expected freed 0.533 e/t forwarded immediately (${withDeficit.chains.join(" | ")} vs ${steady.chains.join(" | ")})`
     );
   });
+
+  it("stays at 1 trimmed filler when only one op (upgrade) has deficit = 2", () => {
+    const opts = {
+      room: "W0N0",
+      rcl: 7,
+      spawnCount: 1,
+      storageEnergy: 50000,
+      ctrlLinkRange: 10,
+      withSourceContainers: true
+    };
+    const { base: full } = convergeCreeps(opts, "W0N0");
+    const up = full.ops.find(o => o.kind === "upgrade");
+    assert.isOk(up, "expected upgrade op");
+    const creeps: unknown[] = [];
+    let seq = 0;
+    for (const op of full.ops) {
+      if (op.kind === "spawn" || BODILESS.includes(op.kind) || op.retiring) continue;
+      const n = op.id === up!.id ? Math.max(0, op.target - 2) : op.target;
+      for (let i = 0; i < n; i++) {
+        creeps.push(makeLiveCreep(`c_${seq++}`, op.id, op.body, "W0N0"));
+      }
+    }
+    const plan = planRoom(makeGraph({ ...opts, creeps }));
+    const info = fillInfo(plan.ops);
+    assert.equal(info.target, 1, `single-op deficit must stay at 1 filler (${plan.chains.join(" | ")})`);
+    assert.isBelow(info.body.carry, 8, `single-op deficit must stay trimmed, got ${info.body.carry}C${info.body.move}M`);
+  });
+
+  it("stays at 1 trimmed filler when multiple ops are only expiring inside replaceLead", () => {
+    const { base: full } = convergeCreeps({ rcl: 6 }, "W0N0");
+    const creeps: unknown[] = [];
+    let seq = 0;
+    let marked = 0;
+    for (const op of full.ops) {
+      if (op.kind === "spawn" || BODILESS.includes(op.kind) || op.retiring) continue;
+      for (let i = 0; i < op.target; i++) {
+        const c = makeLiveCreep(`c_${seq++}`, op.id, op.body, "W0N0");
+        if (i === 0 && op.kind !== "fill" && marked < 2) {
+          c.ticksToLive = 10;
+          marked++;
+        }
+        creeps.push(c);
+      }
+    }
+    assert.equal(marked, 2, "expected 2 distinct ops expiring inside replaceLead");
+    const plan = planRoom(makeGraph({ rcl: 6, creeps }));
+    const info = fillInfo(plan.ops);
+    assert.equal(info.target, 1, `replaceLead-only renewal must stay at 1 filler (${plan.chains.join(" | ")})`);
+    assert.isBelow(info.body.carry, 8, `replaceLead-only renewal must stay trimmed, got ${info.body.carry}C${info.body.move}M`);
+  });
 });
