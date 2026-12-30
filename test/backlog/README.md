@@ -54,6 +54,24 @@ Not covered:
 - Owners who build the wall again, and ramparts over the tiles: a rampart is not counted as a wall.
 - Walls that shut the way further out than the tiles round the source: that source is left alone.
 - Fog in the gym, so the bot learns of a fallen wall for free.
+- Claiming: a free room whose controller is walled is still never claimed. Reserving it breaks the wall, and then it can be.
+
+### Its controller walled in too (`WALLED-CTRL`, 2026-12-30, fixed)
+
+Same room: the controller at 38,7 has one open tile, 37,6, and a wall of 7,661 hits stood on it. A reserver waited outside
+while E1S26 kept the job open. The controller was already marked `sealed`, but only claiming a room looked at that.
+
+Now no reserver is hired while the controller is sealed, and its sources are priced unreserved. Once one of them is worked,
+one `breach` creep breaks the wall if reserving nets more over 5,000 ticks than the breaking costs. A reserver that already
+stands outside goes in when the wall falls. The cases are in `npm run gym:walled`. Net energy a tick:
+
+| Case | 1,500 ticks, before | after | 5,000 ticks, after |
+|---|---:|---:|---:|
+| `ctrl-sealed`: controller walled as in E1S27 | **-0.3** | +2.4 | +4.5 |
+| `ctrl-thick`: 50 million hits | **-0.3** | +3.0 | +3.3 |
+| `both-sealed`: source and controller walled | **-0.9** | +1.6 | +4.4 |
+
+Guard: `test/world/ops-walled-controller.test.ts`.
 
 ## Crowded controllers (2026-12-29)
 
@@ -113,7 +131,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | Pure unit suite | `npm run test:fast` | ~2–5s | Formulas, pricing, sizing, planner choices, site offers |
 | Live repros | `npm run test:backlog -- -g "live rooms"` | ~2s | `L02`, `L03` (and any new live-server bug repro) |
 | Orphan gym | `npm run gym:orphans` | ~10s | `CREW_RULES` (`handover`, `site-done`) |
-| Walled gym | `npm run gym:walled` (or `-- --case <id>`) | ~7s | Creeps hired for a source another player walled in (`WALLED-SRC`) |
+| Walled gym | `npm run gym:walled` (or `-- --case <id>`) | ~14s | Creeps hired for a source or controller another player walled in (`WALLED-SRC`, `WALLED-CTRL`) |
 | Filtered world test | `npx mocha --opts test/mocha-central.opts test/world/<file>.test.ts` | 2–15s | Exact mechanism regression guard for the seam you touched |
 | Restart / Stock / Filler | `npm run gym:restart`, `npm run gym:stock`, `scripts/gym-filler.js` | 10–30s | Cold recovery, bank drain, filler throughput |
 | Hub gym | `npm run gym:hub` (or `-- --only dry`) | ~20s | Why a spawn waits: bank empty, energy not carried yet, or saving up |

@@ -153,7 +153,7 @@ const FILLER_TRIP = 6;
 /** Longest wait for a hauler while the room has no extensions. */
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
-/** Ticks an opened source has to pay for breaking its wall (owner 2026-12-30). */
+/** Ticks an opened source or controller has to pay for breaking its wall (owner 2026-12-30). */
 const BREACH_HORIZON = 5000;
 const CLAIM_LIFE = 600;
 const RESERVE_CAP = 5000;
@@ -660,6 +660,7 @@ function stands(graph: NodeGraph, op: Op): boolean {
           creeps.some(c => c.memory.job === op.id && c.store.getUsedCapacity() > 0))
     );
   }
+  if (op.kind === "reserve" && graph.nodes[op.inputs.controllerNodeId]?.sealed) return false;
   const from = fromNodeOf(op) ?? (op.kind === "mine" ? op.inputs.sourceNodeId : "");
   if (graph.nodes[from]?.sealed && !graph.nodes[from].bufferedEnergy) return false;
   const places =
@@ -1753,6 +1754,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     { body: OpsBodyShape; score: ReturnType<typeof scoreReserve>; walkSteps: number; ctrl: WorldNode }
   >();
   const reserveEmitted = new Set<string>();
+  /** Controllers worth reserving once a wall in front of them is down. */
+  const shutControllers = new Map<string, { wall: Wall; walk: number; gainEt: number }>();
   const hunts = planHunts(graph, spawnNode);
   const hunted = new Set<string>();
   const resBody: OpsBodyShape | null =
@@ -1783,10 +1786,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     for (const cNode of graph.controllerNodes) {
       if (cNode.owned || cNode.controller?.my || claimMineIds.has(cNode.id)) continue;
       const nSrc = sourcesByCtrl.get(cNode.id) ?? 0;
-      if (nSrc <= 0) continue;
+      if (nSrc <= 0 || (cNode.sealed && !cNode.wall)) continue;
       const wSteps = walkTo(graph, cNode.id);
       const rScore = scoreReserve(resBody, wSteps, nSrc);
-      if (rScore.ok) {
+      if (rScore.ok && cNode.wall) {
+        shutControllers.set(cNode.id, { wall: cNode.wall, walk: wSteps, gainEt: rScore.value ?? 0 });
+      } else if (rScore.ok) {
         reserveDecision.set(cNode.id, { body: resBody, score: rScore, walkSteps: wSteps, ctrl: cNode });
       }
     }
@@ -2128,7 +2133,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (src.wall) {
         const claimEt = resPlan ? resPlan.score.consumes.energyEt / (sourcesByCtrl.get(resPlan.ctrl.id) ?? 1) : 0;
         const breach = planBreach(graph, spawnNode, src, src.wall, {
-          miner: chain.mineBody,
+          atLeast: chain.mineBody,
           walk: walkSteps,
           gainEt: chain.leg.outputEt - chain.totalBodyCost - huntShare - claimEt,
           priority: 500 - sIdx * 10
@@ -2140,6 +2145,24 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           chains.push(breach.note);
         }
         continue;
+      }
+
+      const shut = srcCtrl && shutControllers.get(srcCtrl.id);
+      if (shut) {
+        shutControllers.delete(srcCtrl.id);
+        const { wall, walk, gainEt } = shut;
+        const breach = planBreach(graph, spawnNode, srcCtrl, wall, {
+          atLeast: { work: 1, carry: 0, move: 1 },
+          walk,
+          gainEt,
+          priority: 380
+        });
+        if (breach) {
+          ops.push(...breach.ops);
+          spawnUsed += breach.ops[0].score.spawnPartsEt;
+          totalBodyEnergyEt += breach.ops[0].score.energyEt;
+          chains.push(breach.note);
+        }
       }
 
       // Emit the shared reserve op for this source's unowned controller (if winning!).
@@ -4251,17 +4274,17 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
   return notes;
 }
 
-/** A breaker for the wall in front of a source, when the source nets more than the breaking costs in time. */
+/** A breaker for the wall in front of a source or a controller, when what it opens nets more than the breaking costs. */
 function planBreach(
   graph: NodeGraph,
   spawnNode: WorldNode,
-  src: WorldNode,
+  shut: WorldNode,
   wall: Wall,
-  open: { miner: BodyShape; walk: number; gainEt: number; priority: number }
+  open: { atLeast: BodyShape; walk: number; gainEt: number; priority: number }
 ): { ops: [OpOf<"spawn">, OpOf<"breach">]; note: string } | null {
   const { hits, x, y } = wall;
-  const { miner, walk, gainEt, priority } = open;
-  const plan = breakerBody(graph.rooms[graph.roomName].energyCapacityAvailable, miner, {
+  const { atLeast, walk, gainEt, priority } = open;
+  const plan = breakerBody(graph.rooms[graph.roomName].energyCapacityAvailable, atLeast, {
     hits,
     walk,
     gainEt,
@@ -4274,10 +4297,10 @@ function planBreach(
     ops: makeCrewedOp(
       "breach",
       graph.roomName,
-      { spawnNodeId: spawnNode.id, sourceNodeId: src.id, wall: { x, y }, hits, body, count: 1, walk },
+      { spawnNodeId: spawnNode.id, nodeId: shut.id, wall: { x, y }, hits, body, count: 1, walk },
       { priority, replaceLead: lead }
     ),
-    note: `breach(${src.room} ${x},${y}): ${hits} hits, ${body.work}W, open in ${opensIn}t, worth ${worth.toFixed(0)}`
+    note: `breach(${shut.room} ${x},${y}): ${hits} hits, ${body.work}W, open in ${opensIn}t, worth ${worth.toFixed(0)}`
   };
 }
 
