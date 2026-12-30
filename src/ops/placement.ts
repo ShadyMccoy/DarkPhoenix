@@ -46,7 +46,15 @@ export interface RoomPlacement {
   computeCpu: number;
 }
 
-const placementCache = new Map<string, RoomPlacement>();
+const placementCache = new Map<string, { key: string; placement: RoomPlacement }>();
+
+function posKey(p: { x: number; y: number } | undefined): string {
+  return p ? `${p.x},${p.y}` : "";
+}
+
+function placementKey(graph: NodeGraph): string {
+  return posKey(graph.controllerNode?.link?.pos);
+}
 
 function cheb(ax: number, ay: number, bx: number, by: number): number {
   return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
@@ -385,8 +393,9 @@ function planSpawns(
 
 /** Score every tile in the room for containers and extensions (cached forever). */
 export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
+  const key = placementKey(graph);
   const cached = placementCache.get(graph.roomName);
-  if (cached) return cached;
+  if (cached && cached.key === key) return cached.placement;
 
   const c0 = Game.cpu.getUsed();
   const terrain = Game.map.getRoomTerrain(graph.roomName);
@@ -427,6 +436,18 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     }
   }
 
+  let controllerLink: PlacedSpot | null = null;
+  if (ctrl?.link) {
+    controllerLink = {
+      structureType: STRUCTURE_LINK,
+      x: ctrl.link.pos.x,
+      y: ctrl.link.pos.y,
+      score: 0,
+      forNodeId: ctrl.id
+    };
+    blocked.add(ctrl.link.pos.x * 50 + ctrl.link.pos.y);
+  }
+
   // 2. Controller container spot: score every tile at range 2..3 of controller,
   //    minimizing distance to spawn (maximizes park room for upgraders!).
   let controllerContainer: PlacedSpot | null = null;
@@ -464,7 +485,8 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
         }
         const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.5 : 0;
         const euclidTie = spawn ? Math.hypot(x - spawn.x, y - spawn.y) * 0.005 : 0;
-        const score = parkSlots * 2 - d - swPenalty - euclidTie;
+        const adjLink = controllerLink && cheb(x, y, controllerLink.x, controllerLink.y) === 2 ? 1.5 : 0;
+        const score = parkSlots * 2 + adjLink - d - swPenalty - euclidTie;
         if (!controllerContainer || score > controllerContainer.score) {
           controllerContainer = { structureType: STRUCTURE_CONTAINER, x, y, score, forNodeId: ctrl.id };
         }
@@ -476,8 +498,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   }
 
   // 4. Controller link (range 2 of controller, avoiding controllerContainer, closest to spawn).
-  let controllerLink: PlacedSpot | null = null;
-  if (ctrl) {
+  if (ctrl && !controllerLink) {
     for (let dx = -2; dx <= 2; dx++) {
       for (let dy = -2; dy <= 2; dy++) {
         const r = Math.max(Math.abs(dx), Math.abs(dy));
@@ -741,7 +762,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     ...(observer ? { observer } : {}),
     computeCpu: Game.cpu.getUsed() - c0
   };
-  placementCache.set(graph.roomName, placement);
+  placementCache.set(graph.roomName, { key, placement });
   return placement;
 }
 
