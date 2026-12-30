@@ -1,7 +1,7 @@
 import { Far, plan } from "./imagine";
 import { Flood, Place, TerrainOf, limitRooms, roomsApart, roomsConnect } from "./paths";
 import { ObservedNode, RoomRankEntry } from "./ambient";
-import { huntWalk } from "./nodes";
+import { huntWalk, isInvaderReserved } from "./nodes";
 import { planSpawnSpot } from "./placement";
 import { openTerrainOf } from "./rooms";
 
@@ -283,7 +283,7 @@ function liveWorld(): Record<string, LandFacts> {
     const land = entry(obs.room);
     if (obs.kind === "controller") {
       land.controller = { x: obs.x, y: obs.y };
-      land.owner = obs.owned ? "us" : obs.taken ? "them" : undefined;
+      land.owner = obs.owned ? "us" : obs.taken && !obs.invaders ? "them" : undefined;
     } else if (obs.kind === "source") {
       land.sources.push({ id: obs.id.replace(/^src:/, ""), x: obs.x, y: obs.y });
     }
@@ -297,7 +297,7 @@ function liveWorld(): Record<string, LandFacts> {
     const foreignRes = Boolean(
       me !== undefined && ctrl.reservation && ctrl.reservation.ticksToEnd > 0 && ctrl.reservation.username !== me
     );
-    land.owner = ctrl.my ? "us" : ctrl.owner || foreignRes ? "them" : undefined;
+    land.owner = ctrl.my ? "us" : ctrl.owner || (foreignRes && !isInvaderReserved(ctrl)) ? "them" : undefined;
     if (ctrl.my && typeof live.find === "function") {
       const spawn = live.find(FIND_MY_SPAWNS).find(s => typeof s.isActive !== "function" || s.isActive());
       if (spawn) land.spawn = { x: spawn.pos.x, y: spawn.pos.y };
@@ -331,6 +331,16 @@ interface Ranking {
   steps: Steps<Ranked | null>;
 }
 let halfway: Ranking | undefined;
+
+const BUCKET_KEPT = 9000;
+const CUTOFF_SHARE = 0.7;
+
+export function spareCpu(cpu: CPU): number {
+  const { bucket, limit, tickLimit } = cpu;
+  if (bucket < BUCKET_KEPT) return 0;
+  const most = tickLimit === undefined ? limit : tickLimit * CUTOFF_SHARE;
+  return Math.max(0, Math.min(limit + bucket - BUCKET_KEPT, most) - cpu.getUsed());
+}
 
 export function tickRoomRanks(budgetMs: number, maxRooms = 1): number {
   if (budgetMs <= 0 || maxRooms <= 0) return 0;

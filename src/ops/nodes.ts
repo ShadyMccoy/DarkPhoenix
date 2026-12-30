@@ -924,6 +924,11 @@ const expiredClaims = (known: ObservedNode[]): Set<string> =>
       .map(o => o.room)
   );
 
+const INVADER = "Invader";
+
+export const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
+  Boolean(ctrl && !ctrl.owner && ctrl.reservation?.username === INVADER && ctrl.reservation.ticksToEnd > 0);
+
 function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldCache {
   const rooms = new Map<string, RoomScan>();
   const hostiles: Record<string, Creep[]> = {};
@@ -957,6 +962,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
         taken: Boolean((ctrl.owner && !ctrl.my) || (ctrl.reservation && ctrl.reservation.username !== me)),
         reservedUntil,
         takenUntil,
+        ...(isInvaderReserved(ctrl) ? { invaders: true } : {}),
         ...(terrain && isSealed(scan, terrain, ctrl.pos) ? { sealed: true } : {})
       };
       if (ctrl.my) {
@@ -1089,7 +1095,6 @@ function plannedMiners(): Record<string, string> {
 }
 
 const KEEPER = "Source Keeper";
-const INVADER = "Invader";
 /** Strongholds stay; another player's room may be given up. */
 const CLOSED_FOR_GOOD = 1e9;
 const CLOSED_BY_PLAYER = 20000;
@@ -1524,9 +1529,6 @@ const playerRaidNear = (room: string): boolean => exitsOf(room).some(n => raidOn
 /** A free room worth sending a claimer to. */
 const canClaim = (o: ObservedNode): boolean =>
   !o.taken && !o.owned && !o.sealed && !raidOn(o.room) && !playerRaidNear(o.room);
-
-const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
-  Boolean(ctrl && !ctrl.owner && ctrl.reservation?.username === INVADER && ctrl.reservation.ticksToEnd > 0);
 
 const canClearCore = (
   o: ObservedNode,

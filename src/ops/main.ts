@@ -45,7 +45,7 @@ import {
   voyageKey
 } from "./planner";
 import { inPeril } from "./perils";
-import { tickRoomRanks } from "./roomRank";
+import { spareCpu, tickRoomRanks } from "./roomRank";
 import { keepMemory } from "./keptMemory";
 import { wakes } from "./waking";
 import { bankReserve } from "./stock";
@@ -530,10 +530,7 @@ const tick = (): void => {
 
     resolveTraffic();
 
-    if (Game.cpu && typeof Game.cpu.getUsed === "function" && Game.cpu.bucket >= 9000 && Game.cpu.limit > 0) {
-      const headroom = Game.cpu.limit - Game.cpu.getUsed();
-      if (headroom > 0) contain("roomRank", () => tickRoomRanks(headroom));
-    }
+    if (typeof Game.cpu?.getUsed === "function") contain("roomRank", () => tickRoomRanks(spareCpu(Game.cpu)));
   });
 };
 

@@ -356,6 +356,41 @@ describe("ROOM-RANK-2", () => {
     assert.equal(limitKey(), keyBefore);
   });
 
+  it("a full bucket is spent down to 9000, but no tick comes near the server's cut-off", () => {
+    const { spareCpu } = require("../../src/ops/roomRank");
+    const cpu = (bucket: number, used: number, limit = 272) => ({ bucket, limit, tickLimit: 500, getUsed: () => used });
+    assert.equal(spareCpu(cpu(8999, 0)), 0, "saving up");
+    assert.equal(spareCpu(cpu(9000, 200)), 72, "only what the tick leaves over");
+    assert.equal(spareCpu(cpu(9050, 200)), 122, "and what lies above 9000");
+    assert.equal(spareCpu(cpu(10000, 200)), 150, "stops at 350 of 500");
+    assert.equal(spareCpu(cpu(10000, 330)), 20);
+    assert.equal(spareCpu(cpu(10000, 370)), 0);
+    assert.equal(spareCpu(cpu(9000, 280)), 0);
+  });
+
+  it("a room Invaders reserved is ranked as free land, in sight or not; one a player reserved is not", () => {
+    const reservedBy = (username: string) => {
+      const room = mkRoomFromFixture("W7S26");
+      room.controller.reservation = { username, ticksToEnd: 4000 };
+      return room;
+    };
+    const ranksWith = (w7s26: any, isSeen: boolean): Record<string, any> => {
+      const home = mkRoomFromFixture("W7S25", { owned: true, spawn: { x: 25, y: 25, name: "S1" } });
+      const memory = seedMemoryFromRooms({ W7S25: home, W7S26: w7s26 }, 700);
+      g.Game.spawns = { S1: home.find(constants.FIND_MY_SPAWNS)[0] };
+      if (!isSeen) delete g.Game.rooms.W7S26;
+      const { tickRoomRanks } = require("../../src/ops/roomRank");
+      tickRoomRanks(50, 5);
+      return memory.roomRanks;
+    };
+    const free = ranksWith(mkRoomFromFixture("W7S26"), true);
+    assert.sameMembers(Object.keys(free), ["W7S25", "W7S26"]);
+    for (const isSeen of [true, false]) {
+      assert.deepEqual(ranksWith(reservedBy("Invader"), isSeen), free, `Invaders, in sight: ${isSeen}`);
+      assert.sameMembers(Object.keys(ranksWith(reservedBy("foe"), isSeen)), ["W7S25"], `a player, in sight: ${isSeen}`);
+    }
+  });
+
   it("main loop hook ranks with the CPU a tick leaves over, also when a big colony uses most of it, and only with a full bucket", () => {
     const rooms = {
       W7S25: mkRoomFromFixture("W7S25", { owned: true, spawn: { x: 25, y: 25, name: "S1" } }),
