@@ -64,6 +64,8 @@ export interface LabPlan {
   orders: TenderOrder[];
   boostLab?: string;
   boostReady?: boolean;
+  /** Whose turn it is at the boost lab. */
+  boostFor?: string;
 }
 
 /** Units one reaction makes. */
@@ -496,7 +498,9 @@ export function planLabs(world: LabWorld, goal: LabGoal | null, making: string |
   }
   const request = world.boostRequest;
   const boostFields = (lab: LabView | undefined): Pick<LabPlan, "boostLab" | "boostReady"> =>
-    lab && request ? { boostLab: lab.id, boostReady: isBoostReady(lab, request) } : {};
+    lab && request && (active.length > 0 || isBoostReady(lab, request))
+      ? { boostLab: lab.id, boostReady: isBoostReady(lab, request) }
+      : {};
   if (!goal || !make) {
     const boost = request && world.labs.length > 0 ? pickBoostLab(world.labs, request.mineral, new Set()) : undefined;
     if (worker) {

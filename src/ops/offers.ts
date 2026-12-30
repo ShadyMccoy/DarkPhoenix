@@ -166,11 +166,10 @@ export function veinOffers(world: World, home: Home, vein: Vein, share: number):
   const way = world.legs[home.hub]?.[vein.id];
   if (!way) return [];
   const rate = refillOf(vein, share) / SOURCE_REGEN_TICKS;
-  const full = refillOf(vein, 1) / SOURCE_REGEN_TICKS;
   const out: Offer[] = [];
   // Only a miner with CARRY can fill a link.
   for (const wired of [true, false]) {
-    const body = wired ? carryingMinerBody(home.budget, full, 1, way.steps) : minerBody(home.budget, full, way.steps);
+    const body = wired ? carryingMinerBody(home.budget, rate, 1, way.steps) : minerBody(home.budget, rate, way.steps);
     const one = body && scoreMine(body, scoreSpawn(body, way.steps).arrivalTtl ?? 0, rate);
     if (!body || !one || !one.ok) continue;
     const count = wired ? 1 : Math.min(vein.spots, Math.ceil(rate / one.outputEt));

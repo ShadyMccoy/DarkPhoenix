@@ -90,6 +90,7 @@ export function runRepair(
     const drawn =
       moveToward(creep, targetPos, 1, roadMoveOpts(creep, 5, carried)) &&
       creep.withdraw(larder, RESOURCE_ENERGY) === OK;
+    if (drawn) creep.memory.d = true;
     tryRepair(drawn ? Math.min(cap, carried + larder.store[RESOURCE_ENERGY]) : carried);
     return done();
   }

@@ -13,6 +13,7 @@ Claims are allowed from the start, and the bot begins with one spawn in a corner
 | **2x2, used first** (owner 2026-12-28) | 4 | 7 | 28 | 936,012 | `npm run race:rcl8` |
 | 3x3, later | 9 | 14 | 63 | 1,053,013 | `npm run race:rcl8 -- --world 3x3` |
 | grid (owner 2026-12-28) | 4 of 9 | 14 | 12 | see below | `npm run race:rcl8 -- --world grid` |
+| 2x2 with a market | 4 | 7 | 28 | 936,012 (no boosts) | `npm run race:rcl8 -- --market 1`, `docs/BOOSTS.md` |
 
 The 2x2 is the south-east corner of the 3x3 map, sealed off: three rooms with two sources and one with a
 single source, so one room is poor and has to be helped. That it ranks bots as the 3x3 does is expected, not shown.

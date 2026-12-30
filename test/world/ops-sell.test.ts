@@ -49,6 +49,13 @@ function fuelWatch(sim: any) {
     const spawned = spentNow - lastSpent;
     lastSpent = spentNow;
     const all = objects(sim);
+    let inHand = 0;
+    for (const c of all) {
+      if (c.type !== "creep" || !sim.memoryData.creeps?.[c.name]?.job?.startsWith("fill:")) continue;
+      const now = c.store.energy || 0;
+      inHand += Math.max(0, now - (carried.get(c.name) ?? 0));
+      carried.set(c.name, now);
+    }
     for (const c of all) {
       if (c.type !== "creep" || !/^(haulMineral|minHaul):/.test(sim.memoryData.creeps?.[c.name]?.job ?? "")) continue;
       const now = c.store.energy || 0;
@@ -59,8 +66,8 @@ function fuelWatch(sim: any) {
       const held = all
         .filter(o => ["storage", "spawn", "extension"].includes(o.type))
         .reduce((sum, o) => sum + (o.store.energy || 0), 0);
-      if (held + spawned < REFILL)
-        seen.robbed.push(`t${sim.gameTime}: took ${took}, left ${held} (+${spawned} spent)`);
+      if (held + spawned + inHand < REFILL)
+        seen.robbed.push(`t${sim.gameTime}: took ${took}, left ${held} (+${spawned} spent, +${inHand} on its way in)`);
     }
   }
   return seen;

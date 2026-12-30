@@ -6,6 +6,25 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
+## Handoff: far sources and live E1S24 (2026-12-30)
+
+Live is `fa507e4`. `master` is ahead of it and has not been pushed live.
+
+1. **Next: `LH2`** (`long-haul.test.ts`, red): haulers are hired while their miner is still walking. The rule is
+   `unhauled` in `src/ops/planner.ts` (`keep-producers-alive`), which counts any living miner. It decides the order of
+   all hiring, so measure the home crew too: on the captured E1S24 map, controller progress in 6,000 ticks from a spawn
+   that is not kept full (46,600 on average over three starts; 30,100 before `LH1`).
+2. **Before the next live push: `ops-centre-mining`** (1 red, 2 at `de34435`) passes on `fa507e4` and fails since: the
+   centre room lands 81% of what is promised, at least 85% wanted. One was already red at `0dd2e28`.
+   Red on live as well, so not new: `ops-cross-room-exit` (3), `ops-fed-spawn2` (1), `ops-buy` (1), `ops-react-10` (1).
+3. **CPU of a lost shard:** `shareCpu` (`src/ops/shards.ts`) leaves a shard without rooms what it has, so shard1 keeps
+   28 of 300 CPU after its last room was lost, and the bot may send a claimer there again. Proposed, not ruled on: give
+   it all back once the last room is lost, and stay away until the owner gives that shard CPU again. The GCL slot does
+   come back.
+4. **Crew shortfall by room** is in `Memory.opsVariance` (`crew` rows of the spawn ops) and nobody looks at it: E1S24
+   had 10 of 44 creeps in place while its energy rows read 0 of 0. List the worst rooms in each status update.
+5. Not looked into: E1S29, W9S23 and W6S31 had full hauler crews idle at far sources, probably from `LH2` too.
+
 ## Next Session Handoff (2026-12-30, `HEAD` `69e816c`)
 
 - **Baseline state:** `master` = `origin/master` = `69e816c` (`1,289/1,289` unit passing, `eslint "src/**/*.ts" --quiet` clean, includes the `7888` wave, `FIX-FILLER-TTL-FLUSH`, `FIX-ROAD-FINISHER`, `FIX-RCL8-HEADROOM`, `AUDIT-MIN-BUSY`, `939481f` mineral-crew + `farWalk`/`waking`/`ways` merge, and recorded owner decisions for `CLAIM-PACE`, `REBUILD-HOPELESS`, `UNCLAIM-WEAK`, `SIM-BORDERS`, `FASTFORWARD-FILL`, `MIN-PRICE`, `CREW_RULES`, `MIN-POOR`, `BANK-1`, and `HIRE-1`).
@@ -82,6 +101,14 @@ within 5,000 ticks counts as no way there. The room is taken to give 10 energy a
 sends the breaker first and the claimer once the wall is down. Settlers from another shard still pass walled rooms over: they
 bring no breaker. Guard: `test/world/ops-walled-claim.test.ts`.
 
+## Recycle a hauler at the end of its last trip (`HAUL-RECYCLE`, owner idea 2026-12-30, built the same day)
+
+A hauler too old to go round again asks for the recycler instead of ending itself. Once its relief is there it is
+recycled where it stands, if that room has a spawn (`docs/CREW_RULES.md`, rule 4).
+
+- **Still open:** a filler (`src/ops/defs/fill.ts`) also marks itself `retired` in its last 54 ticks or fewer, but does not
+  ask yet. It stands by the storage until it dies, though it is close to a spawn.
+
 ## Crowded controllers (2026-12-29)
 
 Every test world now has its controller in rock, as real rooms do (`docs/EMPIRE.md`). Three claims in `test/world/` that held
@@ -102,7 +129,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | Rank | Id | Expected Gain | Effort / Noise | Per-Change Verification Method | Where |
 |---:|---|---|---|---|---|
 | 1 | **`RES-SORT-URGENT400`** (merged `57003a8`) | **`+1.78 NV@3/t`** organic R6 (3/3), **`+0.35`** R7 (3/3), `+0.16` R5, 0 regressions | Done (`src/ops/planner.ts`, `res-sort-urgent400` `7/7`, `ops-res-*` `8/8`) | `test/unit/res-sort-urgent400.test.ts` | Row 59 below |
-| 2 | **`CREW_RULES`** (Rule 1 `fdd5466`, Rules 2–3 **approved & built `2026-12-29`** `1dcae8a`/`26b3d87`/`3e5cb08`, `assignCreeps:834` TTL guard `0e28535`) | Stops frozen builders on handover (`0` stranded, `25t`), idle cross-room reuse (`next-door`/`too-old`/`too-small` pass), `ops-hunt 7/7`, `term-multi-donor 48.5/t` | Done (settled: 50t idle, keep crowding, skip recycling) | `npm run gym:orphans` (~15s) + `ops-adoption*` | `docs/CREW_RULES.md`, `docs/HANDOVER_ORPHANS.md` |
+| 2 | **`CREW_RULES`** (Rule 1 `fdd5466`, Rules 2–3 **approved & built `2026-12-29`** `1dcae8a`/`26b3d87`/`3e5cb08`, `assignCreeps:834` TTL guard `0e28535`) | Stops frozen builders on handover (`0` stranded, `25t`), idle cross-room reuse (`next-door`/`too-old`/`too-small` pass), `ops-hunt 7/7`, `term-multi-donor 48.5/t` | Done (settled: 50t idle, keep crowding; recycling came as rule 4, `2026-12-30`) | `npm run gym:orphans` (~15s) + `ops-adoption*` | `docs/CREW_RULES.md`, `docs/HANDOVER_ORPHANS.md` |
 | 3 | **`FILL-NOPATH-SKIP`** (merged `500e92a`) | **`+0.73 NV@3/t`** committed R7 (`55.23 -> 55.96`, `dBusy -2.17%`), `+0.00` elsewhere | Done (`src/ops/ops.ts`, `ops-filler-nopath` `3/3`, filler suites `42/42`) | `test/world/ops-filler-nopath.test.ts` | Row 60 below |
 | 4 | **`L02`, `L03`, `V06`** (all merged: `70ab226`, `3e185e7`, + `9dc03d7`) | Stops builders crossing keeper rooms (`L02` + border guard `9dc03d7`), weak miners blocking full ones (`L03`), post-throw `reconcile` loop (`V06`) | Done (`ops-live-l02-l03` `7/7`, `ledger-v06` `4/4`, `traffic-guarded-border` `6/6`) | `test/world/ops-live-l02-l03.test.ts`, `test/unit/ledger-v06.test.ts` | Live rooms & Invaders below |
 | 5 | **`TELLER-RESERVE`** (merged `440dbf9`) | RCL7+ `runTeller` now enforces `refillNeed` when filler is alive (`!hubNode.filler`, matching `runHubKeeper`) | Done (`src/ops/ops.ts`, `ops-teller`+`bank-reserve`+`r8-hub-teller` `20/20`) | `test/world/ops-teller.test.ts` | Minerals section below |
@@ -877,6 +904,19 @@ Green rows are controls: the same world without the fault.
 | L01 | **Fixed** (`b53692d` miners, `089185f` upgraders, merged `8919cd3`): `minerBody` and `upgraderBody` now size `MOVE` for `walk` | W7S25 kept 5-6 miners alive for one far source: each walked over 1,000 of its 1,500 ticks. A new room also waits that long for its first miner |
 | L02 | **Fixed (`70ab226`, `test/world/ops-live-l02-l03.test.ts`):** `moveToPos` routes cross-room `moveOrPickup`/`moveOrWithdraw`/`moveOrTransfer`/`takeEnergyAt`/`runBuilding` via `moveToward` (follow-up: border-tile penalty in `src/ops/traffic.ts`) | Builders for W4S27 crossed W6S26 and W5S26 |
 | L03 | **Fixed (`70ab226`, `test/world/ops-live-l02-l03.test.ts`):** `strongerBeside`/`yieldTo` yields container/link/bare spots to adjacent strictly stronger same-job miners and prevents weaker ones from bumping | W5S27: 3 WORK miner kept a 5 WORK one waiting |
+
+## Long haul (`long-haul.test.ts`, about 6 s)
+
+    npm run test:backlog -- -g "long haul"
+
+Live E1S24 (shard0) on 2026-12-30 on its own captured map (`test/sim/longHaulWorld.ts`): RCL2, one source at home and
+five in unreserved rooms, 74 to 189 tiles away; the bot now leaves the two at 189 alone. `test/world/ops-long-haul.test.ts` holds the map to the walks and rates
+the live bot measured. Until then no fixture mined a source over 92 tiles away; live, 17 of 70 were over 100.
+
+| Id | Gap | Seen live |
+|---|---|---|
+| LH1 | **Fixed** (`test/world/ops-long-haul.test.ts`): the planner sized every miner of a normal source for 10 energy a tick, also where the room is not reserved and the source gives 5: `5W1M` where `3W1M` digs as much | 18 miners in 5 rooms; at 189 tiles each walked 945 of its 1,500 ticks |
+| LH2 | Haulers are hired as soon as a miner lives, also when it is still on its way, and wait at a source nobody has dug. At most 100 hauler-ticks a source are allowed in 1,500 ticks; seen 602 and 815 (1,527 and 2,291 before LH1). 2 of 4 rows red. The spawn is kept full here, so this does not show what the crew at home goes without | E1S24: 16 haulers on two sources that gave nothing, no energy for its upgraders |
 
 ## Stock (`stock.test.ts`, `npm run gym:stock`)
 

@@ -15,7 +15,8 @@ import {
   KEEPER_SOURCE_ENERGY,
   KEEPER_SOURCE_RATE,
   ROAD_UPKEEP_ET_PER_TILE,
-  SOURCE_REGEN_TICKS
+  SOURCE_REGEN_TICKS,
+  haulRate
 } from "../primitives";
 import {
   CLAIMER_COST,
@@ -53,16 +54,31 @@ import {
   roomsConnect,
   tripBetween
 } from "./paths";
-import { Colony, Den, NodeEdge, NodeGraph, Op, OpPlan, Refill, Trade, Voyage, WorldNode } from "./types";
+import {
+  ClaimTarget,
+  Colony,
+  Den,
+  NodeEdge,
+  NodeGraph,
+  Op,
+  OpPlan,
+  Refill,
+  Spoils,
+  Trade,
+  Voyage,
+  WorldNode
+} from "./types";
 import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
 import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import { KEEPER_REACH, setPerils } from "./perils";
+import { hoardNow, openStores, readHoards } from "./hoards";
 import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { claimOpensIn, hunterBody } from "../sizing";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
 import { findPosts } from "./labs";
+import { keepForTender } from "./traffic";
 import { nearer } from "./stock";
 import { wayRaided } from "./defs/move";
 
@@ -1388,6 +1404,8 @@ const ASIDE = 0.2;
 const LANDS_TOLD = 5;
 /** How old a look may get. */
 const LOOK_AGAIN = 5000;
+/** Less than this in a whole room ends the scavenging there. */
+const LEAST_SPOILS = 200;
 /** Rooms from home a hunter may be sent. */
 const HUNT_REACH = 2;
 /** How long a scout may take to a room before it is given up, and until the next one tries. */
@@ -2049,7 +2067,7 @@ function readPortals(structures: Structure[]): { portals: Portal[]; gates: Gate[
   return { portals, gates };
 }
 
-function lookAt({ room, allStructures, hostiles, sources, minerals }: RoomScan): void {
+function lookAt({ room, allStructures, hostiles, sources, minerals, dropped }: RoomScan): void {
   const rooms = roomFacts();
   const stronghold = allStructures.find(
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) > 0
@@ -2071,6 +2089,10 @@ function lookAt({ room, allStructures, hostiles, sources, minerals }: RoomScan):
   const theirs = Boolean(room.controller?.owner && !room.controller.my);
   const raid = readRaid(hostiles);
   const foeAt = raid && !raid.npc ? Game.time : rooms[room.name]?.foeAt;
+  const free = !room.controller?.owner && guarded.length === 0 && !stronghold;
+  const hoards = free
+    ? readHoards({ room, structures: allStructures, dropped, sources }, rooms[room.name]?.hoards, Game.time)
+    : undefined;
   rooms[room.name] = {
     seen: Game.time,
     closedUntil: heldUntil !== undefined ? heldUntil : theirs ? Game.time + CLOSED_BY_PLAYER : undefined,
@@ -2079,6 +2101,7 @@ function lookAt({ room, allStructures, hostiles, sources, minerals }: RoomScan):
     ...(portals.length > 0 ? { portals } : {}),
     ...(gates.length > 0 ? { gates } : {}),
     raid,
+    ...(hoards ? { hoards } : {}),
     ...(foeAt === undefined ? {} : { foeAt }),
     ...(core ? { core: { x: core.pos.x, y: core.pos.y, hits: core.hits } } : {})
   };
@@ -2213,7 +2236,7 @@ interface Realm {
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
   sheds: Record<string, { room: string; controllerNodeId: string }>;
-  claimMine: Record<string, { room: string; controllerNodeId: string }[]>;
+  claimMine: Record<string, ClaimTarget[]>;
   coreClear: Record<string, string[]>;
   voyages: Record<string, Voyage>;
   hunts: Record<string, Hunt & { home: string }>;
@@ -2438,7 +2461,7 @@ function readRealm(
         if ((info?.closedUntil ?? 0) > Game.time) continue;
         const liveCtrl = rooms.get(o.room)?.controller;
         const hasCore = Boolean(info?.core);
-        const invaderHeld = isInvaderReserved(liveCtrl);
+        const invaderHeld = liveCtrl ? isInvaderReserved(liveCtrl) : Boolean(o.taken && o.invaders);
         if (!hasCore && !invaderHeld) continue;
         if (!canClearCore(o, liveCtrl, me)) continue;
         const srcCount = sources.filter(s => s.controllerNodeId === o.id).length;
@@ -2477,6 +2500,7 @@ function readRealm(
       if (!coreClaimMine) return undefined;
     }
     const isCore = (l: Land): boolean => !landRooms.has(l.room);
+    const isHeld = (l: Land): boolean => !l.owned && isCore(l) && !coreRooms.has(l.room);
     const coreReserved =
       Object.values(coreSponsored ?? {}).filter(l => !l.owned && isCore(l)).length +
       Object.values(coreClaimMine ?? {}).reduce((sum, list) => sum + list.filter(isCore).length, 0);
@@ -2498,6 +2522,8 @@ function readRealm(
       const goals = [...(sponsoredHere ? [sponsoredHere] : []), ...((coreClaimMine ?? claimMineRaw)[home] ?? [])];
       const list = [...new Set(goals.map(l => l.room))].filter(room => coreRooms.has(room));
       if (list.length > 0) choice.coreClear[home] = list;
+      const held = [...new Set(goals.filter(isHeld))];
+      if (held.length > 0) choice.claimMine[home] = [...(choice.claimMine[home] ?? []), ...held.map(claimOf)];
     }
     return choice;
   };
@@ -2510,7 +2536,12 @@ function readRealm(
       known.filter(o => o.kind === "controller"),
       slots
     );
-  const { sheds, claimMine, coreClear, openSlots } = claims;
+  const { sheds, coreClear, openSlots } = claims;
+  const sourcesOf = (ctrl: string): number => sources.filter(s => s.controllerNodeId === ctrl).length;
+  const claimMine: Realm["claimMine"] = {};
+  for (const home of Object.keys(claims.claimMine)) {
+    claimMine[home] = claims.claimMine[home].map(c => ({ ...c, sources: sourcesOf(c.controllerNodeId) }));
+  }
   const colonies: Record<string, Colony> = {};
   for (const home of Object.keys(claims.colonies)) {
     const { room, controllerNodeId } = claims.colonies[home];
@@ -2789,6 +2820,7 @@ function sharedOf(cache: TickWorldCache): Shared {
       live: isLive,
       owned: Boolean(liveCtrl ? liveCtrl.my : obs.owned),
       reservedUntil: obs.reservedUntil,
+      ...(obs.invaders ? { heldUntil: obs.takenUntil } : {}),
       ...(obs.sealed ? { sealed: true, wall: obs.wall } : {}),
       controller: liveCtrl,
       piles: pilesHere,
@@ -3045,6 +3077,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
     const free = (x: number, y: number): boolean => terrain.get(x, y) !== TERRAIN_MASK_WALL && !blocked.has(x * 50 + y);
     const spots = (s: Structure): { x: number; y: number } => ({ x: s.pos.x, y: s.pos.y });
     const posts = findPosts(labs.map(spots), spots(desk), free);
+    keepForTender(room.name, posts ?? []);
     if (posts) {
       labNode = {
         id: `lab:${desk.id}`,
@@ -3163,34 +3196,61 @@ function getSentIndex(cache: TickWorldCache, extraRoom?: string): SentIndex {
       planRefs.set(from, plan);
       const sent = sentIn(plan);
       if (sent.length === 0) continue;
-      let crewCounts: Map<string, number> | undefined;
+      let crewStats: Map<string, { count: number; carry: number; hasParts: boolean }> | undefined;
       for (const { op, toRoom, toNodeId } of sent) {
-        if (op.retiring) continue;
+        if (op.retiring && toRoom !== undefined) continue;
         const target =
           toRoom !== undefined ? toRoom : toNodeId !== undefined ? ensureNodeToRoom().get(toNodeId) : undefined;
         if (target === undefined || target === from) continue;
         const { rate } = op.score.gives[0];
         let staffed: number;
+        let planned = rate;
         if (toRoom !== undefined) {
           staffed = rate;
         } else {
-          if (!crewCounts) {
-            crewCounts = new Map<string, number>();
+          if (!crewStats) {
+            crewStats = new Map<string, { count: number; carry: number; hasParts: boolean }>();
             const creeps = cache.creepsByHome.get(from);
             if (creeps) {
               for (const c of creeps) {
                 if (c.spawning) continue;
                 const job = c.memory.job;
-                if (job !== undefined) crewCounts.set(job, (crewCounts.get(job) ?? 0) + 1);
+                if (job === undefined) continue;
+                const hasParts = typeof c.getActiveBodyparts === "function";
+                let carry = 0;
+                if (hasParts) {
+                  const parts = c.getActiveBodyparts(CARRY);
+                  const move = c.getActiveBodyparts(MOVE);
+                  const pace = move > 0 && parts > move ? Math.ceil(parts / move) : 1;
+                  carry = (parts * 2) / (pace + 1);
+                }
+                const prev = crewStats.get(job);
+                if (prev) {
+                  prev.count++;
+                  prev.carry += carry;
+                  prev.hasParts = prev.hasParts && hasParts;
+                } else {
+                  crewStats.set(job, { count: 1, carry, hasParts });
+                }
               }
             }
           }
-          const crew = crewCounts.get(op.id) ?? 0;
-          staffed = (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+          const st = crewStats.get(op.id);
+          const crew = st?.count ?? 0;
+          const dist = op.kind === "haul" ? op.inputs.dist : 0;
+          const liveRate = st && st.hasParts && dist > 0 ? haulRate(st.carry, dist) : undefined;
+          if (liveRate !== undefined) {
+            staffed = liveRate;
+            planned = op.retiring ? liveRate : Math.max(rate, liveRate);
+          } else {
+            staffed = (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+            planned = op.retiring ? staffed : rate;
+          }
         }
+        if (op.retiring && staffed <= 0) continue;
         const list = byTarget.get(target);
-        if (list) list.push({ from, rate, staffed });
-        else byTarget.set(target, [{ from, rate, staffed }]);
+        if (list) list.push({ from, rate: planned, staffed });
+        else byTarget.set(target, [{ from, rate: planned, staffed }]);
       }
     }
   }
@@ -3449,6 +3509,62 @@ const canObserve = (from: string, target: string, range: number): boolean => {
   const dist = Game.map?.getRoomLinearDistance?.(from, target, false);
   return dist !== undefined && Number.isFinite(dist) && dist <= range;
 };
+
+/** Rooms where creeps of ours dig or settle: what lies there on the ground is their own work. */
+function worksites(cache: TickWorldCache): Set<string> {
+  const rooms = new Set(Object.values(cache.realm.colonies).map(c => c.room));
+  for (const { ops } of Object.values(Memory.opsPlans ?? {})) {
+    for (const op of ops) {
+      const room = op.kind === "mine" ? cache.worldCache[op.inputs.sourceNodeId]?.room : undefined;
+      if (room) rooms.add(room);
+    }
+  }
+  return rooms;
+}
+
+/** Energy free to take in the rooms this one looks after, and the walk to it. */
+function readSpoils(cache: TickWorldCache, home: Place): Record<string, Spoils> {
+  const spoils: Record<string, Spoils> = {};
+  const facts = roomFacts();
+  let ours: Set<string> | undefined;
+  for (const room of Object.keys(facts)) {
+    const { hoards, seen = 0 } = facts[room];
+    if (!hoards || cache.realm.lookoutOf[room] !== home.room) continue;
+    if (isClosed(room) || isGuarded(room) || raidOn(room)) continue;
+    ours = ours ?? worksites(cache);
+    const free = ours.has(room) ? hoards.filter(h => h.left) : hoards;
+    const finds = free.map(h => ({ ...hoardNow(h, Game.time - seen, Game.time), x: h.x, y: h.y }));
+    const energy = finds.reduce((sum, f) => sum + f.energy, 0);
+    const refillEt = finds.reduce((sum, f) => sum + f.refillEt, 0);
+    if ((energy < LEAST_SPOILS && refillEt === 0) || wayRaided(home.room, room)) continue;
+    const { x, y } = finds.reduce((best, f) => (f.energy > best.energy ? f : best));
+    const dist = askPath(home, { room, x, y }, 1, false)?.walk?.dist;
+    if (dist === undefined) continue;
+    const scan = cache.rooms.get(room);
+    const isFree = ({ pos }: { pos: RoomPosition }): boolean => free.some(h => h.x === pos.x && h.y === pos.y);
+    const node: WorldNode = {
+      id: `spoils:${room}`,
+      kind: "bank",
+      room,
+      x,
+      y,
+      spots: 1,
+      edges: {},
+      bufferedEnergy: energy,
+      ...(scan
+        ? {
+            live: true,
+            piles: scan.dropped.filter(isFree),
+            stores: openStores({ room: scan.room, structures: scan.allStructures }).filter(
+              isFree
+            ) as WorldNode["stores"]
+          }
+        : {})
+    };
+    spoils[room] = { node, energy, refillEt, dist };
+  }
+  return spoils;
+}
 
 export function buildNodeGraph(room: Room): NodeGraph {
   // 1. Everything seen this tick, shared by all rooms.
@@ -3781,6 +3897,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     voyage: realm.voyages[room.name],
     raids,
     cutOff,
+    spoils: primarySpawn ? readSpoils(cache, { room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }) : {},
     safe: (controller?.safeMode ?? 0) > 0,
     cores,
     hostiles: cache.hostiles,

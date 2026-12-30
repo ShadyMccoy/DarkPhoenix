@@ -20,6 +20,7 @@ import {
   feedsSpawn,
   keepCrews,
   mustLeaveHome,
+  offerRecycling,
   pickSpawn,
   planRoom,
   raidedRoom,
@@ -29,7 +30,7 @@ import {
 } from "./planner";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 import { OpOf, RunContext } from "./contract";
-import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
+import { PLAN_INTERVAL, prepareOp, runOp, typeOf } from "./kinds";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import {
   birthDirections,
@@ -45,13 +46,14 @@ import {
 } from "./ops";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
+import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
 import { spareCpu, tickRoomRanks } from "./roomRank";
 import { Tile } from "./sacs";
 import { bankReserve } from "./stock";
+import { givenUpOn } from "./defs/recycle";
 import { inPeril } from "./perils";
 import { keepMemory } from "./keptMemory";
-import { maybeActivateSafeMode } from "./upkeep";
 import { pointsPerEnergy } from "./trade";
 import { runOutposts } from "./outposts";
 import { tilesLeft } from "./sites";
@@ -59,8 +61,6 @@ import { wakes } from "./waking";
 
 const RECONCILE_WINDOW = 100;
 const ORPHAN_GRACE = 30;
-
-const orphanSince = new Map<string, number>();
 
 const deserted = new Set<string>();
 
@@ -105,9 +105,7 @@ function finishLoad(c: Creep, graph: NodeGraph): void {
     }
     return;
   }
-  const since = orphanSince.get(c.name) ?? Game.time;
-  orphanSince.set(c.name, since);
-  if (Game.time - since < ORPHAN_GRACE) return;
+  if (Game.time - (c.memory.idleSince ?? Game.time) < ORPHAN_GRACE) return;
   if (c.store[RESOURCE_ENERGY] === 0 || c.getActiveBodyparts(MOVE) === 0) return;
   const route = /^(?:haul|roadHaul):(.+)->(.+)$/.exec(c.memory.job ?? "");
   if (route) {
@@ -138,6 +136,8 @@ function takeJob(c: Creep, job: string, room: string): void {
   c.memory.opRoom = room;
   c.memory.arrived = false;
   delete c.memory.spare;
+  delete c.memory.idleSince;
+  delete c.memory.recycle;
 }
 
 /** Open jobs go to idle creeps first, the best saving first. What is left over is spawned. */
@@ -221,7 +221,9 @@ function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRo
     (worldHasSite && !cachedHasSite);
 
   const replans = needsReplan && !graph.pending;
-  const plan: OpPlan = replans ? keepCrews(graph, planRoom(graph, cached), cached) : cached;
+  const plan: OpPlan = replans
+    ? offerRecycling(graph, keepCrews(graph, planRoom(graph, cached), cached), distTo)
+    : cached;
   if (replans) {
     plans[roomName] = plan;
     if (Game.time === 1 || Game.time % 100 === 1) {
@@ -247,7 +249,12 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
       graph.rooms[graph.roomName].rcl,
       graph.rooms[graph.roomName].rclProgress
     ));
-  const ctx: RunContext = { graph, sacs: placement?.sacs ?? [], onStation: new Map() };
+  const ctx: RunContext = {
+    graph,
+    sacs: placement?.sacs ?? [],
+    onStation: new Map(),
+    wanted: new Map(plan.ops.map(o => [o.id, typeOf(o.kind).traits.casual ? 0 : o.target]))
+  };
 
   if (graph.spawnNode) {
     graph.spawnNode.short = spawnShortfall(graph, plan);
@@ -262,6 +269,8 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     (homeStorage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 10000;
 
   const leaving = leavesHome(graph);
+  const recycling = plan.ops.find((o): o is OpOf<"recycle"> => o.kind === "recycle");
+  const returning = new Set(recycling?.inputs.creeps.map(c => c.name));
   for (const c of graph.rooms[graph.roomName].creeps) {
     if (leaving && !c.spawning && !postedAway(graph, opsById.get(c.memory.job ?? ""), c)) {
       runEvacuation(c);
@@ -270,10 +279,12 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     if (c.spawning || !c.memory.job) continue;
     const op = opsById.get(c.memory.job);
     if (!op) {
-      finishLoad(c, graph);
+      c.memory.idleSince = c.memory.idleSince ?? Game.time;
+      if (!returning.has(c.name) || !givenUpOn(c, Game.time)) finishLoad(c, graph);
       continue;
     }
-    orphanSince.delete(c.name);
+    delete c.memory.idleSince;
+    if (op.kind === "recycle") continue;
     if (op.kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
       const c0 = Game.cpu.getUsed();
       runFromKeepers(c);
@@ -385,7 +396,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     if (res) bookRun(ledger, op, res);
   }
   for (const op of plan.ops) {
-    if (op.kind === "unclaim") {
+    if (op.kind === "unclaim" || (op.kind === "recycle" && !leaving)) {
       const res = runOp(op, ctx);
       if (res) bookRun(ledger, op, res);
     }
@@ -538,9 +549,6 @@ const tick = (): void => {
     for (const name of Object.keys(Memory.creeps ?? {})) {
       if (!Game.creeps[name]) delete Memory.creeps[name];
     }
-    for (const name of orphanSince.keys()) {
-      if (!Game.creeps[name]) orphanSince.delete(name);
-    }
 
     forgetLostRooms();
     const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
@@ -565,6 +573,7 @@ const tick = (): void => {
     }
 
     contain("safeMode", () => maybeActivateSafeMode(owned));
+    for (const room of owned) contain(room.name, () => clearForeign(room));
     contain("observer", () => runObservers(homes));
     contain("adoption", () => adoptIdle(homes));
     for (const home of homes) {

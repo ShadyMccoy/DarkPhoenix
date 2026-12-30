@@ -17,6 +17,7 @@ const C = require("@screeps/common/lib/constants");
 
 const KEEPER = "3";
 const INVADER = "2";
+const STRANGER = "stranger";
 
 export const FRONTIER_HOME = "W7S25";
 export const KEEPER_ROOMS = ["W6S25", "W6S26"];
@@ -57,9 +58,17 @@ interface Estate {
   reserved?: string[];
   /** Rooms already claimed, without a spawn. */
   claimed?: string[];
+  /** Rooms another player owns, and rooms they only reserve: those may be crossed. */
+  foreign?: string[];
+  foreignReserved?: string[];
 }
 
-function addCaptured(sim: any, rooms: string[], { home, spawn, level = 1, exts = 0, reserved = [], claimed = [] }: Estate): void {
+export function addCaptured(
+  sim: any,
+  rooms: string[],
+  { home, spawn, level = 1, exts = 0, reserved = [], claimed = [], foreign = [], foreignReserved = [] }: Estate
+): void {
+  if (foreign.length > 0) sim.users[STRANGER] = { _id: STRANGER, username: STRANGER };
   for (const room of rooms) {
     const { terrain, objects: scenery } = captured(room);
     const guarded = scenery.some(o => o.type === "keeperLair");
@@ -70,6 +79,9 @@ function addCaptured(sim: any, rooms: string[], { home, spawn, level = 1, exts =
       if (o.type === "controller" && claimed.includes(room)) return { ...o, owned: true, level: 1, progress: 0 };
       if (o.type === "controller" && reserved.includes(room))
         return { ...o, reservation: { user: INVADER, endTime: 1e6 } };
+      if (o.type === "controller" && foreign.includes(room)) return { ...o, user: STRANGER, level: 3 };
+      if (o.type === "controller" && foreignReserved.includes(room))
+        return { ...o, reservation: { user: STRANGER, endTime: 1e6 } };
       return { ...o, ...attributes };
     });
     const estate = [

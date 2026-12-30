@@ -1,5 +1,15 @@
-import { BoostRequest, FIRE, Goods, LabGoal, LabWorld, planLabs } from "../labs";
-import { INTENT_CPU, bodyAmort, crewed, invalidScore, markArrived, near, nowCpu, roadMoveOpts } from "./shared";
+import { BoostRequest, FIRE, Goods, LabGoal, LabWorld, Spot, planLabs } from "../labs";
+import {
+  INTENT_CPU,
+  bodyAmort,
+  crewed,
+  invalidScore,
+  isObstacle,
+  markArrived,
+  near,
+  nowCpu,
+  roadMoveOpts
+} from "./shared";
 import type { OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
 import { exitEdgeOf, moveToward } from "./move";
@@ -62,13 +72,61 @@ export function tryBoostCreep(
   return lab.boostCreep(creep, parts);
 }
 
-export function moveToBoostLab(creep: Creep, boostLab: StructureLab): boolean {
-  const sameRoom = !boostLab.pos.roomName || creep.room?.name === boostLab.pos.roomName;
-  if (sameRoom && near(creep, boostLab)) return true;
-  if (!sameRoom) {
-    moveToward(creep, { x: boostLab.pos.x, y: boostLab.pos.y, room: boostLab.pos.roomName }, 1);
-  } else {
+const steps = (a: Spot, b: Spot): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+
+const isAt = (creep: Creep, spots: Spot[]): boolean => spots.some(s => s.x === creep.pos.x && s.y === creep.pos.y);
+
+function openTilesBeside({ pos, room }: StructureLab, posts: Spot[]): Spot[] {
+  if (typeof room?.lookForAt !== "function" || typeof room.getTerrain !== "function") return [];
+  const terrain = room.getTerrain();
+  const tiles: Spot[] = [];
+  for (let x = pos.x - 1; x <= pos.x + 1; x++) {
+    for (let y = pos.y - 1; y <= pos.y + 1; y++) {
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL || posts.some(p => p.x === x && p.y === y)) continue;
+      if (!room.lookForAt(LOOK_STRUCTURES, x, y).some(s => isObstacle(s.structureType))) tiles.push({ x, y });
+    }
+  }
+  return tiles;
+}
+
+const HOLD_RANGE = 3;
+export const waitsAtLab = (creep: Creep, labNode: Spot): boolean => steps(creep.pos, labNode) <= HOLD_RANGE;
+
+export interface Turn {
+  /** The lab is being filled for this creep. */
+  next: boolean;
+  ready: boolean;
+}
+
+/**
+ * True once in reach of the lab. Whoever is next may trade places with one who waits there, and may step on the
+ * tender's posts, once the lab is ready, when it has no other tile.
+ */
+export function moveToBoostLab(
+  creep: Creep,
+  boostLab: StructureLab,
+  posts: Spot[] = [],
+  { next, ready }: Turn = { next: true, ready: true }
+): boolean {
+  const { x, y, roomName } = boostLab.pos;
+  if (roomName && creep.room?.name !== roomName) {
+    moveToward(creep, { x, y, room: roomName }, 1);
+    return false;
+  }
+  const inTheWay = isAt(creep, posts);
+  const beside = near(creep, boostLab);
+  if (beside && !inTheWay) return true;
+  const tiles = posts.length > 0 ? openTilesBeside(boostLab, posts) : [];
+  const nearestOf = (some: Spot[]): Spot | undefined =>
+    [...some].sort((a, b) => steps(creep.pos, a) - steps(creep.pos, b))[0];
+  const empty = tiles.filter(t => boostLab.room.lookForAt(LOOK_CREEPS, t.x, t.y).every(c => c.id === creep.id));
+  const spot = nearestOf(empty) ?? (next ? nearestOf(tiles) : undefined);
+  if (spot) creep.moveTo(spot.x, spot.y, roadMoveOpts(creep, 5));
+  else if (posts.length === 0 || (tiles.length === 0 && next && ready)) {
+    if (beside) return true;
     creep.moveTo(boostLab, roadMoveOpts(creep, 5));
+  } else if (steps(creep.pos, boostLab.pos) > HOLD_RANGE) {
+    creep.moveTo(boostLab, { ...roadMoveOpts(creep, 5), range: HOLD_RANGE });
   }
   return false;
 }
@@ -122,17 +180,21 @@ export function prepareLabs(
     const b = byId.get(from[1]);
     return Boolean(target && a && b && target.runReaction(a, b) === OK);
   });
-  if (boostRequest && plan.boostReady && plan.boostLab) {
-    const boostLab = byId.get(plan.boostLab);
-    if (boostLab) {
-      const pool = boostCandidates ?? (boostLab.room?.find ? boostLab.room.find(FIND_MY_CREEPS) : tenders);
-      const target = pool.find(
+  const boostLab = boostRequest && plan.boostLab ? byId.get(plan.boostLab) : undefined;
+  if (boostRequest && boostLab) {
+    const pool = boostCandidates ?? (boostLab.room?.find ? boostLab.room.find(FIND_MY_CREEPS) : tenders);
+    const next = pool
+      .filter(
         c =>
           (!boostLab.pos.roomName || !c.room?.name || c.room.name === boostLab.pos.roomName) &&
-          near(c, boostLab) &&
           matchesBoostRequest(c, boostRequest)
-      );
-      if (target) tryBoostCreep(boostLab, target, boostRequest.mineral, boostRequest.parts);
+      )
+      .sort((a, b) => steps(a.pos, boostLab.pos) - steps(b.pos, boostLab.pos))[0];
+    if (next) {
+      plan.boostFor = next.id;
+      if (plan.boostReady && near(next, boostLab)) {
+        tryBoostCreep(boostLab, next, boostRequest.mineral, boostRequest.parts);
+      }
     }
   }
   node.labPlan = plan;
@@ -154,7 +216,7 @@ export function runTending(node: WorldNode, creep: Creep, crew: Creep[]): Report
       if (w) creep.withdraw(at(w.target), w.resource as ResourceConstant, w.amount);
       if (t) creep.transfer(taker(t.target), t.resource as ResourceConstant, t.amount);
       if (goTo) creep.moveTo(goTo.x, goTo.y);
-      if (order.retire) creep.suicide();
+      if (order.retire) creep.memory.recycle = true;
     }
     if (!order?.goTo && !order?.retire && creep.room && node.room && exitEdgeOf(creep.pos)) {
       moveToward(creep, node, 0, { reusePath: 4, maxRooms: 1 });

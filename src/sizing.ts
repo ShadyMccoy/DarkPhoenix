@@ -10,6 +10,8 @@
 import {
   BODY_PART_LIMIT,
   CARRY_CAP,
+  CLAIM_LIFE,
+  CLAIM_PART_COST,
   CORE_SERVICE_CARRY_PER_SENDER,
   CREEP_LIFE,
   DISMANTLE_HITS,
@@ -155,6 +157,41 @@ export const claimGainEt = (sources: number): number => sources * SOURCE_RATE;
 export function claimOpensIn(budget: number, sources: number, hits: number, walk: number): number | null {
   const job = { hits, walk, gainEt: claimGainEt(sources), horizon: BREACH_HORIZON };
   return breakerBody(budget, CONTROLLER_BREAKER, job)?.opensIn ?? null;
+}
+
+export interface ClaimerPlan {
+  body: BodyShape & { claim: number };
+  /** Bodies sent one after another until the room is ours. */
+  lives: number;
+  opensIn: number;
+  /** Not yet: it is cheaper to let the reservation run out by itself. */
+  waits: boolean;
+}
+
+/**
+ * The claimer of a room that Invaders hold for `held` more ticks. Each CLAIM takes a tick more off that a tick, so more
+ * of them pay until the next saves less than it costs. Null when none can be bought or gets there alive.
+ */
+export function claimerFor(budget: number, job: { held: number; walk: number; gainEt: number }): ClaimerPlan | null {
+  const works = CLAIM_LIFE - job.walk;
+  if (works <= 0) return null;
+  const pairCost = CLAIM_PART_COST + PART_COST.move;
+  const most = Math.min(Math.floor(budget / pairCost), BODY_PART_LIMIT / 2);
+  let best: ClaimerPlan | null = null;
+  let bestWorth = -Infinity;
+  const offer = (claim: number, lives: number, opensIn: number, waits: boolean): void => {
+    const worth = -job.gainEt * opensIn - lives * claim * pairCost;
+    if (worth <= bestWorth) return;
+    bestWorth = worth;
+    best = { body: { work: 0, carry: 0, move: claim, claim }, lives, opensIn, waits };
+  };
+  for (let claim = 1; claim <= most; claim++) {
+    const arrives = 2 * claim * SPAWN_TICKS_PER_PART + job.walk;
+    const wearing = Math.ceil(Math.max(0, job.held - arrives) / (claim + 1));
+    offer(claim, Math.ceil((wearing + 1) / works), arrives + wearing, false);
+    if (claim === 1 && job.held > arrives) offer(1, 1, job.held, true);
+  }
+  return best;
 }
 
 /**

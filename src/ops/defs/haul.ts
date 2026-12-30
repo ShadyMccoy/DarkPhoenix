@@ -289,18 +289,11 @@ export function runHauling(
   if (carried === 0 && (lastTrip || noRoundTrip)) {
     const wasRetired = Boolean(creep.memory.retired);
     creep.memory.retired = true;
-    if (wasRetired && !localTender && toNode.kind !== "relay") {
-      const richHub =
-        ((storageOf(toNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
-          (Game.rooms[toNode.room]?.controller?.level ?? 0) === 8) ||
-        ((storageOf(fromNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
-          (Game.rooms[fromNode.room]?.controller?.level ?? 0) === 8);
-      if (richHub) {
-        creep.suicide();
-        return done();
-      }
-    }
-  } else if (creep.memory.retired && carried === 0 && !lastTrip && !noRoundTrip) delete creep.memory.retired;
+    if (wasRetired && !localTender && toNode.kind !== "relay") creep.memory.recycle = true;
+  } else if (creep.memory.retired && carried === 0 && !lastTrip && !noRoundTrip) {
+    delete creep.memory.retired;
+    delete creep.memory.recycle;
+  }
 
   if (creep.memory.d && carried === 0) creep.memory.d = false;
   if (!creep.memory.d && !(localTender && lastTrip)) {
