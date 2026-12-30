@@ -192,8 +192,8 @@ booked but not promised: the plan does not know who will ask in the next 25 tick
 
 Fewer creeps stand idle everywhere. The income goes both ways and averages out near zero: no gain is shown.
 
-**Watch:** `ops-centre-mining` was red before in 2 of its 6 timings and is now in 4. Its centre room lands 33.9 energy a tick
-instead of 34.8, mean of the six; single timings move by up to 3 either way, so this may be chance. The bar (0.85 of 40) is unchanged.
+`ops-centre-mining`, red in 2 of its 6 timings before, went to 4 on the branch and is at 2 again merged with master:
+its centre room lands 0.8 to 0.9 of what is promised, close to the 0.85 bar, and single timings move by up to 3 energy a tick.
 
 **Why haulers wait longer.** The first version gave them 50 ticks too, and `ops-ctrl-container-repair` went red: a hauler with
 1,359 ticks left was sold, and the room was short of it. A hauler between the spawn and the controller waits for piles to
