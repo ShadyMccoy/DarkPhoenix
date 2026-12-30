@@ -1086,9 +1086,10 @@ const extractor: Strategy = ({ graph, budget }) => {
 };
 
 const mineralContainer: Strategy = ({ graph, placement, ops }) => {
+  const miners = ops.find(o => o.kind === "mineMineral")?.target ?? 0;
   const min = graph.mineralNode;
-  if (!min || !min.extractor || !ops.some(o => o.kind === "mineMineral")) return [];
-  if (min.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) return [];
+  if (!min || !min.extractor || !miners) return [];
+  if ((min.stores ?? []).filter(st => st.structureType === STRUCTURE_CONTAINER).length >= miners) return [];
   const terrain = Game.map?.getRoomTerrain?.(graph.roomName);
   if (!terrain) return [];
   const blocked = new Set<number>([

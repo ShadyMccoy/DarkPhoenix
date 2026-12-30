@@ -506,8 +506,10 @@ export function mineralMinerBody(budget: number): BodyShape | null {
 export interface MineralCrew {
   miner: BodyShape;
   hauler: BodyShape;
-  /** Ore a tick, while the miner stands at the mineral. */
+  /** Ore a tick from all miners together, while they stand at the mineral. */
   rate: number;
+  miners: number;
+  haulers: number;
 }
 
 /**
@@ -540,13 +542,34 @@ export function mineralCrew(
     const dug = Math.min(Math.min(rate, wanted) * life, left);
     const gain = dug * worth - cost;
     cheapest = Math.min(cheapest, cost);
-    if (!finisher && dug >= left) finisher = { miner, hauler, rate };
+    if (!finisher && dug >= left) finisher = { miner, hauler, rate, miners: 1, haulers: 1 };
     if (gain > bestGain) {
-      best = { miner, hauler, rate };
+      best = { miner, hauler, rate, miners: 1, haulers: 1 };
       bestGain = gain;
       remnant = left - dug;
     }
   }
   if (!finisher || left <= 0 || remnant * worth >= cheapest) return best;
   return best || mineralCrew(budget, dist, walk, worth, Infinity, wanted) ? finisher : null;
+}
+
+/**
+ * The crew with `miners` standing miners: they dig on the same tick, before the extractor rests, so each adds its full
+ * rate. Null when one of them would have too little to dig for the largest body.
+ */
+export function mineralCrewOf(
+  miners: number,
+  budget: number,
+  dist: number,
+  walk: number,
+  worth: number,
+  left: number,
+  wanted = Infinity
+): MineralCrew | null {
+  const each = mineralCrew(budget, dist, walk, worth, left / miners, wanted / miners);
+  if (miners === 1 || !each) return each;
+  const rate = each.rate * miners;
+  const fleet = haulerFleetFor(rate, dist + 1, budget, false);
+  if (!fleet || each.miner.work < (mineralMinerBody(budget)?.work ?? 0)) return null;
+  return { miner: each.miner, hauler: fleet.body, rate, miners, haulers: fleet.count };
 }

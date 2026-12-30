@@ -32,6 +32,7 @@ import {
 } from "../primitives";
 import {
   BodyShape,
+  MineralCrew,
   builderBodyFor,
   carryingMinerBody,
   coreBusterBody,
@@ -43,7 +44,7 @@ import {
   hunterBody,
   labTenderBody,
   minerBody,
-  mineralCrew,
+  mineralCrewOf,
   mobileMinerBody,
   postMinerBody,
   repairerBody,
@@ -116,6 +117,9 @@ const UPGRADE_BOOSTS: ResourceConstant[] = ["XGH2O", "GH2O", "GH"];
 const BOOST_MINERAL_PER_PART = 30;
 /** Free space a store must have before ore is sent to it. */
 const MINERAL_ROOM = 2000;
+/** Miners at one mineral at most. The first may take from upgrading, each further one only gets what that cannot use.
+ * They shorten the digging, not the 50,000 ticks a mineral takes to grow back, so a fourth adds next to nothing. */
+const MAX_MINERAL_MINERS = 3;
 const BOOST_ENERGY_PER_PART = 20;
 const BOOST_MAX_HAUL_ENERGY = 4000;
 /** Energy kept in the terminal for the lab that boosts, and what is brought on top to sell. */
@@ -3128,13 +3132,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   planBids();
 
+  /** The energy upgrading can still use, and the spawn time its bodies take. */
+  const burning = (): { energyEt: number; parts: number } | null => {
+    if (!uBody) return null;
+    const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlSteps).arrivalTtl ?? 0, 100);
+    const energyEt = burnable();
+    const share = burn.cpEt > 0 ? energyEt / burn.cpEt : 0;
+    return { energyEt: energyEt + share * burn.consumes.energyEt, parts: share * burn.consumes.spawnPartsEt };
+  };
+
   /** What this costs is energy left over, and spawn time that burning the rest does not need. */
   const leavesBurners = (energyEt: number, spawnPartsEt: number): boolean => {
-    if (!uBody) return false;
-    const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlSteps).arrivalTtl ?? 0, 100);
-    const burnt = burnable();
-    const burnParts = burn.cpEt > 0 ? (burnt * burn.consumes.spawnPartsEt) / burn.cpEt : 0;
-    return energyEt <= spawnResidualEt && spawnUsed + burnParts + spawnPartsEt <= spawnCapPartsEt;
+    const burn = burning();
+    return burn !== null && energyEt <= spawnResidualEt && spawnUsed + burn.parts + spawnPartsEt <= spawnCapPartsEt;
   };
 
   /** Reacting turns minerals into compounds worth more, for the price of a tender. */
@@ -3207,35 +3217,48 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       );
     };
 
-    const crew =
-      (stock < ORE_CAP || started) &&
-      room >= MINERAL_ROOM &&
-      mineralCrew(budget, dist, walk, worth, ore.mineralAmount, wanted);
-    if (crew) {
-      const { miner, hauler: carrier, rate } = crew;
-      const hire = scoreSpawn(miner, walk);
-      const dug = scoreMineMineral(miner, hire.arrivalTtl ?? 0, ore.mineralAmount);
-      const hauled = scoreHaulMineral(carrier, dist, scoreSpawn(carrier, walk).arrivalTtl ?? 0, rate);
-      const energyEt = dug.consumes.energyEt + hauled.consumes.energyEt;
-      const spawnPartsEt = dug.consumes.spawnPartsEt + hauled.consumes.spawnPartsEt;
-      if (dug.ok && hauled.ok && energyEt <= spawnResidualEt && spawnUsed + spawnPartsEt <= spawnCapPartsEt) {
-        const [minerHire, mine] = makeCrewedOp(
-          "mineMineral",
-          roomName,
-          { spawnNodeId: spawnNode.id, mineralNodeId: node.id, mineralRate: rate, body: miner, count: 1, walk },
-          { priority: 80, replaceLead: (hire.deliveryTicks ?? 0) + 10 }
-        );
-        ops.push(minerHire, mine);
-        pushHauler(carrier, flowOf(mine.score, "mineral"), 1);
-        spawnUsed += spawnPartsEt;
-        spawnResidualEt -= energyEt;
-        chains.push(
-          `mineral(${ore.mineralType}): 1xMM(${miner.work}W${miner.move}M) -> 1xMH(${carrier.carry}C) => ${rate.toFixed(
-            2
-          )} u/t`
-        );
-        return;
+    const costOf = ({ miner, hauler, miners, haulers, rate }: MineralCrew): { energyEt: number; parts: number } => {
+      const dug = scoreMineMineral(miner, scoreSpawn(miner, walk).arrivalTtl ?? 0).consumes;
+      const hauled = scoreHaulMineral(hauler, dist, scoreSpawn(hauler, walk).arrivalTtl ?? 0, rate).consumes;
+      return {
+        energyEt: miners * dug.energyEt + haulers * hauled.energyEt,
+        parts: miners * dug.spawnPartsEt + haulers * hauled.spawnPartsEt
+      };
+    };
+    const crewOf = (miners: number): MineralCrew | null =>
+      mineralCrewOf(miners, budget, dist, walk, worth, ore.mineralAmount, wanted);
+
+    let crew = (stock < ORE_CAP || started) && room >= MINERAL_ROOM ? crewOf(1) : null;
+    let cost = crew && costOf(crew);
+    if (crew && cost && cost.energyEt <= spawnResidualEt && spawnUsed + cost.parts <= spawnCapPartsEt) {
+      const burn = burning();
+      const most = burn && !yieldToClimbing ? Math.min(MAX_MINERAL_MINERS, node.spots) : 1;
+      for (let count = 2; burn && count <= most; count++) {
+        const more = crewOf(count);
+        const dearer = more && costOf(more);
+        if (!more || !dearer) break;
+        const spareEt = spawnResidualEt + directCtrlEt - burn.energyEt;
+        if (dearer.energyEt > spareEt || spawnUsed + burn.parts + dearer.parts > spawnCapPartsEt) break;
+        crew = more;
+        cost = dearer;
       }
+      const { miner, miners, haulers, hauler: carrier, rate } = crew;
+      const [minerHire, mine] = makeCrewedOp(
+        "mineMineral",
+        roomName,
+        { spawnNodeId: spawnNode.id, mineralNodeId: node.id, mineralRate: rate, body: miner, count: miners, walk },
+        { priority: 80, replaceLead: (scoreSpawn(miner, walk).deliveryTicks ?? 0) + 10 }
+      );
+      ops.push(minerHire, mine);
+      pushHauler(carrier, flowOf(mine.score, "mineral"), haulers);
+      spawnUsed += cost.parts;
+      spawnResidualEt -= cost.energyEt;
+      chains.push(
+        `mineral(${ore.mineralType}): ${miners}xMM(${miner.work}W${miner.move}M) -> ${haulers}xMH(${
+          carrier.carry
+        }C) => ${rate.toFixed(2)} u/t`
+      );
+      return;
     }
 
     const buffered = node.bufferedMineral ?? 0;

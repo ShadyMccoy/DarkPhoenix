@@ -1,6 +1,6 @@
 import { assert } from "chai";
 import { BODY_PART_LIMIT, EXTRACTOR_PERIOD, bodyCost, haulRate, partCount } from "../../src/primitives";
-import { mineralCrew } from "../../src/sizing";
+import { mineralCrew, mineralCrewOf } from "../../src/sizing";
 import { worthOf } from "../../src/ops/worth";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { resourcePrice } = require("../sim/profit");
@@ -54,6 +54,27 @@ describe("mineral crew sizing: a standing miner and its hauler", () => {
     }
     assert.isNull(mineralCrew(5600, 10, 10, 0.1, 50), "the next deposit would not pay either");
     assert.isNull(mineralCrew(5600, 10, 10, H, 50, 0), "nobody wants the ore");
+  });
+
+  it("N miners dig N times as fast for the same price a unit, and their haulers keep up", () => {
+    const each = ({ miner, hauler, miners, haulers, rate }: NonNullable<ReturnType<typeof mineralCrewOf>>): number =>
+      (miners * bodyCost(miner) + haulers * bodyCost(hauler)) / rate;
+    for (const dist of [10, 30, 45]) {
+      const one = mineralCrewOf(1, 12900, dist, dist, H, 70000)!;
+      assert.deepEqual(one, mineralCrew(12900, dist, dist, H, 70000));
+      for (const n of [2, 3]) {
+        const crew = mineralCrewOf(n, 12900, dist, dist, H, 70000)!;
+        assert.equal(crew.miners, n);
+        assert.closeTo(crew.rate, n * one.rate, 1e-9);
+        assert.isAtLeast(crew.haulers * haulRate(crew.hauler.carry, dist + 1), crew.rate);
+        assert.isAtMost(each(crew), 1.05 * each(one));
+      }
+    }
+  });
+
+  it("no second miner when one is enough for what is left or wanted", () => {
+    assert.isNull(mineralCrewOf(2, 12900, 10, 10, H, 6000));
+    assert.isNull(mineralCrewOf(2, 12900, 10, 10, H, 70000, 5));
   });
 
   it("ore worth less than the crew hires nobody", () => {

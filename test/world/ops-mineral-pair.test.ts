@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
-import { BORDERED_TERRAIN, extensions, find, objects, opsBot, plan, runFor, runUntil, towers } from "../sim/opsWorld";
+import { BORDERED_TERRAIN, extensions, find, objects, opsBot, plan, rangeTo, runFor, runUntil, towers } from "../sim/opsWorld";
 import { mineralCrew } from "../../src/sizing";
 import { worthOf } from "../../src/ops/worth";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -86,6 +86,34 @@ describe("ops mineral pair: a standing miner and its hauler work the home minera
       assert.equal(sim.errors.length, 0, sim.errors[0]);
     });
   }
+
+  it("RCL8 with more banked than upgrading can use: more miners, digging on the same tick, each on its own container", () => {
+    const sim = world(bot.file, 8, { bank: 300000 });
+    assert.isTrue(
+      runUntil(sim, 2000, () => crewOf(sim, "mineMineral").filter(c => !c.spawning).length >= 2),
+      "never hired a second miner"
+    );
+    runFor(sim, 500);
+    const { miner } = mineralCrew(12900, 10, 10, worthOf(ORE), 70000)!;
+    const digs: number[] = [];
+    let last = left(sim);
+    runFor(sim, 600, () => {
+      if (left(sim) < last) digs.push(last - left(sim));
+      last = left(sim);
+    });
+    const together = digs.filter(n => n >= 2 * miner.work).length;
+    assert.isAtLeast(together / digs.length, 0.9, `dug ${digs.slice(0, 20).join(" ")}`);
+    const posts = objects(sim).filter(o => o.type === "container" && rangeTo(o, MINERAL) === 1);
+    assert.isAtLeast(posts.length, 2, "the second miner drops its ore on the ground");
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  it("RCL7: upgrading could use the energy, so one miner is enough", () => {
+    const sim = world(bot.file, 7, { bank: 100000 });
+    let most = 0;
+    runFor(sim, 1200, () => (most = Math.max(most, op(sim, "mineMineral")?.target ?? 0)));
+    assert.equal(most, 1);
+  });
 
   it("RCL7 with a small bank: mining goes on while the bank is low", () => {
     const sim = world(bot.file, 7, { bank: 4000 });

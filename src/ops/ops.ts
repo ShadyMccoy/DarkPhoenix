@@ -3776,15 +3776,19 @@ export function runMineralMining(mineralNode: WorldNode, creep: Creep): Report<"
     return done();
   }
   const workParts = creep.getActiveBodyparts(WORK);
-  const park = mineralNode.stores?.find(
+  const parks = (mineralNode.stores ?? []).filter(
     st => st.structureType === STRUCTURE_CONTAINER && range(st.pos.x, st.pos.y, mineral.pos.x, mineral.pos.y) <= 1
   );
+  const standsOn = (c: Creep, st: { pos: RoomPosition }): boolean => c.pos.x === st.pos.x && c.pos.y === st.pos.y;
+  const park =
+    parks.find(st => standsOn(creep, st)) ??
+    parks.find(st => !creep.room.lookForAt(LOOK_CREEPS, st.pos.x, st.pos.y).some(c => isStationaryCreep(c)));
   const canHarvest = (): boolean => {
     if (mineral.mineralAmount <= 0 || extractor.cooldown > 0) return false;
     if (park) return park.store.getFreeCapacity() > 0;
     return (mineralNode.bufferedMineral ?? 0) < 1000;
   };
-  if (park && creep.getActiveBodyparts(CARRY) === 0 && (creep.pos.x !== park.pos.x || creep.pos.y !== park.pos.y)) {
+  if (park && creep.getActiveBodyparts(CARRY) === 0 && !standsOn(creep, park)) {
     stepMineralTo(creep, park.pos, { reusePath: 10 });
     if (near(creep, mineral) && canHarvest() && creep.harvest(mineral) === OK) {
       output = Math.min(mineral.mineralAmount, workParts * HARVEST_MINERAL_POWER);
@@ -3937,7 +3941,9 @@ export function runMineralHauling(
     const arrivalTtl = !creep.memory.arrived && nodeRange(creep, fromNode) <= 2 ? markArrived(creep) : undefined;
     const piles = (fromNode.mineralPiles ?? []).filter(p => p.resourceType === mineralType && p.amount > 0);
     const adjPile = piles.find(p => near(creep, p));
-    const stores = (fromNode.stores ?? []).filter(s => (s.store[mineralType] ?? 0) > 0);
+    const stores = (fromNode.stores ?? [])
+      .filter(s => (s.store[mineralType] ?? 0) > 0)
+      .sort((a, b) => (b.store[mineralType] ?? 0) - (a.store[mineralType] ?? 0));
     const adjStore = stores.find(s => near(creep, s));
     const minTake = (fromNode.mineralAmount ?? 0) <= 0 ? 1 : Math.min(free, 40);
     let took = 0;
