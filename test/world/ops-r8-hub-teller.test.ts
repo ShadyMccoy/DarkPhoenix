@@ -190,7 +190,7 @@ describe("ops RCL8 hub teller and link drain", function () {
     assert.isAtMost(ctrlLinkZero, 5, `ctrl.link sat empty ${ctrlLinkZero} ticks`);
   });
 
-  it("cold-recovery: spawns a 4C (200e) post teller from spawn regen alone when extensions and storage are empty", () => {
+  it("cold-recovery: spawns a 6C (300e) post teller from spawn regen alone when extensions and storage are empty", () => {
     const sim = new FastSim({ botFile: bot.file, logConsole: false });
     sim.addRoom(HOME, BORDERED_TERRAIN, [
       { type: "controller", ...CTRL, owned: true, level: 8, progress: 0 },
@@ -224,7 +224,7 @@ describe("ops RCL8 hub teller and link drain", function () {
       (o: any) => o.kind === "haul" && o.inputs?.supply?.at === `spawn:${HOME}` && o.inputs?.toNodeId === `spawn:${HOME}`
     );
     assert.isDefined(tellerOp, "expected teller op in cold-recovery plan");
-    assert.deepEqual(tellerOp.body, { work: 0, carry: 4, move: 0 }, "cold recovery exceeded 200e 4C teller");
+    assert.deepEqual(tellerOp.body, { work: 0, carry: 6, move: 0 }, "cold recovery exceeded 300e 6C teller");
 
     const spawned = runUntil(sim, 40, () =>
       objects(sim).some(
@@ -235,7 +235,7 @@ describe("ops RCL8 hub teller and link drain", function () {
           sim.memoryData?.creeps?.[o.name]?.job === `haul:spawn:${HOME}->spawn:${HOME}`
       )
     );
-    assert.isTrue(spawned, "cold-recovery 4C teller failed to spawn from empty-extension room");
+    assert.isTrue(spawned, "cold-recovery 6C teller failed to spawn from empty-extension room");
     assert.deepEqual(sim.errors, []);
   });
 });
