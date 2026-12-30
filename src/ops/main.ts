@@ -531,7 +531,7 @@ const tick = (): void => {
     resolveTraffic();
 
     if (Game.cpu && typeof Game.cpu.getUsed === "function" && Game.cpu.bucket >= 9000 && Game.cpu.limit > 0) {
-      const headroom = Game.cpu.limit * 0.5 - Game.cpu.getUsed();
+      const headroom = Game.cpu.limit - Game.cpu.getUsed();
       if (headroom > 0) contain("roomRank", () => tickRoomRanks(headroom));
     }
   });
