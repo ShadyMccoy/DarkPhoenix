@@ -63,10 +63,45 @@ const nearestTower = (s: Worn, towers: StructureTower[]): number => Math.min(...
 export const inCare = (s: Worn, towers: StructureTower[]): boolean =>
   towers.length > 0 && s.pos.roomName === towers[0].pos.roomName && towerMends(nearestTower(s, towers));
 
-export function towerCare(structures: Structure[], towers: StructureTower[]): TowerCare {
+export interface LinkSkipInput {
+  sources: { pos: { x: number; y: number } }[];
+  controller?: { pos: { x: number; y: number } } | null;
+  links: { pos: { x: number; y: number } }[];
+  ctrlHaul?: boolean;
+}
+
+export function deadLinkContainers(structures: Structure[], input: LinkSkipInput): Set<string> {
+  const dead = new Set<string>();
+  const { sources, controller, links, ctrlHaul = false } = input;
+  if (links.length === 0) return dead;
+  const linkedSources = sources.filter(src => links.some(l => away(src.pos, l.pos) <= 2));
+  const linkedCtrl = Boolean(controller && !ctrlHaul && links.some(l => away(controller.pos, l.pos) <= 2));
+  if (linkedSources.length === 0 && !linkedCtrl) return dead;
+  for (const s of structures) {
+    if (s.structureType !== STRUCTURE_CONTAINER) continue;
+    const cont = s as StructureContainer;
+    if (linkedSources.some(src => away(cont.pos, src.pos) <= 2)) {
+      if (cont.store.getUsedCapacity() === cont.store.getUsedCapacity(RESOURCE_ENERGY)) dead.add(cont.id);
+      continue;
+    }
+    if (
+      linkedCtrl &&
+      controller &&
+      !sources.some(src => away(cont.pos, src.pos) <= 2) &&
+      away(cont.pos, controller.pos) <= 3 &&
+      cont.store.getUsedCapacity() === 0
+    ) {
+      dead.add(cont.id);
+    }
+  }
+  return dead;
+}
+
+export function towerCare(structures: Structure[], towers: StructureTower[], skip?: ReadonlySet<string>): TowerCare {
   const care: TowerCare = { worn: [], decay: 0 };
   for (const s of structures as Worn[]) {
     if (s.structureType !== STRUCTURE_ROAD && s.structureType !== STRUCTURE_CONTAINER) continue;
+    if (skip?.has(s.id)) continue;
     if (!inCare(s, towers)) continue;
     if (s.hits >= s.hitsMax * MEND_BELOW + towerMend(nearestTower(s, towers))) continue;
     care.decay += decayOf(s);
@@ -77,7 +112,8 @@ export function towerCare(structures: Structure[], towers: StructureTower[]): To
 }
 
 /** The repairer's share: what no tower looks after, and what the towers have let come near breaking. */
-export const leftToCrew = (s: Worn, towers: StructureTower[]): boolean => healthOf(s) < BREAKING || !inCare(s, towers);
+export const leftToCrew = (s: Worn, towers: StructureTower[], skip?: ReadonlySet<string>): boolean =>
+  !skip?.has(s.id) && (healthOf(s) < BREAKING || !inCare(s, towers));
 
 /** One shot at the worst, from the nearest tower with more than half its charge. Returns the hits given. */
 export function mendWithTower(worn: Worn[], towers: StructureTower[]): number {

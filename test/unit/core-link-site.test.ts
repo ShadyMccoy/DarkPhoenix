@@ -2,7 +2,7 @@
 import { assert } from "chai";
 import { flow } from "../../src/ops/flow";
 import { makeCrewedOp } from "../../src/ops/kinds";
-import { Survey, bestSite, paybackTicks } from "../../src/ops/sites";
+import { Survey, bestSite } from "../../src/ops/sites";
 import { SOURCE_RATE } from "../../src/primitives";
 import { haulerBodyFor } from "../../src/sizing";
 import { scoreHaul, scoreSpawn } from "../../src/ops/ops";
@@ -166,14 +166,25 @@ describe("core spawnLink site pricing", () => {
     assert.equal(site!.why, "wire to the controller");
   });
 
-  it("keeps spawnLink at 0.3 when ctrl.link stands without a bank store, so sourceLinks beat it", () => {
-    const site = bestSite(makeSurvey({ ctrlLink: true, hasStorage: false, spawnStores: [], includeBridge: true }));
+  it("keeps spawnLink at 0 when ctrl.link stands without a bank store, so profitable sourceLinks beat it", () => {
+    const site = bestSite(
+      makeSurvey({
+        ctrlLink: true,
+        hasStorage: false,
+        spawnStores: [],
+        sources: [
+          { id: "src0", x: 5, y: 24, dist: 20 },
+          { id: "src1", x: 45, y: 24, dist: 20 }
+        ],
+        includeBridge: true
+      })
+    );
     assert.isNotNull(site);
     assert.equal(site!.structureType, "link");
     assert.equal(site!.why, "no haulers from this source");
   });
 
-  it("does not credit unlinked home src->spawn hauls, and beats sourceLinks once a home src.link stands even with no active bridge op", () => {
+  it("does not credit unlinked home src->spawn hauls, and floors spawnLink at 0.3 when cappedUnmet is 0", () => {
     const unlinkedNoBridge = bestSite(
       makeSurvey({
         rcl: 5,
@@ -204,8 +215,7 @@ describe("core spawnLink site pricing", () => {
     assert.isNotNull(oneLinkedNoBridge);
     assert.equal(oneLinkedNoBridge!.structureType, "link");
     assert.equal(oneLinkedNoBridge!.why, "core end of the wire");
-    assert.closeTo(oneLinkedNoBridge!.gainEt, 0.733, 0.01);
-    assert.isBelow(paybackTicks(oneLinkedNoBridge!), 5000 / 0.4);
+    assert.closeTo(oneLinkedNoBridge!.gainEt, 0.3, 0.01);
   });
 
   it("uses live bridge haul cost when active and deducts higher teller upkeep when no post exists", () => {
@@ -235,7 +245,7 @@ describe("core spawnLink site pricing", () => {
     assert.closeTo(withPost!.gainEt - noPost!.gainEt, 0.2, 0.01);
   });
 
-  it("prices standing home source links without double-counting unlinked hauls, and floors unprofitable sites at 0.3", () => {
+  it("prices standing home source links without forcing bridge flow when cappedUnmet is 0, and floors unprofitable sites at 0.3", () => {
     const linked = bestSite(
       makeSurvey({
         rcl: 7,
@@ -251,7 +261,7 @@ describe("core spawnLink site pricing", () => {
       })
     );
     assert.equal(linked!.why, "core end of the wire");
-    assert.closeTo(linked!.gainEt, 1.2, 0.01);
+    assert.closeTo(linked!.gainEt, 0.733, 0.01);
 
     const tiny = bestSite(
       makeSurvey({

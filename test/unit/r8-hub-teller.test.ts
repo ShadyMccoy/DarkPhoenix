@@ -251,7 +251,7 @@ describe("V2-R8-HUB-TELLER unit invariants", () => {
     );
     const teller = plan.ops.find(o => o.kind === "haul" && o.inputs.supply.at === "spawn:W1N1" && o.inputs.toNodeId === "spawn:W1N1");
     assert.isDefined(teller, "expected cold-recovery teller op");
-    assert.deepEqual(teller!.body, tellerBody(10, 300));
+    assert.deepEqual(teller!.body, tellerBody(50, 300));
     assert.equal(teller!.body.carry, 6);
   });
 

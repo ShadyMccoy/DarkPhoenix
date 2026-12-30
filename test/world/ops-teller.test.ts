@@ -23,6 +23,7 @@ function tick(opts: {
   filler?: boolean;
   reserve?: number;
   extFree?: number;
+  saving?: boolean;
 }): string[] {
   const g = global as any;
   const saved = g.Game;
@@ -43,13 +44,16 @@ function tick(opts: {
     store: store(opts.carried ?? 0, 300),
     ticksToLive: 1000,
     transfer: (t: object) => (intents.push(`transfer ${names.get(t)!}`), 0),
-    withdraw: (t: object) => (intents.push(`withdraw ${names.get(t)!}`), 0),
+    withdraw: (t: object, _r?: unknown, n?: number) => (
+      intents.push(n !== undefined ? `withdraw ${names.get(t)!} ${n}` : `withdraw ${names.get(t)!}`),
+      0
+    ),
     moveTo: () => (intents.push("move"), 0),
     move: () => (intents.push("move"), 0)
   };
   const refills = (opts.spawn ?? 300) < 300 ? [spawn] : [];
   if ((opts.extFree ?? 0) > 0) refills.push(structure("extension", 20, 20, 0, opts.extFree!));
-  const hub = { room: "W0N0", link, stores: [bank], refills, filler: opts.filler, reserve: opts.reserve };
+  const hub = { room: "W0N0", link, stores: [bank], refills, filler: opts.filler, reserve: opts.reserve, saving: opts.saving };
   const ctrl = { link: structure("link", 25, 10, opts.ctrlLink ?? 800, 800), linkFed: opts.wired ?? true };
   try {
     runTeller(hub as any, ctrl as any, creep as any);
@@ -102,10 +106,43 @@ describe("ops teller", function () {
   });
 
   it("feeds the core link when a filler is alive, reserve is 0, and bank exceeds extension need", () => {
-    assert.deepEqual(tick({ filler: true, reserve: 0, bank: 700, extFree: 600, ctrlLink: 0 }), ["withdraw bank"]);
+    assert.deepEqual(tick({ filler: true, reserve: 0, bank: 700, extFree: 600, ctrlLink: 0 }), ["withdraw bank 100"]);
+  });
+
+  it("does not bounce carried energy back to an empty bank when no refills are owed", () => {
+    assert.deepEqual(tick({ filler: true, reserve: 0, bank: 0, extFree: 0, ctrlLink: 0, carried: 300 }), [
+      "transfer link"
+    ]);
+  });
+
+  it("does not drain the core link when the bank is empty and no refills are owed", () => {
+    assert.deepEqual(tick({ filler: true, reserve: 0, bank: 0, link: 484, extFree: 0, ctrlLink: 0 }), []);
+  });
+
+  it("caps bank withdrawals to the surplus above filler reserve and keeps feeding at exact reserve", () => {
+    assert.deepEqual(tick({ filler: true, reserve: 0, bank: 910, extFree: 650, ctrlLink: 0 }), ["withdraw bank 260"]);
+    assert.deepEqual(tick({ filler: true, reserve: 0, bank: 650, extFree: 650, ctrlLink: 0, carried: 260 }), [
+      "transfer link"
+    ]);
   });
 
   it("does not hold bank energy for extensions without a filler", () => {
     assert.deepEqual(tick({ filler: false, reserve: 0, bank: 400, extFree: 600, ctrlLink: 0 }), ["withdraw bank"]);
+  });
+
+  it("does not withdraw from core link at exact reserve when controller link still takes energy", () => {
+    assert.deepEqual(tick({ filler: true, reserve: 1000, bank: 1000, link: 300, ctrlLink: 0 }), []);
+    assert.deepEqual(tick({ filler: true, reserve: 1000, bank: 1000, link: 300, ctrlLink: 0, carried: 300 }), [
+      "transfer link"
+    ]);
+  });
+
+  it("still drains core link when bank is below reserve, controller link is full, or hub is saving", () => {
+    assert.deepEqual(tick({ filler: true, reserve: 1000, bank: 900, link: 300, ctrlLink: 0 }), ["withdraw link"]);
+    assert.deepEqual(tick({ filler: true, reserve: 1000, bank: 1000, link: 300, ctrlLink: 800 }), ["withdraw link"]);
+    assert.deepEqual(tick({ filler: true, reserve: 1000, bank: 1000, link: 300, ctrlLink: 0, saving: true }), [
+      "withdraw link"
+    ]);
+    assert.deepEqual(tick({ filler: true, reserve: 0, bank: 0, link: 300, ctrlLink: 800 }), ["withdraw link"]);
   });
 });

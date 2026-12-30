@@ -63,6 +63,21 @@ export interface Gate {
   to: { shard: string; room: string };
 }
 
+export interface MineralFact {
+  x: number;
+  y: number;
+  type: MineralConstant;
+  density: number;
+}
+
+export interface RoomRankEntry {
+  alone: number;
+  added: number;
+  mean: number;
+  at: number;
+  ownerSig: string;
+}
+
 export interface ObservedRoom {
   /** Last tick it was visible. */
   seen?: number;
@@ -70,6 +85,7 @@ export interface ObservedRoom {
   closedUntil?: number;
   /** Lairs and what their keepers guard. The room may be crossed out of their reach. */
   guards?: { x: number; y: number }[];
+  mineral?: MineralFact;
   /** Ways out to rooms that need not be neighbours, on this shard only. */
   portals?: Portal[];
   gates?: Gate[];
@@ -137,6 +153,7 @@ declare global {
     opsFoes?: Record<string, number>;
     /** Last spawn choice per room and why; overwritten, never read by the bot. */
     opsSpawn?: Record<string, SpawnReport>;
+    roomRanks?: Record<string, RoomRankEntry>;
   }
 }
 

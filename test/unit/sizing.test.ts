@@ -334,10 +334,15 @@ describe("sizing", () => {
     assert.equal(carryPartsFor(2, 21), 2);
   });
 
-  it("sizes the post teller to hub link flow with 6C (300e) low-budget cold-recovery fallback and 16C (800e) cap", () => {
+  it("sizes the post teller to hub link flow with 4C low-flow floor and 16C (800e) cap", () => {
     assert.isNull(tellerBody(50, 49));
-    assert.deepEqual(tellerBody(10, 1800), { work: 0, carry: 6, move: 0 }, "low-flow keeps 6C");
-    assert.deepEqual(tellerBody(112, 300), { work: 0, carry: 6, move: 0 }, "cold recovery fits 300e spawn regen");
+    assert.deepEqual(tellerBody(0, 1800), { work: 0, carry: 4, move: 0 }, "zero-flow keeps 4C");
+    assert.deepEqual(tellerBody(10, 1800), { work: 0, carry: 4, move: 0 }, "low-flow keeps 4C");
+    assert.deepEqual(tellerBody(15, 1800), { work: 0, carry: 4, move: 0 }, "15 e/t keeps 4C");
+    assert.deepEqual(tellerBody(20, 1800), { work: 0, carry: 4, move: 0 }, "20 e/t keeps 4C");
+    assert.deepEqual(tellerBody(10, 300), { work: 0, carry: 4, move: 0 }, "low-flow cold recovery fits 200e");
+    assert.deepEqual(tellerBody(40, 12900), { work: 0, carry: 16, move: 0 }, "40 e/t outbound link sizes to 16C");
+    assert.deepEqual(tellerBody(112, 300), { work: 0, carry: 6, move: 0 }, "high-flow cold recovery fits 300e spawn regen");
     assert.deepEqual(tellerBody(112, 500), { work: 0, carry: 10, move: 0 }, "intermediate budget caps at affordable CARRY");
     assert.deepEqual(tellerBody(112, 12900), { work: 0, carry: 16, move: 0 }, "high-flow drains one 800e volley per tick");
   });

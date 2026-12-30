@@ -68,6 +68,15 @@ export function median(prices: number[]): number | null {
 /** Energy burnt to ship one unit over `range` rooms. */
 export const shipShare = (range: number): number => 1 - Math.exp(-range / 30);
 
+/** The most that ships for the same fee as `amount`: the game rounds the fee up to whole energy. */
+export function fullLot(amount: number, range: number): number {
+  const ship = shipShare(range);
+  if (ship <= 0) return amount;
+  const fee = Math.ceil(amount * ship);
+  const most = Math.floor(fee / ship);
+  return Math.max(amount, Math.ceil(most * ship) > fee ? most - 1 : most);
+}
+
 /** The energy one credit buys, or null when energy has no price. */
 export function creditWorth(market: Market | undefined): number | null {
   const price = market?.usual("energy") ?? null;

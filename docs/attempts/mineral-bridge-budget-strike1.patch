@@ -1,0 +1,456 @@
+commit 58b17a20fec5ce9a6d3b6baaf36ace3e8e7d4857
+Author: Antigravity <noreply@github.com>
+Date:   Wed Dec 30 01:45:47 2026 +0000
+
+    ops(planner): reserve parked upgrader and mineral spawn energy costs from bridge/mineral budget
+
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index 65ee35b..954a6e0 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -2624,12 +2624,29 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+   };
+   const upSpots = ctrlUpgradeSpots();
+   let expectedCpEt = 0;
++  let upgradeCommittedSpawnEt = 0;
+   const upgradeBoostRef: { value?: { mineral: ResourceConstant; labNodeId: string } } = {};
+ 
+   /** The pile at the controller is supply: it covers a horizon of what is burnt there. */
+   const covers = (horizon: number, burn: number): boolean =>
+     ctrlNode.bufferedEnergy > 0 && ctrlNode.bufferedEnergy >= burn * horizon;
+ 
++  const parkedUpBodyEt = (availAtCtrl: number, partsLeft: number, linkOnly: boolean): number => {
++    if (!uBody) return 0;
++    const uSpawn = scoreSpawn(uBody, ctrlSteps);
++    const single = scoreUpgrade(uBody, 0, uSpawn.arrivalTtl ?? 0, 100);
++    if (!single.ok || single.cpEt <= 0) return 0;
++    const spots = ctrlUpgradeSpots(true, !linkOnly);
++    const upCap = Math.max(
++      1,
++      Math.min(spots, Math.floor(Math.max(0, partsLeft) / Math.max(single.consumes.spawnPartsEt, 0.001)))
++    );
++    const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawn.arrivalTtl ?? 0, upCap, ctrlSteps, linkOnly);
++    if (upPlan) return upPlan.count * (upPlan.each.consumes.energyEt - upPlan.each.cpEt);
++    const upWanted = Math.max(1, Math.min(Math.ceil(availAtCtrl / single.cpEt), upCap));
++    return upWanted * (single.consumes.energyEt - single.cpEt);
++  };
++
+   const planUpgrade = (): void => {
+     upgradePlanned = true;
+     if (yieldToClimbing || !uBody || (spawnResidualEt <= 0.5 && directCtrlEt <= 0.5)) return;
+@@ -2653,7 +2670,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     const spawnLinkRemEt = Math.max(0, ctrlLinkTotalCapEt - existingCtrlLinkInEt);
+     const ctrlHasHaulIn = ops.some(op => isHaulLike(op) && op.inputs.toNodeId === ctrlNode.id);
+     const ctrlLinkEmpty = Boolean(ctrlNode.link) && ctrlNode.bufferedEnergy <= 0 && !ctrlHasHaulIn && bankedEt <= 0;
+-    if (!bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
++    const bridgeReserveEt =
++      !bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0
++        ? parkedUpBodyEt(Math.min(rclUpgradeCap, directCtrlEt + spawnResidualEt), spareSpawn, false)
++        : 0;
++    const bridgeBudgetEt = Math.max(0, spawnResidualEt - bridgeReserveEt);
++    if (!bankInReach && bridgeBudgetEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
+       const allowBridgeLink = spawnCanFeedCtrlLink && spawnLinkRemEt > 0.5;
+       const upPartsPerCp = singleParked.consumes.spawnPartsEt / Math.max(singleParked.cpEt, 0.1);
+       const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number, linkOnly: boolean): number => {
+@@ -2691,8 +2713,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+           Math.max(SOURCE_RATE, partsLeft / (sample.spawnPartsEt / sample.outputEt + upPartsPerCp)),
+           Math.max(1, (rclUpgradeCap - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1))
+         );
+-      for (const sample of bridgeLegs(Math.min(spawnResidualEt, SOURCE_RATE), allowBridgeLink)) {
+-        const targetFlow = sized(sample, spawnResidualEt, spareSpawn);
++      for (const sample of bridgeLegs(Math.min(bridgeBudgetEt, SOURCE_RATE), allowBridgeLink)) {
++        const targetFlow = sized(sample, bridgeBudgetEt, spareSpawn);
+         const leg = legFor(
+           sample.kind,
+           sample.kind === "link" ? Math.min(targetFlow, spawnLinkRemEt) : targetFlow,
+@@ -2702,7 +2724,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+         pushCand(leg, null);
+         if (leg.kind !== "link") continue;
+         const sent = Math.min(leg.flow, LINK_CAPACITY / Math.max(1, leg.linkRange ?? 1), spawnLinkRemEt);
+-        const left = Math.min(spawnResidualEt - sent, rclUpgradeCap - directCtrlEt - leg.outputEt);
++        const left = Math.min(bridgeBudgetEt - sent, rclUpgradeCap - directCtrlEt - leg.outputEt);
+         if (left <= 0.5) continue;
+         for (const topSample of bridgeLegs(Math.min(left, SOURCE_RATE), false)) {
+           const top = legFor(
+@@ -2786,7 +2808,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+       count: number,
+       dist: number,
+       eachCap: number,
+-      each: { cpEt: number; consumes: { spawnPartsEt: number } },
++      each: { cpEt: number; consumes: { spawnPartsEt: number; energyEt: number } },
+       maxSpawn: number,
+       label: string
+     ): void => {
+@@ -2824,6 +2846,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+       );
+       spawnUsed += uSpawnLoad;
+       expectedCpEt = cpRate;
++      upgradeCommittedSpawnEt +=
++        fitCount * (each.consumes.energyEt - each.cpEt) + (supplyAt === spawnNode.id ? cpRate : 0);
+       chains.push(`${label} => ${cpRate.toFixed(1)} cp/t`);
+     };
+ 
+@@ -2834,7 +2858,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+       let usedByBridgeSpawn = 0;
+       if (useBridge && bridgeHaulLeg) {
+         const haulLeg: ScoredLeg | null = bridgeHaulLeg.kind === "link" ? bridgeTopUp : bridgeHaulLeg;
+-        const maxBridgeEt = Math.min(spawnResidualEt, Math.max(0, rclUpgradeCap - directCtrlEt));
++        const maxBridgeEt = Math.min(bridgeBudgetEt, Math.max(0, rclUpgradeCap - directCtrlEt));
+         let haulResidualEt = maxBridgeEt;
+         let wireSentEt = 0;
+         if (bridgeHaulLeg.kind === "link") {
+@@ -2844,7 +2868,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+           pushLink(flow("energy", spawnNode.id, sent), ctrlNode.id, bridgeHaulLeg.linkRange ?? 1, 200);
+           bridgedEt = bridgeHaulLeg.outputEt;
+           wireSentEt = sent;
+-          haulResidualEt = Math.max(0, Math.min(spawnResidualEt - sent, rclUpgradeCap - directCtrlEt - bridgedEt));
++          upgradeCommittedSpawnEt += sent;
++          haulResidualEt = Math.max(0, Math.min(bridgeBudgetEt - sent, rclUpgradeCap - directCtrlEt - bridgedEt));
+           chains.push(
+             `bridge(WIRE): link(r=${String(bridgeHaulLeg.linkRange)}) -> ctrl => ${bridgedEt.toFixed(1)} e/t`
+           );
+@@ -2883,6 +2908,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+                 haulLeg.deliveryTicks,
+                 haulLeg.swampTiles
+               );
++              upgradeCommittedSpawnEt += chOut + bought * (haulLeg.bodyCostEt / haulLeg.count);
+             }
+             bridgedEt = wiredEt + Math.max(0, chOut - chTarget * (haulLeg.bodyCostEt / haulLeg.count));
+             usedByBridgeSpawn = chSpawn;
+@@ -2963,7 +2989,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+   const oreStock = (ore: ResourceConstant): number =>
+     (storage?.store[ore] ?? 0) + (terminalNode?.terminal?.store[ore] ?? 0);
+ 
+-  const burnable = (): number => Math.min(rclUpgradeCap, spawnResidualEt + directCtrlEt);
++  const burnable = (): number => {
++    const raw = Math.min(rclUpgradeCap, spawnResidualEt + directCtrlEt);
++    if (raw <= 0.5 || spawnResidualEt <= 0.5) return Math.max(0, raw);
++    const spare =
++      rcl === 8
++        ? Math.max(maxPhysSpawn(), upReserveFor(spawnResidualEt + directCtrlEt))
++        : Math.max(0, spawnCapPartsEt - spawnUsed);
++    return Math.min(rclUpgradeCap, Math.max(0, spawnResidualEt - parkedUpBodyEt(raw, spare, false)) + directCtrlEt);
++  };
+ 
+   const { labNode } = graph;
+   const boostsHeld: Record<string, number> = {};
+@@ -3320,6 +3354,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+         spawnResidualEt = snapSpawnRes;
+         directCtrlEt = snapDirectCtrl;
+         expectedCpEt = 0;
++        upgradeCommittedSpawnEt = 0;
+         upgradePlanned = false;
+         planBuild(proposed);
+         planUpgrade();
+@@ -3402,7 +3437,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+       const spawnCap = rcl >= 8 ? spawnCapPartsEt : spawnCapPartsEt * 0.85;
+       if (
+         spawnUsed + totalParts <= spawnCap &&
+-        spawnDeliveredEt + bankedEt - totalBodyEnergyEt >= totalEnergyEt + (rcl === 8 ? expectedCpEt : 0)
++        spawnDeliveredEt + bankedEt - totalBodyEnergyEt >=
++          totalEnergyEt + (rcl === 8 ? expectedCpEt : upgradeCommittedSpawnEt)
+       ) {
+         const [mHire, mineMin] = makeCrewedOp(
+           "mineMineral",
+diff --git a/test/unit/filler-demand-steady.test.ts b/test/unit/filler-demand-steady.test.ts
+index c8cf63b..db2b0ff 100644
+--- a/test/unit/filler-demand-steady.test.ts
++++ b/test/unit/filler-demand-steady.test.ts
+@@ -362,7 +362,7 @@ describe("FILLER-DEMAND-STEADY", () => {
+       room: "W0N0",
+       rcl: 7,
+       spawnCount: 1,
+-      storageEnergy: 50000,
++      storageEnergy: 55000,
+       ctrlLinkRange: 10,
+       withSourceContainers: true
+     };
+diff --git a/test/unit/mineral-bridge-budget.test.ts b/test/unit/mineral-bridge-budget.test.ts
+new file mode 100644
+index 0000000..3e99f88
+--- /dev/null
++++ b/test/unit/mineral-bridge-budget.test.ts
+@@ -0,0 +1,283 @@
++/* eslint-disable @typescript-eslint/no-explicit-any */
++import { assert } from "chai";
++import { planRoom } from "../../src/ops/planner";
++import { NodeGraph, WorldNode } from "../../src/ops/types";
++// eslint-disable-next-line @typescript-eslint/no-var-requires
++const C = require("@screeps/common/lib/constants");
++const {
++  CARRY,
++  ERR_NO_PATH,
++  MOVE,
++  RESOURCE_ENERGY,
++  RESOURCE_HYDROGEN,
++  STRUCTURE_CONTAINER,
++  STRUCTURE_STORAGE,
++  STRUCTURE_TERMINAL,
++  WORK
++} = C;
++
++function installGlobals(): () => void {
++  const g = global as any;
++  const saved: Record<string, unknown> = { Game: g.Game, Memory: g.Memory };
++  for (const k of Object.keys(C)) {
++    saved[k] = g[k];
++    g[k] = C[k];
++  }
++  g.Memory = {};
++  g.Game = {
++    time: 4500,
++    cpu: { getUsed: () => 0 },
++    rooms: {
++      W7S25: { name: "W7S25", findExitTo: () => ERR_NO_PATH, find: () => [] }
++    },
++    map: {
++      getRoomTerrain: () => ({
++        get: (x: number, y: number) => (x === 0 || x === 49 || y === 0 || y === 49 ? 1 : 0)
++      }),
++      getRoomLinearDistance: () => 1
++    }
++  };
++  return () => {
++    for (const k of Object.keys(saved)) {
++      if (saved[k] === undefined) delete g[k];
++      else g[k] = saved[k];
++    }
++  };
++}
++
++function makeCreep(job: string, body: { work?: number; carry?: number; move?: number }): any {
++  const parts: { type: string }[] = [];
++  for (let i = 0; i < (body.work ?? 0); i++) parts.push({ type: WORK });
++  for (let i = 0; i < (body.carry ?? 0); i++) parts.push({ type: CARRY });
++  for (let i = 0; i < (body.move ?? 0); i++) parts.push({ type: MOVE });
++  return {
++    name: `${job}_${Math.random().toString(36).slice(2, 7)}`,
++    memory: { job, arrived: true },
++    spawning: false,
++    ticksToLive: 1400,
++    room: { name: "W7S25" },
++    body: parts,
++    store: { energy: 0, getUsedCapacity: () => 0, getFreeCapacity: () => (body.carry ?? 0) * 50 },
++    getActiveBodyparts: (type: string) => parts.filter(p => p.type === type).length
++  };
++}
++
++function join(a: WorldNode, b: WorldNode, dist: number, roaded = true): void {
++  a.edges[b.id] = { to: b.id, dist, steps: dist, roaded, swampTiles: 0 };
++  b.edges[a.id] = { to: a.id, dist, steps: dist, roaded, swampTiles: 0 };
++}
++
++function makeNode(
++  id: string,
++  kind: WorldNode["kind"],
++  room: string,
++  x: number,
++  y: number,
++  extra: Partial<WorldNode> = {}
++): WorldNode {
++  return { id, kind, room, x, y, spots: 3, edges: {}, bufferedEnergy: 0, ...extra };
++}
++
++function buildControlGraph(opts: { storageEnergy: number; withTerminal: boolean }): NodeGraph {
++  const storage = {
++    structureType: STRUCTURE_STORAGE,
++    pos: { x: 25, y: 23, roomName: "W7S25" },
++    store: {
++      [RESOURCE_ENERGY]: opts.storageEnergy,
++      getFreeCapacity: () => 1000000 - opts.storageEnergy,
++      getUsedCapacity: () => opts.storageEnergy
++    }
++  } as any;
++  const terminal = opts.withTerminal
++    ? ({
++        structureType: STRUCTURE_TERMINAL,
++        pos: { x: 27, y: 23, roomName: "W7S25" },
++        cooldown: 0,
++        store: {
++          [RESOURCE_ENERGY]: 0,
++          getFreeCapacity: () => 300000,
++          getUsedCapacity: () => 0
++        }
++      } as any)
++    : undefined;
++  const spawn = makeNode("spawn:W7S25", "spawn", "W7S25", 25, 25, {
++    link: { pos: { x: 27, y: 25, roomName: "W7S25" } } as any,
++    post: { x: 26, y: 24 },
++    spawns: [{ pos: { x: 25, y: 25 } } as any, { pos: { x: 22, y: 22 } } as any],
++    stores: [storage],
++    ...(terminal ? { terminal } : {}),
++    bufferedEnergy: opts.storageEnergy
++  });
++  const ctrl = makeNode("ctrl:ctrl", "controller", "W7S25", 25, 10, {
++    owned: true,
++    link: { pos: { x: 25, y: 12, roomName: "W7S25" } } as any,
++    controller: { level: 7, ticksToDowngrade: 50000 } as any
++  });
++  const s0 = makeNode("src:s0", "source", "W7S25", 25, 41, {
++    controllerNodeId: ctrl.id,
++    sourceCapEt: 10,
++    link: { pos: { x: 23, y: 39, roomName: "W7S25" } } as any
++  });
++  const s1 = makeNode("src:s1", "source", "W7S25", 6, 20, {
++    controllerNodeId: ctrl.id,
++    sourceCapEt: 10,
++    link: { pos: { x: 8, y: 18, roomName: "W7S25" } } as any,
++    stores: [
++      {
++        structureType: STRUCTURE_CONTAINER,
++        pos: { x: 7, y: 20, roomName: "W7S25" },
++        store: { [RESOURCE_ENERGY]: 0, getFreeCapacity: () => 2000 }
++      } as any
++    ]
++  });
++  const min = makeNode("min:h0", "mineral", "W7S25", 7, 8, {
++    extractor: { pos: { x: 7, y: 8, roomName: "W7S25" } } as any,
++    mineral: { mineralType: RESOURCE_HYDROGEN, mineralAmount: 50000 } as any,
++    mineralAmount: 50000,
++    mineralStock: 0,
++    bufferedMineral: 0,
++    ...(!opts.withTerminal
++      ? {
++          stores: [
++            {
++              structureType: STRUCTURE_CONTAINER,
++              pos: { x: 8, y: 8, roomName: "W7S25" },
++              store: { getFreeCapacity: () => 2000 }
++            } as any
++          ]
++        }
++      : {})
++  });
++
++  join(spawn, ctrl, 13, true);
++  join(s0, spawn, 16, true);
++  join(s0, ctrl, 30, false);
++  join(s1, spawn, 19, true);
++  join(s1, ctrl, 22, false);
++  join(min, spawn, 19, true);
++
++  const terminalNode = terminal ? makeNode("term:t0", "terminal", "W7S25", 27, 23, { terminal }) : undefined;
++  if (terminalNode) {
++    join(min, terminalNode, 19, true);
++    join(spawn, terminalNode, 2, true);
++  }
++
++  const creeps: any[] = [
++    makeCreep("fill:spawn:W7S25", { carry: 8, move: 8 }),
++    makeCreep("haul:spawn:W7S25->spawn:W7S25", { carry: 4 }),
++    makeCreep(`mine:${s0.id}`, { work: 5, carry: 1, move: 1 }),
++    makeCreep(`mine:${s1.id}`, { work: 5, carry: 1, move: 1 }),
++    ...(opts.withTerminal ? [makeCreep(`dig:${min.id}`, { work: 17, carry: 16, move: 17 })] : [])
++  ];
++
++  const nodes: Record<string, WorldNode> = {
++    [spawn.id]: spawn,
++    [ctrl.id]: ctrl,
++    [s0.id]: s0,
++    [s1.id]: s1,
++    [min.id]: min
++  };
++  if (terminalNode) nodes[terminalNode.id] = terminalNode;
++
++  return {
++    tick: 4500,
++    roomName: "W7S25",
++    raids: {},
++    hostiles: {},
++    towers: [],
++    unseen: [],
++    miningRoomOf: { [s0.id]: "W7S25", [s1.id]: "W7S25" },
++    rooms: {
++      W7S25: {
++        rcl: 7,
++        rclProgress: 0,
++        rclProgressTotal: 1000000,
++        energyAvailable: 5600,
++        energyCapacityAvailable: 5600,
++        creeps
++      }
++    },
++    nodes,
++    spawnNode: spawn,
++    controllerNode: ctrl,
++    controllerNodes: [ctrl],
++    sourceNodes: [s0, s1],
++    mineralNode: min,
++    ...(terminalNode ? { terminalNode } : {}),
++    market: {
++      usual: () => null,
++      bids: () => [],
++      asks: () => []
++    },
++    relayNodes: [],
++    openSites: [],
++    sitesById: {},
++    built: {
++      spawn: 2,
++      extension: 50,
++      storage: 1,
++      link: 4,
++      extractor: 1,
++      tower: 3,
++      ...(opts.withTerminal ? { terminal: 1 } : {})
++    },
++    hasStorage: true,
++    containerPositions: new Set([7 * 50 + 20]),
++    labPositions: [],
++    occupiedPositions: new Set(),
++    obstaclePositions: new Set(),
++    roadPositions: new Set(),
++    damagedRoads: []
++  } as unknown as NodeGraph;
++}
++
++describe("bridge budget reserves spawn body costs including upgrade and mineral crews", () => {
++  let restore: () => void;
++
++  beforeEach(() => {
++    restore = installGlobals();
++  });
++
++  afterEach(() => {
++    restore();
++  });
++
++  it("does not bridge spawn->ctrl beyond spawn inflow minus all spawn body costs (including dig and upgrade)", () => {
++    const plan = planRoom(buildControlGraph({ storageEnergy: 6000, withTerminal: true }));
++    const digOp = plan.ops.find(o => o.kind === "dig");
++    assert.isDefined(digOp, "expected active dig op");
++    const spawnInEt = plan.ops
++      .filter(o => o.kind === "link" && o.inputs.toNodeId === "spawn:W7S25")
++      .reduce((s, o) => s + o.score.gives.reduce((r, f) => r + f.rate, 0), 0);
++    assert.closeTo(spawnInEt, 9.7, 0.01);
++    const bridgeLink = plan.ops.find(o => o.kind === "link" && o.inputs.supply.at === "spawn:W7S25");
++    const bridgeOutEt = bridgeLink ? bridgeLink.inputs.supply.rate : 0;
++    const totalBodyEt = plan.ops
++      .filter(o => o.kind === "spawn")
++      .reduce((s, o) => s + o.score.energyEt, 0);
++    const bankedEt = (6000 - 5600) / 1500;
++    assert.isAtMost(
++      totalBodyEt + bridgeOutEt,
++      spawnInEt + bankedEt + 1e-3,
++      `spawn outflow ${totalBodyEt.toFixed(4)} bodies + ${bridgeOutEt.toFixed(4)} bridge > ${(spawnInEt + bankedEt).toFixed(4)} inflow+bank`
++    );
++  });
++
++  it("does not over-commit spawn energy when minesInPair commits mineral crew after upgrade", () => {
++    const plan = planRoom(buildControlGraph({ storageEnergy: 8000, withTerminal: false }));
++    const spawnInEt = plan.ops
++      .filter(o => o.kind === "link" && o.inputs.toNodeId === "spawn:W7S25")
++      .reduce((s, o) => s + o.score.gives.reduce((r, f) => r + f.rate, 0), 0);
++    const bridgeLink = plan.ops.find(o => o.kind === "link" && o.inputs.supply.at === "spawn:W7S25");
++    const bridgeOutEt = bridgeLink ? bridgeLink.inputs.supply.rate : 0;
++    const totalBodyEt = plan.ops
++      .filter(o => o.kind === "spawn")
++      .reduce((s, o) => s + o.score.energyEt, 0);
++    const bankedEt = (8000 - 5600) / 1500;
++    assert.isAtMost(
++      totalBodyEt + bridgeOutEt,
++      spawnInEt + bankedEt + 1e-3,
++      `spawn outflow ${totalBodyEt.toFixed(4)} bodies + ${bridgeOutEt.toFixed(4)} bridge > ${(spawnInEt + bankedEt).toFixed(4)} inflow+bank`
++    );
++  });
++});

@@ -99,8 +99,11 @@ describe("ops haul sizing over distance", function () {
       });
       assert.isTrue(hired, "never spawned a hauler");
 
-      const expected = haulerBodyFor(SOURCE_RATE, route.dist, BUDGET, route.roaded, false)!;
-      assert.isBelow(expected.carry, haulerBodyFor(1000, route.dist, BUDGET, route.roaded)!.carry, "budget decides");
+      const steps = route.dist - 1;
+      const unpaved = route.roaded ? lineFrom(route.source ?? east(route.dist)).length - (route.roads?.length ?? 0) : 0;
+      const effDist = route.roaded ? Math.ceil((steps + unpaved + steps) / 2) + 1 : route.dist;
+      const expected = haulerBodyFor(SOURCE_RATE, effDist, BUDGET, route.roaded, false)!;
+      assert.isBelow(expected.carry, haulerBodyFor(1000, effDist, BUDGET, route.roaded)!.carry, "budget decides");
       assert.deepEqual(shapeOf(haulerIn(sim)!), expected);
       assert.equal(sim.errors.length, 0);
     });

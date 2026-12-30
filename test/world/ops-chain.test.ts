@@ -12,7 +12,7 @@ const ORE = 35000;
 const H_STOCK = 10000;
 /** Credits. Energy at 2 makes half of each its worth in energy. */
 const USUAL: Record<string, number> = { energy: 2, O: 3, H: 3, OH: 12 };
-const BIDS: Record<string, number> = { O: 2.8, H: 2.8, OH: 13 };
+const BIDS: Record<string, number> = { O: 2.8, H: 2.4, OH: 13 };
 const worth = (r: string): number => USUAL[r] / USUAL.energy;
 
 const BANKS = [20000, 12000, 5000];

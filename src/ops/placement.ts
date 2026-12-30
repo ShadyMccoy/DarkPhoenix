@@ -281,6 +281,15 @@ function openRing(terrainGrid: Uint8Array, centerKey: number, solidGrid: Uint8Ar
   return tail === openCount ? openCount : null;
 }
 
+function standingSpawns(graph: NodeGraph, spawn: WorldNode): RoomPosition[] {
+  return [
+    ...(spawn.spawns ?? []).map(s => s.pos).filter(p => p.x !== spawn.x || p.y !== spawn.y),
+    ...(graph.openSites ?? [])
+      .filter(s => s.structureType === STRUCTURE_SPAWN && s.pos.roomName === graph.roomName)
+      .map(s => s.pos)
+  ];
+}
+
 function planSpawns(
   graph: NodeGraph,
   terrainGrid: Uint8Array,
@@ -298,12 +307,7 @@ function planSpawns(
     score,
     forNodeId: spawn.id
   });
-  const standing = [
-    ...(spawn.spawns ?? []).map(s => s.pos).filter(p => p.x !== spawn.x || p.y !== spawn.y),
-    ...(graph.openSites ?? [])
-      .filter(s => s.structureType === STRUCTURE_SPAWN && s.pos.roomName === graph.roomName)
-      .map(s => s.pos)
-  ];
+  const standing = standingSpawns(graph, spawn);
   const spots = standing.slice(0, SPAWN_SPOTS).map(p => spot(p.x, p.y, 0));
   const solidGrid = new Uint8Array(2500);
   const blockedGrid = new Uint8Array(2500);
@@ -597,9 +601,14 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   const countExtensions = (planned: Sac[]): number => planned.reduce((n, s) => n + s.extensions.length, 0);
   let sacs: Sac[] = [];
   if (spawn && ctrl) {
-    const baseObstacles = [controllerLink, spawnLink, terminal, tellerPost, ...Object.values(sourceLinks)].filter(
-      (t): t is Tile => t !== null
-    );
+    const baseObstacles = [
+      controllerLink,
+      spawnLink,
+      terminal,
+      tellerPost,
+      ...Object.values(sourceLinks),
+      ...standingSpawns(graph, spawn)
+    ].filter((t): t is Tile => t !== null);
     const taken = [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null);
     const posts = sourcePosts(terrain, spawn, homeSources);
     const sacInput = {

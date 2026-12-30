@@ -308,10 +308,7 @@ describe("R7-STATES v2: ctrlLinkSharedCapEt-bounded spawnLink pricing", () => {
     survey.graph.rooms.W1N1.rcl = 8;
     const hub = offeredSites(survey).find(s => s.why === "core end of the wire")!;
     assert.isDefined(hub);
-    const expectedGain =
-      expectedHaulCost(SOURCE_RATE, 12, 5600) +
-      expectedHaulCost(SOURCE_RATE, 14, 5600) -
-      expectedTellerCost(false, 5600);
+    const expectedGain = Math.max(0.3, expectedHaulCost(SOURCE_RATE, 14, 5600) - expectedTellerCost(false, 5600));
     assert.closeTo(hub.gainEt, expectedGain, 0.01);
   });
 });

@@ -1,5 +1,7 @@
 import { assert } from "chai";
-import { Land, catches, rankRooms } from "../sim/rankRooms";
+import { Land, catches, rankRooms } from "../../src/ops/roomRank";
+
+Object.assign(global, require("@screeps/common/lib/constants"));
 
 const TILE: Record<string, string> = { ".": "0", "#": "1", "~": "2" };
 const NAMES = ["W7S25", "W7S26", "W8S25", "W8S26", "W6S25", "W6S26", "W5S25"];

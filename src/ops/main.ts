@@ -20,6 +20,7 @@ import {
   birthDirections,
   opsBodyCost,
   runCreepSpawning,
+  runEvacuation,
   runFromKeepers,
   runHauling,
   runPioneer,
@@ -35,6 +36,7 @@ import {
   describeOpPlan,
   feedsSpawn,
   keepCrews,
+  mustLeaveHome,
   pickSpawn,
   planRoom,
   raidedRoom,
@@ -43,6 +45,7 @@ import {
   voyageKey
 } from "./planner";
 import { inPeril } from "./perils";
+import { tickRoomRanks } from "./roomRank";
 import { bankReserve } from "./stock";
 import { pointsPerEnergy } from "./trade";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
@@ -54,6 +57,23 @@ const RECONCILE_WINDOW = 100;
 const ORPHAN_GRACE = 30;
 
 const orphanSince = new Map<string, number>();
+
+const deserted = new Set<string>();
+
+/** Once left, a home stays left until the raid is gone: turning back halfway meets it on the road. */
+function leavesHome(graph: NodeGraph): boolean {
+  const { roomName, raids } = graph;
+  if (!raids[roomName]?.npc) deserted.delete(roomName);
+  else if (mustLeaveHome(graph)) deserted.add(roomName);
+  return deserted.has(roomName);
+}
+
+/** On its post in another room that is not raided itself. */
+const postedAway = (graph: NodeGraph, op: Op | undefined, c: Creep): boolean =>
+  c.room.name !== graph.roomName &&
+  Boolean(c.memory.arrived) &&
+  op !== undefined &&
+  (op.kind === "guard" || ((op.kind === "mine" || op.kind === "reserve") && !raidedRoom(graph, op)));
 
 /** A creep parked on the last open post would keep a newborn without MOVE inside the spawn for good. */
 function clearPosts(room: Room, spawnNode: WorldNode | null, plan: OpPlan): void {
@@ -217,7 +237,12 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     homeStorage !== undefined &&
     (homeStorage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 10000;
 
+  const leaving = leavesHome(graph);
   for (const c of graph.rooms[graph.roomName].creeps) {
+    if (leaving && !c.spawning && !postedAway(graph, opsById.get(c.memory.job ?? ""), c)) {
+      runEvacuation(c);
+      continue;
+    }
     if (c.spawning || !c.memory.job) continue;
     const op = opsById.get(c.memory.job);
     if (!op) {
@@ -318,7 +343,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
   }
 
   // --- Spawn op: one strict priority queue, each order to the nearest idle spawn ---
-  if (graph.spawnNode && graph.spawnNode.spawns) {
+  if (graph.spawnNode && graph.spawnNode.spawns && !leaving) {
     const reserved = plan.ops.reduce<Tile[]>(
       (tiles, o) => (o.kind === "spawn" ? tiles.concat(o.inputs.posts ?? []) : tiles),
       []
@@ -487,5 +512,10 @@ export const loop = (): void => {
     runOutposts();
 
     resolveTraffic();
+
+    if (Game.cpu && typeof Game.cpu.getUsed === "function" && Game.cpu.bucket >= 9000 && Game.cpu.limit > 0) {
+      const headroom = Game.cpu.limit * 0.5 - Game.cpu.getUsed();
+      if (headroom > 0) contain("roomRank", () => tickRoomRanks(headroom));
+    }
   });
 };

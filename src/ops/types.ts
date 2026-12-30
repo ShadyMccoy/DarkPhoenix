@@ -159,6 +159,8 @@ export interface NodeGraph {
   claimMine?: { room: string; controllerNodeId: string }[];
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
+  /** In safe mode, where no raid can hurt anyone. */
+  safe?: boolean;
   cores?: Record<string, { x: number; y: number; hits: number }>;
   /** Hostile creeps in sight, by room. */
   hostiles: Record<string, Creep[]>;

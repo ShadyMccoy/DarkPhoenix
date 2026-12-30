@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>FastSim replay</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; height: 100vh; display: flex; flex-direction: column;
+      background: #14161a; color: #d6d8dc; font: 14px system-ui, sans-serif;
+    }
+    #bar { display: flex; gap: 12px; align-items: center; padding: 10px 14px 4px; flex-wrap: wrap; }
+    a { color: #8fc1ff; }
+    #track { padding: 0 14px 8px; }
+    #seek { width: 100%; margin: 0; display: block; }
+    #marks { position: relative; height: 9px; margin: 0 8px; }
+    #marks button { position: absolute; top: 0; width: 5px; height: 9px; padding: 0; border: 0; border-radius: 1px; cursor: pointer; transform: translateX(-50%); }
+    .error { background: #ff5a5a; }
+    .level { background: #b678ff; }
+    button, input[type="number"] {
+      background: #2a2e36; color: inherit; border: 1px solid #4a505c; border-radius: 4px; padding: 5px 12px; font: inherit;
+    }
+    #speed { width: 80px; padding: 5px; }
+    #speedbar { vertical-align: middle; width: 130px; }
+    #tick { font-variant-numeric: tabular-nums; margin-left: auto; }
+    #note { margin: 0 14px 8px; padding: 8px 12px; background: #3a2024; border-radius: 4px; white-space: pre-wrap; max-height: 110px; overflow: auto; }
+    #wrap { flex: 1; min-height: 0; display: flex; gap: 16px; padding: 0 14px 14px; }
+    canvas { flex: 1; min-width: 0; height: 100%; cursor: grab; }
+    #side { width: 270px; overflow: auto; line-height: 1.7; font-variant-numeric: tabular-nums; }
+    #side i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; }
+    #tip { color: #ffe56d; white-space: pre-line; min-height: 96px; line-height: 1.5; overflow-wrap: anywhere; }
+    #events button { display: block; width: 100%; text-align: left; margin-top: 5px; padding: 3px 8px; background: none; border-width: 0 0 0 3px; border-radius: 0; cursor: pointer; overflow-wrap: anywhere; }
+    #events .error { background: none; border-color: #ff5a5a; }
+    #events .level { background: none; border-color: #b678ff; }
+  </style>
+  <div id="bar">
+    <a href="index.html">All replays</a><b id="title"></b>
+    <button id="play">Pause</button><button id="back">−1</button><button id="fwd">+1</button>
+    <label>Speed <input id="speedbar" type="range" min="0" max="1000" aria-label="Speed slider" /></label>
+    <label><input id="speed" type="number" step="any" aria-label="Ticks per second" /> ticks/s</label>
+    <button id="nextsend">Next send</button><button id="nexterror">Next error</button><button id="fit">Whole map</button>
+    <span id="tick"></span>
+  </div>
+  <div id="track"><input id="seek" type="range" min="0" value="0" aria-label="Tick" /><div id="marks"></div></div>
+  <div id="note" hidden></div>
+  <div id="wrap">
+    <canvas id="c"></canvas>
+    <div id="side">
+      <div id="tip"></div>
+      <div id="stats"></div>
+      <div id="events"></div>
+    </div>
+  </div>
+  <script>
+    const D = /*DATA*/ null;
+    const $ = id => document.getElementById(id);
+    const frameCount = D.frames.length;
+    const tickOf = i => D.t0 + i * D.every;
+    const KEY_EVERY = 200;
+    const S = 16;
+    const ROOM = 50 * S;
+    const LEVEL_UNIT = 1e8;
+    const CYAN = "#6ff0ff";
+
+    const ROLES = [
+      ["miner", /^(mine|harv)/, "#f5c542"],
+      ["hauler", /^(haul|roadHaul|bridge|feed|send)/, "#4aa3ff"],
+      ["filler", /^(fill|tell)/, "#ff8a65"],
+      ["upgrader", /^upgrad/, "#b678ff"],
+      ["builder", /^(build|repair)/, "#4cd07d"],
+      ["other", /./, "#e3e6ea"]
+    ];
+    const OTHER = ROLES[ROLES.length - 1];
+    const HOSTILE = ["hostile", null, "#ff3b3b"];
+    const ORDER = [
+      "road", "container", "rampart", "constructionSite", "extension", "link", "tower", "lab", "terminal", "storage",
+      "mineral", "source", "controller", "spawn", "energy"
+    ];
+    const DOING = {
+      harvest: ["harvesting", "#ffe56d"], build: ["building", "#4cd07d"], repair: ["repairing", "#4cd07d"],
+      upgradeController: ["upgrading", "#b678ff"], attack: ["attacking", "#ff4040"], rangedAttack: ["attacking", "#ff4040"],
+      heal: ["healing", "#80ff80"], runReaction: ["reacting", "#ff5fd0"]
+    };
+    const HOLDS = {
+      extension: 200, spawn: 300, source: 3000, container: 2000, storage: 1e6, tower: 1000, link: 800, terminal: 3e5, lab: 5000
+    };
+    const NAMES = { constructionSite: "construction site", energy: "dropped", invaderCore: "invader core", keeperLair: "keeper lair" };
+
+    const cells = D.roomNames.map(name => {
+      const m = name.match(/([WE])(\d+)([NS])(\d+)/);
+      return [m[1] === "W" ? -m[2] - 1 : +m[2], m[3] === "N" ? -m[4] - 1 : +m[4]];
+    });
+    const minX = Math.min(...cells.map(p => p[0]));
+    const minY = Math.min(...cells.map(p => p[1]));
+    const origin = cells.map(([x, y]) => [(x - minX) * ROOM, (y - minY) * ROOM]);
+    const mapW = Math.max(...origin.map(p => p[0])) + ROOM;
+    const mapH = Math.max(...origin.map(p => p[1])) + ROOM;
+    const at = (room, x, y) => [origin[room][0] + x * S + S / 2, origin[room][1] + y * S + S / 2];
+    const spot = row => at(row[1], row[2], row[3]);
+
+    const canvas = $("c");
+    const g = canvas.getContext("2d");
+    const ground = D.roomNames.map(name => {
+      const tile = document.createElement("canvas");
+      tile.width = tile.height = 50;
+      const b = tile.getContext("2d");
+      for (let k = 0; k < 2500; k++) {
+        const t = +D.terrain[name][k];
+        b.fillStyle = t & 1 ? "#0c0d0f" : t & 2 ? "#29331f" : "#2b2f36";
+        b.fillRect(k % 50, Math.floor(k / 50), 1, 1);
+      }
+      return tile;
+    });
+
+    let state = new Map();
+    let before = new Map();
+    let about = new Map();
+    let cur = 0;
+    const keys = [];
+    function apply(rows, info, [changed, gone, learned]) {
+      for (const row of changed) rows.set(row[0], row);
+      for (const id of gone) rows.delete(id);
+      for (const row of learned) info.set(row[0], row);
+    }
+    {
+      const rows = new Map();
+      const info = new Map();
+      D.frames.forEach((frame, i) => {
+        apply(rows, info, frame);
+        if (i % KEY_EVERY === 0) keys.push([new Map(rows), new Map(info)]);
+      });
+    }
+    function go(target) {
+      const t = Math.max(0, Math.min(frameCount - 1, target));
+      if (t < cur || t - cur > KEY_EVERY || !state.size) {
+        const k = Math.floor(t / KEY_EVERY);
+        state = new Map(keys[k][0]);
+        about = new Map(keys[k][1]);
+        before = new Map(state);
+        cur = k * KEY_EVERY;
+      }
+      while (cur < t) {
+        if (cur === t - 1) before = new Map(state);
+        apply(state, about, D.frames[++cur]);
+      }
+    }
+
+    const view = { x: 0, y: 0, k: 1, fitted: true };
+    let chosen = null;
+    function size() {
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.round(canvas.clientWidth * dpr);
+      const h = Math.round(canvas.clientHeight * dpr);
+      if (canvas.width !== w || canvas.height !== h) Object.assign(canvas, { width: w, height: h });
+      if (!view.fitted) return;
+      view.k = Math.min(w / mapW, h / mapH);
+      view.x = (w - mapW * view.k) / 2;
+      view.y = (h - mapH * view.k) / 2;
+    }
+    const mouse = e => {
+      const box = canvas.getBoundingClientRect();
+      return [((e.clientX - box.left) * canvas.width) / box.width, ((e.clientY - box.top) * canvas.height) / box.height];
+    };
+
+    const square = (x, y, side, fill, line) => {
+      if (fill) { g.fillStyle = fill; g.fillRect(x - side / 2, y - side / 2, side, side); }
+      if (line) { g.strokeStyle = line; g.lineWidth = 2; g.strokeRect(x - side / 2, y - side / 2, side, side); }
+    };
+    const dot = (x, y, radius, fill, line, width = 2) => {
+      g.beginPath();
+      g.arc(x, y, Math.max(0, radius), 0, 7);
+      if (fill) { g.fillStyle = fill; g.fill(); }
+      if (line) { g.strokeStyle = line; g.lineWidth = width; g.stroke(); }
+    };
+    const label = (text, x, y, px, outline) => {
+      g.font = `bold ${px}px sans-serif`;
+      g.textAlign = "center";
+      if (outline) { g.lineWidth = 6; g.strokeStyle = "#000"; g.strokeText(text, x, y); }
+      g.fillStyle = "#fff";
+      g.fillText(text, x, y);
+      g.textAlign = "left";
+    };
+
+    const LOOK = {
+      road: (x, y) => square(x, y, S, "#4a505c"),
+      container: (x, y, full) => { square(x, y, 15, "#3a3220", "#e0b341"); square(x, y, 13 * full, "#e0b341"); },
+      constructionSite: (x, y, full) => { square(x, y, 13, null, "#4cd07d"); square(x, y, 11 * full, "#4cd07d"); },
+      extension: (x, y, full) => { dot(x, y, 6, "#5a5538", "#99936b"); dot(x, y, 5 * full, "#ffe56d"); },
+      source: (x, y, full) => { square(x, y, 18, "#5a5020"); square(x, y, 18 * full, "#ffe56d"); },
+      spawn: (x, y, full) => { dot(x, y, 13, "#444", "#fff"); dot(x, y, 10 * full, "#ffe56d"); },
+      controller: (x, y, full, row) => { dot(x, y, 15, "#111", "#fff"); label(Math.floor(row[4] / LEVEL_UNIT), x, y + 6, 18); },
+      energy: (x, y, full, row) => dot(x, y, Math.min(14, 3 + Math.sqrt(row[4]) / 5), "rgba(255,200,0,.5)"),
+      mineral: (x, y) => dot(x, y, 8, "#8ad"),
+      storage: (x, y, full) => { square(x, y, 24, "#555", "#ddd"); square(x, y, 20 * Math.sqrt(full), "#ffe56d"); },
+      terminal: (x, y, full) => { square(x, y, 24, "#355", CYAN); square(x, y, 20 * Math.sqrt(full), "#ffe56d"); },
+      tower: (x, y) => dot(x, y, 9, "#833", "#fff"),
+      link: (x, y, full) => { square(x, y, 12, "#366", "#8ff"); square(x, y, 9 * full, "#ffe56d"); },
+      lab: (x, y) => dot(x, y, 8, "#5a3550", "#ff5fd0"),
+      rampart: (x, y) => square(x, y, S, "rgba(80,200,80,.2)")
+    };
+
+    const metaOf = row => D.meta[row[0]];
+    const roleOf = row => (metaOf(row)[2] ? HOSTILE : ROLES.find(r => r[1].test(metaOf(row)[1])) || OTHER);
+
+    function between(row, f) {
+      const [x, y] = spot(row);
+      const old = before.get(row[0]);
+      if (!old || f >= 1) return [x, y];
+      const [a, b] = spot(old);
+      return Math.hypot(x - a, y - b) < 4 * S * D.every ? [a + (x - a) * f, b + (y - b) * f] : [x, y];
+    }
+
+    function beam(row, x, y) {
+      if (row.length <= 5) return;
+      g.strokeStyle = DOING[D.actions[row[5]]][1];
+      g.globalAlpha = 0.6;
+      g.lineWidth = 2;
+      for (let i = 6; i + 1 < row.length; i += 2) {
+        const [tx, ty] = at(row[1], row[i], row[i + 1]);
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(tx, ty);
+        g.stroke();
+      }
+      g.globalAlpha = 1;
+    }
+
+    function draw(f) {
+      size();
+      if (chosen !== null && !state.has(chosen)) chosen = null;
+      if (chosen !== null && !view.fitted && metaOf(state.get(chosen))[0] === "creep") {
+        const [x, y] = between(state.get(chosen), f);
+        view.x = canvas.width / 2 - x * view.k;
+        view.y = canvas.height / 2 - y * view.k;
+      }
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.fillStyle = "#14161a";
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      g.setTransform(view.k, 0, 0, view.k, view.x, view.y);
+      g.imageSmoothingEnabled = false;
+      D.roomNames.forEach((name, i) => {
+        const [x, y] = origin[i];
+        g.drawImage(ground[i], x, y, ROOM, ROOM);
+        g.strokeStyle = "#6b7280";
+        g.lineWidth = 2;
+        g.strokeRect(x, y, ROOM, ROOM);
+        g.fillStyle = "#9aa0ab";
+        g.font = "24px sans-serif";
+        g.fillText(name, x + 10, y + 28);
+      });
+
+      const kinds = {};
+      for (const row of state.values()) (kinds[metaOf(row)[0]] = kinds[metaOf(row)[0]] || []).push(row);
+      const rest = Object.keys(kinds).filter(k => !ORDER.includes(k) && k !== "creep");
+      for (const kind of [...ORDER, ...rest]) {
+        for (const row of kinds[kind] || []) {
+          const [x, y] = spot(row);
+          const room = (about.get(row[0]) || [])[1] || HOLDS[kind] || 1;
+          if (LOOK[kind]) LOOK[kind](x, y, Math.min(1, row[4] / room), row);
+          else square(x, y, 12, metaOf(row)[2] ? "#722" : "#556", metaOf(row)[2] ? HOSTILE[2] : "#aaa");
+          beam(row, x, y);
+        }
+      }
+      const count = {};
+      for (const row of kinds.creep || []) {
+        const [x, y] = between(row, f);
+        const role = roleOf(row);
+        count[role[0]] = (count[role[0]] || 0) + 1;
+        beam(row, x, y);
+        dot(x, y, 7, role[2], "#000");
+        if (row[4] > 0) dot(x, y, 3, "#fff");
+        if (row[0] === chosen) dot(x, y, 14, null, "#fff", 3);
+      }
+      if (chosen !== null && metaOf(state.get(chosen))[0] !== "creep") {
+        const [x, y] = spot(state.get(chosen));
+        dot(x, y, 20, null, "#fff", 3);
+      }
+      drawSends(kinds.terminal || [], f);
+      panel(kinds, count);
+    }
+
+    function drawSends(terminals, f) {
+      const now = cur + f - 1;
+      const span = Math.max(10, speed * 0.8) / D.every;
+      const find = room => terminals.find(r => D.roomNames[r[1]] === room);
+      for (const s of D.sends) {
+        const age = now - s.i + 1;
+        if (age < 0 || age >= span) continue;
+        const a = find(s.from);
+        if (!a) continue;
+        const [x1, y1] = spot(a);
+        const b = find(s.to);
+        const [x2, y2] = b ? spot(b) : [mapW / 2, -20];
+        const q = age / span;
+        const mx = (x1 + x2) / 2 + (y1 - y2) * 0.18;
+        const my = (y1 + y2) / 2 + (x2 - x1) * 0.18;
+        const curve = (p, m, r) => (1 - q) ** 2 * p + 2 * q * (1 - q) * m + q * q * r;
+        g.globalAlpha = 0.5;
+        g.strokeStyle = CYAN;
+        g.lineWidth = 4;
+        g.setLineDash([12, 10]);
+        g.beginPath();
+        g.moveTo(x1, y1);
+        g.quadraticCurveTo(mx, my, x2, y2);
+        g.stroke();
+        g.setLineDash([]);
+        g.globalAlpha = 1;
+        const px = curve(x1, mx, x2);
+        const py = curve(y1, my, y2);
+        dot(px, py, 15, CYAN, "#fff", 3);
+        label(`${s.n.toLocaleString()} ${s.res}`, px, py - 24, 24, true);
+      }
+      for (const row of terminals) {
+        const s = D.sends.filter(send => send.from === D.roomNames[row[1]] && send.i <= cur).pop();
+        const left = s ? 10 - (cur - s.i + f) * D.every : 0;
+        if (left <= 0) continue;
+        const [x, y] = spot(row);
+        g.strokeStyle = CYAN;
+        g.lineWidth = 5;
+        g.beginPath();
+        g.arc(x, y, 24, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(1, left / 10));
+        g.stroke();
+        label(Math.ceil(left), x, y + 7, 20);
+      }
+    }
+
+    function describe(row) {
+      const [kind, name, side] = metaOf(row);
+      const [, room, cargo, job, body, hatching] = about.get(row[0]) || [];
+      if (kind === "road") return "road";
+      const lines = [`${side ? "hostile " : ""}${NAMES[kind] || kind} ${name}`.trim()];
+      if (kind === "controller") lines.push(`level ${Math.floor(row[4] / LEVEL_UNIT)}, ${(row[4] % LEVEL_UNIT).toLocaleString()} points`);
+      else if (cargo) lines.push(`holds ${cargo}`);
+      else if (kind !== "mineral" && kind !== "rampart") lines.push(`${kind === "constructionSite" ? "progress" : "energy"} ${row[4].toLocaleString()}${room ? ` of ${room.toLocaleString()}` : ""}`);
+      if (job) lines.push(`job ${job}`);
+      if (body) lines.push(body);
+      if (hatching) lines.push("still spawning");
+      if (row.length > 5) lines.push(DOING[D.actions[row[5]]][0]);
+      return lines.join("\n");
+    }
+
+    let pointed = [];
+    let panelText = "";
+    function panel(kinds, count) {
+      $("tick").textContent = `tick ${tickOf(cur).toLocaleString()}`;
+      $("seek").value = cur;
+      const shown = chosen !== null ? [state.get(chosen)] : pointed.map(id => state.get(id)).filter(Boolean);
+      const tip = shown.length ? shown.map(describe).join("\n") : "Point at anything to see what it is.\nClick a creep to follow it.\nScroll to zoom, drag to move.";
+      if ($("tip").textContent !== tip) $("tip").textContent = tip;
+      const sent = D.sends.filter(s => s.i <= cur);
+      const roles = count.hostile ? [...ROLES, HOSTILE] : ROLES;
+      const text =
+        roles.map(r => `<div><i style="background:${r[2]}"></i>${r[0]}: ${count[r[0]] || 0}</div>`).join("") +
+        "<div>White centre: carrying</div><br>" +
+        (kinds.controller || []).filter(r => r[4] > 0).map(r =>
+          `<div>${D.roomNames[r[1]]}: level ${Math.floor(r[4] / LEVEL_UNIT)}, ${(r[4] % LEVEL_UNIT).toLocaleString()} points</div>`).join("") +
+        (D.sends.length ? `<br><div>Terminal sends so far: ${sent.length} of ${D.sends.length}</div>` +
+          sent.slice(-6).reverse().map(s => `<div>${tickOf(s.i).toLocaleString()}: ${s.from} to ${s.to}, ${s.n.toLocaleString()} ${s.res}</div>`).join("") : "");
+      if (text !== panelText) $("stats").innerHTML = panelText = text;
+    }
+
+    const MIN_SPEED = 0.5;
+    const MAX_SPEED = 2000 * D.every;
+    let speed = 20 * D.every;
+    function setSpeed(value, typed) {
+      if (!(value > 0)) return;
+      speed = Math.max(MIN_SPEED, Math.min(MAX_SPEED, value));
+      if (!typed) $("speed").value = speed < 10 ? speed.toFixed(1) : Math.round(speed);
+      $("speedbar").value = (1000 * Math.log(speed / MIN_SPEED)) / Math.log(MAX_SPEED / MIN_SPEED);
+    }
+    $("speed").min = MIN_SPEED;
+    $("speed").max = MAX_SPEED;
+    $("speedbar").oninput = e => setSpeed(MIN_SPEED * Math.pow(MAX_SPEED / MIN_SPEED, e.target.value / 1000));
+    $("speed").oninput = e => setSpeed(+e.target.value, true);
+    $("speed").onchange = () => setSpeed(speed);
+    setSpeed(speed);
+
+    let on = true;
+    let part = 0;
+    let last = performance.now();
+    const play = value => { on = value; $("play").textContent = on ? "Pause" : "Play"; };
+    const jump = i => { part = 0; go(i); };
+    const step = n => { play(false); jump(cur + n); };
+    const toggle = () => { if (!on && cur >= frameCount - 1) jump(0); play(!on); };
+    function loop(now) {
+      const seconds = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      if (on) {
+        part += (seconds * speed) / D.every;
+        if (part >= 1) { go(cur + Math.floor(part)); part %= 1; }
+        if (cur >= frameCount - 1) play(false);
+      }
+      draw(on ? part : 1);
+      requestAnimationFrame(loop);
+    }
+
+    const errors = D.events.filter(e => e.kind === "error");
+    const nextOf = list => () => { const next = list.find(e => e.i > cur) || list[0]; jump(next.i); };
+    $("nextsend").hidden = !D.sends.length;
+    $("nextsend").onclick = nextOf(D.sends);
+    $("nexterror").hidden = !errors.length;
+    $("nexterror").onclick = () => { play(false); nextOf(errors)(); };
+    for (const e of D.events) {
+      const mark = $("marks").appendChild(document.createElement("button"));
+      const line = $("events").appendChild(document.createElement("button"));
+      const text = `${tickOf(e.i).toLocaleString()}: ${e.text.split("\n")[0]}`;
+      Object.assign(mark, { className: e.kind, title: text, onclick: () => jump(e.i) });
+      mark.setAttribute("aria-label", text);
+      mark.style.left = `${(100 * e.i) / Math.max(1, frameCount - 1)}%`;
+      Object.assign(line, { className: e.kind, textContent: text, title: e.text, onclick: () => jump(e.i) });
+    }
+
+    $("title").textContent = document.title = D.title;
+    $("note").textContent = D.note;
+    $("note").hidden = !D.note;
+    $("seek").max = frameCount - 1;
+    $("seek").oninput = e => jump(+e.target.value);
+    $("play").onclick = toggle;
+    $("back").onclick = () => step(-1);
+    $("fwd").onclick = () => step(1);
+    $("fit").onclick = () => { view.fitted = true; chosen = null; };
+    document.onkeydown = e => {
+      if (e.target.type === "number") return;
+      const act = { " ": toggle, ArrowLeft: () => step(e.shiftKey ? -50 : -1), ArrowRight: () => step(e.shiftKey ? 50 : 1), Escape: $("fit").onclick }[e.key];
+      if (!act) return;
+      e.preventDefault();
+      act();
+    };
+
+    function under([px, py]) {
+      const x = (px - view.x) / view.k / S;
+      const y = (py - view.y) / view.k / S;
+      const f = on ? part : 1;
+      const hit = [...state.values()].filter(row => {
+        const [ox, oy] = metaOf(row)[0] === "creep" ? between(row, f) : spot(row);
+        return Math.abs(ox / S - x) <= 0.5 && Math.abs(oy / S - y) <= 0.5;
+      });
+      return hit.sort((a, b) => (metaOf(b)[0] === "creep") - (metaOf(a)[0] === "creep")).map(row => row[0]);
+    }
+    let drag = null;
+    canvas.onpointerdown = e => { canvas.setPointerCapture(e.pointerId); drag = { from: mouse(e), x: view.x, y: view.y, moved: false }; };
+    canvas.onpointermove = e => {
+      const p = mouse(e);
+      if (!drag) { pointed = under(p); return; }
+      const [dx, dy] = [p[0] - drag.from[0], p[1] - drag.from[1]];
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+      drag.moved = true;
+      chosen = null;
+      Object.assign(view, { x: drag.x + dx, y: drag.y + dy, fitted: false });
+    };
+    canvas.onpointerup = e => {
+      if (drag && !drag.moved) {
+        const hit = under(mouse(e)).find(id => D.meta[id][0] !== "road");
+        chosen = hit === undefined || hit === chosen ? null : hit;
+      }
+      drag = null;
+    };
+    canvas.addEventListener("wheel", e => {
+      e.preventDefault();
+      const [px, py] = mouse(e);
+      const least = Math.min(canvas.width / mapW, canvas.height / mapH);
+      const k = Math.min(8, Math.max(least, view.k * Math.exp(-e.deltaY * 0.0015)));
+      if (k <= least * 1.001) { view.fitted = true; return; }
+      Object.assign(view, { x: px - ((px - view.x) * k) / view.k, y: py - ((py - view.y) * k) / view.k, k, fitted: false });
+    }, { passive: false });
+
+    jump(0);
+    if (location.hash) { jump(Math.round((+location.hash.slice(1) - D.t0) / D.every)); play(false); }
+    requestAnimationFrame(loop);
+  </script>
+</html>

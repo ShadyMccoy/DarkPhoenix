@@ -117,3 +117,6 @@ test/fixtures/snapshots/
 # the audit.
 # ---------------------------------------------------------------------------
 test/fixtures/telemetry/*.json
+
+# Recorded sims (npm run watch)
+/replays

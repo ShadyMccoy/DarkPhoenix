@@ -59,7 +59,7 @@ const EXIT_BORDERS: [ExitKey, (i: number) => [number, number]][] = [
 let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
-let stuck = new Map<string, { room: string; x: number; y: number; ticks: number }>();
+let stuck = new Map<string, { room: string; x: number; y: number; ticks: number; dir: DirectionConstant }>();
 const STUCK_TICKS = 2;
 /** Shorter waits are normal in a crowd: serving them out of turn costs more than it saves. */
 const HELD_UP_TICKS = 20;
@@ -78,16 +78,78 @@ function walksIntoPeril(c: Creep, direction: DirectionConstant): boolean {
   const [dx, dy] = DIRECTIONS[direction];
   return !hunter(c) && inPeril(roomName, x + dx, y + dy) && !inPeril(roomName, x, y);
 }
+
+function eachBirthTile(roomName: string, fn: (x: number, y: number) => void): void {
+  const spawns = Game.spawns;
+  if (!spawns) return;
+  for (const s of Object.values(spawns)) {
+    if (s.pos.roomName !== roomName || !s.spawning?.directions) continue;
+    const baby = Game.creeps?.[s.spawning.name];
+    if (!baby || baby.getActiveBodyparts?.(MOVE) !== 0) continue;
+    for (const d of s.spawning.directions) {
+      const offset = DIRECTIONS[d];
+      if (offset) fn(s.pos.x + offset[0], s.pos.y + offset[1]);
+    }
+  }
+}
+
+function isBirthTile(roomName: string, x: number, y: number): boolean {
+  let hit = false;
+  eachBirthTile(roomName, (bx, by) => {
+    if (bx === x && by === y) hit = true;
+  });
+  return hit;
+}
+
+function walksIntoBirth(c: Creep, direction: DirectionConstant): boolean {
+  const offset = DIRECTIONS[direction];
+  if (!offset) return false;
+  return isBirthTile(c.pos.roomName, c.pos.x + offset[0], c.pos.y + offset[1]);
+}
 const LOADS_AT_SOURCE = /^(haul:src|roadHaul:src|haulMineral):/;
 const waitsForLoad = (c: Creep): boolean =>
   LOADS_AT_SOURCE.test(jobOf(c)) && !c.memory.d && c.store.getUsedCapacity() === 0;
 
+const isSupply = (s: Structure): boolean =>
+  s.structureType === STRUCTURE_STORAGE ||
+  s.structureType === STRUCTURE_CONTAINER ||
+  s.structureType === STRUCTURE_LINK;
+
+function keepsSupply(blocker: Creep, x: number, y: number): boolean {
+  const room = Game.rooms?.[blocker.pos.roomName];
+  if (!room || typeof room.lookForAtArea !== "function") return true;
+  const { x: bx, y: by } = blocker.pos;
+  const top = Math.max(0, by - 1);
+  const left = Math.max(0, bx - 1);
+  const bottom = Math.min(49, by + 1);
+  const right = Math.min(49, bx + 1);
+  const near = (pos: RoomPosition): boolean => Math.max(Math.abs(pos.x - x), Math.abs(pos.y - y)) <= 1;
+  if (
+    typeof LOOK_STRUCTURES !== "undefined" &&
+    !room
+      .lookForAtArea(LOOK_STRUCTURES, top, left, bottom, right, true)
+      .every(e => !isSupply(e.structure) || near(e.structure.pos))
+  ) {
+    return false;
+  }
+  if (
+    typeof LOOK_RESOURCES !== "undefined" &&
+    !room
+      .lookForAtArea(LOOK_RESOURCES, top, left, bottom, right, true)
+      .every(e => e.resource.resourceType !== RESOURCE_ENERGY || e.resource.amount <= 0 || near(e.resource.pos))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): boolean {
   if (!blocker.my || blocker.spawning || blocker.fatigue > 0 || anchored(blocker)) return false;
   if (allowDisplace) return true;
-  return (working.get(blocker.name) ?? []).every(
+  const inRange = (working.get(blocker.name) ?? []).every(
     w => Math.max(Math.abs(w.pos.x - x), Math.abs(w.pos.y - y)) <= w.range
   );
+  return inRange && (!heavyWorker(blocker) || keepsSupply(blocker, x, y));
 }
 
 type WorkVerb = keyof typeof WORK_RANGE;
@@ -128,6 +190,13 @@ export function installTraffic(): void {
   const move = proto.move;
   proto.move = function (this: Creep, target: DirectionConstant | Creep): ScreepsReturnCode {
     if (typeof target === "number" && walksIntoPeril(this, target)) return OK;
+    if (typeof target === "number" && walksIntoBirth(this, target)) {
+      if (this.memory) {
+        // eslint-disable-next-line no-underscore-dangle
+        delete this.memory._move;
+      }
+      return OK;
+    }
     const rc = move.call(this, target);
     if (rc === OK && typeof target === "number") intents.set(this.name, target);
     return rc;
@@ -179,11 +248,28 @@ export function installTraffic(): void {
           });
         }
         if (room) {
+          const wait = stuck.get(this.name);
+          const off =
+            wait &&
+            wait.ticks >= HELD_UP_TICKS &&
+            wait.room === roomName &&
+            wait.x === this.pos.x &&
+            wait.y === this.pos.y
+              ? DIRECTIONS[wait.dir]
+              : undefined;
+          const bx = off ? wait!.x + off[0] : -1;
+          const by = off ? wait!.y + off[1] : -1;
           for (const other of room.find(FIND_CREEPS)) {
             if (other.id === this.id) continue;
-            const cost = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
+            const cost =
+              !other.my || anchored(other)
+                ? 255
+                : heavyWorker(other) || (other.pos.x === bx && other.pos.y === by)
+                ? HEAVY_WORKER_COST
+                : CREEP_COST;
             matrix.set(other.pos.x, other.pos.y, cost);
           }
+          eachBirthTile(roomName, (x, y) => matrix.set(x, y, 255));
           for (const tile of (!hunter(this) && perilIn(roomName)?.tiles) || []) {
             const [x, y] = [Math.floor(tile / 50), tile % 50];
             if (matrix.get(x, y) < PERIL_COST) matrix.set(x, y, PERIL_COST);
@@ -223,13 +309,13 @@ export function installTraffic(): void {
 
 /** Call before any creep acts. */
 export function beginTraffic(): void {
-  const still = new Map<string, { room: string; x: number; y: number; ticks: number }>();
-  for (const name of intents.keys()) {
+  const still = new Map<string, { room: string; x: number; y: number; ticks: number; dir: DirectionConstant }>();
+  for (const [name, dir] of intents.entries()) {
     const c = Game.creeps[name];
     if (!c || c.fatigue > 0) continue;
     const was = stuck.get(name);
     const same = was !== undefined && was.room === c.pos.roomName && was.x === c.pos.x && was.y === c.pos.y;
-    still.set(name, { room: c.pos.roomName, x: c.pos.x, y: c.pos.y, ticks: same ? was!.ticks + 1 : 0 });
+    still.set(name, { room: c.pos.roomName, x: c.pos.x, y: c.pos.y, ticks: same ? was!.ticks + 1 : 0, dir });
   }
   stuck = still;
   intents = new Map();
@@ -264,6 +350,7 @@ export function resolveTraffic(): void {
         ? passesEmpty
         : !isMiner(blocker)
       : held && isMiner(mover) && waitsForLoad(blocker);
+    if (isBirthTile(mover.pos.roomName, mover.pos.x, mover.pos.y)) continue;
     if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;
     const back = (((direction + 3) % 8) + 1) as DirectionConstant;

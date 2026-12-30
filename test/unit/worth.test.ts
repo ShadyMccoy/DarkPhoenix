@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { Bid, MIN_LOT, Market, ORE_CAP, bestSale, keepWorth, median, shipShare, usualWorth } from "../../src/ops/worth";
+import { Bid, MIN_LOT, Market, ORE_CAP, bestSale, fullLot, keepWorth, median, shipShare, usualWorth } from "../../src/ops/worth";
 
 const bid = (id: string, price: number, range: number, amount = 10000): Bid => ({ id, price, range, amount });
 /** Energy usually costs 2 credits and Z 6, so Z is worth 3 energy. */
@@ -67,6 +67,29 @@ describe("gym 3: which bid to serve", () => {
 
   it("a dust order at a great price loses to a deep one", () => {
     assert.equal(sell([bid("dust", 20, 1, 100), bid("deep", 9, 1, 5000)])!.bid.id, "deep");
+  });
+});
+
+describe("a lot is filled up to what its rounded-up fee ships", () => {
+  const fee = (amount: number, range: number): number => Math.ceil(amount * shipShare(range));
+
+  it("ships 213 one room over for the fee of 200", () => {
+    assert.equal(fee(200, 1), 7);
+    assert.equal(fullLot(200, 1), 213);
+  });
+
+  it("never costs more than the lot asked for, and one unit more would", () => {
+    for (let range = 1; range <= 60; range++)
+      for (let amount = MIN_LOT; amount <= 1200; amount++) {
+        const lot = fullLot(amount, range);
+        assert.isAtLeast(lot, amount, `${amount} over ${range}`);
+        assert.equal(fee(lot, range), fee(amount, range), `${amount} over ${range}`);
+        assert.isAbove(fee(lot + 1, range), fee(amount, range), `${amount} over ${range}`);
+      }
+  });
+
+  it("leaves a lot that ships for nothing as it is", () => {
+    assert.equal(fullLot(200, 0), 200);
   });
 });
 

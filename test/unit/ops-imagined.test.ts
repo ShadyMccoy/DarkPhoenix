@@ -1,5 +1,7 @@
 import { assert } from "chai";
-import { plan } from "../sim/imagine";
+import { plan } from "../../src/ops/imagine";
+
+Object.assign(global, require("@screeps/common/lib/constants"));
 
 const sources = [10, 20];
 const remotes = Array.from({ length: 14 }, (_, i) => 45 + 5 * i);
