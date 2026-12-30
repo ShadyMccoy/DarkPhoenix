@@ -1,5 +1,7 @@
+import { BOOST_MULTS, BodyShape, BoostProfile, boostMult, boostedBuildRate } from "../../sizing";
 import { BUILD_POWER, CREEP_LIFE, HARVEST_POWER, buildRate } from "../../primitives";
-import { BoostSpec, stepBoost } from "./react";
+import type { BoostInput, CreepOpType } from "../contract";
+import { BoostSpec, boostMinerals, stepBoost } from "./react";
 import {
   INTENT_CPU,
   adjacentEnergySource,
@@ -22,8 +24,6 @@ import {
 import type { OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
 import { layRoad, markFirstSpawn, spawnName } from "../sites";
-import type { BodyShape } from "../../sizing";
-import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
 
 const STEP_DIRS: [DirectionConstant, number, number][] = [
@@ -100,17 +100,47 @@ function clearSiteTile(room: Room, site: { x: number; y: number }): void {
   }
 }
 
-export function scoreBuild(body: BodyShape, supplyDist: number, arrivalTtl: number, maxEnergyEt: number): OpScore {
+function buildBoostProfile(boost?: BoostInput): BoostProfile | undefined {
+  const minerals = boostMinerals(boost);
+  if (minerals.length === 0) return undefined;
+  const pick = <K extends keyof typeof BOOST_MULTS>(kind: K): keyof (typeof BOOST_MULTS)[K] | undefined => {
+    let best: string | undefined;
+    let bestMult = 1;
+    for (const m of minerals) {
+      const mult = boostMult(kind, m);
+      if (mult > bestMult) {
+        best = m;
+        bestMult = mult;
+      }
+    }
+    return best as keyof (typeof BOOST_MULTS)[K] | undefined;
+  };
+  const build = pick("build");
+  const carry = pick("carry");
+  const move = pick("move");
+  return build || carry || move ? { build, carry, move } : undefined;
+}
+
+export function scoreBuild(
+  body: BodyShape,
+  supplyDist: number,
+  arrivalTtl: number,
+  maxEnergyEt: number,
+  boost?: BoostInput
+): OpScore {
   if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) return invalidScore("no ttl or WORK/CARRY");
-  const sustained = buildRate(body, supplyDist) * (arrivalTtl / CREEP_LIFE);
-  const rate = Math.min(sustained, maxEnergyEt);
+  const profile = buildBoostProfile(boost);
+  const buildMult = boostMult("build", profile?.build);
+  const sustained =
+    (profile ? boostedBuildRate(body, supplyDist, profile) : buildRate(body, supplyDist)) * (arrivalTtl / CREEP_LIFE);
+  const rate = Math.min(sustained, maxEnergyEt * buildMult);
   const { energyEt: bodyEnergyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
   return {
     ok: rate > 0,
     outputEt: rate,
     arrivalTtl,
     cpEt: 0,
-    consumes: { energyEt: rate + bodyEnergyEt, spawnPartsEt, cpuPerTick: INTENT_CPU + 0.05 },
+    consumes: { energyEt: rate / buildMult + bodyEnergyEt, spawnPartsEt, cpuPerTick: INTENT_CPU + 0.05 },
     value: rate - bodyEnergyEt,
     note: `build ${body.work}W${body.carry}C @ d=${supplyDist} => ${rate.toFixed(1)} prog/t`
   };
@@ -216,15 +246,22 @@ export const buildOp: CreepOpType<"build"> = {
   station: i => i.site.id,
   id: (i, room) =>
     `build:${i.site.id}${i.site.room !== room && i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
-  score: i =>
-    crewed(
+  score: i => {
+    const buildMult = boostMult("build", buildBoostProfile(i.boost)?.build);
+    const sc = crewed(
       "progress",
       i.site.id,
       i.crew,
-      ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate),
-      i.supply.rate,
+      ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate, i.boost),
+      i.supply.rate * buildMult,
       i.supply
-    ),
+    );
+    if (buildMult === 1 || !sc.takes) return sc;
+    return {
+      ...sc,
+      takes: sc.takes.map(t => (t.good === "energy" ? { ...t, rate: t.rate / buildMult } : t))
+    };
+  },
   prepare: ({ graph }, inputs) => {
     const { site, supply } = inputs;
     const from = graph.nodes[supply.at];

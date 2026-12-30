@@ -1,5 +1,7 @@
+import { BOOST_MULTS, BodyShape, boostMult } from "../../sizing";
 import type { BoostInput, CreepOpType } from "../contract";
-import { BoostSpec, stepBoost } from "./react";
+import { BoostSpec, boostMinerals, stepBoost } from "./react";
+import { CARRY_CAP, haulRate, loadedTripTicks } from "../../primitives";
 import {
   INTENT_CPU,
   biggestPile,
@@ -29,9 +31,7 @@ import {
 } from "./shared";
 import type { NodeGraph, OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
-import { haulRate, loadedTripTicks } from "../../primitives";
 import { linkExpectingShot, noteLinkInflow } from "./link";
-import type { BodyShape } from "../../sizing";
 import { moveToward } from "./move";
 import { stepOffBusyTile } from "../traffic";
 
@@ -212,12 +212,33 @@ function hubTermLoadStorage(fromNode: WorldNode, toNode: WorldNode, creep: Creep
   return hasSourceHaul ? storage : undefined;
 }
 
+export function boostMultFor(kind: keyof typeof BOOST_MULTS, boost?: BoostInput): number {
+  let mult = 1;
+  for (const m of boostMinerals(boost)) mult = Math.max(mult, boostMult(kind, m));
+  return mult;
+}
+
 // =========================================================================
 // 3. hauling — moves energy fromNode -> toNode (spawn refills first!)
 // =========================================================================
-export function scoreHaul(body: BodyShape, dist: number, arrivalTtl: number, maxFlow: number): OpScore {
+export function scoreHaul(
+  body: BodyShape,
+  dist: number,
+  arrivalTtl: number,
+  maxFlow: number,
+  boost?: BoostInput
+): OpScore {
   if (arrivalTtl <= 0 || body.carry <= 0) return invalidScore("no arrival ttl or CARRY");
-  const gross = Math.min(haulRate(body.carry, Math.max(dist, 1)), maxFlow);
+  const d = Math.max(dist, 1);
+  const carryMult = boostMultFor("carry", boost);
+  const moveMult = boostMultFor("move", boost);
+  let rate = haulRate(body.carry, d);
+  if (carryMult !== 1 || moveMult !== 1) {
+    const loaded = body.move > 0 ? Math.max(1, Math.ceil((body.work + body.carry) / (body.move * moveMult))) : 1;
+    const empty = body.move > 0 ? Math.max(1, Math.ceil(body.work / (body.move * moveMult))) : 1;
+    rate = (body.carry * CARRY_CAP * carryMult) / (d * (loaded + empty));
+  }
+  const gross = Math.min(rate, maxFlow);
   const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
   // Hauler issues ~1 move intent almost every tick
   const cpuPerTick = INTENT_CPU + 0.05;
@@ -1023,7 +1044,7 @@ export const haulOp: CreepOpType<"haul"> = {
       "energy",
       i.toNodeId,
       i.crew,
-      ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate),
+      ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate, i.boost),
       i.supply.rate,
       i.supply
     ),

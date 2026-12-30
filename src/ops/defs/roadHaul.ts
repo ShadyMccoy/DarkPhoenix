@@ -1,9 +1,9 @@
+import type { BoostInput, CreepOpType } from "../contract";
 import { INTENT_CPU, crewed, haulPath, invalidScore } from "./shared";
 import { ROAD_UPKEEP_ET_PER_TILE, ROAD_WEAR_ET_PER_PART, bodyCost, haulRate, partCount } from "../../primitives";
+import { boostMultFor, haulRun } from "./haul";
 import type { BodyShape } from "../../sizing";
-import type { CreepOpType } from "../contract";
 import type { OpScore } from "../types";
-import { haulRun } from "./haul";
 
 const ROAD_SWAMP_RATIO = 5;
 
@@ -19,13 +19,16 @@ export function scoreRoadHaul(
   roaded: boolean,
   tileCount: number,
   swampTiles = 0,
-  upkeepCount = 1
+  upkeepCount = 1,
+  boost?: BoostInput
 ): OpScore {
   if (!roaded) return invalidScore("requires paved road corridor");
-  if (arrivalTtl <= 0 || body.carry <= 0 || body.move <= 0 || body.work + body.carry > body.move * 2) {
-    return invalidScore("needs arrival ttl and <=2:1 CARRY:MOVE roaded ratio");
+  const moveMult = boostMultFor("move", boost);
+  if (arrivalTtl <= 0 || body.carry <= 0 || body.move <= 0 || body.work + body.carry > body.move * 2 * moveMult) {
+    return invalidScore(`needs arrival ttl and <=${2 * moveMult}:1 CARRY:MOVE roaded ratio`);
   }
-  const gross = Math.min(haulRate(body.carry, Math.max(dist, 1)), maxFlow);
+  const carryMult = boostMultFor("carry", boost);
+  const gross = Math.min(haulRate(body.carry * carryMult, Math.max(dist, 1)), maxFlow);
   const parts = partCount(body);
   const tiles = Math.max(0, tileCount);
   const swamps = Math.min(tiles, Math.max(0, swampTiles));
@@ -60,7 +63,8 @@ export const roadHaulOp: CreepOpType<"roadHaul"> = {
       "energy",
       i.toNodeId,
       i.crew,
-      ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles, i.swampTiles ?? 0, i.crew.rate),
+      ttl =>
+        scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles, i.swampTiles ?? 0, i.crew.rate, i.boost),
       i.supply.rate,
       i.supply
     ),

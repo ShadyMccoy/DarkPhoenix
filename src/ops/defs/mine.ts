@@ -1,4 +1,6 @@
-import { BoostSpec, stepBoost } from "./react";
+import { BodyShape, boostMult } from "../../sizing";
+import type { BoostInput, CreepOpType } from "../contract";
+import { BoostSpec, boostMinerals, stepBoost } from "./react";
 import { HARVEST_POWER, SOURCE_RATE, SOURCE_REGEN_TICKS } from "../../primitives";
 import {
   INTENT_CPU,
@@ -15,16 +17,20 @@ import {
 } from "./shared";
 import type { OpScore, Refill, WorldNode } from "../types";
 import { Report, amount } from "../flow";
-import type { BodyShape } from "../../sizing";
-import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
+
+function harvestBoostMult(boost?: BoostInput): number {
+  let mult = 1;
+  for (const m of boostMinerals(boost)) mult = Math.max(mult, boostMult("harvest", m));
+  return mult;
+}
 
 // =========================================================================
 // 2. sourceMining — static miner at sourceNode -> energyAt(sourceNode)
 // =========================================================================
-export function scoreMine(body: BodyShape, arrivalTtl: number, maxRate = SOURCE_RATE): OpScore {
+export function scoreMine(body: BodyShape, arrivalTtl: number, maxRate = SOURCE_RATE, boost?: BoostInput): OpScore {
   if (arrivalTtl <= 0 || body.work <= 0) return invalidScore("no arrival ttl or WORK");
-  const gross = Math.min(body.work * HARVEST_POWER, maxRate);
+  const gross = Math.min(body.work * HARVEST_POWER * harvestBoostMult(boost), maxRate);
   const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
   // Static miner spends ~1 harvest intent/tick (0.2 CPU) + tiny overhead
   const cpuPerTick = INTENT_CPU + 0.05;
@@ -363,7 +369,7 @@ export const mineOp: CreepOpType<"mine"> = {
       "energy",
       i.handTo ?? i.sourceNodeId,
       i.crew,
-      ttl => scoreMine(i.crew.body, ttl, i.sourceRate),
+      ttl => scoreMine(i.crew.body, ttl, i.sourceRate, i.boost),
       i.sourceRate
     ),
   run: ({ graph }, i, creep) => {
