@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { FighterShape, bodyCost, buildRate, fitToHunt, keeperDuel, keeperOutShare, nextLair } from "../../src/primitives";
+import { FighterShape, bodyCost, buildRate, fitToHunt, keeperDuel, keeperOutShare, nextLair, partCount } from "../../src/primitives";
 import { scoreMine, scoreSpawn } from "../../src/ops/ops";
 import {
   BodyShape,
@@ -73,22 +73,24 @@ describe("sizing", () => {
     assert.isNull(minerBody(800, 10, 1500), "nothing arrives alive");
   });
 
-  for (const budget of [300, 550, 800, 1300]) {
-    for (const walk of [0, 20, 60, 120, 277, 450]) {
-      it(`the miner for ${budget} energy and ${walk} tiles is the best scoreMine knows, within 0.05 e/t`, () => {
-        const net = (body: BodyShape): number => {
-          const score = scoreMine(body, scoreSpawn(body, walk).arrivalTtl ?? 0);
-          return score.ok ? score.value : 0;
-        };
-        let best = 0;
-        for (let work = 1; work <= 5; work++) {
-          for (let move = 1; move <= work; move++) {
-            const body = { work, carry: 0, move };
-            if (bodyCost(body) <= budget) best = Math.max(best, net(body));
+  for (const rate of [5, 10]) {
+    for (const budget of [300, 550, 800, 1300]) {
+      for (const walk of [0, 20, 60, 120, 277, 450]) {
+        it(`the miner for a ${rate} e/t source, ${budget} energy and ${walk} tiles is the best scoreMine knows, within 0.05 e/t`, () => {
+          const net = (body: BodyShape): number => {
+            const score = scoreMine(body, scoreSpawn(body, walk).arrivalTtl ?? 0, rate);
+            return score.ok ? score.value : 0;
+          };
+          let best = 0;
+          for (let work = 1; work <= 5; work++) {
+            for (let move = 1; move <= work; move++) {
+              const body = { work, carry: 0, move };
+              if (bodyCost(body) <= budget) best = Math.max(best, net(body));
+            }
           }
-        }
-        assert.isAtLeast(net(minerBody(budget, 10, walk)!), best - 0.05);
-      });
+          assert.isAtLeast(net(minerBody(budget, rate, walk)!), best - 0.05);
+        });
+      }
     }
   }
 
@@ -123,7 +125,7 @@ describe("sizing", () => {
     assert.deepEqual(haulerBody(99999), { work: 0, carry: 25, move: 25 }, "50-part body limit");
   });
 
-  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, 2M for >=12W with walk >= 15, 2C at RCL8 15W", () => {
+  it("sizes upgraders: floor [1W,1C,1M] at 200, WORK capped at the RCL8 throttle, 2M for >=12W with walk >= 15, 2C for >=10W at budget >= 5000", () => {
     assert.isNull(upgraderBody(199));
     assert.deepEqual(upgraderBody(200), { work: 1, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(300), { work: 2, carry: 1, move: 1 });
@@ -132,21 +134,33 @@ describe("sizing", () => {
     assert.deepEqual(upgraderBody(1600), { work: 15, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1650), { work: 15, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(2300), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(4999, 15), { work: 15, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(5000, 9), { work: 9, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(5000, 10), { work: 10, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(5600), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(10300), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(12300), { work: 15, carry: 2, move: 1 });
-    assert.deepEqual(upgraderBody(12900, 14), { work: 14, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(12900, 14), { work: 14, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(99999), { work: 15, carry: 2, move: 1 }, "no body outdrinks a controller");
     assert.deepEqual(upgraderBody(5600, 15, 14), { work: 15, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(5600, 15, 15), { work: 15, carry: 2, move: 2 });
-    assert.deepEqual(upgraderBody(5600, 14, 14), { work: 14, carry: 1, move: 1 });
-    assert.deepEqual(upgraderBody(5600, 14, 15), { work: 14, carry: 1, move: 2 });
-    assert.deepEqual(upgraderBody(5600, 12, 21), { work: 12, carry: 1, move: 2 });
-    assert.deepEqual(upgraderBody(5600, 11, 21), { work: 11, carry: 1, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 14, 14), { work: 14, carry: 2, move: 1 });
+    assert.deepEqual(upgraderBody(5600, 14, 15), { work: 14, carry: 2, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 12, 21), { work: 12, carry: 2, move: 2 });
+    assert.deepEqual(upgraderBody(5600, 11, 21), { work: 11, carry: 2, move: 1 });
     assert.deepEqual(upgraderBody(1500, 14, 21), { work: 14, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1550, 14, 21), { work: 14, carry: 1, move: 2 });
     assert.deepEqual(upgraderBody(1600, 15, 15), { work: 15, carry: 1, move: 1 });
     assert.deepEqual(upgraderBody(1650, 15, 15), { work: 15, carry: 1, move: 2 });
+    for (const budget of [200, 1650, 2300, 4999, 5000, 5600, 12900]) {
+      for (let maxWork = 1; maxWork <= 15; maxWork++) {
+        for (const walk of [undefined, 14, 15, 30, 50, 100]) {
+          const body = upgraderBody(budget, maxWork, walk)!;
+          assert.isAtMost(bodyCost(body), budget, `budget=${budget} maxWork=${maxWork} walk=${walk}`);
+          assert.isAtMost(partCount(body), 50, `budget=${budget} maxWork=${maxWork} walk=${walk}`);
+        }
+      }
+    }
   });
 
   it("sizes haulers to route AND flow: the 24-CARRY body on a sliver route dies here", () => {

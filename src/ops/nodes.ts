@@ -65,6 +65,7 @@ import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
 import { findPosts } from "./labs";
 import { keepForTender } from "./traffic";
 import { nearer } from "./stock";
+import { wayRaided } from "./defs/move";
 
 interface RoomScan {
   room: Room;
@@ -3607,6 +3608,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const raid = raidOn(name);
     if (raid) raids[name] = raid;
   }
+  const cutOff: Record<string, true> = {};
+  for (const name of ours) if (wayRaided(room.name, name)) cutOff[name] = true;
   const hasActiveMine = (targetRoom: string): boolean => {
     const ids = new Set<string>();
     for (const s of sourceNodes) if (s.room === targetRoom) ids.add(s.id);
@@ -3779,6 +3782,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     claimMine: realm.claimMine[room.name],
     voyage: realm.voyages[room.name],
     raids,
+    cutOff,
     safe: (controller?.safeMode ?? 0) > 0,
     cores,
     hostiles: cache.hostiles,

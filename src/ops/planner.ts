@@ -139,6 +139,8 @@ const ROAD_BODY_SHARE = 0.25;
 const ROAD_FINISH_WINDOW = 1000;
 /** A route half paved changes where it is fed from only for this much more. */
 const SUPPLY_STICKS = 1.15;
+/** Share of a remote source's energy that may never arrive: its crew must pay for itself without it. */
+const REMOTE_LOSS = 0.35;
 /** Income the spawn keeps beyond its bodies' bill, so a wave of replacements is still paid. */
 const SPAWN_SLACK_ET = 6;
 /** A road crew this close to the pace wanted is enough of a crew. */
@@ -784,6 +786,35 @@ function canReachOp(graph: NodeGraph, op: Op, c: Creep): boolean {
   return canReachStation(c, stationOfOp(graph, op), isHaulLike(op) ? op.inputs.dist ?? 0 : 0);
 }
 
+/** The first room in `rooms`, other than home, this op sends its creeps into. */
+function awayRoomIn(graph: NodeGraph, op: Op, rooms: Record<string, unknown>): string | undefined {
+  const kind = op.kind;
+  if (kind === "guard" || kind === "clearCore" || kind === "scout" || kind === "cross" || kind === "spawn")
+    return undefined;
+  const home = graph.roomName;
+  const nodes = graph.nodes;
+  const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
+    supply?: { at: string };
+    site?: { room: string };
+  };
+  let r: string | undefined = nodes[at.sourceNodeId ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = nodes[at.controllerNodeId ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = nodes[at.toNodeId ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = nodes[at.supply?.at ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = at.site?.room;
+  return r !== undefined && r !== home && rooms[r] ? r : undefined;
+}
+
+/** The raided room, other than home, this op sends its creeps into. */
+export const raidedRoom = (graph: NodeGraph, op: Op): string | undefined => awayRoomIn(graph, op, graph.raids);
+
+const isCutOff = (graph: NodeGraph, op: Op): boolean =>
+  graph.cutOff !== undefined && awayRoomIn(graph, op, graph.cutOff) !== undefined;
+
 /** Which creep changes job: the plan's staffing, never the loop's choice. Whoever is left without one joins `idle`. */
 export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = []): Map<Creep, string> {
   const { creeps } = graph.rooms[graph.roomName];
@@ -914,6 +945,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
     const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
     const fits = (op: Op): boolean => {
+      if (isCutOff(graph, op) && c.room.name === graph.roomName) return false;
       if (op.kind === "mine" && producer) return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
       if (op.kind === "fill" && haveOf(op.id) > 0 && isHaulJob(c.memory.job ?? "")) return false;
       if (!canReachOp(graph, op, c)) return false;
@@ -1652,13 +1684,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         sourceRate > SOURCE_RATE
           ? richMinerBody(budget, CPU_PRICE * INTENT_CPU, graph.dens?.[src.room] ? "keepers" : "calm")
           : !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && spawnCount >= 3 && budget >= 10000
-          ? carryingMinerBody(budget, SOURCE_RATE, 5, walkSteps)
+          ? carryingMinerBody(budget, sourceRate, 5, walkSteps)
           : withLinkMiner ||
             (src.link && budget >= 600) ||
             (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
             (!hasContainer && rcl >= 7 && budget >= 5000)
-          ? carryingMinerBody(budget, SOURCE_RATE, 1, walkSteps)
-          : minerBody(budget, SOURCE_RATE, walkSteps);
+          ? carryingMinerBody(budget, sourceRate, 1, walkSteps)
+          : minerBody(budget, sourceRate, walkSteps);
       if (!mBody) continue;
       const mSpawn = scoreSpawn(mBody, walkSteps);
       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
@@ -2131,9 +2163,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const wBody = workmanBody(budget);
     const wSpawn = wBody ? scoreSpawn(wBody, walkSteps) : null;
     const wScore = wBody && wSpawn ? scoreWork(wBody, dist, wSpawn.arrivalTtl ?? 0) : null;
+    const lossEt = chosen && src.room !== roomName ? chosen.chain.leg.outputEt * REMOTE_LOSS : 0;
     const specializedWins =
       chosen !== null &&
-      chosen.chain.leg.outputEt - chosen.chain.totalBodyCost > huntShare &&
+      chosen.chain.leg.outputEt - chosen.chain.totalBodyCost > Math.max(huntShare, lossEt) &&
       (!wScore ||
         (chosen.chain.leg.outputEt - chosen.chain.totalBodyCost) / Math.max(chosen.chain.totalSpawn, 0.01) >=
           wScore.value / Math.max(wScore.consumes.spawnPartsEt, 0.01));
@@ -4337,30 +4370,6 @@ function planHunts(graph: NodeGraph, spawnNode: WorldNode): Map<string, [OpOf<"s
   return hunts;
 }
 
-/** The raided room, other than home, this op sends its creeps into. */
-export function raidedRoom(graph: NodeGraph, op: Op): string | undefined {
-  const kind = op.kind;
-  if (kind === "guard" || kind === "clearCore" || kind === "scout" || kind === "cross" || kind === "spawn")
-    return undefined;
-  const home = graph.roomName;
-  const raids = graph.raids;
-  const nodes = graph.nodes;
-  const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
-    supply?: { at: string };
-    site?: { room: string };
-  };
-  let r: string | undefined = nodes[at.sourceNodeId ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = nodes[at.controllerNodeId ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = nodes[at.toNodeId ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = nodes[at.supply?.at ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = at.site?.room;
-  return r !== undefined && r !== home && raids[r] ? r : undefined;
-}
-
 /** Pick the single next spawn order using one headcount and chain-first priority:
  *   1. Heartbeat (emergency recovery)
  *   2. First body (have === 0) of each op in priority order so a complete
@@ -4615,6 +4624,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       op.retiring ||
       BODILESS_SET.has(op.kind) ||
       raidedRoom(graph, op) ||
+      isCutOff(graph, op) ||
       (op.kind === "hunt" && op.inputs.room !== graph.roomName && graph.raids[op.inputs.room]) ||
       idleReservation(op) ||
       unfedBuild(op) ||
