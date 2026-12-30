@@ -3186,6 +3186,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const to = desk && deskFree >= MINERAL_ROOM ? desk : spawnNode;
     const room = to === desk ? deskFree : storageFree;
     const stock = oreStock(ore.mineralType);
+    /** A deposit once started is finished whatever the stock: the next one grows only then, and takes 50,000 ticks. */
+    const started = ore.mineralAmount < (MINERAL_DENSITY[ore.density] ?? 0);
     const dist = edgeDist(graph, node.id, to.id) + 1;
     const walk = walkTo(graph, node.id);
     if (!Number.isFinite(dist)) return;
@@ -3206,7 +3208,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     };
 
     const crew =
-      stock < ORE_CAP && room >= MINERAL_ROOM && mineralCrew(budget, dist, walk, worth, ore.mineralAmount, wanted);
+      (stock < ORE_CAP || started) &&
+      room >= MINERAL_ROOM &&
+      mineralCrew(budget, dist, walk, worth, ore.mineralAmount, wanted);
     if (crew) {
       const { miner, hauler: carrier, rate } = crew;
       const hire = scoreSpawn(miner, walk);

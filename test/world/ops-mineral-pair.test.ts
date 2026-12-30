@@ -34,7 +34,7 @@ function world(botFile: string, rcl: number, { amount = 70000, stock = 0, bank =
     { type: "controller", x: 25, y: 10, owned: true, level: rcl, progress: 0 },
     { type: "source", x: 12, y: 25 },
     { type: "source", x: 38, y: 25 },
-    { type: "mineral", ...MINERAL, mineralType: ORE, mineralAmount: amount },
+    { type: "mineral", ...MINERAL, mineralType: ORE, mineralAmount: amount, density: 3 },
     { type: "extractor", ...MINERAL, owned: true, user: "bot" },
     { type: "container", x: MINERAL.x - 1, y: MINERAL.y + 1 },
     ...SPAWNS.slice(0, spawns).map((at, i) => ({ type: "spawn", name: `Spawn${i + 1}`, ...at, energy: 300 })),
@@ -106,7 +106,16 @@ describe("ops mineral pair: a standing miner and its hauler work the home minera
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 
-  it("nobody is hired for an empty mineral, nor past the stock cap", () => {
+  it("a deposit once started is emptied, also past the stock cap: the ore is used while the next one grows", () => {
+    const sim = world(bot.file, 8, { amount: 6000, stock: 50000 });
+    runFor(sim, 3500);
+    assert.equal(left(sim), 0, "left part-dug, so the next one does not start to grow");
+    assert.isAbove(find(sim, "mineral")!.nextRegenerationTime, sim.gameTime);
+    assert.isAbove(stored(sim), 55000);
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  it("nobody is hired for an empty mineral, nor to start a full one past the stock cap", () => {
     for (const setup of [{ amount: 0 }, { stock: 50000 }]) {
       const sim = world(bot.file, 8, setup);
       let hired = 0;
