@@ -1,4 +1,5 @@
 /** Walking distance over terrain, through room exits. No walkable path, no answer. */
+import { isSpent, spend } from "./measured";
 
 export interface Place {
   room: string;
@@ -23,9 +24,9 @@ export const GUARD_RANGE = 5;
 /** Plain steps a guarded tile is worth: crossing one guard's ground outlasts a claimer. */
 export const GUARDED_COST = 100;
 /** Farther apart than this many rooms is not walked. */
-const MAX_ROOMS_APART = 3;
+export const MAX_ROOMS_APART = 3;
 /** Rooms around the two ends that a detour may pass through. */
-const DETOUR = 1;
+export const DETOUR = 1;
 
 const DIRS = [
   [0, -1],
@@ -38,19 +39,35 @@ const DIRS = [
   [-1, -1]
 ];
 
-export function roomXY(name: string): { rx: number; ry: number } {
+interface RoomSpot {
+  readonly rx: number;
+  readonly ry: number;
+  /** Rooms from the middle of its ten by ten block. */
+  readonly fromMiddle: number;
+}
+const roomSpots = new Map<string, RoomSpot>();
+
+function readRoomName(name: string): RoomSpot {
   const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
-  return m
-    ? {
-        rx: m[1] === "W" ? -Number(m[2]) - 1 : Number(m[2]),
-        ry: m[3] === "N" ? -Number(m[4]) - 1 : Number(m[4])
-      }
-    : { rx: 0, ry: 0 };
+  if (!m) return { rx: 0, ry: 0, fromMiddle: Infinity };
+  const [x, y] = [Number(m[2]), Number(m[4])];
+  return {
+    rx: m[1] === "W" ? -x - 1 : x,
+    ry: m[3] === "N" ? -y - 1 : y,
+    fromMiddle: Math.max(Math.abs((x % 10) - 5), Math.abs((y % 10) - 5))
+  };
+}
+
+export function roomXY(name: string): RoomSpot {
+  let spot = roomSpots.get(name);
+  if (!spot) roomSpots.set(name, (spot = readRoomName(name)));
+  return spot;
 }
 
 /** Rooms between two, a diagonal counting once. */
 export function roomsApart(a: string, b: string): number {
-  const [p, q] = [roomXY(a), roomXY(b)];
+  const p = roomXY(a);
+  const q = roomXY(b);
   return Math.max(Math.abs(p.rx - q.rx), Math.abs(p.ry - q.ry));
 }
 
@@ -60,18 +77,20 @@ interface Spot {
 }
 
 /** The map puts keepers in the eight rooms round the middle of every ten by ten block. */
-export function inKeeperRing(room: string): boolean {
-  const m = /^[WE](\d+)[NS](\d+)$/.exec(room);
-  const [x, y] = m ? [Number(m[1]) % 10, Number(m[2]) % 10] : [0, 0];
-  return Math.max(Math.abs(x - 5), Math.abs(y - 5)) === 1;
-}
+export const inKeeperRing = (room: string): boolean => roomXY(room).fromMiddle === 1;
 
 /** The room in the middle of that ring: three rich sources, no keepers, and no way in but past them. */
-export function inKeeperCentre(room: string): boolean {
-  const m = /^[WE](\d+)[NS](\d+)$/.exec(room);
-  return m !== null && Number(m[1]) % 10 === 5 && Number(m[2]) % 10 === 5;
+export const inKeeperCentre = (room: string): boolean => roomXY(room).fromMiddle === 0;
+
+/** A room whose ground got dearer or cheaper has both shut and opened. With `all` any walk may have changed. */
+export interface Change {
+  shut: string[];
+  opened: string[];
+  all: boolean;
 }
 
+/** All that `limitRooms` ever changed. */
+export const limitChanges: Change[] = [];
 let closedRooms = new Set<string>();
 let guardedRooms = new Map<string, Spot[]>();
 let doorsIn = new Map<string, Door[]>();
@@ -81,17 +100,27 @@ let limitStamp = "";
 export const doorsOf = (room: string): Door[] => doorsIn.get(room) ?? [];
 
 /** Rooms no creep may enter, the spots keepers hold in rooms a creep may cross, and the portals that are open.
- * Returns whether anything changed: every walk measured before is then void. */
+ * Returns whether anything changed. */
 export function limitRooms(closed: string[], guards: Record<string, Spot[]>, doors: Door[] = []): boolean {
+  const spotsOf = (spots?: Spot[]): string => (spots ?? []).map(g => `${g.x}-${g.y}`).join("+");
   const held = Object.keys(guards)
     .sort()
-    .map(room => `${room}:${guards[room].map(g => `${g.x}-${g.y}`).join("+")}`);
+    .map(room => `${room}:${spotsOf(guards[room])}`);
   const ways = doors.map(d => `${d.room}:${d.x}-${d.y}>${d.to.room}:${d.to.x}-${d.to.y}@${d.closes ?? ""}`).sort();
   const stamp = `${[...closed].sort().join()}|${held.join()}|${ways.join()}`;
   if (stamp === limitStamp) return false;
+  const now = new Set(closed);
+  const reguarded = [...new Set([...guardedRooms.keys(), ...Object.keys(guards)])].filter(
+    room => spotsOf(guardedRooms.get(room)) !== spotsOf(guards[room])
+  );
+  limitChanges.push({
+    shut: closed.filter(room => !closedRooms.has(room)).concat(reguarded),
+    opened: [...closedRooms].filter(room => !now.has(room)).concat(reguarded),
+    all: doorStamp !== ways.join()
+  });
   limitStamp = stamp;
   doorStamp = ways.join();
-  closedRooms = new Set(closed);
+  closedRooms = now;
   guardedRooms = new Map(Object.entries(guards));
   doorsIn = new Map();
   for (const d of doors) {
@@ -119,17 +148,34 @@ export function eachGuardedTile(room: string, visit: (x: number, y: number) => v
 /** No walk from `a` to within `range` of `b` is shorter. Stepping over a border costs nothing. */
 export function leastWalk(a: Place, b: Place, range: number): number {
   if (hasDoors()) return 0;
-  const [p, q] = [roomXY(a.room), roomXY(b.room)];
+  const p = roomXY(a.room);
+  const q = roomXY(b.room);
   const along = (rooms: number, tiles: number): number => Math.abs(rooms * 50 + tiles) - Math.abs(rooms);
   return Math.max(0, Math.max(along(p.rx - q.rx, a.x - b.x), along(p.ry - q.ry, a.y - b.y)) - range);
 }
 
-const roomAt = (rx: number, ry: number): string =>
+export const roomAt = (rx: number, ry: number): string =>
   `${rx < 0 ? `W${-rx - 1}` : `E${rx}`}${ry < 0 ? `N${-ry - 1}` : `S${ry}`}`;
+
+/** Tiles between two looks at what is left of the tick's share. */
+const STRETCH = 256;
+/** No tile yet: the walk goes on when it is asked for again. */
+const PAUSED = -2;
+
+export interface Walk {
+  dist: number;
+  steps: number;
+}
+/** A walk and the rooms it passes. */
+export interface Route extends Walk {
+  via: string[];
+}
 
 const SPAN = 2 * (MAX_ROOMS_APART + DETOUR) + 1;
 const SIDE = SPAN * 50;
 const SHEET = SIDE * SIDE;
+/** From one tile of a sheet to those of DIRS. */
+const STEPS = DIRS.map(([dx, dy]) => dy * SIDE + dx);
 
 /** The square of rooms round one room, by its north-west corner. */
 interface Sheet {
@@ -143,45 +189,80 @@ interface Sheet {
  * are the first sheet; a portal reached that leads off it adds the rooms round its far side as one more sheet below.
  */
 export class Flood {
-  private readonly sheets: Sheet[] = [];
-  private cost = new Uint8Array(0);
-  private read = new Uint8Array(0);
-  private dist = new Uint16Array(0);
-  private steps = new Uint16Array(0);
+  private sheets: Sheet[] = [];
+  private cost!: Uint8Array;
+  private read!: Uint8Array;
+  private dist!: Uint16Array;
+  private steps!: Uint16Array;
   /** When each tile was settled, from 1. */
-  private rank = new Uint32Array(0);
-  private readonly buckets: number[][];
+  private rank!: Uint32Array;
+  private buckets: number[][] = [];
   private settled = 0;
   private d = 0;
   private i = 0;
+  /** Still set at the start of a walk when the game cut off the last one halfway: a tile may be lost. */
+  private isWalking = false;
   private readonly doors = new Map<number, Place>();
   /** The portals that led to a tile. */
   private readonly landings = new Map<number, number[]>();
 
   /** Keepers in the `tamed` rooms are not reckoned with. */
-  public constructor(private readonly terrainOf: TerrainOf, from: Place, private readonly tamed: string[] = []) {
-    const start = this.tile(from, this.addSheet(from.room));
-    this.dist[start] = 0;
-    this.buckets = [[start]];
+  public constructor(
+    private readonly terrainOf: TerrainOf,
+    private readonly from: Place,
+    private readonly tamed: string[] = []
+  ) {
+    this.begin();
   }
 
-  public walk(to: Place, range: number): { dist: number; steps: number } | null {
-    const end = this.arrive(to, range);
+  private begin(): void {
+    this.sheets = [];
+    this.cost = new Uint8Array(0);
+    this.read = new Uint8Array(0);
+    this.dist = new Uint16Array(0);
+    this.steps = new Uint16Array(0);
+    this.rank = new Uint32Array(0);
+    this.doors.clear();
+    this.landings.clear();
+    this.settled = this.d = this.i = 0;
+    const start = this.tile(this.from, this.addSheet(this.from.room));
+    this.dist[start] = 0;
+    this.buckets = [[start]];
+    this.isWalking = false;
+  }
+
+  public walk(to: Place, range: number): Walk | null;
+  /** A `patient` walk stops when the tick's share of tiles is spent, and is undefined until then. */
+  public walk(to: Place, range: number, patient: boolean): Walk | null | undefined;
+  public walk(to: Place, range: number, patient = false): Walk | null | undefined {
+    const end = this.arrive(to, range, patient);
+    if (end === PAUSED) return undefined;
     return end < 0 ? null : { dist: this.dist[end], steps: this.steps[end] };
   }
 
+  /** That walk with the rooms it passes. */
+  public route(to: Place, range: number, patient: boolean): Route | null | undefined {
+    const walk = this.walk(to, range, patient);
+    if (!walk) return walk;
+    const via = new Set<string>();
+    for (let tile = this.arrive(to, range, patient); tile >= 0; tile = this.before(tile))
+      via.add(this.roomAround(tile));
+    return { ...walk, via: [...via] };
+  }
+
   /** The tiles of that walk, without the start and the room borders. */
-  public tiles(to: Place, range: number): Place[] | null {
-    const end = this.arrive(to, range);
+  public tiles(to: Place, range: number): Place[] | null;
+  public tiles(to: Place, range: number, patient: boolean): Place[] | null | undefined;
+  public tiles(to: Place, range: number, patient = false): Place[] | null | undefined {
+    const end = this.arrive(to, range, patient);
+    if (end === PAUSED) return undefined;
     if (end < 0) return null;
     const out: Place[] = [];
     for (let tile = end; this.rank[tile] > 1; tile = this.before(tile)) {
-      const wx = tile % SIDE;
-      const wy = Math.floor(tile / SIDE);
-      const x = wx % 50;
-      const y = wy % 50;
+      const x = (tile % SIDE) % 50;
+      const y = Math.floor(tile / SIDE) % 50;
       if (x === 0 || x === 49 || y === 0 || y === 49 || this.doors.has(tile)) continue;
-      out.push({ room: this.roomOf((wx - x) / 50, (wy - y) / 50), x, y });
+      out.push({ room: this.roomAround(tile), x, y });
     }
     return out.reverse();
   }
@@ -209,7 +290,15 @@ export class Flood {
     return best;
   }
 
-  private arrive(to: Place, range: number): number {
+  private arrive(to: Place, range: number, patient: boolean): number {
+    if (this.isWalking) this.begin();
+    this.isWalking = true;
+    const end = this.walkTo(to, range, patient);
+    this.isWalking = false;
+    return end;
+  }
+
+  private walkTo(to: Place, range: number, patient: boolean): number {
     let goals = this.copiesOf(to);
     if (goals.length === 0 && !hasDoors()) return -1;
     let best = -1;
@@ -223,18 +312,25 @@ export class Flood {
         }
       }
     }
+    // Those within range of a goal, counted from the first of them.
+    const corner = range * (SIDE + 1);
+    const wide = 2 * range;
     let known = this.sheets.length;
+    let walked = 0;
     while (best < 0) {
+      if (++walked % STRETCH === 0) {
+        spend(STRETCH);
+        if (patient && isSpent()) return PAUSED;
+      }
       const tile = this.settle();
       if (tile < 0) return -1;
       if (this.sheets.length !== known) {
         known = this.sheets.length;
         goals = this.copiesOf(to);
       }
-      const x = tile % SIDE;
-      const y = Math.floor(tile / SIDE);
       for (const goal of goals) {
-        if (Math.abs(x - (goal % SIDE)) <= range && Math.abs(y - Math.floor(goal / SIDE)) <= range) best = tile;
+        const at = tile - goal + corner;
+        if (at >= 0 && at <= 2 * corner && at % SIDE <= wide) best = tile;
       }
     }
     return best;
@@ -277,6 +373,10 @@ export class Flood {
   private roomOf(col: number, row: number): string {
     const sheet = this.sheets[Math.floor(row / SPAN)];
     return roomAt(sheet.rx + col, sheet.ry + (row % SPAN));
+  }
+
+  private roomAround(tile: number): string {
+    return this.roomOf(Math.floor((tile % SIDE) / 50), Math.floor(tile / SIDE / 50));
   }
 
   private load(col: number, row: number): void {
@@ -337,34 +437,50 @@ export class Flood {
   }
 
   private spread(tile: number): void {
+    const { d, cost, dist } = this;
+    const steps = this.steps[tile];
     const wx = tile % SIDE;
-    const wy = Math.floor(tile / SIDE);
+    const wy = (tile - wx) / SIDE;
+    const x = wx % 50;
+    const y = wy % 50;
+    const isRim = x === 0 || x === 49 || y === 0 || y === 49;
+    if (isRim || this.settled === 1) this.crossOver(tile, wx, wy);
+    const beyond = this.doors.size > 0 && this.doors.get(tile);
+    if (beyond) this.pass(tile, beyond, d, steps);
+    if (!isRim && !beyond) {
+      for (let k = 0; k < 8; k++) {
+        const next = tile + STEPS[k];
+        const step = cost[next];
+        if (step && d + step < dist[next]) this.reach(next, d + step, steps + 1);
+      }
+      return;
+    }
+    for (let k = 0; k < 8; k++) {
+      const [dx, dy] = DIRS[k];
+      if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
+      const next = tile + STEPS[k];
+      const step = this.cost[next];
+      if (step) this.reach(next, d + step, steps + 1);
+    }
+  }
+
+  /** An exit tile and its twin across the border are one place. */
+  private crossOver(tile: number, wx: number, wy: number): void {
     const x = wx % 50;
     const y = wy % 50;
     const col = (wx - x) / 50;
     const row = (wy - y) / 50;
-    const { d } = this;
     const steps = this.steps[tile];
     this.load(col, row);
-
-    // An exit tile and its twin across the border are one place.
     const over = x === 0 ? -1 : x === 49 ? 1 : 0;
     const down = y === 0 ? -1 : y === 49 ? 1 : 0;
     if (over && col + over >= 0 && col + over < SPAN) {
       this.load(col + over, row);
-      if (this.cost[tile + over]) this.reach(tile + over, d, steps);
+      if (this.cost[tile + over]) this.reach(tile + over, this.d, steps);
     }
     if (down && (row % SPAN) + down >= 0 && (row % SPAN) + down < SPAN) {
       this.load(col, row + down);
-      if (this.cost[tile + down * SIDE]) this.reach(tile + down * SIDE, d, steps);
-    }
-    const beyond = this.doors.size > 0 && this.doors.get(tile);
-    if (beyond) this.pass(tile, beyond, d, steps);
-    for (const [dx, dy] of DIRS) {
-      if (x + dx < 0 || x + dx > 49 || y + dy < 0 || y + dy > 49) continue;
-      const next = tile + dy * SIDE + dx;
-      const cost = this.cost[next];
-      if (cost) this.reach(next, d + cost, steps + 1);
+      if (this.cost[tile + down * SIDE]) this.reach(tile + down * SIDE, this.d, steps);
     }
   }
 }

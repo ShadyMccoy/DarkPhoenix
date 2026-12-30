@@ -152,6 +152,8 @@ export interface Den {
 export interface NodeGraph {
   tick: number;
   roomName: string;
+  /** Some of its walks were never measured and are only guessed: too early to plan. */
+  pending?: boolean;
   /** The owned room that mines each source (by source node id). */
   miningRoomOf: Record<string, string>;
   colony?: Colony;

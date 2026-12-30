@@ -1,39 +1,57 @@
-/** Walks measured once and kept, and measured anew a few places at a time when a room opens or shuts. */
-import type { Place } from "./paths";
+/** Walks measured once and kept. Measuring has a share of tiles each tick; what is not reached in it goes on in the next. */
 
-/** Places from which walks are measured anew in one tick. Each takes up to 100 ms, and a tick has 500. */
-export const PLACES_A_TICK = 1;
-let measuring = { tick: -1, places: new Set<string>() };
+/** Tiles measuring may walk over in one tick: about 30 ms. After a restart every walk is unknown, 10 million tiles. */
+export const TILES_A_TICK = 100000;
+/** With CPU saved up. */
+export const TILES_TO_SPARE = 1000000;
+const SAVED_UP = 5000;
 
-function mayMeasure({ room, x, y }: Place): boolean {
-  if (measuring.tick !== Game.time) measuring = { tick: Game.time, places: new Set() };
-  const { places } = measuring;
-  const key = `${room}:${x},${y}`;
-  if (places.size < PLACES_A_TICK) places.add(key);
-  return places.has(key);
-}
+export const tilesFor = (bucket = Infinity): number => (bucket < SAVED_UP ? TILES_A_TICK : TILES_TO_SPARE);
 
-interface Measured<T> {
-  /** Which rooms were shut then. */
+let share = TILES_A_TICK;
+let left = share;
+
+/** Call once a tick, before anything is measured. */
+export const freshTick = (tiles = TILES_A_TICK): void => {
+  left = share = tiles;
+};
+export const spend = (tiles: number): void => {
+  left -= tiles;
+};
+export const isSpent = (): boolean => left <= 0;
+
+export interface Measured<T> {
+  /** What was shut and held then. */
   past: string;
   value: T;
 }
 export type Kept<T> = Map<string, Measured<T>>;
 
-/** What was measured last from a place, until it is that place's turn again. What never was is measured at once, or is
- * `unknown` for now where that is given. */
-export function lastMeasured<T>(
+/** The last answer, brought up to `now` while the tick's share lasts: old when it did not, undefined when there never was
+ * one. `measure` gives undefined when it has to stop halfway; `atOnce` lets it finish whatever it takes. */
+export function measured<T>(
   kept: Kept<T>,
   key: string,
   now: string,
-  from: Place,
-  measure: () => T,
-  unknown?: T
-): T {
+  measure: (patient: boolean) => T | undefined,
+  atOnce = false
+): Measured<T> | undefined {
   const last = kept.get(key);
-  if (last?.past === now) return last.value;
-  if ((last || unknown !== undefined) && !mayMeasure(from)) return last ? last.value : (unknown as T);
-  const value = measure();
-  kept.set(key, { past: now, value });
-  return value;
+  if (last?.past === now || (!atOnce && isSpent())) return last;
+  const value = measure(!atOnce);
+  if (value === undefined) return last;
+  const answer = { past: now, value };
+  kept.set(key, answer);
+  return answer;
+}
+
+/** Lets `work` have no more than that `part` of the tick's share. */
+export function within<T>(part: number, work: () => T): T {
+  const rest = Math.max(0, left - part * share);
+  left -= rest;
+  try {
+    return work();
+  } finally {
+    left += rest;
+  }
 }

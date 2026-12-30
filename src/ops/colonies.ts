@@ -47,125 +47,182 @@ export const claimWorth = (
   walk: number
 ): number => (1 - danger) * baseWorth({ sources, rank }, walk) - danger * WIPE_COST;
 
+/** The claimer's steps from a home to a land: null when it cannot get there, undefined when that is not known yet. */
+export type ClaimWalk = (home: string, land: Land) => number | null | undefined;
+/** No walk is shorter. Walks are dear, so none is asked for that could not change the choice. */
+export type LeastWalk = (home: string, land: Land) => number;
+const NO_BOUND: LeastWalk = () => 0;
+
+interface Pair {
+  home: string;
+  land: Land;
+  worth: number;
+}
+
+const byWorth = (a: Pair, b: Pair): number => {
+  if (b.worth !== a.worth) return b.worth - a.worth;
+  if (a.land.room !== b.land.room) return a.land.room < b.land.room ? -1 : 1;
+  return a.home < b.home ? -1 : a.home > b.home ? 1 : 0;
+};
+
+/** Offers pairs, the best first, until `take` wants no more. A pair is walked only once no other could be better.
+ * False when it has to wait for a walk. */
+function offer(
+  homes: Homestead[],
+  lands: Land[],
+  worthOf: (land: Land, walk: number) => number,
+  walk: ClaimWalk,
+  least: LeastWalk,
+  isMoot: (home: string, land: Land) => boolean,
+  take: (pair: Pair) => boolean,
+  better = byWorth
+): boolean {
+  const hoped: Pair[] = [];
+  for (const { room: home } of homes) {
+    for (const land of lands) {
+      const worth = worthOf(land, least(home, land));
+      if (worth > 0 || land.owned) hoped.push({ home, land, worth });
+    }
+  }
+  hoped.sort(better);
+  const walked: Pair[] = [];
+  for (let next = 0; next < hoped.length || walked.length > 0; ) {
+    if (walked.length > 0 && (next >= hoped.length || better(walked[0], hoped[next]) <= 0)) {
+      if (!take(walked.shift()!)) return true;
+      continue;
+    }
+    const { home, land } = hoped[next++];
+    if (isMoot(home, land)) continue;
+    const steps = walk(home, land);
+    if (steps === undefined) return false;
+    if (steps === null) continue;
+    const pair = { home, land, worth: worthOf(land, steps) };
+    if (pair.worth <= 0 && !land.owned) continue;
+    const after = walked.findIndex(other => better(pair, other) < 0);
+    walked.splice(after < 0 ? walked.length : after, 0, pair);
+  }
+  return true;
+}
+
+/** Whether rooms are compared by rank: only when all that can be reached have one. Undefined when it has to wait for a walk. */
+function areRanked(homes: Homestead[], lands: Land[], walk: ClaimWalk, least: LeastWalk): boolean | undefined {
+  const unranked = lands.filter(l => !hasRank(l));
+  if (unranked.length === 0 || unranked.length === lands.length) return unranked.length === 0;
+  for (const land of unranked) {
+    for (const { room } of homes.slice().sort((a, b) => least(a.room, land) - least(b.room, land))) {
+      const steps = walk(room, land);
+      if (steps === undefined) return undefined;
+      if (steps !== null) return false;
+    }
+  }
+  return true;
+}
+
+const worthBy =
+  (useRank: boolean) =>
+  (land: Land, walk: number): number =>
+    land.owned
+      ? useRank
+        ? rankedWorth(land.rank as number, walk)
+        : landWorth(land.sources, walk)
+      : claimWorth(useRank ? land : { ...land, rank: undefined }, walk);
+
 /**
  * One new room per home at a time, and only for homes that could hire a claimer. Rooms already claimed come first, then rooms a claimer is
  * walking to, then as many open rooms as GCL has slots left, best source energy per walk first.
+ * Undefined when it has to wait for a walk.
  */
 export function sponsorColonies(
   homes: Homestead[],
   lands: Land[],
   slots: number,
-  walk: (home: string, land: Land) => number | null,
-  underway: Record<string, string> = {}
-): Record<string, Land> {
+  walk: ClaimWalk,
+  underway: Record<string, string> = {},
+  least = NO_BOUND
+): Record<string, Land> | undefined {
   const sponsored: Record<string, Land> = {};
-  const settle = (from: Homestead[], over: Land[], most: number): number => {
-    const reachable: { home: string; land: Land; steps: number }[] = [];
-    for (const { room: home } of from) {
-      for (const land of over) {
-        const steps = walk(home, land);
-        if (steps !== null) reachable.push({ home, land, steps });
-      }
-    }
-    const useRank = reachable.every(r => hasRank(r.land));
-    const pairs: { home: string; land: Land; worth: number }[] = [];
-    for (const { home, land, steps } of reachable) {
-      const worth = land.owned
-        ? useRank
-          ? rankedWorth(land.rank as number, steps)
-          : landWorth(land.sources, steps)
-        : claimWorth(useRank ? land : { ...land, rank: undefined }, steps);
-      if (worth > 0 || land.owned) pairs.push({ home, land, worth });
-    }
-    pairs.sort((a, b) => {
-      if (b.worth !== a.worth) return b.worth - a.worth;
-      if (a.land.room !== b.land.room) return a.land.room < b.land.room ? -1 : 1;
-      return a.home < b.home ? -1 : a.home > b.home ? 1 : 0;
-    });
+  const settle = (from: Homestead[], over: Land[], most: number): number | undefined => {
+    if (most <= 0 || from.length === 0 || over.length === 0) return 0;
+    const useRank = areRanked(from, over, walk, least);
+    if (useRank === undefined) return undefined;
     const taken = new Set<string>();
-    for (const { home, land } of pairs) {
-      if (taken.size >= most) break;
-      if (sponsored[home] || taken.has(land.room)) continue;
+    const isMoot = (home: string, land: Land): boolean => Boolean(sponsored[home]) || taken.has(land.room);
+    const done = offer(from, over, worthBy(useRank), walk, least, isMoot, ({ home, land }) => {
+      if (isMoot(home, land)) return true;
       sponsored[home] = land;
       taken.add(land.room);
-    }
-    return taken.size;
+      return taken.size < most;
+    });
+    return done ? taken.size : undefined;
   };
 
   const able = homes.filter(h => h.budget >= CLAIMER_COST);
-  settle(
-    able,
-    lands.filter(l => l.owned),
-    Infinity
-  );
+  const claimed = lands.filter(l => l.owned);
+  if (settle(able, claimed, Infinity) === undefined) return undefined;
   const open = lands.filter(l => !l.owned && l.sources > 0);
   let left = Math.max(0, slots);
   for (const land of open) {
     const home = able.find(h => h.room === underway[land.controllerNodeId]);
-    if (home && left > 0) left -= settle([home], [land], 1);
+    if (!home || left <= 0) continue;
+    const settled = settle([home], [land], 1);
+    if (settled === undefined) return undefined;
+    left -= settled;
   }
   const chosen = new Set(Object.values(sponsored).map(l => l.room));
-  settle(
-    able,
-    open.filter(l => !chosen.has(l.room)),
-    left
-  );
-  return sponsored;
+  const rest = open.filter(l => !chosen.has(l.room));
+  return settle(able, rest, left) === undefined ? undefined : sponsored;
 }
 
 export const SHED_HYSTERESIS = 1.2;
 
+/** Undefined when it has to wait for a walk. */
 export function shedColony(
   homes: Homestead[],
   lands: Land[],
   slots: number,
-  walk: (home: string, land: Land) => number | null,
-  blocked: Set<string>
-): { home: string; room: string; controllerNodeId: string } | null {
+  walk: ClaimWalk,
+  blocked: Set<string>,
+  least = NO_BOUND
+): { home: string; room: string; controllerNodeId: string } | null | undefined {
   if (slots > 0) return null;
   const able = homes.filter(h => h.budget >= CLAIMER_COST);
-  if (able.length === 0) return null;
-  const bestWalks = (list: Land[]): { land: Land; home: string; steps: number }[] => {
-    const out: { land: Land; home: string; steps: number }[] = [];
-    for (const land of list) {
-      let best: { home: string; steps: number } | null = null;
-      for (const { room: home } of able) {
-        const steps = walk(home, land);
-        if (steps === null) continue;
-        if (!best || steps < best.steps || (steps === best.steps && home < best.home)) best = { home, steps };
-      }
-      if (best) out.push({ land, ...best });
-    }
-    return out;
-  };
-  const openBest = bestWalks(lands.filter(l => !l.owned && l.sources > 0));
-  if (openBest.length === 0) return null;
   const owned = lands.filter(l => l.owned && !blocked.has(l.room));
-  const ownedBest = bestWalks(owned);
-  const useRank = openBest.every(p => hasRank(p.land)) && ownedBest.every(p => hasRank(p.land));
-  const worthOf = (land: Land, steps: number): number =>
-    land.owned
-      ? useRank
-        ? rankedWorth(land.rank as number, steps)
-        : landWorth(land.sources, steps)
-      : claimWorth(useRank ? land : { ...land, rank: undefined }, steps);
-  let bestOpen: { home: string; room: string; worth: number } | null = null;
-  for (const { land, home, steps } of openBest) {
-    const worth = worthOf(land, steps);
-    if (worth > 0 && (!bestOpen || worth > bestOpen.worth)) bestOpen = { home, room: land.room, worth };
-  }
-  if (!bestOpen) return null;
-  const ownedWorth = new Map<string, number>();
-  for (const { land, steps } of ownedBest) ownedWorth.set(land.room, worthOf(land, steps));
-  let worstOwned: { room: string; controllerNodeId: string; worth: number } | null = null;
+  const open = lands.filter(l => !l.owned && l.sources > 0);
+  if (able.length === 0 || owned.length === 0 || open.length === 0) return null;
+  const useRank = areRanked(able, [...open, ...owned], walk, least);
+  if (useRank === undefined) return undefined;
+  const worthOf = worthBy(useRank);
+  const order = new Map(lands.map((l, n) => [l, n]));
+  const byList = (a: Pair, b: Pair): number =>
+    b.worth - a.worth || order.get(a.land)! - order.get(b.land)! || (a.home < b.home ? -1 : a.home > b.home ? 1 : 0);
+  const bestOf = (among: Land[]): Pair | null | undefined => {
+    let best: Pair | null = null;
+    const done = offer(
+      able,
+      among,
+      worthOf,
+      walk,
+      least,
+      () => false,
+      pair => ((best = pair), false),
+      byList
+    );
+    return done ? best : undefined;
+  };
+  const bestOpen = bestOf(open);
+  if (!bestOpen) return bestOpen;
+  let worstOwned: { land: Land; worth: number } | null = null;
   for (const land of owned) {
-    const worth = ownedWorth.get(land.room) ?? 0;
-    if (!worstOwned || worth < worstOwned.worth || (worth === worstOwned.worth && land.room < worstOwned.room)) {
-      worstOwned = { room: land.room, controllerNodeId: land.controllerNodeId, worth };
+    const best = bestOf([land]);
+    if (best === undefined) return undefined;
+    const worth = best?.worth ?? 0;
+    if (!worstOwned || worth < worstOwned.worth || (worth === worstOwned.worth && land.room < worstOwned.land.room)) {
+      worstOwned = { land, worth };
     }
   }
   if (!worstOwned || bestOpen.worth <= worstOwned.worth * SHED_HYSTERESIS) return null;
-  return { home: bestOpen.home, room: worstOwned.room, controllerNodeId: worstOwned.controllerNodeId };
+  const { room, controllerNodeId } = worstOwned.land;
+  return { home: bestOpen.home, room, controllerNodeId };
 }
 
 export const CLAIM_REFRESH_MARGIN = 50;
@@ -179,14 +236,16 @@ export interface ClaimMineOptions {
   claimEnabled?: boolean;
 }
 
+/** Undefined when it has to wait for a walk. */
 export function claimMineTargets(
   homes: Homestead[],
   lands: Land[],
   slots: number,
-  walk: (home: string, land: Land) => number | null,
+  walk: ClaimWalk,
   sponsored: Record<string, Land> = {},
-  options: ClaimMineOptions = {}
-): Record<string, Land[]> {
+  options: ClaimMineOptions = {},
+  least = NO_BOUND
+): Record<string, Land[]> | undefined {
   if (options.claimEnabled === false) return {};
   const able = homes.filter(h => h.budget >= CLAIMER_COST);
   if (able.length === 0) return {};
@@ -198,33 +257,25 @@ export function claimMineTargets(
   const blocked = options.blocked ?? new Set<string>();
   const miningRooms = options.miningRooms ?? new Set<string>();
   const open = lands.filter(l => !l.owned && l.sources > 0 && !blocked.has(l.room) && !chosen.has(l.room));
-  const reachable: { home: string; land: Land; steps: number }[] = [];
-  for (const { room: home } of able) {
-    for (const land of open) {
-      const steps = walk(home, land);
-      if (steps !== null) reachable.push({ home, land, steps });
-    }
-  }
-  const useRank = reachable.every(r => hasRank(r.land));
-  const pairs: { home: string; land: Land; worth: number; mined: boolean }[] = [];
-  for (const { home, land, steps } of reachable) {
-    const worth = claimWorth(useRank ? land : { ...land, rank: undefined }, steps);
-    if (worth > 0) pairs.push({ home, land, worth, mined: miningRooms.has(land.room) });
-  }
-  pairs.sort((a, b) => {
-    if (a.mined !== b.mined) return a.mined ? -1 : 1;
-    if (b.worth !== a.worth) return b.worth - a.worth;
-    if (a.land.room !== b.land.room) return a.land.room < b.land.room ? -1 : 1;
-    return a.home < b.home ? -1 : a.home > b.home ? 1 : 0;
-  });
+  const useRank = areRanked(able, open, walk, least);
+  if (useRank === undefined) return undefined;
   const taken = new Set<string>();
   const targets: Record<string, Land[]> = {};
-  for (const { home, land } of pairs) {
-    if (taken.size >= left) break;
-    if (taken.has(land.room)) continue;
-    if (!targets[home]) targets[home] = [];
-    targets[home].push(land);
-    taken.add(land.room);
-  }
-  return targets;
+  const isMined = (pair: Pair): number => Number(miningRooms.has(pair.land.room));
+  const done = offer(
+    able,
+    open,
+    worthBy(useRank),
+    walk,
+    least,
+    (home, land) => taken.has(land.room),
+    ({ home, land }) => {
+      if (taken.has(land.room)) return true;
+      (targets[home] ?? (targets[home] = [])).push(land);
+      taken.add(land.room);
+      return taken.size < left;
+    },
+    (a, b) => isMined(b) - isMined(a) || byWorth(a, b)
+  );
+  return done ? targets : undefined;
 }

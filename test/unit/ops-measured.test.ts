@@ -1,44 +1,47 @@
 import { assert } from "chai";
-import { Kept, PLACES_A_TICK, lastMeasured } from "../../src/ops/measured";
+import { Kept, freshTick, isSpent, measured, spend, within } from "../../src/ops/measured";
 
-const PLACES = [1, 2, 3].map(n => ({ room: `W${n}N1`, x: 25, y: 25 }));
+const KEYS = ["a", "b", "c"];
+const COST = 100;
 
 describe("ops measured walks", () => {
-  const game = global as unknown as { Game: { time: number } };
-  const before = game.Game;
-  beforeEach(() => (game.Game = { time: 1000 }));
-  after(() => (game.Game = before));
+  afterEach(() => freshTick());
 
-  /** Asks from every place once, and gives what was answered and how many had to be measured. */
-  const ask = (kept: Kept<string>, now: string, unknown?: string): { got: string[]; measured: number } => {
-    let measured = 0;
-    const got = PLACES.map(p => lastMeasured(kept, p.room, now, p, () => (measured++, now), unknown));
-    return { got, measured };
+  /** Asks for every key once in a tick with that many tiles, and gives the answers and how many had to be measured. */
+  const ask = (kept: Kept<string>, now: string, tiles: number, atOnce = false) => {
+    let count = 0;
+    freshTick(tiles);
+    const got = KEYS.map(key => measured(kept, key, now, () => (count++, spend(COST), now), atOnce)?.value);
+    return { got, count };
   };
 
-  it("what was never measured is measured at once", () => {
-    assert.deepEqual(ask(new Map(), "a"), { got: ["a", "a", "a"], measured: 3 });
-  });
-
-  it("when a room shuts, a few places a tick are measured anew and the others keep their last answer", () => {
+  it("measures until the tick's tiles are spent, and goes on in the next", () => {
     const kept: Kept<string> = new Map();
-    ask(kept, "a");
-    let ticks = 0;
-    for (let stale = PLACES.length; stale > 0; stale -= PLACES_A_TICK) {
-      game.Game.time++;
-      ticks++;
-      const { got, measured } = ask(kept, "b");
-      assert.equal(measured, Math.min(stale, PLACES_A_TICK));
-      assert.equal(got.filter(g => g === "a").length, Math.max(0, stale - PLACES_A_TICK));
-      assert.equal(ask(kept, "b").measured, 0, "more in the same tick");
-    }
-    game.Game.time++;
-    assert.deepEqual(ask(kept, "b"), { got: ["b", "b", "b"], measured: 0 }, `after ${ticks} ticks`);
+    assert.deepEqual(ask(kept, "old", 2 * COST), { got: ["old", "old", undefined], count: 2 });
+    assert.deepEqual(ask(kept, "old", 2 * COST), { got: ["old", "old", "old"], count: 1 });
+    assert.equal(ask(kept, "old", 2 * COST).count, 0);
   });
 
-  it("what may be unknown for now waits for its turn", () => {
-    const { got, measured } = ask(new Map(), "a", "?");
-    assert.equal(measured, PLACES_A_TICK);
-    assert.equal(got.filter(g => g === "?").length, PLACES.length - PLACES_A_TICK);
+  it("when a room shuts, the last answer stands in until there are tiles for a new one", () => {
+    const kept: Kept<string> = new Map();
+    ask(kept, "old", 3 * COST);
+    assert.deepEqual(ask(kept, "new", COST).got, ["new", "old", "old"]);
+    assert.deepEqual(ask(kept, "new", COST).got, ["new", "new", "old"]);
+    assert.deepEqual(ask(kept, "new", COST).got, ["new", "new", "new"]);
+  });
+
+  it("with no plan to go on with, all is measured at once", () => {
+    assert.deepEqual(ask(new Map(), "old", 0, true), { got: ["old", "old", "old"], count: 3 });
+  });
+
+  it("what may wait gets no more than its part, and leaves the rest", () => {
+    freshTick(3 * COST);
+    within(1 / 3, () => {
+      spend(COST);
+      assert.isTrue(isSpent());
+    });
+    assert.isFalse(isSpent());
+    spend(2 * COST);
+    assert.isTrue(isSpent());
   });
 });
