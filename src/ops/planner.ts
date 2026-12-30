@@ -138,6 +138,8 @@ const ROAD_BODY_SHARE = 0.25;
 const ROAD_FINISH_WINDOW = 1000;
 /** A route half paved changes where it is fed from only for this much more. */
 const SUPPLY_STICKS = 1.15;
+/** Share of a remote source's energy that may never arrive: its crew must pay for itself without it. */
+const REMOTE_LOSS = 0.2;
 /** Income the spawn keeps beyond its bodies' bill, so a wave of replacements is still paid. */
 const SPAWN_SLACK_ET = 6;
 /** A road crew this close to the pace wanted is enough of a crew. */
@@ -2160,9 +2162,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const wBody = workmanBody(budget);
     const wSpawn = wBody ? scoreSpawn(wBody, walkSteps) : null;
     const wScore = wBody && wSpawn ? scoreWork(wBody, dist, wSpawn.arrivalTtl ?? 0) : null;
+    const lossEt = chosen && src.room !== roomName ? chosen.chain.leg.outputEt * REMOTE_LOSS : 0;
     const specializedWins =
       chosen !== null &&
-      chosen.chain.leg.outputEt - chosen.chain.totalBodyCost > huntShare &&
+      chosen.chain.leg.outputEt - chosen.chain.totalBodyCost > Math.max(huntShare, lossEt) &&
       (!wScore ||
         (chosen.chain.leg.outputEt - chosen.chain.totalBodyCost) / Math.max(chosen.chain.totalSpawn, 0.01) >=
           wScore.value / Math.max(wScore.consumes.spawnPartsEt, 0.01));
