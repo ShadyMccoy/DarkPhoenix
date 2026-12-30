@@ -1,4 +1,4 @@
-import type { Op, OpKind, OpOf } from "./contract";
+import type { Op, OpKind, OpOf, Score } from "./contract";
 import type { Good, Report } from "./flow";
 import { scoreAt, typeOf } from "./kinds";
 import { opsBodyCost, opsPartCount } from "./ops";
@@ -69,10 +69,54 @@ export function openLedger(tick: number, rcl: number, progress: number): RoomLed
   return { start: tick, ticks: 0, progress0: progress, rcl0: rcl, plannedCp: 0, rows: {} };
 }
 
+const EMPTY_STATION: OpsBodyShape[] = [];
+const KEY_CACHE_MAX = 4096;
+
+let keyCacheSize = 0;
+const keyCache = new Map<Good, Map<string, string>>();
+const creepKindCache = Object.create(null) as Partial<Record<OpKind, boolean>>;
+
+interface CachedScore {
+  bodies: number[] | null;
+  bodyCount: number;
+  giveKey0: string | undefined;
+  giveRate0: number;
+  giveKeys: string[] | null;
+  giveRates: number[] | null;
+  cpuPerBody: number;
+}
+
+interface OpCache {
+  score: Score;
+  inputs: Op["inputs"];
+  kind: OpKind;
+  isCreep: boolean;
+  giveGood0: Good | undefined;
+  giveAt0: string | undefined;
+  giveKey0: string | undefined;
+  giveKeys: string[] | null;
+  supplyFrom: string | undefined;
+  supplyGood: Good | undefined;
+  zero: CachedScore | null;
+  last: CachedScore | null;
+}
+
+const opCache = new WeakMap<Op, OpCache>();
+
+function isCreepKind(kind: OpKind): boolean {
+  let cached = creepKindCache[kind];
+  if (cached === undefined) {
+    cached = typeOf(kind).actor === "creep";
+    creepKindCache[kind] = cached;
+  }
+  return cached;
+}
+
 function row(ledger: RoomLedger, id: string, kind: OpKind): LedgerRow {
-  return (
-    ledger.rows[id] ??
-    (ledger.rows[id] = {
+  const rows = ledger.rows;
+  let r = rows[id];
+  if (r === undefined) {
+    r = {
       kind,
       priority: 0,
       promised: {},
@@ -89,17 +133,166 @@ function row(ledger: RoomLedger, id: string, kind: OpKind): LedgerRow {
       jamTicks: 0,
       deliveries: 0,
       deliveredTtlSum: 0
-    })
-  );
+    };
+    rows[id] = r;
+  }
+  return r;
 }
 
-const key = (good: Good, at: string): string => `${good}@${at}`;
-const stockKey = (raw: string): string => (raw.includes("@") ? raw : key("energy", raw));
+function key(good: Good, at: string): string {
+  let byAt = keyCache.get(good);
+  if (byAt === undefined) {
+    byAt = new Map();
+    keyCache.set(good, byAt);
+  }
+  let cached = byAt.get(at);
+  if (cached === undefined) {
+    if (keyCacheSize >= KEY_CACHE_MAX) {
+      keyCache.clear();
+      keyCacheSize = 0;
+      byAt = new Map();
+      keyCache.set(good, byAt);
+    }
+    cached = `${good}@${at}`;
+    byAt.set(at, cached);
+    keyCacheSize += 1;
+  }
+  return cached;
+}
+
+const stockKey = (raw: string): string => (raw.indexOf("@") !== -1 ? raw : key("energy", raw));
+
 const stockOf = (map: Record<string, number> | undefined, good: Good, place: string): number =>
   map?.[key(good, place)] ?? (good === "energy" ? map?.[place] : undefined) ?? 0;
 
 function add(into: Record<string, number>, k: string, n: number): void {
-  into[k] = (into[k] ?? 0) + n;
+  const prev = into[k];
+  into[k] = prev == null ? 0 + n : prev + n;
+}
+
+function getOpCache(op: Op): OpCache {
+  let entry = opCache.get(op);
+  if (entry === undefined || entry.score !== op.score || entry.inputs !== op.inputs || entry.kind !== op.kind) {
+    const gives = op.score.gives;
+    const len = gives.length;
+    const giveGood0 = len > 0 ? gives[0].good : undefined;
+    const giveAt0 = len > 0 ? gives[0].at : undefined;
+    const giveKey0 = len > 0 ? key(gives[0].good, gives[0].at) : undefined;
+    let giveKeys: string[] | null = null;
+    if (len > 1) {
+      giveKeys = new Array<string>(len);
+      giveKeys[0] = giveKey0!;
+      for (let i = 1; i < len; i++) giveKeys[i] = key(gives[i].good, gives[i].at);
+    }
+    const supply = (op.inputs as { supply?: { good?: Good; at: string } }).supply;
+    entry = {
+      score: op.score,
+      inputs: op.inputs,
+      kind: op.kind,
+      isCreep: isCreepKind(op.kind),
+      giveGood0,
+      giveAt0,
+      giveKey0,
+      giveKeys,
+      supplyFrom: op.kind === "spawn" ? op.inputs.spawnNodeId : supply?.at,
+      supplyGood: op.kind === "spawn" ? "energy" : supply?.good,
+      zero: null,
+      last: null
+    };
+    opCache.set(op, entry);
+  }
+  return entry;
+}
+
+function snapshotBodies(station: OpsBodyShape[]): number[] {
+  const n = station.length;
+  const bodies = new Array<number>(n * 7);
+  for (let i = 0; i < n; i++) {
+    const b = station[i];
+    const o = i * 7;
+    bodies[o] = b.work;
+    bodies[o + 1] = b.carry;
+    bodies[o + 2] = b.move;
+    bodies[o + 3] = b.claim ?? 0;
+    bodies[o + 4] = b.ranged ?? 0;
+    bodies[o + 5] = b.attack ?? 0;
+    bodies[o + 6] = b.heal ?? 0;
+  }
+  return bodies;
+}
+
+function bodiesMatch(cached: number[], station: OpsBodyShape[]): boolean {
+  const n = station.length;
+  for (let i = 0; i < n; i++) {
+    const b = station[i];
+    const o = i * 7;
+    if (
+      b.work !== cached[o] ||
+      b.carry !== cached[o + 1] ||
+      b.move !== cached[o + 2] ||
+      (b.claim ?? 0) !== cached[o + 3] ||
+      (b.ranged ?? 0) !== cached[o + 4] ||
+      (b.attack ?? 0) !== cached[o + 5] ||
+      (b.heal ?? 0) !== cached[o + 6]
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildCachedScore(op: Op, entry: OpCache, station: OpsBodyShape[], bodyCount: number): CachedScore {
+  const given = scoreAt(op, station);
+  const gives = given.gives;
+  const len = gives.length;
+  const sameAsBase = given === entry.score;
+  let giveKey0: string | undefined;
+  let giveRate0 = 0;
+  let giveKeys: string[] | null = null;
+  let giveRates: number[] | null = null;
+  if (len > 0) {
+    const firstKey = sameAsBase && entry.giveKey0 !== undefined ? entry.giveKey0 : key(gives[0].good, gives[0].at);
+    giveKey0 = firstKey;
+    giveRate0 = gives[0].rate;
+    if (len > 1) {
+      const reuseKeys = sameAsBase && entry.giveKeys !== null;
+      giveKeys = reuseKeys ? entry.giveKeys : new Array<string>(len);
+      giveRates = new Array<number>(len);
+      if (!reuseKeys) giveKeys![0] = firstKey;
+      giveRates[0] = giveRate0;
+      for (let i = 1; i < len; i++) {
+        if (!reuseKeys) giveKeys![i] = key(gives[i].good, gives[i].at);
+        giveRates[i] = gives[i].rate;
+      }
+    }
+  }
+  return {
+    bodies: bodyCount > 0 ? snapshotBodies(station) : null,
+    bodyCount,
+    giveKey0,
+    giveRate0,
+    giveKeys,
+    giveRates,
+    cpuPerBody: given.cpuPerBody
+  };
+}
+
+function getCachedScore(op: Op, entry: OpCache, station: OpsBodyShape[] | undefined, stationLen: number): CachedScore {
+  if (stationLen === 0) {
+    let cached = entry.zero;
+    if (cached === null) {
+      cached = buildCachedScore(op, entry, EMPTY_STATION, 0);
+      entry.zero = cached;
+    }
+    return cached;
+  }
+  const last = entry.last;
+  if (last !== null && last.bodyCount === stationLen && last.bodies !== null && bodiesMatch(last.bodies, station!)) {
+    return last;
+  }
+  const built = buildCachedScore(op, entry, station!, stationLen);
+  entry.last = built;
+  return built;
 }
 
 export function bookPlan(
@@ -113,34 +306,78 @@ export function bookPlan(
   ledger.plannedCp += plannedCp;
   const from = ledger.stockFrom ?? (ledger.stockFrom = {});
   const to = ledger.stockTo ?? (ledger.stockTo = {});
-  for (const raw of Object.keys(stock)) {
+  for (const raw in stock) {
+    if (!Object.prototype.hasOwnProperty.call(stock, raw)) continue;
     const k = stockKey(raw);
-    if (from[k] === undefined) from[k] = stock[raw];
-    to[k] = stock[raw];
+    const v = stock[raw];
+    if (from[k] === undefined) from[k] = v;
+    to[k] = v;
   }
   for (const op of ops) {
     const r = row(ledger, op.id, op.kind);
-    const supply = (op.inputs as { supply?: { good?: Good; at: string } }).supply;
-    r.from = op.kind === "spawn" ? op.inputs.spawnNodeId : supply?.at;
-    r.fromGood = op.kind === "spawn" ? "energy" : supply?.good;
+    const entry = getOpCache(op);
+    r.from = entry.supplyFrom;
+    r.fromGood = entry.supplyGood;
     r.priority = op.priority;
-    const isCreep = typeOf(op.kind).actor === "creep";
-    const station = onStation.get(op.id) ?? [];
-    const given = isCreep ? scoreAt(op, station) : op.score;
-    if (given.gives[0] && !r.headline) r.headline = key(given.gives[0].good, given.gives[0].at);
-    for (const f of given.gives) add(r.promised, key(f.good, f.at), f.rate);
-    r.plannedEnergy += op.score.energyEt;
-    const wanted = op.retiring ? station.length : op.target;
-    r.plannedCpu += isCreep ? given.cpuPerBody * station.length : given.cpuPerBody * wanted;
-    if (isCreep) r.wantedBodyTicks += wanted;
+    const station = onStation.get(op.id);
+    const stationLen = station === undefined ? 0 : station.length;
+    const wanted = op.retiring ? stationLen : op.target;
+    if (entry.isCreep) {
+      const given = getCachedScore(op, entry, station, stationLen);
+      const gk0 = given.giveKey0;
+      if (gk0 !== undefined) {
+        if (!r.headline) r.headline = gk0;
+        const gKeys = given.giveKeys;
+        if (gKeys === null) {
+          add(r.promised, gk0, given.giveRate0);
+        } else {
+          const gRates = given.giveRates!;
+          for (let j = 0; j < gKeys.length; j++) add(r.promised, gKeys[j], gRates[j]);
+        }
+      }
+      r.plannedEnergy += entry.score.energyEt;
+      r.plannedCpu += given.cpuPerBody * stationLen;
+      r.wantedBodyTicks += wanted;
+    } else {
+      const gk0 = entry.giveKey0;
+      if (gk0 !== undefined) {
+        if (!r.headline) r.headline = gk0;
+        const gives = entry.score.gives;
+        const gKeys = entry.giveKeys;
+        if (gKeys === null) {
+          add(r.promised, gk0, gives[0].rate);
+        } else {
+          for (let j = 0; j < gKeys.length; j++) add(r.promised, gKeys[j], gives[j].rate);
+        }
+      }
+      r.plannedEnergy += entry.score.energyEt;
+      r.plannedCpu += entry.score.cpuPerBody * wanted;
+    }
   }
 }
 
 export function bookRun(ledger: RoomLedger, op: Op, res: Report): void {
   const r = row(ledger, op.id, op.kind);
-  for (const a of res.gave) if (a.amount > 0) add(r.gave, key(a.good, a.at), a.amount);
+  const gave = res.gave;
+  const len = gave.length;
+  if (len > 0) {
+    let entry: OpCache | undefined;
+    for (let i = 0; i < len; i++) {
+      const a = gave[i];
+      if (a.amount > 0) {
+        if (entry === undefined) entry = getOpCache(op);
+        add(
+          r.gave,
+          entry.giveKey0 !== undefined && a.good === entry.giveGood0 && a.at === entry.giveAt0
+            ? entry.giveKey0
+            : key(a.good, a.at),
+          a.amount
+        );
+      }
+    }
+  }
   r.cpu += res.cpu;
-  r.bodyTicks += typeOf(op.kind).actor === "creep" ? 1 : 0;
+  if (isCreepKind(op.kind)) r.bodyTicks += 1;
   if (res.idle) r.idleTicks += 1;
   if (res.wait) r.waitTicks += 1;
   if (res.jam) r.jamTicks += 1;
