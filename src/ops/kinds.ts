@@ -1,29 +1,19 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
-import { Report, amount, flow } from "./flow";
+import { Report, amount } from "./flow";
 import {
-  opsBodyCost,
-  opsPartCount,
-  runBuilding,
   runFilling,
   runHauling,
   runHubKeeper,
-  runRepair,
   runSourceMining,
   runTeller,
-  runUpgrading,
-  runWork,
-  scoreBuild,
   scoreHaul,
   scoreMine,
-  scoreRepair,
-  scoreRoadHaul,
-  scoreSpawn,
-  scoreUpgrade,
-  scoreWork
+  scoreRoadHaul
 } from "./ops";
 import { PLAN_INTERVAL, crewed, haulPath } from "./defs/shared";
 import { bidOp } from "./defs/bid";
 import { breachOp } from "./defs/breach";
+import { buildOp } from "./defs/build";
 import { claimOp } from "./defs/claim";
 import { clearCoreOp } from "./defs/clearCore";
 import { crossOp } from "./defs/cross";
@@ -34,14 +24,16 @@ import { linkOp } from "./defs/link";
 import { minHaulOp } from "./defs/minHaul";
 import { mineMineralOp } from "./defs/mineMineral";
 import { reactOp } from "./defs/react";
+import { repairOp } from "./defs/repair";
 import { reserveOp } from "./defs/reserve";
 import { scoutOp } from "./defs/scout";
 import { sellOp } from "./defs/sell";
 import { sendOp } from "./defs/send";
+import { spawnOp } from "./defs/spawn";
 import { towerOp } from "./defs/tower";
 import { unclaimOp } from "./defs/unclaim";
-import { layRoad, markFirstSpawn, spawnName } from "./sites";
-import { nextRepair } from "./upkeep";
+import { upgradeOp } from "./defs/upgrade";
+import { workOp } from "./defs/work";
 import type { NodeGraph, OpsBodyShape } from "./types";
 import { loadedTripTicks } from "../primitives";
 
@@ -49,107 +41,8 @@ export { PLAN_INTERVAL };
 
 const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
 
-const STEP_DIRS: [DirectionConstant, number, number][] = [
-  [1, 0, -1],
-  [2, 1, -1],
-  [3, 1, 0],
-  [4, 1, 1],
-  [5, 0, 1],
-  [6, -1, 1],
-  [7, -1, 0],
-  [8, -1, -1]
-];
-
-const isObstacleType = (type: string): boolean => (OBSTACLE_OBJECT_TYPES as string[]).includes(type);
-
-function clearSiteTile(room: Room, site: { x: number; y: number }): void {
-  const blockers = room
-    .lookForAt(LOOK_CREEPS, site.x, site.y)
-    .filter(c => c.my && !c.spawning && c.fatigue === 0 && c.getActiveBodyparts(MOVE) > 0);
-  if (blockers.length === 0) return;
-  const terrain = room.getTerrain();
-  const ctrl = room.controller;
-  const supplies = blockers.some(c => c.memory.job?.startsWith("upgrade:"))
-    ? room.find(FIND_STRUCTURES, {
-        filter: s =>
-          s.structureType === STRUCTURE_CONTAINER ||
-          s.structureType === STRUCTURE_STORAGE ||
-          s.structureType === STRUCTURE_LINK
-      })
-    : [];
-  for (const creep of blockers) {
-    const upgrading = creep.memory.job?.startsWith("upgrade:") ?? false;
-    let bestDir: DirectionConstant | undefined;
-    let bestScore = -Infinity;
-    for (const [dir, dx, dy] of STEP_DIRS) {
-      const nx = site.x + dx;
-      const ny = site.y + dy;
-      if (nx <= 0 || nx >= 49 || ny <= 0 || ny >= 49) continue;
-      const t = terrain.get(nx, ny);
-      if (t === TERRAIN_MASK_WALL) continue;
-      const structs = room.lookForAt(LOOK_STRUCTURES, nx, ny);
-      if (structs.some(s => isObstacleType(s.structureType))) continue;
-      if (room.lookForAt(LOOK_CONSTRUCTION_SITES, nx, ny).some(cs => isObstacleType(cs.structureType))) continue;
-      const occupants = room.lookForAt(LOOK_CREEPS, nx, ny);
-      if (
-        occupants.some(
-          o =>
-            !o.my ||
-            o.spawning ||
-            o.getActiveBodyparts(MOVE) === 0 ||
-            (o.memory.job?.startsWith("mine:") ?? false) ||
-            (o.memory.job?.startsWith("mineMineral:") ?? false)
-        )
-      ) {
-        continue;
-      }
-      const hasRoad = structs.some(s => s.structureType === STRUCTURE_ROAD);
-      const hasContainer = structs.some(s => s.structureType === STRUCTURE_CONTAINER);
-      let score = occupants.length === 0 ? 1000 : 0;
-      if (hasRoad) score += 20;
-      else if (t !== TERRAIN_MASK_SWAMP) score += 10;
-      if (!hasContainer) score += 5;
-      if (upgrading && ctrl) {
-        if (Math.max(Math.abs(nx - ctrl.pos.x), Math.abs(ny - ctrl.pos.y)) <= 3) score += 100;
-        if (supplies.some(s => Math.max(Math.abs(s.pos.x - nx), Math.abs(s.pos.y - ny)) <= 1)) score += 50;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        bestDir = dir;
-      }
-    }
-    if (bestDir !== undefined) creep.move(bestDir);
-  }
-}
-
 export const OP_TYPES: OpTypes = {
-  spawn: {
-    actor: "structure",
-    traits: { domain: "meta" },
-    id: i => `spawn:${i.forId}`,
-    score: i => {
-      const born = scoreSpawn(i.body, i.walk);
-      const ttl = born.arrivalTtl ?? 0;
-      const perTick = ttl > 0 ? i.count / ttl : 0;
-      const energyEt = opsBodyCost(i.body) * perTick;
-      const hands = {
-        ...flow("crew", i.at, i.count),
-        body: i.body,
-        walk: i.walk,
-        arrivalTtl: ttl,
-        deliveryTicks: born.deliveryTicks ?? 0,
-        spawnNodeId: i.spawnNodeId
-      } as unknown as Crew;
-      return {
-        gives: [hands],
-        takes: [flow("energy", i.spawnNodeId, energyEt)],
-        energyEt,
-        spawnPartsEt: opsPartCount(i.body) * perTick,
-        cpuPerBody: 0
-      };
-    },
-    run: ({ onStation }, i) => ({ gave: [amount("crew", i.at, onStation.get(i.forId)?.length ?? 0)], cpu: 0 })
-  },
+  spawn: spawnOp,
   mine: {
     actor: "creep",
     traits: { domain: "energy", boundary: true },
@@ -202,144 +95,10 @@ export const OP_TYPES: OpTypes = {
     run: ({ graph }, i, creep) => haulRun(graph, i, creep, true, i.tiles)
   },
   link: linkOp,
-  upgrade: {
-    actor: "creep",
-    traits: { domain: "upgrade", boundary: true },
-    station: i => i.controllerNodeId,
-    id: i => `upgrade:${i.controllerNodeId}`,
-    score: i =>
-      crewed(
-        "control",
-        i.controllerNodeId,
-        i.crew,
-        ttl => scoreUpgrade(i.crew.body, i.dist, ttl, i.eachCap),
-        i.supply.rate,
-        i.supply
-      ),
-    run: ({ graph }, i, creep) => {
-      const from = graph.nodes[i.supply.at];
-      const ctrl = graph.nodes[i.controllerNodeId];
-      const labNode = i.boost ? graph.nodes[i.boost.labNodeId] : undefined;
-      const boost = i.boost && labNode ? { mineral: i.boost.mineral, labNode } : undefined;
-      return from && ctrl ? runUpgrading(from, ctrl, creep, graph.spawnNode, boost) : null;
-    }
-  },
-  work: {
-    actor: "creep",
-    traits: { domain: "energy", boundary: true },
-    station: i => i.sourceNodeId,
-    id: i => `work:${i.sourceNodeId}`,
-    score: i => {
-      const mined = crewed("energy", i.sourceNodeId, i.crew, ttl => scoreWork(i.crew.body, i.dist, ttl));
-      const bodies = i.crew.arrivalTtl > 0 ? (i.crew.rate * opsBodyCost(i.crew.body)) / i.crew.arrivalTtl : 0;
-      const surplus = Math.max(0, mined.gives[0].rate - bodies);
-      return { ...mined, gives: [mined.gives[0], flow("control", i.controllerNodeId, surplus)] };
-    },
-    run: ({ graph }, i, creep) => {
-      const source = graph.nodes[i.sourceNodeId];
-      const spawn = graph.nodes[i.spawnNodeId];
-      const ctrl = graph.nodes[i.controllerNodeId];
-      if (!source || !spawn || !ctrl) return null;
-      return runWork(source, i.feedSpawn ? spawn : { ...spawn, refills: undefined }, ctrl, creep);
-    }
-  },
-  build: {
-    actor: "creep",
-    traits: { domain: "build", boundary: true },
-    station: i => i.site.id,
-    // The builders of a new room's spawn are fed by its sources, one team each.
-    id: (i, room) =>
-      `build:${i.site.id}${i.site.room !== room && i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
-    score: i =>
-      crewed(
-        "progress",
-        i.site.id,
-        i.crew,
-        ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate),
-        i.supply.rate,
-        i.supply
-      ),
-    prepare: ({ graph }, inputs) => {
-      const { site, supply } = inputs;
-      const from = graph.nodes[supply.at];
-      if (from?.kind === "source") {
-        const job = OP_TYPES.build.id(inputs, graph.roomName);
-        const crew = graph.rooms[graph.roomName].creeps.filter(
-          c => c.memory.job === job && !c.spawning && c.room.name === from.room
-        );
-        from.owed = crew.reduce((sum, c) => sum + c.store.getCapacity(RESOURCE_ENERGY), 0);
-      }
-      const room = Game.rooms[site.room];
-      if (!room) return;
-      if (site.tiles) return layRoad(graph, site, site.tiles);
-      const settling = site.room === graph.colony?.room;
-      const colonySite = graph.colony?.site;
-      const obstacle = isObstacleType(site.structureType);
-      const standing = [...graph.openSites, ...(colonySite ? [colonySite] : [])].some(
-        s =>
-          s.pos.roomName === site.room &&
-          s.pos.x === site.x &&
-          s.pos.y === site.y &&
-          s.structureType === site.structureType
-      );
-      if (standing) {
-        if (obstacle) clearSiteTile(room, site);
-        return;
-      }
-      if (settling ? colonySite : graph.openSites.some(s => s.structureType !== STRUCTURE_ROAD)) return;
-      if (site.structureType === STRUCTURE_STORAGE) {
-        const inTheWay = room
-          .lookForAt(LOOK_STRUCTURES, site.x, site.y)
-          .find(s => s.structureType === STRUCTURE_CONTAINER);
-        // The site goes down the tick after its container is gone.
-        if (inTheWay) {
-          inTheWay.destroy();
-          return;
-        }
-      }
-      if (obstacle) clearSiteTile(room, site);
-      // A room's first spawn keeps the game's own name: the names given here mark the extra ones.
-      if (settling) markFirstSpawn(room, site);
-      else if (site.structureType === STRUCTURE_SPAWN) {
-        const taken = (n: string): boolean =>
-          Boolean(Game.spawns[n]) ||
-          Object.values(Game.constructionSites).some(s => (s as { name?: string }).name === n);
-        let k = 2;
-        while (taken(spawnName(room.name, k))) k++;
-        room.createConstructionSite(site.x, site.y, STRUCTURE_SPAWN, spawnName(room.name, k));
-      } else room.createConstructionSite(site.x, site.y, site.structureType);
-    },
-    run: ({ graph }, i, creep) => {
-      const from = graph.nodes[i.supply.at];
-      const spots = i.site.tiles ?? [i.site];
-      const open = [...graph.openSites, ...(graph.colony?.site ? [graph.colony.site] : [])].filter(
-        s => s.pos.roomName === i.site.room && s.structureType === i.site.structureType
-      );
-      const next = spots.find(t => open.some(s => s.pos.x === t.x && s.pos.y === t.y));
-      const standing = next && open.find(s => s.pos.x === next.x && s.pos.y === next.y);
-      return from && standing ? runBuilding(from, standing, i.site.id, creep) : null;
-    }
-  },
-  repair: {
-    actor: "creep",
-    traits: { domain: "build", boundary: true },
-    station: i => i.supply.at,
-    id: (_, room) => `repair:${room}`,
-    score: i =>
-      crewed(
-        "upkeep",
-        i.supply.at,
-        i.crew,
-        ttl => scoreRepair(i.crew.body, i.dist, ttl, i.supply.rate),
-        Infinity,
-        i.supply
-      ),
-    run: ({ graph }, i, creep) => {
-      const from = graph.nodes[i.supply.at];
-      const worn = nextRepair(creep, graph.damagedRoads);
-      return from && worn ? runRepair(from, worn, creep) : null;
-    }
-  },
+  upgrade: upgradeOp,
+  work: workOp,
+  build: buildOp,
+  repair: repairOp,
   reserve: reserveOp,
   fill: {
     actor: "creep",
