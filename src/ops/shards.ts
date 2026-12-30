@@ -59,10 +59,11 @@ const heard = new Map<string, { tick: number; news: News[] }>();
 
 export function newsFrom(shard: string): News[] {
   const last = heard.get(shard);
-  if (last && Game.time - last.tick < NEWS_EVERY) return last.news;
+  if (last && Game.time >= last.tick && Game.time - last.tick < NEWS_EVERY) return last.news;
   let news: News[] = [];
   try {
-    news = JSON.parse(InterShardMemory.getRemote(shard) || "[]") as News[];
+    const parsed: unknown = JSON.parse(InterShardMemory.getRemote(shard) || "[]");
+    news = Array.isArray(parsed) ? (parsed as News[]) : last?.news ?? [];
   } catch {
     news = last?.news ?? [];
   }
