@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import { keepCrews, planRoom } from "../../src/ops/planner";
+import { shipShare } from "../../src/ops/worth";
 import type { NodeGraph, WorldNode } from "../../src/ops/types";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const C = require("@screeps/common/lib/constants");
@@ -419,6 +420,46 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
       plan.ops.some(op => op.kind === "haul" && op.inputs.toNodeId === "bank:W4N1"),
       "must not fall through to expensive d=164 land haulers when terminal beats land"
     );
+  });
+
+  const sendOf200 = (donorTermEnergy: number, targetFree?: number) => {
+    const graph = makeGraph({
+      storageEnergy: 200000,
+      energyAvailable: 12900,
+      donorTermEnergy,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0,
+      landDist: 164
+    });
+    graph.terminalTargets![0].inflowEt = 133.3 - 20;
+    if (targetFree !== undefined) (graph.terminalTargets![0].terminal!.store as any).getFreeCapacity = () => targetFree;
+    const plan = planRoom(graph);
+    const send = plan.ops.find(op => op.kind === "send");
+    if (send?.kind !== "send") throw new Error(`no send planned (${plan.chains.join(" | ")})`);
+    const load = plan.ops.find(op => op.kind === "haul" && op.inputs.toNodeId === graph.terminalNode!.id);
+    if (load?.kind !== "haul") throw new Error(`no term-load planned (${plan.chains.join(" | ")})`);
+    return { send, load };
+  };
+
+  it("fills a send of 200 up to what its fee ships, and hires no hauler parts for the extra", () => {
+    const { send, load } = sendOf200(1000);
+    assert.equal(send.inputs.cost, Math.ceil(200 * (1 - Math.exp(-3 / 30))));
+    assert.equal(send.inputs.amount, 210);
+    assert.closeTo(
+      load.inputs.supply.rate,
+      20 * (1 + shipShare(3)),
+      0.1,
+      "the extra comes out of what the terminal holds, not out of a bigger hauler"
+    );
+  });
+
+  it("sends what was asked when the terminal holds nothing to fill up from", () => {
+    assert.equal(sendOf200(229).send.inputs.amount, 200);
+    assert.equal(sendOf200(230).send.inputs.amount, 210);
+  });
+
+  it("fills a send up to no more than the target has room for", () => {
+    assert.equal(sendOf200(1000, 203).send.inputs.amount, 203);
   });
 
   it("drops stale term-unload when send/term-load is active and stale term-load when term-unload is active (keepCrews)", () => {
