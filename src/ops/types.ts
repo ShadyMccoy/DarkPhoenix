@@ -169,6 +169,8 @@ export interface NodeGraph {
   /** Keeper rooms to hunt in, by room. */
   dens?: Record<string, Den>;
   towers: StructureTower[];
+  observer?: StructureObserver;
+  observeTargets?: string[];
   /** Rooms in scouting reach that need a look. */
   unseen: string[];
   voyage?: Voyage;
