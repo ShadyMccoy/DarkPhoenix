@@ -204,14 +204,24 @@ export function buildEmpireProblem(rooms: RoomStart[], horizon = DEFAULT_HORIZON
 
 export function problemKeyOf(problem: Problem): string {
   const rs = problem.rooms
-    .map(r => `${r.name}:${r.level}:${r.terminal ? 1 : 0}:${Math.round(r.spare * 10)}:${Math.round(r.progress ?? 0)}`)
+    .map(r => {
+      const sheds = (r.sheds ?? [])
+        .map(s => `${s.gain}/${s.parts}`)
+        .sort()
+        .join(";");
+      return `${r.name}:${r.level}:${r.terminal ? 1 : 0}:${Math.round(r.spare * 10)}:${Math.round(r.progress ?? 0)}:${
+        r.at
+      }:${r.y ?? 0}:${r.budget ?? ""}:${r.baseParts ?? ""}:${sheds}`;
+    })
     .sort()
     .join("|");
   const os = problem.ops
     .map(o => o.id)
     .sort()
     .join(",");
-  return `${problem.horizon}|${rs}|${os}`;
+  return `${problem.horizon}|${problem.sinkWeight ?? 1}|${problem.transfers ?? true ? 1 : 0}|${
+    problem.cpu ?? ""
+  }|${rs}|${os}`;
 }
 
 function makeEngine(problem: Problem): Engine {
@@ -362,7 +372,6 @@ function makeEngine(problem: Problem): Engine {
   const n = rooms.length;
   const left = new Array<number>(n);
   const space = new Array<number>(n);
-  const spent = new Array<number>(n);
   const spare15 = new Array<number>(n);
   const shed = new Array<boolean>(n);
   const rates = new Array<number>(count).fill(0);
@@ -382,7 +391,6 @@ function makeEngine(problem: Problem): Engine {
       for (let r = 0; r < n; r++) {
         left[r] = state.spare[r];
         space[r] = state.takes[r];
-        spent[r] = 0;
         spare15[r] = MAXED_UPGRADE;
         shed[r] = false;
       }
@@ -408,8 +416,9 @@ function makeEngine(problem: Problem): Engine {
               offer += haul(left[d], gaps[d][to], state.wired[d] && state.wired[to], state.free[d], b).lands;
             }
           }
+          const budget = state.level[to] === rooms[to].level ? rooms[to].budget : undefined;
           for (const source of state.held[to]) {
-            const freed = roomFor(source.parts, state.level[to]);
+            const freed = roomFor(source.parts, state.level[to], budget);
             if (offer <= room || freed <= source.gain) continue;
             const share = Math.min(1, (offer - room) / (freed + source.gain));
             room += share * freed;
@@ -417,7 +426,6 @@ function makeEngine(problem: Problem): Engine {
             left[to] = Math.max(0, left[to] - share * source.gain);
           }
         }
-        const each = state.each[to];
         for (const d of donors) {
           const spare = left[d];
           if (room <= 1e-6) break;
@@ -434,7 +442,6 @@ function makeEngine(problem: Problem): Engine {
           }
           left[d] = spare - used;
           room -= lands;
-          spent[to] = Math.min(state.free[to], spent[to] + lands * each);
           if (sink) value += lands * (problem.sinkWeight ?? 1);
           else {
             if (rates[item] === 0) rated.push(item);
@@ -724,11 +731,13 @@ export function commitEmpirePlan(
   hysteresis = DEFAULT_HYSTERESIS
 ): { plan: EmpirePlan; switched: boolean } {
   const validIds = new Set(problem.ops.map(o => o.id).concat(problem.rooms.map(r => SINK + r.name)));
+  const activeIds = new Set(active ? active.order.map(a => a.id) : []);
   const activeValid =
     active !== null &&
     active.order.length > 0 &&
     active.order.every(a => validIds.has(a.id)) &&
-    problem.rooms.every(r => active.order.some(a => a.id === SINK + r.name));
+    problem.rooms.every(r => activeIds.has(SINK + r.name)) &&
+    problem.ops.every(o => activeIds.has(o.id));
   if (!activeValid) {
     return { plan: { ...candidate, builtAt: nowTick }, switched: true };
   }

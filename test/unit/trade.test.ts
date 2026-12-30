@@ -1,12 +1,33 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { MARKET_CUT, boostWorth, creditRate, energyBidNet, gainOf, ingredientWorth, nextWorth, upgraderUses } from "../../src/ops/trade";
-import { shipShare } from "../../src/ops/worth";
+import {
+  MARKET_CUT,
+  boostWorth,
+  creditRate,
+  energyBidNet,
+  gainOf,
+  ingredientWorth,
+  labTicks,
+  nextWorth,
+  pointsPerEnergy,
+  shopFor,
+  shopForBoost,
+  upgraderUses
+} from "../../src/ops/trade";
+import { Bid, MIN_LOT, Market, shipShare } from "../../src/ops/worth";
 const C = require("@screeps/common/lib/constants");
 
 describe("trade: what a unit is worth and what a move gains", () => {
   const scope = global as any;
-  const names = ["CREEP_LIFE_TIME", "LAB_BOOST_MINERAL", "LAB_BOOST_ENERGY", "BOOSTS"];
+  const names = [
+    "CREEP_LIFE_TIME",
+    "LAB_BOOST_MINERAL",
+    "LAB_BOOST_ENERGY",
+    "BOOSTS",
+    "WORK",
+    "REACTIONS",
+    "REACTION_TIME"
+  ];
   const saved = names.map(n => scope[n]);
   before(() => names.forEach(n => (scope[n] = C[n])));
   after(() => names.forEach((n, i) => (scope[n] = saved[i])));
@@ -85,6 +106,70 @@ describe("trade: what a unit is worth and what a move gains", () => {
       assert.closeTo(gainOf("send", { ...at, there: 3 }), 3 - 0.2 - ship, 1e-9));
     it("buying by bid and selling by offer at one price always loses", () => {
       for (const here of [0, 1, 50]) assert.isBelow(gainOf("postBid", { ...at, here }) + gainOf("postOffer", { ...at, here }), 0);
+    });
+  });
+
+  describe("energyBidNet ignores dust below MIN_LOT", () => {
+    const bid = (price: number, amount: number, range = 0): Bid => ({ id: `${price}-${amount}`, price, amount, range });
+    const book: Record<string, Bid[]> = {
+      energy: [bid(10000, MIN_LOT - 1)],
+      H: [bid(300, 50000)],
+      K: [bid(80, 50000)],
+      U: [bid(60, 50000)],
+      L: [bid(16, 50000)],
+      Z: [bid(2, 50000)],
+      O: [bid(250, 50000)],
+      X: [bid(600, 50000)]
+    };
+    const market = (bids: Record<string, Bid[]> = book): Market => ({
+      usual: r => (r === "energy" ? 150 : null),
+      bids: r => bids[r] ?? [],
+      asks: () => [],
+      credits: 1e9
+    });
+
+    it("ignores bids below MIN_LOT and keeps bids at or above MIN_LOT", () => {
+      assert.equal(energyBidNet([bid(10000, MIN_LOT - 1)]), 0);
+      assert.equal(energyBidNet([bid(10000, MIN_LOT - 1), bid(100, MIN_LOT)]), 100);
+    });
+
+    it("shopFor falls back to usual energy price when only dust energy bids exist", () => {
+      const s = shopFor("GH", 1000, 24, {}, market());
+      assert.closeTo(s.needs.H.worth, (300.001 * (1 + MARKET_CUT)) / 150, 1e-9);
+    });
+
+    it("labTicks returns Infinity and shopForBoost returns null with fewer than 3 labs", () => {
+      for (const labs of [0, 1, 2]) {
+        assert.equal(labTicks("GH", 600, {}, labs), Infinity);
+        assert.isNull(shopForBoost(labs, upgraderUses(10, {}), {}, market({ ...book, energy: [bid(100, 50000)] })));
+        assert.isNull(
+          shopForBoost(labs, upgraderUses(10, { GH: 200 }), { GH: 200 }, market({ ...book, energy: [bid(100, 50000)] }))
+        );
+      }
+    });
+  });
+
+  describe("pointsPerEnergy", () => {
+    const creep = (parts: { type: BodyPartConstant; boost?: string; hits?: number }[], spawning = false): Creep =>
+      ({ body: parts, spawning } as unknown as Creep);
+    const work = (n: number, boost?: string, hits = 100) =>
+      Array.from({ length: n }, () => ({ type: C.WORK as BodyPartConstant, boost, hits }));
+
+    it("returns 1 for empty arrays and unboosted creeps", () => {
+      assert.equal(pointsPerEnergy([]), 1);
+      assert.equal(pointsPerEnergy([creep(work(5))]), 1);
+    });
+
+    it("skips spawning creeps and disabled WORK parts", () => {
+      assert.equal(pointsPerEnergy([creep(work(5, "GH"), true)]), 1);
+      assert.equal(pointsPerEnergy([creep([...work(2), ...work(2, "GH", 0)])]), 1);
+    });
+
+    it("applies per-creep Math.floor without floating-point cliffs", () => {
+      assert.closeTo(pointsPerEnergy([creep(work(10, "GH"))]), 1.5, 1e-9);
+      assert.closeTo(pointsPerEnergy([creep(work(9, "GH"))]), 13 / 9, 1e-9);
+      assert.closeTo(pointsPerEnergy([creep(work(1, "GH")), creep(work(1, "GH"))]), 1, 1e-9);
+      assert.closeTo(pointsPerEnergy([creep(work(25, "GH2O"))]), 1.8, 1e-9);
     });
   });
 });

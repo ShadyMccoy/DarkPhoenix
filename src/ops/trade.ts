@@ -15,8 +15,10 @@ export function nextWorth(uses: Use[], stock: number): number {
 }
 
 /** Credits the best bid gives for each energy spent on it, shipping included. */
-export const energyBidNet = (bids: { price: number; range: number }[]): number =>
-  bids.reduce((best, b) => Math.max(best, b.price / (1 + shipShare(b.range))), 0);
+export const energyBidNet = (bids: { price: number; range: number; amount?: number }[]): number =>
+  bids
+    .filter(b => (b.amount ?? Infinity) >= MIN_LOT)
+    .reduce((best, b) => Math.max(best, b.price / (1 + shipShare(b.range))), 0);
 
 /**
  * The energy a credit is worth: what `soldAt` credits an energy make it when the balance is empty, sliding to what
@@ -230,6 +232,7 @@ export const BOOST_CYCLE = BOOST_LIVES * 1500;
 
 /** Ticks `labs` need for `units` of the target when every raw good is at hand and `stock` holds the rest. */
 export function labTicks(target: string, units: number, stock: Goods, labs: number): number {
+  if (labs < 3) return Infinity;
   const goods: Goods = { ...stock, [target]: 0 };
   for (const product of recipeChain(target)) for (const r of recipeOf(product)!) if (!recipeOf(r)) goods[r] = Infinity;
   const { makes } = planRecipe(target, units, goods)!;
@@ -249,6 +252,7 @@ export function shopForBoost(
   stock: Goods,
   market: Market
 ): { target: string; list: Shopping } | null {
+  if (labs < 3) return null;
   let best: { target: string; list: Shopping } | null = null;
   let most = 0;
   for (const target of Object.keys(uses)) {
@@ -271,7 +275,14 @@ const factorOf = (boost?: string): number =>
 
 /** Controller points one energy gives with these creeps at work. */
 export function pointsPerEnergy(creeps: Creep[]): number {
-  const work = creeps.reduce<BodyPartDefinition[]>((all, c) => all.concat(c.body.filter(p => p.type === WORK)), []);
-  if (work.length === 0) return 1;
-  return work.reduce((sum, p) => sum + factorOf(p.boost as string | undefined), 0) / work.length;
+  let points = 0;
+  let count = 0;
+  for (const c of creeps) {
+    if (c.spawning) continue;
+    const work = c.body.filter(p => p.type === WORK && p.hits !== 0);
+    if (work.length === 0) continue;
+    points += Math.floor(work.reduce((sum, p) => sum + factorOf(p.boost as string | undefined), 0) + 1e-9);
+    count += work.length;
+  }
+  return count === 0 ? 1 : points / count;
 }

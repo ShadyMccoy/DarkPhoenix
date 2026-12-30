@@ -1,7 +1,7 @@
-import type { Sac, Tile } from "./sacs";
-import type { Flow, Good, Report } from "./flow";
 import type { BoostRequest, LabGoal } from "./labs";
+import type { Flow, Good, Report } from "./flow";
 import type { NodeGraph, OpsBodyShape, Trade } from "./types";
+import type { Sac, Tile } from "./sacs";
 
 type Given<G extends Good> = G extends "crew" ? Crew : Flow<G>;
 

@@ -2,12 +2,12 @@
  * A shard on which we have no spawn: creeps come in by a gate, scouts look round, a claimer takes the best room, and
  * workmen dig there and build the first spawn. From then on the room plans for itself like any other.
  */
+import { NEWS_EVERY, splitCpu, tellNews } from "./shards";
 import { bestLand, lostRooms, newsOf, readBase, readOutposts, worldNodes } from "./nodes";
 import { runClaim, runPioneer, runScout, runUnclaim } from "./ops";
-import { planSpawnSpot } from "./placement";
-import { NEWS_EVERY, splitCpu, tellNews } from "./shards";
-import { markFirstSpawn } from "./sites";
 import { WorldNode } from "./types";
+import { markFirstSpawn } from "./sites";
+import { planSpawnSpot } from "./placement";
 
 type Settling = NonNullable<ReturnType<typeof readBase>>;
 

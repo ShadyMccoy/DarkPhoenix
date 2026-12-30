@@ -8,8 +8,11 @@ import type { OpOf } from "../../src/ops/contract";
 const constants = require("@screeps/common/lib/constants");
 const { CLAIM, ERR_NO_PATH, OK, STRUCTURE_STORAGE } = constants;
 
-function setupGlobals(): { prevGame: any } {
+function setupGlobals(): () => void {
   const g = global as any;
+  const keys = [...Object.keys(constants), "Game"];
+  const saved: Record<string, PropertyDescriptor | undefined> = {};
+  for (const k of keys) saved[k] = Object.getOwnPropertyDescriptor(global, k);
   Object.assign(g, constants);
   g.Game = {
     time: 1000,
@@ -22,7 +25,13 @@ function setupGlobals(): { prevGame: any } {
       }
     }
   };
-  return { prevGame: g.Game };
+  return () => {
+    for (const k of keys) {
+      const desc = saved[k];
+      if (desc) Object.defineProperty(global, k, desc);
+      else delete g[k];
+    }
+  };
 }
 
 function makeNode(
@@ -158,8 +167,14 @@ function makeResCreep(opts: {
 }
 
 describe("RESERVE-CLAIM-SCALING: reserver sizing, uniform 1500t cushion, and cap-skip", () => {
+  let restoreGlobals: () => void;
+
   beforeEach(() => {
-    setupGlobals();
+    restoreGlobals = setupGlobals();
+  });
+
+  afterEach(() => {
+    restoreGlobals();
   });
 
   it("sizes reserver body as 1C1M (<1300), 2C2M (1300..9999), and 6C6M (>=10000)", () => {

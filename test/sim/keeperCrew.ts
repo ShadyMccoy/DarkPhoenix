@@ -63,9 +63,19 @@ export function settle(sim: any): boolean {
 /** And until every source of the centre room is dug and hauled as well. */
 export function settleBoth(sim: any): boolean {
   const centre = sourcesIn(sim, CENTRE_ROOM);
-  const hauled = (s: SimObject): boolean =>
-    ours(sim).some(c => c.room === HOME && c.store?.energy > 0 && jobOf(sim, c).includes(`src:${s._id}->`));
-  return settle(sim) && runUntil(sim, 1500, () => centre.every(s => s.energy < 4000 && hauled(s)));
+  const hauled = new Set<string>();
+  return (
+    settle(sim) &&
+    runUntil(sim, 1500, () => {
+      const creeps = ours(sim);
+      for (const s of centre) {
+        if (creeps.some(c => c.room === HOME && c.store?.energy > 0 && jobOf(sim, c).includes(`src:${s._id}->`))) {
+          hauled.add(s._id);
+        }
+      }
+      return centre.every(s => s.energy < 4000 && hauled.has(s._id));
+    })
+  );
 }
 
 export interface Books {

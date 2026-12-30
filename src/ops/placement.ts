@@ -6,8 +6,8 @@
  * heuristics. Results are cached per room so the one-time CPU burst pays back
  * over the entire life of the colony.
  */
-import { Sac, Tile, planSacs } from "./sacs";
 import { NodeGraph, WorldNode } from "./types";
+import { Sac, Tile, planSacs } from "./sacs";
 
 export interface PlacedSpot {
   structureType: BuildableStructureConstant;
@@ -41,6 +41,7 @@ export interface RoomPlacement {
   /** Tower tiles near the spawn, best first, with spares. */
   towers: PlacedSpot[];
   spawns: PlacedSpot[];
+  observer?: Tile;
   /** Measured CPU cost of the one-time brute-force scoring pass. */
   computeCpu: number;
 }
@@ -678,6 +679,52 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     }
   }
 
+  let observer: Tile | undefined;
+  if (spawn) {
+    const taken = new Set(blocked);
+    for (const k of graph.occupiedPositions ?? []) taken.add(k);
+    for (const k of graph.obstaclePositions ?? []) taken.add(k);
+    for (const k of graph.containerPositions ?? []) taken.add(k);
+    for (const t of graph.labPositions ?? []) taken.add(t.x * 50 + t.y);
+    for (const t of extensions) taken.add(t.x * 50 + t.y);
+    for (const sac of sacs) for (const t of sac.path) taken.add(t.x * 50 + t.y);
+    for (const s of spawns) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) taken.add((s.x + dx) * 50 + s.y + dy);
+      }
+    }
+    for (const t of towers) taken.add(t.x * 50 + t.y);
+    const bank = storage ?? spawn;
+    const min = graph.mineralNode?.room === graph.roomName ? graph.mineralNode : null;
+    let bestScore = -Infinity;
+    for (let x = 2; x <= 47; x++) {
+      for (let y = 2; y <= 47; y++) {
+        if (!isBuildable(terrain, x, y, taken)) continue;
+        if (!Number.isFinite(spawnDist[x * 50 + y])) continue;
+        if (cheb(x, y, spawn.x, spawn.y) < 3) continue;
+        const bankDist = cheb(x, y, bank.x, bank.y);
+        if (bankDist < 4) continue;
+        if (homeSources.some(s => cheb(x, y, s.x, s.y) <= 2)) continue;
+        if (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 3) continue;
+        if (min && cheb(x, y, min.x, min.y) <= 1) continue;
+        let open = 0;
+        for (const [dx, dy] of AROUND) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (isWalkable(terrain, nx, ny) && !taken.has(nx * 50 + ny)) open++;
+        }
+        const plain = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0 : 100;
+        const margin = x >= 4 && x <= 45 && y >= 4 && y <= 45 ? 20 : 0;
+        const distScore = bankDist >= 14 ? 10 - Math.abs(bankDist - 18) : bankDist - 18;
+        const score = plain + margin + open * 4 + distScore;
+        if (score > bestScore) {
+          bestScore = score;
+          observer = { x, y };
+        }
+      }
+    }
+  }
+
   const placement: RoomPlacement = {
     extensions,
     sacs,
@@ -691,6 +738,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     terminal,
     towers,
     spawns,
+    ...(observer ? { observer } : {}),
     computeCpu: Game.cpu.getUsed() - c0
   };
   placementCache.set(graph.roomName, placement);
@@ -716,85 +764,380 @@ const RELAY_MIN_SAVE = 6;
 const RELAY_MIN_SEP = 6;
 const RELAY_MIN_SCORE = 0.25;
 const RELAY_HUB_RANGE = 20;
+const RELAY_MIN_PROFIT_SAVE = 0.03 / 0.002667;
+
+interface RelayDestGroup {
+  destId: string;
+  linkX: number;
+  linkY: number;
+  entryX: Float64Array;
+  entryY: Float64Array;
+  dDirect: Float64Array;
+  flowEt: Float64Array;
+  maxR: Float64Array;
+  profitR: Float64Array;
+  allNonNegFlow: boolean;
+  count: number;
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  upperPossible: number;
+}
+
+const relayMask = new Uint8Array(2500);
+let relayBufCap = 64;
+let relayColIdx = new Int32Array(relayBufCap);
+let relayColDx = new Float64Array(relayBufCap);
+let relayCandIdx = new Int32Array(relayBufCap);
+let relayCandSaved = new Float64Array(relayBufCap);
+let relayCandFlow = new Float64Array(relayBufCap);
+let relayCandOrder = new Int32Array(relayBufCap);
+
+function ensureRelayBuf(needed: number): void {
+  if (needed <= relayBufCap) return;
+  while (relayBufCap < needed) relayBufCap *= 2;
+  relayColIdx = new Int32Array(relayBufCap);
+  relayColDx = new Float64Array(relayBufCap);
+  relayCandIdx = new Int32Array(relayBufCap);
+  relayCandSaved = new Float64Array(relayBufCap);
+  relayCandFlow = new Float64Array(relayBufCap);
+  relayCandOrder = new Int32Array(relayBufCap);
+}
+
+function markRelayBlockedBox(cx: number, cy: number, r: number): void {
+  const x0 = Math.max(2, Math.ceil(cx - r));
+  const x1 = Math.min(47, Math.floor(cx + r));
+  const y0 = Math.max(2, Math.ceil(cy - r));
+  const y1 = Math.min(47, Math.floor(cy + r));
+  for (let x = x0; x <= x1; x++) {
+    const base = x * 50;
+    for (let y = y0; y <= y1; y++) relayMask[base + y] = 3;
+  }
+}
+
+function initRelayMask(graph: NodeGraph, relays: { x: number; y: number }[]): void {
+  relayMask.fill(0);
+  for (const key of graph.occupiedPositions) {
+    if (key >= 0 && key < 2500) relayMask[key] = 3;
+  }
+  if (graph.spawnNode) markRelayBlockedBox(graph.spawnNode.x, graph.spawnNode.y, 3);
+  if (graph.controllerNode) markRelayBlockedBox(graph.controllerNode.x, graph.controllerNode.y, 3);
+  for (const s of graph.sourceNodes) {
+    if (s.room === graph.roomName) markRelayBlockedBox(s.x, s.y, 2);
+  }
+  for (const r of relays) markRelayBlockedBox(r.x, r.y, RELAY_MIN_SEP);
+}
+
+function buildRelayGroups(legs: RelayCandidateLeg[], dDirectAll: Float64Array): RelayDestGroup[] {
+  const buckets = new Map<
+    string,
+    { linkX: number; linkY: number; indices: number[]; allNonNegFlow: boolean; upperPossible: number }
+  >();
+  for (let i = 0; i < legs.length; i++) {
+    const l = legs[i];
+    let b = buckets.get(l.destId);
+    if (!b) {
+      b = { linkX: l.destLinkX, linkY: l.destLinkY, indices: [], allNonNegFlow: true, upperPossible: 0 };
+      buckets.set(l.destId, b);
+    }
+    b.linkX = l.destLinkX;
+    b.linkY = l.destLinkY;
+    const d = dDirectAll[i];
+    if (d < RELAY_MIN_SAVE) continue;
+    b.indices.push(i);
+    if (l.flowEt < 0) b.allNonNegFlow = false;
+    const gain = l.flowEt * (d * 0.002667 - 0.03);
+    if (gain > 0) b.upperPossible += gain;
+  }
+
+  const groups: RelayDestGroup[] = [];
+  for (const [destId, b] of buckets) {
+    const count = b.indices.length;
+    if (count === 0) continue;
+    const entryX = new Float64Array(count);
+    const entryY = new Float64Array(count);
+    const dDirect = new Float64Array(count);
+    const flowEt = new Float64Array(count);
+    const maxR = new Float64Array(count);
+    const profitR = new Float64Array(count);
+    let x0 = 48;
+    let x1 = 1;
+    let y0 = 48;
+    let y1 = 1;
+    for (let j = 0; j < count; j++) {
+      const idx = b.indices[j];
+      const l = legs[idx];
+      const d = dDirectAll[idx];
+      const mr = d - RELAY_MIN_SAVE;
+      const pr =
+        Number.isInteger(l.entryX) && Number.isInteger(l.entryY) && Number.isInteger(d)
+          ? d - 12
+          : d - RELAY_MIN_PROFIT_SAVE + 1e-9;
+      entryX[j] = l.entryX;
+      entryY[j] = l.entryY;
+      dDirect[j] = d;
+      flowEt[j] = l.flowEt;
+      maxR[j] = mr;
+      profitR[j] = pr;
+      if (b.allNonNegFlow) {
+        if (l.flowEt > 0 && pr >= 0) {
+          const lx0 = Math.floor(l.entryX - pr);
+          const lx1 = Math.ceil(l.entryX + pr);
+          const ly0 = Math.floor(l.entryY - pr);
+          const ly1 = Math.ceil(l.entryY + pr);
+          if (lx0 < x0) x0 = lx0;
+          if (lx1 > x1) x1 = lx1;
+          if (ly0 < y0) y0 = ly0;
+          if (ly1 > y1) y1 = ly1;
+        }
+      } else {
+        const lx0 = Math.floor(l.entryX - mr);
+        const lx1 = Math.ceil(l.entryX + mr);
+        const ly0 = Math.floor(l.entryY - mr);
+        const ly1 = Math.ceil(l.entryY + mr);
+        if (lx0 < x0) x0 = lx0;
+        if (lx1 > x1) x1 = lx1;
+        if (ly0 < y0) y0 = ly0;
+        if (ly1 > y1) y1 = ly1;
+      }
+    }
+    if (x0 < 2) x0 = 2;
+    if (x1 > 47) x1 = 47;
+    if (y0 < 2) y0 = 2;
+    if (y1 > 47) y1 = 47;
+    if (x0 > x1 || y0 > y1) continue;
+    groups.push({
+      destId,
+      linkX: b.linkX,
+      linkY: b.linkY,
+      entryX,
+      entryY,
+      dDirect,
+      flowEt,
+      maxR,
+      profitR,
+      allNonNegFlow: b.allNonNegFlow,
+      count,
+      x0,
+      x1,
+      y0,
+      y1,
+      upperPossible: b.upperPossible
+    });
+  }
+  return groups;
+}
 
 function bestRelaySpotFor(
-  graph: NodeGraph,
-  legs: RelayCandidateLeg[],
-  relays: { x: number; y: number }[],
+  terrain: RoomTerrain,
+  groups: RelayDestGroup[],
+  minScore: number,
   hubAnchor?: { x: number; y: number } | null
 ): PlacedSpot | null {
-  if (legs.length === 0) return null;
-  const terrain = Game.map.getRoomTerrain(graph.roomName);
-  const blocked = graph.occupiedPositions;
-  const spawn = graph.spawnNode;
-  const ctrl = graph.controllerNode;
-  const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
-  // Group legs by destination so we can check cooldown capacity per destination link.
-  const destIds = Array.from(new Set(legs.map(l => l.destId)));
-  let best: PlacedSpot | null = null;
+  let hasBest = false;
+  let bestScore = minScore;
+  let bestX = 0;
+  let bestY = 0;
+  let bestGi = 0;
+  let bestDestId = "";
 
-  for (let x = 2; x <= 47; x++) {
-    for (let y = 2; y <= 47; y++) {
-      if (hubAnchor && cheb(x, y, hubAnchor.x, hubAnchor.y) > RELAY_HUB_RANGE) continue;
-      const key = x * 50 + y;
-      if (blocked.has(key)) continue;
-      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-      // Avoid crowding spawn or controller ring, and never sit on a source tile.
-      if (spawn && cheb(x, y, spawn.x, spawn.y) <= 3) continue;
-      if (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 3) continue;
-      if (homeSources.some(s => cheb(x, y, s.x, s.y) <= 2)) continue;
-      if (relays.some(r => cheb(x, y, r.x, r.y) <= RELAY_MIN_SEP)) continue;
-      const swampPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.05 : 0;
+  const hubX0 = hubAnchor ? Math.max(2, Math.ceil(hubAnchor.x - RELAY_HUB_RANGE)) : 2;
+  const hubX1 = hubAnchor ? Math.min(47, Math.floor(hubAnchor.x + RELAY_HUB_RANGE)) : 47;
+  const hubY0 = hubAnchor ? Math.max(2, Math.ceil(hubAnchor.y - RELAY_HUB_RANGE)) : 2;
+  const hubY1 = hubAnchor ? Math.min(47, Math.floor(hubAnchor.y + RELAY_HUB_RANGE)) : 47;
 
-      for (const destId of destIds) {
-        let linkX = x;
-        let linkY = y;
-        const cand: { savedDist: number; flowEt: number; weight: number }[] = [];
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi];
+    if (g.allNonNegFlow && g.upperPossible - 0.0005 + 1e-9 < bestScore) continue;
+    const gx0 = g.x0 > hubX0 ? g.x0 : hubX0;
+    const gx1 = g.x1 < hubX1 ? g.x1 : hubX1;
+    const gy0 = g.y0 > hubY0 ? g.y0 : hubY0;
+    const gy1 = g.y1 < hubY1 ? g.y1 : hubY1;
+    if (gx0 > gx1 || gy0 > gy1) continue;
 
-        for (const l of legs) {
-          if (l.destId !== destId) continue;
-          linkX = l.destLinkX;
-          linkY = l.destLinkY;
-          const dDirect = cheb(l.entryX, l.entryY, l.destX, l.destY);
-          const dRelay = cheb(l.entryX, l.entryY, x, y);
-          // Require >= 6 tiles saved inside the home room (12 round-trip).
-          if (dRelay + RELAY_MIN_SAVE > dDirect) continue;
-          const savedDist = dDirect - dRelay;
-          // Plain 1C:1M haul cost ~ 0.27% per tile (round-trip 2*d/50 * 100/1500).
-          const euclidTie = Math.hypot(l.entryX - x, l.entryY - y) * 0.0001;
-          cand.push({ savedDist, flowEt: l.flowEt, weight: l.flowEt * savedDist * 0.002667 - euclidTie });
+    ensureRelayBuf(g.count);
+    const { entryX, entryY, dDirect, flowEt, maxR, profitR, allNonNegFlow, count, linkX, linkY } = g;
+
+    for (let x = gx0; x <= gx1; x++) {
+      let colCount = 0;
+      let cy0 = gy1 + 1;
+      let cy1 = gy0 - 1;
+      for (let j = 0; j < count; j++) {
+        const ex = entryX[j];
+        const dx = ex >= x ? ex - x : x - ex;
+        if (dx > maxR[j]) continue;
+        relayColIdx[colCount] = j;
+        relayColDx[colCount] = dx;
+        colCount++;
+        const ey = entryY[j];
+        if (allNonNegFlow) {
+          const pr = profitR[j];
+          if (flowEt[j] > 0 && pr >= 0 && dx <= pr) {
+            const ly0 = Math.floor(ey - pr);
+            const ly1 = Math.ceil(ey + pr);
+            if (ly0 < cy0) cy0 = ly0;
+            if (ly1 > cy1) cy1 = ly1;
+          }
+        } else {
+          const mr = maxR[j];
+          const ly0 = Math.floor(ey - mr);
+          const ly1 = Math.ceil(ey + mr);
+          if (ly0 < cy0) cy0 = ly0;
+          if (ly1 > cy1) cy1 = ly1;
         }
+      }
+      if (colCount === 0) continue;
+      if (cy0 < gy0) cy0 = gy0;
+      if (cy1 > gy1) cy1 = gy1;
+      if (cy0 > cy1) continue;
 
-        if (cand.length === 0) continue;
-        const linkRange = Math.max(1, cheb(x, y, linkX, linkY));
+      const xBase = x * 50;
+      const linkDx = linkX >= x ? linkX - x : x - linkX;
+
+      if (colCount === 1) {
+        const j0 = relayColIdx[0];
+        const dx0 = relayColDx[0];
+        const ex0 = entryX[j0];
+        const ey0 = entryY[j0];
+        const d0 = dDirect[j0];
+        const f0 = flowEt[j0];
+        if (f0 <= 0) continue;
+        for (let y = cy0; y <= cy1; y++) {
+          const key = xBase + y;
+          let state = relayMask[key];
+          if (state === 3) continue;
+          if (state === 0) {
+            const t = terrain.get(x, y);
+            state = t === TERRAIN_MASK_WALL ? 3 : t === TERRAIN_MASK_SWAMP ? 2 : 1;
+            relayMask[key] = state;
+            if (state === 3) continue;
+          }
+          const dy0 = ey0 >= y ? ey0 - y : y - ey0;
+          const dRelay = dx0 >= dy0 ? dx0 : dy0;
+          if (dRelay + RELAY_MIN_SAVE > d0) continue;
+          const dyLink = linkY >= y ? linkY - y : y - linkY;
+          const rawRange = linkDx >= dyLink ? linkDx : dyLink;
+          const linkRange = rawRange > 1 ? rawRange : 1;
+          if (f0 > RELAY_CAP_FACTOR * (800 / linkRange) + 1e-9) continue;
+          const swampPenalty = state === 2 ? 0.05 : 0;
+          const savedDist = d0 - dRelay;
+          const baseNet = f0 * savedDist * 0.002667 - f0 * 0.03 - swampPenalty - linkRange * 0.0005;
+          if (baseNet + 1e-9 < bestScore) continue;
+          const euclidTie = Math.hypot(ex0 - x, ey0 - y) * 0.0001;
+          const netScore = f0 * savedDist * 0.002667 - euclidTie - f0 * 0.03 - swampPenalty - linkRange * 0.0005;
+          if (
+            netScore > bestScore ||
+            (hasBest &&
+              netScore === bestScore &&
+              (x < bestX || (x === bestX && (y < bestY || (y === bestY && gi < bestGi)))))
+          ) {
+            hasBest = true;
+            bestScore = netScore;
+            bestX = x;
+            bestY = y;
+            bestGi = gi;
+            bestDestId = g.destId;
+          }
+        }
+        continue;
+      }
+
+      for (let y = cy0; y <= cy1; y++) {
+        const key = xBase + y;
+        let state = relayMask[key];
+        if (state === 3) continue;
+        if (state === 0) {
+          const t = terrain.get(x, y);
+          state = t === TERRAIN_MASK_WALL ? 3 : t === TERRAIN_MASK_SWAMP ? 2 : 1;
+          relayMask[key] = state;
+          if (state === 3) continue;
+        }
+        let c = 0;
+        let sumFlow = 0;
+        let upperGain = 0;
+        for (let ci = 0; ci < colCount; ci++) {
+          const j = relayColIdx[ci];
+          const ey = entryY[j];
+          const dy = ey >= y ? ey - y : y - ey;
+          const dx = relayColDx[ci];
+          const dRelay = dx >= dy ? dx : dy;
+          const d = dDirect[j];
+          if (dRelay + RELAY_MIN_SAVE > d) continue;
+          const sd = d - dRelay;
+          const f = flowEt[j];
+          relayCandIdx[c] = j;
+          relayCandSaved[c] = sd;
+          relayCandFlow[c] = f;
+          relayCandOrder[c] = c;
+          c++;
+          if (allNonNegFlow) {
+            sumFlow += f;
+            const gain = f * (sd * 0.002667 - 0.03);
+            if (gain > 0) upperGain += gain;
+          }
+        }
+        if (c === 0) continue;
+        if (allNonNegFlow && sumFlow <= 0) continue;
+        const dyLink = linkY >= y ? linkY - y : y - linkY;
+        const rawRange = linkDx >= dyLink ? linkDx : dyLink;
+        const linkRange = rawRange > 1 ? rawRange : 1;
+        const swampPenalty = state === 2 ? 0.05 : 0;
+        const rangePenalty = linkRange * 0.0005;
+        if (allNonNegFlow && upperGain - swampPenalty - rangePenalty + 1e-9 < bestScore) continue;
         const linkCapEt = RELAY_CAP_FACTOR * (800 / linkRange);
-        if (cand.length > 1) cand.sort((a, b) => b.savedDist - a.savedDist || b.flowEt - a.flowEt);
+        for (let i = 1; i < c; i++) {
+          const cur = relayCandOrder[i];
+          const curSaved = relayCandSaved[cur];
+          const curFlow = relayCandFlow[cur];
+          let k = i - 1;
+          while (k >= 0) {
+            const prev = relayCandOrder[k];
+            const prevSaved = relayCandSaved[prev];
+            if (prevSaved > curSaved || (prevSaved === curSaved && relayCandFlow[prev] >= curFlow)) break;
+            relayCandOrder[k + 1] = prev;
+            k--;
+          }
+          relayCandOrder[k + 1] = cur;
+        }
         let totalFlow = 0;
         let grossSavedEt = 0;
-        for (const c of cand) {
-          if (totalFlow + c.flowEt > linkCapEt + 1e-9) continue;
-          totalFlow += c.flowEt;
-          grossSavedEt += c.weight;
+        for (let i = 0; i < c; i++) {
+          const k = relayCandOrder[i];
+          const f = relayCandFlow[k];
+          if (totalFlow + f > linkCapEt + 1e-9) continue;
+          totalFlow += f;
+          const j = relayCandIdx[k];
+          const euclidTie = Math.hypot(entryX[j] - x, entryY[j] - y) * 0.0001;
+          grossSavedEt += f * relayCandSaved[k] * 0.002667 - euclidTie;
         }
         if (totalFlow <= 0) continue;
-        const linkTaxEt = totalFlow * 0.03;
-        // Tiny tie-breaker prefers shorter link range (lower cooldown, closer to corridor) over corners.
-        const netScore = grossSavedEt - linkTaxEt - swampPenalty - linkRange * 0.0005;
-
-        if (!best || netScore > best.score) {
-          best = {
-            structureType: STRUCTURE_LINK,
-            x,
-            y,
-            score: netScore,
-            forNodeId: destId
-          };
+        const netScore = grossSavedEt - totalFlow * 0.03 - swampPenalty - rangePenalty;
+        if (
+          netScore > bestScore ||
+          (hasBest &&
+            netScore === bestScore &&
+            (x < bestX || (x === bestX && (y < bestY || (y === bestY && gi < bestGi)))))
+        ) {
+          hasBest = true;
+          bestScore = netScore;
+          bestX = x;
+          bestY = y;
+          bestGi = gi;
+          bestDestId = g.destId;
         }
       }
     }
   }
 
-  return best && best.score > 0 ? best : null;
+  if (!hasBest) return null;
+  return {
+    structureType: STRUCTURE_LINK,
+    x: bestX,
+    y: bestY,
+    score: bestScore,
+    forNodeId: bestDestId
+  };
 }
 
 /** Brute-force what-if over every open buildable tile in the 50x50 room to find
@@ -807,25 +1150,48 @@ export function computeBestRelaySpot(
 ): PlacedSpot | null {
   if (legs.length === 0) return null;
   const relays = graph.relayNodes ?? [];
+  const terrain = Game.map.getRoomTerrain(graph.roomName);
+  initRelayMask(graph, relays);
+
+  const dDirectAll = new Float64Array(legs.length);
+  for (let i = 0; i < legs.length; i++) {
+    const l = legs[i];
+    dDirectAll[i] = cheb(l.entryX, l.entryY, l.destX, l.destY);
+  }
+
   if (relays.length > 0) {
-    const uncovered = legs.filter(
-      l =>
-        !relays.some(
-          r => cheb(l.entryX, l.entryY, r.x, r.y) + RELAY_MIN_SAVE <= cheb(l.entryX, l.entryY, l.destX, l.destY)
-        )
-    );
-    if (uncovered.length > 0) {
-      if (hubAnchor) {
-        const hubSpot = bestRelaySpotFor(graph, uncovered, relays, hubAnchor);
-        if (hubSpot && hubSpot.score > RELAY_MIN_SCORE) return hubSpot;
+    const uncovered: RelayCandidateLeg[] = [];
+    const uncoveredDirect: number[] = [];
+    for (let i = 0; i < legs.length; i++) {
+      const l = legs[i];
+      const d = dDirectAll[i];
+      let covered = false;
+      for (const r of relays) {
+        if (cheb(l.entryX, l.entryY, r.x, r.y) + RELAY_MIN_SAVE <= d) {
+          covered = true;
+          break;
+        }
       }
-      const spot = bestRelaySpotFor(graph, uncovered, relays);
-      if (spot && spot.score > RELAY_MIN_SCORE) return spot;
+      if (!covered) {
+        uncovered.push(l);
+        uncoveredDirect.push(d);
+      }
+    }
+    if (uncovered.length > 0) {
+      const uncoveredGroups = buildRelayGroups(uncovered, Float64Array.from(uncoveredDirect));
+      if (hubAnchor) {
+        const hubSpot = bestRelaySpotFor(terrain, uncoveredGroups, RELAY_MIN_SCORE, hubAnchor);
+        if (hubSpot) return hubSpot;
+      }
+      const spot = bestRelaySpotFor(terrain, uncoveredGroups, RELAY_MIN_SCORE);
+      if (spot) return spot;
     }
   }
+
+  const allGroups = buildRelayGroups(legs, dDirectAll);
   if (hubAnchor) {
-    const hubSpot = bestRelaySpotFor(graph, legs, relays, hubAnchor);
-    if (hubSpot && hubSpot.score > RELAY_MIN_SCORE) return hubSpot;
+    const hubSpot = bestRelaySpotFor(terrain, allGroups, RELAY_MIN_SCORE, hubAnchor);
+    if (hubSpot) return hubSpot;
   }
-  return bestRelaySpotFor(graph, legs, relays);
+  return bestRelaySpotFor(terrain, allGroups, 0);
 }

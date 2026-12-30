@@ -9,9 +9,9 @@ const C = require("@screeps/common/lib/constants");
 
 function installGlobals() {
   const g = global as any;
-  const saved: Record<string, any> = {};
+  const saved: Record<string, PropertyDescriptor | undefined> = {};
   const keys = ["Game", "Memory", "RoomPosition", ...Object.keys(C)];
-  for (const k of keys) saved[k] = g[k];
+  for (const k of keys) saved[k] = Object.getOwnPropertyDescriptor(global, k);
   for (const k of Object.keys(C)) g[k] = C[k];
   g.RoomPosition = class MockRoomPosition {
     constructor(public x: number, public y: number, public roomName: string) {}
@@ -33,7 +33,11 @@ function installGlobals() {
   };
   g.Memory = { opsPlans: {} };
   return () => {
-    for (const k of keys) g[k] = saved[k];
+    for (const k of keys) {
+      const desc = saved[k];
+      if (desc) Object.defineProperty(global, k, desc);
+      else delete g[k];
+    }
   };
 }
 
@@ -162,12 +166,12 @@ describe("TERMINAL-USE infrastructure (send op, terminalTargets, sentTo, termina
   });
 
   it("terminalNode exposes bufferedEnergy and stores without polluting spawnNode.stores", () => {
-    const w1 = makeRoom("W1N1", { terminalEnergy: 12345, storageEnergy: 50000 });
+    const w1 = makeRoom("E71S71", { terminalEnergy: 12345, storageEnergy: 50000 });
     (global as any).Game = {
       time: tick,
       cpu: { getUsed: () => 0 },
-      rooms: { W1N1: w1.room },
-      spawns: { Spawn_W1N1: w1.spawn },
+      rooms: { E71S71: w1.room },
+      spawns: { Spawn_E71S71: w1.spawn },
       creeps: {},
       constructionSites: {},
       gcl: { level: 10 },

@@ -1,5 +1,5 @@
-import { CREEP_LIFE, UPGRADE_POWER, partCount } from "../primitives";
 import { BodyShape, upgraderBody } from "../sizing";
+import { CREEP_LIFE, UPGRADE_POWER, partCount } from "../primitives";
 import type { OpScore } from "./types";
 
 const INTENT_CPU = 0.2;

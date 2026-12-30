@@ -1,6 +1,6 @@
 /** Which rooms opened and shut, change by change, and the walks that stand until such a change can touch them. */
-import { isSpent } from "./measured";
 import { Change, DETOUR, MAX_ROOMS_APART, Place, Route, hasDoors, leastWalk, roomsApart } from "./paths";
+import { isSpent } from "./measured";
 
 export interface Trip {
   from: Place;

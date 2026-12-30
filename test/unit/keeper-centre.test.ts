@@ -172,6 +172,23 @@ function installWorld(opts: {
 }
 
 describe("keeper-centre scoring and selection", () => {
+  const savedKeys = [...Object.keys(globals), "Game", "Memory"];
+  let savedDescriptors: Record<string, PropertyDescriptor | undefined> = {};
+
+  beforeEach(() => {
+    savedDescriptors = {};
+    for (const k of savedKeys) savedDescriptors[k] = Object.getOwnPropertyDescriptor(global, k);
+  });
+
+  afterEach(() => {
+    for (const k of savedKeys) {
+      const desc = savedDescriptors[k];
+      if (desc) Object.defineProperty(global, k, desc);
+      else delete (global as any)[k];
+    }
+    limitRooms([], {});
+  });
+
   it("picks the centre-connected keeper room even when the dead-end keeper room is closer", () => {
     const home = "E13N15";
     const kCentre = "E14N15";

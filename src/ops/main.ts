@@ -10,23 +10,6 @@
  *   6. Accumulate actuals + CPU per op and reconcile against recorded predictions
  */
 import "./ambient";
-import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
-import { runOutposts } from "./outposts";
-import { computeRoomPlacement, planSpawnSpot } from "./placement";
-import { OpOf, RunContext } from "./contract";
-import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
-import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import {
-  birthDirections,
-  opsBodyCost,
-  runCreepSpawning,
-  runEvacuation,
-  runFromKeepers,
-  runHauling,
-  runPioneer,
-  runRetreat,
-  runUpgrading
-} from "./ops";
 import {
   Home,
   assignCreeps,
@@ -44,17 +27,35 @@ import {
   spawnShortfall,
   voyageKey
 } from "./planner";
-import { inPeril } from "./perils";
-import { tickRoomRanks } from "./roomRank";
-import { keepMemory } from "./keptMemory";
-import { wakes } from "./waking";
-import { bankReserve } from "./stock";
-import { pointsPerEnergy } from "./trade";
-import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
-import { Tile } from "./sacs";
-import { tilesLeft } from "./sites";
-import { maybeActivateSafeMode } from "./upkeep";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
+import { OpOf, RunContext } from "./contract";
+import { PLAN_INTERVAL, prepareOp, runOp } from "./kinds";
+import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
+import {
+  birthDirections,
+  opsBodyCost,
+  runCreepSpawning,
+  runEvacuation,
+  runFromKeepers,
+  runHauling,
+  runPioneer,
+  runRetreat,
+  runUnload,
+  runUpgrading
+} from "./ops";
+import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
+import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
+import { computeRoomPlacement, planSpawnSpot } from "./placement";
+import { Tile } from "./sacs";
+import { bankReserve } from "./stock";
+import { inPeril } from "./perils";
+import { keepMemory } from "./keptMemory";
+import { maybeActivateSafeMode } from "./upkeep";
+import { pointsPerEnergy } from "./trade";
+import { runOutposts } from "./outposts";
+import { spareCpu, tickRoomRanks } from "./roomRank";
+import { tilesLeft } from "./sites";
+import { wakes } from "./waking";
 
 const RECONCILE_WINDOW = 100;
 const ORPHAN_GRACE = 30;
@@ -107,13 +108,26 @@ function finishLoad(c: Creep, graph: NodeGraph): void {
   const since = orphanSince.get(c.name) ?? Game.time;
   orphanSince.set(c.name, since);
   if (Game.time - since < ORPHAN_GRACE) return;
+  if (c.store[RESOURCE_ENERGY] === 0 || c.getActiveBodyparts(MOVE) === 0) return;
   const route = /^(?:haul|roadHaul):(.+)->(.+)$/.exec(c.memory.job ?? "");
-  if (!route || c.store[RESOURCE_ENERGY] === 0 || c.getActiveBodyparts(MOVE) === 0) return;
-  const from = graph.nodes[route[1]];
-  const to = graph.nodes[route[2]];
-  if (!from || !to || from.id === to.id) return;
-  c.memory.d = true;
-  runHauling(from, to, c);
+  if (route) {
+    const from = graph.nodes[route[1]];
+    const to = graph.nodes[route[2]];
+    if (!from || !to || from.id === to.id) return;
+    c.memory.d = true;
+    runHauling(from, to, c);
+    return;
+  }
+  if (!c.memory.job?.startsWith("build:")) return;
+  const local =
+    c.room.controller?.my && c.room.storage && (c.room.storage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) > 0
+      ? c.room.storage
+      : undefined;
+  const target =
+    local ??
+    graph.spawnNode?.stores?.find(s => (s.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) > 0) ??
+    graph.spawnNode?.refills?.find(s => (s.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) > 0);
+  if (target) runUnload(target, c);
 }
 
 function takeJob(c: Creep, job: string, room: string): void {
@@ -261,12 +275,16 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     }
     orphanSince.delete(c.name);
     if (op.kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
+      const c0 = Game.cpu.getUsed();
       runFromKeepers(c);
+      bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
       continue;
     }
     const raided = raidedRoom(graph, op);
     if (raided && graph.spawnNode && !(c.memory.d && c.room.name !== raided)) {
+      const c0 = Game.cpu.getUsed();
       runRetreat(graph.spawnNode, raided, c);
+      bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
       continue;
     }
     if (storageCapped && op.retiring && (op.kind === "mine" || op.kind === "haul" || op.kind === "roadHaul")) {
@@ -315,6 +333,24 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     if (node.bufferedMineral !== undefined) stock[`mineral@${node.id}`] = node.bufferedMineral;
   }
   if (graph.spawnNode) stock[`energy@${graph.spawnNode.id}`] += graph.rooms[graph.roomName].energyAvailable;
+  for (const c of graph.rooms[graph.roomName].creeps) {
+    if (c.spawning || !c.memory.job) continue;
+    const op = opsById.get(c.memory.job);
+    if (!op) continue;
+    const energy = c.store[RESOURCE_ENERGY] ?? 0;
+    if (op.kind === "haul" || op.kind === "roadHaul") {
+      const k = `energy@${op.inputs.supply.at}`;
+      stock[k] = (stock[k] ?? 0) + energy;
+    } else if (op.kind === "haulMineral") {
+      const mk = `mineral@${op.inputs.supply.at}`;
+      const mineral = c.memory.fetch ? 0 : Math.max(0, c.store.getUsedCapacity() - energy);
+      stock[mk] = (stock[mk] ?? 0) + mineral;
+      if (graph.spawnNode) {
+        const ek = `energy@${graph.spawnNode.id}`;
+        stock[ek] = (stock[ek] ?? 0) + energy;
+      }
+    }
+  }
   const atWork = graph.rooms[graph.roomName].creeps.filter(
     c => c.memory.arrived && c.memory.job?.startsWith("upgrade:")
   );
@@ -470,6 +506,22 @@ function forgetLostRooms(): void {
   }
 }
 
+export function runObservers(homes: Home[]): void {
+  const scheduled = new Set<string>();
+  for (const { graph } of homes) {
+    const observer = graph.observer;
+    const targets = graph.observeTargets;
+    if (!observer || !targets || targets.length === 0) continue;
+    for (const target of targets) {
+      if (scheduled.has(target)) continue;
+      if (observer.observeRoom(target) === OK) {
+        scheduled.add(target);
+        break;
+      }
+    }
+  }
+}
+
 const tick = (): void => {
   contain("empire", () => {
     beginTraffic();
@@ -513,6 +565,7 @@ const tick = (): void => {
     }
 
     contain("safeMode", () => maybeActivateSafeMode(owned));
+    contain("observer", () => runObservers(homes));
     contain("adoption", () => adoptIdle(homes));
     for (const home of homes) {
       contain(home.room.name, () => {
@@ -533,10 +586,7 @@ const tick = (): void => {
 
     resolveTraffic();
 
-    if (Game.cpu && typeof Game.cpu.getUsed === "function" && Game.cpu.bucket >= 9000 && Game.cpu.limit > 0) {
-      const headroom = Game.cpu.limit * 0.5 - Game.cpu.getUsed();
-      if (headroom > 0) contain("roomRank", () => tickRoomRanks(headroom));
-    }
+    if (typeof Game.cpu?.getUsed === "function") contain("roomRank", () => tickRoomRanks(spareCpu(Game.cpu)));
   });
 };
 

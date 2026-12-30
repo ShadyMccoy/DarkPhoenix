@@ -1,10 +1,10 @@
-import { rankOwnerSig } from "./colonies";
 import { Far, plan } from "./imagine";
 import { Flood, Place, TerrainOf, limitRooms, roomsApart, roomsConnect } from "./paths";
 import { ObservedNode, RoomRankEntry } from "./ambient";
-import { huntWalk } from "./nodes";
-import { planSpawnSpot } from "./placement";
+import { holderIn, huntWalk, lastHolder } from "./nodes";
 import { openTerrainOf } from "./rooms";
+import { planSpawnSpot } from "./placement";
+import { rankOwnerSig } from "./colonies";
 
 interface Spot {
   x: number;
@@ -43,6 +43,15 @@ const LEVEL = 8;
 const REACH = 200;
 const WORTH_HOLDING = 0.5;
 const TILES = 50;
+
+type Steps<T> = Generator<undefined, T, undefined>;
+
+function finish<T>(steps: Steps<T>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
 
 const gameHost = global as unknown as { Game?: unknown };
 
@@ -87,16 +96,16 @@ class Base {
     };
   }
 
-  public best(barred: Set<string>): Value {
+  public *best(barred: Set<string>): Steps<Value> {
     const rings = this.names.filter(n => this.world[n].lairs && near(this.room, n) <= 2);
     let held: string[] = [];
-    let best = this.planWith(held, barred)!;
+    let best = (yield* this.planWith(held, barred))!;
     for (;;) {
       let next: { held: string[]; value: Value } | null = null;
       for (const ring of rings) {
         if (held.includes(ring)) continue;
         const more = [...held, ring].sort();
-        const value = this.planWith(more, barred);
+        const value = yield* this.planWith(more, barred);
         if (value && value.net > (next?.value.net ?? best.net + WORTH_HOLDING)) next = { held: more, value };
       }
       if (!next) return best;
@@ -112,17 +121,17 @@ class Base {
     };
   }
 
-  private reach(held: string[]): Reach | null {
+  private *reach(held: string[]): Steps<Reach | null> {
     const key = held.join();
     let reach = this.reaches.get(key);
     if (reach === undefined) {
-      reach = this.measure(held);
+      reach = yield* this.measure(held);
       this.reaches.set(key, reach);
     }
     return reach;
   }
 
-  private measure(held: string[]): Reach | null {
+  private *measure(held: string[]): Steps<Reach | null> {
     const open = this.open(held);
     const flood = new Flood(open, this.at, held);
     const out: Reach = { far: [], reserves: {}, dens: {} };
@@ -137,6 +146,7 @@ class Base {
         spots: 0
       }));
       const den = huntWalk(this.at, name, sources, shut);
+      yield;
       if (!den || den.walk > REACH) return null;
       out.dens[name] = { walk: den.walk, lap: den.lap };
     }
@@ -146,15 +156,17 @@ class Base {
       for (const s of sources) {
         const walk = flood.walk({ room: name, x: s.x, y: s.y }, 1)?.dist ?? Infinity;
         if (walk <= REACH) out.far.push({ id: s.id, room: name, walk, rich: !controller });
+        yield;
       }
       const toClaim = controller && flood.walk({ room: name, x: controller.x, y: controller.y }, 1)?.dist;
       if (toClaim) out.reserves[name] = toClaim;
+      yield;
     }
     return out;
   }
 
-  private planWith(held: string[], barred: Set<string>): Value | null {
-    const reach = this.reach(held);
+  private *planWith(held: string[], barred: Set<string>): Steps<Value | null> {
+    const reach = yield* this.reach(held);
     if (!reach) return null;
     const { mineral } = this.world[this.room];
     const walk = this.walks.mineral ?? Infinity;
@@ -169,6 +181,7 @@ class Base {
       dens: reach.dens,
       ...(mineral && walk < Infinity ? { mineral: { type: mineral.type, amount: mineral.amount, walk } } : {})
     });
+    yield;
     const keepers: string[] = [];
     for (const o of p.ops) if (o.kind === "hunt") keepers.push(o.inputs.room);
     return {
@@ -201,13 +214,13 @@ function claimers(world: Record<string, LandFacts>, terrainOf: TerrainOf): (room
   };
 }
 
-function rankOne(
+function* rankOne(
   world: Record<string, LandFacts>,
   room: string,
   caught: Catch,
   terrainOf: TerrainOf,
   claimFor?: (room: string) => Ranked["claim"]
-): Ranked | null {
+): Steps<Ranked | null> {
   const land = world[room];
   if (!land || !land.controller || land.owner === "them" || land.sources.length === 0) return null;
   if (!terrainOf(room)) return null;
@@ -219,14 +232,16 @@ function rankOne(
       [...sources, controller].map(({ x, y }) => ({ x, y }))
     );
   if (!spot) return null;
+  yield;
   const base = new Base(world, room, spot, terrainOf);
+  yield;
   const others = Object.keys(world).filter(n => n !== room && world[n].owner === "us");
   const barred = new Set<string>();
   for (const other of others) for (const s of world[other].sources) barred.add(s.id);
   for (const id of Object.keys(caught)) if (caught[id].by !== room) barred.add(id);
-  const alone = base.best(new Set());
+  const alone = yield* base.best(new Set());
   const lost = sources.reduce((n, s) => n + (caught[s.id] && caught[s.id].by !== room ? caught[s.id].net : 0), 0);
-  const adds = barred.size > 0 ? base.best(barred).net - lost : alone.net;
+  const adds = barred.size > 0 ? (yield* base.best(barred)).net - lost : alone.net;
   const { net, ...rest } = alone;
   return {
     room,
@@ -263,7 +278,7 @@ function liveWorld(): Record<string, LandFacts> {
     const land = entry(obs.room);
     if (obs.kind === "controller") {
       land.controller = { x: obs.x, y: obs.y };
-      land.owner = obs.owned ? "us" : obs.taken ? "them" : undefined;
+      land.owner = lastHolder(obs);
     } else if (obs.kind === "source") {
       land.sources.push({ id: obs.id.replace(/^src:/, ""), x: obs.x, y: obs.y });
     }
@@ -274,10 +289,7 @@ function liveWorld(): Record<string, LandFacts> {
     if (!ctrl) continue;
     const land = entry(room);
     land.controller = { x: ctrl.pos.x, y: ctrl.pos.y };
-    const foreignRes = Boolean(
-      me !== undefined && ctrl.reservation && ctrl.reservation.ticksToEnd > 0 && ctrl.reservation.username !== me
-    );
-    land.owner = ctrl.my ? "us" : ctrl.owner || foreignRes ? "them" : undefined;
+    land.owner = holderIn(ctrl, me);
     if (ctrl.my && typeof live.find === "function") {
       const spawn = live.find(FIND_MY_SPAWNS).find(s => typeof s.isActive !== "function" || s.isActive());
       if (spawn) land.spawn = { x: spawn.pos.x, y: spawn.pos.y };
@@ -286,38 +298,80 @@ function liveWorld(): Record<string, LandFacts> {
   return world;
 }
 
-export function tickRoomRanks(budgetMs: number, maxRooms = 1): number {
-  if (budgetMs <= 0 || maxRooms <= 0) return 0;
-  const cpuNow = (): number => (typeof Game.cpu?.getUsed === "function" ? Game.cpu.getUsed() : 0);
-  const start = cpuNow();
-  const world = liveWorld();
+function staleRooms(world: Record<string, LandFacts>): { room: string; sig: string }[] {
   const prev = Memory.roomRanks ?? {};
-  const candidates: { room: string; sig: string; tier: number; at: number }[] = [];
+  const stale: { room: string; sig: string; tier: number; at: number }[] = [];
   for (const room of Object.keys(world)) {
     const land = world[room];
     if (!land.controller || land.owner === "them" || land.sources.length === 0) continue;
     const sig = ownerSigOf(room, world);
     const cached = prev[room];
     if (!cached) {
-      candidates.push({ room, sig, tier: 0, at: -1 });
+      stale.push({ room, sig, tier: 0, at: -1 });
     } else if (cached.ownerSig !== sig) {
-      candidates.push({ room, sig, tier: 1, at: cached.at });
+      stale.push({ room, sig, tier: 1, at: cached.at });
     } else if (Game.time - cached.at >= STALE_TICKS) {
-      candidates.push({ room, sig, tier: 2, at: cached.at });
+      stale.push({ room, sig, tier: 2, at: cached.at });
     }
   }
-  if (candidates.length === 0) return 0;
-  candidates.sort((a, b) => a.tier - b.tier || a.at - b.at || (a.room < b.room ? -1 : a.room > b.room ? 1 : 0));
+  return stale.sort((a, b) => a.tier - b.tier || a.at - b.at || (a.room < b.room ? -1 : a.room > b.room ? 1 : 0));
+}
+
+interface Ranking {
+  room: string;
+  sig: string;
+  steps: Steps<Ranked | null>;
+}
+let halfway: Ranking | undefined;
+
+const BUCKET_KEPT = 9000;
+const CUTOFF_SHARE = 0.7;
+
+export function spareCpu(cpu: CPU): number {
+  const { bucket, limit, tickLimit } = cpu;
+  if (bucket < BUCKET_KEPT) return 0;
+  const most = tickLimit === undefined ? limit : tickLimit * CUTOFF_SHARE;
+  return Math.max(0, Math.min(limit + bucket - BUCKET_KEPT, most) - cpu.getUsed());
+}
+
+export function tickRoomRanks(budgetMs: number, maxRooms = 1): number {
+  if (budgetMs <= 0 || maxRooms <= 0) return 0;
+  const cpuNow = (): number => (typeof Game.cpu?.getUsed === "function" ? Game.cpu.getUsed() : 0);
+  const start = cpuNow();
+  const isSpent = (): boolean => cpuNow() - start >= budgetMs;
+  let done = 0;
+  const goOn = (ranking: Ranking): boolean => {
+    halfway = undefined;
+    for (;;) {
+      if (isSpent()) {
+        halfway = ranking;
+        return false;
+      }
+      const step = ranking.steps.next();
+      if (!step.done) continue;
+      const row = step.value;
+      if (!row) return true;
+      const ranks: Record<string, RoomRankEntry> = Memory.roomRanks ?? (Memory.roomRanks = {});
+      ranks[ranking.room] = {
+        alone: row.alone,
+        added: row.adds,
+        mean: row.score,
+        at: Game.time,
+        ownerSig: ranking.sig
+      };
+      done++;
+      return true;
+    }
+  };
+  if (halfway && !goOn(halfway)) return done;
+  if (done >= maxRooms) return done;
+  const world = liveWorld();
+  const stale = staleRooms(world);
+  if (stale.length === 0) return done;
   const ours = Object.keys(world).filter(n => world[n].owner === "us");
   const caught = catches(Memory.opsPlans ?? {}, ours);
-  let done = 0;
-  for (const { room, sig } of candidates) {
-    if (done >= maxRooms || cpuNow() - start >= budgetMs) break;
-    const row = rankOne(world, room, caught, openTerrainOf);
-    if (!row) continue;
-    const ranks: Record<string, RoomRankEntry> = Memory.roomRanks ?? (Memory.roomRanks = {});
-    ranks[room] = { alone: row.alone, added: row.adds, mean: row.score, at: Game.time, ownerSig: sig };
-    done++;
+  for (const { room, sig } of stale) {
+    if (done >= maxRooms || !goOn({ room, sig, steps: rankOne(world, room, caught, openTerrainOf) })) break;
   }
   return done;
 }
@@ -347,7 +401,7 @@ export function rankRooms(
     const rows: Ranked[] = [];
     const claimFor = claimers(world, terrainOf);
     for (const room of names) {
-      const row = rankOne(world, room, caught, terrainOf, claimFor);
+      const row = finish(rankOne(world, room, caught, terrainOf, claimFor));
       if (row) rows.push(row);
     }
     return rows.sort((a, b) => b.score - a.score);
