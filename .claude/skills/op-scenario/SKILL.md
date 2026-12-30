@@ -93,6 +93,11 @@ Notes on each:
   *semantically* (`level`, `exts`, `extra`) — not as a sweep grid. Computed
   placement is fine and normal (`extensions(50)` is a grid formula), which is why
   worlds are TS factories rather than data files.
+- **The controller sits in rock.** In every captured real room its tile is wall and only 1 to 5 of the 8 tiles around
+  it are open. `FastSim.addRoom`, `FastSim.loadSnapshot` and the mockup's `loadLayout` do the same to a controller you
+  leave in the open (`test/sim/controllerRock.js`): rock behind it, open side toward the spawn, nothing you placed is
+  buried. Need the terrain yourself, for a layout say? Call `seatController(terrain, objects)` and use its result. Put
+  what you add later on the spawn's side.
 - **Run.** `runUntil` exits early; a fixed 4000-tick loop costs 9 seconds every
   run forever. Use the shortest run that can prove the claim.
 - **Observation.** Accumulate *across* ticks when the claim is about behaviour

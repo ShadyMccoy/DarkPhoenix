@@ -125,15 +125,17 @@ describe("gym 2: 10 labs (RCL8) in a working room", function () {
       let aged = false;
       let cargo = 0;
       let overlap = 0;
-      runFor(sim, 1950, () => {
+      runFor(sim, 2150, () => {
         const crew = tenders(sim).filter(c => sim.memoryData.creeps[c.name].arrived);
         old = old || crew[0]?.name || "";
         const c = crew.find(x => x.name === old);
         if (!c) return;
         if (crew.length > 1) overlap++;
         cargo = Object.keys(c.store).reduce((sum, r) => sum + c.store[r], 0);
-        if (!aged && c.ageTime - sim.gameTime <= 20) {
-          c.ageTime += extra;
+        if (aged || c.ageTime - sim.gameTime > 20) return;
+        if (crew.length === 1) c.ageTime++;
+        else {
+          c.ageTime = sim.gameTime + 17 + extra;
           aged = true;
         }
       });

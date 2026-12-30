@@ -9,7 +9,8 @@ const TERRAIN = Array.from({ length: 50 }, (_, y) =>
   Array.from({ length: 50 }, (_, x) => ((x === 0 || x === 49) && (y === 0 || y === 49) ? "#" : ".")).join("")
 );
 
-const terrainOf = () => (x: number, y: number) => (TERRAIN[y][x] === "#" ? 1 : 0);
+const terrainOf = (sim: any) => (room: string) => (x: number, y: number): number =>
+  sim.staticTerrainData[room]?.[y * 50 + x] ?? 1;
 
 const parts = (w: number, c: number, m: number): { type: string; hits: number }[] => [
   ...Array(w).fill({ type: "work", hits: 100 }),
@@ -107,7 +108,7 @@ describe("ops cross-room exit routing guard", function () {
       if (live) visited.add(live.room);
     }
 
-    const optOneWay = walkPath(terrainOf, { room: c.srcRoom, ...c.srcPos }, { room: HOME, ...CTRL }, 3)!.dist;
+    const optOneWay = walkPath(terrainOf(sim), { room: c.srcRoom, ...c.srcPos }, { room: HOME, ...CTRL }, 3)!.dist;
     const optRt = 2 * (optOneWay + 2);
     const diffs: number[] = [];
     for (let i = 1; i < dropTicks.length; i++) diffs.push(dropTicks[i] - dropTicks[i - 1]);

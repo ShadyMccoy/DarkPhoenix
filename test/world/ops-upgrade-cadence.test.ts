@@ -6,8 +6,8 @@ const { FastSim } = require("../sim/fastSim");
 
 const ROOM = "W0N0";
 const CTRL_POS = { x: 25, y: 10 };
-const LINK_POS = { x: 24, y: 10 };
-const CONT_POS = { x: 26, y: 10 };
+const LINK_POS = { x: 24, y: 12 };
+const CONT_POS = { x: 26, y: 12 };
 const UPG_POS = { x: 25, y: 11 };
 
 interface CadenceResult {
@@ -20,7 +20,7 @@ interface CadenceResult {
 }
 
 /**
- * Place one parked upgrader right between the controller and a stocked supply
+ * Place one parked upgrader beside both the controller and a stocked supply
  * (`link` or `container`), keep the supply topped up every tick, and record
  * every `withdraw` and `upgradeController` intent processed by FastSim.
  */
@@ -62,7 +62,7 @@ function measureCadence(
     ...supplyObjs
   ]);
   const ctrlId: string = added.find((o: any) => o.type === "controller")._id;
-  const supplyId: string = added.find((o: any) => o.type === opts.supply && o.y === CTRL_POS.y)._id;
+  const supplyId: string = added.find((o: any) => o.type === opts.supply && o.y === LINK_POS.y)._id;
   const [creepObj] = sim.addRoomObjects(ROOM, [
     {
       type: "creep",
