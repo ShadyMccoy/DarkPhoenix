@@ -64,6 +64,16 @@ export function roomXY(name: string): RoomSpot {
   return spot;
 }
 
+/** Tiles between two places as the crow flies, across rooms too. */
+export function roomsRange(
+  a: { x: number; y: number; roomName?: string },
+  b: { x: number; y: number; room: string }
+): number {
+  const pb = roomXY(b.room);
+  const pa = a.roomName ? roomXY(a.roomName) : pb;
+  return Math.max(Math.abs((pa.rx - pb.rx) * 50 + a.x - b.x), Math.abs((pa.ry - pb.ry) * 50 + a.y - b.y));
+}
+
 /** Rooms between two, a diagonal counting once. */
 export function roomsApart(a: string, b: string): number {
   const p = roomXY(a);

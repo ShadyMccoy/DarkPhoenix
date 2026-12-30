@@ -152,6 +152,7 @@ describe("frozen adopted builder finishLoad unloading", () => {
       describeOpPlan: () => "",
       feedsSpawn: () => true,
       keepCrews: (_graph: any, plan: any) => plan,
+      offerRecycling: (_graph: any, plan: any) => plan,
       pickSpawn: () => null,
       planRoom: () => ({ ops: [], tick: g.Game.time }),
       raidedRoom: () => null,

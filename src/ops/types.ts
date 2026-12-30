@@ -158,6 +158,16 @@ export interface Den {
   keepers: Creep[];
 }
 
+/** Energy in a room nobody of ours mines, free to take. */
+export interface Spoils {
+  /** The biggest hoard, seen as a place to load at. */
+  node: WorldNode;
+  energy: number;
+  refillEt: number;
+  /** From our spawn. */
+  dist: number;
+}
+
 export interface NodeGraph {
   tick: number;
   roomName: string;
@@ -172,6 +182,7 @@ export interface NodeGraph {
   raids: Record<string, Raid>;
   /** Rooms this one mines or settles that no creep sets out for: every way there goes through a raid. */
   cutOff?: Record<string, true>;
+  spoils?: Record<string, Spoils>;
   /** In safe mode, where no raid can hurt anyone. */
   safe?: boolean;
   cores?: Record<string, { x: number; y: number; hits: number }>;
