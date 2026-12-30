@@ -1193,6 +1193,15 @@ export const holderIn = (ctrl: StructureController, me: string | undefined): "us
 export const lastHolder = (o: ObservedNode): "us" | "them" | undefined =>
   o.owned ? "us" : o.taken && !o.invaders ? "them" : undefined;
 
+/** An owned room is always in sight, so one out of sight is lost. Only Invaders hold a room with a core in it. */
+function mendRecords(worldCache: Record<string, ObservedNode>): void {
+  for (const o of Object.values(worldCache)) {
+    if (o.kind !== "controller" || Game.rooms[o.room]) continue;
+    if (o.owned) o.owned = false;
+    if (o.taken && !o.invaders && o.takenUntil !== undefined && roomFacts()[o.room]?.core) o.invaders = true;
+  }
+}
+
 function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldCache {
   const rooms = new Map<string, RoomScan>();
   const hostiles: Record<string, Creep[]> = {};
@@ -1256,6 +1265,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     }
   }
 
+  mendRecords(worldCache);
   freshTick(tilesFor(Game.cpu?.bucket));
   for (const name of [...unsettled]) if (!Game.rooms[name]?.controller?.my) unsettled.delete(name);
   const atOnce = Object.keys(Memory.opsPlans ?? {}).length === 0;
