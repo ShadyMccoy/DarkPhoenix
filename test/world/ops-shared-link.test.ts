@@ -44,7 +44,7 @@ function run(botFile: string) {
           if (held === 0) seen.dry += work(c);
         }
         const gained = held - (before.get(c.name) ?? held);
-        if (job.startsWith("haul:") && gained > 0 && reach(c, LINK) === 1 && link.store.energy < linkBefore) {
+        if (job.startsWith("haul:") && gained > 0 && reach(c, LINK) === 1 && linkBefore - link.store.energy >= gained) {
           seen.looped += gained;
         }
       }

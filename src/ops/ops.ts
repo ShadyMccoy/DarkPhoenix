@@ -508,6 +508,27 @@ function linkUnderstaffed(link: StructureLink, self: Creep, inflowEt?: number): 
  * Batching piles until `minAmount` (or creep freeCapacity) avoids the Screeps
  * `ceil(amount/1000)` decay trap: picking up 4e/tick loses 25% instantly AND
  * wastes 15x more intent CPU than grabbing 50e+ chunks. */
+function pileReachable(creep: Creep, p: Resource<RESOURCE_ENERGY>): boolean {
+  if (creep.room.name !== p.pos.roomName) return true;
+  if (near(creep, p)) return true;
+  const room = creep.room;
+  const terrain = Game.map.getRoomTerrain(room.name);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      if (dx === 0 && dy === 0) continue;
+      const x = p.pos.x + dx;
+      const y = p.pos.y + dy;
+      if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+      if (room.lookForAt(LOOK_STRUCTURES, x, y).some(s => isObstacle(s.structureType))) continue;
+      if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) continue;
+      if (room.lookForAt(LOOK_CREEPS, x, y).some(c => c.id !== creep.id)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
 function takeEnergyAt(
   creep: Creep,
   node: WorldNode,
@@ -518,17 +539,25 @@ function takeEnergyAt(
   if (maxDraw <= 0) return { found: false, took: 0 };
   const capped = Number.isFinite(maxDraw);
   const fits = (p: Resource<RESOURCE_ENERGY>): boolean => !capped || p.amount <= maxDraw;
+  const reachable = (p: Resource<RESOURCE_ENERGY>): boolean => fits(p) && pileReachable(creep, p);
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
   const besideLink =
     node.link !== undefined &&
+    !node.post &&
     node.link.store[RESOURCE_ENERGY] >= Math.max(1, threshold) &&
     ((Boolean(node.linkFed) && near(creep, node.link)) ||
+      (node.kind === "controller" &&
+        creep.getActiveBodyparts(WORK) > 0 &&
+        near(creep, node.link) &&
+        !node.piles?.some(p => p.amount >= threshold && near(creep, p))) ||
       (Boolean(node.linkWired) &&
         node.link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN &&
         (near(creep, node.link) || linkUnderstaffed(node.link, creep, node.linkInflowEt))));
   const pileRotsAtController =
-    node.kind === "controller" && !besideLink && Boolean(node.piles?.some(p => p.amount >= threshold));
+    node.kind === "controller" &&
+    !besideLink &&
+    Boolean(node.piles?.some(p => p.amount >= threshold && pileReachable(creep, p)));
   // Where a teller post exists the core link is the teller's; walkers use the bank.
   if (
     !pileRotsAtController &&
@@ -561,11 +590,11 @@ function takeEnergyAt(
       }
     }
   }
-  const orphan = orphanSourcePile(node, Math.min(free, Math.max(threshold, ORPHAN_PILE_MIN)), fits);
+  const orphan = orphanSourcePile(node, Math.min(free, Math.max(threshold, ORPHAN_PILE_MIN)), reachable);
   if (orphan) {
     return { found: true, took: moveOrPickup(creep, orphan, opts ?? 5) };
   }
-  const bigPile = biggestPile(piles, p => p.amount >= threshold);
+  const bigPile = biggestPile(piles, p => p.amount >= threshold && pileReachable(creep, p));
   if (bigPile) {
     return { found: true, took: moveOrPickup(creep, bigPile, opts ?? 5) };
   }
@@ -576,7 +605,7 @@ function takeEnergyAt(
       }
     }
   }
-  const best = biggestPile(piles, p => p.amount > 0);
+  const best = biggestPile(piles, p => p.amount > 0 && pileReachable(creep, p));
   if (best) {
     const waitMin = Math.min(threshold, 40);
     if (best.amount < waitMin) {
@@ -597,13 +626,20 @@ function pickupTargetAt(
   const threshold = Math.min(minAmount, expectedFree);
   const besideLink =
     node.link !== undefined &&
+    !node.post &&
     node.link.store[RESOURCE_ENERGY] >= Math.max(1, threshold) &&
     ((Boolean(node.linkFed) && near(creep, node.link)) ||
+      (node.kind === "controller" &&
+        creep.getActiveBodyparts(WORK) > 0 &&
+        near(creep, node.link) &&
+        !node.piles?.some(p => p.amount >= threshold && near(creep, p))) ||
       (Boolean(node.linkWired) &&
         node.link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN &&
         (near(creep, node.link) || linkUnderstaffed(node.link, creep, node.linkInflowEt))));
   const pileRotsAtController =
-    node.kind === "controller" && !besideLink && Boolean(node.piles?.some(p => p.amount >= threshold));
+    node.kind === "controller" &&
+    !besideLink &&
+    Boolean(node.piles?.some(p => p.amount >= threshold && pileReachable(creep, p)));
   if (
     !pileRotsAtController &&
     node.kind !== "source" &&
@@ -615,16 +651,18 @@ function pickupTargetAt(
   }
   const piles = node.piles;
   const stores = node.stores;
-  const orphan = orphanSourcePile(node, Math.min(expectedFree, Math.max(threshold, ORPHAN_PILE_MIN)));
+  const orphan = orphanSourcePile(node, Math.min(expectedFree, Math.max(threshold, ORPHAN_PILE_MIN)), p =>
+    pileReachable(creep, p)
+  );
   if (orphan) return orphan;
-  const bigPile = biggestPile(piles, p => p.amount >= threshold);
+  const bigPile = biggestPile(piles, p => p.amount >= threshold && pileReachable(creep, p));
   if (bigPile) return bigPile;
   if (stores && stores.length > 0) {
     for (const st of stores) {
       if (st.store[RESOURCE_ENERGY] >= threshold) return st;
     }
   }
-  return biggestPile(piles, p => p.amount > 0);
+  return biggestPile(piles, p => p.amount > 0 && pileReachable(creep, p));
 }
 
 function moveToSupply(creep: Creep, node: WorldNode, minAmount: number, cap: number): void {
@@ -1951,8 +1989,15 @@ export function runUpgrading(
       if (besideFedLink) {
         const combo = comboSupplyStep(creep, controllerNode, ctrl);
         if (combo) moveToward(creep, combo, 0, roadMoveOpts(creep, 5));
-      } else {
-        takeEnergyAt(creep, supplyNode, 1);
+      } else if (!takeEnergyAt(creep, supplyNode, 1).found && carryEnergy === 0 && hub && !hub.saving) {
+        const bank = creep.room.name === hub.room ? storageOf(hub) : undefined;
+        if (
+          bank &&
+          range(bank.pos.x, bank.pos.y, ctrl.pos.x, ctrl.pos.y) <= 4 &&
+          hub.bufferedEnergy - heldForBodies(hub) > 0
+        ) {
+          moveOrWithdraw(creep, bank, roadMoveOpts(creep, 5));
+        }
       }
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
