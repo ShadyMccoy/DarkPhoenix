@@ -31,7 +31,7 @@ import {
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp, typeOf } from "./kinds";
-import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
+import { beginTraffic, installTraffic, resolveTraffic, stepOffBusyTile } from "./traffic";
 import {
   birthDirections,
   opsBodyCost,
@@ -281,6 +281,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     if (!op) {
       c.memory.idleSince = c.memory.idleSince ?? Game.time;
       if (!returning.has(c.name) || !givenUpOn(c, Game.time)) finishLoad(c, graph);
+      stepOffBusyTile(c);
       continue;
     }
     delete c.memory.idleSince;
@@ -314,9 +315,10 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
       const isMobile =
         isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill" || op.kind === "haulMineral";
       if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
-      else if ((isHaul || op.kind === "fill" || op.kind === "haulMineral") && !c.memory.d && c.fatigue === 0)
+      else if ((isHaul || op.kind === "fill" || op.kind === "haulMineral") && !c.memory.d && c.fatigue === 0) {
         res.wait = true;
-      else if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
+        if (isHaul || op.kind === "haulMineral") stepOffBusyTile(c);
+      } else if (c.fatigue === 0 && (!c.memory.arrived || isMobile)) res.jam = true;
       else res.idle = true;
     }
     bookRun(ledger, op, res);
