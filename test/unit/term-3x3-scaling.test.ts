@@ -415,18 +415,18 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     const plan = planRoom(graph);
     const send = plan.ops.find(op => op.kind === "send" && op.inputs.toRoom === "W4N1");
     assert.isOk(send, "expected send op clamped to MIN_LOT for 4.8 e/t flow");
-    assert.equal(send!.kind === "send" && send!.inputs.amount, 105);
+    assert.equal(send!.kind === "send" && send!.inputs.amount, 100);
     assert.isFalse(
       plan.ops.some(op => op.kind === "haul" && op.inputs.toNodeId === "bank:W4N1"),
       "must not fall through to expensive d=164 land haulers when terminal beats land"
     );
   });
 
-  const sendOf200 = (targetFree?: number) => {
+  const sendOf200 = (donorTermEnergy: number, targetFree?: number) => {
     const graph = makeGraph({
       storageEnergy: 200000,
       energyAvailable: 12900,
-      donorTermEnergy: 0,
+      donorTermEnergy,
       targetRoom: "W4N1",
       targetTermEnergy: 0,
       landDist: 164
@@ -442,7 +442,7 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
   };
 
   it("fills a send of 200 up to what its fee ships, and hires no hauler parts for the extra", () => {
-    const { send, load } = sendOf200();
+    const { send, load } = sendOf200(1000);
     assert.equal(send.inputs.cost, Math.ceil(200 * (1 - Math.exp(-3 / 30))));
     assert.equal(send.inputs.amount, 210);
     assert.closeTo(
@@ -453,8 +453,13 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     );
   });
 
+  it("sends what was asked when the terminal holds nothing to fill up from", () => {
+    assert.equal(sendOf200(229).send.inputs.amount, 200);
+    assert.equal(sendOf200(230).send.inputs.amount, 210);
+  });
+
   it("fills a send up to no more than the target has room for", () => {
-    assert.equal(sendOf200(203).send.inputs.amount, 203);
+    assert.equal(sendOf200(1000, 203).send.inputs.amount, 203);
   });
 
   it("drops stale term-unload when send/term-load is active and stale term-load when term-unload is active (keepCrews)", () => {

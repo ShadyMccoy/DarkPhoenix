@@ -3531,6 +3531,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     const myStored = spawnNode.bufferedEnergy + (desk?.store[RESOURCE_ENERGY] ?? 0);
     if (terminalNode && desk) {
+      const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
       const ranked = (graph.terminalTargets ?? [])
         .map(target => {
           const theirs = levelOf(target.room);
@@ -3576,12 +3577,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           termTargetFull = true;
           continue;
         }
-        const asked = Math.max(MIN_LOT, Math.floor(flowEt * TERMINAL_COOLDOWN));
-        const amount = Math.min(fullLot(asked, range), targetFree);
+        const asked = Math.min(Math.max(MIN_LOT, Math.floor(flowEt * TERMINAL_COOLDOWN)), targetFree);
         const cost =
           typeof Game !== "undefined" && Game.market?.calcTransactionCost
-            ? Game.market.calcTransactionCost(amount, roomName, target.room)
-            : Math.ceil(amount * loss);
+            ? Game.market.calcTransactionCost(asked, roomName, target.room)
+            : Math.ceil(asked * loss);
+        const full = Math.min(fullLot(asked, range), targetFree);
+        const amount = haveEnergy >= full + cost ? full : asked;
         ops.push(
           makeOp(
             "send",
@@ -3600,7 +3602,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         break;
       }
 
-      const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
       const termFree = desk.store.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
       if (sendingTerm && termDist !== undefined && termFree >= MIN_LOT && (liveSurplusEt > 0 || bankSpare(graph) > 0)) {
         const termLoadId = `haul:${spawnNode.id}->${terminalNode.id}`;
