@@ -11,7 +11,13 @@ Object.assign(global, C);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "boost-worth-"));
 const outfile = path.join(dir, "trade.js");
-buildSync({ entryPoints: [path.join(__dirname, "../src/ops/trade.ts")], bundle: true, platform: "node", format: "cjs", outfile });
+buildSync({
+  entryPoints: [path.join(__dirname, "../src/ops/trade.ts")],
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  outfile
+});
 const { labTicks } = require(outfile);
 fs.rmSync(dir, { recursive: true });
 
@@ -37,7 +43,11 @@ const JOBS = [
   { job: "any mover", part: "move", effect: "fatigue", worth: x => (x - 1) * COST.move }
 ];
 
-console.log(`${"job".padEnd(14)}${"boost".padEnd(7)}does   energy   lab ticks, ${LABS.join("/")} labs   energy per lab tick, 3 labs`);
+console.log(
+  `${"job".padEnd(14)}${"boost".padEnd(7)}does   energy   lab ticks, ${LABS.join(
+    "/"
+  )} labs   energy per lab tick, 3 labs`
+);
 for (const { job, part, effect, worth } of JOBS) {
   for (const [good, effects] of Object.entries(C.BOOSTS[part])) {
     if (!effects[effect]) continue;
@@ -46,7 +56,10 @@ for (const { job, part, effect, worth } of JOBS) {
     console.log(
       job.padEnd(14) + good.padEnd(7) + `${effects[effect]}x`.padEnd(5),
       String(Math.round(energy)).padStart(7),
-      ticks.map(t => t.toFixed(0)).join("/").padStart(14),
+      ticks
+        .map(t => t.toFixed(0))
+        .join("/")
+        .padStart(14),
       (energy / ticks[0]).toFixed(1).padStart(20)
     );
   }

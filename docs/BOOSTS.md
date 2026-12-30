@@ -148,14 +148,49 @@ and raw minerals. A miner or hauler saves body parts; the others get more done w
 | hauler | KH | 2x | 100 | 20 | 5 |
 | any mover | ZO | 2x | 50 | 20 | 2.5 |
 
-- **LH is best while there is work for it**, but a room from level 4 to 8 has 0.14M to build against 16.2M to upgrade. Walls would
-  give it steady work.
+- **LH is best while there is work for it**, see the next section.
 - **UO nearly ties with GH** and needs two minerals, not five. It is soon used up: all of a source's miner saves 0.25 energy a tick of 10.
 - **UHO2 is enough for a miner:** one part then digs 10 a tick, all a source gives. XUHO2 saves nothing more there.
 - XGH2O on upgraders, XUHO2 on miners and XKH2O on haulers together: about 123 points a tick in the 2x2, against 114 for XGH2O alone.
 - Miners and haulers need smaller bodies from `src/sizing.ts` for boosted creeps, which it does not derive today.
-- Fighting, from the engine's table: attack, ranged attack and heal do 2, 3 or 4 times as much, tough parts take 70%, 50% or 30% of
-  the damage, dismantling does 2 to 4 times. Not weighed here.
+- Fighting boosts multiply attack, ranged attack and heal by 2, 3 or 4; tough parts take 70%, 50% or 30% of the damage.
+
+The table prices a boost by what it saves. That misses two things: what finishing sooner is worth (LH), and that a boost makes a creep
+stronger than the extensions can pay for (UH).
+
+## LH on builders: done sooner
+
+2x2 raised from level 6 to the next level all at once, 6,000 ticks, builders boosted for free, upgraders plain. Two saved worlds.
+
+| Points in 6,000 ticks | plain builders | LH builders |
+|---|---|---|
+| level 7 | 181k, 175k | 245k, 228k |
+| level 8 | 42k, 36k | 82k, 95k |
+
+- Level 7 has 126k to build. LH saves a third of that, 42k energy. The rest of the gain is that upgrading starts about 1,000 ticks sooner.
+- It takes about 155 doses, so about 370 points each: builders build only 14% of their time. Per lab tick that is as good as GH.
+- Each level comes once, so this is thousands of ticks in a race of 1.2 million. The bot does not boost builders yet.
+
+## UH on hunters: a keeper room at level 6
+
+`node scripts/boost-hunter.js` (seconds, the engine's own keeper).
+
+- The cheapest hunter that beats a keeper (`hunterBody`) costs 2,770. Level 6 can pay 2,300, so today level 6 hunts none.
+- With UH on its ATTACK parts it costs 2,090. In the engine 15 ATTACK, 1 HEAL and 17 MOVE dies at tick 11 plain; with UH
+  it kills each keeper that comes for a whole life. With UH2O even a level 5 body does (1,780).
+- UH is one lab step from H and U: 15 doses a hunter, 300 lab ticks of its 1,500.
+
+The keeper gym with a copy of the bot that knows UH, hunters boosted for free, 2,500 ticks:
+
+| Home | no keeper room | keepers, no boost | keepers, UH |
+|---|---|---|---|
+| level 6, points a tick (3 draws) | 12.9 | 13.6 (no hunt) | 20.1 |
+| level 6, net value a tick (3 draws) | 13.9 | 14.6 (no hunt) | 17.7 |
+| level 7, net value a tick (1 draw) | 18.2 | 30.6 | 41.3 |
+
+- At level 6 the one spawn is the limit: it is busy 82% of the time, and 19 of 40 energy a tick are dug.
+- At level 7 UH kills faster, so 40 of 40 are dug, not 30.
+- Not counted: the UH itself (about 0.4 units a tick), the tender and the walk to the labs. The bot does not boost hunters yet.
 
 ## The lab jam
 
