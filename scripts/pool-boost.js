@@ -44,11 +44,31 @@ function bestBoost(labs, burn, price) {
   return best;
 }
 
+/** Free minerals: the best mix of the three, or with `ready` as much XGH2O as we can use and no reactions. */
+function freeBoost(labs, burn, ready) {
+  const energy = C.LAB_BOOST_ENERGY / LIFE;
+  if (ready) return { gain: burn - burn * energy, cost: burn * energy, share: 1 };
+  const goods = Object.keys(PRICE);
+  const STEPS = 40;
+  let best = { gain: 0, cost: 0, share: 0 };
+  for (let i = 0; i <= STEPS; i++) {
+    for (let j = 0; i + j <= STEPS; j++) {
+      const parts = [i, j, STEPS - i - j].map((n, g) => (n / STEPS) * boostedParts[goods[g]][labs]);
+      const all = parts.reduce((a, b) => a + b, 0);
+      const fits = Math.min(1, burn / all);
+      const gain = fits * parts.reduce((sum, n, g) => sum + n * (C.BOOSTS.work[goods[g]].upgradeController - 1), 0);
+      const cost = fits * all * energy;
+      if (gain - cost > best.gain - best.cost) best = { gain, cost, share: (fits * all) / burn };
+    }
+  }
+  return best;
+}
+
 /**
  * One race: sources in each room, energy a source leaves to upgrade with, the share lost on the way to another
  * room, how far everyone pools into the first room, and which rooms have labs.
  */
-function race({ sources, perSource, loss = 0.15, poolTo = 0, labs = "none", labLevel = 6, price = 1, burnCap = 100 }) {
+function race({ sources, perSource, loss = 0.15, poolTo = 0, labs = "none", labLevel = 6, price = 1, burnCap = 100, free = null }) {
   const rooms = sources.map(n => ({ income: n * perSource, level: START_LEVEL, left: C.CONTROLLER_LEVELS[START_LEVEL], bill: 0, labs: 0 }));
   const hub = rooms[0];
   const hit = {};
@@ -83,9 +103,9 @@ function race({ sources, perSource, loss = 0.15, poolTo = 0, labs = "none", labL
       if (reach <= 0) continue;
       const own = Math.min(1, r.free / reach);
       const life = own + (1 - own) * LENT_LIFE;
-      const { gain, cost, good } = bestBoost(r.labs, reach, price);
+      const { gain, cost, good, share } = free ? freeBoost(r.labs, reach, free === "ready") : bestBoost(r.labs, reach, price);
       const net = gain * life - cost;
-      const used = Math.min(1, boostedParts[good || "GH"][r.labs] / reach);
+      const used = share ?? Math.min(1, boostedParts[good || "GH"][r.labs] / reach);
       for (const x of lends ? rooms : [r]) {
         x.points += (net * x.free) / reach;
         x.free *= 1 - used;
@@ -140,6 +160,8 @@ const sweep = (title, base, plans = PLANS) => {
 
 const RACE = { sources: [2, 2, 2, 1], perSource: 7.9 };
 sweep("2x2 race, 7 sources, minerals at market price", RACE);
+sweep("2x2 race, free raw minerals, the best mix of boosts", { ...RACE, free: "raw" });
+sweep("2x2 race, free XGH2O, ready made", { ...RACE, free: "ready" });
 sweep("Nine rooms, 14 sources", { sources: [2, 2, 2, 2, 2, 1, 1, 1, 1], perSource: 7.9 });
 
 console.log("\n2x2 race, all rooms level 8 (k ticks), by what minerals cost against docs/MARKET.md and what a haul loses");

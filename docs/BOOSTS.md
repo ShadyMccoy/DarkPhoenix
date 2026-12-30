@@ -98,6 +98,46 @@ shipped at our cost too. In all saves from 28 to 30 December, an offer of H, K, 
 than the top bid with its fee (U 84 against 64), so buying by bid is right. The races and tables above used an earlier
 fit, with energy leaving 78 and U won at 0.58 a tick; counting only the hours U was watched, it is 1.04.
 
+## The ceiling: minerals for nothing
+
+What boosts could give if we had all the minerals we can use (owner 2026-12-30: develop how well we use boosts, apart
+from what they cost). 2x2, rooms at level 6 or 7, one draw each.
+
+**Perfect boosting** (`node scripts/boost-ceiling.js`, a minute): every upgrader is born boosted. Same energy, 57 a tick.
+
+| Boost | none | GH | GH2O | XGH2O |
+|---|---|---|---|---|
+| points a tick | 57 | 83 | 101 | 114 |
+
+**Through real labs**, terminals kept full, 4,000 ticks after 3,000 to settle:
+
+| Bot | in the terminals | points a tick | WORK parts upgrading boosted |
+|---|---|---|---|
+| as it is, labs in two rooms | XGH2O | 82 | 29 of 53 |
+| prototype, labs in three rooms | XGH2O | 91 | 37 of 54 |
+| prototype, labs in three rooms | GH | 72 | 36 of 52 |
+| prototype, labs in three rooms | raw minerals | 67 | 29 of 53 |
+
+- With XGH2O at hand, the parts still plain are about what the room without labs (W1N1) burns.
+- From raw minerals the labs are the limit: three keep 20 parts on GH, 10 on GH2O or 5 on XGH2O.
+  So at three labs GH, then GH2O with what lab time is left. XGH2O is for ready stock, or for six labs and more.
+
+**Whole climb** (`node scripts/pool-boost.js`, a model, not the bot), all rooms level 8, in thousand ticks:
+
+| Plan | raw minerals | XGH2O ready made |
+|---|---|---|
+| no labs | 1,234 | 1,234 |
+| each room its own labs | 803 | 734 |
+| first room lends | 926 | 727 |
+| pool to 6, then lend | 897 | 692 |
+
+Ready compounds change the plan: one lab then serves all four rooms, so pooling to 6 and lending is best. From raw
+minerals every lab counts, so each room wants its own.
+
+**After upgrading**, by arithmetic: 30 XGH2O save 1,500 energy, 30 XUHO2 on a miner about 500 (one WORK does five's work),
+30 XKH2O on a hauler about 300 (one CARRY does four's). All three together: about 123 points a tick. Needs smaller bodies
+from `src/sizing.ts` for boosted creeps, which it does not derive today.
+
 ## Left out of the model
 
 The opening, second spawns (which favour pooling), spawn time, remotes, market depth, and mixing two boosts.
