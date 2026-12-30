@@ -63,7 +63,7 @@ import { nearer } from "./stock";
 import { findPosts } from "./labs";
 import { Bid, Market, median } from "./worth";
 import { Colony, Den, NodeEdge, NodeGraph, Op, OpPlan, Refill, Trade, Voyage, WorldNode } from "./types";
-import { Worn, deadLinkContainers, leftToCrew, towerCare } from "./upkeep";
+import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
 
 interface RoomScan {
   room: Room;
@@ -79,6 +79,15 @@ interface RoomScan {
   extractors: StructureExtractor[];
   terminal: StructureTerminal | undefined;
   labs: StructureLab[];
+  activeLabs: StructureLab[];
+  activeTowers: StructureTower[];
+  refillStructures: (StructureSpawn | StructureExtension)[];
+  spawnRefillCount: number;
+  spawnRefillSum: number;
+  spawnRefillSq: number;
+  extRefillCount: number;
+  extRefillSum: number;
+  extRefillSq: number;
   sources: Source[];
   sourcesById: Record<string, Source>;
   minerals: Mineral[];
@@ -570,7 +579,11 @@ const hasRoads = ({ a, b, edge }: Leg, rooms: Map<string, RoomScan>): boolean =>
 /** A leg's edge with the roads that lie along it. */
 interface Paved {
   bare: NodeEdge;
-  ends: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  obsSig: string;
   /** The roads it was read from, by room. */
   sigs: [string, string | undefined][];
   edge: NodeEdge;
@@ -586,8 +599,12 @@ function readRoads(
   home: RoomScan,
   rooms: Map<string, RoomScan>,
   atOnce: boolean
-): Omit<Paved, "ends"> {
-  const read = (seen: string[], edge: NodeEdge, sure: Paved["way"] = "known"): Omit<Paved, "ends"> => ({
+): Omit<Paved, "fromX" | "fromY" | "toX" | "toY" | "obsSig"> {
+  const read = (
+    seen: string[],
+    edge: NodeEdge,
+    sure: Paved["way"] = "known"
+  ): Omit<Paved, "fromX" | "fromY" | "toX" | "toY" | "obsSig"> => ({
     bare,
     sigs: seen.map(name => [name, rooms.get(name)?.roadSig]),
     edge,
@@ -618,28 +635,67 @@ function readRoads(
   return read(names, pavedEdge(bare, walk, roadsOf), way);
 }
 
+function sigsStand(
+  sigs: [string, string | undefined][],
+  home: RoomScan,
+  homeName: string,
+  rooms: Map<string, RoomScan>
+): boolean {
+  const len = sigs.length;
+  if (len === 1 && sigs[0][0] === homeName) return home.roadSig === sigs[0][1];
+  for (let i = 0; i < len; i++) {
+    const entry = sigs[i];
+    if (rooms.get(entry[0])?.roadSig !== entry[1]) return false;
+  }
+  return true;
+}
+
 /** The edge of a leg, read anew when a road or building came or went. */
 function paveLeg(
   leg: Leg,
   a: WorldNode,
   b: WorldNode,
   home: RoomScan,
+  homeName: string,
+  homeObsSig: string,
   rooms: Map<string, RoomScan>,
+  goals: Map<string, Place>,
   atOnce: boolean
 ): NodeEdge | null {
   const { edge: bare, paved } = leg;
   if (!bare || a.id === b.id) return bare;
-  const [from, to] = [goalOf(a), goalOf(b)];
-  const inHome = a.room === home.room.name && b.room === a.room;
-  const ends = `${from.x},${from.y}>${to.x},${to.y}|${inHome ? getRoomObstacles(home).obsSig : ""}`;
-  const stands =
+  let from = goals.get(a.id);
+  if (!from) {
+    from = goalOf(a);
+    goals.set(a.id, from);
+  }
+  let to = goals.get(b.id);
+  if (!to) {
+    to = goalOf(b);
+    goals.set(b.id, to);
+  }
+  const obsSig = a.room === homeName && b.room === homeName ? homeObsSig : "";
+  if (
     paved &&
     paved.bare === bare &&
-    paved.ends === ends &&
+    paved.fromX === from.x &&
+    paved.fromY === from.y &&
+    paved.toX === to.x &&
+    paved.toY === to.y &&
+    paved.obsSig === obsSig &&
     (paved.way === "known" || (isSpent() && !atOnce)) &&
-    paved.sigs.every(([room, sig]) => rooms.get(room)?.roadSig === sig);
-  if (paved && stands) return paved.edge;
-  leg.paved = { ends, ...readRoads(bare, from, to, tradePast(a, b), home, rooms, atOnce) };
+    sigsStand(paved.sigs, home, homeName, rooms)
+  ) {
+    return paved.edge;
+  }
+  leg.paved = {
+    fromX: from.x,
+    fromY: from.y,
+    toX: to.x,
+    toY: to.y,
+    obsSig,
+    ...readRoads(bare, from, to, tradePast(a, b), home, rooms, atOnce)
+  };
   return leg.paved.edge;
 }
 
@@ -709,6 +765,89 @@ function sharedTiles(
 
 const isActive = (s: Structure): boolean => typeof s.isActive !== "function" || s.isActive();
 
+interface ActiveEntry {
+  my: number;
+  level: number;
+  count: number;
+  sum: number;
+  sq: number;
+  states: Map<string, boolean>;
+}
+
+const activeCache = new Map<string, Map<string, ActiveEntry>>();
+
+function getActiveMap(
+  roomName: string,
+  ctrl: StructureController | null,
+  type: string,
+  count: number,
+  sum: number,
+  sq: number
+): Map<string, boolean> {
+  let byType = activeCache.get(roomName);
+  if (!byType) {
+    byType = new Map();
+    activeCache.set(roomName, byType);
+  }
+  const my = ctrl?.my ? 1 : 0;
+  const level = ctrl?.level ?? 0;
+  let entry = byType.get(type);
+  if (
+    !entry ||
+    entry.my !== my ||
+    entry.level !== level ||
+    entry.count !== count ||
+    entry.sum !== sum ||
+    entry.sq !== sq
+  ) {
+    if (!entry) {
+      entry = { my, level, count, sum, sq, states: new Map() };
+      byType.set(type, entry);
+    } else {
+      entry.my = my;
+      entry.level = level;
+      entry.count = count;
+      entry.sum = sum;
+      entry.sq = sq;
+      entry.states.clear();
+    }
+  }
+  return entry.states;
+}
+
+function memoActive(s: Structure, states: Map<string, boolean>): boolean {
+  const id = s.id;
+  if (!id) return isActive(s);
+  const hit = states.get(id);
+  if (hit !== undefined) return hit;
+  const val = isActive(s);
+  states.set(id, val);
+  return val;
+}
+
+function filterActiveList<T extends Structure>(
+  roomName: string,
+  ctrl: StructureController | null,
+  type: string,
+  list: T[]
+): T[] {
+  const len = list.length;
+  if (len === 0) return [];
+  let sum = 0;
+  let sq = 0;
+  for (let i = 0; i < len; i++) {
+    const k = list[i].pos.x * 50 + list[i].pos.y;
+    sum += k;
+    sq += (k + 1) * (k + 1);
+  }
+  const states = getActiveMap(roomName, ctrl, type, len, sum, sq);
+  const out: T[] = [];
+  for (let i = 0; i < len; i++) {
+    if (memoActive(list[i], states)) out.push(list[i]);
+  }
+  return out;
+}
+
 const myName = (): string | undefined => Object.values(Game.spawns)[0]?.owner.username;
 
 function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
@@ -741,17 +880,110 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
       containers.push(s as StructureContainer);
     }
   }
+  const controller = r.controller ?? null;
   const storages: StructureStorage[] = [];
-  const links: StructureLink[] = [];
-  const extractors: StructureExtractor[] = [];
+  const rawLinks: StructureLink[] = [];
+  let linkSum = 0;
+  let linkSq = 0;
+  const rawExtractors: StructureExtractor[] = [];
+  let extorSum = 0;
+  let extorSq = 0;
+  const rawTerminals: StructureTerminal[] = [];
+  let termSum = 0;
+  let termSq = 0;
   const labs: StructureLab[] = [];
-  let terminal: StructureTerminal | undefined;
+  let labSum = 0;
+  let labSq = 0;
+  const rawTowers: StructureTower[] = [];
+  let towerSum = 0;
+  let towerSq = 0;
+  const refillStructures: (StructureSpawn | StructureExtension)[] = [];
+  let spawnRefillCount = 0;
+  let spawnRefillSum = 0;
+  let spawnRefillSq = 0;
+  let extRefillCount = 0;
+  let extRefillSum = 0;
+  let extRefillSq = 0;
   for (const s of myStructures) {
-    if (s.structureType === STRUCTURE_STORAGE) storages.push(s as StructureStorage);
-    else if (s.structureType === STRUCTURE_LINK && isActive(s)) links.push(s as StructureLink);
-    else if (s.structureType === "extractor" && isActive(s)) extractors.push(s as StructureExtractor);
-    else if (s.structureType === "terminal" && isActive(s)) terminal = s as StructureTerminal;
-    else if (s.structureType === "lab") labs.push(s as StructureLab);
+    const type = s.structureType;
+    if (type === STRUCTURE_STORAGE) {
+      storages.push(s as StructureStorage);
+    } else if (type === STRUCTURE_LINK) {
+      const k = s.pos.x * 50 + s.pos.y;
+      rawLinks.push(s as StructureLink);
+      linkSum += k;
+      linkSq += (k + 1) * (k + 1);
+    } else if (type === "extractor") {
+      const k = s.pos.x * 50 + s.pos.y;
+      rawExtractors.push(s as StructureExtractor);
+      extorSum += k;
+      extorSq += (k + 1) * (k + 1);
+    } else if (type === "terminal") {
+      const k = s.pos.x * 50 + s.pos.y;
+      rawTerminals.push(s as StructureTerminal);
+      termSum += k;
+      termSq += (k + 1) * (k + 1);
+    } else if (type === "lab") {
+      const k = s.pos.x * 50 + s.pos.y;
+      labs.push(s as StructureLab);
+      labSum += k;
+      labSq += (k + 1) * (k + 1);
+    } else if (type === STRUCTURE_TOWER) {
+      const k = s.pos.x * 50 + s.pos.y;
+      rawTowers.push(s as StructureTower);
+      towerSum += k;
+      towerSq += (k + 1) * (k + 1);
+    } else if (type === STRUCTURE_SPAWN) {
+      const k = s.pos.x * 50 + s.pos.y;
+      refillStructures.push(s as StructureSpawn);
+      spawnRefillCount++;
+      spawnRefillSum += k;
+      spawnRefillSq += (k + 1) * (k + 1);
+    } else if (type === STRUCTURE_EXTENSION) {
+      const k = s.pos.x * 50 + s.pos.y;
+      refillStructures.push(s as StructureExtension);
+      extRefillCount++;
+      extRefillSum += k;
+      extRefillSq += (k + 1) * (k + 1);
+    }
+  }
+  const links: StructureLink[] = [];
+  if (rawLinks.length > 0) {
+    const states = getActiveMap(r.name, controller, STRUCTURE_LINK, rawLinks.length, linkSum, linkSq);
+    for (const s of rawLinks) {
+      if (memoActive(s, states)) links.push(s);
+    }
+  }
+  const extractors: StructureExtractor[] = [];
+  if (rawExtractors.length > 0) {
+    const states = getActiveMap(r.name, controller, "extractor", rawExtractors.length, extorSum, extorSq);
+    for (const s of rawExtractors) {
+      if (memoActive(s, states)) extractors.push(s);
+    }
+  }
+  let terminal: StructureTerminal | undefined;
+  if (rawTerminals.length > 0) {
+    const states = getActiveMap(r.name, controller, "terminal", rawTerminals.length, termSum, termSq);
+    for (const s of rawTerminals) {
+      if (memoActive(s, states)) {
+        terminal = s;
+        break;
+      }
+    }
+  }
+  const activeLabs: StructureLab[] = [];
+  if (labs.length > 0) {
+    const states = getActiveMap(r.name, controller, "lab", labs.length, labSum, labSq);
+    for (const s of labs) {
+      if (memoActive(s, states)) activeLabs.push(s);
+    }
+  }
+  const activeTowers: StructureTower[] = [];
+  if (rawTowers.length > 0) {
+    const states = getActiveMap(r.name, controller, STRUCTURE_TOWER, rawTowers.length, towerSum, towerSq);
+    for (const s of rawTowers) {
+      if (memoActive(s, states)) activeTowers.push(s);
+    }
   }
   return {
     room: r,
@@ -767,10 +999,19 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
     extractors,
     terminal,
     labs,
+    activeLabs,
+    activeTowers,
+    refillStructures,
+    spawnRefillCount,
+    spawnRefillSum,
+    spawnRefillSq,
+    extRefillCount,
+    extRefillSum,
+    extRefillSq,
     sources,
     sourcesById,
     minerals,
-    controller: r.controller ?? null,
+    controller,
     hostiles: hostilesIn(r),
     roadPositions,
     roadSig: `${roadPositions.size}:${roadSum}:${roadSq}`
@@ -962,7 +1203,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
         ...(terrain && isSealed(scan, terrain, ctrl.pos) ? { sealed: true } : {})
       };
       if (ctrl.my) {
-        const spawns = r.find(FIND_MY_SPAWNS).filter(isActive);
+        const spawns = filterActiveList(rName, ctrl, STRUCTURE_SPAWN, r.find(FIND_MY_SPAWNS));
         scan.activeSpawns = spawns;
         if (spawns.length > 0) {
           hubs.push({ room: rName, x: spawns[0].pos.x, y: spawns[0].pos.y });
@@ -2443,29 +2684,68 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   const known = cache.places.get(room.name);
   if (known) return known;
   const homeScan = cache.rooms.get(room.name) ?? scanRoom(room, safeGetTerrain(room.name));
-  const rawSpawns = homeScan.activeSpawns ?? (homeScan.activeSpawns = room.find(FIND_MY_SPAWNS).filter(isActive));
+  const controller = homeScan.controller;
+  const rawSpawns =
+    homeScan.activeSpawns ??
+    (homeScan.activeSpawns = filterActiveList(room.name, controller, STRUCTURE_SPAWN, room.find(FIND_MY_SPAWNS)));
   const spawns = rawSpawns
     .slice()
     .sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)));
-  const controller = homeScan.controller;
-  const myStructures = homeScan.myStructures;
   const allStructures = homeScan.allStructures;
   const dropped = homeScan.dropped;
   const containers = homeScan.containers;
   const links = homeScan.links;
   const stores = homeScan.stores;
-  const towers = myStructures.filter(s => s.structureType === STRUCTURE_TOWER && isActive(s)) as StructureTower[];
-  const lowTower = (t: StructureTower): boolean =>
-    t.store[RESOURCE_ENERGY] < (raidOn(room.name) ? TOWER_CAPACITY : TOWER_CAPACITY / 2);
-  const refills: Refill[] = [
-    ...(myStructures.filter(
-      s =>
-        (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
-        isActive(s) &&
-        (s as StructureSpawn | StructureExtension).store.getFreeCapacity(RESOURCE_ENERGY) > 0
-    ) as (StructureSpawn | StructureExtension)[]),
-    ...towers.filter(lowTower)
-  ];
+  const towers = homeScan.activeTowers;
+  const refills: Refill[] = [];
+  if (!(room.energyAvailable >= room.energyCapacityAvailable)) {
+    const refCands = homeScan.refillStructures;
+    if (refCands.length > 0) {
+      const spawnCap = typeof SPAWN_ENERGY_CAPACITY === "number" ? SPAWN_ENERGY_CAPACITY : undefined;
+      const extCap =
+        typeof EXTENSION_ENERGY_CAPACITY === "object" && controller
+          ? EXTENSION_ENERGY_CAPACITY[controller.level]
+          : undefined;
+      const spawnStates = homeScan.spawnRefillCount
+        ? getActiveMap(
+            room.name,
+            controller,
+            STRUCTURE_SPAWN,
+            homeScan.spawnRefillCount,
+            homeScan.spawnRefillSum,
+            homeScan.spawnRefillSq
+          )
+        : undefined;
+      const extStates = homeScan.extRefillCount
+        ? getActiveMap(
+            room.name,
+            controller,
+            STRUCTURE_EXTENSION,
+            homeScan.extRefillCount,
+            homeScan.extRefillSum,
+            homeScan.extRefillSq
+          )
+        : undefined;
+      for (const s of refCands) {
+        const isSpawn = s.structureType === STRUCTURE_SPAWN;
+        const cap = isSpawn ? spawnCap : extCap;
+        const energy = s.store[RESOURCE_ENERGY];
+        const needs =
+          typeof energy === "number" && typeof cap === "number"
+            ? energy < cap
+            : s.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
+        if (!needs) continue;
+        const states = isSpawn ? spawnStates : extStates;
+        if (states ? memoActive(s, states) : isActive(s)) refills.push(s);
+      }
+    }
+  }
+  if (towers.length > 0) {
+    const towerThreshold = raidOn(room.name) ? TOWER_CAPACITY : TOWER_CAPACITY / 2;
+    for (const t of towers) {
+      if (t.store[RESOURCE_ENERGY] < towerThreshold) refills.push(t);
+    }
+  }
 
   const primarySpawn = spawns[0] ?? null;
   const spawnNodeId = primarySpawn ? `spawn:${room.name}` : null;
@@ -2567,7 +2847,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   }
 
   let terminalNode: WorldNode | null = null;
-  const desk = myStructures.find((s): s is StructureTerminal => s.structureType === STRUCTURE_TERMINAL && isActive(s));
+  const desk = homeScan.terminal;
   if (desk) {
     terminalNode = {
       id: `terminal:${desk.id}`,
@@ -2585,7 +2865,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   }
 
   let labNode: WorldNode | null = null;
-  const labs = myStructures.filter((s): s is StructureLab => s.structureType === STRUCTURE_LAB && isActive(s));
+  const labs = homeScan.activeLabs;
   if (desk && labs.length >= 3 && homeScan.terrain) {
     const { terrain } = homeScan;
     const blocked = getRoomObstacles(homeScan).obstaclePositions;
@@ -2899,16 +3179,18 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const cache = worldNow();
   // 2. Gather live objects for the anchor (owned) room from the per-tick scan.
   const homeScan = cache.rooms.get(room.name) ?? scanRoom(room, safeGetTerrain(room.name));
-  const rawSpawns = homeScan.activeSpawns ?? (homeScan.activeSpawns = room.find(FIND_MY_SPAWNS).filter(isActive));
+  const controller = homeScan.controller;
+  const rawSpawns =
+    homeScan.activeSpawns ??
+    (homeScan.activeSpawns = filterActiveList(room.name, controller, STRUCTURE_SPAWN, room.find(FIND_MY_SPAWNS)));
   const spawns = rawSpawns
     .slice()
     .sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)));
   const sources = homeScan.sources;
-  const controller = homeScan.controller;
   const myStructures = homeScan.myStructures;
   const allStructures = homeScan.allStructures;
   const containers = homeScan.containers;
-  const towers = myStructures.filter(s => s.structureType === STRUCTURE_TOWER && isActive(s)) as StructureTower[];
+  const towers = homeScan.activeTowers;
   const primarySpawn = spawns[0] ?? null;
   const places = placesOf(cache, room);
   const shared = sharedOf(cache);
@@ -3017,7 +3299,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
 
   const roadPositions = homeScan.roadPositions;
-  const { obstaclePositions } = getRoomObstacles(homeScan);
+  const { obstaclePositions, obsSig: homeObsSig } = getRoomObstacles(homeScan);
+  const homeName = room.name;
+  const goals = new Map<string, Place>();
   let pending = realm.pending;
   const primaryWalks: Record<string, number> = {};
   for (const leg of legs) {
@@ -3027,7 +3311,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const edge =
       leg.minor && unsettled.size > 0 && !atOnce
         ? unpavedEdge(leg.edge)
-        : paveLeg(leg, a, b, homeScan, cache.rooms, atOnce);
+        : paveLeg(leg, a, b, homeScan, homeName, homeObsSig, cache.rooms, goals, atOnce);
     if (edge) a.edges[b.id] = edge;
     if (a === spawnNode) primaryWalks[b.id] = leg.edge.dist;
     if (leg.guessed || (!leg.minor && leg.paved?.way === "unknown")) pending = true;
@@ -3168,25 +3452,17 @@ export function buildNodeGraph(room: Room): NodeGraph {
       ));
   const deadContainers = deadLinkContainers(allStructures, { sources, controller, links: homeScan.links, ctrlHaul });
   const repairCeiling = creeps.some(c => c.memory.job === `repair:${room.name}`) ? 0.95 : 0.5;
-  const damagedRoads: (StructureRoad | StructureContainer)[] = [];
-  const collectDamagedRoads = (structures: Structure[], includeContainers: boolean): void => {
-    for (const s of structures) {
-      if (
-        (s.structureType === STRUCTURE_ROAD || (includeContainers && s.structureType === STRUCTURE_CONTAINER)) &&
-        s.hits < s.hitsMax * repairCeiling &&
-        leftToCrew(s as Worn, towers, deadContainers)
-      ) {
-        damagedRoads.push(s as StructureRoad | StructureContainer);
-      }
-    }
-  };
-  collectDamagedRoads(allStructures, true);
+  const tc = towerCoordsOf(towers);
+  const rankedDamaged: RankedWorn[] = [];
+  const care = collectUpkeep(allStructures, tc, repairCeiling, deadContainers, rankedDamaged);
   for (const name of Array.from(ours)) {
     if (name === room.name || raids[name] || isOffered(name)) continue;
     const remoteScan = cache.rooms.get(name);
-    if (remoteScan) collectDamagedRoads(remoteScan.allStructures, false);
+    if (remoteScan) collectRemoteDamaged(remoteScan.allStructures, tc, repairCeiling, deadContainers, rankedDamaged);
   }
-  damagedRoads.sort((a, b) => a.hits / a.hitsMax - b.hits / b.hitsMax);
+  if (rankedDamaged.length > 1) rankedDamaged.sort((a, b) => a.health - b.health);
+  const damagedRoads: Worn[] = new Array<Worn>(rankedDamaged.length);
+  for (let i = 0; i < rankedDamaged.length; i++) damagedRoads[i] = rankedDamaged[i].s;
 
   return {
     tick: Game.time,
@@ -3237,6 +3513,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
     obstaclePositions,
     roadPositions,
     damagedRoads,
-    towerCare: towerCare(allStructures, towers, deadContainers)
+    towerCare: care
   };
 }
