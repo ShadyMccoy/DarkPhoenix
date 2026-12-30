@@ -2,12 +2,12 @@
  * A shard on which we have no spawn: creeps come in by a gate, scouts look round, a claimer takes the best room, and
  * workmen dig there and build the first spawn. From then on the room plans for itself like any other.
  */
+import { NEWS_EVERY, splitCpu, tellNews } from "./shards";
 import { bestLand, lostRooms, newsOf, readBase, readOutposts, worldNodes } from "./nodes";
 import { runClaim, runPioneer, runScout, runUnclaim } from "./ops";
-import { planSpawnSpot } from "./placement";
-import { NEWS_EVERY, splitCpu, tellNews } from "./shards";
-import { markFirstSpawn } from "./sites";
 import { WorldNode } from "./types";
+import { markFirstSpawn } from "./sites";
+import { planSpawnSpot } from "./placement";
 
 type Settling = NonNullable<ReturnType<typeof readBase>>;
 
@@ -197,13 +197,20 @@ function isRaided(roomName: string): boolean {
   return Boolean(raid && raid.until > Game.time);
 }
 
-function rebuildTargets(base: Settling): Map<string, Settling> {
+function rebuildTargets(base: Settling, unclaimed: Set<string>): Map<string, Settling> {
   const targets = new Map<string, Settling>([[base.controller.room, base]]);
   if (base.standing || base.rooms <= 1 || Object.keys(Game.spawns).length > 0) return targets;
   const nodes = Object.values(worldNodes());
   for (const name of Object.keys(Game.rooms).sort()) {
     const room = Game.rooms[name];
-    if (!room?.controller?.my || room.name === base.controller.room || isRaided(room.name)) continue;
+    if (
+      !room?.controller?.my ||
+      room.name === base.controller.room ||
+      isRaided(room.name) ||
+      unclaimed.has(room.name)
+    ) {
+      continue;
+    }
     const controller = nodes.find(n => n.kind === "controller" && n.room === room.name);
     const sources = nodes.filter(n => n.kind === "source" && n.room === room.name);
     if (!controller || sources.length === 0) continue;
@@ -223,15 +230,20 @@ function targetFor(c: Creep, base: Settling, targets: Map<string, Settling>): Se
 }
 
 export function runOutposts(): void {
-  for (const ctrl of lostRooms()) runUnclaim(ctrl);
+  const unclaimed = new Set<string>();
+  for (const ctrl of lostRooms()) {
+    if (runUnclaim(ctrl) && ctrl.room?.name) unclaimed.add(ctrl.room.name);
+  }
   const tells = Game.time % NEWS_EVERY === 0;
   const crew = Object.keys(Game.spawns).length === 0 ? Object.values(Game.creeps) : [];
   if (crew.length === 0 && !tells) return;
   const outposts = readOutposts();
   const base = readBase();
-  const targets = base ? rebuildTargets(base) : new Map<string, Settling>();
+  const targets = base ? rebuildTargets(base, unclaimed) : new Map<string, Settling>();
   if (base && !base.standing) {
-    for (const target of targets.values()) markSpawn(target);
+    for (const target of targets.values()) {
+      if (!unclaimed.has(target.controller.room)) markSpawn(target);
+    }
   }
   for (const c of crew) {
     if (base) {

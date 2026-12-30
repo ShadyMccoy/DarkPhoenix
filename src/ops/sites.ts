@@ -1,6 +1,5 @@
-import type { Op, RoadTile, Site } from "./contract";
-import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
 import {
+  CREEP_LIFE,
   EXTRACTOR_PERIOD,
   HARVEST_MINERAL_POWER,
   LINK_CAPACITY,
@@ -10,17 +9,19 @@ import {
   UPGRADE_POWER,
   bodyCost
 } from "../primitives";
+import { Market, creditWorth, shipShare } from "./worth";
+import type { Op, RoadTile, Site } from "./contract";
+import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
+import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
 import { haulerBodyFor, haulerFleetFor, labTenderBody, mineralMinerBody, upgraderBody } from "../sizing";
 import { scoreHaul, scoreReact, scoreSpawn, scoreUpgrade } from "./ops";
+import type { Goods } from "./labs";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
-import { computeLabSite } from "./labSite";
 import { chooseGoal } from "./chemistry";
-import type { Goods } from "./labs";
-import { Market, creditWorth, shipShare } from "./worth";
-import { rateOf } from "./flow";
-import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
+import { computeLabSite } from "./labSite";
 import { doorToward } from "./rooms";
+import { rateOf } from "./flow";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
@@ -60,7 +61,8 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   lab: 50000,
   extractor: 5000,
   road: 300,
-  tower: 5000
+  tower: 5000,
+  observer: 8000
 };
 const SWAMP_ROAD_COST = 1500;
 const SPAWN_SATURATION = 0.7;
@@ -607,8 +609,9 @@ function labGainEt(standing: number, stock: Goods, budget: number, walk: number,
   const tCur = tenderUpkeep(budget, standing, walk);
   const tNext = tenderUpkeep(budget, standing + 1, walk);
   if (!tCur || !tNext) return 0;
-  const cur = chooseGoal(standing, stock, stock, tCur.upkeepEt, 0, market);
-  const next = chooseGoal(standing + 1, stock, stock, tNext.upkeepEt, 0, market);
+  const minGain = COST.lab ?? 50000;
+  const cur = chooseGoal(standing, stock, stock, tCur.upkeepEt, minGain, market);
+  const next = chooseGoal(standing + 1, stock, stock, tNext.upkeepEt, minGain, market);
   if (!next) return 0;
   const curNet = cur ? Math.max(0, cur.gainEt - tCur.upkeepEt) : 0;
   return Math.max(0, next.gainEt - tNext.upkeepEt - curNet);
@@ -627,6 +630,8 @@ const labSite: Strategy = ({ graph, placement, budget }) => {
   const termPos = graph.terminalPosition ?? graph.terminalNode;
   const site = computeLabSite(graph, placement);
   if (!site || site.labs.length < 3 || site.terminal.x !== termPos.x || site.terminal.y !== termPos.y) return [];
+  const standingLabs = new Set((graph.labPositions ?? []).map(tile));
+  if (site.labs.slice(0, 2).some(s => graph.occupiedPositions.has(tile(s)) && !standingLabs.has(tile(s)))) return [];
   const spot = site.labs.slice(0, cap).find(s => !graph.occupiedPositions.has(tile(s)));
   if (!spot) return [];
   const walk =
@@ -827,6 +832,7 @@ function keptPositions(graph: NodeGraph, placement: RoomPlacement): Set<number> 
   if ((CONTROLLER_STRUCTURES.spawn[rcl] ?? 0) > 1) {
     for (const t of placement.spawns ?? []) kept.add(tile(t));
   }
+  if (rcl >= 8 && placement.observer) kept.add(tile(placement.observer));
   return kept;
 }
 
@@ -1211,6 +1217,36 @@ const mineralContainer: Strategy = ({ graph, placement, ops }) => {
     : [];
 };
 
+const OBSERVER_GAIN_ET = bodyCost({ work: 0, carry: 0, move: 1 }) / CREEP_LIFE;
+const SAME_SHARD_ROOM = /^[WE]\d+[NS]\d+$/;
+
+const observer: Strategy = ({ graph, placement }) => {
+  const { rcl } = graph.rooms[graph.roomName];
+  const cap = CONTROLLER_STRUCTURES.observer?.[rcl] ?? 0;
+  if (rcl < 8 || cap === 0 || (graph.built.observer ?? 0) >= cap) return [];
+  if ((graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension?.[8] ?? 60)) return [];
+  const spot = placement.observer;
+  if (!spot || !graph.spawnNode || graph.occupiedPositions.has(tile(spot))) return [];
+  const range = typeof OBSERVER_RANGE !== "undefined" ? OBSERVER_RANGE : 10;
+  const inRange = (graph.unseen ?? []).some(room => {
+    if (room === graph.roomName || !SAME_SHARD_ROOM.test(room) || !SAME_SHARD_ROOM.test(graph.roomName)) return false;
+    const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, room, false);
+    return dist !== undefined && Number.isFinite(dist) && dist <= range;
+  });
+  if (!inRange) return [];
+  return [
+    {
+      structureType:
+        typeof STRUCTURE_OBSERVER !== "undefined" ? STRUCTURE_OBSERVER : ("observer" as BuildableStructureConstant),
+      x: spot.x,
+      y: spot.y,
+      forNodeId: graph.spawnNode.id,
+      gainEt: OBSERVER_GAIN_ET,
+      why: "watch unseen rooms without scouts"
+    }
+  ];
+};
+
 export const STRATEGIES: Strategy[] = [
   extensions,
   bankContainer,
@@ -1224,6 +1260,7 @@ export const STRATEGIES: Strategy[] = [
   extractor,
   mineralContainer,
   towers,
+  observer,
   roads,
   hubSwampRoads,
   remoteRoads,

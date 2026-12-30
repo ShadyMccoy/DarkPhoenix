@@ -1,15 +1,15 @@
 import type { OpKind } from "./contract";
 import type { Variance } from "./ledger";
 
-type Measured = Pick<Variance, "kind" | "bodies" | "wantedBodies" | "cpu" | "plannedCpu">;
+type Measured = Pick<Variance, "kind" | "bodies" | "cpu" | "plannedCpu">;
 
 /** CPU a body really used over what its score says, per kind, as the ledger measured it. */
 export type CpuRatios = Partial<Record<OpKind, number>>;
 
 export function cpuRatios(seen: Measured[]): CpuRatios {
   const sums: Partial<Record<OpKind, { used: number; scored: number }>> = {};
-  for (const { kind, bodies, wantedBodies, cpu, plannedCpu } of seen) {
-    const scored = wantedBodies > 0 ? (plannedCpu / wantedBodies) * bodies : 0;
+  for (const { kind, bodies, cpu, plannedCpu } of seen) {
+    const scored = bodies > 0 ? plannedCpu : 0;
     if (scored <= 0) continue;
     const sum = (sums[kind] = sums[kind] ?? { used: 0, scored: 0 });
     sum.used += cpu;

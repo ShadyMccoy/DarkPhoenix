@@ -14,6 +14,11 @@ const path = require("path");
 const esbuild = require("esbuild");
 
 const HEAVY_FILES = new Set([
+  "ops-chain.test.ts",
+  "ops-dig.test.ts",
+  "ops-react.test.ts",
+  "ops-react-10.test.ts",
+  "ops-sell.test.ts",
   "ops-spawn-headroom.test.ts",
   "ops-spawn-headroom-rcl6.test.ts",
   "ops-spawn-throughput.test.ts",
@@ -33,6 +38,7 @@ const HEAVY_FILES = new Set([
 ]);
 
 const WEIGHTS = {
+  "ops-react-10": 434, // measured 434s single-worker (11/11 passing, RCL8 10-lab world)
   "ops-chain": 300,
   "ops-react": 120,
   "ops-dig": 160,
@@ -159,16 +165,119 @@ function printDryRun(files, tier, workers) {
   }
 }
 
+let activeTempDir = null;
+const activeChildren = new Set();
+let shuttingDown = false;
+let cleanupDone = false;
+let signalCleanupInFlight = false;
+
+function removeTempDir() {
+  if (!activeTempDir) return;
+  const dir = activeTempDir;
+  activeTempDir = null;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+function signalActiveChildren(signal) {
+  for (const child of Array.from(activeChildren)) {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill(signal);
+      } catch {
+        // child may have already exited
+      }
+    }
+  }
+}
+
+function waitForChildrenExit(timeoutMs) {
+  const living = Array.from(activeChildren).filter((c) => c.exitCode === null && c.signalCode === null);
+  if (living.length === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let remaining = living.length;
+    let settled = false;
+    let killTimer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signalActiveChildren("SIGKILL");
+      const stillAlive = living.filter((c) => c.exitCode === null && c.signalCode === null);
+      if (stillAlive.length === 0) {
+        finish();
+        return;
+      }
+      killTimer = setTimeout(finish, 100);
+      killTimer.unref();
+    }, timeoutMs);
+    timer.unref();
+    for (const child of living) {
+      child.once("exit", () => {
+        remaining--;
+        if (remaining <= 0) finish();
+      });
+    }
+  });
+}
+
+function cleanupSync(signal = "SIGTERM") {
+  if (cleanupDone) return;
+  cleanupDone = true;
+  shuttingDown = true;
+  signalActiveChildren(signal);
+  removeTempDir();
+}
+
+function registerCleanupHandlers() {
+  process.once("exit", () => {
+    cleanupSync("SIGTERM");
+  });
+
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    const onSignal = () => {
+      if (signalCleanupInFlight) {
+        cleanupSync("SIGKILL");
+        process.removeListener(sig, onSignal);
+        process.kill(process.pid, sig);
+        return;
+      }
+      signalCleanupInFlight = true;
+      shuttingDown = true;
+      signalActiveChildren(sig);
+      waitForChildrenExit(1500).then(() => {
+        cleanupSync(sig);
+        process.removeListener(sig, onSignal);
+        process.kill(process.pid, sig);
+      });
+    };
+    process.on(sig, onSignal);
+  }
+}
+
 function prebuildOpsBot() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "world-ops-bot-"));
+  activeTempDir = dir;
   const out = path.join(dir, "ops-main.js");
-  esbuild.buildSync({
-    entryPoints: [path.resolve(process.cwd(), "src/ops/main.ts")],
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    outfile: out,
-  });
+  try {
+    esbuild.buildSync({
+      entryPoints: [path.resolve(process.cwd(), "src/ops/main.ts")],
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      outfile: out,
+    });
+  } catch (err) {
+    removeTempDir();
+    throw err;
+  }
   return { dir, file: out };
 }
 
@@ -180,25 +289,29 @@ function runWorkerPool(files, effectiveWorkers, prebuiltBot) {
 
   function runSingleWorker() {
     return new Promise((resolve) => {
-      if (queue.length === 0) return resolve();
+      if (queue.length === 0 || shuttingDown) return resolve();
 
       let child = null;
       let currentJob = null;
       let stderrBuf = "";
 
       const spawnWorker = () => {
+        if (shuttingDown) return;
         stderrBuf = "";
         child = fork(workerScript, [], {
           cwd: process.cwd(),
           env: { ...process.env, OPS_PREBUILT_BOT: prebuiltBot },
           stdio: ["ignore", "ignore", "pipe", "ipc"],
         });
+        activeChildren.add(child);
+        const spawned = child;
 
-        child.stderr.on("data", (chunk) => {
+        spawned.stderr.on("data", (chunk) => {
           stderrBuf += chunk;
         });
 
-        child.on("message", (msg) => {
+        spawned.on("message", (msg) => {
+          if (shuttingDown) return;
           if (!msg || msg.type !== "done" || !currentJob || msg.id !== currentJob.id) return;
           const file = currentJob.file;
           currentJob = null;
@@ -217,7 +330,13 @@ function runWorkerPool(files, effectiveWorkers, prebuiltBot) {
           dispatchNext();
         });
 
-        child.on("exit", (code, signal) => {
+        spawned.on("exit", (code, signal) => {
+          activeChildren.delete(spawned);
+          if (shuttingDown) {
+            currentJob = null;
+            resolve();
+            return;
+          }
           if (currentJob) {
             const elapsedMs = Number(process.hrtime.bigint() - currentJob.start) / 1e6;
             const res = {
@@ -232,7 +351,7 @@ function runWorkerPool(files, effectiveWorkers, prebuiltBot) {
             results.push(res);
             console.log(`FAIL ${res.file.relPath} (${formatSec(res.elapsedMs)})`);
             currentJob = null;
-            if (queue.length > 0) {
+            if (queue.length > 0 && !shuttingDown) {
               spawnWorker();
               dispatchNext();
               return;
@@ -243,8 +362,9 @@ function runWorkerPool(files, effectiveWorkers, prebuiltBot) {
       };
 
       const dispatchNext = () => {
+        if (shuttingDown || !child) return;
         if (queue.length === 0) {
-          if (child && child.connected) {
+          if (child.connected) {
             try {
               child.send({ type: "shutdown" });
             } catch {
@@ -256,7 +376,11 @@ function runWorkerPool(files, effectiveWorkers, prebuiltBot) {
         const file = queue.shift();
         const id = nextJobId++;
         currentJob = { id, file, start: process.hrtime.bigint() };
-        child.send({ type: "run", id, relPath: file.relPath });
+        try {
+          child.send({ type: "run", id, relPath: file.relPath });
+        } catch {
+          if (!shuttingDown) child.kill();
+        }
       };
 
       spawnWorker();
@@ -281,6 +405,8 @@ async function main() {
     return;
   }
 
+  registerCleanupHandlers();
+
   const effectiveWorkers = Math.min(workers, files.length);
   console.log(
     `[run-world-tests] Running ${files.length} files (tier=${tier}, workers=${effectiveWorkers}, persistent pool + LPT queue)`
@@ -288,16 +414,18 @@ async function main() {
 
   const wallStart = process.hrtime.bigint();
   const prebuilt = prebuildOpsBot();
+  if (shuttingDown) {
+    removeTempDir();
+    return;
+  }
   let results;
   try {
     results = await runWorkerPool(files, effectiveWorkers, prebuilt.file);
   } finally {
-    try {
-      fs.rmSync(prebuilt.dir, { recursive: true, force: true });
-    } catch {
-      // best-effort cleanup
-    }
+    removeTempDir();
   }
+
+  if (shuttingDown) return;
 
   const wallMs = Number(process.hrtime.bigint() - wallStart) / 1e6;
   const sumMs = results.reduce((sum, r) => sum + r.elapsedMs, 0);
@@ -327,7 +455,19 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error("[run-world-tests]", err.message || err);
-  process.exit(1);
-});
+module.exports = {
+  HEAVY_FILES,
+  WEIGHTS,
+  DEFAULT_WEIGHT,
+  parseArgs,
+  weightOf,
+  discoverFiles,
+};
+
+if (require.main === module) {
+  main().catch((err) => {
+    cleanupSync("SIGTERM");
+    console.error("[run-world-tests]", err.message || err);
+    process.exit(1);
+  });
+}

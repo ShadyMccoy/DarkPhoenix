@@ -1,6 +1,5 @@
 /** A walk to a room more than three away, searched towards its goal. One can cover 100,000 tiles, so it can stop
  * halfway and go on in the next tick. */
-import { isSpent, spend } from "./measured";
 import {
   GUARDED_COST,
   Place,
@@ -14,6 +13,7 @@ import {
   roomXY,
   roomsApart
 } from "./paths";
+import { isSpent, spend } from "./measured";
 import { trailOf } from "./rooms";
 
 export const FAR_ROOMS_APART = 3;

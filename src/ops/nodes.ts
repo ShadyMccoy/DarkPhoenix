@@ -5,6 +5,9 @@
  * real terrain-BFS edge distances (cached per room) and attaches the live game
  * objects directly to each node so ops never have to fish through Game.*.
  */
+import { Answer, Trip, Walks } from "./ways";
+import { Base, News, addressOf, crossId, liveShards, newsFrom, roomsElsewhere, worthLooking } from "./shards";
+import { Bid, Market, median } from "./worth";
 import {
   CARRY_CAP,
   CREEP_LIFE,
@@ -14,8 +17,6 @@ import {
   ROAD_UPKEEP_ET_PER_TILE,
   SOURCE_REGEN_TICKS
 } from "../primitives";
-import { hunterBody } from "../sizing";
-import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import {
   CLAIMER_COST,
   Homestead,
@@ -24,11 +25,11 @@ import {
   claimWorth,
   dangerAfter,
   hasRank,
+  rankOwnerSig,
   shedColony,
+  shedWeakRoom,
   sponsorColonies
 } from "./colonies";
-import { Answer, Trip, Walks } from "./ways";
-import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
 import {
   Change,
   DETOUR,
@@ -36,8 +37,8 @@ import {
   Flood,
   MAX_ROOMS_APART,
   Place,
-  TerrainOf,
   Route,
+  TerrainOf,
   doorKey,
   hasDoors,
   inKeeperCentre,
@@ -52,16 +53,17 @@ import {
   roomsConnect,
   tripBetween
 } from "./paths";
-import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
-import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
-import { Base, News, addressOf, crossId, liveShards, newsFrom, roomsElsewhere, worthLooking } from "./shards";
-import { KEEPER_REACH, setPerils } from "./perils";
-import { builtSpawn, corridorTiles, roadGoal } from "./sites";
-import { nearer } from "./stock";
-import { findPosts } from "./labs";
-import { Bid, Market, median } from "./worth";
 import { Colony, Den, NodeEdge, NodeGraph, Op, OpPlan, Refill, Trade, Voyage, WorldNode } from "./types";
-import { Worn, deadLinkContainers, leftToCrew, towerCare } from "./upkeep";
+import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
+import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
+import { KEEPER_REACH, setPerils } from "./perils";
+import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
+import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
+import { builtSpawn, corridorTiles, roadGoal } from "./sites";
+import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
+import { findPosts } from "./labs";
+import { hunterBody } from "../sizing";
+import { nearer } from "./stock";
 
 interface RoomScan {
   room: Room;
@@ -77,6 +79,16 @@ interface RoomScan {
   extractors: StructureExtractor[];
   terminal: StructureTerminal | undefined;
   labs: StructureLab[];
+  activeLabs: StructureLab[];
+  activeTowers: StructureTower[];
+  observer?: StructureObserver;
+  refillStructures: (StructureSpawn | StructureExtension)[];
+  spawnRefillCount: number;
+  spawnRefillSum: number;
+  spawnRefillSq: number;
+  extRefillCount: number;
+  extRefillSum: number;
+  extRefillSq: number;
   sources: Source[];
   sourcesById: Record<string, Source>;
   minerals: Mineral[];
@@ -108,10 +120,12 @@ interface TickWorldCache {
   atOnce: boolean;
   sources: ObservedNode[];
   owned: Room[];
+  observerRooms: string[];
   minedBy: Map<string, string[]>;
   cores: [string, NonNullable<ObservedRoom["core"]>][];
   expired: Set<string>;
   deskStamp?: string;
+  sentIndex?: SentIndex;
 }
 
 interface Shared {
@@ -426,7 +440,7 @@ function legsOf(joints: Joints): Leg[] {
 }
 
 /** What the spawn's creeps cannot walk to is not part of a room's graph. */
-function joinedBy(legs: Leg[], { home, stops, spawn, controller }: Joints): Set<string> {
+function joinedBy(legs: Leg[], { stops, spawn, controller }: Joints): Set<string> {
   if (!spawn) return new Set(stops.filter(n => n.kind !== "lab").map(n => n.id));
   const ways = new Set<string>();
   const doors = hasDoors();
@@ -568,7 +582,11 @@ const hasRoads = ({ a, b, edge }: Leg, rooms: Map<string, RoomScan>): boolean =>
 /** A leg's edge with the roads that lie along it. */
 interface Paved {
   bare: NodeEdge;
-  ends: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  obsSig: string;
   /** The roads it was read from, by room. */
   sigs: [string, string | undefined][];
   edge: NodeEdge;
@@ -584,8 +602,12 @@ function readRoads(
   home: RoomScan,
   rooms: Map<string, RoomScan>,
   atOnce: boolean
-): Omit<Paved, "ends"> {
-  const read = (seen: string[], edge: NodeEdge, sure: Paved["way"] = "known"): Omit<Paved, "ends"> => ({
+): Omit<Paved, "fromX" | "fromY" | "toX" | "toY" | "obsSig"> {
+  const read = (
+    seen: string[],
+    edge: NodeEdge,
+    sure: Paved["way"] = "known"
+  ): Omit<Paved, "fromX" | "fromY" | "toX" | "toY" | "obsSig"> => ({
     bare,
     sigs: seen.map(name => [name, rooms.get(name)?.roadSig]),
     edge,
@@ -616,28 +638,67 @@ function readRoads(
   return read(names, pavedEdge(bare, walk, roadsOf), way);
 }
 
+function sigsStand(
+  sigs: [string, string | undefined][],
+  home: RoomScan,
+  homeName: string,
+  rooms: Map<string, RoomScan>
+): boolean {
+  const len = sigs.length;
+  if (len === 1 && sigs[0][0] === homeName) return home.roadSig === sigs[0][1];
+  for (let i = 0; i < len; i++) {
+    const entry = sigs[i];
+    if (rooms.get(entry[0])?.roadSig !== entry[1]) return false;
+  }
+  return true;
+}
+
 /** The edge of a leg, read anew when a road or building came or went. */
 function paveLeg(
   leg: Leg,
   a: WorldNode,
   b: WorldNode,
   home: RoomScan,
+  homeName: string,
+  homeObsSig: string,
   rooms: Map<string, RoomScan>,
+  goals: Map<string, Place>,
   atOnce: boolean
 ): NodeEdge | null {
   const { edge: bare, paved } = leg;
   if (!bare || a.id === b.id) return bare;
-  const [from, to] = [goalOf(a), goalOf(b)];
-  const inHome = a.room === home.room.name && b.room === a.room;
-  const ends = `${from.x},${from.y}>${to.x},${to.y}|${inHome ? getRoomObstacles(home).obsSig : ""}`;
-  const stands =
+  let from = goals.get(a.id);
+  if (!from) {
+    from = goalOf(a);
+    goals.set(a.id, from);
+  }
+  let to = goals.get(b.id);
+  if (!to) {
+    to = goalOf(b);
+    goals.set(b.id, to);
+  }
+  const obsSig = a.room === homeName && b.room === homeName ? homeObsSig : "";
+  if (
     paved &&
     paved.bare === bare &&
-    paved.ends === ends &&
+    paved.fromX === from.x &&
+    paved.fromY === from.y &&
+    paved.toX === to.x &&
+    paved.toY === to.y &&
+    paved.obsSig === obsSig &&
     (paved.way === "known" || (isSpent() && !atOnce)) &&
-    paved.sigs.every(([room, sig]) => rooms.get(room)?.roadSig === sig);
-  if (paved && stands) return paved.edge;
-  leg.paved = { ends, ...readRoads(bare, from, to, tradePast(a, b), home, rooms, atOnce) };
+    sigsStand(paved.sigs, home, homeName, rooms)
+  ) {
+    return paved.edge;
+  }
+  leg.paved = {
+    fromX: from.x,
+    fromY: from.y,
+    toX: to.x,
+    toY: to.y,
+    obsSig,
+    ...readRoads(bare, from, to, tradePast(a, b), home, rooms, atOnce)
+  };
   return leg.paved.edge;
 }
 
@@ -707,6 +768,89 @@ function sharedTiles(
 
 const isActive = (s: Structure): boolean => typeof s.isActive !== "function" || s.isActive();
 
+interface ActiveEntry {
+  my: number;
+  level: number;
+  count: number;
+  sum: number;
+  sq: number;
+  states: Map<string, boolean>;
+}
+
+const activeCache = new Map<string, Map<string, ActiveEntry>>();
+
+function getActiveMap(
+  roomName: string,
+  ctrl: StructureController | null,
+  type: string,
+  count: number,
+  sum: number,
+  sq: number
+): Map<string, boolean> {
+  let byType = activeCache.get(roomName);
+  if (!byType) {
+    byType = new Map();
+    activeCache.set(roomName, byType);
+  }
+  const my = ctrl?.my ? 1 : 0;
+  const level = ctrl?.level ?? 0;
+  let entry = byType.get(type);
+  if (
+    !entry ||
+    entry.my !== my ||
+    entry.level !== level ||
+    entry.count !== count ||
+    entry.sum !== sum ||
+    entry.sq !== sq
+  ) {
+    if (!entry) {
+      entry = { my, level, count, sum, sq, states: new Map() };
+      byType.set(type, entry);
+    } else {
+      entry.my = my;
+      entry.level = level;
+      entry.count = count;
+      entry.sum = sum;
+      entry.sq = sq;
+      entry.states.clear();
+    }
+  }
+  return entry.states;
+}
+
+function memoActive(s: Structure, states: Map<string, boolean>): boolean {
+  const id = s.id;
+  if (!id) return isActive(s);
+  const hit = states.get(id);
+  if (hit !== undefined) return hit;
+  const val = isActive(s);
+  states.set(id, val);
+  return val;
+}
+
+function filterActiveList<T extends Structure>(
+  roomName: string,
+  ctrl: StructureController | null,
+  type: string,
+  list: T[]
+): T[] {
+  const len = list.length;
+  if (len === 0) return [];
+  let sum = 0;
+  let sq = 0;
+  for (let i = 0; i < len; i++) {
+    const k = list[i].pos.x * 50 + list[i].pos.y;
+    sum += k;
+    sq += (k + 1) * (k + 1);
+  }
+  const states = getActiveMap(roomName, ctrl, type, len, sum, sq);
+  const out: T[] = [];
+  for (let i = 0; i < len; i++) {
+    if (memoActive(list[i], states)) out.push(list[i]);
+  }
+  return out;
+}
+
 const myName = (): string | undefined => Object.values(Game.spawns)[0]?.owner.username;
 
 function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
@@ -739,18 +883,118 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
       containers.push(s as StructureContainer);
     }
   }
+  const controller = r.controller ?? null;
   const storages: StructureStorage[] = [];
-  const links: StructureLink[] = [];
-  const extractors: StructureExtractor[] = [];
+  const rawLinks: StructureLink[] = [];
+  let linkSum = 0;
+  let linkSq = 0;
+  const rawExtractors: StructureExtractor[] = [];
+  let extorSum = 0;
+  let extorSq = 0;
+  const rawTerminals: StructureTerminal[] = [];
+  let termSum = 0;
+  let termSq = 0;
   const labs: StructureLab[] = [];
-  let terminal: StructureTerminal | undefined;
+  let labSum = 0;
+  let labSq = 0;
+  const rawTowers: StructureTower[] = [];
+  let towerSum = 0;
+  let towerSq = 0;
+  const obsType = typeof STRUCTURE_OBSERVER !== "undefined" ? STRUCTURE_OBSERVER : undefined;
+  let rawObservers: StructureObserver[] | undefined;
+  const refillStructures: (StructureSpawn | StructureExtension)[] = [];
+  let spawnRefillCount = 0;
+  let spawnRefillSum = 0;
+  let spawnRefillSq = 0;
+  let extRefillCount = 0;
+  let extRefillSum = 0;
+  let extRefillSq = 0;
   for (const s of myStructures) {
-    if (s.structureType === STRUCTURE_STORAGE) storages.push(s as StructureStorage);
-    else if (s.structureType === STRUCTURE_LINK && isActive(s)) links.push(s as StructureLink);
-    else if (s.structureType === "extractor" && isActive(s)) extractors.push(s as StructureExtractor);
-    else if (s.structureType === "terminal" && isActive(s)) terminal = s as StructureTerminal;
-    else if (s.structureType === "lab") labs.push(s as StructureLab);
+    const type = s.structureType;
+    if (type === STRUCTURE_STORAGE) {
+      storages.push(s as StructureStorage);
+    } else if (type === STRUCTURE_LINK) {
+      const k = s.pos.x * 50 + s.pos.y;
+      rawLinks.push(s as StructureLink);
+      linkSum += k;
+      linkSq += (k + 1) * (k + 1);
+    } else if (type === "extractor") {
+      const k = s.pos.x * 50 + s.pos.y;
+      rawExtractors.push(s as StructureExtractor);
+      extorSum += k;
+      extorSq += (k + 1) * (k + 1);
+    } else if (type === "terminal") {
+      const k = s.pos.x * 50 + s.pos.y;
+      rawTerminals.push(s as StructureTerminal);
+      termSum += k;
+      termSq += (k + 1) * (k + 1);
+    } else if (type === "lab") {
+      const k = s.pos.x * 50 + s.pos.y;
+      labs.push(s as StructureLab);
+      labSum += k;
+      labSq += (k + 1) * (k + 1);
+    } else if (type === STRUCTURE_TOWER) {
+      const k = s.pos.x * 50 + s.pos.y;
+      rawTowers.push(s as StructureTower);
+      towerSum += k;
+      towerSq += (k + 1) * (k + 1);
+    } else if (obsType !== undefined && type === obsType) {
+      if (!rawObservers) rawObservers = [];
+      rawObservers.push(s as StructureObserver);
+    } else if (type === STRUCTURE_SPAWN) {
+      const k = s.pos.x * 50 + s.pos.y;
+      refillStructures.push(s as StructureSpawn);
+      spawnRefillCount++;
+      spawnRefillSum += k;
+      spawnRefillSq += (k + 1) * (k + 1);
+    } else if (type === STRUCTURE_EXTENSION) {
+      const k = s.pos.x * 50 + s.pos.y;
+      refillStructures.push(s as StructureExtension);
+      extRefillCount++;
+      extRefillSum += k;
+      extRefillSq += (k + 1) * (k + 1);
+    }
   }
+  const links: StructureLink[] = [];
+  if (rawLinks.length > 0) {
+    const states = getActiveMap(r.name, controller, STRUCTURE_LINK, rawLinks.length, linkSum, linkSq);
+    for (const s of rawLinks) {
+      if (memoActive(s, states)) links.push(s);
+    }
+  }
+  const extractors: StructureExtractor[] = [];
+  if (rawExtractors.length > 0) {
+    const states = getActiveMap(r.name, controller, "extractor", rawExtractors.length, extorSum, extorSq);
+    for (const s of rawExtractors) {
+      if (memoActive(s, states)) extractors.push(s);
+    }
+  }
+  let terminal: StructureTerminal | undefined;
+  if (rawTerminals.length > 0) {
+    const states = getActiveMap(r.name, controller, "terminal", rawTerminals.length, termSum, termSq);
+    for (const s of rawTerminals) {
+      if (memoActive(s, states)) {
+        terminal = s;
+        break;
+      }
+    }
+  }
+  const activeLabs: StructureLab[] = [];
+  if (labs.length > 0) {
+    const states = getActiveMap(r.name, controller, "lab", labs.length, labSum, labSq);
+    for (const s of labs) {
+      if (memoActive(s, states)) activeLabs.push(s);
+    }
+  }
+  const activeTowers: StructureTower[] = [];
+  if (rawTowers.length > 0) {
+    const states = getActiveMap(r.name, controller, STRUCTURE_TOWER, rawTowers.length, towerSum, towerSq);
+    for (const s of rawTowers) {
+      if (memoActive(s, states)) activeTowers.push(s);
+    }
+  }
+  const observer =
+    rawObservers && obsType !== undefined ? filterActiveList(r.name, controller, obsType, rawObservers)[0] : undefined;
   return {
     room: r,
     terrain,
@@ -765,10 +1009,20 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
     extractors,
     terminal,
     labs,
+    activeLabs,
+    activeTowers,
+    observer,
+    refillStructures,
+    spawnRefillCount,
+    spawnRefillSum,
+    spawnRefillSq,
+    extRefillCount,
+    extRefillSum,
+    extRefillSq,
     sources,
     sourcesById,
     minerals,
-    controller: r.controller ?? null,
+    controller,
     hostiles: hostilesIn(r),
     roadPositions,
     roadSig: `${roadPositions.size}:${roadSum}:${roadSq}`
@@ -926,13 +1180,24 @@ const expiredClaims = (known: ObservedNode[]): Set<string> =>
 
 const INVADER = "Invader";
 
-export const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
+const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
   Boolean(ctrl && !ctrl.owner && ctrl.reservation?.username === INVADER && ctrl.reservation.ticksToEnd > 0);
+
+/** Who holds a room for good. Invaders do not: only we and other players do. */
+export const holderIn = (ctrl: StructureController, me: string | undefined): "us" | "them" | undefined => {
+  if (ctrl.my) return "us";
+  const { reservation } = ctrl;
+  const isForeign = me !== undefined && reservation && reservation.ticksToEnd > 0 && reservation.username !== me;
+  return ctrl.owner || (isForeign && !isInvaderReserved(ctrl)) ? "them" : undefined;
+};
+export const lastHolder = (o: ObservedNode): "us" | "them" | undefined =>
+  o.owned ? "us" : o.taken && !o.invaders ? "them" : undefined;
 
 function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldCache {
   const rooms = new Map<string, RoomScan>();
   const hostiles: Record<string, Creep[]> = {};
   const hubs: Place[] = [];
+  const observerRooms: string[] = [];
   const me = myName();
   noteFoes();
 
@@ -966,10 +1231,11 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
         ...(terrain && isSealed(scan, terrain, ctrl.pos) ? { sealed: true } : {})
       };
       if (ctrl.my) {
-        const spawns = r.find(FIND_MY_SPAWNS).filter(isActive);
+        const spawns = filterActiveList(rName, ctrl, STRUCTURE_SPAWN, r.find(FIND_MY_SPAWNS));
         scan.activeSpawns = spawns;
         if (spawns.length > 0) {
           hubs.push({ room: rName, x: spawns[0].pos.x, y: spawns[0].pos.y });
+          if (scan.observer) observerRooms.push(rName);
         }
       }
     }
@@ -1006,13 +1272,16 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   for (const { id } of sources) minedBy.get(realm.miningRoomOf[id])?.push(id);
   noteScouts();
   const creepsByHome = new Map<string, Creep[]>();
-  for (const name of Object.keys(Game.creeps)) {
+  const creepNames = Object.keys(Game.creeps);
+  const homeCtx = makeHomeContext(realm, known, worldCache);
+  for (const name of creepNames) {
     const c = Game.creeps[name];
-    const home = homeOf(c, realm, worldCache);
+    const home = homeOf(c, name, homeCtx);
     const crew = creepsByHome.get(home);
     if (crew) crew.push(c);
     else creepsByHome.set(home, [c]);
   }
+  pruneHomeCache(creepNames);
 
   return {
     tick: Game.time,
@@ -1028,6 +1297,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     atOnce,
     sources,
     owned: Object.values(Game.rooms).filter(r => r.controller?.my),
+    observerRooms,
     minedBy,
     cores: flatMap(Object.entries(roomFacts()), ([name, { core, closedUntil = 0 }]) =>
       core && closedUntil <= Game.time ? [[name, core]] : []
@@ -1552,14 +1822,97 @@ function dangerIn(room: string): number {
   return foeAt === undefined ? 0 : dangerAfter(Game.time - foeAt);
 }
 
+function hasUsableEnergy(scan: RoomScan, creeps: Creep[]): boolean {
+  if (scan.dropped.length > 0 || storedEnergyOf(scan) > 0) return true;
+  return creeps.some(
+    c => typeof c.store?.getUsedCapacity === "function" && c.store.getUsedCapacity(RESOURCE_ENERGY) > 0
+  );
+}
+
+function hasLocalRebuild(room: Room, scan: RoomScan, cache: TickWorldCache): boolean {
+  if (
+    typeof FIND_MY_CONSTRUCTION_SITES !== "undefined" &&
+    getRoomSites(scan).some(s => s.structureType === STRUCTURE_SPAWN && s.progress > 0)
+  ) {
+    return true;
+  }
+  if (typeof FIND_MY_CREEPS === "undefined" || typeof WORK === "undefined") return false;
+  const pioneers = room
+    .find(FIND_MY_CREEPS)
+    .filter(c => typeof c.getActiveBodyparts === "function" && c.getActiveBodyparts(WORK) > 0);
+  if (pioneers.length === 0) return false;
+  if (cache.sources.some(s => s.room === room.name && s.spots > 0)) return true;
+  return hasUsableEnergy(scan, pioneers);
+}
+
+function sponsoredByPlans(cache: TickWorldCache): Set<string> {
+  const hubSet = new Set(cache.realm.hubs.map(h => h.room));
+  const sponsored = new Set<string>();
+  const unsealedRooms = new Set(cache.sources.filter(s => s.spots > 0 && !s.sealed).map(s => s.room));
+  for (const [home, col] of Object.entries(cache.realm.colonies)) {
+    if (hubSet.has(home) && unsealedRooms.has(col.room) && trailConnects(home, col.room)) sponsored.add(col.room);
+  }
+  for (const [home, claims] of Object.entries(cache.realm.claimMine ?? {})) {
+    if (!hubSet.has(home)) continue;
+    for (const claim of claims) {
+      if (trailConnects(home, claim.room)) sponsored.add(claim.room);
+    }
+  }
+  const ctrlRoom = new Map<string, string>();
+  const srcRoom = new Map<string, string>();
+  for (const o of Object.values(cache.worldCache)) {
+    if (o.kind === "controller") ctrlRoom.set(o.id, o.room);
+    else if (o.kind === "source") srcRoom.set(o.id, o.room);
+  }
+  for (const s of cache.sources) {
+    if (!srcRoom.has(s.id)) srcRoom.set(s.id, s.room);
+  }
+  for (const [home, plan] of Object.entries(Memory.opsPlans ?? {})) {
+    if (!hubSet.has(home)) continue;
+    if (plan.colony && unsealedRooms.has(plan.colony) && trailConnects(home, plan.colony)) sponsored.add(plan.colony);
+    for (const op of plan.ops ?? []) {
+      if (op.retiring) continue;
+      const target =
+        op.kind === "build" && op.inputs.site.structureType === STRUCTURE_SPAWN
+          ? op.inputs.site.room
+          : op.kind === "claim" || op.kind === "work"
+          ? ctrlRoom.get(op.inputs.controllerNodeId)
+          : op.kind === "mine"
+          ? srcRoom.get(op.inputs.sourceNodeId)
+          : op.kind === "haul" || op.kind === "roadHaul"
+          ? srcRoom.get(op.inputs.supply.at)
+          : undefined;
+      if (target && trailConnects(home, target)) sponsored.add(target);
+    }
+  }
+  return sponsored;
+}
+
 /** Our rooms not worth holding: no spawn, no storage, and another player's fighters inside. */
 export function lostRooms(): StructureController[] {
-  const bare = Object.values(Game.rooms).filter(
-    r => r.controller?.my && !r.storage && r.find(FIND_MY_SPAWNS).length === 0
-  );
-  if (bare.length === 0) return [];
-  worldNow();
-  return bare.filter(r => raidOn(r.name)?.npc === false).map(r => r.controller as StructureController);
+  const owned = Object.values(Game.rooms).filter(r => r.controller?.my);
+  const spawnless = owned.filter(r => r.find(FIND_MY_SPAWNS).length === 0);
+  if (spawnless.length === 0) return [];
+  const cache = worldNow();
+  const lost = new Set<Room>();
+  for (const r of spawnless) {
+    if (!r.storage && raidOn(r.name)?.npc === false) lost.add(r);
+  }
+  const gclLevel = Game.gcl?.level ?? 0;
+  if (owned.length >= 2 && gclLevel > 0 && owned.length + roomsElsewhere() >= gclLevel) {
+    const sponsored = sponsoredByPlans(cache);
+    const baseRoom = cache.realm.hubs.length === 0 ? readBase()?.controller.room : undefined;
+    let remaining = owned.length - lost.size;
+    for (const r of spawnless) {
+      if (lost.has(r) || remaining <= 1) continue;
+      if (r.name === baseRoom || sponsored.has(r.name)) continue;
+      const scan = cache.rooms.get(r.name);
+      if (scan && hasLocalRebuild(r, scan, cache)) continue;
+      lost.add(r);
+      remaining--;
+    }
+  }
+  return [...lost].map(r => r.controller as StructureController);
 }
 
 const isPlayer = (c: Creep): boolean => c.owner.username !== KEEPER && c.owner.username !== INVADER;
@@ -1681,7 +2034,7 @@ function readPortals(structures: Structure[]): { portals: Portal[]; gates: Gate[
   return { portals, gates };
 }
 
-function lookAt({ room, allStructures, hostiles, minerals }: RoomScan): void {
+function lookAt({ room, allStructures, hostiles, sources, minerals }: RoomScan): void {
   const rooms = roomFacts();
   const stronghold = allStructures.find(
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) > 0
@@ -1696,7 +2049,7 @@ function lookAt({ room, allStructures, hostiles, minerals }: RoomScan): void {
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) === 0
   );
   const lairs = allStructures.filter(s => s.structureType === STRUCTURE_KEEPER_LAIR);
-  const guarded = lairs.length > 0 ? [...lairs, ...room.find(FIND_SOURCES), ...minerals] : [];
+  const guarded = lairs.length > 0 ? [...lairs, ...sources, ...minerals] : [];
   const [min] = minerals;
   const mineral = min ? { x: min.pos.x, y: min.pos.y, type: min.mineralType, density: min.density } : undefined;
   const { portals, gates } = readPortals(allStructures);
@@ -2005,8 +2358,56 @@ function readRealm(
   const me = myName();
   const choose = (): Claims | undefined => {
     const claimEnabled = Memory.claimRooms !== false;
-    const shedPick = claimEnabled ? shedColony(homes, lands, slots, walk, blocked, least) : null;
+    let shedPick = claimEnabled ? shedColony(homes, lands, slots, walk, blocked, least) : null;
     if (shedPick === undefined) return undefined;
+    if (!shedPick && claimEnabled && slots === 0) {
+      const owners: Record<string, "us" | "them" | undefined> = {};
+      for (const o of known) {
+        if (o.kind !== "controller") continue;
+        owners[o.room] = lastHolder(o);
+      }
+      for (const [name, scan] of rooms.entries()) {
+        const ctrl = scan.controller;
+        if (!ctrl) continue;
+        owners[name] = holderIn(ctrl, me);
+      }
+      const freshRank = (room: string): number | undefined => {
+        const entry = Memory.roomRanks?.[room];
+        if (!entry) return undefined;
+        return entry.ownerSig === rankOwnerSig(room, owners) ? entry.mean : undefined;
+      };
+      const ownedStanding: Land[] = hubs.map(h => {
+        const ctrl = rooms.get(h.room)?.controller;
+        const controllerNodeId = ctrl
+          ? `ctrl:${ctrl.id}`
+          : known.find(o => o.kind === "controller" && o.room === h.room)?.id ?? "";
+        return {
+          room: h.room,
+          controllerNodeId,
+          sources: sources.filter(s => s.room === h.room).length,
+          owned: true,
+          danger: dangerIn(h.room),
+          rank: freshRank(h.room)
+        };
+      });
+      const openCandidates: Land[] = lands
+        .filter(l => !l.owned && l.sources > 0)
+        .map(l => ({ ...l, rank: freshRank(l.room) }));
+      const raided = new Set(hubs.filter(h => raidOn(h.room)?.npc === false).map(h => h.room));
+      const hasSpawnless = lands.some(l => l.owned);
+      const hasUnderwayClaim = Object.keys(underway).some(id => !worldCache[id]?.owned);
+      const weakPick = shedWeakRoom(
+        homes,
+        ownedStanding,
+        openCandidates,
+        slots,
+        walk,
+        { raided, underway: hasUnderwayClaim, hasSpawnless, claimEnabled },
+        least
+      );
+      if (weakPick === undefined) return undefined;
+      shedPick = weakPick;
+    }
     const coreRooms = new Set<string>();
     const coreBlockedLands: Land[] = [];
     const landRooms = new Set(lands.map(l => l.room));
@@ -2035,7 +2436,8 @@ function readRealm(
         }
       }
     }
-    const kept = (pool: Land[]): Land[] => (shedPick ? pool.filter(l => l.room !== shedPick.room) : pool);
+    const shedRoom = shedPick?.room;
+    const kept = (pool: Land[]): Land[] => (shedRoom ? pool.filter(l => l.room !== shedRoom) : pool);
     let coreSponsored: Record<string, Land> | undefined;
     let coreClaimMine: Record<string, Land[]> | undefined;
     if (coreBlockedLands.length > 0) {
@@ -2121,30 +2523,148 @@ function readRealm(
   };
 }
 
+const HOME_SOURCE_RE = /(?:^(?:mine|breach|work|haul|roadHaul):|<)(src:[^-]+)/;
+const HOME_BUILD_RE = /^build:([^:]+):/;
+
+interface HomeContext {
+  hubs: Place[];
+  hubRoomSet: Set<string>;
+  miningRoomOf: Record<string, string>;
+  hunts: Realm["hunts"];
+  known: ObservedNode[];
+  minersByCtrl?: Map<string, string[]>;
+  realmStamp: string;
+}
+
+interface HomeCacheEntry {
+  job: string;
+  opRoom: string | undefined;
+  roomName: string;
+  realmStamp: string;
+  home: string;
+}
+
+const homeCache = new Map<string, HomeCacheEntry>();
+const homeConnCache = new Map<string, Map<string, boolean>>();
+let homeCacheWorld: Record<string, ObservedNode> | null = null;
+let homeConnLimit = "";
+let homeCacheTick = -1;
+
+function pruneHomeCache(creepNames: string[]): void {
+  if (homeCache.size <= creepNames.length + 64) return;
+  const live = new Set(creepNames);
+  for (const k of homeCache.keys()) if (!live.has(k)) homeCache.delete(k);
+}
+
+function buildRealmStamp(hubs: Place[], miningRoomOf: Record<string, string>, hunts: Realm["hunts"]): string {
+  const parts: string[] = [limitKey()];
+  for (const h of hubs) parts.push(`h:${h.room}`);
+  for (const k of Object.keys(miningRoomOf)) parts.push(`m:${k}=${miningRoomOf[k]}`);
+  for (const k of Object.keys(hunts)) parts.push(`x:${k}=${hunts[k].home}`);
+  return parts.join("\0");
+}
+
+function makeHomeContext(
+  { hubs, miningRoomOf, hunts }: Realm,
+  known: ObservedNode[],
+  worldCache: Record<string, ObservedNode>
+): HomeContext {
+  const limit = limitKey();
+  const doorsOpen = hasDoors();
+  if (homeCacheWorld !== worldCache) {
+    homeCacheWorld = worldCache;
+    homeCache.clear();
+    homeConnCache.clear();
+    homeConnLimit = limit;
+    homeCacheTick = Game.time;
+  } else if (homeConnLimit !== limit) {
+    homeConnLimit = limit;
+    homeConnCache.clear();
+    if (doorsOpen) homeCache.clear();
+    homeCacheTick = Game.time;
+  } else if (doorsOpen && homeCacheTick !== Game.time) {
+    homeCache.clear();
+    homeConnCache.clear();
+    homeCacheTick = Game.time;
+  }
+  const hubRoomSet = new Set<string>();
+  for (const h of hubs) hubRoomSet.add(h.room);
+  return {
+    hubs,
+    hubRoomSet,
+    miningRoomOf,
+    hunts,
+    known,
+    realmStamp: buildRealmStamp(hubs, miningRoomOf, hunts)
+  };
+}
+
+function cachedTrailConnects(a: string, b: string): boolean {
+  let inner = homeConnCache.get(a);
+  if (inner) {
+    const known = inner.get(b);
+    if (known !== undefined) return known;
+  } else {
+    inner = new Map();
+    homeConnCache.set(a, inner);
+  }
+  const ok = trailConnects(a, b);
+  inner.set(b, ok);
+  return ok;
+}
+
 /** The owned room a creep works for: the one that has its job now, whoever hired it. Whoever built a
  * room's spawn stays there, so a new room starts with the crew that settled it. */
-function homeOf(c: Creep, { hubs, miningRoomOf, hunts }: Realm, worldCache: Record<string, ObservedNode>): string {
-  const pick = (candidate: string): string =>
-    c.room.name !== candidate && !trailConnects(c.room.name, candidate) ? c.room.name : candidate;
+function homeOf(c: Creep, name: string, ctx: HomeContext): string {
   const job = c.memory.job ?? "";
   const { opRoom } = c.memory;
-  const source = /(?:^(?:mine|breach|work|haul|roadHaul):|<)(src:[^-]+)/.exec(job)?.[1];
-  const miner = source && miningRoomOf[source];
-  if (miner) return pick(miner);
-  const site = /^build:([^:]+):/.exec(job)?.[1];
-  if (site && hubs.some(h => h.room === site)) return pick(site);
-  const hunter = job.startsWith("hunt:") && hunts[job.slice(5)]?.home;
-  if (hunter) return pick(hunter);
-  if (job.startsWith("reserve:")) {
-    const miners = Object.values(worldCache)
-      .filter(o => o.controllerNodeId === job.slice(8) && miningRoomOf[o.id])
-      .map(o => miningRoomOf[o.id]);
-    if (miners.length > 0 && !miners.includes(opRoom ?? "")) return pick(miners[0]);
+  const roomName = c.room.name;
+  const cached = homeCache.get(name);
+  if (
+    cached &&
+    cached.job === job &&
+    cached.opRoom === opRoom &&
+    cached.roomName === roomName &&
+    cached.realmStamp === ctx.realmStamp
+  ) {
+    return cached.home;
   }
-  if (opRoom && hubs.some(h => h.room === opRoom)) return pick(opRoom);
+  const { hubs, hubRoomSet, miningRoomOf, hunts } = ctx;
+  const pick = (candidate: string): string =>
+    roomName !== candidate && !cachedTrailConnects(roomName, candidate) ? roomName : candidate;
+  let readReserve = false;
+  const save = (home: string): string => {
+    if (!readReserve) homeCache.set(name, { job, opRoom, roomName, realmStamp: ctx.realmStamp, home });
+    return home;
+  };
+  const source = HOME_SOURCE_RE.exec(job)?.[1];
+  const miner = source && miningRoomOf[source];
+  if (miner) return save(pick(miner));
+  const site = HOME_BUILD_RE.exec(job)?.[1];
+  if (site && hubRoomSet.has(site)) return save(pick(site));
+  const hunter = job.startsWith("hunt:") && hunts[job.slice(5)]?.home;
+  if (hunter) return save(pick(hunter));
+  if (job.startsWith("reserve:")) {
+    readReserve = true;
+    if (!ctx.minersByCtrl) {
+      const byCtrl = new Map<string, string[]>();
+      for (const o of ctx.known) {
+        if (!o.controllerNodeId) continue;
+        const owner = miningRoomOf[o.id];
+        if (!owner) continue;
+        const list = byCtrl.get(o.controllerNodeId);
+        if (list) list.push(owner);
+        else byCtrl.set(o.controllerNodeId, [owner]);
+      }
+      ctx.minersByCtrl = byCtrl;
+    }
+    const miners = ctx.minersByCtrl.get(job.slice(8));
+    if (miners && miners.length > 0 && !miners.includes(opRoom ?? "")) return save(pick(miners[0]));
+  }
+  if (opRoom && hubRoomSet.has(opRoom)) return save(pick(opRoom));
   // Who comes through a gate knows nothing.
-  const lost = !opRoom && !job && !hubs.some(h => h.room === c.room.name);
-  return lost && hubs.length > 0 ? pick(hubs[0].room) : c.room.name;
+  const lost = !opRoom && !job && !hubRoomSet.has(roomName);
+  return save(lost && hubs.length > 0 ? pick(hubs[0].room) : roomName);
 }
 
 /** The owned room that builds in `room`: the one mining the source nearest to the site. */
@@ -2173,9 +2693,17 @@ function marketFor(home: string): Market {
     const known = books.get(key);
     if (known) return known;
     const mine = Game.market.orders;
+    const map = Game.map as GameMap & { hasTerminalConnection?: (a: string, b: string) => boolean };
+    const checkTerminal = typeof map.hasTerminalConnection === "function";
     const open = Game.market
       .getAllOrders({ type, resourceType: resource as MarketResourceConstant })
-      .filter(o => o.roomName && o.amount > 0 && !mine[o.id])
+      .filter(
+        o =>
+          o.roomName &&
+          o.amount > 0 &&
+          !mine[o.id] &&
+          (!checkTerminal || map.hasTerminalConnection!(home, o.roomName) !== false)
+      )
       .map(o => ({
         id: o.id,
         price: o.price,
@@ -2308,29 +2836,68 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   const known = cache.places.get(room.name);
   if (known) return known;
   const homeScan = cache.rooms.get(room.name) ?? scanRoom(room, safeGetTerrain(room.name));
-  const rawSpawns = homeScan.activeSpawns ?? (homeScan.activeSpawns = room.find(FIND_MY_SPAWNS).filter(isActive));
+  const controller = homeScan.controller;
+  const rawSpawns =
+    homeScan.activeSpawns ??
+    (homeScan.activeSpawns = filterActiveList(room.name, controller, STRUCTURE_SPAWN, room.find(FIND_MY_SPAWNS)));
   const spawns = rawSpawns
     .slice()
     .sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)));
-  const controller = homeScan.controller;
-  const myStructures = homeScan.myStructures;
   const allStructures = homeScan.allStructures;
   const dropped = homeScan.dropped;
   const containers = homeScan.containers;
   const links = homeScan.links;
   const stores = homeScan.stores;
-  const towers = myStructures.filter(s => s.structureType === STRUCTURE_TOWER && isActive(s)) as StructureTower[];
-  const lowTower = (t: StructureTower): boolean =>
-    t.store[RESOURCE_ENERGY] < (raidOn(room.name) ? TOWER_CAPACITY : TOWER_CAPACITY / 2);
-  const refills: Refill[] = [
-    ...(myStructures.filter(
-      s =>
-        (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) &&
-        isActive(s) &&
-        (s as StructureSpawn | StructureExtension).store.getFreeCapacity(RESOURCE_ENERGY) > 0
-    ) as (StructureSpawn | StructureExtension)[]),
-    ...towers.filter(lowTower)
-  ];
+  const towers = homeScan.activeTowers;
+  const refills: Refill[] = [];
+  if (!(room.energyAvailable >= room.energyCapacityAvailable)) {
+    const refCands = homeScan.refillStructures;
+    if (refCands.length > 0) {
+      const spawnCap = typeof SPAWN_ENERGY_CAPACITY === "number" ? SPAWN_ENERGY_CAPACITY : undefined;
+      const extCap =
+        typeof EXTENSION_ENERGY_CAPACITY === "object" && controller
+          ? EXTENSION_ENERGY_CAPACITY[controller.level]
+          : undefined;
+      const spawnStates = homeScan.spawnRefillCount
+        ? getActiveMap(
+            room.name,
+            controller,
+            STRUCTURE_SPAWN,
+            homeScan.spawnRefillCount,
+            homeScan.spawnRefillSum,
+            homeScan.spawnRefillSq
+          )
+        : undefined;
+      const extStates = homeScan.extRefillCount
+        ? getActiveMap(
+            room.name,
+            controller,
+            STRUCTURE_EXTENSION,
+            homeScan.extRefillCount,
+            homeScan.extRefillSum,
+            homeScan.extRefillSq
+          )
+        : undefined;
+      for (const s of refCands) {
+        const isSpawn = s.structureType === STRUCTURE_SPAWN;
+        const cap = isSpawn ? spawnCap : extCap;
+        const energy = s.store[RESOURCE_ENERGY];
+        const needs =
+          typeof energy === "number" && typeof cap === "number"
+            ? energy < cap
+            : s.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
+        if (!needs) continue;
+        const states = isSpawn ? spawnStates : extStates;
+        if (states ? memoActive(s, states) : isActive(s)) refills.push(s);
+      }
+    }
+  }
+  if (towers.length > 0) {
+    const towerThreshold = raidOn(room.name) ? TOWER_CAPACITY : TOWER_CAPACITY / 2;
+    for (const t of towers) {
+      if (t.store[RESOURCE_ENERGY] < towerThreshold) refills.push(t);
+    }
+  }
 
   const primarySpawn = spawns[0] ?? null;
   const spawnNodeId = primarySpawn ? `spawn:${room.name}` : null;
@@ -2432,7 +2999,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   }
 
   let terminalNode: WorldNode | null = null;
-  const desk = myStructures.find((s): s is StructureTerminal => s.structureType === STRUCTURE_TERMINAL && isActive(s));
+  const desk = homeScan.terminal;
   if (desk) {
     terminalNode = {
       id: `terminal:${desk.id}`,
@@ -2450,7 +3017,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   }
 
   let labNode: WorldNode | null = null;
-  const labs = myStructures.filter((s): s is StructureLab => s.structureType === STRUCTURE_LAB && isActive(s));
+  const labs = homeScan.activeLabs;
   if (desk && labs.length >= 3 && homeScan.terrain) {
     const { terrain } = homeScan;
     const blocked = getRoomObstacles(homeScan).obstaclePositions;
@@ -2518,27 +3085,120 @@ function sentIn(plan: OpPlan): Sent[] {
   return sent;
 }
 
-/** Hauls from other rooms that end in `room`, with the share of their crew that lives. */
-function sentTo(cache: TickWorldCache, room: string, except = room): { plannedEt: number; staffedEt: number } {
-  const bank = `bank:${room}`;
-  const spawn = placesOf(cache, cache.gameRooms[room]).spawnNode?.id;
-  const sum = { plannedEt: 0, staffedEt: 0 };
-  for (const [from, plan] of Object.entries(Memory.opsPlans ?? {})) {
-    if (from === room || from === except) continue;
-    for (const { op, toRoom, toNodeId } of sentIn(plan)) {
-      if (op.retiring) continue;
-      if (toRoom !== undefined ? toRoom !== room : toNodeId !== bank && toNodeId !== spawn) continue;
-      const { rate } = op.score.gives[0];
-      sum.plannedEt += rate;
-      if (toRoom !== undefined) {
-        sum.staffedEt += rate;
-        continue;
+interface SentContribution {
+  from: string;
+  rate: number;
+  staffed: number;
+}
+
+interface SentIndex {
+  plansRef: Memory["opsPlans"];
+  planRefs: Map<string, OpPlan>;
+  indexedRooms: Set<string>;
+  byTarget: Map<string, SentContribution[]>;
+}
+
+function samePlans(index: SentIndex, plans: Memory["opsPlans"]): boolean {
+  if (index.plansRef !== plans) return false;
+  if (!plans) return index.planRefs.size === 0;
+  let count = 0;
+  for (const key of Object.keys(plans)) {
+    count++;
+    if (index.planRefs.get(key) !== plans[key]) return false;
+  }
+  return count === index.planRefs.size;
+}
+
+function getSentIndex(cache: TickWorldCache, extraRoom?: string): SentIndex {
+  const plans = Memory.opsPlans;
+  const existing = cache.sentIndex;
+  if (existing && samePlans(existing, plans) && (!extraRoom || existing.indexedRooms.has(extraRoom))) {
+    return existing;
+  }
+  const indexedRooms = new Set<string>();
+  let nodeToRoom: Map<string, string> | undefined;
+  const ensureNodeToRoom = (): Map<string, string> => {
+    if (nodeToRoom) return nodeToRoom;
+    nodeToRoom = new Map();
+    const register = (name: string): void => {
+      if (indexedRooms.has(name)) return;
+      indexedRooms.add(name);
+      nodeToRoom!.set(`bank:${name}`, name);
+      const r = cache.gameRooms[name];
+      if (r) {
+        const spawnId = placesOf(cache, r).spawnNode?.id;
+        if (spawnId) nodeToRoom!.set(spawnId, name);
       }
-      const crew = (cache.creepsByHome.get(from) ?? []).filter(c => !c.spawning && c.memory.job === op.id).length;
-      sum.staffedEt += (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+    };
+    for (const r of cache.owned) register(r.name);
+    if (extraRoom) register(extraRoom);
+    return nodeToRoom;
+  };
+  const planRefs = new Map<string, OpPlan>();
+  const byTarget = new Map<string, SentContribution[]>();
+  if (plans) {
+    for (const from of Object.keys(plans)) {
+      const plan = plans[from];
+      planRefs.set(from, plan);
+      const sent = sentIn(plan);
+      if (sent.length === 0) continue;
+      let crewCounts: Map<string, number> | undefined;
+      for (const { op, toRoom, toNodeId } of sent) {
+        if (op.retiring) continue;
+        const target =
+          toRoom !== undefined ? toRoom : toNodeId !== undefined ? ensureNodeToRoom().get(toNodeId) : undefined;
+        if (target === undefined || target === from) continue;
+        const { rate } = op.score.gives[0];
+        let staffed: number;
+        if (toRoom !== undefined) {
+          staffed = rate;
+        } else {
+          if (!crewCounts) {
+            crewCounts = new Map<string, number>();
+            const creeps = cache.creepsByHome.get(from);
+            if (creeps) {
+              for (const c of creeps) {
+                if (c.spawning) continue;
+                const job = c.memory.job;
+                if (job !== undefined) crewCounts.set(job, (crewCounts.get(job) ?? 0) + 1);
+              }
+            }
+          }
+          const crew = crewCounts.get(op.id) ?? 0;
+          staffed = (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+        }
+        const list = byTarget.get(target);
+        if (list) list.push({ from, rate, staffed });
+        else byTarget.set(target, [{ from, rate, staffed }]);
+      }
     }
   }
-  return sum;
+  if (!nodeToRoom) {
+    for (const r of cache.owned) indexedRooms.add(r.name);
+    if (extraRoom) indexedRooms.add(extraRoom);
+  }
+  const index: SentIndex = { plansRef: plans, planRefs, indexedRooms, byTarget };
+  cache.sentIndex = index;
+  return index;
+}
+
+/** Hauls from other rooms that end in `room`, with the share of their crew that lives. */
+function sentTo(
+  cache: TickWorldCache,
+  room: string,
+  except = room,
+  index = getSentIndex(cache, room)
+): { plannedEt: number; staffedEt: number } {
+  const entries = index.byTarget.get(room);
+  if (!entries) return { plannedEt: 0, staffedEt: 0 };
+  let plannedEt = 0;
+  let staffedEt = 0;
+  for (const e of entries) {
+    if (e.from === except) continue;
+    plannedEt += e.rate;
+    staffedEt += e.staffed;
+  }
+  return { plannedEt, staffedEt };
 }
 
 const placeStamp = (n: WorldNode | null): string => (n ? `${n.id}@${n.x}-${n.y}` : "");
@@ -2759,21 +3419,33 @@ export function newsOf({ gate, unseen }: { gate: Place; unseen: string[] }): New
   };
 }
 
+const SAME_SHARD_ROOM = /^[WE]\d+[NS]\d+$/;
+
+const observerRange = (): number => (typeof OBSERVER_RANGE !== "undefined" ? OBSERVER_RANGE : 10);
+
+const canObserve = (from: string, target: string, range: number): boolean => {
+  if (from === target || !SAME_SHARD_ROOM.test(from) || !SAME_SHARD_ROOM.test(target)) return false;
+  const dist = Game.map?.getRoomLinearDistance?.(from, target, false);
+  return dist !== undefined && Number.isFinite(dist) && dist <= range;
+};
+
 export function buildNodeGraph(room: Room): NodeGraph {
   // 1. Everything seen this tick, shared by all rooms.
   const cache = worldNow();
   // 2. Gather live objects for the anchor (owned) room from the per-tick scan.
   const homeScan = cache.rooms.get(room.name) ?? scanRoom(room, safeGetTerrain(room.name));
-  const rawSpawns = homeScan.activeSpawns ?? (homeScan.activeSpawns = room.find(FIND_MY_SPAWNS).filter(isActive));
+  const controller = homeScan.controller;
+  const rawSpawns =
+    homeScan.activeSpawns ??
+    (homeScan.activeSpawns = filterActiveList(room.name, controller, STRUCTURE_SPAWN, room.find(FIND_MY_SPAWNS)));
   const spawns = rawSpawns
     .slice()
     .sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)));
   const sources = homeScan.sources;
-  const controller = homeScan.controller;
   const myStructures = homeScan.myStructures;
   const allStructures = homeScan.allStructures;
   const containers = homeScan.containers;
-  const towers = myStructures.filter(s => s.structureType === STRUCTURE_TOWER && isActive(s)) as StructureTower[];
+  const towers = homeScan.activeTowers;
   const primarySpawn = spawns[0] ?? null;
   const places = placesOf(cache, room);
   const shared = sharedOf(cache);
@@ -2858,7 +3530,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     list.filter((n): n is WorldNode => n !== null && joined.has(n.id)).map(viewOf);
 
   const [spawnNode = null] = viewsOf([places.spawnNode]);
-  if (spawnNode) spawnNode.inflowEt = sentTo(cache, room.name).staffedEt;
+  const sentIndex = spawnNode || foreign.length > 0 ? getSentIndex(cache, room.name) : undefined;
+  if (spawnNode) spawnNode.inflowEt = sentTo(cache, room.name, room.name, sentIndex).staffedEt;
   const hub = primarySpawn?.pos ?? null;
   const controllerNodes = viewsOf(shared.controllers);
   const controllerNode = controllerNodes.find(c => c.id === ownController?.id) ?? null;
@@ -2877,12 +3550,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const terminalTargets: WorldNode[] = [];
   for (const { node, room: other, isDesk } of foreign) {
     if (!joined.has(node.id)) continue;
-    const { plannedEt: inflowEt } = sentTo(cache, other, room.name);
+    const { plannedEt: inflowEt } = sentTo(cache, other, room.name, sentIndex);
     (isDesk ? terminalTargets : banks).push(Object.assign(viewOf(node), { inflowEt }));
   }
 
   const roadPositions = homeScan.roadPositions;
-  const { obstaclePositions } = getRoomObstacles(homeScan);
+  const { obstaclePositions, obsSig: homeObsSig } = getRoomObstacles(homeScan);
+  const homeName = room.name;
+  const goals = new Map<string, Place>();
   let pending = realm.pending;
   const primaryWalks: Record<string, number> = {};
   for (const leg of legs) {
@@ -2892,7 +3567,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const edge =
       leg.minor && unsettled.size > 0 && !atOnce
         ? unpavedEdge(leg.edge)
-        : paveLeg(leg, a, b, homeScan, cache.rooms, atOnce);
+        : paveLeg(leg, a, b, homeScan, homeName, homeObsSig, cache.rooms, goals, atOnce);
     if (edge) a.edges[b.id] = edge;
     if (a === spawnNode) primaryWalks[b.id] = leg.edge.dist;
     if (leg.guessed || (!leg.minor && leg.paved?.way === "unknown")) pending = true;
@@ -3033,25 +3708,44 @@ export function buildNodeGraph(room: Room): NodeGraph {
       ));
   const deadContainers = deadLinkContainers(allStructures, { sources, controller, links: homeScan.links, ctrlHaul });
   const repairCeiling = creeps.some(c => c.memory.job === `repair:${room.name}`) ? 0.95 : 0.5;
-  const damagedRoads: (StructureRoad | StructureContainer)[] = [];
-  const collectDamagedRoads = (structures: Structure[], includeContainers: boolean): void => {
-    for (const s of structures) {
-      if (
-        (s.structureType === STRUCTURE_ROAD || (includeContainers && s.structureType === STRUCTURE_CONTAINER)) &&
-        s.hits < s.hitsMax * repairCeiling &&
-        leftToCrew(s as Worn, towers, deadContainers)
-      ) {
-        damagedRoads.push(s as StructureRoad | StructureContainer);
-      }
-    }
-  };
-  collectDamagedRoads(allStructures, true);
+  const tc = towerCoordsOf(towers);
+  const rankedDamaged: RankedWorn[] = [];
+  const care = collectUpkeep(allStructures, tc, repairCeiling, deadContainers, rankedDamaged);
   for (const name of Array.from(ours)) {
     if (name === room.name || raids[name] || isOffered(name)) continue;
     const remoteScan = cache.rooms.get(name);
-    if (remoteScan) collectDamagedRoads(remoteScan.allStructures, false);
+    if (remoteScan) collectRemoteDamaged(remoteScan.allStructures, tc, repairCeiling, deadContainers, rankedDamaged);
   }
-  damagedRoads.sort((a, b) => a.hits / a.hitsMax - b.hits / b.hitsMax);
+  if (rankedDamaged.length > 1) rankedDamaged.sort((a, b) => a.health - b.health);
+  const damagedRoads: Worn[] = new Array<Worn>(rankedDamaged.length);
+  for (let i = 0; i < rankedDamaged.length; i++) damagedRoads[i] = rankedDamaged[i].s;
+
+  const rawUnseen = primarySpawn ? roomsToSee(room.name, realm.watchedBy[room.name] ?? [], cache.expired, true) : [];
+  const observer = homeScan.observer;
+  let unseen = rawUnseen;
+  let observeTargets: string[] | undefined;
+  const observerRooms = typeof Game.map?.getRoomLinearDistance === "function" ? cache.observerRooms : [];
+  if (observerRooms.length > 0) {
+    const range = observerRange();
+    unseen = rawUnseen.filter(target => !observerRooms.some(obsRoom => canObserve(obsRoom, target, range)));
+    if (observer) {
+      const seen = new Set<string>();
+      const targets: string[] = [];
+      const addIfReachable = (target: string): void => {
+        if (seen.has(target) || !canObserve(room.name, target, range)) return;
+        seen.add(target);
+        targets.push(target);
+      };
+      for (const target of rawUnseen) addIfReachable(target);
+      for (const owner of Object.keys(realm.watchedBy).sort()) {
+        if (owner === room.name) continue;
+        for (const target of roomsToSee(room.name, realm.watchedBy[owner], cache.expired, false)) {
+          addIfReachable(target);
+        }
+      }
+      observeTargets = targets;
+    }
+  }
 
   return {
     tick: Game.time,
@@ -3068,7 +3762,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     hostiles: cache.hostiles,
     dens,
     towers,
-    unseen: primarySpawn ? roomsToSee(room.name, realm.watchedBy[room.name] ?? [], cache.expired, true) : [],
+    ...(observer && observeTargets ? { observer, observeTargets } : {}),
+    unseen,
     rooms: {
       [room.name]: {
         rcl: controller?.level ?? 0,
@@ -3102,6 +3797,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
     obstaclePositions,
     roadPositions,
     damagedRoads,
-    towerCare: towerCare(allStructures, towers, deadContainers)
+    towerCare: care
   };
 }

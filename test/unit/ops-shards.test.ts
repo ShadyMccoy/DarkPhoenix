@@ -1,0 +1,501 @@
+import { assert } from "chai";
+import type { Gate } from "../../src/ops/ambient";
+import {
+  NEWS_EVERY,
+  News,
+  addressOf,
+  crossId,
+  gateTo,
+  liveShards,
+  newsFrom,
+  roomsElsewhere,
+  shareCpu,
+  splitCpu,
+  tellNews,
+  worthLooking
+} from "../../src/ops/shards";
+
+const g = global as Record<string, unknown>;
+
+interface SavedGlobal {
+  existed: boolean;
+  descriptor?: PropertyDescriptor;
+}
+
+const savedGlobals = new Map<string, SavedGlobal>();
+
+function saveGlobal(name: string): void {
+  if (!savedGlobals.has(name)) {
+    const existed = Object.prototype.hasOwnProperty.call(g, name);
+    savedGlobals.set(name, { existed, descriptor: existed ? Object.getOwnPropertyDescriptor(g, name) : undefined });
+  }
+}
+
+function setGlobal(name: string, value: unknown): void {
+  saveGlobal(name);
+  g[name] = value;
+}
+
+function deleteGlobal(name: string): void {
+  saveGlobal(name);
+  delete g[name];
+}
+
+function restoreGlobals(): void {
+  for (const [name, saved] of savedGlobals.entries()) {
+    if (saved.existed && saved.descriptor) {
+      Object.defineProperty(g, name, saved.descriptor);
+    } else {
+      delete g[name];
+    }
+  }
+  savedGlobals.clear();
+}
+
+let shardSeq = 0;
+const nextShard = (): string => `shardTest${shardSeq++}`;
+
+const makeNews = (room: string, unseen: number, rooms?: number): News => ({
+  room,
+  unseen,
+  lands: [],
+  ...(rooms !== undefined ? { base: { room, standing: true, rooms, walk: 10, spots: [2] } } : {})
+});
+
+const makeGate = (shard: string, room: string, x = 25, y = 25): Gate => ({
+  x,
+  y,
+  to: { shard, room }
+});
+
+describe("ops/shards", () => {
+  let origConsoleLog: typeof console.log;
+
+  beforeEach(() => {
+    origConsoleLog = console.log;
+    setGlobal("OK", 0);
+    setGlobal("Memory", {});
+    setGlobal("Game", {
+      time: 100,
+      shard: { name: "shard0" },
+      cpu: {
+        shardLimits: {},
+        setShardLimits: () => 0
+      }
+    });
+    setGlobal("InterShardMemory", {
+      getRemote: () => "",
+      setLocal: () => undefined
+    });
+  });
+
+  afterEach(() => {
+    console.log = origConsoleLog;
+    restoreGlobals();
+  });
+
+  describe("addressOf and crossId", () => {
+    it("formats gate address and crossing job id", () => {
+      assert.equal(addressOf(makeGate("shard2", "E1N1")), "shard2/E1N1");
+      assert.equal(crossId("claim", "shard2/E1N1"), "cross:claim:shard2/E1N1");
+    });
+  });
+
+  describe("gateTo", () => {
+    it("returns undefined when address has no slash", () => {
+      Memory.opsRooms = { W1N1: { gates: [makeGate("shard1", "E1N1")] } };
+      assert.isUndefined(gateTo("E1N1"));
+    });
+
+    it("returns matching gate with its host room", () => {
+      const target = makeGate("shard1", "E2N3", 12, 34);
+      Memory.opsRooms = {
+        W1N1: { gates: [makeGate("shard2", "W5S5")] },
+        W2N2: { gates: [target] }
+      };
+      assert.deepEqual(gateTo("shard1/E2N3"), { ...target, room: "W2N2" });
+    });
+
+    it("returns undefined when gate or Memory.opsRooms is missing", () => {
+      delete Memory.opsRooms;
+      assert.isUndefined(gateTo("shard1/E2N3"));
+
+      Memory.opsRooms = {
+        W1N1: {},
+        W2N2: { gates: [makeGate("shard1", "E9N9")] }
+      };
+      assert.isUndefined(gateTo("shard1/E2N3"));
+    });
+  });
+
+  describe("newsFrom", () => {
+    it("parses a valid news array", () => {
+      const shard = nextShard();
+      const expected = [makeNews("E1N1", 2, 3)];
+      setGlobal("InterShardMemory", {
+        getRemote: (s: string) => (s === shard ? JSON.stringify(expected) : ""),
+        setLocal: () => undefined
+      });
+      assert.deepEqual(newsFrom(shard), expected);
+    });
+
+    it("returns [] for empty string or null remote payload", () => {
+      const shardEmpty = nextShard();
+      const shardNull = nextShard();
+      setGlobal("InterShardMemory", {
+        getRemote: (s: string) => (s === shardEmpty ? "" : (null as unknown as string)),
+        setLocal: () => undefined
+      });
+      assert.deepEqual(newsFrom(shardEmpty), []);
+      assert.deepEqual(newsFrom(shardNull), []);
+    });
+
+    it("falls back to last news or [] on invalid JSON", () => {
+      const cold = nextShard();
+      setGlobal("InterShardMemory", { getRemote: () => "{bad json", setLocal: () => undefined });
+      assert.deepEqual(newsFrom(cold), []);
+
+      const warm = nextShard();
+      const cached = [makeNews("W1N1", 1)];
+      setGlobal("InterShardMemory", { getRemote: () => JSON.stringify(cached), setLocal: () => undefined });
+      assert.deepEqual(newsFrom(warm), cached);
+
+      Game.time += NEWS_EVERY;
+      setGlobal("InterShardMemory", { getRemote: () => "{bad json", setLocal: () => undefined });
+      assert.deepEqual(newsFrom(warm), cached);
+    });
+
+    for (const payload of ["null", "{}", "123"]) {
+      it(`rejects non-array JSON ${payload} without poisoning the cache (cold and warm)`, () => {
+        const cold = nextShard();
+        let coldReads = 0;
+        setGlobal("InterShardMemory", {
+          getRemote: () => {
+            coldReads++;
+            return payload;
+          },
+          setLocal: () => undefined
+        });
+        assert.deepEqual(newsFrom(cold), []);
+        assert.deepEqual(newsFrom(cold), []);
+        assert.equal(coldReads, 1);
+
+        const warm = nextShard();
+        const cached = [makeNews("E3N3", 4, 2)];
+        setGlobal("InterShardMemory", { getRemote: () => JSON.stringify(cached), setLocal: () => undefined });
+        assert.deepEqual(newsFrom(warm), cached);
+
+        Game.time += NEWS_EVERY;
+        let warmReads = 0;
+        setGlobal("InterShardMemory", {
+          getRemote: () => {
+            warmReads++;
+            return payload;
+          },
+          setLocal: () => undefined
+        });
+        assert.deepEqual(newsFrom(warm), cached);
+        assert.deepEqual(newsFrom(warm), cached);
+        assert.equal(warmReads, 1);
+      });
+    }
+
+    it("caches for NEWS_EVERY ticks and refreshes on expiry", () => {
+      const shard = nextShard();
+      const first = [makeNews("E1N1", 3)];
+      const second = [makeNews("E1N1", 0)];
+      let reads = 0;
+      let current = first;
+      setGlobal("InterShardMemory", {
+        getRemote: () => {
+          reads++;
+          return JSON.stringify(current);
+        },
+        setLocal: () => undefined
+      });
+
+      Game.time = 200;
+      assert.deepEqual(newsFrom(shard), first);
+      assert.equal(reads, 1);
+
+      current = second;
+      Game.time = 200 + NEWS_EVERY - 1;
+      assert.deepEqual(newsFrom(shard), first);
+      assert.equal(reads, 1);
+
+      Game.time = 200 + NEWS_EVERY;
+      assert.deepEqual(newsFrom(shard), second);
+      assert.equal(reads, 2);
+    });
+
+    it("refreshes immediately when Game.time resets below last cached tick", () => {
+      const shard = nextShard();
+      const stale = [makeNews("E1N1", 5)];
+      const fresh = [makeNews("E1N1", 0, 1)];
+      let reads = 0;
+      let current = stale;
+      setGlobal("InterShardMemory", {
+        getRemote: () => {
+          reads++;
+          return JSON.stringify(current);
+        },
+        setLocal: () => undefined
+      });
+
+      Game.time = 500;
+      assert.deepEqual(newsFrom(shard), stale);
+      assert.equal(reads, 1);
+
+      current = fresh;
+      Game.time = 10;
+      assert.deepEqual(newsFrom(shard), fresh);
+      assert.equal(reads, 2);
+
+      Game.time = 10 + NEWS_EVERY - 1;
+      current = stale;
+      assert.deepEqual(newsFrom(shard), fresh);
+      assert.equal(reads, 2);
+
+      Game.time = 10 + NEWS_EVERY;
+      assert.deepEqual(newsFrom(shard), stale);
+      assert.equal(reads, 3);
+    });
+
+    it("handles undefined InterShardMemory without throwing", () => {
+      const cold = nextShard();
+      deleteGlobal("InterShardMemory");
+      assert.deepEqual(newsFrom(cold), []);
+
+      const warm = nextShard();
+      const cached = [makeNews("W4N4", 1)];
+      setGlobal("InterShardMemory", { getRemote: () => JSON.stringify(cached), setLocal: () => undefined });
+      assert.deepEqual(newsFrom(warm), cached);
+
+      Game.time += NEWS_EVERY;
+      deleteGlobal("InterShardMemory");
+      assert.deepEqual(newsFrom(warm), cached);
+    });
+  });
+
+  describe("tellNews", () => {
+    it("writes JSON when InterShardMemory is defined", () => {
+      const payload = [makeNews("E1N1", 1, 2)];
+      let written: string | undefined;
+      setGlobal("InterShardMemory", {
+        getRemote: () => "",
+        setLocal: (data: string) => {
+          written = data;
+        }
+      });
+      tellNews(payload);
+      assert.equal(written, JSON.stringify(payload));
+    });
+
+    it("is a no-op when InterShardMemory is undefined", () => {
+      deleteGlobal("InterShardMemory");
+      assert.doesNotThrow(() => tellNews([makeNews("E1N1", 1)]));
+    });
+  });
+
+  describe("liveShards", () => {
+    it("returns [] when InterShardMemory is undefined", () => {
+      Game.cpu.shardLimits = { shard0: 100, shard1: 20 };
+      deleteGlobal("InterShardMemory");
+      assert.deepEqual(liveShards(), []);
+    });
+
+    it("excludes current shard and zero-cpu shards", () => {
+      Game.shard.name = "shard1";
+      Game.cpu.shardLimits = { shard0: 50, shard1: 100, shard2: 0, shard3: 20 };
+      assert.deepEqual(liveShards(), ["shard0", "shard3"]);
+    });
+
+    it("returns [] when shardLimits is undefined", () => {
+      setGlobal("Game", {
+        time: 100,
+        shard: { name: "shard0" },
+        cpu: { setShardLimits: () => 0 }
+      });
+      assert.deepEqual(liveShards(), []);
+    });
+  });
+
+  describe("worthLooking", () => {
+    it("checks shard liveness and whether the arrival room still has unseen neighbors", () => {
+      const seenShard = nextShard();
+      const unseenShard = nextShard();
+      const absentShard = nextShard();
+      const deadShard = nextShard();
+      const remote: Record<string, string> = {
+        [seenShard]: JSON.stringify([makeNews("E1N1", 0)]),
+        [unseenShard]: JSON.stringify([makeNews("E1N1", 2)]),
+        [absentShard]: JSON.stringify([makeNews("W9S9", 0)])
+      };
+      Game.cpu.shardLimits = { shard0: 100, [seenShard]: 20, [unseenShard]: 20, [absentShard]: 20, [deadShard]: 0 };
+      setGlobal("InterShardMemory", { getRemote: (s: string) => remote[s] ?? "", setLocal: () => undefined });
+
+      assert.isFalse(worthLooking(makeGate(seenShard, "E1N1")));
+      assert.isTrue(worthLooking(makeGate(unseenShard, "E1N1")));
+      assert.isTrue(worthLooking(makeGate(absentShard, "E1N1")));
+      assert.isFalse(worthLooking(makeGate(deadShard, "E1N1")));
+    });
+  });
+
+  describe("roomsElsewhere", () => {
+    it("sums base room counts across live shards and treats missing base as 0", () => {
+      const shardA = nextShard();
+      const shardB = nextShard();
+      const shardC = nextShard();
+      const dead = nextShard();
+      const remote: Record<string, string> = {
+        [shardA]: JSON.stringify([makeNews("E1N1", 0), makeNews("E2N2", 1, 4)]),
+        [shardB]: JSON.stringify([makeNews("W1N1", 3)]),
+        [shardC]: JSON.stringify([makeNews("S1W1", 0, 2)]),
+        [dead]: JSON.stringify([makeNews("N1E1", 0, 9)])
+      };
+      Game.cpu.shardLimits = { shard0: 100, [shardA]: 30, [shardB]: 20, [shardC]: 25, [dead]: 0 };
+      setGlobal("InterShardMemory", { getRemote: (s: string) => remote[s] ?? "", setLocal: () => undefined });
+
+      assert.equal(roomsElsewhere(), 6);
+    });
+  });
+
+  describe("shareCpu", () => {
+    it("returns null when fewer than two shards are active", () => {
+      assert.isNull(shareCpu({ shard0: 100 }, { shard0: 5 }));
+      assert.isNull(shareCpu({ shard0: 100, shard1: 20 }, { shard0: 5, shard1: 0 }));
+      assert.isNull(shareCpu({ shard0: 100, shard1: 0 }, { shard0: 5, shard1: 5 }));
+    });
+
+    it("splits proportionally and preserves integer sum", () => {
+      assert.deepEqual(shareCpu({ shard0: 280, shard1: 20 }, { shard0: 18, shard1: 6 }), { shard0: 225, shard1: 75 });
+      const odd = shareCpu({ shard0: 280, shard1: 20 }, { shard0: 18, shard1: 5 });
+      assert.isNotNull(odd);
+      assert.equal(odd!.shard0 + odd!.shard1, 300);
+      assert.isTrue(Number.isInteger(odd!.shard0) && Number.isInteger(odd!.shard1));
+    });
+
+    it("enforces CPU_FLOOR = 20 and returns null when total CPU cannot cover it", () => {
+      assert.deepEqual(shareCpu({ shard0: 295, shard1: 5 }, { shard0: 30, shard1: 1 }), { shard0: 280, shard1: 20 });
+      assert.isNull(shareCpu({ shard0: 25, shard1: 10 }, { shard0: 1, shard1: 1 }));
+    });
+
+    it("respects SHORT_OF_SHARE = 0.75 threshold", () => {
+      assert.isNull(shareCpu({ shard0: 225, shard1: 75 }, { shard0: 18, shard1: 6 }));
+      assert.isNull(shareCpu({ shard0: 240, shard1: 60 }, { shard0: 18, shard1: 6 }));
+      assert.deepEqual(shareCpu({ shard0: 245, shard1: 55 }, { shard0: 18, shard1: 6 }), { shard0: 225, shard1: 75 });
+    });
+
+    it("preserves roomless shards and zero-CPU shards", () => {
+      assert.deepEqual(
+        shareCpu({ shard0: 250, shard1: 20, shard2: 30, shardX: 0 }, { shard0: 10, shard1: 5, shard2: 0, shardX: 0 }),
+        { shard0: 180, shard1: 90, shard2: 30, shardX: 0 }
+      );
+    });
+  });
+
+  describe("splitCpu", () => {
+    it("skips when Memory.shareCpu is false or no other live shards exist", () => {
+      let called = false;
+      const other = nextShard();
+      Game.cpu.shardLimits = { shard0: 280, [other]: 20 };
+      Game.cpu.setShardLimits = () => {
+        called = true;
+        return 0;
+      };
+      Memory.shareCpu = false;
+      setGlobal("InterShardMemory", {
+        getRemote: () => JSON.stringify([makeNews("E1N1", 0, 10)]),
+        setLocal: () => undefined
+      });
+      splitCpu(10);
+      assert.isFalse(called);
+
+      Memory.shareCpu = true;
+      Game.cpu.shardLimits = { shard0: 300 };
+      splitCpu(10);
+      assert.isFalse(called);
+    });
+
+    it("defers when another shard has more rooms or wins lexicographic tie-break", () => {
+      let called = false;
+      const bigger = nextShard();
+      Game.shard.name = "shardMid";
+      Game.cpu.shardLimits = { shardMid: 280, [bigger]: 20 };
+      Game.cpu.setShardLimits = () => {
+        called = true;
+        return 0;
+      };
+      setGlobal("InterShardMemory", {
+        getRemote: () => JSON.stringify([makeNews("E1N1", 0, 6)]),
+        setLocal: () => undefined
+      });
+      splitCpu(5);
+      assert.isFalse(called);
+
+      const lower = "aShardTie";
+      Game.shard.name = "bShardTie";
+      Game.cpu.shardLimits = { bShardTie: 280, [lower]: 20 };
+      setGlobal("InterShardMemory", {
+        getRemote: () => JSON.stringify([makeNews("E1N1", 0, 5)]),
+        setLocal: () => undefined
+      });
+      splitCpu(5);
+      assert.isFalse(called);
+    });
+
+    it("leads on tie when shard name is lower and logs only when setShardLimits returns OK", () => {
+      const calls: Record<string, number>[] = [];
+      const logs: string[] = [];
+      const higher = "zShardLead";
+      let result = 0;
+
+      console.log = (...args: unknown[]) => {
+        logs.push(args.map(String).join(" "));
+      };
+      Game.shard.name = "aShardLead";
+      Game.cpu.shardLimits = { aShardLead: 280, [higher]: 20 };
+      Game.cpu.setShardLimits = (limits: Record<string, number>) => {
+        calls.push(limits);
+        return result as ScreepsReturnCode;
+      };
+      setGlobal("InterShardMemory", {
+        getRemote: () => JSON.stringify([makeNews("E1N1", 0, 5)]),
+        setLocal: () => undefined
+      });
+
+      splitCpu(5);
+      assert.deepEqual(calls, [{ aShardLead: 150, [higher]: 150 }]);
+      assert.deepEqual(logs, [`[ops] cpu by rooms: ${JSON.stringify({ aShardLead: 150, [higher]: 150 })}`]);
+
+      calls.length = 0;
+      logs.length = 0;
+      result = -1;
+      splitCpu(5);
+      assert.deepEqual(calls, [{ aShardLead: 150, [higher]: 150 }]);
+      assert.deepEqual(logs, []);
+    });
+
+    it("leads when owning strictly more rooms and skips setShardLimits when already balanced", () => {
+      const calls: Record<string, number>[] = [];
+      const other = nextShard();
+      Game.shard.name = "zShardMost";
+      Game.cpu.shardLimits = { zShardMost: 225, [other]: 75 };
+      Game.cpu.setShardLimits = (limits: Record<string, number>) => {
+        calls.push(limits);
+        return 0;
+      };
+      setGlobal("InterShardMemory", {
+        getRemote: () => JSON.stringify([makeNews("E1N1", 0, 6)]),
+        setLocal: () => undefined
+      });
+
+      splitCpu(18);
+      assert.deepEqual(calls, []);
+
+      Game.cpu.shardLimits = { zShardMost: 280, [other]: 20 };
+      splitCpu(18);
+      assert.deepEqual(calls, [{ zShardMost: 225, [other]: 75 }]);
+    });
+  });
+});

@@ -1,9 +1,10 @@
 import { Far, plan } from "./imagine";
 import { Flood, Place, TerrainOf, limitRooms, roomsApart, roomsConnect } from "./paths";
 import { ObservedNode, RoomRankEntry } from "./ambient";
-import { huntWalk, isInvaderReserved } from "./nodes";
-import { planSpawnSpot } from "./placement";
+import { holderIn, huntWalk, lastHolder } from "./nodes";
 import { openTerrainOf } from "./rooms";
+import { planSpawnSpot } from "./placement";
+import { rankOwnerSig } from "./colonies";
 
 interface Spot {
   x: number;
@@ -69,7 +70,6 @@ interface Reach {
   dens: Record<string, { walk: number; lap: number }>;
 }
 
-const NEIGHBOUR_RANGE = 3;
 const STALE_TICKS = 10000;
 
 class Base {
@@ -255,14 +255,9 @@ function* rankOne(
 }
 
 function ownerSigOf(room: string, world: Record<string, LandFacts>): string {
-  const tags: string[] = [];
-  for (const n of Object.keys(world).sort()) {
-    if (n === room || near(room, n) > NEIGHBOUR_RANGE) continue;
-    const { owner } = world[n];
-    if (owner === "us") tags.push(n);
-    else if (owner === "them") tags.push(`${n}!`);
-  }
-  return tags.join(",");
+  const owners: Record<string, "us" | "them" | undefined> = {};
+  for (const [n, land] of Object.entries(world)) owners[n] = land.owner;
+  return rankOwnerSig(room, owners);
 }
 
 function liveWorld(): Record<string, LandFacts> {
@@ -283,7 +278,7 @@ function liveWorld(): Record<string, LandFacts> {
     const land = entry(obs.room);
     if (obs.kind === "controller") {
       land.controller = { x: obs.x, y: obs.y };
-      land.owner = obs.owned ? "us" : obs.taken && !obs.invaders ? "them" : undefined;
+      land.owner = lastHolder(obs);
     } else if (obs.kind === "source") {
       land.sources.push({ id: obs.id.replace(/^src:/, ""), x: obs.x, y: obs.y });
     }
@@ -294,10 +289,7 @@ function liveWorld(): Record<string, LandFacts> {
     if (!ctrl) continue;
     const land = entry(room);
     land.controller = { x: ctrl.pos.x, y: ctrl.pos.y };
-    const foreignRes = Boolean(
-      me !== undefined && ctrl.reservation && ctrl.reservation.ticksToEnd > 0 && ctrl.reservation.username !== me
-    );
-    land.owner = ctrl.my ? "us" : ctrl.owner || (foreignRes && !isInvaderReserved(ctrl)) ? "them" : undefined;
+    land.owner = holderIn(ctrl, me);
     if (ctrl.my && typeof live.find === "function") {
       const spawn = live.find(FIND_MY_SPAWNS).find(s => typeof s.isActive !== "function" || s.isActive());
       if (spawn) land.spawn = { x: spawn.pos.x, y: spawn.pos.y };

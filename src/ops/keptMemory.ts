@@ -14,8 +14,10 @@ export function keepMemory(run: () => void): () => void {
   return () => {
     if (typeof RawMemory === "undefined") return run();
     const raw = RawMemory as EngineMemory;
+    // eslint-disable-next-line no-underscore-dangle
     if (last && last.tick === Game.time - 1 && last.raw._parsed === last.memory) {
       Object.defineProperty(global, "Memory", { configurable: true, enumerable: true, value: last.memory });
+      // eslint-disable-next-line no-underscore-dangle
       raw._parsed = last.memory;
     }
     run();

@@ -1,4 +1,5 @@
 /** Which owned room settles which new one. */
+import { roomsApart } from "./paths";
 
 /** Energy a claimer costs: one CLAIM and one MOVE. */
 export const CLAIMER_COST = 650;
@@ -223,6 +224,74 @@ export function shedColony(
   if (!worstOwned || bestOpen.worth <= worstOwned.worth * SHED_HYSTERESIS) return null;
   const { room, controllerNodeId } = worstOwned.land;
   return { home: bestOpen.home, room, controllerNodeId };
+}
+
+export const RANK_NEIGHBOUR_RANGE = 3;
+
+export function rankOwnerSig(room: string, owners: Record<string, "us" | "them" | undefined>): string {
+  const tags: string[] = [];
+  for (const n of Object.keys(owners).sort()) {
+    if (n === room || roomsApart(room, n) > RANK_NEIGHBOUR_RANGE) continue;
+    const owner = owners[n];
+    if (owner === "us") tags.push(n);
+    else if (owner === "them") tags.push(`${n}!`);
+  }
+  return tags.join(",");
+}
+
+export interface WeakRoomOptions {
+  raided?: Set<string>;
+  underway?: boolean;
+  hasSpawnless?: boolean;
+  claimEnabled?: boolean;
+}
+
+export function shedWeakRoom(
+  homes: Homestead[],
+  ownedStanding: Land[],
+  open: Land[],
+  slots: number,
+  walk: ClaimWalk,
+  options: WeakRoomOptions = {},
+  least = NO_BOUND
+): { home: string; room: string; controllerNodeId: string } | null | undefined {
+  if (options.claimEnabled === false || slots !== 0) return null;
+  if (options.underway || options.hasSpawnless) return null;
+  if (ownedStanding.length < 2 || open.length === 0) return null;
+  const able = homes.filter(h => h.budget >= CLAIMER_COST);
+  if (able.length === 0) return null;
+  if (!ownedStanding.every(hasRank)) return null;
+  let weakest = ownedStanding[0];
+  for (const land of ownedStanding) {
+    const wr = weakest.rank as number;
+    const lr = land.rank as number;
+    if (lr < wr || (lr === wr && land.room < weakest.room)) weakest = land;
+  }
+  if (!weakest.controllerNodeId || options.raided?.has(weakest.room)) return null;
+  const remainingAble = able.filter(h => h.room !== weakest.room);
+  if (remainingAble.length === 0) return null;
+  const useRank = areRanked(able, open, walk, least);
+  if (useRank === undefined) return undefined;
+  if (!useRank) return null;
+  const order = new Map(open.map((l, n) => [l, n]));
+  const byList = (a: Pair, b: Pair): number =>
+    b.worth - a.worth || order.get(a.land)! - order.get(b.land)! || (a.home < b.home ? -1 : a.home > b.home ? 1 : 0);
+  let bestOpen: Pair | null = null;
+  const done = offer(
+    remainingAble,
+    open,
+    worthBy(true),
+    walk,
+    least,
+    () => false,
+    pair => ((bestOpen = pair), false),
+    byList
+  );
+  if (!done) return undefined;
+  if (!bestOpen) return null;
+  const picked = bestOpen as Pair;
+  if (picked.worth <= rankedWorth(weakest.rank as number, 0) * SHED_HYSTERESIS) return null;
+  return { home: picked.home, room: weakest.room, controllerNodeId: weakest.controllerNodeId };
 }
 
 export const CLAIM_REFRESH_MARGIN = 50;
