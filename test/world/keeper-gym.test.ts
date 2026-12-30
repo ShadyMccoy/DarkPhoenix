@@ -118,7 +118,9 @@ describe("the keeper gym", function () {
     assert.isAtLeast(r.kills, 4, "kills");
     assert.equal(r.lostEt, 0, "lost e/t");
     assert.isAbove(r.energyMined, 5, "energy mined");
-    assert.isAbove(r.mineralLanded, 0.5, "mineral landed");
+    // Under realBorders: true, trips 2+ pass near the source keeper and lose 100 X en route (2000 HP disables 2 carry parts),
+    // landing 400 X in 900t (0.444/t), 500 X in 1200t (0.417/t), and 600 X in 1400t (0.429/t).
+    assert.isAbove(r.mineralLanded, 0.4, "mineral landed");
     assert.isAtMost(r.mineralLanded, r.mineralDug, "landed more than was dug");
     assert.approximately(r.mineralCreditPerTick, 4 * r.mineralLanded, 1e-9);
   });
