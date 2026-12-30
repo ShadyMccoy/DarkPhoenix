@@ -110,12 +110,46 @@ const LOADS_AT_SOURCE = /^(haul:src|roadHaul:src|haulMineral):/;
 const waitsForLoad = (c: Creep): boolean =>
   LOADS_AT_SOURCE.test(jobOf(c)) && !c.memory.d && c.store.getUsedCapacity() === 0;
 
+const isSupply = (s: Structure): boolean =>
+  s.structureType === STRUCTURE_STORAGE ||
+  s.structureType === STRUCTURE_CONTAINER ||
+  s.structureType === STRUCTURE_LINK;
+
+function keepsSupply(blocker: Creep, x: number, y: number): boolean {
+  const room = Game.rooms?.[blocker.pos.roomName];
+  if (!room || typeof room.lookForAtArea !== "function") return true;
+  const { x: bx, y: by } = blocker.pos;
+  const top = Math.max(0, by - 1);
+  const left = Math.max(0, bx - 1);
+  const bottom = Math.min(49, by + 1);
+  const right = Math.min(49, bx + 1);
+  const near = (pos: RoomPosition): boolean => Math.max(Math.abs(pos.x - x), Math.abs(pos.y - y)) <= 1;
+  if (
+    typeof LOOK_STRUCTURES !== "undefined" &&
+    !room
+      .lookForAtArea(LOOK_STRUCTURES, top, left, bottom, right, true)
+      .every(e => !isSupply(e.structure) || near(e.structure.pos))
+  ) {
+    return false;
+  }
+  if (
+    typeof LOOK_RESOURCES !== "undefined" &&
+    !room
+      .lookForAtArea(LOOK_RESOURCES, top, left, bottom, right, true)
+      .every(e => e.resource.resourceType !== RESOURCE_ENERGY || e.resource.amount <= 0 || near(e.resource.pos))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): boolean {
   if (!blocker.my || blocker.spawning || blocker.fatigue > 0 || anchored(blocker)) return false;
   if (allowDisplace) return true;
-  return (working.get(blocker.name) ?? []).every(
+  const inRange = (working.get(blocker.name) ?? []).every(
     w => Math.max(Math.abs(w.pos.x - x), Math.abs(w.pos.y - y)) <= w.range
   );
+  return inRange && (!heavyWorker(blocker) || keepsSupply(blocker, x, y));
 }
 
 type WorkVerb = keyof typeof WORK_RANGE;
