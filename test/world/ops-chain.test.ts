@@ -19,7 +19,8 @@ const BANKS = [20000, 12000, 5000];
 /** One start decides little: the same bot swings by a few percent from start to start. */
 const STARTS = [0, 1, 2];
 
-/** `start` shifts the energy in the bank and the spawn a little. */
+/** `start` shifts the energy in the bank and the spawn a little. The mineral's container stands already: building it is
+ * paid once, and these claims are about what running the crew costs (owner 2026-12-30). */
 function world(botFile: string, bank: number, minerals: boolean, start: number): any {
   const sim = new FastSim({ botFile, logConsole: false, audit: true });
   const at = (x: number, y: number) => ({ x: 32 + x, y: 27 + y });
@@ -37,7 +38,8 @@ function world(botFile: string, bank: number, minerals: boolean, start: number):
     ...(minerals
       ? [
           { type: "mineral", x: 38, y: 33, mineralType: "O", mineralAmount: ORE },
-          { type: "extractor", owned: true, x: 38, y: 33 }
+          { type: "extractor", owned: true, x: 38, y: 33 },
+          { type: "container", x: 37, y: 32 }
         ]
       : [])
   ]);
