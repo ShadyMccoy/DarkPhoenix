@@ -76,6 +76,7 @@ const DEFAULTS = {
   settle: 2000,
   measure: 3000,
   longestSettle: 10000,
+  settleTrade: 15000,
   waitForSpawns: 15000,
   maxSimTicks: 400000,
   until: Infinity,
@@ -159,7 +160,11 @@ function race(sim, options = {}) {
   let purseAt = null;
   const clock = () => state.simTicks + state.skipped;
   const stateKey = list => list.map(r => `${r.level}/${r.spawns}`).join();
+  /** A skip builds nothing and fills no stock, so with a market it waits until new labs have had time to work. */
+  const deskKey = () => (market ? Object.values(sim.roomObjects).filter(o => o && (o.type === "lab" || o.type === "terminal")).length : 0);
   let key = stateKey(rooms);
+  let desks = deskKey();
+  let deskEvent = state.deskEvent === undefined ? -Infinity : state.deskEvent;
   const done = () => rooms.length > 0 && rooms.every(r => r.level >= TOP);
 
   while (!done() && state.simTicks < opt.maxSimTicks && clock() < opt.until) {
@@ -185,7 +190,15 @@ function race(sim, options = {}) {
       if (opt.save) opt.save(sim, state);
       continue;
     }
-    if (!opt.skip) continue;
+    if (deskKey() !== desks) {
+      desks = deskKey();
+      deskEvent = lastEvent = state.deskEvent = state.simTicks;
+      from = null;
+      windows = [];
+      say(`t=${clock()} (simulated ${state.simTicks}) ${desks} terminals and labs`);
+      continue;
+    }
+    if (!opt.skip || state.simTicks - deskEvent < opt.settleTrade) continue;
 
     const quiet = state.simTicks - lastEvent;
     if (quiet < opt.settle) continue;
@@ -459,8 +472,8 @@ function main() {
   } else {
     sim = buildWorld(args.world, simOptions).sim;
     applyColonyJitter(sim, args.draw);
-    if (market) market.open(sim);
   }
+  if (market) market.open(sim);
   if (args.saveStages) {
     fs.mkdirSync(path.join(STAGES_DIR, args.world), { recursive: true });
     if (!args.resume) for (const f of stageFiles(args.world)) fs.unlinkSync(path.join(STAGES_DIR, args.world, f));

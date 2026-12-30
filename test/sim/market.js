@@ -48,7 +48,9 @@ function syntheticMarket({ scale, depth = 1, sellers = true }) {
     return prices.get(good);
   };
 
+  /** Prices for a new world, or other prices for a saved one. */
   function open(sim) {
+    for (const [id, o] of Object.entries(sim.marketOrders)) if (!o.user) delete sim.marketOrders[id];
     sim.setHistory("energy", Array(14).fill(ENERGY.usual));
     if (sellers) for (const [good, r] of Object.entries(RAWS)) sim.setHistory(good, Array(14).fill(((r.bid + r.ask) / 2) * scale));
     else sim.setHistory("H", Array(14).fill(RAWS.H.bid * scale));
