@@ -6,6 +6,7 @@ import {
   INTENT_CPU,
   adjacentEnergySource,
   bodyAmort,
+  boostOf,
   claimHarvest,
   crewed,
   invalidScore,
@@ -146,6 +147,50 @@ export function scoreBuild(
   };
 }
 
+function buildOutcome(
+  creep: Creep,
+  workParts: number,
+  avail: number,
+  buildRemaining: number
+): { progress: number; spent: number } {
+  const base = Math.min(workParts * BUILD_POWER, avail, buildRemaining);
+  if (base <= 0 || !creep.body?.length) return { progress: base, spent: base };
+  const mults: number[] = [];
+  let hasBoost = false;
+  for (const p of creep.body) {
+    if (p.type !== WORK || p.hits <= 0) continue;
+    const mult = boostOf(p).build;
+    if (mult && mult > 1) {
+      mults.push(mult);
+      hasBoost = true;
+    } else {
+      mults.push(1);
+    }
+  }
+  if (!hasBoost) return { progress: base, spent: base };
+  mults.sort((a, b) => b - a);
+  let energyLeft = Math.min(avail, workParts * BUILD_POWER);
+  let spent = 0;
+  let total = 0;
+  for (const mult of mults) {
+    if (energyLeft <= 0 || Math.floor(total + 1e-9) >= buildRemaining) break;
+    const take = Math.min(BUILD_POWER, energyLeft);
+    const add = take * mult;
+    if (Math.floor(total + add + 1e-9) <= buildRemaining) {
+      spent += take;
+      total += add;
+      energyLeft -= take;
+    } else {
+      const rem = buildRemaining - total;
+      const need = Math.min(take, Math.max(0, Math.ceil(rem / mult - 1e-9)));
+      spent += need;
+      total = buildRemaining;
+      break;
+    }
+  }
+  return { progress: Math.min(buildRemaining, Math.floor(total + 1e-9)), spent };
+}
+
 export function runBuilding(
   supplyNode: WorldNode,
   site: ConstructionSite,
@@ -182,8 +227,9 @@ export function runBuilding(
     deliveredTtl = markArrived(creep);
     if (siteBlocked) return avail;
     if (creep.build(site) === OK) {
-      output = Math.min(workParts * BUILD_POWER, avail, buildRemaining);
-      return Math.max(0, avail - output);
+      const { progress, spent } = buildOutcome(creep, workParts, avail, buildRemaining);
+      output = progress;
+      return Math.max(0, avail - spent);
     }
     return avail;
   };

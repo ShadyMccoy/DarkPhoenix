@@ -40,12 +40,12 @@ describe("ops stock: a store within reach of spawn and controller has one owner"
 
 describe("ops upgrade: a short bridge to parked upgraders beats one-CARRY walkers", () => {
   const BUDGET = 1300;
-  const TTL = 1450;
+  const WALK = 4;
   const FLOW = 66;
 
   it("three tiles from the bank, walkers net less from the same flow than a parked crew", () => {
-    const walk = planUpgraders(FLOW, BUDGET, 3, TTL, 40)!;
-    const parked = planUpgraders(FLOW, BUDGET, 0, TTL, 40)!;
+    const walk = planUpgraders(FLOW, BUDGET, 3, WALK, 40)!;
+    const parked = planUpgraders(FLOW, BUDGET, 0, WALK, 40)!;
     const net = (p: typeof walk): number => p.count * (2 * p.each.cpEt - p.each.consumes.energyEt);
     assert.isAbove(net(parked), net(walk));
     assert.isBelow(parked.count, walk.count);

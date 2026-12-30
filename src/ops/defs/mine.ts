@@ -6,6 +6,7 @@ import {
   INTENT_CPU,
   biggestPile,
   bodyAmort,
+  boostOf,
   claimHarvest,
   crewed,
   invalidScore,
@@ -23,6 +24,23 @@ function harvestBoostMult(boost?: BoostInput): number {
   let mult = 1;
   for (const m of boostMinerals(boost)) mult = Math.max(mult, boostMult("harvest", m));
   return mult;
+}
+
+function workHarvest(creep: Creep, workParts: number): number {
+  if (workParts <= 0 || !creep.body?.length) return workParts * HARVEST_POWER;
+  let total = 0;
+  let boosted = false;
+  for (const p of creep.body) {
+    if (p.type !== WORK || p.hits <= 0) continue;
+    const mult = boostOf(p).harvest;
+    if (mult && mult > 1) {
+      total += HARVEST_POWER * mult;
+      boosted = true;
+    } else {
+      total += HARVEST_POWER;
+    }
+  }
+  return boosted ? total : workParts * HARVEST_POWER;
 }
 
 // =========================================================================
@@ -103,6 +121,7 @@ export function runSourceMining(
     // cargo straight into the link (zero tender creep, zero ground decay!).
     const link = sourceNode.link;
     const workParts = creep.getActiveBodyparts(WORK);
+    const workHarvestPower = workHarvest(creep, workParts);
     const strongerBeside = (spot: (c: Creep) => boolean): Creep | undefined => {
       const job = creep.memory.job;
       if (!job || creep.fatigue > 0 || creep.getActiveBodyparts(MOVE) === 0) return undefined;
@@ -150,7 +169,7 @@ export function runSourceMining(
         const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
         const carried = creep.store[RESOURCE_ENERGY];
         const linkFree = link.store.getFreeCapacity(RESOURCE_ENERGY);
-        const harvestRate = workParts * HARVEST_POWER;
+        const harvestRate = workHarvestPower;
         if ((creep.ticksToLive ?? CREEP_LIFE_TIME) <= 1 && carried > 0 && linkFree > 0) {
           creep.transfer(link, RESOURCE_ENERGY);
           return done();
@@ -258,7 +277,7 @@ export function runSourceMining(
         }
         creep.moveTo(park, { reusePath: 10 });
         if (near(creep, src) && src.energy > 0) {
-          if (creep.harvest(src) === OK) output = claimHarvest(src, workParts * HARVEST_POWER);
+          if (creep.harvest(src) === OK) output = claimHarvest(src, workHarvestPower);
         }
         return done();
       }
@@ -303,7 +322,7 @@ export function runSourceMining(
               if (taker) creep.transfer(taker, RESOURCE_ENERGY);
             }
             if (src.energy > 0 && creep.harvest(src) === OK) {
-              output = claimHarvest(src, workParts * HARVEST_POWER);
+              output = claimHarvest(src, workHarvestPower);
             }
           }
           return done();
@@ -320,7 +339,7 @@ export function runSourceMining(
       const carryParts = creep.getActiveBodyparts(CARRY);
       if (carryParts > 0) {
         const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
-        const nearFull = free <= workParts * HARVEST_POWER;
+        const nearFull = free <= workHarvestPower;
         const carried = creep.store[RESOURCE_ENERGY];
         if (carryParts > 1 && carried > 0) {
           if (park && park.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && near(creep, park)) {
@@ -351,7 +370,7 @@ export function runSourceMining(
       if (src.energy > 0) {
         const rc = creep.harvest(src);
         if (rc === OK) {
-          output = claimHarvest(src, workParts * HARVEST_POWER);
+          output = claimHarvest(src, workHarvestPower);
         }
       }
     }

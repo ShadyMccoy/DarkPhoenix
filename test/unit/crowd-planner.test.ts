@@ -457,7 +457,7 @@ describe("crowd planner guards", () => {
       const up = plan.ops.find(o => o.kind === "upgrade");
       assert.exists(up);
       assert.equal(up!.inputs.dist, 0);
-      assert.equal(up!.target, 18);
+      assert.equal(up!.target, 17);
     });
 
     it("never caps upgraders below 1 even when all container tiles are blocked", () => {
