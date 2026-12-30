@@ -3627,6 +3627,7 @@ export function runFilling(
 
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
   let retireEmpty = ttl <= 2;
+  let flushDepositAfterTransfer: { pos: RoomPosition } | undefined;
   if (ttl <= 54) {
     const storage = storageOf(hub);
     const bankPos = hub.bank;
@@ -3641,13 +3642,28 @@ export function runFilling(
     const depositPos = deposit?.pos ?? at;
     const distToDeposit = range(creep.pos.x, creep.pos.y, depositPos.x, depositPos.y);
     const idleThreshold = Math.max(10, distToDeposit + 4);
-    retireEmpty = ttl <= 2 || (needy.length === 0 && ttl <= idleThreshold);
-    const flushToDeposit = Boolean(deposit) && carried > 0 && needy.length === 0 && ttl <= idleThreshold;
+    const hasAdjNeedy = needy.some(r => near(creep, r));
+    const minNeedyDist = needy.reduce(
+      (min, r) => Math.min(min, range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y)),
+      Infinity
+    );
+    const noNeedyReachable = needy.length > 0 && minNeedyDist > Math.max(1, ttl - 1);
+    const lowTtlForLoad = needy.length > 0 && ttl <= distToDeposit + Math.max(0, minNeedyDist - 1) * 2 + 2;
+    const mustReturn = Boolean(deposit) && carried > 0 && ttl <= distToDeposit + 4;
+    retireEmpty =
+      ttl <= 2 ||
+      (needy.length === 0 && ttl <= idleThreshold) ||
+      (carried === 0 && (noNeedyReachable || lowTtlForLoad));
+    const flushToDeposit =
+      Boolean(deposit) &&
+      carried > 0 &&
+      ((needy.length === 0 && ttl <= idleThreshold) || noNeedyReachable || (mustReturn && !hasAdjNeedy));
+    if (mustReturn && hasAdjNeedy) flushDepositAfterTransfer = deposit;
     if (flushToDeposit) {
       creep.memory.toSpawn = false;
       creep.memory.d = false;
       if (near(creep, deposit!)) creep.transfer(deposit!, RESOURCE_ENERGY);
-      else if (range(deposit!.pos.x, deposit!.pos.y, at.x, at.y) <= 1) goHome();
+      else if (!atBank && range(deposit!.pos.x, deposit!.pos.y, at.x, at.y) <= 1) goHome();
       else moveToward(creep, { x: deposit!.pos.x, y: deposit!.pos.y, room: hub.room }, 1);
       return done();
     }
@@ -3777,6 +3793,11 @@ export function runFilling(
         }
       }
     }
+  } else if (flushDepositAfterTransfer && !near(creep, flushDepositAfterTransfer)) {
+    creep.memory.toSpawn = false;
+    if (!atBank && range(flushDepositAfterTransfer.pos.x, flushDepositAfterTransfer.pos.y, at.x, at.y) <= 1) goHome();
+    else
+      moveToward(creep, { x: flushDepositAfterTransfer.pos.x, y: flushDepositAfterTransfer.pos.y, room: hub.room }, 1);
   } else if (!rest.some(r => near(creep, r))) {
     walkToRefill(creep, hub, sacs, blocked, rest, slot, peers);
   }
