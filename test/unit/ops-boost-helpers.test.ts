@@ -336,7 +336,10 @@ describe("ops boost helpers (MIN-BOOST PR2b-ops)", () => {
           { x: 12, y: 11 }
         ]
       };
-      const tender = makeCreep("t1", 11, 11, [{ type: "carry", hits: 100 }, { type: "move", hits: 100 }]);
+      const tender = makeCreep("t1", 11, 11, [
+        { type: "carry", hits: 100 },
+        { type: "move", hits: 100 }
+      ]);
       const wrongCreep = makeCreep("u0", 10, 13, workBody(10, undefined, ["carry", "move"]));
       const targetCreep = makeCreep("u1", 10, 13, workBody(10, undefined, ["carry", "move"]));
 
@@ -379,6 +382,59 @@ describe("ops boost helpers (MIN-BOOST PR2b-ops)", () => {
       });
       assert.isTrue(moveToBoostLab(nearCreep, lab));
       assert.equal(moves, 1);
+    });
+
+    describe("who stands where at the labs", () => {
+      const posts = [
+        { x: 11, y: 11 },
+        { x: 12, y: 11 }
+      ];
+      const scene = (walls: string[], creepsAt: Record<string, string> = {}) => ({
+        name: ROOM,
+        getTerrain: () => ({ get: (x: number, y: number) => (walls.includes(`${x},${y}`) ? 1 : 0) }),
+        lookForAt: (type: string, x: number, y: number) =>
+          type === "creep" && creepsAt[`${x},${y}`]
+            ? [{ id: creepsAt[`${x},${y}`] }]
+            : x === 10 && y === 10 && type === "structure"
+            ? [{ structureType: "lab" }]
+            : []
+      });
+      const around = (keep: string[]): string[] => {
+        const all: string[] = [];
+        for (let x = 9; x <= 11; x++) for (let y = 9; y <= 11; y++) if (!(x === 10 && y === 10)) all.push(`${x},${y}`);
+        return all.filter(t => !keep.includes(t));
+      };
+      const go = (room: any, turn: { next: boolean; ready: boolean }, x: number, y: number) => {
+        const moves: any[][] = [];
+        const creep = makeCreep("u1", x, y, workBody(10, undefined, ["move"]), {
+          moveTo: (...a: any[]) => moves.push(a) && C.OK
+        });
+        const there = moveToBoostLab(creep, makeLab("l", 10, 10, { room }), posts, turn);
+        return { there, moves };
+      };
+      const next = { next: true, ready: true };
+
+      it("takes a tile that is not the tender's, and leaves the tender's if it stands on one", () => {
+        assert.deepEqual(go(scene(around(["11,11", "9,9"])), next, 11, 13).moves[0].slice(0, 2), [9, 9]);
+        const off = go(scene(around(["11,11", "9,9"])), next, 11, 11);
+        assert.isFalse(off.there);
+        assert.deepEqual(off.moves[0].slice(0, 2), [9, 9]);
+      });
+
+      it("steps on the tender's tile only when there is no other, for the creep served now", () => {
+        const only = scene(around(["11,11"]));
+        assert.equal(go(only, next, 11, 14).moves[0][0].id, "l");
+        assert.isTrue(go(only, next, 11, 11).there);
+        assert.lengthOf(go(only, { next: true, ready: false }, 10, 13).moves, 0);
+        assert.lengthOf(go(only, { next: false, ready: true }, 10, 13).moves, 0);
+        assert.equal(go(only, { next: false, ready: true }, 10, 20).moves[0][1].range, 3);
+      });
+
+      it("whoever is next gets the last free tile, even from one who waits on it", () => {
+        const taken = scene(around(["11,11", "9,9"]), { "9,9": "other" });
+        assert.deepEqual(go(taken, next, 9, 12).moves[0].slice(0, 2), [9, 9]);
+        assert.lengthOf(go(taken, { next: false, ready: true }, 9, 12).moves, 0);
+      });
     });
   });
 });

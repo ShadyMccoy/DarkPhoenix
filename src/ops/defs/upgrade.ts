@@ -315,7 +315,11 @@ export function runUpgrading(
 
   const boostLab = boostLabFor(creep, boost);
   if (boostLab) {
-    moveToBoostLab(creep, boostLab);
+    const { posts, labPlan } = boost!.labNode;
+    moveToBoostLab(creep, boostLab, posts, {
+      next: labPlan?.boostFor === creep.id,
+      ready: Boolean(labPlan?.boostReady)
+    });
     return done();
   }
 

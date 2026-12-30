@@ -287,4 +287,21 @@ describe("ops traffic alcove doorway tuck and chain push", () => {
 
     assert.deepEqual(moveCalls, [{ name: "other", dir: 3 }]);
   });
+
+  it("a lab tender does not push back a boosted upgrader that is on its way out, a hauler still would", () => {
+    const meet = (job: string): string[] => {
+      moveCalls = [];
+      for (const name of Object.keys(creepsByName)) delete creepsByName[name];
+      installTraffic();
+      beginTraffic();
+      const mover = makeCreep("mover", 20, 20, { carry: 8, move: 4, job });
+      const leaving = makeCreep("leaving", 21, 20, { work: 9, move: 1 });
+      leaving.move(5);
+      mover.move(3);
+      resolveTraffic();
+      return moveCalls.filter(c => c.name === "leaving").map(c => String(c.dir));
+    };
+    assert.deepEqual(meet("react:lab:desk"), ["5"]);
+    assert.deepEqual(meet("haul:src:a->spawn:W0N0"), ["5", "7"]);
+  });
 });
