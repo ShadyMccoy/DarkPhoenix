@@ -104,6 +104,7 @@ function makeSurvey(opts: {
   terminalStore?: Record<string, number>;
   storageStore?: Record<string, number>;
   builtLabs?: number;
+  labPositions?: { x: number; y: number }[];
   occupied?: number[];
   standingTowers?: number;
   withContainers?: boolean;
@@ -120,6 +121,7 @@ function makeSurvey(opts: {
     terminalStore = {},
     storageStore = PLENTY_OH,
     builtLabs = 0,
+    labPositions = [],
     occupied = [],
     standingTowers = 2,
     withContainers = true,
@@ -271,7 +273,7 @@ function makeSurvey(opts: {
     },
     hasStorage,
     terminalPosition: hasTerminal ? terminalPos : undefined,
-    labPositions: [],
+    labPositions,
     containerPositions: new Set(withContainers ? [25 * 50 + 12, 15 * 50 + 21] : []),
     occupiedPositions: new Set(occupied),
     obstaclePositions: new Set(),
@@ -373,7 +375,13 @@ describe("lab site strategy (MIN-BUILD)", () => {
       assert.closeTo(lab0.gainEt, net3 / 3, 1e-6);
       assert.closeTo(paybackTicks(lab0), 150000 / net3, 1e-3);
 
-      const s1 = makeSurvey({ roomName, rcl: 6, builtLabs: 1, occupied: [tileKey(site.labs[0])] });
+      const s1 = makeSurvey({
+        roomName,
+        rcl: 6,
+        builtLabs: 1,
+        labPositions: [site.labs[0]],
+        occupied: [tileKey(site.labs[0])]
+      });
       const lab1 = offeredSites(s1).find(o => o.structureType === "lab")!;
       assert.deepEqual([lab1.x, lab1.y], [site.labs[1].x, site.labs[1].y]);
       assert.closeTo(lab1.gainEt, net3 / 2, 1e-6);
@@ -382,6 +390,7 @@ describe("lab site strategy (MIN-BUILD)", () => {
         roomName,
         rcl: 6,
         builtLabs: 2,
+        labPositions: site.labs.slice(0, 2),
         occupied: [tileKey(site.labs[0]), tileKey(site.labs[1])]
       });
       const lab2 = offeredSites(s2).find(o => o.structureType === "lab")!;
@@ -392,6 +401,7 @@ describe("lab site strategy (MIN-BUILD)", () => {
         roomName,
         rcl: 6,
         builtLabs: 3,
+        labPositions: site.labs.slice(0, 3),
         occupied: site.labs.slice(0, 3).map(tileKey)
       });
       assert.isFalse(offeredSites(s3r6).some(o => o.structureType === "lab"));
@@ -400,6 +410,7 @@ describe("lab site strategy (MIN-BUILD)", () => {
         roomName,
         rcl: 7,
         builtLabs: 3,
+        labPositions: site.labs.slice(0, 3),
         occupied: site.labs.slice(0, 3).map(tileKey)
       });
       const lab3 = offeredSites(s3r7).find(o => o.structureType === "lab")!;
@@ -485,6 +496,112 @@ describe("lab site strategy (MIN-BUILD)", () => {
     try {
       const s = makeSurvey({ roomName, storageStore: {}, terminalStore: PLENTY_OH });
       assert.isTrue(offeredSites(s).some(o => o.structureType === "lab"));
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not offer a 4th+ lab on dust or sub-batch stock when standing >= 3", () => {
+    const roomName = nextRoom();
+    const restore = installGlobals(roomName);
+    try {
+      const base = makeSurvey({ roomName, rcl: 7, builtLabs: 0 });
+      const site = computeLabSite(base.graph, base.placement)!;
+      const standing = site.labs.slice(0, 3);
+      const occupied = standing.map(tileKey);
+
+      const dust = makeSurvey({
+        roomName,
+        rcl: 7,
+        builtLabs: 3,
+        labPositions: standing,
+        occupied,
+        storageStore: { O: 5, H: 5 }
+      });
+      assert.isFalse(offeredSites(dust).some(o => o.structureType === "lab"), "5 O + 5 H dust");
+
+      const small = makeSurvey({
+        roomName,
+        rcl: 7,
+        builtLabs: 3,
+        labPositions: standing,
+        occupied,
+        storageStore: { O: 100, H: 100 }
+      });
+      assert.isFalse(offeredSites(small).some(o => o.structureType === "lab"), "100 O + 100 H sub-batch");
+
+      const full = makeSurvey({
+        roomName,
+        rcl: 7,
+        builtLabs: 3,
+        labPositions: standing,
+        occupied,
+        storageStore: { O: 1000, H: 1000 }
+      });
+      const fullLab = offeredSites(full).find(o => o.structureType === "lab")!;
+      assert.isOk(fullLab, "full BATCH stock offers lab 4");
+
+      const mixed = makeSurvey({
+        roomName,
+        rcl: 7,
+        builtLabs: 3,
+        labPositions: standing,
+        occupied,
+        storageStore: { O: 1000, H: 1000, Z: 100, K: 100 },
+        market: makeMarket({ energy: 1, O: 1, H: 1, Z: 1, K: 1, OH: 20, ZK: 50 })
+      });
+      const mixedLab = offeredSites(mixed).find(o => o.structureType === "lab")!;
+      assert.isOk(mixedLab, "full OH batch still offers lab 4 despite dust ZK");
+      assert.closeTo(mixedLab.gainEt, fullLab.gainEt, 1e-6);
+    } finally {
+      restore();
+    }
+  });
+
+  it("refuses to skip an occupied non-lab feeder slot [0] or [1], while offering lab [2] when feeders are standing labs", () => {
+    const roomName = nextRoom();
+    const restore = installGlobals(roomName);
+    try {
+      const base = makeSurvey({ roomName, rcl: 6, builtLabs: 0 });
+      const site = computeLabSite(base.graph, base.placement)!;
+
+      const blocked0 = makeSurvey({
+        roomName,
+        rcl: 6,
+        builtLabs: 0,
+        labPositions: [],
+        occupied: [tileKey(site.labs[0])]
+      });
+      assert.isFalse(offeredSites(blocked0).some(o => o.structureType === "lab"), "feeder [0] blocked");
+
+      const blocked1 = makeSurvey({
+        roomName,
+        rcl: 6,
+        builtLabs: 0,
+        labPositions: [],
+        occupied: [tileKey(site.labs[1])]
+      });
+      assert.isFalse(offeredSites(blocked1).some(o => o.structureType === "lab"), "feeder [1] blocked");
+
+      const stood0Blocked1 = makeSurvey({
+        roomName,
+        rcl: 6,
+        builtLabs: 1,
+        labPositions: [site.labs[0]],
+        occupied: [tileKey(site.labs[0]), tileKey(site.labs[1])]
+      });
+      assert.isFalse(offeredSites(stood0Blocked1).some(o => o.structureType === "lab"), "feeder [0] lab, [1] blocked");
+
+      const feedersBuilt = makeSurvey({
+        roomName,
+        rcl: 6,
+        builtLabs: 2,
+        labPositions: site.labs.slice(0, 2),
+        occupied: site.labs.slice(0, 2).map(tileKey)
+      });
+      const lab2 = offeredSites(feedersBuilt).find(o => o.structureType === "lab")!;
+      assert.isOk(lab2);
+      assert.deepEqual([lab2.x, lab2.y], [site.labs[2].x, site.labs[2].y]);
     } finally {
       restore();
     }

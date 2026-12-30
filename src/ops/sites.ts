@@ -607,8 +607,9 @@ function labGainEt(standing: number, stock: Goods, budget: number, walk: number,
   const tCur = tenderUpkeep(budget, standing, walk);
   const tNext = tenderUpkeep(budget, standing + 1, walk);
   if (!tCur || !tNext) return 0;
-  const cur = chooseGoal(standing, stock, stock, tCur.upkeepEt, 0, market);
-  const next = chooseGoal(standing + 1, stock, stock, tNext.upkeepEt, 0, market);
+  const minGain = COST.lab ?? 50000;
+  const cur = chooseGoal(standing, stock, stock, tCur.upkeepEt, minGain, market);
+  const next = chooseGoal(standing + 1, stock, stock, tNext.upkeepEt, minGain, market);
   if (!next) return 0;
   const curNet = cur ? Math.max(0, cur.gainEt - tCur.upkeepEt) : 0;
   return Math.max(0, next.gainEt - tNext.upkeepEt - curNet);
@@ -627,6 +628,8 @@ const labSite: Strategy = ({ graph, placement, budget }) => {
   const termPos = graph.terminalPosition ?? graph.terminalNode;
   const site = computeLabSite(graph, placement);
   if (!site || site.labs.length < 3 || site.terminal.x !== termPos.x || site.terminal.y !== termPos.y) return [];
+  const standingLabs = new Set((graph.labPositions ?? []).map(tile));
+  if (site.labs.slice(0, 2).some(s => graph.occupiedPositions.has(tile(s)) && !standingLabs.has(tile(s)))) return [];
   const spot = site.labs.slice(0, cap).find(s => !graph.occupiedPositions.has(tile(s)));
   if (!spot) return [];
   const walk =

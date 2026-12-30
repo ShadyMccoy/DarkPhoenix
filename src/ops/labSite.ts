@@ -574,13 +574,27 @@ function planLabSite(whole: LabGround, standingTerminal?: Tile): LabSite | null 
 }
 
 const optKey = (t: Tile | null | undefined): number => (t ? key(t) : -1);
+const sortedKeys = (tiles: Iterable<Tile>): string =>
+  Array.from(tiles, key)
+    .sort((a, b) => a - b)
+    .join(",");
+const sortedNums = (nums: Iterable<number>): string =>
+  Array.from(nums)
+    .sort((a, b) => a - b)
+    .join(",");
 const siteCache = new Map<string, LabSite | null>();
 
 function siteCacheKey(graph: NodeGraph, placement: RoomPlacement): string {
-  const spawnsKey = placement.spawns.map(key).join(",");
+  const spawnsKey = sortedKeys(placement.spawns);
+  const labsKey = sortedKeys(graph.labPositions ?? []);
+  const obstaclesKey = sortedNums(graph.obstaclePositions ?? []);
+  const extensionsKey = sortedKeys(placement.extensions);
+  const sourceLinksKey = sortedKeys(Object.values(placement.sourceLinks));
   return `${graph.roomName}|${optKey(graph.terminalPosition)}|${optKey(placement.terminal)}|${optKey(
     placement.storage
-  )}|${optKey(graph.spawnNode)}|${optKey(graph.controllerNode)}|${spawnsKey}`;
+  )}|${optKey(graph.spawnNode)}|${optKey(graph.controllerNode)}|${optKey(placement.spawnLink)}|${optKey(
+    placement.controllerLink
+  )}|${sourceLinksKey}|${spawnsKey}|${labsKey}|${obstaclesKey}|${extensionsKey}`;
 }
 
 /** Labs and their terminal take ground the rest of the base leaves over, so nothing moves for them. */
