@@ -46,11 +46,13 @@ import {
 } from "./planner";
 import { inPeril } from "./perils";
 import { tickRoomRanks } from "./roomRank";
+import { keepMemory } from "./keptMemory";
 import { bankReserve } from "./stock";
 import { pointsPerEnergy } from "./trade";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
+import { maybeActivateSafeMode } from "./upkeep";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 
 const RECONCILE_WINDOW = 100;
@@ -194,6 +196,7 @@ function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRo
     cached.voyage !== voyageKey(graph.voyage) ||
     (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
     cachedSiteDone ||
+    cached.ops.some(o => o.kind === "breach" && !graph.nodes[o.inputs.sourceNodeId]?.sealed) ||
     (worldHasSite && !cachedHasSite);
 
   const plan: OpPlan = needsReplan ? keepCrews(graph, planRoom(graph, cached), cached) : cached;
@@ -456,7 +459,7 @@ function forgetLostRooms(): void {
   }
 }
 
-export const loop = (): void => {
+const tick = (): void => {
   contain("empire", () => {
     beginTraffic();
 
@@ -481,9 +484,11 @@ export const loop = (): void => {
     const homes: PlannedRoom[] = [];
     const spawnless: Room[] = [];
 
+    const owned: Room[] = [];
     for (const roomName of Object.keys(Game.rooms)) {
       const room = Game.rooms[roomName];
       if (!room.controller || !room.controller.my) continue;
+      owned.push(room);
       if (!room.find(FIND_MY_SPAWNS).some(s => typeof s.isActive !== "function" || s.isActive())) {
         spawnless.push(room);
         continue;
@@ -492,6 +497,7 @@ export const loop = (): void => {
       contain(roomName, () => homes.push(planHome(room, plans)));
     }
 
+    contain("safeMode", () => maybeActivateSafeMode(owned));
     contain("adoption", () => adoptIdle(homes));
     for (const home of homes) {
       contain(home.room.name, () => {
@@ -518,3 +524,5 @@ export const loop = (): void => {
     }
   });
 };
+
+export const loop = keepMemory(tick);

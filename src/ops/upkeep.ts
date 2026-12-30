@@ -125,3 +125,92 @@ export function mendWithTower(worn: Worn[], towers: StructureTower[]): number {
   if (!tower || tower.repair(target) !== OK) return 0;
   return Math.min(target.hitsMax - target.hits, towerMend(away(tower.pos, target.pos)));
 }
+
+const boostTable = (): Record<string, Record<string, { heal?: number; damage?: number }>> =>
+  BOOSTS as Record<string, Record<string, { heal?: number; damage?: number }>>;
+
+const isHostileAttacker = (c: Creep): boolean =>
+  c.getActiveBodyparts(ATTACK) > 0 || c.getActiveBodyparts(RANGED_ATTACK) > 0 || c.getActiveBodyparts(WORK) > 0;
+
+const isPlayerCreep = (c: Creep): boolean => c.owner.username !== "Invader" && c.owner.username !== "Source Keeper";
+
+const creepHealPower = (c: Creep): number => {
+  if (Array.isArray(c.body) && c.body.length > 0) {
+    const boosts = boostTable()[HEAL];
+    return c.body.reduce((sum, p) => {
+      if (p.type !== HEAL || p.hits <= 0) return sum;
+      const mult = p.boost ? boosts?.[p.boost]?.heal ?? 1 : 1;
+      return sum + HEAL_POWER * mult;
+    }, 0);
+  }
+  return HEAL_POWER * c.getActiveBodyparts(HEAL);
+};
+
+const effectiveTowerDamage = (loaded: StructureTower[], target: Creep): number => {
+  const dealt = loaded.reduce(
+    (sum, t) => sum + Math.floor(TOWER_POWER_ATTACK * towerReach(away(t.pos, target.pos))),
+    0
+  );
+  if (!Array.isArray(target.body) || target.body.length === 0) return dealt;
+  const boosts = boostTable()[TOUGH];
+  let left = dealt;
+  let lost = 0;
+  for (const p of target.body) {
+    if (p.hits <= 0) continue;
+    const share = p.type === TOUGH && p.boost ? boosts?.[p.boost]?.damage ?? 1 : 1;
+    const bite = Math.min(p.hits, left * share);
+    lost += bite;
+    left -= bite / share;
+    if (left <= 0) break;
+  }
+  return lost + Math.max(0, left);
+};
+
+const towersOuthealed = (loaded: StructureTower[], hostiles: Creep[], attackers: Creep[]): boolean => {
+  if (loaded.length === 0) return true;
+  const totalHeal = hostiles.reduce((sum, h) => sum + creepHealPower(h), 0);
+  if (totalHeal === 0) return false;
+  return Math.max(...attackers.map(a => effectiveTowerDamage(loaded, a))) <= totalHeal;
+};
+
+export function shouldActivateSafeMode(room: Room): boolean {
+  const ctrl = room.controller;
+  if (
+    !ctrl?.my ||
+    (ctrl.safeMode ?? 0) > 0 ||
+    (ctrl.safeModeCooldown ?? 0) > 0 ||
+    (ctrl.safeModeAvailable ?? 0) <= 0 ||
+    (ctrl.upgradeBlocked ?? 0) > 0
+  ) {
+    return false;
+  }
+  const spawns = room.find(FIND_MY_SPAWNS).filter(s => typeof s.isActive !== "function" || s.isActive());
+  if (spawns.length === 0) return false;
+  const hostiles = room.find(FIND_HOSTILE_CREEPS);
+  const attackers = hostiles.filter(isHostileAttacker);
+  if (attackers.length === 0) return false;
+  if (spawns.some(s => s.hits < s.hitsMax * 0.5 && attackers.some(c => away(c.pos, s.pos) <= 3))) return true;
+  const playerAttackers = attackers.filter(isPlayerCreep);
+  if (playerAttackers.length === 0) return false;
+  const critical: Structure[] = [...spawns];
+  if (room.storage && room.storage.my !== false) critical.push(room.storage);
+  if (room.terminal && room.terminal.my !== false) critical.push(room.terminal);
+  if (playerAttackers.some(c => critical.some(s => away(c.pos, s.pos) <= 3))) return true;
+  if (!critical.some(s => s.hits < s.hitsMax)) return false;
+  const towers = room.find(FIND_MY_STRUCTURES, {
+    filter: (s: Structure) => s.structureType === STRUCTURE_TOWER
+  }) as StructureTower[];
+  const loaded = towers.filter(
+    t => (typeof t.isActive !== "function" || t.isActive()) && t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST
+  );
+  return towersOuthealed(loaded, hostiles.filter(isPlayerCreep), playerAttackers);
+}
+
+export function maybeActivateSafeMode(rooms: Room[]): string | undefined {
+  if (rooms.some(r => r.controller?.my && (r.controller.safeMode ?? 0) > 0)) return undefined;
+  for (const room of rooms) {
+    if (!shouldActivateSafeMode(room)) continue;
+    if (room.controller?.activateSafeMode() === OK) return room.name;
+  }
+  return undefined;
+}

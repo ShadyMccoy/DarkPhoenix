@@ -39,6 +39,9 @@ export const BUILD_POWER = 5;
 export const PROJECT_RATE_WINDOW = 300;
 
 export const CREEP_LIFE = 1500;
+/** Hits one WORK takes off a structure a tick, and the energy each hit gives back. */
+export const DISMANTLE_HITS = 50;
+export const DISMANTLE_ENERGY = 0.005;
 export const BODY_PART_LIMIT = 50;
 export const CARRY_CAP = 50;
 

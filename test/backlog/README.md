@@ -6,6 +6,36 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
+## A source walled in by another player (`WALLED-SRC`, 2026-12-30, fixed)
+
+Seen live in shard0 E1S27: the source at 28,12 has four tiles to dig from, and each holds a built wall of about 10,000
+hits. A miner and three haulers stood outside, none marked as arrived, while E1S26's plan promised 5 energy a tick.
+`spots` in `src/ops/nodes.ts` counted open ground only.
+
+Now walls count. When they take every tile, the source is worth what it nets over the 5,000 ticks after the plan (owner
+2026-12-30), less the time to break the weakest wall in reach and the bodies for it (`breakerBody`). Above zero, one
+`breach` creep breaks that wall and then stays as the miner; the rest of the crew is hired once the wall is down. Otherwise
+nobody is sent.
+
+`npm run gym:walled` puts that spot beside a level 4 home, one deterministic run per case. Net energy a tick:
+
+| Case | 1,500 ticks, before | after | 5,000 ticks, before | after |
+|---|---:|---:|---:|---:|
+| `open`: no walls | +2.7 | +2.7 | +4.9 | +4.9 |
+| `one-gap`: three of four walled | +2.7 | +1.8 | +4.8 | +4.7 |
+| `sealed`: as in E1S27 | **-5.3** | +2.0 | **-4.8** | +4.7 |
+| `sealed-thick`: 50 million hits | **-5.3** | 0.0 | **-4.8** | 0.0 |
+| `falls`: sealed by thick walls, one gone at tick 500 | +5.4 | +2.4 | +6.0 | +4.9 |
+
+`falls` did better before because its crew already stood outside. The bars (proposed): a source in reach, or behind walls worth
+breaking, gives at least 3 a tick; one behind walls too thick costs nothing. Guard: `test/world/ops-walled-source.test.ts`.
+
+Not covered:
+
+- Owners who build the wall again, and ramparts over the tiles: a rampart is not counted as a wall.
+- Walls that shut the way further out than the tiles round the source: that source is left alone.
+- Fog in the gym, so the bot learns of a fallen wall for free.
+
 ## Crowded controllers (2026-12-29)
 
 Every test world now has its controller in rock, as real rooms do (`docs/EMPIRE.md`). Three claims in `test/world/` that held
@@ -64,6 +94,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | Pure unit suite | `npm run test:fast` | ~2–5s | Formulas, pricing, sizing, planner choices, site offers |
 | Live repros | `npm run test:backlog -- -g "live rooms"` | ~2s | `L02`, `L03` (and any new live-server bug repro) |
 | Orphan gym | `npm run gym:orphans` | ~10s | `CREW_RULES` (`handover`, `site-done`) |
+| Walled gym | `npm run gym:walled` (or `-- --case <id>`) | ~7s | Creeps hired for a source another player walled in (`WALLED-SRC`) |
 | Filtered world test | `npx mocha --opts test/mocha-central.opts test/world/<file>.test.ts` | 2–15s | Exact mechanism regression guard for the seam you touched |
 | Restart / Stock / Filler | `npm run gym:restart`, `npm run gym:stock`, `scripts/gym-filler.js` | 10–30s | Cold recovery, bank drain, filler throughput |
 | Hub gym | `npm run gym:hub` (or `-- --only dry`) | ~20s | Why a spawn waits: bank empty, energy not carried yet, or saving up |
@@ -129,20 +160,22 @@ In this order, except where noted:
 | `ROOM-RANK-1` | **Done (`3668929`):** pure, comment-free `src/ops/roomRank.ts` + `src/ops/imagine.ts` (unimported by `main.ts`); `test/sim/{rankRooms,imagine}.ts` & `scripts/rank-rooms.js` are thin shells (`18/18` unit, exact JSON parity) | `test/unit/rank-rooms.test.ts` + `ops-imagined.test.ts` | `rank-rooms` verified |
 | `ROOM-RANK-2` | **Done (`f699e7a`, `src/ops/{ambient,nodes,roomRank,main}.ts`):** records mineral `{x,y,type,density}` in `lookAt()`, keeps `Memory.roomRanks` with `ownerSig` invalidation, runs `tickRoomRanks(headroom)` when `bucket >= 9000 && cpuUsed < 0.5*limit` (`maxRooms=1`, `+9.3kb`) | TDD `6/6`, unit `35/35`, global reset verified | `ops-scout 14/14`, `ops-split* 10/10` |
 | `ROOM-RANK-3` | **Done (`e1b7205`, `src/ops/{colonies,nodes}.ts`):** claims by `Memory.roomRanks?.[room]?.mean / RANK_PER_SOURCE` (`RANK_PER_SOURCE = 8`, identical fallback to `sources` when absent); `ownerSig` invalidation re-ranks neighbours automatically | Unit `84/84`, `ops-rank-claim 1/1` | `gym:expand 13/13`, `ops-scout 14/14` |
-| `CORE-CLEAR` | Kill a level 0 invader core that blocks a room worth claiming | Live, 4 of the 7 best rooms (W6S23, W3S24, W3S25, W7S24) have or just had one. The stronghold next door plants them again every 2,000 ticks, so clear just before the claimer arrives. The bot clears cores only in rooms it mines | World test: a core in the best room, claimed within one replanting |
+| `CORE-CLEAR` | **Done (`cb9b38f`, `src/ops/nodes.ts`):** clears level-0 invader cores blocking claim-worthy open rooms, reserves GCL slot(s) while Invader reservation decays, includes `coreClear` rooms in `graph.cores` & `spawnNode.walks`, and narrows legacy `lookoutOf` fallback to `hasActiveMine` | TDD `7/7`, unit `72/72`, `ops-core-clear 1/1`, `ops-invader-core0 3/3` | `ops-scout 14/14`, `ops-claim-reach 1/1`, `ops-rank-claim 1/1`, `ops-hunt 7/7` |
 | `CLAIM-REACH` | **Done (`de2d3da`, `src/ops/nodes.ts`):** bounded binary-heap A* `farTrailWalk()` + `farRoomsConnect()` for `> 3` rooms (`<= 3` & `scoutReach` stay on `Flood`); able `>= 650` homes claim 4+ rooms away within `CREEP_CLAIM_LIFE_TIME` | TDD `9/9`, unit `72/72`, `ops-claim-reach 1/1` | `gym:expand 13/13`, `ops-scout 14/14` |
 | `STRONGHOLD-END` | **Done (`eb72006`, `src/ops/nodes.ts`):** reads `EFFECT_COLLAPSE_TIMER` (`ticksRemaining`) in `lookAt` (fallback `CLOSED_FOR_GOOD`), and `roomsToSee` re-scouts once `Game.time >= closedUntil` | `test/unit/stronghold-end.test.ts` `4/4` + unit `37/37` | `ops-scout 14/14`, `ops-hunt 7/7`, `ops-keeper-raid-safety 4/4` |
-| `KEEPER-CENTRE` | Price the centre room into the choice of keeper room | Each keeper room is judged by its own three sources; the centre room behind is seen only once one is held. Worth about +9 e/t (`W8`), so the bot may hold the wrong one of two | `gym:keeper` with two keeper rooms, one with a way to the centre |
+| `KEEPER-CENTRE` | **Done (`2883c55`, `src/ops/nodes.ts`):** prices reachable non-closed centre rooms into keeper-room selection (deduplicated across candidates, fast path for `<= 1` keeper room) | TDD `9/9`, unit `70/70`, `ops-keeper-centre 2/2` (`W7S26 -> W6S25` over `W6S26`) | `ops-keeper-crossing 4/4`, `ops-keeper-raid-safety 4/4`, `ops-hunt 7/7`, `ops-scout 14/14` |
 | `KEEPER-LIVE` | Watch the first live hunts | Nothing hunts before level 7: the cheapest hunter costs 2,770 energy and a level 6 room holds 2,300. Raids there are only waited out (`docs/WORLD_PLAN.md`, invader note) | Live ledger: planned against actual for `hunt` and its `mine` and `haul` ops |
 | `UNCLAIM-WEAK` | Give up the weakest room when a clearly better one is open and no GCL slot is free. **Owner rules first**: when, and what becomes of its stores | 23 rooms, GCL 33 (2026-12-29), so not needed yet. CPU may bind sooner: about 12 per level 8 room against a cap of 300. Weakest then: W3S31, W4S28, W2S31, W1S31 | To be agreed |
 | `RESET-CPU` | **Done (`81976a4`, `src/ops/nodes.ts`):** `FLOODS_KEPT 8->24`, reverse `range===1` cache reuse (`!hasDoors()`), warm `connect(t,n)` ordering, pruned dead remote edges & secondary spawn walks (zero `Memory` cache) | `steady-7888` `2.04x`, `grid/start` `2.09x` fresh (`9.4x` 22-home audit), byte-identical `Memory.opsPlans` | Unit `61/61`, world `40/40` |
 
 ## World tests that fail on `master` (`WORLD-RED`, 2026-12-30)
 
-Of the 152 files in `test/world`, 11 fail on master at `eacff1cc`, and the same tests after the keeper change: `ops-chain`,
-`ops-feed`, `ops-haul-distance`, `ops-hybrid-link`, `ops-labs`, `ops-last-room`, `ops-mineral-anchor`, `ops-react-10`,
-`ops-shared-link`, `ops-stock`, `ops-young-colony`. Causes not looked into. The whole folder takes 20 minutes, four
-files at a time.
+Of the 152 files in `test/world`, 11 failed on master at `eacff1cc`. **10 of 11 are now green:**
+`ops-feed` (`4/4`, `b1cced8`), `ops-haul-distance` (`10/10`), `ops-hybrid-link` (`11/11`), `ops-labs` (`15/15`),
+`ops-last-room` (`2/2`, `4194008`), `ops-mineral-anchor` (`6/6`), `ops-react-10` (`11/11`, `d850bc1`),
+`ops-shared-link` (`2/2`, `ac550e6`), `ops-stock` (`13/13`, `9c819f1` — `RCL4 300k 0.671 / 82.65 cp/t`),
+`ops-young-colony` (`1/1`, `82c514c`).
+Remaining: `ops-chain` (`3/4`, test 4 hits 600s timeout).
 
 ## Rebuilding after a spawn is lost (`REBUILD`, 2026-12-29)
 
@@ -155,16 +188,16 @@ On a shard without any spawn of ours (read from the code and seen live, no faili
 
 | Id | What goes wrong | Where |
 |---|---|---|
-| `REBUILD-ONE` | Only one room is rebuilt. The others get no site and no workmen, and hold GCL slots until they decay | `runOutposts` (`src/ops/outposts.ts`) |
+| `REBUILD-ONE` | **Fixed (`99618a4`, `src/ops/outposts.ts`, `test/unit/rebuild-one.test.ts`, unit `57/57`, `ops-split*` `10/10`):** during spawnless rebuild (`rooms > 1 && spawns === 0`), every unraided owned room with controller + source(s) gets its own spawn site (`markSpawn`) and local creeps rebuild it; roaming/homeless creeps still target `base` | `runOutposts` (`src/ops/outposts.ts`) |
 | `REBUILD-PICK` | **Fixed (`3c20ac1`, `src/ops/nodes.ts`, `test/unit/rebuild-pick.test.ts` + unit `31/31`, `ops-split*` `10/10`):** `readBase()` ranks spawnless owned rooms: unraided → spawn site `progress > 0` → more sources → higher RCL → more stored energy → room name | `readBase` (`src/ops/nodes.ts`) |
 | `REBUILD-IDLE` | **Fixed (`f3a2de5` haulers + `4370076` guards, `src/ops/outposts.ts`, unit `39/39`, `ops-split*` `10/10`):** idle `CARRY>0` creeps haul to `WORK` pioneers and idle `ATTACK`/`RANGED_ATTACK`/`HEAL` creeps defend/heal/rally at `base` during spawnless rebuild | `runOutposts` |
 | `REBUILD-HOPELESS` | A room nobody can rebuild is kept. The rule wanted (owner): give it up | `lostRooms` |
 
 Related gaps in holding rooms:
 
-- `CLAIM-NEIGHBOUR`: an attack counts only against rooms where the bot saw the fighters, not against the rooms next door.
-- `CLAIM-PACE`: shard1 went to 11 rooms while only two ever had a spawn. Nothing holds back claims until the last ones stand.
-- `SAFE-MODE`: the bot never turns safe mode on. W2S32 fell with two charges unused.
+- `CLAIM-NEIGHBOUR`: **Fixed (`96e44ae`, `src/ops/nodes.ts`, unit `59/59`, world `24/24`):** `playerRaidNear(room)` deters claiming and core-clearing adjacent to active player raids (`raidOn(n)?.npc === false`); NPC raids and `lostRooms()` unchanged.
+- `CLAIM-PACE`: **Deferred — owner policy first (`#208`):** `sponsorColonies()` already caps real colonies at 1/able standing home; `claimMineTargets()` is the sole uncapped path (`slots - reserved`, falling through to unmined rooms), and literal `K=1` breaks `claim-mine*` (`5/9`, `3/6`) and `2x2` `race:rcl8`. Owner options: `able.length + 2`, active-mined-only `claimMine`, or flat cap `N=3`.
+- `SAFE-MODE`: **Fixed (`37cb111`, `src/ops/{upkeep,main}.ts`, unit `34/34`, world `30/30` incl. `ops-home-evacuation 4/4`):** activates safe mode on player threats to spawn/storage/terminal (range 3 or damaging past tower DPS) or any attacker with standing spawn `< 50%` HP within range 3; skips scouts & routine NPC raids.
 
 ## Two graphs (2026-12-29)
 

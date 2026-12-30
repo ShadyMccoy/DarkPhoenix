@@ -812,26 +812,37 @@ function labTiles(graph: NodeGraph, placement: RoomPlacement): { built: Tile[]; 
   return { built: [site.terminal, ...site.labs, ...site.posts], walked: site.access };
 }
 
-/** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
-const roads: Strategy = ({ graph, placement, ops, budget }) => {
-  if (budget < 550) return [];
+function keptPositions(graph: NodeGraph, placement: RoomPlacement): Set<number> {
+  const rcl = graph.rooms[graph.roomName].rcl;
   const kept = new Set([...placement.extensions, ...labTiles(graph, placement).built].map(tile));
   for (const t of [
     placement.storage,
     placement.spawnLink,
     placement.tellerPost,
     placement.terminal,
-    ...placement.towers.slice(0, CONTROLLER_STRUCTURES.tower[graph.rooms[graph.roomName].rcl] ?? 0)
+    ...placement.towers.slice(0, CONTROLLER_STRUCTURES.tower[rcl] ?? 0)
   ]) {
     if (t) kept.add(tile(t));
   }
-  if ((CONTROLLER_STRUCTURES.spawn[graph.rooms[graph.roomName].rcl] ?? 0) > 1) {
+  if ((CONTROLLER_STRUCTURES.spawn[rcl] ?? 0) > 1) {
     for (const t of placement.spawns ?? []) kept.add(tile(t));
   }
+  return kept;
+}
+
+function linkPositions(placement: RoomPlacement): Set<number> {
   const linkSpots = new Set<number>();
   for (const t of [placement.controllerLink, ...Object.values(placement.sourceLinks)]) {
     if (t) linkSpots.add(tile(t));
   }
+  return linkSpots;
+}
+
+/** A road saves about a quarter of the hauler parts over its corridor, swamp far more. */
+const roads: Strategy = ({ graph, placement, ops, budget }) => {
+  if (budget < 550) return [];
+  const kept = keptPositions(graph, placement);
+  const linkSpots = linkPositions(placement);
   const routes = new Map<string, Route>();
   for (const op of ops) {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
@@ -954,6 +965,76 @@ const sendSwampRoads: Strategy = ({ graph, ops, budget }) => {
   return routeOffers(graph, routes, (t: Tile): boolean => graph.occupiedPositions.has(tile(t)));
 };
 
+const SWAMP_ROAD_UPKEEP_ET = 0.005;
+
+function cardinalMidpoint(a: Tile, b: Tile): Tile | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (Math.abs(dx) + Math.abs(dy) !== 2 || (dx !== 0 && dy !== 0)) return null;
+  return { x: a.x + dx / 2, y: a.y + dy / 2 };
+}
+
+const hubSwampRoads: Strategy = ({ graph, placement, ops, budget }) => {
+  if (budget < 550 || !graph.hasStorage || !graph.spawnNode) return [];
+  const storePos = graph.spawnNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE)?.pos;
+  const termPos =
+    graph.terminalPosition ??
+    (graph.terminalNode?.room === graph.roomName ? { x: graph.terminalNode.x, y: graph.terminalNode.y } : null);
+  if (!storePos || !termPos) return [];
+  const spawnPos = graph.spawnNode.spawns?.[0]?.pos ?? { x: graph.spawnNode.x, y: graph.spawnNode.y };
+  const path: Tile[] = [];
+  const seen = new Set<number>();
+  for (const mid of [cardinalMidpoint(storePos, termPos), cardinalMidpoint(storePos, spawnPos)]) {
+    if (!mid) continue;
+    const key = tile(mid);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    path.push(mid);
+  }
+  if (path.length === 0) return [];
+  let crewEt = 0;
+  for (const op of ops) {
+    if (op.room !== graph.roomName) continue;
+    if (op.kind === "fill") {
+      crewEt += opHaulCost(ops, op);
+    } else if (op.kind === "haul" || op.kind === "roadHaul") {
+      const fromId = op.inputs.supply.at;
+      const toId = op.inputs.toNodeId;
+      const from = graph.nodes[fromId];
+      if (!from || from.room !== graph.roomName) continue;
+      if (
+        fromId === graph.spawnNode.id ||
+        toId === graph.spawnNode.id ||
+        (graph.terminalNode && toId === graph.terminalNode.id)
+      ) {
+        crewEt += opHaulCost(ops, op);
+      }
+    }
+  }
+  if (crewEt <= 0) return [];
+  const kept = keptPositions(graph, placement);
+  const linkSpots = linkPositions(placement);
+  const blocked = (t: Tile): boolean =>
+    graph.occupiedPositions.has(tile(t)) || kept.has(tile(t)) || linkSpots.has(tile(t));
+  const route: Route = {
+    id: `${graph.roomName}:hub:swamp`,
+    room: graph.roomName,
+    forNodeId: graph.spawnNode.id,
+    path,
+    length: Math.max(2, path.length),
+    crewEt,
+    roaded: false,
+    swampOnly: true,
+    why: "swamp inside the hub core"
+  };
+  const offer = routeOffer(graph, route, [], blocked);
+  if (!offer) return [];
+  const tileCount = offer.tiles?.length ?? 0;
+  const gainEt = offer.gainEt - SWAMP_ROAD_UPKEEP_ET * tileCount;
+  if (gainEt <= 0) return [];
+  return [{ ...offer, gainEt }];
+};
+
 function rcl8Hold(graph: NodeGraph, budget: number, excess: number): number {
   if (excess <= 0 || budget <= 0 || !graph.spawnNode || !graph.controllerNode) return 0;
   const ctrl = graph.controllerNode;
@@ -1012,7 +1093,7 @@ export function spawnGainEt(graph: NodeGraph, ops: Op[], budget = 0): number {
   }
   if (mined <= 0) return 0;
   const idle = graph.sourceNodes
-    .filter(s => graph.miningRoomOf[s.id] === graph.roomName && !worked.has(s.id))
+    .filter(s => graph.miningRoomOf[s.id] === graph.roomName && !worked.has(s.id) && !s.sealed)
     .reduce((sum, s) => sum + (s.sourceCapEt ?? SOURCE_RATE), 0);
   const inflow = Math.max(0, graph.spawnNode?.inflowEt ?? 0);
   const grossNet = Math.max(0, mined + inflow - harvestBodies);
@@ -1144,6 +1225,7 @@ export const STRATEGIES: Strategy[] = [
   mineralContainer,
   towers,
   roads,
+  hubSwampRoads,
   remoteRoads,
   sendSwampRoads
 ];

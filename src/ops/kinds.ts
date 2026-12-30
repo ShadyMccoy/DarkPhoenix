@@ -8,6 +8,7 @@ import {
   opsPartCount,
   prepareLabs,
   runBidding,
+  runBreach,
   runBuilding,
   runClaim,
   runCoreBuster,
@@ -33,6 +34,8 @@ import {
   runUnclaim,
   runUpgrading,
   runWork,
+  salvageOf,
+  scoreBreach,
   scoreBuild,
   scoreClaim,
   scoreHaul,
@@ -606,6 +609,20 @@ export const OP_TYPES: OpTypes = {
       cpuPerBody: 0.3
     }),
     run: (_ctx, i, creep) => runCoreBuster(i.room, { x: i.x, y: i.y }, creep)
+  },
+  breach: {
+    actor: "creep",
+    station: i => i.sourceNodeId,
+    id: i => `breach:${i.sourceNodeId}`,
+    score: i => {
+      const broken = crewed("damage", i.sourceNodeId, i.crew, () => scoreBreach(i.crew.body));
+      const salvage = i.crew.rate * salvageOf(scoreBreach(i.crew.body).outputEt);
+      return { ...broken, gives: [broken.gives[0], flow("energy", i.sourceNodeId, salvage)] };
+    },
+    run: ({ graph }, i, creep) => {
+      const source = graph.nodes[i.sourceNodeId];
+      return source ? runBreach(source, i.wall, creep) : null;
+    }
   },
   hunt: {
     actor: "creep",

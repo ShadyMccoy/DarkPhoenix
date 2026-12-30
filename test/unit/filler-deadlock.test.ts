@@ -246,10 +246,17 @@ describe("filler/hub-keeper deadlock guards", () => {
     creepsByName[blocker.name] = blocker;
     creepsByName[bystander.name] = bystander;
 
-    for (let t = 0; t < 3; t++) {
+    for (let t = 0; t < 20; t++) {
       beginTraffic();
       mover.move(3);
     }
+    beginTraffic();
+
+    mover.moveTo(new g.RoomPosition(27, 25, "W1N2"), { maxRooms: 1 });
+    const early = mover._asked.costCallback("W1N2", new Matrix());
+    assert.equal(early.get(26, 25), 4, "short crowd wait should keep normal CREEP_COST");
+
+    mover.move(3);
     beginTraffic();
 
     mover.moveTo(new g.RoomPosition(27, 25, "W1N2"), { maxRooms: 1 });
