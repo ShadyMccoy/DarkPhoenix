@@ -226,6 +226,13 @@ export function walkPace(s: WorkmanShape & { claim?: number }): number {
   return Math.max(1, Math.ceil((s.work + (s.claim ?? 0)) / s.move));
 }
 
+/** From here an upgrader's MOVE and price follow its own walk. Shorter ones gain nothing by it, and lighter bodies would put off a second spawn. */
+export const LONG_WALK = 15;
+
+/** A walk to the controller in plain tiles: a paved one counts half, but never makes a long walk short. */
+export const plainWalk = (tiles: number, paved = 0): number =>
+  Math.max(Math.min(tiles, LONG_WALK), Math.ceil(tiles * (1 - paved / 2)));
+
 export function loadedTripTicks(work: number, carry: number, move: number, steps: number, roaded: boolean): number {
   const pace = move <= 0 ? 1 : Math.max(1, Math.ceil((work + carry) / (move * (roaded ? 2 : 1))));
   const offRoad = roaded && work + carry > move ? 3 : 0;

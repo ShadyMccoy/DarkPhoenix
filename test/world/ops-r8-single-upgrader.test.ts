@@ -40,13 +40,13 @@ describe("ops RCL8 single upgrader (V2-R8-SINGLE-UPGRADER)", function () {
       op.inputs.supply.rate,
       RCL8_CAPACITY,
       op.inputs.dist,
-      op.inputs.crew.arrivalTtl,
+      op.inputs.crew.walk,
       20
     )!;
     assert.equal(expected.count, 1, "planUpgraders should pick a single upgrader at RCL8");
     assert.equal(op.target, expected.count, `expected target ${expected.count}, got ${op.target}`);
     assert.deepEqual(op.body, { work: 15, carry: 2, move: 1 });
-    assert.deepEqual(op.body, upgraderBody(RCL8_CAPACITY, expected.body.work));
+    assert.deepEqual(op.body, upgraderBody(RCL8_CAPACITY, expected.body.work, op.inputs.crew.walk));
   });
 
   it("synthetic RCL8 ctrl.link room staffs 1x15W2C1M and sustains 15 CP/t with lower intent CPU", () => {
@@ -106,7 +106,7 @@ describe("ops RCL8 single upgrader (V2-R8-SINGLE-UPGRADER)", function () {
     );
     assert.lengthOf(ups, 1, `expected 1 live upgrader, found ${ups.length}`);
     assert.deepEqual(partsOf(ups[0]), { work: 15, carry: 2, move: 1 });
-    assert.deepEqual(partsOf(ups[0]), upgraderBody(RCL8_CAPACITY, 15));
+    assert.deepEqual(partsOf(ups[0]), upgraderBody(RCL8_CAPACITY, 15, op.inputs.crew.walk));
 
     const win = 300;
     const g0 = getUserGcl(sim);
