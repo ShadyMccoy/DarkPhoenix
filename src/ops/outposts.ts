@@ -2,7 +2,7 @@
  * A shard on which we have no spawn: creeps come in by a gate, scouts look round, a claimer takes the best room, and
  * workmen dig there and build the first spawn. From then on the room plans for itself like any other.
  */
-import { bestLand, lostRooms, newsOf, readBase, readOutposts } from "./nodes";
+import { bestLand, lostRooms, newsOf, readBase, readOutposts, worldNodes } from "./nodes";
 import { runClaim, runPioneer, runScout, runUnclaim } from "./ops";
 import { planSpawnSpot } from "./placement";
 import { NEWS_EVERY, splitCpu, tellNews } from "./shards";
@@ -192,6 +192,36 @@ function runRebuildGuard(c: Creep, base: Settling): void {
   }
 }
 
+function isRaided(roomName: string): boolean {
+  const raid = typeof Memory !== "undefined" ? Memory.opsRooms?.[roomName]?.raid : undefined;
+  return Boolean(raid && raid.until > Game.time);
+}
+
+function rebuildTargets(base: Settling): Map<string, Settling> {
+  const targets = new Map<string, Settling>([[base.controller.room, base]]);
+  if (base.standing || base.rooms <= 1 || Object.keys(Game.spawns).length > 0) return targets;
+  const nodes = Object.values(worldNodes());
+  for (const name of Object.keys(Game.rooms).sort()) {
+    const room = Game.rooms[name];
+    if (!room?.controller?.my || room.name === base.controller.room || isRaided(room.name)) continue;
+    const controller = nodes.find(n => n.kind === "controller" && n.room === room.name);
+    const sources = nodes.filter(n => n.kind === "source" && n.room === room.name);
+    if (!controller || sources.length === 0) continue;
+    const spawnSites = room.find(FIND_MY_CONSTRUCTION_SITES).filter(s => s.structureType === STRUCTURE_SPAWN);
+    const site = spawnSites.find(s => s.progress > 0) ?? spawnSites[0];
+    targets.set(room.name, { controller, sources, site, standing: false, rooms: base.rooms });
+  }
+  return targets;
+}
+
+function targetFor(c: Creep, base: Settling, targets: Map<string, Settling>): Settling {
+  if (targets.size <= 1) return base;
+  const here = targets.get(c.room.name);
+  if (here) return here;
+  const assigned = c.memory.opRoom ? targets.get(c.memory.opRoom) : undefined;
+  return assigned ?? base;
+}
+
 export function runOutposts(): void {
   for (const ctrl of lostRooms()) runUnclaim(ctrl);
   const tells = Game.time % NEWS_EVERY === 0;
@@ -199,21 +229,27 @@ export function runOutposts(): void {
   if (crew.length === 0 && !tells) return;
   const outposts = readOutposts();
   const base = readBase();
-  if (base && !base.standing) markSpawn(base);
+  const targets = base ? rebuildTargets(base) : new Map<string, Settling>();
+  if (base && !base.standing) {
+    for (const target of targets.values()) markSpawn(target);
+  }
   for (const c of crew) {
-    if (base && c.getActiveBodyparts(WORK) > 0) {
-      c.memory.opRoom = base.controller.room;
-      const source = sourceFor(c, base);
-      if (source) runPioneer(source, base.site, c);
-      continue;
-    }
-    if (base && c.getActiveBodyparts(CARRY) > 0 && c.getActiveBodyparts(CLAIM) === 0) {
-      runRebuildHauler(c, base);
-      continue;
-    }
-    if (base && c.getActiveBodyparts(CLAIM) === 0 && isGuard(c)) {
-      runRebuildGuard(c, base);
-      continue;
+    if (base) {
+      const target = targetFor(c, base, targets);
+      if (c.getActiveBodyparts(WORK) > 0) {
+        c.memory.opRoom = target.controller.room;
+        const source = sourceFor(c, target);
+        if (source) runPioneer(source, target.site, c);
+        continue;
+      }
+      if (c.getActiveBodyparts(CARRY) > 0 && c.getActiveBodyparts(CLAIM) === 0) {
+        runRebuildHauler(c, target);
+        continue;
+      }
+      if (c.getActiveBodyparts(CLAIM) === 0 && isGuard(c)) {
+        runRebuildGuard(c, target);
+        continue;
+      }
     }
     const post = outposts.find(({ gate }) => gate.room === (c.memory.opRoom ?? c.room.name));
     if (!post) continue;

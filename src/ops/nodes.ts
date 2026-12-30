@@ -5,7 +5,15 @@
  * real terrain-BFS edge distances (cached per room) and attaches the live game
  * objects directly to each node so ops never have to fish through Game.*.
  */
-import { KEEPER_SOURCE_ENERGY, KEEPER_SOURCE_RATE } from "../primitives";
+import {
+  CARRY_CAP,
+  CREEP_LIFE,
+  KEEPER_LOOT,
+  KEEPER_SOURCE_ENERGY,
+  KEEPER_SOURCE_RATE,
+  ROAD_UPKEEP_ET_PER_TILE,
+  SOURCE_REGEN_TICKS
+} from "../primitives";
 import { hunterBody } from "../sizing";
 import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import {
@@ -947,10 +955,9 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   }
 
   // Before anything is walked.
-  const hunts = readHunts(
-    Object.values(worldCache).filter(o => o.kind === "source"),
-    hubs
-  );
+  const allSources = Object.values(worldCache).filter(o => o.kind === "source");
+  const rawHunts = readHunts(allSources, hubs);
+  const hunts = pickKeeperRooms(rawHunts, allSources, hubs, undefined, roomFacts(), heldRooms(rawHunts, hubs));
   const held = heldRooms(hunts, hubs);
   shutRooms(hunts, held);
   setPerils(readPerils(held, rooms));
@@ -1099,6 +1106,230 @@ function readHunts(sources: ObservedNode[], hubs: Place[]): Record<string, Hunt 
     }
   }
   return hunts;
+}
+
+const CENTRE_SOURCES = 3;
+const CENTRE_ENTRY_OFFSET = 25;
+const RICH_MINER_ET = 950 / CREEP_LIFE;
+const HAUL_COST_PER_ET_TILE = (2 * 100) / (CREEP_LIFE * CARRY_CAP);
+
+const richSourceNetEt = (dist: number, guarded: boolean): number => {
+  const gross = KEEPER_SOURCE_RATE + (guarded ? KEEPER_LOOT / SOURCE_REGEN_TICKS : 0);
+  return Math.max(0, gross * (1 - dist * HAUL_COST_PER_ET_TILE) - RICH_MINER_ET - dist * ROAD_UPKEEP_ET_PER_TILE);
+};
+
+const sectorCentre = (room: string): string | undefined => {
+  if (!inKeeperRing(room)) return undefined;
+  const m = /^([WE])(\d+)([NS])(\d+)$/.exec(room);
+  if (!m) return undefined;
+  const x = Number(m[2]);
+  const y = Number(m[4]);
+  return `${m[1]}${x - (x % 10) + 5}${m[3]}${y - (y % 10) + 5}`;
+};
+
+const isCentreOpen = (room: string, rooms: Record<string, ObservedRoom>): boolean =>
+  (rooms[room]?.closedUntil ?? 0) <= Game.time;
+
+export interface KeeperScore {
+  room: string;
+  home: string;
+  walk: number;
+  ownEt: number;
+  centreEt: number;
+  totalEt: number;
+  centre?: string;
+}
+
+const keeperDistsCache = new Map<string, { own: number[]; centres: Record<string, number[]> }>();
+
+function measureKeeperDists(
+  from: Place,
+  room: string,
+  here: ObservedNode[],
+  sources: ObservedNode[],
+  shut: string[],
+  rooms: Record<string, ObservedRoom>
+): { own: number[]; centres: Record<string, number[]> } {
+  const centreExits = exitsOf(room)
+    .filter(c => inKeeperCentre(c) && isCentreOpen(c, rooms))
+    .sort();
+  const hereSig = here.map(s => `${s.id}@${s.x},${s.y}`).join(";");
+  const centreSig = centreExits
+    .map(c =>
+      rooms[c]?.seen
+        ? `${c}:${sources
+            .filter(s => s.room === c)
+            .map(s => `${s.id}@${s.x},${s.y}`)
+            .join(",")}`
+        : `${c}:?`
+    )
+    .join(";");
+  const key = `${from.room}:${from.x},${from.y}|${room}|${shut.join()}|${doorKey()}|${hereSig}|${centreSig}`;
+  const cached = keeperDistsCache.get(key);
+  if (cached) return cached;
+  const open: TerrainOf = name => (name !== room && shut.includes(name) ? undefined : openTerrainOf(name));
+  const openShut: TerrainOf = name => (shut.includes(name) ? undefined : openTerrainOf(name));
+  const flood = new Flood(open, from, [room]);
+  const own = here.map(s => flood.walk(s, 1)?.dist ?? Infinity);
+  const centres: Record<string, number[]> = {};
+  for (const c of centreExits) {
+    if (roomsConnect(openShut, from.room, c) || !roomsConnect(open, from.room, c)) continue;
+    if (rooms[c]?.seen) {
+      const dists = sources
+        .filter(s => s.room === c)
+        .map(s => flood.walk(s, 1)?.dist ?? Infinity)
+        .filter(Number.isFinite);
+      if (dists.length > 0) centres[c] = dists;
+    } else {
+      const entry = flood.walk({ room: c, x: 25, y: 25 }, 23)?.dist;
+      if (entry !== undefined) {
+        centres[c] = Array.from({ length: CENTRE_SOURCES }, () => entry + CENTRE_ENTRY_OFFSET);
+      }
+    }
+  }
+  const result = { own, centres };
+  keeperDistsCache.set(key, result);
+  return result;
+}
+
+const compareKeeperScore = (a: KeeperScore, b: KeeperScore): number =>
+  b.totalEt - a.totalEt || b.ownEt - a.ownEt || a.walk - b.walk || (a.room < b.room ? -1 : a.room > b.room ? 1 : 0);
+
+function rankKeeperRooms(
+  hunts: Record<string, Hunt & { home: string }>,
+  sources: ObservedNode[],
+  hubs: Place[],
+  shut: string[],
+  rooms: Record<string, ObservedRoom>,
+  held: Set<string>
+): { scores: Record<string, KeeperScore>; groupOf: Record<string, string> } {
+  const hubByRoom = new Map(hubs.map(h => [h.room, h]));
+  const otherReachable = new Map<string, Set<string>>();
+  for (const other of held) {
+    const otherHome = hunts[other]?.home;
+    if (!otherHome) continue;
+    const otherOpen: TerrainOf = name => (name !== other && shut.includes(name) ? undefined : openTerrainOf(name));
+    for (const exit of exitsOf(other)) {
+      if (!inKeeperCentre(exit) || !isCentreOpen(exit, rooms) || !roomsConnect(otherOpen, otherHome, exit)) continue;
+      for (const home of new Set(Object.values(hunts).map(h => h.home))) {
+        if (home === otherHome) continue;
+        let set = otherReachable.get(home);
+        if (!set) {
+          set = new Set();
+          otherReachable.set(home, set);
+        }
+        set.add(exit);
+      }
+    }
+  }
+  const list: KeeperScore[] = [];
+  const groupOf: Record<string, string> = {};
+  for (const [room, hunt] of Object.entries(hunts)) {
+    const hub = hubByRoom.get(hunt.home) ?? { room: hunt.home, x: 25, y: 25 };
+    const here = sources.filter(s => s.room === room);
+    const dists = measureKeeperDists(hub, room, here, sources, shut, rooms);
+    const rawOwnEt = dists.own.reduce((sum, d) => (Number.isFinite(d) ? sum + richSourceNetEt(d, true) : sum), 0);
+    const budget = Game.rooms[hunt.home]?.energyCapacityAvailable ?? 0;
+    const body = budget > 0 ? hunterBody(budget, here.length, hunt.lap) : null;
+    const hunterEt = body ? (body.move * 50 + body.attack * 80 + body.heal * 250) / CREEP_LIFE : 0;
+    const ownEt = Math.max(0, rawOwnEt - hunterEt);
+    const blockedCentres = otherReachable.get(hunt.home);
+    let bestCentre: string | undefined;
+    let bestCentreEt = 0;
+    for (const [centre, cDists] of Object.entries(dists.centres)) {
+      if (blockedCentres?.has(centre)) continue;
+      const cEt = cDists.reduce((sum, d) => sum + richSourceNetEt(d, false), 0);
+      if (cEt > bestCentreEt || (cEt === bestCentreEt && cEt > 0 && centre < (bestCentre ?? ""))) {
+        bestCentre = centre;
+        bestCentreEt = cEt;
+      }
+    }
+    groupOf[room] = bestCentre ?? sectorCentre(room) ?? room;
+    list.push({
+      room,
+      home: hunt.home,
+      walk: hunt.walk,
+      ownEt,
+      centreEt: bestCentreEt,
+      totalEt: ownEt + bestCentreEt,
+      ...(bestCentre ? { centre: bestCentre } : {})
+    });
+  }
+  list.sort(compareKeeperScore);
+  const claimed = new Set<string>();
+  const scores: Record<string, KeeperScore> = {};
+  for (const score of list) {
+    if (score.centre && claimed.has(score.centre)) {
+      scores[score.room] = {
+        room: score.room,
+        home: score.home,
+        walk: score.walk,
+        ownEt: score.ownEt,
+        centreEt: 0,
+        totalEt: score.ownEt
+      };
+    } else {
+      if (score.centre) claimed.add(score.centre);
+      scores[score.room] = score;
+    }
+  }
+  return { scores, groupOf };
+}
+
+export function scoreKeeperRooms(
+  hunts: Record<string, Hunt & { home: string }>,
+  sources: ObservedNode[],
+  hubs: Place[],
+  shut: string[] = barredNow(),
+  rooms: Record<string, ObservedRoom> = roomFacts(),
+  held: Set<string> = new Set()
+): Record<string, KeeperScore> {
+  return rankKeeperRooms(hunts, sources, hubs, shut, rooms, held).scores;
+}
+
+export function pickKeeperRooms(
+  hunts: Record<string, Hunt & { home: string }>,
+  sources: ObservedNode[],
+  hubs: Place[],
+  shut: string[] = barredNow(),
+  rooms: Record<string, ObservedRoom> = roomFacts(),
+  held: Set<string> = new Set()
+): Record<string, Hunt & { home: string }> {
+  const byHome = new Map<string, string[]>();
+  for (const [room, hunt] of Object.entries(hunts)) {
+    const list = byHome.get(hunt.home);
+    if (list) list.push(room);
+    else byHome.set(hunt.home, [room]);
+  }
+  let hasMulti = false;
+  for (const list of byHome.values()) {
+    if (list.length > 1) {
+      hasMulti = true;
+      break;
+    }
+  }
+  if (!hasMulti) return hunts;
+  const { scores, groupOf } = rankKeeperRooms(hunts, sources, hubs, shut, rooms, held);
+  const kept: Record<string, Hunt & { home: string }> = {};
+  for (const list of byHome.values()) {
+    if (list.length <= 1) {
+      kept[list[0]] = hunts[list[0]];
+      continue;
+    }
+    const groups = new Map<string, string[]>();
+    for (const room of list) {
+      const key = groupOf[room] ?? room;
+      const group = groups.get(key);
+      if (group) group.push(room);
+      else groups.set(key, [room]);
+    }
+    for (const group of groups.values()) {
+      group.sort((a, b) => compareKeeperScore(scores[a], scores[b]));
+      if (group.length > 1 && scores[group[0]].centreEt > 0) kept[group[0]] = hunts[group[0]];
+      else for (const room of group) kept[room] = hunts[room];
+    }
+  }
+  return kept;
 }
 
 /** Those a plan hunts in now. Only there may anyone but the hunter go. */
