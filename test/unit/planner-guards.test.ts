@@ -351,7 +351,7 @@ describe("planner guards", () => {
     );
   });
 
-  it("(c) sizes dist=1 term-unload at least 1C1M with target=1 even when excess/50 <= 25", () => {
+  it("(c) sizes dist=1 term-unload at least 2C2M with target=1 even when excess/50 <= 25", () => {
     const room = "W0N0";
     const budget = 12900;
     const stor = makeStorage(room, 500);
@@ -435,8 +435,8 @@ describe("planner guards", () => {
       o => o.kind === "haul" && o.inputs.supply.at === terminalNode.id && o.inputs.toNodeId === spawnNode.id
     );
     assert.exists(unload, "expected term-unload op for excess=700");
-    assert.isAtLeast(unload!.body.carry, 1, `dist=1 term-unload undersized to ${unload!.body.carry}C`);
-    assert.isAtLeast(unload!.body.move, 1, `dist=1 term-unload undersized to ${unload!.body.move}M`);
+    assert.isAtLeast(unload!.body.carry, 2, `dist=1 term-unload undersized to ${unload!.body.carry}C`);
+    assert.isAtLeast(unload!.body.move, 2, `dist=1 term-unload undersized to ${unload!.body.move}M`);
     assert.equal(unload!.target, 1, "low-excess term-unload must still hire only 1 hauler");
   });
 

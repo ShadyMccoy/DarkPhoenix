@@ -3537,7 +3537,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const termLoadBody = (capEt: number, dist: number): BodyShape | null => {
       const body = haulerBodyFor(capEt, dist, budget, false);
       if (!body) return null;
-      if (dist > 1 && budget >= 2 * (PART_COST.carry + PART_COST.move)) {
+      if (budget >= 2 * (PART_COST.carry + PART_COST.move)) {
         return { work: 0, carry: Math.max(2, body.carry), move: Math.max(2, body.move) };
       }
       return body;

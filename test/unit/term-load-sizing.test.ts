@@ -334,8 +334,8 @@ describe("term-load and term-unload distance and body sizing (TERM-LOAD-DIST-FLO
     );
     assert.exists(unload, "expected term-unload op");
     assert.equal(unload!.inputs.dist, 1, "storage->terminal cheb=2 must use dist=1 for term-unload too");
-    assert.equal(unload!.body.carry, 1, `expected 1C1M at d=1, got ${unload!.body.carry}C${unload!.body.move}M`);
-    assert.equal(unload!.body.move, 1, `expected 1C1M at d=1, got ${unload!.body.carry}C${unload!.body.move}M`);
+    assert.equal(unload!.body.carry, 2, `expected 2C2M at d=1, got ${unload!.body.carry}C${unload!.body.move}M`);
+    assert.equal(unload!.body.move, 2, `expected 2C2M at d=1, got ${unload!.body.carry}C${unload!.body.move}M`);
 
     const g3 = makeDonorGraph({
       storageEnergy: 500,
@@ -357,7 +357,7 @@ describe("term-load and term-unload distance and body sizing (TERM-LOAD-DIST-FLO
     assert.isAtMost(u3!.body.move, 2, `expected <= 2C2M for excess=700 at d=3, got ${u3!.body.carry}C${u3!.body.move}M`);
   });
 
-  it("floors small termLoadEt (~5 e/t) at 1C1M at d=1 and 2C2M at d=3", () => {
+  it("floors small termLoadEt (~5 e/t) directly at 2C2M at both d=1 and d=3", () => {
     const g1 = makeDonorGraph({
       storageEnergy: 40000,
       donorTermEnergy: 0,
@@ -369,8 +369,8 @@ describe("term-load and term-unload distance and body sizing (TERM-LOAD-DIST-FLO
     const p1 = planRoom(g1);
     const l1 = p1.ops.find((o): o is OpOf<"haul"> => o.kind === "haul" && o.inputs.toNodeId === g1.terminalNode!.id);
     assert.exists(l1, "expected term-load op for ~5 e/t at d=1");
-    assert.equal(l1!.body.carry, 1);
-    assert.equal(l1!.body.move, 1);
+    assert.equal(l1!.body.carry, 2);
+    assert.equal(l1!.body.move, 2);
     assert.equal(l1!.target, 1);
 
     const g3 = makeDonorGraph({

@@ -608,7 +608,7 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     );
   });
 
-  it("buffers term-load to >=2000 with +1000 hysteresis and sizes at least 1C1M at dist=1", () => {
+  it("buffers term-load to >=2000 with +1000 hysteresis and sizes at least 2C2M at dist=1", () => {
     const gStart = makeGraph({
       storageEnergy: 40000,
       energyAvailable: 12900,
@@ -622,7 +622,7 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
       o => o.kind === "haul" && o.inputs.toNodeId === gStart.terminalNode!.id
     );
     assert.isDefined(loadStart, "must keep emitting term-load below 2000 buffer");
-    assert.isAtLeast(loadStart!.body.carry, 1, "dist=1 term-load must size at least 1C1M");
+    assert.isAtLeast(loadStart!.body.carry, 2, "dist=1 term-load must size at least 2C2M");
     assert.equal(loadStart!.target, 1, "low-flow term-load must still hire only 1 loader");
 
     const gHold = makeGraph({
