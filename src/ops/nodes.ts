@@ -922,7 +922,7 @@ function readPortals(structures: Structure[]): { portals: Portal[]; gates: Gate[
   return { portals, gates };
 }
 
-function lookAt({ room, allStructures, hostiles }: RoomScan): void {
+function lookAt({ room, allStructures, hostiles, minerals }: RoomScan): void {
   const rooms = roomFacts();
   const stronghold = allStructures.find(
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) > 0
@@ -937,7 +937,9 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) === 0
   );
   const lairs = allStructures.filter(s => s.structureType === STRUCTURE_KEEPER_LAIR);
-  const guarded = lairs.length > 0 ? [...lairs, ...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS)] : [];
+  const guarded = lairs.length > 0 ? [...lairs, ...room.find(FIND_SOURCES), ...minerals] : [];
+  const [min] = minerals;
+  const mineral = min ? { x: min.pos.x, y: min.pos.y, type: min.mineralType, density: min.density } : undefined;
   const { portals, gates } = readPortals(allStructures);
   const theirs = Boolean(room.controller?.owner && !room.controller.my);
   const raid = readRaid(hostiles);
@@ -946,6 +948,7 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
     seen: Game.time,
     closedUntil: heldUntil !== undefined ? heldUntil : theirs ? Game.time + CLOSED_BY_PLAYER : undefined,
     ...(guarded.length > 0 ? { guards: guarded.map(g => ({ x: g.pos.x, y: g.pos.y })) } : {}),
+    ...(mineral ? { mineral } : {}),
     ...(portals.length > 0 ? { portals } : {}),
     ...(gates.length > 0 ? { gates } : {}),
     raid,

@@ -1,13 +1,16 @@
 import { Far, plan } from "./imagine";
 import { Flood, Place, TerrainOf, limitRooms, roomsApart, roomsConnect } from "./paths";
-import { ObservedNode } from "./ambient";
+import { ObservedNode, RoomRankEntry } from "./ambient";
 import { huntWalk } from "./nodes";
 import { planSpawnSpot } from "./placement";
+import { openTerrainOf } from "./rooms";
 
 interface Spot {
   x: number;
   y: number;
 }
+
+type LandFacts = Omit<Land, "terrain">;
 
 export interface Land {
   terrain: string;
@@ -57,13 +60,21 @@ interface Reach {
   dens: Record<string, { walk: number; lap: number }>;
 }
 
+const NEIGHBOUR_RANGE = 3;
+const STALE_TICKS = 10000;
+
 class Base {
   private readonly at: Place;
   private readonly walks: { sources: number[]; upgrade: number; mineral?: number };
   private readonly reaches = new Map<string, Reach | null>();
   private readonly names: string[];
 
-  public constructor(private readonly world: Record<string, Land>, private readonly room: string, spot: Spot) {
+  public constructor(
+    private readonly world: Record<string, LandFacts>,
+    private readonly room: string,
+    spot: Spot,
+    private readonly terrainOf: TerrainOf
+  ) {
     const { sources, controller, mineral } = world[room];
     this.at = { room, x: spot.x, y: spot.y };
     this.names = Object.keys(world).filter(n => n !== room && world[n].owner !== "them");
@@ -97,7 +108,7 @@ class Base {
     return name => {
       const land = this.world[name];
       if (!land || land.owner === "them" || (land.lairs && !held.includes(name))) return undefined;
-      return (x, y) => Number(land.terrain[y * TILES + x]);
+      return this.terrainOf(name);
     };
   }
 
@@ -113,7 +124,7 @@ class Base {
 
   private measure(held: string[]): Reach | null {
     const open = this.open(held);
-    const flood = new Flood(open, this.at);
+    const flood = new Flood(open, this.at, held);
     const out: Reach = { far: [], reserves: {}, dens: {} };
     const shut = Object.keys(this.world).filter(n => !open(n));
     for (const name of held) {
@@ -175,9 +186,8 @@ export function near(a: string, b: string): number {
   return roomsApart(a, b);
 }
 
-function claimers(world: Record<string, Land>): (room: string) => Ranked["claim"] {
-  const open: TerrainOf = name =>
-    world[name] && world[name].owner !== "them" ? (x, y) => Number(world[name].terrain[y * TILES + x]) : undefined;
+function claimers(world: Record<string, LandFacts>, terrainOf: TerrainOf): (room: string) => Ranked["claim"] {
+  const open: TerrainOf = name => (world[name] && world[name].owner !== "them" ? terrainOf(name) : undefined);
   const hubs = Object.keys(world).filter(n => world[n].owner === "us" && world[n].spawn);
   const floods = hubs.map(from => ({ from, flood: new Flood(open, { room: from, ...world[from].spawn! }) }));
   return room => {
@@ -189,6 +199,132 @@ function claimers(world: Record<string, Land>): (room: string) => Ranked["claim"
     }
     return best;
   };
+}
+
+function rankOne(
+  world: Record<string, LandFacts>,
+  room: string,
+  caught: Catch,
+  terrainOf: TerrainOf,
+  claimFor?: (room: string) => Ranked["claim"]
+): Ranked | null {
+  const land = world[room];
+  if (!land || !land.controller || land.owner === "them" || land.sources.length === 0) return null;
+  if (!terrainOf(room)) return null;
+  const { controller, owner, sources, spawn } = land;
+  const spot =
+    spawn ??
+    planSpawnSpot(
+      room,
+      [...sources, controller].map(({ x, y }) => ({ x, y }))
+    );
+  if (!spot) return null;
+  const base = new Base(world, room, spot, terrainOf);
+  const others = Object.keys(world).filter(n => n !== room && world[n].owner === "us");
+  const barred = new Set<string>();
+  for (const other of others) for (const s of world[other].sources) barred.add(s.id);
+  for (const id of Object.keys(caught)) if (caught[id].by !== room) barred.add(id);
+  const alone = base.best(new Set());
+  const lost = sources.reduce((n, s) => n + (caught[s.id] && caught[s.id].by !== room ? caught[s.id].net : 0), 0);
+  const adds = barred.size > 0 ? base.best(barred).net - lost : alone.net;
+  const { net, ...rest } = alone;
+  return {
+    room,
+    ours: owner === "us",
+    alone: net,
+    adds,
+    score: (net + adds) / 2,
+    ...rest,
+    claim: owner === "us" ? undefined : claimFor?.(room)
+  };
+}
+
+function ownerSigOf(room: string, world: Record<string, LandFacts>): string {
+  const tags: string[] = [];
+  for (const n of Object.keys(world).sort()) {
+    if (n === room || near(room, n) > NEIGHBOUR_RANGE) continue;
+    const { owner } = world[n];
+    if (owner === "us") tags.push(n);
+    else if (owner === "them") tags.push(`${n}!`);
+  }
+  return tags.join(",");
+}
+
+function liveWorld(): Record<string, LandFacts> {
+  const world: Record<string, LandFacts> = {};
+  const entry = (room: string): LandFacts => world[room] ?? (world[room] = { sources: [] });
+  const facts = Memory.opsRooms ?? {};
+  for (const [room, fact] of Object.entries(facts)) {
+    const land = entry(room);
+    if (fact.guards && fact.guards.length > 0) land.lairs = fact.guards.length;
+    if (fact.mineral) {
+      const amount = typeof MINERAL_DENSITY !== "undefined" ? MINERAL_DENSITY[fact.mineral.density] ?? 0 : 0;
+      if (amount > 0) {
+        land.mineral = { x: fact.mineral.x, y: fact.mineral.y, type: fact.mineral.type, amount };
+      }
+    }
+  }
+  for (const obs of Object.values(Memory.opsWorld ?? {})) {
+    const land = entry(obs.room);
+    if (obs.kind === "controller") {
+      land.controller = { x: obs.x, y: obs.y };
+      land.owner = obs.owned ? "us" : obs.taken ? "them" : undefined;
+    } else if (obs.kind === "source") {
+      land.sources.push({ id: obs.id.replace(/^src:/, ""), x: obs.x, y: obs.y });
+    }
+  }
+  const me = Object.values(Game.spawns ?? {})[0]?.owner?.username;
+  for (const [room, live] of Object.entries(Game.rooms ?? {})) {
+    const ctrl = live.controller;
+    if (!ctrl) continue;
+    const land = entry(room);
+    land.controller = { x: ctrl.pos.x, y: ctrl.pos.y };
+    const foreignRes = Boolean(
+      me !== undefined && ctrl.reservation && ctrl.reservation.ticksToEnd > 0 && ctrl.reservation.username !== me
+    );
+    land.owner = ctrl.my ? "us" : ctrl.owner || foreignRes ? "them" : undefined;
+    if (ctrl.my && typeof live.find === "function") {
+      const spawn = live.find(FIND_MY_SPAWNS).find(s => typeof s.isActive !== "function" || s.isActive());
+      if (spawn) land.spawn = { x: spawn.pos.x, y: spawn.pos.y };
+    }
+  }
+  return world;
+}
+
+export function tickRoomRanks(budgetMs: number, maxRooms = 1): number {
+  if (budgetMs <= 0 || maxRooms <= 0) return 0;
+  const cpuNow = (): number => (typeof Game.cpu?.getUsed === "function" ? Game.cpu.getUsed() : 0);
+  const start = cpuNow();
+  const world = liveWorld();
+  const prev = Memory.roomRanks ?? {};
+  const candidates: { room: string; sig: string; tier: number; at: number }[] = [];
+  for (const room of Object.keys(world)) {
+    const land = world[room];
+    if (!land.controller || land.owner === "them" || land.sources.length === 0) continue;
+    const sig = ownerSigOf(room, world);
+    const cached = prev[room];
+    if (!cached) {
+      candidates.push({ room, sig, tier: 0, at: -1 });
+    } else if (cached.ownerSig !== sig) {
+      candidates.push({ room, sig, tier: 1, at: cached.at });
+    } else if (Game.time - cached.at >= STALE_TICKS) {
+      candidates.push({ room, sig, tier: 2, at: cached.at });
+    }
+  }
+  if (candidates.length === 0) return 0;
+  candidates.sort((a, b) => a.tier - b.tier || a.at - b.at || (a.room < b.room ? -1 : a.room > b.room ? 1 : 0));
+  const ours = Object.keys(world).filter(n => world[n].owner === "us");
+  const caught = catches(Memory.opsPlans ?? {}, ours);
+  let done = 0;
+  for (const { room, sig } of candidates) {
+    if (done >= maxRooms || cpuNow() - start >= budgetMs) break;
+    const row = rankOne(world, room, caught, openTerrainOf);
+    if (!row) continue;
+    const ranks: Record<string, RoomRankEntry> = Memory.roomRanks ?? (Memory.roomRanks = {});
+    ranks[room] = { alone: row.alone, added: row.adds, mean: row.score, at: Game.time, ownerSig: sig };
+    done++;
+  }
+  return done;
 }
 
 export function rankRooms(
@@ -208,37 +344,16 @@ export function rankRooms(
     }
   };
   limitRooms([], {});
+  const terrainOf: TerrainOf = name => {
+    const land = world[name];
+    return land ? (x, y) => Number(land.terrain[y * TILES + x]) : undefined;
+  };
   try {
     const rows: Ranked[] = [];
-    const claimFor = claimers(world);
+    const claimFor = claimers(world, terrainOf);
     for (const room of names) {
-      const { controller, owner, sources, spawn } = world[room];
-      if (!controller || owner === "them" || sources.length === 0) continue;
-      const spot =
-        spawn ??
-        planSpawnSpot(
-          room,
-          [...sources, controller].map(({ x, y }) => ({ x, y }))
-        );
-      if (!spot) continue;
-      const base = new Base(world, room, spot);
-      const others = Object.keys(world).filter(n => n !== room && world[n].owner === "us");
-      const barred = new Set<string>();
-      for (const other of others) for (const s of world[other].sources) barred.add(s.id);
-      for (const id of Object.keys(caught)) if (caught[id].by !== room) barred.add(id);
-      const alone = base.best(new Set());
-      const lost = sources.reduce((n, s) => n + (caught[s.id] && caught[s.id].by !== room ? caught[s.id].net : 0), 0);
-      const adds = barred.size > 0 ? base.best(barred).net - lost : alone.net;
-      const { net, ...rest } = alone;
-      rows.push({
-        room,
-        ours: owner === "us",
-        alone: net,
-        adds,
-        score: (net + adds) / 2,
-        ...rest,
-        claim: owner === "us" ? undefined : claimFor(room)
-      });
+      const row = rankOne(world, room, caught, terrainOf, claimFor);
+      if (row) rows.push(row);
     }
     return rows.sort((a, b) => b.score - a.score);
   } finally {
