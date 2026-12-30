@@ -95,7 +95,13 @@ describe("ops planner admission, multi-filler priority, and non-post core", func
       .filter((o: any) => o.kind === "link")
       .map((o: any) => `${o.inputs.supply.at.split(":")[0]}->${o.inputs.toNodeId.split(":")[0]}`);
     assert.include(wires, "src->spawn", "source links bypassed core link without teller post");
-    assert.notInclude(wires, "src->ctrl", "source links fired straight to ctrl link instead of core link");
+    assert.include(wires, "src->ctrl", "surplus source link double-hopped through core link despite ctrl headroom");
+    assert.include(wires, "spawn->ctrl", "core link stopped forwarding to controller link");
+    assert.lengthOf(
+      wires.filter((w: string) => w === "src->spawn"),
+      1,
+      "expected only primary source link on core link when ctrl link has headroom"
+    );
 
     const born = objects(sim).filter(o => o.type === "creep" && !["m0", "t0", "f0", "b0", "u0"].includes(o.name));
     const jobs = born.map(c => jobOf(sim, c.name));

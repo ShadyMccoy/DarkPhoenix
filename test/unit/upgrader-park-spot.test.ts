@@ -230,3 +230,168 @@ describe("runUpgrading range-3 controller supply parking", () => {
     assert.equal(rep.gave[0].amount, 11);
   });
 });
+
+describe("runUpgrading surrounded pile skip and WORK besideLink withdraw", () => {
+  const g = global as Record<string, unknown>;
+  const saved: Record<string, unknown> = {};
+  const keys = [
+    "Game",
+    "RoomPosition",
+    "OBSTACLE_OBJECT_TYPES",
+    "LOOK_STRUCTURES",
+    "LOOK_CONSTRUCTION_SITES",
+    "LOOK_CREEPS",
+    "STRUCTURE_ROAD",
+    "STRUCTURE_CONTAINER",
+    "TERRAIN_MASK_WALL",
+    "TERRAIN_MASK_SWAMP",
+    "RESOURCE_ENERGY",
+    "OK",
+    "UPGRADE_POWER",
+    "WORK",
+    "MOVE",
+    "CARRY"
+  ];
+
+  beforeEach(() => {
+    for (const k of keys) saved[k] = g[k];
+    g.OBSTACLE_OBJECT_TYPES = ["spawn", "extension", "constructedWall", "link", "storage", "tower", "lab", "terminal"];
+    g.LOOK_STRUCTURES = "structure";
+    g.LOOK_CONSTRUCTION_SITES = "constructionSite";
+    g.LOOK_CREEPS = "creep";
+    g.STRUCTURE_ROAD = "road";
+    g.STRUCTURE_CONTAINER = "container";
+    g.TERRAIN_MASK_WALL = 1;
+    g.TERRAIN_MASK_SWAMP = 2;
+    g.RESOURCE_ENERGY = "energy";
+    g.OK = 0;
+    g.UPGRADE_POWER = 1;
+    g.WORK = "work";
+    g.MOVE = "move";
+    g.CARRY = "carry";
+    g.RoomPosition = class MockRoomPosition {
+      public x: number;
+      public y: number;
+      public roomName: string;
+      public constructor(x: number, y: number, roomName: string) {
+        this.x = x;
+        this.y = y;
+        this.roomName = roomName;
+      }
+    };
+  });
+
+  afterEach(() => {
+    for (const k of keys) g[k] = saved[k];
+  });
+
+  function setupSharedLink(opts: {
+    surrounded: boolean;
+    withLink?: boolean;
+    withBank?: boolean;
+    extraCreeps?: MockTileState["creeps"];
+  }) {
+    const roomName = "W0N0";
+    const structures: { x: number; y: number; structureType: string }[] = [];
+    if (opts.withLink ?? true) structures.push({ x: 24, y: 16, structureType: "link" });
+    if (opts.withBank ?? true) structures.push({ x: 26, y: 17, structureType: "storage" });
+    const creeps: MockTileState["creeps"] = opts.surrounded
+      ? [
+          { id: "u1", x: 24, y: 15, work: 15, move: 1 },
+          { id: "u2", x: 25, y: 16, work: 15, move: 1 },
+          { id: "u3", x: 26, y: 15, work: 15, move: 1 },
+          { id: "u4", x: 26, y: 16, work: 15, move: 1 },
+          ...(opts.withLink === false ? [{ id: "u5", x: 24, y: 16, work: 15, move: 1 }] : []),
+          ...(opts.extraCreeps ?? [])
+        ]
+      : [...(opts.extraCreeps ?? [])];
+    const { room, terrain } = makeRoom(roomName, {
+      walls: [
+        [24, 14],
+        [25, 14],
+        [26, 14]
+      ],
+      structures,
+      creeps
+    });
+    g.Game = {
+      time: 1200,
+      cpu: { getUsed: () => 0 },
+      map: { getRoomTerrain: () => terrain }
+    };
+    const link =
+      opts.withLink ?? true
+        ? ({
+            id: "lk0" as Id<StructureLink>,
+            structureType: "link",
+            pos: { x: 24, y: 16, roomName } as RoomPosition,
+            store: Object.assign({ getFreeCapacity: () => 0, getCapacity: () => 800 }, { energy: 800 })
+          } as unknown as StructureLink)
+        : undefined;
+    const bank =
+      opts.withBank ?? true
+        ? ({
+            id: "bank0" as Id<StructureStorage>,
+            structureType: "storage",
+            pos: { x: 26, y: 17, roomName } as RoomPosition,
+            store: Object.assign({ getFreeCapacity: () => 700000, getCapacity: () => 1000000 }, { energy: 300000 })
+          } as unknown as StructureContainer)
+        : undefined;
+    const pile = {
+      id: "pile0" as Id<Resource<RESOURCE_ENERGY>>,
+      resourceType: "energy",
+      amount: 15000,
+      pos: { x: 25, y: 15, roomName } as RoomPosition
+    } as unknown as Resource<RESOURCE_ENERGY>;
+    const ctrlNode: WorldNode = {
+      id: "ctrl:c0",
+      kind: "controller",
+      room: roomName,
+      x: 25,
+      y: 14,
+      spots: 3,
+      edges: {},
+      bufferedEnergy: 315000,
+      owned: true,
+      controller: { id: "c0", level: 7, my: true, pos: { x: 25, y: 14, roomName } } as unknown as StructureController,
+      link,
+      stores: bank ? [bank] : [],
+      piles: [pile]
+    };
+    return { room, roomName, ctrlNode };
+  }
+
+  it("redirects a non-adjacent upgrader from a surrounded controller pile straight to the link", () => {
+    const { room, roomName, ctrlNode } = setupSharedLink({ surrounded: true });
+    const stuck = makeCreep(room, roomName, { x: 27, y: 15, work: 15, carry: 2, move: 1, energy: 0 });
+    runUpgrading(ctrlNode, ctrlNode, stuck.creep);
+
+    assert.deepEqual(stuck.calls.moveTo, { x: 24, y: 16, roomName });
+  });
+
+  it("falls through to the controller store when the pile is surrounded and no link exists", () => {
+    const { room, roomName, ctrlNode } = setupSharedLink({ surrounded: true, withLink: false });
+    const stuck = makeCreep(room, roomName, { x: 27, y: 15, work: 15, carry: 2, move: 1, energy: 0 });
+    runUpgrading(ctrlNode, ctrlNode, stuck.creep);
+
+    assert.deepEqual(stuck.calls.moveTo, { x: 27, y: 16, roomName });
+  });
+
+  it("still directs a non-adjacent upgrader to a reachable rotting controller pile", () => {
+    const { room, roomName, ctrlNode } = setupSharedLink({ surrounded: false });
+    const arriving = makeCreep(room, roomName, { x: 27, y: 15, work: 15, carry: 2, move: 1, energy: 0 });
+    runUpgrading(ctrlNode, ctrlNode, arriving.creep);
+
+    assert.deepEqual(arriving.calls.moveTo, { x: 25, y: 15, roomName });
+  });
+
+  it("withdraws immediately for a WORK creep standing beside a non-linkFed controller link when not adjacent to a pile", () => {
+    const { room, roomName, ctrlNode } = setupSharedLink({ surrounded: false });
+    const byLink = makeCreep(room, roomName, { x: 23, y: 16, work: 15, carry: 2, move: 1, energy: 0 });
+    runUpgrading(ctrlNode, ctrlNode, byLink.creep);
+
+    assert.isUndefined(byLink.calls.moveTo);
+    assert.equal(byLink.calls.withdraw, 1);
+  });
+});
+

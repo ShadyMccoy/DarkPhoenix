@@ -55,7 +55,8 @@ export function planUpgraders(
   supplyDist: number,
   arrivalTtl: number,
   maxCount: number,
-  walk?: number
+  walk?: number,
+  linkFed = false
 ): UpgraderPlan | null {
   let best: UpgraderPlan | null = null;
   const fullBody = upgraderBody(budget, 15, walk)?.work === 15;
@@ -67,7 +68,7 @@ export function planUpgraders(
       if (!body || body.work !== work) break;
       const each = scoreUpgrade(body, supplyDist, arrivalTtl, flowEt / count);
       if (!each.ok) continue;
-      const steady = fullBody && supplyDist <= 0 && (count === 1 || budget >= 5000);
+      const steady = fullBody && supplyDist <= 0 && (count === 1 || budget >= 5000 || linkFed);
       const cpEt = steady ? Math.min(body.work * UPGRADE_POWER, flowEt / count) : each.cpEt;
       const net = count * (cpEt - (each.consumes.energyEt - each.cpEt) - cpuPrice * each.consumes.cpuPerTick);
       if (net > (best?.net ?? -Infinity) + 1e-9) {

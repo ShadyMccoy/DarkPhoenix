@@ -47,6 +47,7 @@ Module._resolveFilename = function (request, parent, isMain, options) {
 };
 
 const fastDriver = require(DRIVER_PATH);
+const { controllerRock } = require("./controllerRock");
 const C = fastDriver.constants;
 
 // Surgical in-memory optimization of @screeps/engine modules (keeps 100% real API & physics):
@@ -494,6 +495,13 @@ function terrainToString(arr) {
   return out;
 }
 
+/** `arr` with its controller in rock, as real rooms have it, if it stood in the open (test/sim/controllerRock.js). */
+function seated(arr, objects) {
+  const isWall = (x, y) => (arr[y * 50 + x] & C.TERRAIN_MASK_WALL) !== 0;
+  for (const { x, y } of controllerRock(isWall, objects)) arr[y * 50 + x] = C.TERRAIN_MASK_WALL;
+  return arr;
+}
+
 function makeRoomObject(roomName, spec, gameTime, userId, terrain) {
   const id = spec._id || fastDriver.makeId();
   const base = { _id: id, room: roomName, x: spec.x, y: spec.y, type: spec.type };
@@ -841,7 +849,7 @@ class FastSim {
   }
 
   addRoom(roomName, terrain, objects = []) {
-    const arr = parseTerrain(terrain);
+    const arr = seated(parseTerrain(terrain), objects);
     this.staticTerrainData[roomName] = arr;
     this.terrainStrings[roomName] = terrainToString(arr);
     this.rooms[roomName] = { _id: roomName, status: "normal" };
@@ -1850,10 +1858,13 @@ class FastSim {
     sim.rooms = snap.rooms;
     sim.roomObjects = snap.roomObjects;
     sim.roomInfo = snap.roomInfo || {};
-    sim.terrainStrings = snap.terrainStrings;
+    sim.terrainStrings = { ...snap.terrainStrings };
     sim.staticTerrainData = {};
+    const standing = Object.values(snap.roomObjects).filter(Boolean);
     for (const [r, b64] of Object.entries(snap.terrainBase64 || {})) {
-      sim.staticTerrainData[r] = new Uint8Array(Buffer.from(b64, "base64"));
+      const arr = seated(new Uint8Array(Buffer.from(b64, "base64")), standing.filter(o => o.room === r));
+      sim.staticTerrainData[r] = arr;
+      sim.terrainStrings[r] = terrainToString(arr);
     }
     sim.memoryData = JSON.parse(JSON.stringify(snap.memoryData || {}));
     sim._syncUserRooms();

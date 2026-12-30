@@ -64,7 +64,7 @@ const ROOMS: Room[] = [
     exts: 40,
     spawns: 1,
     event: (s, r) => {
-      s.addRoom(r.name, BORDERED_TERRAIN, [
+      s.addRoomObjects(r.name, [
         { type: "constructionSite", structureType: "terminal", x: 30, y: 18 },
         { type: "constructionSite", structureType: "tower", x: 20, y: 18 }
       ]);

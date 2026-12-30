@@ -45,6 +45,7 @@ import {
   voyageKey
 } from "./planner";
 import { inPeril } from "./perils";
+import { tickRoomRanks } from "./roomRank";
 import { bankReserve } from "./stock";
 import { pointsPerEnergy } from "./trade";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
@@ -510,5 +511,10 @@ export const loop = (): void => {
     runOutposts();
 
     resolveTraffic();
+
+    if (Game.cpu && typeof Game.cpu.getUsed === "function" && Game.cpu.bucket >= 9000 && Game.cpu.limit > 0) {
+      const headroom = Game.cpu.limit * 0.5 - Game.cpu.getUsed();
+      if (headroom > 0) contain("roomRank", () => tickRoomRanks(headroom));
+    }
   });
 };

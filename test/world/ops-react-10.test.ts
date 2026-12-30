@@ -125,15 +125,17 @@ describe("gym 2: 10 labs (RCL8) in a working room", function () {
       let aged = false;
       let cargo = 0;
       let overlap = 0;
-      runFor(sim, 1950, () => {
+      runFor(sim, 2150, () => {
         const crew = tenders(sim).filter(c => sim.memoryData.creeps[c.name].arrived);
         old = old || crew[0]?.name || "";
         const c = crew.find(x => x.name === old);
         if (!c) return;
         if (crew.length > 1) overlap++;
         cargo = Object.keys(c.store).reduce((sum, r) => sum + c.store[r], 0);
-        if (!aged && c.ageTime - sim.gameTime <= 20) {
-          c.ageTime += extra;
+        if (aged || c.ageTime - sim.gameTime > 20) return;
+        if (crew.length === 1) c.ageTime++;
+        else {
+          c.ageTime = sim.gameTime + 17 + extra;
           aged = true;
         }
       });
@@ -182,20 +184,29 @@ describe("gym 2: 10 labs (RCL8) in a working room", function () {
   });
 
   it("a tender wanted just before a miner is due waits until the miner is replaced", () => {
-    const switchAt = 1650;
-    const [plain, reacting] = [0, 12].map(price => {
+    const run = (switchAt: number | null, price: number) => {
       const sim = world(bot.file, { prices: { OH: 0 } });
       const watch = spawnWatch(sim);
       runFor(sim, 2200, tick => {
-        if (tick === switchAt) setPrices(sim, { OH: price });
+        if (switchAt !== null && tick === switchAt) setPrices(sim, { OH: price });
         watch.look(tick);
       });
-      return watch.hires.filter(h => h.from > switchAt);
-    });
+      return watch.hires;
+    };
+    const base = run(null, 0);
+    const nextMiner = base.find(h => h.from >= 1000 && h.job.startsWith("mine:"));
+    assert.exists(nextMiner, "no miner replacement in baseline run");
+    const switchAt = nextMiner!.from - 30;
+    const plain = base.filter(h => h.from > switchAt);
+    const reacting = run(switchAt, 12).filter(h => h.from > switchAt);
     const others = (hires: typeof plain): string[] =>
       hires.filter(h => !h.job.startsWith("react:")).map(h => `${h.from} ${h.job}`);
-    if (process.env.SHOW) console.log("10-lab miner:", plain, reacting);
-    const [due, met] = [plain, reacting].map(hires => hires.find(h => h.job.startsWith("mine:"))!.from);
+    if (process.env.SHOW) console.log("10-lab miner:", { switchAt, plain, reacting });
+    const dueHire = plain.find(h => h.job.startsWith("mine:"));
+    const metHire = reacting.find(h => h.job.startsWith("mine:"));
+    assert.exists(dueHire, "no miner was due, so nothing was tested");
+    assert.exists(metHire, "the miner was never replaced when reacting");
+    const [due, met] = [dueHire!.from, metHire!.from];
     assert.isBelow(due, switchAt + 2 * 25 + 90, "no miner was due, so nothing was tested");
     assert.equal(met, due, "the tender delayed the miner");
     assert.equal(others(reacting)[0], others(plain)[0]);

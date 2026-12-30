@@ -1,5 +1,6 @@
 import { assert } from "chai";
 import { keepCrews, planRoom } from "../../src/ops/planner";
+import { shipShare } from "../../src/ops/worth";
 import type { NodeGraph, WorldNode } from "../../src/ops/types";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const C = require("@screeps/common/lib/constants");
@@ -421,6 +422,46 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     );
   });
 
+  const sendOf200 = (donorTermEnergy: number, targetFree?: number) => {
+    const graph = makeGraph({
+      storageEnergy: 200000,
+      energyAvailable: 12900,
+      donorTermEnergy,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0,
+      landDist: 164
+    });
+    graph.terminalTargets![0].inflowEt = 133.3 - 20;
+    if (targetFree !== undefined) (graph.terminalTargets![0].terminal!.store as any).getFreeCapacity = () => targetFree;
+    const plan = planRoom(graph);
+    const send = plan.ops.find(op => op.kind === "send");
+    if (send?.kind !== "send") throw new Error(`no send planned (${plan.chains.join(" | ")})`);
+    const load = plan.ops.find(op => op.kind === "haul" && op.inputs.toNodeId === graph.terminalNode!.id);
+    if (load?.kind !== "haul") throw new Error(`no term-load planned (${plan.chains.join(" | ")})`);
+    return { send, load };
+  };
+
+  it("fills a send of 200 up to what its fee ships, and hires no hauler parts for the extra", () => {
+    const { send, load } = sendOf200(1000);
+    assert.equal(send.inputs.cost, Math.ceil(200 * (1 - Math.exp(-3 / 30))));
+    assert.equal(send.inputs.amount, 210);
+    assert.closeTo(
+      load.inputs.supply.rate,
+      20 * (1 + shipShare(3)),
+      0.1,
+      "the extra comes out of what the terminal holds, not out of a bigger hauler"
+    );
+  });
+
+  it("sends what was asked when the terminal holds nothing to fill up from", () => {
+    assert.equal(sendOf200(229).send.inputs.amount, 200);
+    assert.equal(sendOf200(230).send.inputs.amount, 210);
+  });
+
+  it("fills a send up to no more than the target has room for", () => {
+    assert.equal(sendOf200(1000, 203).send.inputs.amount, 203);
+  });
+
   it("drops stale term-unload when send/term-load is active and stale term-load when term-unload is active (keepCrews)", () => {
     const graph = makeGraph({
       storageEnergy: 40000,
@@ -527,5 +568,80 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
       "stale term-load must drop when term-unload is active"
     );
     assert.isTrue(keptUnload.ops.some(o => o.id === srcHaulOp.id), "unrelated src->spawn haul must be kept");
+  });
+
+  it("keeps 5000 energy in terminal on yieldToClimbing pause when bankSpare > 0, and unloads when bankSpare <= 0", () => {
+    const pausedHigh = makeGraph({
+      storageEnergy: 14850,
+      energyAvailable: 12900,
+      donorTermEnergy: 4000,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    (pausedHigh.terminalTargets![0] as any).inflowEt = 200;
+    const planHigh = planRoom(pausedHigh);
+    assert.isFalse(
+      planHigh.ops.some(o => o.kind === "send"),
+      "test setup must pause send when target inflowEt covers wantEt"
+    );
+    assert.isFalse(
+      planHigh.ops.some(
+        o => o.kind === "haul" && o.inputs.supply.at.startsWith("terminal:") && o.inputs.toNodeId === "spawn:W1N1"
+      ),
+      "donor pausing send with bankSpare > 0 must keep <= 5000 in terminal"
+    );
+
+    const pausedLow = makeGraph({
+      storageEnergy: 500,
+      energyAvailable: 12000,
+      donorTermEnergy: 700,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    (pausedLow.terminalTargets![0] as any).inflowEt = 200;
+    const planLow = planRoom(pausedLow);
+    assert.isTrue(
+      planLow.ops.some(
+        o => o.kind === "haul" && o.inputs.supply.at.startsWith("terminal:") && o.inputs.toNodeId === "spawn:W1N1"
+      ),
+      "donor with bankSpare <= 0 may still unload terminal energy for refills"
+    );
+  });
+
+  it("buffers term-load to >=2000 with +1000 hysteresis and sizes at least 2C2M at dist=1", () => {
+    const gStart = makeGraph({
+      storageEnergy: 40000,
+      energyAvailable: 12900,
+      donorTermEnergy: 1500,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    gStart.spawnNode!.edges[gStart.terminalNode!.id] = { dist: 1, steps: 1, roaded: false, tiles: 0 };
+    const planStart = planRoom(gStart);
+    const loadStart = planStart.ops.find(
+      o => o.kind === "haul" && o.inputs.toNodeId === gStart.terminalNode!.id
+    );
+    assert.isDefined(loadStart, "must keep emitting term-load below 2000 buffer");
+    assert.isAtLeast(loadStart!.body.carry, 2, "dist=1 term-load must size at least 2C2M");
+    assert.equal(loadStart!.target, 1, "low-flow term-load must still hire only 1 loader");
+
+    const gHold = makeGraph({
+      storageEnergy: 40000,
+      energyAvailable: 12900,
+      donorTermEnergy: 2500,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    gHold.spawnNode!.edges[gHold.terminalNode!.id] = { dist: 1, steps: 1, roaded: false, tiles: 0 };
+    const planCold = planRoom(gHold);
+    assert.isFalse(
+      planCold.ops.some(o => o.kind === "haul" && o.inputs.toNodeId === gHold.terminalNode!.id),
+      "without prior term-load, 2500 >= 2000 must not start term-load"
+    );
+    const planWarm = planRoom(gHold, planStart);
+    assert.isTrue(
+      planWarm.ops.some(o => o.kind === "haul" && o.inputs.toNodeId === gHold.terminalNode!.id),
+      "with prior active term-load, hysteresis must keep loading below 3000"
+    );
   });
 });

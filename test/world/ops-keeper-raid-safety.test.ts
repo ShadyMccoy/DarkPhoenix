@@ -35,7 +35,6 @@ const stock = (sim: any): void => {
 
 function setupWorld(botFile: string, nextSpawnTime = 1000): any {
   const sim = keeperGymWorld({ botFile }, { rcl: 7, layout: "live W6S25", centre: true });
-  sim.memoryData.keeperRooms = [KEEPER_ROOM];
   for (const o of objects(sim)) if (o.type === "keeperLair") o.nextSpawnTime = nextSpawnTime;
   return sim;
 }
@@ -159,7 +158,8 @@ describe("ops keeper & centre raid safety", function () {
 
   it("centre haulers do not enter or cross a raided keeper room from either side", () => {
     const sim = setupWorld(bot.file, 1000);
-    runFor(sim, 2, () => stock(sim));
+    // The centre is found once the plan holds the keeper room.
+    runFor(sim, 60, () => stock(sim));
     const job = centreHaulJob(sim);
     const homePos = openExitNear(sim, HOME, 46);
     const centrePos = openExitNear(sim, CENTRE_ROOM, 3);

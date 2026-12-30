@@ -1,0 +1,97 @@
+diff --git a/src/ops/planner.ts b/src/ops/planner.ts
+index ebb06d2..652a62e 100644
+--- a/src/ops/planner.ts
++++ b/src/ops/planner.ts
+@@ -2625,6 +2625,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     const uSpawnDirect = scoreSpawn(uBody, ctrlSteps);
+     const singleDirect = scoreUpgrade(uBody, ctrlDist, uSpawnDirect.arrivalTtl ?? 0, 100);
+     const singleParked = scoreUpgrade(uBody, 0, uSpawnDirect.arrivalTtl ?? 0, 100);
++    const upCostPerEt =
++      singleParked.ok && singleParked.cpEt > 0
++        ? (singleParked.consumes.energyEt - singleParked.cpEt) / singleParked.cpEt
++        : 0;
++    const bridgeBudgetEt = Math.max(0, (spawnResidualEt - upCostPerEt * directCtrlEt) / (1 + upCostPerEt));
+ 
+     // Evaluate bridging spawnResidualEt -> ctrlNode via haul(spawn->ctrl).
+     // (When directCtrlEt > 0, upgraders MUST stay parked at ctrlNode!)
+@@ -2634,7 +2639,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     const existingCtrlLinkInEt = ctrlLinkInflowEt();
+     const ctrlLinkTotalCapEt = existingCtrlLinkInEt > 0 ? ctrlLinkSharedCapEt : ctrlLinkMaxDrainEt;
+     const spawnLinkRemEt = Math.max(0, ctrlLinkTotalCapEt - existingCtrlLinkInEt);
+-    if (!bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
++    if (!bankInReach && bridgeBudgetEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
+       const allowBridgeLink = spawnCanFeedCtrlLink && spawnLinkRemEt > 0.5;
+       const upPartsPerCp = singleParked.consumes.spawnPartsEt / Math.max(singleParked.cpEt, 0.1);
+       const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number): number => {
+@@ -2669,8 +2674,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+           Math.max(SOURCE_RATE, partsLeft / (sample.spawnPartsEt / sample.outputEt + upPartsPerCp)),
+           Math.max(1, (rclUpgradeCap - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1))
+         );
+-      for (const sample of bridgeLegs(Math.min(spawnResidualEt, SOURCE_RATE), allowBridgeLink)) {
+-        const targetFlow = sized(sample, spawnResidualEt, spareSpawn);
++      for (const sample of bridgeLegs(Math.min(bridgeBudgetEt, SOURCE_RATE), allowBridgeLink)) {
++        const targetFlow = sized(sample, bridgeBudgetEt, spareSpawn);
+         const leg = legFor(
+           sample.kind,
+           sample.kind === "link" ? Math.min(targetFlow, spawnLinkRemEt) : targetFlow,
+@@ -2680,7 +2685,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+         pushCand(leg, null);
+         if (leg.kind !== "link") continue;
+         const sent = Math.min(leg.flow, LINK_CAPACITY / Math.max(1, leg.linkRange ?? 1), spawnLinkRemEt);
+-        const left = Math.min(spawnResidualEt - sent, rclUpgradeCap - directCtrlEt - leg.outputEt);
++        const left = Math.min(bridgeBudgetEt - sent, rclUpgradeCap - directCtrlEt - leg.outputEt);
+         if (left <= 0.5) continue;
+         for (const topSample of bridgeLegs(Math.min(left, SOURCE_RATE), false)) {
+           const top = legFor(
+@@ -2723,7 +2728,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+     let directNet = -Infinity;
+     let direct: ReturnType<typeof planUpgraders> = null;
+     if (directCtrlEt <= 0.5 && singleDirect.ok && singleDirect.cpEt > 0) {
+-      const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
++      const directCostPerEt = (singleDirect.consumes.energyEt - singleDirect.cpEt) / singleDirect.cpEt;
++      const directBudgetEt = Math.max(0, spawnResidualEt / (1 + directCostPerEt));
++      const cappedRes = Math.min(rclUpgradeCap, directBudgetEt);
+       const best = planUpgraders(
+         cappedRes,
+         budget,
+@@ -2812,7 +2819,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+       let usedByBridgeSpawn = 0;
+       if (useBridge && bridgeHaulLeg) {
+         const haulLeg: ScoredLeg | null = bridgeHaulLeg.kind === "link" ? bridgeTopUp : bridgeHaulLeg;
+-        const maxBridgeEt = Math.min(spawnResidualEt, Math.max(0, rclUpgradeCap - directCtrlEt));
++        const maxBridgeEt = Math.min(bridgeBudgetEt, Math.max(0, rclUpgradeCap - directCtrlEt));
+         let haulResidualEt = maxBridgeEt;
+         let wireSentEt = 0;
+         if (bridgeHaulLeg.kind === "link") {
+@@ -2822,7 +2829,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+           pushLink(flow("energy", spawnNode.id, sent), ctrlNode.id, bridgeHaulLeg.linkRange ?? 1, 200);
+           bridgedEt = bridgeHaulLeg.outputEt;
+           wireSentEt = sent;
+-          haulResidualEt = Math.max(0, Math.min(spawnResidualEt - sent, rclUpgradeCap - directCtrlEt - bridgedEt));
++          haulResidualEt = Math.max(0, Math.min(bridgeBudgetEt - sent, rclUpgradeCap - directCtrlEt - bridgedEt));
+           chains.push(
+             `bridge(WIRE): link(r=${String(bridgeHaulLeg.linkRange)}) -> ctrl => ${bridgedEt.toFixed(1)} e/t`
+           );
+@@ -2910,7 +2917,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+       );
+     } else if (direct) {
+       const { body: dBody, each } = direct;
+-      const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
++      const directCostPerEt = singleDirect.ok && singleDirect.cpEt > 0 ? (singleDirect.consumes.energyEt - singleDirect.cpEt) / singleDirect.cpEt : 0;
++      const cappedRes = Math.min(rclUpgradeCap, Math.max(0, spawnResidualEt / (1 + directCostPerEt)));
+       const maxByStaffed = Math.ceil(Math.max(staffedSpawnDeliveredEt, each.cpEt) / each.cpEt);
+       const wanted = Math.max(1, Math.min(direct.count, maxByStaffed, upSpots));
+       emitUpgrade(
+diff --git a/src/ops/upgradeScore.ts b/src/ops/upgradeScore.ts
+index dcfc499..c5db16f 100644
+--- a/src/ops/upgradeScore.ts
++++ b/src/ops/upgradeScore.ts
+@@ -68,7 +68,7 @@ export function planUpgraders(
+       const each = scoreUpgrade(body, supplyDist, arrivalTtl, flowEt / count);
+       if (!each.ok) continue;
+       const steady = fullBody && supplyDist <= 0 && (count === 1 || budget >= 5000);
+-      const cpEt = steady ? Math.min(body.work * UPGRADE_POWER, flowEt / count) : each.cpEt;
++      const cpEt = steady ? Math.min(body.work * UPGRADE_POWER * (count === 1 ? 1 : 0.95), flowEt / count) : each.cpEt;
+       const net = count * (cpEt - (each.consumes.energyEt - each.cpEt) - cpuPrice * each.consumes.cpuPerTick);
+       if (net > (best?.net ?? -Infinity) + 1e-9) {
+         best = { count, body, each, net };
