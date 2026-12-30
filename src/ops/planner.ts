@@ -79,7 +79,7 @@ import {
   upgraderBody,
   workmanBody
 } from "../sizing";
-import { BoostRequest, planRecipe, recipeChain, totalStock } from "./labs";
+import { BoostRequest, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { MIN_LOT, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
@@ -3229,7 +3229,24 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const goal = labState.choice?.goal;
     const steps = goal ? recipeChain(goal.target) : [];
     /** What the labs still turn into a stronger boost is not used up on the way. */
-    const inWork = (r: string): number => (goal && r !== goal.target && steps.includes(r) ? goal.batch : 0);
+    const inWork = (r: string): number => {
+      if (!goal || r === goal.target || !steps.includes(r)) return 0;
+      let total = 0;
+      const visit = (product: string, amount: number): void => {
+        const recipe = recipeOf(product);
+        if (!recipe || amount <= 0) return;
+        const [a, b] = recipe;
+        const check = (item: string, partner: string): void => {
+          const paired = Math.min(amount, labState.owned[partner] ?? 0);
+          if (item === r) total += paired;
+          else if (steps.includes(item)) visit(item, Math.max(0, paired - (labState.owned[item] ?? 0)));
+        };
+        check(a, b);
+        check(b, a);
+      };
+      visit(goal.target, goal.batch);
+      return total;
+    };
     const mineral = UPGRADE_BOOSTS.find(r => (labState.owned[r] ?? 0) - inWork(r) >= needMineral);
     if (!mineral) return null;
     const labs = labNode.labs ?? [];
