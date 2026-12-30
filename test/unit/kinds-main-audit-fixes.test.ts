@@ -172,6 +172,7 @@ describe("kinds.ts and main.ts static audit fixes", () => {
           builtHomes.push(room.name);
           return {
             roomName: room.name,
+            raids: {},
             spawnNode: { id: `spn:${room.name}`, room: room.name, x: 25, y: 25, spawns: [] },
             sourceNodes: [],
             openSites: [],

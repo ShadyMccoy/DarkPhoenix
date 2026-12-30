@@ -86,6 +86,49 @@ describe("ops crossing keeper rooms", function () {
     assert.deepEqual([...crossed], ["scout"]);
   });
 
+  it("a dead end nearer than the way round past the keepers does not hold a claimer", () => {
+    // Swamp in spots, as in real rooms: every tile has to be looked at. Exits only in the middle of a side.
+    const inMiddle = (i: number): boolean => i > 15 && i < 35;
+    const open = (sides: string): string[] =>
+      BORDERED_TERRAIN.map((row, y) =>
+        [...row]
+          .map((t, x) => {
+            const side = y === 0 ? "up" : y === 49 ? "down" : x === 0 ? "left" : x === 49 ? "right" : "";
+            if (side) return sides.includes(side) && inMiddle(side === "up" || side === "down" ? x : y) ? "." : "#";
+            return (x * 7 + y * 11) % 5 < 2 ? "~" : t;
+          })
+          .join("")
+      );
+    const sim = new FastSim({ botFile: bot.file, logConsole: false, fog: true });
+    sim.addRoom("W1N1", open("left up"), [
+      { type: "controller", x: 25, y: 10, owned: true, level: 4, progress: 0 },
+      { type: "source", x: 35, y: 35 },
+      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
+      ...extensions(20, { energy: 50, level: 4 })
+    ]);
+    sim.addRoom("W2N1", open("right"), []);
+    sim.addRoom("W1N2", open("down left"), [lair(42, 8), keeperSource(44, 10)]);
+    sim.addRoom("W2N2", open("right left"), []);
+    sim.addRoom("W3N2", open("right down"), []);
+    sim.addRoom("W3N1", open("up"), [
+      { type: "controller", x: 25, y: 25 },
+      { type: "source", x: 35, y: 35 }
+    ]);
+    setGcl(sim, 2);
+    const trod = new Set<string>();
+    const claimed = (): boolean => {
+      stock(sim, "W1N1");
+      for (const c of mine(sim)) if (/^claim:/.test(jobOf(sim, c.name))) trod.add(c.room);
+      return findAll(sim, "controller").some(o => o.room === "W3N1" && o.user);
+    };
+    const done = runUntil(sim, 2500, claimed);
+    const told = JSON.stringify({ trod: [...trod], rooms: sim.memoryData.opsRooms });
+    assert.isAbove(trod.size, 0, `no claimer was hired: ${told}`);
+    assert.isTrue(done, `never claimed: ${told}`);
+    assert.notInclude([...trod], "W2N1", "went into the dead end");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
+
   it("no safe tile through the keeper room: nobody is sent to claim beyond it", () => {
     const hall = BORDERED_TERRAIN.map((row, y) =>
       Math.abs(y - 25) > 3 ? "#".repeat(50) : `.${row.slice(1, 49)}.`

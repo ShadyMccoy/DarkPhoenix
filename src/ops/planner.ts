@@ -3943,6 +3943,22 @@ function planScout(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] 
   return wanted ? [`scout(${graph.unseen.length} rooms)`] : [];
 }
 
+/** The guards that would beat the raid on a home without a tower. */
+function homeGuards({ rooms, roomName, raids, towers }: NodeGraph): ReturnType<typeof guardCrew> {
+  const raid: Raid | undefined = raids[roomName];
+  if (!raid?.npc || towers.length > 0) return null;
+  return guardCrew(rooms[roomName].energyCapacityAvailable, raid, GUARDS_FOR_HOME);
+}
+
+/** Invaders give up at once in an owned room with nobody in it, so a raid no guard can be sent to beat is left alone. */
+export function mustLeaveHome(graph: NodeGraph): boolean {
+  const { roomName, raids, towers } = graph;
+  if (graph.safe || towers.length > 0 || !raids[roomName]?.npc) return false;
+  const guards = homeGuards(graph);
+  if (!guards) return true;
+  return !crewOn(graph, `guard:${roomName}`) && opsBodyCost(guards.body) > graph.rooms[roomName].energyAvailable;
+}
+
 /** Towers shoot at home. Elsewhere, and at home before the first tower, invaders are met by guards. */
 function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
   const { roomName, raids, towers } = graph;
@@ -3965,14 +3981,8 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
     const raid: Raid | undefined = raids[room];
     const walks = graph.sourceNodes.filter(s => s.room === room).map(s => walkTo(graph, s.id));
     const walk = room === roomName || walks.length === 0 ? 0 : Math.min(...walks);
-    const crew =
-      raid?.npc && (room !== roomName || towers.length === 0)
-        ? guardCrew(
-            graph.rooms[roomName].energyCapacityAvailable,
-            raid,
-            room === roomName ? GUARDS_FOR_HOME : GUARDS_FOR_REMOTE
-          )
-        : null;
+    const away = raid?.npc ? guardCrew(graph.rooms[roomName].energyCapacityAvailable, raid, GUARDS_FOR_REMOTE) : null;
+    const crew = room === roomName ? homeGuards(graph) : away;
     const inTime = crew && raid.until - graph.tick > (scoreSpawn(crew.body, walk).deliveryTicks ?? 0) + 50;
     if (!inTime && !crewOn(graph, `guard:${room}`)) continue;
     const body = crew?.body ?? { work: 0, carry: 0, move: 1, ranged: 1 };

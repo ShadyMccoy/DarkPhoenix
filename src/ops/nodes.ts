@@ -2564,6 +2564,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     claimMine: realm.claimMine[room.name],
     voyage: realm.voyages[room.name],
     raids,
+    safe: (controller?.safeMode ?? 0) > 0,
     cores,
     hostiles: cache.hostiles,
     dens,
