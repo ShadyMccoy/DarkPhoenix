@@ -251,7 +251,7 @@ export function installTraffic(): void {
           const wait = stuck.get(this.name);
           const off =
             wait &&
-            wait.ticks >= STUCK_TICKS &&
+            wait.ticks >= HELD_UP_TICKS &&
             wait.room === roomName &&
             wait.x === this.pos.x &&
             wait.y === this.pos.y
