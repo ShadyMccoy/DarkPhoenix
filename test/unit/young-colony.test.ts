@@ -221,3 +221,129 @@ describe("young-colony: settling builders stay in pickSpawn mustHave", () => {
     );
   });
 });
+
+describe("young-colony: settling ops preempt unstaffed non-primary home-source haulers", () => {
+  type TestCreep = {
+    name: string;
+    spawning: boolean;
+    ticksToLive: number;
+    getActiveBodyparts: (t: string) => number;
+    memory: { job?: string };
+  };
+  const bodyFn = (work: number, carry: number, move: number) => (t: string) =>
+    t === "work" ? work : t === "carry" ? carry : t === "move" ? move : 0;
+  const makeFixture = (creeps: TestCreep[], bufferedEnergy: number, includeHome2Haul = true) => {
+    const g = graphWith(creeps, bufferedEnergy);
+    g.nodes["src:home0"] = { id: "src:home0", kind: "source", room: ROOM, x: 10, y: 25, edges: {} } as never;
+    g.nodes["src:home1"] = { id: "src:home1", kind: "source", room: ROOM, x: 40, y: 25, edges: {} } as never;
+    const [m0Spawn, m0] = makeCrewedOp(
+      "mine",
+      ROOM,
+      { spawnNodeId: `spawn:${ROOM}`, sourceNodeId: "src:home0", body: { work: 5, carry: 0, move: 1 }, count: 1, walk: 10, sourceRate: 10 },
+      { priority: 500, replaceLead: 30 }
+    );
+    const [h0Hands, h0] = makeCrewedOp(
+      "haul",
+      ROOM,
+      { spawnNodeId: `spawn:${ROOM}`, supply: flow("energy", "src:home0", 10), toNodeId: `spawn:${ROOM}`, body: { work: 0, carry: 5, move: 5 }, count: 1, dist: 10, walk: 10 },
+      { priority: 400, replaceLead: 30 }
+    );
+    const [m1Spawn, m1] = makeCrewedOp(
+      "mine",
+      ROOM,
+      { spawnNodeId: `spawn:${ROOM}`, sourceNodeId: "src:home1", body: { work: 5, carry: 0, move: 1 }, count: 1, walk: 15, sourceRate: 10 },
+      { priority: 490, replaceLead: 30 }
+    );
+    const [h1Hands, h1] = makeCrewedOp(
+      "haul",
+      ROOM,
+      { spawnNodeId: `spawn:${ROOM}`, supply: flow("energy", "src:home1", 10), toNodeId: `spawn:${ROOM}`, body: { work: 0, carry: 5, move: 5 }, count: 1, dist: 15, walk: 15 },
+      { priority: 390, replaceLead: 60 }
+    );
+    const [smSpawn, settleMine] = makeCrewedOp(
+      "mine",
+      ROOM,
+      { spawnNodeId: `spawn:${ROOM}`, sourceNodeId: "src:colony", body: { work: 5, carry: 0, move: 5 }, count: 1, walk: 40, sourceRate: 10 },
+      { priority: 385, replaceLead: 70 }
+    );
+    const [sbHands, settleBuild] = makeCrewedOp(
+      "build",
+      ROOM,
+      {
+        spawnNodeId: `spawn:${ROOM}`,
+        supply: flow("energy", "src:colony", 10),
+        site: { id: "spawnSite", room: COLONY, x: 25, y: 25, structureType: "spawn", cost: 15000, gainEt: 0, forNodeId: "", why: "" },
+        body: { work: 4, carry: 6, move: 10 },
+        count: 3,
+        walk: 40,
+        dist: 11
+      },
+      { priority: 225, replaceLead: 70 }
+    );
+    const ops: Op[] = [m0Spawn, m0, h0Hands, h0, m1Spawn, m1, ...(includeHome2Haul ? [h1Hands, h1] : []), smSpawn, settleMine, sbHands, settleBuild];
+    const plan: OpPlan = { tick: 100, room: ROOM, ops, expectedCpEt: 0, expectedMinedEt: 30, chains: [] };
+    return { g, plan, m0, h0, m1, h1, settleMine, settleBuild };
+  };
+
+  it("picks unstaffed settling miner over unstaffed non-primary home-source hauler when buffered energy exists", () => {
+    const base = makeFixture([], 500);
+    const creeps: TestCreep[] = [
+      { name: "m0", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m0.id } },
+      { name: "h0", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(0, 5, 5), memory: { job: base.h0.id } },
+      { name: "m1", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m1.id } }
+    ];
+    const { g, plan, settleMine } = makeFixture(creeps, 500);
+    const pick = pickSpawn(g, plan);
+    assert.equal(pick.op?.id, settleMine.id, `expected settling miner (${settleMine.id}), got ${pick.op?.id} (${pick.rule})`);
+  });
+
+  it("picks unstaffed settling builder over unstaffed non-primary home-source hauler once its settling miner is staffed", () => {
+    const base = makeFixture([], 500);
+    const creeps: TestCreep[] = [
+      { name: "m0", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m0.id } },
+      { name: "h0", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(0, 5, 5), memory: { job: base.h0.id } },
+      { name: "m1", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m1.id } },
+      { name: "sm", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 5), memory: { job: base.settleMine.id } }
+    ];
+    const { g, plan, settleBuild } = makeFixture(creeps, 500);
+    const pick = pickSpawn(g, plan);
+    assert.equal(pick.op?.id, settleBuild.id, `expected settling builder (${settleBuild.id}), got ${pick.op?.id} (${pick.rule})`);
+  });
+
+  it("does not preempt non-primary home-source hauler when bufferedEnergy and bankFlow are both zero", () => {
+    const base = makeFixture([], 0);
+    const creeps: TestCreep[] = [
+      { name: "m0", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m0.id } },
+      { name: "h0", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(0, 5, 5), memory: { job: base.h0.id } },
+      { name: "m1", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m1.id } }
+    ];
+    const { g, plan, h1 } = makeFixture(creeps, 0);
+    const pick = pickSpawn(g, plan);
+    assert.equal(pick.op?.id, h1.id, `expected home2 hauler (${h1.id}) when unbuffered, got ${pick.op?.id} (${pick.rule})`);
+  });
+
+  it("does not preempt when primary feed hauler is missing", () => {
+    const base = makeFixture([], 500);
+    const creeps: TestCreep[] = [
+      { name: "m0", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m0.id } },
+      { name: "m1", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m1.id } }
+    ];
+    const { g, plan, h0 } = makeFixture(creeps, 500);
+    const pick = pickSpawn(g, plan);
+    assert.equal(pick.op?.id, h0.id, `expected primary hauler (${h0.id}), got ${pick.op?.id} (${pick.rule})`);
+  });
+
+  it("does not preempt a live expiring non-primary home-source hauler", () => {
+    const base = makeFixture([], 500);
+    const creeps: TestCreep[] = [
+      { name: "m0", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m0.id } },
+      { name: "h0", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(0, 5, 5), memory: { job: base.h0.id } },
+      { name: "m1", spawning: false, ticksToLive: 1400, getActiveBodyparts: bodyFn(5, 0, 1), memory: { job: base.m1.id } },
+      { name: "h1", spawning: false, ticksToLive: 40, getActiveBodyparts: bodyFn(0, 5, 5), memory: { job: base.h1.id } }
+    ];
+    const { g, plan, h1 } = makeFixture(creeps, 500);
+    const pick = pickSpawn(g, plan);
+    assert.equal(pick.op?.id, h1.id, `expected expiring home2 hauler (${h1.id}), got ${pick.op?.id} (${pick.rule})`);
+  });
+});
+

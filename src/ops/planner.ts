@@ -4574,6 +4574,21 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         countJobStaff(jobCreeps(o.id), 0) > 0
     );
   };
+  const settleRank = (x: { op: Op; have: number }): number => {
+    if (!settles(x.op)) return 3;
+    if (settlingBuilds.has(x.op.id)) return x.have === 0 && settlingMinerStaffed(x.op) ? 0 : 2;
+    return x.op.kind === "mine" ? 1 : 0;
+  };
+  const nonPrimaryHomeSourceHaul = (op: Op): boolean =>
+    isHaulLike(op) &&
+    !isPrimaryFeedHaul(op) &&
+    !isCtrlHaul(op) &&
+    graph.nodes[op.inputs.supply.at]?.kind === "source" &&
+    graph.nodes[op.inputs.supply.at]?.room === graph.roomName;
+  const urgentSettle =
+    (bankedEt > 0 || (graph.spawnNode?.bufferedEnergy ?? 0) > 0) &&
+    primaryIncomplete.length === 0 &&
+    incomplete.some(x => x.have === 0 && settleRank(x) <= 1);
   // Keep what produces producing: a working miner nobody hauls for is mining onto
   // the ground, and a producing body about to expire is replaced before any new sink.
   const unhauled = incomplete.filter(x => {
@@ -4583,6 +4598,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         (intoCtrlNow(x.op) && staffOf(x.op, 0) > 0) ||
         (upUrgent && x.op.kind !== "fill" && (x.op.kind !== "mine" || staffOf(x.op, 80) > 0) && staffOf(x.op, 0) > 0))
     ) {
+      return false;
+    }
+    if (urgentSettle && x.have === 0 && staffOf(x.op, 0) === 0 && nonPrimaryHomeSourceHaul(x.op)) {
       return false;
     }
     return (
@@ -4609,7 +4627,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   } else if (unhauled.length > 0) {
     rule = "keep-producers-alive";
     pickList = unhauled.sort((a, b) => keystone(b.op) - keystone(a.op) || pairedOrder(a, b));
-  } else if (upBackpressure) {
+  } else if (upBackpressure && !urgentSettle) {
     rule = "upgraders-for-direct-drop";
     pickList = upIncomplete;
   } else {
@@ -4649,11 +4667,6 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       const ra = reserveRemTicks(a);
       const rb = reserveRemTicks(b);
       return ra < RESERVE_URGENT || rb < RESERVE_URGENT ? ra - rb : 0;
-    };
-    const settleRank = (x: { op: Op; have: number }): number => {
-      if (!settles(x.op)) return 3;
-      if (settlingBuilds.has(x.op.id)) return x.have === 0 && settlingMinerStaffed(x.op) ? 0 : 2;
-      return x.op.kind === "mine" ? 1 : 0;
     };
     if (mustHave.length > 0) {
       rule = "one-of-each-sink";
