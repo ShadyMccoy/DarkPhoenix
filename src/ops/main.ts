@@ -275,12 +275,16 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     }
     orphanSince.delete(c.name);
     if (op.kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
+      const c0 = Game.cpu.getUsed();
       runFromKeepers(c);
+      bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
       continue;
     }
     const raided = raidedRoom(graph, op);
     if (raided && graph.spawnNode && !(c.memory.d && c.room.name !== raided)) {
+      const c0 = Game.cpu.getUsed();
       runRetreat(graph.spawnNode, raided, c);
+      bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
       continue;
     }
     if (storageCapped && op.retiring && (op.kind === "mine" || op.kind === "haul" || op.kind === "roadHaul")) {
@@ -329,6 +333,24 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     if (node.bufferedMineral !== undefined) stock[`mineral@${node.id}`] = node.bufferedMineral;
   }
   if (graph.spawnNode) stock[`energy@${graph.spawnNode.id}`] += graph.rooms[graph.roomName].energyAvailable;
+  for (const c of graph.rooms[graph.roomName].creeps) {
+    if (c.spawning || !c.memory.job) continue;
+    const op = opsById.get(c.memory.job);
+    if (!op) continue;
+    const energy = c.store[RESOURCE_ENERGY] ?? 0;
+    if (op.kind === "haul" || op.kind === "roadHaul") {
+      const k = `energy@${op.inputs.supply.at}`;
+      stock[k] = (stock[k] ?? 0) + energy;
+    } else if (op.kind === "haulMineral") {
+      const mk = `mineral@${op.inputs.supply.at}`;
+      const mineral = c.memory.fetch ? 0 : Math.max(0, c.store.getUsedCapacity() - energy);
+      stock[mk] = (stock[mk] ?? 0) + mineral;
+      if (graph.spawnNode) {
+        const ek = `energy@${graph.spawnNode.id}`;
+        stock[ek] = (stock[ek] ?? 0) + energy;
+      }
+    }
+  }
   const atWork = graph.rooms[graph.roomName].creeps.filter(
     c => c.memory.arrived && c.memory.job?.startsWith("upgrade:")
   );
