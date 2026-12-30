@@ -112,6 +112,7 @@ function runTellerTick(opts: {
 
 function runKeeperTick(opts: {
   carried?: number;
+  carryCap?: number;
   linkEnergy?: number;
   cooldown?: number;
   ctrlEnergy?: number;
@@ -120,19 +121,25 @@ function runKeeperTick(opts: {
   filler?: boolean;
   reserve?: number;
   extFree?: number;
+  storeX?: number;
+  storeY?: number;
+  linkX?: number;
+  linkY?: number;
+  creepX?: number;
+  creepY?: number;
 }): string[] {
-  const link = makeLink("sl", 27, 25, opts.linkEnergy ?? 0, opts.cooldown ?? 0).link;
-  const bank = makeBank(opts.bankEnergy ?? 50000);
+  const link = makeLink("sl", opts.linkX ?? 27, opts.linkY ?? 25, opts.linkEnergy ?? 0, opts.cooldown ?? 0).link;
+  const bank = makeBank(opts.bankEnergy ?? 50000, opts.storeX ?? 25, opts.storeY ?? 27);
   const names = new Map<object, string>([
     [link, "link"],
     [bank, "bank"]
   ]);
   const intents: string[] = [];
   const creep = {
-    pos: { x: 26, y: 26, roomName: "W1N1" },
+    pos: { x: opts.creepX ?? 26, y: opts.creepY ?? 26, roomName: "W1N1" },
     room: { name: "W1N1" },
     memory: { arrived: true },
-    store: makeStore(opts.carried ?? 0, 400),
+    store: makeStore(opts.carried ?? 0, opts.carryCap ?? 400),
     ticksToLive: 1000,
     transfer: (t: object) => (intents.push(`transfer ${names.get(t)!}`), OK),
     withdraw: (t: object) => (intents.push(`withdraw ${names.get(t)!}`), OK),
@@ -214,6 +221,25 @@ describe("FIX-SPAWNLINK-HALFSHOT", () => {
       );
     });
 
+    it("pre-loads at cd <= 4 for 400C and keeps cd <= 1 for 800C when inbound links feed the hub", () => {
+      assert.deepEqual(
+        runKeeperTick({ carryCap: 400, linkEnergy: 0, cooldown: 4, ctrlEnergy: 0, linkInflowEt: 20 }),
+        ["withdraw bank"]
+      );
+      assert.deepEqual(
+        runKeeperTick({ carryCap: 400, linkEnergy: 400, cooldown: 4, ctrlEnergy: 0, linkInflowEt: 20 }),
+        ["withdraw bank"]
+      );
+      assert.deepEqual(
+        runKeeperTick({ carryCap: 800, linkEnergy: 0, cooldown: 2, ctrlEnergy: 0, linkInflowEt: 20 }),
+        []
+      );
+      assert.deepEqual(
+        runKeeperTick({ carryCap: 800, linkEnergy: 0, cooldown: 1, ctrlEnergy: 0, linkInflowEt: 20 }),
+        ["withdraw bank"]
+      );
+    });
+
     it("still drains spawn link when controller link is full and spawn link is off cooldown", () => {
       assert.deepEqual(
         runKeeperTick({ linkEnergy: 300, cooldown: 0, ctrlEnergy: 800, linkInflowEt: 0 }),
@@ -249,6 +275,25 @@ describe("FIX-SPAWNLINK-HALFSHOT", () => {
       assert.deepEqual(
         runTellerTick({ linkEnergy: 400, cooldown: 5, ctrlEnergy: 0, linkInflowEt: 20 }),
         ["withdraw link:all"]
+      );
+    });
+
+    it("pre-loads at cd <= 4 for 400C and keeps cd <= 1 for 800C when inbound links feed the hub", () => {
+      assert.deepEqual(
+        runTellerTick({ carryCap: 400, linkEnergy: 0, cooldown: 4, ctrlEnergy: 0, linkInflowEt: 20 }),
+        ["withdraw bank:all"]
+      );
+      assert.deepEqual(
+        runTellerTick({ carryCap: 400, linkEnergy: 400, cooldown: 4, ctrlEnergy: 0, linkInflowEt: 20 }),
+        ["withdraw bank:all"]
+      );
+      assert.deepEqual(
+        runTellerTick({ carryCap: 800, linkEnergy: 0, cooldown: 2, ctrlEnergy: 0, linkInflowEt: 20 }),
+        []
+      );
+      assert.deepEqual(
+        runTellerTick({ carryCap: 800, linkEnergy: 0, cooldown: 1, ctrlEnergy: 0, linkInflowEt: 20 }),
+        ["withdraw bank:800"]
       );
     });
 
