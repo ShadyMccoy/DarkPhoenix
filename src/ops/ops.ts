@@ -811,6 +811,19 @@ function controllerDropSpot(
 const storageOf = (node: WorldNode): StructureStorage | undefined =>
   node.stores?.find((s): s is StructureStorage => s.structureType === STRUCTURE_STORAGE);
 
+function hubTermLoadStorage(fromNode: WorldNode, toNode: WorldNode, creep: Creep): StructureStorage | undefined {
+  if (fromNode.kind !== "spawn" || toNode.kind !== "terminal" || fromNode.room !== toNode.room) return undefined;
+  const storage = storageOf(fromNode);
+  if (!storage || range(storage.pos.x, storage.pos.y, toNode.x, toNode.y) > 2) return undefined;
+  const room = creep.room.name === fromNode.room ? creep.room : undefined;
+  if (!room?.find) return undefined;
+  const hasSourceHaul = room.find(FIND_MY_CREEPS).some(c => {
+    const job = c.memory?.job ?? "";
+    return (job.startsWith("haul:src:") || job.startsWith("roadHaul:src:")) && job.endsWith(`->${fromNode.id}`);
+  });
+  return hasSourceHaul ? storage : undefined;
+}
+
 /** Energy the spawn and extensions could still take. */
 function refillNeed(node: WorldNode): number {
   return node.refills?.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0) ?? 0;
@@ -1324,6 +1337,25 @@ export function runHauling(
       ? stores?.find(s => s.structureType === STRUCTURE_CONTAINER)
       : undefined;
   const ctrlMinFree = (qty: number): number => ((creep.ticksToLive ?? CREEP_LIFE_TIME) <= 5 ? 1 : Math.min(qty, 200));
+  const hubTermStorage = hubTermLoadStorage(fromNode, toNode, creep);
+  const supplyNode = hubTermStorage
+    ? {
+        ...fromNode,
+        stores: [hubTermStorage],
+        piles: fromNode.piles?.filter(p => range(p.pos.x, p.pos.y, hubTermStorage.pos.x, hubTermStorage.pos.y) <= 1)
+      }
+    : fromNode;
+  const waitAtHub = (): void => {
+    if (!hubTermStorage || creep.room.name !== fromNode.room) {
+      moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+      return;
+    }
+    if (!near(creep, hubTermStorage)) {
+      moveToPos(creep, hubTermStorage, 1, roadMoveOpts(creep, 10));
+    } else if (range(creep.pos.x, creep.pos.y, toNode.x, toNode.y) > 1) {
+      moveToward(creep, toNode, 1, roadMoveOpts(creep, 10));
+    }
+  };
 
   const moveToReturn = (): void => {
     if (creep.room.name !== fromNode.room) {
@@ -1331,7 +1363,17 @@ export function runHauling(
       return;
     }
     if (fromRefillNeed > 0 && !fromHasSurplus && fromNode.filler) {
-      moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10, 0));
+      if (hubTermStorage) waitAtHub();
+      else moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10, 0));
+      return;
+    }
+    if (hubTermStorage) {
+      const target = pickupTargetAt(creep, supplyNode, fromRefillNeed > 0 && !fromHasSurplus ? 1 : 50, cap);
+      if (target) {
+        if (!near(creep, target)) creep.moveTo(target, roadMoveOpts(creep, 5, 0));
+      } else {
+        waitAtHub();
+      }
       return;
     }
     moveToSupply(creep, fromNode, fromRefillNeed > 0 && !fromHasSurplus ? 1 : 50, cap);
@@ -1475,7 +1517,7 @@ export function runHauling(
       if (fromNode.filler) {
         // The bank is the filler's until the extensions are full.
         if (carried >= 50 && (fromNode.room === toNode.room || needsUrgentRefill)) creep.memory.d = true;
-        else moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+        else waitAtHub();
       } else if (carried > 0 && fromNode.refills && fromNode.refills.length > 0) {
         const target = nearest(creep, fromNode.refills)!.item;
         refilled = moveOrTransfer(creep, target, carried, roadMoveOpts(creep, 8));
@@ -1534,7 +1576,7 @@ export function runHauling(
         : fromNode.kind === "terminal" && leave > 0
         ? Math.max(0, fromNode.bufferedEnergy - leave)
         : Infinity;
-    const { found, took } = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5), maxDraw);
+    const { found, took } = takeEnergyAt(creep, supplyNode, 50, roadMoveOpts(creep, 5), maxDraw);
     if (found && took > 0 && Number.isFinite(maxDraw)) {
       fromNode.bufferedEnergy = Math.max(0, fromNode.bufferedEnergy - took);
     }
@@ -1562,7 +1604,7 @@ export function runHauling(
         if (carryMiner) {
           if (!near(creep, carryMiner)) creep.moveTo(carryMiner, roadMoveOpts(creep, 10));
         } else {
-          moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+          waitAtHub();
         }
       }
     } else {
