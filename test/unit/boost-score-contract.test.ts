@@ -13,7 +13,7 @@ import {
 } from "../../src/primitives";
 import { BOOST_MULTS, BoostProfile, boostMult, boostedBuildRate } from "../../src/sizing";
 import { flow } from "../../src/ops/flow";
-import { makeCrewedOp } from "../../src/ops/kinds";
+import { makeCrewedOp, scoreAt } from "../../src/ops/kinds";
 import { scoreBuild } from "../../src/ops/defs/build";
 import { scoreHaul } from "../../src/ops/defs/haul";
 import { scoreMine } from "../../src/ops/defs/mine";
@@ -291,6 +291,13 @@ describe("boost score contract", () => {
       }, { priority: 10, replaceLead: 0 });
       assert.closeTo(boosted.score.gives[0].rate, 20, 1e-12);
       assert.closeTo(boosted.score.takes?.[0].rate ?? 0, 10, 1e-12);
+
+      const twoBuilders = scoreAt(boosted, [
+        { work: 5, carry: 5, move: 5 },
+        { work: 5, carry: 5, move: 5 }
+      ]);
+      assert.closeTo(twoBuilders.gives[0].rate, 20, 1e-12);
+      assert.closeTo(twoBuilders.takes?.[0].rate ?? 0, 10, 1e-12);
     });
   });
 });

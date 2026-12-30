@@ -1,4 +1,5 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
+import { boostMultFor, haulOp } from "./defs/haul";
 import { huntOp, scoreHunt } from "./defs/hunt";
 import type { OpsBodyShape } from "./types";
 import { PLAN_INTERVAL } from "./defs/shared";
@@ -12,7 +13,6 @@ import { crossOp } from "./defs/cross";
 import { fillOp } from "./defs/fill";
 import { guardOp } from "./defs/guard";
 import { haulMineralOp } from "./defs/haulMineral";
-import { haulOp } from "./defs/haul";
 import { linkOp } from "./defs/link";
 import { minHaulOp } from "./defs/minHaul";
 import { mineMineralOp } from "./defs/mineMineral";
@@ -180,14 +180,15 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
     spawnPartsEt += one.spawnPartsEt;
     cpuTotal += one.cpuPerBody;
   }
-  const cap = flowCap(op);
+  const giveCap = op.kind === "build" ? op.inputs.supply.rate * boostMultFor("build", op.inputs.boost) : flowCap(op);
+  const takeCap = flowCap(op);
   const gives = base.gives.map((f, i) => ({
     ...f,
-    rate: i === 0 && cap !== undefined ? Math.min(cap, sums[i]) : sums[i]
+    rate: i === 0 && giveCap !== undefined ? Math.min(giveCap, sums[i]) : sums[i]
   })) as Score["gives"];
   const takes = baseTakes.map((f, i) => ({
     ...f,
-    rate: f.good !== "crew" && cap !== undefined ? Math.min(cap, takesSums[i]) : takesSums[i]
+    rate: f.good !== "crew" && takeCap !== undefined ? Math.min(takeCap, takesSums[i]) : takesSums[i]
   }));
   return {
     gives,
