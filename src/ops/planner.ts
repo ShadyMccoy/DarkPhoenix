@@ -686,13 +686,19 @@ export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPla
   const isTermUnload = (op: Op): boolean =>
     op.kind === "haul" && op.inputs.supply.at.startsWith("terminal:") && op.inputs.toNodeId.startsWith("spawn:");
   const isTermLoad = (op: Op): boolean => op.kind === "haul" && op.inputs.toNodeId.startsWith("terminal:");
+  const isCrossRoomSend = (op: Op): boolean =>
+    op.kind === "haul" &&
+    op.inputs.supply.at.startsWith("spawn:") &&
+    op.inputs.toNodeId !== op.inputs.supply.at &&
+    (op.inputs.toNodeId.startsWith("spawn:") || op.inputs.toNodeId.startsWith("bank:")) &&
+    op.inputs.toNodeId !== `bank:${graph.roomName}`;
   const termSending = plan.ops.some(o => o.kind === "send" || isTermLoad(o));
   const termUnloading = plan.ops.some(isTermUnload);
   const rerouted = (op: HaulOp): boolean =>
     routeOf(op.id) === bridge ||
     (isTermUnload(op) && termSending) ||
     (isTermLoad(op) && termUnloading) ||
-    plan.ops.some(o => isHaulLike(o) && o.inputs.supply.at === op.inputs.supply.at);
+    (!isCrossRoomSend(op) && plan.ops.some(o => isHaulLike(o) && o.inputs.supply.at === op.inputs.supply.at));
   const kept = prior.ops.filter(
     op =>
       !ids.has(op.id) &&
@@ -3994,7 +4000,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const dist = spawnNode.edges[bank.id]?.dist;
       if (dist === undefined) continue;
       const theirTermEnergy = (graph.terminalTargets ?? []).find(t => t.room === bank.room)?.bufferedEnergy ?? 0;
-      const targetFloat = Math.min(PILE_FLOAT, Math.max(6000, 2 * dist * 60));
+      const targetFloat =
+        theirs <= 2
+          ? Math.min(PILE_FLOAT, Math.max(3000, 2 * dist * 30))
+          : Math.min(PILE_FLOAT, Math.max(6000, 2 * dist * 60));
       const wantEt = Math.min(
         stockFlow(wanted, bank.bufferedEnergy + theirTermEnergy),
         bank.kind === "bank" ? Infinity : Math.max(0, targetFloat - bank.bufferedEnergy) / (2 * dist)
@@ -4446,16 +4455,16 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
   const haulSaturated = (op: HaulOp, lead: number): boolean => {
     const dist = op.inputs.dist;
     const need = rateOf(op.score, "energy");
-    if (op.target <= 1 || !(dist > 0) || !(need > 0)) return false;
+    if (op.target < 1 || !(dist > 0) || !(need > 0)) return false;
     const jc = jobCreeps(op.id);
+    let liveCount = 0;
     let hasSmaller = false;
     for (const c of jc) {
-      if (!c.spawning && isAlive(c, lead) && c.getActiveBodyparts(CARRY) < op.body.carry) {
-        hasSmaller = true;
-        break;
-      }
+      if (!isAlive(c, lead)) continue;
+      liveCount++;
+      if (!c.spawning && c.getActiveBodyparts(CARRY) < op.body.carry) hasSmaller = true;
     }
-    if (!hasSmaller) return false;
+    if (!hasSmaller || (op.target === 1 && liveCount < 2)) return false;
     const liveCarry = jobStaffedCarry(jc, op, lead) + (hired?.get(op.id) ?? 0) * op.body.carry;
     return liveCarry > 0 && haulRate(liveCarry, dist) >= need - 1e-6;
   };
