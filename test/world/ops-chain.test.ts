@@ -72,7 +72,7 @@ function live(botFile: string, bank: number, minerals: boolean, start: number) {
     harvested,
     /** Energy put to use or still there to be used. */
     kept: used + held("energy"),
-    crew: (spawnedByOp.dig || 0) + (spawnedByOp.react || 0),
+    crew: (spawnedByOp.mineral || 0) + (spawnedByOp.minHaul || 0) + (spawnedByOp.react || 0),
     shipped,
     credits: sim.credits,
     dug: minerals ? ORE - (find(sim, "mineral")?.mineralAmount ?? 0) : 0,
@@ -104,7 +104,7 @@ describe("gym 4: dig, react and sell in one room", function () {
 
       assert.isAtLeast(rich.harvested, 0.99 * plain.harvested);
 
-      for (const kind of ["dig", "react", "sell"]) {
+      for (const kind of ["mineMineral", "haulMineral", "react", "sell"]) {
         const { share } = rich.delivers.find(d => d.kind === kind)!;
         assert.closeTo(share, 1, 0.15, `${kind} delivered ${share} of its promise`);
       }

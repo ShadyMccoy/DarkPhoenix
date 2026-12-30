@@ -99,9 +99,8 @@ export interface Inputs {
   reserve: Crewed & { controllerNodeId: string; sources: number };
   fill: Fed;
   mineMineral: Crewed & { mineralNodeId: string; mineralRate: number };
-  haulMineral: Crewed & { supply: Flow<"mineral">; toNodeId: string; dist: number };
-  /** `left` is what the mineral still holds that the storage has use for. `fuel` is the energy the digger keeps in the terminal for shipping. */
-  dig: Crewed & { mineralNodeId: string; toNodeId: string; dist: number; left: number; fuel: number };
+  /** `fuel`: shipping energy the terminal should hold, which the hauler tops up between loads. */
+  haulMineral: Crewed & { supply: Flow<"mineral">; toNodeId: string; dist: number; fuel: number };
   minHaul: Crewed & { terminalNodeId: string; dist: number; resources: ResourceConstant[]; fuel: number };
   /** `rate` is what the labs react a tick over all steps. With no goal the crew empties the labs. */
   react: Crewed & { labNodeId: string; goal: LabGoal | null; rate: number; boost?: BoostRequest };
@@ -154,7 +153,6 @@ export interface Yields {
   fill: "energy";
   mineMineral: "mineral";
   haulMineral: "mineral";
-  dig: "mineral";
   minHaul: "mineral";
   react: "compound";
   sell: "credits";

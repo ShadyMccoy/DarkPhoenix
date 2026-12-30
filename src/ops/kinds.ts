@@ -7,13 +7,11 @@ import {
   opsBodyCost,
   opsPartCount,
   prepareLabs,
-  unboostedWorkParts,
   runBidding,
   runBuilding,
   runClaim,
   runCoreBuster,
   runCrossing,
-  runDigging,
   runFilling,
   runGuard,
   runHauling,
@@ -37,7 +35,6 @@ import {
   runWork,
   scoreBuild,
   scoreClaim,
-  scoreDig,
   scoreHaul,
   scoreHaulMineral,
   scoreHunt,
@@ -52,7 +49,8 @@ import {
   scoreSpawn,
   scoreUpgrade,
   scoreWork,
-  towerPower
+  towerPower,
+  unboostedWorkParts
 } from "./ops";
 import { crossId } from "./shards";
 import { bankReserve, bankSpare } from "./stock";
@@ -448,20 +446,8 @@ export const OP_TYPES: OpTypes = {
       const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
       const tripTicks =
         wait + loadedTripTicks(creep.getActiveBodyparts(WORK), creep.getActiveBodyparts(CARRY), move, steps, false);
-      return runMineralHauling(from, to, creep, tripTicks);
-    }
-  },
-  dig: {
-    actor: "creep",
-    station: i => i.mineralNodeId,
-    id: i => `dig:${i.mineralNodeId}`,
-    score: i => crewed("mineral", i.toNodeId, i.crew, ttl => scoreDig(i.crew.body, i.dist, ttl, i.left)),
-    run: ({ graph }, i, creep) => {
-      const mineral = graph.nodes[i.mineralNodeId];
-      const to = graph.nodes[i.toNodeId];
-      const hub = graph.spawnNode;
-      if (!mineral || !to || !hub) return null;
-      return runDigging({ mineral, to, hub, dist: i.dist, fuel: i.fuel, spare: bankSpare(graph) }, creep);
+      const errand = graph.spawnNode && { hub: graph.spawnNode, fuel: i.fuel, spare: bankSpare(graph) };
+      return runMineralHauling(from, to, creep, tripTicks, errand);
     }
   },
   minHaul: {

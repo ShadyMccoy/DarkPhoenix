@@ -1066,11 +1066,6 @@ function isGrown(graph: NodeGraph): boolean {
   return spawnCount >= 2 && (graph.built.extension ?? 0) >= extCap;
 }
 
-/** Who works the home mineral: a standing miner with its hauler, or else the digger, which alone serves the terminal. */
-export function minesInPair(graph: NodeGraph): boolean {
-  return !graph.terminalNode && isGrown(graph);
-}
-
 const extractor: Strategy = ({ graph, budget }) => {
   const min = graph.mineralNode;
   if (!min || min.extractor || !mineralSpareCapacity(graph)) return [];
@@ -1090,9 +1085,9 @@ const extractor: Strategy = ({ graph, budget }) => {
   ];
 };
 
-const mineralContainer: Strategy = ({ graph, placement }) => {
+const mineralContainer: Strategy = ({ graph, placement, ops }) => {
   const min = graph.mineralNode;
-  if (!min || !min.extractor || !minesInPair(graph) || !mineralSpareCapacity(graph)) return [];
+  if (!min || !min.extractor || !ops.some(o => o.kind === "mineMineral")) return [];
   if (min.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) return [];
   const terrain = Game.map?.getRoomTerrain?.(graph.roomName);
   if (!terrain) return [];

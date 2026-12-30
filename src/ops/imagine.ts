@@ -203,14 +203,19 @@ export function imagine(room: Imagined): NodeGraph {
   };
 }
 
+const MINERAL_HIRE = /:(mineMineral|haulMineral):/;
+
 function oreNet(settled: OpPlan, mineral: Imagined["mineral"]): number {
-  const dig = settled.ops.find(o => o.kind === "dig");
-  const hire = settled.ops.find(o => o.id.startsWith("spawn:dig:"));
-  const rate = dig?.kind === "dig" ? dig.score.gives[0]?.rate ?? 0 : 0;
-  if (!mineral || !hire || hire.kind !== "spawn" || rate <= 0) return 0;
+  const mine = settled.ops.find(o => o.kind === "mineMineral");
+  const rate = mine?.kind === "mineMineral" ? mine.score.gives[0]?.rate ?? 0 : 0;
+  const crewEt = settled.ops.reduce(
+    (n, o) => (o.kind === "spawn" && MINERAL_HIRE.test(o.id) ? n + o.score.energyEt : n),
+    0
+  );
+  if (!mineral || rate <= 0) return 0;
   const digs = mineral.amount / rate;
   const share = digs / (digs + MINERAL_REGEN_TIME);
-  return share * (rate * usualWorth(mineral.type) - hire.score.energyEt);
+  return share * (rate * usualWorth(mineral.type) - crewEt);
 }
 
 export function plan(room: Imagined): OpPlan & { net: number; sent: number; ore: number } {
@@ -230,7 +235,8 @@ export function plan(room: Imagined): OpPlan & { net: number; sent: number; ore:
     gameHost.Game = before;
   }
   const bodies = settled.ops.reduce(
-    (n, o) => (o.kind === "spawn" && !/upgrade|:reserve:|:dig:/.test(o.id) ? n + o.score.energyEt : n),
+    (n, o) =>
+      o.kind === "spawn" && !/upgrade|:reserve:/.test(o.id) && !MINERAL_HIRE.test(o.id) ? n + o.score.energyEt : n,
     0
   );
   const reservers = settled.ops.reduce(

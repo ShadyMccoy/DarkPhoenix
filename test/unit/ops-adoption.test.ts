@@ -200,14 +200,14 @@ describe("ops adoption: who is idle", () => {
     assert.deepEqual(idleOf(creep("builder", BODY)), ["builder"]);
   });
 
-  it("not one with work, one being born, one that cannot walk, or one that carries a digger's ore", () => {
+  it("not one with work, one being born, one that cannot walk, or one that carries a mineral hauler's ore", () => {
     const [, build] = home("W1N1", [1]).plan.ops;
     assert.deepEqual(idleOf(creep("busy", BODY, { job: build.id }), [build]), []);
     assert.deepEqual(idleOf(creep("next job", BODY), [build]), []);
     assert.deepEqual(idleOf(creep("newborn", BODY, { spawning: true } as any)), []);
     assert.deepEqual(idleOf(creep("miner", { work: 5, move: 1 })), ["miner"]);
     assert.deepEqual(idleOf(creep("rooted", { work: 5, carry: 1 })), []);
-    assert.deepEqual(idleOf(creep("digger", BODY, { ore: 50, job: "dig:min:x" })), []);
+    assert.deepEqual(idleOf(creep("ore hauler", BODY, { ore: 50, job: "haulMineral:min:x->spawn:x" })), []);
   });
 
   it("not a hauler that waits at the bridge for the pile to drain", () => {

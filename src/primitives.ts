@@ -236,17 +236,6 @@ export function buildRate(s: WorkmanShape, dist: number): number {
   return load / cycle;
 }
 
-/** Minerals a digger brings home per tick: it fills up one dig at a time, then walks `dist` tiles
- * home loaded and back empty while the extractor rests. It leaves before a dig would spill. */
-export function digRate(s: WorkmanShape, dist: number): number {
-  if (s.work <= 0 || s.move <= 0) return 0;
-  const digs = Math.floor((s.carry * CARRY_CAP) / (s.work * HARVEST_MINERAL_POWER));
-  if (digs < 1) return 0;
-  const loaded = Math.max(1, Math.ceil((s.work + s.carry) / s.move));
-  const trip = Math.max(dist, 0) * (loaded + walkPace(s)) + 1;
-  return (digs * s.work * HARVEST_MINERAL_POWER) / ((digs - 1) * EXTRACTOR_PERIOD + Math.max(EXTRACTOR_PERIOD, trip));
-}
-
 /**
  * Effective working life (ticks) of a creep posted `commute` tiles from
  * its spawn (ported: v1 `effectiveLife`, docblock near-verbatim): it

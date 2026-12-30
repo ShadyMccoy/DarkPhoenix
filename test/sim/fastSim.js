@@ -1709,7 +1709,8 @@ class FastSim {
     if (job.startsWith("upgrade:")) return "upgrade";
     if (job.startsWith("build:")) return "build";
     if (job.startsWith("work:")) return "work";
-    if (job.startsWith("dig:")) return "dig";
+    if (job.startsWith("mineMineral:") || job.startsWith("haulMineral:")) return "mineral";
+    if (job.startsWith("minHaul:")) return "minHaul";
     if (job.startsWith("react:")) return "react";
     if (job.startsWith("haul:")) {
       const parts = job.slice(5).split("->");

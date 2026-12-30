@@ -67,7 +67,7 @@ describe("gym: hauling stored minerals to terminal", function () {
   this.timeout(120000);
   const bot = opsBot("ops-min-haul");
 
-  it("sells stored mineral with no extractor or digger", () => {
+  it("sells stored mineral with no extractor or mineral crew", () => {
     const sim = world(bot.file, {
       storage: { energy: 50000, O: 2000 },
       terminal: {},
@@ -90,7 +90,7 @@ describe("gym: hauling stored minerals to terminal", function () {
     assert.isAbove(sim.credits, 0);
   });
 
-  it("reacts stored minerals with no extractor, digger, or buy orders and ships no terminal energy", () => {
+  it("reacts stored minerals with no extractor, mineral crew, or buy orders and ships no terminal energy", () => {
     const sim = world(bot.file, {
       labs: 3,
       storage: { energy: 50000, O: 2000, H: 2000 },

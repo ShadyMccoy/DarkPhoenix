@@ -69,7 +69,7 @@ describe("imagined rooms: what the planner says about rooms that do not exist", 
   it("counts the home mineral at its worth, resting while it grows back", () => {
     const dug = (type: string, amount = 70000) => plan({ rcl: 8, mineral: { type, amount, walk: 15 } });
     const bare = plan({ rcl: 8 });
-    assert.isTrue(dug("H").ops.some(o => o.kind === "dig"));
+    assert.isTrue(dug("H").ops.some(o => o.kind === "mineMineral"));
     assert.isAbove(dug("H").net, bare.net);
     assert.isAbove(dug("X").net, dug("H").net);
     assert.isAbove(dug("H", 100000).net, dug("H", 15000).net);

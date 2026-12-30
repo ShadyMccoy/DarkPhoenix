@@ -1,7 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-import { bodyCost, digRate } from "../../src/primitives";
-import { diggerBody } from "../../src/sizing";
 import { chooseGoal } from "../../src/ops/chemistry";
 import { OreLabState, oreDemandRate } from "../../src/ops/planner";
 import { Bid, Market } from "../../src/ops/worth";
@@ -10,46 +8,6 @@ const C = require("@screeps/common/lib/constants");
 const makeMarket = (usual: Record<string, number>, bids: Record<string, Bid[]> = {}): Market => ({
   usual: r => usual[r] ?? null,
   bids: r => bids[r] ?? []
-});
-
-describe("digger demand sizing", () => {
-  const budget = 2300;
-  const dist = 7;
-  const walk = 13;
-  const worth = 1.5;
-  const left = 35000;
-
-  it("sizes down when demand rate is below max dig rate", () => {
-    const full = diggerBody(budget, dist, worth, left, walk)!;
-    const labOnly = diggerBody(budget, dist, worth, left, walk, 0.75)!;
-    const slowLab = diggerBody(budget, dist, worth, left, walk, 0.4)!;
-
-    assert.isAbove(digRate(full, dist), 1.8);
-    assert.isBelow(bodyCost(labOnly), bodyCost(full) * 0.5);
-    assert.isAtLeast(digRate(labOnly, dist), 0.7);
-    assert.isAtMost(digRate(labOnly, dist), 0.9);
-    assert.isBelow(bodyCost(slowLab), bodyCost(labOnly));
-    assert.isAtMost(digRate(slowLab, dist), 0.5);
-  });
-
-  it("hires nobody when demand rate is zero", () => {
-    assert.isNull(diggerBody(budget, dist, worth, left, walk, 0));
-  });
-
-  it("hires nobody when demand cannot pay for even the smallest digger", () => {
-    assert.isNull(diggerBody(budget, dist, worth, left, walk, 0.05));
-  });
-
-  it("keeps full size when sell demand exceeds max dig rate", () => {
-    const full = diggerBody(budget, dist, worth, left, walk)!;
-    const highDemand = diggerBody(budget, dist, worth, left, walk, 5)!;
-    assert.deepEqual(highDemand, full);
-  });
-
-  it("keeps existing behavior when maxRate is omitted", () => {
-    const body = diggerBody(budget, dist, worth, left, walk)!;
-    assert.equal(bodyCost(body), budget);
-  });
 });
 
 describe("ore demand rate", () => {

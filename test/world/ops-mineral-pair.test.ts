@@ -1,0 +1,117 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { assert } from "chai";
+import { BORDERED_TERRAIN, extensions, find, objects, opsBot, plan, runFor, runUntil, towers } from "../sim/opsWorld";
+import { mineralCrew } from "../../src/sizing";
+import { worthOf } from "../../src/ops/worth";
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { FastSim } = require("../sim/fastSim");
+
+const ROOM = "W0N0";
+const ORE = "H";
+const MINERAL = { x: 37, y: 13 };
+const GROWN: Record<number, { exts: number; size: number; spawns: number }> = {
+  6: { exts: 40, size: 50, spawns: 1 },
+  7: { exts: 50, size: 100, spawns: 2 },
+  8: { exts: 60, size: 200, spawns: 3 }
+};
+const SPAWNS = [
+  { x: 25, y: 25 },
+  { x: 22, y: 22 },
+  { x: 28, y: 22 }
+];
+
+interface Setup {
+  amount?: number;
+  stock?: number;
+  bank?: number;
+  terminal?: boolean;
+}
+
+function world(botFile: string, rcl: number, { amount = 70000, stock = 0, bank = 50000, terminal = true }: Setup = {}) {
+  const { exts, size, spawns } = GROWN[rcl];
+  const sim = new FastSim({ botFile, logConsole: false, audit: true });
+  sim.addRoom(ROOM, BORDERED_TERRAIN, [
+    { type: "controller", x: 25, y: 10, owned: true, level: rcl, progress: 0 },
+    { type: "source", x: 12, y: 25 },
+    { type: "source", x: 38, y: 25 },
+    { type: "mineral", ...MINERAL, mineralType: ORE, mineralAmount: amount },
+    { type: "extractor", ...MINERAL, owned: true, user: "bot" },
+    { type: "container", x: MINERAL.x - 1, y: MINERAL.y + 1 },
+    ...SPAWNS.slice(0, spawns).map((at, i) => ({ type: "spawn", name: `Spawn${i + 1}`, ...at, energy: 300 })),
+    { type: "storage", x: 25, y: 23, energy: bank, store: { energy: bank, [ORE]: stock } },
+    ...(terminal ? [{ type: "terminal", x: 27, y: 24, energy: 5000 }] : []),
+    ...towers(rcl),
+    ...extensions(exts, { energy: size, level: rcl })
+  ]);
+  return sim;
+}
+
+const left = (sim: any): number => find(sim, "mineral")!.mineralAmount;
+const stored = (sim: any): number =>
+  objects(sim)
+    .filter(o => o.type === "storage" || o.type === "terminal")
+    .reduce((sum, o) => sum + (o.store[ORE] || 0), 0);
+const crewOf = (sim: any, kind: string) =>
+  objects(sim).filter(o => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job?.startsWith(`${kind}:`));
+const shape = (creep: any) => {
+  const n = (type: string) => creep.body.filter((p: any) => p.type === type).length;
+  return { work: n("work"), carry: n("carry"), move: n("move") };
+};
+const op = (sim: any, kind: string) => plan(sim, ROOM)?.ops.find((o: any) => o.kind === kind);
+
+describe("ops mineral pair: a standing miner and its hauler work the home mineral", function () {
+  this.timeout(180000);
+  const bot = opsBot("ops-mineral-pair");
+
+  for (const rcl of [6, 7, 8]) {
+    it(`RCL${rcl} with a terminal: the crew is the one the sizing derives, and its ore reaches the terminal at 85% of the promise`, () => {
+      const sim = world(bot.file, rcl);
+      const { exts, size, spawns } = GROWN[rcl];
+      assert.isTrue(
+        runUntil(sim, 1500, () => crewOf(sim, "mineMineral").length > 0 && crewOf(sim, "haulMineral").length > 0),
+        "never hired a miner and a hauler"
+      );
+      const { dist, crew } = op(sim, "haulMineral").inputs;
+      const derived = mineralCrew(spawns * 300 + exts * size, dist, crew.walk, worthOf(ORE), left(sim))!;
+      assert.deepEqual(shape(crewOf(sim, "mineMineral")[0]), derived.miner);
+      assert.deepEqual(shape(crewOf(sim, "haulMineral")[0]), derived.hauler);
+      assert.isTrue(
+        runUntil(sim, 300, () => stored(sim) > 0),
+        "nothing delivered"
+      );
+      const from = stored(sim);
+      runFor(sim, 1000);
+      assert.isAtLeast((stored(sim) - from) / 1000, 0.85 * derived.rate);
+      assert.isAbove(find(sim, "terminal")!.store[ORE], 0, "the ore went elsewhere");
+      assert.equal(sim.errors.length, 0, sim.errors[0]);
+    });
+  }
+
+  it("RCL7 with a small bank: mining goes on while the bank is low", () => {
+    const sim = world(bot.file, 7, { bank: 4000 });
+    runFor(sim, 1500);
+    const from = left(sim);
+    runFor(sim, 2500);
+    assert.isAtLeast((from - left(sim)) / 2500, 4, "the mineral stood idle");
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  it("a deposit is dug to the last unit with 25,000 already in store, and then nobody is replaced", () => {
+    const sim = world(bot.file, 8, { amount: 3000, stock: 25000 });
+    runFor(sim, 4500);
+    assert.equal(left(sim), 0, "stranded, so it never grows back");
+    const carried = crewOf(sim, "haulMineral").reduce((sum, c) => sum + (c.store[ORE] || 0), 0);
+    assert.isAtLeast(stored(sim) + carried, 27990, "ore was lost on the way");
+    assert.equal(crewOf(sim, "mineMineral").length, 0, "the miner was never let go");
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
+  it("nobody is hired for an empty mineral, nor past the stock cap", () => {
+    for (const setup of [{ amount: 0 }, { stock: 50000 }]) {
+      const sim = world(bot.file, 8, setup);
+      let hired = 0;
+      runFor(sim, 600, () => (hired += crewOf(sim, "mineMineral").length));
+      assert.equal(hired, 0, JSON.stringify(setup));
+    }
+  });
+});

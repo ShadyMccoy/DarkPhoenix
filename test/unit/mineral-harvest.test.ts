@@ -8,7 +8,7 @@ import { planRoom } from "../../src/ops/planner";
 import { offeredSites, Survey } from "../../src/ops/sites";
 import { NodeGraph, WorldNode } from "../../src/ops/types";
 import { BODY_PART_LIMIT, EXTRACTOR_PERIOD, bodyCost, partCount } from "../../src/primitives";
-import { mineralHaulerBody, mineralMinerBody } from "../../src/sizing";
+import { mineralMinerBody } from "../../src/sizing";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const constants = require("@screeps/common/lib/constants");
 
@@ -28,6 +28,19 @@ function setupGlobals(): { prevGame: any } {
   };
   return { prevGame };
 }
+
+const working = (job: string): any => ({
+  name: job,
+  memory: { job },
+  spawning: false,
+  ticksToLive: 1400,
+  room: { name: "W1N1" },
+  pos: { x: 15, y: 24, roomName: "W1N1" },
+  body: [],
+  store: { energy: 0, getCapacity: () => 50, getFreeCapacity: () => 50, getUsedCapacity: () => 0 },
+  getActiveBodyparts: () => 5
+});
+const STAFF = [working("mine:src:s1"), working("haul:src:s1->spawn:W1N1")];
 
 function makeGraph(opts: {
   rcl?: number;
@@ -53,7 +66,7 @@ function makeGraph(opts: {
     mineralAmount = 70000,
     mineralStock = 0,
     hasStorage = true,
-    creeps = []
+    creeps = STAFF
   } = opts;
   const storageObj: any = hasStorage
     ? {
@@ -225,12 +238,14 @@ describe("mineral harvest (Tier 0)", () => {
       "mineral container must wait until extractor stands"
     );
 
-    const withExt = offeredSites({
-      graph: makeGraph({ hasExtractor: true, hasMinContainer: false }),
-      placement: emptyPlacement,
-      ops: [],
-      budget: 12900
-    } as Survey);
+    const standing = makeGraph({ hasExtractor: true, hasMinContainer: false });
+    const { ops } = planRoom(standing);
+    const withExt = offeredSites({ graph: standing, placement: emptyPlacement, ops, budget: 12900 } as Survey);
+    const unwanted = offeredSites({ graph: standing, placement: emptyPlacement, ops: [], budget: 12900 } as Survey);
+    assert.isFalse(
+      unwanted.some(s => s.structureType === constants.STRUCTURE_CONTAINER && s.forNodeId === "min:m1"),
+      "a container for ore nobody mines"
+    );
     assert.isTrue(
       withExt.some(s => s.structureType === constants.STRUCTURE_CONTAINER && s.forNodeId === "min:m1"),
       "expected mineral container site offer once extractor stands"
@@ -285,7 +300,7 @@ describe("mineral harvest (Tier 0)", () => {
     assert.isFalse(fullStorage.ops.some(o => o.kind === "mineMineral"), "must stop when storage near full");
   });
 
-  it("sizes mineralMinerBody and mineralHaulerBody within budget and BODY_PART_LIMIT", () => {
+  it("sizes mineralMinerBody within budget and BODY_PART_LIMIT", () => {
     assert.isNull(mineralMinerBody(149));
     assert.deepEqual(mineralMinerBody(2300), { work: 20, carry: 0, move: 5 });
     assert.deepEqual(mineralMinerBody(5600), { work: 40, carry: 0, move: 10 });
@@ -294,13 +309,7 @@ describe("mineral harvest (Tier 0)", () => {
       const m = mineralMinerBody(b)!;
       assert.isAtMost(bodyCost(m), b);
       assert.isAtMost(partCount(m), BODY_PART_LIMIT);
-      const h = mineralHaulerBody(40 / EXTRACTOR_PERIOD, 13, b);
-      if (h) {
-        assert.isAtMost(bodyCost(h), b);
-        assert.isAtMost(partCount(h), BODY_PART_LIMIT);
-      }
     }
-    assert.deepEqual(mineralHaulerBody(40 / EXTRACTOR_PERIOD, 13, 12900), { work: 0, carry: 6, move: 6 });
   });
 
   it("scores and reconciles mineMineral and haulMineral under the op contract", () => {
@@ -322,7 +331,7 @@ describe("mineral harvest (Tier 0)", () => {
     const [, haulMin] = makeCrewedOp(
       "haulMineral",
       "W1N1",
-      { spawnNodeId: "spawn:W1N1", supply: flowOf(mineMin.score, "mineral"), toNodeId: "spawn:W1N1", body: { work: 0, carry: 6, move: 6 }, count: 1, walk: 12, dist: 13 },
+      { spawnNodeId: "spawn:W1N1", supply: flowOf(mineMin.score, "mineral"), toNodeId: "spawn:W1N1", body: { work: 0, carry: 6, move: 6 }, count: 1, walk: 12, dist: 13, fuel: 0 },
       { priority: 75, replaceLead: 50 }
     );
     const ledger = openLedger(0, 8, 0);

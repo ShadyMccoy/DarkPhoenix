@@ -97,7 +97,7 @@ small repairers near the end of their life. No creep went back and forth.
 Timed alone, the step takes 0.003 ms when nobody is idle, and 0.3 ms with 12 creeps held idle in four rooms (10 ms at
 most, probably when it first measures a walk). So rule 2 does not make the bot faster; the gap in the table is noise.
 
-**Not covered:** jobs done in a whole room rather than at one spot (guard, hunt), diggers and lab tenders. And the same loss can
+**Not covered:** jobs done in a whole room rather than at one spot (guard, hunt) and lab tenders. And the same loss can
 still happen between rooms: a creep idle for a moment may leave, and its old room then hires again.
 
 ## Rule 3. Nobody is left over

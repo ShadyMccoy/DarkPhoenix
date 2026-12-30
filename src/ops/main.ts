@@ -268,7 +268,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     const sameTile = c.memory.lr === c.room.name && c.memory.lp === posKey;
     c.memory.lp = posKey;
     c.memory.lr = c.room.name;
-    const onPost = op.kind === "react" || (op.kind === "dig" && c.memory.arrived && !c.memory.d);
+    const onPost = op.kind === "react";
     if (sameTile && !onPost && res.gave.every(a => a.amount === 0)) {
       const isHaul = op.kind === "haul" || op.kind === "roadHaul";
       const isMobile =
