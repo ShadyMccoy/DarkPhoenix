@@ -133,12 +133,112 @@ const sourceContainers: Strategy = ({ graph, placement }) => {
   return offers;
 };
 
-const controllerContainer: Strategy = ({ graph, placement }) => {
+function isContainerTileFree(graph: NodeGraph, t: Tile): boolean {
+  const k = tile(t);
+  if (!graph.occupiedPositions.has(k)) return true;
+  if (!graph.roadPositions?.has(k)) return false;
+  const room = typeof Game !== "undefined" ? Game.rooms?.[graph.roomName] : undefined;
+  if (!room || typeof room.lookForAt !== "function") return false;
+  if (room.lookForAt(LOOK_STRUCTURES, t.x, t.y).some(st => st.structureType !== STRUCTURE_ROAD)) return false;
+  return !graph.openSites?.some(s => s.pos.roomName === graph.roomName && s.pos.x === t.x && s.pos.y === t.y);
+}
+
+function overflowContainerSpot(
+  graph: NodeGraph,
+  placement: RoomPlacement,
+  ctrl: NodeGraph["nodes"][string],
+  linkPos: Tile
+): Tile | null {
+  const terrain = typeof Game !== "undefined" ? Game.map?.getRoomTerrain?.(graph.roomName) : undefined;
+  if (!terrain) return null;
+  const hub = graph.spawnNode ?? ctrl;
+  const rcl = graph.rooms[graph.roomName].rcl;
+  const reserved = new Set<number>([
+    ...placement.extensions.map(tile),
+    ...(placement.spawns ?? []).map(tile),
+    ...placement.towers.slice(0, CONTROLLER_STRUCTURES.tower?.[rcl] ?? 0).map(tile),
+    ...labTiles(graph, placement).built.map(tile)
+  ]);
+  for (const t of [placement.storage, placement.spawnLink, placement.tellerPost, placement.terminal]) {
+    if (t) reserved.add(tile(t));
+  }
+  let best: { x: number; y: number; score: number } | null = null;
+  for (let dx = -3; dx <= 3; dx++) {
+    for (let dy = -3; dy <= 3; dy++) {
+      const r = Math.max(Math.abs(dx), Math.abs(dy));
+      if (r < 2 || r > 3) continue;
+      const x = ctrl.x + dx;
+      const y = ctrl.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      const k = x * 50 + y;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL || reserved.has(k) || graph.containerPositions.has(k)) continue;
+      if (!isContainerTileFree(graph, { x, y })) continue;
+      const linkDist = Math.max(Math.abs(x - linkPos.x), Math.abs(y - linkPos.y));
+      if (linkDist === 0) continue;
+      let parkSlots = 0;
+      for (let ax = -1; ax <= 1; ax++) {
+        for (let ay = -1; ay <= 1; ay++) {
+          if (ax === 0 && ay === 0) continue;
+          const nx = x + ax;
+          const ny = y + ay;
+          if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
+          if (nx === linkPos.x && ny === linkPos.y) continue;
+          if (terrain.get(nx, ny) === TERRAIN_MASK_WALL || graph.obstaclePositions?.has(nx * 50 + ny)) continue;
+          if (Math.max(Math.abs(nx - ctrl.x), Math.abs(ny - ctrl.y)) <= 3) parkSlots++;
+        }
+      }
+      const d = Math.max(Math.abs(x - hub.x), Math.abs(y - hub.y));
+      const comboBonus = linkDist === 2 ? 1.5 : 0;
+      const swPenalty = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0.5 : 0;
+      const score = parkSlots * 2 + comboBonus - d - swPenalty - Math.hypot(x - hub.x, y - hub.y) * 0.005;
+      if (!best || score > best.score) best = { x, y, score };
+    }
+  }
+  return best ? { x: best.x, y: best.y } : null;
+}
+
+const controllerContainer: Strategy = ({ graph, placement, ops }) => {
   const ctrl = graph.controllerNode;
   const spot = placement.controllerContainer;
-  if (!ctrl || !spot || ctrl.link || graph.containerPositions.has(tile(spot))) return [];
+  if (!ctrl || !spot || graph.containerPositions.has(tile(spot))) return [];
   if (ctrl.stores?.some(st => st.structureType === STRUCTURE_CONTAINER)) return [];
-  return [{ ...spot, gainEt: 1, why: "no decay at the controller" }];
+  if (!ctrl.link) return [{ ...spot, gainEt: 1, why: "no decay at the controller" }];
+  const sameAsLink = spot.x === ctrl.link.pos.x && spot.y === ctrl.link.pos.y;
+  const target = isContainerTileFree(graph, spot)
+    ? spot
+    : sameAsLink
+    ? overflowContainerSpot(graph, placement, ctrl, ctrl.link.pos)
+    : null;
+  if (!target) return [];
+  let hasLink = false;
+  let linkInEt = 0;
+  let overflowEt = 0;
+  let minedEt = 0;
+  const sinkSpawns = new Set<string>();
+  for (const op of ops) {
+    if (op.kind === "link" && op.inputs.toNodeId === ctrl.id) {
+      hasLink = true;
+      linkInEt += rateOf(op.score, "energy");
+    } else if ((op.kind === "haul" || op.kind === "roadHaul") && op.inputs.toNodeId === ctrl.id) {
+      overflowEt += rateOf(op.score, "energy");
+      if (op.inputs.supply.at === graph.spawnNode?.id) sinkSpawns.add(`spawn:${op.id}`);
+    } else if (op.kind === "upgrade") {
+      sinkSpawns.add(`spawn:${op.id}`);
+    } else if (op.kind === "mine" || op.kind === "work") {
+      minedEt += rateOf(op.score, "energy");
+    }
+  }
+  if (!hasLink || overflowEt <= 0) return [];
+  let harvestBodyEt = 0;
+  for (const op of ops) {
+    if (op.kind !== "spawn" || sinkSpawns.has(op.id) || op.id.startsWith("spawn:build:")) continue;
+    harvestBodyEt += op.score.energyEt;
+  }
+  const sustainedNetEt = minedEt + Math.max(0, graph.spawnNode?.inflowEt ?? 0) - harvestBodyEt;
+  if (sustainedNetEt <= linkInEt) return [];
+  return [
+    { ...spot, x: target.x, y: target.y, gainEt: Math.min(1, overflowEt * 0.1), why: "buffer controller overflow" }
+  ];
 };
 
 /** Find the exit tile for `dir` closest to `(fromX, fromY)` by Chebyshev range,
