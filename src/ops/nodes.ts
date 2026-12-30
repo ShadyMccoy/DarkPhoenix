@@ -21,9 +21,12 @@ import {
 import {
   Door,
   Flood,
+  GUARDED_COST,
   Place,
   TerrainOf,
   doorKey,
+  doorsOf,
+  eachGuardedTile,
   hasDoors,
   inKeeperCentre,
   inKeeperRing,
@@ -32,6 +35,7 @@ import {
   leastWalk,
   limitKey,
   limitRooms,
+  roomXY,
   roomsApart,
   roomsConnect,
   tripBetween
@@ -183,6 +187,284 @@ const walkFrom = (from: Place, to: Place, range: number): { dist: number; steps:
 const trailFrom = (from: Place, to: Place, range: number): number =>
   trailFloodFrom(from, to)?.walk(to, range)?.dist ?? Infinity;
 
+const FAR_ROOMS_APART = 3;
+const FAR_CLAIM_SPAN = 12;
+const FAR_DETOUR = 1;
+const FAR_DIRS: readonly [number, number][] = [
+  [0, -1],
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+  [1, -1],
+  [1, 1],
+  [-1, 1],
+  [-1, -1]
+];
+const FAR_CARDINALS: readonly [number, number, number][] = [
+  [0, -1, 0],
+  [1, 0, 1],
+  [0, 1, 2],
+  [-1, 0, 3]
+];
+
+const roomAtCoord = (rx: number, ry: number): string =>
+  `${rx < 0 ? `W${-rx - 1}` : `E${rx}`}${ry < 0 ? `N${-ry - 1}` : `S${ry}`}`;
+
+const rawLeastWalk = (
+  rx: number,
+  ry: number,
+  x: number,
+  y: number,
+  toXY: { rx: number; ry: number },
+  to: Place,
+  range: number
+): number => {
+  const along = (rooms: number, tiles: number): number => Math.abs(rooms * 50 + tiles) - Math.abs(rooms);
+  return Math.max(0, Math.max(along(rx - toXY.rx, x - to.x), along(ry - toXY.ry, y - to.y)) - range);
+};
+
+function bordersOpen(tA: (x: number, y: number) => number, tB: (x: number, y: number) => number, dir: number): boolean {
+  if (dir === 0) {
+    for (let i = 0; i < 50; i++) if (tA(i, 0) % 2 !== 1 && tB(i, 49) % 2 !== 1) return true;
+  } else if (dir === 1) {
+    for (let i = 0; i < 50; i++) if (tA(49, i) % 2 !== 1 && tB(0, i) % 2 !== 1) return true;
+  } else if (dir === 2) {
+    for (let i = 0; i < 50; i++) if (tA(i, 49) % 2 !== 1 && tB(i, 0) % 2 !== 1) return true;
+  } else {
+    for (let i = 0; i < 50; i++) if (tA(0, i) % 2 !== 1 && tB(49, i) % 2 !== 1) return true;
+  }
+  return false;
+}
+
+function farRoomSet(
+  fromRoom: string,
+  toRoom: string,
+  openAt = -Infinity
+): { rooms: Set<string>; hasPortals: boolean } | null {
+  if (roomsApart(fromRoom, toRoom) > FAR_CLAIM_SPAN && !hasDoors()) return null;
+  const fromT = trailOf(fromRoom);
+  const toT = trailOf(toRoom);
+  if (!fromT || !toT) return null;
+  const a = roomXY(fromRoom);
+  const b = roomXY(toRoom);
+  const boxes: { minX: number; maxX: number; minY: number; maxY: number }[] = [
+    {
+      minX: Math.min(a.rx, b.rx) - FAR_DETOUR,
+      maxX: Math.max(a.rx, b.rx) + FAR_DETOUR,
+      minY: Math.min(a.ry, b.ry) - FAR_DETOUR,
+      maxY: Math.max(a.ry, b.ry) + FAR_DETOUR
+    }
+  ];
+  const inBoxes = (rx: number, ry: number): boolean =>
+    boxes.some(box => rx >= box.minX && rx <= box.maxX && ry >= box.minY && ry <= box.maxY);
+  const boxRoots = new Set<string>();
+  const addBox = (room: string): void => {
+    if (boxRoots.has(room)) return;
+    boxRoots.add(room);
+    const { rx, ry } = roomXY(room);
+    boxes.push({ minX: rx - FAR_DETOUR, maxX: rx + FAR_DETOUR, minY: ry - FAR_DETOUR, maxY: ry + FAR_DETOUR });
+  };
+  const reached = new Set<string>([fromRoom]);
+  const queue = [fromRoom];
+  let hasPortals = false;
+  const checkDoors = hasDoors();
+  for (const cur of queue) {
+    const tCur = trailOf(cur);
+    if (!tCur) continue;
+    const { rx, ry } = roomXY(cur);
+    for (const [dx, dy, dir] of FAR_CARDINALS) {
+      const nrx = rx + dx;
+      const nry = ry + dy;
+      if (!inBoxes(nrx, nry)) continue;
+      const next = roomAtCoord(nrx, nry);
+      if (reached.has(next)) continue;
+      const tNext = trailOf(next);
+      if (!tNext || !bordersOpen(tCur, tNext, dir)) continue;
+      reached.add(next);
+      queue.push(next);
+    }
+    if (checkDoors) {
+      for (const door of doorsOf(cur)) {
+        if ((door.closes ?? Infinity) <= openAt) continue;
+        hasPortals = true;
+        const beyond = door.to.room;
+        if (reached.has(beyond) || !trailOf(beyond)) continue;
+        addBox(beyond);
+        reached.add(beyond);
+        queue.push(beyond);
+      }
+    }
+  }
+  return reached.has(toRoom) ? { rooms: reached, hasPortals } : null;
+}
+
+const farConnCache = new Map<string, boolean>();
+let farConnStamp = "";
+
+function farRoomsConnect(fromRoom: string, toRoom: string, openAt?: number): boolean {
+  if (openAt !== undefined) return farRoomSet(fromRoom, toRoom, openAt) !== null;
+  const stamp = limitKey();
+  if (farConnStamp !== stamp) {
+    farConnStamp = stamp;
+    farConnCache.clear();
+  }
+  const key = `${fromRoom}>${toRoom}`;
+  const cached = farConnCache.get(key);
+  if (cached !== undefined) return cached;
+  const ok = farRoomSet(fromRoom, toRoom) !== null;
+  farConnCache.set(key, ok);
+  return ok;
+}
+
+function trailConnects(fromRoom: string, toRoom: string): boolean {
+  return fromRoom === toRoom || roomsConnect(trailOf, fromRoom, toRoom) || farRoomsConnect(fromRoom, toRoom);
+}
+
+interface FarHeapItem {
+  id: number;
+  ri: number;
+  x: number;
+  y: number;
+  g: number;
+  f: number;
+  s: number;
+}
+
+function farHeapPush(heap: FarHeapItem[], item: FarHeapItem): void {
+  let i = heap.length;
+  heap.push(item);
+  while (i > 0) {
+    const p = Math.floor((i - 1) / 2);
+    const parent = heap[p];
+    if (parent.f < item.f || (parent.f === item.f && parent.g >= item.g)) break;
+    heap[i] = parent;
+    i = p;
+  }
+  heap[i] = item;
+}
+
+function farHeapPop(heap: FarHeapItem[]): FarHeapItem {
+  const top = heap[0];
+  const last = heap.pop()!;
+  if (heap.length > 0) {
+    let i = 0;
+    const len = heap.length;
+    for (;;) {
+      const l = i * 2 + 1;
+      const r = l + 1;
+      let best = i;
+      if (l < len && (heap[l].f < heap[best].f || (heap[l].f === heap[best].f && heap[l].g > heap[best].g))) best = l;
+      if (r < len && (heap[r].f < heap[best].f || (heap[r].f === heap[best].f && heap[r].g > heap[best].g))) best = r;
+      if (best === i) break;
+      heap[i] = heap[best];
+      i = best;
+    }
+    heap[i] = last;
+  }
+  return top;
+}
+
+function farTrailWalk(from: Place, to: Place, range: number, maxDist: number): { dist: number; steps: number } | null {
+  if (!hasDoors() && leastWalk(from, to, range) > maxDist) return null;
+  const box = farRoomSet(from.room, to.room);
+  if (!box) return null;
+  const toXY = roomXY(to.room);
+  const useHeuristic = !box.hasPortals;
+  const roomNames: string[] = [];
+  const roomCoords: { rx: number; ry: number }[] = [];
+  const roomIds = new Map<string, number>();
+  const roomCosts: Uint8Array[] = [];
+  const loadRoom = (room: string): number => {
+    const existing = roomIds.get(room);
+    if (existing !== undefined) return existing;
+    const terrain = trailOf(room);
+    if (!terrain) return -1;
+    const ri = roomNames.length;
+    roomNames.push(room);
+    roomCoords.push(roomXY(room));
+    roomIds.set(room, ri);
+    const costs = new Uint8Array(2500);
+    for (let y = 0; y < 50; y++) {
+      for (let x = 0; x < 50; x++) {
+        const mask = terrain(x, y);
+        costs[y * 50 + x] = mask % 2 === 1 ? 0 : mask === 2 ? 5 : 1;
+      }
+    }
+    eachGuardedTile(room, (x, y) => {
+      const idx = y * 50 + x;
+      if (costs[idx]) costs[idx] = GUARDED_COST;
+    });
+    roomCosts.push(costs);
+    return ri;
+  };
+  const startRi = loadRoom(from.room);
+  if (startRi < 0) return null;
+  const startCoord = roomCoords[startRi];
+  const startId = startRi * 2500 + from.y * 50 + from.x;
+  const startH = useHeuristic ? rawLeastWalk(startCoord.rx, startCoord.ry, from.x, from.y, toXY, to, range) : 0;
+  if (startH > maxDist) return null;
+  const heap: FarHeapItem[] = [];
+  const bestG = new Map<number, number>([[startId, 0]]);
+  const settled = new Set<number>();
+  farHeapPush(heap, { id: startId, ri: startRi, x: from.x, y: from.y, g: 0, f: startH, s: 0 });
+  const push = (ri: number, x: number, y: number, g: number, s: number): void => {
+    if (g > maxDist) return;
+    const id = ri * 2500 + y * 50 + x;
+    if (settled.has(id) || g >= (bestG.get(id) ?? Infinity)) return;
+    const coord = roomCoords[ri];
+    const h = useHeuristic ? rawLeastWalk(coord.rx, coord.ry, x, y, toXY, to, range) : 0;
+    const f = g + h;
+    if (f > maxDist) return;
+    bestG.set(id, g);
+    farHeapPush(heap, { id, ri, x, y, g, f, s });
+  };
+  while (heap.length > 0) {
+    const cur = farHeapPop(heap);
+    if (cur.f > maxDist) return null;
+    if (settled.has(cur.id)) continue;
+    settled.add(cur.id);
+    const room = roomNames[cur.ri];
+    if (room === to.room && Math.max(Math.abs(cur.x - to.x), Math.abs(cur.y - to.y)) <= range) {
+      return { dist: cur.g, steps: cur.s };
+    }
+    const coord = roomCoords[cur.ri];
+    const cross = (nx: number, ny: number, dx: number, dy: number): void => {
+      const nextRoom = roomAtCoord(coord.rx + dx, coord.ry + dy);
+      if (!box.rooms.has(nextRoom)) return;
+      const nri = loadRoom(nextRoom);
+      if (nri >= 0 && roomCosts[nri][ny * 50 + nx] > 0) push(nri, nx, ny, cur.g, cur.s);
+    };
+    if (cur.x === 0) cross(49, cur.y, -1, 0);
+    else if (cur.x === 49) cross(0, cur.y, 1, 0);
+    if (cur.y === 0) cross(cur.x, 49, 0, -1);
+    else if (cur.y === 49) cross(cur.x, 0, 0, 1);
+    if (box.hasPortals) {
+      for (const door of doorsOf(room)) {
+        if (door.x !== cur.x || door.y !== cur.y || (door.closes ?? Infinity) <= Game.time) continue;
+        if (!box.rooms.has(door.to.room)) continue;
+        const nri = loadRoom(door.to.room);
+        if (nri >= 0 && roomCosts[nri][door.to.y * 50 + door.to.x] > 0) {
+          push(nri, door.to.x, door.to.y, cur.g, cur.s);
+        }
+      }
+    }
+    const costs = roomCosts[cur.ri];
+    for (const [dx, dy] of FAR_DIRS) {
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+      const stepCost = costs[ny * 50 + nx];
+      if (stepCost > 0) push(cur.ri, nx, ny, cur.g + stepCost, cur.s + 1);
+    }
+  }
+  return null;
+}
+
+function claimTrailDist(from: Place, to: Place, range: number): number {
+  if (roomsApart(from.room, to.room) <= FAR_ROOMS_APART) return trailFrom(from, to, range);
+  return farTrailWalk(from, to, range, CREEP_CLAIM_LIFE_TIME - 1)?.dist ?? Infinity;
+}
+
 /** Changes when a room or portal opens or shuts for trade. */
 let tradeStamp = "";
 /** Changes when a walk of trade between the two may. Taking or giving up a keeper room leaves all others as they were. */
@@ -305,7 +587,11 @@ function edgeBetween(
     if (rev?.past === now) return rev.value ? { ...rev.value, to: b.id } : null;
   }
   return lastMeasured(kept, key, now, a, () => {
-    const path = (onTrail ? trailFloodFrom : floodFrom)(a, b)?.walk(b, range);
+    const path = onTrail
+      ? roomsApart(a.room, b.room) <= FAR_ROOMS_APART
+        ? trailFloodFrom(a, b)?.walk(b, range)
+        : farTrailWalk(a, b, range, CREEP_LIFE_TIME - 1)
+      : floodFrom(a, b)?.walk(b, range);
     return path ? { to: b.id, ...path } : null;
   });
 }
@@ -401,7 +687,7 @@ const spawnTrails: Kept<number> = new Map();
 /** The same for a claimer, who may cross keeper rooms: Infinity when no trail reaches it. */
 function spawnTrail(from: Place, to: Place & { id: string; kind: string }): number {
   const key = `${from.room}:${from.x},${from.y}>${to.id}`;
-  return lastMeasured(spawnTrails, key, limitKey(), from, () => trailFrom(from, to, reachOf(to.kind)), Infinity);
+  return lastMeasured(spawnTrails, key, limitKey(), from, () => claimTrailDist(from, to, reachOf(to.kind)), Infinity);
 }
 
 const isActive = (s: Structure): boolean => typeof s.isActive !== "function" || s.isActive();
@@ -972,7 +1258,10 @@ function shutRooms(hunts: Record<string, unknown>, held: Set<string>): void {
       if ((closes ?? Infinity) > Game.time) doors.push({ room, x, y, to, closes });
     }
   }
-  if (limitRooms(closed, guards, doors)) trailFloods.clear();
+  if (limitRooms(closed, guards, doors)) {
+    trailFloods.clear();
+    farConnCache.clear();
+  }
   const shut = new Set([...closed, ...Object.keys(rooms).filter(r => rooms[r].guards)]);
   const stamp = Object.keys(rooms)
     .filter(r => rooms[r].seen && shut.has(r) !== inKeeperRing(r))
@@ -1163,7 +1452,13 @@ function readRealm(
     const from = hubs.find(h => h.room === home);
     const steps = from ? spawnTrail(from, worldCache[land.controllerNodeId]) : Infinity;
     if (steps >= CREEP_CLAIM_LIFE_TIME) return null;
-    if (!land.owned && hasDoors() && !tripBetween(trailOf, home, land.room, Game.time + steps + CREEP_LIFE_TIME)) {
+    if (
+      !land.owned &&
+      hasDoors() &&
+      !(roomsApart(home, land.room) <= FAR_ROOMS_APART
+        ? tripBetween(trailOf, home, land.room, Game.time + steps + CREEP_LIFE_TIME)
+        : farRoomsConnect(home, land.room, Game.time + steps + CREEP_LIFE_TIME))
+    ) {
       return null;
     }
     return steps;
@@ -1213,7 +1508,7 @@ function readRealm(
  * room's spawn stays there, so a new room starts with the crew that settled it. */
 function homeOf(c: Creep, { hubs, miningRoomOf, hunts }: Realm, worldCache: Record<string, ObservedNode>): string {
   const pick = (candidate: string): string =>
-    c.room.name !== candidate && !roomsConnect(trailOf, c.room.name, candidate) ? c.room.name : candidate;
+    c.room.name !== candidate && !trailConnects(c.room.name, candidate) ? c.room.name : candidate;
   const job = c.memory.job ?? "";
   const { opRoom } = c.memory;
   const source = /(?:^(?:mine|work|haul|roadHaul):|<)(src:[^-]+)/.exec(job)?.[1];
@@ -1652,7 +1947,7 @@ function worldNow(): TickWorldCache {
 
 export function hasReachableHub(roomName: string): boolean {
   const { hubs } = worldNow().realm;
-  return hubs.some(h => h.room === roomName || roomsConnect(trailOf, roomName, h.room));
+  return hubs.some(h => h.room === roomName || trailConnects(roomName, h.room));
 }
 
 /** On a shard where nothing is ours: the gates creeps came in by, and the rooms round each still to be looked at. */
@@ -2061,12 +2356,14 @@ export function buildNodeGraph(room: Room): NodeGraph {
   if (spawnNode) keyTargets.push(spawnNode);
   if (controllerNode) keyTargets.push(controllerNode);
   keyTargets.push(...relayNodes);
-  const settling = cache.realm.colonies[room.name]?.room;
+  const { realm } = cache;
+  const settling = realm.colonies[room.name]?.room;
+  const claimMineRooms = new Set((realm.claimMine[room.name] ?? []).map(t => t.room));
   const connect = (a: WorldNode, b: WorldNode): void => {
-    const edge = edgeBetween(a, b, reachOf(b.kind), topo, settling);
+    const trailTarget = a === spawnNode && b.kind === "controller" && claimMineRooms.has(b.room) ? b.room : settling;
+    const edge = edgeBetween(a, b, reachOf(b.kind), topo, trailTarget);
     if (edge) a.edges[b.id] = measureRoad(a, b, edge);
   };
-  const { realm } = cache;
   const doors = hasDoors();
   for (const n of Object.values(nodes)) {
     const remote = n.room !== room.name;
@@ -2145,7 +2442,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
   if (spawnNode) {
     const mineableIds = new Set(mineable.map(s => s.id));
     const mineableCtrlIds = new Set(mineable.map(s => s.controllerNodeId).filter(Boolean) as string[]);
-    const claimMineRooms = new Set((realm.claimMine[room.name] ?? []).map(t => t.room));
     const walks: Record<string, Record<string, number>> = {};
     for (const s of spawns) {
       const from =
@@ -2164,7 +2460,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
         ) {
           continue;
         }
-        const edge = edgeBetween(from, n, reachOf(n.kind), topo, settling);
+        const trailTarget = n.kind === "controller" && claimMineRooms.has(n.room) ? n.room : settling;
+        const edge = edgeBetween(from, n, reachOf(n.kind), topo, trailTarget);
         if (edge) steps[n.id] = edge.dist;
       }
       walks[s.name] = steps;
