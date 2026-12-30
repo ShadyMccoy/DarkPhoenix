@@ -14,6 +14,7 @@ import {
 } from "./shared";
 import type { OpScore, Refill, WorldNode } from "../types";
 import { Report, amount } from "../flow";
+import { BoostSpec, stepBoost } from "./react";
 import type { BodyShape } from "../../sizing";
 import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
@@ -74,7 +75,8 @@ export function runSourceMining(
   creep: Creep,
   crew: Creep[] = [],
   refills: Refill[] = [],
-  handTo = sourceNode.id
+  handTo = sourceNode.id,
+  boost?: BoostSpec
 ): Report<"energy"> {
   const c0 = nowCpu();
   let output = 0;
@@ -84,6 +86,7 @@ export function runSourceMining(
     cpu: nowCpu() - c0,
     deliveredTtl
   });
+  if (stepBoost(creep, boost, boost?.labNode?.labs, boost?.labNode?.posts)) return done();
   const src = sourceNode.source;
   if (!src || creep.room.name !== sourceNode.room) {
     moveToward(creep, sourceNode, 1);
@@ -366,6 +369,8 @@ export const mineOp: CreepOpType<"mine"> = {
   run: ({ graph }, i, creep) => {
     const source = graph.nodes[i.sourceNodeId];
     const crew = graph.rooms[graph.roomName].creeps.filter(c => !c.spawning);
-    return source ? runSourceMining(source, creep, crew, graph.spawnNode?.refills, i.handTo) : null;
+    const labNode = i.boost?.labNodeId ? graph.nodes[i.boost.labNodeId] : graph.labNode ?? undefined;
+    const boost = i.boost && labNode ? { mineral: i.boost.mineral, minerals: i.boost.minerals, labNode } : undefined;
+    return source ? runSourceMining(source, creep, crew, graph.spawnNode?.refills, i.handTo, boost) : null;
   }
 };

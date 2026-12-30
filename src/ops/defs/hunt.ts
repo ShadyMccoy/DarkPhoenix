@@ -9,6 +9,7 @@ import {
 } from "../../primitives";
 import type { Den, OpScore } from "../types";
 import { INTENT_CPU, crewed, nowCpu, range } from "./shared";
+import { BoostSpec, stepBoost } from "./react";
 import { Report, amount } from "../flow";
 import { moveToward, roomRaided, stepAway } from "./move";
 import type { CreepOpType } from "../contract";
@@ -50,7 +51,7 @@ function lairToHunt(den: Den, creep: Creep, body: FighterShape): StructureKeeper
   return lairs[next];
 }
 
-export function runHunting(room: string, den: Den | undefined, creep: Creep): Report<"damage"> {
+export function runHunting(room: string, den: Den | undefined, creep: Creep, boost?: BoostSpec): Report<"damage"> {
   const c0 = nowCpu();
   let output = 0;
   let deliveredTtl: number | undefined;
@@ -79,6 +80,12 @@ export function runHunting(room: string, den: Den | undefined, creep: Creep): Re
     ) {
       moveToward(creep, retreat, 3);
     }
+    return { gave: [amount("damage", room, 0)], cpu: nowCpu() - c0 };
+  }
+  const nearKeeper =
+    creep.room.name === room && Boolean(den?.keepers.some(k => range(creep.pos.x, creep.pos.y, k.pos.x, k.pos.y) <= 3));
+  if (!nearKeeper && stepBoost(creep, boost, boost?.labNode?.labs, boost?.labNode?.posts)) {
+    if (wounded) creep.heal(creep);
     return { gave: [amount("damage", room, 0)], cpu: nowCpu() - c0 };
   }
   if (creep.room.name !== room || !den) {
@@ -133,5 +140,9 @@ export const huntOp: CreepOpType<"hunt"> = {
   station: i => i.room,
   id: i => `hunt:${i.room}`,
   score: i => crewed("damage", i.room, i.crew, () => scoreHunt(i.lairs), scoreHunt(i.lairs).outputEt),
-  run: ({ graph }, i, creep) => runHunting(i.room, graph.dens?.[i.room], creep)
+  run: ({ graph }, i, creep) => {
+    const labNode = i.boost?.labNodeId ? graph.nodes[i.boost.labNodeId] : graph.labNode ?? undefined;
+    const boost = i.boost && labNode ? { mineral: i.boost.mineral, minerals: i.boost.minerals, labNode } : undefined;
+    return runHunting(i.room, graph.dens?.[i.room], creep, boost);
+  }
 };
