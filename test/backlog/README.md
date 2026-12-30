@@ -164,7 +164,7 @@ Related gaps in holding rooms:
 
 - `CLAIM-NEIGHBOUR`: **Fixed (`96e44ae`, `src/ops/nodes.ts`, unit `59/59`, world `24/24`):** `playerRaidNear(room)` deters claiming and core-clearing adjacent to active player raids (`raidOn(n)?.npc === false`); NPC raids and `lostRooms()` unchanged.
 - `CLAIM-PACE`: **Deferred — owner policy first (`#208`):** `sponsorColonies()` already caps real colonies at 1/able standing home; `claimMineTargets()` is the sole uncapped path (`slots - reserved`, falling through to unmined rooms), and literal `K=1` breaks `claim-mine*` (`5/9`, `3/6`) and `2x2` `race:rcl8`. Owner options: `able.length + 2`, active-mined-only `claimMine`, or flat cap `N=3`.
-- `SAFE-MODE`: the bot never turns safe mode on. W2S32 fell with two charges unused.
+- `SAFE-MODE`: **Fixed (`37cb111`, `src/ops/{upkeep,main}.ts`, unit `34/34`, world `30/30` incl. `ops-home-evacuation 4/4`):** activates safe mode on player threats to spawn/storage/terminal (range 3 or damaging past tower DPS) or any attacker with standing spawn `< 50%` HP within range 3; skips scouts & routine NPC raids.
 
 ## Two graphs (2026-12-29)
 
