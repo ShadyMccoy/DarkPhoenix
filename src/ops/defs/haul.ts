@@ -1,3 +1,5 @@
+import type { BoostInput, CreepOpType } from "../contract";
+import { BoostSpec, stepBoost } from "./react";
 import {
   INTENT_CPU,
   biggestPile,
@@ -25,8 +27,6 @@ import {
   storeRingFull,
   takeEnergyAt
 } from "./shared";
-import type { BoostInput, CreepOpType } from "../contract";
-import { BoostSpec, stepBoost } from "./react";
 import type { NodeGraph, OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
 import { haulRate, loadedTripTicks } from "../../primitives";

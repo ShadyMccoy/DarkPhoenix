@@ -7,8 +7,8 @@ import {
   keeperDuel,
   nextLair
 } from "../../primitives";
-import type { Den, OpScore } from "../types";
 import { BoostSpec, stepBoost } from "./react";
+import type { Den, OpScore } from "../types";
 import { INTENT_CPU, crewed, nowCpu, range } from "./shared";
 import { Report, amount } from "../flow";
 import { moveToward, roomRaided, stepAway } from "./move";

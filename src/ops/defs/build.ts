@@ -1,3 +1,4 @@
+import { BoostSpec, stepBoost } from "./react";
 import { BUILD_POWER, CREEP_LIFE, HARVEST_POWER, buildRate } from "../../primitives";
 import {
   INTENT_CPU,
@@ -18,7 +19,6 @@ import {
   syncDelivery,
   takeEnergyAt
 } from "./shared";
-import { BoostSpec, stepBoost } from "./react";
 import type { OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
 import { layRoad, markFirstSpawn, spawnName } from "../sites";

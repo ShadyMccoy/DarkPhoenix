@@ -1,3 +1,4 @@
+import { BoostSpec, stepBoost } from "./react";
 import { HARVEST_POWER, SOURCE_RATE, SOURCE_REGEN_TICKS } from "../../primitives";
 import {
   INTENT_CPU,
@@ -12,7 +13,6 @@ import {
   nowCpu,
   range
 } from "./shared";
-import { BoostSpec, stepBoost } from "./react";
 import type { OpScore, Refill, WorldNode } from "../types";
 import { Report, amount } from "../flow";
 import type { BodyShape } from "../../sizing";
