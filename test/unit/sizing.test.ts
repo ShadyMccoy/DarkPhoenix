@@ -73,22 +73,24 @@ describe("sizing", () => {
     assert.isNull(minerBody(800, 10, 1500), "nothing arrives alive");
   });
 
-  for (const budget of [300, 550, 800, 1300]) {
-    for (const walk of [0, 20, 60, 120, 277, 450]) {
-      it(`the miner for ${budget} energy and ${walk} tiles is the best scoreMine knows, within 0.05 e/t`, () => {
-        const net = (body: BodyShape): number => {
-          const score = scoreMine(body, scoreSpawn(body, walk).arrivalTtl ?? 0);
-          return score.ok ? score.value : 0;
-        };
-        let best = 0;
-        for (let work = 1; work <= 5; work++) {
-          for (let move = 1; move <= work; move++) {
-            const body = { work, carry: 0, move };
-            if (bodyCost(body) <= budget) best = Math.max(best, net(body));
+  for (const rate of [5, 10]) {
+    for (const budget of [300, 550, 800, 1300]) {
+      for (const walk of [0, 20, 60, 120, 277, 450]) {
+        it(`the miner for a ${rate} e/t source, ${budget} energy and ${walk} tiles is the best scoreMine knows, within 0.05 e/t`, () => {
+          const net = (body: BodyShape): number => {
+            const score = scoreMine(body, scoreSpawn(body, walk).arrivalTtl ?? 0, rate);
+            return score.ok ? score.value : 0;
+          };
+          let best = 0;
+          for (let work = 1; work <= 5; work++) {
+            for (let move = 1; move <= work; move++) {
+              const body = { work, carry: 0, move };
+              if (bodyCost(body) <= budget) best = Math.max(best, net(body));
+            }
           }
-        }
-        assert.isAtLeast(net(minerBody(budget, 10, walk)!), best - 0.05);
-      });
+          assert.isAtLeast(net(minerBody(budget, rate, walk)!), best - 0.05);
+        });
+      }
     }
   }
 

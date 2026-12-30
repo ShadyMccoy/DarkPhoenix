@@ -851,6 +851,19 @@ Green rows are controls: the same world without the fault.
 | L02 | **Fixed (`70ab226`, `test/world/ops-live-l02-l03.test.ts`):** `moveToPos` routes cross-room `moveOrPickup`/`moveOrWithdraw`/`moveOrTransfer`/`takeEnergyAt`/`runBuilding` via `moveToward` (follow-up: border-tile penalty in `src/ops/traffic.ts`) | Builders for W4S27 crossed W6S26 and W5S26 |
 | L03 | **Fixed (`70ab226`, `test/world/ops-live-l02-l03.test.ts`):** `strongerBeside`/`yieldTo` yields container/link/bare spots to adjacent strictly stronger same-job miners and prevents weaker ones from bumping | W5S27: 3 WORK miner kept a 5 WORK one waiting |
 
+## Long haul (`long-haul.test.ts`, about 6 s)
+
+    npm run test:backlog -- -g "long haul"
+
+Live E1S24 (shard0) on 2026-12-30 on its own captured map (`test/sim/longHaulWorld.ts`): RCL2, one source at home and
+five in unreserved rooms, 74 to 189 tiles away. `test/world/ops-long-haul.test.ts` holds the map to the walks and rates
+the live bot measured. Until then no fixture mined a source over 92 tiles away; live, 17 of 70 were over 100.
+
+| Id | Gap | Seen live |
+|---|---|---|
+| LH1 | The planner sizes every miner of a normal source for 10 energy a tick, also where the room is not reserved and the source gives 5: `5W1M` where `3W1M` (`minerBody` at that rate) digs as much. 5 of 6 rows red | 18 miners in 5 rooms; at 189 tiles each walks 945 of its 1,500 ticks |
+| LH2 | Haulers are hired as soon as a miner lives, also when it is still on its way, and wait at a source nobody has dug. At most 100 hauler-ticks a source are allowed in 1,500 ticks; seen 1,527 to 4,240. 4 of 6 rows red. The spawn is kept full here, so this does not show what the crew at home goes without | E1S24: 16 haulers on two sources that gave nothing, no energy for its upgraders |
+
 ## Stock (`stock.test.ts`, `npm run gym:stock`)
 
 Storage is unfinished work (owner 2026-12-25): a crew is sized to spend the
