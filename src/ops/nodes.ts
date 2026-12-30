@@ -60,10 +60,11 @@ import { KEEPER_REACH, setPerils } from "./perils";
 import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
+import { claimOpensIn, hunterBody } from "../sizing";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
 import { findPosts } from "./labs";
-import { hunterBody } from "../sizing";
 import { nearer } from "./stock";
+import { wayRaided } from "./defs/move";
 
 interface RoomScan {
   room: Room;
@@ -1062,11 +1063,6 @@ function getRoomSites(scan: RoomScan): ConstructionSite[] {
   return scan.mySites;
 }
 
-function isSealed(scan: RoomScan, terrain: RoomTerrain, at: { x: number; y: number }): boolean {
-  const walls = wallsRound(scan, at);
-  return walls.length > 0 && walls.length >= countSpots(terrain, at.x, at.y);
-}
-
 function wallsRound(scan: RoomScan, at: { x: number; y: number }): Structure[] {
   if (!scan.walls) scan.walls = scan.allStructures.filter(s => s.structureType === STRUCTURE_WALL);
   return scan.walls.filter(s => s.pos.inRangeTo(at.x, at.y, 1));
@@ -1115,12 +1111,12 @@ function walkableFromOutside(scan: RoomScan, terrain: RoomTerrain): Set<number> 
   return seen;
 }
 
-/** The wall chosen at each sealed source. It stands until something is built or falls in the room. */
+/** The wall chosen at each sealed source and controller. It stands until something is built or falls in the room. */
 const chosenWalls = new Map<string, { sig: string; id?: string }>();
 
-function wallToBreak(scan: RoomScan, terrain: RoomTerrain, srcId: string, walls: Structure[]): Structure | undefined {
+function wallToBreak(scan: RoomScan, terrain: RoomTerrain, id: string, walls: Structure[]): Structure | undefined {
   const sig = getRoomObstacles(scan).obsSig;
-  let choice = chosenWalls.get(srcId);
+  let choice = chosenWalls.get(id);
   if (choice?.sig !== sig) {
     const outside = walkableFromOutside(scan, terrain);
     // The walls of a novice area have no hits and cannot be broken.
@@ -1128,9 +1124,23 @@ function wallToBreak(scan: RoomScan, terrain: RoomTerrain, srcId: string, walls:
       .filter(w => w.hits > 0 && NEIGHBOURS.some(([dx, dy]) => outside.has((w.pos.x + dx) * 50 + w.pos.y + dy)))
       .sort((a, b) => a.hits - b.hits);
     choice = { sig, id: weakest?.id };
-    chosenWalls.set(srcId, choice);
+    chosenWalls.set(id, choice);
   }
   return walls.find(w => w.id === choice?.id);
+}
+
+/** Whether walls stand on all the open `ground` round a place, and which one to break. */
+function sealOf(
+  scan: RoomScan,
+  terrain: RoomTerrain,
+  id: string,
+  at: { x: number; y: number },
+  ground: number
+): Pick<ObservedNode, "sealed" | "wall"> {
+  const walls = wallsRound(scan, at);
+  if (walls.length === 0 || walls.length < ground) return {};
+  const wall = wallToBreak(scan, terrain, id, walls);
+  return { sealed: true, ...(wall ? { wall: { x: wall.pos.x, y: wall.pos.y, hits: wall.hits } } : {}) };
 }
 
 /** Where a source can be dug from, and what to break when that is nowhere. */
@@ -1141,16 +1151,8 @@ function seatsAt(
   at: { x: number; y: number },
   ground = countSpots(terrain, at.x, at.y)
 ): Pick<ObservedNode, "ground" | "spots" | "sealed" | "wall"> {
-  const walls = wallsRound(scan, at);
-  const spots = ground - walls.length;
-  if (walls.length === 0 || spots > 0) return { ground, spots };
-  const wall = wallToBreak(scan, terrain, srcId, walls);
-  return {
-    ground,
-    spots: 0,
-    sealed: true,
-    ...(wall ? { wall: { x: wall.pos.x, y: wall.pos.y, hits: wall.hits } } : {})
-  };
+  const spots = Math.max(0, ground - wallsRound(scan, at).length);
+  return { ground, spots, ...sealOf(scan, terrain, srcId, at, ground) };
 }
 
 function huntedBy(room: string): string[] {
@@ -1224,20 +1226,20 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
       const res = ctrl.reservation && ctrl.reservation.ticksToEnd > 0 ? ctrl.reservation : undefined;
       const reservedUntil = res && res.username === me ? Game.time + res.ticksToEnd : undefined;
       const takenUntil = res && res.username !== me ? Game.time + res.ticksToEnd : undefined;
-      const existingCtrl = worldCache[ctrlId];
+      const spots = worldCache[ctrlId]?.spots ?? (terrain ? countSpots(terrain, ctrl.pos.x, ctrl.pos.y) : 0);
       worldCache[ctrlId] = {
         id: ctrlId,
         kind: "controller",
         room: rName,
         x: ctrl.pos.x,
         y: ctrl.pos.y,
-        spots: existingCtrl ? existingCtrl.spots : terrain ? countSpots(terrain, ctrl.pos.x, ctrl.pos.y) : 0,
+        spots,
         owned: Boolean(ctrl.my),
         taken: Boolean((ctrl.owner && !ctrl.my) || (ctrl.reservation && ctrl.reservation.username !== me)),
         reservedUntil,
         takenUntil,
         ...(isInvaderReserved(ctrl) ? { invaders: true } : {}),
-        ...(terrain && isSealed(scan, terrain, ctrl.pos) ? { sealed: true } : {})
+        ...(terrain ? sealOf(scan, terrain, ctrlId, ctrl.pos, spots) : {})
       };
       if (ctrl.my) {
         const spawns = filterActiveList(rName, ctrl, STRUCTURE_SPAWN, r.find(FIND_MY_SPAWNS));
@@ -1368,7 +1370,8 @@ function plannedMiners(): Record<string, string> {
   const miners: Record<string, string> = {};
   for (const [room, { ops }] of Object.entries(Memory.opsPlans ?? {})) {
     for (const op of ops) {
-      if (op.kind === "mine" || op.kind === "breach" || op.kind === "work") miners[op.inputs.sourceNodeId] = room;
+      if (op.kind === "mine" || op.kind === "work") miners[op.inputs.sourceNodeId] = room;
+      if (op.kind === "breach") miners[op.inputs.nodeId] = room;
     }
   }
   return miners;
@@ -1806,16 +1809,18 @@ function raidOn(room: string): Raid | undefined {
 
 const playerRaidNear = (room: string): boolean => exitsOf(room).some(n => raidOn(n)?.npc === false);
 
-/** A free room worth sending a claimer to. */
+const isBarred = (o: ObservedNode): boolean => Boolean(o.sealed && !o.wall);
+
+/** A free room worth sending a claimer to, once any wall round its controller is broken. */
 const canClaim = (o: ObservedNode): boolean =>
-  !o.taken && !o.owned && !o.sealed && !raidOn(o.room) && !playerRaidNear(o.room);
+  !o.taken && !o.owned && !isBarred(o) && !raidOn(o.room) && !playerRaidNear(o.room);
 
 const canClearCore = (
   o: ObservedNode,
   liveCtrl: StructureController | undefined | null,
   me: string | undefined
 ): boolean => {
-  if (o.owned || o.sealed || raidOn(o.room) || playerRaidNear(o.room)) return false;
+  if (o.owned || isBarred(o) || raidOn(o.room) || playerRaidNear(o.room)) return false;
   if (liveCtrl) {
     if (liveCtrl.owner && !liveCtrl.my) return false;
     if (liveCtrl.reservation && liveCtrl.reservation.username !== me && liveCtrl.reservation.username !== INVADER) {
@@ -2342,6 +2347,7 @@ function readRealm(
   const hubOf = new Map(hubs.map(h => [h.room, h]));
   const least = (home: string, land: Land): number =>
     leastWalk(hubOf.get(home)!, worldCache[land.controllerNodeId], CLAIM_RANGE);
+  const budgetOf = new Map(homes.map(h => [h.room, h.budget]));
   const walk = (home: string, land: Land): number | null | undefined => {
     const steps = claimTrail(hubOf.get(home)!, worldCache[land.controllerNodeId], CLAIM_RANGE, atOnce);
     if (steps === undefined) return undefined;
@@ -2355,7 +2361,11 @@ function readRealm(
     ) {
       return null;
     }
-    return steps;
+    const { wall } = worldCache[land.controllerNodeId];
+    if (land.owned || !wall) return steps;
+    // The claimer sets out when the wall is down.
+    const opensIn = claimOpensIn(budgetOf.get(home) ?? 0, land.sources, wall.hits, steps);
+    return opensIn === null ? null : opensIn + steps;
   };
   const { owners: miningRoomOf, pending: minersPending } = miningOwners(
     sources,
@@ -2779,6 +2789,7 @@ function sharedOf(cache: TickWorldCache): Shared {
       live: isLive,
       owned: Boolean(liveCtrl ? liveCtrl.my : obs.owned),
       reservedUntil: obs.reservedUntil,
+      ...(obs.sealed ? { sealed: true, wall: obs.wall } : {}),
       controller: liveCtrl,
       piles: pilesHere,
       stores: storesHere,
@@ -3380,7 +3391,7 @@ export function readBase(): {
 function landsFrom(gate: Place): { ctrl: ObservedNode; sources: number; walk: number }[] {
   const known = Object.values(Memory.opsWorld ?? {});
   const reachable = known
-    .filter(o => o.kind === "controller" && canClaim(o))
+    .filter(o => o.kind === "controller" && canClaim(o) && !o.sealed)
     .map(ctrl => ({
       ctrl,
       sources: known.filter(s => s.kind === "source" && s.controllerNodeId === ctrl.id).length,
@@ -3595,6 +3606,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const raid = raidOn(name);
     if (raid) raids[name] = raid;
   }
+  const cutOff: Record<string, true> = {};
+  for (const name of ours) if (wayRaided(room.name, name)) cutOff[name] = true;
   const hasActiveMine = (targetRoom: string): boolean => {
     const ids = new Set<string>();
     for (const s of sourceNodes) if (s.room === targetRoom) ids.add(s.id);
@@ -3767,6 +3780,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     claimMine: realm.claimMine[room.name],
     voyage: realm.voyages[room.name],
     raids,
+    cutOff,
     safe: (controller?.safeMode ?? 0) > 0,
     cores,
     hostiles: cache.hostiles,

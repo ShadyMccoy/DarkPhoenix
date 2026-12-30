@@ -217,7 +217,7 @@ function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRo
     cached.voyage !== voyageKey(graph.voyage) ||
     (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
     cachedSiteDone ||
-    cached.ops.some(o => o.kind === "breach" && !graph.nodes[o.inputs.sourceNodeId]?.sealed) ||
+    cached.ops.some(o => o.kind === "breach" && !graph.nodes[o.inputs.nodeId]?.sealed) ||
     (worldHasSite && !cachedHasSite);
 
   const replans = needsReplan && !graph.pending;

@@ -319,6 +319,7 @@ describe("UNCLAIM-WEAK (nodes.ts & roomRank.ts integration)", () => {
       cpu: { bucket: 10000, limit: 50, getUsed: () => 0 },
       map: {
         describeExits: (name: string) => exits[name] ?? {},
+        findRoute: () => [],
         getRoomStatus: () => ({ status: "normal" }),
         getRoomTerrain: () => ({
           get: (x: number, y: number) => (x < 0 || y < 0 || x > 49 || y > 49 ? 1 : 0)

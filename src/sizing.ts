@@ -117,18 +117,18 @@ export function carryingMinerBody(
 }
 
 /**
- * Opens a walled source, one breaker after another. It has at least the parts of `miner`, the body that will dig
- * there, so it can stay and dig; more WORK or MOVE only when opening sooner pays for them. `worth` is what the source
- * nets over the horizon once open, less every body. Null when no body earns its cost.
+ * Opens a walled source or controller, one breaker after another. It has the parts of `atLeast`, at a source the body
+ * that will dig there, so it can stay and dig; more WORK or MOVE only when opening sooner pays for them. `worth` is
+ * what the place nets over the horizon once open, less every body. Null when no body earns its cost.
  */
 export function breakerBody(
   budget: number,
-  miner: BodyShape,
+  atLeast: BodyShape,
   job: { hits: number; walk: number; gainEt: number; horizon: number }
 ): { body: BodyShape; worth: number; opensIn: number; lives: number } | null {
   let best: ReturnType<typeof breakerBody> = null;
-  for (let work = miner.work; work < BODY_PART_LIMIT; work++) {
-    for (let move = Math.max(1, miner.move); move <= Math.max(work, miner.move); move++) {
+  for (let work = atLeast.work; work < BODY_PART_LIMIT; work++) {
+    for (let move = Math.max(1, atLeast.move); move <= Math.max(work, atLeast.move); move++) {
       const body = { work, carry: 0, move };
       if (bodyCost(body) > budget || partCount(body) > BODY_PART_LIMIT) break;
       const walk = job.walk * walkPace(body);
@@ -141,6 +141,19 @@ export function breakerBody(
     }
   }
   return best;
+}
+
+/** Ticks an opened source or controller has to pay for breaking its wall (owner 2026-12-30). */
+export const BREACH_HORIZON = 5000;
+/** Nobody stays to work beside a controller, so any breaker will do there. */
+export const CONTROLLER_BREAKER: BodyShape = { work: 1, carry: 0, move: 1 };
+/** Energy a tick a free room is taken to give once claimed. */
+export const claimGainEt = (sources: number): number => sources * SOURCE_RATE;
+
+/** Ticks until the wall in front of a free room's controller is down, or null when the room does not pay for it. */
+export function claimOpensIn(budget: number, sources: number, hits: number, walk: number): number | null {
+  const job = { hits, walk, gainEt: claimGainEt(sources), horizon: BREACH_HORIZON };
+  return breakerBody(budget, CONTROLLER_BREAKER, job)?.opensIn ?? null;
 }
 
 /**

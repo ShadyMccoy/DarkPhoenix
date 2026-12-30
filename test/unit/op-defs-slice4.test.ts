@@ -681,7 +681,7 @@ describe("OP-DEFS slice 4", () => {
   it("handles breach descriptor, score, salvageOf, and runOp parity", () => {
     const body: OpsBodyShape = { work: 4, carry: 0, move: 4 };
     const inputs = {
-      sourceNodeId: "src:W1N0",
+      nodeId: "src:W1N0",
       wall: { x: 10, y: 10 },
       crew: makeCrew("src:W1N0", body, 2, 1000)
     };

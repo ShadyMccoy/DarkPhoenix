@@ -171,7 +171,8 @@ describe("CLAIM-NEIGHBOUR (player raids in adjacent rooms)", () => {
       map: {
         getRoomTerrain: () => ({ get: openAll }),
         getRoomStatus: () => ({ status: "normal" }),
-        describeExits: (name: string) => EXITS[name] ?? {}
+        describeExits: (name: string) => EXITS[name] ?? {},
+        findRoute: () => []
       },
       market: {
         getHistory: () => [],
