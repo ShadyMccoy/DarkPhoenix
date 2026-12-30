@@ -115,6 +115,8 @@ const BOOST_MAX_HAUL_ENERGY = 4000;
 /** Energy kept in the terminal for the lab that boosts, and what is brought on top to sell. */
 const BOOST_FUEL = 2000;
 const ENERGY_LOT = 10000;
+const BANK_KEEP_FREE = 10000;
+const BANK_NEW_FREE = 15000;
 const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
@@ -1937,14 +1939,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           : Math.max(totalBodyEnergyEt + 6 + dueShortfallEt, Math.max(0, priorBillEt - bankedEt))
         : spawnReserveTarget;
     const remUpCap = Math.max(0, rclUpgradeCap - usedUpDemandEt);
-    const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
-    if (
-      rcl === 8 &&
-      !yieldToClimbing &&
-      !canBankChain &&
-      sIdx > 0 &&
-      spawnDeliveredEt >= spawnReserveTarget + Math.max(0, rclUpgradeCap - bankedForUp - directCtrlEt)
-    ) {
+    const steadyDrainEt = spawnReserveTarget + Math.max(0, rclUpgradeCap - bankedForUp - directCtrlEt);
+    const bankCapEt = stockFlow(storageFree, wasMining ? BANK_KEEP_FREE : BANK_NEW_FREE);
+    if (rcl === 8 && !yieldToClimbing && sIdx > 0 && spawnDeliveredEt >= steadyDrainEt + bankCapEt) {
       continue;
     }
 
