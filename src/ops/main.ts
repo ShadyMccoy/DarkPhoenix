@@ -25,6 +25,7 @@ import {
   runHauling,
   runPioneer,
   runRetreat,
+  runUnload,
   runUpgrading
 } from "./ops";
 import {
@@ -107,13 +108,26 @@ function finishLoad(c: Creep, graph: NodeGraph): void {
   const since = orphanSince.get(c.name) ?? Game.time;
   orphanSince.set(c.name, since);
   if (Game.time - since < ORPHAN_GRACE) return;
+  if (c.store[RESOURCE_ENERGY] === 0 || c.getActiveBodyparts(MOVE) === 0) return;
   const route = /^(?:haul|roadHaul):(.+)->(.+)$/.exec(c.memory.job ?? "");
-  if (!route || c.store[RESOURCE_ENERGY] === 0 || c.getActiveBodyparts(MOVE) === 0) return;
-  const from = graph.nodes[route[1]];
-  const to = graph.nodes[route[2]];
-  if (!from || !to || from.id === to.id) return;
-  c.memory.d = true;
-  runHauling(from, to, c);
+  if (route) {
+    const from = graph.nodes[route[1]];
+    const to = graph.nodes[route[2]];
+    if (!from || !to || from.id === to.id) return;
+    c.memory.d = true;
+    runHauling(from, to, c);
+    return;
+  }
+  if (!c.memory.job?.startsWith("build:")) return;
+  const local =
+    c.room.controller?.my && c.room.storage && (c.room.storage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) > 0
+      ? c.room.storage
+      : undefined;
+  const target =
+    local ??
+    graph.spawnNode?.stores?.find(s => (s.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) > 0) ??
+    graph.spawnNode?.refills?.find(s => (s.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) > 0);
+  if (target) runUnload(target, c);
 }
 
 function takeJob(c: Creep, job: string, room: string): void {

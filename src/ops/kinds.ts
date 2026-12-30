@@ -7,7 +7,6 @@ import {
   opsBodyCost,
   opsPartCount,
   prepareLabs,
-  runBidding,
   runBreach,
   runBuilding,
   runClaim,
@@ -25,7 +24,6 @@ import {
   runRepair,
   runReserve,
   runScout,
-  runSelling,
   runSending,
   runSourceMining,
   runTeller,
@@ -55,16 +53,17 @@ import {
   towerPower,
   unboostedWorkParts
 } from "./ops";
+import { PLAN_INTERVAL } from "./defs/shared";
+import { bidOp } from "./defs/bid";
 import { crossId } from "./shards";
+import { sellOp } from "./defs/sell";
 import { bankReserve, bankSpare } from "./stock";
 import { layRoad, markFirstSpawn, spawnName } from "./sites";
 import { MEND_EVERY, nextRepair, towerMend } from "./upkeep";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 import { loadedTripTicks } from "../primitives";
 
-/** Ticks a plan stands before the next. */
-export const PLAN_INTERVAL = 25;
-const DEAL_CPU = 0.2;
+export { PLAN_INTERVAL };
 
 const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
 
@@ -554,44 +553,8 @@ export const OP_TYPES: OpTypes = {
       return node ? runTending(node, creep, graph.rooms[graph.roomName].creeps) : null;
     }
   },
-  sell: {
-    actor: "structure",
-    traits: { domain: "mineral", boundary: true },
-    id: i => `sell:${i.resource}->${i.orderId}`,
-    score: i => ({
-      gives: [flow("credits", i.terminalNodeId, (i.amount * i.price) / PLAN_INTERVAL)],
-      takes:
-        i.resource === "energy"
-          ? [flow("energy", i.terminalNodeId, (i.amount * (1 + i.shipEach)) / PLAN_INTERVAL)]
-          : [
-              flow("mineral", i.terminalNodeId, i.amount / PLAN_INTERVAL),
-              ...(i.shipEach > 0 ? [flow("energy", i.terminalNodeId, (i.amount * i.shipEach) / PLAN_INTERVAL)] : [])
-            ],
-      energyEt: 0,
-      spawnPartsEt: 0,
-      cpuPerBody: DEAL_CPU / PLAN_INTERVAL
-    }),
-    run: ({ graph }, i) => {
-      const node = graph.nodes[i.terminalNodeId];
-      return node ? runSelling(node, i, Game.market) : null;
-    }
-  },
-  bid: {
-    actor: "structure",
-    traits: { domain: "mineral", boundary: true },
-    id: i => `bid:${i.resource}`,
-    score: i => ({
-      gives: [flow("mineral", i.terminalNodeId, i.rate)],
-      takes: [flow("credits", i.terminalNodeId, i.rate * i.price)],
-      energyEt: 0,
-      spawnPartsEt: 0,
-      cpuPerBody: DEAL_CPU / PLAN_INTERVAL
-    }),
-    run: ({ graph }, i) => {
-      const node = graph.nodes[i.terminalNodeId];
-      return node ? runBidding(node, i, Game.market, graph.tick) : null;
-    }
-  },
+  sell: sellOp,
+  bid: bidOp,
   send: {
     actor: "structure",
     traits: { domain: "logistics", boundary: true },
