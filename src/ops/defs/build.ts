@@ -1,4 +1,5 @@
 import { BUILD_POWER, CREEP_LIFE, HARVEST_POWER, buildRate } from "../../primitives";
+import { BoostSpec, stepBoost } from "./react";
 import {
   INTENT_CPU,
   adjacentEnergySource,
@@ -119,7 +120,8 @@ export function runBuilding(
   supplyNode: WorldNode,
   site: ConstructionSite,
   at: string,
-  creep: Creep
+  creep: Creep,
+  boost?: BoostSpec
 ): Report<"progress"> {
   const c0 = nowCpu();
   let output = 0;
@@ -129,6 +131,7 @@ export function runBuilding(
     cpu: nowCpu() - c0,
     deliveredTtl
   });
+  if (stepBoost(creep, boost, boost?.labNode?.labs, boost?.labNode?.posts)) return done();
 
   const carried = creep.store[RESOURCE_ENERGY];
   const cap = creep.store.getCapacity(RESOURCE_ENERGY);
@@ -277,6 +280,8 @@ export const buildOp: CreepOpType<"build"> = {
     );
     const next = spots.find(t => open.some(s => s.pos.x === t.x && s.pos.y === t.y));
     const standing = next && open.find(s => s.pos.x === next.x && s.pos.y === next.y);
-    return from && standing ? runBuilding(from, standing, i.site.id, creep) : null;
+    const labNode = i.boost?.labNodeId ? graph.nodes[i.boost.labNodeId] : graph.labNode ?? undefined;
+    const boost = i.boost && labNode ? { mineral: i.boost.mineral, minerals: i.boost.minerals, labNode } : undefined;
+    return from && standing ? runBuilding(from, standing, i.site.id, creep, boost) : null;
   }
 };

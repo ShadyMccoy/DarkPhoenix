@@ -1,3 +1,5 @@
+import type { BoostInput, CreepOpType } from "../contract";
+import { BoostSpec, stepBoost } from "./react";
 import {
   INTENT_CPU,
   biggestPile,
@@ -30,7 +32,6 @@ import { Report, amount } from "../flow";
 import { haulRate, loadedTripTicks } from "../../primitives";
 import { linkExpectingShot, noteLinkInflow } from "./link";
 import type { BodyShape } from "../../sizing";
-import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
 
 function chokedByStationary(creep: Creep, anchor: { x: number; y: number }): boolean {
@@ -236,7 +237,8 @@ export function runHauling(
   creep: Creep,
   tripTicks = 0,
   roundTripTicks = tripTicks,
-  leave = 0
+  leave = 0,
+  boost?: BoostSpec
 ): Report<"energy"> {
   const c0 = nowCpu();
   let output = 0;
@@ -247,6 +249,7 @@ export function runHauling(
     cpu: nowCpu() - c0,
     deliveredTtl
   });
+  if (stepBoost(creep, boost, boost?.labNode?.labs, boost?.labNode?.posts)) return done();
 
   const carried = creep.store[RESOURCE_ENERGY];
   let capValue: number | undefined;
@@ -974,7 +977,7 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
 
 export function haulRun(
   graph: NodeGraph,
-  i: { supply: { at: string }; toNodeId: string; dist: number; leave?: number },
+  i: { supply: { at: string }; toNodeId: string; dist: number; leave?: number; boost?: BoostInput },
   creep: Creep,
   roaded: boolean,
   tiles: number
@@ -1011,7 +1014,9 @@ export function haulRun(
       : steps;
   const tripTicks = wait + loadedTicks;
   const roundTripTicks = wait + emptySteps * emptyPace + loadedTicks;
-  return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0);
+  const labNode = i.boost?.labNodeId ? graph.nodes[i.boost.labNodeId] : graph.labNode ?? undefined;
+  const boost = i.boost && labNode ? { mineral: i.boost.mineral, minerals: i.boost.minerals, labNode } : undefined;
+  return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0, boost);
 }
 
 export const haulOp: CreepOpType<"haul"> = {
