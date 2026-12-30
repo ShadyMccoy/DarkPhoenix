@@ -108,19 +108,19 @@ import { BoostRequest, Goods, LabGoal, planRecipe, recipeChain, recipeOf, totalS
 import { ClaimTarget, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
-import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { MIN_LOT, Market, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
 import type { Raid, Wall } from "./ambient";
 import { Survey, bestSite, colonySite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
 import { bankFlow, bankReserve, bankSpare, bankedEnergy, keepStock, stockFlow } from "./stock";
+import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
+import { roundTripOf, scavengeCrew } from "./defs/scavenge";
 import { CPU_PRICE } from "./upgradeScore";
 import { chooseGoal } from "./chemistry";
 import { computeRoomPlacement } from "./placement";
 import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
 import { needsClaimRefresh } from "./colonies";
-import { roomXY, roomsRange } from "./paths";
-import { roundTripOf, scavengeCrew } from "./defs/scavenge";
+import { roomsRange } from "./paths";
 import { towerMend } from "./upkeep";
 
 /** Leave 15% average spawn headroom so TTL expiry clusters catch back up
@@ -3898,9 +3898,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const labEnergy = labs.reduce((s, l) => s + (l.store[RESOURCE_ENERGY] ?? 0), 0);
     const deskEnergy = terminalNode.terminal?.store[RESOURCE_ENERGY] ?? 0;
     const totalEnergy = labEnergy + deskEnergy + (storage?.store[RESOURCE_ENERGY] ?? 0);
+    const upgradeJobId = `upgrade:${ctrlNode.id}`;
+    const eligibleUpWork = graph.rooms[roomName].creeps
+      .filter(c => c.memory.job === upgradeJobId && (c.spawning || (c.ticksToLive ?? 0) > BOOST_MIN_TTL))
+      .map(c => unboostedPartsOf(c, WORK))
+      .filter(w => w > 0);
+    const needUpWork =
+      eligibleUpWork.length > 0 && uBody ? Math.min(uBody.work, Math.min(...eligibleUpWork)) : uBody?.work ?? 0;
     const upgradeMineral =
-      uBody && uBody.work > 0 && totalEnergy >= BOOST_ENERGY_PER_PART * uBody.work
-        ? UPGRADE_BOOSTS.find(r => (labState.owned[r] ?? 0) - inWork(r) >= BOOST_MINERAL_PER_PART * uBody.work)
+      uBody && needUpWork > 0 && totalEnergy >= BOOST_ENERGY_PER_PART * needUpWork
+        ? UPGRADE_BOOSTS.find(r => (labState.owned[r] ?? 0) - inWork(r) >= BOOST_MINERAL_PER_PART * needUpWork)
         : undefined;
     const boostJobs = new Map<string, { id: string; minerals: ResourceConstant[]; priority: number }>();
     const addJob = (id: string, boost: BoostInputLocal | undefined, priority: number): void => {
@@ -3976,10 +3983,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
     }
     const energyAtBoost = mineral
-      ? labs.reduce(
-          (most, l) => (l.mineralType === mineral ? Math.max(most, l.store[RESOURCE_ENERGY] ?? 0) : most),
-          0
-        )
+      ? labs.reduce((most, l) => (l.mineralType === mineral ? Math.max(most, l.store[RESOURCE_ENERGY] ?? 0) : most), 0)
       : 0;
     const energyShort = parts > 0 ? Math.max(0, BOOST_ENERGY_PER_PART * parts - (deskEnergy + energyAtBoost)) : 0;
     return {
@@ -4115,7 +4119,22 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   const planReact = (): void => {
     if (!labNode || !tender || !tenderHire || !hasStaffedSource) return;
     if (!labChoice && !boostState?.request) return;
-    const goal = labChoice?.goal ?? null;
+    let goal = labChoice?.goal ?? null;
+    if (goal && labState && boostState?.mineral === undefined) {
+      const recipe = recipeOf(goal.target);
+      const haveTarget = labState.owned[goal.target] ?? 0;
+      const needOne = BOOST_MINERAL_PER_PART * (uBody?.work ?? 0);
+      if (
+        recipe &&
+        haveTarget < needOne &&
+        UPGRADE_BOOSTS.includes(goal.target as ResourceConstant) &&
+        !UPGRADE_BOOSTS.some(r => (labState.owned[r] ?? 0) >= needOne)
+      ) {
+        const ready = Math.min(labState.owned[recipe[0]] ?? 0, labState.owned[recipe[1]] ?? 0);
+        const batch = Math.floor(Math.min(goal.batch, ready) / 5) * 5;
+        if (batch >= 150 && batch < goal.batch) goal = { target: goal.target, batch };
+      }
+    }
     const reactEt = labChoice?.reactEt ?? 0;
     const walk = walkTo(graph, labNode.id);
     const { energyEt, spawnPartsEt } = scoreReact(tender, tenderHire.arrivalTtl ?? 0, Math.max(reactEt, 1)).consumes;
