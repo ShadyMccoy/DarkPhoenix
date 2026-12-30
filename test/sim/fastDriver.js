@@ -156,11 +156,11 @@ function roomAt(wx, wy) {
   return `${rx < 0 ? "W" + (-rx - 1) : "E" + rx}${ry < 0 ? "N" + (-ry - 1) : "S" + ry}`;
 }
 
-// Off by default: the gym floors and champion records were measured without it. On, border searches
+// On by default (pass { realBorders: false } to FastSim to opt out). When on, border searches
 // cost what the game's own pathfinder (pf.cc) says: no step goes along an edge, whoever walks onto an
 // edge goes on across it, whoever has crossed goes on inward, and from an exit tile the way to a goal
 // in the same room may lead out and back in.
-let realBorders = false;
+let realBorders = true;
 exports.setRealBorders = on => {
   realBorders = on;
 };
