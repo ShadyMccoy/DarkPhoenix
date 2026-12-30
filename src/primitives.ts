@@ -39,6 +39,8 @@ export const BUILD_POWER = 5;
 export const PROJECT_RATE_WINDOW = 300;
 
 export const CREEP_LIFE = 1500;
+/** A body with CLAIM lives shorter. */
+export const CLAIM_LIFE = 600;
 /** Hits one WORK takes off a structure a tick, and the energy each hit gives back. */
 export const DISMANTLE_HITS = 50;
 export const DISMANTLE_ENERGY = 0.005;
@@ -199,6 +201,7 @@ export const PART_COST: Record<"work" | "carry" | "move", number> = {
   move: 50
 };
 
+export const CLAIM_PART_COST = 600;
 export const FIGHT_PART_COST = { attack: 80, heal: 250 };
 
 /** A workman body as counts. The only body shape v2 knows until M2. */

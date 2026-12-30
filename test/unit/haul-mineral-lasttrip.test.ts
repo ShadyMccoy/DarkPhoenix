@@ -265,7 +265,7 @@ describe("haulMineral last-trip distance split and retirement safety", () => {
     });
   });
 
-  it("suicides a retired empty terminal hauler in an RCL8 rich hub using the hub storage", () => {
+  it("asks the recycler to end a retired empty terminal hauler once already retired", () => {
     withFakeEnv({ W1N1: 8 }, () => {
       const graph = makeMineralGraph({
         edge: { to: "terminal:t0", dist: 15, steps: 15 },
@@ -291,7 +291,9 @@ describe("haulMineral last-trip distance split and retirement safety", () => {
         crew: { at: "min:m0", body: { work: 0, carry: 10, move: 10 }, rate: 1, walk: 15, arrivalTtl: 1485 }
       };
       haulMineralOp.run({ graph } as any, inputs, h.creep);
-      assert.isTrue(h.wasSuicided(), "expected RCL8 rich-hub terminal hauler to suicide once already retired");
+      assert.isTrue(Boolean(h.creep.memory.recycle), "expected retired empty terminal hauler to ask the recycler");
+      assert.isFalse(h.wasSuicided(), "only the recycler calls suicide()");
+      assert.lengthOf(h.pickups, 0);
     });
   });
 
