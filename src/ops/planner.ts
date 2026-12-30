@@ -37,30 +37,14 @@ import {
   unboostedWorkParts
 } from "./ops";
 import {
-  BUILD_POWER,
-  CARRY_CAP,
-  CREEP_LIFE,
-  HARVEST_POWER,
-  KEEPER_LOOT,
-  LINK_CAPACITY,
-  PART_COST,
-  SOURCE_RATE,
-  SOURCE_REGEN_TICKS,
-  SOURCE_SATURATION_WORK,
-  SPAWN_RATE,
-  SPAWN_TICKS_PER_PART,
-  UPGRADE_POWER,
-  haulRate,
-  loadedTripTicks,
-  walkPace,
-  workmenPerSource
-} from "../primitives";
-import {
+  BREACH_HORIZON,
   BodyShape,
+  CONTROLLER_BREAKER,
   MineralCrew,
   breakerBody,
   builderBodyFor,
   carryingMinerBody,
+  claimGainEt,
   coreBusterBody,
   fillerBody,
   fillerCount,
@@ -79,6 +63,25 @@ import {
   upgraderBody,
   workmanBody
 } from "../sizing";
+import {
+  BUILD_POWER,
+  CARRY_CAP,
+  CREEP_LIFE,
+  HARVEST_POWER,
+  KEEPER_LOOT,
+  LINK_CAPACITY,
+  PART_COST,
+  SOURCE_RATE,
+  SOURCE_REGEN_TICKS,
+  SOURCE_SATURATION_WORK,
+  SPAWN_RATE,
+  SPAWN_TICKS_PER_PART,
+  UPGRADE_POWER,
+  haulRate,
+  loadedTripTicks,
+  walkPace,
+  workmenPerSource
+} from "../primitives";
 import { BoostRequest, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
@@ -153,8 +156,6 @@ const FILLER_TRIP = 6;
 /** Longest wait for a hauler while the room has no extensions. */
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
-/** Ticks an opened source or controller has to pay for breaking its wall (owner 2026-12-30). */
-const BREACH_HORIZON = 5000;
 const CLAIM_LIFE = 600;
 const RESERVE_CAP = 5000;
 const RESERVE_CUSHION = 1500;
@@ -1755,7 +1756,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   >();
   const reserveEmitted = new Set<string>();
   /** Controllers worth reserving once a wall in front of them is down. */
-  const shutControllers = new Map<string, { wall: Wall; walk: number; gainEt: number }>();
+  const shutControllers = new Map<string, { walk: number; gainEt: number }>();
   const hunts = planHunts(graph, spawnNode);
   const hunted = new Set<string>();
   const resBody: OpsBodyShape | null =
@@ -1790,7 +1791,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const wSteps = walkTo(graph, cNode.id);
       const rScore = scoreReserve(resBody, wSteps, nSrc);
       if (rScore.ok && cNode.wall) {
-        shutControllers.set(cNode.id, { wall: cNode.wall, walk: wSteps, gainEt: rScore.value ?? 0 });
+        shutControllers.set(cNode.id, { walk: wSteps, gainEt: rScore.value ?? 0 });
       } else if (rScore.ok) {
         reserveDecision.set(cNode.id, { body: resBody, score: rScore, walkSteps: wSteps, ctrl: cNode });
       }
@@ -1868,8 +1869,28 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     ops.push(makeOp("unclaim", graph.roomName, graph.shed, { priority: 250, replaceLead: 0 }));
     chains.push(`shed: unclaim ${graph.shed.room}`);
   }
+  /** Whether the controller is walled in. Hires the breaker, if one pays. */
+  const breaksFirst = (ctrl: WorldNode | undefined, walk: number, gainEt: number, priority: number): boolean => {
+    if (!ctrl?.sealed) return false;
+    shutControllers.delete(ctrl.id);
+    const breach =
+      ctrl.wall &&
+      planBreach(graph, spawnNode, ctrl, ctrl.wall, { atLeast: CONTROLLER_BREAKER, walk, gainEt, priority });
+    if (breach) {
+      ops.push(...breach.ops);
+      spawnUsed += breach.ops[0].score.spawnPartsEt;
+      totalBodyEnergyEt += breach.ops[0].score.energyEt;
+      chains.push(breach.note);
+    }
+    return true;
+  };
+  const claimWaits = (id: string, walk: number, priority: number): boolean => {
+    const sources = graph.sourceNodes.filter(s => s.controllerNodeId === id).length;
+    return breaksFirst(graph.nodes[id], walk, claimGainEt(sources), priority);
+  };
   const founding = colony?.owned ? colonySite(graph) : null;
-  if (colony && !colony.owned) {
+  const colonyWalk = colony ? walkTo(graph, colony.controllerNodeId) : 0;
+  if (colony && !colony.owned && !claimWaits(colony.controllerNodeId, colonyWalk, 385)) {
     ops.push(
       ...makeCrewedOp(
         "claim",
@@ -1879,7 +1900,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           controllerNodeId: colony.controllerNodeId,
           body: { work: 0, carry: 0, move: 1, claim: 1 },
           count: 1,
-          walk: walkTo(graph, colony.controllerNodeId)
+          walk: colonyWalk
         },
         { priority: 385, replaceLead: 0 }
       )
@@ -1887,6 +1908,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     chains.push(`claim(${colony.room})`);
   }
   for (const target of claimMinePlan) {
+    if (claimWaits(target.controllerNodeId, target.walk, 381)) continue;
     ops.push(
       ...makeCrewedOp(
         "claim",
@@ -2148,22 +2170,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
 
       const shut = srcCtrl && shutControllers.get(srcCtrl.id);
-      if (shut) {
-        shutControllers.delete(srcCtrl.id);
-        const { wall, walk, gainEt } = shut;
-        const breach = planBreach(graph, spawnNode, srcCtrl, wall, {
-          atLeast: { work: 1, carry: 0, move: 1 },
-          walk,
-          gainEt,
-          priority: 380
-        });
-        if (breach) {
-          ops.push(...breach.ops);
-          spawnUsed += breach.ops[0].score.spawnPartsEt;
-          totalBodyEnergyEt += breach.ops[0].score.energyEt;
-          chains.push(breach.note);
-        }
-      }
+      if (shut) breaksFirst(srcCtrl, shut.walk, shut.gainEt, 380);
 
       // Emit the shared reserve op for this source's unowned controller (if winning!).
       if (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id)) {
@@ -4560,6 +4567,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
   };
   const settles = (op: Op): boolean =>
     (op.kind === "claim" && op.inputs.controllerNodeId === graph.colony?.controllerNodeId) ||
+    (op.kind === "breach" && op.inputs.nodeId === graph.colony?.controllerNodeId) ||
     op.kind === "cross" ||
     Boolean(settlers?.has(op.id)) ||
     settlingBuilds.has(op.id);

@@ -54,7 +54,6 @@ Not covered:
 - Owners who build the wall again, and ramparts over the tiles: a rampart is not counted as a wall.
 - Walls that shut the way further out than the tiles round the source: that source is left alone.
 - Fog in the gym, so the bot learns of a fallen wall for free.
-- Claiming: a free room whose controller is walled is still never claimed. Reserving it breaks the wall, and then it can be.
 
 ### Its controller walled in too (`WALLED-CTRL`, 2026-12-30, fixed)
 
@@ -72,6 +71,16 @@ stands outside goes in when the wall falls. The cases are in `npm run gym:walled
 | `both-sealed`: source and controller walled | **-0.9** | +1.6 | +4.4 |
 
 Guard: `test/world/ops-walled-controller.test.ts`.
+
+### Claiming a walled room (`WALLED-CLAIM`, 2026-12-30, fixed)
+
+A free room with a walled controller was never a candidate, so a room ranked 30 was claimed before one ranked 120 behind walls
+of 10,000 hits. Seen live: W2S24, E1S23 and W1S22.
+
+Now the time until a breaker has opened it is added to the claimer's walk when rooms are compared, and a wall that does not pay
+within 5,000 ticks counts as no way there. The room is taken to give 10 energy a tick per source. The home that claims the room
+sends the breaker first and the claimer once the wall is down. Settlers from another shard still pass walled rooms over: they
+bring no breaker. Guard: `test/world/ops-walled-claim.test.ts`.
 
 ## Crowded controllers (2026-12-29)
 

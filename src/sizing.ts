@@ -143,6 +143,19 @@ export function breakerBody(
   return best;
 }
 
+/** Ticks an opened source or controller has to pay for breaking its wall (owner 2026-12-30). */
+export const BREACH_HORIZON = 5000;
+/** Nobody stays to work beside a controller, so any breaker will do there. */
+export const CONTROLLER_BREAKER: BodyShape = { work: 1, carry: 0, move: 1 };
+/** Energy a tick a free room is taken to give once claimed. */
+export const claimGainEt = (sources: number): number => sources * SOURCE_RATE;
+
+/** Ticks until the wall in front of a free room's controller is down, or null when the room does not pay for it. */
+export function claimOpensIn(budget: number, sources: number, hits: number, walk: number): number | null {
+  const job = { hits, walk, gainEt: claimGainEt(sources), horizon: BREACH_HORIZON };
+  return breakerBody(budget, CONTROLLER_BREAKER, job)?.opensIn ?? null;
+}
+
 /**
  * Guards against a raid: RANGED_ATTACK with as many MOVE, MOVE taking the hits first.
  * The guard keeps its distance, so only the raid's shots count. The smallest body that

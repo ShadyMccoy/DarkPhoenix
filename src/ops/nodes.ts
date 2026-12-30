@@ -60,9 +60,9 @@ import { KEEPER_REACH, setPerils } from "./perils";
 import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
+import { claimOpensIn, hunterBody } from "../sizing";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
 import { findPosts } from "./labs";
-import { hunterBody } from "../sizing";
 import { nearer } from "./stock";
 
 interface RoomScan {
@@ -1808,16 +1808,18 @@ function raidOn(room: string): Raid | undefined {
 
 const playerRaidNear = (room: string): boolean => exitsOf(room).some(n => raidOn(n)?.npc === false);
 
-/** A free room worth sending a claimer to. */
+const isBarred = (o: ObservedNode): boolean => Boolean(o.sealed && !o.wall);
+
+/** A free room worth sending a claimer to, once any wall round its controller is broken. */
 const canClaim = (o: ObservedNode): boolean =>
-  !o.taken && !o.owned && !o.sealed && !raidOn(o.room) && !playerRaidNear(o.room);
+  !o.taken && !o.owned && !isBarred(o) && !raidOn(o.room) && !playerRaidNear(o.room);
 
 const canClearCore = (
   o: ObservedNode,
   liveCtrl: StructureController | undefined | null,
   me: string | undefined
 ): boolean => {
-  if (o.owned || o.sealed || raidOn(o.room) || playerRaidNear(o.room)) return false;
+  if (o.owned || isBarred(o) || raidOn(o.room) || playerRaidNear(o.room)) return false;
   if (liveCtrl) {
     if (liveCtrl.owner && !liveCtrl.my) return false;
     if (liveCtrl.reservation && liveCtrl.reservation.username !== me && liveCtrl.reservation.username !== INVADER) {
@@ -2344,6 +2346,7 @@ function readRealm(
   const hubOf = new Map(hubs.map(h => [h.room, h]));
   const least = (home: string, land: Land): number =>
     leastWalk(hubOf.get(home)!, worldCache[land.controllerNodeId], CLAIM_RANGE);
+  const budgetOf = new Map(homes.map(h => [h.room, h.budget]));
   const walk = (home: string, land: Land): number | null | undefined => {
     const steps = claimTrail(hubOf.get(home)!, worldCache[land.controllerNodeId], CLAIM_RANGE, atOnce);
     if (steps === undefined) return undefined;
@@ -2357,7 +2360,11 @@ function readRealm(
     ) {
       return null;
     }
-    return steps;
+    const { wall } = worldCache[land.controllerNodeId];
+    if (land.owned || !wall) return steps;
+    // The claimer sets out when the wall is down.
+    const opensIn = claimOpensIn(budgetOf.get(home) ?? 0, land.sources, wall.hits, steps);
+    return opensIn === null ? null : opensIn + steps;
   };
   const { owners: miningRoomOf, pending: minersPending } = miningOwners(
     sources,
@@ -3383,7 +3390,7 @@ export function readBase(): {
 function landsFrom(gate: Place): { ctrl: ObservedNode; sources: number; walk: number }[] {
   const known = Object.values(Memory.opsWorld ?? {});
   const reachable = known
-    .filter(o => o.kind === "controller" && canClaim(o))
+    .filter(o => o.kind === "controller" && canClaim(o) && !o.sealed)
     .map(ctrl => ({
       ctrl,
       sources: known.filter(s => s.kind === "source" && s.controllerNodeId === ctrl.id).length,
