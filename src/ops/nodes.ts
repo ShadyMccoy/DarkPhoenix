@@ -919,9 +919,15 @@ function readPortals(structures: Structure[]): { portals: Portal[]; gates: Gate[
 
 function lookAt({ room, allStructures, hostiles }: RoomScan): void {
   const rooms = roomFacts();
-  const held = allStructures.some(
+  const stronghold = allStructures.find(
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) > 0
-  );
+  ) as StructureInvaderCore | undefined;
+  const collapse = stronghold?.effects?.find(e => e.effect === EFFECT_COLLAPSE_TIMER)?.ticksRemaining;
+  const heldUntil =
+    stronghold !== undefined
+      ? Game.time +
+        (typeof collapse === "number" && Number.isFinite(collapse) && collapse > 0 ? collapse : CLOSED_FOR_GOOD)
+      : undefined;
   const core = allStructures.find(
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) === 0
   );
@@ -933,7 +939,7 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
   const foeAt = raid && !raid.npc ? Game.time : rooms[room.name]?.foeAt;
   rooms[room.name] = {
     seen: Game.time,
-    closedUntil: held ? Game.time + CLOSED_FOR_GOOD : theirs ? Game.time + CLOSED_BY_PLAYER : undefined,
+    closedUntil: heldUntil !== undefined ? heldUntil : theirs ? Game.time + CLOSED_BY_PLAYER : undefined,
     ...(guarded.length > 0 ? { guards: guarded.map(g => ({ x: g.pos.x, y: g.pos.y })) } : {}),
     ...(portals.length > 0 ? { portals } : {}),
     ...(gates.length > 0 ? { gates } : {}),
@@ -1042,7 +1048,8 @@ function roomsToSee(
         ctrl.takenUntil !== undefined &&
         Game.time >= ctrl.takenUntil
     );
-    if (!expired && seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
+    const reopened = closedUntil !== undefined && seen !== undefined && seen < closedUntil && Game.time >= closedUntil;
+    if (!expired && !reopened && seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
     if (tried === undefined || Game.time - tried >= TRY_AGAIN) return true;
     return Game.time - tried < SCOUT_PATIENCE && Game.creeps[scout ?? ""]?.memory.look === name;
   });
