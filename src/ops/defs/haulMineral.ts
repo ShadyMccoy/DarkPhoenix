@@ -106,13 +106,11 @@ export function runMineralHauling(
   if (lastTrip && used === 0) {
     const wasRetired = Boolean(creep.memory.retired);
     creep.memory.retired = true;
+    const hubStore = storageOf(toNode) ?? (errand ? storageOf(errand.hub) : undefined);
     const richHub =
-      (storageOf(toNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
-      (Game.rooms[toNode.room]?.controller?.level ?? 0) === 8;
-    if (wasRetired && richHub) {
-      creep.suicide();
-      return done();
-    }
+      (hubStore?.store[RESOURCE_ENERGY] ?? 0) >= 10000 && (Game.rooms[toNode.room]?.controller?.level ?? 0) === 8;
+    if (wasRetired && richHub) creep.suicide();
+    return done();
   }
 
   const desk = toNode.terminal;
@@ -221,7 +219,11 @@ export const haulMineralOp: CreepOpType<"haulMineral"> = {
     const from = graph.nodes[i.supply.at];
     const to = graph.nodes[i.toNodeId];
     if (!from || !to) return null;
-    const steps = Math.max(1, i.dist - 1);
+    const edge = from.edges?.[to.id];
+    const hasEdge = edge !== undefined && edge.dist > 0 && i.dist >= edge.dist;
+    const excess = hasEdge ? i.dist - edge.dist : 0;
+    const loadedEdge = hasEdge ? (edge.dist > edge.steps ? 2 * edge.dist - edge.steps : edge.steps) : undefined;
+    const steps = loadedEdge !== undefined ? Math.max(1, loadedEdge + excess - 1) : Math.max(1, i.dist - 1);
     const move = creep.getActiveBodyparts(MOVE);
     const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
     const tripTicks =
