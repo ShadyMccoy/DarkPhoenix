@@ -66,12 +66,19 @@ function runFile(relPath) {
   });
 }
 
+// Leave SIGTERM/SIGINT on default OS disposition so sync FastSim ticks terminate immediately.
+process.on("disconnect", () => {
+  process.exit(0);
+});
+
 process.on("message", async (msg) => {
   if (!msg || msg.type === "shutdown") {
     process.exit(0);
   }
   if (msg.type === "run") {
     const res = await runFile(msg.relPath);
-    process.send({ type: "done", id: msg.id, ...res });
+    if (process.connected) {
+      process.send({ type: "done", id: msg.id, ...res });
+    }
   }
 });
