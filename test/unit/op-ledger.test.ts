@@ -573,4 +573,680 @@ describe("op-ledger", () => {
       assert.equal(scoreAt(mineZeroCap, [{ work: 5, carry: 0, move: 1 }]).gives[0].rate, 0);
     });
   });
+
+  describe("keeper evasion and in-transit cargo conservation", () => {
+    it("conserves in-transit hauler energy and haulMineral cargo plus shipping energy across pickup and delivery windows", () => {
+      const [, mine] = makeMine("src", 12, 1, { work: 6, carry: 0, move: 1 });
+      const [, haul] = makeCrewedOp(
+        "haul",
+        "W0N0",
+        {
+          spawnNodeId: "hub",
+          supply: flow("energy", "src", 30),
+          toNodeId: "hub",
+          body: { work: 0, carry: 24, move: 24 },
+          count: 1,
+          walk: 5,
+          dist: 10
+        },
+        { priority: 100, replaceLead: 0 }
+      );
+      const mScore = scoreMineMineral({ work: 40, carry: 0, move: 10 }, 1452);
+      const [, mineMin] = makeCrewedOp(
+        "mineMineral",
+        "W0N0",
+        {
+          spawnNodeId: "hub",
+          mineralNodeId: "min:m1",
+          mineralRate: mScore.outputEt,
+          body: { work: 40, carry: 0, move: 10 },
+          count: 1,
+          walk: 10
+        },
+        { priority: 80, replaceLead: 0 }
+      );
+      const [, haulMin] = makeCrewedOp(
+        "haulMineral",
+        "W0N0",
+        {
+          spawnNodeId: "hub",
+          supply: flow("mineral", "min:m1", 20),
+          toNodeId: "hub",
+          body: { work: 0, carry: 10, move: 10 },
+          count: 1,
+          walk: 10,
+          dist: 10,
+          fuel: 0
+        },
+        { priority: 75, replaceLead: 0 }
+      );
+      const [, feedHub] = makeCrewedOp(
+        "haul",
+        "W0N0",
+        {
+          spawnNodeId: "hub",
+          supply: flow("energy", "hub", 20),
+          toNodeId: "ctrl",
+          body: { work: 0, carry: 4, move: 4 },
+          count: 1,
+          walk: 5,
+          dist: 5
+        },
+        { priority: 60, replaceLead: 0 }
+      );
+
+      const onStation = new Map([
+        [mine.id, [mine.body]],
+        [haul.id, [haul.body]],
+        [mineMin.id, [mineMin.body]],
+        [haulMin.id, [haulMin.body]],
+        [feedHub.id, [feedHub.body]]
+      ]);
+
+      const pickup = openLedger(0, 7, 0);
+      for (let t = 0; t < 100; t++) {
+        const cargoE = t === 0 ? 0 : 1200;
+        const cargoM = t === 0 ? 0 : 500;
+        const shipE = t === 0 ? 0 : 200;
+        bookPlan(pickup, [mine, haul, mineMin, haulMin, feedHub], 0, onStation, {
+          "energy@src": cargoE,
+          "mineral@min:m1": cargoM,
+          "energy@hub": (t === 0 ? 1000 : 800) + shipE
+        });
+        bookRun(pickup, mine, { gave: [amount("energy", "src", 12)], cpu: 0.1 });
+        bookRun(pickup, haul, { gave: [], cpu: 0.1 });
+        bookRun(pickup, mineMin, { gave: [amount("mineral", "min:m1", 5)], cpu: 0.1 });
+        bookRun(pickup, haulMin, { gave: [], cpu: 0.1 });
+      }
+      const pVars = reconcile(pickup);
+      const pHaul = pVars.find(v => v.id === haul.id)!;
+      const pHaulMin = pVars.find(v => v.id === haulMin.id)!;
+      const pFeedHub = pVars.find(v => v.id === feedHub.id)!;
+      assert.closeTo(pHaul.planned, 0, 1e-9);
+      assert.closeTo(pHaul.actual, 0, 1e-9);
+      assert.closeTo(pHaulMin.planned, 0, 1e-9);
+      assert.closeTo(pHaulMin.actual, 0, 1e-9);
+      assert.closeTo(pFeedHub.planned, 0, 1e-9);
+
+      const delivery = openLedger(100, 7, 0);
+      for (let t = 0; t < 100; t++) {
+        const cargoE = t === 0 ? 1200 : 0;
+        const cargoM = t === 0 ? 500 : 0;
+        const shipE = t === 0 ? 200 : 0;
+        bookPlan(delivery, [mine, haul, mineMin, haulMin, feedHub], 0, onStation, {
+          "energy@src": cargoE,
+          "mineral@min:m1": cargoM,
+          "energy@hub": 1000 + shipE
+        });
+        bookRun(delivery, mine, { gave: [amount("energy", "src", 12)], cpu: 0.1 });
+        bookRun(delivery, haul, { gave: [amount("energy", "hub", t === 0 ? 1212 : 12)], cpu: 0.1 });
+        bookRun(delivery, mineMin, { gave: [amount("mineral", "min:m1", 5)], cpu: 0.1 });
+        bookRun(delivery, haulMin, { gave: [amount("mineral", "hub", t === 0 ? 505 : 5)], cpu: 0.1 });
+      }
+      const dVars = reconcile(delivery);
+      const dHaul = dVars.find(v => v.id === haul.id)!;
+      const dHaulMin = dVars.find(v => v.id === haulMin.id)!;
+      assert.closeTo(dHaul.planned, 24, 1e-9);
+      assert.closeTo(dHaul.ratio, 1, 1e-9);
+      assert.closeTo(dHaulMin.planned, 10, 1e-9);
+      assert.closeTo(dHaulMin.ratio, 1, 1e-9);
+    });
+
+    describe("main loop integration", () => {
+      const constants = require("@screeps/common/lib/constants");
+      const g = global as Record<string, unknown>;
+      const savedKeys = [...Object.keys(constants), "Game", "Memory", "Creep", "PathFinder", "RoomPosition"];
+      const saved: Record<string, unknown> = {};
+
+      beforeEach(() => {
+        for (const k of savedKeys) saved[k] = g[k];
+        Object.assign(g, constants);
+      });
+
+      afterEach(() => {
+        for (const k of savedKeys) {
+          if (saved[k] === undefined) delete g[k];
+          else g[k] = saved[k];
+        }
+      });
+
+      function setupLoopHarness(opts: {
+        hostiles?: unknown[];
+        raids?: Record<string, { until: number; hits: number; shots: number; heal: number; npc: boolean }>;
+        remoteRooms?: Record<string, { x: number; y: number }>;
+        mineralBuffered?: number;
+        spawnBuffered?: number;
+        energyAvailable?: number;
+      }) {
+        const fixture = require("../fixtures/real-rooms/shard0-W7S25.json") as {
+          terrain: string[];
+          objects: Array<{
+            type: string;
+            x: number;
+            y: number;
+            attributes?: { mineralType?: ResourceConstant; density?: number };
+          }>;
+        };
+        const tile: Record<string, number> = { ".": 0, "#": 1, "~": 2 };
+        const flat: number[] = [];
+        for (const row of fixture.terrain) for (const ch of row) flat.push(tile[ch] ?? 1);
+        const mkPos = (roomName: string, x: number, y: number) => ({
+          x,
+          y,
+          roomName,
+          inRangeTo: (ox: number, oy: number, r: number) => Math.max(Math.abs(x - ox), Math.abs(y - oy)) <= r,
+          getRangeTo: (ox: number, oy: number) => Math.max(Math.abs(x - ox), Math.abs(y - oy)),
+          getDirectionTo: () => 1,
+          isEqualTo: (ox: number, oy: number) => x === ox && y === oy,
+          isNearTo: (ox: number, oy: number) => Math.max(Math.abs(x - ox), Math.abs(y - oy)) <= 1,
+          findClosestByPath: () => null
+        });
+        const mkStore = (items: Record<string, number>, cap = 1000) => {
+          const total = Object.values(items).reduce((s, n) => s + n, 0);
+          return {
+            ...items,
+            getUsedCapacity: (r?: string) => (r === undefined ? total : items[r] ?? 0),
+            getFreeCapacity: (r?: string) => Math.max(0, cap - (r === undefined ? total : items[r] ?? 0)),
+            getCapacity: () => cap
+          };
+        };
+        const ctrlRaw = fixture.objects.find(o => o.type === "controller")!;
+        const srcRaw = fixture.objects.find(o => o.type === "source")!;
+        const minRaw = fixture.objects.find(o => o.type === "mineral")!;
+        const spawnObj = {
+          id: "sp_S1",
+          name: "S1",
+          owner: { username: "me" },
+          structureType: constants.STRUCTURE_SPAWN,
+          pos: mkPos("W7S25", 25, 25),
+          store: mkStore({ [constants.RESOURCE_ENERGY]: opts.spawnBuffered ?? 300 }, 300),
+          isActive: () => true,
+          spawnCreep: () => constants.ERR_BUSY,
+          spawning: null
+        };
+        const ctrlObj = {
+          id: "ctrl_W7S25",
+          my: true,
+          owner: { username: "me" },
+          level: 7,
+          progress: 0,
+          progressTotal: 100000,
+          ticksToDowngrade: 20000,
+          pos: mkPos("W7S25", ctrlRaw.x, ctrlRaw.y)
+        };
+        const srcObj = {
+          id: "W7S25_0",
+          pos: mkPos("W7S25", srcRaw.x, srcRaw.y),
+          energy: 3000,
+          energyCapacity: 3000
+        };
+        const minObj = {
+          id: "min_W7S25_0",
+          pos: mkPos("W7S25", minRaw.x, minRaw.y),
+          mineralType: minRaw.attributes!.mineralType!,
+          density: minRaw.attributes!.density ?? 3,
+          mineralAmount: 70000
+        };
+        const minContainer = opts.mineralBuffered
+          ? {
+              id: "cont_min",
+              structureType: constants.STRUCTURE_CONTAINER,
+              pos: mkPos("W7S25", minRaw.x + 1, minRaw.y),
+              store: mkStore({ [minObj.mineralType]: opts.mineralBuffered }, 2000)
+            }
+          : null;
+        const energyAvail = opts.energyAvailable ?? 300;
+        const structures = [spawnObj, ...(minContainer ? [minContainer] : [])];
+        const creeps: Record<string, unknown> = {};
+        const roomCreeps: unknown[] = [];
+        const findMap: Record<number, unknown[]> = {
+          [constants.FIND_SOURCES]: [srcObj],
+          [constants.FIND_MY_SPAWNS]: [spawnObj],
+          [constants.FIND_MY_STRUCTURES]: [spawnObj],
+          [constants.FIND_STRUCTURES]: structures,
+          [constants.FIND_DROPPED_RESOURCES]: [],
+          [constants.FIND_MY_CONSTRUCTION_SITES]: [],
+          [constants.FIND_HOSTILE_CREEPS]: opts.hostiles ?? [],
+          [constants.FIND_MINERALS]: [minObj],
+          [constants.FIND_MY_CREEPS]: roomCreeps,
+          [constants.FIND_TOMBSTONES]: []
+        };
+        const room = {
+          name: "W7S25",
+          controller: ctrlObj,
+          energyAvailable: energyAvail,
+          energyCapacityAvailable: 5600,
+          storage: undefined,
+          terminal: undefined,
+          find: (type: number) => findMap[type] ?? [],
+          lookForAt: () => [],
+          lookForAtArea: () => [],
+          getEventLog: () => [],
+          createConstructionSite: () => 0,
+          getTerrain: () => ({ get: (x: number, y: number) => flat[y * 50 + x] ?? 1 })
+        };
+        const rooms: Record<string, unknown> = { W7S25: room };
+        const terrains: Record<string, number[]> = { W7S25: flat };
+        if (opts.hostiles && opts.hostiles.length > 0) {
+          const kFix = require("../fixtures/real-rooms/shard0-W6S25.json") as {
+            terrain: string[];
+            objects: Array<{ type: string; x: number; y: number }>;
+          };
+          const kFlat: number[] = [];
+          for (const row of kFix.terrain) for (const ch of row) kFlat.push(tile[ch] ?? 1);
+          terrains.W6S25 = kFlat;
+          const kSources = kFix.objects
+            .filter(o => o.type === "source")
+            .map((o, i) => ({
+              id: `W6S25_${i}`,
+              pos: mkPos("W6S25", o.x, o.y),
+              energy: 4000,
+              energyCapacity: 4000
+            }));
+          const kLairs = kFix.objects
+            .filter(o => o.type === "keeperLair")
+            .map((o, i) => ({
+              id: `lair_${i}`,
+              structureType: constants.STRUCTURE_KEEPER_LAIR,
+              pos: mkPos("W6S25", o.x, o.y),
+              ticksToSpawn: 100
+            }));
+          const kFind: Record<number, unknown[]> = {
+            [constants.FIND_SOURCES]: kSources,
+            [constants.FIND_MY_SPAWNS]: [],
+            [constants.FIND_MY_STRUCTURES]: [],
+            [constants.FIND_STRUCTURES]: kLairs,
+            [constants.FIND_DROPPED_RESOURCES]: [],
+            [constants.FIND_MY_CONSTRUCTION_SITES]: [],
+            [constants.FIND_HOSTILE_CREEPS]: opts.hostiles,
+            [constants.FIND_MINERALS]: [],
+            [constants.FIND_MY_CREEPS]: [],
+            [constants.FIND_TOMBSTONES]: []
+          };
+          rooms.W6S25 = {
+            name: "W6S25",
+            controller: undefined,
+            find: (type: number) => kFind[type] ?? [],
+            lookForAt: () => [],
+            lookForAtArea: () => [],
+            getEventLog: () => [],
+            createConstructionSite: () => 0,
+            getTerrain: () => ({ get: (x: number, y: number) => kFlat[y * 50 + x] ?? 1 })
+          };
+        }
+        const opsRooms: Record<string, unknown> = {};
+        for (const [rm, raid] of Object.entries(opts.raids ?? {})) opsRooms[rm] = { raid };
+        const opsWorld: Record<string, unknown> = {};
+        for (const [rm, pt] of Object.entries(opts.remoteRooms ?? {})) {
+          opsWorld[`src:${rm}_0`] = {
+            id: `src:${rm}_0`,
+            kind: "source",
+            room: rm,
+            x: pt.x,
+            y: pt.y,
+            spots: 1,
+            energyCapacity: 3000
+          };
+          const raid = opts.raids?.[rm];
+          const rFind: Record<number, unknown[]> = {
+            [constants.FIND_SOURCES]: [
+              { id: `${rm}_0`, pos: mkPos(rm, pt.x, pt.y), energy: 3000, energyCapacity: 3000 }
+            ],
+            [constants.FIND_HOSTILE_CREEPS]: raid
+              ? [
+                  {
+                    id: `inv_${rm}`,
+                    name: `Inv_${rm}`,
+                    owner: { username: "Invader" },
+                    pos: mkPos(rm, pt.x, pt.y),
+                    body: [{ type: constants.RANGED_ATTACK, hits: 100 }],
+                    getActiveBodyparts: (part: string) => (part === constants.RANGED_ATTACK ? 1 : 0),
+                    hits: raid.hits,
+                    hitsMax: raid.hits,
+                    ticksToLive: 100
+                  }
+                ]
+              : [],
+            [constants.FIND_MY_SPAWNS]: [],
+            [constants.FIND_MY_STRUCTURES]: [],
+            [constants.FIND_STRUCTURES]: [],
+            [constants.FIND_DROPPED_RESOURCES]: [],
+            [constants.FIND_MY_CONSTRUCTION_SITES]: [],
+            [constants.FIND_MINERALS]: [],
+            [constants.FIND_MY_CREEPS]: [],
+            [constants.FIND_TOMBSTONES]: [],
+            [constants.FIND_EXIT_TOP]: [mkPos(rm, 25, 0)]
+          };
+          rooms[rm] = {
+            name: rm,
+            controller: undefined,
+            find: (type: number) => rFind[type] ?? [],
+            lookForAt: () => [],
+            lookForAtArea: () => [],
+            getEventLog: () => [],
+            createConstructionSite: () => 0,
+            getTerrain: () => ({ get: () => 0 })
+          };
+          terrains[rm] = new Array(2500).fill(0);
+        }
+        let cpuNow = 10;
+        const memory: Record<string, unknown> = { opsWorld, opsRooms, opsPlans: {}, creeps: {} };
+        g.Memory = memory;
+        g.Creep = { prototype: { move: () => 0 } };
+        g.RoomPosition = function (x: number, y: number, roomName: string) {
+          return mkPos(roomName, x, y);
+        };
+        g.PathFinder = {
+          CostMatrix: class {
+            set() {}
+            get() {
+              return 0;
+            }
+          },
+          search: () => ({ path: [mkPos("W6S25", 42, 41)], ops: 0, cost: 0, incomplete: false })
+        };
+        g.Game = {
+          time: 500,
+          rooms,
+          creeps,
+          spawns: { S1: spawnObj },
+          gcl: { level: 4, progress: 0, progressTotal: 1000 },
+          shard: { name: "shard0" },
+          cpu: { bucket: 5000, limit: 20, getUsed: () => cpuNow },
+          market: { orders: {}, credits: 0, getAllOrders: () => [], getHistory: () => [] },
+          map: {
+            describeExits: (rn: string) =>
+              rn === "W7S25"
+                ? { 3: "W6S25", 5: "W7S26" }
+                : rn === "W6S25"
+                ? { 7: "W7S25" }
+                : rn === "W7S26"
+                ? { 1: "W7S25" }
+                : {},
+            findRoute: (from: string, to: string) =>
+              from === "W7S26" && to === "W7S25" ? [{ exit: constants.FIND_EXIT_TOP, room: "W7S25" }] : [],
+            getRoomStatus: () => ({ status: "normal" }),
+            getRoomTerrain: (rn: string) => ({
+              get: (x: number, y: number) => (terrains[rn] ?? flat)[y * 50 + x] ?? 1
+            })
+          }
+        };
+
+        const addCreep = (cfg: {
+          name: string;
+          job: string;
+          roomName: string;
+          x: number;
+          y: number;
+          store: Record<string, number>;
+          onAction?: () => void;
+          memory?: Record<string, unknown>;
+        }) => {
+          const creep = {
+            id: cfg.name,
+            name: cfg.name,
+            my: true,
+            spawning: false,
+            ticksToLive: 1400,
+            fatigue: 0,
+            room: rooms[cfg.roomName] ?? room,
+            pos: mkPos(cfg.roomName, cfg.x, cfg.y),
+            store: mkStore(cfg.store),
+            memory: { job: cfg.job, opRoom: "W7S25", arrived: true, ...(cfg.memory ?? {}) },
+            getActiveBodyparts: (part: string) => (part === constants.CARRY || part === constants.MOVE ? 4 : 0),
+            move: () => {
+              cfg.onAction?.();
+              return 0;
+            },
+            moveTo: () => {
+              cfg.onAction?.();
+              return 0;
+            },
+            transfer: () => constants.ERR_NOT_IN_RANGE,
+            withdraw: () => constants.ERR_NOT_IN_RANGE,
+            pickup: () => constants.ERR_NOT_IN_RANGE,
+            harvest: () => constants.ERR_NOT_IN_RANGE
+          };
+          creeps[cfg.name] = creep;
+          roomCreeps.push(creep);
+          return creep;
+        };
+
+        return {
+          memory: memory as {
+            opsPlans: Record<string, unknown>;
+            opsLedger?: Record<string, RoomLedger>;
+          },
+          mkPos,
+          addCreep,
+          bumpCpu: (delta: number) => {
+            cpuNow += delta;
+          }
+        };
+      }
+
+      it("books bodyTicks, cpu, and idleTicks (not waitTicks) when creeps evade keepers or retreat from raids", () => {
+        const keeperPos = { x: 40, y: 41, roomName: "W6S25" };
+        const harness = setupLoopHarness({
+          hostiles: [
+            {
+              id: "keeper_1",
+              name: "Keeper1",
+              owner: { username: "Source Keeper" },
+              pos: {
+                ...keeperPos,
+                inRangeTo: (ox: number, oy: number, r: number) =>
+                  Math.max(Math.abs(keeperPos.x - ox), Math.abs(keeperPos.y - oy)) <= r,
+                getRangeTo: (ox: number, oy: number) =>
+                  Math.max(Math.abs(keeperPos.x - ox), Math.abs(keeperPos.y - oy))
+              },
+              body: [{ type: constants.RANGED_ATTACK, hits: 100 }],
+              hits: 100,
+              hitsMax: 100
+            }
+          ],
+          raids: { W7S26: { until: 600, hits: 100, shots: 10, heal: 0, npc: true } },
+          remoteRooms: { W7S26: { x: 20, y: 20 } }
+        });
+        const [, hunt] = makeCrewedOp(
+          "hunt",
+          "W7S25",
+          {
+            spawnNodeId: "spawn:W7S25",
+            room: "W6S25",
+            lairs: 3,
+            body: { work: 0, carry: 0, move: 25, attack: 20, heal: 5 },
+            count: 1,
+            walk: 20
+          },
+          { priority: 110, replaceLead: 0 }
+        );
+        const [, haulPeril] = makeCrewedOp(
+          "haul",
+          "W7S25",
+          {
+            spawnNodeId: "spawn:W7S25",
+            supply: flow("energy", "src:W6S25_0", 10),
+            toNodeId: "spawn:W7S25",
+            body: { work: 0, carry: 4, move: 4 },
+            count: 1,
+            walk: 5,
+            dist: 10
+          },
+          { priority: 100, replaceLead: 0, heartbeat: true }
+        );
+        const [, haulRetreat] = makeCrewedOp(
+          "haul",
+          "W7S25",
+          {
+            spawnNodeId: "spawn:W7S25",
+            supply: flow("energy", "src:W7S26_0", 10),
+            toNodeId: "spawn:W7S25",
+            body: { work: 0, carry: 4, move: 4 },
+            count: 1,
+            walk: 10,
+            dist: 20
+          },
+          { priority: 90, replaceLead: 0 }
+        );
+        harness.memory.opsPlans.W7S25 = {
+          room: "W7S25",
+          tick: 500,
+          ops: [hunt, haulPeril, haulRetreat],
+          expectedCpEt: 0
+        };
+        harness.addCreep({
+          name: "c_peril",
+          job: haulPeril.id,
+          roomName: "W6S25",
+          x: 41,
+          y: 41,
+          store: {},
+          onAction: () => harness.bumpCpu(0.35)
+        });
+        harness.addCreep({
+          name: "c_retreat",
+          job: haulRetreat.id,
+          roomName: "W7S26",
+          x: 20,
+          y: 20,
+          store: {},
+          onAction: () => harness.bumpCpu(0.42)
+        });
+
+        const { loop } = require("../../src/ops/main");
+        loop();
+
+        const ledger = harness.memory.opsLedger?.W7S25;
+        assert.isDefined(ledger);
+        const perilRow = ledger!.rows[haulPeril.id];
+        const retreatRow = ledger!.rows[haulRetreat.id];
+        assert.equal(perilRow.bodyTicks, 1);
+        assert.equal(perilRow.idleTicks, 1);
+        assert.equal(perilRow.waitTicks, 0);
+        assert.closeTo(perilRow.cpu, 0.35, 1e-9);
+        assert.equal(retreatRow.bodyTicks, 1);
+        assert.equal(retreatRow.idleTicks, 1);
+        assert.equal(retreatRow.waitTicks, 0);
+        assert.closeTo(retreatRow.cpu, 0.42, 1e-9);
+      });
+
+      it("adds in-transit haul, roadHaul, and haulMineral cargo and shipping energy into bookPlan stock", () => {
+        const harness = setupLoopHarness({ mineralBuffered: 120, spawnBuffered: 0, energyAvailable: 300 });
+        const [, haul] = makeCrewedOp(
+          "haul",
+          "W7S25",
+          {
+            spawnNodeId: "spawn:W7S25",
+            supply: flow("energy", "src:W7S25_0", 10),
+            toNodeId: "spawn:W7S25",
+            body: { work: 0, carry: 4, move: 4 },
+            count: 1,
+            walk: 5,
+            dist: 10
+          },
+          { priority: 100, replaceLead: 0, heartbeat: true }
+        );
+        const [, roadHaul] = makeCrewedOp(
+          "roadHaul",
+          "W7S25",
+          {
+            spawnNodeId: "spawn:W7S25",
+            supply: flow("energy", "src:unseen", 10),
+            toNodeId: "spawn:W7S25",
+            tiles: 10,
+            body: { work: 0, carry: 4, move: 2 },
+            count: 1,
+            walk: 5,
+            dist: 10
+          },
+          { priority: 95, replaceLead: 0 }
+        );
+        const [, haulMin] = makeCrewedOp(
+          "haulMineral",
+          "W7S25",
+          {
+            spawnNodeId: "spawn:W7S25",
+            supply: flow("mineral", "min:min_W7S25_0", 5),
+            toNodeId: "spawn:W7S25",
+            body: { work: 0, carry: 4, move: 4 },
+            count: 1,
+            walk: 5,
+            dist: 10,
+            fuel: 1000
+          },
+          { priority: 80, replaceLead: 0 }
+        );
+        const [, haulMinUnseen] = makeCrewedOp(
+          "haulMineral",
+          "W7S25",
+          {
+            spawnNodeId: "spawn:W7S25",
+            supply: flow("mineral", "min:unseen", 5),
+            toNodeId: "spawn:W7S25",
+            body: { work: 0, carry: 4, move: 4 },
+            count: 1,
+            walk: 5,
+            dist: 10,
+            fuel: 0
+          },
+          { priority: 75, replaceLead: 0 }
+        );
+        harness.memory.opsPlans.W7S25 = {
+          room: "W7S25",
+          tick: 500,
+          ops: [haul, roadHaul, haulMin, haulMinUnseen],
+          expectedCpEt: 0
+        };
+        harness.addCreep({
+          name: "c_haul",
+          job: haul.id,
+          roomName: "W7S25",
+          x: 20,
+          y: 25,
+          store: { [constants.RESOURCE_ENERGY]: 300 },
+          memory: { d: true }
+        });
+        harness.addCreep({
+          name: "c_road",
+          job: roadHaul.id,
+          roomName: "W7S25",
+          x: 21,
+          y: 25,
+          store: { [constants.RESOURCE_ENERGY]: 250 },
+          memory: { d: true }
+        });
+        harness.addCreep({
+          name: "c_min",
+          job: haulMin.id,
+          roomName: "W7S25",
+          x: 22,
+          y: 25,
+          store: { Z: 150, [constants.RESOURCE_ENERGY]: 80 },
+          memory: { d: true }
+        });
+        harness.addCreep({
+          name: "c_min_unseen",
+          job: haulMinUnseen.id,
+          roomName: "W7S25",
+          x: 23,
+          y: 25,
+          store: { H: 60 },
+          memory: { d: true }
+        });
+
+        const { loop } = require("../../src/ops/main");
+        loop();
+
+        const stock = harness.memory.opsLedger?.W7S25?.stockTo;
+        assert.isDefined(stock);
+        assert.equal(stock!["energy@src:W7S25_0"], 300);
+        assert.equal(stock!["energy@src:unseen"], 250);
+        assert.equal(stock!["mineral@min:min_W7S25_0"], 270);
+        assert.equal(stock!["mineral@min:unseen"], 60);
+        assert.equal(stock!["energy@spawn:W7S25"], 380);
+      });
+    });
+  });
 });
+
