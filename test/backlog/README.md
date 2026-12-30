@@ -6,6 +6,13 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
+## Next Session Handoff (2026-12-30, `HEAD` `f3a956c`)
+
+- **Baseline state:** `master` = `origin/master` = `f3a956c` (`1,289/1,289` unit passing, includes the `7888` wave, `FIX-FILLER-TTL-FLUSH`, `FIX-ROAD-FINISHER`, `FIX-RCL8-HEADROOM`, `AUDIT-MIN-BUSY`, and upstream `939481f` mineral-crew + `farWalk`/`waking`/`ways` merge).
+- **Interrupted `race:rcl8` (`59953fc`, pre-`7888`/pre-`939481f`):** Draw 0 checkpointed at `t=1,196,492` (`W1N1`, `W1N0`, `W0N1` already RCL8; `W0N0` RCL7) in gitignored local path `/home/antigravity/worktrees/eval/records/race-rcl8-2x2-59953fc-{state,world}.json`. Recommended: advance `/home/antigravity/worktrees/eval` to `f3a956c` and run a fresh post-`eacff1c` checkpoint (`board:v2`, `race:sprint`, then 2-draw `race:rcl8`).
+- **Smoke-test `939481f` merge & `ops-stock` #13:** `diag-stock-r8` stopped before bisecting `ops-stock` #13 (`W9N0`, `12.455 < 12.75` on `bfa0c75`/`4e06b66`). Re-run `ops-stock`, `ops-spawn-headroom`, `ops-feed`, `ops-mineral-pair`, `ops-chain` (note `939481f` updated it to 2% + ground energy), `gym:links`, and `steady-7888` on `f3a956c` first.
+- **Priorities:** Shift away from `7888` micro-tweaks (`~94%+` of physics ceiling: `55.873 CP/t`, `sust 54.230`, `rot 0.05–0.06/t`) toward `MIN-BUILD` (auto-building labs/boosts), `W0N0` progression/empire CPU (`scripts/bench-cpu.js`), `KEEPER-LIVE`, and owner-first policies (`CLAIM-PACE`, `REBUILD-HOPELESS`, `UNCLAIM-WEAK`, `SIM-BORDERS`, `FASTFORWARD-FILL`, `MIN-PRICE`).
+
 ## A source walled in by another player (`WALLED-SRC`, 2026-12-30, fixed)
 
 Seen live in shard0 E1S27: the source at 28,12 has four tiles to dig from, and each holds a built wall of about 10,000
@@ -235,15 +242,15 @@ that supplies a terminal.
 
 | Id | Lead | What is known | Passes when (proposed) |
 |---|---|---|---|
-| MIN-BOOST | Use compounds on our own creeps (see `docs/MARKET.md`) | Not counted in what a compound is worth. Estimate: +8 e/t net at RCL6 (`GH`/`GH2O`); 30 `XGH2O` on one WORK is ~+1,500 CP over a full life | a compound is worth the better of selling and using it; boosted room upgrades >=40% more per energy |
-| MIN-BUY | Buy ingredients, and post our own orders (plus market trading op) | Only standing buy orders are served. Posting costs a 5% fee; lone-room terminals earn 0 without a trading op | buys only when the compound still gains after price and shipping |
+| MIN-BOOST | **PR1–PR3 merged (`dd9afcc`/`f276864`, `MARKET-BOOST` `6ea8076`)**: own-use worth in `chooseGoal`, `shopForBoost`, and `GH`/`GH2O`/`XGH2O` upgrader boosting incl. RCL8 (`+50.0%` CP/e in `ops-boost`, `ops-buy 7/7`) | PR4/remaining boost roles open if wanted; see `docs/MARKET.md` | a compound is worth the better of selling and using it; boosted room upgrades >=40% more per energy |
+| MIN-BUY | **Merged for boost ingredients (`a2d733d`, `MARKET-BOOST` `6ea8076`)**: `bid` op buys raw goods for boosts, energy sold only when credits are short (`ops-buy 7/7`) | Posting our own orders / general market trading op remains open (owner-gated) | buys only when the compound still gains after price and shipping |
 | MIN-BUILD | A strategy in `src/ops/sites.ts` that offers labs (and market-priced terminals) | Tiles for terminal and labs exist (`labSite.ts`); costs are 100,000 and 50,000 a lab. Needs a `gainEt` from `worth.ts` and `chemistry.ts` | they are built when their payback is the shortest, and not before |
-| MIN-DIGSIZE | Size the digger to what is used or sold, not to the most it can dig | In gym 4 it digs about 2.4 O a tick, the labs use 0.4 and nobody buys the rest: about 8,000 O of 12,000 lie unsold after 6,000 ticks. Diggers cost 9,200 of the crew's 10,400 energy | gym 4 gains more, with less ore left over |
-| MIN-HAUL | Bring minerals from the storage to the terminal, and shipping energy, without a digger | Only the digger does either. It brings shipping energy for anything that would sell, but only its own ore. A room with labs and no digger cannot ship, and labs cannot see minerals kept in the storage | such a room sells and reacts what its storage holds |
+| MIN-DIGSIZE | **Superseded (`939481f`: `MINERAL-PAIR`, `MINERAL-N-MINERS`, `MINERAL-FULL-SPEED`)**: `dig` and `oreDemandRate` were replaced by standing `mineMineral`/`haulMineral` pairs (up to 3 miners) sized at full speed by ore worth and remainder | `ops-chain` updated to count ground energy and allow 2% (owner 2026-12-30); re-check on `f3a956c` | `ops-mineral-pair` & `ops-chain` |
+| MIN-HAUL | **Merged (`b7ed5f6`, kept in `6ea8076`)**: brings minerals from storage to terminal and shipping energy without a digger (`ops-min-haul 3/3`) | Done; `ops-sell 8/8`, `ops-dig 8/8`, `ops-react 7/7` verified | such a room sells and reacts what its storage holds |
 | MIN-POOR | A poor room hardly sells | Empty bank at the start: about 780 of 8,900 ore sold in 3,000 ticks, because shipping energy waits for the spawn | decide first whether this matters |
 | MIN-BUSY | **Closed (`MIN-BUSY-GAP` `7c3f4d5`/`17c228d`, verified `#248`)**: a spawn without gaps leaves the labs unstaffed | Already updated with `freeSpawns` (`7c3f4d5`) and `siteFinishesInGap`/`hiddenDue`/`smallBuildTurns` (`d850bc1`); steady-state `gapWait = 0t` and `labBusy = 92.2%–100.0%` across every normal/RCL8 room (`3x3v2-rcl8-ss` `100.0%`, `7.15 e/t`); only synthetic saturated low-bank 2-spawn `3x3v2-rcl7-ss` (`93.1%` busy) sees `243t` (`7.0%`) `gapWait` | Closed (`#248`) |
 | MIN-PRICE | A product counts at its usual market price, before shipping | Nobody may be buying at that price, and a dear product can pile up. Raw minerals fall back to a hand-set price without a market | the labs stop when what they make does not sell |
-| MIN-LABS10 | Labs in a working room are tested with 3 and 6 | 10 labs (RCL8) are untested there, and the tender's body for them is extrapolated from up to 8 | the gym 2 claims hold with 10 labs |
+| MIN-LABS10 | **Merged (`ops-react-10 11/11`, `d850bc1`)**: 10-lab RCL8 rooms run cleanly with `0` spawn waits | Noted in `README.md:73` & `WORLD-RED` (`ops-react-10 11/11`) | the gym 2 claims hold with 10 labs |
 
 **Related, for every room: TELLER-RESERVE.** `runTeller` (`src/ops/ops.ts`) feeds the controller link without keeping
 back a refill, which `runHubKeeper` does (`reserved = filler ? refillNeed : 0`). Adding it raised upgrading from 88k to
