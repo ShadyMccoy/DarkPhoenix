@@ -8,7 +8,9 @@
  * affordable right now) — and its unit suite is the exhaustive one.
  */
 import {
+  ATTACK_HIT,
   BODY_PART_LIMIT,
+  BUILD_POWER,
   CARRY_CAP,
   CORE_SERVICE_CARRY_PER_SENDER,
   CREEP_LIFE,
@@ -18,10 +20,13 @@ import {
   FighterShape,
   HARVEST_MINERAL_POWER,
   HARVEST_POWER,
+  HEAL_HIT,
+  KEEPER_HITS,
   KEEPER_SOURCE_ENERGY,
   KEEPER_SOURCE_RATE,
   LINK_PAYLOAD_CARRY,
   PART_COST,
+  SHOT_HIT,
   SOURCE_RATE,
   SOURCE_REGEN_TICKS,
   SPAWN_TICKS_PER_PART,
@@ -39,6 +44,56 @@ import {
 /** One structural body type for every job; the counts differ, the shape
  * doesn't. Alias kept so sizing reads as the general module it is. */
 export type BodyShape = WorkmanShape;
+
+export type HarvestBoost = "UO" | "UHO2" | "XUHO2";
+export type CarryBoost = "KH" | "KH2O" | "XKH2O";
+export type MoveBoost = "ZO" | "ZHO2" | "XZHO2";
+export type UpgradeBoost = "GH" | "GH2O" | "XGH2O";
+export type BuildBoost = "LH" | "LH2O" | "XLH2O";
+export type AttackBoost = "UH" | "UH2O" | "XUH2O";
+export type HealBoost = "LO" | "LHO2" | "XLHO2";
+
+export interface BoostProfile {
+  harvest?: HarvestBoost;
+  carry?: CarryBoost;
+  move?: MoveBoost;
+  upgrade?: UpgradeBoost;
+  build?: BuildBoost;
+  attack?: AttackBoost;
+  heal?: HealBoost;
+}
+
+export const BOOST_MULTS = {
+  harvest: { UO: 3, UHO2: 5, XUHO2: 7 },
+  carry: { KH: 2, KH2O: 3, XKH2O: 4 },
+  move: { ZO: 2, ZHO2: 3, XZHO2: 4 },
+  upgrade: { GH: 1.5, GH2O: 1.8, XGH2O: 2 },
+  build: { LH: 1.5, LH2O: 1.8, XLH2O: 2 },
+  attack: { UH: 2, UH2O: 3, XUH2O: 4 },
+  heal: { LO: 2, LHO2: 3, XLHO2: 4 }
+} as const;
+
+export function boostMult(kind: keyof typeof BOOST_MULTS, boost?: string | null): number {
+  if (!boost) return 1;
+  const table: Record<string, number> = BOOST_MULTS[kind];
+  return table[boost] ?? 1;
+}
+
+const boostedWalkPace = (s: BodyShape, moveMult: number): number =>
+  moveMult === 1 ? walkPace(s) : s.move <= 0 ? 1 : Math.max(1, Math.ceil(s.work / (s.move * moveMult)));
+
+export function boostedBuildRate(s: BodyShape, dist: number, boost?: BoostProfile): number {
+  const buildMult = boostMult("build", boost?.build);
+  const carryMult = boostMult("carry", boost?.carry);
+  const moveMult = boostMult("move", boost?.move);
+  if (buildMult === 1 && carryMult === 1 && moveMult === 1) return buildRate(s, dist);
+  if (s.work <= 0 || s.carry <= 0 || s.move <= 0) return 0;
+  const load = s.carry * CARRY_CAP * carryMult;
+  const loaded = Math.max(1, Math.ceil((s.work + s.carry) / (s.move * moveMult)));
+  const empty = boostedWalkPace(s, moveMult);
+  const cycle = load / (s.work * BUILD_POWER) + Math.max(dist, 0) * (loaded + empty) + 1;
+  return (load * buildMult) / cycle;
+}
 
 /**
  * Size a workman to a budget. The unit is [WORK, CARRY, MOVE, MOVE] (250e):
@@ -60,21 +115,24 @@ export function workmanBody(budget: number): BodyShape | null {
  * more MOVE. Floor [1W,1M] at 150; WORK capped at saturation (5) because a sixth WORK on a source mines
  * nothing. Null below the floor, or when no body would earn its cost.
  */
-export function minerBody(budget: number, sourceRate = SOURCE_RATE, walk = 0): BodyShape | null {
+export function minerBody(budget: number, sourceRate = SOURCE_RATE, walk = 0, boost?: BoostProfile): BodyShape | null {
+  const power = HARVEST_POWER * boostMult("harvest", boost?.harvest);
+  const moveMult = boostMult("move", boost?.move);
   const candidates: BodyShape[] = [];
-  for (let work = 1; work <= Math.ceil(sourceRate / HARVEST_POWER); work++) {
-    for (let move = 1; move <= work; move++) {
+  for (let work = 1; work <= Math.ceil(sourceRate / power); work++) {
+    const maxMove = Math.ceil(work / moveMult);
+    for (let move = 1; move <= maxMove; move++) {
       const body = { work, carry: 0, move };
-      if (bodyCost(body) <= budget) candidates.push(body);
+      if (bodyCost(body) <= budget && partCount(body) <= BODY_PART_LIMIT) candidates.push(body);
     }
   }
   candidates.sort((a, b) => bodyCost(a) - bodyCost(b) || partCount(a) - partCount(b));
   let best: BodyShape | null = null;
   let bestNet = 0;
   for (const body of candidates) {
-    const life = CREEP_LIFE - walk * walkPace(body);
+    const life = CREEP_LIFE - walk * boostedWalkPace(body, moveMult);
     if (life <= 0) continue;
-    const net = Math.min(body.work * HARVEST_POWER, sourceRate) - bodyCost(body) / life;
+    const net = Math.min(body.work * power, sourceRate) - bodyCost(body) / life;
     if (net > (best ? bestNet + 0.05 : 0)) {
       best = body;
       bestNet = net;
@@ -83,22 +141,44 @@ export function minerBody(budget: number, sourceRate = SOURCE_RATE, walk = 0): B
   return best;
 }
 
-export function mobileMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
-  const pairCost = PART_COST.work + PART_COST.move;
-  if (budget < pairCost) return null;
-  const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor(budget / pairCost));
-  return { work, carry: 0, move: work };
+export function mobileMinerBody(budget: number, sourceRate = SOURCE_RATE, boost?: BoostProfile): BodyShape | null {
+  const power = HARVEST_POWER * boostMult("harvest", boost?.harvest);
+  const moveMult = boostMult("move", boost?.move);
+  const maxWork = Math.ceil(sourceRate / power);
+  if (moveMult === 1) {
+    const pairCost = PART_COST.work + PART_COST.move;
+    if (budget < pairCost) return null;
+    const work = Math.min(maxWork, Math.floor(budget / pairCost));
+    return { work, carry: 0, move: work };
+  }
+  let best: BodyShape | null = null;
+  for (let work = 1; work <= maxWork; work++) {
+    const move = Math.ceil(work / moveMult);
+    if (work + move > BODY_PART_LIMIT) break;
+    const body = { work, carry: 0, move };
+    if (bodyCost(body) > budget) break;
+    best = body;
+  }
+  return best;
 }
 
 /**
  * Miner that works several sources in turn: WORK to dig `energy`, one refill of them all, in what
  * walking the `lap` leaves of a refill period, and MOVE for a tile a tick. Null when that cannot be bought.
  */
-export function roundMinerBody(budget: number, energy: number, lap: number, roaded: boolean): BodyShape | null {
+export function roundMinerBody(
+  budget: number,
+  energy: number,
+  lap: number,
+  roaded: boolean,
+  boost?: BoostProfile
+): BodyShape | null {
   const digging = SOURCE_REGEN_TICKS - lap;
   if (digging <= 0) return null;
-  const work = Math.ceil(energy / (HARVEST_POWER * digging));
-  const body = { work, carry: 0, move: roaded ? Math.ceil(work / 2) : work };
+  const power = HARVEST_POWER * boostMult("harvest", boost?.harvest);
+  const moveMult = boostMult("move", boost?.move);
+  const work = Math.ceil(energy / (power * digging));
+  const body = { work, carry: 0, move: Math.ceil(work / ((roaded ? 2 : 1) * moveMult)) };
   return bodyCost(body) <= budget && partCount(body) <= BODY_PART_LIMIT ? body : null;
 }
 
@@ -107,10 +187,13 @@ export function carryingMinerBody(
   budget: number,
   sourceRate = SOURCE_RATE,
   carryParts = 1,
-  walk = 0
+  walk = 0,
+  boost?: BoostProfile
 ): BodyShape | null {
-  const carry = Math.max(0, Math.floor(carryParts));
-  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate, walk);
+  const carryMult = boostMult("carry", boost?.carry);
+  const rawCarry = Math.max(0, Math.floor(carryParts));
+  const carry = rawCarry === 0 ? 0 : Math.ceil(rawCarry / carryMult);
+  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate, walk, boost);
   if (!rest) return null;
   const body = { ...rest, carry };
   return partCount(body) <= BODY_PART_LIMIT ? body : null;
@@ -193,6 +276,81 @@ export function coreBusterBody(budget: number): (BodyShape & { attack: number })
   return pairs >= 1 ? { work: 0, carry: 0, move: pairs, attack: pairs } : null;
 }
 
+const PART_HITS = 100;
+const KEEPER_SHIELD = 30;
+const KEEPER_ARMS = 10;
+const HUNTER_RESERVE = 0.2;
+
+function partsLeft(lost: number, first: number, count: number, step = 1): number {
+  let left = 0;
+  for (let i = 0; i < count; i++) if ((first + i * step + 1) * PART_HITS > lost) left++;
+  return left;
+}
+
+function boostedKeeperDuel(
+  { move, attack, heal }: FighterShape,
+  attackMult: number,
+  { hurt = 0, foe = KEEPER_HITS, gap = 2 } = {}
+): { lost: number; ticks: number } {
+  const hits = (move + attack + heal) * PART_HITS - hurt;
+  let lost = gap * KEEPER_ARMS * SHOT_HIT;
+  let dealt = KEEPER_HITS - foe;
+  let ticks = gap;
+  while (dealt < KEEPER_HITS && lost < hits) {
+    const blows = 2 * ATTACK_HIT * attackMult * partsLeft(hurt + lost, move - 1, attack);
+    if (blows === 0) return { lost: Infinity, ticks };
+    ticks++;
+    lost +=
+      2 * ATTACK_HIT * partsLeft(dealt, KEEPER_SHIELD, KEEPER_ARMS, 2) +
+      SHOT_HIT * partsLeft(dealt, KEEPER_SHIELD + 1, KEEPER_ARMS, 2);
+    dealt += blows;
+  }
+  return { lost: lost < hits ? lost : Infinity, ticks };
+}
+
+function boostedFitToHunt(body: FighterShape, attackMult: number, hurt = 0): boolean {
+  const hits = (body.move + body.attack + body.heal) * PART_HITS;
+  return hurt + boostedKeeperDuel(body, attackMult, { hurt }).lost <= (1 - HUNTER_RESERVE) * hits;
+}
+
+function boostedKeeperOutShare(
+  body: FighterShape,
+  lairs: number,
+  hop: number,
+  attackMult: number,
+  moveMult: number,
+  healMult: number
+): number {
+  if (lairs <= 0 || !boostedFitToHunt(body, attackMult)) return 1;
+  const { move, attack, heal } = body;
+  const due = new Array<number>(lairs).fill(0);
+  let clock = 0;
+  let hurt = 0;
+  let out = 0;
+  let from = 0;
+  for (let visit = 0; clock < CREEP_LIFE; visit++) {
+    const lair = visit % lairs;
+    for (
+      let walked = visit > 0 ? 0 : hop;
+      walked < hop || clock < due[lair] || !boostedFitToHunt(body, attackMult, hurt);
+      clock++
+    ) {
+      const legs = partsLeft(hurt, 0, move - 1) + partsLeft(hurt, move - 1 + attack, 1);
+      walked += Math.min(1, (legs * moveMult) / (attack + heal));
+      hurt = Math.max(0, hurt - heal * HEAL_HIT * healMult);
+    }
+    const gap = clock > due[lair] ? 2 : 0;
+    const duel = boostedKeeperDuel(body, attackMult, { hurt, gap });
+    const stood = clock + duel.ticks - due[lair];
+    due[lair] = clock + gap + 1 + SOURCE_REGEN_TICKS;
+    clock += duel.ticks;
+    hurt += duel.lost;
+    if (visit === lairs - 1) from = clock;
+    if (visit >= lairs) out += stood;
+  }
+  return Math.min(1, out / (lairs * (clock - from)));
+}
+
 /** A walk in the game takes this much longer than on the map. */
 const WALK_DRAG = 1.1;
 const hunters = new Map<string, FighterShape | null>();
@@ -202,20 +360,32 @@ const hunters = new Map<string, FighterShape | null>();
  * a fresh keeper with hits to spare, the one whose price and the energy its keepers keep us from come to least.
  * At least one MOVE to each other part. Null when none can be bought. Remembered, as every plan asks again.
  */
-export function hunterBody(budget: number, lairs: number, lap: number): FighterShape | null {
+export function hunterBody(budget: number, lairs: number, lap: number, boost?: BoostProfile): FighterShape | null {
   if (lairs <= 0) return null;
-  const key = `${budget}:${lairs}:${lap}`;
+  const attackMult = boostMult("attack", boost?.attack);
+  const moveMult = boostMult("move", boost?.move);
+  const healMult = boostMult("heal", boost?.heal);
+  const unboosted = attackMult === 1 && moveMult === 1 && healMult === 1;
+  const key = unboosted
+    ? `${budget}:${lairs}:${lap}`
+    : `${budget}:${lairs}:${lap}:${attackMult}:${moveMult}:${healMult}`;
   const known = hunters.get(key);
   if (known !== undefined) return known;
   let best: FighterShape | null = null;
   let least = Infinity;
-  for (let attack = 1; attack < BODY_PART_LIMIT / 2; attack++) {
-    for (let heal = 1; 2 * (attack + heal) <= BODY_PART_LIMIT; heal++) {
-      for (let move = attack + heal; move <= attack + heal + 2; move++) {
+  const maxAttack = unboosted ? BODY_PART_LIMIT / 2 : BODY_PART_LIMIT;
+  for (let attack = 1; attack < maxAttack; attack++) {
+    for (let heal = 1; unboosted ? 2 * (attack + heal) <= BODY_PART_LIMIT : attack + heal < BODY_PART_LIMIT; heal++) {
+      const minMove = Math.ceil((attack + heal) / moveMult);
+      for (let move = minMove; move <= minMove + 2; move++) {
         const body = { work: 0, carry: 0, move, attack, heal };
         const cost = bodyCost(body) + attack * FIGHT_PART_COST.attack + heal * FIGHT_PART_COST.heal;
-        if (cost > budget || cost >= least || move + attack + heal > BODY_PART_LIMIT || !fitToHunt(body)) continue;
-        const out = keeperOutShare(body, lairs, (WALK_DRAG * lap) / lairs);
+        if (cost > budget || cost >= least || move + attack + heal > BODY_PART_LIMIT) continue;
+        if (!(unboosted ? fitToHunt(body) : boostedFitToHunt(body, attackMult))) continue;
+        const hop = (WALK_DRAG * lap) / lairs;
+        const out = unboosted
+          ? keeperOutShare(body, lairs, hop)
+          : boostedKeeperOutShare(body, lairs, hop, attackMult, moveMult, healMult);
         const price = cost + out * lairs * KEEPER_SOURCE_RATE * CREEP_LIFE;
         if (price >= least) continue;
         best = body;
@@ -234,12 +404,19 @@ const RICH_SPARE = { calm: 20, keepers: 80 };
  * Miner of a 4,000 source: alone, it digs it out with ticks to spare. More WORK does so in fewer ticks, and a tick of
  * digging costs `digPrice`, so the cheapest of body and digging together. One MOVE to two WORK, to step away.
  */
-export function richMinerBody(budget: number, digPrice: number, beside: keyof typeof RICH_SPARE): BodyShape | null {
-  const digs = (work: number): number => KEEPER_SOURCE_ENERGY / (HARVEST_POWER * work);
+export function richMinerBody(
+  budget: number,
+  digPrice: number,
+  beside: keyof typeof RICH_SPARE,
+  boost?: BoostProfile
+): BodyShape | null {
+  const power = HARVEST_POWER * boostMult("harvest", boost?.harvest);
+  const moveMult = boostMult("move", boost?.move);
+  const digs = (work: number): number => KEEPER_SOURCE_ENERGY / (power * work);
   const price = (b: BodyShape): number => bodyCost(b) / CREEP_LIFE + (digPrice * digs(b.work)) / SOURCE_REGEN_TICKS;
   let best: BodyShape | null = null;
   for (let work = 1; work <= BODY_PART_LIMIT; work++) {
-    const body = { work, carry: 0, move: Math.ceil(work / 2) };
+    const body = { work, carry: 0, move: Math.ceil(work / (2 * moveMult)) };
     if (bodyCost(body) > budget || partCount(body) > BODY_PART_LIMIT) break;
     if (digs(work) <= SOURCE_REGEN_TICKS - RICH_SPARE[beside] && (!best || price(body) < price(best))) best = body;
   }
@@ -247,8 +424,9 @@ export function richMinerBody(budget: number, digPrice: number, beside: keyof ty
 }
 
 /** A miner born on a tile touching both spawn and source: it never walks, so it buys no MOVE. */
-export function postMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
-  const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor((budget - PART_COST.carry) / PART_COST.work));
+export function postMinerBody(budget: number, sourceRate = SOURCE_RATE, boost?: BoostProfile): BodyShape | null {
+  const power = HARVEST_POWER * boostMult("harvest", boost?.harvest);
+  const work = Math.min(Math.ceil(sourceRate / power), Math.floor((budget - PART_COST.carry) / PART_COST.work));
   return work > 0 ? { work, carry: 1, move: 0 } : null;
 }
 
@@ -269,11 +447,26 @@ export function repairerBody(budget: number, decayHitsEt?: number): BodyShape | 
   return null;
 }
 
+function boostedHaulerMax(budget: number, carryLimit: number, roaded: boolean, moveMult: number): BodyShape | null {
+  const perMove = (roaded ? 2 : 1) * moveMult;
+  let best: BodyShape | null = null;
+  for (let carry = 1; carry <= carryLimit; carry++) {
+    const move = Math.ceil(carry / perMove);
+    if (carry + move > BODY_PART_LIMIT) break;
+    const body = { work: 0, carry, move };
+    if (bodyCost(body) > budget) break;
+    best = body;
+  }
+  return best;
+}
+
 /**
  * Hauler: paired CARRY+MOVE keeps full speed loaded off-road. Floor [1C,1M]
  * at 100; capped at 25 pairs, the 50-part body limit.
  */
-export function haulerBody(budget: number): BodyShape | null {
+export function haulerBody(budget: number, boost?: BoostProfile): BodyShape | null {
+  const moveMult = boostMult("move", boost?.move);
+  if (moveMult > 1) return boostedHaulerMax(budget, BODY_PART_LIMIT - 1, false, moveMult);
   const unitCost = PART_COST.carry + PART_COST.move;
   if (budget < unitCost) return null;
   const units = Math.min(25, Math.floor(budget / unitCost));
@@ -299,10 +492,17 @@ export function haulerBodyFor(
   dist: number,
   budget: number,
   roaded = false,
-  linkFed = false
+  linkFed = false,
+  boost?: BoostProfile
 ): BodyShape | null {
   if (flow <= 0) return null;
-  const need = Math.max(carryPartsFor(flow, dist), 1);
+  const carryMult = boostMult("carry", boost?.carry);
+  const moveMult = boostMult("move", boost?.move);
+  const need = Math.max(carryPartsFor(flow, dist, boost), 1);
+  if (carryMult > 1 || moveMult > 1) {
+    const carryCap = linkFed ? Math.ceil(LINK_PAYLOAD_CARRY / carryMult) : BODY_PART_LIMIT - 1;
+    return boostedHaulerMax(budget, Math.min(need, carryCap), roaded, moveMult);
+  }
   if (roaded) {
     const roadUnitCost = 2 * PART_COST.carry + PART_COST.move;
     if (budget < roadUnitCost) return null;
@@ -326,15 +526,18 @@ export function haulerFleetFor(
   roaded = false,
   linkFed = false,
   sizeDist = dist,
-  balanced = true
+  balanced = true,
+  boost?: BoostProfile
 ): { body: BodyShape; count: number } | null {
   const effectiveSizeDist = Math.max(dist, sizeDist);
-  const maxBody = haulerBodyFor(flow, effectiveSizeDist, budget, roaded, linkFed);
+  const maxBody = haulerBodyFor(flow, effectiveSizeDist, budget, roaded, linkFed, boost);
   if (!maxBody) return null;
-  const need = Math.max(carryPartsFor(flow, dist), 1);
+  const need = Math.max(carryPartsFor(flow, dist, boost), 1);
   if (maxBody.carry >= need) return { body: maxBody, count: 1 };
   const count = Math.ceil(need / maxBody.carry);
-  const body = balanced ? haulerBodyFor(flow / count, effectiveSizeDist, budget, roaded, linkFed) ?? maxBody : maxBody;
+  const body = balanced
+    ? haulerBodyFor(flow / count, effectiveSizeDist, budget, roaded, linkFed, boost) ?? maxBody
+    : maxBody;
   return { body, count };
 }
 
@@ -418,20 +621,25 @@ export function fillerCount(
  * 200; WORK capped at 15, the RCL8 throttle, so no body ever exceeds what
  * any controller can drink.
  */
-export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyShape | null {
+export function upgraderBody(budget: number, maxWork = 15, walk?: number, boost?: BoostProfile): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
   if (maxWork <= 0 || budget < overhead + PART_COST.work) return null;
-  const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
-  const carry = work >= 10 && budget >= 5000 && bodyCost({ work, carry: 2, move: 1 }) <= budget ? 2 : 1;
+  let work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
+  if (boost?.upgrade === "GH" && work > 1 && work % 2 === 1) work -= 1;
+  const carryMult = boostMult("carry", boost?.carry);
+  const moveMult = boostMult("move", boost?.move);
+  const carry =
+    carryMult === 1 && work >= 10 && budget >= 5000 && bodyCost({ work, carry: 2, move: 1 }) <= budget ? 2 : 1;
   let move = 1;
   if (work >= 12 && walk !== undefined && walk >= 15) {
     const valid: { m: number; score: number }[] = [];
     let bestScore = -1;
-    for (let m = 1; m <= work; m++) {
+    const maxMove = Math.ceil(work / moveMult);
+    for (let m = 1; m <= maxMove; m++) {
       const candidate = { work, carry, move: m };
       const cost = bodyCost(candidate);
       if (cost > budget || partCount(candidate) > BODY_PART_LIMIT) break;
-      const life = CREEP_LIFE - walk * walkPace(candidate);
+      const life = CREEP_LIFE - walk * boostedWalkPace(candidate, moveMult);
       if (life <= 0) continue;
       const score = (work * life) / cost;
       valid.push({ m, score });
@@ -450,10 +658,11 @@ export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyS
  * absorbs 50 e/t, more than any v0 project window asks for. Floor
  * [1W,1C,1M] at 200.
  */
-export function builderBody(budget: number): BodyShape | null {
+export function builderBody(budget: number, boost?: BoostProfile): BodyShape | null {
   const overhead = PART_COST.carry + PART_COST.move;
   if (budget < overhead + PART_COST.work) return null;
-  const work = Math.min(10, Math.floor((budget - overhead) / PART_COST.work));
+  const maxWork = Math.ceil(10 / boostMult("build", boost?.build));
+  const work = Math.min(maxWork, Math.floor((budget - overhead) / PART_COST.work));
   return { work, carry: 1, move: 1 };
 }
 
@@ -462,15 +671,27 @@ export function builderBody(budget: number): BodyShape | null {
  * spawn: the smallest body that burns all `energyEt` on offer, else the fastest
  * builder the budget buys. Up to 5W6C below 5000e, 10W10C from 5000e, at half or full MOVE.
  */
-export function builderBodyFor(budget: number, dist: number, energyEt: number, walk = dist): BodyShape | null {
+export function builderBodyFor(
+  budget: number,
+  dist: number,
+  energyEt: number,
+  walk = dist,
+  boost?: BoostProfile
+): BodyShape | null {
+  const buildMult = boostMult("build", boost?.build);
+  const moveMult = boostMult("move", boost?.move);
+  const unboosted = buildMult === 1 && boostMult("carry", boost?.carry) === 1 && moveMult === 1;
   const candidates: BodyShape[] = [];
-  const base = builderBody(budget);
+  const base = builderBody(budget, boost);
   if (base) candidates.push(base);
   const maxWork = budget >= 5000 ? 10 : 5;
   const maxCarry = budget >= 5000 ? 10 : 6;
   for (let work = 1; work <= maxWork; work++) {
     for (let carry = 1; carry <= maxCarry; carry++) {
-      for (const move of [Math.ceil((work + carry) / 2), work + carry]) {
+      const moves = unboosted
+        ? [Math.ceil((work + carry) / 2), work + carry]
+        : [Math.ceil((work + carry) / (2 * moveMult)), Math.ceil((work + carry) / moveMult)];
+      for (const move of moves) {
         const body = { work, carry, move };
         if (bodyCost(body) <= budget && partCount(body) <= BODY_PART_LIMIT) candidates.push(body);
       }
@@ -480,8 +701,9 @@ export function builderBodyFor(budget: number, dist: number, energyEt: number, w
   let best: BodyShape | null = null;
   let bestRate = 0;
   for (const body of candidates) {
-    const life = Math.max(0, CREEP_LIFE - walk * walkPace(body));
-    const rate = Math.min((buildRate(body, dist) * life) / CREEP_LIFE, energyEt);
+    const life = Math.max(0, CREEP_LIFE - walk * boostedWalkPace(body, moveMult));
+    const rawRate = unboosted ? buildRate(body, dist) : boostedBuildRate(body, dist, boost);
+    const rate = Math.min((rawRate * life) / CREEP_LIFE, energyEt * buildMult);
     if (rate > 0 && (!best || rate > bestRate + 0.05)) {
       best = body;
       bestRate = rate;
@@ -510,12 +732,23 @@ export function tenderBody(budget: number): BodyShape | null {
  * and nowhere else (law 5 — the review caught it re-derived inline in
  * the broker, the second-sizing-site disease returning).
  */
-export function haulFleetBillEt(flow: number, dist: number, roaded: boolean, commute = 0): number {
+export function haulFleetBillEt(
+  flow: number,
+  dist: number,
+  roaded: boolean,
+  commute = 0,
+  boost?: BoostProfile
+): number {
   if (flow <= 0) return 0;
   const life = effectiveLife(commute);
-  const pairs = Math.max(carryPartsFor(flow, dist), 1);
-  if (roaded) return (Math.ceil(pairs / 2) * (2 * PART_COST.carry + PART_COST.move)) / life;
-  return (pairs * (PART_COST.carry + PART_COST.move)) / life;
+  const pairs = Math.max(carryPartsFor(flow, dist, boost), 1);
+  const moveMult = boostMult("move", boost?.move);
+  if (moveMult === 1 && boostMult("carry", boost?.carry) === 1) {
+    if (roaded) return (Math.ceil(pairs / 2) * (2 * PART_COST.carry + PART_COST.move)) / life;
+    return (pairs * (PART_COST.carry + PART_COST.move)) / life;
+  }
+  const move = Math.ceil(pairs / ((roaded ? 2 : 1) * moveMult));
+  return (pairs * PART_COST.carry + move * PART_COST.move) / life;
 }
 
 /**
@@ -524,8 +757,8 @@ export function haulFleetBillEt(flow: number, dist: number, roaded: boolean, com
  * 2·dist, CARRY_CAP per part). Transport pricing quotes through here; the
  * 24-CARRY hauler on a 1.7-CARRY route dies at this line.
  */
-export function carryPartsFor(flow: number, dist: number): number {
-  return Math.ceil((flow * 2 * dist) / CARRY_CAP);
+export function carryPartsFor(flow: number, dist: number, boost?: BoostProfile): number {
+  return Math.ceil((flow * 2 * dist) / (CARRY_CAP * boostMult("carry", boost?.carry)));
 }
 
 export function mineralMinerBody(budget: number): BodyShape | null {
