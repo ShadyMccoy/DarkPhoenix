@@ -566,4 +566,445 @@ describe("opt-nodegraph-cpu", () => {
       assert.isAbove(findPathCalls, callsAfterObs);
     });
   });
+
+  describe("Part 2 Slice 1: homeOf caching, hubRoomSet, reserve, and SPLIT-1 parity", () => {
+    let restore: () => void;
+    beforeEach(() => {
+      restore = installGlobals(true);
+    });
+    afterEach(() => restore());
+
+    it("keeps disconnected hubs isolated (SPLIT-1), invalidates on job/opRoom/room/corridor changes, and handles reserve updates", () => {
+      const mkRoom = (name: string, spId: string, srcId: string, ctrlId: string, my = true): any => {
+        const sp: any = {
+          id: spId,
+          name: `Sp_${spId}`,
+          structureType: "spawn",
+          pos: pos(25, 20, name),
+          store: mkStore(300, 0)
+        };
+        const src: any = { id: srcId, pos: pos(25, 30, name), energyCapacity: 3000 };
+        const ctrl: any = {
+          id: ctrlId,
+          my,
+          level: my ? 4 : 0,
+          progress: 0,
+          progressTotal: 405000,
+          pos: pos(25, 10, name)
+        };
+        const all = my ? [sp] : [];
+        return {
+          name,
+          controller: ctrl,
+          energyAvailable: 300,
+          energyCapacityAvailable: 300,
+          find(type: number) {
+            if (type === C.FIND_MY_SPAWNS) return my ? [sp] : [];
+            if (type === C.FIND_MY_STRUCTURES || type === C.FIND_STRUCTURES) return all;
+            if (type === C.FIND_SOURCES) return [src];
+            return [];
+          }
+        };
+      };
+
+      const rA = mkRoom("E80S80", "sp_80a", "src_80a", "ctrl_80a", true);
+      const rB = mkRoom("E81S80", "sp_81b", "src_81b", "ctrl_81b", true);
+      const rFar = mkRoom("E82S80", "sp_82f", "src_82f", "ctrl_82f", true);
+      const rRemote = mkRoom("E80S81", "sp_80r", "src_80r", "ctrl_80r", false);
+      const rooms: Record<string, any> = {
+        E80S80: rA,
+        E81S80: rB,
+        E82S80: rFar,
+        E80S81: rRemote
+      };
+      const exits: Record<string, Record<string, string>> = {
+        E80S80: { "5": "E80S81", "3": "E81S80" },
+        E81S80: { "7": "E80S80" },
+        E80S81: { "1": "E80S80" },
+        E82S80: {}
+      };
+      const openTerrain = {
+        get: () => 0
+      };
+      const wallBorderTerrain = {
+        get: (x: number, y: number) => (x === 0 || x === 49 || y === 0 || y === 49 ? 1 : 0)
+      };
+      const setWorld = (time: number, creeps: Record<string, any>, liveRooms = rooms) => {
+        (global as any).Game = {
+          time,
+          rooms: liveRooms,
+          creeps,
+          spawns: {
+            Sp_sp_80a: { owner: { username: "me" } },
+            Sp_sp_81b: { owner: { username: "me" } },
+            Sp_sp_82f: { owner: { username: "me" } }
+          },
+          gcl: { level: 8 },
+          cpu: { bucket: 10000, getUsed: () => 0 },
+          map: {
+            describeExits: (rn: string) => exits[rn] ?? {},
+            getRoomStatus: () => ({ status: "normal" }),
+            getRoomTerrain: (rn: string) => (rn === "E82S80" ? wallBorderTerrain : openTerrain)
+          }
+        };
+      };
+
+      const cBuild: any = {
+        name: "c_build",
+        room: rA,
+        spawning: false,
+        memory: { job: "build:E81S80:site1", opRoom: "E80S80" }
+      };
+      const cCut: any = {
+        name: "c_cut",
+        room: rA,
+        spawning: false,
+        memory: { job: "build:E82S80:site2", opRoom: "E82S80" }
+      };
+      const cSwap: any = {
+        name: "c_swap",
+        room: rA,
+        spawning: false,
+        memory: { job: "mine:src:src_80a", opRoom: "E80S80" }
+      };
+      const cRes: any = {
+        name: "c_res",
+        room: rRemote,
+        spawning: false,
+        memory: { job: "reserve:ctrl:ctrl_80r", opRoom: "E81S80" }
+      };
+      const cLost: any = {
+        name: "c_lost",
+        room: rRemote,
+        spawning: false,
+        memory: {}
+      };
+      const creeps = { c_build: cBuild, c_cut: cCut, c_swap: cSwap, c_res: cRes, c_lost: cLost };
+
+      setWorld(500, creeps);
+      const gA1 = buildNodeGraph(rA);
+      const gB1 = buildNodeGraph(rB);
+      assert.include(
+        gB1.rooms.E81S80.creeps.map((c: any) => c.name),
+        "c_build"
+      );
+      assert.include(
+        gA1.rooms.E80S80.creeps.map((c: any) => c.name),
+        "c_cut",
+        "disconnected hub must keep creep in its current room (SPLIT-1)"
+      );
+      assert.include(
+        gA1.rooms.E80S80.creeps.map((c: any) => c.name),
+        "c_swap"
+      );
+      assert.include(
+        gA1.rooms.E80S80.creeps.map((c: any) => c.name),
+        "c_lost"
+      );
+      assert.include(
+        gA1.rooms.E80S80.creeps.map((c: any) => c.name),
+        "c_res",
+        "reserve creep with non-mining opRoom follows source miner room"
+      );
+
+      setWorld(501, creeps);
+      assert.include(
+        buildNodeGraph(rA).rooms.E80S80.creeps.map((c: any) => c.name),
+        "c_swap"
+      );
+
+      cSwap.memory.job = "build:E81S80:site9";
+      setWorld(502, creeps);
+      assert.notInclude(
+        buildNodeGraph(rA).rooms.E80S80.creeps.map((c: any) => c.name),
+        "c_swap"
+      );
+      assert.include(
+        buildNodeGraph(rB).rooms.E81S80.creeps.map((c: any) => c.name),
+        "c_swap"
+      );
+
+      cSwap.memory.job = "";
+      cSwap.memory.opRoom = "E80S80";
+      setWorld(503, creeps);
+      assert.include(
+        buildNodeGraph(rA).rooms.E80S80.creeps.map((c: any) => c.name),
+        "c_swap"
+      );
+
+      cSwap.memory.opRoom = undefined;
+      cSwap.room = rRemote;
+      setWorld(504, creeps);
+      assert.include(
+        buildNodeGraph(rA).rooms.E80S80.creeps.map((c: any) => c.name),
+        "c_swap",
+        "lost creep moving to remote room resolves to hubs[0]"
+      );
+
+      (global as any).Memory.opsWorld["src:src_80r"].controllerNodeId = "ctrl:other";
+      setWorld(505, creeps, { E80S80: rA, E81S80: rB, E82S80: rFar });
+      assert.include(
+        buildNodeGraph(rB).rooms.E81S80.creeps.map((c: any) => c.name),
+        "c_res",
+        "reserve creep must not serve stale cached home after worldCache change"
+      );
+    });
+  });
+
+  describe("Part 2 Slice 2: lookAt reuses scan.sources", () => {
+    let restore: () => void;
+    beforeEach(() => {
+      restore = installGlobals(true);
+    });
+    afterEach(() => restore());
+
+    it("calls FIND_SOURCES only once per room even when keeper lairs are present", () => {
+      const roomName = "W63N63";
+      let findSourcesCalls = 0;
+      const sp: any = { id: "sp_63", name: "Sp63", structureType: "spawn", pos: pos(25, 20, roomName), store: mkStore(300, 0) };
+      const lair: any = { id: "lair_63", structureType: "keeperLair", pos: pos(10, 10, roomName) };
+      const src: any = { id: "src_63", pos: pos(11, 10, roomName), energyCapacity: 4000 };
+      const min: any = { id: "min_63", pos: pos(12, 10, roomName), mineralType: "H", density: 3 };
+      const ctrl: any = { id: "ctrl_63", my: true, level: 4, progress: 0, progressTotal: 405000, pos: pos(25, 10, roomName) };
+      const room: any = {
+        name: roomName,
+        controller: ctrl,
+        energyAvailable: 300,
+        energyCapacityAvailable: 300,
+        find(type: number) {
+          if (type === C.FIND_MY_SPAWNS) return [sp];
+          if (type === C.FIND_MY_STRUCTURES) return [sp];
+          if (type === C.FIND_STRUCTURES) return [sp, lair];
+          if (type === C.FIND_SOURCES) {
+            findSourcesCalls++;
+            return [src];
+          }
+          if (type === C.FIND_MINERALS) return [min];
+          return [];
+        }
+      };
+
+      setGame(600, room);
+      buildNodeGraph(room);
+      assert.equal(findSourcesCalls, 1, "lookAt must reuse scan.sources instead of calling room.find(FIND_SOURCES)");
+      assert.deepEqual((global as any).Memory.opsRooms[roomName].guards, [
+        { x: 10, y: 10 },
+        { x: 11, y: 10 },
+        { x: 12, y: 10 }
+      ]);
+    });
+  });
+
+  describe("Part 2 Slice 3: sentTo hoisting parity and mid-tick replan invalidation", () => {
+    let restore: () => void;
+    beforeEach(() => {
+      restore = installGlobals(true);
+    });
+    afterEach(() => restore());
+
+    it("hoists Memory.opsPlans sentTo scanning across owned rooms, preserves view isolation, and refreshes on mid-tick replans", () => {
+      const mkOwned = (name: string, spId: string, stId: string, tmId: string, ctrlId: string): any => {
+        const sp: any = {
+          id: spId,
+          name: `Sp_${spId}`,
+          structureType: "spawn",
+          pos: pos(25, 20, name),
+          store: mkStore(300, 0)
+        };
+        const st: any = {
+          id: stId,
+          structureType: "storage",
+          pos: pos(25, 21, name),
+          store: mkStore(50000, 950000)
+        };
+        const tm: any = {
+          id: tmId,
+          structureType: "terminal",
+          pos: pos(24, 21, name),
+          store: mkStore(10000, 290000)
+        };
+        const ctrl: any = {
+          id: ctrlId,
+          my: true,
+          level: 6,
+          progress: 0,
+          progressTotal: 1000000,
+          pos: pos(25, 10, name)
+        };
+        const all = [sp, st, tm];
+        return {
+          name,
+          controller: ctrl,
+          energyAvailable: 300,
+          energyCapacityAvailable: 300,
+          find(type: number) {
+            if (type === C.FIND_MY_SPAWNS) return [sp];
+            if (type === C.FIND_MY_STRUCTURES || type === C.FIND_STRUCTURES) return all;
+            return [];
+          }
+        };
+      };
+
+      const r1 = mkOwned("W65N65", "sp_65", "st_65", "tm_65", "ctrl_65");
+      const r2 = mkOwned("W66N65", "sp_66", "st_66", "tm_66", "ctrl_66");
+      const r3 = mkOwned("W67N65", "sp_67", "st_67", "tm_67", "ctrl_67");
+      const exits: Record<string, Record<string, string>> = {
+        W65N65: { "3": "W66N65" },
+        W66N65: { "7": "W65N65", "3": "W67N65" },
+        W67N65: { "7": "W66N65" }
+      };
+      const creeps: Record<string, any> = {
+        h65_live: { name: "h65_live", room: r1, spawning: false, memory: { job: "haul_65_66", opRoom: "W65N65" } },
+        h65_spawn: { name: "h65_spawn", room: r1, spawning: true, memory: { job: "haul_65_66", opRoom: "W65N65" } },
+        h67_a: { name: "h67_a", room: r3, spawning: false, memory: { job: "haul_67_66", opRoom: "W67N65" } },
+        h67_b: { name: "h67_b", room: r3, spawning: false, memory: { job: "haul_67_66", opRoom: "W67N65" } }
+      };
+
+      (global as any).Memory.opsPlans = {
+        W65N65: {
+          ops: [
+            { id: "send_65_66", kind: "send", target: 1, inputs: { toRoom: "W66N65" }, score: { gives: [{ rate: 5 }] } },
+            {
+              id: "send_retiring",
+              kind: "send",
+              retiring: true,
+              target: 1,
+              inputs: { toRoom: "W66N65" },
+              score: { gives: [{ rate: 99 }] }
+            },
+            {
+              id: "haul_65_66",
+              kind: "haul",
+              target: 2,
+              inputs: { toNodeId: "bank:W66N65" },
+              score: { gives: [{ rate: 10 }] }
+            }
+          ]
+        },
+        W67N65: {
+          ops: [
+            {
+              id: "haul_67_66",
+              kind: "haul",
+              target: 2,
+              inputs: { toNodeId: "spawn:W66N65" },
+              score: { gives: [{ rate: 6 }] }
+            }
+          ]
+        }
+      };
+
+      (global as any).Game = {
+        time: 700,
+        rooms: { W65N65: r1, W66N65: r2, W67N65: r3 },
+        creeps,
+        spawns: {
+          Sp_sp_65: { owner: { username: "me" } },
+          Sp_sp_66: { owner: { username: "me" } },
+          Sp_sp_67: { owner: { username: "me" } }
+        },
+        gcl: { level: 8 },
+        cpu: { bucket: 10000, getUsed: () => 0 },
+        map: {
+          describeExits: (rn: string) => exits[rn] ?? {},
+          getRoomStatus: () => ({ status: "normal" }),
+          getRoomTerrain: () => ({ get: () => 0 })
+        }
+      };
+
+      const g2 = buildNodeGraph(r2);
+      assert.equal(g2.spawnNode!.inflowEt, 16);
+
+      const g1 = buildNodeGraph(r1);
+      const bank66From1 = g1.banks.find(b => b.room === "W66N65");
+      assert.isDefined(bank66From1);
+      assert.equal(bank66From1!.inflowEt, 6, "except=W65N65 must exclude W65N65 contributions");
+      assert.notStrictEqual(g1.spawnNode!.edges, g2.spawnNode!.edges);
+      g1.spawnNode!.edges["probe"] = { dist: 1, cost: 1, roundTrip: 2, kind: "direct" } as any;
+      assert.isUndefined(g2.spawnNode!.edges["probe"]);
+
+      (global as any).Memory.opsPlans.W65N65 = {
+        ops: [
+          { id: "send_65_66_v2", kind: "send", target: 1, inputs: { toRoom: "W66N65" }, score: { gives: [{ rate: 12 }] } }
+        ]
+      };
+      const g3 = buildNodeGraph(r3);
+      const bank66From3 = g3.banks.find(b => b.room === "W66N65");
+      assert.isDefined(bank66From3);
+      assert.equal(bank66From3!.inflowEt, 12, "mid-tick replan of W65N65 must invalidate sentIndex");
+    });
+  });
+
+  describe("Part 2 Slice 4: marketFor optional hasTerminalConnection guard", () => {
+    let restore: () => void;
+    beforeEach(() => {
+      restore = installGlobals(true);
+    });
+    afterEach(() => restore());
+
+    it("returns all valid orders when absent, and filters orders returning false when present", () => {
+      const roomName = "W68N68";
+      const sp: any = { id: "sp_68", name: "Sp68", structureType: "spawn", pos: pos(25, 20, roomName), store: mkStore(300, 0) };
+      const ctrl: any = { id: "ctrl_68", my: true, level: 6, progress: 0, progressTotal: 1000000, pos: pos(25, 10, roomName) };
+      const room: any = {
+        name: roomName,
+        controller: ctrl,
+        energyAvailable: 300,
+        energyCapacityAvailable: 300,
+        find(type: number) {
+          if (type === C.FIND_MY_SPAWNS) return [sp];
+          if (type === C.FIND_MY_STRUCTURES || type === C.FIND_STRUCTURES) return [sp];
+          return [];
+        }
+      };
+      const orders = [
+        { id: "o_ok", roomName: "W70N70", amount: 100, price: 1.5 },
+        { id: "o_blocked", roomName: "W71N71", amount: 200, price: 2.0 },
+        { id: "o_undef", roomName: "W72N72", amount: 50, price: 1.0 },
+        { id: "o_mine", roomName: "W73N73", amount: 50, price: 3.0 },
+        { id: "o_empty", roomName: "W74N74", amount: 0, price: 4.0 }
+      ];
+      const baseMarket = {
+        credits: 1000,
+        orders: { o_mine: { id: "o_mine" } },
+        getAllOrders: () => orders,
+        getHistory: () => []
+      };
+
+      setGame(800, room);
+      (global as any).Game.market = baseMarket;
+      (global as any).Game.map.getRoomLinearDistance = () => 5;
+      const gAbsent = buildNodeGraph(room);
+      assert.deepEqual(
+        gAbsent.market.bids("energy").map(b => b.id),
+        ["o_ok", "o_blocked", "o_undef"]
+      );
+
+      const calls: { ctx: any; a: string; b: string }[] = [];
+      setGame(801, room);
+      (global as any).Game.market = baseMarket;
+      (global as any).Game.map.getRoomLinearDistance = () => 5;
+      const mapObj = (global as any).Game.map;
+      mapObj.hasTerminalConnection = function (a: string, b: string) {
+        calls.push({ ctx: this, a, b });
+        if (b === "W71N71") return false;
+        if (b === "W72N72") return undefined;
+        return true;
+      };
+      const gPresent = buildNodeGraph(room);
+      assert.deepEqual(
+        gPresent.market.bids("energy").map(b => b.id),
+        ["o_ok", "o_undef"]
+      );
+      assert.deepEqual(
+        calls.map(c => [c.a, c.b]),
+        [
+          ["W68N68", "W70N70"],
+          ["W68N68", "W71N71"],
+          ["W68N68", "W72N72"]
+        ]
+      );
+      for (const c of calls) assert.strictEqual(c.ctx, mapObj);
+    });
+  });
 });
