@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-const { syntheticMarket, purseRate, RAWS } = require("../sim/market");
+const { syntheticMarket, purseRate, RAWS, ENERGY, energyNet } = require("../sim/market");
 
 /** The part of FastSim the market touches. */
 function book(gameTime = 50): any {
@@ -56,11 +56,31 @@ describe("the synthetic market of the 2x2 race", () => {
     assert.equal(others(two, "buy", "energy").price, others(one, "buy", "energy").price);
   });
 
+  it("offers sell at their own flow, not at that of the bids", () => {
+    const sim = book();
+    syntheticMarket({ scale: 1 }).step(sim);
+    assert.equal(others(sim, "sell", "U").amount, Math.ceil(RAWS.U.offered * 50));
+    assert.equal(others(sim, "buy", "U").amount, Math.ceil(RAWS.U.flow * 50));
+  });
+
+  it("energy sells at the books' price, and leaves W8S26's 80 to 95 credits once we have paid to ship it", () => {
+    assert.closeTo(ENERGY.bid, 148, 10);
+    assert.isAtLeast(energyNet(), 80);
+    assert.isAtMost(energyNet(), 95);
+  });
+
+  it("a nearer buyer leaves more of the same price", () => {
+    const sim = book();
+    syntheticMarket({ scale: 1, range: 10 }).step(sim);
+    assert.equal(others(sim, "buy", "energy").roomName, "W10N0");
+    assert.closeTo(energyNet(10), ENERGY.bid / (2 - Math.exp(-10 / 30)), 1e-9);
+  });
+
   it("an order that nobody takes stops growing", () => {
     const sim = book();
     const market = syntheticMarket({ scale: 1 });
     for (sim.gameTime = 0; sim.gameTime < 10000; sim.gameTime += 50) market.step(sim);
-    assert.equal(others(sim, "sell", "U").remainingAmount, Math.ceil(RAWS.U.flow * 3000));
+    assert.equal(others(sim, "sell", "U").remainingAmount, Math.ceil(RAWS.U.offered * 3000));
   });
 
   it("without sellers there are buyers only, and our bids stay empty", () => {

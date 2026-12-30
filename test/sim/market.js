@@ -1,7 +1,9 @@
 /**
  * Other players for a simulated market: they buy energy and minerals, and sell minerals into our bids or from their
- * own offers. Prices and volumes are those of the books saved on 28 and 29 December (scripts/market-buy-replay.js):
- * `flow` is the units a tick we win at a quarter of what traded, 19,700 ticks a day.
+ * own offers. Prices and volumes are those of the books saved from 28 to 30 December. `flow` is the units a tick we
+ * win at a quarter of what traded into bids, `offered` the same for offers, at 19,700 ticks a day and counting only
+ * the hours a good was watched. The seller pays the shipping, so `range` puts the energy buyer where a sale leaves
+ * what the best bids left W8S26: 82 to 90 of the 148 credits.
  */
 "use strict";
 
@@ -11,16 +13,19 @@ const EVERY = 50;
 /** A standing order holds at most this many ticks of its flow. */
 const DEPTH = 3000;
 const STALL = "W5N5";
-const ENERGY = { usual: 150, bid: 100, flow: 37, room: "W10N0" };
+const ENERGY = { usual: 148, bid: 148, flow: 37, range: 34 };
 const RAWS = {
-  H: { bid: 367, ask: 534, flow: 3.3 },
-  K: { bid: 83, ask: 115, flow: 1.9 },
-  U: { bid: 62, ask: 84, flow: 0.58 },
-  L: { bid: 18, ask: 384, flow: 2.4 },
-  Z: { bid: 3.5, ask: 52, flow: 1.4 },
-  O: { bid: 17, ask: 267, flow: 0.7 },
-  X: { bid: 700, ask: 1204, flow: 0.14 }
+  H: { bid: 354, ask: 481, flow: 4.05, offered: 1.67 },
+  K: { bid: 80, ask: 66, flow: 2.18, offered: 1.23 },
+  U: { bid: 60, ask: 66, flow: 1.04, offered: 1.32 },
+  L: { bid: 18, ask: 466, flow: 2.5, offered: 0.42 },
+  Z: { bid: 3.5, ask: 3.4, flow: 1.54, offered: 1.63 },
+  O: { bid: 221, ask: 305, flow: 1.07, offered: 3.85 },
+  X: { bid: 700, ask: 1096, flow: 0.35, offered: 1.26 }
 };
+
+/** Credits one energy brings, counting the energy that ships it. */
+const energyNet = (range = ENERGY.range) => ENERGY.bid / (2 - Math.exp(-range / 30));
 
 /** Credits a unit of a good is worth at our buying prices, a compound at what its raw goods cost. */
 function priceOf(good, scale) {
@@ -34,13 +39,14 @@ function priceOf(good, scale) {
 /**
  * @param {number} opts.scale What minerals cost against the saved books
  * @param {number} [opts.depth=1] How much of them trades against the saved books
+ * @param {number} [opts.range=34] Rooms to the energy buyer
  * @param {boolean} [opts.sellers=true] Without sellers our own ore still sells: the gain of trading alone
  */
-function syntheticMarket({ scale, depth = 1, sellers = true }) {
-  const orders = [{ type: "buy", good: "energy", price: ENERGY.bid, flow: ENERGY.flow, room: ENERGY.room }];
+function syntheticMarket({ scale, depth = 1, range = ENERGY.range, sellers = true }) {
+  const orders = [{ type: "buy", good: "energy", price: ENERGY.bid, flow: ENERGY.flow, room: `W${range}N0` }];
   for (const [good, r] of Object.entries(RAWS)) {
     orders.push({ type: "buy", good, price: r.bid * scale, flow: r.flow * depth, room: STALL });
-    if (sellers) orders.push({ type: "sell", good, price: r.ask * scale, flow: r.flow * depth, room: STALL });
+    if (sellers) orders.push({ type: "sell", good, price: r.ask * scale, flow: r.offered * depth, room: STALL });
   }
   const prices = new Map();
   const price = good => {
@@ -85,7 +91,7 @@ function syntheticMarket({ scale, depth = 1, sellers = true }) {
     return { credits: sim.credits, stock };
   }
 
-  return { open, step, purse };
+  return { open, step, purse, energyPerCredit: 1 / energyNet(range) };
 }
 
 /** Credits a tick that last: a growing stock pays for what was spent on it, but is no income until it is sold. */
@@ -94,7 +100,4 @@ function purseRate(from, to, ticks) {
   return Math.min(credits + to.stock - from.stock, Math.max(0, credits)) / ticks;
 }
 
-/** Energy that brings one credit, shipping paid. */
-const ENERGY_PER_CREDIT = (2 - Math.exp(-10 / 30)) / ENERGY.bid;
-
-module.exports = { syntheticMarket, purseRate, ENERGY_PER_CREDIT, RAWS };
+module.exports = { syntheticMarket, purseRate, energyNet, ENERGY, RAWS };

@@ -18,6 +18,7 @@
  *   --market <scale>       Other players trade (test/sim/market.js); minerals cost this many times the saved books.
  *                          We start without credits, so minerals are paid with our own energy and ore.
  *                          "sell": they buy, but sell no minerals, which leaves trading without boosts
+ *   --range <rooms>        How far the energy buyer is, whose shipping we pay (default 34)
  *   --depth <share>        How much of the minerals trades against the saved books (default 1)
  *
  *   npm run race:sprint                            the short version, for every change
@@ -39,7 +40,7 @@ const { execSync, execFile } = require("child_process");
 const { FastSim } = require("../test/sim/fastSim");
 const { add3x3v2, HOME, CORNER, QUAD, GRID } = require("../test/sim/world3x3v2");
 const { TOP, ROOM_CP, totalCp, readRooms, lastingRates, planSkip, applySkip } = require("../test/sim/fastForward");
-const { syntheticMarket, purseRate, ENERGY_PER_CREDIT } = require("../test/sim/market");
+const { syntheticMarket, purseRate } = require("../test/sim/market");
 const { applyColonyJitter } = require("./audit-gcl");
 
 const RECORDS_DIR = path.resolve(__dirname, "../records");
@@ -229,7 +230,7 @@ function race(sim, options = {}) {
     const broke = credits < 0 && sim.credits < -credits * SHORTEST_SKIP;
     if (broke) {
       const all = Object.values(lasting).reduce((n, r) => n + r.cp, 0);
-      const left = Math.max(0, 1 + (credits * ENERGY_PER_CREDIT * POINTS_PER_ENERGY) / Math.max(1e-6, all));
+      const left = Math.max(0, 1 + (credits * market.energyPerCredit * POINTS_PER_ENERGY) / Math.max(1e-6, all));
       for (const r of Object.values(lasting)) r.cp *= left;
     }
     const lost = rooms.reduce((n, r) => n + rates.rooms[r.room].cp - lasting[r.room].cp, 0);
@@ -414,6 +415,7 @@ function parse(argv) {
     else if (a === "--world") out.world = argv[++i];
     else if (a === "--market") out.market = argv[++i];
     else if (a === "--depth") out.depth = Number(argv[++i]);
+    else if (a === "--range") out.range = Number(argv[++i]);
     else if (a === "--draw") out.draw = Number(argv[++i]);
     else if (a === "--version") out.version = argv[++i];
     else if (a === "--no-skip") out.race.skip = false;
@@ -433,7 +435,7 @@ function parse(argv) {
     const scale = sellers ? Number(out.market) : 1;
     if (!(scale > 0)) throw new Error("--market is a number above 0, or sell");
     if (out.sprint) throw new Error("the sprint's stage worlds were grown without a market; race instead");
-    out.trade = { scale, sellers, depth: out.depth };
+    out.trade = { scale, sellers, depth: out.depth, range: out.range };
   }
   return out;
 }
@@ -456,7 +458,7 @@ function main() {
     });
     return;
   }
-  const trade = args.trade ? `-m${args.market}${args.depth ? `x${args.depth}` : ""}` : "";
+  const trade = args.trade ? `-m${args.market}${args.depth ? `x${args.depth}` : ""}${args.range ? `r${args.range}` : ""}` : "";
   const name = `race-rcl8-${args.world}${trade}-${version}${args.draw ? `-d${args.draw}` : ""}`;
   fs.mkdirSync(RECORDS_DIR, { recursive: true });
   const file = ext => path.join(RECORDS_DIR, `${name}${ext}`);
