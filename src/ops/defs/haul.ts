@@ -32,6 +32,7 @@ import { linkExpectingShot, noteLinkInflow } from "./link";
 import type { BodyShape } from "../../sizing";
 import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
+import { stepOffBusyTile } from "../traffic";
 
 function chokedByStationary(creep: Creep, anchor: { x: number; y: number }): boolean {
   if (range(creep.pos.x, creep.pos.y, anchor.x, anchor.y) !== 2) return false;
@@ -379,10 +380,10 @@ export function runHauling(
       moveToward(creep, fromNode, 2, haulMoveOpts(10));
       return;
     }
-    if (!near(creep, hubTermStorageVal)) {
-      moveToPos(creep, hubTermStorageVal, 1, haulMoveOpts(10));
-    } else if (range(creep.pos.x, creep.pos.y, toNode.x, toNode.y) > 1) {
-      moveToward(creep, toNode, 1, haulMoveOpts(10));
+    if (range(creep.pos.x, creep.pos.y, hubTermStorageVal.pos.x, hubTermStorageVal.pos.y) > 2) {
+      moveToPos(creep, hubTermStorageVal, 2, haulMoveOpts(10));
+    } else {
+      stepOffBusyTile(creep);
     }
   };
 
