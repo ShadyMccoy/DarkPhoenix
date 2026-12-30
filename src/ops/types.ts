@@ -64,6 +64,8 @@ export interface WorldNode {
   owned?: boolean;
   /** For controller nodes: Game.time when our reservation expires (undefined if none). */
   reservedUntil?: number;
+  /** Controller only: Game.time when the Invaders' reservation runs out. */
+  heldUntil?: number;
   mineralType?: MineralConstant;
   mineralAmount?: number;
   mineralStock?: number;
@@ -135,6 +137,13 @@ export interface Colony {
   site?: ConstructionSite;
 }
 
+export interface ClaimTarget {
+  room: string;
+  controllerNodeId: string;
+  /** In the room, also those its home cannot mine for now. */
+  sources: number;
+}
+
 /** A keeper room this room hunts in. Its lairs and keepers are known only while someone is there. */
 export interface Den {
   /** Ticks from the spawn to the nearest source. */
@@ -158,7 +167,7 @@ export interface NodeGraph {
   miningRoomOf: Record<string, string>;
   colony?: Colony;
   shed?: { room: string; controllerNodeId: string };
-  claimMine?: { room: string; controllerNodeId: string }[];
+  claimMine?: ClaimTarget[];
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
   /** Rooms this one mines or settles that no creep sets out for: every way there goes through a raid. */

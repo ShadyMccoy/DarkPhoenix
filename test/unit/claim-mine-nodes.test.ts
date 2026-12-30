@@ -207,7 +207,7 @@ describe("CLAIM-MINE-NODES (buildNodeGraph & readRealm wiring)", () => {
     const g = buildNodeGraph(home as any);
     assert.equal(g.colony?.room, "W0N1");
     assert.isUndefined(g.shed);
-    assert.deepEqual(g.claimMine, [{ room: "W1N2", controllerNodeId: "ctrl:cW1N2" }]);
+    assert.deepEqual(g.claimMine, [{ room: "W1N2", controllerNodeId: "ctrl:cW1N2", sources: 2 }]);
   });
 
   it("leaves graph.claimMine undefined when Memory.claimRooms === false or slots <= 0", () => {
@@ -264,7 +264,7 @@ describe("CLAIM-MINE-NODES (buildNodeGraph & readRealm wiring)", () => {
     setupGame({ W1N1: home, W1N2: openA, W0N1: openB }, 3, 103);
     const g3 = buildNodeGraph(home as any);
     assert.equal(g3.colony?.room, "W1N2");
-    assert.deepEqual(g3.claimMine, [{ room: "W0N1", controllerNodeId: "ctrl:cW0N1" }]);
+    assert.deepEqual(g3.claimMine, [{ room: "W0N1", controllerNodeId: "ctrl:cW0N1", sources: 1 }]);
   });
 
   it("excludes raided unowned rooms and prefers mined remote rooms from miningRoomOf", () => {
@@ -342,7 +342,7 @@ describe("CLAIM-MINE-NODES (buildNodeGraph & readRealm wiring)", () => {
     assert.equal(g.colony?.room, "W3N6");
     assert.equal(g.miningRoomOf["src:sW3N4"], "W3N5");
     assert.isUndefined(g.miningRoomOf["src:sW1N5a"]);
-    assert.deepEqual(g.claimMine, [{ room: "W3N4", controllerNodeId: "ctrl:cW3N4" }]);
+    assert.deepEqual(g.claimMine, [{ room: "W3N4", controllerNodeId: "ctrl:cW3N4", sources: 1 }]);
   });
 
   it("leaves graph.claimMine undefined when home cannot afford a claimer", () => {

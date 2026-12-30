@@ -1,4 +1,14 @@
-import { CREEP_LIFE, FIGHT_PART_COST, SPAWN_TICKS_PER_PART, bodyCost, partCount, walkPace } from "../../primitives";
+import {
+  CLAIM_LIFE,
+  CREEP_LIFE,
+  FIGHT_PART_COST,
+  SPAWN_TICKS_PER_PART,
+  bodyCost,
+  partCount,
+  walkPace
+} from "../../primitives";
+
+export { CLAIM_LIFE };
 import type { Crew, Score } from "../contract";
 import { Flow, Good, flow } from "../flow";
 import type { OpScore, OpsBodyShape, Refill, WorldNode } from "../types";
@@ -9,7 +19,6 @@ export const PLAN_INTERVAL = 25;
 export const DEAL_CPU = 0.2;
 export const INTENT_CPU = 0.2;
 export const RELAY_SHOT_MIN = 600;
-export const CLAIM_LIFE = 600;
 
 export const STEPS: Record<string, DirectionConstant> = {
   "0,-1": 1,

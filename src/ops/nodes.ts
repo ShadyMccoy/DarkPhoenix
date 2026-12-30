@@ -54,7 +54,7 @@ import {
   roomsConnect,
   tripBetween
 } from "./paths";
-import { Colony, Den, NodeEdge, NodeGraph, Op, OpPlan, Refill, Trade, Voyage, WorldNode } from "./types";
+import { ClaimTarget, Colony, Den, NodeEdge, NodeGraph, Op, OpPlan, Refill, Trade, Voyage, WorldNode } from "./types";
 import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
 import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import { KEEPER_REACH, setPerils } from "./perils";
@@ -2215,7 +2215,7 @@ interface Realm {
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
   sheds: Record<string, { room: string; controllerNodeId: string }>;
-  claimMine: Record<string, { room: string; controllerNodeId: string }[]>;
+  claimMine: Record<string, ClaimTarget[]>;
   coreClear: Record<string, string[]>;
   voyages: Record<string, Voyage>;
   hunts: Record<string, Hunt & { home: string }>;
@@ -2440,7 +2440,7 @@ function readRealm(
         if ((info?.closedUntil ?? 0) > Game.time) continue;
         const liveCtrl = rooms.get(o.room)?.controller;
         const hasCore = Boolean(info?.core);
-        const invaderHeld = isInvaderReserved(liveCtrl);
+        const invaderHeld = liveCtrl ? isInvaderReserved(liveCtrl) : Boolean(o.taken && o.invaders);
         if (!hasCore && !invaderHeld) continue;
         if (!canClearCore(o, liveCtrl, me)) continue;
         const srcCount = sources.filter(s => s.controllerNodeId === o.id).length;
@@ -2479,6 +2479,7 @@ function readRealm(
       if (!coreClaimMine) return undefined;
     }
     const isCore = (l: Land): boolean => !landRooms.has(l.room);
+    const isHeld = (l: Land): boolean => !l.owned && isCore(l) && !coreRooms.has(l.room);
     const coreReserved =
       Object.values(coreSponsored ?? {}).filter(l => !l.owned && isCore(l)).length +
       Object.values(coreClaimMine ?? {}).reduce((sum, list) => sum + list.filter(isCore).length, 0);
@@ -2500,6 +2501,8 @@ function readRealm(
       const goals = [...(sponsoredHere ? [sponsoredHere] : []), ...((coreClaimMine ?? claimMineRaw)[home] ?? [])];
       const list = [...new Set(goals.map(l => l.room))].filter(room => coreRooms.has(room));
       if (list.length > 0) choice.coreClear[home] = list;
+      const held = [...new Set(goals.filter(isHeld))];
+      if (held.length > 0) choice.claimMine[home] = [...(choice.claimMine[home] ?? []), ...held.map(claimOf)];
     }
     return choice;
   };
@@ -2512,7 +2515,12 @@ function readRealm(
       known.filter(o => o.kind === "controller"),
       slots
     );
-  const { sheds, claimMine, coreClear, openSlots } = claims;
+  const { sheds, coreClear, openSlots } = claims;
+  const sourcesOf = (ctrl: string): number => sources.filter(s => s.controllerNodeId === ctrl).length;
+  const claimMine: Realm["claimMine"] = {};
+  for (const home of Object.keys(claims.claimMine)) {
+    claimMine[home] = claims.claimMine[home].map(c => ({ ...c, sources: sourcesOf(c.controllerNodeId) }));
+  }
   const colonies: Record<string, Colony> = {};
   for (const home of Object.keys(claims.colonies)) {
     const { room, controllerNodeId } = claims.colonies[home];
@@ -2791,6 +2799,7 @@ function sharedOf(cache: TickWorldCache): Shared {
       live: isLive,
       owned: Boolean(liveCtrl ? liveCtrl.my : obs.owned),
       reservedUntil: obs.reservedUntil,
+      ...(obs.invaders ? { heldUntil: obs.takenUntil } : {}),
       ...(obs.sealed ? { sealed: true, wall: obs.wall } : {}),
       controller: liveCtrl,
       piles: pilesHere,

@@ -46,6 +46,7 @@ import {
   builderBodyFor,
   carryingMinerBody,
   claimGainEt,
+  claimerFor,
   coreBusterBody,
   fillerBody,
   fillerCount,
@@ -67,6 +68,7 @@ import {
 import {
   BUILD_POWER,
   CARRY_CAP,
+  CLAIM_LIFE,
   CREEP_LIFE,
   HARVEST_POWER,
   KEEPER_LOOT,
@@ -84,10 +86,10 @@ import {
   workmenPerSource
 } from "../primitives";
 import { BoostRequest, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
+import { ClaimTarget, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { MIN_LOT, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
-import { NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import type { Raid, Wall } from "./ambient";
 import { Survey, bestSite, colonySite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
 import { bankFlow, bankReserve, bankSpare, bankedEnergy, keepStock, stockFlow } from "./stock";
@@ -159,7 +161,6 @@ const FILLER_TRIP = 6;
 /** Longest wait for a hauler while the room has no extensions. */
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
-const CLAIM_LIFE = 600;
 const RESERVE_CAP = 5000;
 const RESERVE_CUSHION = 1500;
 const RESERVE_URGENT = 400;
@@ -1806,7 +1807,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : budget >= 650
       ? { work: 0, carry: 0, move: 1, claim: 1 }
       : null;
-  const claimMinePlan: { room: string; controllerNodeId: string; walk: number }[] = [];
+  const claimMinePlan: (ClaimTarget & { walk: number })[] = [];
   const claimMineIds = new Set<string>();
   for (const target of graph.claimMine ?? []) {
     if (target.controllerNodeId === graph.colony?.controllerNodeId || claimMineIds.has(target.controllerNodeId)) {
@@ -1820,7 +1821,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (ttd === undefined || !needsClaimRefresh(ttd, walk)) continue;
     }
     claimMineIds.add(target.controllerNodeId);
-    claimMinePlan.push({ room: target.room, controllerNodeId: target.controllerNodeId, walk });
+    claimMinePlan.push({ ...target, walk });
   }
   if (resBody) {
     for (const cNode of graph.controllerNodes) {
@@ -1948,6 +1949,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   }
   for (const target of claimMinePlan) {
     if (claimWaits(target.controllerNodeId, target.walk, 381)) continue;
+    const { body, count, replaceLead } = claimShift(graph, target, budget);
     ops.push(
       ...makeCrewedOp(
         "claim",
@@ -1955,11 +1957,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         {
           spawnNodeId: spawnNode.id,
           controllerNodeId: target.controllerNodeId,
-          body: { work: 0, carry: 0, move: 1, claim: 1 },
-          count: 1,
+          body,
+          count,
           walk: target.walk
         },
-        { priority: 381, replaceLead: 0 }
+        { priority: 381, replaceLead }
       )
     );
     chains.push(`claimMine(${target.room})`);
@@ -4327,6 +4329,37 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
     if (active && body) notes.push(`clearCore(${room}): ${body.attack}A`);
   }
   return notes;
+}
+
+/** The claimer to have now, and how long before the last one dies its relief must leave to find the room still held. */
+function claimShift(
+  graph: NodeGraph,
+  { controllerNodeId, walk, sources }: ClaimTarget & { walk: number },
+  budget: number
+): { body: OpsBodyShape; count: number; replaceLead: number } {
+  const gainEt = claimGainEt(sources);
+  let held = Math.max(0, (graph.nodes[controllerNodeId]?.heldUntil ?? 0) - graph.tick);
+  const lifeOf = (c: Creep): number => c.ticksToLive ?? CLAIM_LIFE;
+  const crew = graph.rooms[graph.roomName].creeps
+    .filter(c => c.memory.job === `claim:${controllerNodeId}`)
+    .sort((a, b) => lifeOf(a) - lifeOf(b));
+  let clock = 0;
+  for (const c of crew) {
+    const from = Math.max(clock, c.memory.arrived ? 0 : walk);
+    const works = Math.max(0, lifeOf(c) - from);
+    const claims = c.spawning ? c.body.filter(p => p.type === CLAIM).length : c.getActiveBodyparts(CLAIM);
+    held -= from - clock + works * (claims + 1);
+    clock = from + works;
+  }
+  const isRelief = crew.length > 0;
+  const plan = held >= 0 ? claimerFor(budget, { held: isRelief ? held + walk : held, walk, gainEt }) : null;
+  if (!plan) return { body: { work: 0, carry: 0, move: 1, claim: 1 }, count: 1, replaceLead: 0 };
+  const { body, waits } = plan;
+  return {
+    body,
+    count: waits && !isRelief ? 0 : 1,
+    replaceLead: isRelief && !waits ? (scoreSpawn(body, walk).deliveryTicks ?? 0) + 10 : 0
+  };
 }
 
 /** A breaker for the wall in front of a source or a controller, when what it opens nets more than the breaking costs. */

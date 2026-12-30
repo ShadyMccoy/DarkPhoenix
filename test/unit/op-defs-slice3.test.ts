@@ -349,6 +349,33 @@ describe("op-defs slice 3 (reserve, claim, unclaim, scout, cross, guard, clearCo
     );
   });
 
+  it("a claimer wears down the Invaders' reservation, never another player's, and claims once it is gone", () => {
+    withEnv(
+      { time: 10, cpu: { getUsed: () => 0 }, rooms: {}, map: { findRoute: () => [], describeExits: () => ({}) } },
+      {},
+      () => {
+        const did: string[] = [];
+        const at = (username?: string): WorldNode =>
+          ({
+            id: "ctrl:W2N0",
+            kind: "controller",
+            room: "W2N0",
+            x: 20,
+            y: 20,
+            controller: { id: "c2", reservation: username && { username, ticksToEnd: 9 } }
+          } as unknown as WorldNode);
+        const creep = makeCreep("cl9", "W2N0", 21, 20, {}) as any;
+        creep.attackController = () => (did.push("attack"), OK);
+        const claim = creep.claimController;
+        creep.claimController = (c: StructureController) => (did.push("claim"), claim.call(creep, c));
+        assert.equal(runClaim(at("Invader"), creep).gave[0].amount, 0);
+        runClaim(at("Alice"), creep);
+        assert.equal(runClaim(at(), creep).gave[0].amount, 1);
+        assert.deepEqual(did, ["attack", "claim", "claim"]);
+      }
+    );
+  });
+
   it("handles claim id, station, score, makeOp, makeCrewedOp, run, and runOp", () => {
     const body: OpsBodyShape = { work: 0, carry: 0, move: 1, claim: 1 };
     const [, op] = makeCrewedOp(
