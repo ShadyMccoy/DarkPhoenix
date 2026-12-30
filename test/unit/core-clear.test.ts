@@ -561,4 +561,35 @@ describe("CORE-CLEAR (buildNodeGraph & readRealm)", () => {
     setupGame({ W61N61: home, W62N61: remote }, 1, 1300, neighbors, creeps);
     assert.deepEqual(buildNodeGraph(home as any).cores.W62N61, { x: 27, y: 12, hits: 100000 });
   });
+
+  it("skips Invader-reserved rooms held longer than the 5000-tick reserve cap so a free room can be claimed", () => {
+    const home = mkRoom("W4S27", {
+      owned: true,
+      budget: 800,
+      spawns: [{ name: "Sp1", x: 25, y: 25 }],
+      ctrl: { id: "cHome", x: 25, y: 15 },
+      sources: [{ id: "sHome", x: 15, y: 25 }]
+    });
+    const foreverHeld = mkRoom("W3S26", {
+      ctrl: { id: "cHeld", x: 25, y: 25, reservation: { username: "Invader", ticksToEnd: 1e6 - 100 } },
+      sources: [
+        { id: "sHeld1", x: 20, y: 20 },
+        { id: "sHeld2", x: 30, y: 30 }
+      ]
+    });
+    const freeRoom = mkRoom("W3S27", {
+      ctrl: { id: "cFree", x: 25, y: 40 },
+      sources: [{ id: "sFree", x: 20, y: 20 }]
+    });
+
+    setupGame({ W4S27: home, W3S26: foreverHeld, W3S27: freeRoom }, 2, 100);
+    const liveGraph = buildNodeGraph(home as any);
+    assert.equal(liveGraph.colony?.room, "W3S27");
+    assert.deepEqual(liveGraph.claimMine ?? [], []);
+
+    setupGame({ W4S27: home, W3S27: freeRoom }, 2, 101);
+    const fogGraph = buildNodeGraph(home as any);
+    assert.equal(fogGraph.colony?.room, "W3S27");
+    assert.deepEqual(fogGraph.claimMine ?? [], []);
+  });
 });

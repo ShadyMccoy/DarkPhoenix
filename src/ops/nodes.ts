@@ -71,12 +71,12 @@ import {
 import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
 import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import { KEEPER_REACH, setPerils } from "./perils";
-import { hoardNow, openStores, readHoards } from "./hoards";
 import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { claimOpensIn, hunterBody } from "../sizing";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
+import { hoardNow, openStores, readHoards } from "./hoards";
 import { findPosts } from "./labs";
 import { keepForTender } from "./traffic";
 import { nearer } from "./stock";
@@ -1197,6 +1197,7 @@ const expiredClaims = (known: ObservedNode[]): Set<string> =>
   );
 
 const INVADER = "Invader";
+const RESERVE_MAX = 5000;
 
 const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
   Boolean(ctrl && !ctrl.owner && ctrl.reservation?.username === INVADER && ctrl.reservation.ticksToEnd > 0);
@@ -2461,7 +2462,11 @@ function readRealm(
         if ((info?.closedUntil ?? 0) > Game.time) continue;
         const liveCtrl = rooms.get(o.room)?.controller;
         const hasCore = Boolean(info?.core);
-        const invaderHeld = liveCtrl ? isInvaderReserved(liveCtrl) : Boolean(o.taken && o.invaders);
+        const held =
+          liveCtrl?.reservation?.ticksToEnd ?? (o.takenUntil !== undefined ? o.takenUntil - Game.time : undefined);
+        const invaderHeld =
+          (liveCtrl ? isInvaderReserved(liveCtrl) : Boolean(o.taken && o.invaders)) &&
+          (held === undefined || held <= RESERVE_MAX);
         if (!hasCore && !invaderHeld) continue;
         if (!canClearCore(o, liveCtrl, me)) continue;
         const srcCount = sources.filter(s => s.controllerNodeId === o.id).length;
