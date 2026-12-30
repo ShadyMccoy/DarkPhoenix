@@ -32,6 +32,8 @@ node scripts/real-rooms.js # 20s: dist/ops-main.js from a cold start in four cap
 
 ## Watch a sim
 
+Experimental. Recording happens only through this command; ordinary test and gym runs do not record.
+
 `npm run watch` lists the ready-made scenarios and opens the page of replays. `npm run watch coldstart` runs one,
 records it and opens it in the browser. Any gym or world test can be watched as well:
 
