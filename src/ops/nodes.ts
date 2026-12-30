@@ -579,7 +579,11 @@ const hasRoads = ({ a, b, edge }: Leg, rooms: Map<string, RoomScan>): boolean =>
 /** A leg's edge with the roads that lie along it. */
 interface Paved {
   bare: NodeEdge;
-  ends: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  obsSig: string;
   /** The roads it was read from, by room. */
   sigs: [string, string | undefined][];
   edge: NodeEdge;
@@ -595,8 +599,12 @@ function readRoads(
   home: RoomScan,
   rooms: Map<string, RoomScan>,
   atOnce: boolean
-): Omit<Paved, "ends"> {
-  const read = (seen: string[], edge: NodeEdge, sure: Paved["way"] = "known"): Omit<Paved, "ends"> => ({
+): Omit<Paved, "fromX" | "fromY" | "toX" | "toY" | "obsSig"> {
+  const read = (
+    seen: string[],
+    edge: NodeEdge,
+    sure: Paved["way"] = "known"
+  ): Omit<Paved, "fromX" | "fromY" | "toX" | "toY" | "obsSig"> => ({
     bare,
     sigs: seen.map(name => [name, rooms.get(name)?.roadSig]),
     edge,
@@ -627,28 +635,62 @@ function readRoads(
   return read(names, pavedEdge(bare, walk, roadsOf), way);
 }
 
+function sigsStand(sigs: [string, string | undefined][], home: RoomScan, homeName: string, rooms: Map<string, RoomScan>): boolean {
+  const len = sigs.length;
+  if (len === 1 && sigs[0][0] === homeName) return home.roadSig === sigs[0][1];
+  for (let i = 0; i < len; i++) {
+    const entry = sigs[i];
+    if (rooms.get(entry[0])?.roadSig !== entry[1]) return false;
+  }
+  return true;
+}
+
 /** The edge of a leg, read anew when a road or building came or went. */
 function paveLeg(
   leg: Leg,
   a: WorldNode,
   b: WorldNode,
   home: RoomScan,
+  homeName: string,
+  homeObsSig: string,
   rooms: Map<string, RoomScan>,
+  goals: Map<string, Place>,
   atOnce: boolean
 ): NodeEdge | null {
   const { edge: bare, paved } = leg;
   if (!bare || a.id === b.id) return bare;
-  const [from, to] = [goalOf(a), goalOf(b)];
-  const inHome = a.room === home.room.name && b.room === a.room;
-  const ends = `${from.x},${from.y}>${to.x},${to.y}|${inHome ? getRoomObstacles(home).obsSig : ""}`;
-  const stands =
+  let from = goals.get(a.id);
+  if (!from) {
+    from = goalOf(a);
+    goals.set(a.id, from);
+  }
+  let to = goals.get(b.id);
+  if (!to) {
+    to = goalOf(b);
+    goals.set(b.id, to);
+  }
+  const obsSig = a.room === homeName && b.room === homeName ? homeObsSig : "";
+  if (
     paved &&
     paved.bare === bare &&
-    paved.ends === ends &&
+    paved.fromX === from.x &&
+    paved.fromY === from.y &&
+    paved.toX === to.x &&
+    paved.toY === to.y &&
+    paved.obsSig === obsSig &&
     (paved.way === "known" || (isSpent() && !atOnce)) &&
-    paved.sigs.every(([room, sig]) => rooms.get(room)?.roadSig === sig);
-  if (paved && stands) return paved.edge;
-  leg.paved = { ends, ...readRoads(bare, from, to, tradePast(a, b), home, rooms, atOnce) };
+    sigsStand(paved.sigs, home, homeName, rooms)
+  ) {
+    return paved.edge;
+  }
+  leg.paved = {
+    fromX: from.x,
+    fromY: from.y,
+    toX: to.x,
+    toY: to.y,
+    obsSig,
+    ...readRoads(bare, from, to, tradePast(a, b), home, rooms, atOnce)
+  };
   return leg.paved.edge;
 }
 
@@ -3253,7 +3295,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
 
   const roadPositions = homeScan.roadPositions;
-  const { obstaclePositions } = getRoomObstacles(homeScan);
+  const { obstaclePositions, obsSig: homeObsSig } = getRoomObstacles(homeScan);
+  const homeName = room.name;
+  const goals = new Map<string, Place>();
   let pending = realm.pending;
   const primaryWalks: Record<string, number> = {};
   for (const leg of legs) {
@@ -3263,7 +3307,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const edge =
       leg.minor && unsettled.size > 0 && !atOnce
         ? unpavedEdge(leg.edge)
-        : paveLeg(leg, a, b, homeScan, cache.rooms, atOnce);
+        : paveLeg(leg, a, b, homeScan, homeName, homeObsSig, cache.rooms, goals, atOnce);
     if (edge) a.edges[b.id] = edge;
     if (a === spawnNode) primaryWalks[b.id] = leg.edge.dist;
     if (leg.guessed || (!leg.minor && leg.paved?.way === "unknown")) pending = true;
