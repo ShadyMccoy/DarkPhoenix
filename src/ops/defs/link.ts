@@ -112,7 +112,7 @@ export const linkOp: StructureOpType<"link"> = {
     if (!from || !to) return;
     if (from.kind === "spawn") to.linkFed = true;
     else if (from.kind === "relay") to.linkWired = true;
-    if (from.kind === "spawn" || from.kind === "relay") {
+    if (from.kind === "spawn" || from.kind === "relay" || to.kind === "spawn") {
       to.linkInflowEt = (to.linkInflowEt ?? 0) + scoreLink(i.supply.rate, i.range).outputEt;
     }
     noteIncomingLinkShot(from, to);
