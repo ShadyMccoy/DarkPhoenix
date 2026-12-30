@@ -155,7 +155,7 @@ On a shard without any spawn of ours (read from the code and seen live, no faili
 
 | Id | What goes wrong | Where |
 |---|---|---|
-| `REBUILD-ONE` | Only one room is rebuilt. The others get no site and no workmen, and hold GCL slots until they decay | `runOutposts` (`src/ops/outposts.ts`) |
+| `REBUILD-ONE` | **Fixed (`99618a4`, `src/ops/outposts.ts`, `test/unit/rebuild-one.test.ts`, unit `57/57`, `ops-split*` `10/10`):** during spawnless rebuild (`rooms > 1 && spawns === 0`), every unraided owned room with controller + source(s) gets its own spawn site (`markSpawn`) and local creeps rebuild it; roaming/homeless creeps still target `base` | `runOutposts` (`src/ops/outposts.ts`) |
 | `REBUILD-PICK` | **Fixed (`3c20ac1`, `src/ops/nodes.ts`, `test/unit/rebuild-pick.test.ts` + unit `31/31`, `ops-split*` `10/10`):** `readBase()` ranks spawnless owned rooms: unraided → spawn site `progress > 0` → more sources → higher RCL → more stored energy → room name | `readBase` (`src/ops/nodes.ts`) |
 | `REBUILD-IDLE` | **Fixed (`f3a2de5` haulers + `4370076` guards, `src/ops/outposts.ts`, unit `39/39`, `ops-split*` `10/10`):** idle `CARRY>0` creeps haul to `WORK` pioneers and idle `ATTACK`/`RANGED_ATTACK`/`HEAL` creeps defend/heal/rally at `base` during spawnless rebuild | `runOutposts` |
 | `REBUILD-HOPELESS` | A room nobody can rebuild is kept. The rule wanted (owner): give it up | `lostRooms` |
