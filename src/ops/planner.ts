@@ -81,7 +81,7 @@ import { roomXY } from "./paths";
 import type { Raid, Wall } from "./ambient";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { CPU_PRICE } from "./upgradeScore";
-import { BODILESS, PLAN_INTERVAL, makeCrewedOp, makeOp } from "./kinds";
+import { BODILESS, PLAN_INTERVAL, kindOfId, makeCrewedOp, makeOp, typeOf } from "./kinds";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
 import { Survey, bestSite, colonySite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
@@ -602,8 +602,10 @@ function haulSupplied(graph: NodeGraph, at: string, jobOf: (c: Creep) => string 
 
 const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve", "mineMineral", "react", "minHaul"];
 
-const carriesOre = (c: Creep): boolean =>
-  /^(haulMineral|react|minHaul):/.test(c.memory.job ?? "") && c.store.getUsedCapacity() > 0;
+const carriesOre = (c: Creep): boolean => {
+  const kind = kindOfId(c.memory.job ?? "");
+  return kind !== undefined && Boolean(typeOf(kind).traits.carriesOre) && c.store.getUsedCapacity() > 0;
+};
 
 /** Every place the op works at is still in the graph, and a haul still has something to carry. */
 function stands(graph: NodeGraph, op: Op): boolean {
