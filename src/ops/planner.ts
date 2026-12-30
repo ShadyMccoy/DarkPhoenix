@@ -3663,9 +3663,40 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const unloadMin = hasSale ? SHIPPING_FUEL : MIN_LOT;
         if (excess >= unloadMin) {
           const dist = Math.max(1, termDist);
-          const unloadEt = Math.min(150, Math.max(1, excess / 50));
-          const body = termLoadBody(unloadEt, dist);
-          const hire = body ? scoreSpawn(body, dist) : null;
+          const rawUnloadEt = Math.min(150, Math.max(1, excess / 50));
+          const inflowFloor = dist <= 1 ? (spawnNode.inflowEt ?? 0) * 1.15 : 0;
+          const baseUnloadEt = Math.min(150, Math.max(rawUnloadEt, inflowFloor));
+          const baseBody = termLoadBody(baseUnloadEt, dist);
+          const baseHire = baseBody ? scoreSpawn(baseBody, dist) : null;
+          const termUnloadId = `haul:${terminalNode.id}->${spawnNode.id}`;
+          const baseLead = (baseHire?.deliveryTicks ?? 0) + 10;
+          const liveCarry =
+            dist <= 1
+              ? creeps.reduce(
+                  (max, c) =>
+                    c.memory.job === termUnloadId && isAlive(c, baseLead)
+                      ? Math.max(
+                          max,
+                          c.spawning
+                            ? Math.min(
+                                c.body.filter(p => p.type === CARRY).length,
+                                c.body.filter(p => p.type === MOVE).length
+                              )
+                            : Math.min(c.getActiveBodyparts(CARRY), c.getActiveBodyparts(MOVE))
+                        )
+                      : max,
+                  0
+                )
+              : 0;
+          const holdLive =
+            dist <= 1 &&
+            liveCarry >= 2 &&
+            baseBody !== null &&
+            baseBody.carry > liveCarry &&
+            rawUnloadEt <= haulRate(liveCarry, dist) * 2;
+          const unloadEt = holdLive ? Math.min(baseUnloadEt, haulRate(liveCarry, dist)) : baseUnloadEt;
+          const body = holdLive ? { work: 0, carry: liveCarry, move: liveCarry } : baseBody;
+          const hire = holdLive && body ? scoreSpawn(body, dist) : baseHire;
           const each = body && hire ? scoreHaul(body, dist, hire.arrivalTtl ?? 0, unloadEt) : null;
           const spare = Math.max(0, spawnCapPartsEt - spawnUsed);
           const count =

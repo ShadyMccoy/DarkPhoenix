@@ -389,3 +389,124 @@ describe("term-load and term-unload distance and body sizing (TERM-LOAD-DIST-FLO
     assert.equal(l3!.target, 1);
   });
 });
+
+function makeHaulerCreep(name: string, job: string, carry: number, move: number, ttl: number): Creep {
+  const body = [
+    ...Array.from({ length: carry }, () => ({ type: "carry" as BodyPartConstant, hits: 100 })),
+    ...Array.from({ length: move }, () => ({ type: "move" as BodyPartConstant, hits: 100 }))
+  ];
+  return {
+    name,
+    room: { name: "W0N1" },
+    spawning: false,
+    ticksToLive: ttl,
+    body,
+    memory: { job },
+    getActiveBodyparts: (t: BodyPartConstant) => body.filter(p => p.type === t && p.hits > 0).length
+  } as unknown as Creep;
+}
+
+describe("term-unload d<=1 churn guard", () => {
+  let restore: (() => void) | null = null;
+  before(() => {
+    restore = installConstants();
+  });
+  after(() => {
+    restore?.();
+  });
+
+  it("holds a live healthy d=1 2C2M unloader during a bursty excess spike (2526) instead of spawning a second unloader", () => {
+    const graph = makeDonorGraph({
+      storageEnergy: 500,
+      donorTermEnergy: 2526,
+      energyAvailable: 12000,
+      storPos: [31, 20],
+      termPos: [31, 18],
+      spawnTermEdgeDist: 1,
+      targetInflowEt: 200
+    });
+    const unloadId = `haul:${graph.terminalNode!.id}->${graph.spawnNode!.id}`;
+    graph.spawnNode!.inflowEt = 51.6;
+    graph.rooms[graph.roomName].creeps = [makeHaulerCreep("u_old", unloadId, 2, 2, 993)];
+    const plan = planRoom(graph);
+    const unload = plan.ops.find(
+      (o): o is OpOf<"haul"> =>
+        o.kind === "haul" && o.inputs.supply.at === graph.terminalNode!.id && o.inputs.toNodeId === graph.spawnNode!.id
+    );
+    assert.exists(unload, "expected term-unload op");
+    assert.equal(unload!.inputs.dist, 1);
+    assert.equal(unload!.body.carry, 2, `expected burst spike to hold live 2C2M, got ${unload!.body.carry}C`);
+    assert.equal(unload!.body.move, 2, `expected burst spike to hold live 2C2M, got ${unload!.body.move}M`);
+    assert.equal(unload!.target, 1);
+  });
+
+  it("sizes d=1 term-unload from steady inflowEt when live unloader is expiring so it does not downsize to 2C2M", () => {
+    const graph = makeDonorGraph({
+      storageEnergy: 500,
+      donorTermEnergy: 357,
+      energyAvailable: 12000,
+      storPos: [31, 20],
+      termPos: [31, 18],
+      spawnTermEdgeDist: 1,
+      targetInflowEt: 200
+    });
+    const unloadId = `haul:${graph.terminalNode!.id}->${graph.spawnNode!.id}`;
+    graph.spawnNode!.inflowEt = 51.6;
+    graph.rooms[graph.roomName].creeps = [makeHaulerCreep("u_exp", unloadId, 3, 3, 20)];
+    const plan = planRoom(graph);
+    const unload = plan.ops.find(
+      (o): o is OpOf<"haul"> =>
+        o.kind === "haul" && o.inputs.supply.at === graph.terminalNode!.id && o.inputs.toNodeId === graph.spawnNode!.id
+    );
+    assert.exists(unload, "expected term-unload op");
+    assert.equal(unload!.inputs.dist, 1);
+    assert.isAtLeast(unload!.body.carry, 3, `expected >= 3C3M for inflowEt=51.6, got ${unload!.body.carry}C`);
+    assert.isAtLeast(unload!.body.move, 3, `expected >= 3C3M for inflowEt=51.6, got ${unload!.body.move}M`);
+    assert.equal(unload!.target, 1);
+  });
+
+  it("still scales up at d=1 when excess genuinely overflows single-creep throughput (>2x)", () => {
+    const graph = makeDonorGraph({
+      storageEnergy: 500,
+      donorTermEnergy: 6000,
+      energyAvailable: 12000,
+      storPos: [31, 20],
+      termPos: [31, 18],
+      spawnTermEdgeDist: 1,
+      targetInflowEt: 200
+    });
+    const unloadId = `haul:${graph.terminalNode!.id}->${graph.spawnNode!.id}`;
+    graph.rooms[graph.roomName].creeps = [makeHaulerCreep("u_small", unloadId, 2, 2, 993)];
+    const plan = planRoom(graph);
+    const unload = plan.ops.find(
+      (o): o is OpOf<"haul"> =>
+        o.kind === "haul" && o.inputs.supply.at === graph.terminalNode!.id && o.inputs.toNodeId === graph.spawnNode!.id
+    );
+    assert.exists(unload, "expected term-unload op");
+    assert.isAtLeast(unload!.body.carry, 5, `expected genuine overflow (6000) to scale up, got ${unload!.body.carry}C`);
+    assert.equal(unload!.target, 1);
+  });
+
+  it("still scales normally for far terminals (d=3) even with a live 2C2M creep", () => {
+    const graph = makeDonorGraph({
+      storageEnergy: 500,
+      donorTermEnergy: 2526,
+      energyAvailable: 12000,
+      storPos: [31, 22],
+      termPos: [31, 18],
+      spawnTermEdgeDist: 3,
+      targetInflowEt: 200
+    });
+    const unloadId = `haul:${graph.terminalNode!.id}->${graph.spawnNode!.id}`;
+    graph.rooms[graph.roomName].creeps = [makeHaulerCreep("u_far", unloadId, 2, 2, 993)];
+    const plan = planRoom(graph);
+    const unload = plan.ops.find(
+      (o): o is OpOf<"haul"> =>
+        o.kind === "haul" && o.inputs.supply.at === graph.terminalNode!.id && o.inputs.toNodeId === graph.spawnNode!.id
+    );
+    assert.exists(unload, "expected term-unload op at d=3");
+    assert.equal(unload!.inputs.dist, 3);
+    assert.isAbove(unload!.body.carry, 2, `expected d=3 terminal to scale above 2C2M, got ${unload!.body.carry}C`);
+  });
+});
+
