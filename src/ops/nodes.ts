@@ -81,6 +81,7 @@ interface RoomScan {
   labs: StructureLab[];
   activeLabs: StructureLab[];
   activeTowers: StructureTower[];
+  observer?: StructureObserver;
   refillStructures: (StructureSpawn | StructureExtension)[];
   spawnRefillCount: number;
   spawnRefillSum: number;
@@ -119,6 +120,7 @@ interface TickWorldCache {
   atOnce: boolean;
   sources: ObservedNode[];
   owned: Room[];
+  observerRooms: string[];
   minedBy: Map<string, string[]>;
   cores: [string, NonNullable<ObservedRoom["core"]>][];
   expired: Set<string>;
@@ -898,6 +900,8 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   const rawTowers: StructureTower[] = [];
   let towerSum = 0;
   let towerSq = 0;
+  const obsType = typeof STRUCTURE_OBSERVER !== "undefined" ? STRUCTURE_OBSERVER : undefined;
+  let rawObservers: StructureObserver[] | undefined;
   const refillStructures: (StructureSpawn | StructureExtension)[] = [];
   let spawnRefillCount = 0;
   let spawnRefillSum = 0;
@@ -934,6 +938,9 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
       rawTowers.push(s as StructureTower);
       towerSum += k;
       towerSq += (k + 1) * (k + 1);
+    } else if (obsType !== undefined && type === obsType) {
+      if (!rawObservers) rawObservers = [];
+      rawObservers.push(s as StructureObserver);
     } else if (type === STRUCTURE_SPAWN) {
       const k = s.pos.x * 50 + s.pos.y;
       refillStructures.push(s as StructureSpawn);
@@ -986,6 +993,8 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
       if (memoActive(s, states)) activeTowers.push(s);
     }
   }
+  const observer =
+    rawObservers && obsType !== undefined ? filterActiveList(r.name, controller, obsType, rawObservers)[0] : undefined;
   return {
     room: r,
     terrain,
@@ -1002,6 +1011,7 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
     labs,
     activeLabs,
     activeTowers,
+    observer,
     refillStructures,
     spawnRefillCount,
     spawnRefillSum,
@@ -1172,6 +1182,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   const rooms = new Map<string, RoomScan>();
   const hostiles: Record<string, Creep[]> = {};
   const hubs: Place[] = [];
+  const observerRooms: string[] = [];
   const me = myName();
   noteFoes();
 
@@ -1208,6 +1219,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
         scan.activeSpawns = spawns;
         if (spawns.length > 0) {
           hubs.push({ room: rName, x: spawns[0].pos.x, y: spawns[0].pos.y });
+          if (scan.observer) observerRooms.push(rName);
         }
       }
     }
@@ -1269,6 +1281,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     atOnce,
     sources,
     owned: Object.values(Game.rooms).filter(r => r.controller?.my),
+    observerRooms,
     minedBy,
     cores: flatMap(Object.entries(roomFacts()), ([name, { core, closedUntil = 0 }]) =>
       core && closedUntil <= Game.time ? [[name, core]] : []
@@ -3397,6 +3410,16 @@ export function newsOf({ gate, unseen }: { gate: Place; unseen: string[] }): New
   };
 }
 
+const SAME_SHARD_ROOM = /^[WE]\d+[NS]\d+$/;
+
+const observerRange = (): number => (typeof OBSERVER_RANGE !== "undefined" ? OBSERVER_RANGE : 10);
+
+const canObserve = (from: string, target: string, range: number): boolean => {
+  if (from === target || !SAME_SHARD_ROOM.test(from) || !SAME_SHARD_ROOM.test(target)) return false;
+  const dist = Game.map?.getRoomLinearDistance?.(from, target, false);
+  return dist !== undefined && Number.isFinite(dist) && dist <= range;
+};
+
 export function buildNodeGraph(room: Room): NodeGraph {
   // 1. Everything seen this tick, shared by all rooms.
   const cache = worldNow();
@@ -3688,6 +3711,33 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const damagedRoads: Worn[] = new Array<Worn>(rankedDamaged.length);
   for (let i = 0; i < rankedDamaged.length; i++) damagedRoads[i] = rankedDamaged[i].s;
 
+  const rawUnseen = primarySpawn ? roomsToSee(room.name, realm.watchedBy[room.name] ?? [], cache.expired, true) : [];
+  const observer = homeScan.observer;
+  let unseen = rawUnseen;
+  let observeTargets: string[] | undefined;
+  const observerRooms = typeof Game.map?.getRoomLinearDistance === "function" ? cache.observerRooms : [];
+  if (observerRooms.length > 0) {
+    const range = observerRange();
+    unseen = rawUnseen.filter(target => !observerRooms.some(obsRoom => canObserve(obsRoom, target, range)));
+    if (observer) {
+      const seen = new Set<string>();
+      const targets: string[] = [];
+      const addIfReachable = (target: string): void => {
+        if (seen.has(target) || !canObserve(room.name, target, range)) return;
+        seen.add(target);
+        targets.push(target);
+      };
+      for (const target of rawUnseen) addIfReachable(target);
+      for (const owner of Object.keys(realm.watchedBy).sort()) {
+        if (owner === room.name) continue;
+        for (const target of roomsToSee(room.name, realm.watchedBy[owner], cache.expired, false)) {
+          addIfReachable(target);
+        }
+      }
+      observeTargets = targets;
+    }
+  }
+
   return {
     tick: Game.time,
     roomName: room.name,
@@ -3703,7 +3753,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     hostiles: cache.hostiles,
     dens,
     towers,
-    unseen: primarySpawn ? roomsToSee(room.name, realm.watchedBy[room.name] ?? [], cache.expired, true) : [],
+    ...(observer && observeTargets ? { observer, observeTargets } : {}),
+    unseen,
     rooms: {
       [room.name]: {
         rcl: controller?.level ?? 0,

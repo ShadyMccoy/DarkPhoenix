@@ -506,6 +506,22 @@ function forgetLostRooms(): void {
   }
 }
 
+export function runObservers(homes: Home[]): void {
+  const scheduled = new Set<string>();
+  for (const { graph } of homes) {
+    const observer = graph.observer;
+    const targets = graph.observeTargets;
+    if (!observer || !targets || targets.length === 0) continue;
+    for (const target of targets) {
+      if (scheduled.has(target)) continue;
+      if (observer.observeRoom(target) === OK) {
+        scheduled.add(target);
+        break;
+      }
+    }
+  }
+}
+
 const tick = (): void => {
   contain("empire", () => {
     beginTraffic();
@@ -549,6 +565,7 @@ const tick = (): void => {
     }
 
     contain("safeMode", () => maybeActivateSafeMode(owned));
+    contain("observer", () => runObservers(homes));
     contain("adoption", () => adoptIdle(homes));
     for (const home of homes) {
       contain(home.room.name, () => {
