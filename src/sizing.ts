@@ -409,7 +409,7 @@ export function upgraderBody(budget: number, maxWork = 15, walk?: number): BodyS
   const overhead = PART_COST.carry + PART_COST.move;
   if (maxWork <= 0 || budget < overhead + PART_COST.work) return null;
   const work = Math.min(15, maxWork, Math.floor((budget - overhead) / PART_COST.work));
-  const carry = work === 15 && budget >= 5000 ? 2 : 1;
+  const carry = work >= 10 && budget >= 5000 && bodyCost({ work, carry: 2, move: 1 }) <= budget ? 2 : 1;
   let move = 1;
   if (work >= 12 && walk !== undefined && walk >= 15) {
     const valid: { m: number; score: number }[] = [];
