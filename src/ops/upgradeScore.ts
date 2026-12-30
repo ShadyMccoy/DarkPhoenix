@@ -1,5 +1,5 @@
 import { BodyShape, upgraderBody } from "../sizing";
-import { CREEP_LIFE, UPGRADE_POWER, partCount, walkPace } from "../primitives";
+import { CREEP_LIFE, LONG_WALK, UPGRADE_POWER, partCount, walkPace } from "../primitives";
 import type { OpScore } from "./types";
 
 const INTENT_CPU = 0.2;
@@ -49,7 +49,7 @@ export interface UpgraderPlan {
   net: number;
 }
 
-/** The crew that nets most. Where CPU has no price, one more body must net over 1% more. */
+/** The crew that nets most. After a long walk each body has its own life, and where CPU has no price one more must net over 1% more. */
 export function planUpgraders(
   flowEt: number,
   budget: number,
@@ -62,11 +62,13 @@ export function planUpgraders(
   const sized = Array.from({ length: upgraderBody(budget)?.work ?? 0 }, (_, i) => upgraderBody(budget, i + 1, walk)!);
   const fullBody = sized.length === 15;
   const cpuPrice = fullBody ? CPU_PRICE : 0;
-  const slack = fullBody ? 1 : 1.01;
+  const far = walk >= LONG_WALK;
+  const slack = far && !fullBody ? 1.01 : 1;
   const limit = Math.max(1, Math.min(maxCount, Math.ceil(flowEt)));
   for (let count = 1; count <= limit; count++) {
     for (const body of sized) {
-      const each = scoreUpgrade(body, supplyDist, CREEP_LIFE - walk * walkPace(body), flowEt / count);
+      const pace = walkPace(far ? body : sized[sized.length - 1]);
+      const each = scoreUpgrade(body, supplyDist, CREEP_LIFE - walk * pace, flowEt / count);
       if (!each.ok) continue;
       const steady = fullBody && supplyDist <= 0 && (count === 1 || budget >= 5000 || linkFed);
       const cpEt = steady ? Math.min(body.work * UPGRADE_POWER, flowEt / count) : each.cpEt;

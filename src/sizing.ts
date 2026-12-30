@@ -33,6 +33,7 @@ import {
   haulRate,
   keeperOutShare,
   partCount,
+  LONG_WALK,
   walkPace
 } from "./primitives";
 
@@ -410,9 +411,6 @@ export function fillerCount(
   const needEt = demandEt === undefined ? maxDemandEt : Math.min(maxDemandEt, Math.max(0, demandEt));
   return Math.max(1, Math.min(2, Math.ceil(needEt / perFillerEt)));
 }
-
-/** From here an upgrader's MOVE follows its walk. Shorter ones lose under 5%, but would put off a second spawn. */
-const LONG_WALK = 15;
 
 /**
  * Upgrader: parks at the bank branch and self-feeds — WORK-heavy, one

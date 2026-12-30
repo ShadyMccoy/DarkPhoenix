@@ -24,9 +24,9 @@ describe("upgraders pay for their own walk", () => {
     assert.deepEqual(upgraderBody(5600, 11, 45), { work: 11, carry: 2, move: 3 });
   });
 
-  it("the crew that is picked is priced for the life its own body has left on arrival", () => {
+  it("from 15 tiles on, the crew that is picked is priced for the life its own body has left on arrival", () => {
     for (const budget of [550, 1300, 2300, 5600]) {
-      for (const walk of [5, 20, 45]) {
+      for (const walk of [15, 20, 45]) {
         for (const flow of [4, 8, 11, 20, 40]) {
           const { body, each } = planUpgraders(flow, budget, 0, walk, 10)!;
           assert.equal(
@@ -40,10 +40,15 @@ describe("upgraders pay for their own walk", () => {
   });
 
   it("a paved tile is half a plain one, so a road leaves an upgrader with less MOVE", () => {
-    assert.equal(plainWalk(20), 20);
-    assert.equal(plainWalk(20, 1), 10);
-    assert.equal(plainWalk(20, 0.5), 15);
+    assert.equal(plainWalk(40), 40);
+    assert.equal(plainWalk(40, 1), 20);
+    assert.equal(plainWalk(40, 0.5), 30);
     const onRoad = upgraderBody(5600, 15, plainWalk(30, 1))!;
     assert.isBelow(onRoad.move, upgraderBody(5600, 15, 30)!.move);
+  });
+
+  it("a road never makes upgraders look cheaper on a short walk, nor a long walk short", () => {
+    for (const tiles of [0, 5, 10, 14, 15]) assert.equal(plainWalk(tiles, 1), tiles);
+    for (const tiles of [16, 20, 29]) assert.equal(plainWalk(tiles, 1), 15);
   });
 });
