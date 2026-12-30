@@ -90,7 +90,9 @@ Whole races, one draw each, all rooms level 8:
 | market, prototype with the jam cleared | 1,210,712 |
 
 A tie: 0.1% is far inside the noise. The model above promised 20%, with minerals without limit, labs in every room and
-no extra spawning. This market sells enough U for about 29 WORK parts on GH, and the 2x2 burns about 52. The prototype
+no extra spawning. U bought by bids alone keeps about 29 WORK parts on GH, and the 2x2 burns about 52; the saved books
+also show U sold from offers, 74k a day against 51k into bids, at about the same price (58 against 60). The synthetic
+market asks 84 for it, so it may be too strict on U. It rests on 1.6 days of books, with Z in only 12 saves. The prototype
 race ran without the road fix and needed `--max-sim 700000`, since new labs hold back the skips.
 
 ## Left out of the model
