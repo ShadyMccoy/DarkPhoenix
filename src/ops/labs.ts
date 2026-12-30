@@ -149,6 +149,7 @@ export function ringSize(labCount: number, reactionTime: number): number {
 }
 
 export function firingPeriod(labCount: number, reactionTime: number): number {
+  if (labCount < 3) return Infinity;
   const turnaround = labCount === 3 ? 3 * TURNAROUND : labCount === 4 ? 2 * TURNAROUND : 5;
   return Math.max(reactionTime, turnaround);
 }
