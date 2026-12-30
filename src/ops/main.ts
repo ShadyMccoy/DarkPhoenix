@@ -45,13 +45,13 @@ import {
 } from "./ops";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
+import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
 import { spareCpu, tickRoomRanks } from "./roomRank";
 import { Tile } from "./sacs";
 import { bankReserve } from "./stock";
 import { inPeril } from "./perils";
 import { keepMemory } from "./keptMemory";
-import { maybeActivateSafeMode } from "./upkeep";
 import { pointsPerEnergy } from "./trade";
 import { runOutposts } from "./outposts";
 import { tilesLeft } from "./sites";
@@ -565,6 +565,7 @@ const tick = (): void => {
     }
 
     contain("safeMode", () => maybeActivateSafeMode(owned));
+    for (const room of owned) contain(room.name, () => clearForeign(room));
     contain("observer", () => runObservers(homes));
     contain("adoption", () => adoptIdle(homes));
     for (const home of homes) {
