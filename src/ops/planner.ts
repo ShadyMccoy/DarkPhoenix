@@ -139,7 +139,7 @@ const ROAD_FINISH_WINDOW = 1000;
 /** A route half paved changes where it is fed from only for this much more. */
 const SUPPLY_STICKS = 1.15;
 /** Share of a remote source's energy that may never arrive: its crew must pay for itself without it. */
-const REMOTE_LOSS = 0.2;
+const REMOTE_LOSS = 0.35;
 /** Income the spawn keeps beyond its bodies' bill, so a wave of replacements is still paid. */
 const SPAWN_SLACK_ET = 6;
 /** A road crew this close to the pace wanted is enough of a crew. */

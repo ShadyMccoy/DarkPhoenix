@@ -24,7 +24,7 @@ describe("ops long haul map", function () {
       .map((op: any) => ({ room: rooms.get(op.inputs.sourceNodeId)!, op }));
   });
 
-  it("the bot plans the six sources E1S24 mined on shard0, at the walks and rates it measured there", () => {
+  it("the bot plans the sources up to 125 tiles away, at the walks and rates it measured on shard0, and not the two at 189", () => {
     const walks: Record<string, number[]> = {};
     for (const { room, op } of mines) {
       walks[room] = [...(walks[room] ?? []), op.inputs.crew.walk].sort((a, b) => a - b);

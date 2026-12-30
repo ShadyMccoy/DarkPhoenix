@@ -10,17 +10,17 @@ export const LONG_HAUL_HOME = "E1S24";
 export const LONG_HAUL_WALKS: Record<string, number[]> = {
   E1S24: [5],
   E1S23: [74],
-  E2S23: [108, 125],
-  E3S22: [189],
-  E3S21: [189]
+  E2S23: [108, 125]
 };
+/** One source each, 189 tiles away. Mining them too costs the controller a tenth of what it gets in 6,000 ticks. */
+export const TOO_FAR = ["E3S22", "E3S21"];
 /** The way there: E1S24 has no exit to E1S23. */
 const BETWEEN = ["E0S24", "E0S23"];
 const FOREIGN = ["E1S22", "E3S23"];
 const FOREIGN_RESERVED = ["E2S22", "E3S24"];
 
 export function addLongHaul(sim: any): void {
-  addCaptured(sim, [...Object.keys(LONG_HAUL_WALKS), ...BETWEEN, ...FOREIGN, ...FOREIGN_RESERVED], {
+  addCaptured(sim, [...Object.keys(LONG_HAUL_WALKS), ...TOO_FAR, ...BETWEEN, ...FOREIGN, ...FOREIGN_RESERVED], {
     home: LONG_HAUL_HOME,
     spawn: { x: 26, y: 34 },
     level: 2,

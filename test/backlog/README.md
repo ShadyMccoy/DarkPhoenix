@@ -6,6 +6,25 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
+## Handoff: far sources and live E1S24 (2026-12-30)
+
+Live is `fa507e4`. `master` is ahead of it and has not been pushed live.
+
+1. **Next: `LH2`** (`long-haul.test.ts`, red): haulers are hired while their miner is still walking. The rule is
+   `unhauled` in `src/ops/planner.ts` (`keep-producers-alive`), which counts any living miner. It decides the order of
+   all hiring, so measure the home crew too: on the captured E1S24 map, controller progress in 6,000 ticks from a spawn
+   that is not kept full (46,600 on average over three starts; 30,100 before `LH1`).
+2. **Before the next live push: `ops-centre-mining`** (1 red, 2 at `de34435`) passes on `fa507e4` and fails since: the
+   centre room lands 81% of what is promised, at least 85% wanted. One was already red at `0dd2e28`.
+   Red on live as well, so not new: `ops-cross-room-exit` (3), `ops-fed-spawn2` (1), `ops-buy` (1), `ops-react-10` (1).
+3. **CPU of a lost shard:** `shareCpu` (`src/ops/shards.ts`) leaves a shard without rooms what it has, so shard1 keeps
+   28 of 300 CPU after its last room was lost, and the bot may send a claimer there again. Proposed, not ruled on: give
+   it all back once the last room is lost, and stay away until the owner gives that shard CPU again. The GCL slot does
+   come back.
+4. **Crew shortfall by room** is in `Memory.opsVariance` (`crew` rows of the spawn ops) and nobody looks at it: E1S24
+   had 10 of 44 creeps in place while its energy rows read 0 of 0. List the worst rooms in each status update.
+5. Not looked into: E1S29, W9S23 and W6S31 had full hauler crews idle at far sources, probably from `LH2` too.
+
 ## Next Session Handoff (2026-12-30, `HEAD` `69e816c`)
 
 - **Baseline state:** `master` = `origin/master` = `69e816c` (`1,289/1,289` unit passing, `eslint "src/**/*.ts" --quiet` clean, includes the `7888` wave, `FIX-FILLER-TTL-FLUSH`, `FIX-ROAD-FINISHER`, `FIX-RCL8-HEADROOM`, `AUDIT-MIN-BUSY`, `939481f` mineral-crew + `farWalk`/`waking`/`ways` merge, and recorded owner decisions for `CLAIM-PACE`, `REBUILD-HOPELESS`, `UNCLAIM-WEAK`, `SIM-BORDERS`, `FASTFORWARD-FILL`, `MIN-PRICE`, `CREW_RULES`, `MIN-POOR`, `BANK-1`, and `HIRE-1`).
@@ -883,13 +902,13 @@ Green rows are controls: the same world without the fault.
     npm run test:backlog -- -g "long haul"
 
 Live E1S24 (shard0) on 2026-12-30 on its own captured map (`test/sim/longHaulWorld.ts`): RCL2, one source at home and
-five in unreserved rooms, 74 to 189 tiles away. `test/world/ops-long-haul.test.ts` holds the map to the walks and rates
+five in unreserved rooms, 74 to 189 tiles away; the bot now leaves the two at 189 alone. `test/world/ops-long-haul.test.ts` holds the map to the walks and rates
 the live bot measured. Until then no fixture mined a source over 92 tiles away; live, 17 of 70 were over 100.
 
 | Id | Gap | Seen live |
 |---|---|---|
 | LH1 | **Fixed** (`test/world/ops-long-haul.test.ts`): the planner sized every miner of a normal source for 10 energy a tick, also where the room is not reserved and the source gives 5: `5W1M` where `3W1M` digs as much | 18 miners in 5 rooms; at 189 tiles each walked 945 of its 1,500 ticks |
-| LH2 | Haulers are hired as soon as a miner lives, also when it is still on its way, and wait at a source nobody has dug. At most 100 hauler-ticks a source are allowed in 1,500 ticks; seen 571 to 1,959 (1,527 to 4,240 before LH1). 4 of 6 rows red. The spawn is kept full here, so this does not show what the crew at home goes without | E1S24: 16 haulers on two sources that gave nothing, no energy for its upgraders |
+| LH2 | Haulers are hired as soon as a miner lives, also when it is still on its way, and wait at a source nobody has dug. At most 100 hauler-ticks a source are allowed in 1,500 ticks; seen 602 and 815 (1,527 and 2,291 before LH1). 2 of 4 rows red. The spawn is kept full here, so this does not show what the crew at home goes without | E1S24: 16 haulers on two sources that gave nothing, no energy for its upgraders |
 
 ## Stock (`stock.test.ts`, `npm run gym:stock`)
 
