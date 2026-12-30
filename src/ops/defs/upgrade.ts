@@ -56,6 +56,10 @@ function hasFueledAlt(node: WorldNode): boolean {
   return Boolean(node.stores?.some(st => st.store[RESOURCE_ENERGY] > 0) || node.piles?.some(p => p.amount > 0));
 }
 
+function hasLocalCtrlEnergy(node: WorldNode): boolean {
+  return hasFueledAlt(node) || Boolean(!node.post && node.link && node.link.store[RESOURCE_ENERGY] > 0);
+}
+
 function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number; y: number; room: string } | null {
   const ctrl = controllerNode.controller;
   if (!ctrl || creep.room.name !== controllerNode.room) return null;
@@ -337,7 +341,17 @@ export function runUpgrading(
   const carryEnergy = creep.store[RESOURCE_ENERGY];
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
 
-  if (ctrl && supplyNode.id === controllerNode.id && near(creep, ctrl, 3)) {
+  const heavyUpgrader = workParts > creep.getActiveBodyparts(MOVE) * 2;
+  const activeSupply =
+    ctrl &&
+    supplyNode.id !== controllerNode.id &&
+    creep.room.name === controllerNode.room &&
+    hasLocalCtrlEnergy(controllerNode) &&
+    (heavyUpgrader || (near(creep, ctrl, 3) && hasAdjacentUpgradeEnergy(creep, controllerNode)))
+      ? controllerNode
+      : supplyNode;
+
+  if (ctrl && activeSupply.id === controllerNode.id && near(creep, ctrl, 3)) {
     const spend = Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity);
     if (drawFromBank(creep, hub, spend)) {
       deliveredTtl = markArrived(creep);
@@ -347,15 +361,15 @@ export function runUpgrading(
     }
   }
 
-  const besideSupply = !supplyNode.filler && hasAdjacentUpgradeEnergy(creep, supplyNode);
-  if (besideSupply && ctrl && near(creep, ctrl, 3) && !needsRelayLinkDrain(creep, supplyNode)) {
+  const besideSupply = !activeSupply.filler && hasAdjacentUpgradeEnergy(creep, activeSupply);
+  if (besideSupply && ctrl && near(creep, ctrl, 3) && !needsRelayLinkDrain(creep, activeSupply)) {
     deliveredTtl = markArrived(creep);
     creep.memory.d = true;
     const spend = Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity);
-    const besidePile = Boolean(supplyNode.piles?.some(p => p.amount > 0 && near(creep, p)));
+    const besidePile = Boolean(activeSupply.piles?.some(p => p.amount > 0 && near(creep, p)));
     const low = carryEnergy <= (besidePile ? spend * 2 : spend);
     if (low) {
-      takeEnergyAt(creep, supplyNode, 1);
+      takeEnergyAt(creep, activeSupply, 1);
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
       cp = upgradeCp(creep, spend, carryEnergy);
@@ -363,7 +377,7 @@ export function runUpgrading(
     return done();
   }
 
-  const park = supplyNode.id === controllerNode.id && ctrl ? upgraderParkSpot(creep, controllerNode) : null;
+  const park = activeSupply.id === controllerNode.id && ctrl ? upgraderParkSpot(creep, controllerNode) : null;
   if (ctrl && park) {
     if (creep.pos.x !== park.x || creep.pos.y !== park.y) {
       moveToward(creep, park, 0, roadMoveOpts(creep, 5));
@@ -379,23 +393,23 @@ export function runUpgrading(
     return done();
   }
 
-  if (supplyNode.id === controllerNode.id && ctrl && near(creep, ctrl, 3)) {
+  if (activeSupply.id === controllerNode.id && ctrl && near(creep, ctrl, 3)) {
     deliveredTtl = markArrived(creep);
     creep.memory.d = true;
     if (carryEnergy <= workParts * UPGRADE_POWER * 2) {
       const besideFedLink =
-        !supplyNode.filler &&
-        !supplyNode.post &&
-        supplyNode.link !== undefined &&
-        Boolean(supplyNode.linkFed) &&
-        near(creep, supplyNode.link);
+        !activeSupply.filler &&
+        !activeSupply.post &&
+        activeSupply.link !== undefined &&
+        Boolean(activeSupply.linkFed) &&
+        near(creep, activeSupply.link);
       const holdLink =
-        Boolean(supplyNode.link) &&
-        (!hasFueledAlt(controllerNode) || linkUnderstaffed(supplyNode.link!, creep, controllerNode.linkInflowEt));
+        Boolean(activeSupply.link) &&
+        (!hasFueledAlt(controllerNode) || linkUnderstaffed(activeSupply.link!, creep, controllerNode.linkInflowEt));
       if (besideFedLink && holdLink) {
         const combo = comboSupplyStep(creep, controllerNode, ctrl);
         if (combo) moveToward(creep, combo, 0, roadMoveOpts(creep, 5));
-      } else if (!takeEnergyAt(creep, supplyNode, 1).found && carryEnergy === 0 && hub && !hub.saving) {
+      } else if (!takeEnergyAt(creep, activeSupply, 1).found && carryEnergy === 0 && hub && !hub.saving) {
         const bank = creep.room.name === hub.room ? storageOf(hub) : undefined;
         const want = bank ? Math.min(free, bank.store[RESOURCE_ENERGY]) : 0;
         if (

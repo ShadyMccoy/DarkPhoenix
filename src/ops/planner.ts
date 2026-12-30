@@ -2931,12 +2931,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     let direct: ReturnType<typeof planUpgraders> = null;
     if (directCtrlEt <= 0.5 && singleDirect.ok && singleDirect.cpEt > 0) {
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
+      const bridgeHauled = bridgeHaulLeg !== null && (bridgeHaulLeg.kind !== "link" || Boolean(bridgeTopUp));
+      const bridgeLinkFed =
+        Boolean(ctrlNode.link) && (existingCtrlLinkInEt > 0 || (bridgeHaulLeg?.kind === "link" && !bridgeTopUp));
+      const directSpots =
+        bridgeHaulLeg !== null && (ctrlNode.stores?.length || ctrlNode.link)
+          ? ctrlSpotsFor(cappedRes, bridgeHauled, bridgeLinkFed)
+          : upSpots;
       const best = planUpgraders(
         cappedRes,
         budget,
         ctrlDist,
         uSpawnDirect.arrivalTtl ?? 0,
-        maxUpgraders(spareSpawn, singleDirect),
+        maxUpgraders(spareSpawn, singleDirect, directSpots),
         ctrlSteps
       );
       if (best) {
