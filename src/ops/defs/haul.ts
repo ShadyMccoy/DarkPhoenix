@@ -731,7 +731,7 @@ export function runHauling(
       if (output > 0 && carried - output === 0) finishDeliveryReturn();
       return done();
     }
-    if (ctrlCont && !ringFull) {
+    if (ctrlCont && !ringFull && fromNode.room === toNode.room) {
       if (!near(creep, ctrlCont)) creep.moveTo(ctrlCont, haulMoveOpts(8));
       return done();
     }
@@ -986,14 +986,29 @@ export function haulRun(
     const ctrl = graph.controllerNode ?? undefined;
     return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);
   }
-  const steps = roaded && tiles > 0 ? tiles : Math.max(1, i.dist - 1);
+  const edge = from.edges?.[to.id];
+  const hasEdge = edge !== undefined && edge.dist > 0 && i.dist >= edge.dist;
+  const excess = hasEdge ? i.dist - edge.dist : 0;
+  const loadedEdge = hasEdge ? (edge.dist > edge.steps ? 2 * edge.dist - edge.steps : edge.steps) : undefined;
+  const steps =
+    !roaded && loadedEdge !== undefined
+      ? Math.max(1, loadedEdge + excess - 1)
+      : roaded && tiles > 0
+      ? tiles
+      : Math.max(1, i.dist - 1);
   const work = creep.getActiveBodyparts(WORK);
   const carry = creep.getActiveBodyparts(CARRY);
   const move = creep.getActiveBodyparts(MOVE);
   const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
-  const loadedTicks = loadedTripTicks(work, carry, move, steps, roaded);
+  const unpavedExtra = roaded && hasEdge && edge.dist > edge.steps ? 2 * (edge.dist - edge.steps) : 0;
+  const loadedTicks = loadedTripTicks(work, carry, move, steps, roaded) + unpavedExtra;
   const emptyPace = move <= 0 ? 1 : Math.max(1, Math.ceil(work / (move * (roaded ? 2 : 1))));
-  const emptySteps = roaded && work * 5 <= move ? Math.max(1, Math.min(steps, i.dist - 1)) : steps;
+  const emptySteps =
+    !roaded && hasEdge
+      ? Math.max(1, edge.steps + excess - 1)
+      : roaded && work * 5 <= move
+      ? Math.max(1, Math.min(steps, i.dist - 1))
+      : steps;
   const tripTicks = wait + loadedTicks;
   const roundTripTicks = wait + emptySteps * emptyPace + loadedTicks;
   return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0);
