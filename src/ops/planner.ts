@@ -748,12 +748,40 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
   const buildingCtrl = plan.ops.some(o => o.kind === "build" && o.inputs.supply.at === graph.controllerNode?.id);
   const bridgeRoute = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
   const termLoadRoute = graph.spawnNode && graph.terminalNode ? `:${graph.spawnNode.id}->${graph.terminalNode.id}` : "";
+  const isTermLoadRoute = (id?: string): boolean =>
+    Boolean(termLoadRoute && id && isHaulJob(id) && routeOf(id) === termLoadRoute);
+  const termLoadOp = termLoadRoute ? plan.ops.find(o => isHaulLike(o) && o.id.endsWith(termLoadRoute)) : undefined;
   const termSending = plan.ops.some(o => o.kind === "send" || (Boolean(termLoadRoute) && o.id.endsWith(termLoadRoute)));
   const termUnloading = plan.ops.some(
     o => o.kind === "haul" && o.inputs.supply.at.startsWith("terminal:") && o.inputs.toNodeId.startsWith("spawn:")
   );
   const starved = (op: Op): boolean => isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, jobOf);
   const surplusIn = (id: string): boolean => plan.ops.some(o => o.id === id && haveOf(id) > o.target);
+  const termLoadKeep = new Set<Creep>(
+    termSending && !termUnloading && termLoadRoute
+      ? creeps
+          .filter(
+            c =>
+              isTermLoadRoute(c.memory.job) &&
+              !(c.memory.spare && surplusIn(c.memory.job ?? "")) &&
+              (c.spawning || (c.getActiveBodyparts(MOVE) > 0 && c.getActiveBodyparts(CARRY) > 0))
+          )
+          .sort(
+            (a, b) =>
+              Number(Boolean(termLoadOp && b.memory.job === termLoadOp.id)) -
+                Number(Boolean(termLoadOp && a.memory.job === termLoadOp.id)) ||
+              Number(Boolean(b.spawning)) - Number(Boolean(a.spawning)) ||
+              Number(b.getActiveBodyparts(WORK) === 0) - Number(a.getActiveBodyparts(WORK) === 0) ||
+              (b.ticksToLive ?? 0) - (a.ticksToLive ?? 0)
+          )
+          .slice(0, termLoadOp?.target ?? 1)
+      : []
+  );
+  if (termLoadOp) {
+    for (const c of termLoadKeep) {
+      if (c.memory.job !== termLoadOp.id) moves.set(c, termLoadOp.id);
+    }
+  }
 
   for (const c of creeps) {
     // A teller cannot walk to another job.
@@ -766,13 +794,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
         if (sameRoute) moves.set(c, sameRoute.id);
         continue;
       }
-      if (
-        termLoadRoute &&
-        haulRoute === termLoadRoute &&
-        termSending &&
-        !termUnloading &&
-        (c.spawning || c.getActiveBodyparts(CARRY) > 0)
-      ) {
+      if (termLoadRoute && haulRoute === termLoadRoute && termLoadKeep.has(c)) {
         if (sameRoute) moves.set(c, sameRoute.id);
         continue;
       }
@@ -851,7 +873,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
       continue;
     }
     const crowded = plan.ops
-      .filter(op => isHaulLike(op) && !op.retiring && fits(op))
+      .filter(op => isHaulLike(op) && !op.retiring && !isTermLoadRoute(op.id) && fits(op))
       .sort((a, b) => haveOf(a.id) - a.target - (haveOf(b.id) - b.target) || byFit(a, b))[0];
     if (crowded) moves.set(c, crowded.id);
     else idle.push(c);
@@ -4229,8 +4251,21 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     }
   }
   const jobCreeps = (id: string): Creep[] => byJob.get(id) ?? EMPTY_CREEPS;
-  const upgradeJobStaff = (op: OpOf<"upgrade">, lead: number): number =>
-    Math.round(jobStaffedWork(jobCreeps(op.id), lead) / Math.max(1, op.body.work));
+  const upgradeJobStaff = (op: OpOf<"upgrade">, lead: number): number => {
+    const unit = Math.max(1, op.body.work);
+    let work = 0;
+    let whole = 0;
+    let pooled = 0;
+    for (const c of jobCreeps(op.id)) {
+      if (!isAlive(c, lead)) continue;
+      const w = c.getActiveBodyparts(WORK);
+      work += w;
+      const share = c.spawning ? 1 : Math.min(1, w / unit);
+      if (share >= 0.75) whole++;
+      else pooled += share;
+    }
+    return Math.max(Math.round(work / unit), whole + Math.floor(pooled + 1e-9));
+  };
   const haulSaturated = (op: HaulOp, lead: number): boolean => {
     const dist = op.inputs.dist;
     const need = rateOf(op.score, "energy");
