@@ -1,12 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 /** Faults seen in live E1S24 on 2026-12-30, on its own captured map. */
 import { assert } from "chai";
-import { minerBody } from "../../src/sizing";
 import { LONG_HAUL_HOME, LONG_HAUL_WALKS, addLongHaul } from "../sim/longHaulWorld";
 import { objects, opsBot, plan, runFor } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
 
-const BUDGET = 550;
 /** Long enough for a miner of any shape to reach the farthest source. */
 const TICKS = 1500;
 /** Hauler-ticks: one hauler a hundred ticks early, all told. */
@@ -36,31 +34,13 @@ describe("backlog: long haul", function () {
       if (o.type === "extension") o.store.energy = 50;
     }
   };
-  const minesOf = (sim: any): { room: string; walk: number; op: any; source: any }[] =>
+  const minesOf = (sim: any): { room: string; walk: number; source: any }[] =>
     plan(sim, LONG_HAUL_HOME)
       .ops.filter((o: any) => o.kind === "mine")
       .map((op: any) => {
         const source = objects(sim).find(o => `src:${o._id as string}` === op.inputs.sourceNodeId)!;
-        return { room: source.room, walk: op.inputs.crew.walk, op, source };
+        return { room: source.room, walk: op.inputs.crew.walk, source };
       });
-
-  describe("LH1 a miner is sized for what its source gives, not for a reserved one", () => {
-    let mines: ReturnType<typeof minesOf>;
-    before(() => {
-      const sim = world();
-      stock(sim);
-      sim.tick();
-      mines = minesOf(sim);
-    });
-
-    for (const { room, walk } of ROUTES) {
-      it(`${room}, ${walk} tiles`, () => {
-        const mine = mines.find(m => m.room === room && m.walk === walk);
-        assert.isOk(mine, "not planned");
-        assert.deepEqual(mine!.op.inputs.crew.body, minerBody(BUDGET, mine!.op.inputs.sourceRate, walk) as any);
-      });
-    }
-  });
 
   describe("LH2 haulers do not wait at a source that nobody has dug yet", () => {
     const waited = new Map<string, number>();

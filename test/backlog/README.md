@@ -861,8 +861,8 @@ the live bot measured. Until then no fixture mined a source over 92 tiles away; 
 
 | Id | Gap | Seen live |
 |---|---|---|
-| LH1 | The planner sizes every miner of a normal source for 10 energy a tick, also where the room is not reserved and the source gives 5: `5W1M` where `3W1M` (`minerBody` at that rate) digs as much. 5 of 6 rows red | 18 miners in 5 rooms; at 189 tiles each walks 945 of its 1,500 ticks |
-| LH2 | Haulers are hired as soon as a miner lives, also when it is still on its way, and wait at a source nobody has dug. At most 100 hauler-ticks a source are allowed in 1,500 ticks; seen 1,527 to 4,240. 4 of 6 rows red. The spawn is kept full here, so this does not show what the crew at home goes without | E1S24: 16 haulers on two sources that gave nothing, no energy for its upgraders |
+| LH1 | **Fixed** (`test/world/ops-long-haul.test.ts`): the planner sized every miner of a normal source for 10 energy a tick, also where the room is not reserved and the source gives 5: `5W1M` where `3W1M` digs as much | 18 miners in 5 rooms; at 189 tiles each walked 945 of its 1,500 ticks |
+| LH2 | Haulers are hired as soon as a miner lives, also when it is still on its way, and wait at a source nobody has dug. At most 100 hauler-ticks a source are allowed in 1,500 ticks; seen 571 to 1,959 (1,527 to 4,240 before LH1). 4 of 6 rows red. The spawn is kept full here, so this does not show what the crew at home goes without | E1S24: 16 haulers on two sources that gave nothing, no energy for its upgraders |
 
 ## Stock (`stock.test.ts`, `npm run gym:stock`)
 

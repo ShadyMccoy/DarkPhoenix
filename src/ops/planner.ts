@@ -1649,13 +1649,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         sourceRate > SOURCE_RATE
           ? richMinerBody(budget, CPU_PRICE * INTENT_CPU, graph.dens?.[src.room] ? "keepers" : "calm")
           : !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && spawnCount >= 3 && budget >= 10000
-          ? carryingMinerBody(budget, SOURCE_RATE, 5, walkSteps)
+          ? carryingMinerBody(budget, sourceRate, 5, walkSteps)
           : withLinkMiner ||
             (src.link && budget >= 600) ||
             (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
             (!hasContainer && rcl >= 7 && budget >= 5000)
-          ? carryingMinerBody(budget, SOURCE_RATE, 1, walkSteps)
-          : minerBody(budget, SOURCE_RATE, walkSteps);
+          ? carryingMinerBody(budget, sourceRate, 1, walkSteps)
+          : minerBody(budget, sourceRate, walkSteps);
       if (!mBody) continue;
       const mSpawn = scoreSpawn(mBody, walkSteps);
       const mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
