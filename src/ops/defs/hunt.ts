@@ -8,8 +8,8 @@ import {
   nextLair
 } from "../../primitives";
 import type { Den, OpScore } from "../types";
-import { INTENT_CPU, crewed, nowCpu, range } from "./shared";
 import { BoostSpec, stepBoost } from "./react";
+import { INTENT_CPU, crewed, nowCpu, range } from "./shared";
 import { Report, amount } from "../flow";
 import { moveToward, roomRaided, stepAway } from "./move";
 import type { CreepOpType } from "../contract";

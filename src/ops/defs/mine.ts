@@ -12,9 +12,9 @@ import {
   nowCpu,
   range
 } from "./shared";
+import { BoostSpec, stepBoost } from "./react";
 import type { OpScore, Refill, WorldNode } from "../types";
 import { Report, amount } from "../flow";
-import { BoostSpec, stepBoost } from "./react";
 import type { BodyShape } from "../../sizing";
 import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
