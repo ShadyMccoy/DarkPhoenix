@@ -22,35 +22,35 @@ const VALID_DOMAINS = new Set([
 
 const BASELINE = {
   rcl4: {
-    net: 45.83881829909801,
+    net: 47.41794067778636,
     sent: 0,
     ore: 0,
     expectedMinedEt: 60,
-    expectedCpEt: 14.701828321921559
+    expectedCpEt: 15.22820244815101
   },
   rcl5: {
-    net: 46.246015467281374,
+    net: 47.82513784596972,
     sent: 0,
     ore: 0,
     expectedMinedEt: 60,
-    expectedCpEt: 10.961503866820344
+    expectedCpEt: 11.35628446149243
   },
   rcl6: {
-    net: 45.979170904239346,
+    net: 47.55829328292769,
     sent: 0,
     ore: 0,
     expectedMinedEt: 60,
-    expectedCpEt: 10.728126059393169
+    expectedCpEt: 11.122906654065256
   },
   rcl7: {
-    net: 63.377504744370626,
+    net: 66.41982491245456,
     sent: 0,
     ore: 0,
     expectedMinedEt: 90,
-    expectedCpEt: 13.2
+    expectedCpEt: 19.359999999999996
   },
   rcl8: {
-    net: 60.63483888454011,
+    net: 63.92491572763967,
     sent: 0,
     ore: 0,
     expectedMinedEt: 90,

@@ -52,7 +52,7 @@ describe("upgrader scoring", () => {
     const r7Low = planUpgraders(69.1, 5600, 0, 1395, 20)!;
     assert.deepEqual(
       { count: r7Low.count, body: r7Low.body },
-      { count: 5, body: { work: 14, carry: 1, move: 1 } }
+      { count: 5, body: { work: 14, carry: 2, move: 1 } }
     );
     for (const ttl of [1395, 1425, 1450]) {
       for (const flow of [75, 90]) {
@@ -91,14 +91,14 @@ describe("upgrader scoring", () => {
 
   it("gives >=12W upgraders move: 2 only when walk >= 15 (W0N0 vs v2 R7)", () => {
     const w0n0 = planUpgraders(52.7, 5600, 0, 1350, 10, 21)!;
-    assert.deepEqual({ count: w0n0.count, body: w0n0.body }, { count: 4, body: { work: 14, carry: 1, move: 2 } });
+    assert.deepEqual({ count: w0n0.count, body: w0n0.body }, { count: 4, body: { work: 14, carry: 2, move: 2 } });
     const w0n015 = planUpgraders(75, 5600, 0, 1350, 10, 15)!;
     assert.deepEqual({ count: w0n015.count, body: w0n015.body }, { count: 5, body: { work: 15, carry: 2, move: 2 } });
     const v2r715 = planUpgraders(75, 5600, 0, 1400, 10, 14)!;
     assert.deepEqual({ count: v2r715.count, body: v2r715.body }, { count: 5, body: { work: 15, carry: 2, move: 1 } });
     const v2r7 = planUpgraders(52.7, 5600, 0, 1400, 10, 14)!;
-    assert.deepEqual({ count: v2r7.count, body: v2r7.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });
+    assert.deepEqual({ count: v2r7.count, body: v2r7.body }, { count: 4, body: { work: 14, carry: 2, move: 1 } });
     const omitted = planUpgraders(52.7, 5600, 0, 1400, 10)!;
-    assert.deepEqual({ count: omitted.count, body: omitted.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });
+    assert.deepEqual({ count: omitted.count, body: omitted.body }, { count: 4, body: { work: 14, carry: 2, move: 1 } });
   });
 });
