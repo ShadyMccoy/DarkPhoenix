@@ -2,8 +2,6 @@ import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Scor
 import { Flow, Good, Report, amount, flow } from "./flow";
 import {
   BOOST_MIN_TTL,
-  INTENT_CPU,
-  noteIncomingLinkShot,
   opsBodyCost,
   opsPartCount,
   prepareLabs,
@@ -17,18 +15,15 @@ import {
   runHauling,
   runHubKeeper,
   runHunting,
-  runLink,
   runMinHaul,
   runMineralHauling,
   runMineralMining,
   runRepair,
   runReserve,
   runScout,
-  runSending,
   runSourceMining,
   runTeller,
   runTending,
-  runTowers,
   runUnclaim,
   runUpgrading,
   runWork,
@@ -39,7 +34,6 @@ import {
   scoreHaul,
   scoreHaulMineral,
   scoreHunt,
-  scoreLink,
   scoreMinHaul,
   scoreMine,
   scoreMineMineral,
@@ -50,16 +44,18 @@ import {
   scoreSpawn,
   scoreUpgrade,
   scoreWork,
-  towerPower,
   unboostedWorkParts
 } from "./ops";
-import { PLAN_INTERVAL } from "./defs/shared";
+import { INTENT_CPU, PLAN_INTERVAL, haulPath } from "./defs/shared";
 import { bidOp } from "./defs/bid";
+import { linkOp } from "./defs/link";
 import { crossId } from "./shards";
 import { sellOp } from "./defs/sell";
+import { sendOp } from "./defs/send";
+import { towerOp } from "./defs/tower";
 import { bankReserve, bankSpare } from "./stock";
 import { layRoad, markFirstSpawn, spawnName } from "./sites";
-import { MEND_EVERY, nextRepair, towerMend } from "./upkeep";
+import { nextRepair } from "./upkeep";
 import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
 import { loadedTripTicks } from "../primitives";
 
@@ -89,8 +85,6 @@ function crewed<G extends Exclude<Good, "crew">>(
     cpuPerBody: one.consumes.cpuPerTick
   };
 }
-
-const haulPath = (i: { supply: { at: string }; toNodeId: string }): string => `${i.supply.at}->${i.toNodeId}`;
 
 const STEP_DIRS: [DirectionConstant, number, number][] = [
   [1, 0, -1],
@@ -244,37 +238,7 @@ export const OP_TYPES: OpTypes = {
       ),
     run: ({ graph }, i, creep) => haulRun(graph, i, creep, true, i.tiles)
   },
-  link: {
-    actor: "structure",
-    traits: { domain: "logistics" },
-    id: i => `link:${haulPath(i)}`,
-    score: i => {
-      const wire = scoreLink(i.supply.rate, i.range);
-      return {
-        gives: [flow("energy", i.toNodeId, wire.outputEt)],
-        takes: [flow("energy", i.supply.at, wire.outputEt + wire.consumes.energyEt)],
-        energyEt: 0,
-        spawnPartsEt: 0,
-        cpuPerBody: wire.consumes.cpuPerTick
-      };
-    },
-    prepare: ({ graph }, i) => {
-      const from = graph.nodes[i.supply.at];
-      const to = graph.nodes[i.toNodeId];
-      if (!from || !to) return;
-      if (from.kind === "spawn") to.linkFed = true;
-      else if (from.kind === "relay") to.linkWired = true;
-      if (from.kind === "spawn" || from.kind === "relay") {
-        to.linkInflowEt = (to.linkInflowEt ?? 0) + scoreLink(i.supply.rate, i.range).outputEt;
-      }
-      noteIncomingLinkShot(from, to);
-    },
-    run: ({ graph }, i) => {
-      const from = graph.nodes[i.supply.at];
-      const to = graph.nodes[i.toNodeId];
-      return from && to && !from.saving ? runLink(from, to) : null;
-    }
-  },
+  link: linkOp,
   upgrade: {
     actor: "creep",
     traits: { domain: "upgrade", boundary: true },
@@ -555,22 +519,7 @@ export const OP_TYPES: OpTypes = {
   },
   sell: sellOp,
   bid: bidOp,
-  send: {
-    actor: "structure",
-    traits: { domain: "logistics", boundary: true },
-    id: i => `send:${i.toRoom}`,
-    score: i => ({
-      gives: [flow("energy", i.toRoom, i.amount / TERMINAL_COOLDOWN)],
-      takes: [flow("energy", i.terminalNodeId, (i.amount + i.cost) / TERMINAL_COOLDOWN)],
-      energyEt: i.cost / TERMINAL_COOLDOWN,
-      spawnPartsEt: 0,
-      cpuPerBody: INTENT_CPU / TERMINAL_COOLDOWN
-    }),
-    run: ({ graph }, i) => {
-      const node = graph.nodes[i.terminalNodeId];
-      return node ? runSending(node, i) : null;
-    }
-  },
+  send: sendOp,
   claim: {
     actor: "creep",
     traits: { domain: "territory", boundary: true },
@@ -675,23 +624,7 @@ export const OP_TYPES: OpTypes = {
     score: i => crewed("damage", i.room, i.crew, () => scoreHunt(i.lairs), scoreHunt(i.lairs).outputEt),
     run: ({ graph }, i, creep) => runHunting(i.room, graph.dens?.[i.room], creep)
   },
-  tower: {
-    actor: "structure",
-    traits: { domain: "defense" },
-    id: i => `tower:${i.room}`,
-    // Promised at the far end of the room, where a raid comes in.
-    score: i => ({
-      gives: [
-        flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0),
-        flow("upkeep", i.room, i.raided ? 0 : Math.min(i.decay, towerMend(0) / MEND_EVERY) / REPAIR_POWER)
-      ],
-      takes: [],
-      energyEt: 0,
-      spawnPartsEt: 0,
-      cpuPerBody: 0.2 * i.count
-    }),
-    run: ({ graph }, i) => runTowers(i.room, graph.towers, graph.hostiles[i.room] ?? [], graph.towerCare?.worn)
-  }
+  tower: towerOp
 };
 
 function haulRun(
