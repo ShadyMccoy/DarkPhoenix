@@ -175,7 +175,7 @@ function edgeDist(graph: NodeGraph, fromId: string, toId: string): number {
 
 function edgeSteps(graph: NodeGraph, fromId: string, toId: string): number {
   const from = graph.nodes[fromId];
-  return from?.edges[toId]?.steps ?? Infinity;
+  return from?.edges?.[toId]?.steps ?? Infinity;
 }
 
 function cheb(a: { x: number; y: number }, b: { x: number; y: number }): number {
@@ -4598,6 +4598,43 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
   const isCtrlHaul = (op: Op): boolean => isHaulLike(op) && op.priority === 200;
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
+  const waitingForMiner = (op: Op): boolean => {
+    if (!isHaulLike(op) || isCtrlHaul(op)) return false;
+    const srcId = op.inputs.supply.at;
+    const src = nodes[srcId];
+    if (!src || src.kind !== "source" || (src.bufferedEnergy ?? 0) > 0) return false;
+    const miners = jobCreeps(`mine:${srcId}`);
+    let hasMiner = false;
+    for (const c of miners) {
+      if (isAlive(c, 0)) {
+        hasMiner = true;
+        break;
+      }
+    }
+    if (!hasMiner) return false;
+    const mineOp = ops.find((o): o is OpOf<"mine"> => o.kind === "mine" && o.inputs.sourceNodeId === srcId);
+    const walk = mineOp?.inputs.crew?.walk ?? walkTo(graph, srcId);
+    if (!Number.isFinite(walk)) return false;
+    const roaded = Boolean(spawnNode?.edges?.[srcId]?.roaded);
+    let soonest = Infinity;
+    for (const c of miners) {
+      if (!isAlive(c, 0)) continue;
+      if (!c.spawning && c.room?.name === src.room && c.pos && cheb(c.pos, src) <= 2) return false;
+      const body = c.spawning && mineOp ? mineOp.body : creepBody(c);
+      const pace = roaded ? Math.max(1, Math.ceil(body.work / Math.max(1, body.move * 2))) : walkPace(body);
+      const spawnLeft = c.spawning
+        ? (c.body?.length ?? (mineOp ? opsPartCount(mineOp.body) : 0)) * SPAWN_TICKS_PER_PART
+        : 0;
+      const age = c.spawning ? 0 : Math.max(0, CREEP_LIFE - (c.ticksToLive ?? CREEP_LIFE));
+      const byAge = Math.max(0, walk * pace - age);
+      const byPos = !c.spawning && c.pos && c.room?.name ? worldCheb(c.pos, src) * pace : 0;
+      const eta = spawnLeft + (c.room?.name === src.room && c.pos ? byPos : Math.max(byAge, byPos));
+      if (eta < soonest) soonest = eta;
+    }
+    const hWalk = op.inputs.crew?.walk ?? walk;
+    const hEta = scoreSpawn(op.body, hWalk).deliveryTicks ?? 0;
+    return soonest > hEta;
+  };
   let buildersFirst = false;
   if (spawnNode && (ctrlNode?.controller?.ticksToDowngrade ?? Infinity) >= DOWNGRADE_GUARD) {
     const homeSpawnId = spawnNode.id;
@@ -4637,6 +4674,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       (op.kind === "hunt" && op.inputs.room !== graph.roomName && graph.raids[op.inputs.room]) ||
       idleReservation(op) ||
       unfedBuild(op) ||
+      waitingForMiner(op) ||
       sinkWaitsForBuild(op) ||
       (op.kind === "repair" && !hasCriticalRoad)
     ) {
