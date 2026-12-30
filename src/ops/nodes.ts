@@ -24,7 +24,9 @@ import {
   claimWorth,
   dangerAfter,
   hasRank,
+  rankOwnerSig,
   shedColony,
+  shedWeakRoom,
   sponsorColonies
 } from "./colonies";
 import { Answer, Trip, Walks } from "./ways";
@@ -2003,8 +2005,59 @@ function readRealm(
   const me = myName();
   const choose = (): Claims | undefined => {
     const claimEnabled = Memory.claimRooms !== false;
-    const shedPick = claimEnabled ? shedColony(homes, lands, slots, walk, blocked, least) : null;
+    let shedPick = claimEnabled ? shedColony(homes, lands, slots, walk, blocked, least) : null;
     if (shedPick === undefined) return undefined;
+    if (!shedPick && claimEnabled && slots === 0) {
+      const owners: Record<string, "us" | "them" | undefined> = {};
+      for (const o of known) {
+        if (o.kind !== "controller") continue;
+        owners[o.room] = o.owned ? "us" : o.taken ? "them" : undefined;
+      }
+      for (const [name, scan] of rooms.entries()) {
+        const ctrl = scan.controller;
+        if (!ctrl) continue;
+        const foreignRes = Boolean(
+          me !== undefined && ctrl.reservation && ctrl.reservation.ticksToEnd > 0 && ctrl.reservation.username !== me
+        );
+        owners[name] = ctrl.my ? "us" : ctrl.owner || foreignRes ? "them" : undefined;
+      }
+      const freshRank = (room: string): number | undefined => {
+        const entry = Memory.roomRanks?.[room];
+        if (!entry) return undefined;
+        return entry.ownerSig === rankOwnerSig(room, owners) ? entry.mean : undefined;
+      };
+      const ownedStanding: Land[] = hubs.map(h => {
+        const ctrl = rooms.get(h.room)?.controller;
+        const controllerNodeId = ctrl
+          ? `ctrl:${ctrl.id}`
+          : known.find(o => o.kind === "controller" && o.room === h.room)?.id ?? "";
+        return {
+          room: h.room,
+          controllerNodeId,
+          sources: sources.filter(s => s.room === h.room).length,
+          owned: true,
+          danger: dangerIn(h.room),
+          rank: freshRank(h.room)
+        };
+      });
+      const openCandidates: Land[] = lands
+        .filter(l => !l.owned && l.sources > 0)
+        .map(l => ({ ...l, rank: freshRank(l.room) }));
+      const raided = new Set(hubs.filter(h => raidOn(h.room)?.npc === false).map(h => h.room));
+      const hasSpawnless = lands.some(l => l.owned);
+      const hasUnderwayClaim = Object.keys(underway).some(id => !worldCache[id]?.owned);
+      const weakPick = shedWeakRoom(
+        homes,
+        ownedStanding,
+        openCandidates,
+        slots,
+        walk,
+        { raided, underway: hasUnderwayClaim, hasSpawnless, claimEnabled },
+        least
+      );
+      if (weakPick === undefined) return undefined;
+      shedPick = weakPick;
+    }
     const coreRooms = new Set<string>();
     const coreBlockedLands: Land[] = [];
     const landRooms = new Set(lands.map(l => l.room));
@@ -2033,7 +2086,8 @@ function readRealm(
         }
       }
     }
-    const kept = (pool: Land[]): Land[] => (shedPick ? pool.filter(l => l.room !== shedPick.room) : pool);
+    const shedRoom = shedPick?.room;
+    const kept = (pool: Land[]): Land[] => (shedRoom ? pool.filter(l => l.room !== shedRoom) : pool);
     let coreSponsored: Record<string, Land> | undefined;
     let coreClaimMine: Record<string, Land[]> | undefined;
     if (coreBlockedLands.length > 0) {
