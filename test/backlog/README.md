@@ -10,20 +10,18 @@ Goals in older sections are proposals, not agreed acceptance criteria. All singl
 
 Live is `fa507e4`. `master` is ahead of it and has not been pushed live.
 
-1. **Next: `LH2`** (`long-haul.test.ts`, red): haulers are hired while their miner is still walking. The rule is
-   `unhauled` in `src/ops/planner.ts` (`keep-producers-alive`), which counts any living miner. It decides the order of
-   all hiring, so measure the home crew too: on the captured E1S24 map, controller progress in 6,000 ticks from a spawn
-   that is not kept full (46,600 on average over three starts; 30,100 before `LH1`).
-2. **Before the next live push: `ops-centre-mining`** (1 red, 2 at `de34435`) passes on `fa507e4` and fails since: the
-   centre room lands 81% of what is promised, at least 85% wanted. One was already red at `0dd2e28`.
-   Red on live as well, so not new: `ops-cross-room-exit` (3), `ops-fed-spawn2` (1), `ops-buy` (1), `ops-react-10` (1).
+1. ~~**`LH2`**~~ (**fixed `4bc8d23`**, `long-haul.test.ts` `4/4`): `waitingForMiner` in `src/ops/planner.ts` (`headcount()`)
+   holds source haulers while their miner's ETA exceeds hauler ETA (`E2S23 108t: 602->6`, `125t: 815->3`; E1S24 non-stocked
+   3-start `totalCp 46,696->46,196`, `harv +1,008`, `creeps 30->29`, `rot 0`).
+2. **Before the next live push: `ops-centre-mining`** (`5/6` on `164436a`: timing 1 hunter-killed `0.8142 < 0.85`) passes on `fa507e4` and fails since (`centre-mining` active on `swarm/centre-mining`).
+   On `164436a`: `ops-buy` (`7/7`) and `ops-react-10` (`11/11`) are **green**; `ops-cross-room-exit` (`5/8`, stale `range=3` vs `controllerRock`) and `ops-fed-spawn2` (`0/1`, `0.7` saturation gate) remain red (`boost-labs-sites` active).
 3. **CPU of a lost shard:** `shareCpu` (`src/ops/shards.ts`) leaves a shard without rooms what it has, so shard1 keeps
    28 of 300 CPU after its last room was lost, and the bot may send a claimer there again. Proposed, not ruled on: give
    it all back once the last room is lost, and stay away until the owner gives that shard CPU again. The GCL slot does
    come back.
 4. **Crew shortfall by room** is in `Memory.opsVariance` (`crew` rows of the spawn ops) and nobody looks at it: E1S24
    had 10 of 44 creeps in place while its energy rows read 0 of 0. List the worst rooms in each status update.
-5. Not looked into: E1S29, W9S23 and W6S31 had full hauler crews idle at far sources, probably from `LH2` too.
+5. ~~Not looked into: E1S29, W9S23 and W6S31 had full hauler crews idle at far sources, probably from `LH2` too.~~ (Likely resolved by `LH2` `4bc8d23`; confirm on next live check.)
 
 ## Next Session Handoff (2026-12-30, `HEAD` `69e816c`)
 
