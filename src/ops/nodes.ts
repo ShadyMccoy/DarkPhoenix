@@ -1582,9 +1582,20 @@ function sponsoredByPlans(cache: TickWorldCache): Set<string> {
   for (const [home, col] of Object.entries(cache.realm.colonies)) {
     if (hubSet.has(home) && unsealedRooms.has(col.room) && trailConnects(home, col.room)) sponsored.add(col.room);
   }
+  for (const [home, claims] of Object.entries(cache.realm.claimMine ?? {})) {
+    if (!hubSet.has(home)) continue;
+    for (const claim of claims) {
+      if (trailConnects(home, claim.room)) sponsored.add(claim.room);
+    }
+  }
   const ctrlRoom = new Map<string, string>();
+  const srcRoom = new Map<string, string>();
   for (const o of Object.values(cache.worldCache)) {
     if (o.kind === "controller") ctrlRoom.set(o.id, o.room);
+    else if (o.kind === "source") srcRoom.set(o.id, o.room);
+  }
+  for (const s of cache.sources) {
+    if (!srcRoom.has(s.id)) srcRoom.set(s.id, s.room);
   }
   for (const [home, plan] of Object.entries(Memory.opsPlans ?? {})) {
     if (!hubSet.has(home)) continue;
@@ -1596,6 +1607,10 @@ function sponsoredByPlans(cache: TickWorldCache): Set<string> {
           ? op.inputs.site.room
           : op.kind === "claim" || op.kind === "work"
           ? ctrlRoom.get(op.inputs.controllerNodeId)
+          : op.kind === "mine"
+          ? srcRoom.get(op.inputs.sourceNodeId)
+          : op.kind === "haul" || op.kind === "roadHaul"
+          ? srcRoom.get(op.inputs.supply.at)
           : undefined;
       if (target && trailConnects(home, target)) sponsored.add(target);
     }

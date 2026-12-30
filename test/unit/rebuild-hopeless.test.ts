@@ -663,6 +663,110 @@ describe("REBUILD-HOPELESS lostRooms()", () => {
     });
     assert.deepEqual(lostNames(), ["W1S32"]);
   });
+
+  it("keeps owned spawnless rooms targeted by active mine, haul, or roadHaul ops while unclaiming an unmined hopeless room at GCL limit", () => {
+    setup({
+      rooms: {
+        W1N1: { spawn: true, budget: 300, sources: [{ id: "srcHome", x: 10, y: 10 }] },
+        W2N1: { spawn: false, sources: [{ id: "srcMine", x: 20, y: 20 }] },
+        W1N2: { spawn: false, sources: [{ id: "srcHaul", x: 20, y: 20 }] },
+        W0N1: { spawn: false, sources: [{ id: "srcRoad", x: 20, y: 20 }] },
+        W1N0: { spawn: false, sources: [{ id: "srcIdle", x: 20, y: 20 }] }
+      },
+      exits: {
+        W1N1: { "7": "W2N1", "1": "W1N2", "3": "W0N1", "5": "W1N0" },
+        W2N1: { "3": "W1N1" },
+        W1N2: { "5": "W1N1" },
+        W0N1: { "7": "W1N1" },
+        W1N0: { "1": "W1N1" }
+      },
+      gclLevel: 5,
+      opsPlans: {
+        W1N1: {
+          tick: 1,
+          room: "W1N1",
+          ops: [
+            { kind: "mine", inputs: { sourceNodeId: "src:srcMine" } },
+            { kind: "haul", inputs: { supply: { at: "src:srcHaul" }, toNodeId: "bank:W1N1" } },
+            { kind: "roadHaul", inputs: { supply: { at: "src:srcRoad" }, toNodeId: "bank:W1N1" } }
+          ],
+          chains: []
+        }
+      }
+    });
+    assert.deepEqual(lostNames(), ["W1N0"]);
+  });
+
+  it("ignores retiring or unreachable mine, haul, and roadHaul ops", () => {
+    setup({
+      rooms: {
+        W1N1: { spawn: true, budget: 300, sources: [{ id: "srcHome", x: 10, y: 10 }] },
+        W2N1: { spawn: false, sources: [{ id: "srcRetMine", x: 20, y: 20 }] },
+        W1N2: { spawn: false, sources: [{ id: "srcRetHaul", x: 20, y: 20 }] },
+        W0N1: { spawn: false, sources: [{ id: "srcRetRoad", x: 20, y: 20 }] },
+        W6N6: { spawn: false, sources: [{ id: "srcFarMine", x: 20, y: 20 }] }
+      },
+      exits: {
+        W1N1: { "7": "W2N1", "1": "W1N2", "3": "W0N1" },
+        W2N1: { "3": "W1N1" },
+        W1N2: { "5": "W1N1" },
+        W0N1: { "7": "W1N1" }
+      },
+      gclLevel: 5,
+      opsPlans: {
+        W1N1: {
+          tick: 1,
+          room: "W1N1",
+          ops: [
+            { kind: "mine", retiring: true, inputs: { sourceNodeId: "src:srcRetMine" } },
+            { kind: "haul", retiring: true, inputs: { supply: { at: "src:srcRetHaul" }, toNodeId: "bank:W1N1" } },
+            { kind: "roadHaul", retiring: true, inputs: { supply: { at: "src:srcRetRoad" }, toNodeId: "bank:W1N1" } },
+            { kind: "mine", inputs: { sourceNodeId: "src:srcFarMine" } }
+          ],
+          chains: []
+        }
+      }
+    });
+    assert.deepEqual(lostNames(), ["W0N1", "W1N2", "W2N1", "W6N6"]);
+  });
+
+  it("keeps an owned spawnless room listed in realm.claimMine at GCL limit when reachable from a standing hub", () => {
+    const coloniesPath = require.resolve(path.join(srcDir, "colonies"));
+    const savedColonies = require.cache[coloniesPath];
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const realColonies = require(coloniesPath);
+      require.cache[coloniesPath] = {
+        ...(savedColonies as NodeModule),
+        id: coloniesPath,
+        filename: coloniesPath,
+        loaded: true,
+        exports: {
+          ...realColonies,
+          claimMineTargets: () => ({
+            W1N1: [{ room: "W2N1", controllerNodeId: "ctrl:c_W2N1", sources: 1, owned: true }]
+          })
+        }
+      } as NodeModule;
+      setup({
+        rooms: {
+          W1N1: { spawn: true, budget: 300, sources: [{ x: 10, y: 10 }] },
+          W2N1: { spawn: false, sources: [{ x: 20, y: 20 }] },
+          W3N1: { spawn: false, sources: [{ x: 20, y: 20 }] }
+        },
+        exits: {
+          W1N1: { "7": "W2N1", "3": "W3N1" },
+          W2N1: { "3": "W1N1" },
+          W3N1: { "7": "W1N1" }
+        },
+        gclLevel: 3
+      });
+      assert.deepEqual(lostNames(), ["W3N1"]);
+    } finally {
+      if (savedColonies) require.cache[coloniesPath] = savedColonies;
+      else delete require.cache[coloniesPath];
+    }
+  });
 });
 
 describe("outposts.ts runOutposts() skips newly unclaimed rooms", () => {
