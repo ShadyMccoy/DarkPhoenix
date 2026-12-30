@@ -37,6 +37,7 @@ export { runSourceMining, scoreMine, scoreMineRound } from "./defs/mine";
 export { runMineralMining, scoreMineMineral } from "./defs/mineMineral";
 export {
   BOOST_MIN_TTL,
+  waitsAtLab,
   labWorld,
   moveToBoostLab,
   prepareLabs,

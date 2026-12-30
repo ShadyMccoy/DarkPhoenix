@@ -63,6 +63,7 @@ import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { claimOpensIn, hunterBody } from "../sizing";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
 import { findPosts } from "./labs";
+import { keepForTender } from "./traffic";
 import { nearer } from "./stock";
 
 interface RoomScan {
@@ -3044,6 +3045,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
     const free = (x: number, y: number): boolean => terrain.get(x, y) !== TERRAIN_MASK_WALL && !blocked.has(x * 50 + y);
     const spots = (s: Structure): { x: number; y: number } => ({ x: s.pos.x, y: s.pos.y });
     const posts = findPosts(labs.map(spots), spots(desk), free);
+    keepForTender(room.name, posts ?? []);
     if (posts) {
       labNode = {
         id: `lab:${desk.id}`,

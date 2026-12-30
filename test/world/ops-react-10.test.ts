@@ -69,13 +69,16 @@ function labWatch(sim: any) {
 }
 
 function spawnWatch(sim: any) {
-  const hires: { job: string; from: number; to: number }[] = [];
+  const hires: { job: string; from: number; to: number; planned: string[] }[] = [];
   let last: string | undefined;
   return {
     hires,
     look: (tick: number): void => {
       const name = find(sim, "spawn")!.spawning?.name;
-      if (name && name !== last) hires.push({ job: jobOf(sim, name), from: tick, to: tick });
+      if (name && name !== last) {
+        const planned = (plan(sim, ROOM)?.ops ?? []).map((o: any) => o.id);
+        hires.push({ job: jobOf(sim, name), from: tick, to: tick, planned });
+      }
       if (name) hires[hires.length - 1].to = tick;
       last = name;
     }
@@ -223,7 +226,11 @@ describe("gym 2: 10 labs (RCL8) in a working room", function () {
     });
     const { hires } = reacting;
     const waited = hires.filter(
-      (h, i) => i > 0 && hires[i - 1].job.startsWith("react:") && h.from - hires[i - 1].to <= 2
+      (h, i) =>
+        i > 0 &&
+        hires[i - 1].job.startsWith("react:") &&
+        h.from - hires[i - 1].to <= 2 &&
+        hires[i - 1].planned.includes(h.job)
     );
     if (process.env.SHOW) {
       for (const r of [plain, reacting]) console.log("10-lab queue:", r.harvested, r.used, r.tenders, r.hires.length);

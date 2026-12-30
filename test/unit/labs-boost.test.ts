@@ -321,4 +321,15 @@ describe("labs boost scheduling", () => {
     assert.equal(firingPeriod(3, 10), 10);
     assert.equal(firingPeriod(3, 5), 9);
   });
+
+  it("without a tender no lab is named, so nobody comes to wait, unless one is filled already", () => {
+    const request = { mineral: "GH", parts: 10 } as any;
+    const empty = makeWorld(cluster6(), { tenders: [], boostRequest: request });
+    assert.notProperty(planLabs(empty, null, null), "boostLab");
+    const labs = cluster6();
+    labs[3] = lab("l3", 10, 12, { mineral: "GH", amount: 300, energy: 200 });
+    const plan = planLabs(makeWorld(labs, { tenders: [], boostRequest: request }), null, null);
+    assert.equal(plan.boostLab, "l3");
+    assert.isTrue(plan.boostReady);
+  });
 });

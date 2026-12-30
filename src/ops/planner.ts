@@ -34,7 +34,8 @@ import {
   scoreSpawn,
   scoreUpgrade,
   scoreWork,
-  unboostedWorkParts
+  unboostedWorkParts,
+  waitsAtLab
 } from "./ops";
 import {
   BREACH_HORIZON,
@@ -3295,7 +3296,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const upgraders = graph.rooms[roomName].creeps.filter(c => c.memory.job === upgradeJobId);
     const candidates = upgraders
       .filter(c => (c.spawning || (c.ticksToLive ?? 0) > BOOST_MIN_TTL) && unboostedWorkParts(c) > 0)
-      .sort((a, b) => Number(a.spawning) - Number(b.spawning) || (b.ticksToLive ?? 0) - (a.ticksToLive ?? 0));
+      .sort(
+        (a, b) =>
+          Number(a.spawning) - Number(b.spawning) ||
+          Number(waitsAtLab(b, labNode)) - Number(waitsAtLab(a, labNode)) ||
+          (b.ticksToLive ?? 0) - (a.ticksToLive ?? 0)
+      );
     const needBoost = candidates[0];
     const mixedSizes = candidates.some(c => unboostedWorkParts(c) !== unboostedWorkParts(needBoost));
     const request: BoostRequest | undefined = needBoost
@@ -5398,6 +5404,13 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         }
       }
     }
+  }
+
+  // One tender makes every upgrader worth more, so with a boost asked for it comes before the next of them.
+  const boostTender = understaffed.find(x => x.op.kind === "react" && x.op.inputs.boost && x.have === 0);
+  if (boostTender && pickList[0]?.op.kind === "upgrade") {
+    rule = "tender-before-upgraders";
+    pickList = [boostTender];
   }
 
   // A sink may not spend what replacing a producing body due soon will need

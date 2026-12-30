@@ -71,9 +71,7 @@ below. Each row is one draw of 6,000 to 9,000 ticks, so 2% between rows is noise
 
 - **The bot as it is never boosts here.** `labGainEt` counts only what can be made from minerals in stock and sold.
   No stock, no labs, so nothing is bought. The last three rows are a prototype that is not on any branch.
-- **The lab jam.** The labs close in the two tiles the tender works from. A slow upgrader steps onto one to be
-  boosted, and each time it leaves the tender swaps it back. One stood there for its whole 1,443 ticks. Boosting it from
-  a tile outside, and sending others round the two tiles, gave 1,168 ticks of upgrading instead of 0.
+- **The lab jam** held one upgrader for its whole 1,443 ticks. Fixed on 30 December, see "The lab jam" below.
 - **Boosting too late.** `BOOST_MIN_TTL = 100` boosts an upgrader about to die. GH pays back in about 420 ticks.
 - **Fixed, it about breaks even.** 18 boosted parts give 9 points a tick. Energy sold and shipped takes 4.4,
   spawning 2.5 more. Only two of the four rooms had labs.
@@ -134,9 +132,56 @@ from what they cost). 2x2, rooms at level 6 or 7, one draw each.
 Ready compounds change the plan: one lab then serves all four rooms, so pooling to 6 and lending is best. From raw
 minerals every lab counts, so each room wants its own.
 
-**After upgrading**, by arithmetic: 30 XGH2O save 1,500 energy, 30 XUHO2 on a miner about 500 (one WORK does five's work),
-30 XKH2O on a hauler about 300 (one CARRY does four's). All three together: about 123 points a tick. Needs smaller bodies
-from `src/sizing.ts` for boosted creeps, which it does not derive today.
+## What each boost is worth
+
+`node scripts/boost-worth.js` (1 s), arithmetic. One dose is 30 units and boosts one part for a life. Lab ticks are for three labs
+and raw minerals. A miner or hauler saves body parts; the others get more done with the same energy.
+
+| Job | Boost | does | energy per dose | lab ticks | energy per lab tick |
+|---|---|---|---|---|---|
+| builder, never idle | LH | 1.5x | 3,750 | 30 | 125 |
+| wall repairer | LH | 1.5x | 750 | 30 | 25 |
+| upgrader | GH | 1.5x | 750 | 74 | 10 |
+| miner | UO | 3x | 188 | 20 | 9 |
+| upgrader | XGH2O | 2x | 1,500 | 304 | 5 |
+| miner | UHO2 | 5x | 500 | 78 | 6 |
+| hauler | KH | 2x | 100 | 20 | 5 |
+| any mover | ZO | 2x | 50 | 20 | 2.5 |
+
+- **LH is best while there is work for it**, but a room from level 4 to 8 has 0.14M to build against 16.2M to upgrade. Walls would
+  give it steady work.
+- **UO nearly ties with GH** and needs two minerals, not five. It is soon used up: all of a source's miner saves 0.25 energy a tick of 10.
+- **UHO2 is enough for a miner:** one part then digs 10 a tick, all a source gives. XUHO2 saves nothing more there.
+- XGH2O on upgraders, XUHO2 on miners and XKH2O on haulers together: about 123 points a tick in the 2x2, against 114 for XGH2O alone.
+- Miners and haulers need smaller bodies from `src/sizing.ts` for boosted creeps, which it does not derive today.
+- Fighting, from the engine's table: attack, ranged attack and heal do 2, 3 or 4 times as much, tough parts take 70%, 50% or 30% of
+  the damage, dismantling does 2 to 4 times. Not weighed here.
+
+## The lab jam
+
+Found, reproduced and fixed on 30 December. `test/world/ops-lab-jam.test.ts` has all of it; every case failed on the bot before.
+
+- **Waiting for nobody.** The tender was hired only when nobody else at all was wanted. Up to eight upgraders stood at the labs until
+  then, 390 to 990 ticks. Now it comes before the next upgrader once a boost is asked for (`pickSpawn`), and nobody walks to a
+  lab while there is no tender and nothing ready.
+- **Pushed back.** The tender passed as a hauler, and those push others aside. It pushed boosted upgraders back onto its own tile.
+- **Standing in its way.** Upgraders waited on the two tiles the tender works from. They now wait on another tile beside the lab, step
+  on the tender's only when there is none and the boost is ready, and others walk round those tiles.
+
+Points in 6,000 ticks, one level 6 room with GH in the terminal, nine layouts each (three in the last row):
+
+| Energy in the bank | before | after |
+|---|---|---|
+| 20,000 | 70,100 | 68,900 |
+| 50,000 | 103,900 | 109,700 |
+| 300,000 | 298,200 | 338,800 |
+
+The first row is a tie. In the 2x2 with XGH2O kept in the terminals, from two saved worlds: 76 to 85 and 78 to 86 points a tick; with
+GH 58 to 57 and 70 to 70.
+
+**Tried and dropped:** no boost when the trip to the labs costs an upgrader more points than the boost still adds. It lost 11% at
+50,000 (three layouts, before the tender came sooner). When energy is short a trip costs little, as the energy stays in the bank,
+while an upgrader that stays plain burns it for two thirds of the points.
 
 ## Left out of the model
 
