@@ -47,6 +47,7 @@ import {
 import { inPeril } from "./perils";
 import { tickRoomRanks } from "./roomRank";
 import { keepMemory } from "./keptMemory";
+import { wakes } from "./waking";
 import { bankReserve } from "./stock";
 import { pointsPerEnergy } from "./trade";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
@@ -62,19 +63,9 @@ const orphanSince = new Map<string, number>();
 
 const deserted = new Set<string>();
 
-/** After a restart every home is worked out from scratch, about 20 ms each, so only this many start in one tick. */
-const WAKE_A_TICK = 4;
-const awake = new Set<string>();
-
-/** Those still asleep stand still. A room under attack is never one of them, nor one without a plan to go on with. */
-function wakes(room: string, plans: NonNullable<Memory["opsPlans"]>, woken: string[]): boolean {
-  if (awake.has(room)) return true;
-  const raided = (Memory.opsRooms?.[room]?.raid?.until ?? 0) > Game.time;
-  if (plans[room] && !raided && woken.length >= WAKE_A_TICK) return false;
-  awake.add(room);
-  woken.push(room);
-  return true;
-}
+/** A room under attack does not wait for its turn after a restart, nor one without a plan to go on with. */
+const cannotWait = (room: string, plans: NonNullable<Memory["opsPlans"]>): boolean =>
+  !plans[room] || (Memory.opsRooms?.[room]?.raid?.until ?? 0) > Game.time;
 
 /** Once left, a home stays left until the raid is gone: turning back halfway meets it on the road. */
 function leavesHome(graph: NodeGraph): boolean {
@@ -500,7 +491,6 @@ const tick = (): void => {
     const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
     const homes: PlannedRoom[] = [];
     const spawnless: Room[] = [];
-    const woken: string[] = [];
 
     const owned: Room[] = [];
     for (const roomName of Object.keys(Game.rooms)) {
@@ -512,7 +502,7 @@ const tick = (): void => {
         continue;
       }
 
-      if (!wakes(roomName, plans, woken)) continue;
+      if (!wakes(roomName, cannotWait(roomName, plans))) continue;
       contain(roomName, () => {
         const home = planHome(room, plans);
         if (home) homes.push(home);
