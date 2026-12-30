@@ -19,15 +19,19 @@ export interface Land {
   rank?: number;
 }
 
-export const RANK_PER_SOURCE = 8;
+export const RANK_WORTH_SCALE = 500;
+export const RANK_WALK_SCALE = 1000;
 
 export const hasRank = (l: Pick<Land, "rank">): boolean => l.rank !== undefined && l.rank > 0;
 
 /** Source energy for the length of the walk there. */
 export const landWorth = (sources: number, walk: number): number => sources / (10 + walk);
 
-const landScore = ({ sources, rank }: Pick<Land, "sources" | "rank">): number =>
-  hasRank({ rank }) ? (rank as number) / RANK_PER_SOURCE : sources;
+export const rankedWorth = (rank: number, walk: number): number =>
+  rank / (RANK_WORTH_SCALE * (1 + walk / RANK_WALK_SCALE));
+
+const baseWorth = ({ sources, rank }: Pick<Land, "sources" | "rank">, walk: number): number =>
+  hasRank({ rank }) ? rankedWorth(rank as number, walk) : landWorth(sources, walk);
 
 /** Ticks in which the memory of an attack halves: about five days. */
 const DANGER_HALVES = 100000;
@@ -41,7 +45,7 @@ export const dangerAfter = (quiet: number): number => 2 ** (-Math.max(0, quiet) 
 export const claimWorth = (
   { sources, danger = 0, rank }: Pick<Land, "sources" | "danger" | "rank">,
   walk: number
-): number => (1 - danger) * landWorth(landScore({ sources, rank }), walk) - danger * WIPE_COST;
+): number => (1 - danger) * baseWorth({ sources, rank }, walk) - danger * WIPE_COST;
 
 /**
  * One new room per home at a time, and only for homes that could hire a claimer. Rooms already claimed come first, then rooms a claimer is
@@ -67,7 +71,9 @@ export function sponsorColonies(
     const pairs: { home: string; land: Land; worth: number }[] = [];
     for (const { home, land, steps } of reachable) {
       const worth = land.owned
-        ? landWorth(useRank ? landScore(land) : land.sources, steps)
+        ? useRank
+          ? rankedWorth(land.rank as number, steps)
+          : landWorth(land.sources, steps)
         : claimWorth(useRank ? land : { ...land, rank: undefined }, steps);
       if (worth > 0 || land.owned) pairs.push({ home, land, worth });
     }
@@ -139,7 +145,9 @@ export function shedColony(
   const useRank = openBest.every(p => hasRank(p.land)) && ownedBest.every(p => hasRank(p.land));
   const worthOf = (land: Land, steps: number): number =>
     land.owned
-      ? landWorth(useRank ? landScore(land) : land.sources, steps)
+      ? useRank
+        ? rankedWorth(land.rank as number, steps)
+        : landWorth(land.sources, steps)
       : claimWorth(useRank ? land : { ...land, rank: undefined }, steps);
   let bestOpen: { home: string; room: string; worth: number } | null = null;
   for (const { land, home, steps } of openBest) {
