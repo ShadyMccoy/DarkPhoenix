@@ -143,6 +143,24 @@ function keepsSupply(blocker: Creep, x: number, y: number): boolean {
   return true;
 }
 
+const MAX_TUCK_DEPTH = 4;
+const ALL_DIRS: DirectionConstant[] = [1, 2, 3, 4, 5, 6, 7, 8];
+interface TuckStep {
+  creep: Creep;
+  dir: DirectionConstant;
+  tx: number;
+  ty: number;
+}
+
+const tileKey = (room: string, x: number, y: number): string => `${room}:${x},${y}`;
+
+const isPassable = (s: Structure): boolean =>
+  (typeof STRUCTURE_ROAD !== "undefined" && s.structureType === STRUCTURE_ROAD) ||
+  (typeof STRUCTURE_CONTAINER !== "undefined" && s.structureType === STRUCTURE_CONTAINER) ||
+  (typeof STRUCTURE_RAMPART !== "undefined" &&
+    s.structureType === STRUCTURE_RAMPART &&
+    (Boolean((s as StructureRampart).my) || Boolean((s as StructureRampart).isPublic)));
+
 function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): boolean {
   if (!blocker.my || blocker.spawning || blocker.fatigue > 0 || anchored(blocker)) return false;
   if (allowDisplace) return true;
@@ -150,6 +168,77 @@ function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): b
     w => Math.max(Math.abs(w.pos.x - x), Math.abs(w.pos.y - y)) <= w.range
   );
   return inRange && (!heavyWorker(blocker) || keepsSupply(blocker, x, y));
+}
+
+function findTuckChain(
+  mover: Creep,
+  blocker: Creep,
+  occupant: Map<string, Creep>,
+  claimed: Set<string>,
+  tucked: Set<string>
+): TuckStep[] | undefined {
+  const roomName = mover.pos.roomName;
+  const room = Game.rooms?.[roomName];
+  if (!room || typeof Game.map?.getRoomTerrain !== "function" || typeof room.lookForAt !== "function") {
+    return undefined;
+  }
+  const terrain = Game.map.getRoomTerrain(roomName);
+  const canTuck = (c: Creep): boolean =>
+    c.my &&
+    !c.spawning &&
+    c.fatigue === 0 &&
+    !anchored(c) &&
+    !isMiner(c) &&
+    heavyWorker(c) &&
+    !intents.has(c.name) &&
+    !tucked.has(c.name);
+  const isOpen = (x: number, y: number, fromX: number, fromY: number): boolean =>
+    x > 0 &&
+    x < 49 &&
+    y > 0 &&
+    y < 49 &&
+    terrain.get(x, y) !== WALL &&
+    !isBirthTile(roomName, x, y) &&
+    (!inPeril(roomName, x, y) || inPeril(roomName, fromX, fromY)) &&
+    (typeof LOOK_STRUCTURES === "undefined" || room.lookForAt(LOOK_STRUCTURES, x, y).every(isPassable));
+  const score = (x: number, y: number): [number, number] => {
+    const dx = x - mover.pos.x;
+    const dy = y - mover.pos.y;
+    return [Math.max(Math.abs(dx), Math.abs(dy)), dx * dx + dy * dy];
+  };
+  const moverKey = tileKey(roomName, mover.pos.x, mover.pos.y);
+  const visited = new Set<string>([blocker.name]);
+  const bfs: { creep: Creep; steps: TuckStep[] }[] = [{ creep: blocker, steps: [] }];
+  while (bfs.length > 0) {
+    const node = bfs.shift()!;
+    if (node.steps.length >= MAX_TUCK_DEPTH) continue;
+    const cur = node.creep;
+    const empty: { step: TuckStep; sc: [number, number] }[] = [];
+    const nextNodes: { creep: Creep; steps: TuckStep[] }[] = [];
+    for (const d of ALL_DIRS) {
+      const [dx, dy] = DIRECTIONS[d];
+      const nx = cur.pos.x + dx;
+      const ny = cur.pos.y + dy;
+      const tk = tileKey(roomName, nx, ny);
+      if (tk === moverKey || claimed.has(tk)) continue;
+      if (!isOpen(nx, ny, cur.pos.x, cur.pos.y)) continue;
+      if (!canSwap(cur, nx, ny, false)) continue;
+      const steps = [...node.steps, { creep: cur, dir: d, tx: nx, ty: ny }];
+      const occ = occupant.get(tk);
+      if (!occ) {
+        empty.push({ step: steps[steps.length - 1], sc: score(nx, ny) });
+      } else if (canTuck(occ) && !visited.has(occ.name)) {
+        visited.add(occ.name);
+        nextNodes.push({ creep: occ, steps });
+      }
+    }
+    if (empty.length > 0) {
+      empty.sort((a, b) => b.sc[0] - a.sc[0] || b.sc[1] - a.sc[1]);
+      return [...node.steps, empty[0].step];
+    }
+    for (const next of nextNodes) bfs.push(next);
+  }
+  return undefined;
 }
 
 type WorkVerb = keyof typeof WORK_RANGE;
@@ -326,8 +415,16 @@ export function beginTraffic(): void {
 export function resolveTraffic(): void {
   if (intents.size === 0) return;
   const occupant = new Map<string, Creep>();
-  const key = (room: string, x: number, y: number): string => `${room}:${x},${y}`;
-  for (const c of Object.values(Game.creeps)) occupant.set(key(c.pos.roomName, c.pos.x, c.pos.y), c);
+  for (const c of Object.values(Game.creeps)) occupant.set(tileKey(c.pos.roomName, c.pos.x, c.pos.y), c);
+
+  const claimed = new Set<string>();
+  for (const [name, dir] of intents.entries()) {
+    const c = Game.creeps[name];
+    const off = DIRECTIONS[dir];
+    if (!c || !off || c.fatigue > 0) continue;
+    claimed.add(tileKey(c.pos.roomName, c.pos.x + off[0], c.pos.y + off[1]));
+  }
+  const tucked = new Set<string>();
 
   // Whoever is held up for good asks first: a blocker makes one move a tick, and two creeps trading places use it up.
   const waited = (name: string): number => {
@@ -337,12 +434,13 @@ export function resolveTraffic(): void {
   // Blockers ordered here join the queue, so a whole column shuffles forward.
   const queue = [...intents.keys()].sort((a, b) => waited(b) - waited(a));
   for (const name of queue) {
+    if (tucked.has(name)) continue;
     const mover = Game.creeps[name];
     const direction = intents.get(name);
     if (!mover || !direction || mover.fatigue > 0) continue;
     const [dx, dy] = DIRECTIONS[direction];
-    const blocker = occupant.get(key(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
-    if (!blocker) continue;
+    const blocker = occupant.get(tileKey(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
+    if (!blocker || tucked.has(blocker.name)) continue;
     const held = (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
     const passesEmpty = held && Boolean(mover.memory.d) && !blocker.memory.d && blocker.store.getUsedCapacity() === 0;
     const pushes = hauler(mover)
@@ -353,6 +451,27 @@ export function resolveTraffic(): void {
     if (isBirthTile(mover.pos.roomName, mover.pos.x, mover.pos.y)) continue;
     if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;
+    if (
+      pushes &&
+      heavyWorker(blocker) &&
+      !intents.has(blocker.name) &&
+      !canSwap(blocker, mover.pos.x, mover.pos.y, false)
+    ) {
+      const chain = findTuckChain(mover, blocker, occupant, claimed, tucked);
+      if (chain) {
+        let ok = true;
+        for (let i = chain.length - 1; i >= 0; i--) {
+          const step = chain[i];
+          if (step.creep.move(step.dir) !== OK) {
+            ok = false;
+            break;
+          }
+          tucked.add(step.creep.name);
+          claimed.add(tileKey(mover.pos.roomName, step.tx, step.ty));
+        }
+        if (ok) continue;
+      }
+    }
     const back = (((direction + 3) % 8) + 1) as DirectionConstant;
     if (blocker.move(back) === OK) queue.push(blocker.name);
   }
