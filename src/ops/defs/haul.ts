@@ -98,6 +98,105 @@ function controllerDropSpot(
   return best ? { x: best.x, y: best.y, room: room.name } : null;
 }
 
+const BARE_CTRL_RELAX_AT = 7;
+
+function betterBareSpot(
+  a: { x: number; y: number; slots: number; amount: number; dCtrl: number; dCenter: number },
+  b: { x: number; y: number; slots: number; amount: number; dCtrl: number; dCenter: number },
+  byAmount: boolean
+): boolean {
+  if (byAmount && a.amount !== b.amount) return a.amount > b.amount;
+  if (a.slots !== b.slots) return a.slots > b.slots;
+  if (a.dCtrl !== b.dCtrl) return a.dCtrl < b.dCtrl;
+  if (a.dCenter !== b.dCenter) return a.dCenter < b.dCenter;
+  return a.x < b.x || (a.x === b.x && a.y < b.y);
+}
+
+function bareControllerDropSpot(
+  room: Room,
+  toNode: WorldNode,
+  creep: Creep
+): { x: number; y: number; room: string } | null {
+  const terrain = Game.map.getRoomTerrain(room.name);
+  const cx = toNode.x;
+  const cy = toNode.y;
+  const open = new Uint8Array(49);
+  for (let gx = 0; gx < 7; gx++) {
+    const x = cx - 3 + gx;
+    if (x <= 0 || x >= 49) continue;
+    for (let gy = 0; gy < 7; gy++) {
+      const y = cy - 3 + gy;
+      if (y <= 0 || y >= 49) continue;
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+      if (room.lookForAt(LOOK_STRUCTURES, x, y).some(s => isObstacle(s.structureType))) continue;
+      open[gx * 7 + gy] = 1;
+    }
+  }
+  const pileAt = new Map<number, number>();
+  for (const p of toNode.piles ?? []) {
+    if (p.amount <= 0 || range(p.pos.x, p.pos.y, cx, cy) > 2) continue;
+    const key = p.pos.x * 50 + p.pos.y;
+    pileAt.set(key, (pileAt.get(key) ?? 0) + p.amount);
+  }
+  const cands: { x: number; y: number; slots: number; amount: number; dCtrl: number; dCenter: number }[] = [];
+  let maxSlots = -1;
+  for (let gx = 1; gx <= 5; gx++) {
+    const x = cx - 3 + gx;
+    for (let gy = 1; gy <= 5; gy++) {
+      const y = cy - 3 + gy;
+      if (!open[gx * 7 + gy]) continue;
+      const occ = room.lookForAt(LOOK_CREEPS, x, y)[0];
+      if (occ && occ.id !== creep.id && isStationaryCreep(occ)) continue;
+      let slots = 0;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          if (dx === 0 && dy === 0) continue;
+          if (open[(gx + dx) * 7 + (gy + dy)]) slots++;
+        }
+      }
+      if (slots > maxSlots) maxSlots = slots;
+      cands.push({
+        x,
+        y,
+        slots,
+        amount: pileAt.get(x * 50 + y) ?? 0,
+        dCtrl: range(x, y, cx, cy),
+        dCenter: Math.abs(x - 25) + Math.abs(y - 25)
+      });
+    }
+  }
+  if (cands.length === 0) return null;
+  const minPileSlots = maxSlots >= BARE_CTRL_RELAX_AT ? maxSlots - 1 : maxSlots;
+  let bestPile: (typeof cands)[number] | null = null;
+  let bestOpen: (typeof cands)[number] | null = null;
+  for (const c of cands) {
+    if (c.amount > 0 && c.slots >= minPileSlots && (!bestPile || betterBareSpot(c, bestPile, true))) bestPile = c;
+    if (!bestOpen || betterBareSpot(c, bestOpen, false)) bestOpen = c;
+  }
+  const chosen = bestPile ?? bestOpen;
+  return chosen ? { x: chosen.x, y: chosen.y, room: room.name } : null;
+}
+
+function controllerDropTarget(
+  room: Room,
+  toNode: WorldNode,
+  creep: Creep,
+  ringFull: boolean,
+  anchorStore: NonNullable<WorldNode["stores"]>[number] | undefined
+): { x: number; y: number; room: string } | null {
+  if (ringFull) {
+    const existingPile = toNode.piles?.find(p => {
+      if (p.amount <= 0 || range(p.pos.x, p.pos.y, toNode.x, toNode.y) > 2) return false;
+      if (anchorStore && range(p.pos.x, p.pos.y, anchorStore.pos.x, anchorStore.pos.y) < 2) return false;
+      const occ = room.lookForAt(LOOK_CREEPS, p.pos.x, p.pos.y)[0];
+      return !occ || occ.id === creep.id || !isStationaryCreep(occ);
+    });
+    return existingPile ? { x: existingPile.pos.x, y: existingPile.pos.y, room: room.name } : null;
+  }
+  if (anchorStore || toNode.link) return controllerDropSpot(room, toNode, creep);
+  return bareControllerDropSpot(room, toNode, creep);
+}
+
 function hubTermLoadStorage(fromNode: WorldNode, toNode: WorldNode, creep: Creep): StructureStorage | undefined {
   if (fromNode.kind !== "spawn" || toNode.kind !== "terminal" || fromNode.room !== toNode.room) return undefined;
   const storage = storageOf(fromNode);
@@ -422,24 +521,7 @@ export function runHauling(
         stepOffExit(creep, toNode, { reusePath: 4 });
         return;
       }
-      const hasAnchor = Boolean(anchorStore || toNode.link);
-      const existingPile = toNode.piles?.find(p => {
-        if (p.amount <= 0 || range(p.pos.x, p.pos.y, toNode.x, toNode.y) > 2) return false;
-        if (deliveryRingFull && anchorStore && range(p.pos.x, p.pos.y, anchorStore.pos.x, anchorStore.pos.y) < 2) {
-          return false;
-        }
-        const occ = creep.room.lookForAt(LOOK_CREEPS, p.pos.x, p.pos.y)[0];
-        return !occ || occ.id === creep.id || !isStationaryCreep(occ);
-      });
-      const target = deliveryRingFull
-        ? existingPile
-          ? { x: existingPile.pos.x, y: existingPile.pos.y, room: creepRoomName }
-          : null
-        : hasAnchor
-        ? controllerDropSpot(creep.room, toNode, creep)
-        : existingPile
-        ? { x: existingPile.pos.x, y: existingPile.pos.y, room: creepRoomName }
-        : null;
+      const target = controllerDropTarget(creep.room, toNode, creep, deliveryRingFull, anchorStore);
       if (target) {
         if (nodeRange(creep, target) > 0) moveToward(creep, target, 0, haulMoveOpts(10, expectedEnergy));
         return;
@@ -684,22 +766,7 @@ export function runHauling(
       stepOffExit(creep, toNode, { reusePath: 4 });
       return done();
     }
-    const hasAnchor = Boolean(anchorStore || toNode.link);
-    const existingPile = toNode.piles?.find(p => {
-      if (p.amount <= 0 || range(p.pos.x, p.pos.y, toNode.x, toNode.y) > 2) return false;
-      if (ringFull && anchorStore && range(p.pos.x, p.pos.y, anchorStore.pos.x, anchorStore.pos.y) < 2) return false;
-      const occ = creep.room.lookForAt(LOOK_CREEPS, p.pos.x, p.pos.y)[0];
-      return !occ || occ.id === creep.id || !isStationaryCreep(occ);
-    });
-    const target = ringFull
-      ? existingPile
-        ? { x: existingPile.pos.x, y: existingPile.pos.y, room: creepRoomName }
-        : null
-      : hasAnchor
-      ? controllerDropSpot(creep.room, toNode, creep)
-      : existingPile
-      ? { x: existingPile.pos.x, y: existingPile.pos.y, room: creepRoomName }
-      : null;
+    const target = controllerDropTarget(creep.room, toNode, creep, ringFull, anchorStore);
     if (target) {
       if (nodeRange(creep, target) > 0) {
         moveToward(creep, target, 0, haulMoveOpts(10));
