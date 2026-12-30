@@ -2,8 +2,8 @@ import { CREEP_LIFE, FIGHT_PART_COST, SPAWN_TICKS_PER_PART, bodyCost, partCount,
 import type { Crew, Score } from "../contract";
 import { Flow, Good, flow } from "../flow";
 import type { OpScore, OpsBodyShape, Refill, WorldNode } from "../types";
+import { exitEdgeOf, moveToward } from "./move";
 import type { BodyShape } from "../../sizing";
-import { moveToward } from "./move";
 
 export const PLAN_INTERVAL = 25;
 export const DEAL_CPU = 0.2;
@@ -536,3 +536,7 @@ export function refillNeed(node: WorldNode): number {
 }
 
 export const heldForBodies = (node: WorldNode): number => refillNeed(node) + (node.reserve ?? 0);
+
+export function stepOffExit(creep: Creep, target: { x: number; y: number; room: string }, opts: MoveToOpts): void {
+  if (exitEdgeOf(creep.pos)) moveToward(creep, target, 0, { ...opts, maxRooms: 1 });
+}
