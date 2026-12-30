@@ -1897,36 +1897,71 @@ function comboSupplyStep(
     if (st.store[RESOURCE_ENERGY] > 0) targets.push(st.pos);
   }
   if (targets.length === 0) return null;
+  if (targets.some(pt => range(creep.pos.x, creep.pos.y, pt.x, pt.y) <= 1)) return null;
   const room = creep.room;
   const terrain = Game.map.getRoomTerrain(room.name);
-  let best: { x: number; y: number } | null = null;
-  let bestScore = -Infinity;
-  for (let dx = -1; dx <= 1; dx++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      if (dx === 0 && dy === 0) continue;
-      const x = creep.pos.x + dx;
-      const y = creep.pos.y + dy;
-      if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
-      if (range(x, y, ctrl.pos.x, ctrl.pos.y) > 3) continue;
-      if (range(x, y, link.pos.x, link.pos.y) > 1) continue;
-      if (!targets.some(pt => range(x, y, pt.x, pt.y) <= 1)) continue;
-      const tile = terrain.get(x, y);
-      if (tile === TERRAIN_MASK_WALL) continue;
-      const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
-      if (structs.some(s => isObstacle(s.structureType))) continue;
-      if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) continue;
-      if (room.lookForAt(LOOK_CREEPS, x, y).length > 0) continue;
-      let score = 0;
-      if (tile === TERRAIN_MASK_SWAMP && !structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 30;
-      else if (structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 4;
-      if (structs.some(s => s.structureType === STRUCTURE_CONTAINER)) score -= 6;
-      if (score > bestScore) {
-        bestScore = score;
-        best = { x, y };
+  const scoreComboTile = (x: number, y: number): number | null => {
+    if (x <= 0 || x >= 49 || y <= 0 || y >= 49) return null;
+    if (range(x, y, ctrl.pos.x, ctrl.pos.y) > 3) return null;
+    if (range(x, y, link.pos.x, link.pos.y) > 1) return null;
+    if (!targets.some(pt => range(x, y, pt.x, pt.y) <= 1)) return null;
+    const tile = terrain.get(x, y);
+    if (tile === TERRAIN_MASK_WALL) return null;
+    const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+    if (structs.some(s => isObstacle(s.structureType))) return null;
+    if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) return null;
+    if (room.lookForAt(LOOK_CREEPS, x, y).length > 0) return null;
+    let score = 0;
+    if (tile === TERRAIN_MASK_SWAMP && !structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 30;
+    else if (structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 4;
+    if (structs.some(s => s.structureType === STRUCTURE_CONTAINER)) score -= 6;
+    return score;
+  };
+  const hasCloserUpgrader = (tx: number, ty: number): boolean => {
+    for (let nx = tx - 1; nx <= tx + 1; nx++) {
+      for (let ny = ty - 1; ny <= ty + 1; ny++) {
+        if (nx === tx && ny === ty) continue;
+        if (nx === creep.pos.x && ny === creep.pos.y) continue;
+        if (nx <= 0 || nx >= 49 || ny <= 0 || ny >= 49) continue;
+        if (range(nx, ny, ctrl.pos.x, ctrl.pos.y) > 3) continue;
+        if (range(nx, ny, link.pos.x, link.pos.y) > 1) continue;
+        if (targets.some(pt => range(nx, ny, pt.x, pt.y) <= 1)) continue;
+        const occ = room.lookForAt(LOOK_CREEPS, nx, ny)[0];
+        if (
+          occ &&
+          occ.id !== creep.id &&
+          occ.my &&
+          !occ.spawning &&
+          occ.getActiveBodyparts(WORK) > 0 &&
+          occ.getActiveBodyparts(MOVE) > 0
+        ) {
+          return true;
+        }
       }
     }
+    return false;
+  };
+  for (let r = 1; r <= 2; r++) {
+    let best: { x: number; y: number } | null = null;
+    let bestScore = -Infinity;
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const x = creep.pos.x + dx;
+        const y = creep.pos.y + dy;
+        const baseScore = scoreComboTile(x, y);
+        if (baseScore === null) continue;
+        if (r === 2 && hasCloserUpgrader(x, y)) continue;
+        const score = r === 2 ? baseScore - Math.abs(dx) - Math.abs(dy) : baseScore;
+        if (score > bestScore) {
+          bestScore = score;
+          best = { x, y };
+        }
+      }
+    }
+    if (best) return { x: best.x, y: best.y, room: room.name };
   }
-  return best ? { x: best.x, y: best.y, room: room.name } : null;
+  return null;
 }
 
 /** Draws a parked upgrader's next load from the bank when it stands beside it: no hauler has to carry that. */
