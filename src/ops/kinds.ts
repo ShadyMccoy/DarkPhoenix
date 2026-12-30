@@ -21,6 +21,7 @@ import { reactOp } from "./defs/react";
 import { repairOp } from "./defs/repair";
 import { reserveOp } from "./defs/reserve";
 import { roadHaulOp } from "./defs/roadHaul";
+import { scavengeOp } from "./defs/scavenge";
 import { scoutOp } from "./defs/scout";
 import { sellOp } from "./defs/sell";
 import { sendOp } from "./defs/send";
@@ -46,6 +47,7 @@ export const OP_TYPES: OpTypes = {
   repair: repairOp,
   reserve: reserveOp,
   fill: fillOp,
+  scavenge: scavengeOp,
   mineMineral: mineMineralOp,
   haulMineral: haulMineralOp,
   minHaul: minHaulOp,
@@ -131,6 +133,7 @@ function flowCap(op: Op): number | undefined {
     case "upgrade":
     case "build":
     case "fill":
+    case "scavenge":
     case "haulMineral":
       return op.inputs.supply.rate;
     case "mineMineral":

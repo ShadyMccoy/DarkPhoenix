@@ -53,10 +53,11 @@ import {
   roomsConnect,
   tripBetween
 } from "./paths";
-import { Colony, Den, NodeEdge, NodeGraph, Op, OpPlan, Refill, Trade, Voyage, WorldNode } from "./types";
+import { Colony, Den, NodeEdge, NodeGraph, Op, OpPlan, Refill, Spoils, Trade, Voyage, WorldNode } from "./types";
 import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
 import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import { KEEPER_REACH, setPerils } from "./perils";
+import { hoardNow, openStores, readHoards } from "./hoards";
 import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
@@ -1388,6 +1389,8 @@ const ASIDE = 0.2;
 const LANDS_TOLD = 5;
 /** How old a look may get. */
 const LOOK_AGAIN = 5000;
+/** Less than this in a whole room ends the scavenging there. */
+const LEAST_SPOILS = 200;
 /** Rooms from home a hunter may be sent. */
 const HUNT_REACH = 2;
 /** How long a scout may take to a room before it is given up, and until the next one tries. */
@@ -2049,7 +2052,7 @@ function readPortals(structures: Structure[]): { portals: Portal[]; gates: Gate[
   return { portals, gates };
 }
 
-function lookAt({ room, allStructures, hostiles, sources, minerals }: RoomScan): void {
+function lookAt({ room, allStructures, hostiles, sources, minerals, dropped }: RoomScan): void {
   const rooms = roomFacts();
   const stronghold = allStructures.find(
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) > 0
@@ -2071,6 +2074,10 @@ function lookAt({ room, allStructures, hostiles, sources, minerals }: RoomScan):
   const theirs = Boolean(room.controller?.owner && !room.controller.my);
   const raid = readRaid(hostiles);
   const foeAt = raid && !raid.npc ? Game.time : rooms[room.name]?.foeAt;
+  const free = !room.controller?.owner && guarded.length === 0 && !stronghold;
+  const hoards = free
+    ? readHoards({ room, structures: allStructures, dropped, sources }, rooms[room.name]?.hoards, Game.time)
+    : undefined;
   rooms[room.name] = {
     seen: Game.time,
     closedUntil: heldUntil !== undefined ? heldUntil : theirs ? Game.time + CLOSED_BY_PLAYER : undefined,
@@ -2079,6 +2086,7 @@ function lookAt({ room, allStructures, hostiles, sources, minerals }: RoomScan):
     ...(portals.length > 0 ? { portals } : {}),
     ...(gates.length > 0 ? { gates } : {}),
     raid,
+    ...(hoards ? { hoards } : {}),
     ...(foeAt === undefined ? {} : { foeAt }),
     ...(core ? { core: { x: core.pos.x, y: core.pos.y, hits: core.hits } } : {})
   };
@@ -3450,6 +3458,62 @@ const canObserve = (from: string, target: string, range: number): boolean => {
   return dist !== undefined && Number.isFinite(dist) && dist <= range;
 };
 
+/** Rooms where creeps of ours dig or settle: what lies there on the ground is their own work. */
+function worksites(cache: TickWorldCache): Set<string> {
+  const rooms = new Set(Object.values(cache.realm.colonies).map(c => c.room));
+  for (const { ops } of Object.values(Memory.opsPlans ?? {})) {
+    for (const op of ops) {
+      const room = op.kind === "mine" ? cache.worldCache[op.inputs.sourceNodeId]?.room : undefined;
+      if (room) rooms.add(room);
+    }
+  }
+  return rooms;
+}
+
+/** Energy free to take in the rooms this one looks after, and the walk to it. */
+function readSpoils(cache: TickWorldCache, home: Place): Record<string, Spoils> {
+  const spoils: Record<string, Spoils> = {};
+  const facts = roomFacts();
+  let ours: Set<string> | undefined;
+  for (const room of Object.keys(facts)) {
+    const { hoards, seen = 0 } = facts[room];
+    if (!hoards || cache.realm.lookoutOf[room] !== home.room) continue;
+    if (isClosed(room) || isGuarded(room) || raidOn(room)) continue;
+    ours = ours ?? worksites(cache);
+    const free = ours.has(room) ? hoards.filter(h => h.left) : hoards;
+    const finds = free.map(h => ({ ...hoardNow(h, Game.time - seen, Game.time), x: h.x, y: h.y }));
+    const energy = finds.reduce((sum, f) => sum + f.energy, 0);
+    const refillEt = finds.reduce((sum, f) => sum + f.refillEt, 0);
+    if ((energy < LEAST_SPOILS && refillEt === 0) || wayRaided(home.room, room)) continue;
+    const { x, y } = finds.reduce((best, f) => (f.energy > best.energy ? f : best));
+    const dist = askPath(home, { room, x, y }, 1, false)?.walk?.dist;
+    if (dist === undefined) continue;
+    const scan = cache.rooms.get(room);
+    const isFree = ({ pos }: { pos: RoomPosition }): boolean => free.some(h => h.x === pos.x && h.y === pos.y);
+    const node: WorldNode = {
+      id: `spoils:${room}`,
+      kind: "bank",
+      room,
+      x,
+      y,
+      spots: 1,
+      edges: {},
+      bufferedEnergy: energy,
+      ...(scan
+        ? {
+            live: true,
+            piles: scan.dropped.filter(isFree),
+            stores: openStores({ room: scan.room, structures: scan.allStructures }).filter(
+              isFree
+            ) as WorldNode["stores"]
+          }
+        : {})
+    };
+    spoils[room] = { node, energy, refillEt, dist };
+  }
+  return spoils;
+}
+
 export function buildNodeGraph(room: Room): NodeGraph {
   // 1. Everything seen this tick, shared by all rooms.
   const cache = worldNow();
@@ -3781,6 +3845,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     voyage: realm.voyages[room.name],
     raids,
     cutOff,
+    spoils: primarySpawn ? readSpoils(cache, { room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }) : {},
     safe: (controller?.safeMode ?? 0) > 0,
     cores,
     hostiles: cache.hostiles,

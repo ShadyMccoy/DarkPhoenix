@@ -99,6 +99,8 @@ export interface Inputs {
   repair: Fed;
   reserve: Crewed & { controllerNodeId: string; sources: number };
   fill: Fed;
+  /** Brings home the energy that lies unused in `room`. */
+  scavenge: Fed & { room: string; toNodeId: string };
   mineMineral: Crewed & { mineralNodeId: string; mineralRate: number };
   /** `fuel`: shipping energy the terminal should hold, which the hauler tops up between loads. */
   haulMineral: Crewed & { supply: Flow<"mineral">; toNodeId: string; dist: number; fuel: number };
@@ -154,6 +156,7 @@ export interface Yields {
   repair: "upkeep";
   reserve: "claim";
   fill: "energy";
+  scavenge: "energy";
   mineMineral: "mineral";
   haulMineral: "mineral";
   minHaul: "mineral";

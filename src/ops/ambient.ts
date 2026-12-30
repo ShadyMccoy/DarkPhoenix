@@ -80,6 +80,20 @@ export interface RoomRankEntry {
   ownerSig: string;
 }
 
+/** Energy on one tile that nobody of ours put there. */
+export interface Hoard {
+  x: number;
+  y: number;
+  stored: number;
+  /** On the ground, where it rots. */
+  loose: number;
+  /** In a building whose owner is gone. */
+  left?: boolean;
+  /** What still comes in each tick, seen running over, and until when to count on it. */
+  refill?: number;
+  until?: number;
+}
+
 export interface ObservedRoom {
   /** Last tick it was visible. */
   seen?: number;
@@ -92,6 +106,7 @@ export interface ObservedRoom {
   portals?: Portal[];
   gates?: Gate[];
   raid?: Raid;
+  hoards?: Hoard[];
   /** When another player's fighters were last seen there. */
   foeAt?: number;
   core?: { x: number; y: number; hits: number };
