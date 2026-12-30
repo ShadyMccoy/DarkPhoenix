@@ -53,7 +53,30 @@ Points round down for the whole creep each tick, so GH wants an even number of W
 - At twice the price boosting saves 7%, at three times it loses.
 - 55 WORK parts on GH use 1.1 units a tick of each of Z, K, U, L and H, about three times what W8S26 alone would buy.
 - A room has one mineral and needs level 6 to dig it. Making GH without the market takes five such rooms.
-- The 2x2 race has only H and no market, so no race can show any of this yet.
+- The plain 2x2 race has only H and no market. `--market` adds one, next section.
+
+## The 2x2 with a synthetic market
+
+`npm run race:rcl8 -- --market 1` (or `sell`, `--depth <share>`; `test/sim/market.js`). Prices and volumes come from
+the saved order books of 28-29 December, and assume we win a quarter of the trades. All four rooms start at level 6
+below. Each row is one draw of 6,000 to 9,000 ticks, so 2% between rows is noise.
+
+| Bot | points a tick | WORK parts upgrading boosted |
+|---|---|---|
+| no market | 56.7 | 0 |
+| market, bot as it is | back to about 57 once the terminals stand | 0 |
+| labs priced for our own boosts | 51.5 | 11 |
+| the same, boosting only with 1,000 ticks left | 55.5 | 11 |
+| the same, and the lab jam cleared | 57.5 | 18 |
+
+- **The bot as it is never boosts here.** `labGainEt` counts only what can be made from minerals in stock and sold.
+  No stock, no labs, so nothing is bought. The last three rows are a prototype that is not on any branch.
+- **The lab jam.** The labs close in the two tiles the tender works from. A slow upgrader steps onto one to be
+  boosted, and each time it leaves the tender swaps it back. One stood there for its whole 1,443 ticks. Boosting it from
+  a tile outside, and sending others round the two tiles, gave 1,168 ticks of upgrading instead of 0.
+- **Boosting too late.** `BOOST_MIN_TTL = 100` boosts an upgrader about to die. GH pays back in about 420 ticks.
+- **Fixed, it about breaks even.** 18 boosted parts give 9 points a tick. Energy sold and shipped takes 4.4,
+  spawning 2.5 more. Only two of the four rooms had labs; why the others built none is not known.
 
 ## Left out of the model
 
