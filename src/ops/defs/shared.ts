@@ -366,6 +366,13 @@ function preferStoreAtCtrl(creep: Creep, node: WorldNode, threshold: number, bes
 }
 
 function shouldUseLink(creep: Creep, node: WorldNode, threshold: number, linkEnergy: number): boolean {
+  if (
+    node.kind === "spawn" &&
+    !(node.linkInflowEt && node.linkInflowEt > 0) &&
+    Boolean(node.stores?.some(s => s.store[RESOURCE_ENERGY] >= threshold))
+  ) {
+    return false;
+  }
   const besideLink =
     linkEnergy >= Math.max(1, threshold) &&
     ((Boolean(node.linkFed) && near(creep, node.link!)) ||
