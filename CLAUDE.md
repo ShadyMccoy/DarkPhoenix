@@ -105,6 +105,9 @@ Long-horizon trend checkpoint: ticks until every room of a 2x2 is level 8, from 
 - **`@screeps/engine` is pinned to 4.3.4** (package.json `overrides`): on
   4.4.3 nothing spawns in the mockup. Install with `npm ci` so the committed
   lockfile holds every version.
+- **Watching a sim** (experimental, opt-in): `node scripts/watch.js <scenario | test <name> | gym <name>> --no-open`
+  records a replay into `replays/` (`test/sim/recorder.js`). Tests and gyms never record on their own; record only
+  when someone wants to look.
 - Gate: `npm run test-unit` + `npm run test-integration` (harness
   self-tests + the v2 milestone tests).
 - **Milestones are owner-gated** (REBOOT.md working agreement): acceptance

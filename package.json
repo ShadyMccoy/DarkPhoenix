@@ -10,6 +10,7 @@
     "build:ops:fast": "esbuild src/ops/main.ts --bundle --platform=node --format=cjs --minify --outfile=dist/ops-main.js",
     "build:ops": "tsc --noEmit && npm run build:ops:fast",
     "typecheck": "tsc --noEmit",
+    "watch": "node scripts/watch.js",
     "record": "npm run build:ops && node scripts/record.js",
     "audit:3x3": "npm run build:ops && node scripts/audit-3x3.js",
     "audit:rungs": "npm run build:ops && node scripts/audit-rungs.js",
