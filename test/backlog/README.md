@@ -25,8 +25,11 @@ looked at (`isSealed`) for controllers, not for sources.
 | `falls`: sealed, one wall gone at tick 500 | 10.0 | 9.9 | 4.4 | +5.4 | pass |
 
 The bars (proposed): a sealed source costs no more in bodies than it gives; one in reach gives at least 3 a tick. So both
-ways out pass: leave the source alone, or break a wall down. Not modelled: fog, so the bot learns of a fallen wall for
-free, and walls that shut the way further out than the tiles round the source.
+ways out pass: leave the source alone, or break a wall down. Net counts what dismantling gives, 1 energy per 200 hits,
+rounded down for each creep each tick. A toy bot whose one miner (5 WORK, 3 MOVE) breaks a wall and then digs nets +4.5
+in `sealed` and +0.5 in `sealed-thick` (0.9 salvaged), with nothing hauled in either.
+
+Not modelled: fog, so the bot learns of a fallen wall for free, and walls that shut the way further out than the tiles round the source.
 
 ## Crowded controllers (2026-12-29)
 
@@ -86,7 +89,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | Pure unit suite | `npm run test:fast` | ~2–5s | Formulas, pricing, sizing, planner choices, site offers |
 | Live repros | `npm run test:backlog -- -g "live rooms"` | ~2s | `L02`, `L03` (and any new live-server bug repro) |
 | Orphan gym | `npm run gym:orphans` | ~10s | `CREW_RULES` (`handover`, `site-done`) |
-| Walled gym | `npm run gym:walled` (or `-- --case <id>`) | ~15s | Creeps hired for a source another player walled in (`WALLED-SRC`) |
+| Walled gym | `npm run gym:walled` (or `-- --case <id>`) | ~7s | Creeps hired for a source another player walled in (`WALLED-SRC`) |
 | Filtered world test | `npx mocha --opts test/mocha-central.opts test/world/<file>.test.ts` | 2–15s | Exact mechanism regression guard for the seam you touched |
 | Restart / Stock / Filler | `npm run gym:restart`, `npm run gym:stock`, `scripts/gym-filler.js` | 10–30s | Cold recovery, bank drain, filler throughput |
 | Hub gym | `npm run gym:hub` (or `-- --only dry`) | ~20s | Why a spawn waits: bank empty, energy not carried yet, or saving up |
