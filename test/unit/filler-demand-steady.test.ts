@@ -362,7 +362,7 @@ describe("FILLER-DEMAND-STEADY", () => {
       room: "W0N0",
       rcl: 7,
       spawnCount: 1,
-      storageEnergy: 55000,
+      storageEnergy: 50000,
       ctrlLinkRange: 10,
       withSourceContainers: true
     };
