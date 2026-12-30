@@ -4,12 +4,12 @@
  * The ground and the four walls are those of shard0 E1S27, seen on 2026-12-30: rock on three sides, and a built wall on
  * each of the four tiles a creep could dig from. A miner and three haulers stood outside them, empty.
  *
- * Passing the source over and breaking a wall down both pass: the gym only weighs what the source gave against the
- * bodies hired for it.
+ * Passing the source over and breaking a wall down both pass: the gym only weighs what the source gave, and what
+ * dismantling gave, against the bodies hired for it.
  */
 "use strict";
 
-const { BODYPART_COST } = require("@screeps/common/lib/constants");
+const { BODYPART_COST, DISMANTLE_COST } = require("@screeps/common/lib/constants");
 const { FastSim } = require("./fastSim");
 const { BORDERED_TERRAIN, extensions, towers } = require("./gymStrip");
 
@@ -63,6 +63,19 @@ function fillHome(sim) {
     if (o.type === "spawn") o.store.energy = 300;
     if (o.type === "extension") o.store.energy = 50;
   }
+}
+
+/** Counts the energy creeps get by dismantling: 1 per 200 hits, rounded down for each creep each tick. */
+function countSalvage(sim) {
+  const count = { energy: 0 };
+  const run = sim._creepIntents;
+  sim._creepIntents = function (creep, intents, scope) {
+    const target = intents.dismantle && scope.roomObjects[intents.dismantle.id];
+    const before = target ? target.hits : 0;
+    run.call(this, creep, intents, scope);
+    if (target) count.energy += Math.floor((before - Math.max(0, target.hits)) * DISMANTLE_COST);
+  };
+  return count;
 }
 
 /** Least a source in reach must give per tick; unreserved it holds 5. Proposed, not agreed with the owner. */
@@ -130,11 +143,15 @@ function build(spec, botFile) {
 function runWalledCase(spec, botFile, ticks = 1500) {
   const sim = build(spec, botFile);
   const from = spec.fallsAt || 0;
+  const salvage = countSalvage(sim);
   const hired = new Set();
   let [promised, spent] = [0, 0];
   for (let t = 1; t <= from + ticks; t++) {
     if (t === from) delete sim.roomObjects[wallsOf(sim)[0]._id];
-    if (t === from + 1) sim.resetAudit();
+    if (t === from + 1) {
+      sim.resetAudit();
+      salvage.energy = 0;
+    }
     fillHome(sim);
     sim.tick();
     const counts = t > from;
@@ -152,8 +169,9 @@ function runWalledCase(spec, botFile, ticks = 1500) {
     hired: hired.size,
     promised: promised / ticks,
     dug: dug / ticks,
+    salvaged: salvage.energy / ticks,
     spent: spent / ticks,
-    net: (dug - spent) / ticks,
+    net: (dug + salvage.energy - spent) / ticks,
     walls: wallsOf(sim).length,
     errors: sim.errors.length
   };
