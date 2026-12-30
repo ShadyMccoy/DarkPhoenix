@@ -46,6 +46,7 @@ import {
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
 import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
+import { spareCpu, tickRoomRanks } from "./roomRank";
 import { Tile } from "./sacs";
 import { bankReserve } from "./stock";
 import { inPeril } from "./perils";
@@ -53,7 +54,6 @@ import { keepMemory } from "./keptMemory";
 import { maybeActivateSafeMode } from "./upkeep";
 import { pointsPerEnergy } from "./trade";
 import { runOutposts } from "./outposts";
-import { spareCpu, tickRoomRanks } from "./roomRank";
 import { tilesLeft } from "./sites";
 import { wakes } from "./waking";
 
@@ -217,7 +217,7 @@ function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRo
     cached.voyage !== voyageKey(graph.voyage) ||
     (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
     cachedSiteDone ||
-    cached.ops.some(o => o.kind === "breach" && !graph.nodes[o.inputs.sourceNodeId]?.sealed) ||
+    cached.ops.some(o => o.kind === "breach" && !graph.nodes[o.inputs.nodeId]?.sealed) ||
     (worldHasSite && !cachedHasSite);
 
   const replans = needsReplan && !graph.pending;

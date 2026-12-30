@@ -6,6 +6,9 @@
  *
  * Passing the source over and breaking a wall down both pass: the gym only weighs what the source gave, and what
  * dismantling gave, against the bodies hired for it.
+ *
+ * The controller of that room is shut in too: rock all round but for one tile, and a wall of 7,661 hits on that one. A
+ * reserver stood outside it.
  */
 "use strict";
 
@@ -25,23 +28,37 @@ const SEATS = [
   [1, 1]
 ];
 const LIVE_HITS = 10001;
+const LIVE_CTRL_HITS = 7661;
 const WALL_HITS_MAX = 300000000;
+const CTRL = { x: 38, y: 7 };
+const CTRL_SEAT = { x: 37, y: 6 };
 
 const HOME_GROUND = BORDERED_TERRAIN.map((row, y) => (y === 0 || y === 49 ? row : `${row.slice(0, 49)}.`));
 
 const seat = (dx, dy) => SEATS.some(([x, y]) => x === dx && y === dy);
+const byCtrl = (x, y) => Math.max(Math.abs(x - CTRL.x), Math.abs(y - CTRL.y)) <= 1;
+const isCtrlSeat = o => o.x === CTRL_SEAT.x && o.y === CTRL_SEAT.y;
 const AWAY_GROUND = BORDERED_TERRAIN.map((row, y) =>
   [...row]
     .map((tile, x) => {
       const [dx, dy] = [x - SRC.x, y - SRC.y];
       if (x === 0 && y > 0 && y < 49) return ".";
+      if (byCtrl(x, y) && !isCtrlSeat({ x, y })) return "#";
       return Math.max(Math.abs(dx), Math.abs(dy)) <= 1 && !seat(dx, dy) ? "#" : tile;
     })
     .join("")
 );
 
 const objects = sim => Object.values(sim.roomObjects).filter(Boolean);
-const wallsOf = sim => objects(sim).filter(o => o.type === "constructedWall" && o.room === AWAY);
+const wallsIn = sim => objects(sim).filter(o => o.type === "constructedWall" && o.room === AWAY);
+/** The walls round the source. */
+const wallsOf = sim => wallsIn(sim).filter(o => !isCtrlSeat(o));
+const ctrlWallOf = sim => wallsIn(sim).find(isCtrlSeat);
+const isReserver = creep => creep.body.some(p => p.type === "claim");
+const reservedFor = sim => {
+  const { reservation } = sim.roomObjects.awayCtrl;
+  return reservation ? Math.max(0, reservation.endTime - sim.gameTime) : 0;
+};
 const costOf = creep => creep.body.reduce((sum, p) => sum + BODYPART_COST[p.type], 0);
 
 /** Miners and haulers of the source, and whoever reserves its room. */
@@ -83,6 +100,9 @@ const DUG = 3;
 
 const noLoss = r => r.net >= 0;
 const worked = r => r.dug >= DUG && r.net > 0;
+/** Bodies with CLAIM last 600 ticks, so one hired in vain is replaced soon. */
+const reserved = r => worked(r) && r.reservedFor > 0;
+const leftFree = r => worked(r) && r.reservers === 0;
 
 const WALLED_CASES = [
   { id: "open", asks: "no walls: is the source mined at all?", walls: [], passes: worked },
@@ -112,6 +132,27 @@ const WALLED_CASES = [
     hits: 50000000,
     fallsAt: 500,
     passes: worked
+  },
+  {
+    id: "ctrl-sealed",
+    asks: "the controller walled, as in E1S27: is the wall broken and the room reserved?",
+    walls: [],
+    ctrlHits: LIVE_CTRL_HITS,
+    passes: reserved
+  },
+  {
+    id: "ctrl-thick",
+    asks: "the same behind 50 million hits: is the source mined and no reserver hired?",
+    walls: [],
+    ctrlHits: 50000000,
+    passes: leftFree
+  },
+  {
+    id: "both-sealed",
+    asks: "source and controller walled, all as in E1S27: are both opened?",
+    walls: SEATS,
+    ctrlHits: LIVE_CTRL_HITS,
+    passes: reserved
   }
 ];
 
@@ -126,7 +167,7 @@ function build(spec, botFile) {
     ...towers(4)
   ]);
   sim.addRoom(AWAY, AWAY_GROUND, [
-    { type: "controller", _id: "awayCtrl", x: 38, y: 7 },
+    { type: "controller", _id: "awayCtrl", ...CTRL },
     { type: "source", _id: SOURCE, ...SRC },
     ...spec.walls.map(([dx, dy]) => ({
       type: "constructedWall",
@@ -134,7 +175,10 @@ function build(spec, botFile) {
       y: SRC.y + dy,
       hits: spec.hits || LIVE_HITS,
       hitsMax: WALL_HITS_MAX
-    }))
+    })),
+    ...(spec.ctrlHits
+      ? [{ type: "constructedWall", ...CTRL_SEAT, hits: spec.ctrlHits, hitsMax: WALL_HITS_MAX }]
+      : [])
   ]);
   return sim;
 }
@@ -145,7 +189,7 @@ function runWalledCase(spec, botFile, ticks = 1500) {
   const from = spec.fallsAt || 0;
   const salvage = countSalvage(sim);
   const hired = new Set();
-  let [promised, spent] = [0, 0];
+  let [promised, spent, reservers] = [0, 0, 0];
   for (let t = 1; t <= from + ticks; t++) {
     if (t === from) delete sim.roomObjects[wallsOf(sim)[0]._id];
     if (t === from + 1) {
@@ -159,6 +203,7 @@ function runWalledCase(spec, botFile, ticks = 1500) {
     for (const c of objects(sim)) {
       if (c.type !== "creep" || hired.has(c.name) || !servesAway(sim, c)) continue;
       hired.add(c.name);
+      if (isReserver(c)) reservers++;
       if (counts) spent += costOf(c);
     }
   }
@@ -172,7 +217,9 @@ function runWalledCase(spec, botFile, ticks = 1500) {
     salvaged: salvage.energy / ticks,
     spent: spent / ticks,
     net: (dug + salvage.energy - spent) / ticks,
-    walls: wallsOf(sim).length,
+    walls: wallsIn(sim).length,
+    reservers,
+    reservedFor: reservedFor(sim),
     errors: sim.errors.length
   };
   return { ...result, pass: spec.passes(result) && result.errors === 0 };
@@ -186,7 +233,10 @@ module.exports = {
   SRC,
   WALLED_CASES,
   buildWalled: build,
+  ctrlWallOf,
   fillHome,
+  isReserver,
+  reservedFor,
   runWalledCase,
   servesAway,
   wallsOf

@@ -437,6 +437,16 @@ describe("UNCLAIM-WEAK (nodes.ts & roomRank.ts integration)", () => {
     });
   }
 
+  it("forgets a room lost out of sight, and unclaims the weakest that still stands", () => {
+    const rooms = baseRooms();
+    seedRanks(rooms);
+    const { opsWorld } = (global as any).Memory;
+    opsWorld["ctrl:lost"] = { id: "ctrl:lost", kind: "controller", room: "E7S17", x: 40, y: 29, spots: 4, owned: true };
+    (global as any).Game = makeGame(rooms, 2, {}, 205);
+    assert.deepEqual(buildNodeGraph(rooms.W1N1 as any).shed, { room: "W2N1", controllerNodeId: "ctrl:c_w2n1" });
+    assert.isNotOk(opsWorld["ctrl:lost"].owned);
+  });
+
   it("disables weak owned shedding when Memory.claimRooms is false", () => {
     const rooms = baseRooms();
     seedRanks(rooms);

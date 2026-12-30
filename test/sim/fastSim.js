@@ -714,6 +714,7 @@ class FastSim {
    * @param {boolean} [opts.logConsole=false] Forward bot console.log to stdout
    * @param {boolean} [opts.fog=false] Show the bot only rooms holding something of its own, as the live server does
    * @param {boolean} [opts.realBorders=true] Enforce native border pathfinding rules (pass false to opt out)
+   * @param {boolean} [opts.deterministicCpu=true] Report only intent CPU from Game.cpu.getUsed() (pass false to include wall-clock ms)
    * @param {number} [opts.cpuLimit=500] What the bot is told its CPU limit is
    * @param {number} [opts.bucket=10000] What it is told its bucket holds
    */
@@ -724,6 +725,7 @@ class FastSim {
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;
     this.fog = !!opts.fog;
+    this.deterministicCpu = opts.deterministicCpu !== false;
     this.observedRooms = new Set();
     this.cpuLimit = opts.cpuLimit !== undefined ? opts.cpuLimit : 500;
     this.bucket = opts.bucket !== undefined ? opts.bucket : 10000;
@@ -1125,6 +1127,7 @@ class FastSim {
     const rawMemory = this._makeMemoryBridge();
 
     const getUsedCpu = () => {
+      if (this.deterministicCpu) return intents.cpu;
       const ms = Number(process.hrtime.bigint() - t0) / 1e6;
       return ms + intents.cpu;
     };

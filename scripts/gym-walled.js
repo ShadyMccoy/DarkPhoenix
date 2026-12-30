@@ -1,5 +1,5 @@
 /**
- * Walled gym: does the bot pay for creeps at a source another player walled in? (test/sim/walledGym.js)
+ * Walled gym: does the bot pay for creeps at a source or controller another player walled in? (test/sim/walledGym.js)
  *
  *   npm run gym:walled
  *   node scripts/gym-walled.js [bot] [--case <id>] [--ticks <n>]
@@ -56,6 +56,8 @@ function print(results, seconds) {
       { header: "bodies/t", width: 8, value: rate("spent") },
       { header: "net/t", width: 6, value: rate("net") },
       { header: "walls", width: 5, value: r => r.walls },
+      { header: "claimers", width: 8, value: r => r.reservers },
+      { header: "reserved", width: 8, value: r => r.reservedFor },
       { header: "err", width: 3, value: r => r.errors },
       { header: "", width: 4, value: r => (r.pass ? "pass" : "FAIL") }
     ],
@@ -63,6 +65,7 @@ function print(results, seconds) {
   );
   for (const r of results) console.log(`${r.id}: ${r.asks}`);
   console.log("promised: what the plan says the source gives; salvaged: energy from dismantling");
+  console.log("claimers: creeps hired to reserve the room; reserved: ticks its reservation still has at the end");
   console.log("bodies: energy in the creeps hired for the source");
 }
 

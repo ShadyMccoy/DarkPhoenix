@@ -391,6 +391,25 @@ describe("ROOM-RANK-2", () => {
     }
   });
 
+  it("a record from before it was kept who holds a room: an invader core there tells", () => {
+    const ranksBy = (core?: { x: number; y: number; hits: number }): string[] => {
+      const home = mkRoomFromFixture("W7S25", { owned: true, spawn: { x: 25, y: 25, name: "S1" } });
+      const memory = seedMemoryFromRooms({ W7S25: home, W7S26: mkRoomFromFixture("W7S26") }, 800);
+      g.Game.spawns = { S1: home.find(constants.FIND_MY_SPAWNS)[0] };
+      delete g.Game.rooms.W7S26;
+      Object.assign(memory.opsWorld["ctrl:ctrl_W7S26"], { taken: true, takenUntil: 4800 });
+      memory.opsRooms.W7S26.core = core;
+      g.Game.time = 801;
+      const { buildNodeGraph } = require("../../src/ops/nodes");
+      const { tickRoomRanks } = require("../../src/ops/roomRank");
+      buildNodeGraph(home);
+      tickRoomRanks(50, 5);
+      return Object.keys(memory.roomRanks);
+    };
+    assert.sameMembers(ranksBy({ x: 30, y: 30, hits: 100000 }), ["W7S25", "W7S26"]);
+    assert.sameMembers(ranksBy(), ["W7S25"], "no core, so it may be a player");
+  });
+
   it("main loop hook ranks with the CPU a tick leaves over, also when a big colony uses most of it, and only with a full bucket", () => {
     const rooms = {
       W7S25: mkRoomFromFixture("W7S25", { owned: true, spawn: { x: 25, y: 25, name: "S1" } }),
