@@ -1,0 +1,137 @@
+import {
+  ATTACK_HIT,
+  FighterShape,
+  KEEPER_HITS,
+  SOURCE_REGEN_TICKS,
+  fitToHunt,
+  keeperDuel,
+  nextLair
+} from "../../primitives";
+import type { Den, OpScore } from "../types";
+import { INTENT_CPU, crewed, nowCpu, range } from "./shared";
+import { Report, amount } from "../flow";
+import { moveToward, roomRaided, stepAway } from "./move";
+import type { CreepOpType } from "../contract";
+
+export function scoreHunt(lairs: number): OpScore {
+  const outputEt = (lairs * KEEPER_HITS) / SOURCE_REGEN_TICKS;
+  return {
+    ok: lairs > 0,
+    outputEt,
+    cpEt: 0,
+    consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: 2 * INTENT_CPU },
+    value: outputEt,
+    note: `${lairs} lairs`
+  };
+}
+
+function fighterOf(creep: Creep): FighterShape {
+  const parts = (type: BodyPartConstant): number => creep.body.filter(p => p.type === type).length;
+  return { work: 0, carry: 0, move: parts(MOVE), attack: parts(ATTACK), heal: parts(HEAL) };
+}
+
+const keeperOf = (den: Den, lair: StructureKeeperLair): Creep | undefined =>
+  den.keepers.find(k => k.name === `Keeper${lair.id}`);
+
+const dueIn = (den: Den, lair: StructureKeeperLair): number => (keeperOf(den, lair) ? 0 : lair.ticksToSpawn ?? 0);
+
+function lairToHunt(den: Den, creep: Creep, body: FighterShape): StructureKeeperLair | undefined {
+  const { lairs, hops } = den;
+  const { memory } = creep;
+  const bound = lairs.find(l => l.id === memory.lair);
+  if (lairs.length === 0 || (bound && Game.time + dueIn(den, bound) <= Math.max(Game.time, memory.lairDue ?? 0))) {
+    return bound;
+  }
+  const at = bound ?? creep.pos.findClosestByPath(lairs, { range: 1 }) ?? lairs[0];
+  const due = lairs.map(l => dueIn(den, l));
+  const next = nextLair(due, hops[lairs.indexOf(at)], hops, keeperDuel(body).ticks);
+  memory.lair = lairs[next].id;
+  memory.lairDue = Game.time + due[next];
+  return lairs[next];
+}
+
+export function runHunting(room: string, den: Den | undefined, creep: Creep): Report<"damage"> {
+  const c0 = nowCpu();
+  let output = 0;
+  let deliveredTtl: number | undefined;
+  const wounded = creep.hits < creep.hitsMax;
+  if (roomRaided(room)) {
+    if (wounded) creep.heal(creep);
+    creep.memory.arrived = false;
+    const homeRoom = creep.memory.opRoom;
+    const spawn = homeRoom && homeRoom !== room ? Game.rooms[homeRoom]?.find(FIND_MY_SPAWNS)[0] : undefined;
+    const retreat =
+      homeRoom && homeRoom !== room
+        ? spawn
+          ? { x: spawn.pos.x, y: spawn.pos.y, room: homeRoom }
+          : { x: 25, y: 25, room: homeRoom }
+        : undefined;
+    if (creep.room.name === room) {
+      if (retreat) {
+        moveToward(creep, retreat, 3);
+      } else {
+        const exit = creep.pos.findClosestByRange(FIND_EXIT);
+        if (exit) creep.moveTo(exit, { maxRooms: 2 });
+      }
+    } else if (
+      retreat &&
+      (creep.room.name !== retreat.room || Math.min(creep.pos.x, creep.pos.y, 49 - creep.pos.x, 49 - creep.pos.y) < 4)
+    ) {
+      moveToward(creep, retreat, 3);
+    }
+    return { gave: [amount("damage", room, 0)], cpu: nowCpu() - c0 };
+  }
+  if (creep.room.name !== room || !den) {
+    if (wounded) creep.heal(creep);
+    moveToward(creep, { x: 25, y: 25, room }, 20);
+  } else {
+    if (!creep.memory.arrived) {
+      creep.memory.arrived = true;
+      deliveredTtl = creep.ticksToLive ?? 0;
+    }
+    const away = (o: { pos: RoomPosition }): number => range(creep.pos.x, creep.pos.y, o.pos.x, o.pos.y);
+    const closer = (best: Creep | undefined, k: Creep): Creep => (best && away(best) <= away(k) ? best : k);
+    const guards = new Set(den.lairs.map(l => `Keeper${l.id}`));
+    const prey = den.keepers.filter(k => guards.has(k.name)).reduce(closer, undefined);
+    const body = fighterOf(creep);
+    const hurt = creep.hitsMax - creep.hits;
+    const fit = fitToHunt(body, hurt);
+    const engaged =
+      prey &&
+      away(prey) <= 3 &&
+      keeperDuel(body, { hurt, foe: prey.hits, gap: Math.max(0, away(prey) - 1) }).lost < Infinity;
+    if (prey && engaged && away(prey) <= 1) {
+      const blow = ATTACK_HIT * creep.getActiveBodyparts(ATTACK);
+      const strikes = prey.getActiveBodyparts(ATTACK) > 0 ? 2 : 1;
+      if (creep.attack(prey) === OK) output = Math.min(prey.hits, strikes * blow);
+      creep.memory.lair = den.lairs.find(l => keeperOf(den, l) === prey)?.id;
+      creep.memory.lairDue = Game.time;
+      creep.move(creep.pos.getDirectionTo(prey));
+    } else {
+      if (wounded) creep.heal(creep);
+      const reach = den.keepers.filter(k => away(k) <= 3);
+      if (!engaged && !fit && reach.length > 0) {
+        stepAway(
+          creep,
+          reach.map(k => k.pos)
+        );
+      } else {
+        const close = prey && away(prey) <= 4 ? prey : undefined;
+        const lair = close ? undefined : lairToHunt(den, creep, body);
+        const next = close ?? (lair && keeperOf(den, lair)) ?? lair;
+        const gap = close && !engaged && !fit ? 4 : 1;
+        if (next) moveToward(creep, { x: next.pos.x, y: next.pos.y, room }, gap, { reusePath: 3, maxRooms: 1 });
+      }
+    }
+  }
+  return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+export const huntOp: CreepOpType<"hunt"> = {
+  actor: "creep",
+  traits: { domain: "defense" },
+  station: i => i.room,
+  id: i => `hunt:${i.room}`,
+  score: i => crewed("damage", i.room, i.crew, () => scoreHunt(i.lairs), scoreHunt(i.lairs).outputEt),
+  run: ({ graph }, i, creep) => runHunting(i.room, graph.dens?.[i.room], creep)
+};

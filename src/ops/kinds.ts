@@ -1,56 +1,45 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
 import { Report, amount, flow } from "./flow";
 import {
-  BOOST_MIN_TTL,
   opsBodyCost,
   opsPartCount,
-  prepareLabs,
-  runBreach,
   runBuilding,
   runFilling,
   runHauling,
   runHubKeeper,
-  runHunting,
-  runMinHaul,
-  runMineralHauling,
-  runMineralMining,
   runRepair,
   runSourceMining,
   runTeller,
-  runTending,
   runUpgrading,
   runWork,
-  salvageOf,
-  scoreBreach,
   scoreBuild,
   scoreHaul,
-  scoreHaulMineral,
-  scoreHunt,
-  scoreMinHaul,
   scoreMine,
-  scoreMineMineral,
-  scoreReact,
   scoreRepair,
   scoreRoadHaul,
   scoreSpawn,
   scoreUpgrade,
-  scoreWork,
-  unboostedWorkParts
+  scoreWork
 } from "./ops";
 import { PLAN_INTERVAL, crewed, haulPath } from "./defs/shared";
 import { bidOp } from "./defs/bid";
+import { breachOp } from "./defs/breach";
 import { claimOp } from "./defs/claim";
 import { clearCoreOp } from "./defs/clearCore";
 import { crossOp } from "./defs/cross";
 import { guardOp } from "./defs/guard";
+import { haulMineralOp } from "./defs/haulMineral";
+import { huntOp, scoreHunt } from "./defs/hunt";
 import { linkOp } from "./defs/link";
+import { minHaulOp } from "./defs/minHaul";
+import { mineMineralOp } from "./defs/mineMineral";
+import { reactOp } from "./defs/react";
 import { reserveOp } from "./defs/reserve";
 import { scoutOp } from "./defs/scout";
 import { sellOp } from "./defs/sell";
 import { sendOp } from "./defs/send";
 import { towerOp } from "./defs/tower";
 import { unclaimOp } from "./defs/unclaim";
-import { bankReserve, bankSpare } from "./stock";
 import { layRoad, markFirstSpawn, spawnName } from "./sites";
 import { nextRepair } from "./upkeep";
 import type { NodeGraph, OpsBodyShape } from "./types";
@@ -391,90 +380,10 @@ export const OP_TYPES: OpTypes = {
       return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
     }
   },
-  mineMineral: {
-    actor: "creep",
-    traits: { domain: "mineral", boundary: true },
-    station: i => i.mineralNodeId,
-    id: i => `mineMineral:${i.mineralNodeId}`,
-    score: i => crewed("mineral", i.mineralNodeId, i.crew, ttl => scoreMineMineral(i.crew.body, ttl), i.mineralRate),
-    run: ({ graph }, i, creep) => {
-      const mineral = graph.nodes[i.mineralNodeId];
-      return mineral ? runMineralMining(mineral, creep) : null;
-    }
-  },
-  haulMineral: {
-    actor: "creep",
-    traits: { domain: "mineral", carriesOre: true },
-    station: i => i.supply.at,
-    id: i => `haulMineral:${haulPath(i)}`,
-    score: i =>
-      crewed(
-        "mineral",
-        i.toNodeId,
-        i.crew,
-        ttl => scoreHaulMineral(i.crew.body, i.dist, ttl, i.supply.rate),
-        i.supply.rate,
-        i.supply
-      ),
-    run: ({ graph }, i, creep) => {
-      const from = graph.nodes[i.supply.at];
-      const to = graph.nodes[i.toNodeId];
-      if (!from || !to) return null;
-      const steps = Math.max(1, i.dist - 1);
-      const move = creep.getActiveBodyparts(MOVE);
-      const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
-      const tripTicks =
-        wait + loadedTripTicks(creep.getActiveBodyparts(WORK), creep.getActiveBodyparts(CARRY), move, steps, false);
-      const errand = graph.spawnNode && { hub: graph.spawnNode, fuel: i.fuel, spare: bankSpare(graph) };
-      return runMineralHauling(from, to, creep, tripTicks, errand);
-    }
-  },
-  minHaul: {
-    actor: "creep",
-    traits: { domain: "mineral", carriesOre: true },
-    station: i => i.terminalNodeId,
-    id: i => `minHaul:${i.terminalNodeId}`,
-    score: i =>
-      crewed("mineral", i.terminalNodeId, i.crew, ttl =>
-        scoreMinHaul(i.crew.body, i.dist, ttl, i.resources.length > 0 || i.fuel > 0 ? Infinity : 0)
-      ),
-    run: ({ graph }, i, creep) => {
-      const to = graph.nodes[i.terminalNodeId];
-      const hub = graph.spawnNode;
-      if (!to || !hub) return null;
-      const spare = Math.max(0, bankSpare(graph) - bankReserve(graph));
-      return runMinHaul({ hub, to, dist: i.dist, resources: i.resources, fuel: i.fuel, spare }, creep);
-    }
-  },
-  react: {
-    actor: "creep",
-    traits: { domain: "mineral", carriesOre: true },
-    station: i => i.labNodeId,
-    id: i => `react:${i.labNodeId}`,
-    score: i => crewed("compound", i.labNodeId, i.crew, ttl => scoreReact(i.crew.body, ttl, i.rate), i.rate),
-    prepare: ({ graph }, i) => {
-      const node = graph.nodes[i.labNodeId];
-      const crew = graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
-      if (!node) return;
-      if (!i.boost) {
-        prepareLabs(node, i.goal, crew);
-        return;
-      }
-      const upgradeJob = graph.controllerNode ? `upgrade:${graph.controllerNode.id}` : "";
-      const upgraders = upgradeJob ? graph.rooms[graph.roomName].creeps.filter(c => c.memory.job === upgradeJob) : [];
-      const active = upgraders.some(
-        c =>
-          (c.spawning || (c.ticksToLive ?? 0) > BOOST_MIN_TTL) &&
-          (!i.boost!.creepId || c.id === i.boost!.creepId) &&
-          unboostedWorkParts(c) >= i.boost!.parts
-      );
-      prepareLabs(node, i.goal, crew, active ? i.boost : undefined, upgraders);
-    },
-    run: ({ graph }, i, creep) => {
-      const node = graph.nodes[i.labNodeId];
-      return node ? runTending(node, creep, graph.rooms[graph.roomName].creeps) : null;
-    }
-  },
+  mineMineral: mineMineralOp,
+  haulMineral: haulMineralOp,
+  minHaul: minHaulOp,
+  react: reactOp,
   sell: sellOp,
   bid: bidOp,
   send: sendOp,
@@ -484,29 +393,8 @@ export const OP_TYPES: OpTypes = {
   cross: crossOp,
   guard: guardOp,
   clearCore: clearCoreOp,
-  breach: {
-    actor: "creep",
-    traits: { domain: "defense" },
-    station: i => i.sourceNodeId,
-    id: i => `breach:${i.sourceNodeId}`,
-    score: i => {
-      const broken = crewed("damage", i.sourceNodeId, i.crew, () => scoreBreach(i.crew.body));
-      const salvage = i.crew.rate * salvageOf(scoreBreach(i.crew.body).outputEt);
-      return { ...broken, gives: [broken.gives[0], flow("energy", i.sourceNodeId, salvage)] };
-    },
-    run: ({ graph }, i, creep) => {
-      const source = graph.nodes[i.sourceNodeId];
-      return source ? runBreach(source, i.wall, creep) : null;
-    }
-  },
-  hunt: {
-    actor: "creep",
-    traits: { domain: "defense" },
-    station: i => i.room,
-    id: i => `hunt:${i.room}`,
-    score: i => crewed("damage", i.room, i.crew, () => scoreHunt(i.lairs), scoreHunt(i.lairs).outputEt),
-    run: ({ graph }, i, creep) => runHunting(i.room, graph.dens?.[i.room], creep)
-  },
+  breach: breachOp,
+  hunt: huntOp,
   tower: towerOp
 };
 
