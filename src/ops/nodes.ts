@@ -1075,6 +1075,26 @@ function raidOn(room: string): Raid | undefined {
 /** A free room worth sending a claimer to. */
 const canClaim = (o: ObservedNode): boolean => !o.taken && !o.owned && !o.sealed && !raidOn(o.room);
 
+const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
+  Boolean(ctrl && !ctrl.owner && ctrl.reservation?.username === INVADER && ctrl.reservation.ticksToEnd > 0);
+
+const canClearCore = (
+  o: ObservedNode,
+  liveCtrl: StructureController | undefined | null,
+  me: string | undefined
+): boolean => {
+  if (o.owned || o.sealed || raidOn(o.room)) return false;
+  if (liveCtrl) {
+    if (liveCtrl.owner && !liveCtrl.my) return false;
+    if (liveCtrl.reservation && liveCtrl.reservation.username !== me && liveCtrl.reservation.username !== INVADER) {
+      return false;
+    }
+  } else if (o.taken && o.takenUntil === undefined) {
+    return false;
+  }
+  return true;
+};
+
 function dangerIn(room: string): number {
   const { foeAt } = roomFacts()[room] ?? {};
   return foeAt === undefined ? 0 : dangerAfter(Game.time - foeAt);
@@ -1364,6 +1384,7 @@ interface Realm {
   colonies: Record<string, Colony>;
   sheds: Record<string, { room: string; controllerNodeId: string }>;
   claimMine: Record<string, { room: string; controllerNodeId: string }[]>;
+  coreClear: Record<string, string[]>;
   voyages: Record<string, Voyage>;
   hunts: Record<string, Hunt & { home: string }>;
 }
@@ -1467,10 +1488,68 @@ function readRealm(
   const shedPick = Memory.claimRooms === false ? null : shedColony(homes, lands, slots, walk, blocked);
   const sheds: Record<string, { room: string; controllerNodeId: string }> = {};
   if (shedPick) sheds[shedPick.home] = { room: shedPick.room, controllerNodeId: shedPick.controllerNodeId };
+  const facts = roomFacts();
+  const me = myName();
+  const miningRoomOf = miningOwners(sources, hubs, s =>
+    Boolean(isClosed(s.room) || isGuarded(s.room) || (s.controllerNodeId && worldCache[s.controllerNodeId]?.taken))
+  );
+  const coreRooms = new Set<string>();
+  const coreBlockedLands: Land[] = [];
+  const landRooms = new Set(lands.map(l => l.room));
+  if (slots > 0 && Memory.claimRooms !== false) {
+    for (const o of known) {
+      if (o.kind !== "controller" || hubs.some(h => h.room === o.room)) continue;
+      const info = facts[o.room];
+      if ((info?.closedUntil ?? 0) > Game.time) continue;
+      const liveCtrl = rooms.get(o.room)?.controller;
+      const hasCore = Boolean(info?.core);
+      const invaderHeld = isInvaderReserved(liveCtrl);
+      if (!hasCore && !invaderHeld) continue;
+      if (!canClearCore(o, liveCtrl, me)) continue;
+      const srcCount = sources.filter(s => s.controllerNodeId === o.id).length;
+      if (srcCount <= 0) continue;
+      if (hasCore) coreRooms.add(o.room);
+      if (!landRooms.has(o.room)) {
+        coreBlockedLands.push({
+          room: o.room,
+          controllerNodeId: o.id,
+          sources: srcCount,
+          owned: false,
+          danger: dangerIn(o.room),
+          rank: Memory.roomRanks?.[o.room]?.mean
+        });
+      }
+    }
+  }
+  const corePool = coreBlockedLands.length > 0 ? [...lands, ...coreBlockedLands] : lands;
+  const coreSponsored =
+    coreBlockedLands.length > 0
+      ? sponsorColonies(
+          homes,
+          shedPick ? corePool.filter(l => l.room !== shedPick.room) : corePool,
+          slots,
+          walk,
+          underway
+        )
+      : null;
+  const coreClaimMine =
+    coreBlockedLands.length > 0
+      ? claimMineTargets(homes, corePool, slots, walk, coreSponsored ?? {}, {
+          blocked,
+          miningRooms: new Set(sources.filter(s => miningRoomOf[s.id]).map(s => s.room)),
+          claimEnabled: Memory.claimRooms !== false
+        })
+      : null;
+  const coreReserved =
+    coreSponsored && coreClaimMine
+      ? Object.values(coreSponsored).filter(l => !l.owned && !landRooms.has(l.room)).length +
+        Object.values(coreClaimMine).reduce((sum, list) => sum + list.filter(l => !landRooms.has(l.room)).length, 0)
+      : 0;
+  const openSlots = Math.max(0, slots - coreReserved);
   const sponsored = sponsorColonies(
     homes,
     shedPick ? lands.filter(l => l.room !== shedPick.room) : lands,
-    slots,
+    openSlots,
     walk,
     underway
   );
@@ -1482,10 +1561,7 @@ function readRealm(
     colonies[home] = { room, controllerNodeId, owned: ours, site };
   }
   const claiming = Object.values(colonies).filter(c => !c.owned).length;
-  const voyages = readVoyages(hubs, homes, slots - claiming);
-  const miningRoomOf = miningOwners(sources, hubs, s =>
-    Boolean(isClosed(s.room) || isGuarded(s.room) || (s.controllerNodeId && worldCache[s.controllerNodeId]?.taken))
-  );
+  const voyages = readVoyages(hubs, homes, Math.max(0, openSlots - claiming));
   for (const home of Object.keys(colonies)) {
     const { room, owned: ours } = colonies[home];
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
@@ -1493,7 +1569,7 @@ function readRealm(
   for (const s of sources) if (hunts[s.room]) miningRoomOf[s.id] = hunts[s.room].home;
   const miningRooms = new Set<string>();
   for (const s of sources) if (miningRoomOf[s.id]) miningRooms.add(s.room);
-  const claimMineRaw = claimMineTargets(homes, lands, slots, walk, sponsored, {
+  const claimMineRaw = claimMineTargets(homes, lands, openSlots, walk, sponsored, {
     blocked,
     miningRooms,
     claimEnabled: Memory.claimRooms !== false
@@ -1502,7 +1578,21 @@ function readRealm(
   for (const home of Object.keys(claimMineRaw)) {
     claimMine[home] = claimMineRaw[home].map(({ room, controllerNodeId }) => ({ room, controllerNodeId }));
   }
-  return { hubs, miningRoomOf, lookoutOf: lookoutsOf(hubs), colonies, sheds, claimMine, voyages, hunts };
+  const coreClear: Realm["coreClear"] = {};
+  if (coreRooms.size > 0) {
+    const pickSponsored = coreSponsored ?? sponsored;
+    const pickClaimMine = coreClaimMine ?? claimMineRaw;
+    for (const { room: home } of homes) {
+      const list: string[] = [];
+      const sp = pickSponsored[home];
+      if (sp && coreRooms.has(sp.room)) list.push(sp.room);
+      for (const land of pickClaimMine[home] ?? []) {
+        if (coreRooms.has(land.room) && !list.includes(land.room)) list.push(land.room);
+      }
+      if (list.length > 0) coreClear[home] = list;
+    }
+  }
+  return { hubs, miningRoomOf, lookoutOf: lookoutsOf(hubs), colonies, sheds, claimMine, coreClear, voyages, hunts };
 }
 
 /** The owned room a creep works for: the one that has its job now, whoever hired it. Whoever built a
@@ -2364,8 +2454,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const { realm } = cache;
   const settling = realm.colonies[room.name]?.room;
   const claimMineRooms = new Set((realm.claimMine[room.name] ?? []).map(t => t.room));
+  const coreClearRooms = new Set(realm.coreClear[room.name] ?? []);
   const connect = (a: WorldNode, b: WorldNode): void => {
-    const trailTarget = a === spawnNode && b.kind === "controller" && claimMineRooms.has(b.room) ? b.room : settling;
+    const trailTarget =
+      a === spawnNode && b.kind === "controller" && (claimMineRooms.has(b.room) || coreClearRooms.has(b.room))
+        ? b.room
+        : settling;
     const edge = edgeBetween(a, b, reachOf(b.kind), topo, trailTarget);
     if (edge) a.edges[b.id] = measureRoad(a, b, edge);
   };
@@ -2431,6 +2525,18 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const raid = raidOn(name);
     if (raid) raids[name] = raid;
   }
+  const hasActiveMine = (targetRoom: string): boolean => {
+    const ids = new Set<string>();
+    for (const s of sourceNodes) if (s.room === targetRoom) ids.add(s.id);
+    if (ids.size === 0) return false;
+    if ((Memory.opsPlans?.[room.name]?.ops ?? []).some(op => op.kind === "mine" && ids.has(op.inputs.sourceNodeId))) {
+      return true;
+    }
+    return (cache.creepsByHome.get(room.name) ?? EMPTY_ITEMS).some(c => {
+      const job = c.memory.job ?? "";
+      return job.startsWith("mine:") && ids.has(job.slice(5));
+    });
+  };
   const cores: Record<string, { x: number; y: number; hits: number }> = {};
   for (const [name, info] of Object.entries(roomFacts())) {
     if (
@@ -2438,7 +2544,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
       (info.closedUntil ?? 0) <= Game.time &&
       (name === room.name ||
         ours.has(name) ||
-        (realm.lookoutOf[name] === room.name && sourceNodes.some(s => s.room === name)))
+        coreClearRooms.has(name) ||
+        (realm.lookoutOf[name] === room.name && hasActiveMine(name)))
     ) {
       cores[name] = info.core;
     }
@@ -2465,7 +2572,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
         ) {
           continue;
         }
-        const trailTarget = n.kind === "controller" && claimMineRooms.has(n.room) ? n.room : settling;
+        const trailTarget =
+          n.kind === "controller" && (claimMineRooms.has(n.room) || coreClearRooms.has(n.room)) ? n.room : settling;
         const edge = edgeBetween(from, n, reachOf(n.kind), topo, trailTarget);
         if (edge) steps[n.id] = edge.dist;
       }
