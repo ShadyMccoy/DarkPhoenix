@@ -3517,7 +3517,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const boost = upgradeBoostRef.value;
       const emitBody =
         boost?.mineral === "GH" && body.work > 1 && body.work % 2 === 1
-          ? upgraderBody(budget, body.work, ctrlSteps, { upgrade: "GH" }) ?? body
+          ? upgraderBody(budget, body.work, ctrlWalk, { upgrade: "GH" }) ?? body
           : body;
       const leadTicks = scoreSpawn(emitBody, maxWalkTo(graph, ctrlNode.id)).deliveryTicks ?? 0;
       ops.push(
