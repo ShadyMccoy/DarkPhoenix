@@ -183,29 +183,75 @@ function maxAwayForRange(r: number): number {
 }
 
 const MAX_SPOTS = 12;
-const spotKeysBuf = new Int16Array(MAX_SPOTS);
-const spotAwayBuf = new Uint8Array(MAX_SPOTS);
-const activeKeysBuf = new Int16Array(MAX_SPOTS);
-const activeXBuf = new Uint8Array(MAX_SPOTS);
-const activeYBuf = new Uint8Array(MAX_SPOTS);
-const activeBothBuf = new Uint8Array(MAX_SPOTS);
-const activeRankBuf = new Int8Array(MAX_SPOTS);
-const adjBuf = new Uint8Array(MAX_SPOTS * MAX_SPOTS);
-const restBuf = new Uint8Array(MAX_SPOTS);
-const spotDoorIdxBuf = new Uint8Array(MAX_SPOTS);
-const spotDoorDistBuf = new Int32Array(MAX_SPOTS);
-const ringStamp = new Int32Array(2500);
-const builtStamp = new Int32Array(2500);
-let ringStampId = 0;
-let builtStampId = 0;
+const DX = [-1, -1, -1, 0, 0, 1, 1, 1];
+const DY = [-1, 0, 1, -1, 1, -1, 0, 1];
 
-function nextRingStamp(): number {
-  if (++ringStampId > 0x70000000) {
-    ringStamp.fill(0);
-    ringStampId = 1;
-  }
-  return ringStampId;
+interface PairConfig {
+  fi: number;
+  dFirst: number;
+  dSecond: number;
+  count: number;
+  rel: Int16Array;
+  df: Uint8Array;
+  both: Uint8Array;
+  adj: Uint8Array;
 }
+
+const PAIR_CONFIGS_BY_FI: PairConfig[][] = Array.from({ length: 8 }, () => []);
+for (let fi = 0; fi < 8; fi++) {
+  const fx = DX[fi];
+  const fy = DY[fi];
+  const dFirst = DK[fi];
+  for (let si = 0; si < 8; si++) {
+    const sx = fx + DX[si];
+    const sy = fy + DY[si];
+    if (sx === 0 && sy === 0) continue;
+    const dSecond = sx * 50 + sy;
+    const seen = new Set<number>([0, dFirst, dSecond]);
+    const list: { rx: number; ry: number; rel: number }[] = [];
+    for (let pass = 0; pass < 2; pass++) {
+      const ax = pass === 0 ? fx : sx;
+      const ay = pass === 0 ? fy : sy;
+      for (let di = 0; di < 8; di++) {
+        const rx = ax + DX[di];
+        const ry = ay + DY[di];
+        const r = rx * 50 + ry;
+        if (seen.has(r)) continue;
+        seen.add(r);
+        list.push({ rx, ry, rel: r });
+      }
+    }
+    const count = list.length;
+    const rel = new Int16Array(count);
+    const df = new Uint8Array(count);
+    const both = new Uint8Array(count);
+    const adj = new Uint8Array(count * count);
+    for (let a = 0; a < count; a++) {
+      const la = list[a];
+      rel[a] = la.rel;
+      const dfa = Math.max(Math.abs(la.rx - fx), Math.abs(la.ry - fy));
+      const dsa = Math.max(Math.abs(la.rx - sx), Math.abs(la.ry - sy));
+      df[a] = dfa;
+      both[a] = dfa <= 1 && dsa <= 1 ? 1 : 0;
+      const rowA = a * count;
+      for (let b = 0; b < count; b++) {
+        if (b === a) continue;
+        const lb = list[b];
+        if (Math.max(Math.abs(la.rx - lb.rx), Math.abs(la.ry - lb.ry)) <= REACH) adj[rowA + b] = 1;
+      }
+    }
+    PAIR_CONFIGS_BY_FI[fi].push({ fi, dFirst, dSecond, count, rel, df, both, adj });
+  }
+}
+
+const spotUsableBuf = new Uint8Array(MAX_SPOTS);
+const aliveBuf = new Uint8Array(MAX_SPOTS);
+const restBuf = new Uint8Array(MAX_SPOTS);
+const slotRankBuf = new Int8Array(MAX_SPOTS);
+const spotDoorSlotBuf = new Uint8Array(MAX_SPOTS);
+const spotDoorDistBuf = new Int32Array(MAX_SPOTS);
+const builtStamp = new Int32Array(2500);
+let builtStampId = 0;
 
 function nextBuiltStamp(): number {
   if (++builtStampId > 0x70000000) {
@@ -220,6 +266,7 @@ interface LabContext {
   solidGrid: Uint8Array;
   usableGrid: Uint8Array;
   standingGrid: Uint8Array;
+  awayGrid: Uint8Array;
   bankKey: number;
   bankX: number;
   bankY: number;
@@ -239,189 +286,289 @@ interface Candidate {
   score: number;
 }
 
-/** Two shared feeders reach every lab kept; the third lab completes the ring. */
-function arrangeKeys(
-  spotCount: number,
-  skipIdx: number,
-  firstKey: number,
-  secondKey: number,
-  standingGrid: Uint8Array
-): number[] | null {
-  const fx = X_OF[firstKey];
-  const fy = Y_OF[firstKey];
-  const sx = X_OF[secondKey];
-  const sy = Y_OF[secondKey];
-  let n = 0;
-  for (let i = 0; i < spotCount; i++) {
-    if (i === skipIdx) continue;
-    const k = spotKeysBuf[i];
-    const kx = X_OF[k];
-    const ky = Y_OF[k];
-    activeKeysBuf[n] = k;
-    activeXBuf[n] = kx;
-    activeYBuf[n] = ky;
-    const df = Math.max(Math.abs(kx - fx), Math.abs(ky - fy));
-    const ds = Math.max(Math.abs(kx - sx), Math.abs(ky - sy));
-    activeBothBuf[n] = df <= 1 && ds <= 1 ? 1 : 0;
-    activeRankBuf[n] = (standingGrid[k] ? -10 : 0) + df;
-    n++;
-  }
-  if (n < MIN_LABS) return null;
-  for (let i = 0; i < n; i++) {
-    const ix = activeXBuf[i];
-    const iy = activeYBuf[i];
-    const adjRow = i * n;
-    for (let j = i + 1; j < n; j++) {
-      const near = Math.max(Math.abs(ix - activeXBuf[j]), Math.abs(iy - activeYBuf[j])) <= REACH ? 1 : 0;
-      adjBuf[adjRow + j] = near;
-      adjBuf[j * n + i] = near;
-    }
-  }
-  let bestWorth = 0;
-  let bestI = -1;
-  let bestJ = -1;
-  let bestCount = 0;
-  for (let i = 0; i < n; i++) {
-    const rowI = i * n;
-    const bothI = activeBothBuf[i];
-    for (let j = i + 1; j < n; j++) {
-      if (!adjBuf[rowI + j]) continue;
-      const rowJ = j * n;
-      let count = 2;
-      for (let m = 0; m < n; m++) {
-        if (m !== i && m !== j && adjBuf[rowI + m] && adjBuf[rowJ + m]) count++;
-      }
-      if (count > MAX_LABS) count = MAX_LABS;
-      const worth = count * 10 + bothI + activeBothBuf[j];
-      if (worth > bestWorth) {
-        bestWorth = worth;
-        bestI = i;
-        bestJ = j;
-        bestCount = count;
-      }
-    }
-  }
-  if (bestI < 0 || bestCount < MIN_LABS) return null;
-  const iOff = bestI * n;
-  const jOff = bestJ * n;
-  let restLen = 0;
-  for (let m = 0; m < n; m++) {
-    if (m !== bestI && m !== bestJ && adjBuf[iOff + m] && adjBuf[jOff + m]) restBuf[restLen++] = m;
+function sortRestSlots(termKey: number, cfg: PairConfig, standingGrid: Uint8Array, restLen: number): void {
+  for (let i = 0; i < restLen; i++) {
+    const slot = restBuf[i];
+    slotRankBuf[slot] = (standingGrid[termKey + cfg.rel[slot]] ? -10 : 0) + cfg.df[slot];
   }
   for (let i = 1; i < restLen; i++) {
     const cur = restBuf[i];
-    const curRank = activeRankBuf[cur];
+    const curRank = slotRankBuf[cur];
     let j = i - 1;
-    while (j >= 0 && activeRankBuf[restBuf[j]] > curRank) {
+    while (j >= 0 && slotRankBuf[restBuf[j]] > curRank) {
       restBuf[j + 1] = restBuf[j];
       j--;
     }
     restBuf[j + 1] = cur;
   }
-  const out = new Array<number>(bestCount);
-  out[0] = activeKeysBuf[bestI];
-  out[1] = activeKeysBuf[bestJ];
-  for (let i = 2; i < bestCount; i++) out[i] = activeKeysBuf[restBuf[i - 2]];
-  return out;
 }
 
-function maxAwaySum(spotCount: number, skipIdx: number, count: number): number {
-  let sum = 0;
-  let avail = 0;
-  let minVal = 255;
-  for (let i = 0; i < spotCount; i++) {
-    if (i === skipIdx) continue;
-    const v = spotAwayBuf[i];
-    sum += v;
-    avail++;
-    if (v < minVal) minVal = v;
+function evalDoorCandidate(
+  ctx: LabContext,
+  termKey: number,
+  firstKey: number,
+  secondKey: number,
+  cfg: PairConfig,
+  skipSlot: number,
+  spotCount: number,
+  keptAvail: number,
+  totalAway: number,
+  minAway1: number,
+  minAway2: number,
+  maxAway: number,
+  swamps: number,
+  beat: number,
+  found: Candidate[]
+): void {
+  const avail = skipSlot < 0 ? spotCount : spotCount - 1;
+  if (avail < MIN_LABS) return;
+  const limitLabs = avail < MAX_LABS ? avail : MAX_LABS;
+  const keptBound = keptAvail < limitLabs ? keptAvail : limitLabs;
+  const { awayGrid, standingGrid } = ctx;
+  let sumTop: number;
+  if (skipSlot < 0) {
+    sumTop =
+      avail === limitLabs
+        ? totalAway
+        : avail === limitLabs + 1
+        ? totalAway - minAway1
+        : totalAway - minAway1 - minAway2;
+  } else {
+    const sa = awayGrid[termKey + cfg.rel[skipSlot]];
+    sumTop = avail === limitLabs ? totalAway - sa : totalAway - sa - (sa === minAway1 ? minAway2 : minAway1);
   }
-  return avail > count ? sum - minVal : sum;
+  const swampCost = swamps * SWAMP_POST;
+  if (keptBound * STANDING_WORTH + limitLabs * LAB_WORTH + sumTop / limitLabs - swampCost <= beat) return;
+
+  const { adj, both, rel, count: cfgCount } = cfg;
+  let aliveLen = 0;
+  for (let a = 0; a < cfgCount; a++) {
+    if (spotUsableBuf[a] && a !== skipSlot) aliveBuf[aliveLen++] = a;
+  }
+  const maxPossibleWorth = limitLabs * 10 + 2;
+  let bestWorth = 0;
+  let bestA = -1;
+  let bestB = -1;
+  let bestCount = 0;
+  for (let i = 0; i < aliveLen && bestWorth < maxPossibleWorth; i++) {
+    const a = aliveBuf[i];
+    const rowA = a * cfgCount;
+    const bothA = both[a];
+    for (let j = i + 1; j < aliveLen; j++) {
+      const b = aliveBuf[j];
+      if (!adj[rowA + b]) continue;
+      const rowB = b * cfgCount;
+      let c = 2;
+      for (let m = 0; m < aliveLen; m++) {
+        const sm = aliveBuf[m];
+        if (sm !== a && sm !== b && adj[rowA + sm] && adj[rowB + sm]) c++;
+      }
+      if (c > MAX_LABS) c = MAX_LABS;
+      const worth = c * 10 + bothA + both[b];
+      if (worth > bestWorth) {
+        bestWorth = worth;
+        bestA = a;
+        bestB = b;
+        bestCount = c;
+        if (worth === maxPossibleWorth) break;
+      }
+    }
+  }
+  if (bestA < 0 || bestCount < MIN_LABS) return;
+
+  const keptBound2 = keptAvail < bestCount ? keptAvail : bestCount;
+  const awayUB2 = bestCount === limitLabs ? sumTop / limitLabs : maxAway;
+  if (keptBound2 * STANDING_WORTH + bestCount * LAB_WORTH + awayUB2 - swampCost <= beat) return;
+
+  const bestRowA = bestA * cfgCount;
+  const bestRowB = bestB * cfgCount;
+  const ka = termKey + rel[bestA];
+  const kb = termKey + rel[bestB];
+  let restLen = 0;
+  for (let m = 0; m < aliveLen; m++) {
+    const sm = aliveBuf[m];
+    if (sm !== bestA && sm !== bestB && adj[bestRowA + sm] && adj[bestRowB + sm]) restBuf[restLen++] = sm;
+  }
+
+  let kept = standingGrid[ka] + standingGrid[kb];
+  let awaySum = awayGrid[ka] + awayGrid[kb];
+  if (2 + restLen <= MAX_LABS) {
+    for (let i = 0; i < restLen; i++) {
+      const ks = termKey + rel[restBuf[i]];
+      kept += standingGrid[ks];
+      awaySum += awayGrid[ks];
+    }
+    const fastScore = kept * STANDING_WORTH + bestCount * LAB_WORTH + awaySum / bestCount - swampCost;
+    if (fastScore <= beat) return;
+    sortRestSlots(termKey, cfg, standingGrid, restLen);
+    const fastKeys = new Array<number>(bestCount);
+    fastKeys[0] = ka;
+    fastKeys[1] = kb;
+    for (let i = 2; i < bestCount; i++) fastKeys[i] = termKey + rel[restBuf[i - 2]];
+    found.push({ termKey, firstKey, secondKey, labKeys: fastKeys, score: fastScore });
+    return;
+  }
+
+  sortRestSlots(termKey, cfg, standingGrid, restLen);
+  const takeRest = bestCount - 2;
+  for (let i = 0; i < takeRest; i++) {
+    const ks = termKey + rel[restBuf[i]];
+    kept += standingGrid[ks];
+    awaySum += awayGrid[ks];
+  }
+  const score = kept * STANDING_WORTH + bestCount * LAB_WORTH + awaySum / bestCount - swampCost;
+  if (score <= beat) return;
+  const labKeys = new Array<number>(bestCount);
+  labKeys[0] = ka;
+  labKeys[1] = kb;
+  for (let i = 0; i < takeRest; i++) labKeys[i + 2] = termKey + rel[restBuf[i]];
+  found.push({ termKey, firstKey, secondKey, labKeys, score });
 }
 
-function sitesAt(ctx: LabContext, termKey: number, beat: number): Candidate[] {
-  const { terrainGrid, usableGrid, standingGrid, bankX, bankY, beforeDist } = ctx;
+function sitesAt(
+  ctx: LabContext,
+  termKey: number,
+  beat: number,
+  termBaseUB: number,
+  termKeptBound: number,
+  maxTermSpotAway: number
+): Candidate[] {
+  const { terrainGrid, usableGrid, standingGrid, awayGrid, beforeDist } = ctx;
   const found: Candidate[] = [];
+  const hasStanding = termKeptBound > 0;
+  const keptBonus = termKeptBound * STANDING_WORTH;
+  const baseNeed0 = beat - maxTermSpotAway - keptBonus;
   for (let fi = 0; fi < 8; fi++) {
     const firstKey = termKey + DK[fi];
     if (!usableGrid[firstKey]) continue;
     const firstSwamp = terrainGrid[firstKey] === SWAMP ? 1 : 0;
-    for (let si = 0; si < 8; si++) {
-      const secondKey = firstKey + DK[si];
-      if (secondKey === termKey || !usableGrid[secondKey]) continue;
-      const rStamp = nextRingStamp();
-      ringStamp[termKey] = rStamp;
-      ringStamp[firstKey] = rStamp;
-      ringStamp[secondKey] = rStamp;
+    if (termBaseUB - firstSwamp * SWAMP_POST + 1e-9 <= beat) continue;
+    for (const cfg of PAIR_CONFIGS_BY_FI[fi]) {
+      const secondKey = termKey + cfg.dSecond;
+      if (!usableGrid[secondKey]) continue;
+      const swamps = firstSwamp + (terrainGrid[secondKey] === SWAMP ? 1 : 0);
+      const swampCost = swamps * SWAMP_POST;
+      if (termBaseUB - swampCost + 1e-9 <= beat) continue;
+      const needBase = baseNeed0 + swampCost;
+      const rawNeed = needBase > 0 ? Math.floor((needBase - 1e-9) / LAB_WORTH) + 1 : MIN_LABS;
+      const needSpots = rawNeed > MIN_LABS ? rawNeed : MIN_LABS;
+      const { count, rel } = cfg;
+      if (needSpots > MAX_LABS || count < needSpots) continue;
+
+      let maxRem = count;
       let spotCount = 0;
       let keptAvail = 0;
-      let nonSpotDoorCount = 0;
-      let spotDoorCount = 0;
-      for (let pass = 0; pass < 2; pass++) {
-        const anchor = pass === 0 ? firstKey : secondKey;
-        for (let di = 0; di < 8; di++) {
-          const k = anchor + DK[di];
-          if (ringStamp[k] === rStamp) continue;
-          ringStamp[k] = rStamp;
-          if (usableGrid[k]) {
-            const idx = spotCount++;
-            spotKeysBuf[idx] = k;
-            const d = Math.max(Math.abs(X_OF[k] - bankX), Math.abs(Y_OF[k] - bankY));
-            spotAwayBuf[idx] = d < NEAR_BANK ? d : NEAR_BANK;
-            if (standingGrid[k]) keptAvail++;
-            else if (beforeDist[k] < INF) {
-              spotDoorIdxBuf[spotDoorCount] = idx;
-              spotDoorDistBuf[spotDoorCount] = beforeDist[k];
-              spotDoorCount++;
-            }
-          } else if (!standingGrid[k] && beforeDist[k] < INF) {
-            nonSpotDoorCount++;
+      let totalAway = 0;
+      let minAway1 = 255;
+      let minAway2 = 255;
+      let maxAway = 0;
+      for (let a = 0; a < count; a++) {
+        const k = termKey + rel[a];
+        if (usableGrid[k]) {
+          spotUsableBuf[a] = 1;
+          spotCount++;
+          const away = awayGrid[k];
+          totalAway += away;
+          if (away < minAway1) {
+            minAway2 = minAway1;
+            minAway1 = away;
+          } else if (away < minAway2) {
+            minAway2 = away;
           }
+          if (away > maxAway) maxAway = away;
+          if (hasStanding && standingGrid[k]) keptAvail++;
+        } else {
+          spotUsableBuf[a] = 0;
+          if (--maxRem < needSpots) break;
         }
       }
-      if (spotCount < MIN_LABS) continue;
-      const swamps = firstSwamp + (terrainGrid[secondKey] === SWAMP ? 1 : 0);
+      if (maxRem < needSpots || spotCount < MIN_LABS) continue;
       const maxLabs = spotCount < MAX_LABS ? spotCount : MAX_LABS;
-      if (maxLabs * LAB_WORTH + NEAR_BANK + keptAvail * STANDING_WORTH <= beat) continue;
+      const keptTop = keptAvail < maxLabs ? keptAvail : maxLabs;
+      const sumTopAll =
+        spotCount === maxLabs
+          ? totalAway
+          : spotCount === maxLabs + 1
+          ? totalAway - minAway1
+          : totalAway - minAway1 - minAway2;
+      if (keptTop * STANDING_WORTH + maxLabs * LAB_WORTH + sumTopAll / maxLabs - swampCost <= beat) continue;
 
-      const tryDoor = (skipIdx: number): void => {
-        const avail = skipIdx < 0 ? spotCount : spotCount - 1;
-        if (avail < MIN_LABS) return;
-        const limitLabs = avail < MAX_LABS ? avail : MAX_LABS;
-        const keptBound = keptAvail < limitLabs ? keptAvail : limitLabs;
-        const upperAway = maxAwaySum(spotCount, skipIdx, limitLabs) / limitLabs;
-        if (keptBound * STANDING_WORTH + limitLabs * LAB_WORTH + upperAway - swamps * SWAMP_POST <= beat) return;
-        const labKeys = arrangeKeys(spotCount, skipIdx, firstKey, secondKey, standingGrid);
-        if (!labKeys) return;
-        let kept = 0;
-        let awaySum = 0;
-        for (const lk of labKeys) {
-          if (standingGrid[lk]) kept++;
-          const d = Math.max(Math.abs(X_OF[lk] - bankX), Math.abs(Y_OF[lk] - bankY));
-          awaySum += d < NEAR_BANK ? d : NEAR_BANK;
+      let nonSpotDoorCount = 0;
+      let spotDoorCount = 0;
+      for (let a = 0; a < count; a++) {
+        const k = termKey + rel[a];
+        if (hasStanding && standingGrid[k]) continue;
+        if (beforeDist[k] >= INF) continue;
+        if (spotUsableBuf[a]) {
+          spotDoorSlotBuf[spotDoorCount] = a;
+          spotDoorDistBuf[spotDoorCount] = beforeDist[k];
+          spotDoorCount++;
+        } else {
+          nonSpotDoorCount++;
         }
-        const score =
-          kept * STANDING_WORTH + labKeys.length * LAB_WORTH + awaySum / labKeys.length - swamps * SWAMP_POST;
-        if (score > beat) found.push({ termKey, firstKey, secondKey, labKeys, score });
-      };
+      }
 
-      if (nonSpotDoorCount > 0) tryDoor(-1);
+      if (nonSpotDoorCount > 0) {
+        evalDoorCandidate(
+          ctx,
+          termKey,
+          firstKey,
+          secondKey,
+          cfg,
+          -1,
+          spotCount,
+          keptAvail,
+          totalAway,
+          minAway1,
+          minAway2,
+          maxAway,
+          swamps,
+          beat,
+          found
+        );
+      }
       const remaining = 3 - nonSpotDoorCount;
       if (remaining > 0 && spotDoorCount > 0) {
-        for (let i = 1; i < spotDoorCount; i++) {
-          const curIdx = spotDoorIdxBuf[i];
-          const curDist = spotDoorDistBuf[i];
-          let j = i - 1;
-          while (j >= 0 && spotDoorDistBuf[j] > curDist) {
-            spotDoorIdxBuf[j + 1] = spotDoorIdxBuf[j];
-            spotDoorDistBuf[j + 1] = spotDoorDistBuf[j];
-            j--;
+        const dAvail = spotCount - 1;
+        if (dAvail >= MIN_LABS) {
+          const dLimit = dAvail < MAX_LABS ? dAvail : MAX_LABS;
+          const dKept = keptAvail < dLimit ? keptAvail : dLimit;
+          const dSumTop = dAvail === dLimit ? totalAway - minAway1 : totalAway - minAway1 - minAway2;
+          if (dKept * STANDING_WORTH + dLimit * LAB_WORTH + dSumTop / dLimit - swampCost > beat) {
+            for (let i = 1; i < spotDoorCount; i++) {
+              const curSlot = spotDoorSlotBuf[i];
+              const curDist = spotDoorDistBuf[i];
+              let j = i - 1;
+              while (j >= 0 && spotDoorDistBuf[j] > curDist) {
+                spotDoorSlotBuf[j + 1] = spotDoorSlotBuf[j];
+                spotDoorDistBuf[j + 1] = spotDoorDistBuf[j];
+                j--;
+              }
+              spotDoorSlotBuf[j + 1] = curSlot;
+              spotDoorDistBuf[j + 1] = curDist;
+            }
+            const take = spotDoorCount < remaining ? spotDoorCount : remaining;
+            for (let i = 0; i < take; i++) {
+              evalDoorCandidate(
+                ctx,
+                termKey,
+                firstKey,
+                secondKey,
+                cfg,
+                spotDoorSlotBuf[i],
+                spotCount,
+                keptAvail,
+                totalAway,
+                minAway1,
+                minAway2,
+                maxAway,
+                swamps,
+                beat,
+                found
+              );
+            }
           }
-          spotDoorIdxBuf[j + 1] = curIdx;
-          spotDoorDistBuf[j + 1] = curDist;
         }
-        const take = spotDoorCount < remaining ? spotDoorCount : remaining;
-        for (let i = 0; i < take; i++) tryDoor(spotDoorIdxBuf[i]);
       }
     }
   }
@@ -492,11 +639,18 @@ function planLabSite(whole: LabGround, standingTerminal?: Tile): LabSite | null 
       takenGrid[k] = 1;
     }
   }
+  const awayGrid = new Uint8Array(2500);
   for (let x = 2; x <= 47; x++) {
     const base = x * 50;
+    const dx = x >= bankX ? x - bankX : bankX - x;
     for (let y = 2; y <= 47; y++) {
       const k = base + y;
-      if (terrainGrid[k] !== WALL && !takenGrid[k]) usableGrid[k] = 1;
+      if (terrainGrid[k] !== WALL && !takenGrid[k]) {
+        usableGrid[k] = 1;
+        const dy = y >= bankY ? y - bankY : bankY - y;
+        const d = dx >= dy ? dx : dy;
+        awayGrid[k] = d < NEAR_BANK ? d : NEAR_BANK;
+      }
     }
   }
 
@@ -506,6 +660,7 @@ function planLabSite(whole: LabGround, standingTerminal?: Tile): LabSite | null 
     solidGrid,
     usableGrid,
     standingGrid,
+    awayGrid,
     bankKey,
     bankX,
     bankY,
@@ -529,14 +684,18 @@ function planLabSite(whole: LabGround, standingTerminal?: Tile): LabSite | null 
     return kept;
   };
 
-  const terminals: { k: number; walk: number; ub: number }[] = [];
+  const terminals: { k: number; walk: number; ub: number; kept: number; maxAway: number }[] = [];
   if (standingTerminal) {
     const k = key(standingTerminal);
     const r = rangeKey(k, bankKey);
+    const kept = keptBoundAt(k);
+    const maxAway = r + 3 < NEAR_BANK ? r + 3 : NEAR_BANK;
     terminals.push({
       k,
       walk: 0,
-      ub: MAX_LABS * LAB_WORTH + maxAwayForRange(r) + keptBoundAt(k) * STANDING_WORTH
+      ub: MAX_LABS * LAB_WORTH + maxAwayForRange(r) + kept * STANDING_WORTH,
+      kept,
+      maxAway
     });
   } else {
     for (let x = 2; x <= 47; x++) {
@@ -547,8 +706,10 @@ function planLabSite(whole: LabGround, standingTerminal?: Tile): LabSite | null 
         const walk = nearestDist(beforeDist, k);
         if (walk > SEARCH_WALK) continue;
         const r = Math.max(Math.abs(x - bankX), Math.abs(y - bankY));
-        const ub = MAX_LABS * LAB_WORTH + maxAwayForRange(r) + keptBoundAt(k) * STANDING_WORTH - WALK_WORTH * walk;
-        terminals.push({ k, walk, ub });
+        const kept = keptBoundAt(k);
+        const maxAway = r + 3 < NEAR_BANK ? r + 3 : NEAR_BANK;
+        const ub = MAX_LABS * LAB_WORTH + maxAwayForRange(r) + kept * STANDING_WORTH - WALK_WORTH * walk;
+        terminals.push({ k, walk, ub, kept, maxAway });
       }
     }
   }
@@ -556,9 +717,9 @@ function planLabSite(whole: LabGround, standingTerminal?: Tile): LabSite | null 
 
   let best: LabSite | null = null;
   let bestScore = -Infinity;
-  for (const { k, walk, ub } of terminals) {
+  for (const { k, walk, ub, kept, maxAway } of terminals) {
     if (ub + 1e-9 <= bestScore) break;
-    const cands = sitesAt(ctx, k, bestScore + WALK_WORTH * walk);
+    const cands = sitesAt(ctx, k, bestScore + WALK_WORTH * walk, ub + WALK_WORTH * walk, kept, maxAway);
     if (cands.length === 0) continue;
     cands.sort((a, b) => b.score - a.score);
     for (const cand of cands) {
