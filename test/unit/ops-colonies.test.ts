@@ -1,6 +1,15 @@
 /** Which owned room settles which new one. */
 import { assert } from "chai";
-import { CLAIMER_COST, Land, claimWorth, dangerAfter, shedColony, sponsorColonies } from "../../src/ops/colonies";
+import {
+  CLAIMER_COST,
+  Land,
+  RANK_PER_SOURCE,
+  claimMineTargets,
+  claimWorth,
+  dangerAfter,
+  shedColony,
+  sponsorColonies
+} from "../../src/ops/colonies";
 
 const at: Record<string, number> = { A: 0, near: 50, B: 100, mid: 130, far: 200 };
 const walk = (home: string, land: Land): number => Math.abs(at[home] - at[land.room]);
@@ -84,5 +93,57 @@ describe("ops colonies: who settles what", () => {
   it("a room no home can walk to, or without sources, is left alone", () => {
     assert.deepEqual(rooms(sponsorColonies([big("A")], [land("near")], 5, () => null)), {});
     assert.deepEqual(rooms(sponsorColonies([big("A")], [land("near", { sources: 0 })], 5, walk)), {});
+  });
+
+  describe("ROOM-RANK-3: claim by normalized rank instead of raw sources", () => {
+    const DAY = 20000;
+    const after = (days: number): Partial<Land> => ({ danger: dangerAfter(days * DAY) });
+
+    it("uses rank normalized by RANK_PER_SOURCE when present and positive", () => {
+      assert.equal(claimWorth({ sources: 2, rank: 2 * RANK_PER_SOURCE }, 50), claimWorth({ sources: 2 }, 50));
+      assert.equal(claimWorth({ sources: 1, rank: RANK_PER_SOURCE }, 300), claimWorth({ sources: 1 }, 300));
+      assert.isAbove(claimWorth({ sources: 1, rank: 100 }, 50), claimWorth({ sources: 2, rank: 40 }, 50));
+    });
+
+    it("preserves danger and WIPE_COST calibration under normalization", () => {
+      const daysUntil = (entry: Pick<Land, "sources" | "rank">, steps: number): number => {
+        let days = 0;
+        while (claimWorth({ ...entry, ...after(days) }, steps) <= 0) days++;
+        return days;
+      };
+      assert.equal(daysUntil({ sources: 2, rank: 2 * RANK_PER_SOURCE }, 50), daysUntil({ sources: 2 }, 50));
+      assert.equal(daysUntil({ sources: 1, rank: RANK_PER_SOURCE }, 300), daysUntil({ sources: 1 }, 300));
+      assert.equal(claimWorth({ sources: 2, rank: 120, danger: 1 }, 50), claimWorth({ sources: 2, danger: 1 }, 50));
+      assert.isBelow(claimWorth({ sources: 2, rank: 120, danger: 1 }, 50), 0);
+      assert.isBelow(daysUntil({ sources: 2, rank: 113 }, 50), daysUntil({ sources: 2, rank: 40 }, 50));
+    });
+
+    it("falls back identically to sources when rank is absent, zero, negative, or NaN", () => {
+      const base = claimWorth({ sources: 2 }, 50);
+      assert.equal(claimWorth({ sources: 2, rank: undefined }, 50), base);
+      assert.equal(claimWorth({ sources: 2, rank: 0 }, 50), base);
+      assert.equal(claimWorth({ sources: 2, rank: -25 }, 50), base);
+      assert.equal(claimWorth({ sources: 2, rank: Number.NaN }, 50), base);
+    });
+
+    it("sponsors and claim-mines a farther higher-ranked room over a closer poorer room", () => {
+      const near = land("near", { sources: 2, rank: 25 });
+      const far = land("far", { sources: 2, rank: 115 });
+      assert.deepEqual(rooms(sponsorColonies([big("A")], [near, far], 1, walk)), { A: "far" });
+      assert.deepEqual(
+        claimMineTargets([big("A")], [near, far], 1, walk).A.map(l => l.room),
+        ["far"]
+      );
+    });
+
+    it("keeps shedColony on the same rank scale when both owned and open rooms are ranked", () => {
+      const owned = land("near", { owned: true, sources: 2, rank: 42 });
+      const slightlyBetter = land("near", { room: "mid", controllerNodeId: "ctrl:mid", owned: false, sources: 2, rank: 44 });
+      const sameWalk = (): number => 50;
+      assert.isNull(shedColony([big("A")], [owned, slightlyBetter], 0, sameWalk, new Set()));
+
+      const muchBetter = land("mid", { owned: false, sources: 2, rank: 100 });
+      assert.equal(shedColony([big("A")], [owned, muchBetter], 0, sameWalk, new Set())?.room, "near");
+    });
   });
 });
