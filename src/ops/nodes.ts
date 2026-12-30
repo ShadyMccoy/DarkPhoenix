@@ -1144,7 +1144,8 @@ function readRealm(
       controllerNodeId: o.id,
       sources: sources.filter(s => s.controllerNodeId === o.id).length,
       owned: Boolean(o.owned),
-      danger: dangerIn(o.room)
+      danger: dangerIn(o.room),
+      rank: Memory.roomRanks?.[o.room]?.mean
     }));
   const underway: Record<string, string> = {};
   const blocked = new Set<string>(hubs.map(h => h.room));
@@ -1775,7 +1776,13 @@ function landsFrom(gate: Place): { ctrl: ObservedNode; sources: number; walk: nu
       sources: known.filter(s => s.kind === "source" && s.controllerNodeId === ctrl.id).length,
       walk: spawnTrail(gate, ctrl)
     }))
-    .map(l => ({ ...l, worth: claimWorth({ sources: l.sources, danger: dangerIn(l.ctrl.room) }, l.walk) }))
+    .map(l => ({
+      ...l,
+      worth: claimWorth(
+        { sources: l.sources, danger: dangerIn(l.ctrl.room), rank: Memory.roomRanks?.[l.ctrl.room]?.mean },
+        l.walk
+      )
+    }))
     .filter(l => l.worth > 0 && l.walk < CREEP_CLAIM_LIFE_TIME)
     .sort((a, b) => b.worth - a.worth);
 }
