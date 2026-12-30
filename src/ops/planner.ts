@@ -3869,14 +3869,14 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     graph.openSites.length === 0 &&
     spawnUsed <= 0.48 * spawnCapPartsEt
   ) {
-    const deficit = ops.reduce(
+    const deficitOps = ops.reduce(
       (sum, o) =>
         o.kind === "spawn" || o.kind === "fill" || BODILESS.includes(o.kind) || o.retiring
           ? sum
-          : sum + Math.max(0, o.target - countOpStaff(creeps, o.id, o.replaceLead)),
+          : sum + (countOpStaff(creeps, o.id, 0) < o.target ? 1 : 0),
       0
     );
-    if (deficit <= 1) {
+    if (deficitOps <= 1) {
       const nonFillEt = ops.reduce(
         (sum, o) => (o.kind === "spawn" && o !== fillSpawnOp ? sum + o.score.energyEt : sum),
         0

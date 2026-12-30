@@ -1319,6 +1319,11 @@ export function runHauling(
         )
       : toNode.stores;
   const bank = toNode.bank;
+  const ctrlCont =
+    toNode.kind === "controller" && (toNode.linkFed || fromNode.kind === "source")
+      ? stores?.find(s => s.structureType === STRUCTURE_CONTAINER)
+      : undefined;
+  const ctrlMinFree = (qty: number): number => ((creep.ticksToLive ?? CREEP_LIFE_TIME) <= 5 ? 1 : Math.min(qty, 200));
 
   const moveToReturn = (): void => {
     if (creep.room.name !== fromNode.room) {
@@ -1369,15 +1374,28 @@ export function runHauling(
     }
     let deliveryRingFull = false;
     if (stores && stores.length > 0) {
-      const minFree = toNode.kind === "controller" ? Math.min(expectedEnergy, 600) : 1;
+      const minFree = ctrlCont
+        ? ctrlMinFree(expectedEnergy)
+        : toNode.kind === "controller"
+        ? Math.min(expectedEnergy, 600)
+        : 1;
       const st = stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) >= minFree);
       const ringCandidate =
         toNode.kind === "controller"
-          ? stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && !near(creep, s) && near(creep, s, 2))
+          ? stores.find(
+              s =>
+                (s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 || (s === ctrlCont && !st)) &&
+                !near(creep, s) &&
+                near(creep, s, 2)
+            )
           : undefined;
       deliveryRingFull = ringCandidate !== undefined && storeRingFull(creep.room, ringCandidate);
       if (st && !deliveryRingFull) {
         if (!near(creep, st)) creep.moveTo(st, roadMoveOpts(creep, 8, expectedEnergy));
+        return;
+      }
+      if (ctrlCont && !deliveryRingFull) {
+        if (!near(creep, ctrlCont)) creep.moveTo(ctrlCont, roadMoveOpts(creep, 8, expectedEnergy));
         return;
       }
     }
@@ -1492,6 +1510,16 @@ export function runHauling(
       }
       return done();
     }
+    if (
+      fromNode.kind === "spawn" &&
+      toNode.kind === "controller" &&
+      toNode.linkFed &&
+      ctrlCont &&
+      ctrlCont.store.getFreeCapacity(RESOURCE_ENERGY) < Math.min(cap, 600)
+    ) {
+      if (nodeRange(creep, fromNode) > 2) moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+      return done();
+    }
     const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
     if ((fromNode.owed ?? 0) > 0) {
       if (fromNode.bufferedEnergy < fromNode.owed! + free) {
@@ -1601,16 +1629,25 @@ export function runHauling(
 
   let ringFull = false;
   if (stores && stores.length > 0) {
-    const minFree = toNode.kind === "controller" ? Math.min(carried, 600) : 1;
+    const minFree = ctrlCont ? ctrlMinFree(carried) : toNode.kind === "controller" ? Math.min(carried, 600) : 1;
     const st = stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) >= minFree);
     const ringCandidate =
       toNode.kind === "controller"
-        ? stores.find(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && !near(creep, s) && near(creep, s, 2))
+        ? stores.find(
+            s =>
+              (s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 || (s === ctrlCont && !st)) &&
+              !near(creep, s) &&
+              near(creep, s, 2)
+          )
         : undefined;
     ringFull = ringCandidate !== undefined && storeRingFull(creep.room, ringCandidate);
     if (st && !ringFull) {
       output = moveOrTransfer(creep, st, carried, roadMoveOpts(creep, 8));
       if (output > 0 && carried - output === 0) finishDeliveryReturn();
+      return done();
+    }
+    if (ctrlCont && !ringFull) {
+      if (!near(creep, ctrlCont)) creep.moveTo(ctrlCont, roadMoveOpts(creep, 8));
       return done();
     }
   }

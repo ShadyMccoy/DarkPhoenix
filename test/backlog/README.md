@@ -170,10 +170,11 @@ In this order, except where noted:
 
 ## World tests that fail on `master` (`WORLD-RED`, 2026-12-30)
 
-Of the 152 files in `test/world`, 11 fail on master at `eacff1cc`, and the same tests after the keeper change: `ops-chain`,
-`ops-feed`, `ops-haul-distance`, `ops-hybrid-link`, `ops-labs`, `ops-last-room`, `ops-mineral-anchor`, `ops-react-10`,
-`ops-shared-link`, `ops-stock`, `ops-young-colony`. Causes not looked into. The whole folder takes 20 minutes, four
-files at a time.
+Of the 152 files in `test/world`, 11 failed on master at `eacff1cc`. **9 of 11 are now green:**
+`ops-feed` (`4/4`, `b1cced8`), `ops-haul-distance` (`10/10`), `ops-hybrid-link` (`11/11`), `ops-labs` (`15/15`),
+`ops-last-room` (`2/2`, `4194008`), `ops-mineral-anchor` (`6/6`), `ops-react-10` (`11/11`, `d850bc1`),
+`ops-shared-link` (`2/2`, `ac550e6`), `ops-young-colony` (`1/1`, `82c514c`).
+Remaining: `ops-stock` (`12/13`, `RCL5 100k hauled` now `0.87284` PASS; `RCL4 300k` under active fix `fix-ops-stock-rcl4` after `#221`) and `ops-chain` (`3/4`, test 4 hits 600s timeout).
 
 ## Rebuilding after a spawn is lost (`REBUILD`, 2026-12-29)
 
@@ -194,8 +195,8 @@ On a shard without any spawn of ours (read from the code and seen live, no faili
 Related gaps in holding rooms:
 
 - `CLAIM-NEIGHBOUR`: **Fixed (`96e44ae`, `src/ops/nodes.ts`, unit `59/59`, world `24/24`):** `playerRaidNear(room)` deters claiming and core-clearing adjacent to active player raids (`raidOn(n)?.npc === false`); NPC raids and `lostRooms()` unchanged.
-- `CLAIM-PACE`: shard1 went to 11 rooms while only two ever had a spawn. Nothing holds back claims until the last ones stand.
-- `SAFE-MODE`: the bot never turns safe mode on. W2S32 fell with two charges unused.
+- `CLAIM-PACE`: **Deferred — owner policy first (`#208`):** `sponsorColonies()` already caps real colonies at 1/able standing home; `claimMineTargets()` is the sole uncapped path (`slots - reserved`, falling through to unmined rooms), and literal `K=1` breaks `claim-mine*` (`5/9`, `3/6`) and `2x2` `race:rcl8`. Owner options: `able.length + 2`, active-mined-only `claimMine`, or flat cap `N=3`.
+- `SAFE-MODE`: **Fixed (`37cb111`, `src/ops/{upkeep,main}.ts`, unit `34/34`, world `30/30` incl. `ops-home-evacuation 4/4`):** activates safe mode on player threats to spawn/storage/terminal (range 3 or damaging past tower DPS) or any attacker with standing spawn `< 50%` HP within range 3; skips scouts & routine NPC raids.
 
 ## Two graphs (2026-12-29)
 
