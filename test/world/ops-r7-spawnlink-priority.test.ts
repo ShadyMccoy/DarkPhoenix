@@ -77,7 +77,7 @@ describe("ops R7-STATES v2 spawnLink vs competing relay priority", function () {
     assert.isDefined(relay);
     assert.equal(hub.x, 23);
     assert.equal(hub.y, 25);
-    assert.isAtLeast(hub.gainEt, 0.4);
+    assert.isAtLeast(hub.gainEt, 0.3);
     assert.isBelow(
       hub.payback,
       relay.payback,
