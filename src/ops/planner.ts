@@ -2618,7 +2618,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   };
   if (urgentRepair) planRepair();
-  const buildFirst = graph.openSites.length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade && !downgrading;
+  const hasSpawnSite = graph.openSites.some(s => s.structureType === STRUCTURE_SPAWN);
+  const upgradeFirstRcl8 =
+    rcl === 8 && !yieldToClimbing && Boolean(storage) && bankedEt >= rclUpgradeCap && !hasSpawnSite;
+  const buildFirst =
+    graph.openSites.length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade && !downgrading && !upgradeFirstRcl8;
 
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
@@ -2664,6 +2668,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   const upSpots = ctrlUpgradeSpots();
   let expectedCpEt = 0;
+  let upgradeSpawnDrawEt = 0;
   const upgradeBoostRef: { value?: { mineral: ResourceConstant; labNodeId: string } } = {};
 
   /** The pile at the controller is supply: it covers a horizon of what is burnt there. */
@@ -2918,11 +2923,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if ((useBridge || directCtrlEt > 0.5) && singleParked.ok && singleParked.cpEt > 0) {
       let bridgedEt = 0;
       let usedByBridgeSpawn = 0;
+      let bridgeSpawnDrawEt = 0;
       if (useBridge && bridgeHaulLeg) {
         const haulLeg: ScoredLeg | null = bridgeHaulLeg.kind === "link" ? bridgeTopUp : bridgeHaulLeg;
         const maxBridgeEt = Math.min(bridgeBudgetEt, Math.max(0, rclUpgradeCap - directCtrlEt));
         let haulResidualEt = maxBridgeEt;
         let wireSentEt = 0;
+        let haulDrawEt = 0;
         if (bridgeHaulLeg.kind === "link") {
           const sent = bridgeTopUp
             ? Math.min(bridgeHaulLeg.flow, LINK_CAPACITY / Math.max(1, bridgeHaulLeg.linkRange ?? 1), spawnLinkRemEt)
@@ -2971,6 +2978,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               );
             }
             bridgedEt = wiredEt + Math.max(0, chOut - chTarget * (haulLeg.bodyCostEt / haulLeg.count));
+            haulDrawEt = chOut;
             usedByBridgeSpawn = chSpawn;
             spawnUsed += chSpawn * (bought / chTarget);
             chains.push(
@@ -2980,6 +2988,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             );
           }
         }
+        bridgeSpawnDrawEt = wireSentEt + haulDrawEt;
       }
 
       const combinedCtrlEt = Math.min(rclUpgradeCap, directCtrlEt + bridgedEt);
@@ -3028,6 +3037,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         Math.max(0, physLeft - usedByBridgeSpawn),
         `sink(parked): ${upTarget}xU(${fitBody.work}W${fitBody.carry}C @ ctrl)`
       );
+      if (expectedCpEt > 0) upgradeSpawnDrawEt = Math.min(spawnResidualEt, bridgeSpawnDrawEt);
     } else if (direct) {
       const { body: dBody, each } = direct;
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
@@ -3044,6 +3054,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         physLeft,
         `sink: ${wanted}xU(${dBody.work}W${dBody.carry}C @ d=${ctrlDist.toFixed(0)})`
       );
+      upgradeSpawnDrawEt = expectedCpEt;
     }
   };
 
@@ -3457,6 +3468,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
     } else {
       if (downgrading) spawnResidualEt = Math.max(0, spawnResidualEt - expectedCpEt);
+      else if (upgradeFirstRcl8) spawnResidualEt = Math.max(0, spawnResidualEt - upgradeSpawnDrawEt);
       planBuild();
     }
   }
