@@ -1982,8 +1982,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       allowDirectCtrl && (!viaCore || allowSrcCtrlLink)
         ? evalSourceChain(src, ctrlNode, walkSteps, maxSpawnLeft, allowSrcCtrlLink, sourceRate)
         : null;
+    const bareCtrlLink = Boolean(ctrlNode.link && (ctrlNode.stores?.length ?? 0) === 0 && spawnCanFeedCtrlLink);
     const viaCtrl =
-      rawViaCtrl && (viaDirectCtrlTarget || viaLinkToCtrl || Boolean(rawViaCtrl.leg.relay)) ? rawViaCtrl : null;
+      rawViaCtrl &&
+      (viaDirectCtrlTarget || viaLinkToCtrl || Boolean(rawViaCtrl.leg.relay)) &&
+      !(bareCtrlLink && (rawViaCtrl.leg.kind === "haul" || rawViaCtrl.leg.kind === "roadHaul") && !rawViaCtrl.leg.relay)
+        ? rawViaCtrl
+        : null;
 
     const chosen =
       viaCtrl && (!viaSpawn || viaCtrl.netEt > viaSpawn.netEt + 0.01 || (viaPinnedRelay && Boolean(viaCtrl.leg.relay)))
@@ -3317,7 +3322,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         (s, o) => (o.kind === "link" && o.inputs.supply.at === spawnNode.id ? s + o.inputs.supply.rate : s),
         0
       );
-      const hubFlowEt = Math.max(spawnLinkInEt, spawnLinkOutActualEt);
+      const hubFlowEt = spawnLinkInEt + spawnLinkOutActualEt;
       const nextBody = tellerBody(hubFlowEt, tellerBudget);
       if (nextBody && tellerSpawnIdx >= 0 && nextBody.carry !== tellerOp.inputs.crew.body.carry) {
         const oldSpawn = ops[tellerSpawnIdx] as OpOf<"spawn">;

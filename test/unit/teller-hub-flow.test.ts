@@ -204,7 +204,7 @@ describe("hub teller sizing follows actual outbound spawn->ctrl link flow", () =
     assert.deepEqual(teller!.body, { work: 0, carry: 16, move: 0 });
   });
 
-  it("keeps teller at 4C when inbound links total <= 20 e/t and outbound spawn->ctrl link is <= 20 e/t", () => {
+  it("sizes teller to 16C when inbound links and outbound spawn->ctrl link each stay <= 20 e/t but sum > 20 e/t", () => {
     const plan = planRoom(
       buildHubGraph({
         rcl: 7,
@@ -214,15 +214,20 @@ describe("hub teller sizing follows actual outbound spawn->ctrl link flow", () =
         linkedSourceCount: 1
       })
     );
+    const inFlow = plan.ops
+      .filter(o => o.kind === "link" && o.inputs.toNodeId === "spawn:W0N0")
+      .reduce((s, o) => s + o.inputs.supply.rate, 0);
     const outLink = plan.ops.find(o => o.kind === "link" && o.inputs.supply.at === "spawn:W0N0");
     assert.isDefined(outLink, "expected outbound spawn->ctrl link op");
+    assert.isAtMost(inFlow, 20, "expected low-flow inbound link");
     assert.isAtMost(outLink!.inputs.supply.rate, 20, "expected low-flow outbound link");
+    assert.isAbove(inFlow + outLink!.inputs.supply.rate, 20, "expected combined serial hub flow > 20 e/t");
 
     const teller = plan.ops.find(
       o => o.kind === "haul" && o.inputs.supply.at === "spawn:W0N0" && o.inputs.toNodeId === "spawn:W0N0"
     );
     assert.isDefined(teller, "expected post teller op");
-    assert.deepEqual(teller!.body, { work: 0, carry: 4, move: 0 });
+    assert.deepEqual(teller!.body, { work: 0, carry: 16, move: 0 });
   });
 
   it("keeps teller at 4C when inbound=0 and outbound spawn->ctrl link is <= 20 e/t", () => {
