@@ -13,8 +13,8 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 
 | Test | In the open | In rock | Bar |
 |---|---:|---:|---:|
-| `ops-feed` `feed-preterm`: points a tick in a level 3 room fed by its level 8 neighbour | 26.2 | 21.8 (14.2 to 24.6 with the rock turned four ways) | above 25 |
-| `ops-shared-link`: share of upgrader work standing empty beside a full bank | 7.9% | 13.2% (3.9% to 13.2%) | below 10% |
+| `ops-feed` `feed-preterm`: points a tick in a level 3 room fed by its level 8 neighbour | 26.2 | 21.8 -> `24.21` (`FIX-TRAFFIC-SWAP` + `FIX-SHARED-LINK-PILE`, `fix-crowd-planner` in flight) | above 25 |
+| `ops-shared-link`: share of upgrader work standing empty beside a full bank | 7.9% | **FIXED (`f510302` + `ac550e6`): `6.27%` (`looped=0`, `2/2` PASS)** | below 10% |
 | `ops-react-10`: hires made to wait by a lab tender, in 5,000 ticks | 0 | 1 | 0 |
 
 ## Ranked Open Backlog (as of `ad9426f`)
