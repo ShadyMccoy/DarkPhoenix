@@ -99,6 +99,8 @@ function withEnv(fakeGame: any, fn: () => void): void {
   try {
     fn();
   } finally {
+    (global as any).Game = { time: -999999 };
+    claimHarvest({ id: "__flush__", energy: 0 } as any, 0);
     if (prevGame === undefined) delete (global as any).Game;
     else (global as any).Game = prevGame;
     if (prevPos === undefined) delete (global as any).RoomPosition;

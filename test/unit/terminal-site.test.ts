@@ -47,13 +47,13 @@ const constants: Record<string, any> = {
 
 function installGlobals() {
   const g = global as any;
-  const saved: Record<string, any> = {};
+  const saved: Record<string, PropertyDescriptor | undefined> = {};
   for (const [k, v] of Object.entries(constants)) {
-    saved[k] = g[k];
+    saved[k] = Object.getOwnPropertyDescriptor(global, k);
     g[k] = v;
   }
-  saved.Game = g.Game;
-  saved.RoomPosition = g.RoomPosition;
+  saved.Game = Object.getOwnPropertyDescriptor(global, "Game");
+  saved.RoomPosition = Object.getOwnPropertyDescriptor(global, "RoomPosition");
   g.RoomPosition = class {
     constructor(public x: number, public y: number, public roomName: string) {}
   };
@@ -77,7 +77,10 @@ function installGlobals() {
     }
   };
   return () => {
-    for (const [k, v] of Object.entries(saved)) g[k] = v;
+    for (const [k, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(global, k, desc);
+      else delete g[k];
+    }
   };
 }
 

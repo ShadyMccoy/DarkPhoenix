@@ -198,18 +198,26 @@ function spyFloodWalks(
 }
 
 describe("RESET-CPU edge symmetry and connect loop", () => {
-  const savedGame = (global as any).Game;
-  const savedMemory = (global as any).Memory;
+  const savedKeys = [...Object.keys(globals), "Game", "Memory"];
+  let savedDescriptors: Record<string, PropertyDescriptor | undefined> = {};
+
+  beforeEach(() => {
+    savedDescriptors = {};
+    for (const k of savedKeys) savedDescriptors[k] = Object.getOwnPropertyDescriptor(global, k);
+  });
 
   afterEach(() => {
-    (global as any).Game = savedGame;
-    (global as any).Memory = savedMemory;
+    for (const k of savedKeys) {
+      const desc = savedDescriptors[k];
+      if (desc) Object.defineProperty(global, k, desc);
+      else delete (global as any)[k];
+    }
     limitRooms([], {});
   });
 
   function setupRooms(withPortal: boolean) {
-    const portals = withPortal ? [{ x: 30, y: 25, to: { roomName: "W5N5", x: 10, y: 10 } }] : [];
-    const rHome = mkRoom("W1N1", {
+    const portals = withPortal ? [{ x: 30, y: 25, to: { roomName: "E65S65", x: 10, y: 10 } }] : [];
+    const rHome = mkRoom("E61S61", {
       owned: true,
       spawn: { x: 25, y: 25, name: "Home1" },
       storage: { id: "st_home", x: 24, y: 25 },
@@ -218,7 +226,7 @@ describe("RESET-CPU edge symmetry and connect loop", () => {
       sources: [{ id: "s_home", x: 15, y: 25 }],
       portals
     });
-    const rOther = mkRoom("W2N1", {
+    const rOther = mkRoom("E62S61", {
       owned: true,
       spawn: { x: 25, y: 25, name: "Other1" },
       storage: { id: "st_other", x: 24, y: 25 },
@@ -226,12 +234,12 @@ describe("RESET-CPU edge symmetry and connect loop", () => {
       ctrl: { id: "c_other", x: 25, y: 35 },
       sources: [{ id: "s_other", x: 15, y: 25 }]
     });
-    const rFar = mkRoom("W3N1", {
+    const rFar = mkRoom("E63S61", {
       owned: false,
       ctrl: { id: "c_far", x: 20, y: 20 },
       sources: [{ id: "s_far", x: 10, y: 20 }]
     });
-    return { W1N1: rHome, W2N1: rOther, W3N1: rFar };
+    return { E61S61: rHome, E62S61: rOther, E63S61: rFar };
   }
 
   it("reuses reverse range===1 edges without flooding from remote nodes when !hasDoors()", () => {
@@ -239,12 +247,12 @@ describe("RESET-CPU edge symmetry and connect loop", () => {
     installWorld(rooms, 100);
     let graph!: ReturnType<typeof buildNodeGraph>;
     const calls = spyFloodWalks(() => {
-      graph = buildNodeGraph(rooms.W1N1 as any);
+      graph = buildNodeGraph(rooms.E61S61 as any);
     });
 
     const spawn = graph.spawnNode!;
-    const remoteBank = graph.banks.find(b => b.room === "W2N1")!;
-    const remoteTerm = graph.terminalTargets.find(t => t.room === "W2N1")!;
+    const remoteBank = graph.banks.find(b => b.room === "E62S61")!;
+    const remoteTerm = graph.terminalTargets.find(t => t.room === "E62S61")!;
     const otherSrc = graph.sourceNodes.find(s => s.id === "src:s_other")!;
     const farSrc = graph.sourceNodes.find(s => s.id === "src:s_far")!;
     const farCtrl = graph.controllerNodes.find(c => c.id === "ctrl:c_far")!;
@@ -270,13 +278,13 @@ describe("RESET-CPU edge symmetry and connect loop", () => {
     assert.isOk(spawn.edges[otherCtrl.id]);
 
     const remoteToHome = calls.filter(
-      c => c.range === 1 && (c.startRoom === "W2N1" || c.startRoom === "W3N1") && c.toRoom === "W1N1"
+      c => c.range === 1 && (c.startRoom === "E62S61" || c.startRoom === "E63S61") && c.toRoom === "E61S61"
     );
     assert.lengthOf(remoteToHome, 0, `expected zero remote->home floods, got ${JSON.stringify(remoteToHome)}`);
 
-    const firstToOtherBank = calls.findIndex(c => c.toRoom === "W2N1" && c.toX === 24 && c.toY === 25);
+    const firstToOtherBank = calls.findIndex(c => c.toRoom === "E62S61" && c.toX === 24 && c.toY === 25);
     assert.isAtLeast(firstToOtherBank, 0);
-    assert.equal(calls[firstToOtherBank].startRoom, "W1N1");
+    assert.equal(calls[firstToOtherBank].startRoom, "E61S61");
   });
 
   it("disables reverse symmetry reuse when hasDoors() is true", () => {
@@ -284,17 +292,17 @@ describe("RESET-CPU edge symmetry and connect loop", () => {
     installWorld(rooms, 200);
     let graph!: ReturnType<typeof buildNodeGraph>;
     const calls = spyFloodWalks(() => {
-      graph = buildNodeGraph(rooms.W1N1 as any);
+      graph = buildNodeGraph(rooms.E61S61 as any);
     });
 
     const spawn = graph.spawnNode!;
     const otherCtrl = graph.controllerNodes.find(c => c.id === "ctrl:c_other")!;
-    const remoteBank = graph.banks.find(b => b.room === "W2N1")!;
+    const remoteBank = graph.banks.find(b => b.room === "E62S61")!;
     assert.isOk(spawn.edges[remoteBank.id]);
     assert.isOk(remoteBank.edges[spawn.id]);
     assert.isOk(otherCtrl.edges[spawn.id]);
 
-    const fromOther = calls.filter(c => c.startRoom === "W2N1" && c.toRoom === "W1N1");
+    const fromOther = calls.filter(c => c.startRoom === "E62S61" && c.toRoom === "E61S61");
     assert.isAbove(fromOther.length, 0, "expected reverse Flood.walk calls when portals exist");
   });
 
@@ -303,13 +311,13 @@ describe("RESET-CPU edge symmetry and connect loop", () => {
     installWorld(rooms, 300);
     let graph!: ReturnType<typeof buildNodeGraph>;
     const calls = spyFloodWalks(() => {
-      graph = buildNodeGraph(rooms.W1N1 as any);
+      graph = buildNodeGraph(rooms.E61S61 as any);
     });
 
     const spawn = graph.spawnNode!;
     const farCtrl = graph.controllerNodes.find(c => c.id === "ctrl:c_far")!;
     assert.isOk(spawn.edges[farCtrl.id]);
     assert.isUndefined(farCtrl.edges[spawn.id]);
-    assert.isEmpty(calls.filter(c => c.startRoom === "W3N1" && c.toRoom === "W1N1"));
+    assert.isEmpty(calls.filter(c => c.startRoom === "E63S61" && c.toRoom === "E61S61"));
   });
 });
