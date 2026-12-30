@@ -1877,4 +1877,6 @@ class FastSim {
   }
 }
 
+if (process.env.REPLAY_NAME) require("./recorder").recordAll(FastSim);
+
 module.exports = { FastSim, parseTerrain, gclForLevel };

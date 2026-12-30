@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Lab replay</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #14161a;
+      color: #d6d8dc;
+      font: 14px system-ui, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    #bar {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      padding: 10px 14px;
+      flex-wrap: wrap;
+    }
+    #seek {
+      flex: 1;
+      min-width: 200px;
+    }
+    button,
+    select {
+      background: #2a2e36;
+      color: inherit;
+      border: 1px solid #4a505c;
+      border-radius: 4px;
+      padding: 5px 12px;
+      font: inherit;
+    }
+    #tick {
+      font-variant-numeric: tabular-nums;
+      min-width: 80px;
+    }
+    #wrap {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      justify-content: center;
+      gap: 20px;
+      padding: 0 14px 14px;
+    }
+    canvas {
+      height: 100%;
+      max-width: 72%;
+      object-fit: contain;
+    }
+    #side {
+      width: 270px;
+      overflow: auto;
+      line-height: 1.7;
+      font-variant-numeric: tabular-nums;
+    }
+    #side b {
+      font-size: 18px;
+      color: #fff;
+    }
+    #side i {
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      margin-right: 7px;
+      border-radius: 2px;
+    }
+    #speed {
+      width: 80px;
+      background: #2a2e36;
+      color: inherit;
+      border: 1px solid #4a505c;
+      border-radius: 4px;
+      padding: 5px;
+      font: inherit;
+    }
+    #speedbar {
+      vertical-align: middle;
+      width: 130px;
+    }
+  </style>
+  <div id="bar">
+    <a href="index.html" style="color: #8fc1ff">All replays</a>
+    <button id="play">Pause</button><button id="back">−1</button><button id="fwd">+1</button
+    ><button id="next">Next reaction step</button>
+    <label>Speed <input id="speedbar" type="range" min="0" max="1000" aria-label="Speed slider" /></label
+    ><label
+      ><input id="speed" type="number" min="0.5" max="300" step="any" value="8" aria-label="Ticks per second" />
+      ticks/s</label
+    ><button id="nextsend">Next send</button> <input id="seek" type="range" min="0" value="0" aria-label="Tick" /><span
+      id="tick"
+    ></span>
+  </div>
+  <div id="wrap">
+    <canvas id="c"></canvas>
+    <div id="side"></div>
+  </div>
+  <script>
+    const D = /*DATA*/ null,
+      $ = (i) => document.getElementById(i),
+      F = D.frames,
+      N = F.length;
+    const COL = {
+      H: "#9aa3ad",
+      O: "#b9c0c8",
+      U: "#4cc3ff",
+      L: "#4be08a",
+      K: "#a673ff",
+      Z: "#f2c86b",
+      X: "#ff6b6b",
+      G: "#ffffff",
+      OH: "#7f8fb0",
+      ZK: "#d08c4a",
+      UL: "#35bfae",
+      GH: "#dcb8ff",
+      GH2O: "#c07bff",
+      XGH2O: "#ff5fd0",
+    };
+    const col = (m) => COL[m] || "#c9a0ff",
+      rgb = (m) => col(m);
+    const pts = [...D.labs, D.terminal, ...D.posts],
+      x0 = Math.max(0, Math.min(...pts.map((p) => p.x)) - 3),
+      x1 = Math.min(49, Math.max(...pts.map((p) => p.x)) + 3),
+      y0 = Math.max(0, Math.min(...pts.map((p) => p.y)) - 3),
+      y1 = Math.min(49, Math.max(...pts.map((p) => p.y)) + 3);
+    const S = 90,
+      W = (x1 - x0 + 1) * S,
+      H = (y1 - y0 + 1) * S,
+      c = $("c"),
+      g = c.getContext("2d");
+    c.width = W;
+    c.height = H;
+    const X = (x) => (x - x0 + 0.5) * S,
+      Y = (y) => (y - y0 + 0.5) * S;
+    const box = (x, y, k, f, s) => {
+      g.fillStyle = f;
+      g.fillRect(X(x) - k / 2, Y(y) - k / 2, k, k);
+      if (s) {
+        g.strokeStyle = s;
+        g.lineWidth = 2;
+        g.strokeRect(X(x) - k / 2, Y(y) - k / 2, k, k);
+      }
+    };
+    const text = (s, x, y, size, f) => {
+      g.font = `600 ${size}px system-ui,sans-serif`;
+      g.fillStyle = f;
+      g.textAlign = "center";
+      g.fillText(s, x, y);
+    };
+    const MAXS = +$("speed").max,
+      MINS = 0.5;
+    let speed = +$("speed").value;
+    const setSpeed = (v, typed) => {
+      if (!(v > 0)) return;
+      speed = Math.max(MINS, Math.min(MAXS, v));
+      if (!typed) $("speed").value = speed < 10 ? speed.toFixed(1) : Math.round(speed);
+      $("speedbar").value = (1000 * Math.log(speed / MINS)) / Math.log(MAXS / MINS);
+    };
+    $("speedbar").oninput = (e) => setSpeed(MINS * Math.pow(MAXS / MINS, e.target.value / 1000));
+    $("speed").oninput = (e) => setSpeed(+e.target.value, true);
+    $("speed").onchange = () => setSpeed(speed);
+    setSpeed(speed);
+    const TOTAL = F.map(() => []);
+    {
+      const now = [];
+      F.forEach((f, i) =>
+        f.l.forEach((l, k) => {
+          if (l[3] || l[2] > (i ? F[i - 1].l[k][2] : 0)) now[k] = l[2] + 1;
+          TOTAL[i][k] = now[k] || 1;
+        })
+      );
+    }
+    $("nextsend").onclick = () => {
+      const s = D.sends.find((s) => s.i > cur) || D.sends[0];
+      if (s) go(s.i);
+    };
+    $("nextsend").hidden = !D.sends.length;
+    let cur = 0,
+      acc = 0,
+      on = true,
+      lt = performance.now();
+    function draw(f) {
+      const A = F[cur],
+        P = F[Math.max(0, cur - 1)];
+      for (let y = y0; y <= y1; y++)
+        for (let x = x0; x <= x1; x++) {
+          const t = D.terrain[y][x];
+          g.fillStyle = t == "#" ? "#0c0d0f" : t == "~" ? "#29331f" : "#2b2f36";
+          g.fillRect((x - x0) * S, (y - y0) * S, S + 1, S + 1);
+        }
+      for (const p of D.posts) {
+        g.setLineDash([6, 6]);
+        g.strokeStyle = "#7a8190";
+        g.lineWidth = 2;
+        g.strokeRect(X(p.x) - 36, Y(p.y) - 36, 72, 72);
+        g.setLineDash([]);
+      }
+      for (const e of D.extensions) {
+        g.beginPath();
+        g.arc(X(e.x), Y(e.y), 22, 0, 7);
+        g.fillStyle = "#4d4930";
+        g.fill();
+      }
+      g.beginPath();
+      g.arc(X(D.spawn.x), Y(D.spawn.y), 34, 0, 7);
+      g.fillStyle = "#555";
+      g.fill();
+      text("spawn", X(D.spawn.x), Y(D.spawn.y) + 5, 15, "#fff");
+      box(D.terminal.x, D.terminal.y, 80, "#4a4f59", "#fff");
+      text("terminal", X(D.terminal.x), Y(D.terminal.y) + 5, 17, "#fff");
+      D.labs.forEach((p, i) => {
+        const [m, n, cd] = A.l[i],
+          h = 76 * Math.min(1, n / 3000);
+        box(p.x, p.y, 78, "#1a1d22", m ? col(m) : "#5b616d");
+        if (m) {
+          g.globalAlpha = 0.35;
+          g.fillStyle = col(m);
+          g.fillRect(X(p.x) - 38, Y(p.y) + 38 - h, 76, h);
+          g.globalAlpha = 1;
+          text(m, X(p.x), Y(p.y) - 6, m.length > 4 ? 18 : 22, col(m));
+          text(n, X(p.x), Y(p.y) + 16, 17, "#fff");
+        } else text("empty", X(p.x), Y(p.y) + 4, 15, "#8a909c");
+        const left = cd > 0 || A.l[i][3] || P.l[i][2] > 0 ? cd + 1 - f : 0;
+        if (left > 0) {
+          const q = Math.min(1, left / TOTAL[cur][i]),
+            cx = X(p.x),
+            cy = Y(p.y);
+          g.save();
+          g.beginPath();
+          g.rect(cx - 39, cy - 39, 78, 78);
+          g.clip();
+          g.beginPath();
+          g.moveTo(cx, cy);
+          g.arc(cx, cy, 60, -Math.PI / 2 - 2 * Math.PI * q, -Math.PI / 2);
+          g.closePath();
+          g.fillStyle = "rgba(255,255,255,.16)";
+          g.fill();
+          g.restore();
+          g.fillStyle = "#fff";
+          g.fillRect(cx - 36, cy + 31, 72 * q, 5);
+          text(cd > 0 ? cd + " t" : "ready", cx, cy + 28, 12, "#fff");
+        }
+      });
+      D.labs.forEach((p, i) => {
+        const r = A.l[i][3];
+        if (!r) return;
+        for (const [a, b] of [
+          [r[0], r[1]],
+          [r[2], r[3]],
+        ]) {
+          const src = A.l[D.labs.findIndex((l) => l.x == a && l.y == b)];
+          g.strokeStyle = src ? col(src[0]) : "#fff";
+          g.globalAlpha = 0.45;
+          g.lineWidth = 5;
+          g.beginPath();
+          g.moveTo(X(a), Y(b));
+          g.lineTo(X(p.x), Y(p.y));
+          g.stroke();
+        }
+        g.globalAlpha = 1;
+        g.strokeStyle = "#fff";
+        g.lineWidth = 5;
+        g.strokeRect(X(p.x) - 41, Y(p.y) - 41, 82, 82);
+      });
+      for (const [n, x, y, s] of A.c) {
+        const q = P.c.find((k) => k[0] == n);
+        let a = x,
+          b = y;
+        if (q && f < 1) {
+          a = q[1] + (x - q[1]) * f;
+          b = q[2] + (y - q[2]) * f;
+        }
+        const k = Object.entries(s)[0];
+        g.beginPath();
+        g.arc(X(a), Y(b), 27, 0, 7);
+        g.fillStyle = "#1d6fd1";
+        g.fill();
+        g.strokeStyle = "#fff";
+        g.lineWidth = 3;
+        g.stroke();
+        if (k) {
+          text(k[0], X(a), Y(b) - 1, k[0].length > 3 ? 14 : 18, "#fff");
+          text(k[1], X(a), Y(b) + 16, 14, "#fff");
+        }
+      }
+      {
+        const t = cur + f - 1,
+          span = Math.max(10, speed * 1.2),
+          x = X(D.terminal.x),
+          y = Y(D.terminal.y),
+          tx = W - 30,
+          ty = y - S * 1.5;
+        for (const s of D.sends) {
+          const age = t - s.i + 1;
+          if (age < 0 || age >= span) continue;
+          const q = age / span,
+            px = x + (tx - x) * q,
+            py = y + (ty - y) * q;
+          g.strokeStyle = "#6ff0ff";
+          g.globalAlpha = 0.6;
+          g.setLineDash([12, 10]);
+          g.lineWidth = 4;
+          g.beginPath();
+          g.moveTo(x, y);
+          g.lineTo(tx, ty);
+          g.stroke();
+          g.setLineDash([]);
+          g.globalAlpha = 1;
+          g.beginPath();
+          g.arc(px, py, 16, 0, 7);
+          g.fillStyle = "#6ff0ff";
+          g.fill();
+          text(s.n + " " + s.res + " to " + s.to, Math.min(px, W - 110), py - 24, 17, "#fff");
+        }
+        const s = D.sends.filter((s) => s.i <= cur).pop(),
+          left = s ? 10 - (cur - s.i) - f : 0;
+        if (left > 0) {
+          g.fillStyle = "#6ff0ff";
+          g.fillRect(x - 38, y + 31, 76 * Math.min(1, left / 10), 6);
+          text(Math.ceil(left) + " t", x, y + 26, 14, "#6ff0ff");
+        }
+      }
+      $("tick").textContent = "tick " + (cur + 1);
+      $("seek").value = cur;
+      const wait = A.l.filter((l) => l[2] > 0 || l[3]).length;
+      $("side").innerHTML = `<div>Room ${D.roomName}, target ${
+        D.target
+      }</div><div>Now making</div><b style="color:${col(A.m)}">${A.m || "nothing"}</b><div>${wait} of ${
+        A.l.length
+      } labs reacting or cooling down</div><br><div>In the terminal</div>${
+        Object.entries(A.t)
+          .map(([k, v]) => `<div><i style="background:${col(k)}"></i>${k}: ${v}</div>`)
+          .join("") || "<div>no products yet</div>"
+      }<br><div>Sent to ${D.sends[0] ? D.sends[0].to : "other rooms"}: ${D.sends
+        .filter((s) => s.i <= cur)
+        .reduce((n, s) => n + s.n, 0)} ${
+        D.target
+      }</div><br><div>White sweep and bar: cooldown left, with the number of ticks.</div><div>Lines: a reaction this tick, from the two feeder labs to the lab that makes the product.</div><div>Blue circle: the tender and what it carries.</div><div>Dashed squares: where the tender stands.</div>`;
+    }
+    const set = (v) => {
+        on = v;
+        $("play").textContent = v ? "Pause" : "Play";
+      },
+      go = (t) => {
+        cur = Math.max(0, Math.min(N - 1, t));
+        acc = 0;
+      };
+    function loop(n) {
+      const dt = Math.min(0.1, (n - lt) / 1000);
+      lt = n;
+      if (on) {
+        acc += dt * speed;
+        if (acc >= 1) {
+          cur = Math.min(N - 1, cur + Math.floor(acc));
+          acc %= 1;
+        }
+        if (cur >= N - 1) set(false);
+      }
+      draw(on ? acc : 1);
+      requestAnimationFrame(loop);
+    }
+    $("seek").max = N - 1;
+    $("seek").oninput = (e) => go(+e.target.value);
+    $("play").onclick = () => {
+      if (!on && cur >= N - 1) go(0);
+      set(!on);
+    };
+    $("back").onclick = () => {
+      set(false);
+      go(cur - 1);
+    };
+    $("fwd").onclick = () => {
+      set(false);
+      go(cur + 1);
+    };
+    $("next").onclick = () => {
+      let i = cur + 1;
+      while (i < N - 1 && F[i].m == F[cur].m) i++;
+      go(i);
+    };
+    if (location.hash) {
+      go(+location.hash.slice(1) - 1);
+      set(false);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</html>

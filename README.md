@@ -30,6 +30,20 @@ npm run test-integration # build + mockup milestones
 node scripts/real-rooms.js # 20s: dist/ops-main.js from a cold start in four captured real rooms
 ```
 
+## Watch a sim
+
+`npm run watch` lists the ready-made scenarios and opens the page of replays. `npm run watch coldstart` runs one,
+records it and opens it in the browser. Any gym or world test can be watched as well:
+
+```
+node scripts/watch.js test ops-two-rooms
+node scripts/watch.js gym links -- --case carry-1
+node scripts/watch.js coldstart --bot other-bundle.js --name coldstart-other
+```
+
+Click a creep to follow it, scroll to zoom. Red marks under the timeline are bot errors. The options are at the top of
+`scripts/watch.js`; replays are single files in `replays/` (not in git), and a run replaces the last one of its name.
+
 ## Layout
 
 | Path | What |

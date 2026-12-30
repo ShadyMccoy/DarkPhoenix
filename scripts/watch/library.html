@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Sim replays</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0 auto; max-width: 1100px; padding: 24px; background: #14161a; color: #d6d8dc; font: 15px system-ui, sans-serif; }
+    h1 { font-size: 22px; margin: 0 0 14px; }
+    input { width: 100%; background: #2a2e36; color: inherit; border: 1px solid #4a505c; border-radius: 4px; padding: 8px 12px; font: inherit; margin-bottom: 8px; }
+    a { display: grid; grid-template-columns: 1fr auto; gap: 2px 20px; padding: 12px 4px; border-bottom: 1px solid #2f343d; color: inherit; text-decoration: none; }
+    a:hover, a:focus { background: #1f232a; }
+    b { color: #fff; overflow-wrap: anywhere; }
+    small { color: #9aa0ab; font-size: 13px; }
+    .bad { color: #ff8080; }
+  </style>
+  <h1>Sim replays</h1>
+  <input id="find" placeholder="Find a replay" aria-label="Find a replay" autofocus />
+  <div id="list"></div>
+  <script>
+    const D = /*DATA*/ null;
+    const list = document.getElementById("list");
+    const make = (tag, text, name = "") => Object.assign(document.createElement(tag), { textContent: text, className: name });
+    const many = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+    function show(word) {
+      list.textContent = "";
+      const found = D.filter(c => `${c.title} ${c.name} ${c.note}`.toLowerCase().includes(word));
+      for (const c of found) {
+        const facts = [many(c.rooms, "room"), `ticks ${c.from.toLocaleString()} to ${c.to.toLocaleString()}`];
+        if (c.levels && c.levels.length) facts.push(`${c.levels.length > 1 ? "levels" : "level"} ${c.levels.join("/")}`);
+        if (c.sends) facts.push(many(c.sends, "terminal send"));
+        const row = make("a", "");
+        row.href = `${encodeURIComponent(c.name)}.html`;
+        const wrong = [c.failed && "test failed", c.errors && many(c.errors, "bot error")].filter(Boolean).join(", ");
+        row.append(make("b", c.title), make("small", new Date(c.at).toLocaleString()), make("small", facts.join(", ")), make("small", wrong, "bad"));
+        if (c.note) row.append(make("small", c.note));
+        list.append(row);
+      }
+      if (!found.length) list.append(make("p", D.length ? "No replay matches." : "No replays yet. Record one with: npm run watch coldstart"));
+    }
+    document.getElementById("find").oninput = e => show(e.target.value.trim().toLowerCase());
+    show("");
+  </script>
+</html>
