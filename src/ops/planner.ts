@@ -717,6 +717,39 @@ function builderShaped(c: Creep): boolean {
   return work >= 1 && carry >= 2 && c.getActiveBodyparts(MOVE) * 2 >= work + carry;
 }
 
+function stationOfOp(graph: NodeGraph, op: Op): { room: string; x: number; y: number } | undefined {
+  if (op.kind === "build") return op.inputs.site;
+  if (op.kind === "upgrade") return graph.nodes[op.inputs.supply.at] ?? graph.controllerNode ?? undefined;
+  if (op.kind === "mine") return graph.nodes[op.inputs.sourceNodeId];
+  if (op.kind === "fill") return graph.spawnNode ?? undefined;
+  if (isHaulLike(op)) return graph.nodes[op.inputs.supply.at] ?? graph.nodes[op.inputs.toNodeId];
+  return graph.nodes[fromNodeOf(op) ?? toNodeOf(op) ?? ""] ?? graph.spawnNode ?? undefined;
+}
+
+function canReachStation(c: Creep, station: { room: string; x: number; y: number } | undefined, extra = 0): boolean {
+  if (c.spawning || !station || !c.room?.name || c.room.name === station.room) return true;
+  if (!Number.isFinite(station.x) || !Number.isFinite(station.y)) return true;
+  const move = c.getActiveBodyparts(MOVE);
+  if (move <= 0) return false;
+  const from = c.pos ?? { x: 25, y: 25, roomName: c.room.name };
+  const dist = worldCheb(from, station) + Math.max(0, extra);
+  const carried = c.store?.getUsedCapacity ? c.store.getUsedCapacity() : c.store?.[RESOURCE_ENERGY] ?? 0;
+  const load = Math.ceil(carried / CARRY_CAP);
+  const heavy = c.body
+    ? c.body.filter(p => p.type !== MOVE && p.type !== CARRY).length
+    : c.getActiveBodyparts(WORK) +
+      c.getActiveBodyparts(CLAIM) +
+      c.getActiveBodyparts(ATTACK) +
+      c.getActiveBodyparts(RANGED_ATTACK) +
+      c.getActiveBodyparts(HEAL) +
+      c.getActiveBodyparts(TOUGH);
+  return (c.ticksToLive ?? 0) > loadedTripTicks(heavy, load, move, dist, false);
+}
+
+function canReachOp(graph: NodeGraph, op: Op, c: Creep): boolean {
+  return canReachStation(c, stationOfOp(graph, op), isHaulLike(op) ? op.inputs.dist ?? 0 : 0);
+}
+
 /** Which creep changes job: the plan's staffing, never the loop's choice. Whoever is left without one joins `idle`. */
 export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = []): Map<Creep, string> {
   const { creeps } = graph.rooms[graph.roomName];
@@ -812,7 +845,8 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
             !o.retiring &&
             !starved(o) &&
             o.inputs.supply.at === at &&
-            graph.nodes[at]?.kind === "source"
+            graph.nodes[at]?.kind === "source" &&
+            canReachOp(graph, o, c)
         )
         .sort((a, b) => haveOf(a.id) / a.target - haveOf(b.id) / b.target)[0];
       if (onward) {
@@ -832,13 +866,15 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     if (hasWork && hasCarry && !fed && mineableSources(graph).length > 0) {
       const existing = c.memory.job?.startsWith("work:") ? graph.nodes[c.memory.job.slice(5)] : undefined;
       if (existing?.kind === "source" && existing.room === graph.roomName) continue;
-      const pool = homeSourcePool(graph);
-      const hub = graph.spawnNode;
-      const pick = hub
-        ? [...pool].sort((a, b) => (a.edges[hub.id]?.dist ?? Infinity) - (b.edges[hub.id]?.dist ?? Infinity))[0]
-        : pool[0];
-      moves.set(c, `work:${pick.id}`);
-      continue;
+      const pool = homeSourcePool(graph).filter(s => canReachStation(c, s));
+      if (pool.length > 0) {
+        const hub = graph.spawnNode;
+        const pick = hub
+          ? [...pool].sort((a, b) => (a.edges[hub.id]?.dist ?? Infinity) - (b.edges[hub.id]?.dist ?? Infinity))[0]
+          : pool[0];
+        moves.set(c, `work:${pick.id}`);
+        continue;
+      }
     }
     const producer = !surplus && Boolean(c.memory.job?.startsWith("work:"));
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
@@ -846,6 +882,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     const fits = (op: Op): boolean => {
       if (op.kind === "mine" && producer) return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
       if (op.kind === "fill" && haveOf(op.id) > 0 && isHaulJob(c.memory.job ?? "")) return false;
+      if (!canReachOp(graph, op, c)) return false;
       return canDo(graph, op, c);
     };
     const byFit = (a: Op, b: Op): number => {
@@ -888,7 +925,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     for (const c of creeps) {
       if (have >= build.target) break;
       if (c.spawning || !jobOf(c)?.startsWith("upgrade:")) continue;
-      if (builderShaped(c) && (c.ticksToLive ?? 0) > 60) {
+      if (builderShaped(c) && (c.ticksToLive ?? 0) > 60 && canReachOp(graph, build, c)) {
         moves.set(c, build.id);
         have++;
       }
@@ -902,9 +939,10 @@ export function crowdedJob(graph: NodeGraph, plan: OpPlan, c: Creep): string | u
   const { creeps } = graph.rooms[graph.roomName];
   const surplus = (op: Op): number => creeps.filter(x => x.memory.job === op.id).length - op.target;
   const suits = (op: Op): boolean =>
-    op.kind === "build"
+    canReachOp(graph, op, c) &&
+    (op.kind === "build"
       ? builderShaped(c) && op.inputs.site.structureType !== STRUCTURE_ROAD
-      : op.kind === "upgrade" && canDo(graph, op, c);
+      : op.kind === "upgrade" && canDo(graph, op, c));
   const jobs = plan.ops.filter(op => suits(op) && op.target > 0 && !op.retiring);
   const own = jobs.find(op => op.id === c.memory.job);
   return (own ?? jobs.sort((a, b) => surplus(a) - surplus(b) || b.priority - a.priority)[0])?.id;
@@ -4548,7 +4586,8 @@ function hasCriticalRoadOf(roads?: NodeGraph["damagedRoads"]): boolean {
   return false;
 }
 
-function sameRaidMap(raids: NodeGraph["raids"], keys: string[], flags: boolean[]): boolean {
+function sameRaidMap(raids: NodeGraph["raids"] | undefined, keys: string[], flags: boolean[]): boolean {
+  if (!raids) return keys.length === 0;
   let count = 0;
   for (const k in raids) {
     if (count >= keys.length || keys[count] !== k || Boolean(raids[k]) !== flags[count]) return false;
@@ -4681,7 +4720,7 @@ function savePickMemo(graph: NodeGraph, plan: OpPlan, gameTime: number | undefin
   const siteProgress = openSites ? openSites.map(s => s.progress) : [];
   const siteTotal = openSites ? openSites.map(s => s.progressTotal) : [];
   const roads = graph.damagedRoads;
-  const raidKeys = Object.keys(graph.raids);
+  const raidKeys = graph.raids ? Object.keys(graph.raids) : [];
   const raidFlags = raidKeys.map(k => Boolean(graph.raids[k]));
   pickSpawnMemo.set(graph, {
     result,
