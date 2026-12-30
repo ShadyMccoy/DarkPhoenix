@@ -105,7 +105,7 @@ describe("the price of CPU", () => {
 
   const seen = [
     { kind: "mine" as const, bodies: 2, wantedBodies: 2, cpu: 1, plannedCpu: 0.5 },
-    { kind: "mine" as const, bodies: 1, wantedBodies: 2, cpu: 0.5, plannedCpu: 0.5 },
+    { kind: "mine" as const, bodies: 1, wantedBodies: 2, cpu: 0.5, plannedCpu: 0.25 },
     { kind: "haul" as const, bodies: 0, wantedBodies: 1, cpu: 0, plannedCpu: 0.25 }
   ];
 
