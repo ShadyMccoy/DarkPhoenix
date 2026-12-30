@@ -31,8 +31,14 @@ function tileBlocked(room: Room, x: number, y: number, blocked: Set<number>): bo
 }
 
 /** The sac whose path leads home from here, if every tile of the way is open. */
-function openLaneHome(creep: Creep, sacs: Sac[], blocked: Set<number>): Sac | undefined {
+function openLaneHome(
+  creep: Creep,
+  sacs: Sac[],
+  blocked: Set<number>,
+  home?: { x: number; y: number }
+): Sac | undefined {
   return sacs.find(s => {
+    if (home && (s.path.length === 0 || range(s.path[0].x, s.path[0].y, home.x, home.y) > 1)) return false;
     const here = s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y);
     return here > 0 && s.path.slice(0, here).every(t => !tileBlocked(creep.room, t.x, t.y, blocked));
   });
@@ -279,7 +285,7 @@ export function runFilling(
   const goHome = (): void => {
     if (atBank || waitForBank()) return;
     const homeTarget = { x: at.x, y: at.y, room: hub.room };
-    const sac = openLaneHome(creep, sacs, blocked);
+    const sac = openLaneHome(creep, sacs, blocked, homeTarget);
     if (sac) followPath(creep, sac, 0, blocked, hub.room, homeTarget);
     else moveToward(creep, homeTarget, 1);
   };
