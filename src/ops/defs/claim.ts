@@ -4,6 +4,8 @@ import { Report, amount } from "../flow";
 import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
 
+const INVADER = "Invader";
+
 export function scoreClaim(body: OpsBodyShape, walkDist: number): OpScore {
   const born = scoreSpawn(body, walkDist);
   const ok = (body.claim ?? 0) > 0 && born.ok;
@@ -30,6 +32,10 @@ export function runClaim(controllerNode: WorldNode, creep: Creep): Report<"room"
   }
   const first = !creep.memory.arrived;
   creep.memory.arrived = true;
+  if (ctrl.reservation?.username === INVADER) {
+    creep.attackController(ctrl);
+    return done(0, first ? creep.ticksToLive ?? 0 : undefined);
+  }
   return done(creep.claimController(ctrl) === OK ? 1 : 0, first ? creep.ticksToLive ?? 0 : undefined);
 }
 

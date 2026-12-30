@@ -31,7 +31,7 @@ function losses(sim: any): () => string[] {
       if (c.hits < c.hitsMax) lost.add(tale);
     }
     for (const [name, { dies, tale }] of living) {
-      if (!now.has(name) && dies > sim.gameTime + 1 && !tale.startsWith("claim:")) lost.add(`died: ${tale}`);
+      if (!now.has(name) && dies > sim.gameTime + 1 && !tale.startsWith("claim:") && !jobOf(sim, name).startsWith("recycle:")) lost.add(`died: ${tale}`);
     }
     living = now;
     return [...lost];

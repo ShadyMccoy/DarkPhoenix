@@ -1,5 +1,5 @@
-import { BoostSpec, stepBoost } from "./react";
 import { BUILD_POWER, CREEP_LIFE, HARVEST_POWER, buildRate } from "../../primitives";
+import { BoostSpec, stepBoost } from "./react";
 import {
   INTENT_CPU,
   adjacentEnergySource,

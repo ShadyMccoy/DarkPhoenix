@@ -106,10 +106,7 @@ export function runMineralHauling(
   if (lastTrip && used === 0) {
     const wasRetired = Boolean(creep.memory.retired);
     creep.memory.retired = true;
-    const hubStore = storageOf(toNode) ?? (errand ? storageOf(errand.hub) : undefined);
-    const richHub =
-      (hubStore?.store[RESOURCE_ENERGY] ?? 0) >= 10000 && (Game.rooms[toNode.room]?.controller?.level ?? 0) === 8;
-    if (wasRetired && richHub) creep.suicide();
+    if (wasRetired) creep.memory.recycle = true;
     return done();
   }
 
