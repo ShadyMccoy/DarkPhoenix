@@ -2461,6 +2461,15 @@ export function runBuilding(
   return done();
 }
 
+export function runUnload(
+  target: Refill | StructureContainer | StructureStorage | StructureTerminal,
+  creep: Creep
+): number {
+  const carried = creep.store[RESOURCE_ENERGY];
+  if (carried <= 0) return 0;
+  return moveOrTransfer(creep, target, carried, roadMoveOpts(creep, 8, carried), "check");
+}
+
 // =========================================================================
 // 6b. repair — maintains standing roads before they decay away!
 // =========================================================================
