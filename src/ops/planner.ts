@@ -105,7 +105,18 @@ import { mineableSources } from "./nodes";
 import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock";
 import { BATCH, LabChoice, chooseGoal } from "./chemistry";
 import { BoostRequest, planRecipe, recipeChain, totalStock } from "./labs";
-import { MIN_LOT, Market, ORE_CAP, Use, bestSale, creditWorth, keepWorth, shipShare, usualWorth } from "./worth";
+import {
+  MIN_LOT,
+  Market,
+  ORE_CAP,
+  Use,
+  bestSale,
+  creditWorth,
+  fullLot,
+  keepWorth,
+  shipShare,
+  usualWorth
+} from "./worth";
 import { needsClaimRefresh } from "./colonies";
 import { BOOST_CYCLE, energySale, shopForBoost, upgraderUses } from "./trade";
 
@@ -3447,8 +3458,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           termTargetFull = true;
           continue;
         }
-        const amount = Math.min(Math.max(MIN_LOT, Math.floor(flowEt * TERMINAL_COOLDOWN)), targetFree);
-        if (amount < MIN_LOT) continue;
+        const asked = Math.max(MIN_LOT, Math.floor(flowEt * TERMINAL_COOLDOWN));
+        const amount = Math.min(fullLot(asked, range), targetFree);
+        const sentEt = flowEt + Math.max(0, amount - asked) / TERMINAL_COOLDOWN;
         const cost =
           typeof Game !== "undefined" && Game.market?.calcTransactionCost
             ? Game.market.calcTransactionCost(amount, roomName, target.room)
@@ -3463,10 +3475,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         );
         sentByTerm.add(target.room);
         sendingTerm = true;
-        termLoadEt = flowEt * (1 + loss);
+        termLoadEt = sentEt * (1 + loss);
         termLoadNeed = amount + cost + termFuel;
-        liveLeft = Math.max(0, liveLeft - flowEt);
-        idle -= flowEt;
+        liveLeft = Math.max(0, liveLeft - sentEt);
+        idle -= sentEt;
         chains.push(`send: terminal -> ${target.room} ${amount}+${cost} /${TERMINAL_COOLDOWN}t (r=${range})`);
         break;
       }

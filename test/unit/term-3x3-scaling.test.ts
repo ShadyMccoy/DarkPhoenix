@@ -414,11 +414,45 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     const plan = planRoom(graph);
     const send = plan.ops.find(op => op.kind === "send" && op.inputs.toRoom === "W4N1");
     assert.isOk(send, "expected send op clamped to MIN_LOT for 4.8 e/t flow");
-    assert.equal(send!.kind === "send" && send!.inputs.amount, 100);
+    assert.equal(send!.kind === "send" && send!.inputs.amount, 105);
     assert.isFalse(
       plan.ops.some(op => op.kind === "haul" && op.inputs.toNodeId === "bank:W4N1"),
       "must not fall through to expensive d=164 land haulers when terminal beats land"
     );
+  });
+
+  const sendOf200 = (targetFree?: number) => {
+    const graph = makeGraph({
+      storageEnergy: 200000,
+      energyAvailable: 12900,
+      donorTermEnergy: 0,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0,
+      landDist: 164
+    });
+    graph.terminalTargets![0].inflowEt = 133.3 - 20;
+    if (targetFree !== undefined) (graph.terminalTargets![0].terminal!.store as any).getFreeCapacity = () => targetFree;
+    const plan = planRoom(graph);
+    const send = plan.ops.find(op => op.kind === "send");
+    if (send?.kind !== "send") throw new Error(`no send planned (${plan.chains.join(" | ")})`);
+    const load = plan.ops.find(op => op.kind === "haul" && op.inputs.toNodeId === graph.terminalNode!.id);
+    if (load?.kind !== "haul") throw new Error(`no term-load planned (${plan.chains.join(" | ")})`);
+    return { send, load };
+  };
+
+  it("fills a send of 200 up to what its fee ships, and loads the terminal for all of it", () => {
+    const { send, load } = sendOf200();
+    assert.equal(send.inputs.cost, Math.ceil(200 * (1 - Math.exp(-3 / 30))));
+    assert.equal(send.inputs.amount, 210);
+    assert.isAtLeast(
+      load.inputs.supply.rate,
+      send.inputs.amount / C.TERMINAL_COOLDOWN,
+      "the haulers must bring the filled-up lot, or the terminal waits for it"
+    );
+  });
+
+  it("fills a send up to no more than the target has room for", () => {
+    assert.equal(sendOf200(203).send.inputs.amount, 203);
   });
 
   it("drops stale term-unload when send/term-load is active and stale term-load when term-unload is active (keepCrews)", () => {
