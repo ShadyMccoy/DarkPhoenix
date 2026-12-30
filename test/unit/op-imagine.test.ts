@@ -382,6 +382,21 @@ describe("op-imagine: op-agnostic evaluation and realistic synthetic graphs", ()
     assert.equal(linkedMiner.store.getCapacity(), CARRY_CAPACITY);
   });
 
+  it("places unlinked ctrlNode at upgrade distance matching controller.pos instead of overlapping spawnNode", () => {
+    const graph = imagine({ rcl: 6, sources: [10, 20], upgrade: 12 });
+    const spawn = graph.spawnNode!;
+    const ctrl = graph.controllerNode!;
+    assert.isUndefined(ctrl.link);
+    assert.equal(ctrl.y, 13);
+    assert.equal(ctrl.controller!.pos.y, ctrl.y);
+    assert.equal(Math.max(Math.abs(spawn.x - ctrl.x), Math.abs(spawn.y - ctrl.y)), 12);
+    assert.isAbove(
+      Math.max(Math.abs(spawn.x - ctrl.x), Math.abs(spawn.y - ctrl.y)),
+      4,
+      "unlinked ctrlNode must not falsely satisfy bankInReach"
+    );
+  });
+
   it("keeps bare plan() compatible with existing callers", () => {
     const result = plan({ rcl: 8, sources: [10, 20] });
     assert.isAbove(result.expectedMinedEt, 0);

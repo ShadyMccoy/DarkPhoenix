@@ -177,20 +177,30 @@ describe("gym 2: labs in a working room", function () {
   });
 
   it("a tender wanted just before a miner is due waits until the miner is replaced", () => {
-    const [plain, reacting] = [0, 12].map(price => {
+    const run = (switchAt: number | null, price: number) => {
       const sim = world(bot.file, { labs: 6, level: 7, prices: { OH: 0 } });
       const watch = spawnWatch(sim);
       runFor(sim, 2200, tick => {
-        if (tick === 1390) setPrices(sim, { OH: price });
+        if (switchAt !== null && tick === switchAt) setPrices(sim, { OH: price });
         watch.look(tick);
       });
-      return watch.hires.filter(h => h.from > 1390);
-    });
+      return watch.hires;
+    };
+    const base = run(null, 0);
+    const nextMiner = base.find(h => h.from >= 1000 && h.job.startsWith("mine:"));
+    assert.exists(nextMiner, "no miner replacement in baseline run");
+    const switchAt = nextMiner!.from - 30;
+    const plain = base.filter(h => h.from > switchAt);
+    const reacting = run(switchAt, 12).filter(h => h.from > switchAt);
     const others = (hires: typeof plain): string[] =>
       hires.filter(h => !h.job.startsWith("react:")).map(h => `${h.from} ${h.job}`);
-    if (process.env.SHOW) console.log(plain, reacting);
-    const [due, met] = [plain, reacting].map(hires => hires.find(h => h.job.startsWith("mine:"))!.from);
-    assert.isBelow(due, 1390 + 2 * 25 + 54, "no miner was due, so nothing was tested");
+    if (process.env.SHOW) console.log({ switchAt, plain, reacting });
+    const dueHire = plain.find(h => h.job.startsWith("mine:"));
+    const metHire = reacting.find(h => h.job.startsWith("mine:"));
+    assert.exists(dueHire, "no miner was due, so nothing was tested");
+    assert.exists(metHire, "the miner was never replaced when reacting");
+    const [due, met] = [dueHire!.from, metHire!.from];
+    assert.isBelow(due, switchAt + 2 * 25 + 54, "no miner was due, so nothing was tested");
     assert.equal(met, due, "the tender delayed the miner");
     assert.equal(others(reacting)[0], others(plain)[0]);
     assert.isTrue(reacting.some(h => h.job.startsWith("react:")));

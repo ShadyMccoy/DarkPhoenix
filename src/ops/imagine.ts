@@ -218,16 +218,7 @@ export function imagine(room: Imagined): NodeGraph {
       } as unknown as StructureController
     });
   const ctrlLink = links?.controller ? fakeLink("link:ctrl", 25, ctrlY) : undefined;
-  const ctrlNode = controller(
-    "ctrl:home",
-    HOME,
-    rcl,
-    true,
-    controllerSpots ?? 5,
-    ctrlLink ? ctrlY : 25,
-    ctrlLink,
-    ctrlLink ? ctrlY : 10
-  );
+  const ctrlNode = controller("ctrl:home", HOME, rcl, true, controllerSpots ?? 5, ctrlY, ctrlLink, ctrlY);
   join(spawnNode, ctrlNode, upgrade, upgradeSwampTiles);
   const controllerNodes = [ctrlNode];
   for (const name of new Set(remotes.filter(r => !r.rich).map(r => r.room))) {

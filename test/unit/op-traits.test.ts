@@ -26,42 +26,42 @@ const BASELINE = {
     sent: 0,
     ore: 0,
     expectedMinedEt: 60,
-    expectedCpEt: 10.331428571428573
+    expectedCpEt: 14.701828321921559
   },
   rcl5: {
     net: 46.246015467281374,
     sent: 0,
     ore: 0,
     expectedMinedEt: 60,
-    expectedCpEt: 8.213333333333333
+    expectedCpEt: 10.961503866820344
   },
   rcl6: {
     net: 45.979170904239346,
     sent: 0,
     ore: 0,
     expectedMinedEt: 60,
-    expectedCpEt: 7.04
+    expectedCpEt: 10.728126059393169
   },
   rcl7: {
     net: 63.377504744370626,
     sent: 0,
     ore: 0,
     expectedMinedEt: 90,
-    expectedCpEt: 11.115789473684211
+    expectedCpEt: 13.2
   },
   rcl8: {
     net: 60.63483888454011,
     sent: 0,
     ore: 0,
     expectedMinedEt: 90,
-    expectedCpEt: 11.115789473684211
+    expectedCpEt: 13.2
   },
   rcl6bank: {
     net: 17.216775682240392,
     sent: 0,
     ore: 0,
     expectedMinedEt: 20,
-    expectedCpEt: 24.64
+    expectedCpEt: 79.19999999999999
   },
   send6: {
     net: -4.815330286599259,
@@ -82,28 +82,28 @@ const BASELINE = {
     sent: 0,
     ore: 0,
     expectedMinedEt: 40,
-    expectedCpEt: 11.115789473684211
+    expectedCpEt: 13.2
   },
   keeper: {
     net: 42.58637894256433,
     sent: 0,
     ore: 0,
     expectedMinedEt: 60.00000000000001,
-    expectedCpEt: 11.115789473684211
+    expectedCpEt: 13.2
   },
   mineralH: {
     net: 18.000536683121656,
     sent: 0,
     ore: 1.13474622255614,
     expectedMinedEt: 20,
-    expectedCpEt: 10.723272099092146
+    expectedCpEt: 10.56
   },
   mineralX: {
     net: 20.89309866659273,
     sent: 0,
     ore: 4.0273082060272145,
     expectedMinedEt: 20,
-    expectedCpEt: 10.723272099092146
+    expectedCpEt: 10.56
   }
 };
 

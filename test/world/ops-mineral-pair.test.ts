@@ -100,12 +100,14 @@ describe("ops mineral pair: a standing miner and its hauler work the home minera
 
   it("RCL8 with more banked than upgrading can use: more miners, digging on the same tick, each on its own container", () => {
     const sim = world(bot.file, 8, { bank: 300000 });
+    const { exts, size, spawns } = GROWN[8];
     assert.isTrue(
       runUntil(sim, 2000, () => crewOf(sim, "mineMineral").filter(c => !c.spawning).length >= 2),
       "never hired a second miner"
     );
     runFor(sim, 500);
-    const { miner } = mineralCrew(12900, 10, 10, worthOf(ORE), 70000)!;
+    const { dist, crew } = op(sim, "haulMineral").inputs;
+    const { miner } = mineralCrew(spawns * 300 + exts * size, dist, crew.walk, worthOf(ORE), left(sim))!;
     const digs: number[] = [];
     let last = left(sim);
     runFor(sim, 600, () => {
@@ -134,12 +136,18 @@ describe("ops mineral pair: a standing miner and its hauler work the home minera
       digs ? "dug at full speed" : "left alone"
     }`, () => {
       const sim = world(bot.file, 7);
+      const { exts, size, spawns } = GROWN[7];
       sim.setHistory("energy", Array(14).fill(2));
       sim.setHistory(ORE, Array(14).fill(price));
       runFor(sim, 1500);
       const crew = crewOf(sim, "mineMineral");
-      if (digs) assert.deepEqual(shape(crew[0]), mineralCrew(5600, 10, 10, price / 2, 70000)!.miner);
-      else assert.lengthOf(crew, 0, "digging costs more than the ore is worth");
+      if (digs) {
+        const { dist, crew: haulerCrew } = op(sim, "haulMineral").inputs;
+        assert.deepEqual(
+          shape(crew[0]),
+          mineralCrew(spawns * 300 + exts * size, dist, haulerCrew.walk, price / 2, left(sim))!.miner
+        );
+      } else assert.lengthOf(crew, 0, "digging costs more than the ore is worth");
       assert.equal(sim.errors.length, 0, sim.errors[0]);
     });
   }
