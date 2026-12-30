@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-var-requires */
 import { assert } from "chai";
-const { syntheticMarket, purseRate, RAWS, ENERGY, energyNet } = require("../sim/market");
+const { syntheticMarket, resolveMarket, purseRate, RAWS, ENERGY, energyNet, PRESETS } = require("../sim/market");
+const { parse: parseRaceArgs } = require("../../scripts/race-rcl8");
 
 /** The part of FastSim the market touches. */
 function book(gameTime = 50): any {
@@ -116,5 +117,67 @@ describe("the synthetic market of the 2x2 race", () => {
     it("ore piling up is no income", () => assert.equal(rate(0, 900), 0));
     it("living off the stock is a loss", () => assert.equal(rate(0, -300), -3));
     it("credits earned while the stock shrinks count only for the rest", () => assert.equal(rate(500, -300), 2));
+  });
+
+  describe("cheap/abundant preset and CLI resolution", () => {
+    it("resolves cheap preset with low price scale, abundant depth, and starting credits", () => {
+      const cfg = resolveMarket("cheap");
+      assert.equal(cfg.scale, PRESETS.cheap.scale);
+      assert.isBelow(cfg.scale, 0.1);
+      assert.equal(cfg.depth, PRESETS.cheap.depth);
+      assert.isAtLeast(cfg.depth, 5);
+      assert.isTrue(cfg.sellers);
+      assert.equal(cfg.credits, PRESETS.cheap.credits);
+    });
+
+    it("lets explicit overrides beat preset defaults and preserves sell/numeric modes", () => {
+      assert.deepEqual(resolveMarket("cheap", { depth: 20, credits: 500 }), {
+        scale: PRESETS.cheap.scale,
+        depth: 20,
+        credits: 500,
+        sellers: true
+      });
+      assert.deepEqual(resolveMarket("sell"), { scale: 1, sellers: false });
+      assert.deepEqual(resolveMarket("0.5"), { scale: 0.5, sellers: true });
+      assert.throws(() => resolveMarket("0"));
+      assert.throws(() => resolveMarket("bogus"));
+    });
+
+    it("cheap mode stays positive in integer thousandths for every raw mineral and uses abundant flow", () => {
+      const sim = book();
+      sim.user = { money: 0 };
+      const market = syntheticMarket(resolveMarket("cheap"));
+      market.open(sim);
+      assert.equal(sim.user.money, PRESETS.cheap.credits * 1000);
+      market.step(sim);
+      for (const good of Object.keys(RAWS)) {
+        assert.isAbove(others(sim, "buy", good).price, 0, `buy price for ${good}`);
+        assert.isAbove(others(sim, "sell", good).price, 0, `sell price for ${good}`);
+        assert.equal(others(sim, "buy", good).amount, Math.ceil(RAWS[good].flow * PRESETS.cheap.depth * 50));
+      }
+      assert.equal(others(sim, "buy", "energy").price, ENERGY.bid * 1000);
+    });
+
+    it("skips resetting credits on resume when setCredits is false", () => {
+      const sim = book();
+      sim.user = { money: 42000 };
+      syntheticMarket(resolveMarket("cheap")).open(sim, { setCredits: false });
+      assert.equal(sim.user.money, 42000);
+    });
+
+    it("parses --world grid and --world 3x3 with --market cheap and --credits", () => {
+      const grid = parseRaceArgs(["--world", "grid", "--market", "cheap", "--until", "2000"]);
+      assert.equal(grid.world, "grid");
+      assert.equal(grid.market, "cheap");
+      assert.equal(grid.trade.scale, PRESETS.cheap.scale);
+      assert.equal(grid.trade.depth, PRESETS.cheap.depth);
+      assert.equal(grid.race.until, 2000);
+
+      const three = parseRaceArgs(["--world", "3x3", "--market", "cheap", "--credits", "250000", "--depth", "15"]);
+      assert.equal(three.world, "3x3");
+      assert.equal(three.trade.credits, 250000);
+      assert.equal(three.trade.depth, 15);
+      assert.throws(() => parseRaceArgs(["--world", "grid", "--market", "cheap", "--credits", "-1"]));
+    });
   });
 });

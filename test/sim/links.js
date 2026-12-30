@@ -4,8 +4,10 @@
  */
 "use strict";
 
+const C = require("@screeps/common/lib/constants");
 const { FastSim } = require("./fastSim");
 const { makeClusterTerrain, makeOwnedRoomObjects, makeUnownedRoomObjects } = require("./expandGyms");
+const { syntheticMarket, resolveMarket } = require("./market");
 
 const MOTHER = "W1N1";
 const NEAR = "W1N2";
@@ -751,11 +753,221 @@ const LINKS = [
   { id: "donor-split-2children", ask: "one RCL 8 donor balances terminal sends across two equal RCL 6 rooms", run: donorSplit2Children }
 ];
 
+const LAB_OFFSETS_6 = [
+  [1, 0],
+  [2, 0],
+  [1, 2],
+  [0, 0],
+  [0, 1],
+  [0, 2]
+];
+
+function boostRoomObjects(level, opts = {}) {
+  const labCount = opts.labs || 3;
+  const at = (dx, dy) => ({ x: 32 + dx, y: 27 + dy });
+  const terminal = at(2, 2);
+  const labs = LAB_OFFSETS_6.slice(0, labCount).map(([dx, dy]) => at(dx, dy));
+  const reserved = new Set(
+    [terminal, ...labs, { x: 25, y: 25 }, { x: 23, y: 25 }, { x: 25, y: 23 }, { x: 25, y: 10 }, { x: 40, y: 25 }, { x: 10, y: 25 }].map(
+      p => `${p.x},${p.y}`
+    )
+  );
+  const extCap = level >= 8 ? 200 : level >= 7 ? 100 : 50;
+  const extCount = level >= 8 ? 60 : level >= 7 ? 50 : 40;
+  const exts = [];
+  for (let y = 17; y <= 37 && exts.length < extCount; y += 2) {
+    for (let x = 5; x <= 45 && exts.length < extCount; x += 2) {
+      if (Math.abs(x - 25) <= 2 && Math.abs(y - 25) <= 2) continue;
+      if (x >= 31 && x <= 36 && y >= 26 && y <= 31) continue;
+      if (reserved.has(`${x},${y}`)) continue;
+      exts.push({ type: "extension", x, y, level, energy: extCap });
+    }
+  }
+  const spawns = [{ type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 }];
+  if (level >= 7) spawns.push({ type: "spawn", name: "Spawn2", x: 23, y: 25, energy: 300 });
+  return [
+    { type: "controller", x: 25, y: 10, owned: true, level, progress: 0 },
+    { type: "source", x: 40, y: 25 },
+    { type: "source", x: 10, y: 25 },
+    ...spawns,
+    { type: "storage", x: 25, y: 23, energy: opts.storageEnergy !== undefined ? opts.storageEnergy : 50000 },
+    { type: "terminal", ...terminal, energy: opts.terminalEnergy !== undefined ? opts.terminalEnergy : 5000, store: opts.terminalStore || {} },
+    ...labs.map(p => ({ type: "lab", ...p })),
+    ...exts
+  ];
+}
+
+function boostUpgradeGh(opts = {}) {
+  const { useMarket = false, terminalGH = 0, ticks = useMarket ? 5000 : 2500 } = opts;
+  return botFile => {
+    const sim = new FastSim({ botFile, gclLevel: 1, logConsole: false, audit: true });
+    sim.addRoom(
+      MOTHER,
+      makeClusterTerrain(MOTHER, [MOTHER]),
+      boostRoomObjects(6, { labs: 3, terminalStore: terminalGH > 0 ? { GH: terminalGH } : {} })
+    );
+    const market = useMarket ? syntheticMarket(resolveMarket("cheap")) : null;
+    if (market) market.open(sim, { setCredits: true });
+
+    const totalGH = () => Object.values(sim.roomObjects).reduce((n, o) => n + ((o && o.store && o.store.GH) || 0), 0);
+    const rawBids = () => Object.values(sim.marketOrders).filter(o => o.user && o.type === "buy").length;
+    const credits0 = sim.credits;
+    let firstBoostTick = null;
+    let cpAll = 0;
+    let eAll = 0;
+    let cpPost = 0;
+    let ePost = 0;
+    let ghSeen = totalGH();
+    let ghConsumed = 0;
+
+    for (let t = 1; t <= ticks; t++) {
+      const ghBefore = totalGH();
+      sim.tick();
+      if (market) market.step(sim);
+      const ghAfter = totalGH();
+      if (ghAfter < ghBefore) {
+        const used = ghBefore - ghAfter;
+        const boostedNow = Object.values(sim.roomObjects).some(
+          o => o && o.type === "creep" && Array.isArray(o.body) && o.body.some(p => p.type === "work" && p.boost === "GH")
+        );
+        if (boostedNow) {
+          ghConsumed += used;
+          if (firstBoostTick === null) firstBoostTick = t;
+        }
+      }
+      if (firstBoostTick === null) {
+        const hasBoosted = Object.values(sim.roomObjects).some(
+          o => o && o.type === "creep" && Array.isArray(o.body) && o.body.some(p => p.type === "work" && p.boost === "GH")
+        );
+        if (hasBoosted) firstBoostTick = t;
+      }
+      ghSeen = Math.max(ghSeen, ghAfter);
+      const logs = (sim.eventLogs && sim.eventLogs[MOTHER]) || [];
+      for (const ev of logs) {
+        if (ev.event !== C.EVENT_UPGRADE_CONTROLLER) continue;
+        cpAll += ev.data.amount;
+        eAll += ev.data.energySpent;
+        if (firstBoostTick !== null) {
+          cpPost += ev.data.amount;
+          ePost += ev.data.energySpent;
+        }
+      }
+    }
+    const cpPerEnergy = eAll > 0 ? cpAll / eAll : 0;
+    const postCpPerEnergy = ePost > 0 ? cpPost / ePost : 0;
+    const spent = credits0 - sim.credits;
+    const ok = firstBoostTick !== null && ghConsumed >= 300 && ePost >= 2000 && postCpPerEnergy >= 1.35;
+    const mktNote = useMarket ? `, spent ${Math.round(spent)}cr, ghPeak ${ghSeen}, bids ${rawBids()}` : "";
+    return {
+      reading: `boost@${firstBoostTick ?? "never"}, GH ${ghConsumed}, full ${cpPerEnergy.toFixed(3)}, post ${postCpPerEnergy.toFixed(3)} CP/e (ceil 1.500)${mktNote}`,
+      ok,
+      firstBoostTick,
+      ghConsumed,
+      cpPerEnergy,
+      postCpPerEnergy,
+      creditsSpent: Math.round(spent),
+      sim
+    };
+  };
+}
+
+function bodyCost(body) {
+  return (body || []).reduce((sum, p) => sum + (C.BODYPART_COST[p.type || p] || 0), 0);
+}
+
+/** Long 2-room swamp haul from W1N3 -> W1N2 (swamp) -> W1N1 (RCL7, 6 labs, KH/ZO/UO stocked). */
+function boostHaulMine(opts = {}) {
+  const ticks = opts.ticks || 3000;
+  const warm = opts.warm || 1000;
+  const measure = ticks - warm;
+  return botFile => {
+    const rooms = [MOTHER, NEAR, "W1N3"];
+    const sim = new FastSim({ botFile, gclLevel: 1, logConsole: false, audit: true });
+    sim.addRoom(
+      MOTHER,
+      makeClusterTerrain(MOTHER, rooms),
+      boostRoomObjects(7, { labs: 6, terminalStore: { KH: 3000, ZO: 3000, UO: 3000 } })
+    );
+    sim.addRoom(NEAR, makeClusterTerrain(NEAR, rooms, { swampBelt: true }), [
+      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 }
+    ]);
+    sim.addRoom("W1N3", makeClusterTerrain("W1N3", rooms), makeUnownedRoomObjects({ sources: [[25, 25]], controller: [25, 10] }));
+
+    const remoteSrc = Object.values(sim.roomObjects).find(o => o && o.room === "W1N3" && o.type === "source");
+    const srcTag = remoteSrc ? remoteSrc._id : "W1N3";
+    const seenSpawn = new Set();
+    const boosted = { KH: 0, ZO: 0, UO: 0 };
+    const seenBoostCreep = new Set();
+    let arrived = 0;
+    let spawnEnergy = 0;
+    let spawnParts = 0;
+
+    const origAction = sim.onCreepAction;
+    sim.onCreepAction = (creep, action, delta) => {
+      if (origAction) origAction(creep, action, delta);
+      if (creep.room === MOTHER && (action === "transfer" || action === "drop")) {
+        const job = (sim.memoryData.creeps[creep.name] || {}).job || "";
+        if (job.startsWith(`haul:src:${srcTag}`)) arrived -= delta;
+      }
+    };
+
+    for (let t = 1; t <= ticks; t++) {
+      const stor = Object.values(sim.roomObjects).find(o => o && o.room === MOTHER && o.type === "storage");
+      if (stor && stor.store) stor.store.energy = Math.max(stor.store.energy || 0, 20000);
+      if (t === warm + 1) arrived = 0;
+      sim.tick();
+      for (const o of Object.values(sim.roomObjects)) {
+        if (!o || o.type !== "creep" || !Array.isArray(o.body)) continue;
+        const job = (sim.memoryData.creeps[o.name] || {}).job || "";
+        const isRemote = job.includes(srcTag) || job.startsWith("reserve:ctrl:") && job.includes("W1N3");
+        if (t > warm && isRemote && o.spawning && !seenSpawn.has(o._id)) {
+          seenSpawn.add(o._id);
+          spawnEnergy += bodyCost(o.body);
+          spawnParts += o.body.length;
+        }
+        if (isRemote && !seenBoostCreep.has(`${o._id}`)) {
+          let any = false;
+          for (const p of o.body) {
+            if (p.boost && boosted[p.boost] !== undefined) {
+              boosted[p.boost] += 1;
+              any = true;
+            }
+          }
+          if (any) seenBoostCreep.add(`${o._id}`);
+        }
+      }
+    }
+
+    const arrivedEt = arrived / Math.max(1, measure);
+    const spawnCostPerLanded = arrived > 0 ? spawnEnergy / arrived : Infinity;
+    const ok = boosted.KH > 0 && boosted.ZO > 0 && boosted.UO > 0 && arrivedEt >= 5;
+    return {
+      reading: `KH ${boosted.KH}, ZO ${boosted.ZO}, UO ${boosted.UO}, arrived ${arrivedEt.toFixed(1)}/t, spawn ${spawnEnergy}e (${spawnParts}p, ${Number.isFinite(spawnCostPerLanded) ? spawnCostPerLanded.toFixed(2) : "inf"} e/landed)`,
+      ok,
+      boosted,
+      arrivedEt,
+      spawnEnergy,
+      spawnParts,
+      spawnCostPerLanded,
+      sim
+    };
+  };
+}
+
+const BOOST_LINKS = [
+  { id: "boost-upgrade-gh", ask: "level 6 buys+reacts GH via cheap market (>=1.35 CP/e)", run: boostUpgradeGh({ useMarket: true, ticks: 5000 }) },
+  { id: "boost-upgrade-stock", ask: "level 6 boosts upgraders from stocked GH (>=1.35 CP/e)", run: boostUpgradeGh({ useMarket: false, terminalGH: 3000, ticks: 2500 }) },
+  { id: "boost-haul-mine", ask: "level 7 boosts long/swamp haul+mine (KH+ZO+UO)", run: boostHaulMine({ ticks: 3000, warm: 1000 }) }
+];
+
+const ALL_LINKS = [...LINKS, ...BOOST_LINKS];
+
 /** Runs one link; `sim` stays out of the result so it can cross a process. */
 function runLink(id, botFile) {
-  const link = LINKS.find(l => l.id === id);
+  const link = ALL_LINKS.find(l => l.id === id);
+  if (!link) throw new Error(`unknown link case: ${id}`);
   const { sim, ...result } = link.run(botFile);
   return { id, ask: link.ask, ...result, errors: sim.errors.length };
 }
 
-module.exports = { LINKS, runLink };
+module.exports = { LINKS, BOOST_LINKS, runLink };

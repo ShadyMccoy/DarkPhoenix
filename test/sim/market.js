@@ -36,13 +36,27 @@ function priceOf(good, scale) {
   return 0;
 }
 
+const PRESETS = {
+  cheap: { scale: 0.01, depth: 10, credits: 1e6 }
+};
+
+function resolveMarket(mode, overrides = {}) {
+  const clean = Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined));
+  if (mode === "sell") return { scale: 1, sellers: false, ...clean };
+  if (PRESETS[mode]) return { ...PRESETS[mode], sellers: true, ...clean };
+  const scale = Number(mode);
+  if (!(scale > 0)) throw new Error("--market is a number above 0, sell, or cheap");
+  return { scale, sellers: true, ...clean };
+}
+
 /**
  * @param {number} opts.scale What minerals cost against the saved books
  * @param {number} [opts.depth=1] How much of them trades against the saved books
  * @param {number} [opts.range=34] Rooms to the energy buyer
  * @param {boolean} [opts.sellers=true] Without sellers our own ore still sells: the gain of trading alone
+ * @param {number} [opts.credits] Optional starting credit balance applied on open() when setCredits is not false
  */
-function syntheticMarket({ scale, depth = 1, range = ENERGY.range, sellers = true }) {
+function syntheticMarket({ scale, depth = 1, range = ENERGY.range, sellers = true, credits }) {
   const orders = [{ type: "buy", good: "energy", price: ENERGY.bid, flow: ENERGY.flow, room: `W${range}N0` }];
   for (const [good, r] of Object.entries(RAWS)) {
     orders.push({ type: "buy", good, price: r.bid * scale, flow: r.flow * depth, room: STALL });
@@ -55,11 +69,14 @@ function syntheticMarket({ scale, depth = 1, range = ENERGY.range, sellers = tru
   };
 
   /** Prices for a new world, or other prices for a saved one. */
-  function open(sim) {
+  function open(sim, opts = {}) {
     for (const [id, o] of Object.entries(sim.marketOrders)) if (!o.user) delete sim.marketOrders[id];
     sim.setHistory("energy", Array(14).fill(ENERGY.usual));
     if (sellers) for (const [good, r] of Object.entries(RAWS)) sim.setHistory(good, Array(14).fill(((r.bid + r.ask) / 2) * scale));
     else sim.setHistory("H", Array(14).fill(RAWS.H.bid * scale));
+    if (credits !== undefined && opts.setCredits !== false && sim.user) {
+      sim.user.money = Math.round(credits * 1000);
+    }
   }
 
   function step(sim) {
@@ -91,7 +108,7 @@ function syntheticMarket({ scale, depth = 1, range = ENERGY.range, sellers = tru
     return { credits: sim.credits, stock };
   }
 
-  return { open, step, purse, energyPerCredit: 1 / energyNet(range) };
+  return { open, step, purse, energyPerCredit: 1 / energyNet(range), scale, depth, sellers, credits };
 }
 
 /** Credits a tick that last: a growing stock pays for what was spent on it, but is no income until it is sold. */
@@ -100,4 +117,4 @@ function purseRate(from, to, ticks) {
   return Math.min(credits + to.stock - from.stock, Math.max(0, credits)) / ticks;
 }
 
-module.exports = { syntheticMarket, purseRate, energyNet, ENERGY, RAWS };
+module.exports = { syntheticMarket, resolveMarket, purseRate, energyNet, ENERGY, RAWS, PRESETS };
