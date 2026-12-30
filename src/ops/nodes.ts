@@ -123,6 +123,7 @@ interface TickWorldCache {
   cores: [string, NonNullable<ObservedRoom["core"]>][];
   expired: Set<string>;
   deskStamp?: string;
+  sentIndex?: SentIndex;
 }
 
 interface Shared {
@@ -1243,13 +1244,16 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   for (const { id } of sources) minedBy.get(realm.miningRoomOf[id])?.push(id);
   noteScouts();
   const creepsByHome = new Map<string, Creep[]>();
-  for (const name of Object.keys(Game.creeps)) {
+  const creepNames = Object.keys(Game.creeps);
+  const homeCtx = makeHomeContext(realm, known, worldCache);
+  for (const name of creepNames) {
     const c = Game.creeps[name];
-    const home = homeOf(c, realm, worldCache);
+    const home = homeOf(c, name, homeCtx);
     const crew = creepsByHome.get(home);
     if (crew) crew.push(c);
     else creepsByHome.set(home, [c]);
   }
+  pruneHomeCache(creepNames);
 
   return {
     tick: Game.time,
@@ -2005,7 +2009,7 @@ function readPortals(structures: Structure[]): { portals: Portal[]; gates: Gate[
   return { portals, gates };
 }
 
-function lookAt({ room, allStructures, hostiles, minerals }: RoomScan): void {
+function lookAt({ room, allStructures, hostiles, sources, minerals }: RoomScan): void {
   const rooms = roomFacts();
   const stronghold = allStructures.find(
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) > 0
@@ -2020,7 +2024,7 @@ function lookAt({ room, allStructures, hostiles, minerals }: RoomScan): void {
     s => s.structureType === STRUCTURE_INVADER_CORE && ((s as StructureInvaderCore).level ?? 0) === 0
   );
   const lairs = allStructures.filter(s => s.structureType === STRUCTURE_KEEPER_LAIR);
-  const guarded = lairs.length > 0 ? [...lairs, ...room.find(FIND_SOURCES), ...minerals] : [];
+  const guarded = lairs.length > 0 ? [...lairs, ...sources, ...minerals] : [];
   const [min] = minerals;
   const mineral = min ? { x: min.pos.x, y: min.pos.y, type: min.mineralType, density: min.density } : undefined;
   const { portals, gates } = readPortals(allStructures);
@@ -2497,30 +2501,148 @@ function readRealm(
   };
 }
 
+const HOME_SOURCE_RE = /(?:^(?:mine|breach|work|haul|roadHaul):|<)(src:[^-]+)/;
+const HOME_BUILD_RE = /^build:([^:]+):/;
+
+interface HomeContext {
+  hubs: Place[];
+  hubRoomSet: Set<string>;
+  miningRoomOf: Record<string, string>;
+  hunts: Realm["hunts"];
+  known: ObservedNode[];
+  minersByCtrl?: Map<string, string[]>;
+  realmStamp: string;
+}
+
+interface HomeCacheEntry {
+  job: string;
+  opRoom: string | undefined;
+  roomName: string;
+  realmStamp: string;
+  home: string;
+}
+
+const homeCache = new Map<string, HomeCacheEntry>();
+const homeConnCache = new Map<string, Map<string, boolean>>();
+let homeCacheWorld: Record<string, ObservedNode> | null = null;
+let homeConnLimit = "";
+let homeCacheTick = -1;
+
+function pruneHomeCache(creepNames: string[]): void {
+  if (homeCache.size <= creepNames.length + 64) return;
+  const live = new Set(creepNames);
+  for (const k of homeCache.keys()) if (!live.has(k)) homeCache.delete(k);
+}
+
+function buildRealmStamp(hubs: Place[], miningRoomOf: Record<string, string>, hunts: Realm["hunts"]): string {
+  const parts: string[] = [limitKey()];
+  for (const h of hubs) parts.push(`h:${h.room}`);
+  for (const k of Object.keys(miningRoomOf)) parts.push(`m:${k}=${miningRoomOf[k]}`);
+  for (const k of Object.keys(hunts)) parts.push(`x:${k}=${hunts[k].home}`);
+  return parts.join("\0");
+}
+
+function makeHomeContext(
+  { hubs, miningRoomOf, hunts }: Realm,
+  known: ObservedNode[],
+  worldCache: Record<string, ObservedNode>
+): HomeContext {
+  const limit = limitKey();
+  const doorsOpen = hasDoors();
+  if (homeCacheWorld !== worldCache) {
+    homeCacheWorld = worldCache;
+    homeCache.clear();
+    homeConnCache.clear();
+    homeConnLimit = limit;
+    homeCacheTick = Game.time;
+  } else if (homeConnLimit !== limit) {
+    homeConnLimit = limit;
+    homeConnCache.clear();
+    if (doorsOpen) homeCache.clear();
+    homeCacheTick = Game.time;
+  } else if (doorsOpen && homeCacheTick !== Game.time) {
+    homeCache.clear();
+    homeConnCache.clear();
+    homeCacheTick = Game.time;
+  }
+  const hubRoomSet = new Set<string>();
+  for (const h of hubs) hubRoomSet.add(h.room);
+  return {
+    hubs,
+    hubRoomSet,
+    miningRoomOf,
+    hunts,
+    known,
+    realmStamp: buildRealmStamp(hubs, miningRoomOf, hunts)
+  };
+}
+
+function cachedTrailConnects(a: string, b: string): boolean {
+  let inner = homeConnCache.get(a);
+  if (inner) {
+    const known = inner.get(b);
+    if (known !== undefined) return known;
+  } else {
+    inner = new Map();
+    homeConnCache.set(a, inner);
+  }
+  const ok = trailConnects(a, b);
+  inner.set(b, ok);
+  return ok;
+}
+
 /** The owned room a creep works for: the one that has its job now, whoever hired it. Whoever built a
  * room's spawn stays there, so a new room starts with the crew that settled it. */
-function homeOf(c: Creep, { hubs, miningRoomOf, hunts }: Realm, worldCache: Record<string, ObservedNode>): string {
-  const pick = (candidate: string): string =>
-    c.room.name !== candidate && !trailConnects(c.room.name, candidate) ? c.room.name : candidate;
+function homeOf(c: Creep, name: string, ctx: HomeContext): string {
   const job = c.memory.job ?? "";
   const { opRoom } = c.memory;
-  const source = /(?:^(?:mine|breach|work|haul|roadHaul):|<)(src:[^-]+)/.exec(job)?.[1];
-  const miner = source && miningRoomOf[source];
-  if (miner) return pick(miner);
-  const site = /^build:([^:]+):/.exec(job)?.[1];
-  if (site && hubs.some(h => h.room === site)) return pick(site);
-  const hunter = job.startsWith("hunt:") && hunts[job.slice(5)]?.home;
-  if (hunter) return pick(hunter);
-  if (job.startsWith("reserve:")) {
-    const miners = Object.values(worldCache)
-      .filter(o => o.controllerNodeId === job.slice(8) && miningRoomOf[o.id])
-      .map(o => miningRoomOf[o.id]);
-    if (miners.length > 0 && !miners.includes(opRoom ?? "")) return pick(miners[0]);
+  const roomName = c.room.name;
+  const cached = homeCache.get(name);
+  if (
+    cached &&
+    cached.job === job &&
+    cached.opRoom === opRoom &&
+    cached.roomName === roomName &&
+    cached.realmStamp === ctx.realmStamp
+  ) {
+    return cached.home;
   }
-  if (opRoom && hubs.some(h => h.room === opRoom)) return pick(opRoom);
+  const { hubs, hubRoomSet, miningRoomOf, hunts } = ctx;
+  const pick = (candidate: string): string =>
+    roomName !== candidate && !cachedTrailConnects(roomName, candidate) ? roomName : candidate;
+  let readReserve = false;
+  const save = (home: string): string => {
+    if (!readReserve) homeCache.set(name, { job, opRoom, roomName, realmStamp: ctx.realmStamp, home });
+    return home;
+  };
+  const source = HOME_SOURCE_RE.exec(job)?.[1];
+  const miner = source && miningRoomOf[source];
+  if (miner) return save(pick(miner));
+  const site = HOME_BUILD_RE.exec(job)?.[1];
+  if (site && hubRoomSet.has(site)) return save(pick(site));
+  const hunter = job.startsWith("hunt:") && hunts[job.slice(5)]?.home;
+  if (hunter) return save(pick(hunter));
+  if (job.startsWith("reserve:")) {
+    readReserve = true;
+    if (!ctx.minersByCtrl) {
+      const byCtrl = new Map<string, string[]>();
+      for (const o of ctx.known) {
+        if (!o.controllerNodeId) continue;
+        const owner = miningRoomOf[o.id];
+        if (!owner) continue;
+        const list = byCtrl.get(o.controllerNodeId);
+        if (list) list.push(owner);
+        else byCtrl.set(o.controllerNodeId, [owner]);
+      }
+      ctx.minersByCtrl = byCtrl;
+    }
+    const miners = ctx.minersByCtrl.get(job.slice(8));
+    if (miners && miners.length > 0 && !miners.includes(opRoom ?? "")) return save(pick(miners[0]));
+  }
+  if (opRoom && hubRoomSet.has(opRoom)) return save(pick(opRoom));
   // Who comes through a gate knows nothing.
-  const lost = !opRoom && !job && !hubs.some(h => h.room === c.room.name);
-  return lost && hubs.length > 0 ? pick(hubs[0].room) : c.room.name;
+  const lost = !opRoom && !job && !hubRoomSet.has(roomName);
+  return save(lost && hubs.length > 0 ? pick(hubs[0].room) : roomName);
 }
 
 /** The owned room that builds in `room`: the one mining the source nearest to the site. */
@@ -2549,9 +2671,17 @@ function marketFor(home: string): Market {
     const known = books.get(key);
     if (known) return known;
     const mine = Game.market.orders;
+    const map = Game.map as GameMap & { hasTerminalConnection?: (a: string, b: string) => boolean };
+    const checkTerminal = typeof map.hasTerminalConnection === "function";
     const open = Game.market
       .getAllOrders({ type, resourceType: resource as MarketResourceConstant })
-      .filter(o => o.roomName && o.amount > 0 && !mine[o.id])
+      .filter(
+        o =>
+          o.roomName &&
+          o.amount > 0 &&
+          !mine[o.id] &&
+          (!checkTerminal || map.hasTerminalConnection!(home, o.roomName) !== false)
+      )
       .map(o => ({
         id: o.id,
         price: o.price,
@@ -2933,27 +3063,120 @@ function sentIn(plan: OpPlan): Sent[] {
   return sent;
 }
 
-/** Hauls from other rooms that end in `room`, with the share of their crew that lives. */
-function sentTo(cache: TickWorldCache, room: string, except = room): { plannedEt: number; staffedEt: number } {
-  const bank = `bank:${room}`;
-  const spawn = placesOf(cache, cache.gameRooms[room]).spawnNode?.id;
-  const sum = { plannedEt: 0, staffedEt: 0 };
-  for (const [from, plan] of Object.entries(Memory.opsPlans ?? {})) {
-    if (from === room || from === except) continue;
-    for (const { op, toRoom, toNodeId } of sentIn(plan)) {
-      if (op.retiring) continue;
-      if (toRoom !== undefined ? toRoom !== room : toNodeId !== bank && toNodeId !== spawn) continue;
-      const { rate } = op.score.gives[0];
-      sum.plannedEt += rate;
-      if (toRoom !== undefined) {
-        sum.staffedEt += rate;
-        continue;
+interface SentContribution {
+  from: string;
+  rate: number;
+  staffed: number;
+}
+
+interface SentIndex {
+  plansRef: Memory["opsPlans"];
+  planRefs: Map<string, OpPlan>;
+  indexedRooms: Set<string>;
+  byTarget: Map<string, SentContribution[]>;
+}
+
+function samePlans(index: SentIndex, plans: Memory["opsPlans"]): boolean {
+  if (index.plansRef !== plans) return false;
+  if (!plans) return index.planRefs.size === 0;
+  let count = 0;
+  for (const key of Object.keys(plans)) {
+    count++;
+    if (index.planRefs.get(key) !== plans[key]) return false;
+  }
+  return count === index.planRefs.size;
+}
+
+function getSentIndex(cache: TickWorldCache, extraRoom?: string): SentIndex {
+  const plans = Memory.opsPlans;
+  const existing = cache.sentIndex;
+  if (existing && samePlans(existing, plans) && (!extraRoom || existing.indexedRooms.has(extraRoom))) {
+    return existing;
+  }
+  const indexedRooms = new Set<string>();
+  let nodeToRoom: Map<string, string> | undefined;
+  const ensureNodeToRoom = (): Map<string, string> => {
+    if (nodeToRoom) return nodeToRoom;
+    nodeToRoom = new Map();
+    const register = (name: string): void => {
+      if (indexedRooms.has(name)) return;
+      indexedRooms.add(name);
+      nodeToRoom!.set(`bank:${name}`, name);
+      const r = cache.gameRooms[name];
+      if (r) {
+        const spawnId = placesOf(cache, r).spawnNode?.id;
+        if (spawnId) nodeToRoom!.set(spawnId, name);
       }
-      const crew = (cache.creepsByHome.get(from) ?? []).filter(c => !c.spawning && c.memory.job === op.id).length;
-      sum.staffedEt += (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+    };
+    for (const r of cache.owned) register(r.name);
+    if (extraRoom) register(extraRoom);
+    return nodeToRoom;
+  };
+  const planRefs = new Map<string, OpPlan>();
+  const byTarget = new Map<string, SentContribution[]>();
+  if (plans) {
+    for (const from of Object.keys(plans)) {
+      const plan = plans[from];
+      planRefs.set(from, plan);
+      const sent = sentIn(plan);
+      if (sent.length === 0) continue;
+      let crewCounts: Map<string, number> | undefined;
+      for (const { op, toRoom, toNodeId } of sent) {
+        if (op.retiring) continue;
+        const target =
+          toRoom !== undefined ? toRoom : toNodeId !== undefined ? ensureNodeToRoom().get(toNodeId) : undefined;
+        if (target === undefined || target === from) continue;
+        const { rate } = op.score.gives[0];
+        let staffed: number;
+        if (toRoom !== undefined) {
+          staffed = rate;
+        } else {
+          if (!crewCounts) {
+            crewCounts = new Map<string, number>();
+            const creeps = cache.creepsByHome.get(from);
+            if (creeps) {
+              for (const c of creeps) {
+                if (c.spawning) continue;
+                const job = c.memory.job;
+                if (job !== undefined) crewCounts.set(job, (crewCounts.get(job) ?? 0) + 1);
+              }
+            }
+          }
+          const crew = crewCounts.get(op.id) ?? 0;
+          staffed = (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+        }
+        const list = byTarget.get(target);
+        if (list) list.push({ from, rate, staffed });
+        else byTarget.set(target, [{ from, rate, staffed }]);
+      }
     }
   }
-  return sum;
+  if (!nodeToRoom) {
+    for (const r of cache.owned) indexedRooms.add(r.name);
+    if (extraRoom) indexedRooms.add(extraRoom);
+  }
+  const index: SentIndex = { plansRef: plans, planRefs, indexedRooms, byTarget };
+  cache.sentIndex = index;
+  return index;
+}
+
+/** Hauls from other rooms that end in `room`, with the share of their crew that lives. */
+function sentTo(
+  cache: TickWorldCache,
+  room: string,
+  except = room,
+  index = getSentIndex(cache, room)
+): { plannedEt: number; staffedEt: number } {
+  const entries = index.byTarget.get(room);
+  if (!entries) return { plannedEt: 0, staffedEt: 0 };
+  let plannedEt = 0;
+  let staffedEt = 0;
+  for (const e of entries) {
+    if (e.from === except) continue;
+    plannedEt += e.rate;
+    staffedEt += e.staffed;
+  }
+  return { plannedEt, staffedEt };
 }
 
 const placeStamp = (n: WorldNode | null): string => (n ? `${n.id}@${n.x}-${n.y}` : "");
@@ -3275,7 +3498,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     list.filter((n): n is WorldNode => n !== null && joined.has(n.id)).map(viewOf);
 
   const [spawnNode = null] = viewsOf([places.spawnNode]);
-  if (spawnNode) spawnNode.inflowEt = sentTo(cache, room.name).staffedEt;
+  const sentIndex = spawnNode || foreign.length > 0 ? getSentIndex(cache, room.name) : undefined;
+  if (spawnNode) spawnNode.inflowEt = sentTo(cache, room.name, room.name, sentIndex).staffedEt;
   const hub = primarySpawn?.pos ?? null;
   const controllerNodes = viewsOf(shared.controllers);
   const controllerNode = controllerNodes.find(c => c.id === ownController?.id) ?? null;
@@ -3294,7 +3518,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const terminalTargets: WorldNode[] = [];
   for (const { node, room: other, isDesk } of foreign) {
     if (!joined.has(node.id)) continue;
-    const { plannedEt: inflowEt } = sentTo(cache, other, room.name);
+    const { plannedEt: inflowEt } = sentTo(cache, other, room.name, sentIndex);
     (isDesk ? terminalTargets : banks).push(Object.assign(viewOf(node), { inflowEt }));
   }
 
