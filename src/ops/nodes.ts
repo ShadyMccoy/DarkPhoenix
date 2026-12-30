@@ -15,7 +15,8 @@ import {
   KEEPER_SOURCE_ENERGY,
   KEEPER_SOURCE_RATE,
   ROAD_UPKEEP_ET_PER_TILE,
-  SOURCE_REGEN_TICKS
+  SOURCE_REGEN_TICKS,
+  haulRate
 } from "../primitives";
 import {
   CLAIMER_COST,
@@ -3165,34 +3166,61 @@ function getSentIndex(cache: TickWorldCache, extraRoom?: string): SentIndex {
       planRefs.set(from, plan);
       const sent = sentIn(plan);
       if (sent.length === 0) continue;
-      let crewCounts: Map<string, number> | undefined;
+      let crewStats: Map<string, { count: number; carry: number; hasParts: boolean }> | undefined;
       for (const { op, toRoom, toNodeId } of sent) {
-        if (op.retiring) continue;
+        if (op.retiring && toRoom !== undefined) continue;
         const target =
           toRoom !== undefined ? toRoom : toNodeId !== undefined ? ensureNodeToRoom().get(toNodeId) : undefined;
         if (target === undefined || target === from) continue;
         const { rate } = op.score.gives[0];
         let staffed: number;
+        let planned = rate;
         if (toRoom !== undefined) {
           staffed = rate;
         } else {
-          if (!crewCounts) {
-            crewCounts = new Map<string, number>();
+          if (!crewStats) {
+            crewStats = new Map<string, { count: number; carry: number; hasParts: boolean }>();
             const creeps = cache.creepsByHome.get(from);
             if (creeps) {
               for (const c of creeps) {
                 if (c.spawning) continue;
                 const job = c.memory.job;
-                if (job !== undefined) crewCounts.set(job, (crewCounts.get(job) ?? 0) + 1);
+                if (job === undefined) continue;
+                const hasParts = typeof c.getActiveBodyparts === "function";
+                let carry = 0;
+                if (hasParts) {
+                  const parts = c.getActiveBodyparts(CARRY);
+                  const move = c.getActiveBodyparts(MOVE);
+                  const pace = move > 0 && parts > move ? Math.ceil(parts / move) : 1;
+                  carry = (parts * 2) / (pace + 1);
+                }
+                const prev = crewStats.get(job);
+                if (prev) {
+                  prev.count++;
+                  prev.carry += carry;
+                  prev.hasParts = prev.hasParts && hasParts;
+                } else {
+                  crewStats.set(job, { count: 1, carry, hasParts });
+                }
               }
             }
           }
-          const crew = crewCounts.get(op.id) ?? 0;
-          staffed = (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+          const st = crewStats.get(op.id);
+          const crew = st?.count ?? 0;
+          const dist = op.kind === "haul" ? op.inputs.dist : 0;
+          const liveRate = st && st.hasParts && dist > 0 ? haulRate(st.carry, dist) : undefined;
+          if (liveRate !== undefined) {
+            staffed = liveRate;
+            planned = op.retiring ? liveRate : Math.max(rate, liveRate);
+          } else {
+            staffed = (rate * Math.min(crew, op.target)) / Math.max(1, op.target);
+            planned = op.retiring ? staffed : rate;
+          }
         }
+        if (op.retiring && staffed <= 0) continue;
         const list = byTarget.get(target);
-        if (list) list.push({ from, rate, staffed });
-        else byTarget.set(target, [{ from, rate, staffed }]);
+        if (list) list.push({ from, rate: planned, staffed });
+        else byTarget.set(target, [{ from, rate: planned, staffed }]);
       }
     }
   }
