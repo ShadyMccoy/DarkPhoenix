@@ -15,7 +15,8 @@ Live is `fa507e4`. `master` is ahead of it and has not been pushed live.
    3-start `totalCp 46,696->46,196`, `harv +1,008`, `creeps 30->29`, `rot 0`).
 2. ~~**Before the next live push: `ops-centre-mining`**~~ (**fixed `01f0ae6`**, `ops-centre-mining` `6/6`): cross-room `src->ctrl`
    overflow stall + `FIX-REMOTE-HAUL-LASTTRIP` (`timing 1`: `centre.landed 32.57->37.28 e/t`, `0.814->0.932`, `buried 1050->0`).
-   On `164436a`: `ops-buy` (`7/7`) and `ops-react-10` (`11/11`) are **green**; `ops-cross-room-exit` (`5/8`, stale `range=3` vs `controllerRock`) and `ops-fed-spawn2` (`0/1`, `0.7` saturation gate) remain red (`boost-labs-sites` active).
+   On `f07f750`: `ops-buy` (`7/7`), `ops-react-10` (`11/11`), and ~~`ops-cross-room-exit`~~ (`8/8`, stale `range=3` oracle fixed) are **green**;
+   `ops-fed-spawn2` (`0/1`) is genuine physics (`busy=0.595 < 0.70`, `ctrl=118.8 cp/t` — candidate to retire/retarget).
 3. **CPU of a lost shard:** `shareCpu` (`src/ops/shards.ts`) leaves a shard without rooms what it has, so shard1 keeps
    28 of 300 CPU after its last room was lost, and the bot may send a claimer there again. Proposed, not ruled on: give
    it all back once the last room is lost, and stay away until the owner gives that shard CPU again. The GCL slot does
