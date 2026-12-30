@@ -189,26 +189,46 @@ interface Sheet {
  * are the first sheet; a portal reached that leads off it adds the rooms round its far side as one more sheet below.
  */
 export class Flood {
-  private readonly sheets: Sheet[] = [];
-  private cost = new Uint8Array(0);
-  private read = new Uint8Array(0);
-  private dist = new Uint16Array(0);
-  private steps = new Uint16Array(0);
+  private sheets: Sheet[] = [];
+  private cost!: Uint8Array;
+  private read!: Uint8Array;
+  private dist!: Uint16Array;
+  private steps!: Uint16Array;
   /** When each tile was settled, from 1. */
-  private rank = new Uint32Array(0);
-  private readonly buckets: number[][];
+  private rank!: Uint32Array;
+  private buckets: number[][] = [];
   private settled = 0;
   private d = 0;
   private i = 0;
+  /** Still set at the start of a walk when the game cut off the last one halfway: a tile may be lost. */
+  private isWalking = false;
   private readonly doors = new Map<number, Place>();
   /** The portals that led to a tile. */
   private readonly landings = new Map<number, number[]>();
 
   /** Keepers in the `tamed` rooms are not reckoned with. */
-  public constructor(private readonly terrainOf: TerrainOf, from: Place, private readonly tamed: string[] = []) {
-    const start = this.tile(from, this.addSheet(from.room));
+  public constructor(
+    private readonly terrainOf: TerrainOf,
+    private readonly from: Place,
+    private readonly tamed: string[] = []
+  ) {
+    this.begin();
+  }
+
+  private begin(): void {
+    this.sheets = [];
+    this.cost = new Uint8Array(0);
+    this.read = new Uint8Array(0);
+    this.dist = new Uint16Array(0);
+    this.steps = new Uint16Array(0);
+    this.rank = new Uint32Array(0);
+    this.doors.clear();
+    this.landings.clear();
+    this.settled = this.d = this.i = 0;
+    const start = this.tile(this.from, this.addSheet(this.from.room));
     this.dist[start] = 0;
     this.buckets = [[start]];
+    this.isWalking = false;
   }
 
   public walk(to: Place, range: number): Walk | null;
@@ -271,6 +291,14 @@ export class Flood {
   }
 
   private arrive(to: Place, range: number, patient: boolean): number {
+    if (this.isWalking) this.begin();
+    this.isWalking = true;
+    const end = this.walkTo(to, range, patient);
+    this.isWalking = false;
+    return end;
+  }
+
+  private walkTo(to: Place, range: number, patient: boolean): number {
     let goals = this.copiesOf(to);
     if (goals.length === 0 && !hasDoors()) return -1;
     let best = -1;

@@ -49,6 +49,26 @@ describe("ops walks measured a bit at a time", () => {
     assert.isAbove(ticks, 3);
   });
 
+  describe("a walk the game cut off halfway", () => {
+    /** The game stops a tick that takes too long wherever it is. Here that is while it reads a room for the first time. */
+    const cutOffAt = (room: string, get: (name: string) => () => number) => {
+      let isCut = false;
+      return (name: string): (() => number) => {
+        if (name !== room || isCut) return get(name);
+        isCut = true;
+        throw new Error("cut off");
+      };
+    };
+
+    it("is walked anew by a flood", () => {
+      const [from, to] = [at("W0N0"), at("W2N0", 10, 40)];
+      const whole = new Flood(open, from).route(to, 1, false);
+      const flood = new Flood(cutOffAt("W1N0", open), from);
+      assert.throws(() => flood.route(to, 1, false), "cut off");
+      assert.deepEqual(flood.route(to, 1, false), whole);
+    });
+  });
+
   describe("a walk that is known", () => {
     const trip = { from: at("W0N0"), to: at("W2N0"), range: 1 };
     const found: Route = { dist: 110, steps: 110, via: ["W0N0", "W1N1", "W2N0"] };
