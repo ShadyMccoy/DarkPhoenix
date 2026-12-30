@@ -749,6 +749,114 @@ describe("opt-nodegraph-cpu", () => {
         "reserve creep must not serve stale cached home after worldCache change"
       );
     });
+
+    it("invalidates homeOf and homeConnCache across ticks when a portal closes while hasDoors() remains true", () => {
+      const spA: any = {
+        id: "sp_84a",
+        name: "Sp_84a",
+        structureType: "spawn",
+        pos: pos(25, 20, "E84S80"),
+        store: mkStore(300, 0)
+      };
+      const spB: any = {
+        id: "sp_89b",
+        name: "Sp_89b",
+        structureType: "spawn",
+        pos: pos(25, 20, "E89S80"),
+        store: mkStore(300, 0)
+      };
+      const portalTo89: any = {
+        id: "p_84_89",
+        structureType: C.STRUCTURE_PORTAL,
+        pos: pos(20, 20, "E84S80"),
+        destination: { roomName: "E89S80", x: 20, y: 20 },
+        ticksToDecay: 2
+      };
+      const portalTo88: any = {
+        id: "p_84_88",
+        structureType: C.STRUCTURE_PORTAL,
+        pos: pos(21, 20, "E84S80"),
+        destination: { roomName: "E88S80", x: 20, y: 20 }
+      };
+      const allA: any[] = [spA, portalTo89, portalTo88];
+      const rA: any = {
+        name: "E84S80",
+        controller: { id: "ctrl_84a", my: true, level: 4, progress: 0, progressTotal: 405000, pos: pos(25, 10, "E84S80") },
+        energyAvailable: 300,
+        energyCapacityAvailable: 300,
+        find(type: number) {
+          if (type === C.FIND_MY_SPAWNS) return [spA];
+          if (type === C.FIND_MY_STRUCTURES) return [spA];
+          if (type === C.FIND_STRUCTURES) return allA;
+          return [];
+        }
+      };
+      const rB: any = {
+        name: "E89S80",
+        controller: { id: "ctrl_89b", my: true, level: 4, progress: 0, progressTotal: 405000, pos: pos(25, 10, "E89S80") },
+        energyAvailable: 300,
+        energyCapacityAvailable: 300,
+        find(type: number) {
+          if (type === C.FIND_MY_SPAWNS) return [spB];
+          if (type === C.FIND_MY_STRUCTURES || type === C.FIND_STRUCTURES) return [spB];
+          return [];
+        }
+      };
+      const wallBorder = {
+        get: (x: number, y: number) => (x === 0 || x === 49 || y === 0 || y === 49 ? 1 : 0)
+      };
+      const cPortal: any = {
+        name: "c_portal",
+        room: rA,
+        spawning: false,
+        memory: { job: "build:E89S80:site1", opRoom: "E84S80" }
+      };
+      const setPortalWorld = (time: number) => {
+        (global as any).Game = {
+          time,
+          rooms: { E84S80: rA, E89S80: rB },
+          creeps: { c_portal: cPortal },
+          spawns: {
+            Sp_84a: { owner: { username: "me" } },
+            Sp_89b: { owner: { username: "me" } }
+          },
+          gcl: { level: 8 },
+          cpu: { bucket: 10000, getUsed: () => 0 },
+          map: {
+            describeExits: () => ({}),
+            getRoomStatus: () => ({ status: "normal" }),
+            getRoomTerrain: () => wallBorder
+          }
+        };
+      };
+
+      setPortalWorld(510);
+      assert.include(
+        buildNodeGraph(rB).rooms.E89S80.creeps.map((c: any) => c.name),
+        "c_portal",
+        "open portal connects E84S80 and E89S80"
+      );
+
+      portalTo89.ticksToDecay = 1;
+      setPortalWorld(511);
+      assert.include(
+        buildNodeGraph(rB).rooms.E89S80.creeps.map((c: any) => c.name),
+        "c_portal",
+        "portal still open on tick 511 keeps E89S80"
+      );
+
+      allA.splice(1, 1);
+      setPortalWorld(512);
+      assert.include(
+        buildNodeGraph(rA).rooms.E84S80.creeps.map((c: any) => c.name),
+        "c_portal",
+        "closed portal must invalidate homeOf/homeConnCache even while another portal keeps hasDoors() true"
+      );
+      assert.notInclude(
+        buildNodeGraph(rB).rooms.E89S80.creeps.map((c: any) => c.name),
+        "c_portal"
+      );
+    });
   });
 
   describe("Part 2 Slice 2: lookAt reuses scan.sources", () => {

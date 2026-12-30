@@ -2526,6 +2526,7 @@ const homeCache = new Map<string, HomeCacheEntry>();
 const homeConnCache = new Map<string, Map<string, boolean>>();
 let homeCacheWorld: Record<string, ObservedNode> | null = null;
 let homeConnLimit = "";
+let homeCacheTick = -1;
 
 function pruneHomeCache(creepNames: string[]): void {
   if (homeCache.size <= creepNames.length + 64) return;
@@ -2547,14 +2548,22 @@ function makeHomeContext(
   worldCache: Record<string, ObservedNode>
 ): HomeContext {
   const limit = limitKey();
+  const doorsOpen = hasDoors();
   if (homeCacheWorld !== worldCache) {
     homeCacheWorld = worldCache;
     homeCache.clear();
     homeConnCache.clear();
     homeConnLimit = limit;
+    homeCacheTick = Game.time;
   } else if (homeConnLimit !== limit) {
     homeConnLimit = limit;
     homeConnCache.clear();
+    if (doorsOpen) homeCache.clear();
+    homeCacheTick = Game.time;
+  } else if (doorsOpen && homeCacheTick !== Game.time) {
+    homeCache.clear();
+    homeConnCache.clear();
+    homeCacheTick = Game.time;
   }
   const hubRoomSet = new Set<string>();
   for (const h of hubs) hubRoomSet.add(h.room);
