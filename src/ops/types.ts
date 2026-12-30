@@ -99,7 +99,7 @@ export interface WorldNode {
   reserve?: number;
   /** Spawn node only: the load a hauler loading for the spawn leaves with while the spawn waits on energy. */
   short?: number;
-  /** Spawn node only: the bank is saving up, for a digger or its load of shipping energy, and feeds no upgraders. */
+  /** Spawn node only: the bank is saving up, for a mineral crew or a load of shipping energy, and feeds no upgraders. */
   saving?: boolean;
   /** Source node only: a load for the builders fed here, which haulers leave behind. */
   owed?: number;
@@ -152,6 +152,8 @@ export interface Den {
 export interface NodeGraph {
   tick: number;
   roomName: string;
+  /** Some of its walks were never measured and are only guessed: too early to plan. */
+  pending?: boolean;
   /** The owned room that mines each source (by source node id). */
   miningRoomOf: Record<string, string>;
   colony?: Colony;

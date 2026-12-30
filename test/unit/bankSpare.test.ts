@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
 import { bankSpare } from "../../src/ops/stock";
-import { runDigging } from "../../src/ops/ops";
+import { runMineralHauling } from "../../src/ops/ops";
 import { savesEnergy } from "../../src/ops/planner";
 
 const graph = (stored: number, energyAvailable: number): any => ({
@@ -35,10 +35,10 @@ describe("gym 3: shipping energy the spawn does not need", () => {
       const world = { ...g, nodes: {}, relayNodes: [], damagedRoads: [], controllerNode: null, terminalNode: null };
       return savesEnergy(world, { ops: [miner, crew], expectedMinedEt: 10 } as any);
     };
-    const digger = op("dig", { fuel: 0 }, { work: 16, carry: 6, move: 8 });
+    const oreMiner = op("mineMineral", {}, { work: 16, carry: 0, move: 4 });
     const upgrader = op("upgrade", {}, { work: 10, carry: 1, move: 1 });
-    assert.isTrue(saves(digger, 597));
-    assert.isFalse(saves(digger, 600), "the miner can be paid");
+    assert.isTrue(saves(oreMiner, 597));
+    assert.isFalse(saves(oreMiner, 600), "the miner can be paid");
     assert.isFalse(saves(upgrader, 597));
   });
 
@@ -64,7 +64,7 @@ describe("gym 3: shipping energy the spawn does not need", () => {
     let took = 0;
     const creep: any = {
       name: "d",
-      memory: { job: "dig:x" },
+      memory: { job: "haulMineral:x" },
       ticksToLive: 1000,
       room,
       pos,
@@ -74,22 +74,17 @@ describe("gym 3: shipping energy the spawn does not need", () => {
       harvest: () => 0,
       moveTo: () => 0
     };
-    const mineral: any = { id: "m", room, pos, mineralType: "Z", mineralAmount: 1000 };
-    runDigging(
-      {
-        mineral: { id: "mineral:m", mineral, extractor: { cooldown: 0 }, x: 1, y: 1, room: "W0N0" } as any,
-        to: { id: "terminal:t", terminal } as any,
-        hub: { id: "spawn", stores: [bank] } as any,
-        dist: 5,
-        fuel: 1000,
-        spare
-      },
-      creep
+    runMineralHauling(
+      { id: "min:m", mineralType: "Z", mineralAmount: 1000, x: 1, y: 1, room: "W0N0" } as any,
+      { id: "terminal:t", terminal, room: "W0N0" } as any,
+      creep,
+      0,
+      { hub: { id: "spawn", stores: [bank] } as any, fuel: 1000, spare }
     );
     return took;
   };
 
-  it("the digger takes a load of it and never more than is spare", () => {
+  it("the ore hauler takes a load of it and never more than is spare", () => {
     assert.equal(withdrawn(5000), 300);
     assert.equal(withdrawn(120), 120);
     assert.equal(withdrawn(10), 0);

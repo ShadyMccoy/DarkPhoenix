@@ -15,13 +15,10 @@ import {
   BUILD_POWER,
   CARRY_CAP,
   CREEP_LIFE,
-  EXTRACTOR_PERIOD,
-  HARVEST_MINERAL_POWER,
   HARVEST_POWER,
   KEEPER_LOOT,
   LINK_CAPACITY,
   PART_COST,
-  RAW_MINERAL_CAP,
   SOURCE_RATE,
   SOURCE_REGEN_TICKS,
   SOURCE_SATURATION_WORK,
@@ -35,11 +32,11 @@ import {
 } from "../primitives";
 import {
   BodyShape,
+  MineralCrew,
   breakerBody,
   builderBodyFor,
   carryingMinerBody,
   coreBusterBody,
-  diggerBody,
   fillerBody,
   fillerCount,
   guardCrew,
@@ -48,8 +45,7 @@ import {
   hunterBody,
   labTenderBody,
   minerBody,
-  mineralHaulerBody,
-  mineralMinerBody,
+  mineralCrewOf,
   mobileMinerBody,
   postMinerBody,
   repairerBody,
@@ -66,7 +62,6 @@ import {
   opsPartCount,
   planUpgraders,
   scoreBuild,
-  scoreDig,
   scoreHaul,
   scoreHaulMineral,
   scoreLink,
@@ -87,37 +82,16 @@ import type { Raid, Wall } from "./ambient";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { CPU_PRICE } from "./upgradeScore";
 import { BODILESS, PLAN_INTERVAL, makeCrewedOp, makeOp } from "./kinds";
-import { flow, flowOf, rateOf } from "./flow";
+import { Flow, flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
-import {
-  Survey,
-  bestSite,
-  colonySite,
-  holdsTile,
-  minesInPair,
-  offeredSites,
-  propose,
-  siteId,
-  tilesLeft
-} from "./sites";
+import { Survey, bestSite, colonySite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, Voyage, WorldNode } from "./types";
 import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
 import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock";
-import { BATCH, LabChoice, chooseGoal } from "./chemistry";
+import { chooseGoal } from "./chemistry";
 import { BoostRequest, planRecipe, recipeChain, totalStock } from "./labs";
-import {
-  MIN_LOT,
-  Market,
-  ORE_CAP,
-  Use,
-  bestSale,
-  creditWorth,
-  fullLot,
-  keepWorth,
-  shipShare,
-  usualWorth
-} from "./worth";
+import { MIN_LOT, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
 import { needsClaimRefresh } from "./colonies";
 import { towerMend } from "./upkeep";
 import { BOOST_CYCLE, energySale, shopForBoost, upgraderUses } from "./trade";
@@ -131,6 +105,11 @@ const SEND_STOCK = 200000;
 const PILE_FLOAT = 10000;
 const UPGRADE_BOOSTS: ResourceConstant[] = ["XGH2O", "GH2O", "GH"];
 const BOOST_MINERAL_PER_PART = 30;
+/** Free space a store must have before ore is sent to it. */
+const MINERAL_ROOM = 2000;
+/** Miners at one mineral at most. The first may take from upgrading, each further one only gets what that cannot use.
+ * They shorten the digging, not the 50,000 ticks a mineral takes to grow back, so a fourth adds next to nothing. */
+const MAX_MINERAL_MINERS = 3;
 const BOOST_ENERGY_PER_PART = 20;
 const BOOST_MAX_HAUL_ENERGY = 4000;
 /** Energy kept in the terminal for the lab that boosts, and what is brought on top to sell. */
@@ -621,17 +600,14 @@ function haulSupplied(graph: NodeGraph, at: string, jobOf: (c: Creep) => string 
   );
 }
 
-const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve", "dig", "react", "minHaul"];
+const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve", "mineMineral", "react", "minHaul"];
 
 const carriesOre = (c: Creep): boolean =>
-  /^(dig|react|minHaul):/.test(c.memory.job ?? "") && c.store.getUsedCapacity() > 0;
+  /^(haulMineral|react|minHaul):/.test(c.memory.job ?? "") && c.store.getUsedCapacity() > 0;
 
 /** Every place the op works at is still in the graph, and a haul still has something to carry. */
 function stands(graph: NodeGraph, op: Op): boolean {
-  if (op.kind === "dig") {
-    const mineral = graph.nodes[op.inputs.mineralNodeId]?.mineral;
-    return Boolean(mineral && (mineral.mineralAmount > 0 || graph.rooms[graph.roomName].creeps.some(carriesOre)));
-  }
+  if (op.kind === "mineMineral") return (graph.nodes[op.inputs.mineralNodeId]?.mineral?.mineralAmount ?? 0) > 0;
   if (op.kind === "react") {
     const labs = graph.nodes[op.inputs.labNodeId]?.labs;
     const { creeps } = graph.rooms[graph.roomName];
@@ -715,14 +691,7 @@ export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPla
 function canDo(graph: NodeGraph, op: Op, c: Creep): boolean {
   const hasWork = c.getActiveBodyparts(WORK) > 0;
   const hasCarry = c.getActiveBodyparts(CARRY) > 0;
-  if (
-    BODILESS.includes(op.kind) ||
-    op.kind === "dig" ||
-    op.kind === "react" ||
-    op.kind === "minHaul" ||
-    op.kind === "cross"
-  )
-    return false;
+  if (BODILESS.includes(op.kind) || op.kind === "react" || op.kind === "minHaul" || op.kind === "cross") return false;
   if (op.kind === "guard") return c.getActiveBodyparts(RANGED_ATTACK) > 0;
   if (op.kind === "clearCore") return c.getActiveBodyparts(ATTACK) > 0;
   if (op.kind === "hunt") return c.getActiveBodyparts(ATTACK) > 0;
@@ -2695,15 +2664,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   const upSpots = ctrlUpgradeSpots();
   let expectedCpEt = 0;
-  let upgradeCommittedSpawnEt = 0;
   const upgradeBoostRef: { value?: { mineral: ResourceConstant; labNodeId: string } } = {};
 
   /** The pile at the controller is supply: it covers a horizon of what is burnt there. */
   const covers = (horizon: number, burn: number): boolean =>
     ctrlNode.bufferedEnergy > 0 && ctrlNode.bufferedEnergy >= burn * horizon;
 
-  const mineralActive = (): boolean =>
-    ops.some(op => op.kind === "dig" && !op.retiring) || (minesInPair(graph) && Boolean(graph.mineralNode?.extractor));
+  const mineralActive = (): boolean => ops.some(op => op.kind === "mineMineral" && op.target > 0 && !op.retiring);
 
   const parkedUpBodyEt = (availAtCtrl: number, partsLeft: number, linkOnly: boolean): number => {
     if (!uBody) return 0;
@@ -2943,8 +2910,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       );
       spawnUsed += uSpawnLoad;
       expectedCpEt = cpRate;
-      upgradeCommittedSpawnEt +=
-        fitCount * (each.consumes.energyEt - each.cpEt) + (supplyAt === spawnNode.id ? cpRate : 0);
       chains.push(`${label} => ${cpRate.toFixed(1)} cp/t`);
     };
 
@@ -2965,7 +2930,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           pushLink(flow("energy", spawnNode.id, sent), ctrlNode.id, bridgeHaulLeg.linkRange ?? 1, 200);
           bridgedEt = bridgeHaulLeg.outputEt;
           wireSentEt = sent;
-          upgradeCommittedSpawnEt += sent;
           haulResidualEt = Math.max(0, Math.min(bridgeBudgetEt - sent, rclUpgradeCap - directCtrlEt - bridgedEt));
           chains.push(
             `bridge(WIRE): link(r=${String(bridgeHaulLeg.linkRange)}) -> ctrl => ${bridgedEt.toFixed(1)} e/t`
@@ -3005,7 +2969,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                 haulLeg.deliveryTicks,
                 haulLeg.swampTiles
               );
-              upgradeCommittedSpawnEt += chOut + bought * (haulLeg.bodyCostEt / haulLeg.count);
             }
             bridgedEt = wiredEt + Math.max(0, chOut - chTarget * (haulLeg.bodyCostEt / haulLeg.count));
             usedByBridgeSpawn = chSpawn;
@@ -3267,13 +3230,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   planBids();
 
+  /** The energy upgrading can still use, and the spawn time its bodies take. */
+  const burning = (): { energyEt: number; parts: number } | null => {
+    if (!uBody) return null;
+    const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlSteps).arrivalTtl ?? 0, 100);
+    const energyEt = burnable();
+    const share = burn.cpEt > 0 ? energyEt / burn.cpEt : 0;
+    return { energyEt: energyEt + share * burn.consumes.energyEt, parts: share * burn.consumes.spawnPartsEt };
+  };
+
   /** What this costs is energy left over, and spawn time that burning the rest does not need. */
   const leavesBurners = (energyEt: number, spawnPartsEt: number): boolean => {
-    if (!uBody) return false;
-    const burn = scoreUpgrade(uBody, 0, scoreSpawn(uBody, ctrlSteps).arrivalTtl ?? 0, 100);
-    const burnt = burnable();
-    const burnParts = burn.cpEt > 0 ? (burnt * burn.consumes.spawnPartsEt) / burn.cpEt : 0;
-    return energyEt <= spawnResidualEt && spawnUsed + burnParts + spawnPartsEt <= spawnCapPartsEt;
+    const burn = burning();
+    return burn !== null && energyEt <= spawnResidualEt && spawnUsed + burn.parts + spawnPartsEt <= spawnCapPartsEt;
   };
 
   /** Reacting turns minerals into compounds worth more, for the price of a tender. */
@@ -3315,59 +3284,95 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   planReact();
 
-  /** Digging buys minerals with energy. */
-  const planDig = (): void => {
+  /** Mining buys minerals with energy. It comes before upgrading, and takes its share from it. */
+  const planMineral = (): void => {
     const node = graph.mineralNode;
     const ore = node?.mineral;
-    if (!node?.extractor || !ore || !storage || !hasStaffedSource || minesInPair(graph)) return;
+    if (!node?.extractor || !ore || !storage || !hasStaffedSource) return;
+    const desk = terminalNode && node.edges[terminalNode.id] ? terminalNode : null;
+    const deskFree = desk?.terminal?.store.getFreeCapacity() ?? 0;
+    const to = desk && deskFree >= MINERAL_ROOM ? desk : spawnNode;
+    const room = to === desk ? deskFree : storageFree;
     const stock = oreStock(ore.mineralType);
-    const left = Math.min(ore.mineralAmount, ORE_CAP - stock);
-    const to = terminalNode && node.edges[terminalNode.id] ? terminalNode : spawnNode;
-    const dist = Math.max(1, edgeDist(graph, node.id, to.id));
+    /** A deposit once started is finished whatever the stock: the next one grows only then, and takes 50,000 ticks. */
+    const started = ore.mineralAmount < (MINERAL_DENSITY[ore.density] ?? 0);
+    const dist = edgeDist(graph, node.id, to.id) + 1;
     const walk = walkTo(graph, node.id);
-    const worth = keepWorth(usualWorth(ore.mineralType, market), stock);
+    if (!Number.isFinite(dist)) return;
+    const worth = Math.max(labChoice?.inUse[ore.mineralType] ?? 0, usualWorth(ore.mineralType, market));
     const goods = [ore.mineralType, ...(Object.keys(terminalNode?.terminal?.store ?? {}) as ResourceConstant[])];
-    const fuel = to === terminalNode && goods.some(wouldSell) ? SHIPPING_FUEL : 0;
-    const maxRate = oreDemandRate(ore.mineralType, ore.mineralAmount, stock, walk, market, labState);
-    const body = diggerBody(budget, dist, worth, left, walk, maxRate);
-    if (!body) return;
-    const hire = scoreSpawn(body, walk);
-    const score = scoreDig(body, dist, hire.arrivalTtl ?? 0, left);
-    const { energyEt, spawnPartsEt } = score.consumes;
-    if (!score.ok || !leavesBurners(energyEt, spawnPartsEt)) return;
-    ops.push(
-      ...makeCrewedOp(
-        "dig",
+    const fuel = to === desk && goods.some(wouldSell) ? SHIPPING_FUEL : 0;
+    const pushHauler = (hauler: BodyShape, supply: Flow<"mineral">, count: number): void => {
+      const lead = (scoreSpawn(hauler, walk).deliveryTicks ?? 0) + 10;
+      ops.push(
+        ...makeCrewedOp(
+          "haulMineral",
+          roomName,
+          { spawnNodeId: spawnNode.id, supply, toNodeId: to.id, body: hauler, count, walk, dist, fuel },
+          { priority: 75, replaceLead: lead }
+        )
+      );
+    };
+
+    const costOf = ({ miner, hauler, miners, haulers, rate }: MineralCrew): { energyEt: number; parts: number } => {
+      const dug = scoreMineMineral(miner, scoreSpawn(miner, walk).arrivalTtl ?? 0).consumes;
+      const hauled = scoreHaulMineral(hauler, dist, scoreSpawn(hauler, walk).arrivalTtl ?? 0, rate).consumes;
+      return {
+        energyEt: miners * dug.energyEt + haulers * hauled.energyEt,
+        parts: miners * dug.spawnPartsEt + haulers * hauled.spawnPartsEt
+      };
+    };
+    const crewOf = (miners: number): MineralCrew | null =>
+      mineralCrewOf(miners, budget, dist, walk, worth, ore.mineralAmount);
+
+    let crew = (stock < ORE_CAP || started) && room >= MINERAL_ROOM ? crewOf(1) : null;
+    let cost = crew && costOf(crew);
+    if (crew && cost && cost.energyEt <= spawnResidualEt && spawnUsed + cost.parts <= spawnCapPartsEt) {
+      const burn = burning();
+      const most = burn && !yieldToClimbing ? Math.min(MAX_MINERAL_MINERS, node.spots) : 1;
+      for (let count = 2; burn && count <= most; count++) {
+        const more = crewOf(count);
+        const dearer = more && costOf(more);
+        if (!more || !dearer) break;
+        const spareEt = spawnResidualEt + directCtrlEt - burn.energyEt;
+        if (dearer.energyEt > spareEt || spawnUsed + burn.parts + dearer.parts > spawnCapPartsEt) break;
+        crew = more;
+        cost = dearer;
+      }
+      const { miner, miners, haulers, hauler: carrier, rate } = crew;
+      const [minerHire, mine] = makeCrewedOp(
+        "mineMineral",
         roomName,
-        {
-          spawnNodeId: spawnNode.id,
-          mineralNodeId: node.id,
-          toNodeId: to.id,
-          body,
-          count: 1,
-          walk,
-          dist,
-          left,
-          fuel
-        },
-        { priority: 90, replaceLead: 0 }
-      )
-    );
-    spawnUsed += spawnPartsEt;
-    spawnResidualEt -= energyEt;
-    chains.push(
-      `dig: ${body.work}W${body.carry}C @ d=${dist.toFixed(0)} => ${score.outputEt.toFixed(2)} ${ore.mineralType}/t`
-    );
+        { spawnNodeId: spawnNode.id, mineralNodeId: node.id, mineralRate: rate, body: miner, count: miners, walk },
+        { priority: 80, replaceLead: (scoreSpawn(miner, walk).deliveryTicks ?? 0) + 10 }
+      );
+      ops.push(minerHire, mine);
+      pushHauler(carrier, flowOf(mine.score, "mineral"), haulers);
+      spawnUsed += cost.parts;
+      spawnResidualEt -= cost.energyEt;
+      chains.push(
+        `mineral(${ore.mineralType}): ${miners}xMM(${miner.work}W${miner.move}M) -> ${haulers}xMH(${
+          carrier.carry
+        }C) => ${rate.toFixed(2)} u/t`
+      );
+      return;
+    }
+
+    const buffered = node.bufferedMineral ?? 0;
+    const hauling = creeps.some(c => c.memory.job?.startsWith(`haulMineral:${node.id}->`));
+    if (!hauling || room <= 0) return;
+    const last = haulerBodyFor(Math.max(1, buffered / CREEP_LIFE), dist, budget, false);
+    if (last) pushHauler(last, flow("mineral", node.id, buffered / CREEP_LIFE), 0);
   };
-  planDig();
+  planMineral();
 
   const planMinHaul = (): void => {
     const desk = terminalNode?.terminal;
     if (!terminalNode || !desk || !storage || !hasStaffedSource) return;
-    const activeDig = ops.find(
-      (o): o is OpOf<"dig"> => o.kind === "dig" && !o.retiring && o.inputs.toNodeId === terminalNode.id
+    const hauler = ops.find(
+      (o): o is OpOf<"haulMineral"> => o.kind === "haulMineral" && o.target > 0 && o.inputs.toNodeId === terminalNode.id
     );
-    const activeDigOre = activeDig ? graph.nodes[activeDig.inputs.mineralNodeId]?.mineral?.mineralType : undefined;
+    const hauledOre = hauler ? graph.nodes[hauler.inputs.supply.at]?.mineral?.mineralType : undefined;
     const labUses =
       storageLabChoice && labState
         ? planRecipe(storageLabChoice.goal.target, storageLabChoice.goal.batch, labState.owned)?.uses ?? {}
@@ -3376,11 +3381,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       r =>
         r !== RESOURCE_ENERGY &&
         (storage.store[r] ?? 0) > 0 &&
-        r !== activeDigOre &&
+        r !== hauledOre &&
         (wouldSell(r) || (labUses[r] ?? 0) > 0)
     );
     const sellFuel =
-      !activeDig && [...wantedGoods, ...(Object.keys(desk.store) as ResourceConstant[])].some(wouldSell)
+      !hauler && [...wantedGoods, ...(Object.keys(desk.store) as ResourceConstant[])].some(wouldSell)
         ? SHIPPING_FUEL
         : 0;
     if (boostState?.storageMineral && !wantedGoods.includes(boostState.storageMineral)) {
@@ -3446,7 +3451,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         spawnResidualEt = snapSpawnRes;
         directCtrlEt = snapDirectCtrl;
         expectedCpEt = 0;
-        upgradeCommittedSpawnEt = 0;
         upgradePlanned = false;
         planBuild(proposed);
         planUpgrade();
@@ -3497,103 +3501,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   }
   if (!urgentRepair) planRepair();
-
-  const planMineral = (): void => {
-    const min = graph.mineralNode;
-    if (!min || !graph.hasStorage || rcl < 6 || !minesInPair(graph)) return;
-    const storageEnergy = storage?.store?.[RESOURCE_ENERGY] ?? 0;
-    const destFree = Math.max(storageFree, spawnNode.terminal?.store?.getFreeCapacity?.() ?? 0);
-    const hasCargo = creeps.some(
-      c => c.memory.job === `haulMineral:${min.id}->${spawnNode.id}` && c.store.getUsedCapacity() > 0
-    );
-    const buffered = min.bufferedMineral ?? 0;
-    const underCap = (min.mineralStock ?? 0) < RAW_MINERAL_CAP;
-    const canMine =
-      Boolean(min.extractor) && (min.mineralAmount ?? 0) > 0 && underCap && storageEnergy >= 6000 && destFree >= 2000;
-
-    const dist = Math.max(1, edgeDist(graph, min.id, spawnNode.id));
-    if (!Number.isFinite(dist)) return;
-    const effDist = dist + 1;
-    const mWalk = walkTo(graph, min.id);
-    const mBody = mineralMinerBody(budget);
-    const mSpawn = mBody ? scoreSpawn(mBody, mWalk) : null;
-    const mScore = mBody && mSpawn ? scoreMineMineral(mBody, mSpawn.arrivalTtl ?? 0, min.mineralAmount ?? 0) : null;
-    const rate = mScore?.ok ? mScore.outputEt : (40 * HARVEST_MINERAL_POWER) / EXTRACTOR_PERIOD;
-    const hBody = mineralHaulerBody(rate, effDist, budget, false);
-    const hSpawn = hBody ? scoreSpawn(hBody, mWalk) : null;
-    const hScore = hBody && hSpawn ? scoreHaulMineral(hBody, effDist, hSpawn.arrivalTtl ?? 0, rate) : null;
-
-    if (canMine && mBody && mSpawn && mScore?.ok && hBody && hSpawn && hScore?.ok) {
-      const totalParts = mScore.consumes.spawnPartsEt + hScore.consumes.spawnPartsEt;
-      const totalEnergyEt = mScore.consumes.energyEt + hScore.consumes.energyEt;
-      const spawnCap = rcl >= 8 ? spawnCapPartsEt : spawnCapPartsEt * 0.85;
-      if (
-        spawnUsed + totalParts <= spawnCap &&
-        spawnDeliveredEt + bankedEt - totalBodyEnergyEt >=
-          totalEnergyEt + (rcl === 8 ? expectedCpEt : upgradeCommittedSpawnEt)
-      ) {
-        const [mHire, mineMin] = makeCrewedOp(
-          "mineMineral",
-          roomName,
-          {
-            spawnNodeId: spawnNode.id,
-            mineralNodeId: min.id,
-            mineralRate: rate,
-            body: mBody,
-            count: 1,
-            walk: mWalk
-          },
-          { priority: 80, replaceLead: (mSpawn.deliveryTicks ?? 0) + 10 }
-        );
-        const minFlow = flowOf(mineMin.score, "mineral");
-        const [hHire, haulMin] = makeCrewedOp(
-          "haulMineral",
-          roomName,
-          {
-            spawnNodeId: spawnNode.id,
-            supply: minFlow,
-            toNodeId: spawnNode.id,
-            body: hBody,
-            count: 1,
-            walk: mWalk,
-            dist: effDist
-          },
-          { priority: 75, replaceLead: (hSpawn.deliveryTicks ?? 0) + 10 }
-        );
-        ops.push(mHire, mineMin, hHire, haulMin);
-        spawnUsed += totalParts;
-        totalBodyEnergyEt += totalEnergyEt;
-        chains.push(
-          `mineral(${min.mineralType ?? "?"}): 1xMM(${mBody.work}W${mBody.move}M) -> 1xMH(${
-            hBody.carry
-          }C) => ${rate.toFixed(2)} u/t`
-        );
-        return;
-      }
-    }
-
-    if ((buffered > 0 || hasCargo) && destFree > 0 && hBody && hSpawn && hScore?.ok) {
-      const count = buffered > 0 && underCap && storageEnergy >= 6000 ? 1 : 0;
-      ops.push(
-        ...makeCrewedOp(
-          "haulMineral",
-          roomName,
-          {
-            spawnNodeId: spawnNode.id,
-            supply: flow("mineral", min.id, buffered > 0 ? rate : 0),
-            toNodeId: spawnNode.id,
-            body: hBody,
-            count,
-            walk: mWalk,
-            dist: effDist
-          },
-          { priority: 75, replaceLead: (hSpawn.deliveryTicks ?? 0) + 10 }
-        )
-      );
-      if (count > 0) spawnUsed += hScore.consumes.spawnPartsEt;
-    }
-  };
-  planMineral();
 
   /** Stored energy that would wait here longer than the trip costs goes to a neighbour short of what it can burn. */
   const planSend = (): void => {
@@ -3773,7 +3680,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           hasGoods ||
           hasSale ||
           (yieldToClimbing && bankSpare(graph) > 0) ||
-          ops.some(o => o.kind === "dig" || (o.kind === "minHaul" && o.inputs.fuel > 0))
+          ops.some(o => o.kind === "mineMineral" || (o.kind === "minHaul" && o.inputs.fuel > 0))
             ? Math.max(termFuel, 5000, ...ops.map(o => (o.kind === "minHaul" ? o.inputs.fuel : 0)))
             : termFuel;
         const excess = haveEnergy - unloadReserve;
@@ -4985,8 +4892,8 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const held = Math.max(0, Math.min(reserve, energyCapacityAvailable - cost));
     if (cost <= energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
       return spawnPick(op, true, rule, pickList, reserve);
-    if ((producing(op) || op.heartbeat || op.kind === "dig" || op.kind === "breach") && cost <= energyCapacityAvailable)
-      return spawnPick(op, false, rule, pickList, reserve);
+    const waits = producing(op) || op.heartbeat || op.kind === "mineMineral" || op.kind === "breach";
+    if (waits && cost <= energyCapacityAvailable) return spawnPick(op, false, rule, pickList, reserve);
     if (!isCushionedReserve(op) && cost <= energyCapacityAvailable) waitingForEnergy = true;
   }
   if (earlyVital && (!waitingForEnergy || energyAvailable >= energyCapacityAvailable)) {
@@ -5043,81 +4950,18 @@ export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
 /** With a mineral crew planned, the bank feeds no upgraders while the next hire waits for its price, or while the
  * terminal is short of energy and the bank could not spare the creep that brings it a load. */
 export function savesEnergy(graph: NodeGraph, plan: OpPlan): boolean {
-  if (!plan.ops.some(op => op.kind === "dig" || op.kind === "react" || op.kind === "minHaul")) return false;
+  if (!plan.ops.some(op => op.kind === "mineMineral" || op.kind === "react" || op.kind === "minHaul")) return false;
   const pick = pickSpawn(graph, plan);
   if (pick?.op && !pick.ready) return true;
   const desk = graph.terminalNode?.terminal;
   if (!desk) return false;
   const { creeps } = graph.rooms[graph.roomName];
   return plan.ops.some(op => {
-    if ((op.kind !== "dig" && op.kind !== "minHaul") || op.retiring || countOpStaff(creeps, op.id, 0) === 0)
-      return false;
+    if (op.kind !== "minHaul" || op.retiring || countOpStaff(creeps, op.id, 0) === 0) return false;
     const load = Math.min(op.inputs.fuel - (desk.store[RESOURCE_ENERGY] ?? 0), op.body.carry * CARRY_CAP);
-    const spare = op.kind === "minHaul" ? bankSpare(graph) - bankReserve(graph) : bankSpare(graph);
+    const spare = bankSpare(graph) - bankReserve(graph);
     return load > 0 && spare < load;
   });
-}
-
-export interface OreLabState {
-  labCount: number;
-  held: Record<string, number>;
-  owned: Record<string, number>;
-  energyEt: number;
-  hire: number;
-  target?: string;
-  choice: LabChoice | null;
-  reserved?: Record<string, Use>;
-}
-
-export function oreDemandRate(
-  oreType: string,
-  amount: number,
-  stock: number,
-  walk: number,
-  market?: Market,
-  labState?: OreLabState | null
-): number | undefined {
-  const credit = creditWorth(market);
-  if (!market || credit === null) return undefined;
-  const usual = Math.max(labState?.choice?.inUse[oreType] ?? 0, usualWorth(oreType, market));
-  const keep = keepWorth(usual, stock);
-  const sellable = market
-    .bids(oreType)
-    .filter(b => b.amount >= MIN_LOT && b.price * credit - shipShare(b.range) > keep)
-    .reduce((sum, b) => sum + b.amount, 0);
-
-  let labRate = 0;
-  if (labState) {
-    const rateFor = (choice: LabChoice | null, stockIn: Record<string, number>): number => {
-      if (!choice) return 0;
-      const recipe = planRecipe(choice.goal.target, choice.goal.batch, stockIn);
-      const used = recipe?.uses[oreType] ?? 0;
-      if (used <= 0) return 0;
-      const made = Object.values(recipe!.makes).reduce((sum, n) => sum + n, 0);
-      return made > 0 ? (used / made) * choice.reactEt : 0;
-    };
-    if (labState.choice) {
-      labRate = rateFor(labState.choice, labState.held);
-    } else if (amount > 0 && sellable < amount) {
-      const extra = Math.min(amount, BATCH);
-      const held = { ...labState.held, [oreType]: (labState.held[oreType] || 0) + extra };
-      const owned = { ...labState.owned, [oreType]: (labState.owned[oreType] || 0) + extra };
-      const next = chooseGoal(
-        labState.labCount,
-        held,
-        owned,
-        labState.energyEt,
-        labState.hire,
-        market,
-        labState.target,
-        labState.reserved
-      );
-      labRate = rateFor(next, held);
-    }
-  }
-
-  const life = Math.max(1, CREEP_LIFE - walk);
-  return labRate + sellable / life;
 }
 
 export function describeOpPlan(plan: OpPlan): string {

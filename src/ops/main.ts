@@ -47,6 +47,7 @@ import {
 import { inPeril } from "./perils";
 import { tickRoomRanks } from "./roomRank";
 import { keepMemory } from "./keptMemory";
+import { wakes } from "./waking";
 import { bankReserve } from "./stock";
 import { pointsPerEnergy } from "./trade";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
@@ -61,6 +62,10 @@ const ORPHAN_GRACE = 30;
 const orphanSince = new Map<string, number>();
 
 const deserted = new Set<string>();
+
+/** A room under attack does not wait for its turn after a restart, nor one without a plan to go on with. */
+const cannotWait = (room: string, plans: NonNullable<Memory["opsPlans"]>): boolean =>
+  !plans[room] || (Memory.opsRooms?.[room]?.raid?.until ?? 0) > Game.time;
 
 /** Once left, a home stays left until the raid is gone: turning back halfway meets it on the road. */
 function leavesHome(graph: NodeGraph): boolean {
@@ -161,9 +166,11 @@ interface PlannedRoom extends Home {
   placement: ReturnType<typeof computeRoomPlacement> | null;
 }
 
-function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRoom {
+/** Null when the room has no plan yet and it is too early to make one. */
+function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRoom | null {
   const roomName = room.name;
   const graph = buildNodeGraph(room);
+  if (graph.pending && !plans[roomName]) return null;
   const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
   if (graph.spawnNode) {
     const spot = placement?.storage;
@@ -199,8 +206,9 @@ function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRo
     cached.ops.some(o => o.kind === "breach" && !graph.nodes[o.inputs.sourceNodeId]?.sealed) ||
     (worldHasSite && !cachedHasSite);
 
-  const plan: OpPlan = needsReplan ? keepCrews(graph, planRoom(graph, cached), cached) : cached;
-  if (needsReplan) {
+  const replans = needsReplan && !graph.pending;
+  const plan: OpPlan = replans ? keepCrews(graph, planRoom(graph, cached), cached) : cached;
+  if (replans) {
     plans[roomName] = plan;
     if (Game.time === 1 || Game.time % 100 === 1) {
       console.log(describeOpPlan(plan));
@@ -271,7 +279,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     const sameTile = c.memory.lr === c.room.name && c.memory.lp === posKey;
     c.memory.lp = posKey;
     c.memory.lr = c.room.name;
-    const onPost = op.kind === "react" || (op.kind === "dig" && c.memory.arrived && !c.memory.d);
+    const onPost = op.kind === "react";
     if (sameTile && !onPost && res.gave.every(a => a.amount === 0)) {
       const isHaul = op.kind === "haul" || op.kind === "roadHaul";
       const isMobile =
@@ -494,7 +502,11 @@ const tick = (): void => {
         continue;
       }
 
-      contain(roomName, () => homes.push(planHome(room, plans)));
+      if (!wakes(roomName, cannotWait(roomName, plans))) continue;
+      contain(roomName, () => {
+        const home = planHome(room, plans);
+        if (home) homes.push(home);
+      });
     }
 
     contain("safeMode", () => maybeActivateSafeMode(owned));

@@ -19,7 +19,8 @@ const BANKS = [20000, 12000, 5000];
 /** One start decides little: the same bot swings by a few percent from start to start. */
 const STARTS = [0, 1, 2];
 
-/** `start` shifts the energy in the bank and the spawn a little. */
+/** `start` shifts the energy in the bank and the spawn a little. The mineral's container stands already: building it is
+ * paid once, and these claims are about what running the crew costs (owner 2026-12-30). */
 function world(botFile: string, bank: number, minerals: boolean, start: number): any {
   const sim = new FastSim({ botFile, logConsole: false, audit: true });
   const at = (x: number, y: number) => ({ x: 32 + x, y: 27 + y });
@@ -37,7 +38,8 @@ function world(botFile: string, bank: number, minerals: boolean, start: number):
     ...(minerals
       ? [
           { type: "mineral", x: 38, y: 33, mineralType: "O", mineralAmount: ORE },
-          { type: "extractor", owned: true, x: 38, y: 33 }
+          { type: "extractor", owned: true, x: 38, y: 33 },
+          { type: "container", x: 37, y: 32 }
         ]
       : [])
   ]);
@@ -67,18 +69,19 @@ function live(botFile: string, bank: number, minerals: boolean, start: number) {
   assert.equal(sim.errors.length, 0, sim.errors[0]);
   const { harvested, upgraded, built, spawnedByOp } = sim._ensureAudit(ROOM);
   const held = (r: string): number => objects(sim).reduce((sum, o) => sum + (o.store?.[r] || 0), 0);
-  const used = upgraded + built;
+  const piled = objects(sim).reduce((sum, o) => sum + (o.type === "energy" ? o.energy || 0 : 0), 0);
+  /** Energy put to use or still there to be used, in a store or on the ground. */
+  const kept = upgraded + built + held("energy") + piled;
   return {
     harvested,
-    /** Energy put to use or still there to be used. */
-    kept: used + held("energy"),
-    crew: (spawnedByOp.dig || 0) + (spawnedByOp.react || 0),
+    kept,
+    crew: (spawnedByOp.mineral || 0) + (spawnedByOp.minHaul || 0) + (spawnedByOp.react || 0),
     shipped,
     credits: sim.credits,
     dug: minerals ? ORE - (find(sim, "mineral")?.mineralAmount ?? 0) : 0,
     oreLeft: held("O"),
     /** Ore left over counts for nothing: nobody has bought it. */
-    value: used + held("energy") + held("H") * worth("H") + held("OH") * worth("OH") + sim.credits / USUAL.energy,
+    value: kept + held("H") * worth("H") + held("OH") * worth("OH") + sim.credits / USUAL.energy,
     delivers: Object.keys(promised).map(kind => ({ kind, share: given[kind] / promised[kind] }))
   };
 }
@@ -104,14 +107,15 @@ describe("gym 4: dig, react and sell in one room", function () {
 
       assert.isAtLeast(rich.harvested, 0.99 * plain.harvested);
 
-      for (const kind of ["dig", "react", "sell"]) {
+      for (const kind of ["mineMineral", "haulMineral", "react", "sell"]) {
         const { share } = rich.delivers.find(d => d.kind === kind)!;
         assert.closeTo(share, 1, 0.15, `${kind} delivered ${share} of its promise`);
       }
     });
   }
 
-  it("over all banks and starts, minerals cost the room no more energy than their crew and shipping, within 1%", () => {
+  /** 2% (owner 2026-12-30): the crew digs at full speed, so it is 2.6 times what it was under the 1% limit. */
+  it("over all banks and starts, minerals cost the room no more energy than their crew and shipping, within 2%", () => {
     let [kept, due] = [0, 0];
     for (const bank of BANKS) {
       for (const start of STARTS) {
@@ -120,6 +124,6 @@ describe("gym 4: dig, react and sell in one room", function () {
         due += plain.kept - rich.crew - rich.shipped;
       }
     }
-    assert.isAtLeast(kept / due, 0.99, `kept ${kept} of ${due}`);
+    assert.isAtLeast(kept / due, 0.98, `kept ${kept} of ${due}`);
   });
 });

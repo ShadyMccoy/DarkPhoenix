@@ -50,7 +50,7 @@ function fuelWatch(sim: any) {
     lastSpent = spentNow;
     const all = objects(sim);
     for (const c of all) {
-      if (c.type !== "creep" || !sim.memoryData.creeps?.[c.name]?.job?.startsWith("dig:")) continue;
+      if (c.type !== "creep" || !/^(haulMineral|minHaul):/.test(sim.memoryData.creeps?.[c.name]?.job ?? "")) continue;
       const now = c.store.energy || 0;
       const took = now - (carried.get(c.name) ?? 0);
       carried.set(c.name, now);

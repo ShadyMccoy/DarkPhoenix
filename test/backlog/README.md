@@ -222,7 +222,7 @@ spawn does (`test/world/ops-split.test.ts`). In the same world a claim came at t
 | 1 | one digger, sized to pay, delivers what the plan says | `test/world/ops-dig.test.ts` | `63cfd01` |
 | 3 | sells only when it beats keeping, never with the spawn's energy | `test/world/ops-sell.test.ts`, `market-physics.test.ts` | `ee5f7e1` |
 | 2 | labs make what gains, are not idle, never delay the spawn queue | `test/world/ops-react.test.ts` | `6bcc726` |
-| 4 | dig, react and sell together: worth more than the same room without minerals, harvest no lower | `test/world/ops-chain.test.ts` | `ops-chain` (`MIN-CHAIN-MERGE` closed 2026-12-28: allow 1%; `CHAIN-RED` closed 2026-12-29: over nine starts, energy left over counted) |
+| 4 | dig, react and sell together: worth more than the same room without minerals, harvest no lower | `test/world/ops-chain.test.ts` | `ops-chain` (`MIN-CHAIN-MERGE` closed 2026-12-28: allow 1%; `CHAIN-RED` closed 2026-12-29: over nine starts, energy left over counted; 2% and energy on the ground counted since minerals are dug at full speed, owner 2026-12-30) |
 
 Not live, and not run on the mockup server (`npm run test-integration`). The bot builds the
 extractor (`V2-MINERAL-HARVEST`) and lone-room terminals when the market is open (`48a87f2`), but not labs (`MIN-BUILD`) and has no market trading op yet.

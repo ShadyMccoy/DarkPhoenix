@@ -704,6 +704,8 @@ class FastSim {
    * @param {boolean} [opts.strictMemory=false] Enable JSON round-trip of Memory each tick
    * @param {boolean} [opts.logConsole=false] Forward bot console.log to stdout
    * @param {boolean} [opts.fog=false] Show the bot only rooms holding something of its own, as the live server does
+   * @param {number} [opts.cpuLimit=500] What the bot is told its CPU limit is
+   * @param {number} [opts.bucket=10000] What it is told its bucket holds
    */
   constructor(opts = {}) {
     fastDriver.resetIds();
@@ -712,6 +714,8 @@ class FastSim {
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;
     this.fog = !!opts.fog;
+    this.cpuLimit = opts.cpuLimit !== undefined ? opts.cpuLimit : 500;
+    this.bucket = opts.bucket !== undefined ? opts.bucket : 10000;
     /** Set by test/sim/twoShards.js: { name, limits, inter, send(creep, destination) }. */
     this.shard = null;
     this.eventLogs = {};
@@ -1140,8 +1144,8 @@ class FastSim {
 
     const runtimeData = {
       time: this.gameTime,
-      cpu: 500,
-      cpuBucket: 10000,
+      cpu: this.cpuLimit,
+      cpuBucket: this.bucket,
       user: this.user,
       users: this.users,
       ...this._view(),
@@ -1709,7 +1713,8 @@ class FastSim {
     if (job.startsWith("upgrade:")) return "upgrade";
     if (job.startsWith("build:")) return "build";
     if (job.startsWith("work:")) return "work";
-    if (job.startsWith("dig:")) return "dig";
+    if (job.startsWith("mineMineral:") || job.startsWith("haulMineral:")) return "mineral";
+    if (job.startsWith("minHaul:")) return "minHaul";
     if (job.startsWith("react:")) return "react";
     if (job.startsWith("haul:")) {
       const parts = job.slice(5).split("->");

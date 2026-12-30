@@ -78,11 +78,7 @@ function makeNode(
   return { id, kind, room, x, y, spots: 3, edges: {}, bufferedEnergy: 0, ...extra };
 }
 
-function buildControlGraph(opts: {
-  storageEnergy: number;
-  withTerminal: boolean;
-  withExtractor?: boolean;
-}): NodeGraph {
+function buildControlGraph(opts: { storageEnergy: number; withTerminal: boolean; withExtractor?: boolean }): NodeGraph {
   const withExtractor = opts.withExtractor ?? true;
   const storage = {
     structureType: STRUCTURE_STORAGE,
@@ -137,21 +133,17 @@ function buildControlGraph(opts: {
   });
   const min = makeNode("min:h0", "mineral", "W7S25", 7, 8, {
     ...(withExtractor ? { extractor: { pos: { x: 7, y: 8, roomName: "W7S25" } } as any } : {}),
-    mineral: { mineralType: RESOURCE_HYDROGEN, mineralAmount: 50000 } as any,
+    mineral: { mineralType: RESOURCE_HYDROGEN, mineralAmount: 50000, density: 3 } as any,
     mineralAmount: 50000,
     mineralStock: 0,
     bufferedMineral: 0,
-    ...(!opts.withTerminal
-      ? {
-          stores: [
-            {
-              structureType: STRUCTURE_CONTAINER,
-              pos: { x: 8, y: 8, roomName: "W7S25" },
-              store: { getFreeCapacity: () => 2000 }
-            } as any
-          ]
-        }
-      : {})
+    stores: [
+      {
+        structureType: STRUCTURE_CONTAINER,
+        pos: { x: 8, y: 8, roomName: "W7S25" },
+        store: { getFreeCapacity: () => 2000 }
+      } as any
+    ]
   });
 
   join(spawn, ctrl, 13, true);
@@ -172,7 +164,12 @@ function buildControlGraph(opts: {
     makeCreep("haul:spawn:W7S25->spawn:W7S25", { carry: 4 }),
     makeCreep(`mine:${s0.id}`, { work: 5, carry: 1, move: 1 }),
     makeCreep(`mine:${s1.id}`, { work: 5, carry: 1, move: 1 }),
-    ...(opts.withTerminal && withExtractor ? [makeCreep(`dig:${min.id}`, { work: 17, carry: 16, move: 17 })] : [])
+    ...(opts.withTerminal && withExtractor
+      ? [
+          makeCreep(`mineMineral:${min.id}`, { work: 40, move: 10 }),
+          makeCreep(`haulMineral:${min.id}->term:t0`, { carry: 10, move: 10 })
+        ]
+      : [])
   ];
 
   const nodes: Record<string, WorldNode> = {
@@ -247,10 +244,10 @@ describe("mineral-scoped bridge budget reserves spawn body costs", () => {
     restore();
   });
 
-  it("does not bridge spawn->ctrl beyond spawn inflow minus all spawn body costs when dig is active", () => {
+  it("does not bridge spawn->ctrl beyond spawn inflow minus all spawn body costs while the mineral is mined", () => {
     const plan = planRoom(buildControlGraph({ storageEnergy: 6000, withTerminal: true, withExtractor: true }));
-    const digOp = plan.ops.find(o => o.kind === "dig");
-    assert.isDefined(digOp, "expected active dig op");
+    const mining = plan.ops.find(o => o.kind === "mineMineral" && o.target > 0);
+    assert.isDefined(mining, "expected a mineral crew");
     const spawnInEt = plan.ops
       .filter(o => o.kind === "link" && o.inputs.toNodeId === "spawn:W7S25")
       .reduce((s, o) => s + o.score.gives.reduce((r, f) => r + f.rate, 0), 0);
@@ -268,7 +265,7 @@ describe("mineral-scoped bridge budget reserves spawn body costs", () => {
     );
   });
 
-  it("does not over-commit spawn energy when minesInPair commits mineral crew after upgrade", () => {
+  it("does not over-commit spawn energy with a mineral crew and no terminal", () => {
     const plan = planRoom(buildControlGraph({ storageEnergy: 8000, withTerminal: false, withExtractor: true }));
     const spawnInEt = plan.ops
       .filter(o => o.kind === "link" && o.inputs.toNodeId === "spawn:W7S25")
@@ -286,7 +283,7 @@ describe("mineral-scoped bridge budget reserves spawn body costs", () => {
     );
   });
 
-  it("leaves bridge budget untouched in non-mineral rooms (no dig, no extractor)", () => {
+  it("leaves bridge budget untouched in non-mineral rooms (no extractor)", () => {
     const plan = planRoom(buildControlGraph({ storageEnergy: 6000, withTerminal: false, withExtractor: false }));
     const spawnInEt = plan.ops
       .filter(o => o.kind === "link" && o.inputs.toNodeId === "spawn:W7S25")

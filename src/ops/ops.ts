@@ -30,7 +30,6 @@ import {
   bodyCost,
   bodyList,
   buildRate,
-  digRate,
   fitToHunt,
   haulRate,
   keeperDuel,
@@ -3949,15 +3948,19 @@ export function runMineralMining(mineralNode: WorldNode, creep: Creep): Report<"
     return done();
   }
   const workParts = creep.getActiveBodyparts(WORK);
-  const park = mineralNode.stores?.find(
+  const parks = (mineralNode.stores ?? []).filter(
     st => st.structureType === STRUCTURE_CONTAINER && range(st.pos.x, st.pos.y, mineral.pos.x, mineral.pos.y) <= 1
   );
+  const standsOn = (c: Creep, st: { pos: RoomPosition }): boolean => c.pos.x === st.pos.x && c.pos.y === st.pos.y;
+  const park =
+    parks.find(st => standsOn(creep, st)) ??
+    parks.find(st => !creep.room.lookForAt(LOOK_CREEPS, st.pos.x, st.pos.y).some(c => isStationaryCreep(c)));
   const canHarvest = (): boolean => {
     if (mineral.mineralAmount <= 0 || extractor.cooldown > 0) return false;
     if (park) return park.store.getFreeCapacity() > 0;
     return (mineralNode.bufferedMineral ?? 0) < 1000;
   };
-  if (park && creep.getActiveBodyparts(CARRY) === 0 && (creep.pos.x !== park.pos.x || creep.pos.y !== park.pos.y)) {
+  if (park && creep.getActiveBodyparts(CARRY) === 0 && !standsOn(creep, park)) {
     stepMineralTo(creep, park.pos, { reusePath: 10 });
     if (near(creep, mineral) && canHarvest() && creep.harvest(mineral) === OK) {
       output = Math.min(mineral.mineralAmount, workParts * HARVEST_MINERAL_POWER);
@@ -3993,11 +3996,61 @@ export function scoreHaulMineral(body: BodyShape, dist: number, arrivalTtl: numb
   };
 }
 
+/** A smaller load of shipping energy is not worth the walk. */
+const FUEL_LOAD = 50;
+
+export interface FuelErrand {
+  hub: WorldNode;
+  fuel: number;
+  /** Energy in the storage the spawn and extensions do not need for a full load. */
+  spare: number;
+}
+
+/** Shipping energy the terminal lacks and the storage can spare. */
+const fuelMissing = (desk: StructureTerminal, { fuel, spare }: FuelErrand): number =>
+  Math.min(fuel - desk.store[RESOURCE_ENERGY], spare);
+
+/** What the hauler, empty at the terminal, fetches from the storage before its next load of ore: energy to ship with, or
+ * ore left there while the mineral has no full load waiting. */
+function errandFor(creep: Creep, from: WorldNode, desk: StructureTerminal, errand: FuelErrand): void {
+  const ore = from.mineralType;
+  if (fuelMissing(desk, errand) >= FUEL_LOAD) creep.memory.fetch = RESOURCE_ENERGY;
+  else if (
+    ore &&
+    (storageOf(errand.hub)?.store[ore] ?? 0) > 0 &&
+    (from.bufferedMineral ?? 0) < creep.store.getCapacity()
+  )
+    creep.memory.fetch = ore;
+}
+
+/** True while the hauler is on its errand. */
+function runErrand(creep: Creep, desk: StructureTerminal, errand: FuelErrand): boolean {
+  const wanted = creep.memory.fetch;
+  const bank = storageOf(errand.hub);
+  if (!wanted) return false;
+  const cargo = (Object.keys(creep.store) as ResourceConstant[]).find(r => creep.store[r] > 0);
+  if (cargo) {
+    if (!near(creep, desk)) creep.moveTo(desk, { reusePath: 10 });
+    else if (creep.transfer(desk, cargo) === OK) delete creep.memory.fetch;
+    return true;
+  }
+  const most = wanted === RESOURCE_ENERGY ? fuelMissing(desk, errand) : Infinity;
+  const load = Math.min(creep.store.getFreeCapacity(), bank?.store[wanted] ?? 0, most);
+  if (!bank || load < 1) {
+    delete creep.memory.fetch;
+    return false;
+  }
+  if (!near(creep, bank)) creep.moveTo(bank, { reusePath: 10 });
+  else creep.withdraw(bank, wanted, load);
+  return true;
+}
+
 export function runMineralHauling(
   fromNode: WorldNode,
   toNode: WorldNode,
   creep: Creep,
-  tripTicks = 0
+  tripTicks = 0,
+  errand?: FuelErrand | null
 ): Report<"mineral"> {
   const c0 = nowCpu();
   let output = 0;
@@ -4024,6 +4077,12 @@ export function runMineralHauling(
       creep.suicide();
       return done();
     }
+  }
+
+  const desk = toNode.terminal;
+  if (desk && errand) {
+    if (used === 0 && !lastTrip && !creep.memory.fetch && near(creep, desk)) errandFor(creep, fromNode, desk, errand);
+    if (runErrand(creep, desk, errand)) return done();
   }
 
   if (creep.memory.d && used === 0) creep.memory.d = false;
@@ -4054,7 +4113,9 @@ export function runMineralHauling(
     const arrivalTtl = !creep.memory.arrived && nodeRange(creep, fromNode) <= 2 ? markArrived(creep) : undefined;
     const piles = (fromNode.mineralPiles ?? []).filter(p => p.resourceType === mineralType && p.amount > 0);
     const adjPile = piles.find(p => near(creep, p));
-    const stores = (fromNode.stores ?? []).filter(s => (s.store[mineralType] ?? 0) > 0);
+    const stores = (fromNode.stores ?? [])
+      .filter(s => (s.store[mineralType] ?? 0) > 0)
+      .sort((a, b) => (b.store[mineralType] ?? 0) - (a.store[mineralType] ?? 0));
     const adjStore = stores.find(s => near(creep, s));
     const minTake = (fromNode.mineralAmount ?? 0) <= 0 ? 1 : Math.min(free, 40);
     let took = 0;
@@ -4098,108 +4159,14 @@ export function runMineralHauling(
   if (res && creep.transfer(dest, res) === OK) {
     const sent = Math.min(creep.store[res] ?? 0, dest.store.getFreeCapacity(res) ?? dest.store.getFreeCapacity() ?? 0);
     if (res === mineralType) output = sent;
-    if (used - sent === 0 && !lastTrip) moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10, 0));
+    if (used - sent === 0 && !lastTrip && desk && errand) errandFor(creep, fromNode, desk, errand);
+    if (used - sent === 0 && !lastTrip && !creep.memory.fetch)
+      moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10, 0));
   }
   return done();
-}
-
-// =========================================================================
-// 11. digging — one creep digs the home mineral and carries it to the storage
-// =========================================================================
-export function scoreDig(body: BodyShape, dist: number, arrivalTtl: number, left: number): OpScore {
-  if (arrivalTtl <= 0 || body.work <= 0) return invalidScore("no arrival ttl or WORK");
-  const rate = Math.min(digRate(body, dist), left / arrivalTtl);
-  const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
-  const load = Math.floor((body.carry * 50) / (body.work * HARVEST_MINERAL_POWER)) * body.work * HARVEST_MINERAL_POWER;
-  const walkingIntents = load > 0 ? (2 * dist * rate) / load : 0;
-  return {
-    ok: rate > 0,
-    outputEt: rate,
-    arrivalTtl,
-    cpEt: 0,
-    consumes: { energyEt, spawnPartsEt, cpuPerTick: INTENT_CPU * (1 / EXTRACTOR_PERIOD + walkingIntents) + 0.05 },
-    value: rate,
-    note: `${body.work}W${body.carry}C digs ${rate.toFixed(2)}/t`
-  };
 }
 
 const HOMEWARD_SPARE = 10;
-/** A smaller load of shipping energy is not worth the walk. */
-const FUEL_LOAD = 50;
-
-export interface DigPlaces {
-  mineral: WorldNode;
-  /** Where the ore goes: the terminal, or the storage beside the spawn while there is none. */
-  to: WorldNode;
-  hub: WorldNode;
-  dist: number;
-  fuel: number;
-  /** Energy in the storage the spawn and extensions do not need for a full load. */
-  spare: number;
-}
-
-export function runDigging({ mineral: node, to, hub, dist, fuel, spare }: DigPlaces, creep: Creep) {
-  const c0 = nowCpu();
-  const { mineral, extractor } = node;
-  const bank = storageOf(hub);
-  const desk = to.terminal;
-  const drop = desk ?? bank;
-  if (!mineral || !extractor || !drop) return null;
-  let output = 0;
-  let deliveredTtl: number | undefined;
-  const done = (): Report<"mineral"> => ({
-    gave: [amount("mineral", to.id, output)],
-    cpu: nowCpu() - c0,
-    deliveredTtl
-  });
-  const ore = mineral.mineralType;
-  const cargo = (Object.keys(creep.store) as ResourceConstant[]).find(r => creep.store[r] > 0);
-  const work = creep.getActiveBodyparts(WORK);
-  const pace = Math.ceil((work + creep.getActiveBodyparts(CARRY)) / Math.max(1, creep.getActiveBodyparts(MOVE)));
-  const homeward = (creep.ticksToLive ?? CREEP_LIFE) <= dist * pace + HOMEWARD_SPARE;
-  const { fetch } = creep.memory;
-
-  if (cargo && fetch) {
-    if (!near(creep, drop)) creep.moveTo(drop, { reusePath: 10 });
-    else if (creep.transfer(drop, cargo) === OK) delete creep.memory.fetch;
-    return done();
-  }
-  const missing = desk ? fuel - desk.store[RESOURCE_ENERGY] : 0;
-  if (!cargo && !fetch && !homeward && desk && bank && near(creep, desk)) {
-    if (Math.min(missing, spare) >= FUEL_LOAD) creep.memory.fetch = RESOURCE_ENERGY;
-    else if (bank.store[ore] > 0) creep.memory.fetch = ore;
-  }
-  if (!cargo && creep.memory.fetch && bank) {
-    const wanted = creep.memory.fetch;
-    const load = Math.min(
-      creep.store.getFreeCapacity(),
-      bank.store[wanted],
-      wanted === RESOURCE_ENERGY ? Math.min(missing, spare) : Infinity
-    );
-    if (load < 1 || homeward) delete creep.memory.fetch;
-    else if (!near(creep, bank)) {
-      creep.moveTo(bank, { reusePath: 10 });
-      return done();
-    } else {
-      creep.withdraw(bank, wanted, load);
-      return done();
-    }
-  }
-
-  const carried = creep.store[ore];
-  const full = creep.store.getFreeCapacity() < work * HARVEST_MINERAL_POWER;
-  creep.memory.d = carried > 0 && (Boolean(creep.memory.d) || full || homeward || mineral.mineralAmount === 0);
-  if (creep.memory.d) {
-    if (!near(creep, drop)) creep.moveTo(drop, { reusePath: 10 });
-    else if (creep.transfer(drop, ore) === OK) output = Math.min(carried, drop.store.getFreeCapacity());
-  } else if (!near(creep, mineral)) {
-    moveToward(creep, node, 1);
-  } else {
-    deliveredTtl = markArrived(creep);
-    if (!homeward && !extractor.cooldown) creep.harvest(mineral);
-  }
-  return done();
-}
 
 export function scoreMinHaul(body: BodyShape, dist: number, arrivalTtl: number, total: number): OpScore {
   if (arrivalTtl <= 0 || body.carry <= 0 || body.move <= 0) return invalidScore("no arrival ttl, CARRY, or MOVE");
@@ -4291,7 +4258,7 @@ export function runMinHaul(
 }
 
 // =========================================================================
-// 12. reacting — the labs fire on a plan, and a tender carries between them and the terminal
+// 11. reacting — the labs fire on a plan, and a tender carries between them and the terminal
 // =========================================================================
 /** Two moves of goods a tick, and what planning the labs takes. */
 const TENDER_CPU = 2 * INTENT_CPU + 0.1;

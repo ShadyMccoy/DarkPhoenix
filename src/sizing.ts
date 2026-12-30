@@ -13,8 +13,10 @@ import {
   CORE_SERVICE_CARRY_PER_SENDER,
   CREEP_LIFE,
   DISMANTLE_HITS,
+  EXTRACTOR_PERIOD,
   FIGHT_PART_COST,
   FighterShape,
+  HARVEST_MINERAL_POWER,
   HARVEST_POWER,
   KEEPER_SOURCE_ENERGY,
   KEEPER_SOURCE_RATE,
@@ -26,9 +28,9 @@ import {
   WorkmanShape,
   bodyCost,
   buildRate,
-  digRate,
   effectiveLife,
   fitToHunt,
+  haulRate,
   keeperOutShare,
   partCount,
   walkPace
@@ -235,39 +237,6 @@ export function richMinerBody(budget: number, digPrice: number, beside: keyof ty
 export function postMinerBody(budget: number, sourceRate = SOURCE_RATE): BodyShape | null {
   const work = Math.min(Math.ceil(sourceRate / HARVEST_POWER), Math.floor((budget - PART_COST.carry) / PART_COST.work));
   return work > 0 ? { work, carry: 1, move: 0 } : null;
-}
-
-/**
- * The digger of a mineral `dist` tiles from the storage, `walk` from the spawn: the body whose load over
- * one life, at `worth` energy a unit and never more than the `left` units, beats its price by the most.
- * It digs and carries, since filling up takes far longer than the walk. Null when none pays.
- */
-export function diggerBody(
-  budget: number,
-  dist: number,
-  worth: number,
-  left: number,
-  walk = dist,
-  maxRate = Infinity
-): BodyShape | null {
-  let best: BodyShape | null = null;
-  let bestGain = 0;
-  for (let work = 1; work < BODY_PART_LIMIT; work++) {
-    for (let carry = Math.ceil(work / CARRY_CAP); work + carry < BODY_PART_LIMIT; carry++) {
-      for (let pace = 1; pace <= 5; pace++) {
-        const body = { work, carry, move: Math.ceil((work + carry) / pace) };
-        const cost = bodyCost(body);
-        if (cost > budget || partCount(body) > BODY_PART_LIMIT) continue;
-        const life = Math.max(0, CREEP_LIFE - walk * walkPace(body));
-        const gain = Math.min(digRate(body, dist) * life, left, maxRate * life) * worth - cost;
-        if (gain > bestGain) {
-          best = body;
-          bestGain = gain;
-        }
-      }
-    }
-  }
-  return best;
 }
 
 /**
@@ -562,8 +531,71 @@ export function mineralMinerBody(budget: number): BodyShape | null {
   return best;
 }
 
-export function mineralHaulerBody(flow: number, dist: number, budget: number, roaded = false): BodyShape | null {
-  if (flow <= 0) return null;
-  const minFlow = (6 * CARRY_CAP) / (2 * Math.max(dist, 1));
-  return haulerBodyFor(Math.max(flow, minFlow), dist, budget, roaded, false);
+export interface MineralCrew {
+  miner: BodyShape;
+  hauler: BodyShape;
+  /** Ore a tick from all miners together, while they stand at the mineral. */
+  rate: number;
+  miners: number;
+  haulers: number;
+}
+
+/**
+ * The standing miner of a mineral `walk` tiles from the spawn, and the hauler that takes its ore `dist` tiles: the pair
+ * whose ore over one life, at `worth` energy a unit and never more than is `left`, beats its price by the most. A
+ * mineral grows back only once it is empty, so a remnant that pays for no crew still gets the smallest that
+ * finishes it, if a full mineral would pay. Null when none does.
+ */
+export function mineralCrew(
+  budget: number,
+  dist: number,
+  walk: number,
+  worth: number,
+  left: number
+): MineralCrew | null {
+  let best: MineralCrew | null = null;
+  let finisher: MineralCrew | null = null;
+  let bestGain = 0;
+  let remnant = left;
+  let cheapest = Infinity;
+  const largest = mineralMinerBody(budget)?.work ?? 0;
+  for (let work = 1; work <= largest; work++) {
+    const miner = { work, carry: 0, move: Math.ceil(work / 4) };
+    const rate = (work * HARVEST_MINERAL_POWER) / EXTRACTOR_PERIOD;
+    const life = Math.max(0, CREEP_LIFE - walk * walkPace(miner));
+    const hauler = haulerBodyFor(rate, dist + 1, budget, false);
+    if (!hauler || haulRate(hauler.carry, dist + 1) < rate) break;
+    const cost = bodyCost(miner) + bodyCost(hauler);
+    const dug = Math.min(rate * life, left);
+    const gain = dug * worth - cost;
+    cheapest = Math.min(cheapest, cost);
+    if (!finisher && dug >= left) finisher = { miner, hauler, rate, miners: 1, haulers: 1 };
+    if (gain > bestGain) {
+      best = { miner, hauler, rate, miners: 1, haulers: 1 };
+      bestGain = gain;
+      remnant = left - dug;
+    }
+  }
+  if (!finisher || left <= 0 || remnant * worth >= cheapest) return best;
+  return best || mineralCrew(budget, dist, walk, worth, Infinity) ? finisher : null;
+}
+
+/**
+ * The crew with `miners` standing miners: they dig on the same tick, before the extractor rests, so each adds its full
+ * rate. Null when one of them would have too little to dig for the largest body.
+ */
+export function mineralCrewOf(
+  miners: number,
+  budget: number,
+  dist: number,
+  walk: number,
+  worth: number,
+  left: number
+): MineralCrew | null {
+  const each = mineralCrew(budget, dist, walk, worth, left / miners);
+  if (miners === 1 || !each) return each;
+  const rate = each.rate * miners;
+  const fleet = haulerFleetFor(rate, dist + 1, budget, false);
+  if (!fleet || each.miner.work < (mineralMinerBody(budget)?.work ?? 0)) return null;
+  return { miner: each.miner, hauler: fleet.body, rate, miners, haulers: fleet.count };
 }
