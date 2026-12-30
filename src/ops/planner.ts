@@ -88,7 +88,7 @@ import { Survey, bestSite, colonySite, holdsTile, offeredSites, propose, siteId,
 import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, Voyage, WorldNode } from "./types";
 import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
-import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock";
+import { bankFlow, bankReserve, bankSpare, bankedEnergy, keepStock, stockFlow } from "./stock";
 import { chooseGoal } from "./chemistry";
 import { BoostRequest, planRecipe, recipeChain, totalStock } from "./labs";
 import { MIN_LOT, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
@@ -717,6 +717,39 @@ function builderShaped(c: Creep): boolean {
   return work >= 1 && carry >= 2 && c.getActiveBodyparts(MOVE) * 2 >= work + carry;
 }
 
+function stationOfOp(graph: NodeGraph, op: Op): { room: string; x: number; y: number } | undefined {
+  if (op.kind === "build") return op.inputs.site;
+  if (op.kind === "upgrade") return graph.nodes[op.inputs.supply.at] ?? graph.controllerNode ?? undefined;
+  if (op.kind === "mine") return graph.nodes[op.inputs.sourceNodeId];
+  if (op.kind === "fill") return graph.spawnNode ?? undefined;
+  if (isHaulLike(op)) return graph.nodes[op.inputs.supply.at] ?? graph.nodes[op.inputs.toNodeId];
+  return graph.nodes[fromNodeOf(op) ?? toNodeOf(op) ?? ""] ?? graph.spawnNode ?? undefined;
+}
+
+function canReachStation(c: Creep, station: { room: string; x: number; y: number } | undefined, extra = 0): boolean {
+  if (c.spawning || !station || !c.room?.name || c.room.name === station.room) return true;
+  if (!Number.isFinite(station.x) || !Number.isFinite(station.y)) return true;
+  const move = c.getActiveBodyparts(MOVE);
+  if (move <= 0) return false;
+  const from = c.pos ?? { x: 25, y: 25, roomName: c.room.name };
+  const dist = worldCheb(from, station) + Math.max(0, extra);
+  const carried = c.store?.getUsedCapacity ? c.store.getUsedCapacity() : c.store?.[RESOURCE_ENERGY] ?? 0;
+  const load = Math.ceil(carried / CARRY_CAP);
+  const heavy = c.body
+    ? c.body.filter(p => p.type !== MOVE && p.type !== CARRY).length
+    : c.getActiveBodyparts(WORK) +
+      c.getActiveBodyparts(CLAIM) +
+      c.getActiveBodyparts(ATTACK) +
+      c.getActiveBodyparts(RANGED_ATTACK) +
+      c.getActiveBodyparts(HEAL) +
+      c.getActiveBodyparts(TOUGH);
+  return (c.ticksToLive ?? 0) > loadedTripTicks(heavy, load, move, dist, false);
+}
+
+function canReachOp(graph: NodeGraph, op: Op, c: Creep): boolean {
+  return canReachStation(c, stationOfOp(graph, op), isHaulLike(op) ? op.inputs.dist ?? 0 : 0);
+}
+
 /** Which creep changes job: the plan's staffing, never the loop's choice. Whoever is left without one joins `idle`. */
 export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = []): Map<Creep, string> {
   const { creeps } = graph.rooms[graph.roomName];
@@ -812,7 +845,8 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
             !o.retiring &&
             !starved(o) &&
             o.inputs.supply.at === at &&
-            graph.nodes[at]?.kind === "source"
+            graph.nodes[at]?.kind === "source" &&
+            canReachOp(graph, o, c)
         )
         .sort((a, b) => haveOf(a.id) / a.target - haveOf(b.id) / b.target)[0];
       if (onward) {
@@ -832,13 +866,15 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     if (hasWork && hasCarry && !fed && mineableSources(graph).length > 0) {
       const existing = c.memory.job?.startsWith("work:") ? graph.nodes[c.memory.job.slice(5)] : undefined;
       if (existing?.kind === "source" && existing.room === graph.roomName) continue;
-      const pool = homeSourcePool(graph);
-      const hub = graph.spawnNode;
-      const pick = hub
-        ? [...pool].sort((a, b) => (a.edges[hub.id]?.dist ?? Infinity) - (b.edges[hub.id]?.dist ?? Infinity))[0]
-        : pool[0];
-      moves.set(c, `work:${pick.id}`);
-      continue;
+      const pool = homeSourcePool(graph).filter(s => canReachStation(c, s));
+      if (pool.length > 0) {
+        const hub = graph.spawnNode;
+        const pick = hub
+          ? [...pool].sort((a, b) => (a.edges[hub.id]?.dist ?? Infinity) - (b.edges[hub.id]?.dist ?? Infinity))[0]
+          : pool[0];
+        moves.set(c, `work:${pick.id}`);
+        continue;
+      }
     }
     const producer = !surplus && Boolean(c.memory.job?.startsWith("work:"));
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
@@ -846,6 +882,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     const fits = (op: Op): boolean => {
       if (op.kind === "mine" && producer) return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
       if (op.kind === "fill" && haveOf(op.id) > 0 && isHaulJob(c.memory.job ?? "")) return false;
+      if (!canReachOp(graph, op, c)) return false;
       return canDo(graph, op, c);
     };
     const byFit = (a: Op, b: Op): number => {
@@ -888,7 +925,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     for (const c of creeps) {
       if (have >= build.target) break;
       if (c.spawning || !jobOf(c)?.startsWith("upgrade:")) continue;
-      if (builderShaped(c) && (c.ticksToLive ?? 0) > 60) {
+      if (builderShaped(c) && (c.ticksToLive ?? 0) > 60 && canReachOp(graph, build, c)) {
         moves.set(c, build.id);
         have++;
       }
@@ -902,9 +939,10 @@ export function crowdedJob(graph: NodeGraph, plan: OpPlan, c: Creep): string | u
   const { creeps } = graph.rooms[graph.roomName];
   const surplus = (op: Op): number => creeps.filter(x => x.memory.job === op.id).length - op.target;
   const suits = (op: Op): boolean =>
-    op.kind === "build"
+    canReachOp(graph, op, c) &&
+    (op.kind === "build"
       ? builderShaped(c) && op.inputs.site.structureType !== STRUCTURE_ROAD
-      : op.kind === "upgrade" && canDo(graph, op, c);
+      : op.kind === "upgrade" && canDo(graph, op, c));
   const jobs = plan.ops.filter(op => suits(op) && op.target > 0 && !op.retiring);
   const own = jobs.find(op => op.id === c.memory.job);
   return (own ?? jobs.sort((a, b) => surplus(a) - surplus(b) || b.priority - a.priority)[0])?.id;
@@ -4490,8 +4528,258 @@ export function bestAdoption(
   return best;
 }
 
+interface PickSpawnMemo {
+  result: SpawnPick | null;
+  gameTime: number | undefined;
+  roomName: string;
+  tick: number;
+  plan: OpPlan;
+  ops: Op[];
+  opsLen: number;
+  opRefs: Op[];
+  opRetiring: boolean[];
+  energyAvailable: number;
+  energyCapacityAvailable: number;
+  banked: number;
+  inflowEt: number | undefined;
+  spawnBuf: number | undefined;
+  ctrlBuf: number | undefined;
+  downgrade: number | undefined;
+  ctrlLink: number;
+  relayNodes: WorldNode[];
+  relayLinks: number[];
+  extraBufNodes: (WorldNode | undefined)[];
+  extraBufVals: number[];
+  reserveNodes: (WorldNode | undefined)[];
+  reserveVals: (number | undefined)[];
+  spawns: StructureSpawn[] | undefined;
+  spawnBusy: boolean[];
+  creeps: Creep[];
+  creepRefs: Creep[];
+  creepJobs: (string | undefined)[];
+  creepSpawning: boolean[];
+  creepTtl: (number | undefined)[];
+  creepAdopted: boolean[];
+  openSites: ConstructionSite[] | undefined;
+  siteRefs: ConstructionSite[];
+  siteProgress: number[];
+  siteTotal: number[];
+  damagedRoads: NodeGraph["damagedRoads"] | undefined;
+  damagedRoadsLen: number;
+  hasCriticalRoad: boolean;
+  raidKeys: string[];
+  raidFlags: boolean[];
+  colonyRoom: string | undefined;
+  colonyCtrl: string | undefined;
+}
+
+const pickSpawnMemo = new WeakMap<NodeGraph, PickSpawnMemo>();
+
+const linkEnergyOf = (n?: WorldNode | null): number =>
+  n?.link?.store?.[RESOURCE_ENERGY] ?? (n?.link?.store as { energy?: number } | undefined)?.energy ?? 0;
+
+function hasCriticalRoadOf(roads?: NodeGraph["damagedRoads"]): boolean {
+  if (!roads) return false;
+  for (const r of roads) {
+    if (r.hits < r.hitsMax * 0.5) return true;
+  }
+  return false;
+}
+
+function sameRaidMap(raids: NodeGraph["raids"] | undefined, keys: string[], flags: boolean[]): boolean {
+  if (!raids) return keys.length === 0;
+  let count = 0;
+  for (const k in raids) {
+    if (count >= keys.length || keys[count] !== k || Boolean(raids[k]) !== flags[count]) return false;
+    count++;
+  }
+  return count === keys.length;
+}
+
+function samePickMemo(m: PickSpawnMemo, graph: NodeGraph, plan: OpPlan, gameTime: number | undefined): boolean {
+  if (
+    m.gameTime !== gameTime ||
+    m.roomName !== graph.roomName ||
+    m.tick !== graph.tick ||
+    m.plan !== plan ||
+    m.ops !== plan.ops ||
+    m.opsLen !== plan.ops.length
+  ) {
+    return false;
+  }
+  const room = graph.rooms[graph.roomName];
+  if (
+    m.energyAvailable !== room.energyAvailable ||
+    m.energyCapacityAvailable !== room.energyCapacityAvailable ||
+    m.banked !== bankedEnergy(graph) ||
+    m.inflowEt !== graph.spawnNode?.inflowEt ||
+    m.spawnBuf !== graph.spawnNode?.bufferedEnergy ||
+    m.ctrlBuf !== graph.controllerNode?.bufferedEnergy ||
+    m.downgrade !== graph.controllerNode?.controller?.ticksToDowngrade ||
+    m.ctrlLink !== linkEnergyOf(graph.controllerNode) ||
+    m.colonyRoom !== graph.colony?.room ||
+    m.colonyCtrl !== graph.colony?.controllerNodeId
+  ) {
+    return false;
+  }
+  const ops = plan.ops;
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i] !== m.opRefs[i] || Boolean(ops[i].retiring) !== m.opRetiring[i]) return false;
+  }
+  const relays = graph.relayNodes;
+  if (relays.length !== m.relayNodes.length) return false;
+  for (let i = 0; i < relays.length; i++) {
+    if (relays[i] !== m.relayNodes[i] || linkEnergyOf(relays[i]) !== m.relayLinks[i]) return false;
+  }
+  for (let i = 0; i < m.extraBufNodes.length; i++) {
+    if ((m.extraBufNodes[i]?.bufferedEnergy ?? 0) !== m.extraBufVals[i]) return false;
+  }
+  for (let i = 0; i < m.reserveNodes.length; i++) {
+    if (m.reserveNodes[i]?.reservedUntil !== m.reserveVals[i]) return false;
+  }
+  const spawns = graph.spawnNode?.spawns;
+  if (spawns !== m.spawns || (spawns?.length ?? 0) !== m.spawnBusy.length) return false;
+  if (spawns) {
+    for (let i = 0; i < spawns.length; i++) {
+      if (Boolean(spawns[i].spawning) !== m.spawnBusy[i]) return false;
+    }
+  }
+  const creeps = room.creeps;
+  if (creeps !== m.creeps || creeps.length !== m.creepRefs.length) return false;
+  for (let i = 0; i < creeps.length; i++) {
+    const c = creeps[i];
+    if (
+      c !== m.creepRefs[i] ||
+      c.memory.job !== m.creepJobs[i] ||
+      Boolean(c.spawning) !== m.creepSpawning[i] ||
+      c.ticksToLive !== m.creepTtl[i] ||
+      Boolean(c.memory.adopted) !== m.creepAdopted[i]
+    ) {
+      return false;
+    }
+  }
+  const openSites = graph.openSites;
+  if (openSites !== m.openSites || (openSites?.length ?? 0) !== m.siteRefs.length) return false;
+  if (openSites) {
+    for (let i = 0; i < openSites.length; i++) {
+      const s = openSites[i];
+      if (s !== m.siteRefs[i] || s.progress !== m.siteProgress[i] || s.progressTotal !== m.siteTotal[i]) return false;
+    }
+  }
+  const roads = graph.damagedRoads;
+  if (
+    roads !== m.damagedRoads ||
+    (roads?.length ?? 0) !== m.damagedRoadsLen ||
+    hasCriticalRoadOf(roads) !== m.hasCriticalRoad
+  ) {
+    return false;
+  }
+  return sameRaidMap(graph.raids, m.raidKeys, m.raidFlags);
+}
+
+function savePickMemo(graph: NodeGraph, plan: OpPlan, gameTime: number | undefined, result: SpawnPick | null): void {
+  const room = graph.rooms[graph.roomName];
+  const ops = plan.ops;
+  const opRefs = ops.slice();
+  const opRetiring = ops.map(o => Boolean(o.retiring));
+  const relays = graph.relayNodes;
+  const relayNodes = relays.slice();
+  const relayLinks = relays.map(linkEnergyOf);
+  const extraBufNodes: (WorldNode | undefined)[] = [];
+  const extraBufVals: number[] = [];
+  const reserveNodes: (WorldNode | undefined)[] = [];
+  const reserveVals: (number | undefined)[] = [];
+  for (const op of ops) {
+    if (isHaulLike(op) && op.priority === 200) {
+      const n = graph.nodes[fromNodeOf(op) ?? ""];
+      extraBufNodes.push(n);
+      extraBufVals.push(n?.bufferedEnergy ?? 0);
+    } else if (op.kind === "reserve") {
+      const n = graph.nodes[op.inputs.controllerNodeId];
+      reserveNodes.push(n);
+      reserveVals.push(n?.reservedUntil);
+    } else if (op.kind === "mine") {
+      const cid = graph.nodes[op.inputs.sourceNodeId]?.controllerNodeId;
+      if (cid) {
+        const n = graph.nodes[cid];
+        reserveNodes.push(n);
+        reserveVals.push(n?.reservedUntil);
+      }
+    }
+  }
+  const spawns = graph.spawnNode?.spawns;
+  const spawnBusy = spawns ? spawns.map(s => Boolean(s.spawning)) : [];
+  const creeps = room.creeps;
+  const creepRefs = creeps.slice();
+  const creepJobs = creeps.map(c => c.memory.job);
+  const creepSpawning = creeps.map(c => Boolean(c.spawning));
+  const creepTtl = creeps.map(c => c.ticksToLive);
+  const creepAdopted = creeps.map(c => Boolean(c.memory.adopted));
+  const openSites = graph.openSites;
+  const siteRefs = openSites ? openSites.slice() : [];
+  const siteProgress = openSites ? openSites.map(s => s.progress) : [];
+  const siteTotal = openSites ? openSites.map(s => s.progressTotal) : [];
+  const roads = graph.damagedRoads;
+  const raidKeys = graph.raids ? Object.keys(graph.raids) : [];
+  const raidFlags = raidKeys.map(k => Boolean(graph.raids[k]));
+  pickSpawnMemo.set(graph, {
+    result,
+    gameTime,
+    roomName: graph.roomName,
+    tick: graph.tick,
+    plan,
+    ops,
+    opsLen: ops.length,
+    opRefs,
+    opRetiring,
+    energyAvailable: room.energyAvailable,
+    energyCapacityAvailable: room.energyCapacityAvailable,
+    banked: bankedEnergy(graph),
+    inflowEt: graph.spawnNode?.inflowEt,
+    spawnBuf: graph.spawnNode?.bufferedEnergy,
+    ctrlBuf: graph.controllerNode?.bufferedEnergy,
+    downgrade: graph.controllerNode?.controller?.ticksToDowngrade,
+    ctrlLink: linkEnergyOf(graph.controllerNode),
+    relayNodes,
+    relayLinks,
+    extraBufNodes,
+    extraBufVals,
+    reserveNodes,
+    reserveVals,
+    spawns,
+    spawnBusy,
+    creeps,
+    creepRefs,
+    creepJobs,
+    creepSpawning,
+    creepTtl,
+    creepAdopted,
+    openSites,
+    siteRefs,
+    siteProgress,
+    siteTotal,
+    damagedRoads: roads,
+    damagedRoadsLen: roads?.length ?? 0,
+    hasCriticalRoad: hasCriticalRoadOf(roads),
+    raidKeys,
+    raidFlags,
+    colonyRoom: graph.colony?.room,
+    colonyCtrl: graph.colony?.controllerNodeId
+  });
+}
+
 /** `hired` counts bodies ordered earlier this tick, which no creep list shows yet. */
 export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): SpawnPick | null {
+  if (hired && hired.size > 0) return computePickSpawn(graph, plan, hired);
+  const gameTime = typeof Game !== "undefined" ? Game.time : undefined;
+  const memo = pickSpawnMemo.get(graph);
+  if (memo && samePickMemo(memo, graph, plan, gameTime)) return memo.result;
+  const result = computePickSpawn(graph, plan, hired);
+  savePickMemo(graph, plan, gameTime, result);
+  return result;
+}
+
+function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>): SpawnPick | null {
   const { energyAvailable, energyCapacityAvailable } = graph.rooms[graph.roomName];
   const {
     byJob,
@@ -4987,14 +5275,25 @@ export function nextSpawnOrder(graph: NodeGraph, plan: OpPlan, hired?: Map<strin
 /** The load each hauler still loading for the spawn should leave with, so a
  * spawn held back by energy is paid as soon as possible: the shortfall split over them. */
 export function spawnShortfall(graph: NodeGraph, plan: OpPlan): number {
-  const pick = pickSpawn(graph, plan);
-  if (!pick?.op || pick.ready || !graph.spawnNode) return 0;
+  const spawnId = graph.spawnNode?.id;
+  if (!spawnId) return 0;
   const { creeps, energyAvailable } = graph.rooms[graph.roomName];
-  const feeding = new Set(
-    plan.ops.filter(op => isHaulLike(op) && op.inputs.toNodeId === graph.spawnNode?.id).map(op => op.id)
-  );
-  const loading = creeps.filter(c => !c.spawning && !c.memory.d && feeding.has(c.memory.job ?? "")).length;
-  return loading > 0 ? Math.ceil((opsBodyCost(pick.op.body) - energyAvailable) / loading) : 0;
+  let feeding: Set<string> | undefined;
+  for (const op of plan.ops) {
+    if (isHaulLike(op) && op.inputs.toNodeId === spawnId) {
+      if (!feeding) feeding = new Set<string>();
+      feeding.add(op.id);
+    }
+  }
+  if (!feeding) return 0;
+  let loading = 0;
+  for (const c of creeps) {
+    if (!c.spawning && !c.memory.d && feeding.has(c.memory.job ?? "")) loading++;
+  }
+  if (loading === 0) return 0;
+  const pick = pickSpawn(graph, plan);
+  if (!pick?.op || pick.ready) return 0;
+  return Math.ceil((opsBodyCost(pick.op.body) - energyAvailable) / loading);
 }
 
 /** With a mineral crew planned, the bank feeds no upgraders while the next hire waits for its price, or while the
