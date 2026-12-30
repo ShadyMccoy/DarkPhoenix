@@ -2661,11 +2661,31 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   const upSpots = ctrlUpgradeSpots();
   let expectedCpEt = 0;
+  let upgradeCommittedSpawnEt = 0;
   const upgradeBoostRef: { value?: { mineral: ResourceConstant; labNodeId: string } } = {};
 
   /** The pile at the controller is supply: it covers a horizon of what is burnt there. */
   const covers = (horizon: number, burn: number): boolean =>
     ctrlNode.bufferedEnergy > 0 && ctrlNode.bufferedEnergy >= burn * horizon;
+
+  const mineralActive = (): boolean =>
+    ops.some(op => op.kind === "dig" && !op.retiring) || (minesInPair(graph) && Boolean(graph.mineralNode?.extractor));
+
+  const parkedUpBodyEt = (availAtCtrl: number, partsLeft: number, linkOnly: boolean): number => {
+    if (!uBody) return 0;
+    const uSpawn = scoreSpawn(uBody, ctrlSteps);
+    const single = scoreUpgrade(uBody, 0, uSpawn.arrivalTtl ?? 0, 100);
+    if (!single.ok || single.cpEt <= 0) return 0;
+    const spots = ctrlUpgradeSpots(true, !linkOnly);
+    const upCap = Math.max(
+      1,
+      Math.min(spots, Math.floor(Math.max(0, partsLeft) / Math.max(single.consumes.spawnPartsEt, 0.001)))
+    );
+    const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawn.arrivalTtl ?? 0, upCap, ctrlSteps, linkOnly);
+    if (upPlan) return upPlan.count * (upPlan.each.consumes.energyEt - upPlan.each.cpEt);
+    const upWanted = Math.max(1, Math.min(Math.ceil(availAtCtrl / single.cpEt), upCap));
+    return upWanted * (single.consumes.energyEt - single.cpEt);
+  };
 
   const planUpgrade = (): void => {
     upgradePlanned = true;
@@ -2690,7 +2710,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const spawnLinkRemEt = Math.max(0, ctrlLinkTotalCapEt - existingCtrlLinkInEt);
     const ctrlHasHaulIn = ops.some(op => isHaulLike(op) && op.inputs.toNodeId === ctrlNode.id);
     const ctrlLinkEmpty = Boolean(ctrlNode.link) && ctrlNode.bufferedEnergy <= 0 && !ctrlHasHaulIn && bankedEt <= 0;
-    if (!bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
+    const bridgeReserveEt =
+      mineralActive() && !bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0
+        ? parkedUpBodyEt(Math.min(rclUpgradeCap, directCtrlEt + spawnResidualEt), spareSpawn, false)
+        : 0;
+    const bridgeBudgetEt = Math.max(0, spawnResidualEt - bridgeReserveEt);
+    if (!bankInReach && bridgeBudgetEt > 0.5 && singleParked.ok && singleParked.cpEt > 0) {
       const allowBridgeLink = spawnCanFeedCtrlLink && spawnLinkRemEt > 0.5;
       const upPartsPerCp = singleParked.consumes.spawnPartsEt / Math.max(singleParked.cpEt, 0.1);
       const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number, linkOnly: boolean): number => {
@@ -2728,8 +2753,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           Math.max(SOURCE_RATE, partsLeft / (sample.spawnPartsEt / sample.outputEt + upPartsPerCp)),
           Math.max(1, (rclUpgradeCap - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1))
         );
-      for (const sample of bridgeLegs(Math.min(spawnResidualEt, SOURCE_RATE), allowBridgeLink)) {
-        const targetFlow = sized(sample, spawnResidualEt, spareSpawn);
+      for (const sample of bridgeLegs(Math.min(bridgeBudgetEt, SOURCE_RATE), allowBridgeLink)) {
+        const targetFlow = sized(sample, bridgeBudgetEt, spareSpawn);
         const leg = legFor(
           sample.kind,
           sample.kind === "link" ? Math.min(targetFlow, spawnLinkRemEt) : targetFlow,
@@ -2739,7 +2764,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         pushCand(leg, null);
         if (leg.kind !== "link") continue;
         const sent = Math.min(leg.flow, LINK_CAPACITY / Math.max(1, leg.linkRange ?? 1), spawnLinkRemEt);
-        const left = Math.min(spawnResidualEt - sent, rclUpgradeCap - directCtrlEt - leg.outputEt);
+        const left = Math.min(bridgeBudgetEt - sent, rclUpgradeCap - directCtrlEt - leg.outputEt);
         if (left <= 0.5) continue;
         for (const topSample of bridgeLegs(Math.min(left, SOURCE_RATE), false)) {
           const top = legFor(
@@ -2823,7 +2848,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       count: number,
       dist: number,
       eachCap: number,
-      each: { cpEt: number; consumes: { spawnPartsEt: number } },
+      each: { cpEt: number; consumes: { spawnPartsEt: number; energyEt: number } },
       maxSpawn: number,
       label: string
     ): void => {
@@ -2861,6 +2886,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       );
       spawnUsed += uSpawnLoad;
       expectedCpEt = cpRate;
+      upgradeCommittedSpawnEt +=
+        fitCount * (each.consumes.energyEt - each.cpEt) + (supplyAt === spawnNode.id ? cpRate : 0);
       chains.push(`${label} => ${cpRate.toFixed(1)} cp/t`);
     };
 
@@ -2871,7 +2898,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       let usedByBridgeSpawn = 0;
       if (useBridge && bridgeHaulLeg) {
         const haulLeg: ScoredLeg | null = bridgeHaulLeg.kind === "link" ? bridgeTopUp : bridgeHaulLeg;
-        const maxBridgeEt = Math.min(spawnResidualEt, Math.max(0, rclUpgradeCap - directCtrlEt));
+        const maxBridgeEt = Math.min(bridgeBudgetEt, Math.max(0, rclUpgradeCap - directCtrlEt));
         let haulResidualEt = maxBridgeEt;
         let wireSentEt = 0;
         if (bridgeHaulLeg.kind === "link") {
@@ -2881,7 +2908,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           pushLink(flow("energy", spawnNode.id, sent), ctrlNode.id, bridgeHaulLeg.linkRange ?? 1, 200);
           bridgedEt = bridgeHaulLeg.outputEt;
           wireSentEt = sent;
-          haulResidualEt = Math.max(0, Math.min(spawnResidualEt - sent, rclUpgradeCap - directCtrlEt - bridgedEt));
+          upgradeCommittedSpawnEt += sent;
+          haulResidualEt = Math.max(0, Math.min(bridgeBudgetEt - sent, rclUpgradeCap - directCtrlEt - bridgedEt));
           chains.push(
             `bridge(WIRE): link(r=${String(bridgeHaulLeg.linkRange)}) -> ctrl => ${bridgedEt.toFixed(1)} e/t`
           );
@@ -2920,6 +2948,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                 haulLeg.deliveryTicks,
                 haulLeg.swampTiles
               );
+              upgradeCommittedSpawnEt += chOut + bought * (haulLeg.bodyCostEt / haulLeg.count);
             }
             bridgedEt = wiredEt + Math.max(0, chOut - chTarget * (haulLeg.bodyCostEt / haulLeg.count));
             usedByBridgeSpawn = chSpawn;
@@ -3357,6 +3386,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         spawnResidualEt = snapSpawnRes;
         directCtrlEt = snapDirectCtrl;
         expectedCpEt = 0;
+        upgradeCommittedSpawnEt = 0;
         upgradePlanned = false;
         planBuild(proposed);
         planUpgrade();
@@ -3439,7 +3469,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const spawnCap = rcl >= 8 ? spawnCapPartsEt : spawnCapPartsEt * 0.85;
       if (
         spawnUsed + totalParts <= spawnCap &&
-        spawnDeliveredEt + bankedEt - totalBodyEnergyEt >= totalEnergyEt + (rcl === 8 ? expectedCpEt : 0)
+        spawnDeliveredEt + bankedEt - totalBodyEnergyEt >=
+          totalEnergyEt + (rcl === 8 ? expectedCpEt : upgradeCommittedSpawnEt)
       ) {
         const [mHire, mineMin] = makeCrewedOp(
           "mineMineral",

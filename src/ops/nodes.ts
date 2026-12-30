@@ -1390,8 +1390,11 @@ function raidOn(room: string): Raid | undefined {
   return raid && raid.until > Game.time ? raid : undefined;
 }
 
+const playerRaidNear = (room: string): boolean => exitsOf(room).some(n => raidOn(n)?.npc === false);
+
 /** A free room worth sending a claimer to. */
-const canClaim = (o: ObservedNode): boolean => !o.taken && !o.owned && !o.sealed && !raidOn(o.room);
+const canClaim = (o: ObservedNode): boolean =>
+  !o.taken && !o.owned && !o.sealed && !raidOn(o.room) && !playerRaidNear(o.room);
 
 const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
   Boolean(ctrl && !ctrl.owner && ctrl.reservation?.username === INVADER && ctrl.reservation.ticksToEnd > 0);
@@ -1401,7 +1404,7 @@ const canClearCore = (
   liveCtrl: StructureController | undefined | null,
   me: string | undefined
 ): boolean => {
-  if (o.owned || o.sealed || raidOn(o.room)) return false;
+  if (o.owned || o.sealed || raidOn(o.room) || playerRaidNear(o.room)) return false;
   if (liveCtrl) {
     if (liveCtrl.owner && !liveCtrl.my) return false;
     if (liveCtrl.reservation && liveCtrl.reservation.username !== me && liveCtrl.reservation.username !== INVADER) {

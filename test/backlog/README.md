@@ -193,7 +193,7 @@ On a shard without any spawn of ours (read from the code and seen live, no faili
 
 Related gaps in holding rooms:
 
-- `CLAIM-NEIGHBOUR`: an attack counts only against rooms where the bot saw the fighters, not against the rooms next door.
+- `CLAIM-NEIGHBOUR`: **Fixed (`96e44ae`, `src/ops/nodes.ts`, unit `59/59`, world `24/24`):** `playerRaidNear(room)` deters claiming and core-clearing adjacent to active player raids (`raidOn(n)?.npc === false`); NPC raids and `lostRooms()` unchanged.
 - `CLAIM-PACE`: shard1 went to 11 rooms while only two ever had a spawn. Nothing holds back claims until the last ones stand.
 - `SAFE-MODE`: the bot never turns safe mode on. W2S32 fell with two charges unused.
 
