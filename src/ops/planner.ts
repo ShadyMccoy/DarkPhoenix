@@ -35,6 +35,7 @@ import {
 } from "../primitives";
 import {
   BodyShape,
+  breakerBody,
   builderBodyFor,
   carryingMinerBody,
   coreBusterBody,
@@ -82,7 +83,7 @@ import {
   unboostedWorkParts
 } from "./ops";
 import { roomXY } from "./paths";
-import type { Raid } from "./ambient";
+import type { Raid, Wall } from "./ambient";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { CPU_PRICE } from "./upgradeScore";
 import { BODILESS, PLAN_INTERVAL, makeCrewedOp, makeOp } from "./kinds";
@@ -169,6 +170,8 @@ const FILLER_TRIP = 6;
 /** Longest wait for a hauler while the room has no extensions. */
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
+/** Ticks an opened source has to pay for breaking its wall (owner 2026-12-30). */
+const BREACH_HORIZON = 5000;
 const CLAIM_LIFE = 600;
 const RESERVE_CAP = 5000;
 const RESERVE_CUSHION = 1500;
@@ -644,6 +647,8 @@ function stands(graph: NodeGraph, op: Op): boolean {
           creeps.some(c => c.memory.job === op.id && c.store.getUsedCapacity() > 0))
     );
   }
+  const from = fromNodeOf(op) ?? (op.kind === "mine" ? op.inputs.sourceNodeId : "");
+  if (graph.nodes[from]?.sealed && !graph.nodes[from].bufferedEnergy) return false;
   const places =
     op.kind === "mine"
       ? [op.inputs.sourceNodeId]
@@ -1808,7 +1813,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     founding ? Math.max(1, Math.max(Math.abs(founding.x - s.x), Math.abs(founding.y - s.y))) : Infinity;
   const feeders = founding
     ? graph.sourceNodes
-        .filter(s => s.room === founding.room)
+        .filter(s => s.room === founding.room && !s.sealed)
         .sort((a, b) => reachOfSite(a) - reachOfSite(b))
         .slice(0, SETTLE_SOURCES)
     : [];
@@ -1862,8 +1867,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
-    const src = orderedSources[sIdx];
-    if (feeders.includes(src)) continue;
+    const seen = orderedSources[sIdx];
+    if (feeders.includes(seen) || (seen.sealed && !seen.wall)) continue;
+    // A sealed source is priced as it will be with one wall gone.
+    const src = seen.sealed ? { ...seen, spots: 1 } : seen;
     const dist = Math.max(1, edgeDist(graph, src.id, spawnNode.id));
     const walkSteps = walkTo(graph, src.id);
     const srcCtrl = src.controllerNodeId ? graph.nodes[src.controllerNodeId] : undefined;
@@ -2034,6 +2041,23 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         continue;
       }
 
+      if (src.wall) {
+        const claimEt = resPlan ? resPlan.score.consumes.energyEt / (sourcesByCtrl.get(resPlan.ctrl.id) ?? 1) : 0;
+        const breach = planBreach(graph, spawnNode, src, src.wall, {
+          miner: chain.mineBody,
+          walk: walkSteps,
+          gainEt: chain.leg.outputEt - chain.totalBodyCost - huntShare - claimEt,
+          priority: 500 - sIdx * 10
+        });
+        if (breach) {
+          ops.push(...breach.ops);
+          spawnUsed += breach.ops[0].score.spawnPartsEt;
+          totalBodyEnergyEt += breach.ops[0].score.energyEt;
+          chains.push(breach.note);
+        }
+        continue;
+      }
+
       // Emit the shared reserve op for this source's unowned controller (if winning!).
       if (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id)) {
         reserveEmitted.add(srcCtrl.id);
@@ -2170,6 +2194,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       totalBodyEnergyEt += chain.totalBodyCost;
       continue;
     }
+
+    if (src.sealed) continue;
 
     // If specialized didn't fit or didn't beat work, fall back to workmen on this source
     // (still respecting reservedUpSpawn so we never steal spawn from upgraders!).
@@ -4091,6 +4117,36 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
   return notes;
 }
 
+/** A breaker for the wall in front of a source, when the source nets more than the breaking costs in time. */
+function planBreach(
+  graph: NodeGraph,
+  spawnNode: WorldNode,
+  src: WorldNode,
+  wall: Wall,
+  open: { miner: BodyShape; walk: number; gainEt: number; priority: number }
+): { ops: [OpOf<"spawn">, OpOf<"breach">]; note: string } | null {
+  const { hits, x, y } = wall;
+  const { miner, walk, gainEt, priority } = open;
+  const plan = breakerBody(graph.rooms[graph.roomName].energyCapacityAvailable, miner, {
+    hits,
+    walk,
+    gainEt,
+    horizon: BREACH_HORIZON
+  });
+  if (!plan) return null;
+  const { body, worth, opensIn, lives } = plan;
+  const lead = lives > 1 ? scoreSpawn(body, walk).deliveryTicks ?? 0 : 0;
+  return {
+    ops: makeCrewedOp(
+      "breach",
+      graph.roomName,
+      { spawnNodeId: spawnNode.id, sourceNodeId: src.id, wall: { x, y }, hits, body, count: 1, walk },
+      { priority, replaceLead: lead }
+    ),
+    note: `breach(${src.room} ${x},${y}): ${hits} hits, ${body.work}W, open in ${opensIn}t, worth ${worth.toFixed(0)}`
+  };
+}
+
 /** The hunter that opens each keeper room, by room. */
 function planHunts(graph: NodeGraph, spawnNode: WorldNode): Map<string, [OpOf<"spawn">, OpOf<"hunt">]> {
   const hunts = new Map<string, [OpOf<"spawn">, OpOf<"hunt">]>();
@@ -4521,7 +4577,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       // Just ahead of all that works in the room it opens.
       return Math.min(999, ...minesIn(op.inputs.room).map(chainIdxOf)) - 0.5;
     }
-    if (op.kind === "mine") return Math.max(0, Math.round((500 - op.priority) / 10));
+    if (op.kind === "mine" || op.kind === "breach") return Math.max(0, Math.round((500 - op.priority) / 10));
     if (isHaulLike(op) && !isCtrlHaul(op) && op.inputs.supply.at !== op.inputs.toNodeId) {
       return Math.max(0, Math.round((400 - op.priority) / 10));
     }
@@ -4546,7 +4602,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   }
   const kindRank = (op: Op): number => {
     if (op.heartbeat) return 0;
-    if (op.kind === "mine") return 1;
+    if (op.kind === "mine" || op.kind === "breach") return 1;
     if (op.kind === "reserve" || op.kind === "claim" || op.kind === "cross" || op.kind === "scout") return 2;
     if (op.kind === "build" || op.kind === "repair") return 4;
     if (isCtrlHaul(op)) return 5;
@@ -4869,7 +4925,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const held = Math.max(0, Math.min(reserve, energyCapacityAvailable - cost));
     if (cost <= energyAvailable - (producing(op) || op.heartbeat ? 0 : held))
       return spawnPick(op, true, rule, pickList, reserve);
-    if ((producing(op) || op.heartbeat || op.kind === "dig") && cost <= energyCapacityAvailable)
+    if ((producing(op) || op.heartbeat || op.kind === "dig" || op.kind === "breach") && cost <= energyCapacityAvailable)
       return spawnPick(op, false, rule, pickList, reserve);
     if (!isCushionedReserve(op) && cost <= energyCapacityAvailable) waitingForEnergy = true;
   }

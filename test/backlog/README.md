@@ -6,6 +6,36 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
+## A source walled in by another player (`WALLED-SRC`, 2026-12-30, fixed)
+
+Seen live in shard0 E1S27: the source at 28,12 has four tiles to dig from, and each holds a built wall of about 10,000
+hits. A miner and three haulers stood outside, none marked as arrived, while E1S26's plan promised 5 energy a tick.
+`spots` in `src/ops/nodes.ts` counted open ground only.
+
+Now walls count. When they take every tile, the source is worth what it nets over the 5,000 ticks after the plan (owner
+2026-12-30), less the time to break the weakest wall in reach and the bodies for it (`breakerBody`). Above zero, one
+`breach` creep breaks that wall and then stays as the miner; the rest of the crew is hired once the wall is down. Otherwise
+nobody is sent.
+
+`npm run gym:walled` puts that spot beside a level 4 home, one deterministic run per case. Net energy a tick:
+
+| Case | 1,500 ticks, before | after | 5,000 ticks, before | after |
+|---|---:|---:|---:|---:|
+| `open`: no walls | +2.7 | +2.7 | +4.9 | +4.9 |
+| `one-gap`: three of four walled | +2.7 | +1.8 | +4.8 | +4.7 |
+| `sealed`: as in E1S27 | **-5.3** | +2.0 | **-4.8** | +4.7 |
+| `sealed-thick`: 50 million hits | **-5.3** | 0.0 | **-4.8** | 0.0 |
+| `falls`: sealed by thick walls, one gone at tick 500 | +5.4 | +2.4 | +6.0 | +4.9 |
+
+`falls` did better before because its crew already stood outside. The bars (proposed): a source in reach, or behind walls worth
+breaking, gives at least 3 a tick; one behind walls too thick costs nothing. Guard: `test/world/ops-walled-source.test.ts`.
+
+Not covered:
+
+- Owners who build the wall again, and ramparts over the tiles: a rampart is not counted as a wall.
+- Walls that shut the way further out than the tiles round the source: that source is left alone.
+- Fog in the gym, so the bot learns of a fallen wall for free.
+
 ## Crowded controllers (2026-12-29)
 
 Every test world now has its controller in rock, as real rooms do (`docs/EMPIRE.md`). Three claims in `test/world/` that held
@@ -64,6 +94,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | Pure unit suite | `npm run test:fast` | ~2–5s | Formulas, pricing, sizing, planner choices, site offers |
 | Live repros | `npm run test:backlog -- -g "live rooms"` | ~2s | `L02`, `L03` (and any new live-server bug repro) |
 | Orphan gym | `npm run gym:orphans` | ~10s | `CREW_RULES` (`handover`, `site-done`) |
+| Walled gym | `npm run gym:walled` (or `-- --case <id>`) | ~7s | Creeps hired for a source another player walled in (`WALLED-SRC`) |
 | Filtered world test | `npx mocha --opts test/mocha-central.opts test/world/<file>.test.ts` | 2–15s | Exact mechanism regression guard for the seam you touched |
 | Restart / Stock / Filler | `npm run gym:restart`, `npm run gym:stock`, `scripts/gym-filler.js` | 10–30s | Cold recovery, bank drain, filler throughput |
 | Hub gym | `npm run gym:hub` (or `-- --only dry`) | ~20s | Why a spawn waits: bank empty, energy not carried yet, or saving up |

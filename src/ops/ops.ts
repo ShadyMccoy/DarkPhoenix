@@ -13,6 +13,8 @@ import {
   ATTACK_HIT,
   BUILD_POWER,
   CREEP_LIFE,
+  DISMANTLE_ENERGY,
+  DISMANTLE_HITS,
   EXTRACTOR_PERIOD,
   FIGHT_PART_COST,
   FighterShape,
@@ -2787,6 +2789,41 @@ export function runCoreBuster(room: string, at: { x: number; y: number }, creep:
     }
   }
   return { gave: [amount("damage", room, output)], cpu: nowCpu() - c0, deliveredTtl };
+}
+
+/** Energy that lands beside a breaker each tick; the game rounds it down for each creep. */
+export const salvageOf = (hits: number): number => Math.floor(hits * DISMANTLE_ENERGY);
+
+export function scoreBreach(body: BodyShape): OpScore {
+  const outputEt = body.work * DISMANTLE_HITS;
+  return {
+    ok: outputEt > 0,
+    outputEt,
+    cpEt: 0,
+    consumes: { energyEt: 0, spawnPartsEt: 0, cpuPerTick: INTENT_CPU },
+    value: outputEt,
+    note: `${body.work}W breaks ${outputEt} hits a tick`
+  };
+}
+
+export function runBreach(node: WorldNode, at: { x: number; y: number }, creep: Creep): Report<"damage" | "energy"> {
+  const c0 = nowCpu();
+  let hits = 0;
+  let deliveredTtl: number | undefined;
+  if (nodeRange(creep, { ...at, room: node.room }) > 1) {
+    moveToward(creep, { ...at, room: node.room }, 1);
+  } else {
+    deliveredTtl = markArrived(creep);
+    const wall = creep.room.lookForAt(LOOK_STRUCTURES, at.x, at.y).find(s => s.structureType === STRUCTURE_WALL);
+    if (wall && creep.dismantle(wall) === OK) {
+      hits = Math.min(wall.hits, creep.getActiveBodyparts(WORK) * DISMANTLE_HITS);
+    }
+  }
+  return {
+    gave: [amount("damage", node.id, hits), amount("energy", node.id, salvageOf(hits))],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  };
 }
 
 /** Damage a tick that kills every keeper of `lairs` lairs as it comes out, one each every 300 ticks. */

@@ -8,7 +8,7 @@ import type { TowerCare } from "./upkeep";
 import type { BodyShape } from "../sizing";
 import type { LabPlan } from "./labs";
 import type { Market } from "./worth";
-import type { Raid } from "./ambient";
+import type { Raid, Wall } from "./ambient";
 import type { Op } from "./contract";
 
 export type { Op, OpKind } from "./contract";
@@ -56,6 +56,10 @@ export interface WorldNode {
   controllerNodeId?: string;
   /** For source nodes: current regen cap (10 e/t owned/reserved, 5 e/t neutral). */
   sourceCapEt?: number;
+  /** Source node only: another player's walls stand on every tile to dig from. */
+  sealed?: boolean;
+  /** The one to break to open it. None when no creep can walk up to any. */
+  wall?: Wall;
   /** For controller nodes: true if owned by us. */
   owned?: boolean;
   /** For controller nodes: Game.time when our reservation expires (undefined if none). */

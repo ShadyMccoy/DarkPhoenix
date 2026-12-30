@@ -256,6 +256,8 @@ link vs. haul, filler saturation), pack them into a single FastSim world with
   only, two live rooms). Raise `gain/t`: net value priced by `profit.js`, less that of
   the same home with no keeper room. Differences under 1 are noise; use `DRAWS=3`.
   Not modelled: invader raids (see Raids), and the need to scout (this gym runs without `fog`).
+- **Walled sources** (`npm run gym:walled`, 7 seconds): `test/sim/walledGym.js` walls in a remote source as seen live
+  and weighs what it and dismantling gave against the bodies hired for it. Add a wall pattern to `WALLED_CASES`.
 - **Synthetic stress & when 1 room isn't enough** (e.g., spawn saturation or
   cross-room pressure): FastSim does not enforce map-gen limits — you can place
   **1–20 sources along a room's edge** or seed a 300k bank (`K01`) to stress
