@@ -115,8 +115,6 @@ declare global {
     claimRooms?: boolean;
     /** Set by hand: `false` stops the bot splitting the CPU between shards. */
     shareCpu?: boolean;
-    /** Set by hand: source keeper rooms to keep clear. The nearest owned room sends the hunter; nothing is mined there yet. */
-    keeperRooms?: string[];
     opsPlans?: Record<string, OpPlan>;
     opsLedger?: Record<string, RoomLedger>;
     /** Last closed window per room. */

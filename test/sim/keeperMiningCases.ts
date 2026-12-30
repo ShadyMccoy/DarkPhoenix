@@ -4,19 +4,16 @@ import { assert } from "chai";
 import { SimObject, opsBot } from "./opsWorld";
 import { TIMINGS, denSources, hunters, keeperWorld, loopErrors, settle, spell, watchCrew } from "./keeperCrew";
 import { hunterBody } from "../../src/sizing";
-const { KEEPER_ROOM, controlOf, runKeeperCase } = require("./keeperGym");
+const { controlOf, runKeeperCase } = require("./keeperGym");
 
 /** What an RCL7 room can put into one body. */
 const CAPACITY = 5600;
 const WINDOW = 2000;
 const parts = (c: SimObject, type: string): number => c.body.filter((p: { type: string }) => p.type === type).length;
 
-/** Net value a tick of a home, its keeper room listed if it has one: three draws, each over three lifetimes once it has settled. */
+/** Net value a tick of a home, with its keeper room if it has one: three draws, each over three lifetimes once it has settled. */
 export function netOver3(botFile: string, c: { layout: string | null }): number {
-  const onWorld = (sim: any): void => {
-    if (c.layout) sim.memoryData.keeperRooms = [KEEPER_ROOM];
-  };
-  const net = (draw: number): number => runKeeperCase({ botFile }, c, { warm: 4500, ticks: 4500, draw, onWorld }).net;
+  const net = (draw: number): number => runKeeperCase({ botFile }, c, { warm: 4500, ticks: 4500, draw }).net;
   return (net(0) + net(1) + net(2)) / 3;
 }
 

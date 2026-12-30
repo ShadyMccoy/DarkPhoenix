@@ -4,6 +4,7 @@ import {
   GUARD_RANGE,
   Place,
   inKeeperRing,
+  leastWalk,
   limitRooms,
   tripBetween,
   walkPath,
@@ -24,6 +25,49 @@ const world = (rooms: Record<string, Paint>) => (name: string) => {
 };
 
 const at = (room: string, x: number, y: number) => ({ room, x, y });
+
+describe("ops shortest a walk could be", () => {
+  const NAMES = ["W7S25", "W7S26", "W8S25", "W8S26", "W6S25", "W6S26", "W5S25"];
+  const paints: Record<string, Paint> = {};
+  for (const n of NAMES) {
+    const rows: string[] = require(`../fixtures/real-rooms/shard0-${n}.json`).terrain;
+    paints[n] = (x, y) => rows[y][x] as ReturnType<Paint>;
+  }
+
+  it("is never more than the walk, on real ground", () => {
+    const spots = NAMES.flatMap(n =>
+      [
+        [6, 8],
+        [25, 25],
+        [43, 12],
+        [10, 41],
+        [40, 40]
+      ].map(([x, y]) => at(n, x, y))
+    );
+    let tight = 0;
+    for (const a of spots.slice(0, 10)) {
+      for (const b of spots) {
+        const walk = walkPath(world(paints), a, b, 1);
+        if (!walk) continue;
+        assert.isAtMost(leastWalk(a, b, 1), walk.dist, `${JSON.stringify([a, b])}`);
+        if (leastWalk(a, b, 1) > walk.dist / 2) tight++;
+      }
+    }
+    assert.isAbove(tight, 20, "says little of any walk");
+  });
+
+  it("a border is stepped over for nothing", () => {
+    const row = world({ W0N0: door("west", () => true), W1N0: door("east", () => true) });
+    const ends = [at("W0N0", 5, 25), at("W1N0", 44, 25)] as const;
+    assert.equal(leastWalk(...ends, 1), walkPath(row, ...ends, 1)!.dist);
+  });
+
+  it("is nothing while a portal is open", () => {
+    limitRooms([], {}, [{ room: "W0N0", x: 9, y: 9, to: at("W9N0", 9, 9) }]);
+    assert.equal(leastWalk(at("W0N0", 5, 25), at("W3N0", 5, 25), 1), 0);
+    limitRooms([], {});
+  });
+});
 
 describe("ops walking distance", () => {
   const middle = (y: number) => y >= 20 && y <= 30;

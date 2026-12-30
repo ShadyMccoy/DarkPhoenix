@@ -31,6 +31,7 @@
     "gym:restart": "npm run build:ops && node scripts/gym-restart.js",
     "gym:invaders": "npm run build:ops && node scripts/gym-invaders.js",
     "gym:towers": "node scripts/gym-towers.js",
+    "rank:rooms": "node scripts/rank-rooms.js",
     "gym:keeper": "npm run build:ops && node scripts/gym-keeper.js",
     "gym:orphans": "npm run build:ops && node scripts/gym-orphans.js",
     "log:triage": "node scripts/log-query.js triage",
