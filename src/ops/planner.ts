@@ -2799,11 +2799,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const linkFedSample = Boolean(ctrlNode.link) && (existingCtrlLinkInEt > 0 || sample.kind === "link");
         const spots = ctrlSpotsFor(Math.min(rclUpgradeCap, directCtrlEt + flowEt), !linkOnlySample, linkFedSample);
         const upCap = maxUpgraders(partsLeft, singleParked, spots);
+        const upCapRate =
+          uBody.work === 15 && (upCap === 1 || budget >= 5000 || linkOnlySample)
+            ? uBody.work * UPGRADE_POWER
+            : singleParked.cpEt;
         return Math.min(
           flowEt,
           Math.max(SOURCE_RATE, partsLeft / (sample.spawnPartsEt / sample.outputEt + upPartsPerCp)),
           Math.max(1, (rclUpgradeCap - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1)),
-          Math.max(1, (upCap * singleParked.cpEt - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1))
+          Math.max(1, (upCap * upCapRate - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1))
         );
       };
       for (const sample of bridgeLegs(Math.min(bridgeBudgetEt, SOURCE_RATE), allowBridgeLink)) {
