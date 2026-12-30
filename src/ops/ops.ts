@@ -289,16 +289,18 @@ function raidsNow(): Set<string> {
   return activeRaids;
 }
 
-function liveRaidIn(room: string): boolean {
+function raidersIn(room: string): Creep[] {
   const live = Game.rooms[room];
-  if (!live) return false;
-  return live.find(FIND_HOSTILE_CREEPS).some(c => {
+  if (!live) return [];
+  return live.find(FIND_HOSTILE_CREEPS).filter(c => {
     const owner = c.owner.username;
     if (owner === "Source Keeper") return false;
     if (owner !== "Invader" && Memory.opsFoes?.[owner] === undefined) return false;
     return [ATTACK, RANGED_ATTACK, HEAL].some(p => c.getActiveBodyparts(p) > 0);
   });
 }
+
+const liveRaidIn = (room: string): boolean => raidersIn(room).length > 0;
 
 function roomRaided(room: string): boolean {
   return raidsNow().has(room) || liveRaidIn(room);
@@ -419,6 +421,9 @@ function bestExitCandidate(
   return { pos: best, total: bestTotal, there: bestThere };
 }
 
+/** Tiles looked at for a way past keeper rooms. The game's own 2000 ends short of the way round, in the nearest dead end. */
+const WAY_ROUND_OPS = 20000;
+
 /** Move helper using only the creep + target node position (cross-room safe!). */
 function moveToward(
   creep: Creep,
@@ -458,7 +463,12 @@ function moveToward(
         stepOffBorder(creep, opts);
         return false;
       }
-      creep.moveTo(new RoomPosition(target.x, target.y, target.room), { ...opts, range: stopRange, reusePath: 50 });
+      creep.moveTo(new RoomPosition(target.x, target.y, target.room), {
+        ...opts,
+        range: stopRange,
+        reusePath: 50,
+        maxOps: WAY_ROUND_OPS
+      });
       return false;
     }
     const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
@@ -2667,6 +2677,11 @@ export function runPioneer(source: WorldNode, site: ConstructionSite | undefined
 // =========================================================================
 const SHOT = 10;
 
+function blockStructures(room: Room, costs: CostMatrix): void {
+  const blocks = (s: Structure): boolean => (OBSTACLE_OBJECT_TYPES as string[]).includes(s.structureType);
+  for (const s of room.find(FIND_STRUCTURES).filter(blocks)) costs.set(s.pos.x, s.pos.y, 255);
+}
+
 function stepAway(creep: Creep, foes: RoomPosition[], gap = 6): void {
   const { room } = creep;
   const { path } = PathFinder.search(
@@ -2687,8 +2702,7 @@ function stepAway(creep: Creep, foes: RoomPosition[], gap = 6): void {
             [i, 49]
           ])
             costs.set(x, y, 255);
-        const blocks = (s: Structure): boolean => (OBSTACLE_OBJECT_TYPES as string[]).includes(s.structureType);
-        for (const s of room.find(FIND_STRUCTURES).filter(blocks)) costs.set(s.pos.x, s.pos.y, 255);
+        blockStructures(room, costs);
         for (const c of room.find(FIND_CREEPS)) costs.set(c.pos.x, c.pos.y, 255);
         return costs;
       }
@@ -2899,6 +2913,48 @@ export function runHunting(room: string, den: Den | undefined, creep: Creep): Re
 export function runFromKeepers(creep: Creep): void {
   const peril = perilIn(creep.room.name);
   if (peril) stepAway(creep, peril.from, KEEPER_REACH + 1);
+}
+
+/** From here on a raider's nearness makes a tile dearer, up to this much beside it. */
+const RAIDER_BERTH = 6;
+const RAIDER_COST = 60;
+
+/** Off to the nearest room without a raid, round the raiders, to wait there clear of the border. */
+export function runEvacuation(creep: Creep): void {
+  const { room, pos } = creep;
+  creep.memory.arrived = false;
+  if (!roomRaided(room.name)) {
+    if (Math.min(pos.x, pos.y, 49 - pos.x, 49 - pos.y) < 4) stepOffBorder(creep, { reusePath: 0 });
+    return;
+  }
+  const shut = (name: string): boolean => isClosed(name) || isGuarded(name) || roomRaided(name);
+  const ways = Object.entries(Game.map.describeExits(room.name) ?? {});
+  const open = ways.filter(([, name]) => name && !shut(name));
+  const exits = open.reduce<RoomPosition[]>((all, [dir]) => all.concat(room.find(Number(dir) as ExitConstant)), []);
+  const foes = raidersIn(room.name).map(c => c.pos);
+  const { path } = PathFinder.search(
+    pos,
+    (exits.length > 0 ? exits : room.find(FIND_EXIT)).map(exit => ({ pos: exit, range: 0 })),
+    {
+      maxRooms: 1,
+      plainCost: 2,
+      swampCost: 10,
+      roomCallback: () => {
+        const costs = new PathFinder.CostMatrix();
+        const terrain = room.getTerrain();
+        for (const foe of foes)
+          for (let x = Math.max(0, foe.x - RAIDER_BERTH); x <= Math.min(49, foe.x + RAIDER_BERTH); x++)
+            for (let y = Math.max(0, foe.y - RAIDER_BERTH); y <= Math.min(49, foe.y + RAIDER_BERTH); y++) {
+              if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+              const cost = Math.ceil((RAIDER_COST * (RAIDER_BERTH + 1 - range(x, y, foe.x, foe.y))) / RAIDER_BERTH);
+              costs.set(x, y, Math.max(costs.get(x, y), cost));
+            }
+        blockStructures(room, costs);
+        return costs;
+      }
+    }
+  );
+  if (path.length > 0) creep.move(pos.getDirectionTo(path[0]));
 }
 
 /** Out of a raided room, and off its border. */
@@ -3195,7 +3251,15 @@ function followPath(
     return;
   }
   // Off the circuit: rejoin it at the bank end.
-  const join = here < 0 ? 0 : goal;
+  const isObstacleAt = (t: { x: number; y: number }): boolean =>
+    blocked.has(t.x * 50 + t.y) ||
+    creep.room.lookForAt(LOOK_STRUCTURES, t.x, t.y).some(s => isObstacle(s.structureType));
+  let join = here < 0 ? 0 : goal;
+  if (here < 0) {
+    const step = goal >= join ? 1 : -1;
+    while (join !== goal && isObstacleAt(sac.path[join])) join += step;
+  }
+  if (isObstacleAt(sac.path[join])) return;
   creep.moveTo(new RoomPosition(sac.path[join].x, sac.path[join].y, room), { reusePath: 5 });
 }
 

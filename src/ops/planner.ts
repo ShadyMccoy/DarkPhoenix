@@ -3943,6 +3943,22 @@ function planScout(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] 
   return wanted ? [`scout(${graph.unseen.length} rooms)`] : [];
 }
 
+/** The guards that would beat the raid on a home without a tower. */
+function homeGuards({ rooms, roomName, raids, towers }: NodeGraph): ReturnType<typeof guardCrew> {
+  const raid: Raid | undefined = raids[roomName];
+  if (!raid?.npc || towers.length > 0) return null;
+  return guardCrew(rooms[roomName].energyCapacityAvailable, raid, GUARDS_FOR_HOME);
+}
+
+/** Invaders give up at once in an owned room with nobody in it, so a raid no guard can be sent to beat is left alone. */
+export function mustLeaveHome(graph: NodeGraph): boolean {
+  const { roomName, raids, towers } = graph;
+  if (graph.safe || towers.length > 0 || !raids[roomName]?.npc) return false;
+  const guards = homeGuards(graph);
+  if (!guards) return true;
+  return !crewOn(graph, `guard:${roomName}`) && opsBodyCost(guards.body) > graph.rooms[roomName].energyAvailable;
+}
+
 /** Towers shoot at home. Elsewhere, and at home before the first tower, invaders are met by guards. */
 function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
   const { roomName, raids, towers } = graph;
@@ -3965,14 +3981,8 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
     const raid: Raid | undefined = raids[room];
     const walks = graph.sourceNodes.filter(s => s.room === room).map(s => walkTo(graph, s.id));
     const walk = room === roomName || walks.length === 0 ? 0 : Math.min(...walks);
-    const crew =
-      raid?.npc && (room !== roomName || towers.length === 0)
-        ? guardCrew(
-            graph.rooms[roomName].energyCapacityAvailable,
-            raid,
-            room === roomName ? GUARDS_FOR_HOME : GUARDS_FOR_REMOTE
-          )
-        : null;
+    const away = raid?.npc ? guardCrew(graph.rooms[roomName].energyCapacityAvailable, raid, GUARDS_FOR_REMOTE) : null;
+    const crew = room === roomName ? homeGuards(graph) : away;
     const inTime = crew && raid.until - graph.tick > (scoreSpawn(crew.body, walk).deliveryTicks ?? 0) + 50;
     if (!inTime && !crewOn(graph, `guard:${room}`)) continue;
     const body = crew?.body ?? { work: 0, carry: 0, move: 1, ranged: 1 };
@@ -4574,6 +4584,21 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         countJobStaff(jobCreeps(o.id), 0) > 0
     );
   };
+  const settleRank = (x: { op: Op; have: number }): number => {
+    if (!settles(x.op)) return 3;
+    if (settlingBuilds.has(x.op.id)) return x.have === 0 && settlingMinerStaffed(x.op) ? 0 : 2;
+    return x.op.kind === "mine" ? 1 : 0;
+  };
+  const nonPrimaryHomeSourceHaul = (op: Op): boolean =>
+    isHaulLike(op) &&
+    !isPrimaryFeedHaul(op) &&
+    !isCtrlHaul(op) &&
+    graph.nodes[op.inputs.supply.at]?.kind === "source" &&
+    graph.nodes[op.inputs.supply.at]?.room === graph.roomName;
+  const urgentSettle =
+    (bankedEt > 0 || (graph.spawnNode?.bufferedEnergy ?? 0) > 0) &&
+    primaryIncomplete.length === 0 &&
+    incomplete.some(x => x.have === 0 && settleRank(x) <= 1);
   // Keep what produces producing: a working miner nobody hauls for is mining onto
   // the ground, and a producing body about to expire is replaced before any new sink.
   const unhauled = incomplete.filter(x => {
@@ -4583,6 +4608,9 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         (intoCtrlNow(x.op) && staffOf(x.op, 0) > 0) ||
         (upUrgent && x.op.kind !== "fill" && (x.op.kind !== "mine" || staffOf(x.op, 80) > 0) && staffOf(x.op, 0) > 0))
     ) {
+      return false;
+    }
+    if (urgentSettle && x.have === 0 && staffOf(x.op, 0) === 0 && nonPrimaryHomeSourceHaul(x.op)) {
       return false;
     }
     return (
@@ -4609,7 +4637,7 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   } else if (unhauled.length > 0) {
     rule = "keep-producers-alive";
     pickList = unhauled.sort((a, b) => keystone(b.op) - keystone(a.op) || pairedOrder(a, b));
-  } else if (upBackpressure) {
+  } else if (upBackpressure && !urgentSettle) {
     rule = "upgraders-for-direct-drop";
     pickList = upIncomplete;
   } else {
@@ -4649,11 +4677,6 @@ export function pickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
       const ra = reserveRemTicks(a);
       const rb = reserveRemTicks(b);
       return ra < RESERVE_URGENT || rb < RESERVE_URGENT ? ra - rb : 0;
-    };
-    const settleRank = (x: { op: Op; have: number }): number => {
-      if (!settles(x.op)) return 3;
-      if (settlingBuilds.has(x.op.id)) return x.have === 0 && settlingMinerStaffed(x.op) ? 0 : 2;
-      return x.op.kind === "mine" ? 1 : 0;
     };
     if (mustHave.length > 0) {
       rule = "one-of-each-sink";

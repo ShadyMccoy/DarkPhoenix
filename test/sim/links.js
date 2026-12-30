@@ -304,6 +304,11 @@ function spawn1Build(botFile) {
       .filter(o => o && o.room === NEAR && o.type === "source")
       .map(s => [`src:${s._id}`, s])
   );
+  const preClaim = new Set(
+    Object.values(sim.roomObjects)
+      .filter(o => o && o.type === "creep")
+      .map(o => o._id)
+  );
   const spawnedAt = {};
   const walked = [];
   const arrived = new Set();
@@ -316,7 +321,7 @@ function spawn1Build(botFile) {
     for (const o of Object.values(sim.roomObjects)) {
       if (!o) continue;
       if (o.type === "spawn" && o.room === NEAR && built === null) built = t;
-      if (o.type === "creep") {
+      if (o.type === "creep" && !preClaim.has(o._id)) {
         const job = (sim.memoryData.creeps[o.name] || {}).job || "";
         if (!job.startsWith("mine:")) continue;
         const src = childSources.get(job.slice(5));
