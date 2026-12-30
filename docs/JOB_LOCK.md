@@ -113,10 +113,11 @@ Turn that around:
 4. **Few ways to break a contract:** the target is gone, the room is unsafe, or
    the spawn has no income.
 
-## Open questions
+## Owner decisions (2026-12-30)
 
-1. Is the contract per creep, or per chain (miner and its haulers together)?
-2. When may a hauler's destination change? The full lock wins early and the source lock
-   wins at RCL7. A likely rule: only for a named need, such as a spawn under construction.
-3. Do builders and upgraders hold contracts, or stay a flexible pool?
-4. What does a hire check a life ahead: storage room, spawn time, CPU?
+1. **Contract per creep** (tagged with a `chainId`). Chain-wide contracts fight staggered TTL replacements and Rule 2 (`bestAdoption`).
+2. **Hauler destination changes only for a named need:** keep destinations locked unless a standing spawn/extension refill or `STRUCTURE_SPAWN` site needs energy, or the target is gone/full.
+3. **Builders and upgraders stay a flexible pool** (covered by `CREW_RULES` Rule 3 + `spare`), paired with **life-ahead remaining-work sizing at hire time** (same principle as `FIX-ROAD-FINISHER`).
+4. **Life-ahead checks at hire time:** storage headroom (`BANK-1`), spawn time, and remaining build work — leave CPU gating to empire/room caps (`UNCLAIM-WEAK`).
+
+**Sequencing:** run `scripts/bench-cpu.js` after `RESET-CPU` (`81976a4`) and `939481f` (graph caching, `waking.ts`, `ways.ts`, `farWalk.ts`), ship **`BANK-1` standalone** on `canBankChain` (`src/ops/planner.ts:1938`) with an isolated RCL8 near-full-storage gym, and only pursue full event-driven **`HIRE-1`** contracts if `pickSpawn` CPU or `R7-STATES` still warrants it.

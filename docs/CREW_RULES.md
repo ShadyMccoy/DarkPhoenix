@@ -159,7 +159,7 @@ of changes will include them.
 
 The gym shows that creeps have work, not that the work pays.
 
-## For the owner to decide
+## Owner decisions (2026-12-30)
 
-1. Is 50 ticks (two planning rounds) the right limit for being without work?
-2. Is crowding good enough for now, or should leftovers be recycled?
+1. **50 ticks (two planning rounds)** stays the idle limit (tightening risks churn).
+2. **Keep crowding; skip recycling.** Recycling is not proposed now — leftover workers still produce CP/progress, while recycling only recoups partial spawn cost and spends walk/spawn ticks. *(Over-hiring belongs to `BANK-1` / life-ahead hiring in `docs/JOB_LOCK.md`.)*
