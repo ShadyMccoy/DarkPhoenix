@@ -1,6 +1,6 @@
 import { assert } from "chai";
 import { bodyCost } from "../../src/primitives";
-import { breakerBody, minerBody } from "../../src/sizing";
+import { breakerBody, claimOpensIn, minerBody } from "../../src/sizing";
 
 const MINER = { work: 5, carry: 0, move: 1 };
 const JOB = { hits: 10001, walk: 52, gainEt: 6, horizon: 5000 };
@@ -36,5 +36,20 @@ describe("breakerBody: opens a walled source", () => {
   it("is null when the wall outlasts the horizon, or the source nets nothing", () => {
     assert.isNull(breakerBody(5600, MINER, { ...JOB, hits: 50000000 }));
     assert.isNull(breakerBody(5600, MINER, { ...JOB, gainEt: 0 }));
+  });
+});
+
+describe("claimOpensIn: how long a wall keeps a claimer waiting", () => {
+  it("takes longer for a thicker wall, and never less than the walk", () => {
+    const thin = claimOpensIn(1300, 2, 10001, 52)!;
+    const thick = claimOpensIn(1300, 2, 200000, 52)!;
+    assert.isAbove(thin, 52);
+    assert.isAbove(thick, thin);
+  });
+
+  it("is null when the room does not pay for the breaking: too thick, no sources, or no energy for a breaker", () => {
+    assert.isNull(claimOpensIn(5600, 2, 50000000, 52));
+    assert.isNull(claimOpensIn(5600, 0, 10001, 52));
+    assert.isNull(claimOpensIn(100, 2, 10001, 52));
   });
 });

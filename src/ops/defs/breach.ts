@@ -43,15 +43,15 @@ export function runBreach(node: WorldNode, at: { x: number; y: number }, creep: 
 export const breachOp: CreepOpType<"breach"> = {
   actor: "creep",
   traits: { domain: "defense" },
-  station: i => i.sourceNodeId,
-  id: i => `breach:${i.sourceNodeId}`,
+  station: i => i.nodeId,
+  id: i => `breach:${i.nodeId}`,
   score: i => {
-    const broken = crewed("damage", i.sourceNodeId, i.crew, () => scoreBreach(i.crew.body));
+    const broken = crewed("damage", i.nodeId, i.crew, () => scoreBreach(i.crew.body));
     const salvage = i.crew.rate * salvageOf(scoreBreach(i.crew.body).outputEt);
-    return { ...broken, gives: [broken.gives[0], flow("energy", i.sourceNodeId, salvage)] };
+    return { ...broken, gives: [broken.gives[0], flow("energy", i.nodeId, salvage)] };
   },
   run: ({ graph }, i, creep) => {
-    const source = graph.nodes[i.sourceNodeId];
-    return source ? runBreach(source, i.wall, creep) : null;
+    const node = graph.nodes[i.nodeId];
+    return node ? runBreach(node, i.wall, creep) : null;
   }
 };
