@@ -1841,7 +1841,11 @@ class FastSim {
       roomInfo: this.roomInfo,
       terrainBase64: terrainHex,
       terrainStrings: this.terrainStrings,
-      memoryData: this.memoryData
+      memoryData: this.memoryData,
+      marketOrders: this.marketOrders,
+      marketHistory: this.marketHistory,
+      incoming: this.incoming,
+      farTerminals: this.farTerminals
     };
     fs.writeFileSync(abs, JSON.stringify(snap));
     return abs;
@@ -1859,6 +1863,9 @@ class FastSim {
     if (snap.user && loadedUser !== snap.user && (snap.user.gcl || 0) > (loadedUser.gcl || 0)) {
       loadedUser.gcl = snap.user.gcl;
     }
+    if (!Number.isFinite(loadedUser.money)) {
+      loadedUser.money = snap.user && Number.isFinite(snap.user.money) ? snap.user.money : 0;
+    }
     sim.user = loadedUser;
     sim.users[USER_ID] = loadedUser;
     sim.rooms = snap.rooms;
@@ -1873,6 +1880,23 @@ class FastSim {
       sim.terrainStrings[r] = terrainToString(arr);
     }
     sim.memoryData = JSON.parse(JSON.stringify(snap.memoryData || {}));
+    sim.marketOrders =
+      snap.marketOrders && typeof snap.marketOrders === "object" && !Array.isArray(snap.marketOrders)
+        ? snap.marketOrders
+        : {};
+    const loadedHistory =
+      snap.marketHistory && typeof snap.marketHistory === "object" && !Array.isArray(snap.marketHistory)
+        ? snap.marketHistory
+        : {};
+    sim.marketHistory = {
+      ...loadedHistory,
+      all: Array.isArray(loadedHistory.all) ? loadedHistory.all : []
+    };
+    sim.incoming = Array.isArray(snap.incoming) ? snap.incoming : [];
+    sim.farTerminals =
+      snap.farTerminals && typeof snap.farTerminals === "object" && !Array.isArray(snap.farTerminals)
+        ? snap.farTerminals
+        : {};
     sim._syncUserRooms();
     if (opts.initialGcl !== undefined) sim.user.gcl = Number(opts.initialGcl);
     else if (opts.gclLevel !== undefined) sim.setGclLevel(opts.gclLevel);
