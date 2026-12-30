@@ -34,6 +34,7 @@
     "rank:rooms": "node scripts/rank-rooms.js",
     "gym:keeper": "npm run build:ops && node scripts/gym-keeper.js",
     "gym:orphans": "npm run build:ops && node scripts/gym-orphans.js",
+    "gym:walled": "npm run build:ops && node scripts/gym-walled.js",
     "log:triage": "node scripts/log-query.js triage",
     "log:diff": "node scripts/log-query.js diff",
     "profit:graph": "node scripts/profit-graph.js",

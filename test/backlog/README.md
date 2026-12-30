@@ -6,6 +6,28 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
+## A source walled in by another player (`WALLED-SRC`, 2026-12-30)
+
+Seen live in shard0 E1S27: the source at 28,12 has four tiles to dig from, and each holds a built wall of about 10,000
+hits. A miner and three haulers stood outside, none marked as arrived, while E1S26's plan promised 5 energy a tick.
+
+Cause: a source's `spots` in `src/ops/nodes.ts` count open ground only, and are never counted again. Built walls are
+looked at (`isSealed`) for controllers, not for sources.
+
+`npm run gym:walled` puts that spot beside a level 4 home, 1,500 ticks, one deterministic run per case (`3469cb6`):
+
+| Case | Promised a tick | Dug | Bodies | Net | |
+|---|---:|---:|---:|---:|---|
+| `open`: no walls | 10.0 | 8.0 | 5.3 | +2.7 | pass |
+| `one-gap`: three of four walled | 10.0 | 8.0 | 5.3 | +2.7 | pass |
+| `sealed`: as in E1S27 | 10.0 | 0.0 | 5.3 | -5.3 | **FAIL** |
+| `sealed-thick`: 50 million hits | 10.0 | 0.0 | 5.3 | -5.3 | **FAIL** |
+| `falls`: sealed, one wall gone at tick 500 | 10.0 | 9.9 | 4.4 | +5.4 | pass |
+
+The bars (proposed): a sealed source costs no more in bodies than it gives; one in reach gives at least 3 a tick. So both
+ways out pass: leave the source alone, or break a wall down. Not modelled: fog, so the bot learns of a fallen wall for
+free, and walls that shut the way further out than the tiles round the source.
+
 ## Crowded controllers (2026-12-29)
 
 Every test world now has its controller in rock, as real rooms do (`docs/EMPIRE.md`). Three claims in `test/world/` that held
@@ -64,6 +86,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | Pure unit suite | `npm run test:fast` | ~2–5s | Formulas, pricing, sizing, planner choices, site offers |
 | Live repros | `npm run test:backlog -- -g "live rooms"` | ~2s | `L02`, `L03` (and any new live-server bug repro) |
 | Orphan gym | `npm run gym:orphans` | ~10s | `CREW_RULES` (`handover`, `site-done`) |
+| Walled gym | `npm run gym:walled` (or `-- --case <id>`) | ~15s | Creeps hired for a source another player walled in (`WALLED-SRC`) |
 | Filtered world test | `npx mocha --opts test/mocha-central.opts test/world/<file>.test.ts` | 2–15s | Exact mechanism regression guard for the seam you touched |
 | Restart / Stock / Filler | `npm run gym:restart`, `npm run gym:stock`, `scripts/gym-filler.js` | 10–30s | Cold recovery, bank drain, filler throughput |
 | Hub gym | `npm run gym:hub` (or `-- --only dry`) | ~20s | Why a spawn waits: bank empty, energy not carried yet, or saving up |
