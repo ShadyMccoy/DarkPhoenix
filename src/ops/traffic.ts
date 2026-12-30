@@ -168,6 +168,46 @@ const isPassable = (s: Structure): boolean =>
     s.structureType === STRUCTURE_RAMPART &&
     (Boolean((s as StructureRampart).my) || Boolean((s as StructureRampart).isPublic)));
 
+const isBusyBuilding = (s: Structure): boolean =>
+  (typeof STRUCTURE_SPAWN !== "undefined" && s.structureType === STRUCTURE_SPAWN) ||
+  (typeof STRUCTURE_STORAGE !== "undefined" && s.structureType === STRUCTURE_STORAGE) ||
+  (typeof STRUCTURE_TERMINAL !== "undefined" && s.structureType === STRUCTURE_TERMINAL) ||
+  (typeof STRUCTURE_LINK !== "undefined" && s.structureType === STRUCTURE_LINK) ||
+  (typeof STRUCTURE_LAB !== "undefined" && s.structureType === STRUCTURE_LAB) ||
+  (typeof STRUCTURE_FACTORY !== "undefined" && s.structureType === STRUCTURE_FACTORY) ||
+  (typeof STRUCTURE_POWER_SPAWN !== "undefined" && s.structureType === STRUCTURE_POWER_SPAWN) ||
+  (typeof STRUCTURE_NUKER !== "undefined" && s.structureType === STRUCTURE_NUKER) ||
+  (typeof STRUCTURE_EXTRACTOR !== "undefined" && s.structureType === STRUCTURE_EXTRACTOR);
+
+const isRoadAt = (room: Room, x: number, y: number): boolean =>
+  typeof STRUCTURE_ROAD !== "undefined" &&
+  ((typeof LOOK_STRUCTURES !== "undefined" &&
+    room.lookForAt(LOOK_STRUCTURES, x, y).some(s => s.structureType === STRUCTURE_ROAD)) ||
+    (typeof LOOK_CONSTRUCTION_SITES !== "undefined" &&
+      room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(s => s.structureType === STRUCTURE_ROAD)));
+
+function isReservedPost(roomName: string, x: number, y: number): boolean {
+  return isBirthTile(roomName, x, y) || Boolean(labPosts.get(roomName)?.some(p => p.x === x && p.y === y));
+}
+
+function isNearBusyBuilding(room: Room, x: number, y: number): boolean {
+  if (typeof LOOK_STRUCTURES === "undefined" || typeof room.lookForAtArea !== "function") return false;
+  const top = Math.max(0, y - 1);
+  const left = Math.max(0, x - 1);
+  const bottom = Math.min(49, y + 1);
+  const right = Math.min(49, x + 1);
+  return room.lookForAtArea(LOOK_STRUCTURES, top, left, bottom, right, true).some(e => isBusyBuilding(e.structure));
+}
+
+const isBusyTile = (room: Room, x: number, y: number): boolean =>
+  isReservedPost(room.name, x, y) || isRoadAt(room, x, y) || isNearBusyBuilding(room, x, y);
+
+const isEmptyPureCarry = (c: Creep): boolean => {
+  if (c.store.getUsedCapacity() > 0) return false;
+  if (typeof CARRY === "undefined" || typeof MOVE === "undefined") return hauler(c);
+  return Array.isArray(c.body) ? c.body.every(p => p.type === CARRY || p.type === MOVE) : hauler(c);
+};
+
 function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): boolean {
   if (!blocker.my || blocker.spawning || blocker.fatigue > 0 || anchored(blocker)) return false;
   if (allowDisplace) return true;
@@ -486,4 +526,47 @@ export function resolveTraffic(): void {
     const back = (((direction + 3) % 8) + 1) as DirectionConstant;
     if (blocker.move(back) === OK) queue.push(blocker.name);
   }
+}
+
+const SWAMP = 2;
+
+/**
+ * If an idle or waiting creep is standing on a road, reserved post, or beside a spawn or key building,
+ * step it onto the best open neighbour. Empty pure-CARRY creeps prefer swamp over plain since they pay no fatigue.
+ */
+export function stepOffBusyTile(creep: Creep): boolean {
+  if (!creep.my || creep.spawning || creep.fatigue > 0 || anchored(creep)) return false;
+  if (intents.has(creep.name) || working.has(creep.name) || heavyWorker(creep)) return false;
+  const { roomName, x, y } = creep.pos;
+  const room = Game.rooms?.[roomName];
+  if (!room || typeof Game.map?.getRoomTerrain !== "function" || typeof room.lookForAt !== "function") return false;
+  if (!isBusyTile(room, x, y)) return false;
+
+  const terrain = Game.map.getRoomTerrain(roomName);
+  const emptyCarry = isEmptyPureCarry(creep);
+  let best: { dir: DirectionConstant; score: number } | undefined;
+
+  for (const dir of ALL_DIRS) {
+    const [dx, dy] = DIRECTIONS[dir];
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx <= 0 || nx >= 49 || ny <= 0 || ny >= 49) continue;
+    const tile = terrain.get(nx, ny);
+    if (tile === WALL) continue;
+    if (isReservedPost(roomName, nx, ny)) continue;
+    if (inPeril(roomName, nx, ny) && !inPeril(roomName, x, y)) continue;
+    if (typeof LOOK_STRUCTURES !== "undefined" && !room.lookForAt(LOOK_STRUCTURES, nx, ny).every(isPassable)) continue;
+    if (typeof LOOK_CREEPS !== "undefined" && room.lookForAt(LOOK_CREEPS, nx, ny).length > 0) continue;
+
+    const road = isRoadAt(room, nx, ny);
+    const nearBldg = isNearBusyBuilding(room, nx, ny);
+    const bucket = !road && !nearBldg ? 0 : !road ? 100 : 200;
+    const swamp = tile === SWAMP;
+    const terrainCost = emptyCarry ? (swamp ? 0 : 1) : swamp ? 10 : 0;
+    const score = bucket + terrainCost;
+    if (!best || score < best.score) best = { dir, score };
+  }
+
+  if (!best) return false;
+  return creep.move(best.dir) === OK;
 }

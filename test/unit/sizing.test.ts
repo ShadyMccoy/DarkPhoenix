@@ -2,6 +2,7 @@ import { assert } from "chai";
 import { FighterShape, bodyCost, buildRate, fitToHunt, keeperDuel, keeperOutShare, nextLair, partCount } from "../../src/primitives";
 import { scoreMine, scoreSpawn } from "../../src/ops/ops";
 import {
+  claimerFor,
   BodyShape,
   builderBody,
   builderBodyFor,
@@ -450,5 +451,44 @@ describe("sizing: the miner of a 4,000 source", () => {
 
   it("is not built from a budget that cannot keep up", () => {
     assert.isNull(richMinerBody(800, 0.6, "keepers"));
+  });
+});
+
+describe("sizing: the claimer of a room Invaders still hold", () => {
+  const cost = (plan: { body: { claim: number }; lives: number }): number => plan.lives * plan.body.claim * 650;
+
+  it("is one CLAIM for a free room", () => {
+    const plan = claimerFor(5000, { held: 0, walk: 100, gainEt: 20 })!;
+    assert.deepEqual(plan.body, { work: 0, carry: 0, move: 1, claim: 1 });
+    assert.equal(plan.lives, 1);
+    assert.isFalse(plan.waits);
+  });
+
+  it("takes n ticks more off a tick with n CLAIM, so it opens 1,840 ticks sooner in the case seen live (W6S23)", () => {
+    const plan = claimerFor(1300, { held: 2891, walk: 113, gainEt: 20 })!;
+    assert.equal(plan.body.claim, 2);
+    assert.equal(plan.lives, 2);
+    assert.approximately(plan.opensIn, 1050, 15);
+  });
+
+  it("buys CLAIM until the next one costs more than the ticks it saves", () => {
+    const job = { held: 3000, walk: 50, gainEt: 20 };
+    const plan = claimerFor(12900, job)!;
+    const worth = (p: { opensIn: number; body: { claim: number }; lives: number }): number => -job.gainEt * p.opensIn - cost(p);
+    for (let budget = 650; budget <= 12900; budget += 650) {
+      assert.isAtLeast(worth(plan), worth(claimerFor(budget, job)!) - 1e-6, `budget ${budget}`);
+    }
+    assert.isBelow(plan.body.claim, 19, "more is affordable, but not worth it");
+  });
+
+  it("waits the timer out when a long walk leaves a body too little time to pay for itself", () => {
+    const plan = claimerFor(650, { held: 3000, walk: 570, gainEt: 10 })!;
+    assert.isTrue(plan.waits);
+    assert.equal(plan.opensIn, 3000);
+  });
+
+  it("is none when nobody gets there alive or can be bought", () => {
+    assert.isNull(claimerFor(1300, { held: 3000, walk: 600, gainEt: 20 }));
+    assert.isNull(claimerFor(600, { held: 0, walk: 10, gainEt: 20 }));
   });
 });

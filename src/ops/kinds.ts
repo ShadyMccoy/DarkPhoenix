@@ -18,9 +18,11 @@ import { minHaulOp } from "./defs/minHaul";
 import { mineMineralOp } from "./defs/mineMineral";
 import { mineOp } from "./defs/mine";
 import { reactOp } from "./defs/react";
+import { recycleOp } from "./defs/recycle";
 import { repairOp } from "./defs/repair";
 import { reserveOp } from "./defs/reserve";
 import { roadHaulOp } from "./defs/roadHaul";
+import { scavengeOp } from "./defs/scavenge";
 import { scoutOp } from "./defs/scout";
 import { sellOp } from "./defs/sell";
 import { sendOp } from "./defs/send";
@@ -46,6 +48,7 @@ export const OP_TYPES: OpTypes = {
   repair: repairOp,
   reserve: reserveOp,
   fill: fillOp,
+  scavenge: scavengeOp,
   mineMineral: mineMineralOp,
   haulMineral: haulMineralOp,
   minHaul: minHaulOp,
@@ -61,7 +64,8 @@ export const OP_TYPES: OpTypes = {
   clearCore: clearCoreOp,
   breach: breachOp,
   hunt: huntOp,
-  tower: towerOp
+  tower: towerOp,
+  recycle: recycleOp
 };
 
 export function typeOf<K extends OpKind>(kind: K): OpType<K> {
@@ -131,6 +135,7 @@ function flowCap(op: Op): number | undefined {
     case "upgrade":
     case "build":
     case "fill":
+    case "scavenge":
     case "haulMineral":
       return op.inputs.supply.rate;
     case "mineMineral":
@@ -196,7 +201,7 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
 /** Kinds that take no crew. */
 export const BODILESS = (Object.keys(OP_TYPES) as OpKind[]).filter(kind => OP_TYPES[kind].actor === "structure");
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "bid" | "send" | "unclaim" | "tower">;
+export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "bid" | "send" | "unclaim" | "tower" | "recycle">;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

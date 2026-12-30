@@ -9,7 +9,7 @@ const constants = require("@screeps/common/lib/constants");
 Object.assign(global as any, constants);
 
 function makeRoomGraph(opts?: {
-  claimMine?: { room: string; controllerNodeId: string }[];
+  claimMine?: { room: string; controllerNodeId: string; sources: number }[];
   colony?: { room: string; controllerNodeId: string; owned: boolean };
   targetOwned?: boolean;
   targetMy?: boolean;
@@ -240,7 +240,7 @@ const reservesOf = (ops: Op[]): OpOf<"reserve">[] => ops.filter((o): o is OpOf<"
 describe("CLAIM-MINE-WIRE (planRoom & pickSpawn)", () => {
   it("emits a 1C1M claim op for unowned claimMine targets with no Spawn1 build op and no reserve op", () => {
     const graph = makeRoomGraph({
-      claimMine: [{ room: "W1N2", controllerNodeId: "ctrl:W1N2" }]
+      claimMine: [{ room: "W1N2", controllerNodeId: "ctrl:W1N2", sources: 1 }]
     });
     const plan = planRoom(graph);
 
@@ -270,7 +270,7 @@ describe("CLAIM-MINE-WIRE (planRoom & pickSpawn)", () => {
   it("skips claim for owned claimMine targets with safe timer and emits refresh claim when needsClaimRefresh is true", () => {
     const walk = 40;
     const safeGraph = makeRoomGraph({
-      claimMine: [{ room: "W1N2", controllerNodeId: "ctrl:W1N2" }],
+      claimMine: [{ room: "W1N2", controllerNodeId: "ctrl:W1N2", sources: 1 }],
       targetOwned: true,
       targetMy: true,
       targetWalk: walk,
@@ -279,7 +279,7 @@ describe("CLAIM-MINE-WIRE (planRoom & pickSpawn)", () => {
     assert.lengthOf(claimsOf(planRoom(safeGraph).ops), 0);
 
     const undefinedTimerGraph = makeRoomGraph({
-      claimMine: [{ room: "W1N2", controllerNodeId: "ctrl:W1N2" }],
+      claimMine: [{ room: "W1N2", controllerNodeId: "ctrl:W1N2", sources: 1 }],
       targetOwned: true,
       targetMy: true,
       targetWalk: walk,
@@ -288,7 +288,7 @@ describe("CLAIM-MINE-WIRE (planRoom & pickSpawn)", () => {
     assert.lengthOf(claimsOf(planRoom(undefinedTimerGraph).ops), 0);
 
     const dueGraph = makeRoomGraph({
-      claimMine: [{ room: "W1N2", controllerNodeId: "ctrl:W1N2" }],
+      claimMine: [{ room: "W1N2", controllerNodeId: "ctrl:W1N2", sources: 1 }],
       targetOwned: true,
       targetMy: true,
       targetWalk: walk,
@@ -305,8 +305,8 @@ describe("CLAIM-MINE-WIRE (planRoom & pickSpawn)", () => {
     const graph = makeRoomGraph({
       colony: { room: "W0N1", controllerNodeId: "ctrl:W0N1", owned: false },
       claimMine: [
-        { room: "W1N2", controllerNodeId: "ctrl:W1N2" },
-        { room: "W0N1", controllerNodeId: "ctrl:W0N1" }
+        { room: "W1N2", controllerNodeId: "ctrl:W1N2", sources: 1 },
+        { room: "W0N1", controllerNodeId: "ctrl:W0N1", sources: 1 }
       ],
       extraReserveRoom: "W2N1"
     });

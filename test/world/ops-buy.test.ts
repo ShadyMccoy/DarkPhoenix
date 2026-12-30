@@ -164,6 +164,14 @@ describe("gym 4: buying what our own boosts are made of", function () {
     assert.sameMembers(Object.keys(got), ["X"]);
   });
 
+  it("energy in the other labs does not pay for a boost: the lab that boosts still gets its own", () => {
+    const sim = world(bot.file, 0, {}, 3, 50000, { GH2O: 3000 });
+    const labs = objects(sim).filter(o => o.type === "lab");
+    for (const lab of labs.slice(1)) lab.store.energy = 1000;
+    assert.isTrue(runUntil(sim, 1500, () => boosted(sim) > 0), "nobody was boosted");
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+  });
+
   it("without credits it sells energy first, then buys", () => {
     const sim = world(bot.file, 0);
     const watch = sellers(sim);

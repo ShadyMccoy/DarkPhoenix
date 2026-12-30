@@ -80,6 +80,20 @@ export interface RoomRankEntry {
   ownerSig: string;
 }
 
+/** Energy on one tile that nobody of ours put there. */
+export interface Hoard {
+  x: number;
+  y: number;
+  stored: number;
+  /** On the ground, where it rots. */
+  loose: number;
+  /** In a building whose owner is gone. */
+  left?: boolean;
+  /** What still comes in each tick, seen running over, and until when to count on it. */
+  refill?: number;
+  until?: number;
+}
+
 export interface ObservedRoom {
   /** Last tick it was visible. */
   seen?: number;
@@ -92,6 +106,7 @@ export interface ObservedRoom {
   portals?: Portal[];
   gates?: Gate[];
   raid?: Raid;
+  hoards?: Hoard[];
   /** When another player's fighters were last seen there. */
   foeAt?: number;
   core?: { x: number; y: number; hits: number };
@@ -110,6 +125,10 @@ declare global {
     adopted?: boolean;
     /** Joined a full crew for want of an open job: any job that opens may still have it. */
     spare?: boolean;
+    /** Since when no op of the plan runs it. */
+    idleSince?: number;
+    /** It is done and asks for the recycler. Its job runs it until the recycler takes it. */
+    recycle?: boolean;
     spawnedAt?: number;
     arrived?: boolean;
     /** Hunter: the lair it is on its way to. */

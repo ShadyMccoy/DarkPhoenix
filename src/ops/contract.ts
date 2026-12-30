@@ -105,6 +105,8 @@ export interface Inputs {
   repair: Fed;
   reserve: Crewed & { controllerNodeId: string; sources: number };
   fill: Fed;
+  /** Brings home the energy that lies unused in `room`. */
+  scavenge: Fed & { room: string; toNodeId: string };
   mineMineral: Crewed & { mineralNodeId: string; mineralRate: number };
   /** `fuel`: shipping energy the terminal should hold, which the hauler tops up between loads. */
   haulMineral: Crewed & { supply: Flow<"mineral">; toNodeId: string; dist: number; fuel: number };
@@ -143,6 +145,8 @@ export interface Inputs {
   hunt: Crewed & { room: string; lairs: number; boost?: BoostInput };
   /** `decay` is the hits a tick lost by the roads and containers the towers look after. */
   tower: { room: string; count: number; raided: boolean; decay: number };
+  /** Creeps no job wants. `refund` is what each gives back once it is at the spawn, `walk` ticks from now. */
+  recycle: { spawnNodeId: string; creeps: { name: string; refund: number; walk: number }[] };
 }
 
 export type OpKind = keyof Inputs;
@@ -160,6 +164,7 @@ export interface Yields {
   repair: "upkeep";
   reserve: "claim";
   fill: "energy";
+  scavenge: "energy";
   mineMineral: "mineral";
   haulMineral: "mineral";
   minHaul: "mineral";
@@ -176,6 +181,7 @@ export interface Yields {
   breach: "damage" | "energy";
   hunt: "damage";
   tower: "damage" | "upkeep";
+  recycle: "energy";
 }
 
 declare const scored: unique symbol;
@@ -203,6 +209,8 @@ export interface RunContext {
   graph: NodeGraph;
   sacs: Sac[];
   onStation: Map<string, OpsBodyShape[]>;
+  /** How many creeps each job of the plan wants. */
+  wanted?: ReadonlyMap<string, number>;
 }
 
 export type OpDomain = "energy" | "mineral" | "upgrade" | "territory" | "build" | "defense" | "logistics" | "meta";
@@ -212,6 +220,8 @@ export interface OpTraits {
   readonly boundary?: boolean;
   readonly carriesOre?: boolean;
   readonly dutyCycle?: boolean;
+  /** Nothing breaks while it is short of a creep, so one that is done need not wait for the next. */
+  readonly casual?: boolean;
 }
 
 interface Common<K extends OpKind> {

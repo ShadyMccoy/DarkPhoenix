@@ -33,6 +33,7 @@ import { haulRate, loadedTripTicks } from "../../primitives";
 import { linkExpectingShot, noteLinkInflow } from "./link";
 import type { BodyShape } from "../../sizing";
 import { moveToward } from "./move";
+import { stepOffBusyTile } from "../traffic";
 
 function chokedByStationary(creep: Creep, anchor: { x: number; y: number }): boolean {
   if (range(creep.pos.x, creep.pos.y, anchor.x, anchor.y) !== 2) return false;
@@ -292,18 +293,11 @@ export function runHauling(
   if (carried === 0 && (lastTrip || noRoundTrip)) {
     const wasRetired = Boolean(creep.memory.retired);
     creep.memory.retired = true;
-    if (wasRetired && !localTender && toNode.kind !== "relay") {
-      const richHub =
-        ((storageOf(toNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
-          (Game.rooms[toNode.room]?.controller?.level ?? 0) === 8) ||
-        ((storageOf(fromNode)?.store[RESOURCE_ENERGY] ?? 0) >= 10000 &&
-          (Game.rooms[fromNode.room]?.controller?.level ?? 0) === 8);
-      if (richHub) {
-        creep.suicide();
-        return done();
-      }
-    }
-  } else if (creep.memory.retired && carried === 0 && !lastTrip && !noRoundTrip) delete creep.memory.retired;
+    if (wasRetired && !localTender && toNode.kind !== "relay") creep.memory.recycle = true;
+  } else if (creep.memory.retired && carried === 0 && !lastTrip && !noRoundTrip) {
+    delete creep.memory.retired;
+    delete creep.memory.recycle;
+  }
 
   if (creep.memory.d && carried === 0) creep.memory.d = false;
   if (!creep.memory.d && !(localTender && lastTrip)) {
@@ -389,10 +383,10 @@ export function runHauling(
       moveToward(creep, fromNode, 2, haulMoveOpts(10));
       return;
     }
-    if (!near(creep, hubTermStorageVal)) {
-      moveToPos(creep, hubTermStorageVal, 1, haulMoveOpts(10));
-    } else if (range(creep.pos.x, creep.pos.y, toNode.x, toNode.y) > 1) {
-      moveToward(creep, toNode, 1, haulMoveOpts(10));
+    if (range(creep.pos.x, creep.pos.y, hubTermStorageVal.pos.x, hubTermStorageVal.pos.y) > 2) {
+      moveToPos(creep, hubTermStorageVal, 2, haulMoveOpts(10));
+    } else {
+      stepOffBusyTile(creep);
     }
   };
 

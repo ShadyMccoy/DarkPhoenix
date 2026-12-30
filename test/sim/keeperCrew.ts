@@ -148,7 +148,8 @@ export function watchRooms(sim: any, ticks: number, rooms: string[], onTick?: ()
       if (sim.roomObjects[id]) continue;
       seen.delete(id);
       const left = c.ageTime - sim.gameTime;
-      if (left > 1) books[c.room]?.killed.push(`${c.name} with ${left} ticks to live`);
+      const recycled = jobOf(sim, c).startsWith("recycle:");
+      if (left > 1 && !recycled) books[c.room]?.killed.push(`${c.name} with ${left} ticks to live`);
     }
   }
   for (const { room, spent } of dig) books[room].paved = (spentIn(room) - spent) / ticks;

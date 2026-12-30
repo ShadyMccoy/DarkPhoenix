@@ -250,6 +250,18 @@ describe("CORE-CLEAR (buildNodeGraph & readRealm)", () => {
     assert.deepEqual(farGraph.cores.W60N11, { x: 27, y: 12, hits: 100000 });
     assert.isUndefined(nearGraph.cores.W60N11);
     assert.isDefined(farGraph.spawnNode?.walks?.FarB?.["ctrl:cW60N11"], "secondary spawn walks must include core-clear target controller");
+
+    const coreless = mkRoom("W60N11", {
+      ctrl: { id: "cW60N11", x: 25, y: 25, reservation: { username: "Invader", ticksToEnd: 2000 } },
+      sources: [
+        { id: "sW60N11a", x: 20, y: 20 },
+        { id: "sW60N11b", x: 30, y: 30 }
+      ]
+    });
+    setupGame({ W64N11: farHome, W62N11: nearWeakHome, W60N11: coreless }, 3, 101, neighbors, {}, terrainFor);
+    const heldGraph = buildNodeGraph(farHome as any);
+    assert.isFalse(heldGraph.sourceNodes.some(n => n.room === "W60N11"), "its miners do not cross the keeper room");
+    assert.deepEqual(heldGraph.claimMine, [{ room: "W60N11", controllerNodeId: "ctrl:cW60N11", sources: 2 }]);
   });
 
   it("assigns a core-blocked room only to the nearer able home, not another able home", () => {
@@ -490,6 +502,7 @@ describe("CORE-CLEAR (buildNodeGraph & readRealm)", () => {
     const duringCore = buildNodeGraph(home as any);
     assert.deepEqual(duringCore.cores.W60N51, { x: 27, y: 12, hits: 100000 });
     assert.isUndefined(duringCore.colony, "must hold last GCL slot for better core-blocked room");
+    assert.deepEqual(duringCore.claimMine ?? [], [], "no claimer while the core still stands");
 
     const bestDecay = mkRoom("W60N51", {
       ctrl: { id: "cW60N51", x: 25, y: 25, reservation: { username: "Invader", ticksToEnd: 500 } },
@@ -503,6 +516,15 @@ describe("CORE-CLEAR (buildNodeGraph & readRealm)", () => {
     const duringDecay = buildNodeGraph(home as any);
     assert.isUndefined(duringDecay.cores.W60N51, "core is dead, do not spawn another coreBuster");
     assert.isUndefined(duringDecay.colony, "must still hold last GCL slot while Invader reservation decays");
+    assert.deepEqual(duringDecay.claimMine?.map(t => t.room), ["W60N51"], "sends a claimer to wear the reservation down");
+    assert.equal(duringDecay.nodes["ctrl:cW60N51"].heldUntil, 1200);
+
+    for (const [time, when] of [[701, "while it is held"], [1201, "once it has run out"]] as const) {
+      setupGame({ W61N51: home, W61N52: worseOpen }, 2, time);
+      const unseen = buildNodeGraph(home as any);
+      assert.isUndefined(unseen.colony, `out of sight the slot is still kept, ${when}`);
+      assert.deepEqual(unseen.claimMine?.map(t => t.room), ["W60N51"], when);
+    }
 
     const bestOpen = mkRoom("W60N51", {
       ctrl: { id: "cW60N51", x: 25, y: 25 },

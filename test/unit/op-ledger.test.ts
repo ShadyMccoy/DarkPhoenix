@@ -490,6 +490,7 @@ describe("op-ledger", () => {
       const creepOps = [
         makeCrewedOp("mine", "W0N0", { spawnNodeId: "hub", sourceNodeId: "src", sourceRate: 10, body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
         makeCrewedOp("haul", "W0N0", { spawnNodeId: "hub", supply: flow("energy", "src", 10), toNodeId: "hub", dist: 10, body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
+        makeCrewedOp("scavenge", "W0N0", { room: "W1N0", spawnNodeId: "hub", supply: flow("energy", "src", 10), toNodeId: "hub", dist: 10, body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
         makeCrewedOp("roadHaul", "W0N0", { spawnNodeId: "hub", supply: flow("energy", "src", 10), toNodeId: "hub", dist: 10, tiles: 10, body: { work: 0, carry: 4, move: 2 }, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
         makeCrewedOp("upgrade", "W0N0", { spawnNodeId: "hub", supply: flow("energy", "ctrl", 10), controllerNodeId: "ctrl", eachCap: 15, dist: 1, body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
         makeCrewedOp("work", "W0N0", { spawnNodeId: "hub", sourceNodeId: "src", controllerNodeId: "ctrl", dist: 5, feedSpawn: false, body, count: 1, walk: 10 }, { priority: 1, replaceLead: 0 })[1],
