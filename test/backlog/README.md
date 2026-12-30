@@ -170,11 +170,12 @@ In this order, except where noted:
 
 ## World tests that fail on `master` (`WORLD-RED`, 2026-12-30)
 
-Of the 152 files in `test/world`, 11 failed on master at `eacff1cc`. **9 of 11 are now green:**
+Of the 152 files in `test/world`, 11 failed on master at `eacff1cc`. **10 of 11 are now green:**
 `ops-feed` (`4/4`, `b1cced8`), `ops-haul-distance` (`10/10`), `ops-hybrid-link` (`11/11`), `ops-labs` (`15/15`),
 `ops-last-room` (`2/2`, `4194008`), `ops-mineral-anchor` (`6/6`), `ops-react-10` (`11/11`, `d850bc1`),
-`ops-shared-link` (`2/2`, `ac550e6`), `ops-young-colony` (`1/1`, `82c514c`).
-Remaining: `ops-stock` (`12/13`, `RCL5 100k hauled` now `0.87284` PASS; `RCL4 300k` under active fix `fix-ops-stock-rcl4` after `#221`) and `ops-chain` (`3/4`, test 4 hits 600s timeout).
+`ops-shared-link` (`2/2`, `ac550e6`), `ops-stock` (`13/13`, `9c819f1` — `RCL4 300k 0.671 / 82.65 cp/t`),
+`ops-young-colony` (`1/1`, `82c514c`).
+Remaining: `ops-chain` (`3/4`, test 4 hits 600s timeout).
 
 ## Rebuilding after a spawn is lost (`REBUILD`, 2026-12-29)
 

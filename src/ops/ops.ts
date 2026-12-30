@@ -811,6 +811,19 @@ function controllerDropSpot(
 const storageOf = (node: WorldNode): StructureStorage | undefined =>
   node.stores?.find((s): s is StructureStorage => s.structureType === STRUCTURE_STORAGE);
 
+function hubTermLoadStorage(fromNode: WorldNode, toNode: WorldNode, creep: Creep): StructureStorage | undefined {
+  if (fromNode.kind !== "spawn" || toNode.kind !== "terminal" || fromNode.room !== toNode.room) return undefined;
+  const storage = storageOf(fromNode);
+  if (!storage || range(storage.pos.x, storage.pos.y, toNode.x, toNode.y) > 2) return undefined;
+  const room = creep.room.name === fromNode.room ? creep.room : undefined;
+  if (!room?.find) return undefined;
+  const hasSourceHaul = room.find(FIND_MY_CREEPS).some(c => {
+    const job = c.memory?.job ?? "";
+    return (job.startsWith("haul:src:") || job.startsWith("roadHaul:src:")) && job.endsWith(`->${fromNode.id}`);
+  });
+  return hasSourceHaul ? storage : undefined;
+}
+
 /** Energy the spawn and extensions could still take. */
 function refillNeed(node: WorldNode): number {
   return node.refills?.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0) ?? 0;
@@ -1324,6 +1337,25 @@ export function runHauling(
       ? stores?.find(s => s.structureType === STRUCTURE_CONTAINER)
       : undefined;
   const ctrlMinFree = (qty: number): number => ((creep.ticksToLive ?? CREEP_LIFE_TIME) <= 5 ? 1 : Math.min(qty, 200));
+  const hubTermStorage = hubTermLoadStorage(fromNode, toNode, creep);
+  const supplyNode = hubTermStorage
+    ? {
+        ...fromNode,
+        stores: [hubTermStorage],
+        piles: fromNode.piles?.filter(p => range(p.pos.x, p.pos.y, hubTermStorage.pos.x, hubTermStorage.pos.y) <= 1)
+      }
+    : fromNode;
+  const waitAtHub = (): void => {
+    if (!hubTermStorage || creep.room.name !== fromNode.room) {
+      moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+      return;
+    }
+    if (!near(creep, hubTermStorage)) {
+      moveToPos(creep, hubTermStorage, 1, roadMoveOpts(creep, 10));
+    } else if (range(creep.pos.x, creep.pos.y, toNode.x, toNode.y) > 1) {
+      moveToward(creep, toNode, 1, roadMoveOpts(creep, 10));
+    }
+  };
 
   const moveToReturn = (): void => {
     if (creep.room.name !== fromNode.room) {
@@ -1331,7 +1363,17 @@ export function runHauling(
       return;
     }
     if (fromRefillNeed > 0 && !fromHasSurplus && fromNode.filler) {
-      moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10, 0));
+      if (hubTermStorage) waitAtHub();
+      else moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10, 0));
+      return;
+    }
+    if (hubTermStorage) {
+      const target = pickupTargetAt(creep, supplyNode, fromRefillNeed > 0 && !fromHasSurplus ? 1 : 50, cap);
+      if (target) {
+        if (!near(creep, target)) creep.moveTo(target, roadMoveOpts(creep, 5, 0));
+      } else {
+        waitAtHub();
+      }
       return;
     }
     moveToSupply(creep, fromNode, fromRefillNeed > 0 && !fromHasSurplus ? 1 : 50, cap);
@@ -1475,7 +1517,7 @@ export function runHauling(
       if (fromNode.filler) {
         // The bank is the filler's until the extensions are full.
         if (carried >= 50 && (fromNode.room === toNode.room || needsUrgentRefill)) creep.memory.d = true;
-        else moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+        else waitAtHub();
       } else if (carried > 0 && fromNode.refills && fromNode.refills.length > 0) {
         const target = nearest(creep, fromNode.refills)!.item;
         refilled = moveOrTransfer(creep, target, carried, roadMoveOpts(creep, 8));
@@ -1534,7 +1576,7 @@ export function runHauling(
         : fromNode.kind === "terminal" && leave > 0
         ? Math.max(0, fromNode.bufferedEnergy - leave)
         : Infinity;
-    const { found, took } = takeEnergyAt(creep, fromNode, 50, roadMoveOpts(creep, 5), maxDraw);
+    const { found, took } = takeEnergyAt(creep, supplyNode, 50, roadMoveOpts(creep, 5), maxDraw);
     if (found && took > 0 && Number.isFinite(maxDraw)) {
       fromNode.bufferedEnergy = Math.max(0, fromNode.bufferedEnergy - took);
     }
@@ -1562,7 +1604,7 @@ export function runHauling(
         if (carryMiner) {
           if (!near(creep, carryMiner)) creep.moveTo(carryMiner, roadMoveOpts(creep, 10));
         } else {
-          moveToward(creep, fromNode, 2, roadMoveOpts(creep, 10));
+          waitAtHub();
         }
       }
     } else {
@@ -1855,36 +1897,71 @@ function comboSupplyStep(
     if (st.store[RESOURCE_ENERGY] > 0) targets.push(st.pos);
   }
   if (targets.length === 0) return null;
+  if (targets.some(pt => range(creep.pos.x, creep.pos.y, pt.x, pt.y) <= 1)) return null;
   const room = creep.room;
   const terrain = Game.map.getRoomTerrain(room.name);
-  let best: { x: number; y: number } | null = null;
-  let bestScore = -Infinity;
-  for (let dx = -1; dx <= 1; dx++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      if (dx === 0 && dy === 0) continue;
-      const x = creep.pos.x + dx;
-      const y = creep.pos.y + dy;
-      if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
-      if (range(x, y, ctrl.pos.x, ctrl.pos.y) > 3) continue;
-      if (range(x, y, link.pos.x, link.pos.y) > 1) continue;
-      if (!targets.some(pt => range(x, y, pt.x, pt.y) <= 1)) continue;
-      const tile = terrain.get(x, y);
-      if (tile === TERRAIN_MASK_WALL) continue;
-      const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
-      if (structs.some(s => isObstacle(s.structureType))) continue;
-      if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) continue;
-      if (room.lookForAt(LOOK_CREEPS, x, y).length > 0) continue;
-      let score = 0;
-      if (tile === TERRAIN_MASK_SWAMP && !structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 30;
-      else if (structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 4;
-      if (structs.some(s => s.structureType === STRUCTURE_CONTAINER)) score -= 6;
-      if (score > bestScore) {
-        bestScore = score;
-        best = { x, y };
+  const scoreComboTile = (x: number, y: number): number | null => {
+    if (x <= 0 || x >= 49 || y <= 0 || y >= 49) return null;
+    if (range(x, y, ctrl.pos.x, ctrl.pos.y) > 3) return null;
+    if (range(x, y, link.pos.x, link.pos.y) > 1) return null;
+    if (!targets.some(pt => range(x, y, pt.x, pt.y) <= 1)) return null;
+    const tile = terrain.get(x, y);
+    if (tile === TERRAIN_MASK_WALL) return null;
+    const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+    if (structs.some(s => isObstacle(s.structureType))) return null;
+    if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) return null;
+    if (room.lookForAt(LOOK_CREEPS, x, y).length > 0) return null;
+    let score = 0;
+    if (tile === TERRAIN_MASK_SWAMP && !structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 30;
+    else if (structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 4;
+    if (structs.some(s => s.structureType === STRUCTURE_CONTAINER)) score -= 6;
+    return score;
+  };
+  const hasCloserUpgrader = (tx: number, ty: number): boolean => {
+    for (let nx = tx - 1; nx <= tx + 1; nx++) {
+      for (let ny = ty - 1; ny <= ty + 1; ny++) {
+        if (nx === tx && ny === ty) continue;
+        if (nx === creep.pos.x && ny === creep.pos.y) continue;
+        if (nx <= 0 || nx >= 49 || ny <= 0 || ny >= 49) continue;
+        if (range(nx, ny, ctrl.pos.x, ctrl.pos.y) > 3) continue;
+        if (range(nx, ny, link.pos.x, link.pos.y) > 1) continue;
+        if (targets.some(pt => range(nx, ny, pt.x, pt.y) <= 1)) continue;
+        const occ = room.lookForAt(LOOK_CREEPS, nx, ny)[0];
+        if (
+          occ &&
+          occ.id !== creep.id &&
+          occ.my &&
+          !occ.spawning &&
+          occ.getActiveBodyparts(WORK) > 0 &&
+          occ.getActiveBodyparts(MOVE) > 0
+        ) {
+          return true;
+        }
       }
     }
+    return false;
+  };
+  for (let r = 1; r <= 2; r++) {
+    let best: { x: number; y: number } | null = null;
+    let bestScore = -Infinity;
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const x = creep.pos.x + dx;
+        const y = creep.pos.y + dy;
+        const baseScore = scoreComboTile(x, y);
+        if (baseScore === null) continue;
+        if (r === 2 && hasCloserUpgrader(x, y)) continue;
+        const score = r === 2 ? baseScore - Math.abs(dx) - Math.abs(dy) : baseScore;
+        if (score > bestScore) {
+          bestScore = score;
+          best = { x, y };
+        }
+      }
+    }
+    if (best) return { x: best.x, y: best.y, room: room.name };
   }
-  return best ? { x: best.x, y: best.y, room: room.name } : null;
+  return null;
 }
 
 /** Draws a parked upgrader's next load from the bank when it stands beside it: no hauler has to carry that. */

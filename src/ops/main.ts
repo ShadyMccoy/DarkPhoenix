@@ -46,6 +46,7 @@ import {
 } from "./planner";
 import { inPeril } from "./perils";
 import { tickRoomRanks } from "./roomRank";
+import { keepMemory } from "./keptMemory";
 import { bankReserve } from "./stock";
 import { pointsPerEnergy } from "./trade";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
@@ -475,7 +476,7 @@ function forgetLostRooms(): void {
   }
 }
 
-export const loop = (): void => {
+const tick = (): void => {
   contain("empire", () => {
     beginTraffic();
 
@@ -545,3 +546,5 @@ export const loop = (): void => {
     }
   });
 };
+
+export const loop = keepMemory(tick);
