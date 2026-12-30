@@ -35,3 +35,5 @@ are staging targets, not homes.
 | shard3-W8N2 | 27 | 39 | 1 | y | 0 | 33,33 | 9 | 9 | swampy open |
 
 `shard0-W8S26` (the live room, captured 2026-12-26) and the shard1 block are not in the table.
+
+The eleven shard0 rooms from E0S23 to E3S24, captured 2026-12-30, are the map round live E1S24 (`test/sim/longHaulWorld.ts`).

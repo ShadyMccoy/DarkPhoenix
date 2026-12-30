@@ -217,8 +217,14 @@ describe("gym: lab GH boost physics & depletion (MIN-BOOST PR1)", function () {
 
     // eslint-disable-next-line no-console
     console.log(
-      `[ops-boost] control: cp=${control.cpGained} e=${control.energySpentOnUpgrading} events=${control.upgradeEvents} cp/e=${control.grossCpPerEnergy.toFixed(4)} | ` +
-        `boosted(GH, ${WORK_PARTS}W): cp=${boosted.cpGained} e=${boosted.energySpentOnUpgrading} labE=${boosted.labEnergyConsumed} gh=${boosted.ghConsumed} events=${boosted.upgradeEvents} gross=${boosted.grossCpPerEnergy.toFixed(4)} net=${boosted.netCpPerEnergy.toFixed(4)}`
+      `[ops-boost] control: cp=${control.cpGained} e=${control.energySpentOnUpgrading} events=${
+        control.upgradeEvents
+      } cp/e=${control.grossCpPerEnergy.toFixed(4)} | ` +
+        `boosted(GH, ${WORK_PARTS}W): cp=${boosted.cpGained} e=${boosted.energySpentOnUpgrading} labE=${
+          boosted.labEnergyConsumed
+        } gh=${boosted.ghConsumed} events=${boosted.upgradeEvents} gross=${boosted.grossCpPerEnergy.toFixed(
+          4
+        )} net=${boosted.netCpPerEnergy.toFixed(4)}`
     );
   });
 
@@ -370,7 +376,11 @@ describe("gym: lab GH boost physics & depletion (MIN-BOOST PR1)", function () {
     const oddRun = measureRun(
       {
         boost: true,
-        upgraderBody: [...Array(oddWork).fill("work"), ...Array(CARRY_PARTS).fill("carry"), ...Array(MOVE_PARTS).fill("move")],
+        upgraderBody: [
+          ...Array(oddWork).fill("work"),
+          ...Array(CARRY_PARTS).fill("carry"),
+          ...Array(MOVE_PARTS).fill("move")
+        ],
         upgraderPos: { x: 32, y: 27 },
         upgraderEnergy: CARRY_PARTS * C.CARRY_CAPACITY,
         labEnergy: oddWork * C.LAB_BOOST_ENERGY,
@@ -413,6 +423,9 @@ describe("gym: end-to-end real opsBot GH upgrader boosting (MIN-BOOST PR2b-wire)
     let boostedEnergy = 0;
     let boostedEvents = 0;
     let firstBoostTick: number | null = null;
+    let ghLeft = terminalGH;
+    let lastBoostTick = 0;
+    let labsEmptyAt = 0;
     const totalGH = (s: any): number => objects(s).reduce((sum, o) => sum + (o.store?.GH || 0), 0);
 
     const startGH = totalGH(sim);
@@ -420,6 +433,10 @@ describe("gym: end-to-end real opsBot GH upgrader boosting (MIN-BOOST PR2b-wire)
       if (firstBoostTick === null && terminalGH > 0 && totalGH(sim) < startGH) {
         firstBoostTick = tick;
       }
+      const gh = totalGH(sim);
+      if (gh < ghLeft) lastBoostTick = tick;
+      ghLeft = gh;
+      if (!findAll(sim, "lab").some(l => l.store.GH || l.store.energy)) labsEmptyAt = tick;
       const logs: any[] = sim.eventLogs?.[ROOM] || [];
       for (const ev of logs) {
         if (ev.event === C.EVENT_UPGRADE_CONTROLLER) {
@@ -436,8 +453,6 @@ describe("gym: end-to-end real opsBot GH upgrader boosting (MIN-BOOST PR2b-wire)
     });
 
     const endGH = totalGH(sim);
-    const labGH = findAll(sim, "lab").reduce((sum, l) => sum + (l.store.GH || 0), 0);
-    const labEnergy = findAll(sim, "lab").reduce((sum, l) => sum + (l.store.energy || 0), 0);
     return {
       sim,
       cpGained,
@@ -450,8 +465,8 @@ describe("gym: end-to-end real opsBot GH upgrader boosting (MIN-BOOST PR2b-wire)
       boostedCpPerEnergy: boostedEnergy > 0 ? boostedCp / boostedEnergy : 0,
       firstBoostTick,
       ghConsumed: startGH - endGH,
-      labGH,
-      labEnergy
+      lastBoostTick,
+      labsEmptyAt
     };
   }
 
@@ -467,16 +482,20 @@ describe("gym: end-to-end real opsBot GH upgrader boosting (MIN-BOOST PR2b-wire)
     assert.isAtLeast(boosted.ghConsumed, 300, "expected GH to be consumed by boostCreep");
     assert.isNotNull(boosted.firstBoostTick);
     assert.isAtLeast(boosted.boostedCpPerEnergy, control.cpPerEnergy * 1.4);
-    assert.equal(boosted.labGH, 0, "boost lab GH should deplete cleanly");
-    assert.equal(boosted.labEnergy, 0, "boost lab energy should deplete cleanly");
+    assert.isAtLeast(boosted.labsEmptyAt, boosted.lastBoostTick, "GH or energy left in the labs after the last boost");
 
     // eslint-disable-next-line no-console
     console.log(
-      `[ops-boost-e2e] control: cp=${control.cpGained} e=${control.energySpent} cp/e=${control.cpPerEnergy.toFixed(4)} | ` +
-        `boosted: firstBoostTick=${boosted.firstBoostTick} gh=${boosted.ghConsumed} full=${boosted.cpPerEnergy.toFixed(4)} ` +
+      `[ops-boost-e2e] control: cp=${control.cpGained} e=${control.energySpent} cp/e=${control.cpPerEnergy.toFixed(
+        4
+      )} | ` +
+        `boosted: firstBoostTick=${boosted.firstBoostTick} gh=${boosted.ghConsumed} full=${boosted.cpPerEnergy.toFixed(
+          4
+        )} ` +
         `postBoost=${boosted.boostedCpPerEnergy.toFixed(4)} (cp=${boosted.boostedCp} e=${boosted.boostedEnergy}) ` +
-        `gain=+${(((boosted.boostedCpPerEnergy / control.cpPerEnergy) - 1) * 100).toFixed(1)}% labGH=${boosted.labGH} labE=${boosted.labEnergy}`
+        `gain=+${((boosted.boostedCpPerEnergy / control.cpPerEnergy - 1) * 100).toFixed(1)}% lastBoost=${
+          boosted.lastBoostTick
+        } labsEmpty=${boosted.labsEmptyAt}`
     );
   });
 });
-

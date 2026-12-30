@@ -18,6 +18,9 @@ const LEAST_GAIN = 500;
 const TTL_SPARE = 20;
 const LEAST_LOAD = 50;
 
+/** The least life a hauler needs to set out once more. */
+export const roundTripOf = (dist: number): number => 2 * dist + TTL_SPARE;
+
 type Find = Pick<Spoils, "energy" | "refillEt" | "dist">;
 
 /** The crew that fetches a find soonest and still pays well, or null when none does. */
@@ -63,12 +66,12 @@ export function runScavenging(graph: NodeGraph, room: string, dist: number, cree
     if (creep.room.name !== home.room || creep.pos.getRangeTo(home.x, home.y) > 4) moveToward(creep, home, 4);
     return { gave: [], cpu: 0, idle: true };
   }
-  return runHauling(spoils?.node ?? { ...home, id: `spoils:${room}`, room }, home, creep, dist, 2 * dist + TTL_SPARE);
+  return runHauling(spoils?.node ?? { ...home, id: `spoils:${room}`, room }, home, creep, dist, roundTripOf(dist));
 }
 
 export const scavengeOp: CreepOpType<"scavenge"> = {
   actor: "creep",
-  traits: { domain: "logistics" },
+  traits: { domain: "logistics", casual: true },
   station: i => i.supply.at,
   id: i => `scavenge:${i.room}`,
   score: i =>

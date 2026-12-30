@@ -56,6 +56,12 @@ const EXIT_BORDERS: [ExitKey, (i: number) => [number, number]][] = [
   ["7", i => [0, i]]
 ];
 
+const labPosts = new Map<string, { x: number; y: number }[]>();
+/** Everyone but the tender walks round the tiles it works from. */
+export const keepForTender = (roomName: string, posts: { x: number; y: number }[]): void => {
+  labPosts.set(roomName, posts);
+};
+
 let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
@@ -70,6 +76,7 @@ const anchored = (c: Creep): boolean =>
   !c.my || (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
 const heavyWorker = (c: Creep): boolean => c.getActiveBodyparts(WORK) > c.getActiveBodyparts(MOVE);
 const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
+const tender = (c: Creep): boolean => jobOf(c).startsWith("react:");
 const hunter = (c: Creep): boolean => jobOf(c).startsWith("hunt:");
 
 /** From safety into a keeper's reach: everyone but the hunter waits instead. */
@@ -359,6 +366,9 @@ export function installTraffic(): void {
             matrix.set(other.pos.x, other.pos.y, cost);
           }
           eachBirthTile(roomName, (x, y) => matrix.set(x, y, 255));
+          for (const { x, y } of (!tender(this) && labPosts.get(roomName)) || []) {
+            matrix.set(x, y, Math.max(matrix.get(x, y), PERIL_COST));
+          }
           for (const tile of (!hunter(this) && perilIn(roomName)?.tiles) || []) {
             const [x, y] = [Math.floor(tile / 50), tile % 50];
             if (matrix.get(x, y) < PERIL_COST) matrix.set(x, y, PERIL_COST);
@@ -443,11 +453,12 @@ export function resolveTraffic(): void {
     if (!blocker || tucked.has(blocker.name)) continue;
     const held = (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
     const passesEmpty = held && Boolean(mover.memory.d) && !blocker.memory.d && blocker.store.getUsedCapacity() === 0;
-    const pushes = hauler(mover)
-      ? hauler(blocker)
-        ? passesEmpty
-        : !isMiner(blocker)
-      : held && isMiner(mover) && waitsForLoad(blocker);
+    const pushes =
+      hauler(mover) && !tender(mover)
+        ? hauler(blocker)
+          ? passesEmpty
+          : !isMiner(blocker)
+        : held && isMiner(mover) && waitsForLoad(blocker);
     if (isBirthTile(mover.pos.roomName, mover.pos.x, mover.pos.y)) continue;
     if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;

@@ -124,6 +124,29 @@ describe("ops scavenge: energy nobody carries home is ours to fetch", function (
     for (const c of old) assert.match(sim.memoryData.creeps[c.name].job, /^(haul|roadHaul|fill)/);
   });
 
+  for (const [when, left] of [
+    ["while there is more to fetch", 20000],
+    ["when hardly anything is left", 400]
+  ] as [string, number][]) {
+    it(`a hauler too old for another trip is recycled, ${when}`, () => {
+      const sim = world(bot.file, [{ type: "storage", _id: "find", ...SPOT, user: "them", energy: 20000 }], null);
+      look(sim);
+      let came: SimObject | undefined;
+      const unloaded = (): SimObject | undefined => {
+        came = came ?? crew(sim).find(c => c.room === HOME && c.store.energy > 0 && sim.memoryData.creeps[c.name].d);
+        return came && !sim.roomObjects[came._id].store.energy ? came : undefined;
+      };
+      assert.isTrue(runUntil(sim, 900, unloaded), "nothing came home");
+      sim.roomObjects.find.store.energy = left;
+      const old = sim.roomObjects[came!._id];
+      old.ageTime = sim.gameTime + 90;
+      const grave = (): SimObject | undefined =>
+        objects(sim).find(o => o.type === "tombstone" && o.creepName === old.name);
+      assert.isTrue(runUntil(sim, 85, grave), "it stood about until it died");
+      assert.isAtMost(Math.max(Math.abs(grave()!.x - 25), Math.abs(grave()!.y - 25)), 1);
+    });
+  }
+
   it("a player who shoots our hauler is a foe, and nobody goes back while the shooter is about", () => {
     const sim = world(bot.file, [source, container, pile(3000)]);
     look(sim);

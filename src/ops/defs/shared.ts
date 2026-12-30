@@ -6,6 +6,8 @@ import { exitEdgeOf, moveToward } from "./move";
 import type { BodyShape } from "../../sizing";
 
 export const PLAN_INTERVAL = 25;
+/** Room a storage keeps free. */
+export const BANK_KEEP_FREE = 10000;
 export const DEAL_CPU = 0.2;
 export const INTENT_CPU = 0.2;
 export const RELAY_SHOT_MIN = 600;
