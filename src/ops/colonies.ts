@@ -16,10 +16,16 @@ export interface Land {
   owned: boolean;
   /** How much of the memory of other players' attacks there is left: 1 is under attack now, 0 or none is never. */
   danger?: number;
+  rank?: number;
 }
+
+export const RANK_PER_SOURCE = 8;
 
 /** Source energy for the length of the walk there. */
 export const landWorth = (sources: number, walk: number): number => sources / (10 + walk);
+
+const landScore = ({ sources, rank }: Pick<Land, "sources" | "rank">): number =>
+  rank !== undefined && rank > 0 ? rank / RANK_PER_SOURCE : sources;
 
 /** Ticks in which the memory of an attack halves: about five days. */
 const DANGER_HALVES = 100000;
@@ -30,8 +36,10 @@ const WIPE_COST = 0.13;
 export const dangerAfter = (quiet: number): number => 2 ** (-Math.max(0, quiet) / DANGER_HALVES);
 
 /** What claiming a free room is worth, when `danger` is the chance to lose it again. Not above 0: leave it. */
-export const claimWorth = ({ sources, danger = 0 }: Pick<Land, "sources" | "danger">, walk: number): number =>
-  (1 - danger) * landWorth(sources, walk) - danger * WIPE_COST;
+export const claimWorth = (
+  { sources, danger = 0, rank }: Pick<Land, "sources" | "danger" | "rank">,
+  walk: number
+): number => (1 - danger) * landWorth(landScore({ sources, rank }), walk) - danger * WIPE_COST;
 
 /**
  * One new room per home at a time, and only for homes that could hire a claimer. Rooms already claimed come first, then rooms a claimer is
@@ -51,7 +59,7 @@ export function sponsorColonies(
       for (const land of over) {
         const steps = walk(home, land);
         if (steps === null) continue;
-        const worth = land.owned ? landWorth(land.sources, steps) : claimWorth(land, steps);
+        const worth = land.owned ? landWorth(landScore(land), steps) : claimWorth(land, steps);
         if (worth > 0 || land.owned) pairs.push({ home, land, worth });
       }
     }
@@ -108,7 +116,7 @@ export function shedColony(
     for (const { room: home } of able) {
       const steps = walk(home, land);
       if (steps === null) continue;
-      const worth = land.owned ? landWorth(land.sources, steps) : claimWorth(land, steps);
+      const worth = land.owned ? landWorth(landScore(land), steps) : claimWorth(land, steps);
       if (!best || worth > best.worth || (worth === best.worth && home < best.home)) best = { home, worth };
     }
     return best;

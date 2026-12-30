@@ -564,4 +564,79 @@ describe("planSend 3x3 multi-donor + terminal scaling (#93)", () => {
     );
     assert.isTrue(keptUnload.ops.some(o => o.id === srcHaulOp.id), "unrelated src->spawn haul must be kept");
   });
+
+  it("keeps 5000 energy in terminal on yieldToClimbing pause when bankSpare > 0, and unloads when bankSpare <= 0", () => {
+    const pausedHigh = makeGraph({
+      storageEnergy: 14850,
+      energyAvailable: 12900,
+      donorTermEnergy: 4000,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    (pausedHigh.terminalTargets![0] as any).inflowEt = 200;
+    const planHigh = planRoom(pausedHigh);
+    assert.isFalse(
+      planHigh.ops.some(o => o.kind === "send"),
+      "test setup must pause send when target inflowEt covers wantEt"
+    );
+    assert.isFalse(
+      planHigh.ops.some(
+        o => o.kind === "haul" && o.inputs.supply.at.startsWith("terminal:") && o.inputs.toNodeId === "spawn:W1N1"
+      ),
+      "donor pausing send with bankSpare > 0 must keep <= 5000 in terminal"
+    );
+
+    const pausedLow = makeGraph({
+      storageEnergy: 500,
+      energyAvailable: 12000,
+      donorTermEnergy: 700,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    (pausedLow.terminalTargets![0] as any).inflowEt = 200;
+    const planLow = planRoom(pausedLow);
+    assert.isTrue(
+      planLow.ops.some(
+        o => o.kind === "haul" && o.inputs.supply.at.startsWith("terminal:") && o.inputs.toNodeId === "spawn:W1N1"
+      ),
+      "donor with bankSpare <= 0 may still unload terminal energy for refills"
+    );
+  });
+
+  it("buffers term-load to >=2000 with +1000 hysteresis and sizes at least 2C2M at dist=1", () => {
+    const gStart = makeGraph({
+      storageEnergy: 40000,
+      energyAvailable: 12900,
+      donorTermEnergy: 1500,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    gStart.spawnNode!.edges[gStart.terminalNode!.id] = { dist: 1, steps: 1, roaded: false, tiles: 0 };
+    const planStart = planRoom(gStart);
+    const loadStart = planStart.ops.find(
+      o => o.kind === "haul" && o.inputs.toNodeId === gStart.terminalNode!.id
+    );
+    assert.isDefined(loadStart, "must keep emitting term-load below 2000 buffer");
+    assert.isAtLeast(loadStart!.body.carry, 2, "dist=1 term-load must size at least 2C2M");
+    assert.equal(loadStart!.target, 1, "low-flow term-load must still hire only 1 loader");
+
+    const gHold = makeGraph({
+      storageEnergy: 40000,
+      energyAvailable: 12900,
+      donorTermEnergy: 2500,
+      targetRoom: "W4N1",
+      targetTermEnergy: 0
+    });
+    gHold.spawnNode!.edges[gHold.terminalNode!.id] = { dist: 1, steps: 1, roaded: false, tiles: 0 };
+    const planCold = planRoom(gHold);
+    assert.isFalse(
+      planCold.ops.some(o => o.kind === "haul" && o.inputs.toNodeId === gHold.terminalNode!.id),
+      "without prior term-load, 2500 >= 2000 must not start term-load"
+    );
+    const planWarm = planRoom(gHold, planStart);
+    assert.isTrue(
+      planWarm.ops.some(o => o.kind === "haul" && o.inputs.toNodeId === gHold.terminalNode!.id),
+      "with prior active term-load, hysteresis must keep loading below 3000"
+    );
+  });
 });

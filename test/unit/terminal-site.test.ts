@@ -37,6 +37,8 @@ const constants: Record<string, any> = {
   SOURCE_ENERGY_CAPACITY: 3000,
   ENERGY_REGEN_TIME: 300,
   BODYPART_COST: { move: 50, work: 100, carry: 50, attack: 80, ranged_attack: 150, heal: 250, tough: 10, claim: 600 },
+  CONTROLLER_LEVELS: { 1: 200, 2: 45000, 3: 135000, 4: 405000, 5: 1215000, 6: 3645000, 7: 10935000 },
+  FIND_SOURCES: 105,
   LOOK_STRUCTURES: "structure",
   MOVE: "move",
   WORK: "work",
@@ -396,5 +398,245 @@ describe("terminal site strategy (TERMINAL-BUILD)", () => {
     assert.isFalse(offered({ rcl: 8 }, null), "a market with no energy price earns nothing");
     assert.isFalse(offered({ rcl: 5 }, 0.02), "level 5 cannot build one");
     assert.isFalse(offered({ extensions: 39 }, 0.02), "extensions come first");
+  });
+
+  it("uses physics payback for adjacent connected lin=1 RCL8<->RCL7 pairs", () => {
+    const g = global as any;
+    const makePairSurvey = (opts: {
+      myRcl: number;
+      theirRcl: number;
+      mySources: number;
+      theirSources: number;
+      landDist: number;
+      climberRemCp: number;
+      theirTerminal?: boolean;
+      extraR8Rooms?: string[];
+      inflowEt?: number;
+    }) => {
+      const myName = "W1N1";
+      const theirName = "W0N0";
+      const level7 = constants.CONTROLLER_LEVELS[7];
+      const climberProg = Math.max(0, level7 - opts.climberRemCp);
+      g.Game.rooms = {
+        [myName]: {
+          name: myName,
+          controller: { my: true, level: opts.myRcl, progress: opts.myRcl === 7 ? climberProg : 0, progressTotal: opts.myRcl === 7 ? level7 : undefined },
+          storage: { store: { energy: 0 } },
+          find: (t: number) => (t === constants.FIND_SOURCES ? Array.from({ length: opts.mySources }, (_, i) => ({ id: `ms${i}` })) : []),
+          lookForAt: () => []
+        },
+        [theirName]: {
+          name: theirName,
+          controller: { my: true, level: opts.theirRcl, progress: opts.theirRcl === 7 ? climberProg : 0, progressTotal: opts.theirRcl === 7 ? level7 : undefined },
+          storage: { store: { energy: 0 } },
+          ...(opts.theirTerminal ? { terminal: { store: { energy: 0 } } } : {}),
+          find: (t: number) => (t === constants.FIND_SOURCES ? Array.from({ length: opts.theirSources }, (_, i) => ({ id: `ts${i}` })) : []),
+          lookForAt: () => []
+        }
+      };
+      for (const extra of opts.extraR8Rooms ?? []) {
+        g.Game.rooms[extra] = {
+          name: extra,
+          controller: { my: true, level: 8, progress: 0 },
+          storage: { store: { energy: 0 } },
+          find: (t: number) => (t === constants.FIND_SOURCES ? [{ id: `${extra}s1` }, { id: `${extra}s2` }] : []),
+          lookForAt: () => []
+        };
+      }
+      const s = makeSurvey({ rcl: opts.myRcl, storageEnergy: 0 });
+      const bankId = `bank:${theirName}`;
+      (s.graph as any).banks = [{ id: bankId, room: theirName }];
+      s.graph.spawnNode!.edges[bankId] = { to: bankId, dist: opts.landDist, steps: opts.landDist, roaded: false, swampTiles: 0 };
+      for (const extra of opts.extraR8Rooms ?? []) {
+        const eid = `bank:${extra}`;
+        (s.graph as any).banks.push({ id: eid, room: extra });
+        s.graph.spawnNode!.edges[eid] = { to: eid, dist: 51, steps: 51, roaded: false, swampTiles: 0 };
+      }
+      s.graph.rooms[myName].rclProgress = opts.myRcl === 7 ? climberProg : 0;
+      s.graph.rooms[myName].rclProgressTotal = opts.myRcl === 7 ? level7 : 0;
+      if (opts.inflowEt !== undefined) s.graph.spawnNode!.inflowEt = opts.inflowEt;
+      s.graph.sourceNodes = Array.from({ length: opts.mySources }, (_, i) => ({
+        id: `src:m${i}`,
+        kind: "source",
+        room: myName,
+        x: 14 + i,
+        y: 21,
+        edges: {},
+        stores: [{ structureType: "container", pos: { x: 15 + i, y: 21, roomName: myName } }],
+        link: null,
+        sourceCapEt: 10
+      })) as any;
+      s.graph.miningRoomOf = Object.fromEntries(s.graph.sourceNodes.map(n => [n.id, myName]));
+      return s;
+    };
+    const termOf = (s: Survey) => offeredSites(s).find(o => o.structureType === "terminal");
+
+    const donorW1N1 = termOf(
+      makePairSurvey({
+        myRcl: 8,
+        theirRcl: 7,
+        mySources: 2,
+        theirSources: 1,
+        landDist: 60,
+        climberRemCp: 8916649,
+        extraR8Rooms: ["W0N1", "W1N0"]
+      })
+    );
+    assert.isOk(donorW1N1, "RCL8 2-src donor at d=60 should offer terminal for RCL7 with 8.92M CP left");
+    assert.isAbove(donorW1N1!.gainEt, 1.0);
+    assert.isBelow(donorW1N1!.gainEt, 3.0);
+
+    const climberW0N0 = termOf(
+      makePairSurvey({
+        myRcl: 7,
+        theirRcl: 8,
+        mySources: 1,
+        theirSources: 2,
+        landDist: 60,
+        climberRemCp: 8916649,
+        extraR8Rooms: ["W0N1", "W1N0"]
+      })
+    );
+    assert.isOk(climberW0N0, "RCL7 1-src climber at d=60 should offer terminal to pair with RCL8 2-src donor");
+    assert.isAbove(climberW0N0!.gainEt, 1.0);
+    assert.isBelow(climberW0N0!.gainEt, 3.0);
+
+    const w0n1Standalone = termOf(
+      makePairSurvey({
+        myRcl: 8,
+        theirRcl: 7,
+        mySources: 2,
+        theirSources: 1,
+        landDist: 51,
+        climberRemCp: 8916649,
+        extraR8Rooms: ["W0N1", "W1N0"]
+      })
+    );
+    assert.isOk(w0n1Standalone, "RCL8 2-src donor at d=51 should pay back 200k over 8.92M CP");
+
+    const w1n0Standalone = termOf(
+      makePairSurvey({
+        myRcl: 8,
+        theirRcl: 7,
+        mySources: 2,
+        theirSources: 1,
+        landDist: 41,
+        climberRemCp: 8916649,
+        extraR8Rooms: ["W0N1", "W1N0"]
+      })
+    );
+    assert.isNotOk(w1n0Standalone, "RCL8 2-src donor at d=41 should skip standalone 200k with 3 donors");
+
+    const w1n0Marginal = termOf(
+      makePairSurvey({
+        myRcl: 8,
+        theirRcl: 7,
+        mySources: 2,
+        theirSources: 1,
+        landDist: 41,
+        climberRemCp: 8916649,
+        theirTerminal: true,
+        extraR8Rooms: ["W0N1", "W1N0"]
+      })
+    );
+    assert.isOk(w1n0Marginal, "RCL8 2-src donor at d=41 should build once partner has a terminal (100k)");
+
+    assert.isNotOk(
+      termOf(
+        makePairSurvey({
+          myRcl: 8,
+          theirRcl: 7,
+          mySources: 2,
+          theirSources: 2,
+          landDist: 60,
+          climberRemCp: 344351,
+          extraR8Rooms: ["W0N1", "W1N0"]
+        })
+      ),
+      "donor should skip RCL7 partner with only 0.34M CP left"
+    );
+    assert.isNotOk(
+      termOf(
+        makePairSurvey({
+          myRcl: 7,
+          theirRcl: 8,
+          mySources: 2,
+          theirSources: 2,
+          landDist: 60,
+          climberRemCp: 2227885,
+          theirTerminal: true,
+          extraR8Rooms: ["W0N1", "W1N0"]
+        })
+      ),
+      "RCL7 room with 2.23M CP left should skip terminal even if RCL8 neighbor already has one"
+    );
+    assert.isNotOk(
+      termOf(
+        makePairSurvey({
+          myRcl: 8,
+          theirRcl: 7,
+          mySources: 2,
+          theirSources: 1,
+          landDist: 25,
+          climberRemCp: 10935000
+        })
+      ),
+      "close lin=1 pair (d=25) should skip terminal"
+    );
+    assert.isNotOk(
+      termOf(
+        makePairSurvey({
+          myRcl: 8,
+          theirRcl: 7,
+          mySources: 1,
+          theirSources: 1,
+          landDist: 60,
+          climberRemCp: 8916649,
+          extraR8Rooms: ["W0N1", "W1N0"]
+        })
+      ),
+      "1-src donor surplus cannot pay back 200k before RCL7 finishes"
+    );
+    assert.isNotOk(
+      termOf(
+        makePairSurvey({
+          myRcl: 8,
+          theirRcl: 6,
+          mySources: 2,
+          theirSources: 1,
+          landDist: 60,
+          climberRemCp: 14000000
+        })
+      ),
+      "RCL6 partner stays gated on lin=1"
+    );
+    assert.isNotOk(
+      termOf(
+        makePairSurvey({
+          myRcl: 7,
+          theirRcl: 7,
+          mySources: 2,
+          theirSources: 1,
+          landDist: 60,
+          climberRemCp: 10935000
+        })
+      ),
+      "RCL7<->RCL7 pair stays gated on lin=1"
+    );
+    assert.isNotOk(
+      termOf(
+        makePairSurvey({
+          myRcl: 7,
+          theirRcl: 8,
+          mySources: 1,
+          theirSources: 2,
+          landDist: 51,
+          climberRemCp: 10935000,
+          inflowEt: 115,
+          extraR8Rooms: ["W0N1", "W2N1"]
+        })
+      ),
+      "RCL7 receiving high live donor inflow finishes before 200k terminal pays back"
+    );
   });
 });

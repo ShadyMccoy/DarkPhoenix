@@ -255,7 +255,7 @@ describe("RELAY-SCAVENGE-R2", () => {
     assert.lengthOf(cFull.moves, 1);
   });
 
-  it("RCL7 hauler does NOT scavenge relay piles", () => {
+  it("RCL7 hauler scavenges relay piles while RCL6 does NOT", () => {
     (global as any).Game.rooms = { W1N1: { controller: { level: 7 } } };
     const fromNode = { id: "src:r", kind: "source", room: "W2N1", x: 10, y: 10, bufferedEnergy: 0, edges: {} } as WorldNode;
     const link = makeLink("lk-relay", 5, 25, 200);
@@ -272,13 +272,21 @@ describe("RELAY-SCAVENGE-R2", () => {
       piles: [adj]
     } as WorldNode;
 
-    const c = makeCreep({ x: 5, y: 24, energy: 0, ttl: 500, d: false, roomLevel: 7 });
-    runHauling(fromNode, toNode, c.creep, 20, 40);
-    assert.lengthOf(c.pickups, 0);
-    assert.isFalse(c.creep.memory.d);
-    assert.lengthOf(c.moves, 1);
+    const c7 = makeCreep({ x: 5, y: 24, energy: 0, ttl: 500, d: false, roomLevel: 7 });
+    runHauling(fromNode, toNode, c7.creep, 20, 40);
+    assert.lengthOf(c7.pickups, 1);
+    assert.equal(c7.pickups[0].id, "adj");
+    assert.isTrue(c7.creep.memory.d);
+    assert.lengthOf(c7.moves, 0);
 
-    const cDeliver = makeCreep({ x: 5, y: 24, energy: 200, ttl: 500, d: true, roomLevel: 7 });
+    (global as any).Game.rooms = { W1N1: { controller: { level: 6 } } };
+    const c6 = makeCreep({ x: 5, y: 24, energy: 0, ttl: 500, d: false, roomLevel: 6 });
+    runHauling(fromNode, toNode, c6.creep, 20, 40);
+    assert.lengthOf(c6.pickups, 0);
+    assert.isFalse(c6.creep.memory.d);
+    assert.lengthOf(c6.moves, 1);
+
+    const cDeliver = makeCreep({ x: 5, y: 24, energy: 200, ttl: 500, d: true, roomLevel: 6 });
     runHauling(fromNode, toNode, cDeliver.creep, 20, 40);
     assert.lengthOf(cDeliver.transfers, 1);
     assert.lengthOf(cDeliver.pickups, 0);

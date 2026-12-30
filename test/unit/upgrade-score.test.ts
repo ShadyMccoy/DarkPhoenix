@@ -75,6 +75,13 @@ describe("upgrader scoring", () => {
     assert.deepEqual({ count: f60.count, body: f60.body }, { count: 5, body: { work: 13, carry: 1, move: 1 } });
   });
 
+  it("allows steady overlap at budget < 5000 only when linkFed is true", () => {
+    const off = planUpgraders(50, 2300, 0, 1400, 20, undefined, false)!;
+    assert.deepEqual({ count: off.count, body: off.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });
+    const on = planUpgraders(50, 2300, 0, 1400, 20, undefined, true)!;
+    assert.deepEqual({ count: on.count, body: on.body }, { count: 4, body: { work: 13, carry: 1, move: 1 } });
+  });
+
   it("leaves low-budget RCL1-4 rooms below 15W capacity untouched", () => {
     const opening = planUpgraders(3, 300, 5, 1450, 10)!;
     assert.deepEqual({ count: opening.count, work: opening.body.work }, { count: 3, work: 2 });

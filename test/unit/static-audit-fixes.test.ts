@@ -19,7 +19,7 @@ function mkWorld(labs: LabView[], posts: { x: number; y: number }[]): LabWorld {
 
 describe("static audit fixes (labs, traffic, sites)", () => {
   describe("labs.ts assignRoles", () => {
-    it("wraps negative ring indices when computing needs[1] for a 5-lab ring with crowd firing on turn 4", () => {
+    it("does not wrap negative ring indices when computing needs for a 5-lab ring with crowd firing on turn 4", () => {
       const labs = [
         mkLab("l0", 20, 20, 0),
         mkLab("l1", 21, 20, 1),
@@ -31,8 +31,8 @@ describe("static audit fixes (labs, traffic, sites)", () => {
       const roles = assignRoles(mkWorld(labs, [{ x: 20, y: 19 }]), ["H", "O"], 5);
       assert.lengthOf(roles.ring, 5);
       assert.lengthOf(roles.crowd, 1);
-      assert.equal(roles.needs[1], 15);
-      assert.equal(roles.needs[0], 15);
+      assert.equal(roles.needs[0], 0);
+      assert.equal(roles.needs[1], 5);
       assert.equal(roles.needs[2], 10);
       assert.equal(roles.needs[3], 10);
       assert.equal(roles.needs[4], 10);

@@ -138,6 +138,20 @@ function shipCost(rooms: number): number {
   return cost;
 }
 
+const haulBest = new Map<string, { parts: number; net: number } | null>();
+
+function bestHaul(sent: number, rooms: number): { parts: number; net: number } | null {
+  const key = `${sent}:${rooms}`;
+  let cached = haulBest.get(key);
+  if (cached === undefined) {
+    const leg = { dist: rooms * TILES_PER_ROOM, steps: rooms * TILES_PER_ROOM };
+    const best = trips(HAUL_BUDGET, leg, sent, 0).sort((a, b) => b.lands + b.cost.hub - (a.lands + a.cost.hub))[0];
+    cached = best ? { parts: best.cost.parts, net: best.lands + best.cost.hub } : null;
+    haulBest.set(key, cached);
+  }
+  return cached;
+}
+
 export function transport(
   sent: number,
   rooms: number,
@@ -146,17 +160,17 @@ export function transport(
 ): { used: number; lands: number } {
   if (rooms === 0) return { used: sent, lands: sent };
   if (terminals) return { used: sent, lands: sent / shipCost(rooms) };
-  const leg = { dist: rooms * TILES_PER_ROOM, steps: rooms * TILES_PER_ROOM };
-  const best = trips(HAUL_BUDGET, leg, sent, 0).sort((a, b) => b.lands + b.cost.hub - (a.lands + a.cost.hub))[0];
+  const best = bestHaul(sent, rooms);
   if (!best) return { used: 0, lands: 0 };
-  const scale = Math.min(1, Math.max(0, freeParts) / best.cost.parts);
-  return { used: sent * scale, lands: Math.max(0, scale * (best.lands + best.cost.hub)) };
+  const scale = Math.min(1, Math.max(0, freeParts) / best.parts);
+  return { used: sent * scale, lands: Math.max(0, scale * best.net) };
 }
 
 interface State {
   t: number;
   earned: number;
   done: Set<string>;
+  doneKey: number | string;
   progress: number[];
   from: State | null;
   step: Step | null;
@@ -226,10 +240,21 @@ export function rulesOf(problem: Problem) {
   const isOpen = (done: Set<string>, o: VirtualOp): boolean =>
     !done.has(o.id) && levelOf(o.room, done) >= o.level && (o.after ?? []).every(id => done.has(id)) && fits(done, o);
   const open = (done: Set<string>): VirtualOp[] => ops.filter(o => isOpen(done, o));
-  const ceiling = (s: { t: number; earned: number }): number => {
-    const most = rooms.reduce((n, r) => n + r.spare, 0) + ops.reduce((n, o) => n + o.gain, 0);
-    return s.earned + most * (horizon - s.t);
-  };
+  const baseIncome = rooms.reduce((n, r) => n + r.spare, 0);
+  const takesBest = new Map<string, number>();
+  let freeGain = 0;
+  for (const o of ops) {
+    if (o.gain <= 0) continue;
+    if (o.takes) {
+      const prev = takesBest.get(o.takes) ?? 0;
+      if (o.gain > prev) takesBest.set(o.takes, o.gain);
+    } else {
+      freeGain += o.gain;
+    }
+  }
+  let mostGain = baseIncome + freeGain;
+  for (const g of takesBest.values()) mostGain += g;
+  const ceiling = (s: { t: number; earned: number }): number => s.earned + mostGain * (horizon - s.t);
   const income = (done: Set<string>): number => rooms.reduce((n, r) => n + spareOf(r, done), 0);
 
   const takes = (room: string, done: Set<string>): number => roomFor(freeParts(room, done), levelOf(room, done));
@@ -246,17 +271,90 @@ export const roomFor = (parts: number, level: number): number => Math.max(0, par
 export function search(problem: Problem, prune = true): Solution {
   const { rooms, ops, horizon, transfers = true } = problem;
   const { index, home, levelOf, hasTerminal, spareOf, freeParts, takes, fits, open, ceiling } = rulesOf(problem);
+  const opCount = ops.length;
+  const useMask = opCount <= 30;
+  const keyOf = (done: Set<string>): number | string => {
+    if (useMask) {
+      let mask = 0;
+      for (let i = 0; i < opCount; i++) if (done.has(ops[i].id)) mask |= 1 << i;
+      return mask;
+    }
+    let key = "";
+    for (let i = 0; i < opCount; i++) if (done.has(ops[i].id)) key += `${i},`;
+    return key;
+  };
 
-  const seen = new Map<string, State[]>();
+  const undoneCache = new Map<number | string, number[]>();
+  const undoneOf = (doneKey: number | string, done: Set<string>): number[] => {
+    let cached = undoneCache.get(doneKey);
+    if (!cached) {
+      cached = [];
+      for (let i = 0; i < opCount; i++) if (!done.has(ops[i].id)) cached.push(i);
+      undoneCache.set(doneKey, cached);
+    }
+    return cached;
+  };
+
+  const seen = new Map<number | string, State[]>();
   const beaten = (s: State): boolean => {
-    const key = [...s.done].sort().join();
-    const held = seen.get(key) ?? [];
-    const covers = (a: State, b: State): boolean =>
-      a.t <= b.t + 1e-6 &&
-      a.earned >= b.earned - 1e-6 &&
-      a.progress.every((p, i) => p >= b.progress[i] - 1e-6);
-    if (held.some(h => covers(h, s))) return true;
-    seen.set(key, [...held.filter(h => !covers(s, h)), s]);
+    const held = seen.get(s.doneKey);
+    if (!held) {
+      seen.set(s.doneKey, [s]);
+      return false;
+    }
+    const undone = undoneOf(s.doneKey, s.done);
+    const uLen = undone.length;
+    const st = s.t;
+    const se = s.earned;
+    const sp = s.progress;
+    const maxT = st + 1e-6;
+    const minT = st - 1e-6;
+    const minEarned = se - 1e-6;
+    const len = held.length;
+    let i = 0;
+    let removeFrom = -1;
+    for (; i < len; i++) {
+      const h = held[i];
+      const ht = h.t;
+      if (ht > maxT) break;
+      if (removeFrom === -1 && ht >= minT) removeFrom = i;
+      if (h.earned >= minEarned) {
+        const hp = h.progress;
+        let ok = true;
+        for (let u = 0; u < uLen; u++) {
+          const j = undone[u];
+          if (hp[j] < sp[j] - 1e-6) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) return true;
+      }
+    }
+    const start = removeFrom === -1 ? i : removeFrom;
+    let w = start;
+    let insertAt = -1;
+    for (let k = start; k < len; k++) {
+      const h = held[k];
+      if (se >= h.earned - 1e-6) {
+        const hp = h.progress;
+        let covered = true;
+        for (let u = 0; u < uLen; u++) {
+          const j = undone[u];
+          if (sp[j] < hp[j] - 1e-6) {
+            covered = false;
+            break;
+          }
+        }
+        if (covered) continue;
+      }
+      if (insertAt === -1 && h.t > st) insertAt = w;
+      held[w++] = h;
+    }
+    if (insertAt === -1) insertAt = w;
+    held.length = w + 1;
+    for (let k = w; k > insertAt; k--) held[k] = held[k - 1];
+    held[insertAt] = s;
     return false;
   };
 
@@ -266,54 +364,107 @@ export function search(problem: Problem, prune = true): Solution {
       .concat(id)
       .some(f => f !== "" && !fits(held, ops[index.get(f) as number]));
   };
-  const assignments = (done: Set<string>): Record<string, string>[] => {
+
+  interface DoneInfo {
+    open: VirtualOp[];
+    levels: Map<string, number>;
+    terminals: Map<string, boolean>;
+    spares: Map<string, number>;
+    freeParts: Map<string, number>;
+    takes: Map<string, number>;
+    nextLevelOp: Map<string, VirtualOp | undefined>;
+    assignments: Record<string, string>[];
+  }
+
+  const infoCache = new Map<number | string, DoneInfo>();
+  const getDoneInfo = (doneKey: number | string, done: Set<string>): DoneInfo => {
+    let info = infoCache.get(doneKey);
+    if (info) return info;
     const targets = open(done);
-    return rooms.reduce<Record<string, string>[]>(
-      (all, room) => {
-        const choices = targets.filter(o => o.room === room.name || transfers);
-        const options = choices.length > 0 ? ["", ...choices.map(o => o.id)] : [""];
-        return all.reduce<Record<string, string>[]>(
-          (out, a) => out.concat(options.filter(id => !id || !contests(a, id, done)).map(id => (id ? { ...a, [room.name]: id } : a))),
-          []
-        );
-      },
-      [{}]
-    ).reduce<Record<string, string>[]>(
-      (all, a) =>
-        rooms
-          .filter(r => levelOf(r.name, done) >= 8 && a[r.name])
-          .reduce((out, r) => out.concat(out.map(b => ({ ...b, [r.name]: KEEP + b[r.name] }))), [a])
-          .concat(all),
-      []
-    );
+    const levels = new Map<string, number>();
+    const terminals = new Map<string, boolean>();
+    const spares = new Map<string, number>();
+    const freePartsMap = new Map<string, number>();
+    const takesMap = new Map<string, number>();
+    const nextLevelOp = new Map<string, VirtualOp | undefined>();
+    for (const r of rooms) {
+      levels.set(r.name, levelOf(r.name, done));
+      terminals.set(r.name, hasTerminal(r.name, done));
+      spares.set(r.name, spareOf(r, done));
+      freePartsMap.set(r.name, freeParts(r.name, done));
+      takesMap.set(r.name, takes(r.name, done));
+      nextLevelOp.set(r.name, targets.find(o => o.room === r.name && o.grants === "level"));
+    }
+    const assignments = rooms
+      .reduce<Record<string, string>[]>(
+        (all, room) => {
+          const choices = targets.filter(o => o.room === room.name || transfers);
+          const options = choices.length > 0 ? ["", ...choices.map(o => o.id)] : [""];
+          return all.reduce<Record<string, string>[]>(
+            (out, a) =>
+              out.concat(
+                options.filter(id => !id || !contests(a, id, done)).map(id => (id ? { ...a, [room.name]: id } : a))
+              ),
+            []
+          );
+        },
+        [{}]
+      )
+      .reduce<Record<string, string>[]>(
+        (all, a) =>
+          rooms
+            .filter(r => levels.get(r.name)! >= 8 && a[r.name])
+            .reduce((out, r) => out.concat(out.map(b => ({ ...b, [r.name]: KEEP + b[r.name] }))), [a])
+            .concat(all),
+        []
+      );
+    info = {
+      open: targets,
+      levels,
+      terminals,
+      spares,
+      freeParts: freePartsMap,
+      takes: takesMap,
+      nextLevelOp,
+      assignments
+    };
+    infoCache.set(doneKey, info);
+    return info;
   };
 
-  const advance = (s: State, funds: Record<string, string>): State => {
+  const advance = (s: State, info: DoneInfo, funds: Record<string, string>): State => {
     const rates = new Map<number, number>();
     const room = new Map<string, number>();
-    const own15 = new Map<string, number>(rooms.map(r => [r.name, 0]));
-    const maxed = (name: string): boolean => levelOf(name, s.done) >= 8;
-    const left = new Map(rooms.map(r => [r.name, spareOf(r, s.done)]));
+    const own15 = new Map<string, number>();
+    const left = new Map<string, number>();
+    for (const r of rooms) {
+      own15.set(r.name, 0);
+      left.set(r.name, info.spares.get(r.name)!);
+    }
     const upgrade = (name: string): void => {
-      const more = maxed(name) ? Math.min(MAXED_UPGRADE - own15.get(name)!, left.get(name)!) : 0;
+      const more = info.levels.get(name)! >= 8 ? Math.min(MAXED_UPGRADE - own15.get(name)!, left.get(name)!) : 0;
       own15.set(name, own15.get(name)! + more);
       left.set(name, left.get(name)! - more);
     };
-    for (const [name, id] of Object.entries(funds)) if (id.startsWith(KEEP)) upgrade(name);
-    funds = Object.fromEntries(
-      Object.entries(funds)
-        .map(([name, id]) => [name, id.startsWith(KEEP) ? id.slice(KEEP.length) : id])
-        .filter(([, id]) => id !== "")
-    );
-    const space = (to: string): number => room.get(to) ?? takes(to, s.done);
+    const cleanFunds: Record<string, string> = {};
+    for (const [name, id] of Object.entries(funds)) {
+      if (id.startsWith(KEEP)) {
+        upgrade(name);
+        const trimmed = id.slice(KEEP.length);
+        if (trimmed !== "") cleanFunds[name] = trimmed;
+      } else if (id !== "") {
+        cleanFunds[name] = id;
+      }
+    }
+    const space = (to: string): number => room.get(to) ?? info.takes.get(to)!;
     const give = (i: number, amount: number): void => {
       rates.set(i, (rates.get(i) ?? 0) + amount);
       room.set(ops[i].room, space(ops[i].room) - amount);
     };
-    const own = (name: string): boolean => ops[index.get(funds[name]) as number].room === name;
-    const names = Object.keys(funds).sort((a, b) => Number(own(b)) - Number(own(a)));
+    const own = (name: string): boolean => ops[index.get(cleanFunds[name]) as number].room === name;
+    const names = Object.keys(cleanFunds).sort((a, b) => Number(own(b)) - Number(own(a)));
     for (const name of names) {
-      const i = index.get(funds[name]) as number;
+      const i = index.get(cleanFunds[name]) as number;
       const from = home.get(name) as RoomStart;
       const to = home.get(ops[i].room) as RoomStart;
       const spare = left.get(name)!;
@@ -323,13 +474,13 @@ export function search(problem: Problem, prune = true): Solution {
         give(i, used);
         continue;
       }
-      const wired = hasTerminal(from.name, s.done) && hasTerminal(to.name, s.done);
-      const whole = transport(spare, apart(from, to), wired, freeParts(from.name, s.done));
+      const wired = info.terminals.get(from.name)! && info.terminals.get(to.name)!;
+      const whole = transport(spare, apart(from, to), wired, info.freeParts.get(from.name)!);
       if (whole.lands <= 0) continue;
       const share = Math.min(1, space(to.name) / whole.lands);
       give(i, share * whole.lands);
       left.set(name, spare - share * whole.used);
-      const next = open(s.done).find(o => o.room === name && o.grants === "level");
+      const next = info.nextLevelOp.get(name);
       if (next) {
         const used = Math.min(spare - share * whole.used, space(name));
         left.set(name, left.get(name)! - used);
@@ -337,28 +488,36 @@ export function search(problem: Problem, prune = true): Solution {
       }
     }
     for (const r of rooms) upgrade(r.name);
-    const rate = [...rates.values(), ...own15.values()].reduce((a, b) => a + b, 0);
+    let rate = 0;
+    for (const v of rates.values()) rate += v;
+    for (const v of own15.values()) rate += v;
     let dt = horizon - s.t;
     for (const [i, r] of rates) if (r > 0) dt = Math.min(dt, (ops[i].cost - s.progress[i]) / r);
     const progress = [...s.progress];
-    const done = new Set(s.done);
+    let done = s.done;
+    let doneKey = s.doneKey;
     const finished: string[] = [];
     for (const [i, r] of rates) {
       progress[i] += r * dt;
       if (progress[i] >= ops[i].cost - 1e-6) {
+        if (done === s.done) done = new Set(s.done);
         done.add(ops[i].id);
         finished.push(ops[i].id);
         progress[i] = ops[i].cost;
+        if (useMask) doneKey = (doneKey as number) | (1 << i);
       }
     }
-    const next = { t: s.t + dt, earned: s.earned + rate * dt, done, progress };
-    return { ...next, from: s, step: { t: s.t, funds, finished }, bound: ceiling(next) };
+    if (!useMask && finished.length > 0) doneKey = keyOf(done);
+    const next = { t: s.t + dt, earned: s.earned + rate * dt, done, doneKey, progress };
+    return { ...next, from: s, step: { t: s.t, funds: cleanFunds, finished }, bound: ceiling(next) };
   };
 
+  const startDone = new Set<string>();
   const start: State = {
     t: 0,
     earned: 0,
-    done: new Set(),
+    done: startDone,
+    doneKey: useMask ? 0 : "",
     progress: ops.map(() => 0),
     from: null,
     step: null,
@@ -374,8 +533,9 @@ export function search(problem: Problem, prune = true): Solution {
     const s = queue.pop();
     if (prune && s.bound <= bestEarned * (1 + 1e-4)) break;
     expanded++;
-    for (const funds of assignments(s.done)) {
-      const next = advance(s, funds);
+    const info = getDoneInfo(s.doneKey, s.done);
+    for (const funds of info.assignments) {
+      const next = advance(s, info, funds);
       if (next.t >= horizon - 1e-6) {
         if (next.earned > bestEarned) {
           best = next;

@@ -29,22 +29,38 @@ describe("ops core link", function () {
   this.timeout(120000);
   const bot = opsBot("ops-core-link");
 
-  it("fires every source link into the core link, which feeds the controller link", () => {
+  it("wires surplus source links straight to ctrl while keeping primary source->spawn and spawn->ctrl", () => {
     const sim = world(bot.file);
     const wires = new Set<string>();
+    const plans: { wires: string[]; hasOpenSite: boolean }[] = [];
     let lastPlanTick = -1;
     for (let i = 0; i < 1500; i++) {
+      const hasOpenSite = objects(sim).some(o => o.type === "constructionSite" && o.room === ROOM);
       sim.tick();
       const p = plan(sim, ROOM);
       if (!p || p.tick === lastPlanTick) continue;
       lastPlanTick = p.tick;
+      const tickWires: string[] = [];
       for (const op of p.ops) {
         if (op.kind !== "link") continue;
         const end = (id: string) => (id.startsWith("src:") ? "source" : id.split(":")[0]);
-        wires.add(`${end(op.inputs.supply.at)}->${end(op.inputs.toNodeId)}`);
+        const wire = `${end(op.inputs.supply.at)}->${end(op.inputs.toNodeId)}`;
+        wires.add(wire);
+        tickWires.push(wire);
       }
+      plans.push({ wires: tickWires, hasOpenSite });
     }
-    assert.sameMembers([...wires], ["source->spawn", "spawn->ctrl"]);
+    assert.sameMembers([...wires], ["source->spawn", "source->ctrl", "spawn->ctrl"]);
+    assert.isTrue(
+      plans.some(
+        ({ wires: tw }) => tw.includes("source->spawn") && tw.includes("source->ctrl") && tw.includes("spawn->ctrl")
+      ),
+      "expected spawn->ctrl to coexist alongside source->spawn and direct source->ctrl"
+    );
+    const unblocked = plans.filter(({ wires: tw, hasOpenSite }) => !hasOpenSite && tw.includes("spawn->ctrl"));
+    assert.isNotEmpty(unblocked, "expected at least one plan with spawn->ctrl and no open construction site");
+    const doubleHops = unblocked.filter(({ wires: tw }) => tw.filter(w => w === "source->spawn").length > 1);
+    assert.isEmpty(doubleHops, "expected no unnecessary double-hop when no construction site reserves spawn inflow");
   });
 });
 

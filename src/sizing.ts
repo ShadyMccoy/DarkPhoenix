@@ -363,7 +363,7 @@ export function hubServiceBody(): BodyShape {
 export function tellerBody(flowEt: number, budget: number): BodyShape | null {
   const cap = Math.floor(budget / PART_COST.carry);
   if (cap <= 0) return null;
-  const want = flowEt > 20 ? LINK_PAYLOAD_CARRY : Math.max(6, Math.ceil((2 * Math.max(flowEt, 0)) / CARRY_CAP));
+  const want = flowEt > 20 ? LINK_PAYLOAD_CARRY : Math.max(4, Math.ceil((2 * Math.max(flowEt, 0)) / CARRY_CAP));
   return { work: 0, carry: Math.min(want, LINK_PAYLOAD_CARRY, cap), move: 0 };
 }
 
