@@ -88,20 +88,9 @@ import { NodeGraph, Op, OpPlan, OpsBodyShape, PlaceSiteOrder, Voyage, WorldNode 
 import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
 import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock";
-import { BATCH, LabChoice, chooseGoal } from "./chemistry";
+import { chooseGoal } from "./chemistry";
 import { BoostRequest, planRecipe, recipeChain, totalStock } from "./labs";
-import {
-  MIN_LOT,
-  Market,
-  ORE_CAP,
-  Use,
-  bestSale,
-  creditWorth,
-  fullLot,
-  keepWorth,
-  shipShare,
-  usualWorth
-} from "./worth";
+import { MIN_LOT, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
 import { needsClaimRefresh } from "./colonies";
 import { towerMend } from "./upkeep";
 import { BOOST_CYCLE, energySale, shopForBoost, upgraderUses } from "./trade";
@@ -3202,7 +3191,6 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const walk = walkTo(graph, node.id);
     if (!Number.isFinite(dist)) return;
     const worth = Math.max(labChoice?.inUse[ore.mineralType] ?? 0, usualWorth(ore.mineralType, market));
-    const wanted = oreDemandRate(ore.mineralType, ore.mineralAmount, stock, walk, market, labState);
     const goods = [ore.mineralType, ...(Object.keys(terminalNode?.terminal?.store ?? {}) as ResourceConstant[])];
     const fuel = to === desk && goods.some(wouldSell) ? SHIPPING_FUEL : 0;
     const pushHauler = (hauler: BodyShape, supply: Flow<"mineral">, count: number): void => {
@@ -3226,7 +3214,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       };
     };
     const crewOf = (miners: number): MineralCrew | null =>
-      mineralCrewOf(miners, budget, dist, walk, worth, ore.mineralAmount, wanted);
+      mineralCrewOf(miners, budget, dist, walk, worth, ore.mineralAmount);
 
     let crew = (stock < ORE_CAP || started) && room >= MINERAL_ROOM ? crewOf(1) : null;
     let cost = crew && costOf(crew);
@@ -4804,68 +4792,6 @@ export function savesEnergy(graph: NodeGraph, plan: OpPlan): boolean {
     const spare = bankSpare(graph) - bankReserve(graph);
     return load > 0 && spare < load;
   });
-}
-
-export interface OreLabState {
-  labCount: number;
-  held: Record<string, number>;
-  owned: Record<string, number>;
-  energyEt: number;
-  hire: number;
-  target?: string;
-  choice: LabChoice | null;
-  reserved?: Record<string, Use>;
-}
-
-export function oreDemandRate(
-  oreType: string,
-  amount: number,
-  stock: number,
-  walk: number,
-  market?: Market,
-  labState?: OreLabState | null
-): number | undefined {
-  const credit = creditWorth(market);
-  if (!market || credit === null) return undefined;
-  const usual = Math.max(labState?.choice?.inUse[oreType] ?? 0, usualWorth(oreType, market));
-  const keep = keepWorth(usual, stock);
-  const sellable = market
-    .bids(oreType)
-    .filter(b => b.amount >= MIN_LOT && b.price * credit - shipShare(b.range) > keep)
-    .reduce((sum, b) => sum + b.amount, 0);
-
-  let labRate = 0;
-  if (labState) {
-    const rateFor = (choice: LabChoice | null, stockIn: Record<string, number>): number => {
-      if (!choice) return 0;
-      const recipe = planRecipe(choice.goal.target, choice.goal.batch, stockIn);
-      const used = recipe?.uses[oreType] ?? 0;
-      if (used <= 0) return 0;
-      const made = Object.values(recipe!.makes).reduce((sum, n) => sum + n, 0);
-      return made > 0 ? (used / made) * choice.reactEt : 0;
-    };
-    if (labState.choice) {
-      labRate = rateFor(labState.choice, labState.held);
-    } else if (amount > 0 && sellable < amount) {
-      const extra = Math.min(amount, BATCH);
-      const held = { ...labState.held, [oreType]: (labState.held[oreType] || 0) + extra };
-      const owned = { ...labState.owned, [oreType]: (labState.owned[oreType] || 0) + extra };
-      const next = chooseGoal(
-        labState.labCount,
-        held,
-        owned,
-        labState.energyEt,
-        labState.hire,
-        market,
-        labState.target,
-        labState.reserved
-      );
-      labRate = rateFor(next, held);
-    }
-  }
-
-  const life = Math.max(1, CREEP_LIFE - walk);
-  return labRate + sellable / life;
 }
 
 export function describeOpPlan(plan: OpPlan): string {

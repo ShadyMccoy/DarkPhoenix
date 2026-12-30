@@ -514,8 +514,8 @@ export interface MineralCrew {
 
 /**
  * The standing miner of a mineral `walk` tiles from the spawn, and the hauler that takes its ore `dist` tiles: the pair
- * whose ore over one life, at `worth` energy a unit and never more than is `wanted` a tick or `left`, beats its price by
- * the most. A mineral grows back only once it is empty, so a remnant that pays for no crew still gets the smallest that
+ * whose ore over one life, at `worth` energy a unit and never more than is `left`, beats its price by the most. A
+ * mineral grows back only once it is empty, so a remnant that pays for no crew still gets the smallest that
  * finishes it, if a full mineral would pay. Null when none does.
  */
 export function mineralCrew(
@@ -523,8 +523,7 @@ export function mineralCrew(
   dist: number,
   walk: number,
   worth: number,
-  left: number,
-  wanted = Infinity
+  left: number
 ): MineralCrew | null {
   let best: MineralCrew | null = null;
   let finisher: MineralCrew | null = null;
@@ -539,7 +538,7 @@ export function mineralCrew(
     const hauler = haulerBodyFor(rate, dist + 1, budget, false);
     if (!hauler || haulRate(hauler.carry, dist + 1) < rate) break;
     const cost = bodyCost(miner) + bodyCost(hauler);
-    const dug = Math.min(Math.min(rate, wanted) * life, left);
+    const dug = Math.min(rate * life, left);
     const gain = dug * worth - cost;
     cheapest = Math.min(cheapest, cost);
     if (!finisher && dug >= left) finisher = { miner, hauler, rate, miners: 1, haulers: 1 };
@@ -550,7 +549,7 @@ export function mineralCrew(
     }
   }
   if (!finisher || left <= 0 || remnant * worth >= cheapest) return best;
-  return best || mineralCrew(budget, dist, walk, worth, Infinity, wanted) ? finisher : null;
+  return best || mineralCrew(budget, dist, walk, worth, Infinity) ? finisher : null;
 }
 
 /**
@@ -563,10 +562,9 @@ export function mineralCrewOf(
   dist: number,
   walk: number,
   worth: number,
-  left: number,
-  wanted = Infinity
+  left: number
 ): MineralCrew | null {
-  const each = mineralCrew(budget, dist, walk, worth, left / miners, wanted / miners);
+  const each = mineralCrew(budget, dist, walk, worth, left / miners);
   if (miners === 1 || !each) return each;
   const rate = each.rate * miners;
   const fleet = haulerFleetFor(rate, dist + 1, budget, false);

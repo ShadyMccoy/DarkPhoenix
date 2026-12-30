@@ -28,14 +28,6 @@ describe("mineral crew sizing: a standing miner and its hauler", () => {
     }
   });
 
-  it("digs no faster than the ore is wanted", () => {
-    const { miner } = mineralCrew(5600, 10, 10, H, 70000, 0.75)!;
-    assert.isAtLeast(miner.work / EXTRACTOR_PERIOD, 0.75);
-    assert.isBelow(miner.work / EXTRACTOR_PERIOD, 0.75 + 1 / EXTRACTOR_PERIOD);
-    assert.isNull(mineralCrew(5600, 10, 10, H, 70000, 0));
-    assert.deepEqual(mineralCrew(5600, 10, 10, H, 70000, 50), mineralCrew(5600, 10, 10, H, 70000));
-  });
-
   it("the last of a deposit hires a small crew", () => {
     const scraps = mineralCrew(5600, 10, 10, H, 600)!;
     assert.isAtLeast(scraps.rate * (1500 - 10 * 4), 600);
@@ -53,7 +45,6 @@ describe("mineral crew sizing: a standing miner and its hauler", () => {
       assert.isTrue(over <= 0 || over * H >= 250, `${left} left: ${over} would be left behind`);
     }
     assert.isNull(mineralCrew(5600, 10, 10, 0.1, 50), "the next deposit would not pay either");
-    assert.isNull(mineralCrew(5600, 10, 10, H, 50, 0), "nobody wants the ore");
   });
 
   it("N miners dig N times as fast for the same price a unit, and their haulers keep up", () => {
@@ -72,9 +63,8 @@ describe("mineral crew sizing: a standing miner and its hauler", () => {
     }
   });
 
-  it("no second miner when one is enough for what is left or wanted", () => {
+  it("no second miner when one is enough for what is left", () => {
     assert.isNull(mineralCrewOf(2, 12900, 10, 10, H, 6000));
-    assert.isNull(mineralCrewOf(2, 12900, 10, 10, H, 70000, 5));
   });
 
   it("ore worth less than the crew hires nobody", () => {

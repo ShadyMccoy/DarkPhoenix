@@ -1,6 +1,17 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
-import { BORDERED_TERRAIN, extensions, find, objects, opsBot, plan, rangeTo, runFor, runUntil, towers } from "../sim/opsWorld";
+import {
+  BORDERED_TERRAIN,
+  extensions,
+  find,
+  objects,
+  opsBot,
+  plan,
+  rangeTo,
+  runFor,
+  runUntil,
+  towers
+} from "../sim/opsWorld";
 import { mineralCrew } from "../../src/sizing";
 import { worthOf } from "../../src/ops/worth";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -114,6 +125,24 @@ describe("ops mineral pair: a standing miner and its hauler work the home minera
     runFor(sim, 1200, () => (most = Math.max(most, op(sim, "mineMineral")?.target ?? 0)));
     assert.equal(most, 1);
   });
+
+  for (const { price, digs } of [
+    { price: 3, digs: true },
+    { price: 0.2, digs: false }
+  ]) {
+    it(`ore at ${price} credits with energy at 2 and no bid standing: ${
+      digs ? "dug at full speed" : "left alone"
+    }`, () => {
+      const sim = world(bot.file, 7);
+      sim.setHistory("energy", Array(14).fill(2));
+      sim.setHistory(ORE, Array(14).fill(price));
+      runFor(sim, 1500);
+      const crew = crewOf(sim, "mineMineral");
+      if (digs) assert.deepEqual(shape(crew[0]), mineralCrew(5600, 10, 10, price / 2, 70000)!.miner);
+      else assert.lengthOf(crew, 0, "digging costs more than the ore is worth");
+      assert.equal(sim.errors.length, 0, sim.errors[0]);
+    });
+  }
 
   it("RCL7 with a small bank: mining goes on while the bank is low", () => {
     const sim = world(bot.file, 7, { bank: 4000 });
