@@ -67,6 +67,13 @@ function makeFixture(
     placementTerminal?: { x: number; y: number };
     storage?: { x: number; y: number };
     spawn?: { x: number; y: number };
+    spawns?: { x: number; y: number }[];
+    labPositions?: { x: number; y: number }[];
+    obstaclePositions?: number[];
+    extensions?: { x: number; y: number }[];
+    spawnLink?: { x: number; y: number } | null;
+    controllerLink?: { x: number; y: number } | null;
+    sourceLinks?: Record<string, { x: number; y: number }>;
   } = {}
 ) {
   const spawnPos = opts.spawn ?? { x: 25, y: 25 };
@@ -132,25 +139,30 @@ function makeFixture(
     built: { spawn: 1, extension: 40, tower: 2, storage: 1, terminal: 0, lab: 0, link: 0, container: 0 },
     hasStorage: true,
     terminalPosition: opts.terminalPosition,
-    labPositions: [],
+    labPositions: opts.labPositions ?? [],
     containerPositions: new Set(),
     occupiedPositions: new Set(),
-    obstaclePositions: new Set(),
+    obstaclePositions: new Set(opts.obstaclePositions ?? []),
     roadPositions: new Set(),
     damagedRoads: []
   };
   const placement: any = {
-    extensions: [],
+    extensions: (opts.extensions ?? []).map(p => ({ structureType: "extension", ...p, score: 1, forNodeId: spawnNode.id })),
     sacs: [],
     sourceContainers: {},
     controllerContainer: null,
-    controllerLink: null,
-    sourceLinks: {},
-    spawnLink: null,
+    controllerLink: opts.controllerLink ? { structureType: "link", ...opts.controllerLink, score: 1, forNodeId: ctrlNode.id } : null,
+    sourceLinks: Object.fromEntries(
+      Object.entries(opts.sourceLinks ?? {}).map(([k, p]) => [
+        k,
+        { structureType: "link", ...p, score: 1, forNodeId: srcNode.id }
+      ])
+    ),
+    spawnLink: opts.spawnLink ? { structureType: "link", ...opts.spawnLink, score: 1, forNodeId: spawnNode.id } : null,
     storage: { structureType: "storage", x: storagePos.x, y: storagePos.y, score: 1, forNodeId: spawnNode.id },
     tellerPost: { x: 24, y: 24 },
     terminal: { structureType: "terminal", x: pTermPos.x, y: pTermPos.y, score: 1, forNodeId: spawnNode.id },
-    spawns: [],
+    spawns: (opts.spawns ?? []).map(p => ({ structureType: "spawn", ...p, score: 1, forNodeId: spawnNode.id })),
     towers: [
       { structureType: "tower", x: 27, y: 27, score: 1, forNodeId: spawnNode.id },
       { structureType: "tower", x: 28, y: 27, score: 1, forNodeId: spawnNode.id }
@@ -230,12 +242,142 @@ describe("labSite siteCache keying", () => {
     }
   });
 
-  it("returns cached result object when key matches", () => {
+  it("recomputes when graph.labPositions changes without moving anchors", () => {
     const roomName = nextRoom();
     const restore = installGlobals(roomName);
     try {
-      const a = makeFixture(roomName, { terminalPosition: { x: 31, y: 25 } });
-      const b = makeFixture(roomName, { terminalPosition: { x: 31, y: 25 } });
+      const termPos = { x: 31, y: 25 };
+      const first = makeFixture(roomName, { terminalPosition: termPos });
+      const s1 = computeLabSite(first.graph, first.placement)!;
+      const inFirst = new Set(s1.labs.map(l => l.x * 50 + l.y));
+      const extra: { x: number; y: number }[] = [];
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
+          const p = { x: termPos.x + dx, y: termPos.y + dy };
+          if (!inFirst.has(p.x * 50 + p.y)) extra.push(p);
+        }
+      }
+      assert.isNotEmpty(extra);
+      const added = extra[0];
+      const second = makeFixture(roomName, { terminalPosition: termPos, labPositions: [added] });
+      const s2 = computeLabSite(second.graph, second.placement)!;
+      assert.isOk(s2);
+      assert.isTrue(s2.labs.some(l => l.x === added.x && l.y === added.y));
+    } finally {
+      restore();
+    }
+  });
+
+  it("recomputes when graph.obstaclePositions changes without moving anchors", () => {
+    const roomName = nextRoom();
+    const restore = installGlobals(roomName);
+    try {
+      const termPos = { x: 32, y: 25 };
+      const first = makeFixture(roomName, { terminalPosition: termPos });
+      const s1 = computeLabSite(first.graph, first.placement)!;
+      const blocked = s1.labs[0];
+      const second = makeFixture(roomName, {
+        terminalPosition: termPos,
+        obstaclePositions: [blocked.x * 50 + blocked.y]
+      });
+      const s2 = computeLabSite(second.graph, second.placement)!;
+      assert.isOk(s2);
+      assert.isFalse(s2.labs.some(l => l.x === blocked.x && l.y === blocked.y));
+    } finally {
+      restore();
+    }
+  });
+
+  it("recomputes when placement.extensions changes without moving anchors", () => {
+    const roomName = nextRoom();
+    const restore = installGlobals(roomName);
+    try {
+      const termPos = { x: 33, y: 25 };
+      const first = makeFixture(roomName, { terminalPosition: termPos });
+      const s1 = computeLabSite(first.graph, first.placement)!;
+      const blocked = s1.labs[0];
+      const second = makeFixture(roomName, { terminalPosition: termPos, extensions: [blocked] });
+      const s2 = computeLabSite(second.graph, second.placement)!;
+      assert.isOk(s2);
+      assert.isFalse(s2.labs.some(l => l.x === blocked.x && l.y === blocked.y));
+    } finally {
+      restore();
+    }
+  });
+
+  it("recomputes when spawnLink, controllerLink, or sourceLinks change without moving anchors", () => {
+    for (const kind of ["spawnLink", "controllerLink", "sourceLinks"] as const) {
+      const roomName = nextRoom();
+      const restore = installGlobals(roomName);
+      try {
+        const termPos = { x: 34, y: 25 };
+        const first = makeFixture(roomName, { terminalPosition: termPos });
+        const s1 = computeLabSite(first.graph, first.placement)!;
+        const blocked = s1.labs[0];
+        const linkOpt =
+          kind === "spawnLink"
+            ? { spawnLink: blocked }
+            : kind === "controllerLink"
+            ? { controllerLink: blocked }
+            : { sourceLinks: { s1: blocked } };
+        const second = makeFixture(roomName, { terminalPosition: termPos, ...linkOpt });
+        const s2 = computeLabSite(second.graph, second.placement)!;
+        assert.isOk(s2, kind);
+        assert.isFalse(
+          s2.labs.some(l => l.x === blocked.x && l.y === blocked.y),
+          `${kind} should invalidate siteCache`
+        );
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  it("returns cached result object when key matches regardless of input ordering", () => {
+    const roomName = nextRoom();
+    const restore = installGlobals(roomName);
+    try {
+      const a = makeFixture(roomName, {
+        terminalPosition: { x: 31, y: 25 },
+        spawns: [
+          { x: 20, y: 20 },
+          { x: 22, y: 22 }
+        ],
+        labPositions: [
+          { x: 30, y: 25 },
+          { x: 30, y: 24 }
+        ],
+        obstaclePositions: [10 * 50 + 10, 5 * 50 + 5],
+        extensions: [
+          { x: 18, y: 18 },
+          { x: 17, y: 17 }
+        ],
+        sourceLinks: {
+          a: { x: 12, y: 12 },
+          b: { x: 13, y: 13 }
+        }
+      });
+      const b = makeFixture(roomName, {
+        terminalPosition: { x: 31, y: 25 },
+        spawns: [
+          { x: 22, y: 22 },
+          { x: 20, y: 20 }
+        ],
+        labPositions: [
+          { x: 30, y: 24 },
+          { x: 30, y: 25 }
+        ],
+        obstaclePositions: [5 * 50 + 5, 10 * 50 + 10],
+        extensions: [
+          { x: 17, y: 17 },
+          { x: 18, y: 18 }
+        ],
+        sourceLinks: {
+          other: { x: 13, y: 13 },
+          first: { x: 12, y: 12 }
+        }
+      });
       assert.strictEqual(computeLabSite(a.graph, a.placement), computeLabSite(b.graph, b.placement));
     } finally {
       restore();
