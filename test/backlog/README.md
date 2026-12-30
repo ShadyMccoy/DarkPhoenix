@@ -6,30 +6,35 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
-## A source walled in by another player (`WALLED-SRC`, 2026-12-30)
+## A source walled in by another player (`WALLED-SRC`, 2026-12-30, fixed)
 
 Seen live in shard0 E1S27: the source at 28,12 has four tiles to dig from, and each holds a built wall of about 10,000
 hits. A miner and three haulers stood outside, none marked as arrived, while E1S26's plan promised 5 energy a tick.
+`spots` in `src/ops/nodes.ts` counted open ground only.
 
-Cause: a source's `spots` in `src/ops/nodes.ts` count open ground only, and are never counted again. Built walls are
-looked at (`isSealed`) for controllers, not for sources.
+Now walls count. When they take every tile, the source is worth what it nets over the 5,000 ticks after the plan (owner
+2026-12-30), less the time to break the weakest wall in reach and the bodies for it (`breakerBody`). Above zero, one
+`breach` creep breaks that wall and then stays as the miner; the rest of the crew is hired once the wall is down. Otherwise
+nobody is sent.
 
-`npm run gym:walled` puts that spot beside a level 4 home, 1,500 ticks, one deterministic run per case (`3469cb6`):
+`npm run gym:walled` puts that spot beside a level 4 home, one deterministic run per case. Net energy a tick:
 
-| Case | Promised a tick | Dug | Bodies | Net | |
-|---|---:|---:|---:|---:|---|
-| `open`: no walls | 10.0 | 8.0 | 5.3 | +2.7 | pass |
-| `one-gap`: three of four walled | 10.0 | 8.0 | 5.3 | +2.7 | pass |
-| `sealed`: as in E1S27 | 10.0 | 0.0 | 5.3 | -5.3 | **FAIL** |
-| `sealed-thick`: 50 million hits | 10.0 | 0.0 | 5.3 | -5.3 | **FAIL** |
-| `falls`: sealed, one wall gone at tick 500 | 10.0 | 9.9 | 4.4 | +5.4 | pass |
+| Case | 1,500 ticks, before | after | 5,000 ticks, before | after |
+|---|---:|---:|---:|---:|
+| `open`: no walls | +2.7 | +2.7 | +4.9 | +4.9 |
+| `one-gap`: three of four walled | +2.7 | +1.8 | +4.8 | +4.7 |
+| `sealed`: as in E1S27 | **-5.3** | +2.0 | **-4.8** | +4.7 |
+| `sealed-thick`: 50 million hits | **-5.3** | 0.0 | **-4.8** | 0.0 |
+| `falls`: sealed by thick walls, one gone at tick 500 | +5.4 | +2.4 | +6.0 | +4.9 |
 
-The bars (proposed): a sealed source costs no more in bodies than it gives; one in reach gives at least 3 a tick. So both
-ways out pass: leave the source alone, or break a wall down. Net counts what dismantling gives, 1 energy per 200 hits,
-rounded down for each creep each tick. A toy bot whose one miner (5 WORK, 3 MOVE) breaks a wall and then digs nets +4.5
-in `sealed` and +0.5 in `sealed-thick` (0.9 salvaged), with nothing hauled in either.
+`falls` did better before because its crew already stood outside. The bars (proposed): a source in reach, or behind walls worth
+breaking, gives at least 3 a tick; one behind walls too thick costs nothing. Guard: `test/world/ops-walled-source.test.ts`.
 
-Not modelled: fog, so the bot learns of a fallen wall for free, and walls that shut the way further out than the tiles round the source.
+Not covered:
+
+- Owners who build the wall again, and ramparts over the tiles: a rampart is not counted as a wall.
+- Walls that shut the way further out than the tiles round the source: that source is left alone.
+- Fog in the gym, so the bot learns of a fallen wall for free.
 
 ## Crowded controllers (2026-12-29)
 

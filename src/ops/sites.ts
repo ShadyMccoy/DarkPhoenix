@@ -920,7 +920,7 @@ export function spawnGainEt(graph: NodeGraph, ops: Op[], budget = 0): number {
   }
   if (mined <= 0) return 0;
   const idle = graph.sourceNodes
-    .filter(s => graph.miningRoomOf[s.id] === graph.roomName && !worked.has(s.id))
+    .filter(s => graph.miningRoomOf[s.id] === graph.roomName && !worked.has(s.id) && !s.sealed)
     .reduce((sum, s) => sum + (s.sourceCapEt ?? SOURCE_RATE), 0);
   const grossNet = Math.max(0, mined - harvestBodies);
   const sinkScale = idle === 0 && control > grossNet && control > 0 ? grossNet / control : 1;

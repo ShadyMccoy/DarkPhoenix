@@ -9,6 +9,12 @@ export type SpawnReport = Omit<SpawnPick, "op"> & {
   capacity: number;
 };
 
+export interface Wall {
+  x: number;
+  y: number;
+  hits: number;
+}
+
 export interface ObservedNode {
   id: string;
   kind: "source" | "controller";
@@ -20,8 +26,12 @@ export interface ObservedNode {
   owned?: boolean;
   /** Controller held or reserved by another player. */
   taken?: boolean;
-  /** Controller with something built on every tile round it: no claimer gets there. */
+  /** Source only: its tiles that are not rock. `spots` are those with no wall built on them. */
+  ground?: number;
+  /** Walls are built on every open tile round it: no creep gets there. */
   sealed?: boolean;
+  /** Sealed source only: the weakest of those walls a creep can walk up to. */
+  wall?: Wall;
   reservedUntil?: number;
   takenUntil?: number;
   energyCapacity?: number;

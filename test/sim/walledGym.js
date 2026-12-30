@@ -94,9 +94,9 @@ const WALLED_CASES = [
   },
   {
     id: "sealed",
-    asks: "all four walled, as in E1S27: do its creeps cost no more than it gives?",
+    asks: "all four walled, as in E1S27: is one broken and the source mined?",
     walls: SEATS,
-    passes: noLoss
+    passes: worked
   },
   {
     id: "sealed-thick",
@@ -178,4 +178,16 @@ function runWalledCase(spec, botFile, ticks = 1500) {
   return { ...result, pass: spec.passes(result) && result.errors === 0 };
 }
 
-module.exports = { WALLED_CASES, runWalledCase };
+module.exports = {
+  AWAY,
+  HOME,
+  SEATS,
+  SOURCE,
+  SRC,
+  WALLED_CASES,
+  buildWalled: build,
+  fillHome,
+  runWalledCase,
+  servesAway,
+  wallsOf
+};

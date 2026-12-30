@@ -79,6 +79,7 @@ interface RoomScan {
   roadSig: string;
   obstaclePositions?: Set<number>;
   obsSig?: string;
+  walls?: Structure[];
 }
 
 interface TickWorldCache {
@@ -503,8 +504,94 @@ function getRoomSites(scan: RoomScan): ConstructionSite[] {
 }
 
 function isSealed(scan: RoomScan, terrain: RoomTerrain, at: { x: number; y: number }): boolean {
-  const walls = scan.allStructures.filter(s => s.structureType === STRUCTURE_WALL && s.pos.inRangeTo(at.x, at.y, 1));
+  const walls = wallsRound(scan, at);
   return walls.length > 0 && walls.length >= countSpots(terrain, at.x, at.y);
+}
+
+function wallsRound(scan: RoomScan, at: { x: number; y: number }): Structure[] {
+  if (!scan.walls) scan.walls = scan.allStructures.filter(s => s.structureType === STRUCTURE_WALL);
+  return scan.walls.filter(s => s.pos.inRangeTo(at.x, at.y, 1));
+}
+
+const NEIGHBOURS: [number, number][] = [
+  [0, -1],
+  [1, -1],
+  [1, 0],
+  [1, 1],
+  [0, 1],
+  [-1, 1],
+  [-1, 0],
+  [-1, -1]
+];
+
+/** The tiles a creep can walk to from the exits of the room or from a spawn of ours, round all that is built. */
+function walkableFromOutside(scan: RoomScan, terrain: RoomTerrain): Set<number> {
+  const { obstaclePositions } = getRoomObstacles(scan);
+  const free = (x: number, y: number): boolean =>
+    x >= 0 &&
+    x <= 49 &&
+    y >= 0 &&
+    y <= 49 &&
+    terrain.get(x, y) !== TERRAIN_MASK_WALL &&
+    !obstaclePositions.has(x * 50 + y);
+  const queue: [number, number][] = [];
+  const seen = new Set<number>();
+  const visit = (x: number, y: number): void => {
+    if (!free(x, y) || seen.has(x * 50 + y)) return;
+    seen.add(x * 50 + y);
+    queue.push([x, y]);
+  };
+  for (let i = 0; i < 50; i++) {
+    visit(i, 0);
+    visit(i, 49);
+    visit(0, i);
+    visit(49, i);
+  }
+  for (const s of scan.myStructures) {
+    if (s.structureType === STRUCTURE_SPAWN) NEIGHBOURS.forEach(([dx, dy]) => visit(s.pos.x + dx, s.pos.y + dy));
+  }
+  for (const [x, y] of queue) {
+    NEIGHBOURS.forEach(([dx, dy]) => visit(x + dx, y + dy));
+  }
+  return seen;
+}
+
+/** The wall chosen at each sealed source. It stands until something is built or falls in the room. */
+const chosenWalls = new Map<string, { sig: string; id?: string }>();
+
+function wallToBreak(scan: RoomScan, terrain: RoomTerrain, srcId: string, walls: Structure[]): Structure | undefined {
+  const sig = getRoomObstacles(scan).obsSig;
+  let choice = chosenWalls.get(srcId);
+  if (choice?.sig !== sig) {
+    const outside = walkableFromOutside(scan, terrain);
+    // The walls of a novice area have no hits and cannot be broken.
+    const [weakest] = walls
+      .filter(w => w.hits > 0 && NEIGHBOURS.some(([dx, dy]) => outside.has((w.pos.x + dx) * 50 + w.pos.y + dy)))
+      .sort((a, b) => a.hits - b.hits);
+    choice = { sig, id: weakest?.id };
+    chosenWalls.set(srcId, choice);
+  }
+  return walls.find(w => w.id === choice?.id);
+}
+
+/** Where a source can be dug from, and what to break when that is nowhere. */
+function seatsAt(
+  scan: RoomScan,
+  terrain: RoomTerrain,
+  srcId: string,
+  at: { x: number; y: number },
+  ground = countSpots(terrain, at.x, at.y)
+): Pick<ObservedNode, "ground" | "spots" | "sealed" | "wall"> {
+  const walls = wallsRound(scan, at);
+  const spots = ground - walls.length;
+  if (walls.length === 0 || spots > 0) return { ground, spots };
+  const wall = wallToBreak(scan, terrain, srcId, walls);
+  return {
+    ground,
+    spots: 0,
+    sealed: true,
+    ...(wall ? { wall: { x: wall.pos.x, y: wall.pos.y, hits: wall.hits } } : {})
+  };
 }
 
 function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldCache {
@@ -560,7 +647,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
         room: rName,
         x: src.pos.x,
         y: src.pos.y,
-        spots: existingSrc ? existingSrc.spots : terrain ? countSpots(terrain, src.pos.x, src.pos.y) : 0,
+        ...(terrain ? seatsAt(scan, terrain, srcId, src.pos, existingSrc?.ground) : { spots: existingSrc?.spots ?? 0 }),
         controllerNodeId: ctrlId,
         energyCapacity: src.energyCapacity
       };
@@ -1200,7 +1287,7 @@ function homeOf(c: Creep, { hubs, miningRoomOf, hunts }: Realm, worldCache: Reco
     c.room.name !== candidate && !roomsConnect(trailOf, c.room.name, candidate) ? c.room.name : candidate;
   const job = c.memory.job ?? "";
   const { opRoom } = c.memory;
-  const source = /(?:^(?:mine|work|haul|roadHaul):|<)(src:[^-]+)/.exec(job)?.[1];
+  const source = /(?:^(?:mine|breach|work|haul|roadHaul):|<)(src:[^-]+)/.exec(job)?.[1];
   const miner = source && miningRoomOf[source];
   if (miner) return pick(miner);
   const site = /^build:([^:]+):/.exec(job)?.[1];
@@ -1351,6 +1438,7 @@ function sharedOf(cache: TickWorldCache): Shared {
       live: isLive,
       controllerNodeId: obs.controllerNodeId,
       sourceCapEt,
+      ...(obs.sealed ? { sealed: true, wall: obs.wall } : {}),
       source: liveSrc,
       piles: pilesHere,
       stores: storesHere,

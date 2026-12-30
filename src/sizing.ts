@@ -12,6 +12,7 @@ import {
   CARRY_CAP,
   CORE_SERVICE_CARRY_PER_SENDER,
   CREEP_LIFE,
+  DISMANTLE_HITS,
   FIGHT_PART_COST,
   FighterShape,
   HARVEST_POWER,
@@ -111,6 +112,33 @@ export function carryingMinerBody(
   if (!rest) return null;
   const body = { ...rest, carry };
   return partCount(body) <= BODY_PART_LIMIT ? body : null;
+}
+
+/**
+ * Opens a walled source, one breaker after another. It has at least the parts of `miner`, the body that will dig
+ * there, so it can stay and dig; more WORK or MOVE only when opening sooner pays for them. `worth` is what the source
+ * nets over the horizon once open, less every body. Null when no body earns its cost.
+ */
+export function breakerBody(
+  budget: number,
+  miner: BodyShape,
+  job: { hits: number; walk: number; gainEt: number; horizon: number }
+): { body: BodyShape; worth: number; opensIn: number; lives: number } | null {
+  let best: ReturnType<typeof breakerBody> = null;
+  for (let work = miner.work; work < BODY_PART_LIMIT; work++) {
+    for (let move = Math.max(1, miner.move); move <= Math.max(work, miner.move); move++) {
+      const body = { work, carry: 0, move };
+      if (bodyCost(body) > budget || partCount(body) > BODY_PART_LIMIT) break;
+      const walk = job.walk * walkPace(body);
+      if (walk >= CREEP_LIFE) continue;
+      const digging = Math.ceil(job.hits / (work * DISMANTLE_HITS));
+      const lives = Math.ceil(digging / (CREEP_LIFE - walk));
+      const opensIn = partCount(body) * SPAWN_TICKS_PER_PART + walk + digging;
+      const worth = job.gainEt * (job.horizon - opensIn) - lives * bodyCost(body);
+      if (worth > (best ? best.worth : 0)) best = { body, worth, opensIn, lives };
+    }
+  }
+  return best;
 }
 
 /**
