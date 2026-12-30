@@ -419,6 +419,9 @@ function bestExitCandidate(
   return { pos: best, total: bestTotal, there: bestThere };
 }
 
+/** Tiles looked at for a way past keeper rooms. The game's own 2000 ends short of the way round, in the nearest dead end. */
+const WAY_ROUND_OPS = 20000;
+
 /** Move helper using only the creep + target node position (cross-room safe!). */
 function moveToward(
   creep: Creep,
@@ -458,7 +461,12 @@ function moveToward(
         stepOffBorder(creep, opts);
         return false;
       }
-      creep.moveTo(new RoomPosition(target.x, target.y, target.room), { ...opts, range: stopRange, reusePath: 50 });
+      creep.moveTo(new RoomPosition(target.x, target.y, target.room), {
+        ...opts,
+        range: stopRange,
+        reusePath: 50,
+        maxOps: WAY_ROUND_OPS
+      });
       return false;
     }
     const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
