@@ -1,31 +1,26 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
-import { Report, amount } from "./flow";
-import {
-  runFilling,
-  runHauling,
-  runHubKeeper,
-  runSourceMining,
-  runTeller,
-  scoreHaul,
-  scoreMine,
-  scoreRoadHaul
-} from "./ops";
-import { PLAN_INTERVAL, crewed, haulPath } from "./defs/shared";
+import { huntOp, scoreHunt } from "./defs/hunt";
+import type { OpsBodyShape } from "./types";
+import { PLAN_INTERVAL } from "./defs/shared";
+import type { Report } from "./flow";
 import { bidOp } from "./defs/bid";
 import { breachOp } from "./defs/breach";
 import { buildOp } from "./defs/build";
 import { claimOp } from "./defs/claim";
 import { clearCoreOp } from "./defs/clearCore";
 import { crossOp } from "./defs/cross";
+import { fillOp } from "./defs/fill";
 import { guardOp } from "./defs/guard";
 import { haulMineralOp } from "./defs/haulMineral";
-import { huntOp, scoreHunt } from "./defs/hunt";
+import { haulOp } from "./defs/haul";
 import { linkOp } from "./defs/link";
 import { minHaulOp } from "./defs/minHaul";
 import { mineMineralOp } from "./defs/mineMineral";
+import { mineOp } from "./defs/mine";
 import { reactOp } from "./defs/react";
 import { repairOp } from "./defs/repair";
 import { reserveOp } from "./defs/reserve";
+import { roadHaulOp } from "./defs/roadHaul";
 import { scoutOp } from "./defs/scout";
 import { sellOp } from "./defs/sell";
 import { sendOp } from "./defs/send";
@@ -34,8 +29,6 @@ import { towerOp } from "./defs/tower";
 import { unclaimOp } from "./defs/unclaim";
 import { upgradeOp } from "./defs/upgrade";
 import { workOp } from "./defs/work";
-import type { NodeGraph, OpsBodyShape } from "./types";
-import { loadedTripTicks } from "../primitives";
 
 export { PLAN_INTERVAL };
 
@@ -43,102 +36,16 @@ const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
 
 export const OP_TYPES: OpTypes = {
   spawn: spawnOp,
-  mine: {
-    actor: "creep",
-    traits: { domain: "energy", boundary: true },
-    station: i => i.sourceNodeId,
-    id: i => `mine:${i.sourceNodeId}`,
-    score: i =>
-      crewed(
-        "energy",
-        i.handTo ?? i.sourceNodeId,
-        i.crew,
-        ttl => scoreMine(i.crew.body, ttl, i.sourceRate),
-        i.sourceRate
-      ),
-    run: ({ graph }, i, creep) => {
-      const source = graph.nodes[i.sourceNodeId];
-      const crew = graph.rooms[graph.roomName].creeps.filter(c => !c.spawning);
-      return source ? runSourceMining(source, creep, crew, graph.spawnNode?.refills, i.handTo) : null;
-    }
-  },
-  haul: {
-    actor: "creep",
-    traits: { domain: "logistics" },
-    station: i => i.supply.at,
-    id: i => `haul:${haulPath(i)}`,
-    score: i =>
-      crewed(
-        "energy",
-        i.toNodeId,
-        i.crew,
-        ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate),
-        i.supply.rate,
-        i.supply
-      ),
-    run: ({ graph }, i, creep) => haulRun(graph, i, creep, false, 0)
-  },
-  roadHaul: {
-    actor: "creep",
-    traits: { domain: "logistics" },
-    station: i => i.supply.at,
-    id: i => `roadHaul:${haulPath(i)}`,
-    score: i =>
-      crewed(
-        "energy",
-        i.toNodeId,
-        i.crew,
-        ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles, i.swampTiles ?? 0, i.crew.rate),
-        i.supply.rate,
-        i.supply
-      ),
-    run: ({ graph }, i, creep) => haulRun(graph, i, creep, true, i.tiles)
-  },
+  mine: mineOp,
+  haul: haulOp,
+  roadHaul: roadHaulOp,
   link: linkOp,
   upgrade: upgradeOp,
   work: workOp,
   build: buildOp,
   repair: repairOp,
   reserve: reserveOp,
-  fill: {
-    actor: "creep",
-    traits: { domain: "logistics" },
-    station: i => i.supply.at,
-    id: i => `fill:${i.supply.at}`,
-    score: i =>
-      crewed(
-        "energy",
-        i.supply.at,
-        i.crew,
-        ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate),
-        i.supply.rate,
-        i.supply
-      ),
-    run: ({ graph, sacs }, i, creep) => {
-      const hub = graph.nodes[i.supply.at];
-      if (!hub) return null;
-      const crew = graph.rooms[graph.roomName].creeps
-        .filter(c => !c.spawning && c.memory.job === creep.memory.job)
-        .sort((a, b) => a.name.localeCompare(b.name));
-      const slot = Math.max(
-        0,
-        crew.findIndex(c => c.id === creep.id)
-      );
-      const peers = crew
-        .map((c, idx) => ({ c, idx }))
-        .filter(p => p.c.id !== creep.id)
-        .map(({ c, idx }) => ({
-          x: c.pos.x,
-          y: c.pos.y,
-          energy: c.store[RESOURCE_ENERGY],
-          slot: idx,
-          toSpawn: Boolean(c.memory.toSpawn),
-          loading: !c.memory.d,
-          hasRoom: c.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-        }));
-      return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
-    }
-  },
+  fill: fillOp,
   mineMineral: mineMineralOp,
   haulMineral: haulMineralOp,
   minHaul: minHaulOp,
@@ -156,33 +63,6 @@ export const OP_TYPES: OpTypes = {
   hunt: huntOp,
   tower: towerOp
 };
-
-function haulRun(
-  graph: NodeGraph,
-  i: { supply: { at: string }; toNodeId: string; dist: number; leave?: number },
-  creep: Creep,
-  roaded: boolean,
-  tiles: number
-): Report<"energy"> | null {
-  const from = graph.nodes[i.supply.at];
-  const to = graph.nodes[i.toNodeId];
-  if (!from || !to) return null;
-  if (from.id === to.id && from.kind === "spawn" && from.link) {
-    const ctrl = graph.controllerNode ?? undefined;
-    return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);
-  }
-  const steps = roaded && tiles > 0 ? tiles : Math.max(1, i.dist - 1);
-  const work = creep.getActiveBodyparts(WORK);
-  const carry = creep.getActiveBodyparts(CARRY);
-  const move = creep.getActiveBodyparts(MOVE);
-  const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
-  const loadedTicks = loadedTripTicks(work, carry, move, steps, roaded);
-  const emptyPace = move <= 0 ? 1 : Math.max(1, Math.ceil(work / (move * (roaded ? 2 : 1))));
-  const emptySteps = roaded && work * 5 <= move ? Math.max(1, Math.min(steps, i.dist - 1)) : steps;
-  const tripTicks = wait + loadedTicks;
-  const roundTripTicks = wait + emptySteps * emptyPace + loadedTicks;
-  return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0);
-}
 
 export function typeOf<K extends OpKind>(kind: K): OpType<K> {
   return OP_TYPES[kind] as unknown as OpType<K>;
