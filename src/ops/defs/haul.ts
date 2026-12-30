@@ -767,7 +767,13 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
     return done();
   }
 
-  const ctrlLinkNeeds = Boolean(link && ctrlNode?.link && ctrlNode.link.store.getFreeCapacity(RESOURCE_ENERGY) >= 400);
+  const ctrlFree = ctrlNode?.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+  const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
+  const ctrlLinkNeeds = Boolean(
+    link &&
+      ctrlNode?.link &&
+      (hasInboundLinks ? ctrlFree >= 400 && (link.cooldown ?? 0) <= 1 : ctrlFree >= 400 || (link.cooldown ?? 0) > 0)
+  );
 
   const holdAtHub = (): void => {
     if (nodeRange(creep, hubNode) > 2) moveToward(creep, hubNode, 2, { reusePath: 4 });
@@ -831,7 +837,13 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   const ctrlFree = ctrlNode?.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
   const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
   const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
-  const ctrlTakes = Boolean(link && ctrlNode?.link && ctrlNode.linkFed && ctrlFree >= 400 && linkReady);
+  const ctrlTakes = Boolean(
+    link &&
+      ctrlNode?.link &&
+      ctrlNode.linkFed &&
+      linkReady &&
+      (ctrlFree >= 400 || (!hasInboundLinks && (link.cooldown ?? 0) > 0))
+  );
   const carried = creep.store[RESOURCE_ENERGY];
   const reserve = hubNode.filler ? heldForBodies(hubNode) : 0;
   const spare = (bank?.store[RESOURCE_ENERGY] ?? 0) - reserve;
