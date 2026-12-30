@@ -87,7 +87,11 @@ Whole races, one draw each, all rooms level 8:
 |---|---|
 | no market | 1,212,187 |
 | market, bot as it is (four terminals, no labs) | 1,214,809 |
-| market, prototype with the jam cleared | still running |
+| market, prototype with the jam cleared | 1,210,712 |
+
+A tie: 0.1% is far inside the noise. The model above promised 20%, with minerals without limit, labs in every room and
+no extra spawning. This market sells enough U for about 29 WORK parts on GH, and the 2x2 burns about 52. The prototype
+race ran without the road fix and needed `--max-sim 700000`, since new labs hold back the skips.
 
 ## Left out of the model
 
