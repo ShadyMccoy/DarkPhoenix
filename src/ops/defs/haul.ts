@@ -836,10 +836,14 @@ export function runHubKeeper(hubNode: WorldNode, ctrlNode: WorldNode | undefined
 
   const ctrlFree = ctrlNode?.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
   const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
+  const cap = creep.store.getCapacity(RESOURCE_ENERGY);
+  const preloadLead = cap >= 800 ? 1 : Math.min(4, Math.ceil(800 / Math.max(50, cap)) * 2);
   const ctrlLinkNeeds = Boolean(
     link &&
       ctrlNode?.link &&
-      (hasInboundLinks ? ctrlFree >= 400 && (link.cooldown ?? 0) <= 1 : ctrlFree >= 400 || (link.cooldown ?? 0) > 0)
+      (hasInboundLinks
+        ? ctrlFree >= 400 && (link.cooldown ?? 0) <= preloadLead
+        : ctrlFree >= 400 || (link.cooldown ?? 0) > 0)
   );
 
   const holdAtHub = (): void => {
@@ -903,7 +907,9 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   const spawn = hubNode.refills?.find(r => r.structureType === STRUCTURE_SPAWN && near(creep, r));
   const ctrlFree = ctrlNode?.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
   const hasInboundLinks = (hubNode.linkInflowEt ?? 0) > 0;
-  const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= 1;
+  const cap = creep.store.getCapacity(RESOURCE_ENERGY);
+  const preloadLead = cap >= 800 ? 1 : Math.min(4, Math.ceil(800 / Math.max(50, cap)) * 2);
+  const linkReady = !hasInboundLinks || (link?.cooldown ?? 0) <= preloadLead;
   const ctrlTakes = Boolean(
     link &&
       ctrlNode?.link &&
