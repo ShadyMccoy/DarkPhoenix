@@ -167,6 +167,13 @@ export function nextExitsToward(fromRoom: string, toRoom: string, allowRaids = f
   return out;
 }
 
+/** Every way there goes through a raid: nobody but guards and scouts sets out. */
+export const wayRaided = (from: string, to: string): boolean =>
+  from !== to &&
+  raidsNow().size > 0 &&
+  nextExitsToward(from, to).length === 0 &&
+  nextExitsToward(from, to, true).length > 0;
+
 function bestExitCandidate(
   room: Room,
   cx: number,
@@ -266,12 +273,7 @@ export function moveToward(
     const exitDirs = guardedHere ? [] : nextExitsToward(roomName, targetRoom, allowRaids);
     const dirCount = exitDirs.length;
     if (dirCount === 0) {
-      if (
-        !allowRaids &&
-        !guardedHere &&
-        raidsNow().size > 0 &&
-        nextExitsToward(roomName, targetRoom, true).length > 0
-      ) {
+      if (!allowRaids && !guardedHere && wayRaided(roomName, targetRoom)) {
         stepOffBorder(creep, opts);
         return false;
       }

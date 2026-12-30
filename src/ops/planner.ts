@@ -781,6 +781,35 @@ function canReachOp(graph: NodeGraph, op: Op, c: Creep): boolean {
   return canReachStation(c, stationOfOp(graph, op), isHaulLike(op) ? op.inputs.dist ?? 0 : 0);
 }
 
+/** The first room in `rooms`, other than home, this op sends its creeps into. */
+function awayRoomIn(graph: NodeGraph, op: Op, rooms: Record<string, unknown>): string | undefined {
+  const kind = op.kind;
+  if (kind === "guard" || kind === "clearCore" || kind === "scout" || kind === "cross" || kind === "spawn")
+    return undefined;
+  const home = graph.roomName;
+  const nodes = graph.nodes;
+  const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
+    supply?: { at: string };
+    site?: { room: string };
+  };
+  let r: string | undefined = nodes[at.sourceNodeId ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = nodes[at.controllerNodeId ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = nodes[at.toNodeId ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = nodes[at.supply?.at ?? ""]?.room;
+  if (r !== undefined && r !== home && rooms[r]) return r;
+  r = at.site?.room;
+  return r !== undefined && r !== home && rooms[r] ? r : undefined;
+}
+
+/** The raided room, other than home, this op sends its creeps into. */
+export const raidedRoom = (graph: NodeGraph, op: Op): string | undefined => awayRoomIn(graph, op, graph.raids);
+
+const isCutOff = (graph: NodeGraph, op: Op): boolean =>
+  graph.cutOff !== undefined && awayRoomIn(graph, op, graph.cutOff) !== undefined;
+
 /** Which creep changes job: the plan's staffing, never the loop's choice. Whoever is left without one joins `idle`. */
 export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = []): Map<Creep, string> {
   const { creeps } = graph.rooms[graph.roomName];
@@ -911,6 +940,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     const order: OpKind[] = producer ? ["mine", "haul", "build", "upgrade"] : ["build", "upgrade", "haul", "mine"];
     const rank = (k: OpKind): number => (order.includes(k) ? order.indexOf(k) : order.length);
     const fits = (op: Op): boolean => {
+      if (isCutOff(graph, op) && c.room.name === graph.roomName) return false;
       if (op.kind === "mine" && producer) return haveOf(op.id) + op.target < (graph.nodes[op.id.slice(5)]?.spots ?? 0);
       if (op.kind === "fill" && haveOf(op.id) > 0 && isHaulJob(c.memory.job ?? "")) return false;
       if (!canReachOp(graph, op, c)) return false;
@@ -4301,30 +4331,6 @@ function planHunts(graph: NodeGraph, spawnNode: WorldNode): Map<string, [OpOf<"s
   return hunts;
 }
 
-/** The raided room, other than home, this op sends its creeps into. */
-export function raidedRoom(graph: NodeGraph, op: Op): string | undefined {
-  const kind = op.kind;
-  if (kind === "guard" || kind === "clearCore" || kind === "scout" || kind === "cross" || kind === "spawn")
-    return undefined;
-  const home = graph.roomName;
-  const raids = graph.raids;
-  const nodes = graph.nodes;
-  const at = op.inputs as Partial<Record<"sourceNodeId" | "controllerNodeId" | "toNodeId", string>> & {
-    supply?: { at: string };
-    site?: { room: string };
-  };
-  let r: string | undefined = nodes[at.sourceNodeId ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = nodes[at.controllerNodeId ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = nodes[at.toNodeId ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = nodes[at.supply?.at ?? ""]?.room;
-  if (r !== undefined && r !== home && raids[r]) return r;
-  r = at.site?.room;
-  return r !== undefined && r !== home && raids[r] ? r : undefined;
-}
-
 /** Pick the single next spawn order using one headcount and chain-first priority:
  *   1. Heartbeat (emergency recovery)
  *   2. First body (have === 0) of each op in priority order so a complete
@@ -4578,6 +4584,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       op.retiring ||
       BODILESS_SET.has(op.kind) ||
       raidedRoom(graph, op) ||
+      isCutOff(graph, op) ||
       (op.kind === "hunt" && op.inputs.room !== graph.roomName && graph.raids[op.inputs.room]) ||
       idleReservation(op) ||
       unfedBuild(op) ||
