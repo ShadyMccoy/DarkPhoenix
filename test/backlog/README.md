@@ -13,7 +13,8 @@ Live is `fa507e4`. `master` is ahead of it and has not been pushed live.
 1. ~~**`LH2`**~~ (**fixed `4bc8d23`**, `long-haul.test.ts` `4/4`): `waitingForMiner` in `src/ops/planner.ts` (`headcount()`)
    holds source haulers while their miner's ETA exceeds hauler ETA (`E2S23 108t: 602->6`, `125t: 815->3`; E1S24 non-stocked
    3-start `totalCp 46,696->46,196`, `harv +1,008`, `creeps 30->29`, `rot 0`).
-2. **Before the next live push: `ops-centre-mining`** (`5/6` on `164436a`: timing 1 hunter-killed `0.8142 < 0.85`) passes on `fa507e4` and fails since (`centre-mining` active on `swarm/centre-mining`).
+2. ~~**Before the next live push: `ops-centre-mining`**~~ (**fixed `01f0ae6`**, `ops-centre-mining` `6/6`): cross-room `src->ctrl`
+   overflow stall + `FIX-REMOTE-HAUL-LASTTRIP` (`timing 1`: `centre.landed 32.57->37.28 e/t`, `0.814->0.932`, `buried 1050->0`).
    On `164436a`: `ops-buy` (`7/7`) and `ops-react-10` (`11/11`) are **green**; `ops-cross-room-exit` (`5/8`, stale `range=3` vs `controllerRock`) and `ops-fed-spawn2` (`0/1`, `0.7` saturation gate) remain red (`boost-labs-sites` active).
 3. **CPU of a lost shard:** `shareCpu` (`src/ops/shards.ts`) leaves a shard without rooms what it has, so shard1 keeps
    28 of 300 CPU after its last room was lost, and the bot may send a claimer there again. Proposed, not ruled on: give
