@@ -81,11 +81,13 @@ describe("ops cross-room exit routing guard", function () {
 
     const visited = new Set<string>();
     const dropTicks: number[] = [];
+    const dropSpots: { x: number; y: number }[] = [];
     const origAction = sim.onCreepAction;
     sim.onCreepAction = (cr: any, action: string, delta: number) => {
       if (origAction) origAction(cr, action, delta);
       if (cr.name === haulerName && action === "drop" && cr.room === HOME) {
         dropTicks.push(sim.gameTime);
+        dropSpots.push({ x: cr.x, y: cr.y });
       }
     };
 
@@ -108,8 +110,23 @@ describe("ops cross-room exit routing guard", function () {
       if (live) visited.add(live.room);
     }
 
-    const optOneWay = walkPath(terrainOf(sim), { room: c.srcRoom, ...c.srcPos }, { room: HOME, ...CTRL }, 3)!.dist;
-    const optRt = 2 * (optOneWay + 2);
+    const dropPos = dropSpots[0];
+    if (dropPos) {
+      assert.isAtMost(
+        Math.max(Math.abs(dropPos.x - CTRL.x), Math.abs(dropPos.y - CTRL.y)),
+        2,
+        `${c.label}: drop tile (${dropPos.x},${dropPos.y}) is too far from controller`
+      );
+    }
+    const target = dropPos ?? CTRL;
+    const range = dropPos ? 0 : 1;
+    const optOneWay = walkPath(
+      terrainOf(sim),
+      { room: c.srcRoom, x: c.srcPos.x + 1, y: c.srcPos.y },
+      { room: HOME, x: target.x, y: target.y },
+      range
+    )!.dist;
+    const optRt = 2 * optOneWay;
     const diffs: number[] = [];
     for (let i = 1; i < dropTicks.length; i++) diffs.push(dropTicks[i] - dropTicks[i - 1]);
     const avgRt = diffs.length > 0 ? diffs.reduce((a, b) => a + b, 0) / diffs.length : Infinity;
