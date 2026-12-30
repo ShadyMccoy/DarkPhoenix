@@ -9,6 +9,8 @@
  */
 "use strict";
 
+const { seatController } = require("./controllerRock");
+
 const HOME_5X5 = "W2N2";
 const HUB_MINERALS = {
   W2N2: "H",
@@ -142,11 +144,15 @@ function makeGrid5x5(rx, ry) {
     }
   };
   for (const s of spec.sources) clearAround(s, 2);
-  clearAround(spec.controller, 2);
   if (spec.spawn) clearAround(spec.spawn, 4);
   if (spec.mineral) clearAround([spec.mineral.x, spec.mineral.y], 1);
 
-  return g.map(r => r.join(""));
+  return seatController(g.map(r => r.join("")), [
+    { type: "controller", x: spec.controller[0], y: spec.controller[1] },
+    ...spec.sources.map(([x, y]) => ({ type: "source", x, y })),
+    ...(spec.spawn ? [{ type: "spawn", x: spec.spawn[0], y: spec.spawn[1] }] : []),
+    ...(spec.mineral ? [{ type: "mineral", ...spec.mineral }] : [])
+  ]);
 }
 
 function add5x5(sim, opts = {}) {

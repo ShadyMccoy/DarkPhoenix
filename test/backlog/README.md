@@ -6,6 +6,17 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
+## Crowded controllers (2026-12-29)
+
+Every test world now has its controller in rock, as real rooms do (`docs/EMPIRE.md`). Three claims in `test/world/` that held
+in the open no longer do. Their bars are unchanged, so they are red until the bot copes:
+
+| Test | In the open | In rock | Bar |
+|---|---:|---:|---:|
+| `ops-feed` `feed-preterm`: points a tick in a level 3 room fed by its level 8 neighbour | 26.2 | 21.8 (14.2 to 24.6 with the rock turned four ways) | above 25 |
+| `ops-shared-link`: share of upgrader work standing empty beside a full bank | 7.9% | 13.2% (3.9% to 13.2%) | below 10% |
+| `ops-react-10`: hires made to wait by a lab tender, in 5,000 ticks | 0 | 1 | 0 |
+
 ## Ranked Open Backlog (as of `ad9426f`)
 
 **Methodology (owner, 2026-12-28):** Match each change to the **smallest, fastest gym that directly tests its mechanism**. Do **not** use long-running sims (`race:rcl8`, `audit:gcl`, `audit:v2`, or multi-minute boards) to score or gate individual changes. Long sims are periodic trend checkpoints over batches of changes — just data points, and we can invent new scoring methods anytime. If a batch of gym-verified improvements makes a long sim worse, treat that as a signal to re-evaluate, isolate the interaction, or clean something up.
@@ -27,7 +38,8 @@ Goals in older sections are proposals, not agreed acceptance criteria. All singl
 | Rank | Id | Expected Gain | Per-Change Verification Method | Where |
 |---:|---|---|---|---|
 | 8 | **Boosted upgrading + market trading** (`MIN-BOOST` PR1–PR2b **merged `dd9afcc`**; `MIN-BUY` PR1 **`a2d733d`**; PR3/PR4 & `MIN-BUY` PR2–4 owner-gated) | Real `opsBot` `GH` **`+50.0%` CP/e** (`1.5000`, `err 0`, `labGH=0`) at RCL6 + **+5–10 e/t** trading (owner-gated) | `ops-boost` `5/5`, `min-boost-wire` `6/6`, `labs-boost` `9/9`, `ops-boost-helpers` `8/8`, `market-buy` `17/17` | `docs/MARKET.md`, Minerals below |
-| 9 | **Keeper & centre raid safety + auto-pick** (`W8`, **merged: `103445f`, `0dbade6`, `392fa96`**) | Protects **+29–31 e/t net**; `ops-keeper-raid-safety` `4/4`, `readraid-boosts` `10/10`, `w8-planhunts-pause` `5/5`, `ops-hunt` `6/6` | Targeted raid-evacuation world test (~12s) + filtered `npm run gym:keeper` | `docs/WORLD_PLAN.md` (`W8` & invader note) |
+| 9 | **Keeper & centre raid safety + auto-pick** (`W8`, auto-pick done 2026-12-29: `Memory.keeperRooms` is gone; raid safety **merged: `103445f`, `0dbade6`, `392fa96`**) | Protects **+29–31 e/t net**; `ops-keeper-raid-safety` `4/4`, `readraid-boosts` `10/10`, `w8-planhunts-pause` `5/5`, `ops-hunt` `6/6` | Targeted raid-evacuation world test (~12s) + filtered `npm run gym:keeper` | `docs/WORLD_PLAN.md` (`W8` & invader note) |
+| 9a | **Growing into the best rooms** (`ROOM-RANK`) | Best open room 123 e/t at level 8 against 36 for our weakest (planned, not raced) | `rank-rooms` unit tests, `gym:expand` | *Growing into the best rooms* below |
 | 10 | **Mineral/lab pipeline** (`MIN-DIGSIZE`, `MIN-BUILD`, `LABSITE-CACHE`, `TERM-LAB-ALIGN`, `MIN-LABS10`, **`MIN-HAUL` `b7ed5f6`** **merged**; `MIN-PRICE` owner-gated) | `MIN-DIGSIZE` cut crew `-6.4k`, val **`+3.7k..+12.4k`**; 10-lab fit **`0/41 -> 41/41`**; `ops-react-10` `7/7`, `ops-react` `7/7`, `ops-min-haul` `3/3` | `ops-dig`, `ops-react-10`, `ops-min-haul`, `ops-chain`, `lab-site`, `term-lab-align` | Minerals below, `docs/LABS.md` |
 | 11 | **`CLAIM-MINE`** (**merged**: `dec2f19`, `e26c22b`, `97feb85`) | **`+1.45–1.85 NV@3/t`** + `+1.06%` spawn per spare GCL (~36× cheaper than reserving) | Done (`claim-shed-gcl3`: `W1N2` claimed @ `288t`, `shed-room ok`, `claim-mine*` `19/19`) | Phased Roadmap below |
 | 12 | **`R7-HOME-BUILD-RESERVE` + `R7-PINNED-RELAY`** (**parked**, 2 strikes) | Strike 2 (`!buildingSites`-gated, `docs/attempts/r7-strike2.patch`) still regressed `3x3v2-rcl7.json@1200t` (`ext -1, extBuiltE -535`) during brief `home=0` gaps | Parked (`docs/attempts/r7-home-pin-race.patch`, `r7-strike2.patch`) | Rows 54 & 56 below |
@@ -102,6 +114,35 @@ tick; digging and deliveries stayed inside the test's bands. No other gym, race 
 and let `settleBoth` count each source once it has been hauled. Until then compare multi-room numbers only with numbers
 taken under the same setting. Still open after that: a search from inside a room to a goal in the same room never
 leaves the room, though the game's may.
+
+## Growing into the best rooms (`ROOM-RANK`, 2026-12-29)
+
+**Goal (owner):** always work towards the best level 8 rooms. Rank a room by the plan it would have at level 8, by the
+bot's own scoring, keeper rooms and minerals included: the mean of what it earns alone (our other rooms given up, since
+parents may be unclaimed later) and what it adds to them. The ranking must end up inside the bot. Today it is a script
+only: `npm run rank:rooms` (`test/sim/rankRooms.ts`, `test/sim/imagine.ts`).
+
+In this order, except where noted:
+
+| Id | What | Known | Check |
+|---|---|---|---|
+| `ROOM-RANK-1` | Move the ranking from `test/sim` into `src/ops` as a pure module: a world in, scores out. The script becomes a thin shell over it | It calls only the real planner, but builds its rooms with the test helper `imagine.ts` | `test/unit/rank-rooms.test.ts` against the new module; the script prints the same table |
+| `ROOM-RANK-2` | Run it in the bot: a few rooms at a time when CPU is spare, scores kept in Memory with their tick, a room ranked again when a neighbour changes hands | About 0.1 s a room in a dev container, so 50 rooms never fit in one tick. The bot stores no minerals of rooms it scouts; the ranking needs type and density | A tick never spends more than its share; a global reset loses nothing |
+| `ROOM-RANK-3` | Claim by score instead of `landWorth` (sources over walk, `src/ops/colonies.ts`) | Walk and danger still count: a far or raided room costs more to settle. Two rooms may want the same sources, so rank again after each claim | `npm run gym:expand`; a world test where the best room is not the nearest |
+| `CORE-CLEAR` | Kill a level 0 invader core that blocks a room worth claiming | Live, 4 of the 7 best rooms (W6S23, W3S24, W3S25, W7S24) have or just had one. The stronghold next door plants them again every 2,000 ticks, so clear just before the claimer arrives. The bot clears cores only in rooms it mines | World test: a core in the best room, claimed within one replanting |
+| `CLAIM-REACH` | Send claimers farther, or from a farther home that can pay 650 | W1S33 and W1S34 were open and unclaimed: homes near enough were level 2, and level 3 homes were four rooms off | `gym:expand` case with a poor near home and a rich far one |
+| `STRONGHOLD-END` | Look again at a stronghold's room once it has collapsed | A room with a stronghold is closed for good (`CLOSED_FOR_GOOD`, `src/ops/nodes.ts`) and scouts skip closed rooms. W5S24 collapses at tick 80,067,328; W6S23 and W7S24 count on its sources. The core's collapse timer says when. Needed before that tick | World test: a core with a timer; the room is scouted and used after it |
+| `KEEPER-CENTRE` | Price the centre room into the choice of keeper room | Each keeper room is judged by its own three sources; the centre room behind is seen only once one is held. Worth about +9 e/t (`W8`), so the bot may hold the wrong one of two | `gym:keeper` with two keeper rooms, one with a way to the centre |
+| `KEEPER-LIVE` | Watch the first live hunts | Nothing hunts before level 7: the cheapest hunter costs 2,770 energy and a level 6 room holds 2,300. Raids there are only waited out (`docs/WORLD_PLAN.md`, invader note) | Live ledger: planned against actual for `hunt` and its `mine` and `haul` ops |
+| `UNCLAIM-WEAK` | Give up the weakest room when a clearly better one is open and no GCL slot is free. **Owner rules first**: when, and what becomes of its stores | 23 rooms, GCL 33 (2026-12-29), so not needed yet. CPU may bind sooner: about 12 per level 8 room against a cap of 300. Weakest then: W3S31, W4S28, W2S31, W1S31 | To be agreed |
+| `RESET-CPU` | Make the first tick after a restart cheap. Independent of the rest | Working out all walks of 22 homes takes 9 s in one tick in a dev container (live terrain, level 7). Most of it is `edgeBetween`: every home walks to every source within three rooms, also those another home mines | The same world: first tick under 1 s, plans unchanged |
+
+## World tests that fail on `master` (`WORLD-RED`, 2026-12-30)
+
+Of the 152 files in `test/world`, 11 fail on master at `eacff1cc`, and the same tests after the keeper change: `ops-chain`,
+`ops-feed`, `ops-haul-distance`, `ops-hybrid-link`, `ops-labs`, `ops-last-room`, `ops-mineral-anchor`, `ops-react-10`,
+`ops-shared-link`, `ops-stock`, `ops-young-colony`. Causes not looked into. The whole folder takes 20 minutes, four
+files at a time.
 
 ## Rebuilding after a spawn is lost (`REBUILD`, 2026-12-29)
 

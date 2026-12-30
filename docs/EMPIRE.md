@@ -46,6 +46,13 @@ A skip is at most 50 times as long as the ticks just measured, so a long wait is
 
 Not carried through a skip: roads and containers do not wear, minerals do not grow, creeps do not age.
 
+### Controllers sit in rock (2026-12-29)
+
+Until this date every controller in our worlds stood in the open: 8 free tiles beside it, 48 within range 3. In 41
+captured real rooms it is always in a wall, with a median of 3 and 28. All worlds now do the same, saved ones too
+(`test/sim/controllerRock.js`). **Scores from before are not comparable**, and neither `--compare` nor the sprint
+notices: measure the base again. The stage worlds were grown in open rooms and get their rock when they load.
+
 ## What to run when
 
 | Step | Command | When |

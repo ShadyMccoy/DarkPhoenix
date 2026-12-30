@@ -48,6 +48,12 @@ export function roomXY(name: string): { rx: number; ry: number } {
     : { rx: 0, ry: 0 };
 }
 
+/** Rooms between two, a diagonal counting once. */
+export function roomsApart(a: string, b: string): number {
+  const [p, q] = [roomXY(a), roomXY(b)];
+  return Math.max(Math.abs(p.rx - q.rx), Math.abs(p.ry - q.ry));
+}
+
 interface Spot {
   x: number;
   y: number;
@@ -58,6 +64,12 @@ export function inKeeperRing(room: string): boolean {
   const m = /^[WE](\d+)[NS](\d+)$/.exec(room);
   const [x, y] = m ? [Number(m[1]) % 10, Number(m[2]) % 10] : [0, 0];
   return Math.max(Math.abs(x - 5), Math.abs(y - 5)) === 1;
+}
+
+/** The room in the middle of that ring: three rich sources, no keepers, and no way in but past them. */
+export function inKeeperCentre(room: string): boolean {
+  const m = /^[WE](\d+)[NS](\d+)$/.exec(room);
+  return m !== null && Number(m[1]) % 10 === 5 && Number(m[2]) % 10 === 5;
 }
 
 let closedRooms = new Set<string>();
@@ -104,6 +116,14 @@ export function eachGuardedTile(room: string, visit: (x: number, y: number) => v
   }
 }
 
+/** No walk from `a` to within `range` of `b` is shorter. Stepping over a border costs nothing. */
+export function leastWalk(a: Place, b: Place, range: number): number {
+  if (hasDoors()) return 0;
+  const [p, q] = [roomXY(a.room), roomXY(b.room)];
+  const along = (rooms: number, tiles: number): number => Math.abs(rooms * 50 + tiles) - Math.abs(rooms);
+  return Math.max(0, Math.max(along(p.rx - q.rx, a.x - b.x), along(p.ry - q.ry, a.y - b.y)) - range);
+}
+
 const roomAt = (rx: number, ry: number): string =>
   `${rx < 0 ? `W${-rx - 1}` : `E${rx}`}${ry < 0 ? `N${-ry - 1}` : `S${ry}`}`;
 
@@ -138,7 +158,8 @@ export class Flood {
   /** The portals that led to a tile. */
   private readonly landings = new Map<number, number[]>();
 
-  public constructor(private readonly terrainOf: TerrainOf, from: Place) {
+  /** Keepers in the `tamed` rooms are not reckoned with. */
+  public constructor(private readonly terrainOf: TerrainOf, from: Place, private readonly tamed: string[] = []) {
     const start = this.tile(from, this.addSheet(from.room));
     this.dist[start] = 0;
     this.buckets = [[start]];
@@ -271,10 +292,12 @@ export class Flood {
         this.cost[(row * 50 + y) * SIDE + col * 50 + x] = mask % 2 === WALL ? 0 : mask === SWAMP ? SWAMP_COST : 1;
       }
     }
-    eachGuardedTile(room, (x, y) => {
-      const tile = (row * 50 + y) * SIDE + col * 50 + x;
-      if (this.cost[tile]) this.cost[tile] = GUARDED_COST;
-    });
+    if (!this.tamed.includes(room)) {
+      eachGuardedTile(room, (x, y) => {
+        const tile = (row * 50 + y) * SIDE + col * 50 + x;
+        if (this.cost[tile]) this.cost[tile] = GUARDED_COST;
+      });
+    }
     for (const { x, y, to } of doorsOf(room)) this.doors.set((row * 50 + y) * SIDE + col * 50 + x, to);
   }
 

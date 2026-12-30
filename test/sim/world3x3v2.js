@@ -6,6 +6,8 @@
  */
 "use strict";
 
+const { seatController } = require("./controllerRock");
+
 const HOME = "W1N1";
 /** The corner room with two sources, for runs that start in a corner. */
 const CORNER = "W0N2";
@@ -55,7 +57,7 @@ const ROOM_SPECS = {
     walls: [
       // Corner massing
       [1, 1, 9, 8], [40, 1, 48, 8], [1, 41, 9, 48], [40, 41, 48, 48],
-      // Semi-constrained controller pocket (north/west contour, open south/east)
+      // Ridge north and west of the controller
       [19, 8, 28, 9], [19, 10, 20, 14],
       // Partial terrain bend shielding the far SE source (39,36)
       [32, 31, 35, 36], [35, 31, 40, 32],
@@ -196,17 +198,12 @@ function makeGrid(rx, ry, spec, present = Object.keys(ROOM_SPECS)) {
   for (const s of spec.sources) clearAround(s, 2);
   if (spec.spawn) clearAround(spec.spawn, 4);
   if (spec.mineral) clearAround([spec.mineral.x, spec.mineral.y], 1);
-  // Keep controller's own tile and south/east adjacency walkable while preserving its north/west pocket wall
-  const [cx, cy] = spec.controller;
-  for (let dy = -1; dy <= 2; dy++) {
-    for (let dx = -1; dx <= 2; dx++) {
-      const x = cx + dx;
-      const y = cy + dy;
-      if (x >= 2 && x <= 47 && y >= 2 && y <= 47 && g[y][x] === "#") g[y][x] = ".";
-    }
-  }
-
-  return g.map(row => row.join(""));
+  return seatController(g.map(row => row.join("")), [
+    { type: "controller", x: spec.controller[0], y: spec.controller[1] },
+    ...spec.sources.map(([x, y]) => ({ type: "source", x, y })),
+    ...[HOME_SPAWNS[name]].filter(Boolean).map(([x, y]) => ({ type: "spawn", x, y })),
+    ...(spec.mineral ? [{ type: "mineral", ...spec.mineral }] : [])
+  ]);
 }
 
 function add3x3v2(sim, opts = {}) {
