@@ -1254,8 +1254,11 @@ export function runHauling(
   }
 
   const linkFree = toNode.link?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+  const bareCtrlLinkDeposit =
+    fromNode.kind !== "spawn" && (toNode.stores?.length ?? 0) === 0 && linkFree >= Math.min(carried, 200);
   const depositLink =
-    toNode.kind === "relay" || (toNode.kind === "controller" && !toNode.linkFed && linkFree > 0)
+    toNode.kind === "relay" ||
+    (toNode.kind === "controller" && ((!toNode.linkFed && linkFree > 0) || bareCtrlLinkDeposit))
       ? toNode.link
       : undefined;
   // Otherwise deposit into a store at toNode if available; a filler draws only from the bank.
@@ -1283,7 +1286,7 @@ export function runHauling(
     toNode.kind === "relay" &&
     depositLink !== undefined &&
     linkFree > 0 &&
-    (Game.rooms[toNode.room]?.controller?.level ?? 0) >= 8 &&
+    (Game.rooms[toNode.room]?.controller?.level ?? 0) >= 7 &&
     creep.room.name === toNode.room &&
     nodeRange(creep, toNode) <= 2 &&
     !lastTrip &&
@@ -2390,7 +2393,11 @@ export function noteIncomingLinkShot(fromNode: WorldNode, toNode: WorldNode): vo
     linkShotTick = Game.time;
     linkShotTargets.clear();
   }
-  if (fromNode.kind === "relay" && toNode.link && linkCanFire(fromNode, toNode) > 0) {
+  if (
+    (fromNode.kind === "relay" || (fromNode.kind === "spawn" && toNode.kind === "controller")) &&
+    toNode.link &&
+    linkCanFire(fromNode, toNode) > 0
+  ) {
     linkShotTargets.add(toNode.link.id);
   }
 }
