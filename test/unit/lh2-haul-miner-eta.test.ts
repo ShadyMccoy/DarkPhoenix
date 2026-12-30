@@ -179,4 +179,92 @@ describe("LH2: haulers wait until their far miner ETA matches hauler ETA", () =>
     const pick = pickFor({ miner, includeUpgrade: false });
     assert.isNull(pick?.op ?? null);
   });
+
+  it("does not hold back haulers on home sources", () => {
+    const miner = makeCreep("mine:src:far", MINER_SLOW, { spawning: true });
+    const pick = pickFor({ miner, walk: 15 });
+    const homeGraph: any = {
+      tick: 500,
+      roomName: "E1S24",
+      rooms: { E1S24: { creeps: [miner], energyAvailable: 550, energyCapacityAvailable: 550 } },
+      relayNodes: [],
+      sourceNodes: [],
+      raids: {},
+      damagedRoads: [],
+      openSites: [],
+      nodes: {
+        "src:far": { id: "src:far", kind: "source", room: "E1S24", x: 20, y: 20, bufferedEnergy: 0 },
+        "ctrl:home": { id: "ctrl:home", kind: "controller", room: "E1S24", owned: true }
+      },
+      spawnNode: {
+        id: "spawn:E1S24",
+        bufferedEnergy: 0,
+        edges: { "src:far": { dist: 15, steps: 15, roaded: false } },
+        walks: { Spawn1: { "src:far": 15 } }
+      },
+      controllerNode: { id: "ctrl:home", bufferedEnergy: 0 }
+    };
+    const homePick = pickSpawn(homeGraph, {
+      ops: [
+        makeOp("mine:src:far", MINER_SLOW, {
+          priority: 500,
+          inputs: { sourceNodeId: "src:far", sourceRate: 5, crew: { walk: 15, body: MINER_SLOW, spawnNodeId: "spawn:E1S24" } },
+          score: { gives: [{ good: "energy", at: "src:far", rate: 5 }] }
+        }),
+        makeOp("haul:src:far->spawn:E1S24", HAULER, {
+          target: 2,
+          priority: 400,
+          inputs: { supply: { at: "src:far", rate: 5 }, toNodeId: "spawn:E1S24", dist: 16, crew: { walk: 15, body: HAULER, spawnNodeId: "spawn:E1S24" } },
+          score: { gives: [{ good: "energy", at: "spawn:E1S24", rate: 5 }] }
+        })
+      ],
+      expectedMinedEt: 5
+    } as any);
+    assert.isDefined(pick);
+    assert.equal(homePick?.op?.id, "haul:src:far->spawn:E1S24");
+  });
+
+  it("does not hold back replacement haulers on steady-state remote sources with an established hauler", () => {
+    const miner = makeCreep("mine:src:far", MINER_SLOW, { spawning: true });
+    const oldHauler = makeCreep("haul:src:far->spawn:E1S24", HAULER, { ttl: CREEP_LIFE - 200 });
+    const graph: any = {
+      tick: 500,
+      roomName: "E1S24",
+      rooms: { E1S24: { creeps: [miner, oldHauler], energyAvailable: 550, energyCapacityAvailable: 550 } },
+      relayNodes: [],
+      sourceNodes: [],
+      raids: {},
+      damagedRoads: [],
+      openSites: [],
+      nodes: {
+        "src:far": { id: "src:far", kind: "source", room: "E2S23", x: 20, y: 20, bufferedEnergy: 0, controllerNodeId: "ctrl:far" },
+        "ctrl:far": { id: "ctrl:far", kind: "controller", room: "E2S23", owned: false, reservedUntil: 0 },
+        "ctrl:home": { id: "ctrl:home", kind: "controller", room: "E1S24", owned: true }
+      },
+      spawnNode: {
+        id: "spawn:E1S24",
+        bufferedEnergy: 0,
+        edges: { "src:far": { dist: 108, steps: 108, roaded: false } },
+        walks: { Spawn1: { "src:far": 108 } }
+      },
+      controllerNode: { id: "ctrl:home", bufferedEnergy: 0 }
+    };
+    const pick = pickSpawn(graph, {
+      ops: [
+        makeOp("mine:src:far", MINER_SLOW, {
+          priority: 500,
+          inputs: { sourceNodeId: "src:far", sourceRate: 5, crew: { walk: 108, body: MINER_SLOW, spawnNodeId: "spawn:E1S24" } },
+          score: { gives: [{ good: "energy", at: "src:far", rate: 5 }] }
+        }),
+        makeOp("haul:src:far->spawn:E1S24", HAULER, {
+          target: 5,
+          priority: 400,
+          inputs: { supply: { at: "src:far", rate: 5 }, toNodeId: "spawn:E1S24", dist: 109, crew: { walk: 108, body: HAULER, spawnNodeId: "spawn:E1S24" } },
+          score: { gives: [{ good: "energy", at: "spawn:E1S24", rate: 5 }] }
+        })
+      ],
+      expectedMinedEt: 5
+    } as any);
+    assert.equal(pick?.op?.id, "haul:src:far->spawn:E1S24");
+  });
 });
