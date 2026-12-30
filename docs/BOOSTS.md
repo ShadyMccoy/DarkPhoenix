@@ -76,7 +76,18 @@ below. Each row is one draw of 6,000 to 9,000 ticks, so 2% between rows is noise
   a tile outside, and sending others round the two tiles, gave 1,168 ticks of upgrading instead of 0.
 - **Boosting too late.** `BOOST_MIN_TTL = 100` boosts an upgrader about to die. GH pays back in about 420 ticks.
 - **Fixed, it about breaks even.** 18 boosted parts give 9 points a tick. Energy sold and shipped takes 4.4,
-  spawning 2.5 more. Only two of the four rooms had labs; why the others built none is not known.
+  spawning 2.5 more. Only two of the four rooms had labs.
+- **Why the other two had none.** W0N0: a road lies on the second lab's tile, and `labSite` takes that for blocked,
+  though the engine allows a lab on a road. With roads ignored it starts its labs. W1N1: `computeLabSite` finds no room
+  beside the terminal, which stands among extensions; not solved.
+
+Whole races, one draw each, all rooms level 8:
+
+| Race | tick |
+|---|---|
+| no market | 1,212,187 |
+| market, bot as it is (four terminals, no labs) | 1,214,809 |
+| market, prototype with the jam cleared | still running |
 
 ## Left out of the model
 
