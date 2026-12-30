@@ -2947,11 +2947,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
     // A haul straight into the controller buys nobody while the pile there covers it.
     const burnNow = sinkBurn(graph, ops);
+    const coveredSrcIds = new Set<string>();
     for (const [at, op] of ops.entries()) {
       if (!isHaulLike(op) || op.inputs.toNodeId !== ctrlNode.id || op.inputs.supply.at === spawnNode.id) continue;
       if (!covers(haulHorizon(op.inputs.crew.body, op.inputs.dist), burnNow)) continue;
       const living = countOpStaff(creeps, op.id, op.replaceLead);
       if (living >= op.target) continue;
+      if (living === 0) coveredSrcIds.add(op.inputs.supply.at);
       replaceOp(
         ops,
         at,
@@ -2962,6 +2964,37 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           swampTiles: op.kind === "roadHaul" ? op.inputs.swampTiles : undefined
         })
       );
+    }
+    for (const srcId of coveredSrcIds) {
+      if (ops.some(o => isHaulLike(o) && fromNodeOf(o) === srcId && o.target > 0)) continue;
+      if (ops.some(o => o.kind === "link" && o.inputs.supply.at === srcId)) continue;
+      const mineAt = ops.findIndex(o => o.kind === "mine" && o.inputs.sourceNodeId === srcId);
+      if (mineAt < 0) continue;
+      const mineOp = ops[mineAt] as OpOf<"mine">;
+      if (mineOp.inputs.handTo) continue;
+      const living = countOpStaff(creeps, mineOp.id, mineOp.replaceLead);
+      if (living >= mineOp.target) continue;
+      const oldSpawn = ops.find(o => o.id === `spawn:${mineOp.id}`) as OpOf<"spawn"> | undefined;
+      const { crew, ...mineInputs } = mineOp.inputs;
+      const pair = makeCrewedOp(
+        "mine",
+        roomName,
+        {
+          ...mineInputs,
+          body: crew.body,
+          count: living,
+          walk: crew.walk,
+          spawnNodeId: crew.spawnNodeId,
+          ...(oldSpawn?.inputs.posts ? { posts: oldSpawn.inputs.posts } : {})
+        },
+        { priority: mineOp.priority, replaceLead: mineOp.replaceLead }
+      );
+      if (oldSpawn) {
+        spawnUsed -= oldSpawn.score.spawnPartsEt - pair[0].score.spawnPartsEt;
+        totalBodyEnergyEt -= oldSpawn.score.energyEt - pair[0].score.energyEt;
+      }
+      totalMinedEt -= rateOf(mineOp.score, "energy") - rateOf(pair[1].score, "energy");
+      replaceOp(ops, mineAt, mineOp.id, pair);
     }
 
     const emitUpgrade = (
@@ -3541,6 +3574,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const snapSpawnUsed = spawnUsed;
     const snapSpawnRes = spawnResidualEt;
     const snapDirectCtrl = directCtrlEt;
+    const snapTotalBodyEnergyEt = totalBodyEnergyEt;
+    const snapTotalMinedEt = totalMinedEt;
     planUpgrade();
     if (!downgrading && priorSiteBuilt && !storage && SINK_WORTH.build > SINK_WORTH.upgrade) {
       const proposed =
@@ -3555,6 +3590,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         spawnUsed = snapSpawnUsed;
         spawnResidualEt = snapSpawnRes;
         directCtrlEt = snapDirectCtrl;
+        totalBodyEnergyEt = snapTotalBodyEnergyEt;
+        totalMinedEt = snapTotalMinedEt;
         expectedCpEt = 0;
         upgradePlanned = false;
         planBuild(proposed);
