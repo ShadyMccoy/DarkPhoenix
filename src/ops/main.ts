@@ -51,6 +51,7 @@ import { pointsPerEnergy } from "./trade";
 import { beginTraffic, installTraffic, resolveTraffic } from "./traffic";
 import { Tile } from "./sacs";
 import { tilesLeft } from "./sites";
+import { maybeActivateSafeMode } from "./upkeep";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 
 const RECONCILE_WINDOW = 100;
@@ -481,9 +482,11 @@ export const loop = (): void => {
     const homes: PlannedRoom[] = [];
     const spawnless: Room[] = [];
 
+    const owned: Room[] = [];
     for (const roomName of Object.keys(Game.rooms)) {
       const room = Game.rooms[roomName];
       if (!room.controller || !room.controller.my) continue;
+      owned.push(room);
       if (!room.find(FIND_MY_SPAWNS).some(s => typeof s.isActive !== "function" || s.isActive())) {
         spawnless.push(room);
         continue;
@@ -492,6 +495,7 @@ export const loop = (): void => {
       contain(roomName, () => homes.push(planHome(room, plans)));
     }
 
+    contain("safeMode", () => maybeActivateSafeMode(owned));
     contain("adoption", () => adoptIdle(homes));
     for (const home of homes) {
       contain(home.room.name, () => {
