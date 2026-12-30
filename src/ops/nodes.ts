@@ -15,6 +15,7 @@ import {
   claimMineTargets,
   claimWorth,
   dangerAfter,
+  hasRank,
   shedColony,
   sponsorColonies
 } from "./colonies";
@@ -2064,21 +2065,25 @@ export function readBase(): {
 /** The free rooms a claimer could reach from `gate`, by the rule colonies are chosen by. */
 function landsFrom(gate: Place): { ctrl: ObservedNode; sources: number; walk: number }[] {
   const known = Object.values(Memory.opsWorld ?? {});
-  return known
+  const reachable = known
     .filter(o => o.kind === "controller" && canClaim(o))
     .map(ctrl => ({
       ctrl,
       sources: known.filter(s => s.kind === "source" && s.controllerNodeId === ctrl.id).length,
-      walk: spawnTrail(gate, ctrl)
+      walk: spawnTrail(gate, ctrl),
+      rank: Memory.roomRanks?.[ctrl.room]?.mean
     }))
+    .filter(l => l.walk < CREEP_CLAIM_LIFE_TIME);
+  const useRank = reachable.every(hasRank);
+  return reachable
     .map(l => ({
       ...l,
       worth: claimWorth(
-        { sources: l.sources, danger: dangerIn(l.ctrl.room), rank: Memory.roomRanks?.[l.ctrl.room]?.mean },
+        { sources: l.sources, danger: dangerIn(l.ctrl.room), rank: useRank ? l.rank : undefined },
         l.walk
       )
     }))
-    .filter(l => l.worth > 0 && l.walk < CREEP_CLAIM_LIFE_TIME)
+    .filter(l => l.worth > 0)
     .sort((a, b) => b.worth - a.worth);
 }
 

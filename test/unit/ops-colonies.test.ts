@@ -145,5 +145,40 @@ describe("ops colonies: who settles what", () => {
       const muchBetter = land("mid", { owned: false, sources: 2, rank: 100 });
       assert.equal(shedColony([big("A")], [owned, muchBetter], 0, sameWalk, new Set())?.room, "near");
     });
+
+    it("falls back to sources across the pool when ranked and unranked rooms are mixed", () => {
+      const closeOneSrc = land("near", { sources: 1, rank: 40 });
+      const farTwoSrc = land("mid", { sources: 2 });
+      const mixedWalk = (_home: string, l: Land): number => (l.room === "near" ? 35 : 65);
+      assert.deepEqual(rooms(sponsorColonies([big("A")], [closeOneSrc, farTwoSrc], 1, mixedWalk)), { A: "mid" });
+      assert.deepEqual(
+        claimMineTargets([big("A")], [closeOneSrc, farTwoSrc], 1, mixedWalk).A.map(l => l.room),
+        ["mid"]
+      );
+
+      const closeOneSrcHigherRank = land("near", { sources: 1, rank: 40 });
+      const farTwoSrcLowerRank = land("mid", { sources: 2, rank: 20 });
+      assert.deepEqual(rooms(sponsorColonies([big("A")], [closeOneSrcHigherRank, farTwoSrcLowerRank], 1, mixedWalk)), {
+        A: "near"
+      });
+      assert.deepEqual(
+        claimMineTargets([big("A")], [closeOneSrcHigherRank, farTwoSrcLowerRank], 1, mixedWalk).A.map(l => l.room),
+        ["near"]
+      );
+    });
+
+    it("ignores unreachable unranked rooms when deciding whether to score reachable rooms by rank", () => {
+      const near = land("near", { sources: 2, rank: 25 });
+      const far = land("far", { sources: 2, rank: 115 });
+      const unreachableUnranked = land("mid", { sources: 2 });
+      const partialWalk = (home: string, l: Land): number | null => (l.room === "mid" ? null : walk(home, l));
+      assert.deepEqual(rooms(sponsorColonies([big("A")], [near, far, unreachableUnranked], 1, partialWalk)), {
+        A: "far"
+      });
+      assert.deepEqual(
+        claimMineTargets([big("A")], [near, far, unreachableUnranked], 1, partialWalk).A.map(l => l.room),
+        ["far"]
+      );
+    });
   });
 });
