@@ -63,7 +63,7 @@ import { nearer } from "./stock";
 import { findPosts } from "./labs";
 import { Bid, Market, median } from "./worth";
 import { Colony, Den, NodeEdge, NodeGraph, Op, OpPlan, Refill, Trade, Voyage, WorldNode } from "./types";
-import { Worn, deadLinkContainers, leftToCrew, towerCare } from "./upkeep";
+import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
 
 interface RoomScan {
   room: Room;
@@ -3383,25 +3383,17 @@ export function buildNodeGraph(room: Room): NodeGraph {
       ));
   const deadContainers = deadLinkContainers(allStructures, { sources, controller, links: homeScan.links, ctrlHaul });
   const repairCeiling = creeps.some(c => c.memory.job === `repair:${room.name}`) ? 0.95 : 0.5;
-  const damagedRoads: (StructureRoad | StructureContainer)[] = [];
-  const collectDamagedRoads = (structures: Structure[], includeContainers: boolean): void => {
-    for (const s of structures) {
-      if (
-        (s.structureType === STRUCTURE_ROAD || (includeContainers && s.structureType === STRUCTURE_CONTAINER)) &&
-        s.hits < s.hitsMax * repairCeiling &&
-        leftToCrew(s as Worn, towers, deadContainers)
-      ) {
-        damagedRoads.push(s as StructureRoad | StructureContainer);
-      }
-    }
-  };
-  collectDamagedRoads(allStructures, true);
+  const tc = towerCoordsOf(towers);
+  const rankedDamaged: RankedWorn[] = [];
+  const care = collectUpkeep(allStructures, tc, repairCeiling, deadContainers, rankedDamaged);
   for (const name of Array.from(ours)) {
     if (name === room.name || raids[name] || isOffered(name)) continue;
     const remoteScan = cache.rooms.get(name);
-    if (remoteScan) collectDamagedRoads(remoteScan.allStructures, false);
+    if (remoteScan) collectRemoteDamaged(remoteScan.allStructures, tc, repairCeiling, deadContainers, rankedDamaged);
   }
-  damagedRoads.sort((a, b) => a.hits / a.hitsMax - b.hits / b.hitsMax);
+  if (rankedDamaged.length > 1) rankedDamaged.sort((a, b) => a.health - b.health);
+  const damagedRoads: Worn[] = new Array(rankedDamaged.length);
+  for (let i = 0; i < rankedDamaged.length; i++) damagedRoads[i] = rankedDamaged[i].s;
 
   return {
     tick: Game.time,
@@ -3452,6 +3444,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
     obstaclePositions,
     roadPositions,
     damagedRoads,
-    towerCare: towerCare(allStructures, towers, deadContainers)
+    towerCare: care
   };
 }

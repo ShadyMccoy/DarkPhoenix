@@ -58,7 +58,49 @@ const decayOf = (s: Worn): number =>
     ? (ROAD_DECAY_AMOUNT * s.hitsMax) / ROAD_HITS / ROAD_DECAY_TIME
     : CONTAINER_DECAY / CONTAINER_DECAY_TIME_OWNED;
 
-const nearestTower = (s: Worn, towers: StructureTower[]): number => Math.min(...towers.map(t => away(t.pos, s.pos)));
+export interface TowerCoords {
+  roomName: string;
+  coords: number[];
+}
+
+export function towerCoordsOf(towers: StructureTower[]): TowerCoords | null {
+  const len = towers.length;
+  if (len === 0) return null;
+  const coords = new Array<number>(len * 2);
+  for (let i = 0; i < len; i++) {
+    coords[i * 2] = towers[i].pos.x;
+    coords[i * 2 + 1] = towers[i].pos.y;
+  }
+  return { roomName: towers[0].pos.roomName, coords };
+}
+
+export function nearestTowerDist(x: number, y: number, coords: number[]): number {
+  let best = Infinity;
+  for (let i = 0; i < coords.length; i += 2) {
+    const dx = coords[i] - x;
+    const dy = coords[i + 1] - y;
+    const ax = dx < 0 ? -dx : dx;
+    const ay = dy < 0 ? -dy : dy;
+    const d = ax > ay ? ax : ay;
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+const nearestTower = (s: Worn, towers: StructureTower[]): number => {
+  let best = Infinity;
+  const sx = s.pos.x;
+  const sy = s.pos.y;
+  for (let i = 0; i < towers.length; i++) {
+    const dx = towers[i].pos.x - sx;
+    const dy = towers[i].pos.y - sy;
+    const ax = dx < 0 ? -dx : dx;
+    const ay = dy < 0 ? -dy : dy;
+    const d = ax > ay ? ax : ay;
+    if (d < best) best = d;
+  }
+  return best;
+};
 
 export const inCare = (s: Worn, towers: StructureTower[]): boolean =>
   towers.length > 0 && s.pos.roomName === towers[0].pos.roomName && towerMends(nearestTower(s, towers));
@@ -97,18 +139,78 @@ export function deadLinkContainers(structures: Structure[], input: LinkSkipInput
   return dead;
 }
 
-export function towerCare(structures: Structure[], towers: StructureTower[], skip?: ReadonlySet<string>): TowerCare {
+export interface RankedWorn {
+  s: Worn;
+  health: number;
+}
+
+export function collectUpkeep(
+  structures: Structure[],
+  tc: TowerCoords | null,
+  repairCeiling: number,
+  skip?: ReadonlySet<string>,
+  damaged?: RankedWorn[]
+): TowerCare {
   const care: TowerCare = { worn: [], decay: 0 };
-  for (const s of structures as Worn[]) {
-    if (s.structureType !== STRUCTURE_ROAD && s.structureType !== STRUCTURE_CONTAINER) continue;
+  const wornRanked: RankedWorn[] = [];
+  const towerRoom = tc !== null ? tc.roomName : "";
+  const coords = tc !== null ? tc.coords : null;
+  for (let i = 0; i < structures.length; i++) {
+    const raw = structures[i];
+    if (raw.structureType !== STRUCTURE_ROAD && raw.structureType !== STRUCTURE_CONTAINER) continue;
+    const s = raw as Worn;
     if (skip?.has(s.id)) continue;
-    if (!inCare(s, towers)) continue;
-    if (s.hits >= s.hitsMax * MEND_BELOW + towerMend(nearestTower(s, towers))) continue;
-    care.decay += decayOf(s);
-    if (healthOf(s) < MEND_BELOW) care.worn.push(s);
+    const hits = s.hits;
+    const hitsMax = s.hitsMax;
+    const health = hits / hitsMax;
+    const dist = coords !== null && s.pos.roomName === towerRoom ? nearestTowerDist(s.pos.x, s.pos.y, coords) : Infinity;
+    if (dist !== Infinity && towerMends(dist)) {
+      if (hits < hitsMax * MEND_BELOW + towerMend(dist)) {
+        care.decay += decayOf(s);
+        if (health < MEND_BELOW) wornRanked.push({ s, health });
+      }
+      if (damaged !== undefined && health < BREAKING && hits < hitsMax * repairCeiling) {
+        damaged.push({ s, health });
+      }
+    } else if (damaged !== undefined && hits < hitsMax * repairCeiling) {
+      damaged.push({ s, health });
+    }
   }
-  care.worn.sort((a, b) => healthOf(a) - healthOf(b));
+  if (wornRanked.length > 1) wornRanked.sort((a, b) => a.health - b.health);
+  for (let i = 0; i < wornRanked.length; i++) care.worn.push(wornRanked[i].s);
   return care;
+}
+
+export function towerCare(structures: Structure[], towers: StructureTower[], skip?: ReadonlySet<string>): TowerCare {
+  return collectUpkeep(structures, towerCoordsOf(towers), 0, skip);
+}
+
+export function collectRemoteDamaged(
+  structures: Structure[],
+  tc: TowerCoords | null,
+  repairCeiling: number,
+  skip: ReadonlySet<string> | undefined,
+  damaged: RankedWorn[]
+): void {
+  const towerRoom = tc !== null ? tc.roomName : "";
+  const coords = tc !== null ? tc.coords : null;
+  for (let i = 0; i < structures.length; i++) {
+    const raw = structures[i];
+    if (raw.structureType !== STRUCTURE_ROAD) continue;
+    const s = raw as Worn;
+    if (s.hits >= s.hitsMax * repairCeiling) continue;
+    if (skip?.has(s.id)) continue;
+    const health = s.hits / s.hitsMax;
+    if (
+      coords !== null &&
+      s.pos.roomName === towerRoom &&
+      health >= BREAKING &&
+      towerMends(nearestTowerDist(s.pos.x, s.pos.y, coords))
+    ) {
+      continue;
+    }
+    damaged.push({ s, health });
+  }
 }
 
 /** The repairer's share: what no tower looks after, and what the towers have let come near breaking. */
