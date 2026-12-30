@@ -1552,14 +1552,82 @@ function dangerIn(room: string): number {
   return foeAt === undefined ? 0 : dangerAfter(Game.time - foeAt);
 }
 
+function hasUsableEnergy(scan: RoomScan, creeps: Creep[]): boolean {
+  if (scan.dropped.length > 0 || storedEnergyOf(scan) > 0) return true;
+  return creeps.some(
+    c => typeof c.store?.getUsedCapacity === "function" && c.store.getUsedCapacity(RESOURCE_ENERGY) > 0
+  );
+}
+
+function hasLocalRebuild(room: Room, scan: RoomScan, cache: TickWorldCache): boolean {
+  if (
+    typeof FIND_MY_CONSTRUCTION_SITES !== "undefined" &&
+    getRoomSites(scan).some(s => s.structureType === STRUCTURE_SPAWN && s.progress > 0)
+  ) {
+    return true;
+  }
+  if (typeof FIND_MY_CREEPS === "undefined" || typeof WORK === "undefined") return false;
+  const pioneers = room
+    .find(FIND_MY_CREEPS)
+    .filter(c => typeof c.getActiveBodyparts === "function" && c.getActiveBodyparts(WORK) > 0);
+  if (pioneers.length === 0) return false;
+  if (cache.sources.some(s => s.room === room.name && s.spots > 0)) return true;
+  return hasUsableEnergy(scan, pioneers);
+}
+
+function sponsoredByPlans(cache: TickWorldCache): Set<string> {
+  const hubSet = new Set(cache.realm.hubs.map(h => h.room));
+  const sponsored = new Set<string>();
+  const unsealedRooms = new Set(cache.sources.filter(s => s.spots > 0 && !s.sealed).map(s => s.room));
+  for (const [home, col] of Object.entries(cache.realm.colonies)) {
+    if (hubSet.has(home) && unsealedRooms.has(col.room) && trailConnects(home, col.room)) sponsored.add(col.room);
+  }
+  const ctrlRoom = new Map<string, string>();
+  for (const o of Object.values(cache.worldCache)) {
+    if (o.kind === "controller") ctrlRoom.set(o.id, o.room);
+  }
+  for (const [home, plan] of Object.entries(Memory.opsPlans ?? {})) {
+    if (!hubSet.has(home)) continue;
+    if (plan.colony && unsealedRooms.has(plan.colony) && trailConnects(home, plan.colony)) sponsored.add(plan.colony);
+    for (const op of plan.ops ?? []) {
+      if (op.retiring) continue;
+      const target =
+        op.kind === "build" && op.inputs.site.structureType === STRUCTURE_SPAWN
+          ? op.inputs.site.room
+          : op.kind === "claim" || op.kind === "work"
+          ? ctrlRoom.get(op.inputs.controllerNodeId)
+          : undefined;
+      if (target && trailConnects(home, target)) sponsored.add(target);
+    }
+  }
+  return sponsored;
+}
+
 /** Our rooms not worth holding: no spawn, no storage, and another player's fighters inside. */
 export function lostRooms(): StructureController[] {
-  const bare = Object.values(Game.rooms).filter(
-    r => r.controller?.my && !r.storage && r.find(FIND_MY_SPAWNS).length === 0
-  );
-  if (bare.length === 0) return [];
-  worldNow();
-  return bare.filter(r => raidOn(r.name)?.npc === false).map(r => r.controller as StructureController);
+  const owned = Object.values(Game.rooms).filter(r => r.controller?.my);
+  const spawnless = owned.filter(r => r.find(FIND_MY_SPAWNS).length === 0);
+  if (spawnless.length === 0) return [];
+  const cache = worldNow();
+  const lost = new Set<Room>();
+  for (const r of spawnless) {
+    if (!r.storage && raidOn(r.name)?.npc === false) lost.add(r);
+  }
+  const gclLevel = Game.gcl?.level ?? 0;
+  if (owned.length >= 2 && gclLevel > 0 && owned.length + roomsElsewhere() >= gclLevel) {
+    const sponsored = sponsoredByPlans(cache);
+    const baseRoom = cache.realm.hubs.length === 0 ? readBase()?.controller.room : undefined;
+    let remaining = owned.length - lost.size;
+    for (const r of spawnless) {
+      if (lost.has(r) || remaining <= 1) continue;
+      if (r.name === baseRoom || sponsored.has(r.name)) continue;
+      const scan = cache.rooms.get(r.name);
+      if (scan && hasLocalRebuild(r, scan, cache)) continue;
+      lost.add(r);
+      remaining--;
+    }
+  }
+  return [...lost].map(r => r.controller as StructureController);
 }
 
 const isPlayer = (c: Creep): boolean => c.owner.username !== KEEPER && c.owner.username !== INVADER;
