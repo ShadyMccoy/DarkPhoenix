@@ -41,6 +41,7 @@ export interface RoomPlacement {
   /** Tower tiles near the spawn, best first, with spares. */
   towers: PlacedSpot[];
   spawns: PlacedSpot[];
+  observer?: Tile;
   /** Measured CPU cost of the one-time brute-force scoring pass. */
   computeCpu: number;
 }
@@ -678,6 +679,52 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     }
   }
 
+  let observer: Tile | undefined;
+  if (spawn) {
+    const taken = new Set(blocked);
+    for (const k of graph.occupiedPositions ?? []) taken.add(k);
+    for (const k of graph.obstaclePositions ?? []) taken.add(k);
+    for (const k of graph.containerPositions ?? []) taken.add(k);
+    for (const t of graph.labPositions ?? []) taken.add(t.x * 50 + t.y);
+    for (const t of extensions) taken.add(t.x * 50 + t.y);
+    for (const sac of sacs) for (const t of sac.path) taken.add(t.x * 50 + t.y);
+    for (const s of spawns) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) taken.add((s.x + dx) * 50 + s.y + dy);
+      }
+    }
+    for (const t of towers) taken.add(t.x * 50 + t.y);
+    const bank = storage ?? spawn;
+    const min = graph.mineralNode?.room === graph.roomName ? graph.mineralNode : null;
+    let bestScore = -Infinity;
+    for (let x = 2; x <= 47; x++) {
+      for (let y = 2; y <= 47; y++) {
+        if (!isBuildable(terrain, x, y, taken)) continue;
+        if (!Number.isFinite(spawnDist[x * 50 + y])) continue;
+        if (cheb(x, y, spawn.x, spawn.y) < 3) continue;
+        const bankDist = cheb(x, y, bank.x, bank.y);
+        if (bankDist < 4) continue;
+        if (homeSources.some(s => cheb(x, y, s.x, s.y) <= 2)) continue;
+        if (ctrl && cheb(x, y, ctrl.x, ctrl.y) <= 3) continue;
+        if (min && cheb(x, y, min.x, min.y) <= 1) continue;
+        let open = 0;
+        for (const [dx, dy] of AROUND) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (isWalkable(terrain, nx, ny) && !taken.has(nx * 50 + ny)) open++;
+        }
+        const plain = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 0 : 100;
+        const margin = x >= 4 && x <= 45 && y >= 4 && y <= 45 ? 20 : 0;
+        const distScore = bankDist >= 14 ? 10 - Math.abs(bankDist - 18) : bankDist - 18;
+        const score = plain + margin + open * 4 + distScore;
+        if (score > bestScore) {
+          bestScore = score;
+          observer = { x, y };
+        }
+      }
+    }
+  }
+
   const placement: RoomPlacement = {
     extensions,
     sacs,
@@ -691,6 +738,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
     terminal,
     towers,
     spawns,
+    ...(observer ? { observer } : {}),
     computeCpu: Game.cpu.getUsed() - c0
   };
   placementCache.set(graph.roomName, placement);
