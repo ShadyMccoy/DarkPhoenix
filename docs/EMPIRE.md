@@ -107,7 +107,7 @@ agree and the gain is larger than the spread between them; otherwise **tie**.
   9 points a tick.
 - **Cost:** 206,000 to 252,000 simulated ticks, 26 to 34 minutes with four running at once.
 
-### A skip can invent energy (2026-12-28, not fixed: owner first)
+### A skip can invent energy (2026-12-28; owner 2026-12-30: keep current behavior)
 
 A skip multiplies a bank's measured growth by up to 150,000 ticks. A finished room's bank then holds a pile
 no real run builds up, and a bot that ships energy between rooms spends it on the last room.
