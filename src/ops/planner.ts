@@ -1238,7 +1238,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         kind === "roadHaul",
         false,
         sizeDist,
-        fromNode.kind === "source"
+        fromNode.kind === "source" || (fromNode.kind === "spawn" && toNode.id === ctrlNode.id && spawnCanFeedCtrlLink)
       );
       if (!fleet) return;
       const { body: hBody, count } = fleet;
@@ -2770,15 +2770,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const pushCand = (leg: ScoredLeg, top: ScoredLeg | null): void => {
         const linkOnly =
           ctrlLinkEmpty && leg.kind === "link" && !top && (existingCtrlLinkInEt > 0 || directCtrlEt <= 0.5);
+        const cpuPrice = uBody.work === 15 ? CPU_PRICE : 0;
+        const bridgeCpu = leg.cpuPerTick + (top?.cpuPerTick ?? 0);
         bridgeCands.push({
           leg,
           top,
-          net: netAtCtrl(
-            leg.outputEt + (top?.outputEt ?? 0),
-            top ? top.bodyCostEt : leg.bodyCostEt,
-            top ? top.spawnPartsEt : leg.spawnPartsEt,
-            linkOnly
-          )
+          net:
+            netAtCtrl(
+              leg.outputEt + (top?.outputEt ?? 0),
+              top ? top.bodyCostEt : leg.bodyCostEt,
+              top ? top.spawnPartsEt : leg.spawnPartsEt,
+              linkOnly
+            ) -
+            cpuPrice * bridgeCpu
         });
       };
       const bridgeLegs = (flowEt: number, allowLink: boolean): ScoredLeg[] =>
