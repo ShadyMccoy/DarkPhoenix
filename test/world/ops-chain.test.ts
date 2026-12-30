@@ -69,18 +69,19 @@ function live(botFile: string, bank: number, minerals: boolean, start: number) {
   assert.equal(sim.errors.length, 0, sim.errors[0]);
   const { harvested, upgraded, built, spawnedByOp } = sim._ensureAudit(ROOM);
   const held = (r: string): number => objects(sim).reduce((sum, o) => sum + (o.store?.[r] || 0), 0);
-  const used = upgraded + built;
+  const piled = objects(sim).reduce((sum, o) => sum + (o.type === "energy" ? o.energy || 0 : 0), 0);
+  /** Energy put to use or still there to be used, in a store or on the ground. */
+  const kept = upgraded + built + held("energy") + piled;
   return {
     harvested,
-    /** Energy put to use or still there to be used. */
-    kept: used + held("energy"),
+    kept,
     crew: (spawnedByOp.mineral || 0) + (spawnedByOp.minHaul || 0) + (spawnedByOp.react || 0),
     shipped,
     credits: sim.credits,
     dug: minerals ? ORE - (find(sim, "mineral")?.mineralAmount ?? 0) : 0,
     oreLeft: held("O"),
     /** Ore left over counts for nothing: nobody has bought it. */
-    value: used + held("energy") + held("H") * worth("H") + held("OH") * worth("OH") + sim.credits / USUAL.energy,
+    value: kept + held("H") * worth("H") + held("OH") * worth("OH") + sim.credits / USUAL.energy,
     delivers: Object.keys(promised).map(kind => ({ kind, share: given[kind] / promised[kind] }))
   };
 }
@@ -113,7 +114,8 @@ describe("gym 4: dig, react and sell in one room", function () {
     });
   }
 
-  it("over all banks and starts, minerals cost the room no more energy than their crew and shipping, within 1%", () => {
+  /** 2% (owner 2026-12-30): the crew digs at full speed, so it is 2.6 times what it was under the 1% limit. */
+  it("over all banks and starts, minerals cost the room no more energy than their crew and shipping, within 2%", () => {
     let [kept, due] = [0, 0];
     for (const bank of BANKS) {
       for (const start of STARTS) {
@@ -122,6 +124,6 @@ describe("gym 4: dig, react and sell in one room", function () {
         due += plain.kept - rich.crew - rich.shipped;
       }
     }
-    assert.isAtLeast(kept / due, 0.99, `kept ${kept} of ${due}`);
+    assert.isAtLeast(kept / due, 0.98, `kept ${kept} of ${due}`);
   });
 });
