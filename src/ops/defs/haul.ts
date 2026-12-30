@@ -6,6 +6,7 @@ import {
   INTENT_CPU,
   biggestPile,
   bodyAmort,
+  boostOf,
   crewed,
   haulPath,
   heldForBodies,
@@ -990,6 +991,24 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   return done();
 }
 
+function effectiveMove(creep: Creep): number {
+  const move = creep.getActiveBodyparts(MOVE);
+  if (move <= 0 || !creep.body?.length) return move;
+  let total = 0;
+  let boosted = false;
+  for (const p of creep.body) {
+    if (p.type !== MOVE || p.hits <= 0) continue;
+    const mult = boostOf(p).fatigue;
+    if (mult && mult > 1) {
+      total += mult;
+      boosted = true;
+    } else {
+      total += 1;
+    }
+  }
+  return boosted ? total : move;
+}
+
 export function haulRun(
   graph: NodeGraph,
   i: { supply: { at: string }; toNodeId: string; dist: number; leave?: number; boost?: BoostInput },
@@ -1017,10 +1036,11 @@ export function haulRun(
   const work = creep.getActiveBodyparts(WORK);
   const carry = creep.getActiveBodyparts(CARRY);
   const move = creep.getActiveBodyparts(MOVE);
-  const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
+  const effMove = effectiveMove(creep);
+  const wait = effMove > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * effMove)) : 0;
   const unpavedExtra = roaded && hasEdge && edge.dist > edge.steps ? 2 * (edge.dist - edge.steps) : 0;
-  const loadedTicks = loadedTripTicks(work, carry, move, steps, roaded) + unpavedExtra;
-  const emptyPace = move <= 0 ? 1 : Math.max(1, Math.ceil(work / (move * (roaded ? 2 : 1))));
+  const loadedTicks = loadedTripTicks(work, carry, effMove, steps, roaded) + unpavedExtra;
+  const emptyPace = effMove <= 0 ? 1 : Math.max(1, Math.ceil(work / (effMove * (roaded ? 2 : 1))));
   const emptySteps =
     !roaded && hasEdge
       ? Math.max(1, edge.steps + excess - 1)
