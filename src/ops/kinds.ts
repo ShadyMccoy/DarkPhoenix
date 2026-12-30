@@ -1,5 +1,5 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
-import { Flow, Good, Report, amount, flow } from "./flow";
+import { Report, amount, flow } from "./flow";
 import {
   BOOST_MIN_TTL,
   opsBodyCost,
@@ -7,11 +7,7 @@ import {
   prepareLabs,
   runBreach,
   runBuilding,
-  runClaim,
-  runCoreBuster,
-  runCrossing,
   runFilling,
-  runGuard,
   runHauling,
   runHubKeeper,
   runHunting,
@@ -19,18 +15,14 @@ import {
   runMineralHauling,
   runMineralMining,
   runRepair,
-  runReserve,
-  runScout,
   runSourceMining,
   runTeller,
   runTending,
-  runUnclaim,
   runUpgrading,
   runWork,
   salvageOf,
   scoreBreach,
   scoreBuild,
-  scoreClaim,
   scoreHaul,
   scoreHaulMineral,
   scoreHunt,
@@ -39,52 +31,34 @@ import {
   scoreMineMineral,
   scoreReact,
   scoreRepair,
-  scoreReserve,
   scoreRoadHaul,
   scoreSpawn,
   scoreUpgrade,
   scoreWork,
   unboostedWorkParts
 } from "./ops";
-import { INTENT_CPU, PLAN_INTERVAL, haulPath } from "./defs/shared";
+import { PLAN_INTERVAL, crewed, haulPath } from "./defs/shared";
 import { bidOp } from "./defs/bid";
+import { claimOp } from "./defs/claim";
+import { clearCoreOp } from "./defs/clearCore";
+import { crossOp } from "./defs/cross";
+import { guardOp } from "./defs/guard";
 import { linkOp } from "./defs/link";
-import { crossId } from "./shards";
+import { reserveOp } from "./defs/reserve";
+import { scoutOp } from "./defs/scout";
 import { sellOp } from "./defs/sell";
 import { sendOp } from "./defs/send";
 import { towerOp } from "./defs/tower";
+import { unclaimOp } from "./defs/unclaim";
 import { bankReserve, bankSpare } from "./stock";
 import { layRoad, markFirstSpawn, spawnName } from "./sites";
 import { nextRepair } from "./upkeep";
-import type { NodeGraph, OpScore, OpsBodyShape } from "./types";
+import type { NodeGraph, OpsBodyShape } from "./types";
 import { loadedTripTicks } from "../primitives";
 
 export { PLAN_INTERVAL };
 
 const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
-
-const crewTake = (hands: Crew): Flow<"crew"> => flow("crew", hands.at, hands.rate);
-
-/** Lift a one-body projection to the crew delivered, capped by the supply. */
-function crewed<G extends Exclude<Good, "crew">>(
-  good: G,
-  at: string,
-  hands: Crew,
-  each: (ttl: number) => OpScore,
-  cap = Infinity,
-  supply?: { good: Good; at: string }
-): Score<G> {
-  const one = each(hands.arrivalTtl);
-  const rate = Math.min(cap, hands.rate * one.outputEt);
-  const crewFlow = crewTake(hands);
-  return {
-    gives: [flow(good, at, rate)] as unknown as Score<G>["gives"],
-    takes: supply ? [flow(supply.good, supply.at, rate), crewFlow] : [crewFlow],
-    energyEt: 0,
-    spawnPartsEt: 0,
-    cpuPerBody: one.consumes.cpuPerTick
-  };
-}
 
 const STEP_DIRS: [DirectionConstant, number, number][] = [
   [1, 0, -1],
@@ -377,23 +351,7 @@ export const OP_TYPES: OpTypes = {
       return from && worn ? runRepair(from, worn, creep) : null;
     }
   },
-  reserve: {
-    actor: "creep",
-    traits: { domain: "territory", dutyCycle: true },
-    station: i => i.controllerNodeId,
-    id: i => `reserve:${i.controllerNodeId}`,
-    score: i => ({
-      gives: [flow("claim", i.controllerNodeId, (i.crew.body.claim ?? 0) * i.crew.rate)],
-      takes: [crewTake(i.crew)],
-      energyEt: 0,
-      spawnPartsEt: 0,
-      cpuPerBody: scoreReserve(i.crew.body, i.crew.walk, i.sources).consumes.cpuPerTick
-    }),
-    run: ({ graph }, i, creep) => {
-      const ctrl = graph.nodes[i.controllerNodeId];
-      return ctrl ? runReserve(ctrl, creep) : null;
-    }
-  },
+  reserve: reserveOp,
   fill: {
     actor: "creep",
     traits: { domain: "logistics" },
@@ -520,87 +478,12 @@ export const OP_TYPES: OpTypes = {
   sell: sellOp,
   bid: bidOp,
   send: sendOp,
-  claim: {
-    actor: "creep",
-    traits: { domain: "territory", boundary: true },
-    station: i => i.controllerNodeId,
-    id: i => `claim:${i.controllerNodeId}`,
-    score: i => crewed("room", i.controllerNodeId, i.crew, () => scoreClaim(i.crew.body, i.crew.walk)),
-    run: ({ graph }, i, creep) => {
-      const ctrl = graph.nodes[i.controllerNodeId];
-      return ctrl ? runClaim(ctrl, creep) : null;
-    }
-  },
-  unclaim: {
-    actor: "structure",
-    traits: { domain: "territory", boundary: true },
-    id: i => `unclaim:${i.room}`,
-    score: i => ({
-      gives: [flow("room", i.controllerNodeId, 0)],
-      takes: [],
-      energyEt: 0,
-      spawnPartsEt: 0,
-      cpuPerBody: INTENT_CPU
-    }),
-    run: (_ctx, i) =>
-      runUnclaim(Game.rooms[i.room]?.controller, i.controllerNodeId)
-        ? { gave: [amount("room", i.controllerNodeId, 1)], cpu: INTENT_CPU }
-        : null
-  },
-  scout: {
-    actor: "creep",
-    traits: { domain: "meta" },
-    station: i => i.homeNodeId,
-    id: (_, room) => `scout:${room}`,
-    // A room is fifty steps across.
-    score: i => ({
-      gives: [flow("sight", i.homeNodeId, i.crew.rate / 50)],
-      takes: [crewTake(i.crew)],
-      energyEt: 0,
-      spawnPartsEt: 0,
-      cpuPerBody: 0.2
-    }),
-    run: ({ graph }, i, creep) => {
-      const home = graph.nodes[i.homeNodeId];
-      return home ? runScout(home.id, graph.unseen, creep) : null;
-    }
-  },
-  cross: {
-    actor: "creep",
-    traits: { domain: "logistics", boundary: true },
-    station: i => i.to,
-    id: i => crossId(i.trade, i.to),
-    score: i => ({ gives: [i.crew], takes: [crewTake(i.crew)], energyEt: 0, spawnPartsEt: 0, cpuPerBody: INTENT_CPU }),
-    run: (_ctx, i, creep) => runCrossing(i.to, creep)
-  },
-  guard: {
-    actor: "creep",
-    traits: { domain: "defense" },
-    station: i => i.room,
-    id: i => `guard:${i.room}`,
-    score: i => ({
-      gives: [flow("damage", i.room, 10 * (i.crew.body.ranged ?? 0) * i.crew.rate)],
-      takes: [crewTake(i.crew)],
-      energyEt: 0,
-      spawnPartsEt: 0,
-      cpuPerBody: 0.4
-    }),
-    run: ({ graph }, i, creep) => runGuard(i.room, graph.hostiles[i.room] ?? [], creep)
-  },
-  clearCore: {
-    actor: "creep",
-    traits: { domain: "defense" },
-    station: i => i.room,
-    id: i => `clearCore:${i.room}`,
-    score: i => ({
-      gives: [flow("damage", i.room, 30 * (i.crew.body.attack ?? 0) * i.crew.rate)],
-      takes: [crewTake(i.crew)],
-      energyEt: 0,
-      spawnPartsEt: 0,
-      cpuPerBody: 0.3
-    }),
-    run: (_ctx, i, creep) => runCoreBuster(i.room, { x: i.x, y: i.y }, creep)
-  },
+  claim: claimOp,
+  unclaim: unclaimOp,
+  scout: scoutOp,
+  cross: crossOp,
+  guard: guardOp,
+  clearCore: clearCoreOp,
   breach: {
     actor: "creep",
     traits: { domain: "defense" },
