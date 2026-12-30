@@ -126,7 +126,7 @@ On a shard without any spawn of ours (read from the code and seen live, no faili
 | Id | What goes wrong | Where |
 |---|---|---|
 | `REBUILD-ONE` | Only one room is rebuilt. The others get no site and no workmen, and hold GCL slots until they decay | `runOutposts` (`src/ops/outposts.ts`) |
-| `REBUILD-PICK` | That one room is the first in the list, not the best: W1S32 with one source was taken before W1S33 and W5S32 with two | `readBase` (`src/ops/nodes.ts`) |
+| `REBUILD-PICK` | **Fixed (`3c20ac1`, `src/ops/nodes.ts`, `test/unit/rebuild-pick.test.ts` + unit `31/31`, `ops-split*` `10/10`):** `readBase()` ranks spawnless owned rooms: unraided → spawn site `progress > 0` → more sources → higher RCL → more stored energy → room name | `readBase` (`src/ops/nodes.ts`) |
 | `REBUILD-IDLE` | **Haulers fixed (`f3a2de5`, `src/ops/outposts.ts`, `test/unit/rebuild-idle.test.ts` 9/9, `ops-split*` 10/10):** `CARRY>0` creeps (no `WORK`/`CLAIM`) haul energy to `WORK` pioneers during rebuild. Combat guards (`ATTACK`/`RANGED_ATTACK`/`HEAL`) still idle | `runOutposts` |
 | `REBUILD-HOPELESS` | A room nobody can rebuild is kept. The rule wanted (owner): give it up | `lostRooms` |
 
