@@ -91,9 +91,9 @@ const nearestTower = (s: Worn, towers: StructureTower[]): number => {
   let best = Infinity;
   const sx = s.pos.x;
   const sy = s.pos.y;
-  for (let i = 0; i < towers.length; i++) {
-    const dx = towers[i].pos.x - sx;
-    const dy = towers[i].pos.y - sy;
+  for (const t of towers) {
+    const dx = t.pos.x - sx;
+    const dy = t.pos.y - sy;
     const ax = dx < 0 ? -dx : dx;
     const ay = dy < 0 ? -dy : dy;
     const d = ax > ay ? ax : ay;
@@ -155,15 +155,15 @@ export function collectUpkeep(
   const wornRanked: RankedWorn[] = [];
   const towerRoom = tc !== null ? tc.roomName : "";
   const coords = tc !== null ? tc.coords : null;
-  for (let i = 0; i < structures.length; i++) {
-    const raw = structures[i];
+  for (const raw of structures) {
     if (raw.structureType !== STRUCTURE_ROAD && raw.structureType !== STRUCTURE_CONTAINER) continue;
     const s = raw as Worn;
     if (skip?.has(s.id)) continue;
     const hits = s.hits;
     const hitsMax = s.hitsMax;
     const health = hits / hitsMax;
-    const dist = coords !== null && s.pos.roomName === towerRoom ? nearestTowerDist(s.pos.x, s.pos.y, coords) : Infinity;
+    const dist =
+      coords !== null && s.pos.roomName === towerRoom ? nearestTowerDist(s.pos.x, s.pos.y, coords) : Infinity;
     if (dist !== Infinity && towerMends(dist)) {
       if (hits < hitsMax * MEND_BELOW + towerMend(dist)) {
         care.decay += decayOf(s);
@@ -177,7 +177,7 @@ export function collectUpkeep(
     }
   }
   if (wornRanked.length > 1) wornRanked.sort((a, b) => a.health - b.health);
-  for (let i = 0; i < wornRanked.length; i++) care.worn.push(wornRanked[i].s);
+  for (const entry of wornRanked) care.worn.push(entry.s);
   return care;
 }
 
@@ -194,8 +194,7 @@ export function collectRemoteDamaged(
 ): void {
   const towerRoom = tc !== null ? tc.roomName : "";
   const coords = tc !== null ? tc.coords : null;
-  for (let i = 0; i < structures.length; i++) {
-    const raw = structures[i];
+  for (const raw of structures) {
     if (raw.structureType !== STRUCTURE_ROAD) continue;
     const s = raw as Worn;
     if (s.hits >= s.hitsMax * repairCeiling) continue;

@@ -635,7 +635,12 @@ function readRoads(
   return read(names, pavedEdge(bare, walk, roadsOf), way);
 }
 
-function sigsStand(sigs: [string, string | undefined][], home: RoomScan, homeName: string, rooms: Map<string, RoomScan>): boolean {
+function sigsStand(
+  sigs: [string, string | undefined][],
+  home: RoomScan,
+  homeName: string,
+  rooms: Map<string, RoomScan>
+): boolean {
   const len = sigs.length;
   if (len === 1 && sigs[0][0] === homeName) return home.roadSig === sigs[0][1];
   for (let i = 0; i < len; i++) {
@@ -945,23 +950,23 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   const links: StructureLink[] = [];
   if (rawLinks.length > 0) {
     const states = getActiveMap(r.name, controller, STRUCTURE_LINK, rawLinks.length, linkSum, linkSq);
-    for (let i = 0; i < rawLinks.length; i++) {
-      if (memoActive(rawLinks[i], states)) links.push(rawLinks[i]);
+    for (const s of rawLinks) {
+      if (memoActive(s, states)) links.push(s);
     }
   }
   const extractors: StructureExtractor[] = [];
   if (rawExtractors.length > 0) {
     const states = getActiveMap(r.name, controller, "extractor", rawExtractors.length, extorSum, extorSq);
-    for (let i = 0; i < rawExtractors.length; i++) {
-      if (memoActive(rawExtractors[i], states)) extractors.push(rawExtractors[i]);
+    for (const s of rawExtractors) {
+      if (memoActive(s, states)) extractors.push(s);
     }
   }
   let terminal: StructureTerminal | undefined;
   if (rawTerminals.length > 0) {
     const states = getActiveMap(r.name, controller, "terminal", rawTerminals.length, termSum, termSq);
-    for (let i = 0; i < rawTerminals.length; i++) {
-      if (memoActive(rawTerminals[i], states)) {
-        terminal = rawTerminals[i];
+    for (const s of rawTerminals) {
+      if (memoActive(s, states)) {
+        terminal = s;
         break;
       }
     }
@@ -969,15 +974,15 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   const activeLabs: StructureLab[] = [];
   if (labs.length > 0) {
     const states = getActiveMap(r.name, controller, "lab", labs.length, labSum, labSq);
-    for (let i = 0; i < labs.length; i++) {
-      if (memoActive(labs[i], states)) activeLabs.push(labs[i]);
+    for (const s of labs) {
+      if (memoActive(s, states)) activeLabs.push(s);
     }
   }
   const activeTowers: StructureTower[] = [];
   if (rawTowers.length > 0) {
     const states = getActiveMap(r.name, controller, STRUCTURE_TOWER, rawTowers.length, towerSum, towerSq);
-    for (let i = 0; i < rawTowers.length; i++) {
-      if (memoActive(rawTowers[i], states)) activeTowers.push(rawTowers[i]);
+    for (const s of rawTowers) {
+      if (memoActive(s, states)) activeTowers.push(s);
     }
   }
   return {
@@ -2721,8 +2726,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
             homeScan.extRefillSq
           )
         : undefined;
-      for (let i = 0; i < refCands.length; i++) {
-        const s = refCands[i];
+      for (const s of refCands) {
         const isSpawn = s.structureType === STRUCTURE_SPAWN;
         const cap = isSpawn ? spawnCap : extCap;
         const energy = s.store[RESOURCE_ENERGY];
@@ -2738,8 +2742,8 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   }
   if (towers.length > 0) {
     const towerThreshold = raidOn(room.name) ? TOWER_CAPACITY : TOWER_CAPACITY / 2;
-    for (let i = 0; i < towers.length; i++) {
-      if (towers[i].store[RESOURCE_ENERGY] < towerThreshold) refills.push(towers[i]);
+    for (const t of towers) {
+      if (t.store[RESOURCE_ENERGY] < towerThreshold) refills.push(t);
     }
   }
 
@@ -3457,7 +3461,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (remoteScan) collectRemoteDamaged(remoteScan.allStructures, tc, repairCeiling, deadContainers, rankedDamaged);
   }
   if (rankedDamaged.length > 1) rankedDamaged.sort((a, b) => a.health - b.health);
-  const damagedRoads: Worn[] = new Array(rankedDamaged.length);
+  const damagedRoads: Worn[] = new Array<Worn>(rankedDamaged.length);
   for (let i = 0; i < rankedDamaged.length; i++) damagedRoads[i] = rankedDamaged[i].s;
 
   return {
