@@ -8,6 +8,7 @@ type Given<G extends Good> = G extends "crew" ? Crew : Flow<G>;
 export interface Score<G extends Good = Good> {
   /** What the whole op delivers at full staffing. The first flow is its headline. */
   gives: [Given<G>, ...Given<G>[]];
+  takes?: Flow[];
   /** Energy spent on bodies, amortized e/t. */
   energyEt: number;
   spawnPartsEt: number;
@@ -198,7 +199,17 @@ export interface RunContext {
   onStation: Map<string, OpsBodyShape[]>;
 }
 
+export type OpDomain = "energy" | "mineral" | "upgrade" | "territory" | "build" | "defense" | "logistics" | "meta";
+
+export interface OpTraits {
+  readonly domain: OpDomain;
+  readonly boundary?: boolean;
+  readonly carriesOre?: boolean;
+  readonly dutyCycle?: boolean;
+}
+
 interface Common<K extends OpKind> {
+  readonly traits: OpTraits;
   id(inputs: Inputs[K], room: string): string;
   score(inputs: Inputs[K]): Score<Yields[K]>;
   /** Once a tick per planned op, before its crew runs. */
