@@ -59,6 +59,7 @@ Ticks until every room is level 8. **Lower is better.** Floor: every source mine
 | `6a40531` | 2026-12-28 | **1404k** | 1.50 | 1119k | 9k | 4.8 | 0 | LAST-ROOM + TERMINAL-USE + YOUNG-COLONY + UPGRADER-WALK-GATE |
 | `e2f4a2e` | 2026-12-29 | **1334k** | 1.42 | 1114k | 9k | 4.3 | 0 | NEW CHAMP: d0 1,333,774 / d1 1,327,916 (mean 1,330,845, 0.44 |
 | `3caef05a` | 2026-12-29 | **1341k** | 1.43 | 1120k | 8k | 4.3 | 0 | no champion: d0 1341k / d1 1333k, e2f4a2e 1334k / 1328k |
+| `7a56b3d` | 2026-12-29 | **1262k** | 1.35 | 1068k | 8k | 4.1 | 0 | NEW CHAMP (pre-eacff1c): d0 1,261,569 / d1 1,263,900 (mean 1,262,735, -5.12% vs e2f4a2e, spread 0.18%, 0 err; post-eacff1c races start a new era) |
 
 ## 3x3-gcl-open
 
