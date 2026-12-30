@@ -12,6 +12,8 @@ import type { OpsBodyShape } from "./types";
 export interface LedgerRow {
   kind: OpKind;
   from?: string;
+  fromGood?: Good;
+  headline?: string;
   priority: number;
   /** Sums keyed "good@place"; the first promised key is the headline. */
   promised: Record<string, number>;
@@ -92,6 +94,9 @@ function row(ledger: RoomLedger, id: string, kind: OpKind): LedgerRow {
 }
 
 const key = (good: Good, at: string): string => `${good}@${at}`;
+const stockKey = (raw: string): string => (raw.includes("@") ? raw : key("energy", raw));
+const stockOf = (map: Record<string, number> | undefined, good: Good, place: string): number =>
+  map?.[key(good, place)] ?? (good === "energy" ? map?.[place] : undefined) ?? 0;
 
 function add(into: Record<string, number>, k: string, n: number): void {
   into[k] = (into[k] ?? 0) + n;
@@ -107,18 +112,27 @@ export function bookPlan(
   ledger.ticks += 1;
   ledger.plannedCp += plannedCp;
   const from = ledger.stockFrom ?? (ledger.stockFrom = {});
-  for (const place of Object.keys(stock)) if (from[place] === undefined) from[place] = stock[place];
-  ledger.stockTo = { ...ledger.stockTo, ...stock };
+  const to = ledger.stockTo ?? (ledger.stockTo = {});
+  for (const raw of Object.keys(stock)) {
+    const k = stockKey(raw);
+    if (from[k] === undefined) from[k] = stock[raw];
+    to[k] = stock[raw];
+  }
   for (const op of ops) {
     const r = row(ledger, op.id, op.kind);
-    r.from = op.kind === "spawn" ? op.inputs.spawnNodeId : (op.inputs as { supply?: { at: string } }).supply?.at;
+    const supply = (op.inputs as { supply?: { good?: Good; at: string } }).supply;
+    r.from = op.kind === "spawn" ? op.inputs.spawnNodeId : supply?.at;
+    r.fromGood = op.kind === "spawn" ? "energy" : supply?.good;
     r.priority = op.priority;
-    const given = typeOf(op.kind).actor === "creep" ? scoreAt(op, onStation.get(op.id) ?? []) : op.score;
+    const isCreep = typeOf(op.kind).actor === "creep";
+    const station = onStation.get(op.id) ?? [];
+    const given = isCreep ? scoreAt(op, station) : op.score;
+    if (given.gives[0] && !r.headline) r.headline = key(given.gives[0].good, given.gives[0].at);
     for (const f of given.gives) add(r.promised, key(f.good, f.at), f.rate);
     r.plannedEnergy += op.score.energyEt;
-    const wanted = op.retiring ? onStation.get(op.id)?.length ?? 0 : op.target;
-    r.plannedCpu += op.score.cpuPerBody * wanted;
-    if (typeOf(op.kind).actor === "creep") r.wantedBodyTicks += wanted;
+    const wanted = op.retiring ? station.length : op.target;
+    r.plannedCpu += isCreep ? given.cpuPerBody * station.length : given.cpuPerBody * wanted;
+    if (isCreep) r.wantedBodyTicks += wanted;
   }
 }
 
@@ -144,22 +158,28 @@ export function bookSpawn(ledger: RoomLedger, op: OpOf<"spawn">): void {
 
 const DRAWN: Good[] = ["energy", "control", "progress", "upkeep"];
 
-function drawn(r: LedgerRow, place: string): number {
+function drawn(r: LedgerRow, good: Good, place: string): number {
   return Object.entries(r.gave).reduce((n, [k, v]) => {
-    const [good, at] = k.split("@") as [Good, string];
-    return DRAWN.includes(good) && !(good === "energy" && at === place) ? n + v : n;
+    const [g, at] = k.split("@") as [Good, string];
+    if (good === "energy") return DRAWN.includes(g) && !(g === "energy" && at === place) ? n + v : n;
+    return g === good && at !== place ? n + v : n;
   }, 0);
 }
 
-function leftFor(ledger: RoomLedger, rows: LedgerRow[], r: LedgerRow, place: string): number | undefined {
-  const k = key("energy", place);
-  const upstream = rows.filter(s => s.from !== place && (s.promised[k] ?? 0) > 0);
+function leftFor(ledger: RoomLedger, rows: LedgerRow[], r: LedgerRow, good: Good, place: string): number | undefined {
+  const k = key(good, place);
+  const upstream = rows.filter(
+    s => !(s.from === place && (s.fromGood ?? "energy") === good) && (s.promised[k] ?? 0) > 0
+  );
   if (upstream.length === 0) return undefined;
   const reached = upstream.reduce((n, s) => n + (s.gave[k] ?? 0), 0);
   const ahead = rows
-    .filter(s => s !== r && s.from === place)
-    .reduce((n, s) => n + (s.kind === "spawn" ? s.spentEnergy : s.priority > r.priority ? drawn(s, place) : 0), 0);
-  const drawnDown = (ledger.stockFrom?.[place] ?? 0) - (ledger.stockTo?.[place] ?? 0);
+    .filter(s => s !== r && s.from === place && (s.fromGood ?? "energy") === good)
+    .reduce(
+      (n, s) => n + (s.kind === "spawn" ? s.spentEnergy : s.priority > r.priority ? drawn(s, good, place) : 0),
+      0
+    );
+  const drawnDown = stockOf(ledger.stockFrom, good, place) - stockOf(ledger.stockTo, good, place);
   return Math.max(0, reached - ahead + drawnDown);
 }
 
@@ -170,14 +190,17 @@ export function reconcile(ledger: RoomLedger): Variance[] {
   for (const [id, r] of Object.entries(ledger.rows)) {
     const keys = [...new Set([...Object.keys(r.promised), ...Object.keys(r.gave)])];
     if (keys.length === 0) continue;
-    const lines = keys.map(k => {
+    const headKey = r.headline && keys.includes(r.headline) ? r.headline : keys[0];
+    const ordered = [headKey, ...keys.filter(k => k !== headKey)];
+    const lines = ordered.map(k => {
       const [good, at] = k.split("@") as [Good, string];
       return { good, at, planned: (r.promised[k] ?? 0) / t, actual: (r.gave[k] ?? 0) / t };
     });
     const fedAt = r.kind === "spawn" ? undefined : r.from;
+    const fedGood: Good = r.fromGood ?? "energy";
     const left =
-      fedAt && lines[0] && !(lines[0].good === "energy" && lines[0].at === fedAt)
-        ? leftFor(ledger, all, r, fedAt)
+      fedAt && lines[0] && !(lines[0].good === fedGood && lines[0].at === fedAt)
+        ? leftFor(ledger, all, r, fedGood, fedAt)
         : undefined;
     if (left !== undefined) lines[0] = { ...lines[0], planned: Math.min(lines[0].planned, left / t) };
     const [head, ...also] = lines;

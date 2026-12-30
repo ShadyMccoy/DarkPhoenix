@@ -722,19 +722,65 @@ const sameBody = (a: OpsBodyShape, b: OpsBodyShape): boolean =>
   (a.attack ?? 0) === (b.attack ?? 0) &&
   (a.heal ?? 0) === (b.heal ?? 0);
 
+function flowCap(op: Op): number | undefined {
+  switch (op.kind) {
+    case "mine":
+      return op.inputs.sourceRate;
+    case "haul":
+    case "roadHaul":
+    case "upgrade":
+    case "build":
+    case "fill":
+    case "haulMineral":
+      return op.inputs.supply.rate;
+    case "mineMineral":
+      return op.inputs.mineralRate;
+    case "react":
+      return op.inputs.rate;
+    case "hunt":
+      return scoreHunt(op.inputs.lairs).outputEt;
+    default:
+      return undefined;
+  }
+}
+
 /** The op's score at the bodies on station, each counted as the share of a design body its own body yields. */
 export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
   const hands = (op.inputs as { crew?: Crew }).crew;
   if (!hands) return op.score as Score;
   if (onStation.length === hands.rate && onStation.every(b => sameBody(b, hands.body))) return op.score as Score;
+  const base = op.score as Score;
+  if (onStation.length === 0) {
+    return {
+      gives: base.gives.map(f => ({ ...f, rate: 0 })) as Score["gives"],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0
+    };
+  }
   const at = (crew: Crew): Score => typeOf(op.kind).score({ ...op.inputs, crew } as never) as Score;
-  const design = at({ ...hands, rate: 1 }).gives[0].rate;
-  const worth = onStation.reduce(
-    (n, body) =>
-      n + (sameBody(body, hands.body) || design <= 0 ? 1 : at({ ...hands, body, rate: 1 }).gives[0].rate / design),
-    0
-  );
-  return at({ ...hands, rate: worth });
+  const sums = base.gives.map(() => 0);
+  let energyEt = 0;
+  let spawnPartsEt = 0;
+  let cpuTotal = 0;
+  for (const body of onStation) {
+    const one = at({ ...hands, body, rate: 1 });
+    for (let i = 0; i < sums.length; i++) sums[i] += one.gives[i]?.rate ?? 0;
+    energyEt += one.energyEt;
+    spawnPartsEt += one.spawnPartsEt;
+    cpuTotal += one.cpuPerBody;
+  }
+  const cap = flowCap(op);
+  const gives = base.gives.map((f, i) => ({
+    ...f,
+    rate: i === 0 && cap !== undefined ? Math.min(cap, sums[i]) : sums[i]
+  })) as Score["gives"];
+  return {
+    gives,
+    energyEt,
+    spawnPartsEt,
+    cpuPerBody: cpuTotal / onStation.length
+  };
 }
 
 /** Kinds that take no crew. */
