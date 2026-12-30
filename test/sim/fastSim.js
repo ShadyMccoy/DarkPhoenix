@@ -704,12 +704,13 @@ class FastSim {
    * @param {boolean} [opts.strictMemory=false] Enable JSON round-trip of Memory each tick
    * @param {boolean} [opts.logConsole=false] Forward bot console.log to stdout
    * @param {boolean} [opts.fog=false] Show the bot only rooms holding something of its own, as the live server does
+   * @param {boolean} [opts.realBorders=true] Enforce native border pathfinding rules (pass false to opt out)
    * @param {number} [opts.cpuLimit=500] What the bot is told its CPU limit is
    * @param {number} [opts.bucket=10000] What it is told its bucket holds
    */
   constructor(opts = {}) {
     fastDriver.resetIds();
-    fastDriver.setRealBorders(!!opts.realBorders);
+    fastDriver.setRealBorders(opts.realBorders !== false);
     this.gameTime = 1;
     this.strictMemory = !!opts.strictMemory;
     this.logConsole = !!opts.logConsole;
