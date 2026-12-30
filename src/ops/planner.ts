@@ -150,6 +150,8 @@ const GUARDS_FOR_REMOTE = 2;
 /** Ticks to pave a long route in, never slower than one tile alone. Raced at 50-1500:
  * from 300 up a road holds back the sites behind it. */
 const ROAD_WINDOW = 150;
+const ROAD_BODY_SHARE = 0.25;
+const ROAD_FINISH_WINDOW = 1000;
 /** A route half paved changes where it is fed from only for this much more. */
 const SUPPLY_STICKS = 1.15;
 /** Income the spawn keeps beyond its bodies' bill, so a wave of replacements is still paid. */
@@ -940,6 +942,29 @@ function nextSite(survey: Survey, prior?: OpPlan): Site | null {
   const sites = offeredSites(survey);
   const stray = graph.openSites.find(s => !sites.some(site => holdsTile(site, s.pos.roomName, s.pos)));
   return stray ? standingSite(graph, stray, prior) : bestSite(survey, sites);
+}
+
+function capRoadNeed(
+  budget: number,
+  dist: number,
+  walk: number,
+  energy: number,
+  needEt: number,
+  body: BodyShape
+): { needEt: number; body: BodyShape } {
+  const maxCost = energy * ROAD_BODY_SHARE;
+  if (opsBodyCost(body) <= maxCost) return { needEt, body };
+  const floorEt = Math.min(needEt, Math.max(2, energy / ROAD_FINISH_WINDOW));
+  for (const scale of [0.75, 0.55, 0.4, 0.3, 0.22, 0.16, 0.12, 0.08, 0.05]) {
+    const candEt = needEt * scale;
+    if (candEt < floorEt) break;
+    const cand = builderBodyFor(budget, dist, candEt, walk);
+    if (cand && opsBodyCost(cand) <= maxCost) return { needEt: candEt, body: cand };
+  }
+  const floorBody = builderBodyFor(budget, dist, floorEt, walk);
+  return floorBody && opsBodyCost(floorBody) < opsBodyCost(body)
+    ? { needEt: floorEt, body: floorBody }
+    : { needEt, body };
 }
 
 /** Energy a site still takes, the pace to build it at, and how far that work lies from `from` on average. */
@@ -2376,9 +2401,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const energy = left.energy + queued;
     const paceEt = left.paceEt + queued / BUILD_SITE_WINDOW;
     const walk = from.kind === "source" ? from.edges[spawnNode.id]?.dist ?? 50 : dist;
-    const needEt = Math.min(residualEt, paceEt, availEt);
-    const body = builderBodyFor(budget, dist, needEt, walk);
-    if (!body) return null;
+    const rawNeedEt = Math.min(residualEt, paceEt, availEt);
+    const rawBody = builderBodyFor(budget, dist, rawNeedEt, walk);
+    if (!rawBody) return null;
+    const { needEt, body } =
+      site.structureType === STRUCTURE_ROAD
+        ? capRoadNeed(budget, dist, walk, energy, rawNeedEt, rawBody)
+        : { needEt: rawNeedEt, body: rawBody };
     const spawn = scoreSpawn(body, walk);
     const score = scoreBuild(body, dist, spawn.arrivalTtl ?? 0, needEt);
     const count = Math.min(MAX_BUILDERS, Math.ceil(needEt / Math.max(score.outputEt, 0.1)));
