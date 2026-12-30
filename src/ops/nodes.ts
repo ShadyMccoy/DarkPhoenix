@@ -5,6 +5,9 @@
  * real terrain-BFS edge distances (cached per room) and attaches the live game
  * objects directly to each node so ops never have to fish through Game.*.
  */
+import { Answer, Trip, Walks } from "./ways";
+import { Base, News, addressOf, crossId, liveShards, newsFrom, roomsElsewhere, worthLooking } from "./shards";
+import { Bid, Market, median } from "./worth";
 import {
   CARRY_CAP,
   CREEP_LIFE,
@@ -14,8 +17,6 @@ import {
   ROAD_UPKEEP_ET_PER_TILE,
   SOURCE_REGEN_TICKS
 } from "../primitives";
-import { hunterBody } from "../sizing";
-import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import {
   CLAIMER_COST,
   Homestead,
@@ -29,8 +30,6 @@ import {
   shedWeakRoom,
   sponsorColonies
 } from "./colonies";
-import { Answer, Trip, Walks } from "./ways";
-import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
 import {
   Change,
   DETOUR,
@@ -38,8 +37,8 @@ import {
   Flood,
   MAX_ROOMS_APART,
   Place,
-  TerrainOf,
   Route,
+  TerrainOf,
   doorKey,
   hasDoors,
   inKeeperCentre,
@@ -54,16 +53,17 @@ import {
   roomsConnect,
   tripBetween
 } from "./paths";
-import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
-import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
-import { Base, News, addressOf, crossId, liveShards, newsFrom, roomsElsewhere, worthLooking } from "./shards";
-import { KEEPER_REACH, setPerils } from "./perils";
-import { builtSpawn, corridorTiles, roadGoal } from "./sites";
-import { nearer } from "./stock";
-import { findPosts } from "./labs";
-import { Bid, Market, median } from "./worth";
 import { Colony, Den, NodeEdge, NodeGraph, Op, OpPlan, Refill, Trade, Voyage, WorldNode } from "./types";
+import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
+import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
+import { KEEPER_REACH, setPerils } from "./perils";
+import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
+import { builtSpawn, corridorTiles, roadGoal } from "./sites";
+import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
+import { findPosts } from "./labs";
+import { hunterBody } from "../sizing";
+import { nearer } from "./stock";
 
 interface RoomScan {
   room: Room;
@@ -440,7 +440,7 @@ function legsOf(joints: Joints): Leg[] {
 }
 
 /** What the spawn's creeps cannot walk to is not part of a room's graph. */
-function joinedBy(legs: Leg[], { home, stops, spawn, controller }: Joints): Set<string> {
+function joinedBy(legs: Leg[], { stops, spawn, controller }: Joints): Set<string> {
   if (!spawn) return new Set(stops.filter(n => n.kind !== "lab").map(n => n.id));
   const ways = new Set<string>();
   const doors = hasDoors();

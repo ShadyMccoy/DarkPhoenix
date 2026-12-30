@@ -1,6 +1,6 @@
+import type { Choice, Offer, RoomProblem, Sink } from "./search";
 import { SOURCE_CAPACITY, SOURCE_REGEN_TICKS, SPAWN_RATE } from "../primitives";
 import { carryingMinerBody, haulerBodyFor, haulerFleetFor, minerBody, roundMinerBody, upgraderBody } from "../sizing";
-import type { CpuRatios } from "./cpu";
 import {
   opsBodyCost,
   scoreHaul,
@@ -12,7 +12,7 @@ import {
   scoreSpawn,
   scoreUpgrade
 } from "./ops";
-import type { Choice, Offer, RoomProblem, Sink } from "./search";
+import type { CpuRatios } from "./cpu";
 import type { OpsBodyShape } from "./types";
 
 export interface Leg {

@@ -1,6 +1,6 @@
+import type { NodeGraph } from "./types";
 import type { RoomPlacement } from "./placement";
 import type { Tile } from "./sacs";
-import type { NodeGraph } from "./types";
 
 export interface LabSite {
   terminal: Tile;

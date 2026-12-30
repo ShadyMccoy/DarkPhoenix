@@ -1,7 +1,7 @@
-import type { Op, OpKind, OpOf, Score } from "./contract";
 import type { Good, Report } from "./flow";
-import { scoreAt, typeOf } from "./kinds";
+import type { Op, OpKind, OpOf, Score } from "./contract";
 import { opsBodyCost, opsPartCount } from "./ops";
+import { scoreAt, typeOf } from "./kinds";
 import type { OpsBodyShape } from "./types";
 
 /** Planned columns integrate the score in force on each tick, so a replan never

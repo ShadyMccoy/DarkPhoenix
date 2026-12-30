@@ -1,5 +1,3 @@
-import type { Op, RoadTile, Site } from "./contract";
-import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
 import {
   CREEP_LIFE,
   EXTRACTOR_PERIOD,
@@ -11,17 +9,19 @@ import {
   UPGRADE_POWER,
   bodyCost
 } from "../primitives";
+import { Market, creditWorth, shipShare } from "./worth";
+import type { Op, RoadTile, Site } from "./contract";
+import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
+import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
 import { haulerBodyFor, haulerFleetFor, labTenderBody, mineralMinerBody, upgraderBody } from "../sizing";
 import { scoreHaul, scoreReact, scoreSpawn, scoreUpgrade } from "./ops";
+import type { Goods } from "./labs";
 import type { NodeGraph } from "./types";
 import type { Tile } from "./sacs";
-import { computeLabSite } from "./labSite";
 import { chooseGoal } from "./chemistry";
-import type { Goods } from "./labs";
-import { Market, creditWorth, shipShare } from "./worth";
-import { rateOf } from "./flow";
-import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
+import { computeLabSite } from "./labSite";
 import { doorToward } from "./rooms";
+import { rateOf } from "./flow";
 
 /** What every strategy must state to get a site built. */
 export interface Offer {
