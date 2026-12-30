@@ -164,6 +164,22 @@ describe("ops goods", () => {
 });
 
 describe("ops sites", () => {
+  const siteGlobalKeys = ["CONTROLLER_STRUCTURES", "ERR_INVALID_ARGS", "SOURCE_ENERGY_CAPACITY"];
+  let savedSiteGlobals: Record<string, PropertyDescriptor | undefined> = {};
+
+  beforeEach(() => {
+    savedSiteGlobals = {};
+    for (const k of siteGlobalKeys) savedSiteGlobals[k] = Object.getOwnPropertyDescriptor(global, k);
+  });
+
+  afterEach(() => {
+    for (const k of siteGlobalKeys) {
+      const desc = savedSiteGlobals[k];
+      if (desc) Object.defineProperty(global, k, desc);
+      else delete (global as any)[k];
+    }
+  });
+
   it("ranks sites by how fast they pay for themselves", () => {
     const at = { x: 1, y: 1, forNodeId: "s", why: "" };
     const quick = propose("W0N0", { ...at, structureType: "extension" as BuildableStructureConstant, gainEt: 3 });
