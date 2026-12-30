@@ -1991,12 +1991,15 @@ export function runUpgrading(
         if (combo) moveToward(creep, combo, 0, roadMoveOpts(creep, 5));
       } else if (!takeEnergyAt(creep, supplyNode, 1).found && carryEnergy === 0 && hub && !hub.saving) {
         const bank = creep.room.name === hub.room ? storageOf(hub) : undefined;
+        const want = bank ? Math.min(free, bank.store[RESOURCE_ENERGY]) : 0;
         if (
           bank &&
+          want > 0 &&
           range(bank.pos.x, bank.pos.y, ctrl.pos.x, ctrl.pos.y) <= 4 &&
-          hub.bufferedEnergy - heldForBodies(hub) > 0
+          hub.bufferedEnergy - heldForBodies(hub) >= want
         ) {
-          moveOrWithdraw(creep, bank, roadMoveOpts(creep, 5));
+          const took = moveOrWithdraw(creep, bank, roadMoveOpts(creep, 5));
+          if (took > 0) hub.bufferedEnergy -= took;
         }
       }
     }
