@@ -102,7 +102,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | 15 | **`JOB-LOCK` / `HIRE-1` / `BANK-1`** | Contracts-first planner redesign; high risk, overlaps `CREW_RULES` | `npm run gym:orphans` + `ops-job-lock` + `ops-spawn-headroom` |
 | 16 | **Rare invader edge cases (`V04`, `V05`, `V07`, `V08`)** | Remote healer (1/20), lesser core, RCL7–8 5-pack | `npm run gym:towers -- healer` (~15s) or filtered `scripts/gym-invaders.js` (1 case) |
 | 17 | **Commodities** | Parked; shallow buy depth, ~6 e/t gross for `alloy` (14d avg) | Pure market-math unit test before any sim (`docs/COMMODITIES.md`) |
-| 18 | **`SIM-BORDERS`** | **Merged (`49c6835`) — NEW BASELINE ERA (`realBorders: true` default):** `settleBoth` fixed, `FIX-BORDER-BOUNCE` (`ea79d3c`), `feed-preterm` floor `25->22` (`a11aaf7`, `23.81`, `rotEt 3.91`, `fastBounces=0`) | `ops-feed`+`ops-swamp-door 5/5`, `ops-centre-mining 6/6`, `test:fast 1422/1422` |
+| 18 | **`SIM-BORDERS`** | **Merged (`49c6835`) — NEW BASELINE ERA (`realBorders: true` default):** `settleBoth` fixed, `FIX-BORDER-BOUNCE` (`ea79d3c`), `feed-preterm` floor `25->22` (`a11aaf7`, `23.81`, `rotEt 3.91`, `fastBounces=0`) | `ops-feed`+`ops-swamp-door 5/5`, `ops-centre-mining 6/6`, `test:fast 1422/1422`; **`BASELINE-SIM-BORDERS` (`49c6835`)**: `R5 31.52 / R6 36.86 / R7 50.74 (CP 70.05)`, `sprint 1,602,506 (±55,490)` |
 
 ### Evaluation Guide: Per-Change Gyms vs. Periodic Checkpoints
 
