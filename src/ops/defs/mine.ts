@@ -139,21 +139,60 @@ export function runSourceMining(
         // the next harvest would overflow CARRY so we get 100% harvest uptime
         // (10.0 e/t instead of 8.33 e/t!) at only 1 transfer intent per 5 ticks.
         const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
-        if (free <= workParts * HARVEST_POWER && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+        const carried = creep.store[RESOURCE_ENERGY];
+        const linkFree = link.store.getFreeCapacity(RESOURCE_ENERGY);
+        const harvestRate = workParts * HARVEST_POWER;
+        if ((creep.ticksToLive ?? CREEP_LIFE_TIME) <= 1 && carried > 0 && linkFree > 0) {
+          creep.transfer(link, RESOURCE_ENERGY);
+          return done();
+        }
+        const harvestAmt = src.energy > 0 ? Math.min(src.energy, harvestRate) : 0;
+        const pile = free > 0 && linkFree > 0 ? sourceNode.piles?.find(p => p.amount > 0 && near(creep, p)) : undefined;
+        const cont =
+          free > 0 && linkFree > 0 && !pile
+            ? sourceNode.stores?.find(
+                st => st.structureType === STRUCTURE_CONTAINER && st.store[RESOURCE_ENERGY] > 0 && near(creep, st)
+              )
+            : undefined;
+        const willTransfer = carried > 0 && linkFree > 0 && (free <= harvestRate || Boolean(pile) || Boolean(cont));
+        const sent = willTransfer ? Math.min(carried, linkFree) : 0;
+        const roomBeforeHarvest = free + sent - harvestAmt;
+        let skipHarvest = false;
+        let transferred = false;
+        const sendToLink = () => {
+          if (!transferred && willTransfer) {
+            creep.transfer(link, RESOURCE_ENERGY);
+            transferred = true;
+          }
+        };
+        if (free > 0 && linkFree > 0 && (pile || cont)) {
+          if (pile) {
+            const sameTile = pile.pos.x === creep.pos.x && pile.pos.y === creep.pos.y;
+            const pickupAmt = Math.min(free + sent, pile.amount);
+            if (harvestAmt === 0) {
+              sendToLink();
+              creep.pickup(pile);
+            } else if (roomBeforeHarvest > 0 && (pile.amount <= roomBeforeHarvest || sameTile)) {
+              sendToLink();
+              creep.pickup(pile);
+            } else if (!sameTile && pickupAmt > harvestAmt / 0.97) {
+              sendToLink();
+              creep.pickup(pile);
+              skipHarvest = true;
+            }
+          } else if (cont && roomBeforeHarvest > 0) {
+            const amt = Math.min(free, roomBeforeHarvest, cont.store[RESOURCE_ENERGY]);
+            if (amt > 0) {
+              sendToLink();
+              creep.withdraw(cont, RESOURCE_ENERGY, amt);
+            }
+          }
+        }
+        if (!transferred && free <= harvestRate && carried > 0 && linkFree > 0) {
           creep.transfer(link, RESOURCE_ENERGY);
         }
-        if (src.energy > 0 && creep.harvest(src) === OK) {
-          output = claimHarvest(src, workParts * HARVEST_POWER);
-        } else if (src.energy === 0 && free > 0 && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-          const pile = sourceNode.piles?.find(p => p.amount > 0 && near(creep, p));
-          if (pile) {
-            creep.pickup(pile);
-          } else {
-            const cont = sourceNode.stores?.find(
-              st => st.structureType === STRUCTURE_CONTAINER && st.store[RESOURCE_ENERGY] > 0 && near(creep, st)
-            );
-            if (cont) creep.withdraw(cont, RESOURCE_ENERGY);
-          }
+        if (!skipHarvest && src.energy > 0 && creep.harvest(src) === OK) {
+          output = claimHarvest(src, harvestRate);
         }
         return done();
       }
