@@ -17,7 +17,7 @@ function feeds(walk: number, roadAt: number): string[] {
       store: { energy: 0, getFreeCapacity: () => 800, getUsedCapacity: () => 0 }
     });
     spawnNode.link = link("hub", 25, 20);
-    controllerNode.link = link("up", 26, 25);
+    controllerNode.link = link("up", 26, controllerNode.y);
     spawnNode.edges[controllerNode.id] = { to: controllerNode.id, dist: walk, steps: walk };
     controllerNode.edges[spawnNode.id] = { to: spawnNode.id, dist: walk, steps: walk };
     spawnNode.walks.S0[controllerNode.id] = walk;

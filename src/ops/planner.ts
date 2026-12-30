@@ -81,7 +81,7 @@ import { roomXY } from "./paths";
 import type { Raid, Wall } from "./ambient";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { CPU_PRICE } from "./upgradeScore";
-import { BODILESS, PLAN_INTERVAL, makeCrewedOp, makeOp } from "./kinds";
+import { BODILESS, PLAN_INTERVAL, kindOfId, makeCrewedOp, makeOp, typeOf } from "./kinds";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import { computeRoomPlacement } from "./placement";
 import { Survey, bestSite, colonySite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
@@ -115,6 +115,8 @@ const BOOST_MAX_HAUL_ENERGY = 4000;
 /** Energy kept in the terminal for the lab that boosts, and what is brought on top to sell. */
 const BOOST_FUEL = 2000;
 const ENERGY_LOT = 10000;
+const BANK_KEEP_FREE = 10000;
+const BANK_NEW_FREE = 15000;
 const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
 const SINK_WORTH = { build: 2, upgrade: 1 };
@@ -602,8 +604,10 @@ function haulSupplied(graph: NodeGraph, at: string, jobOf: (c: Creep) => string 
 
 const LOCKED_KINDS: OpKind[] = ["mine", "haul", "roadHaul", "reserve", "mineMineral", "react", "minHaul"];
 
-const carriesOre = (c: Creep): boolean =>
-  /^(haulMineral|react|minHaul):/.test(c.memory.job ?? "") && c.store.getUsedCapacity() > 0;
+const carriesOre = (c: Creep): boolean => {
+  const kind = kindOfId(c.memory.job ?? "");
+  return kind !== undefined && Boolean(typeOf(kind).traits.carriesOre) && c.store.getUsedCapacity() > 0;
+};
 
 /** Every place the op works at is still in the graph, and a haul still has something to carry. */
 function stands(graph: NodeGraph, op: Op): boolean {
@@ -744,12 +748,40 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
   const buildingCtrl = plan.ops.some(o => o.kind === "build" && o.inputs.supply.at === graph.controllerNode?.id);
   const bridgeRoute = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
   const termLoadRoute = graph.spawnNode && graph.terminalNode ? `:${graph.spawnNode.id}->${graph.terminalNode.id}` : "";
+  const isTermLoadRoute = (id?: string): boolean =>
+    Boolean(termLoadRoute && id && isHaulJob(id) && routeOf(id) === termLoadRoute);
+  const termLoadOp = termLoadRoute ? plan.ops.find(o => isHaulLike(o) && o.id.endsWith(termLoadRoute)) : undefined;
   const termSending = plan.ops.some(o => o.kind === "send" || (Boolean(termLoadRoute) && o.id.endsWith(termLoadRoute)));
   const termUnloading = plan.ops.some(
     o => o.kind === "haul" && o.inputs.supply.at.startsWith("terminal:") && o.inputs.toNodeId.startsWith("spawn:")
   );
   const starved = (op: Op): boolean => isHaulLike(op) && !haulSupplied(graph, op.inputs.supply.at, jobOf);
   const surplusIn = (id: string): boolean => plan.ops.some(o => o.id === id && haveOf(id) > o.target);
+  const termLoadKeep = new Set<Creep>(
+    termSending && !termUnloading && termLoadRoute
+      ? creeps
+          .filter(
+            c =>
+              isTermLoadRoute(c.memory.job) &&
+              !(c.memory.spare && surplusIn(c.memory.job ?? "")) &&
+              (c.spawning || (c.getActiveBodyparts(MOVE) > 0 && c.getActiveBodyparts(CARRY) > 0))
+          )
+          .sort(
+            (a, b) =>
+              Number(Boolean(termLoadOp && b.memory.job === termLoadOp.id)) -
+                Number(Boolean(termLoadOp && a.memory.job === termLoadOp.id)) ||
+              Number(Boolean(b.spawning)) - Number(Boolean(a.spawning)) ||
+              Number(b.getActiveBodyparts(WORK) === 0) - Number(a.getActiveBodyparts(WORK) === 0) ||
+              (b.ticksToLive ?? 0) - (a.ticksToLive ?? 0)
+          )
+          .slice(0, termLoadOp?.target ?? 1)
+      : []
+  );
+  if (termLoadOp) {
+    for (const c of termLoadKeep) {
+      if (c.memory.job !== termLoadOp.id) moves.set(c, termLoadOp.id);
+    }
+  }
 
   for (const c of creeps) {
     // A teller cannot walk to another job.
@@ -762,13 +794,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
         if (sameRoute) moves.set(c, sameRoute.id);
         continue;
       }
-      if (
-        termLoadRoute &&
-        haulRoute === termLoadRoute &&
-        termSending &&
-        !termUnloading &&
-        (c.spawning || c.getActiveBodyparts(CARRY) > 0)
-      ) {
+      if (termLoadRoute && haulRoute === termLoadRoute && termLoadKeep.has(c)) {
         if (sameRoute) moves.set(c, sameRoute.id);
         continue;
       }
@@ -847,7 +873,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
       continue;
     }
     const crowded = plan.ops
-      .filter(op => isHaulLike(op) && !op.retiring && fits(op))
+      .filter(op => isHaulLike(op) && !op.retiring && !isTermLoadRoute(op.id) && fits(op))
       .sort((a, b) => haveOf(a.id) - a.target - (haveOf(b.id) - b.target) || byFit(a, b))[0];
     if (crowded) moves.set(c, crowded.id);
     else idle.push(c);
@@ -1935,14 +1961,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           : Math.max(totalBodyEnergyEt + 6 + dueShortfallEt, Math.max(0, priorBillEt - bankedEt))
         : spawnReserveTarget;
     const remUpCap = Math.max(0, rclUpgradeCap - usedUpDemandEt);
-    const canBankChain = storageFree >= (wasMining ? 10000 : 50000);
-    if (
-      rcl === 8 &&
-      !yieldToClimbing &&
-      !canBankChain &&
-      sIdx > 0 &&
-      spawnDeliveredEt >= spawnReserveTarget + Math.max(0, rclUpgradeCap - bankedForUp - directCtrlEt)
-    ) {
+    const steadyDrainEt = spawnReserveTarget + Math.max(0, rclUpgradeCap - bankedForUp - directCtrlEt);
+    const bankCapEt = stockFlow(storageFree, wasMining ? BANK_KEEP_FREE : BANK_NEW_FREE);
+    if (rcl === 8 && !yieldToClimbing && sIdx > 0 && spawnDeliveredEt >= steadyDrainEt + bankCapEt) {
       continue;
     }
 
@@ -2618,7 +2639,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
   };
   if (urgentRepair) planRepair();
-  const buildFirst = graph.openSites.length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade && !downgrading;
+  const hasSpawnSite = graph.openSites.some(s => s.structureType === STRUCTURE_SPAWN);
+  const upgradeFirstRcl8 =
+    rcl === 8 && !yieldToClimbing && Boolean(storage) && bankedEt >= rclUpgradeCap && !hasSpawnSite;
+  const buildFirst =
+    graph.openSites.length > 0 && SINK_WORTH.build > SINK_WORTH.upgrade && !downgrading && !upgradeFirstRcl8;
 
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
@@ -2664,6 +2689,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   const upSpots = ctrlUpgradeSpots();
   let expectedCpEt = 0;
+  let upgradeSpawnDrawEt = 0;
   const upgradeBoostRef: { value?: { mineral: ResourceConstant; labNodeId: string } } = {};
 
   /** The pile at the controller is supply: it covers a horizon of what is burnt there. */
@@ -2918,11 +2944,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if ((useBridge || directCtrlEt > 0.5) && singleParked.ok && singleParked.cpEt > 0) {
       let bridgedEt = 0;
       let usedByBridgeSpawn = 0;
+      let bridgeSpawnDrawEt = 0;
       if (useBridge && bridgeHaulLeg) {
         const haulLeg: ScoredLeg | null = bridgeHaulLeg.kind === "link" ? bridgeTopUp : bridgeHaulLeg;
         const maxBridgeEt = Math.min(bridgeBudgetEt, Math.max(0, rclUpgradeCap - directCtrlEt));
         let haulResidualEt = maxBridgeEt;
         let wireSentEt = 0;
+        let haulDrawEt = 0;
         if (bridgeHaulLeg.kind === "link") {
           const sent = bridgeTopUp
             ? Math.min(bridgeHaulLeg.flow, LINK_CAPACITY / Math.max(1, bridgeHaulLeg.linkRange ?? 1), spawnLinkRemEt)
@@ -2971,6 +2999,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               );
             }
             bridgedEt = wiredEt + Math.max(0, chOut - chTarget * (haulLeg.bodyCostEt / haulLeg.count));
+            haulDrawEt = chOut;
             usedByBridgeSpawn = chSpawn;
             spawnUsed += chSpawn * (bought / chTarget);
             chains.push(
@@ -2980,6 +3009,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             );
           }
         }
+        bridgeSpawnDrawEt = wireSentEt + haulDrawEt;
       }
 
       const combinedCtrlEt = Math.min(rclUpgradeCap, directCtrlEt + bridgedEt);
@@ -3028,6 +3058,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         Math.max(0, physLeft - usedByBridgeSpawn),
         `sink(parked): ${upTarget}xU(${fitBody.work}W${fitBody.carry}C @ ctrl)`
       );
+      if (expectedCpEt > 0) upgradeSpawnDrawEt = Math.min(spawnResidualEt, bridgeSpawnDrawEt);
     } else if (direct) {
       const { body: dBody, each } = direct;
       const cappedRes = Math.min(rclUpgradeCap, spawnResidualEt);
@@ -3044,6 +3075,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         physLeft,
         `sink: ${wanted}xU(${dBody.work}W${dBody.carry}C @ d=${ctrlDist.toFixed(0)})`
       );
+      upgradeSpawnDrawEt = expectedCpEt;
     }
   };
 
@@ -3457,6 +3489,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
     } else {
       if (downgrading) spawnResidualEt = Math.max(0, spawnResidualEt - expectedCpEt);
+      else if (upgradeFirstRcl8) spawnResidualEt = Math.max(0, spawnResidualEt - upgradeSpawnDrawEt);
       planBuild();
     }
   }
@@ -4218,8 +4251,21 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     }
   }
   const jobCreeps = (id: string): Creep[] => byJob.get(id) ?? EMPTY_CREEPS;
-  const upgradeJobStaff = (op: OpOf<"upgrade">, lead: number): number =>
-    Math.round(jobStaffedWork(jobCreeps(op.id), lead) / Math.max(1, op.body.work));
+  const upgradeJobStaff = (op: OpOf<"upgrade">, lead: number): number => {
+    const unit = Math.max(1, op.body.work);
+    let work = 0;
+    let whole = 0;
+    let pooled = 0;
+    for (const c of jobCreeps(op.id)) {
+      if (!isAlive(c, lead)) continue;
+      const w = c.getActiveBodyparts(WORK);
+      work += w;
+      const share = c.spawning ? 1 : Math.min(1, w / unit);
+      if (share >= 0.75) whole++;
+      else pooled += share;
+    }
+    return Math.max(Math.round(work / unit), whole + Math.floor(pooled + 1e-9));
+  };
   const haulSaturated = (op: HaulOp, lead: number): boolean => {
     const dist = op.inputs.dist;
     const need = rateOf(op.score, "energy");

@@ -1,5 +1,5 @@
 import { Crew, Hire, Inputs, Op, OpKind, OpOf, OpType, OpTypes, RunContext, Score, Yields } from "./contract";
-import { Good, Report, amount, flow } from "./flow";
+import { Flow, Good, Report, amount, flow } from "./flow";
 import {
   BOOST_MIN_TTL,
   INTENT_CPU,
@@ -68,17 +68,23 @@ const DEAL_CPU = 0.2;
 
 const NO_BODY: OpsBodyShape = { work: 0, carry: 0, move: 0 };
 
+const crewTake = (hands: Crew): Flow<"crew"> => flow("crew", hands.at, hands.rate);
+
 /** Lift a one-body projection to the crew delivered, capped by the supply. */
 function crewed<G extends Exclude<Good, "crew">>(
   good: G,
   at: string,
   hands: Crew,
   each: (ttl: number) => OpScore,
-  cap = Infinity
+  cap = Infinity,
+  supply?: { good: Good; at: string }
 ): Score<G> {
   const one = each(hands.arrivalTtl);
+  const rate = Math.min(cap, hands.rate * one.outputEt);
+  const crewFlow = crewTake(hands);
   return {
-    gives: [flow(good, at, Math.min(cap, hands.rate * one.outputEt))] as unknown as Score<G>["gives"],
+    gives: [flow(good, at, rate)] as unknown as Score<G>["gives"],
+    takes: supply ? [flow(supply.good, supply.at, rate), crewFlow] : [crewFlow],
     energyEt: 0,
     spawnPartsEt: 0,
     cpuPerBody: one.consumes.cpuPerTick
@@ -163,11 +169,13 @@ function clearSiteTile(room: Room, site: { x: number; y: number }): void {
 export const OP_TYPES: OpTypes = {
   spawn: {
     actor: "structure",
+    traits: { domain: "meta" },
     id: i => `spawn:${i.forId}`,
     score: i => {
       const born = scoreSpawn(i.body, i.walk);
       const ttl = born.arrivalTtl ?? 0;
       const perTick = ttl > 0 ? i.count / ttl : 0;
+      const energyEt = opsBodyCost(i.body) * perTick;
       const hands = {
         ...flow("crew", i.at, i.count),
         body: i.body,
@@ -178,7 +186,8 @@ export const OP_TYPES: OpTypes = {
       } as unknown as Crew;
       return {
         gives: [hands],
-        energyEt: opsBodyCost(i.body) * perTick,
+        takes: [flow("energy", i.spawnNodeId, energyEt)],
+        energyEt,
         spawnPartsEt: opsPartCount(i.body) * perTick,
         cpuPerBody: 0
       };
@@ -187,6 +196,7 @@ export const OP_TYPES: OpTypes = {
   },
   mine: {
     actor: "creep",
+    traits: { domain: "energy", boundary: true },
     station: i => i.sourceNodeId,
     id: i => `mine:${i.sourceNodeId}`,
     score: i =>
@@ -205,14 +215,23 @@ export const OP_TYPES: OpTypes = {
   },
   haul: {
     actor: "creep",
+    traits: { domain: "logistics" },
     station: i => i.supply.at,
     id: i => `haul:${haulPath(i)}`,
     score: i =>
-      crewed("energy", i.toNodeId, i.crew, ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
+      crewed(
+        "energy",
+        i.toNodeId,
+        i.crew,
+        ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate),
+        i.supply.rate,
+        i.supply
+      ),
     run: ({ graph }, i, creep) => haulRun(graph, i, creep, false, 0)
   },
   roadHaul: {
     actor: "creep",
+    traits: { domain: "logistics" },
     station: i => i.supply.at,
     id: i => `roadHaul:${haulPath(i)}`,
     score: i =>
@@ -221,17 +240,20 @@ export const OP_TYPES: OpTypes = {
         i.toNodeId,
         i.crew,
         ttl => scoreRoadHaul(i.crew.body, i.dist, ttl, i.supply.rate, true, i.tiles, i.swampTiles ?? 0, i.crew.rate),
-        i.supply.rate
+        i.supply.rate,
+        i.supply
       ),
     run: ({ graph }, i, creep) => haulRun(graph, i, creep, true, i.tiles)
   },
   link: {
     actor: "structure",
+    traits: { domain: "logistics" },
     id: i => `link:${haulPath(i)}`,
     score: i => {
       const wire = scoreLink(i.supply.rate, i.range);
       return {
         gives: [flow("energy", i.toNodeId, wire.outputEt)],
+        takes: [flow("energy", i.supply.at, wire.outputEt + wire.consumes.energyEt)],
         energyEt: 0,
         spawnPartsEt: 0,
         cpuPerBody: wire.consumes.cpuPerTick
@@ -256,6 +278,7 @@ export const OP_TYPES: OpTypes = {
   },
   upgrade: {
     actor: "creep",
+    traits: { domain: "upgrade", boundary: true },
     station: i => i.controllerNodeId,
     id: i => `upgrade:${i.controllerNodeId}`,
     score: i =>
@@ -264,7 +287,8 @@ export const OP_TYPES: OpTypes = {
         i.controllerNodeId,
         i.crew,
         ttl => scoreUpgrade(i.crew.body, i.dist, ttl, i.eachCap),
-        i.supply.rate
+        i.supply.rate,
+        i.supply
       ),
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
@@ -276,6 +300,7 @@ export const OP_TYPES: OpTypes = {
   },
   work: {
     actor: "creep",
+    traits: { domain: "energy", boundary: true },
     station: i => i.sourceNodeId,
     id: i => `work:${i.sourceNodeId}`,
     score: i => {
@@ -294,12 +319,20 @@ export const OP_TYPES: OpTypes = {
   },
   build: {
     actor: "creep",
+    traits: { domain: "build", boundary: true },
     station: i => i.site.id,
     // The builders of a new room's spawn are fed by its sources, one team each.
     id: (i, room) =>
       `build:${i.site.id}${i.site.room !== room && i.site.structureType === "spawn" ? `<${i.supply.at}` : ""}`,
     score: i =>
-      crewed("progress", i.site.id, i.crew, ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
+      crewed(
+        "progress",
+        i.site.id,
+        i.crew,
+        ttl => scoreBuild(i.crew.body, i.dist, ttl, i.supply.rate),
+        i.supply.rate,
+        i.supply
+      ),
     prepare: ({ graph }, inputs) => {
       const { site, supply } = inputs;
       const from = graph.nodes[supply.at];
@@ -363,9 +396,18 @@ export const OP_TYPES: OpTypes = {
   },
   repair: {
     actor: "creep",
+    traits: { domain: "build", boundary: true },
     station: i => i.supply.at,
     id: (_, room) => `repair:${room}`,
-    score: i => crewed("upkeep", i.supply.at, i.crew, ttl => scoreRepair(i.crew.body, i.dist, ttl, i.supply.rate)),
+    score: i =>
+      crewed(
+        "upkeep",
+        i.supply.at,
+        i.crew,
+        ttl => scoreRepair(i.crew.body, i.dist, ttl, i.supply.rate),
+        Infinity,
+        i.supply
+      ),
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
       const worn = nextRepair(creep, graph.damagedRoads);
@@ -374,10 +416,12 @@ export const OP_TYPES: OpTypes = {
   },
   reserve: {
     actor: "creep",
+    traits: { domain: "territory", dutyCycle: true },
     station: i => i.controllerNodeId,
     id: i => `reserve:${i.controllerNodeId}`,
     score: i => ({
       gives: [flow("claim", i.controllerNodeId, (i.crew.body.claim ?? 0) * i.crew.rate)],
+      takes: [crewTake(i.crew)],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: scoreReserve(i.crew.body, i.crew.walk, i.sources).consumes.cpuPerTick
@@ -389,10 +433,18 @@ export const OP_TYPES: OpTypes = {
   },
   fill: {
     actor: "creep",
+    traits: { domain: "logistics" },
     station: i => i.supply.at,
     id: i => `fill:${i.supply.at}`,
     score: i =>
-      crewed("energy", i.supply.at, i.crew, ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate), i.supply.rate),
+      crewed(
+        "energy",
+        i.supply.at,
+        i.crew,
+        ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate),
+        i.supply.rate,
+        i.supply
+      ),
     run: ({ graph, sacs }, i, creep) => {
       const hub = graph.nodes[i.supply.at];
       if (!hub) return null;
@@ -420,6 +472,7 @@ export const OP_TYPES: OpTypes = {
   },
   mineMineral: {
     actor: "creep",
+    traits: { domain: "mineral", boundary: true },
     station: i => i.mineralNodeId,
     id: i => `mineMineral:${i.mineralNodeId}`,
     score: i => crewed("mineral", i.mineralNodeId, i.crew, ttl => scoreMineMineral(i.crew.body, ttl), i.mineralRate),
@@ -430,6 +483,7 @@ export const OP_TYPES: OpTypes = {
   },
   haulMineral: {
     actor: "creep",
+    traits: { domain: "mineral", carriesOre: true },
     station: i => i.supply.at,
     id: i => `haulMineral:${haulPath(i)}`,
     score: i =>
@@ -438,7 +492,8 @@ export const OP_TYPES: OpTypes = {
         i.toNodeId,
         i.crew,
         ttl => scoreHaulMineral(i.crew.body, i.dist, ttl, i.supply.rate),
-        i.supply.rate
+        i.supply.rate,
+        i.supply
       ),
     run: ({ graph }, i, creep) => {
       const from = graph.nodes[i.supply.at];
@@ -455,6 +510,7 @@ export const OP_TYPES: OpTypes = {
   },
   minHaul: {
     actor: "creep",
+    traits: { domain: "mineral", carriesOre: true },
     station: i => i.terminalNodeId,
     id: i => `minHaul:${i.terminalNodeId}`,
     score: i =>
@@ -471,6 +527,7 @@ export const OP_TYPES: OpTypes = {
   },
   react: {
     actor: "creep",
+    traits: { domain: "mineral", carriesOre: true },
     station: i => i.labNodeId,
     id: i => `react:${i.labNodeId}`,
     score: i => crewed("compound", i.labNodeId, i.crew, ttl => scoreReact(i.crew.body, ttl, i.rate), i.rate),
@@ -499,9 +556,17 @@ export const OP_TYPES: OpTypes = {
   },
   sell: {
     actor: "structure",
+    traits: { domain: "mineral", boundary: true },
     id: i => `sell:${i.resource}->${i.orderId}`,
     score: i => ({
       gives: [flow("credits", i.terminalNodeId, (i.amount * i.price) / PLAN_INTERVAL)],
+      takes:
+        i.resource === "energy"
+          ? [flow("energy", i.terminalNodeId, (i.amount * (1 + i.shipEach)) / PLAN_INTERVAL)]
+          : [
+              flow("mineral", i.terminalNodeId, i.amount / PLAN_INTERVAL),
+              ...(i.shipEach > 0 ? [flow("energy", i.terminalNodeId, (i.amount * i.shipEach) / PLAN_INTERVAL)] : [])
+            ],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: DEAL_CPU / PLAN_INTERVAL
@@ -513,9 +578,11 @@ export const OP_TYPES: OpTypes = {
   },
   bid: {
     actor: "structure",
+    traits: { domain: "mineral", boundary: true },
     id: i => `bid:${i.resource}`,
     score: i => ({
       gives: [flow("mineral", i.terminalNodeId, i.rate)],
+      takes: [flow("credits", i.terminalNodeId, i.rate * i.price)],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: DEAL_CPU / PLAN_INTERVAL
@@ -527,9 +594,11 @@ export const OP_TYPES: OpTypes = {
   },
   send: {
     actor: "structure",
+    traits: { domain: "logistics", boundary: true },
     id: i => `send:${i.toRoom}`,
     score: i => ({
       gives: [flow("energy", i.toRoom, i.amount / TERMINAL_COOLDOWN)],
+      takes: [flow("energy", i.terminalNodeId, (i.amount + i.cost) / TERMINAL_COOLDOWN)],
       energyEt: i.cost / TERMINAL_COOLDOWN,
       spawnPartsEt: 0,
       cpuPerBody: INTENT_CPU / TERMINAL_COOLDOWN
@@ -541,6 +610,7 @@ export const OP_TYPES: OpTypes = {
   },
   claim: {
     actor: "creep",
+    traits: { domain: "territory", boundary: true },
     station: i => i.controllerNodeId,
     id: i => `claim:${i.controllerNodeId}`,
     score: i => crewed("room", i.controllerNodeId, i.crew, () => scoreClaim(i.crew.body, i.crew.walk)),
@@ -551,9 +621,11 @@ export const OP_TYPES: OpTypes = {
   },
   unclaim: {
     actor: "structure",
+    traits: { domain: "territory", boundary: true },
     id: i => `unclaim:${i.room}`,
     score: i => ({
       gives: [flow("room", i.controllerNodeId, 0)],
+      takes: [],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: INTENT_CPU
@@ -565,11 +637,13 @@ export const OP_TYPES: OpTypes = {
   },
   scout: {
     actor: "creep",
+    traits: { domain: "meta" },
     station: i => i.homeNodeId,
     id: (_, room) => `scout:${room}`,
     // A room is fifty steps across.
     score: i => ({
       gives: [flow("sight", i.homeNodeId, i.crew.rate / 50)],
+      takes: [crewTake(i.crew)],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: 0.2
@@ -581,17 +655,20 @@ export const OP_TYPES: OpTypes = {
   },
   cross: {
     actor: "creep",
+    traits: { domain: "logistics", boundary: true },
     station: i => i.to,
     id: i => crossId(i.trade, i.to),
-    score: i => ({ gives: [i.crew], energyEt: 0, spawnPartsEt: 0, cpuPerBody: INTENT_CPU }),
+    score: i => ({ gives: [i.crew], takes: [crewTake(i.crew)], energyEt: 0, spawnPartsEt: 0, cpuPerBody: INTENT_CPU }),
     run: (_ctx, i, creep) => runCrossing(i.to, creep)
   },
   guard: {
     actor: "creep",
+    traits: { domain: "defense" },
     station: i => i.room,
     id: i => `guard:${i.room}`,
     score: i => ({
       gives: [flow("damage", i.room, 10 * (i.crew.body.ranged ?? 0) * i.crew.rate)],
+      takes: [crewTake(i.crew)],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: 0.4
@@ -600,10 +677,12 @@ export const OP_TYPES: OpTypes = {
   },
   clearCore: {
     actor: "creep",
+    traits: { domain: "defense" },
     station: i => i.room,
     id: i => `clearCore:${i.room}`,
     score: i => ({
       gives: [flow("damage", i.room, 30 * (i.crew.body.attack ?? 0) * i.crew.rate)],
+      takes: [crewTake(i.crew)],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: 0.3
@@ -612,6 +691,7 @@ export const OP_TYPES: OpTypes = {
   },
   breach: {
     actor: "creep",
+    traits: { domain: "defense" },
     station: i => i.sourceNodeId,
     id: i => `breach:${i.sourceNodeId}`,
     score: i => {
@@ -626,6 +706,7 @@ export const OP_TYPES: OpTypes = {
   },
   hunt: {
     actor: "creep",
+    traits: { domain: "defense" },
     station: i => i.room,
     id: i => `hunt:${i.room}`,
     score: i => crewed("damage", i.room, i.crew, () => scoreHunt(i.lairs), scoreHunt(i.lairs).outputEt),
@@ -633,6 +714,7 @@ export const OP_TYPES: OpTypes = {
   },
   tower: {
     actor: "structure",
+    traits: { domain: "defense" },
     id: i => `tower:${i.room}`,
     // Promised at the far end of the room, where a raid comes in.
     score: i => ({
@@ -640,6 +722,7 @@ export const OP_TYPES: OpTypes = {
         flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0),
         flow("upkeep", i.room, i.raided ? 0 : Math.min(i.decay, towerMend(0) / MEND_EVERY) / REPAIR_POWER)
       ],
+      takes: [],
       energyEt: 0,
       spawnPartsEt: 0,
       cpuPerBody: 0.2 * i.count
@@ -677,6 +760,17 @@ function haulRun(
 
 export function typeOf<K extends OpKind>(kind: K): OpType<K> {
   return OP_TYPES[kind] as unknown as OpType<K>;
+}
+
+export function kindOfId(id: string): OpKind | undefined {
+  const idx = id.indexOf(":");
+  if (idx <= 0) return undefined;
+  const kind = id.slice(0, idx);
+  return Object.prototype.hasOwnProperty.call(OP_TYPES, kind) ? (kind as OpKind) : undefined;
+}
+
+export function targetKindOf(op: Op): OpKind | undefined {
+  return op.kind === "spawn" ? kindOfId(op.inputs.forId) : undefined;
 }
 
 /** The one way an op executes. `creep` is absent for structure ops. */
@@ -722,19 +816,75 @@ const sameBody = (a: OpsBodyShape, b: OpsBodyShape): boolean =>
   (a.attack ?? 0) === (b.attack ?? 0) &&
   (a.heal ?? 0) === (b.heal ?? 0);
 
+function flowCap(op: Op): number | undefined {
+  switch (op.kind) {
+    case "mine":
+      return op.inputs.sourceRate;
+    case "haul":
+    case "roadHaul":
+    case "upgrade":
+    case "build":
+    case "fill":
+    case "haulMineral":
+      return op.inputs.supply.rate;
+    case "mineMineral":
+      return op.inputs.mineralRate;
+    case "react":
+      return op.inputs.rate;
+    case "hunt":
+      return scoreHunt(op.inputs.lairs).outputEt;
+    default:
+      return undefined;
+  }
+}
+
 /** The op's score at the bodies on station, each counted as the share of a design body its own body yields. */
 export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
   const hands = (op.inputs as { crew?: Crew }).crew;
   if (!hands) return op.score as Score;
   if (onStation.length === hands.rate && onStation.every(b => sameBody(b, hands.body))) return op.score as Score;
+  const base = op.score as Score;
+  const baseTakes = base.takes ?? [];
+  if (onStation.length === 0) {
+    return {
+      gives: base.gives.map(f => ({ ...f, rate: 0 })) as Score["gives"],
+      takes: baseTakes.map(f => ({ ...f, rate: 0 })),
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: 0
+    };
+  }
   const at = (crew: Crew): Score => typeOf(op.kind).score({ ...op.inputs, crew } as never) as Score;
-  const design = at({ ...hands, rate: 1 }).gives[0].rate;
-  const worth = onStation.reduce(
-    (n, body) =>
-      n + (sameBody(body, hands.body) || design <= 0 ? 1 : at({ ...hands, body, rate: 1 }).gives[0].rate / design),
-    0
-  );
-  return at({ ...hands, rate: worth });
+  const sums = base.gives.map(() => 0);
+  const takesSums = baseTakes.map(() => 0);
+  let energyEt = 0;
+  let spawnPartsEt = 0;
+  let cpuTotal = 0;
+  for (const body of onStation) {
+    const one = at({ ...hands, body, rate: 1 });
+    for (let i = 0; i < sums.length; i++) sums[i] += one.gives[i]?.rate ?? 0;
+    const oneTakes = one.takes ?? [];
+    for (let i = 0; i < takesSums.length; i++) takesSums[i] += oneTakes[i]?.rate ?? 0;
+    energyEt += one.energyEt;
+    spawnPartsEt += one.spawnPartsEt;
+    cpuTotal += one.cpuPerBody;
+  }
+  const cap = flowCap(op);
+  const gives = base.gives.map((f, i) => ({
+    ...f,
+    rate: i === 0 && cap !== undefined ? Math.min(cap, sums[i]) : sums[i]
+  })) as Score["gives"];
+  const takes = baseTakes.map((f, i) => ({
+    ...f,
+    rate: f.good !== "crew" && cap !== undefined ? Math.min(cap, takesSums[i]) : takesSums[i]
+  }));
+  return {
+    gives,
+    takes,
+    energyEt,
+    spawnPartsEt,
+    cpuPerBody: cpuTotal / onStation.length
+  };
 }
 
 /** Kinds that take no crew. */

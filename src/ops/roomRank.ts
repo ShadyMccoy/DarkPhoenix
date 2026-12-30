@@ -1,3 +1,4 @@
+import { rankOwnerSig } from "./colonies";
 import { Far, plan } from "./imagine";
 import { Flood, Place, TerrainOf, limitRooms, roomsApart, roomsConnect } from "./paths";
 import { ObservedNode, RoomRankEntry } from "./ambient";
@@ -60,7 +61,6 @@ interface Reach {
   dens: Record<string, { walk: number; lap: number }>;
 }
 
-const NEIGHBOUR_RANGE = 3;
 const STALE_TICKS = 10000;
 
 class Base {
@@ -240,14 +240,9 @@ function rankOne(
 }
 
 function ownerSigOf(room: string, world: Record<string, LandFacts>): string {
-  const tags: string[] = [];
-  for (const n of Object.keys(world).sort()) {
-    if (n === room || near(room, n) > NEIGHBOUR_RANGE) continue;
-    const { owner } = world[n];
-    if (owner === "us") tags.push(n);
-    else if (owner === "them") tags.push(`${n}!`);
-  }
-  return tags.join(",");
+  const owners: Record<string, "us" | "them" | undefined> = {};
+  for (const [n, land] of Object.entries(world)) owners[n] = land.owner;
+  return rankOwnerSig(room, owners);
 }
 
 function liveWorld(): Record<string, LandFacts> {

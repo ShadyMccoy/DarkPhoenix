@@ -310,8 +310,11 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     onStation.set(c.memory.job, [...(onStation.get(c.memory.job) ?? []), body]);
   }
   const stock: Record<string, number> = {};
-  for (const node of Object.values(graph.nodes)) stock[node.id] = node.bufferedEnergy;
-  if (graph.spawnNode) stock[graph.spawnNode.id] += graph.rooms[graph.roomName].energyAvailable;
+  for (const node of Object.values(graph.nodes)) {
+    stock[`energy@${node.id}`] = node.bufferedEnergy;
+    if (node.bufferedMineral !== undefined) stock[`mineral@${node.id}`] = node.bufferedMineral;
+  }
+  if (graph.spawnNode) stock[`energy@${graph.spawnNode.id}`] += graph.rooms[graph.roomName].energyAvailable;
   const atWork = graph.rooms[graph.roomName].creeps.filter(
     c => c.memory.arrived && c.memory.job?.startsWith("upgrade:")
   );
