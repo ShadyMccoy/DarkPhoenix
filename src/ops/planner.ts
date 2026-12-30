@@ -23,7 +23,6 @@ import {
   MineralCrew,
   MoveBoost,
   boostMult,
-  boostedBuildRate,
   breakerBody,
   builderBodyFor,
   carryingMinerBody,
@@ -47,6 +46,7 @@ import {
   upgraderBody,
   workmanBody
 } from "../sizing";
+import { BANK_KEEP_FREE, storageOf } from "./defs/shared";
 import { BODILESS, PLAN_INTERVAL, kindOfId, makeCrewedOp, makeOp, typeOf } from "./kinds";
 import {
   BOOST_CYCLE,
@@ -90,8 +90,6 @@ import {
   KEEPER_SOURCE_RATE,
   LINK_CAPACITY,
   PART_COST,
-  ROAD_UPKEEP_ET_PER_TILE,
-  ROAD_WEAR_ET_PER_PART,
   SOURCE_RATE,
   SOURCE_REGEN_TICKS,
   SOURCE_SATURATION_WORK,
@@ -103,7 +101,6 @@ import {
   walkPace,
   workmenPerSource
 } from "../primitives";
-import { BANK_KEEP_FREE, storageOf } from "./defs/shared";
 import { BoostRequest, Goods, LabGoal, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
 import { ClaimTarget, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
@@ -156,7 +153,6 @@ const BOOST_ENERGY_PER_PART = 20;
 const BOOST_MAX_HAUL_ENERGY = 4000;
 /** Energy kept in the terminal for the lab that boosts, and what is brought on top to sell. */
 const BOOST_FUEL = 2000;
-const ROAD_SWAMP_RATIO_LOCAL = 5;
 
 interface BoostInputLocal {
   mineral?: ResourceConstant;
@@ -276,120 +272,6 @@ function boostDosesFor(body: OpsBodyShape, profile?: BoostProfile): { mineral: R
   if (profile.attack && (body.attack ?? 0) > 0) doses.push({ mineral: profile.attack, parts: body.attack ?? 0 });
   if (profile.heal && (body.heal ?? 0) > 0) doses.push({ mineral: profile.heal, parts: body.heal ?? 0 });
   return doses;
-}
-
-function scoreMineBoosted(
-  body: BodyShape,
-  arrivalTtl: number,
-  maxRate: number,
-  boost?: BoostProfile
-): ReturnType<typeof scoreMine> {
-  if (!boost?.harvest) return scoreMine(body, arrivalTtl, maxRate);
-  if (arrivalTtl <= 0 || body.work <= 0) return scoreMine(body, arrivalTtl, maxRate);
-  const gross = Math.min(body.work * HARVEST_POWER * boostMult("harvest", boost.harvest), maxRate);
-  const energyEt = opsBodyCost(body) / arrivalTtl;
-  const spawnPartsEt = opsPartCount(body) / arrivalTtl;
-  return {
-    ok: gross > energyEt,
-    outputEt: gross,
-    arrivalTtl,
-    cpEt: 0,
-    consumes: { energyEt, spawnPartsEt, cpuPerTick: INTENT_CPU + 0.05 },
-    value: gross - energyEt,
-    note: `${body.work}W(${boost.harvest}) yields ${gross.toFixed(1)} e/t`
-  };
-}
-
-function scoreHaulBoosted(
-  body: BodyShape,
-  dist: number,
-  arrivalTtl: number,
-  maxFlow: number,
-  boost?: BoostProfile
-): ReturnType<typeof scoreHaul> {
-  if (!boost?.carry && !boost?.move) return scoreHaul(body, dist, arrivalTtl, maxFlow);
-  if (arrivalTtl <= 0 || body.carry <= 0) return scoreHaul(body, dist, arrivalTtl, maxFlow);
-  const gross = Math.min(haulRate(body.carry * boostMult("carry", boost.carry), Math.max(dist, 1)), maxFlow);
-  const energyEt = opsBodyCost(body) / arrivalTtl;
-  const spawnPartsEt = opsPartCount(body) / arrivalTtl;
-  return {
-    ok: gross > energyEt,
-    outputEt: gross,
-    arrivalTtl,
-    cpEt: 0,
-    consumes: { energyEt, spawnPartsEt, cpuPerTick: INTENT_CPU + 0.05 },
-    value: gross - energyEt,
-    note: `${body.carry}C @ d=${dist} yields ${gross.toFixed(1)} e/t`
-  };
-}
-
-function scoreRoadHaulBoosted(
-  body: BodyShape,
-  dist: number,
-  arrivalTtl: number,
-  maxFlow: number,
-  tileCount: number,
-  swampTiles: number,
-  upkeepCount: number,
-  boost?: BoostProfile
-): ReturnType<typeof scoreRoadHaul> {
-  if (!boost?.carry && !boost?.move) {
-    return scoreRoadHaul(body, dist, arrivalTtl, maxFlow, true, tileCount, swampTiles, upkeepCount);
-  }
-  const moveMult = boostMult("move", boost.move);
-  if (arrivalTtl <= 0 || body.carry <= 0 || body.move <= 0 || body.work + body.carry > body.move * 2 * moveMult) {
-    return scoreRoadHaul(body, dist, arrivalTtl, maxFlow, false, tileCount, swampTiles, upkeepCount);
-  }
-  const gross = Math.min(haulRate(body.carry * boostMult("carry", boost.carry), Math.max(dist, 1)), maxFlow);
-  const parts = opsPartCount(body);
-  const tiles = Math.max(0, tileCount);
-  const swamps = Math.min(tiles, Math.max(0, swampTiles));
-  const weightedTiles = tiles + swamps * (ROAD_SWAMP_RATIO_LOCAL - 1);
-  const wearScale = tiles > 0 ? weightedTiles / tiles : 1;
-  const wearEt = parts * ROAD_WEAR_ET_PER_PART * wearScale;
-  const share = upkeepCount > 0 ? 1 / upkeepCount : 1;
-  const decayUpkeepEt = weightedTiles * ROAD_UPKEEP_ET_PER_TILE * share;
-  const energyEt = opsBodyCost(body) / arrivalTtl + wearEt + decayUpkeepEt;
-  const spawnPartsEt = parts / arrivalTtl;
-  return {
-    ok: gross > energyEt,
-    outputEt: gross,
-    arrivalTtl,
-    cpEt: 0,
-    consumes: { energyEt, spawnPartsEt, cpuPerTick: INTENT_CPU + 0.05 },
-    value: gross - energyEt,
-    note: `roadHaul ${body.carry}C:${body.move}M @ d=${dist} yields ${gross.toFixed(1)} e/t`
-  };
-}
-
-function scoreBuildBoosted(
-  body: BodyShape,
-  supplyDist: number,
-  arrivalTtl: number,
-  maxEnergyEt: number,
-  boost?: BoostProfile
-): ReturnType<typeof scoreBuild> {
-  if (!boost?.build && !boost?.carry && !boost?.move) return scoreBuild(body, supplyDist, arrivalTtl, maxEnergyEt);
-  if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) {
-    return scoreBuild(body, supplyDist, arrivalTtl, maxEnergyEt);
-  }
-  const sustained = boostedBuildRate(body, supplyDist, boost) * (arrivalTtl / CREEP_LIFE);
-  const rate = Math.min(sustained, maxEnergyEt * boostMult("build", boost.build));
-  const energyEt = opsBodyCost(body) / arrivalTtl;
-  const spawnPartsEt = opsPartCount(body) / arrivalTtl;
-  return {
-    ok: rate > 0,
-    outputEt: rate,
-    arrivalTtl,
-    cpEt: 0,
-    consumes: {
-      energyEt: rate / boostMult("build", boost.build) + energyEt,
-      spawnPartsEt,
-      cpuPerTick: INTENT_CPU + 0.05
-    },
-    value: rate - energyEt,
-    note: `build ${body.work}W${body.carry}C => ${rate.toFixed(1)} prog/t`
-  };
 }
 
 function boostMineralsOf(boost?: BoostInputLocal): ResourceConstant[] {
@@ -1617,10 +1499,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     swampTiles: number
   ) => {
     const roaded = kind === "roadHaul";
-    const scoreOne = (b: BodyShape, cnt: number, ttl: number, profile?: BoostProfile) =>
-      roaded
-        ? scoreRoadHaulBoosted(b, effDist, ttl, flowEt, tiles, swampTiles, cnt, profile)
-        : scoreHaulBoosted(b, effDist, ttl, flowEt, profile);
+    const scoreOne = (b: BodyShape, cnt: number, ttl: number, profile?: BoostProfile) => {
+      const minerals = boostProfileMinerals(profile);
+      const boost = minerals.length > 0 ? { minerals } : undefined;
+      return roaded
+        ? scoreRoadHaul(b, effDist, ttl, flowEt, true, tiles, swampTiles, cnt, boost)
+        : scoreHaul(b, effDist, ttl, flowEt, boost);
+    };
     const plainFleet = haulerFleetFor(flowEt, effDist, haulCapBudget, roaded, linkFed, sizeDist, balanced);
     if (!plainFleet) return null;
     const plainSpawn = scoreSpawn(plainFleet.body, fromSpawnSteps);
@@ -1636,11 +1521,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (!plainEach.ok || plainEach.outputEt <= 0) return plainRes;
     const profiles: BoostProfile[] = [];
     for (const carry of CARRY_BOOSTS) profiles.push({ carry });
-    if (!roaded) {
-      for (const move of MOVE_BOOSTS) profiles.push({ move });
-      for (const carry of CARRY_BOOSTS) {
-        for (const move of MOVE_BOOSTS) profiles.push({ carry, move });
-      }
+    for (const move of MOVE_BOOSTS) profiles.push({ move });
+    for (const carry of CARRY_BOOSTS) {
+      for (const move of MOVE_BOOSTS) profiles.push({ carry, move });
     }
     const plainOut = Math.min(flowEt, plainFleet.count * plainEach.outputEt);
     const plainBill = plainFleet.count * plainEach.consumes.energyEt;
@@ -2140,7 +2023,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const candBody = sizeMiner(profile);
           if (!candBody || !hasBoostParts(boostCtx, harvest, candBody.work)) continue;
           const candSpawn = scoreSpawn(candBody, walkSteps);
-          const candScore = scoreMineBoosted(candBody, candSpawn.arrivalTtl ?? 0, sourceRate, profile);
+          const candScore = scoreMine(candBody, candSpawn.arrivalTtl ?? 0, sourceRate, { mineral: harvest });
           if (!candScore.ok || candScore.outputEt <= 0) continue;
           const candWanted = withLinkMiner ? 1 : Math.min(src.spots, Math.ceil(sourceRate / candScore.outputEt));
           const candRate = Math.min(sourceRate, candWanted * candScore.outputEt);
@@ -3171,7 +3054,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               const candBody = builderBodyFor(budget, siteDist, buildEnergyEt, walk, profile);
               if (!candBody || !hasBoostParts(boostCtx, build, candBody.work)) continue;
               const cs = scoreSpawn(candBody, walk);
-              const cb = scoreBuildBoosted(candBody, siteDist, cs.arrivalTtl ?? 0, buildEnergyEt, profile);
+              const cb = scoreBuild(candBody, siteDist, cs.arrivalTtl ?? 0, buildEnergyEt, { mineral: build });
               if (!cb.ok || cb.outputEt <= 0) continue;
               const buildMult = boostMult("build", build);
               const candTarget = Math.max(

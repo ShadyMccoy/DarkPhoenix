@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
+import { boostMult } from "../../src/sizing";
 import { planRoom } from "../../src/ops/planner";
 import type { OpOf } from "../../src/ops/contract";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -429,7 +430,7 @@ describe("boost-wire-planner (Slice 4b)", () => {
     assert.isUndefined((haul!.inputs as any).boost);
   });
 
-  it("keeps 2C:1M ratio on boosted roadHaul ops (carry boost only)", () => {
+  it("allows ZO on boosted roadHaul ops while obeying <= 2 * moveMult ratio", () => {
     const plan = planRoom(
       makeGraph({
         rcl: 7,
@@ -443,10 +444,9 @@ describe("boost-wire-planner (Slice 4b)", () => {
       })
     );
     const roadHaul = plan.ops.find((o): o is OpOf<"roadHaul"> => o.kind === "roadHaul");
-    if (roadHaul) {
-      assert.deepEqual((roadHaul.inputs as any).boost, { minerals: ["KH"], labNodeId: `lab:${ROOM}` });
-      assert.isAtMost(roadHaul.body.carry, roadHaul.body.move * 2);
-    }
+    assert.isDefined(roadHaul);
+    assert.deepEqual((roadHaul!.inputs as any).boost, { minerals: ["KH", "ZO"], labNodeId: `lab:${ROOM}` });
+    assert.isAtMost(roadHaul!.body.carry, roadHaul!.body.move * 2 * boostMult("move", "ZO"));
   });
 
   it("enables RCL6 keeper hunting when UH is stocked", () => {
