@@ -401,6 +401,42 @@ describe("UNCLAIM-WEAK (nodes.ts & roomRank.ts integration)", () => {
     assert.deepEqual(g.shed, { room: "W0N1", controllerNodeId: "ctrl:c_w0n1" });
   });
 
+  for (const isSeen of [true, false]) {
+    it(`unclaims by the ranks tickRoomRanks keeps beside a room Invaders reserved, in sight: ${isSeen}`, () => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const constants = require("@screeps/common/lib/constants") as Record<string, any>;
+      const savedConst = Object.fromEntries(Object.keys(constants).map(k => [k, (global as any)[k]]));
+      Object.assign(global, constants);
+      try {
+        const rooms: Record<string, any> = {
+          ...baseRooms(),
+          W0N1: mkRoom("W0N1", {
+            owned: false,
+            ctrl: { id: "c_w0n1", x: 25, y: 25 },
+            sources: [{ id: "s0a", x: 20, y: 20 }]
+          })
+        };
+        rooms.W0N1.controller.reservation = { username: "Invader", ticksToEnd: 4000 };
+        const start = isSeen ? 400 : 410;
+        (global as any).Game = makeGame(rooms, 3, {}, start);
+        buildNodeGraph(rooms.W1N1 as any);
+        if (!isSeen) delete rooms.W0N1;
+        tickRoomRanks(1000, 10);
+        const ranks = (global as any).Memory.roomRanks;
+        ranks.W1N1.mean = 100;
+        ranks.W2N1.mean = 36;
+        ranks.W1N2.mean = 120;
+        (global as any).Game = makeGame(rooms, 2, {}, start + 1);
+        assert.deepEqual(buildNodeGraph(rooms.W1N1 as any).shed, { room: "W2N1", controllerNodeId: "ctrl:c_w2n1" });
+      } finally {
+        for (const [k, v] of Object.entries(savedConst)) {
+          if (v === undefined) delete (global as any)[k];
+          else (global as any)[k] = v;
+        }
+      }
+    });
+  }
+
   it("disables weak owned shedding when Memory.claimRooms is false", () => {
     const rooms = baseRooms();
     seedRanks(rooms);

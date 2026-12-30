@@ -218,15 +218,8 @@ describe("ROOM-RANK-2", () => {
     assert.equal(tickRoomRanks(0, 3), 0);
     assert.lengthOf(Object.keys(memory.roomRanks), 1);
 
-    let calls = 0;
-    used = 0;
-    g.Game.cpu.getUsed = () => {
-      calls++;
-      return calls >= 3 ? 10 : 0;
-    };
     g.Game.time = 501;
-    const bounded = tickRoomRanks(5, 3);
-    assert.equal(bounded, 1);
+    assert.equal(tickRoomRanks(50, 1), 1);
     assert.lengthOf(Object.keys(memory.roomRanks), 2);
 
     g.Game.cpu.getUsed = () => 0;
@@ -237,6 +230,29 @@ describe("ROOM-RANK-2", () => {
 
     g.Game.time = 503;
     assert.equal(tickRoomRanks(50, 5), 0);
+  });
+
+  it("a ranking too dear for one tick is finished over several, with the same result", () => {
+    const rooms = Object.fromEntries(NAMES.map(n => [n, mkRoomFromFixture(n)]));
+    const memory = seedMemoryFromRooms(rooms, 600);
+    const { tickRoomRanks } = require("../../src/ops/roomRank");
+    g.Game.cpu = { bucket: 10000, limit: 50, getUsed: () => 0 };
+    assert.equal(tickRoomRanks(50, 1), 1);
+    const [[room, whole]] = Object.entries(memory.roomRanks) as [string, any][];
+
+    delete memory.roomRanks;
+    let used = 0;
+    g.Game.cpu.getUsed = () => used++;
+    let ticks = 0;
+    for (let done = 0; done === 0 && ticks < 1000; ticks++) {
+      g.Game.time++;
+      used = 0;
+      done = tickRoomRanks(3, 1);
+      assert.isAtMost(used, 5, "went on after its budget was spent");
+    }
+    assert.isAbove(ticks, 1, "ranked a whole room in one tick, whatever the budget");
+    assert.deepEqual(Object.keys(memory.roomRanks), [room]);
+    assert.deepEqual({ ...memory.roomRanks[room], at: 0 }, { ...whole, at: 0 });
   });
 
   it("uses scouted mineral facts when ranking and preserves scores across global resets", () => {
@@ -340,7 +356,42 @@ describe("ROOM-RANK-2", () => {
     assert.equal(limitKey(), keyBefore);
   });
 
-  it("main loop hook skips ranking when bucket < 9000 or CPU already above share, and runs with spare headroom", () => {
+  it("a full bucket is spent down to 9000, but no tick comes near the server's cut-off", () => {
+    const { spareCpu } = require("../../src/ops/roomRank");
+    const cpu = (bucket: number, used: number, limit = 272) => ({ bucket, limit, tickLimit: 500, getUsed: () => used });
+    assert.equal(spareCpu(cpu(8999, 0)), 0, "saving up");
+    assert.equal(spareCpu(cpu(9000, 200)), 72, "only what the tick leaves over");
+    assert.equal(spareCpu(cpu(9050, 200)), 122, "and what lies above 9000");
+    assert.equal(spareCpu(cpu(10000, 200)), 150, "stops at 350 of 500");
+    assert.equal(spareCpu(cpu(10000, 330)), 20);
+    assert.equal(spareCpu(cpu(10000, 370)), 0);
+    assert.equal(spareCpu(cpu(9000, 280)), 0);
+  });
+
+  it("a room Invaders reserved is ranked as free land, in sight or not; one a player reserved is not", () => {
+    const reservedBy = (username: string) => {
+      const room = mkRoomFromFixture("W7S26");
+      room.controller.reservation = { username, ticksToEnd: 4000 };
+      return room;
+    };
+    const ranksWith = (w7s26: any, isSeen: boolean): Record<string, any> => {
+      const home = mkRoomFromFixture("W7S25", { owned: true, spawn: { x: 25, y: 25, name: "S1" } });
+      const memory = seedMemoryFromRooms({ W7S25: home, W7S26: w7s26 }, 700);
+      g.Game.spawns = { S1: home.find(constants.FIND_MY_SPAWNS)[0] };
+      if (!isSeen) delete g.Game.rooms.W7S26;
+      const { tickRoomRanks } = require("../../src/ops/roomRank");
+      tickRoomRanks(50, 5);
+      return memory.roomRanks;
+    };
+    const free = ranksWith(mkRoomFromFixture("W7S26"), true);
+    assert.sameMembers(Object.keys(free), ["W7S25", "W7S26"]);
+    for (const isSeen of [true, false]) {
+      assert.deepEqual(ranksWith(reservedBy("Invader"), isSeen), free, `Invaders, in sight: ${isSeen}`);
+      assert.sameMembers(Object.keys(ranksWith(reservedBy("foe"), isSeen)), ["W7S25"], `a player, in sight: ${isSeen}`);
+    }
+  });
+
+  it("main loop hook ranks with the CPU a tick leaves over, also when a big colony uses most of it, and only with a full bucket", () => {
     const rooms = {
       W7S25: mkRoomFromFixture("W7S25", { owned: true, spawn: { x: 25, y: 25, name: "S1" } }),
       W7S26: mkRoomFromFixture("W7S26")
@@ -354,18 +405,13 @@ describe("ROOM-RANK-2", () => {
     loop();
     assert.isUndefined(memory.roomRanks);
 
-    g.Game.cpu = { bucket: 9500, limit: 20, getUsed: () => 10 };
+    g.Game.cpu = { bucket: 9500, limit: 272, getUsed: () => 272 };
     g.Game.time = 401;
     loop();
     assert.isUndefined(memory.roomRanks);
 
-    g.Game.cpu = { bucket: 9500, limit: 20, getUsed: () => 12 };
+    g.Game.cpu = { bucket: 9000, limit: 272, getUsed: () => 200 };
     g.Game.time = 402;
-    loop();
-    assert.isUndefined(memory.roomRanks);
-
-    g.Game.cpu = { bucket: 9000, limit: 100, getUsed: () => 1 };
-    g.Game.time = 403;
     loop();
     assert.isDefined(memory.roomRanks);
     assert.lengthOf(Object.keys(memory.roomRanks), 1);

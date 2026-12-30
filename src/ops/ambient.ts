@@ -26,6 +26,8 @@ export interface ObservedNode {
   owned?: boolean;
   /** Controller held or reserved by another player. */
   taken?: boolean;
+  /** Taken by Invaders only: nobody lives there. */
+  invaders?: boolean;
   /** Source only: its tiles that are not rock. `spots` are those with no wall built on them. */
   ground?: number;
   /** Walls are built on every open tile round it: no creep gets there. */

@@ -1178,6 +1178,21 @@ const expiredClaims = (known: ObservedNode[]): Set<string> =>
       .map(o => o.room)
   );
 
+const INVADER = "Invader";
+
+const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
+  Boolean(ctrl && !ctrl.owner && ctrl.reservation?.username === INVADER && ctrl.reservation.ticksToEnd > 0);
+
+/** Who holds a room for good. Invaders do not: only we and other players do. */
+export const holderIn = (ctrl: StructureController, me: string | undefined): "us" | "them" | undefined => {
+  if (ctrl.my) return "us";
+  const { reservation } = ctrl;
+  const isForeign = me !== undefined && reservation && reservation.ticksToEnd > 0 && reservation.username !== me;
+  return ctrl.owner || (isForeign && !isInvaderReserved(ctrl)) ? "them" : undefined;
+};
+export const lastHolder = (o: ObservedNode): "us" | "them" | undefined =>
+  o.owned ? "us" : o.taken && !o.invaders ? "them" : undefined;
+
 function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldCache {
   const rooms = new Map<string, RoomScan>();
   const hostiles: Record<string, Creep[]> = {};
@@ -1212,6 +1227,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
         taken: Boolean((ctrl.owner && !ctrl.my) || (ctrl.reservation && ctrl.reservation.username !== me)),
         reservedUntil,
         takenUntil,
+        ...(isInvaderReserved(ctrl) ? { invaders: true } : {}),
         ...(terrain && isSealed(scan, terrain, ctrl.pos) ? { sealed: true } : {})
       };
       if (ctrl.my) {
@@ -1349,7 +1365,6 @@ function plannedMiners(): Record<string, string> {
 }
 
 const KEEPER = "Source Keeper";
-const INVADER = "Invader";
 /** Strongholds stay; another player's room may be given up. */
 const CLOSED_FOR_GOOD = 1e9;
 const CLOSED_BY_PLAYER = 20000;
@@ -1784,9 +1799,6 @@ const playerRaidNear = (room: string): boolean => exitsOf(room).some(n => raidOn
 /** A free room worth sending a claimer to. */
 const canClaim = (o: ObservedNode): boolean =>
   !o.taken && !o.owned && !o.sealed && !raidOn(o.room) && !playerRaidNear(o.room);
-
-const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
-  Boolean(ctrl && !ctrl.owner && ctrl.reservation?.username === INVADER && ctrl.reservation.ticksToEnd > 0);
 
 const canClearCore = (
   o: ObservedNode,
@@ -2352,15 +2364,12 @@ function readRealm(
       const owners: Record<string, "us" | "them" | undefined> = {};
       for (const o of known) {
         if (o.kind !== "controller") continue;
-        owners[o.room] = o.owned ? "us" : o.taken ? "them" : undefined;
+        owners[o.room] = lastHolder(o);
       }
       for (const [name, scan] of rooms.entries()) {
         const ctrl = scan.controller;
         if (!ctrl) continue;
-        const foreignRes = Boolean(
-          me !== undefined && ctrl.reservation && ctrl.reservation.ticksToEnd > 0 && ctrl.reservation.username !== me
-        );
-        owners[name] = ctrl.my ? "us" : ctrl.owner || foreignRes ? "them" : undefined;
+        owners[name] = holderIn(ctrl, me);
       }
       const freshRank = (room: string): number | undefined => {
         const entry = Memory.roomRanks?.[room];

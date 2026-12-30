@@ -53,7 +53,7 @@ import { keepMemory } from "./keptMemory";
 import { maybeActivateSafeMode } from "./upkeep";
 import { pointsPerEnergy } from "./trade";
 import { runOutposts } from "./outposts";
-import { tickRoomRanks } from "./roomRank";
+import { spareCpu, tickRoomRanks } from "./roomRank";
 import { tilesLeft } from "./sites";
 import { wakes } from "./waking";
 
@@ -586,10 +586,7 @@ const tick = (): void => {
 
     resolveTraffic();
 
-    if (Game.cpu && typeof Game.cpu.getUsed === "function" && Game.cpu.bucket >= 9000 && Game.cpu.limit > 0) {
-      const headroom = Game.cpu.limit * 0.5 - Game.cpu.getUsed();
-      if (headroom > 0) contain("roomRank", () => tickRoomRanks(headroom));
-    }
+    if (typeof Game.cpu?.getUsed === "function") contain("roomRank", () => tickRoomRanks(spareCpu(Game.cpu)));
   });
 };
 
