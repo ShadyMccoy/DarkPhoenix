@@ -6,6 +6,17 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
+## Crowded controllers (2026-12-29)
+
+Every test world now has its controller in rock, as real rooms do (`docs/EMPIRE.md`). Three claims in `test/world/` that held
+in the open no longer do. Their bars are unchanged, so they are red until the bot copes:
+
+| Test | In the open | In rock | Bar |
+|---|---:|---:|---:|
+| `ops-feed` `feed-preterm`: points a tick in a level 3 room fed by its level 8 neighbour | 26.2 | 21.8 (14.2 to 24.6 with the rock turned four ways) | above 25 |
+| `ops-shared-link`: share of upgrader work standing empty beside a full bank | 7.9% | 13.2% (3.9% to 13.2%) | below 10% |
+| `ops-react-10`: hires made to wait by a lab tender, in 5,000 ticks | 0 | 1 | 0 |
+
 ## Ranked Open Backlog (as of `ad9426f`)
 
 **Methodology (owner, 2026-12-28):** Match each change to the **smallest, fastest gym that directly tests its mechanism**. Do **not** use long-running sims (`race:rcl8`, `audit:gcl`, `audit:v2`, or multi-minute boards) to score or gate individual changes. Long sims are periodic trend checkpoints over batches of changes — just data points, and we can invent new scoring methods anytime. If a batch of gym-verified improvements makes a long sim worse, treat that as a signal to re-evaluate, isolate the interaction, or clean something up.
@@ -126,12 +137,12 @@ In this order, except where noted:
 | `UNCLAIM-WEAK` | Give up the weakest room when a clearly better one is open and no GCL slot is free. **Owner rules first**: when, and what becomes of its stores | 23 rooms, GCL 33 (2026-12-29), so not needed yet. CPU may bind sooner: about 12 per level 8 room against a cap of 300. Weakest then: W3S31, W4S28, W2S31, W1S31 | To be agreed |
 | `RESET-CPU` | Make the first tick after a restart cheap. Independent of the rest | Working out all walks of 22 homes takes 9 s in one tick in a dev container (live terrain, level 7). Most of it is `edgeBetween`: every home walks to every source within three rooms, also those another home mines | The same world: first tick under 1 s, plans unchanged |
 
-## World tests that fail on `master` (`WORLD-RED`, 2026-12-29)
+## World tests that fail on `master` (`WORLD-RED`, 2026-12-30)
 
-Of the 152 files in `test/world`, 11 fail, with and without the keeper change (master at `6ea8076`): `ops-chain`, `ops-haul-distance`,
-`ops-hauler-ttl`, `ops-hybrid-link`, `ops-labs`, `ops-last-room`, `ops-mineral-anchor`, `ops-react-10`, `ops-stock`,
-`ops-young-colony`, and `ops-keeper-mining-w6s25` (19.7 e/t against a bar of 20). Causes not looked into. The whole
-folder takes 23 minutes, four files at a time.
+Of the 152 files in `test/world`, 11 fail on master at `eacff1cc`, and the same tests after the keeper change: `ops-chain`,
+`ops-feed`, `ops-haul-distance`, `ops-hybrid-link`, `ops-labs`, `ops-last-room`, `ops-mineral-anchor`, `ops-react-10`,
+`ops-shared-link`, `ops-stock`, `ops-young-colony`. Causes not looked into. The whole folder takes 20 minutes, four
+files at a time.
 
 ## Rebuilding after a spawn is lost (`REBUILD`, 2026-12-29)
 
@@ -799,7 +810,7 @@ Open for live claiming:
 
 | Id | Gap | Seen |
 |---|---|---|
-| X01 | Done: the `scout` op sees every room within two exits (`ops-scout.test.ts`). `new FastSim({ fog: true })` shows the bot only what the live server would | Fogged 3x3, 6,000 ticks: 182k CP + construction against 120k without a scout |
+| X01 | Done: the `scout` op sees every room its trails lead to, up to three rooms away on the map (`ops-scout.test.ts`). `new FastSim({ fog: true })` shows the bot only what the live server would | Fogged 3x3, 6,000 ticks: 182k CP + construction against 120k without a scout |
 | X02 | Partly done: keeper rooms, strongholds, rooms another player holds and raided rooms are never mined, claimed or walked through; invaders are met by towers and guards (`ops-defense.test.ts`). Still open: a target is ranked by sources and walk alone, safe mode is never used, and guards do not fight players | Fogged 3x3 with 7 raids in 10,000 ticks: 327k against 366k without raids |
 | X03 | CPU: the bot took 40-80 ms a tick at 9 rooms and 75-155 ms at 16 | Wall time on a busy PC, other races running. Measure alone, then against the account's limit |
 | X04 | Every race seeds the GCL to own the whole map. Nobody has raced with a GCL that starts at 1 and is earned | Assumption in `expand.js`; it decides whether upgrading or claiming should come first |

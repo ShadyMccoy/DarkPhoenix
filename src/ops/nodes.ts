@@ -37,6 +37,7 @@ import {
   tripBetween
 } from "./paths";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
+import { Kept, lastMeasured } from "./measured";
 import { Base, News, addressOf, crossId, liveShards, newsFrom, roomsElsewhere, worthLooking } from "./shards";
 import { KEEPER_REACH, setPerils } from "./perils";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
@@ -51,7 +52,7 @@ interface CachedRoomTopology {
   edges: Record<string, Record<string, NodeEdge>>;
 }
 
-const topologyCache = new Map<string, CachedRoomTopology>();
+const topologyCache: Kept<CachedRoomTopology> = new Map();
 
 interface RoomScan {
   room: Room;
@@ -142,14 +143,11 @@ let heldDens = new Set<string>();
 /** A keeper room that is not held is priced as if it were, and shut to everyone meanwhile. */
 const isOffered = (room: string): boolean => denRooms.has(room) && !heldDens.has(room);
 
-/** The keeper rooms a walk between two rooms may cross. A walk remembered goes by them too, so that a room taken or
- * given up voids no other walk. */
+/** The keeper rooms a walk between two rooms may cross. */
 function waysThrough(a: string, b: string): string[] {
   const ends = [a, b].filter(r => denRooms.has(r));
   return ends.length > 0 || ![a, b].some(inKeeperCentre) ? ends : [...heldDens].sort();
 }
-
-const walkKey = (a: Place, b: Place): string => waysThrough(a.room, b.room).join();
 
 const FLOODS_KEPT = 8;
 const floods = new Map<string, Flood>();
@@ -185,6 +183,11 @@ const walkFrom = (from: Place, to: Place, range: number): { dist: number; steps:
 const trailFrom = (from: Place, to: Place, range: number): number =>
   trailFloodFrom(from, to)?.walk(to, range)?.dist ?? Infinity;
 
+/** Changes when a room or portal opens or shuts for trade. */
+let tradeStamp = "";
+/** Changes when a walk of trade between the two may. Taking or giving up a keeper room leaves all others as they were. */
+const tradeNow = (a: Place, b: Place): string => `${tradeStamp}|${waysThrough(a.room, b.room).join()}`;
+
 /** How close a creep must get to use a node: a controller is worked from 3 away. */
 const reachOf = (kind: string): number => (kind === "controller" ? 3 : 1);
 
@@ -195,9 +198,14 @@ function edgeTo(from: Place, to: Place & { id: string }, range: number): NodeEdg
 
 function getTopology(room: Room, anchors: { id: string; x: number; y: number; range: number }[]): CachedRoomTopology {
   const key = `${room.name}|${anchors.map(a => a.id).join(",")}`;
-  const cached = topologyCache.get(key);
-  if (cached) return cached;
+  const corner = { room: room.name, x: 0, y: 0 };
+  return lastMeasured(topologyCache, key, tradeStamp, corner, () => measureTopology(room, anchors));
+}
 
+function measureTopology(
+  room: Room,
+  anchors: { id: string; x: number; y: number; range: number }[]
+): CachedRoomTopology {
   const terrain = Game.map.getRoomTerrain(room.name);
   const spots: Record<string, number> = {};
   const edges: Record<string, Record<string, NodeEdge>> = {};
@@ -218,9 +226,7 @@ function getTopology(room: Room, anchors: { id: string; x: number; y: number; ra
     }
   }
 
-  const topo = { spots, edges };
-  topologyCache.set(key, topo);
-  return topo;
+  return { spots, edges };
 }
 
 const EMPTY_ITEMS: never[] = [];
@@ -271,10 +277,10 @@ interface CrossRoadGeom {
 }
 
 const roadPathCache = new Map<string, SameRoadGeom>();
-const crossRoadGeomCache = new Map<string, CrossRoadGeom | null>();
+const crossRoadGeomCache: Kept<CrossRoadGeom | null> = new Map();
 
-const pathCache = new Map<string, NodeEdge | null>();
-const trailCache = new Map<string, NodeEdge | null>();
+const pathCache: Kept<NodeEdge | null> = new Map();
+const trailCache: Kept<NodeEdge | null> = new Map();
 
 /** The edge from `a` to `b`, or null when nothing can walk it. Cached: terrain never changes. The room being
  * settled is walked to by trail. */
@@ -290,16 +296,13 @@ function edgeBetween(
     const known = sameRoomTopo.edges[a.id]?.[b.id];
     if (known) return known;
   }
-  const key = `${a.id}@${a.room}:${a.x},${a.y}>${b.id}@${b.room}:${b.x},${b.y}|${walkKey(a, b)}`;
+  const key = `${a.id}@${a.room}:${a.x},${a.y}>${b.id}@${b.room}:${b.x},${b.y}`;
   const onTrail = settling !== undefined && (a.room === settling || b.room === settling);
-  const measured = onTrail ? trailCache : pathCache;
-  let edge = measured.get(key);
-  if (edge === undefined) {
+  const [kept, now] = onTrail ? [trailCache, limitKey()] : [pathCache, tradeNow(a, b)];
+  return lastMeasured(kept, key, now, a, () => {
     const path = (onTrail ? trailFloodFrom : floodFrom)(a, b)?.walk(b, range);
-    edge = path ? { to: b.id, ...path } : null;
-    measured.set(key, edge);
-  }
-  return edge;
+    return path ? { to: b.id, ...path } : null;
+  });
 }
 
 const NO_TOPOLOGY: CachedRoomTopology = { spots: {}, edges: {} };
@@ -374,30 +377,26 @@ function sharedTiles(
   return out;
 }
 
-const spawnWalks = new Map<string, number | null>();
+const spawnWalks: Kept<number | null> = new Map();
 
 /** Walking distance from a spawn to a source, or null when no walk reaches it. Cached: terrain never changes. */
 function spawnWalk(from: Place, to: Place & { id: string; kind: string }): number | null {
-  const key = `${from.room}:${from.x},${from.y}>${to.id}|${walkKey(from, to)}`;
-  let dist = spawnWalks.get(key);
-  if (dist === undefined) {
-    dist = walkFrom(from, to, reachOf(to.kind))?.dist ?? null;
-    spawnWalks.set(key, dist);
-  }
-  return dist;
+  const key = `${from.room}:${from.x},${from.y}>${to.id}`;
+  return lastMeasured(
+    spawnWalks,
+    key,
+    tradeNow(from, to),
+    from,
+    () => walkFrom(from, to, reachOf(to.kind))?.dist ?? null
+  );
 }
 
-const spawnTrails = new Map<string, number>();
+const spawnTrails: Kept<number> = new Map();
 
 /** The same for a claimer, who may cross keeper rooms: Infinity when no trail reaches it. */
 function spawnTrail(from: Place, to: Place & { id: string; kind: string }): number {
   const key = `${from.room}:${from.x},${from.y}>${to.id}`;
-  let dist = spawnTrails.get(key);
-  if (dist === undefined) {
-    dist = trailFrom(from, to, reachOf(to.kind));
-    spawnTrails.set(key, dist);
-  }
-  return dist;
+  return lastMeasured(spawnTrails, key, limitKey(), from, () => trailFrom(from, to, reachOf(to.kind)), Infinity);
 }
 
 const isActive = (s: Structure): boolean => typeof s.isActive !== "function" || s.isActive();
@@ -636,13 +635,12 @@ const INVADER = "Invader";
 /** Strongholds stay; another player's room may be given up. */
 const CLOSED_FOR_GOOD = 1e9;
 const CLOSED_BY_PLAYER = 20000;
-/** Exits a scout goes out from an owned room, and how old a look may get. */
-const SCOUT_REACH = 2;
-/** The same from a gate on a shard where nothing is ours. Farther than this is not walked. */
-const GATE_REACH = 3;
 /** Free rooms worth telling another shard about. */
 const LANDS_TOLD = 5;
+/** How old a look may get. */
 const LOOK_AGAIN = 5000;
+/** Rooms from home a hunter may be sent. */
+const HUNT_REACH = 2;
 /** How long a scout may take to a room before it is given up, and until the next one tries. */
 const SCOUT_PATIENCE = 500;
 const TRY_AGAIN = 2000;
@@ -712,7 +710,7 @@ function readHunts(sources: ObservedNode[], hubs: Place[]): Record<string, Hunt 
     const here = sources.filter(s => s.room === room);
     const able = hubs.filter(
       hub =>
-        roomsApart(hub.room, room) <= SCOUT_REACH &&
+        roomsApart(hub.room, room) <= HUNT_REACH &&
         hunterBody(Game.rooms[hub.room].energyCapacityAvailable, here.length, 0)
     );
     for (const hub of able) {
@@ -945,8 +943,6 @@ function lookAt({ room, allStructures, hostiles }: RoomScan): void {
   };
 }
 
-let tradeStamp = "";
-
 /** Closed rooms count as unwalkable and guarded ground as a long way, so the walks measured before are measured again:
  * the trails at every change, trade's walks only when a room or portal opens or shuts for good. Only trails cross keeper rooms, but for those held. */
 function shutRooms(hunts: Record<string, unknown>, held: Set<string>): void {
@@ -962,7 +958,7 @@ function shutRooms(hunts: Record<string, unknown>, held: Set<string>): void {
       if ((closes ?? Infinity) > Game.time) doors.push({ room, x, y, to, closes });
     }
   }
-  if (limitRooms(closed, guards, doors)) for (const cache of [trailFloods, trailCache, spawnTrails]) cache.clear();
+  if (limitRooms(closed, guards, doors)) trailFloods.clear();
   const shut = new Set([...closed, ...Object.keys(rooms).filter(r => rooms[r].guards)]);
   const stamp = Object.keys(rooms)
     .filter(r => rooms[r].seen && shut.has(r) !== inKeeperRing(r))
@@ -971,45 +967,39 @@ function shutRooms(hunts: Record<string, unknown>, held: Set<string>): void {
     .join();
   if (stamp === tradeStamp) return;
   tradeStamp = stamp;
-  for (const cache of [topologyCache, floods, pathCache, spawnWalks, crossRoadGeomCache]) cache.clear();
+  floods.clear();
 }
 
-const reaches = new Map<string, Record<string, number>>();
+const reaches: Kept<Record<string, number>> = new Map();
 
-/** The walk to each room a scout from `home` can get to. A keeper room is a way through, not an exit spent. */
-function scoutReach(home: Place, exits: number): Record<string, number> {
-  const key = `${home.room}:${home.x},${home.y}|${exits}|${limitKey()}`;
-  const known = reaches.get(key);
-  if (known) return known;
-  const status = (room: string): string => Game.map.getRoomStatus(room).status;
-  const found = new Set([home.room]);
-  let edge = [home.room];
-  for (let hop = 0; hop < exits; hop++) {
-    const next: string[] = [];
-    const from = [...edge];
-    for (const r of from) {
-      for (const exit of exitsOf(r)) {
-        if (found.has(exit) || isClosed(exit) || status(exit) !== status(home.room)) continue;
-        found.add(exit);
-        (isGuarded(exit) ? from : next).push(exit);
+/** The walk to each room a scout from `home` can get to: as far as trails lead, which is as far as a claimer goes. */
+function scoutReach(home: Place): Record<string, number> {
+  const start = { [home.room]: 0 };
+  const measure = (): Record<string, number> => {
+    const status = (room: string): string => Game.map.getRoomStatus(room).status;
+    const reach: Record<string, number> = { ...start };
+    const tried = new Set([home.room]);
+    const from = [home.room];
+    for (const room of from) {
+      for (const exit of exitsOf(room)) {
+        if (tried.has(exit) || isClosed(exit) || status(exit) !== status(home.room)) continue;
+        tried.add(exit);
+        const walk = trailFrom(home, { room: exit, x: 25, y: 25 }, 23);
+        if (walk >= CREEP_LIFE_TIME) continue;
+        reach[exit] = walk;
+        from.push(exit);
       }
     }
-    edge = next;
-  }
-  const reach: Record<string, number> = {};
-  for (const room of found) {
-    const walk = room === home.room ? 0 : trailFrom(home, { room, x: 25, y: 25 }, 23);
-    if (walk < CREEP_LIFE_TIME) reach[room] = walk;
-  }
-  reaches.set(key, reach);
-  return reach;
+    return reach;
+  };
+  return lastMeasured(reaches, `${home.room}:${home.x},${home.y}`, limitKey(), home, measure, start);
 }
 
 /** The owned room that looks at each room in reach: the nearest, so that no two send a scout. */
 function lookoutsOf(hubs: Place[]): Record<string, string> {
   const nearest: Record<string, { room: string; walk: number }> = {};
   for (const hub of hubs) {
-    const reach = scoutReach(hub, SCOUT_REACH);
+    const reach = scoutReach(hub);
     for (const room of Object.keys(reach)) {
       const best = nearest[room];
       const walk = reach[room];
@@ -1025,7 +1015,6 @@ function lookoutsOf(hubs: Place[]): Record<string, string> {
 /** With `lookouts`, only the rooms that fall to `home`. */
 function roomsToSee(
   home: Place,
-  exits: number,
   lookouts?: Record<string, string>,
   worldCache?: Record<string, ObservedNode>
 ): string[] {
@@ -1034,14 +1023,14 @@ function roomsToSee(
     const { look } = c.memory;
     if (look && rooms[look]?.scout !== c.name) rooms[look] = { ...rooms[look], scout: c.name, tried: Game.time };
   }
-  const reach = Object.keys(scoutReach(home, exits)).filter(room => !lookouts || lookouts[room] === home.room);
+  const reach = Object.keys(scoutReach(home)).filter(room => !lookouts || lookouts[room] === home.room);
   // Who came through a gate stays on this side of it.
   const gates: string[] = [];
   if (lookouts) {
     for (const room of reach) for (const g of rooms[room]?.gates ?? []) if (worthLooking(g)) gates.push(addressOf(g));
   }
   return [...reach, ...gates].filter(name => {
-    if (name === home.room || Game.rooms[name]) return false;
+    if (name === home.room || Game.rooms[name] || isClosed(name)) return false;
     const { seen, scout, tried, closedUntil } = rooms[name] ?? {};
     const ctrl = worldCache
       ? Object.values(worldCache).find(o => o.kind === "controller" && o.room === name)
@@ -1657,7 +1646,7 @@ export function readOutposts(): { gate: Place; unseen: string[] }[] {
   return Object.keys(rooms).reduce<{ gate: Place; unseen: string[] }[]>((out, room) => {
     const [first] = rooms[room].gates ?? [];
     const gate = first && { room, x: first.x, y: first.y };
-    return gate ? [...out, { gate, unseen: roomsToSee(gate, GATE_REACH) }] : out;
+    return gate ? [...out, { gate, unseen: roomsToSee(gate) }] : out;
   }, []);
 }
 
@@ -1817,15 +1806,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
       if (fromScan.roadPositions.size === 0 && toScan.roadPositions.size === 0) return unpavedEdge(edge);
       const fromGoal = roadGoal(a);
       const toGoal = roadGoal(b);
-      const crossKey = `${a.room}:${fromGoal.x},${fromGoal.y}>${b.room}:${toGoal.x},${toGoal.y}|${walkKey(a, b)}`;
-      let geom = crossRoadGeomCache.get(crossKey);
-      if (geom === undefined) {
+      const crossKey = `${a.room}:${fromGoal.x},${fromGoal.y}>${b.room}:${toGoal.x},${toGoal.y}`;
+      const setOff = { room: a.room, x: fromGoal.x, y: fromGoal.y };
+      const geom = lastMeasured(crossRoadGeomCache, crossKey, tradeNow(a, b), setOff, () => {
         const end = { room: b.room, x: toGoal.x, y: toGoal.y };
-        const walked = floodFrom({ room: a.room, x: fromGoal.x, y: fromGoal.y }, end)?.tiles(end, 1);
-        if (!walked) {
-          crossRoadGeomCache.set(crossKey, null);
-          return unpavedEdge(edge);
-        }
+        const walked = floodFrom(setOff, end)?.tiles(end, 1);
+        if (!walked) return null;
         const byRoom = new Map<string, number[]>();
         const swampsByRoom = new Map<string, number[]>();
         let swamps = 0;
@@ -1855,7 +1841,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
         for (const [rn, tiles] of byRoom) {
           rooms.push({ room: rn, tiles, swamps: swampsByRoom.get(rn) ?? EMPTY_ITEMS });
         }
-        geom = {
+        return {
           rooms,
           swamps,
           pavedSwamps: 0,
@@ -1868,8 +1854,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
           roadCoverage: 0,
           swampTiles: 0
         };
-        crossRoadGeomCache.set(crossKey, geom);
-      }
+      });
       if (geom === null) return unpavedEdge(edge);
       if (geom.total === 0) return { ...edge, dist: haulDist(edge), roaded: false, roadCoverage: 0, swampTiles: 0 };
       let sigChanged = false;
@@ -2136,12 +2121,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     dens,
     towers,
     unseen: primarySpawn
-      ? roomsToSee(
-          { room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y },
-          SCOUT_REACH,
-          realm.lookoutOf,
-          cache.worldCache
-        )
+      ? roomsToSee({ room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }, realm.lookoutOf, cache.worldCache)
       : [],
     rooms: {
       [room.name]: {
