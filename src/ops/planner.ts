@@ -2625,7 +2625,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   // --- Terminal sink: bridge spawnResidualEt -> ctrlNode AND combine with directCtrlEt! ---
   const ctrlDist = Math.max(1, edgeDist(graph, spawnNode.id, ctrlNode.id));
   const uBody: BodyShape | null = upgraderBody(budget, 15, ctrlSteps);
-  const ctrlUpgradeSpots = (parked = false, hauled = false): number => {
+  const ctrlUpgradeSpots = (parked = false, hauled = false, overflow = false): number => {
     let terrain: RoomTerrain | undefined;
     try {
       terrain = typeof Game !== "undefined" ? Game.map?.getRoomTerrain(ctrlNode.room) : undefined;
@@ -2642,6 +2642,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
       if (anchors.length === 0 && !hauled && bankInReach && spawnHasStore) anchors.push(bankAt);
     }
+    const storeAnchors = overflow && ctrlNode.stores ? ctrlNode.stores : [];
     let spots = 0;
     for (let dx = -3; dx <= 3; dx++) {
       for (let dy = -3; dy <= 3; dy++) {
@@ -2651,7 +2652,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
         if (terrain.get(x, y) === 1) continue;
         if (graph.obstaclePositions.has(x * 50 + y)) continue;
-        if (anchors.length > 0 && !anchors.some(a => Math.max(Math.abs(x - a.x), Math.abs(y - a.y)) <= 1)) {
+        if (
+          anchors.length > 0 &&
+          !anchors.some(a => Math.max(Math.abs(x - a.x), Math.abs(y - a.y)) <= 1) &&
+          !storeAnchors.some(s => Math.max(Math.abs(x - s.pos.x), Math.abs(y - s.pos.y)) <= 2)
+        ) {
           continue;
         }
         spots++;
@@ -2710,6 +2715,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const spawnLinkRemEt = Math.max(0, ctrlLinkTotalCapEt - existingCtrlLinkInEt);
     const ctrlHasHaulIn = ops.some(op => isHaulLike(op) && op.inputs.toNodeId === ctrlNode.id);
     const ctrlLinkEmpty = Boolean(ctrlNode.link) && ctrlNode.bufferedEnergy <= 0 && !ctrlHasHaulIn && bankedEt <= 0;
+    const ctrlSpotsFor = (availAtCtrl: number, hauled: boolean, linkFed: boolean): number => {
+      const innerSpots = ctrlUpgradeSpots(true, hauled);
+      if (!linkFed && hauled && bankedEt > 0 && innerSpots > 1 && availAtCtrl > innerSpots * singleParked.cpEt) {
+        return ctrlUpgradeSpots(true, hauled, true);
+      }
+      return innerSpots;
+    };
     const bridgeReserveEt =
       mineralActive() && !bankInReach && spawnResidualEt > 0.5 && singleParked.ok && singleParked.cpEt > 0
         ? parkedUpBodyEt(Math.min(rclUpgradeCap, directCtrlEt + spawnResidualEt), spareSpawn, false)
@@ -2720,7 +2732,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const upPartsPerCp = singleParked.consumes.spawnPartsEt / Math.max(singleParked.cpEt, 0.1);
       const netAtCtrl = (outputEt: number, bodyCostEt: number, spawnPartsEt: number, linkOnly: boolean): number => {
         const availAtCtrl = Math.min(rclUpgradeCap, directCtrlEt + Math.max(0, outputEt - bodyCostEt));
-        const upCap = maxUpgraders(spareSpawn - spawnPartsEt, singleParked, ctrlUpgradeSpots(true, !linkOnly));
+        const linkFed = Boolean(ctrlNode.link) && (existingCtrlLinkInEt > 0 || linkOnly);
+        const upCap = maxUpgraders(
+          spareSpawn - spawnPartsEt,
+          singleParked,
+          ctrlSpotsFor(availAtCtrl, !linkOnly, linkFed)
+        );
         const upPlan = planUpgraders(availAtCtrl, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps, linkOnly);
         if (upPlan) return upPlan.net;
         const upWanted = Math.max(1, Math.min(Math.ceil(availAtCtrl / singleParked.cpEt), upCap));
@@ -2747,12 +2764,19 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const legFor = (kind: ScoredLeg["kind"], flowEt: number, allowLink: boolean): ScoredLeg | undefined =>
         bridgeLegs(flowEt, allowLink).find(l => l.kind === kind);
       // Carry no more than the spawn can staff at both ends of the bridge.
-      const sized = (sample: ScoredLeg, flowEt: number, partsLeft: number): number =>
-        Math.min(
+      const sized = (sample: ScoredLeg, flowEt: number, partsLeft: number): number => {
+        const linkOnlySample =
+          ctrlLinkEmpty && sample.kind === "link" && (existingCtrlLinkInEt > 0 || directCtrlEt <= 0.5);
+        const linkFedSample = Boolean(ctrlNode.link) && (existingCtrlLinkInEt > 0 || sample.kind === "link");
+        const spots = ctrlSpotsFor(Math.min(rclUpgradeCap, directCtrlEt + flowEt), !linkOnlySample, linkFedSample);
+        const upCap = maxUpgraders(partsLeft, singleParked, spots);
+        return Math.min(
           flowEt,
           Math.max(SOURCE_RATE, partsLeft / (sample.spawnPartsEt / sample.outputEt + upPartsPerCp)),
-          Math.max(1, (rclUpgradeCap - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1))
+          Math.max(1, (rclUpgradeCap - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1)),
+          Math.max(1, (upCap * singleParked.cpEt - directCtrlEt) / (sample.kind === "link" ? 0.97 : 1))
         );
+      };
       for (const sample of bridgeLegs(Math.min(bridgeBudgetEt, SOURCE_RATE), allowBridgeLink)) {
         const targetFlow = sized(sample, bridgeBudgetEt, spareSpawn);
         const leg = legFor(
@@ -2975,7 +2999,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         Boolean(bridgeTopUp) ||
         ctrlHasHaulIn ||
         (directCtrlEt > 0.5 && !ctrlNode.link);
-      const parkedSpots = ctrlUpgradeSpots(true, ctrlHauled);
+      const ctrlLinkFed =
+        Boolean(ctrlNode.link) &&
+        (existingCtrlLinkInEt > 0 || (useBridge && bridgeHaulLeg?.kind === "link" && !bridgeTopUp));
+      const parkedSpots = ctrlSpotsFor(combinedCtrlEt, ctrlHauled, ctrlLinkFed);
       const upCap = maxUpgraders(spareSpawn - usedByBridgeSpawn, singleParked, parkedSpots);
       const minMaxBodies = Math.ceil(combinedCtrlEt / Math.max(singleParked.cpEt, 0.1));
       let best = planUpgraders(combinedCtrlEt, budget, 0, uSpawnDirect.arrivalTtl ?? 0, upCap, ctrlSteps, ctrlLinkOnly);

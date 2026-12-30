@@ -451,13 +451,13 @@ describe("crowd planner guards", () => {
   });
 
   describe("planRoom controller supply-adjacent upgrader slot cap", () => {
-    it("caps hauled controller-container upgraders at open d<=1/d<=3 tiles minus 1", () => {
+    it("allows d<=2 overflow ring around controller container when bankedEt > 0 exceeds inner ring", () => {
       const graph = makeFedRoomGraph({ ctrlContainer: { x: 25, y: 12 }, ctrlInflowEt: 90, budget: 800 });
       const plan = planRoom(graph);
       const up = plan.ops.find(o => o.kind === "upgrade");
       assert.exists(up);
       assert.equal(up!.inputs.dist, 0);
-      assert.equal(up!.target, 8);
+      assert.equal(up!.target, 18);
     });
 
     it("never caps upgraders below 1 even when all container tiles are blocked", () => {
