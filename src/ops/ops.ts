@@ -1753,6 +1753,53 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
   return null;
 }
 
+function comboSupplyStep(
+  creep: Creep,
+  controllerNode: WorldNode,
+  ctrl: StructureController
+): { x: number; y: number; room: string } | null {
+  const link = controllerNode.link;
+  if (!link || creep.room.name !== controllerNode.room) return null;
+  const targets: { x: number; y: number }[] = [];
+  for (const p of controllerNode.piles ?? []) {
+    if (p.amount > 0) targets.push(p.pos);
+  }
+  for (const st of controllerNode.stores ?? []) {
+    if (st.store[RESOURCE_ENERGY] > 0) targets.push(st.pos);
+  }
+  if (targets.length === 0) return null;
+  const room = creep.room;
+  const terrain = Game.map.getRoomTerrain(room.name);
+  let best: { x: number; y: number } | null = null;
+  let bestScore = -Infinity;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      if (dx === 0 && dy === 0) continue;
+      const x = creep.pos.x + dx;
+      const y = creep.pos.y + dy;
+      if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
+      if (range(x, y, ctrl.pos.x, ctrl.pos.y) > 3) continue;
+      if (range(x, y, link.pos.x, link.pos.y) > 1) continue;
+      if (!targets.some(pt => range(x, y, pt.x, pt.y) <= 1)) continue;
+      const tile = terrain.get(x, y);
+      if (tile === TERRAIN_MASK_WALL) continue;
+      const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+      if (structs.some(s => isObstacle(s.structureType))) continue;
+      if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) continue;
+      if (room.lookForAt(LOOK_CREEPS, x, y).length > 0) continue;
+      let score = 0;
+      if (tile === TERRAIN_MASK_SWAMP && !structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 30;
+      else if (structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 4;
+      if (structs.some(s => s.structureType === STRUCTURE_CONTAINER)) score -= 6;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { x, y };
+      }
+    }
+  }
+  return best ? { x: best.x, y: best.y, room: room.name } : null;
+}
+
 /** Draws a parked upgrader's next load from the bank when it stands beside it: no hauler has to carry that. */
 function drawFromBank(creep: Creep, hub: WorldNode | null, spend: number): boolean {
   const bank = hub && !hub.saving && creep.room.name === hub.room ? storageOf(hub) : undefined;
@@ -1895,7 +1942,18 @@ export function runUpgrading(
     deliveredTtl = markArrived(creep);
     creep.memory.d = true;
     if (carryEnergy <= workParts * UPGRADE_POWER * 2) {
-      takeEnergyAt(creep, supplyNode, 1);
+      const besideFedLink =
+        !supplyNode.filler &&
+        !supplyNode.post &&
+        supplyNode.link !== undefined &&
+        Boolean(supplyNode.linkFed) &&
+        near(creep, supplyNode.link);
+      if (besideFedLink) {
+        const combo = comboSupplyStep(creep, controllerNode, ctrl);
+        if (combo) moveToward(creep, combo, 0, roadMoveOpts(creep, 5));
+      } else {
+        takeEnergyAt(creep, supplyNode, 1);
+      }
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
       cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
