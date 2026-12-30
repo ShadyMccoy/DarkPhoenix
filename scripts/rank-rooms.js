@@ -17,8 +17,10 @@ const path = require("path");
 const zlib = require("zlib");
 const { execFile } = require("child_process");
 require("../test/register-esbuild");
-const { catches, near, rankRooms } = require("../test/sim/rankRooms");
-const { MINERAL_DENSITY } = require("@screeps/common/lib/constants");
+const constants = require("@screeps/common/lib/constants");
+Object.assign(global, constants);
+const { catches, near, rankRooms } = require("../src/ops/roomRank");
+const { MINERAL_DENSITY } = constants;
 
 const API = "https://screeps.com/api/";
 const SIDE_BY_SIDE = 6;
