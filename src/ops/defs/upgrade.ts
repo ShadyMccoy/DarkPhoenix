@@ -52,6 +52,10 @@ function needsRelayLinkDrain(creep: Creep, node: WorldNode): boolean {
   );
 }
 
+function hasFueledAlt(node: WorldNode): boolean {
+  return Boolean(node.stores?.some(st => st.store[RESOURCE_ENERGY] > 0) || node.piles?.some(p => p.amount > 0));
+}
+
 function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number; y: number; room: string } | null {
   const ctrl = controllerNode.controller;
   if (!ctrl || creep.room.name !== controllerNode.room) return null;
@@ -66,6 +70,7 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
     anchors.push(pos);
   };
 
+  const altFueled = hasFueledAlt(controllerNode);
   const linkNeedsWork = Boolean(
     !controllerNode.post &&
       controllerNode.link &&
@@ -83,7 +88,8 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
   }
 
   const linkFirst =
-    linkNeedsWork || (!controllerNode.post && Boolean(controllerNode.link) && !controllerNode.stores?.length);
+    linkNeedsWork ||
+    (!controllerNode.post && Boolean(controllerNode.link) && !controllerNode.stores?.length && !altFueled);
   if (linkFirst) pushAnchor(controllerNode.link?.pos);
   for (const st of controllerNode.stores ?? []) pushAnchor(st.pos);
   if (!linkFirst && !controllerNode.post) pushAnchor(controllerNode.link?.pos);
@@ -120,7 +126,7 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
       !linkNeedsWork &&
       !controllerNode.post &&
       controllerNode.link &&
-      controllerNode.stores?.length &&
+      (controllerNode.stores?.length || altFueled) &&
       range(x, y, controllerNode.link.pos.x, controllerNode.link.pos.y) <= 1
     ) {
       score -= 5;
@@ -130,11 +136,26 @@ function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number;
 
   for (const anchor of anchors) {
     const anchorDist = range(anchor.x, anchor.y, ctrl.pos.x, ctrl.pos.y);
+    const holdAnchor =
+      near(creep, ctrl, 3) &&
+      anchors.some(a => {
+        if (range(creep.pos.x, creep.pos.y, a.x, a.y) > 1) return false;
+        if (
+          !linkNeedsWork &&
+          altFueled &&
+          !controllerNode.post &&
+          controllerNode.link &&
+          a.x === controllerNode.link.pos.x &&
+          a.y === controllerNode.link.pos.y &&
+          controllerNode.link.store[RESOURCE_ENERGY] === 0
+        ) {
+          return false;
+        }
+        return true;
+      });
     if (
       anchorDist <= 2 &&
-      (linkNeedsWork ||
-        !(controllerNode.link && controllerNode.stores?.length) ||
-        (near(creep, ctrl, 3) && anchors.some(a => range(creep.pos.x, creep.pos.y, a.x, a.y) <= 1)))
+      (linkNeedsWork || !(controllerNode.link && (controllerNode.stores?.length || altFueled)) || holdAnchor)
     ) {
       return null;
     }
@@ -368,7 +389,10 @@ export function runUpgrading(
         supplyNode.link !== undefined &&
         Boolean(supplyNode.linkFed) &&
         near(creep, supplyNode.link);
-      if (besideFedLink) {
+      const holdLink =
+        Boolean(supplyNode.link) &&
+        (!hasFueledAlt(controllerNode) || linkUnderstaffed(supplyNode.link!, creep, controllerNode.linkInflowEt));
+      if (besideFedLink && holdLink) {
         const combo = comboSupplyStep(creep, controllerNode, ctrl);
         if (combo) moveToward(creep, combo, 0, roadMoveOpts(creep, 5));
       } else if (!takeEnergyAt(creep, supplyNode, 1).found && carryEnergy === 0 && hub && !hub.saving) {
