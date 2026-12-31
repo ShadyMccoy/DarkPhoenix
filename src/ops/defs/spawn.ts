@@ -16,10 +16,23 @@ export function opsBodyList(body: OpsBodyShape): BodyPartConstant[] {
   return out;
 }
 
+const ALL_DIRS: DirectionConstant[] = [1, 2, 3, 4, 5, 6, 7, 8];
+const DIR_VEC: Record<DirectionConstant, readonly [number, number]> = {
+  1: [0, -1],
+  2: [1, -1],
+  3: [1, 0],
+  4: [1, 1],
+  5: [0, 1],
+  6: [-1, 1],
+  7: [-1, 0],
+  8: [-1, -1]
+};
+
 export function birthDirections(
   spawn: StructureSpawn,
   hire: OpOf<"spawn">["inputs"],
-  reserved: { x: number; y: number }[]
+  reserved: { x: number; y: number }[],
+  towardTile?: { x: number; y: number }
 ): DirectionConstant[] | undefined | null {
   const beside = (tiles: { x: number; y: number }[]) =>
     tiles.filter(t => range(spawn.pos.x, spawn.pos.y, t.x, t.y) === 1);
@@ -31,19 +44,31 @@ export function birthDirections(
     return free.length > 0 ? free.map(toward) : null;
   }
   const kept = beside(reserved).map(toward);
-  const open = ([1, 2, 3, 4, 5, 6, 7, 8] as DirectionConstant[]).filter(d => !kept.includes(d));
-  return kept.length > 0 && open.length > 0 ? open : undefined;
+  const open = ALL_DIRS.filter(d => !kept.includes(d));
+  if (open.length === 0) return undefined;
+  const aim = towardTile ?? hire.posts?.[0];
+  if (aim && (aim.x !== spawn.pos.x || aim.y !== spawn.pos.y)) {
+    const dx = aim.x - spawn.pos.x;
+    const dy = aim.y - spawn.pos.y;
+    const score = (d: DirectionConstant): number => {
+      const [vx, vy] = DIR_VEC[d];
+      return (vx * dx + vy * dy) / Math.hypot(vx, vy);
+    };
+    return open.sort((a, b) => score(b) - score(a));
+  }
+  return kept.length > 0 ? open : undefined;
 }
 
 export function runCreepSpawning(
   spawn: StructureSpawn,
   op: OpOf<"spawn">,
   tick: number,
-  reserved: { x: number; y: number }[] = []
+  reserved: { x: number; y: number }[] = [],
+  towardTile?: { x: number; y: number }
 ): { spawned: boolean; name?: string; cpu: number } {
   const c0 = nowCpu();
   if (spawn.spawning) return { spawned: false, cpu: nowCpu() - c0 };
-  const directions = birthDirections(spawn, op.inputs, reserved);
+  const directions = birthDirections(spawn, op.inputs, reserved, towardTile);
   if (directions === null) return { spawned: false, cpu: nowCpu() - c0 };
   const name = `${op.inputs.forId.split(":")[0]}_${tick}_${spawn.name}`;
   const parts = opsBodyList(op.inputs.body);

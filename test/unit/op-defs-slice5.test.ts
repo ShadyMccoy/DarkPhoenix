@@ -431,6 +431,17 @@ describe("op-defs slice5 (spawn, work, repair, build, upgrade)", () => {
       assert.isArray(mobileDirs);
       assert.notInclude(mobileDirs!, TOP);
 
+      const eastDirs = birthDirections(spawn, hire.inputs, [], { x: 35, y: 25 });
+      assert.deepEqual(eastDirs, [RIGHT, TOP_RIGHT, BOTTOM_RIGHT, TOP, BOTTOM, BOTTOM_LEFT, TOP_LEFT, LEFT]);
+
+      const neNoTop = birthDirections(spawn, hire.inputs, [{ x: 25, y: 24 }], { x: 35, y: 15 });
+      assert.strictEqual(neNoTop![0], TOP_RIGHT);
+      assert.strictEqual(neNoTop![1], RIGHT);
+      assert.notInclude(neNoTop!, TOP);
+
+      const postDirs = birthDirections(spawn, { ...hire.inputs, posts: [{ x: 15, y: 25 }] }, []);
+      assert.strictEqual(postDirs![0], LEFT);
+
       const res = runCreepSpawning(spawn, staticHire, 123, []);
       assert.isTrue(res.spawned);
       assert.strictEqual(res.name, "haul_123_Spawn1");
