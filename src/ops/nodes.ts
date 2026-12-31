@@ -2310,6 +2310,70 @@ function keeperRoomsKept(
   return kept;
 }
 
+const mineralLapCache = new Map<string, number | undefined>();
+
+function mineralLapOf(room: string, stops: Place[]): number | undefined {
+  const n = stops.length;
+  if (n <= 1) return 0;
+  let key = room;
+  for (const p of stops) key += `|${p.x},${p.y}`;
+  if (mineralLapCache.has(key)) return mineralLapCache.get(key);
+  if (mineralLapCache.size >= 256) mineralLapCache.clear();
+  const terrain = openTerrainOf(room);
+  if (!terrain) {
+    mineralLapCache.set(key, undefined);
+    return undefined;
+  }
+  const inside: TerrainOf = name => (name === room ? terrain : undefined);
+  const d: number[][] = [];
+  for (let i = 0; i < n; i++) d.push(new Array<number>(n).fill(0));
+  for (let i = 0; i < n; i++) {
+    const flood = new Flood(inside, stops[i], [room]);
+    for (let j = i + 1; j < n; j++) {
+      const dist = flood.walk(stops[j], 1)?.dist ?? Infinity;
+      if (!Number.isFinite(dist)) {
+        mineralLapCache.set(key, undefined);
+        return undefined;
+      }
+      d[i][j] = d[j][i] = dist;
+    }
+  }
+  let lap: number;
+  if (n === 2) {
+    lap = d[0][1] * 2;
+  } else if (n === 3) {
+    lap = d[0][1] + d[1][2] + d[2][0];
+  } else if (n === 4) {
+    lap = Math.min(
+      d[0][1] + d[1][2] + d[2][3] + d[3][0],
+      d[0][1] + d[1][3] + d[3][2] + d[2][0],
+      d[0][2] + d[2][1] + d[1][3] + d[3][0]
+    );
+  } else {
+    const used = new Array<boolean>(n).fill(false);
+    let cur = 0;
+    used[0] = true;
+    lap = 0;
+    for (let step = 1; step < n; step++) {
+      let best = -1;
+      let bestD = Infinity;
+      for (let j = 0; j < n; j++) {
+        if (!used[j] && d[cur][j] < bestD) {
+          bestD = d[cur][j];
+          best = j;
+        }
+      }
+      if (best === -1) break;
+      used[best] = true;
+      lap += bestD;
+      cur = best;
+    }
+    lap += d[cur][0];
+  }
+  mineralLapCache.set(key, lap);
+  return lap;
+}
+
 function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomScan | undefined): Den {
   const guarded = (lair: Structure): ObservedNode | undefined =>
     sources.find(s => Math.max(Math.abs(s.x - lair.pos.x), Math.abs(s.y - lair.pos.y)) <= LAIR_REACH);
@@ -2325,6 +2389,19 @@ function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomSca
   );
   const ends = lairs.map(l => guarded(l)!.id);
   const keepers = scan?.room.find(FIND_HOSTILE_CREEPS).filter(c => c.owner.username === KEEPER) ?? [];
+  let mineralLap: number | undefined;
+  if (mineralLairs.length > 0 && scan) {
+    const room = scan.room.name;
+    const stops: Place[] = [];
+    for (const s of sources) stops.push({ room, x: s.x, y: s.y });
+    for (const ml of mineralLairs) {
+      const m = activeMinerals.find(
+        cand => Math.max(Math.abs(cand.pos.x - ml.pos.x), Math.abs(cand.pos.y - ml.pos.y)) <= LAIR_REACH
+      );
+      if (m) stops.push({ room, x: m.pos.x, y: m.pos.y });
+    }
+    mineralLap = mineralLapOf(room, stops);
+  }
   return {
     walk,
     lap,
@@ -2332,6 +2409,7 @@ function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomSca
     sources: sources.length,
     lairs,
     ...(mineralLairs.length > 0 ? { mineralLairs } : {}),
+    ...(mineralLap !== undefined ? { mineralLap } : {}),
     keepers
   };
 }

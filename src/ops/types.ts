@@ -166,6 +166,7 @@ export interface Den {
   /** The lairs that guard a source. The mineral's is left alone. */
   lairs: StructureKeeperLair[];
   mineralLairs?: StructureKeeperLair[];
+  mineralLap?: number;
   keepers: Creep[];
 }
 
