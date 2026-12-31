@@ -71,6 +71,19 @@ describe("CLAIM-SHED (shedColony)", () => {
     assert.isNull(shedColony(homes, [ownedRanked, openUnranked], 0, walk, new Set()));
   });
 
+  it("sheds a ranked 1-source spawnless room for a higher-ranked 2-source open room even when remote-mining baseline compresses rank ratio below SHED_HYSTERESIS", () => {
+    const ownedOneSrc = { ...makeLand("W2N0", 1, true), rank: 41.03 };
+    const openTwoSrc = { ...makeLand("W1N2", 2, false), rank: 46.46 };
+    const walks: Record<string, number> = { W2N0: 72, W1N2: 61 };
+    const res = shedColony(homes, [ownedOneSrc, openTwoSrc], 0, (_h, l) => walks[l.room] ?? null, new Set());
+    assert.deepEqual(res, {
+      home: "W1N1",
+      room: "W2N0",
+      controllerNodeId: "ctrl:W2N0",
+      target: openTwoSrc
+    });
+  });
+
   it("clears Memory.opsWorld[controllerNodeId].owned = false when unclaim succeeds", () => {
     const g = global as Record<string, unknown>;
     const saved = { Game: g.Game, Memory: g.Memory, OK: g.OK };
