@@ -48,6 +48,7 @@ describe("ops unclaim weak (UNCLAIM-WEAK)", function () {
     assert.equal(sim.errors?.length ?? 0, 0, "no bot errors");
     assert.isNotNull(tShed, "weak standing room W1N0 should be unclaimed");
     assert.isNotNull(tClaimed, "highest-ranked open room W1N3 should be claimed");
+    assert.isAtMost(tClaimed! - tShed!, 1, "should not unclaim W1N0 until claimer is ready to claim W1N3");
     assert.equal(ctrlUser(sim, "W1N1"), "bot", "strong home W1N1 stays owned");
   });
 

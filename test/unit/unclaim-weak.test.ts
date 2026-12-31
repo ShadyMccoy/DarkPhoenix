@@ -36,7 +36,7 @@ describe("UNCLAIM-WEAK (shedWeakRoom)", () => {
       makeLand("W1N3", false, { rank: 80 })
     ];
     const res = shedWeakRoom(homes, ownedStanding, open, 0, sameWalk);
-    assert.deepEqual(res, { home: "W1N1", room: "W2N1", controllerNodeId: "ctrl:W2N1" });
+    assert.deepEqual(res, { home: "W1N1", room: "W2N1", controllerNodeId: "ctrl:W2N1", target: open[0] });
   });
 
   it("returns null when slots is not zero", () => {
@@ -62,7 +62,8 @@ describe("UNCLAIM-WEAK (shedWeakRoom)", () => {
     assert.deepEqual(shedWeakRoom(homes, ownedStanding, open, 0, sameWalk, { raided: new Set(["W1N1"]) }), {
       home: "W1N1",
       room: "W2N1",
-      controllerNodeId: "ctrl:W2N1"
+      controllerNodeId: "ctrl:W2N1",
+      target: open[0]
     });
   });
 
@@ -113,7 +114,8 @@ describe("UNCLAIM-WEAK (shedWeakRoom)", () => {
     assert.deepEqual(shedWeakRoom(homes, ownedStanding, open, 0, walk), {
       home: "W1N1",
       room: "W2N1",
-      controllerNodeId: "ctrl:W2N1"
+      controllerNodeId: "ctrl:W2N1",
+      target: open[0]
     });
   });
 
@@ -129,7 +131,8 @@ describe("UNCLAIM-WEAK (shedWeakRoom)", () => {
     assert.deepEqual(shedWeakRoom(homes, ownedStanding, clearMargin, 0, () => 100), {
       home: "W1N1",
       room: "W2N1",
-      controllerNodeId: "ctrl:W2N1"
+      controllerNodeId: "ctrl:W2N1",
+      target: clearMargin[0]
     });
 
     const raidedOpen = [makeLand("W1N2", false, { rank: 120, danger: 1 })];
@@ -156,7 +159,8 @@ describe("UNCLAIM-WEAK (shedWeakRoom)", () => {
     assert.deepEqual(shedWeakRoom(onlyStrongAffordable, ownedStanding, open, 0, sameWalk), {
       home: "W1N1",
       room: "W2N1",
-      controllerNodeId: "ctrl:W2N1"
+      controllerNodeId: "ctrl:W2N1",
+      target: open[0]
     });
   });
 
@@ -373,7 +377,13 @@ describe("UNCLAIM-WEAK (nodes.ts & roomRank.ts integration)", () => {
     seedRanks(rooms);
     (global as any).Game = makeGame(rooms, 2, {}, 200);
     const g = buildNodeGraph(rooms.W1N1 as any);
-    assert.deepEqual(g.shed, { room: "W2N1", controllerNodeId: "ctrl:c_w2n1" });
+    assert.deepEqual(g.shed, {
+      room: "W2N1",
+      controllerNodeId: "ctrl:c_w2n1",
+      targetRoom: "W1N2",
+      targetControllerNodeId: "ctrl:c_w1n2"
+    });
+    assert.deepEqual(g.colony, { room: "W1N2", controllerNodeId: "ctrl:c_w1n2", owned: false, site: undefined });
   });
 
   it("prefers shedding an unblocked spawnless room over a weak standing room", () => {
@@ -399,7 +409,13 @@ describe("UNCLAIM-WEAK (nodes.ts & roomRank.ts integration)", () => {
     };
     (global as any).Game = makeGame(rooms, 3, {}, 201);
     const g = buildNodeGraph(rooms.W1N1 as any);
-    assert.deepEqual(g.shed, { room: "W0N1", controllerNodeId: "ctrl:c_w0n1" });
+    assert.deepEqual(g.shed, {
+      room: "W0N1",
+      controllerNodeId: "ctrl:c_w0n1",
+      targetRoom: "W1N2",
+      targetControllerNodeId: "ctrl:c_w1n2"
+    });
+    assert.deepEqual(g.colony, { room: "W1N2", controllerNodeId: "ctrl:c_w1n2", owned: false, site: undefined });
   });
 
   for (const isSeen of [true, false]) {
@@ -428,7 +444,12 @@ describe("UNCLAIM-WEAK (nodes.ts & roomRank.ts integration)", () => {
         ranks.W2N1.mean = 36;
         ranks.W1N2.mean = 120;
         (global as any).Game = makeGame(rooms, 2, {}, start + 1);
-        assert.deepEqual(buildNodeGraph(rooms.W1N1 as any).shed, { room: "W2N1", controllerNodeId: "ctrl:c_w2n1" });
+        assert.deepEqual(buildNodeGraph(rooms.W1N1 as any).shed, {
+          room: "W2N1",
+          controllerNodeId: "ctrl:c_w2n1",
+          targetRoom: "W1N2",
+          targetControllerNodeId: "ctrl:c_w1n2"
+        });
       } finally {
         for (const [k, v] of Object.entries(savedConst)) {
           if (v === undefined) delete (global as any)[k];
@@ -444,7 +465,12 @@ describe("UNCLAIM-WEAK (nodes.ts & roomRank.ts integration)", () => {
     const { opsWorld } = (global as any).Memory;
     opsWorld["ctrl:lost"] = { id: "ctrl:lost", kind: "controller", room: "E7S17", x: 40, y: 29, spots: 4, owned: true };
     (global as any).Game = makeGame(rooms, 2, {}, 205);
-    assert.deepEqual(buildNodeGraph(rooms.W1N1 as any).shed, { room: "W2N1", controllerNodeId: "ctrl:c_w2n1" });
+    assert.deepEqual(buildNodeGraph(rooms.W1N1 as any).shed, {
+      room: "W2N1",
+      controllerNodeId: "ctrl:c_w2n1",
+      targetRoom: "W1N2",
+      targetControllerNodeId: "ctrl:c_w1n2"
+    });
     assert.isNotOk(opsWorld["ctrl:lost"].owned);
   });
 

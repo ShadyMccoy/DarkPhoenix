@@ -182,7 +182,7 @@ export interface NodeGraph {
   /** The owned room that mines each source (by source node id). */
   miningRoomOf: Record<string, string>;
   colony?: Colony;
-  shed?: { room: string; controllerNodeId: string };
+  shed?: { room: string; controllerNodeId: string; targetRoom?: string; targetControllerNodeId?: string };
   claimMine?: ClaimTarget[];
   /** Rooms Invaders still hold that this one would mine if they were free. */
   heldRemotes?: HeldRemote[];
