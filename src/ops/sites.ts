@@ -66,7 +66,7 @@ const COST: Partial<Record<BuildableStructureConstant, number>> = {
   observer: 8000
 };
 const SWAMP_ROAD_COST = 1500;
-const SPAWN_SATURATION = 0.7;
+const SPAWN_SATURATION = 0.55;
 const SPAWN_FULL = 0.85;
 
 const tile = (p: { x: number; y: number }): number => p.x * 50 + p.y;
