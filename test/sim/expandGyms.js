@@ -601,6 +601,7 @@ function runClusterCase(
   let tSpawnBuilt = null;
   let tChildOwnCreep = null;
   let claimerSpawns = 0;
+  let reserverSpawns = 0;
   const seenSpawned = new Set();
 
   const t0 = Date.now();
@@ -615,7 +616,11 @@ function runClusterCase(
       if (!o) continue;
       if (o.type === "creep" && o.spawning && !seenSpawned.has(o._id)) {
         seenSpawned.add(o._id);
-        if (Array.isArray(o.body) && o.body.some(p => p.type === "claim")) claimerSpawns += 1;
+        if (Array.isArray(o.body) && o.body.some(p => p.type === "claim")) {
+          const job = ((sim.memoryData.creeps || {})[o.name] || {}).job || "";
+          if (job.startsWith("reserve:")) reserverSpawns += 1;
+          else claimerSpawns += 1;
+        }
       }
       if (tUnclaimed === null && o.type === "controller" && ownedStartSet.has(o.room) && o.user !== "bot") {
         tUnclaimed = i;
@@ -747,6 +752,7 @@ function runClusterCase(
     targetBuilt: Math.round(targetAudit.built || 0),
     targetUpgraded: Math.round(targetAudit.upgraded || 0),
     claimerSpawns,
+    reserverSpawns,
     terminalSends,
     terminalSentEnergy,
     terminalTax,

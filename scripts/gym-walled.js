@@ -49,6 +49,7 @@ function print(results, seconds) {
     `gym:walled (${ticks} ticks, ${seconds.toFixed(1)}s)`,
     [
       { header: "case", width: 12, value: r => r.id },
+      { header: "start", width: 5, value: r => (r.start ? `${r.start}t` : "-") },
       { header: "hired", width: 5, value: r => r.hired },
       { header: "promised/t", width: 10, value: rate("promised") },
       { header: "dug/t", width: 6, value: rate("dug") },
@@ -64,6 +65,7 @@ function print(results, seconds) {
     results
   );
   for (const r of results) console.log(`${r.id}: ${r.asks}`);
+  console.log("start: tick the source was first harvested, when the steady-state rate window begins");
   console.log("promised: what the plan says the source gives; salvaged: energy from dismantling");
   console.log("claimers: creeps hired to reserve the room; reserved: ticks its reservation still has at the end");
   console.log("bodies: energy in the creeps hired for the source");

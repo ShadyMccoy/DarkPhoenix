@@ -183,40 +183,58 @@ function build(spec, botFile) {
   return sim;
 }
 
-/** Rates start at the tick the walls stop changing: the start, or the fall. */
+/** Rates cover `ticks` ticks starting when the source is first harvested after the walls stop changing. */
 function runWalledCase(spec, botFile, ticks = 1500) {
   const sim = build(spec, botFile);
   const from = spec.fallsAt || 0;
   const salvage = countSalvage(sim);
   const hired = new Set();
-  let [promised, spent, reservers] = [0, 0, 0];
-  for (let t = 1; t <= from + ticks; t++) {
+  let [started, end, counted, promised, spent, reservers, lastDug] = [0, from + ticks, 0, 0, 0, 0, 0];
+  for (let t = 1; t <= end; t++) {
     if (t === from) delete sim.roomObjects[wallsOf(sim)[0]._id];
     if (t === from + 1) {
       sim.resetAudit();
       salvage.energy = 0;
+      lastDug = 0;
     }
     fillHome(sim);
     sim.tick();
-    const counts = t > from;
-    if (counts) promised += promisedBy(sim);
+    const curDug = sim.getEnergyAudit(AWAY).harvested;
+    if (!started && t > from && curDug > lastDug) {
+      started = t;
+      end = started + ticks;
+      sim.resetAudit();
+      salvage.energy = 0;
+      promised = 0;
+      spent = 0;
+      counted = 0;
+      lastDug = 0;
+    }
+    const counts = started > 0 && t > started;
+    if (counts) {
+      promised += promisedBy(sim);
+      counted++;
+    }
     for (const c of objects(sim)) {
       if (c.type !== "creep" || hired.has(c.name) || !servesAway(sim, c)) continue;
       hired.add(c.name);
       if (isReserver(c)) reservers++;
       if (counts) spent += costOf(c);
     }
+    lastDug = sim.getEnergyAudit(AWAY).harvested;
   }
+  const denom = counted || ticks;
   const dug = sim.getEnergyAudit(AWAY).harvested;
   const result = {
     id: spec.id,
     asks: spec.asks,
+    start: started,
     hired: hired.size,
-    promised: promised / ticks,
-    dug: dug / ticks,
-    salvaged: salvage.energy / ticks,
-    spent: spent / ticks,
-    net: (dug + salvage.energy - spent) / ticks,
+    promised: promised / denom,
+    dug: dug / denom,
+    salvaged: salvage.energy / denom,
+    spent: spent / denom,
+    net: (dug + salvage.energy - spent) / denom,
     walls: wallsIn(sim).length,
     reservers,
     reservedFor: reservedFor(sim),
