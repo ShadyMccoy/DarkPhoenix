@@ -976,11 +976,11 @@ function addMissingRawReactantNeeds(
   const haveRight = combinedStock[right] ?? 0;
   if (haveLeft >= needLeft && haveRight < needRight) {
     addNeed(right as ResourceConstant, Math.max(0, needRight - (labStore[right as ResourceConstant] ?? 0)));
-    return;
+    if (!otherTerminalStock || (otherTerminalStock[right as ResourceConstant] ?? 0) >= MIN_LOT) return;
   }
   if (haveRight >= needRight && haveLeft < needLeft) {
     addNeed(left as ResourceConstant, Math.max(0, needLeft - (labStore[left as ResourceConstant] ?? 0)));
-    return;
+    if (!otherTerminalStock || (otherTerminalStock[left as ResourceConstant] ?? 0) >= MIN_LOT) return;
   }
   if (!otherTerminalStock) return;
   const rawMissing: [ResourceConstant, number][] = [];
