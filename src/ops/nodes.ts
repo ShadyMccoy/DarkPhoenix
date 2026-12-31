@@ -1972,6 +1972,12 @@ function hubHunterBody(roomName: string, sources: number, lap: number, scans?: M
   return null;
 }
 
+const roomManhattan = (a: string, b: string): number => {
+  const p = roomXY(a);
+  const q = roomXY(b);
+  return Math.abs(p.rx - q.rx) + Math.abs(p.ry - q.ry);
+};
+
 export function huntBoostNeeds(roomName: string, scans?: Map<string, RoomScan>): HuntBoostNeed[] {
   if (typeof Game === "undefined" || typeof Memory === "undefined" || !Memory.opsRooms) return [];
   const hub = labHubStores(roomName, scans);
@@ -1993,7 +1999,16 @@ export function huntBoostNeeds(roomName: string, scans?: Map<string, RoomScan>):
     if (!rooms[skRoom].guards || (rooms[skRoom].closedUntil ?? 0) > Game.time) continue;
     const dist = roomsApart(roomName, skRoom);
     if (dist > HUNT_REACH) continue;
-    if (dist > 1 && ownedLabRooms.some(other => roomsApart(other, skRoom) < dist)) continue;
+    const manhattan = roomManhattan(roomName, skRoom);
+    if (
+      manhattan > 1 &&
+      ownedLabRooms.some(other => {
+        const od = roomsApart(other, skRoom);
+        return od < dist || (dist === 1 && od === 1 && roomManhattan(other, skRoom) === 1);
+      })
+    ) {
+      continue;
+    }
     const sourceCount = world ? Object.values(world).filter(o => o.kind === "source" && o.room === skRoom).length : 0;
     if (sourceCount <= 0) continue;
     if (hunterBody(hub.room.energyCapacityAvailable, sourceCount, 0)) continue;
@@ -2067,6 +2082,12 @@ function nearestHunts(
       targets = [{ id: `min:${room}`, kind: "source", room, x: minInfo.x, y: minInfo.y, spots: 1 }];
       huntLairs = 1;
     }
+    const orthoLabClaim = inReach.some(
+      h =>
+        roomManhattan(h.room, room) === 1 &&
+        (Boolean(hubHunterBody(h.room, huntLairs, 0, scans, room)) ||
+          huntBoostNeeds(h.room, scans).some(n => n.room === room))
+    );
     const adjacentLabClaim = inReach.some(
       h =>
         roomsApart(h.room, room) === 1 &&
@@ -2075,7 +2096,9 @@ function nearestHunts(
     );
     for (const hub of inReach) {
       const dist = roomsApart(hub.room, room);
+      const manhattan = roomManhattan(hub.room, room);
       if (dist > 1 && adjacentLabClaim) continue;
+      if (manhattan > 1 && orthoLabClaim) continue;
       if (!hubHunterBody(hub.room, huntLairs, 0, scans, room)) continue;
       const hunt = askHunt(hub, room, targets, shut, atOnce(room));
       if (hunt === undefined) pending = true;
