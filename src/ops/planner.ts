@@ -43,6 +43,7 @@ import {
   CONTROLLER_BREAKER,
   CarryBoost,
   HarvestBoost,
+  HealBoost,
   MineralCrew,
   MoveBoost,
   boostMult,
@@ -141,6 +142,7 @@ const HARVEST_BOOSTS: HarvestBoost[] = ["XUHO2", "UHO2", "UO"];
 const CARRY_BOOSTS: CarryBoost[] = ["XKH2O", "KH2O", "KH"];
 const MOVE_BOOSTS: MoveBoost[] = ["XZHO2", "ZHO2", "ZO"];
 const ATTACK_BOOSTS: AttackBoost[] = ["XUH2O", "UH2O", "UH"];
+const HEAL_BOOSTS: HealBoost[] = ["XLHO2", "LHO2", "LO"];
 const BUILD_BOOSTS: BuildBoost[] = ["XLH2O", "LH2O", "LH"];
 const ALL_BOOSTS: ResourceConstant[] = [
   ...UPGRADE_BOOSTS,
@@ -148,7 +150,8 @@ const ALL_BOOSTS: ResourceConstant[] = [
   ...HARVEST_BOOSTS,
   ...CARRY_BOOSTS,
   ...MOVE_BOOSTS,
-  ...ATTACK_BOOSTS
+  ...ATTACK_BOOSTS,
+  ...HEAL_BOOSTS
 ];
 const HAUL_BOOST_MIN_DIST = 10;
 const BUILD_BOOST_MIN_TICKS = 200;
@@ -5443,10 +5446,32 @@ function planHunts(
       const plainBill = plainBody
         ? opsBodyCost(plainBody) / Math.max(1, scoreSpawn(plainBody, den.walk).arrivalTtl ?? 1)
         : 0;
+      const availAttack = ATTACK_BOOSTS.filter(m => (boostCtx.owned[m] ?? 0) >= BOOST_MINERAL_PER_PART);
+      const availHeal = HEAL_BOOSTS.filter(m => (boostCtx.owned[m] ?? 0) >= BOOST_MINERAL_PER_PART);
+      const availMove = MOVE_BOOSTS.filter(m => (boostCtx.owned[m] ?? 0) >= BOOST_MINERAL_PER_PART);
+      const profiles: BoostProfile[] = [];
+      for (const attack of availAttack) profiles.push({ attack });
+      for (const heal of availHeal) profiles.push({ heal });
+      for (const move of availMove) profiles.push({ move });
+      for (const attack of availAttack) {
+        for (const heal of availHeal) profiles.push({ attack, heal });
+        for (const move of availMove) profiles.push({ attack, move });
+      }
+      for (const heal of availHeal) {
+        for (const move of availMove) profiles.push({ heal, move });
+      }
+      for (const attack of availAttack) {
+        for (const heal of availHeal) {
+          for (const move of availMove) profiles.push({ attack, heal, move });
+        }
+      }
+      const plainSpawnParts = plainBody ? scoreSpawn(plainBody, den.walk).consumes.spawnPartsEt : 0;
       let bestGain = 0;
-      for (const attack of ATTACK_BOOSTS) {
-        const candBody = hunterBody(budget, den.sources, den.lap, { attack });
-        if (!candBody || !candBody.attack || !hasBoostParts(boostCtx, attack, candBody.attack)) continue;
+      for (const profile of profiles) {
+        const candBody = hunterBody(budget, den.sources, den.lap, profile);
+        if (!candBody) continue;
+        const doses = boostDosesFor(candBody, profile);
+        if (doses.length === 0 || !doses.every(d => hasBoostParts(boostCtx, d.mineral, d.parts))) continue;
         const candSpawn = scoreSpawn(candBody, den.walk);
         const candTtl = candSpawn.arrivalTtl ?? 0;
         if (candTtl <= 0) continue;
@@ -5454,18 +5479,18 @@ function planHunts(
         const extraOut = plainBody ? 0 : den.sources * KEEPER_SOURCE_RATE;
         const priced = priceBoost(
           boostCtx,
-          [{ mineral: attack, parts: candBody.attack }],
+          doses,
           plainBill,
           candBill,
           extraOut,
           candTtl,
-          plainBody ? scoreSpawn(plainBody, den.walk).consumes.spawnPartsEt : 0,
+          plainSpawnParts,
           candSpawn.consumes.spawnPartsEt
         );
         if (!priced.worthwhile || priced.netGainEt <= bestGain + 1e-6) continue;
         bestGain = priced.netGainEt;
         body = candBody;
-        boost = { minerals: [attack], labNodeId: boostCtx.labNodeId };
+        boost = { minerals: boostProfileMinerals(profile), labNodeId: boostCtx.labNodeId };
       }
     }
     if (!body) continue;
