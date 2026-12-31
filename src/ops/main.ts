@@ -821,7 +821,7 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
   const plans = planMineralSends(states, {
     distance: (from, to) =>
       typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
-        ? Game.map.getRoomLinearDistance(from, to, true)
+        ? Game.map.getRoomLinearDistance(from, to)
         : roomLinearDistance(from, to),
     costFn: (amount, from, to, range) =>
       typeof Game !== "undefined" && Game.market?.calcTransactionCost
@@ -1235,7 +1235,7 @@ export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
   const planOpts = {
     distance: (from: string, to: string) =>
       typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
-        ? Game.map.getRoomLinearDistance(from, to, true)
+        ? Game.map.getRoomLinearDistance(from, to)
         : roomLinearDistance(from, to),
     ...(hasMarket ? { market: sampleMarket } : {})
   };

@@ -595,7 +595,7 @@ function lin1TerminalGainEt(graph: NodeGraph, partner: Room, rcl: number, theirR
   const fleetScore = fleet && fleetHire ? scoreHaul(fleet.body, landDist, fleetHire.arrivalTtl ?? 0, flowEt) : null;
   const landEt = fleet && fleetScore?.ok ? fleet.count * fleetScore.consumes.energyEt : 0;
   if (landEt <= 0) return 0;
-  const range = Game.map?.getRoomLinearDistance?.(graph.roomName, partner.name, true) ?? 1;
+  const range = Game.map?.getRoomLinearDistance?.(graph.roomName, partner.name) ?? 1;
   const loss = shipShare(range);
   const taxEt = flowEt * loss;
   const loadFlowEt = flowEt * (1 + loss);
@@ -637,7 +637,7 @@ const terminalSite: Strategy = ({ graph, placement, budget }) => {
       if (r.name === graph.roomName || !r.controller?.my) continue;
       const theirRcl = r.controller.level ?? 0;
       if (theirRcl < 6) continue;
-      const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, r.name, false) ?? 0;
+      const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, r.name) ?? 0;
       const reachable = graph.banks === undefined || graph.banks.some(b => b.room === r.name);
       if (dist < 2 && reachable && !(rcl === 8 && Boolean(r.terminal))) {
         const gain = lin1TerminalGainEt(graph, r, rcl, theirRcl, budget);
@@ -1112,7 +1112,7 @@ const sendSwampRoads: Strategy = ({ graph, ops, budget }) => {
     const from = graph.nodes[op.inputs.supply.at];
     const to = graph.nodes[op.inputs.toNodeId];
     if (!from || !to || from.room !== graph.roomName || to.room === graph.roomName || to.kind !== "bank") continue;
-    const lin = Game.map?.getRoomLinearDistance?.(graph.roomName, to.room, false) ?? 99;
+    const lin = Game.map?.getRoomLinearDistance?.(graph.roomName, to.room) ?? 99;
     if (lin !== 1) continue;
     const crewEt = opHaulCost(ops, op);
     if (crewEt <= 0) continue;
@@ -1397,7 +1397,7 @@ const observer: Strategy = ({ graph, placement }) => {
   const range = typeof OBSERVER_RANGE !== "undefined" ? OBSERVER_RANGE : 10;
   const inRange = (graph.unseen ?? []).some(room => {
     if (room === graph.roomName || !SAME_SHARD_ROOM.test(room) || !SAME_SHARD_ROOM.test(graph.roomName)) return false;
-    const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, room, false);
+    const dist = Game.map?.getRoomLinearDistance?.(graph.roomName, room);
     return dist !== undefined && Number.isFinite(dist) && dist <= range;
   });
   if (!inRange) return [];

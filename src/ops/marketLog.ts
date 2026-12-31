@@ -98,7 +98,7 @@ export interface MarketLogDeps {
     setActiveSegments: (ids: number[]) => void;
   };
   market: typeof Game.market;
-  map?: { getRoomLinearDistance?: (a: string, b: string, continuous?: boolean) => number };
+  map?: { getRoomLinearDistance?: (a: string, b: string) => number };
   memory: { marketLog?: MarketLogState };
   rooms: MarketLogRoomSummary[];
   /** Skip heavy snapshot collection when CPU is already tight. */
@@ -184,7 +184,7 @@ export function collectMarketFills(
   const fills: MarketLogRecord[] = [];
   let maxTxTick = lastTxTick;
   const dist = (a: string, b: string): number | null =>
-    typeof map?.getRoomLinearDistance === "function" ? map.getRoomLinearDistance(a, b, true) : null;
+    typeof map?.getRoomLinearDistance === "function" ? map.getRoomLinearDistance(a, b) : null;
 
   for (const tx of market.incomingTransactions ?? []) {
     if (!tx.order || tx.time <= lastTxTick || !owned.has(tx.to)) continue;
@@ -288,7 +288,7 @@ export function buildMarketSnapshot(
   const book: Record<string, MarketBookRow> = {};
   const dist = (roomName: string | undefined): number | null =>
     home && roomName && typeof map?.getRoomLinearDistance === "function"
-      ? map.getRoomLinearDistance(home, roomName, true)
+      ? map.getRoomLinearDistance(home, roomName)
       : null;
 
   const tracked = new Set(TRACKED_MARKET_RESOURCES);
