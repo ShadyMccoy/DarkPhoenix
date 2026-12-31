@@ -118,6 +118,59 @@ function hasPositiveAmount(gave: readonly { amount: number }[]): boolean {
   return false;
 }
 
+function hasBoostedWork(c: Creep): boolean {
+  const body = c.body;
+  if (!Array.isArray(body)) return false;
+  for (const p of body) {
+    if (p.type === WORK && p.boost) return true;
+  }
+  return false;
+}
+
+const STOCK_KEY_CACHE_MAX = 2048;
+let energyKeyCacheSize = 0;
+let mineralKeyCacheSize = 0;
+const energyKeyCache = new Map<string, string>();
+const mineralKeyCache = new Map<string, string>();
+
+function energyStockKey(id: string): string {
+  let k = energyKeyCache.get(id);
+  if (k === undefined) {
+    if (energyKeyCacheSize >= STOCK_KEY_CACHE_MAX) {
+      energyKeyCache.clear();
+      energyKeyCacheSize = 0;
+    }
+    k = `energy@${id}`;
+    energyKeyCache.set(id, k);
+    energyKeyCacheSize += 1;
+  }
+  return k;
+}
+
+function mineralStockKey(id: string): string {
+  let k = mineralKeyCache.get(id);
+  if (k === undefined) {
+    if (mineralKeyCacheSize >= STOCK_KEY_CACHE_MAX) {
+      mineralKeyCache.clear();
+      mineralKeyCacheSize = 0;
+    }
+    k = `mineral@${id}`;
+    mineralKeyCache.set(id, k);
+    mineralKeyCacheSize += 1;
+  }
+  return k;
+}
+
+const runOpsById = new Map<string, Op>();
+const runWanted = new Map<string, number>();
+const runOnStation = new Map<string, OpsBodyShape[]>();
+const runReturning = new Set<string>();
+const runAtWork: Creep[] = [];
+const runSpawnTowerOps: Op[] = [];
+const runLinkOps: OpOf<"link">[] = [];
+const runTermOps: Op[] = [];
+const runPostOps: Op[] = [];
+
 const bodyShapeCache = new Map<string, { id: string; hitsMax: number; shape: OpsBodyShape }>();
 
 function activeBodyShape(c: Creep): OpsBodyShape {
@@ -295,10 +348,23 @@ function planHome(
   const roomCreeps = graph.rooms[roomName].creeps;
   if (graph.spawnNode) {
     const spot = placement?.storage;
-    const blocked =
-      spot &&
-      (room.lookForAt(LOOK_STRUCTURES, spot.x, spot.y).some(st => OBSTACLE_TYPE_SET.has(st.structureType)) ||
-        room.lookForAt(LOOK_CONSTRUCTION_SITES, spot.x, spot.y).some(cs => OBSTACLE_TYPE_SET.has(cs.structureType)));
+    let blocked = false;
+    if (spot) {
+      for (const st of room.lookForAt(LOOK_STRUCTURES, spot.x, spot.y)) {
+        if (OBSTACLE_TYPE_SET.has(st.structureType)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        for (const cs of room.lookForAt(LOOK_CONSTRUCTION_SITES, spot.x, spot.y)) {
+          if (OBSTACLE_TYPE_SET.has(cs.structureType)) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+    }
     if (spot && !blocked) graph.spawnNode.bank = { x: spot.x, y: spot.y, room: roomName };
     let hasFiller = false;
     for (const c of roomCreeps) {
@@ -327,9 +393,20 @@ function planHome(
         if (o.kind === "build") {
           cachedHasSite = true;
           const { room: sr, x, y, structureType, tiles } = (o as OpOf<"build">).inputs.site;
-          const done = tiles
-            ? tilesLeft(graph, sr, tiles).length === 0
-            : Game.rooms[sr]?.lookForAt(LOOK_STRUCTURES, x, y).some(st => st.structureType === structureType) ?? false;
+          let done = false;
+          if (tiles) {
+            done = tilesLeft(graph, sr, tiles).length === 0;
+          } else {
+            const srRoom = Game.rooms[sr];
+            if (srRoom) {
+              for (const st of srRoom.lookForAt(LOOK_STRUCTURES, x, y)) {
+                if (st.structureType === structureType) {
+                  done = true;
+                  break;
+                }
+              }
+            }
+          }
           if (done) {
             needsReplan = true;
             break;
@@ -381,43 +458,42 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
   const roomState = graph.rooms[roomName];
   const roomCreeps = roomState.creeps;
   const ops = plan.ops;
-  const opsById = new Map<string, Op>();
-  const wanted = new Map<string, number>();
+  runOpsById.clear();
+  runWanted.clear();
+  runOnStation.clear();
+  runSpawnTowerOps.length = 0;
+  runLinkOps.length = 0;
+  runTermOps.length = 0;
+  runPostOps.length = 0;
   let recycling: OpOf<"recycle"> | undefined;
   let hasBrokeMinHaul = false;
-  let linkOps: OpOf<"link">[] | null = null;
-  let termOps: Op[] | null = null;
-  let postOps: Op[] | null = null;
   for (const op of ops) {
-    opsById.set(op.id, op);
-    wanted.set(op.id, typeOf(op.kind).traits.casual ? 0 : op.target);
+    runOpsById.set(op.id, op);
+    runWanted.set(op.id, typeOf(op.kind).traits.casual ? 0 : op.target);
     const kind = op.kind;
-    if (kind === "recycle") {
+    if (kind === "spawn" || kind === "tower") {
+      runSpawnTowerOps.push(op);
+    } else if (kind === "recycle") {
       if (!recycling) recycling = op as OpOf<"recycle">;
-      if (!postOps) postOps = [op];
-      else postOps.push(op);
+      runPostOps.push(op);
     } else if (kind === "minHaul") {
       if ((op as OpOf<"minHaul">).inputs.broke) hasBrokeMinHaul = true;
     } else if (kind === "link") {
-      if (!linkOps) linkOps = [op as OpOf<"link">];
-      else linkOps.push(op as OpOf<"link">);
+      runLinkOps.push(op as OpOf<"link">);
     } else if (kind === "send" || kind === "sell" || kind === "bid" || kind === "offer") {
-      if (!termOps) termOps = [op];
-      else termOps.push(op);
+      runTermOps.push(op);
     } else if (kind === "unclaim") {
-      if (!postOps) postOps = [op];
-      else postOps.push(op);
+      runPostOps.push(op);
     }
   }
 
   const ledgers = Memory.opsLedger ?? (Memory.opsLedger = {});
   const ledger = ledgers[roomName] ?? (ledgers[roomName] = openLedger(Game.time, roomState.rcl, roomState.rclProgress));
-  const onStation = new Map<string, OpsBodyShape[]>();
   const ctx: RunContext = {
     graph,
     sacs: placement?.sacs ?? [],
-    onStation,
-    wanted
+    onStation: runOnStation,
+    wanted: runWanted
   };
 
   if (graph.spawnNode) {
@@ -427,72 +503,108 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
   }
   for (const op of ops) prepareOp(op, ctx);
 
-  const homeStorage = graph.spawnNode?.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
-  const storageCapped =
-    roomState.rcl === 8 &&
-    homeStorage !== undefined &&
-    (homeStorage.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 10000;
+  let storageCapped = false;
+  if (roomState.rcl === 8) {
+    const stores = graph.spawnNode?.stores;
+    if (stores) {
+      for (const s of stores) {
+        if (s.structureType === STRUCTURE_STORAGE) {
+          storageCapped = (s.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 10000;
+          break;
+        }
+      }
+    }
+  }
 
   const leaving = leavesHome(graph);
-  let returning: Set<string> | null = null;
+  let hasReturning = false;
   if (recycling && recycling.inputs.creeps.length > 0) {
-    returning = new Set<string>();
-    for (const c of recycling.inputs.creeps) returning.add(c.name);
+    runReturning.clear();
+    for (const c of recycling.inputs.creeps) runReturning.add(c.name);
+    hasReturning = true;
   }
   const ctrlPos = graph.controllerNode;
   let lentBoostedWork = 0;
-  const lentList = lentCreeps ?? Object.values(Game.creeps);
-  for (const c of lentList) {
-    if (
-      c.spawning ||
-      c.memory.lendTo !== roomName ||
-      c.memory.lendKind === "build" ||
-      !c.memory.lendBoosted ||
-      c.room.name !== roomName
-    ) {
-      continue;
+  if (lentCreeps !== undefined) {
+    for (const c of lentCreeps) {
+      if (
+        c.spawning ||
+        c.memory.lendTo !== roomName ||
+        c.memory.lendKind === "build" ||
+        !c.memory.lendBoosted ||
+        c.room.name !== roomName
+      ) {
+        continue;
+      }
+      if (ctrlPos && Math.max(Math.abs(c.pos.x - ctrlPos.x), Math.abs(c.pos.y - ctrlPos.y)) > 5) continue;
+      lentBoostedWork += c.getActiveBodyparts(WORK);
     }
-    if (ctrlPos && Math.max(Math.abs(c.pos.x - ctrlPos.x), Math.abs(c.pos.y - ctrlPos.y)) > 5) continue;
-    lentBoostedWork += c.getActiveBodyparts(WORK);
+  } else {
+    const gameCreeps = Game.creeps;
+    for (const name in gameCreeps) {
+      const c = gameCreeps[name];
+      if (
+        c.spawning ||
+        c.memory.lendTo !== roomName ||
+        c.memory.lendKind === "build" ||
+        !c.memory.lendBoosted ||
+        c.room.name !== roomName
+      ) {
+        continue;
+      }
+      if (ctrlPos && Math.max(Math.abs(c.pos.x - ctrlPos.x), Math.abs(c.pos.y - ctrlPos.y)) > 5) continue;
+      lentBoostedWork += c.getActiveBodyparts(WORK);
+    }
   }
-  const ctrlBuf = graph.controllerNode?.bufferedEnergy ?? 0;
-  const ctrlNearFull = Boolean(
-    graph.controllerNode?.stores?.some(s => (s.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 200)
-  );
-  const deferLocalUpgraders = lentBoostedWork > 0 && !ctrlNearFull && ctrlBuf < 1500;
+  let deferLocalUpgraders = false;
+  if (lentBoostedWork > 0 && (ctrlPos?.bufferedEnergy ?? 0) < 1500) {
+    let ctrlNearFull = false;
+    const ctrlStores = ctrlPos?.stores;
+    if (ctrlStores) {
+      for (const s of ctrlStores) {
+        if ((s.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 200) {
+          ctrlNearFull = true;
+          break;
+        }
+      }
+    }
+    deferLocalUpgraders = !ctrlNearFull;
+  }
   for (const c of roomCreeps) {
-    const job = c.memory.job;
-    if (leaving && !c.spawning && !postedAway(graph, job ? opsById.get(job) : undefined, c)) {
+    const mem = c.memory;
+    const job = mem.job;
+    if (leaving && !c.spawning && !postedAway(graph, job ? runOpsById.get(job) : undefined, c)) {
       runEvacuation(c);
       continue;
     }
-    if (c.spawning || !job || c.memory.lendTo) continue;
-    const op = opsById.get(job);
+    if (c.spawning || !job || mem.lendTo) continue;
+    const op = runOpsById.get(job);
     if (!op) {
-      c.memory.idleSince = c.memory.idleSince ?? Game.time;
-      if (!returning || !returning.has(c.name) || !givenUpOn(c, Game.time)) finishLoad(c, graph);
+      mem.idleSince = mem.idleSince ?? Game.time;
+      if (!hasReturning || !runReturning.has(c.name) || !givenUpOn(c, Game.time)) finishLoad(c, graph);
       stepOffBusyTile(c);
       continue;
     }
-    delete c.memory.idleSince;
-    if (op.kind === "recycle") continue;
-    if (deferLocalUpgraders && op.kind === "upgrade" && !c.body.some(p => p.type === WORK && p.boost)) {
+    delete mem.idleSince;
+    const kind = op.kind;
+    if (kind === "recycle") continue;
+    if (deferLocalUpgraders && kind === "upgrade" && !hasBoostedWork(c)) {
       continue;
     }
-    if (op.kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
+    if (kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
       const c0 = Game.cpu.getUsed();
       runFromKeepers(c);
       bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
       continue;
     }
     const raided = raidedRoom(graph, op);
-    if (raided && graph.spawnNode && !(c.memory.d && c.room.name !== raided)) {
+    if (raided && graph.spawnNode && !(mem.d && c.room.name !== raided)) {
       const c0 = Game.cpu.getUsed();
       runRetreat(graph.spawnNode, raided, c);
       bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
       continue;
     }
-    if (storageCapped && op.retiring && (op.kind === "mine" || op.kind === "haul" || op.kind === "roadHaul")) {
+    if (storageCapped && op.retiring && (kind === "mine" || kind === "haul" || kind === "roadHaul")) {
       bookRun(ledger, op, { cpu: 0, gave: [], idle: true });
       continue;
     }
@@ -500,20 +612,17 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
     if (!res) continue;
     const pos = c.pos;
     const curRoom = c.room.name;
-    const mem = c.memory;
     const posKey = pos.x * 50 + pos.y;
     const sameTile = mem.lr === curRoom && mem.lp === posKey;
     mem.lp = posKey;
     mem.lr = curRoom;
-    const onPost = op.kind === "react";
-    if (sameTile && !onPost && !hasPositiveAmount(res.gave)) {
-      const isHaul = op.kind === "haul" || op.kind === "roadHaul";
-      const isMobile =
-        isHaul || op.kind === "work" || op.kind === "reserve" || op.kind === "fill" || op.kind === "haulMineral";
+    if (sameTile && kind !== "react" && !hasPositiveAmount(res.gave)) {
+      const isHaul = kind === "haul" || kind === "roadHaul";
+      const isMobile = isHaul || kind === "work" || kind === "reserve" || kind === "fill" || kind === "haulMineral";
       if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
-      else if ((isHaul || op.kind === "fill" || op.kind === "haulMineral") && !mem.d && c.fatigue === 0) {
+      else if ((isHaul || kind === "fill" || kind === "haulMineral") && !mem.d && c.fatigue === 0) {
         res.wait = true;
-        if (isHaul || op.kind === "haulMineral") stepOffBusyTile(c);
+        if (isHaul || kind === "haulMineral") stepOffBusyTile(c);
       } else if (c.fatigue === 0 && (!mem.arrived || isMobile)) res.jam = true;
       else res.idle = true;
     }
@@ -526,79 +635,78 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
   const graphNodes = graph.nodes;
   for (const id in graphNodes) {
     const node = graphNodes[id];
-    stock[`energy@${id}`] = node.bufferedEnergy;
-    if (node.bufferedMineral !== undefined) stock[`mineral@${id}`] = node.bufferedMineral;
+    stock[energyStockKey(id)] = node.bufferedEnergy;
+    if (node.bufferedMineral !== undefined) stock[mineralStockKey(id)] = node.bufferedMineral;
   }
   const spawnNodeId = graph.spawnNode?.id;
-  if (spawnNodeId) stock[`energy@${spawnNodeId}`] += roomState.energyAvailable;
-  const atWork: Creep[] = [];
+  const spawnEnergyKey = spawnNodeId ? energyStockKey(spawnNodeId) : "";
+  if (spawnNodeId) stock[spawnEnergyKey] += roomState.energyAvailable;
+  runAtWork.length = 0;
   for (const c of roomCreeps) {
     const mem = c.memory;
     const job = mem.job;
     const arrived = mem.arrived;
-    if (arrived && job?.startsWith("upgrade:")) atWork.push(c);
+    if (arrived && job?.startsWith("upgrade:")) runAtWork.push(c);
     if (c.spawning || !job) continue;
     if (arrived) {
       const shape = activeBodyShape(c);
-      let list = onStation.get(job);
+      let list = runOnStation.get(job);
       if (!list) {
         list = [];
-        onStation.set(job, list);
+        runOnStation.set(job, list);
       }
       list.push(shape);
     }
-    const op = opsById.get(job);
+    const op = runOpsById.get(job);
     if (!op) continue;
-    if (op.kind === "haul" || op.kind === "roadHaul") {
-      const k = `energy@${op.inputs.supply.at}`;
+    const kind = op.kind;
+    if (kind === "haul" || kind === "roadHaul") {
+      const k = energyStockKey(op.inputs.supply.at);
       stock[k] = (stock[k] ?? 0) + (c.store[RESOURCE_ENERGY] ?? 0);
-    } else if (op.kind === "haulMineral") {
+    } else if (kind === "haulMineral") {
       const energy = c.store[RESOURCE_ENERGY] ?? 0;
-      const mk = `mineral@${op.inputs.supply.at}`;
+      const mk = mineralStockKey(op.inputs.supply.at);
       const mineral = mem.fetch ? 0 : Math.max(0, c.store.getUsedCapacity() - energy);
       stock[mk] = (stock[mk] ?? 0) + mineral;
       if (spawnNodeId) {
-        const ek = `energy@${spawnNodeId}`;
-        stock[ek] = (stock[ek] ?? 0) + energy;
+        stock[spawnEnergyKey] = (stock[spawnEnergyKey] ?? 0) + energy;
       }
     }
   }
-  bookPlan(ledger, ops, plan.expectedCpEt * pointsPerEnergy(atWork), onStation, stock);
-  for (const op of ops) {
-    if (op.kind === "spawn" || op.kind === "tower") {
-      const res = runOp(op, ctx);
-      if (res) bookRun(ledger, op, res);
-    }
+  bookPlan(ledger, ops, plan.expectedCpEt * pointsPerEnergy(runAtWork), runOnStation, stock);
+  for (const op of runSpawnTowerOps) {
+    const res = runOp(op, ctx);
+    if (res) bookRun(ledger, op, res);
   }
 
   // --- Execute bodiless structure ops (links) directly from node handles ---
   // Prioritize unbuffered source/relay links (fullest first) ahead of storage-backed
   // spawn->ctrl links so incoming sources never overflow while waiting on ctrlLink space.
-  if (linkOps) {
-    if (linkOps.length > 1) {
+  if (runLinkOps.length > 0) {
+    if (runLinkOps.length > 1) {
       const stored = (id: string): number => graph.nodes[id]?.link?.store[RESOURCE_ENERGY] ?? 0;
-      linkOps.sort((a, b) => {
+      runLinkOps.sort((a, b) => {
         const aIsSpawn = a.inputs.supply.at === spawnNodeId ? 1 : 0;
         const bIsSpawn = b.inputs.supply.at === spawnNodeId ? 1 : 0;
         if (aIsSpawn !== bIsSpawn) return aIsSpawn - bIsSpawn;
         return stored(b.inputs.supply.at) - stored(a.inputs.supply.at);
       });
     }
-    for (const op of linkOps) {
+    for (const op of runLinkOps) {
       const res = runOp(op, ctx);
       if (res) bookRun(ledger, op, res);
     }
   }
 
-  if (termOps) {
-    if (termOps.length > 1) termOps.sort((a, b) => b.priority - a.priority);
-    for (const op of termOps) {
+  if (runTermOps.length > 0) {
+    if (runTermOps.length > 1) runTermOps.sort((a, b) => b.priority - a.priority);
+    for (const op of runTermOps) {
       const res = runOp(op, ctx);
       if (res) bookRun(ledger, op, res);
     }
   }
-  if (postOps) {
-    for (const op of postOps) {
+  if (runPostOps.length > 0) {
+    for (const op of runPostOps) {
       if (op.kind === "unclaim" || (op.kind === "recycle" && !leaving)) {
         const res = runOp(op, ctx);
         if (res) bookRun(ledger, op, res);
@@ -608,10 +716,16 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
 
   // --- Spawn op: one strict priority queue, each order to the nearest idle spawn ---
   if (graph.spawnNode && graph.spawnNode.spawns && !leaving) {
-    const idle = graph.spawnNode.spawns.filter(s => !s.spawning);
-    if (idle.length > 0) {
+    let idle: StructureSpawn[] | null = null;
+    for (const s of graph.spawnNode.spawns) {
+      if (!s.spawning) {
+        if (!idle) idle = [s];
+        else idle.push(s);
+      }
+    }
+    if (idle) {
       const reserved: Tile[] = [];
-      for (const o of ops) {
+      for (const o of runSpawnTowerOps) {
         if (o.kind === "spawn" && o.inputs.posts) {
           for (const p of o.inputs.posts) reserved.push(p);
         }
@@ -646,13 +760,16 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
           queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
           continue;
         }
-        const hire = opsById.get(`spawn:${order.id}`);
+        const hire = runOpsById.get(`spawn:${order.id}`);
         if (hire?.kind !== "spawn") {
           queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
           continue;
         }
         // Only a spawn touching a free post can build a body without MOVE.
-        const able = idle.filter(s => birthDirections(s, hire.inputs, reserved) !== null);
+        const able: StructureSpawn[] = [];
+        for (const s of idle) {
+          if (birthDirections(s, hire.inputs, reserved) !== null) able.push(s);
+        }
         if (able.length === 0) {
           queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
           continue;
@@ -718,12 +835,19 @@ function runDisconnected(room: Room): void {
   }
 }
 
-function forgetLostRooms(): void {
-  for (const records of [Memory.opsPlans, Memory.opsLedger, Memory.opsVariance, Memory.opsSpawn]) {
-    for (const room of Object.keys(records ?? {})) {
-      if (!Game.rooms[room]?.controller?.my) delete records![room];
-    }
+function forgetInRecord(records: Record<string, unknown> | undefined, gameRooms: Record<string, Room>): void {
+  if (!records) return;
+  for (const room in records) {
+    if (!gameRooms[room]?.controller?.my) delete records[room];
   }
+}
+
+function forgetLostRooms(): void {
+  const gameRooms = Game.rooms;
+  forgetInRecord(Memory.opsPlans, gameRooms);
+  forgetInRecord(Memory.opsLedger, gameRooms);
+  forgetInRecord(Memory.opsVariance, gameRooms);
+  forgetInRecord(Memory.opsSpawn, gameRooms);
 }
 
 export function runObservers(homes: Home[]): void {
@@ -1292,15 +1416,34 @@ function buildLendRoomState(
     const reserved = mineralState?.ownReserve?.[compound];
     if (reserved !== undefined && reserved > 0) ownReserve[compound] = reserved;
   }
-  const liveBuildWork = (graph.rooms[roomName]?.creeps ?? [])
-    .filter(c => !c.memory.lendTo && c.memory.job?.startsWith("build:"))
-    .reduce(
-      (sum, c) => sum + (c.body ? c.body.filter(p => p.type === WORK && (c.spawning || p.hits > 0)).length : 0),
-      0
-    );
-  const plannedBuildWork = plan.ops
-    .filter((o): o is OpOf<"build"> => o.kind === "build" && !o.retiring)
-    .reduce((sum, o) => sum + Math.max(1, o.target) * o.body.work, 0);
+  let liveBuildWork = 0;
+  const roomCreeps = graph.rooms[roomName]?.creeps;
+  if (roomCreeps) {
+    for (const c of roomCreeps) {
+      if (!c.memory.lendTo && c.memory.job?.startsWith("build:")) {
+        const body = c.body;
+        if (body) {
+          for (const p of body) {
+            if (p.type === WORK && (c.spawning || p.hits > 0)) liveBuildWork++;
+          }
+        }
+      }
+    }
+  }
+  const ops = plan.ops;
+  let plannedBuildWork = 0;
+  let usedSpawnEt = 0;
+  let upgradeFlowEt = 0;
+  for (const o of ops) {
+    const kind = o.kind;
+    if (kind === "spawn") {
+      usedSpawnEt += o.score.spawnPartsEt;
+    } else if (kind === "build" && !o.retiring) {
+      plannedBuildWork += Math.max(1, o.target) * o.body.work;
+    } else if (kind === "upgrade" && !o.retiring) {
+      upgradeFlowEt += (o as OpOf<"upgrade">).inputs.supply.rate;
+    }
+  }
   const ownBuildWork = Math.max(liveBuildWork, plannedBuildWork);
   const buildReserveMin = ownBuildWork * LAB_BOOST_MINERAL;
   for (const compound of LEND_BUILD_BOOSTS) {
@@ -1310,20 +1453,25 @@ function buildLendRoomState(
     if (reserved > 0) ownReserve[compound] = reserved;
   }
   const storage = graph.spawnNode ? storageOf(graph.spawnNode) : undefined;
-  const labEnergy = labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
-  const energyAvailable = hasTerminal
-    ? (term?.store[RESOURCE_ENERGY] ?? 0) + labEnergy + (storage?.store[RESOURCE_ENERGY] ?? 0)
-    : undefined;
+  let energyAvailable: number | undefined;
+  if (hasTerminal) {
+    let labEnergy = 0;
+    for (const l of labs) labEnergy += l.store[RESOURCE_ENERGY] ?? 0;
+    energyAvailable = (term?.store[RESOURCE_ENERGY] ?? 0) + labEnergy + (storage?.store[RESOURCE_ENERGY] ?? 0);
+  }
   const spawnCount = graph.spawnNode?.spawns?.length ?? 0;
-  const usedSpawnEt = plan.ops.reduce((sum, op) => (op.kind === "spawn" ? sum + op.score.spawnPartsEt : sum), 0);
   const spawnSparePartsEt = Math.max(0, spawnCount * SPAWN_RATE * SPAWN_HEADROOM - usedSpawnEt);
-  const upgradeFlowEt = plan.ops
-    .filter((o): o is OpOf<"upgrade"> => o.kind === "upgrade" && !o.retiring)
-    .reduce((sum, o) => sum + o.inputs.supply.rate, 0);
   const majorSite = pickMajorSite(recipientSites(home, Game.rooms[roomName], roomName));
-  const buildOp = majorSite
-    ? plan.ops.find((o): o is OpOf<"build"> => o.kind === "build" && !o.retiring && o.inputs.site.id === majorSite.id)
-    : undefined;
+  let buildOp: OpOf<"build"> | undefined;
+  if (majorSite) {
+    const majorSiteId = majorSite.id;
+    for (const o of ops) {
+      if (o.kind === "build" && !o.retiring && (o as OpOf<"build">).inputs.site.id === majorSiteId) {
+        buildOp = o as OpOf<"build">;
+        break;
+      }
+    }
+  }
   const buildSupplyNode = majorSite ? pickBuildSupplyNode(home, Game.rooms[roomName], majorSite) : null;
   const buildSupplyDist =
     buildOp && buildOp.inputs.dist > 0
