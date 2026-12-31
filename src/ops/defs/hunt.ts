@@ -36,8 +36,26 @@ const keeperOf = (den: Den, lair: StructureKeeperLair): Creep | undefined =>
 
 const dueIn = (den: Den, lair: StructureKeeperLair): number => (keeperOf(den, lair) ? 0 : lair.ticksToSpawn ?? 0);
 
-function lairToHunt(den: Den, creep: Creep, body: FighterShape): StructureKeeperLair | undefined {
-  const { lairs, hops } = den;
+function activeLairsOf(den: Den, targetLairs: number): StructureKeeperLair[] {
+  return targetLairs > den.lairs.length && den.mineralLairs?.length ? [...den.lairs, ...den.mineralLairs] : den.lairs;
+}
+
+function padHops(lairs: StructureKeeperLair[], hops: number[][]): number[][] {
+  if (lairs.length <= hops.length) return hops;
+  return lairs.map((a, i) =>
+    lairs.map((b, j) =>
+      i < hops.length && j < hops[i].length ? hops[i][j] : range(a.pos.x, a.pos.y, b.pos.x, b.pos.y)
+    )
+  );
+}
+
+function lairToHunt(
+  den: Den,
+  creep: Creep,
+  body: FighterShape,
+  lairs: StructureKeeperLair[]
+): StructureKeeperLair | undefined {
+  const hops = padHops(lairs, den.hops);
   const { memory } = creep;
   const bound = lairs.find(l => l.id === memory.lair);
   if (lairs.length === 0 || (bound && Game.time + dueIn(den, bound) <= Math.max(Game.time, memory.lairDue ?? 0))) {
@@ -45,7 +63,8 @@ function lairToHunt(den: Den, creep: Creep, body: FighterShape): StructureKeeper
   }
   const at = bound ?? creep.pos.findClosestByPath(lairs, { range: 1 }) ?? lairs[0];
   const due = lairs.map(l => dueIn(den, l));
-  const next = nextLair(due, hops[lairs.indexOf(at)], hops, keeperDuel(body).ticks);
+  const atIdx = Math.max(0, lairs.indexOf(at));
+  const next = nextLair(due, hops[atIdx], hops, keeperDuel(body).ticks);
   memory.lair = lairs[next].id;
   memory.lairDue = Game.time + due[next];
   return lairs[next];
@@ -107,7 +126,13 @@ function moveAvoidingKeepers(
   return false;
 }
 
-export function runHunting(room: string, den: Den | undefined, creep: Creep, boost?: BoostSpec): Report<"damage"> {
+export function runHunting(
+  room: string,
+  den: Den | undefined,
+  creep: Creep,
+  boost?: BoostSpec,
+  targetLairs = 0
+): Report<"damage"> {
   const c0 = nowCpu();
   let output = 0;
   let deliveredTtl: number | undefined;
@@ -152,9 +177,10 @@ export function runHunting(room: string, den: Den | undefined, creep: Creep, boo
       creep.memory.arrived = true;
       deliveredTtl = creep.ticksToLive ?? 0;
     }
+    const activeLairs = activeLairsOf(den, targetLairs);
     const away = (o: { pos: RoomPosition }): number => range(creep.pos.x, creep.pos.y, o.pos.x, o.pos.y);
     const closer = (best: Creep | undefined, k: Creep): Creep => (best && away(best) <= away(k) ? best : k);
-    const guards = new Set(den.lairs.map(l => `Keeper${l.id}`));
+    const guards = new Set(activeLairs.map(l => `Keeper${l.id}`));
     const prey = den.keepers.filter(k => guards.has(k.name)).reduce(closer, undefined);
     const body = fighterOf(creep);
     const hurt = creep.hitsMax - creep.hits;
@@ -167,7 +193,7 @@ export function runHunting(room: string, den: Den | undefined, creep: Creep, boo
       const blow = ATTACK_HIT * creep.getActiveBodyparts(ATTACK);
       const strikes = prey.getActiveBodyparts(ATTACK) > 0 ? 2 : 1;
       if (creep.attack(prey) === OK) output = Math.min(prey.hits, strikes * blow);
-      creep.memory.lair = den.lairs.find(l => keeperOf(den, l) === prey)?.id;
+      creep.memory.lair = activeLairs.find(l => keeperOf(den, l) === prey)?.id;
       creep.memory.lairDue = Game.time;
       creep.move(creep.pos.getDirectionTo(prey));
     } else {
@@ -180,7 +206,7 @@ export function runHunting(room: string, den: Den | undefined, creep: Creep, boo
         );
       } else {
         const close = prey && away(prey) <= 4 ? prey : undefined;
-        const lair = close ? undefined : lairToHunt(den, creep, body);
+        const lair = close ? undefined : lairToHunt(den, creep, body, activeLairs);
         const next = close ?? (lair && keeperOf(den, lair)) ?? lair;
         const gap = close && !engaged && !fit ? 4 : 1;
         if (next) {
@@ -210,6 +236,6 @@ export const huntOp: CreepOpType<"hunt"> = {
   run: ({ graph }, i, creep) => {
     const labNode = i.boost?.labNodeId ? graph.nodes[i.boost.labNodeId] : graph.labNode ?? undefined;
     const boost = i.boost && labNode ? { mineral: i.boost.mineral, minerals: i.boost.minerals, labNode } : undefined;
-    return runHunting(i.room, graph.dens?.[i.room], creep, boost);
+    return runHunting(i.room, graph.dens?.[i.room], creep, boost, i.lairs);
   }
 };
