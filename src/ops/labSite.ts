@@ -602,7 +602,7 @@ function withAccess(ctx: LabContext, cand: Candidate): LabSite | null {
 }
 
 /** Terminal and labs together, as near the bank as leftover ground allows. */
-function planLabSite(whole: LabGround, standingTerminal?: Tile): LabSite | null {
+function planLabSite(whole: LabGround, standingTerminal?: Tile, relax = false): LabSite | null {
   const terrainGrid = new Uint8Array(2500);
   const solidGrid = new Uint8Array(2500);
   const takenGrid = new Uint8Array(2500);
@@ -634,9 +634,11 @@ function planLabSite(whole: LabGround, standingTerminal?: Tile): LabSite | null 
   const bfsQueue = new Int16Array(2500);
 
   walkInto(terrainGrid, solidGrid, bankKey, null, 0, beforeDist, beforeParent, bfsQueue);
-  for (const targetKey of mustReachKeys) {
-    for (let k = besideKey(beforeDist, targetKey); beforeParent[k] >= 0; k = beforeParent[k]) {
-      takenGrid[k] = 1;
+  if (!relax) {
+    for (const targetKey of mustReachKeys) {
+      for (let k = besideKey(beforeDist, targetKey); beforeParent[k] >= 0; k = beforeParent[k]) {
+        takenGrid[k] = 1;
+      }
     }
   }
   const awayGrid = new Uint8Array(2500);
@@ -796,10 +798,20 @@ export function computeLabSite(graph: NodeGraph, placement: RoomPlacement): LabS
   keepOff(ctrl, 3);
 
   const terrain = Game.map.getRoomTerrain(roomName);
-  const site = planLabSite(
-    { terrain, bank, taken, solid, mustReach: [...sources, ctrl], standingLabs },
-    graph.terminalPosition
-  );
+  const standingTerminal = graph.terminalPosition;
+  const mustReach = [...sources, ctrl];
+  let site = planLabSite({ terrain, bank, taken, solid, mustReach, standingLabs }, standingTerminal);
+  if (!site && standingTerminal) {
+    const relaxedTaken = new Set(solid);
+    relaxedTaken.add(key(bank));
+    for (const t of [controllerContainer, ...Object.values(sourceContainers)]) if (t) relaxedTaken.add(key(t));
+    for (const t of mustReach) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) relaxedTaken.add(key({ x: t.x + dx, y: t.y + dy }));
+      }
+    }
+    site = planLabSite({ terrain, bank, taken: relaxedTaken, solid, mustReach, standingLabs }, standingTerminal, true);
+  }
   siteCache.set(cacheKey, site);
   return site;
 }
