@@ -2,17 +2,36 @@ import {
   ATTACK_HIT,
   FighterShape,
   KEEPER_HITS,
+  SHOT_HIT,
   SOURCE_REGEN_TICKS,
   fitToHunt,
   keeperDuel,
   nextLair
 } from "../../primitives";
 import { BoostSpec, stepBoost } from "./react";
-import type { Den, OpScore } from "../types";
-import { INTENT_CPU, crewed, nowCpu, range } from "./shared";
+import { INTENT_CPU, boostOf, crewed, nowCpu, range } from "./shared";
 import { Report, amount } from "../flow";
 import { blockStructures, moveToward, roomRaided, stepAway } from "./move";
 import type { CreepOpType } from "../contract";
+import type { Den, OpScore } from "../types";
+import { boostMult } from "../../sizing";
+
+const PART_HITS = 100;
+const KEEPER_SHIELD = 30;
+const KEEPER_ARMS = 10;
+const HUNTER_RESERVE = 0.2;
+
+export interface HunterProfile {
+  body: FighterShape;
+  attackMult: number;
+  healMult: number;
+}
+
+function partsLeft(lost: number, first: number, count: number, step = 1): number {
+  let left = 0;
+  for (let i = 0; i < count; i++) if ((first + i * step + 1) * PART_HITS > lost) left++;
+  return left;
+}
 
 export function scoreHunt(lairs: number): OpScore {
   const outputEt = (lairs * KEEPER_HITS) / SOURCE_REGEN_TICKS;
@@ -26,9 +45,64 @@ export function scoreHunt(lairs: number): OpScore {
   };
 }
 
-function fighterOf(creep: Creep): FighterShape {
-  const parts = (type: BodyPartConstant): number => creep.body.filter(p => p.type === type).length;
-  return { work: 0, carry: 0, move: parts(MOVE), attack: parts(ATTACK), heal: parts(HEAL) };
+export function hunterProfileOf(creep: Creep): HunterProfile {
+  let move = 0;
+  let attack = 0;
+  let heal = 0;
+  let effAttack = 0;
+  let effHeal = 0;
+  for (const p of creep.body) {
+    if (p.type === MOVE) move++;
+    else if (p.type === ATTACK) {
+      attack++;
+      effAttack += boostOf(p).attack ?? boostMult("attack", p.boost);
+    } else if (p.type === HEAL) {
+      heal++;
+      effHeal += boostOf(p).heal ?? boostMult("heal", p.boost);
+    }
+  }
+  return {
+    body: { work: 0, carry: 0, move, attack, heal },
+    attackMult: attack > 0 ? effAttack / attack : 1,
+    healMult: heal > 0 ? effHeal / heal : 1
+  };
+}
+
+export function hunterDuel(
+  { body, attackMult }: HunterProfile,
+  { hurt = 0, foe = KEEPER_HITS, gap = 2 } = {}
+): { lost: number; ticks: number } {
+  if (attackMult === 1) return keeperDuel(body, { hurt, foe, gap });
+  const { move, attack, heal } = body;
+  const hits = (move + attack + heal) * PART_HITS - hurt;
+  let lost = gap * KEEPER_ARMS * SHOT_HIT;
+  let dealt = KEEPER_HITS - foe;
+  let ticks = gap;
+  while (dealt < KEEPER_HITS && lost < hits) {
+    const blows = 2 * ATTACK_HIT * attackMult * partsLeft(hurt + lost, move - 1, attack);
+    if (blows === 0) return { lost: Infinity, ticks };
+    ticks++;
+    lost +=
+      2 * ATTACK_HIT * partsLeft(dealt, KEEPER_SHIELD, KEEPER_ARMS, 2) +
+      SHOT_HIT * partsLeft(dealt, KEEPER_SHIELD + 1, KEEPER_ARMS, 2);
+    dealt += blows;
+  }
+  return { lost: lost < hits ? lost : Infinity, ticks };
+}
+
+export function hunterFit(profile: HunterProfile, hurt = 0): boolean {
+  if (profile.attackMult === 1) return fitToHunt(profile.body, hurt);
+  const hits = (profile.body.move + profile.body.attack + profile.body.heal) * PART_HITS;
+  return hurt + hunterDuel(profile, { hurt }).lost <= (1 - HUNTER_RESERVE) * hits;
+}
+
+export function attackBlow(creep: Creep): number {
+  let total = 0;
+  for (const p of creep.body) {
+    if (p.type !== ATTACK || p.hits <= 0) continue;
+    total += ATTACK_HIT * (boostOf(p).attack ?? boostMult("attack", p.boost));
+  }
+  return total;
 }
 
 const keeperOf = (den: Den, lair: StructureKeeperLair): Creep | undefined =>
@@ -52,7 +126,7 @@ function padHops(lairs: StructureKeeperLair[], hops: number[][]): number[][] {
 function lairToHunt(
   den: Den,
   creep: Creep,
-  body: FighterShape,
+  profile: HunterProfile,
   lairs: StructureKeeperLair[]
 ): StructureKeeperLair | undefined {
   const hops = padHops(lairs, den.hops);
@@ -64,7 +138,7 @@ function lairToHunt(
   const at = bound ?? creep.pos.findClosestByPath(lairs, { range: 1 }) ?? lairs[0];
   const due = lairs.map(l => dueIn(den, l));
   const atIdx = Math.max(0, lairs.indexOf(at));
-  const next = nextLair(due, hops[atIdx], hops, keeperDuel(body).ticks);
+  const next = nextLair(due, hops[atIdx], hops, hunterDuel(profile).ticks);
   memory.lair = lairs[next].id;
   memory.lairDue = Game.time + due[next];
   return lairs[next];
@@ -182,15 +256,15 @@ export function runHunting(
     const closer = (best: Creep | undefined, k: Creep): Creep => (best && away(best) <= away(k) ? best : k);
     const guards = new Set(activeLairs.map(l => `Keeper${l.id}`));
     const prey = den.keepers.filter(k => guards.has(k.name)).reduce(closer, undefined);
-    const body = fighterOf(creep);
+    const profile = hunterProfileOf(creep);
     const hurt = creep.hitsMax - creep.hits;
-    const fit = fitToHunt(body, hurt);
+    const fit = hunterFit(profile, hurt);
     const engaged =
       prey &&
       away(prey) <= 3 &&
-      keeperDuel(body, { hurt, foe: prey.hits, gap: Math.max(0, away(prey) - 1) }).lost < Infinity;
+      hunterDuel(profile, { hurt, foe: prey.hits, gap: Math.max(0, away(prey) - 1) }).lost < Infinity;
     if (prey && engaged && away(prey) <= 1) {
-      const blow = ATTACK_HIT * creep.getActiveBodyparts(ATTACK);
+      const blow = attackBlow(creep);
       const strikes = prey.getActiveBodyparts(ATTACK) > 0 ? 2 : 1;
       if (creep.attack(prey) === OK) output = Math.min(prey.hits, strikes * blow);
       creep.memory.lair = activeLairs.find(l => keeperOf(den, l) === prey)?.id;
@@ -206,7 +280,7 @@ export function runHunting(
         );
       } else {
         const close = prey && away(prey) <= 4 ? prey : undefined;
-        const lair = close ? undefined : lairToHunt(den, creep, body, activeLairs);
+        const lair = close ? undefined : lairToHunt(den, creep, profile, activeLairs);
         const next = close ?? (lair && keeperOf(den, lair)) ?? lair;
         const gap = close && !engaged && !fit ? 4 : 1;
         if (next) {
