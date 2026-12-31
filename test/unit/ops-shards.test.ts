@@ -511,7 +511,7 @@ describe("ops/shards", () => {
         Memory.opsRooms = { W0S30: { gates: [makeGate("shardNear", "W0S30"), makeGate("shardX", "W0S30")] } };
       });
 
-      it("takes a shard that says it has no rooms down to 1 CPU, and gives 1 to one beyond a gate that has none", () => {
+      it("takes a shard that says it has no rooms down to 3 CPU, and gives 3 to one beyond a gate that has none", () => {
         const told = nextShard();
         setGlobal("InterShardMemory", {
           getRemote: (s: string) => (s === told ? JSON.stringify([makeNews("W0S30", 4)]) : ""),
@@ -520,7 +520,7 @@ describe("ops/shards", () => {
         Memory.opsRooms = { W0S30: { gates: [makeGate(told, "W0S30"), makeGate("shardX", "W0S30")] } };
         Game.cpu.shardLimits = { shard0: 272, [told]: 28, shardFar: 0 };
         splitCpu(33);
-        assert.deepEqual(calls, [{ shard0: 298, [told]: 1, shardFar: 0, shardX: 1 }]);
+        assert.deepEqual(calls, [{ shard0: 294, [told]: 3, shardFar: 0, shardX: 3 }]);
       });
 
       it("does not cut a shard that has told nothing: it may have rooms", () => {
@@ -540,23 +540,23 @@ describe("ops/shards", () => {
         Memory.opsRooms = {};
         Game.cpu.shardLimits = { shard0: 230, [ours]: 20, [told]: 50 };
         splitCpu(10);
-        assert.deepEqual(calls, [{ shard0: 200, [ours]: 99, [told]: 1 }]);
+        assert.deepEqual(calls, [{ shard0: 198, [ours]: 99, [told]: 3 }]);
       });
 
       it("works when all the CPU is on one shard", () => {
         Game.cpu.shardLimits = { shard0: 300 };
         splitCpu(33);
-        assert.deepEqual(calls, [{ shard0: 298, shardNear: 1, shardX: 1 }]);
+        assert.deepEqual(calls, [{ shard0: 294, shardNear: 3, shardX: 3 }]);
       });
 
       it("asks for nothing once each has some", () => {
-        Game.cpu.shardLimits = { shard0: 298, shardNear: 1, shardX: 1 };
+        Game.cpu.shardLimits = { shard0: 294, shardNear: 3, shardX: 3 };
         splitCpu(33);
         assert.deepEqual(calls, []);
       });
 
       it("does not go below the floor of the shard that pays, nor against Memory.shareCpu", () => {
-        Game.cpu.shardLimits = { shard0: 21 };
+        Game.cpu.shardLimits = { shard0: 25 };
         splitCpu(1);
         Memory.shareCpu = false;
         Game.cpu.shardLimits = { shard0: 300 };

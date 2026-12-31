@@ -66,7 +66,7 @@ describe("ops across shards", function () {
   const bot = opsBot("ops-shards");
 
   it("a scout goes through to a shard that has CPU, looks round there, and the news comes home", () => {
-    const { near, far, run, news } = world(bot.file, { shard0: 299, shard1: 1 });
+    const { near, far, run, news } = world(bot.file, { shard0: 297, shard1: 3 });
     assert.isTrue(run(900, () => scoutsOn(far).length > 0), "no scout crossed");
     assert.isTrue(run(1200, () => news()?.[0]?.unseen === 0), `never done looking: ${JSON.stringify(news())}`);
     const [{ room, lands }] = news();
@@ -82,7 +82,7 @@ describe("ops across shards", function () {
   });
 
   it("once all is seen, no more scouts are thrown after it", () => {
-    const { run, news, hired } = world(bot.file, { shard0: 299, shard1: 1 });
+    const { run, news, hired } = world(bot.file, { shard0: 297, shard1: 3 });
     assert.isTrue(run(2100, () => news()?.[0]?.unseen === 0), "never done looking");
     const sent = hired.size;
     run(2500);
@@ -105,7 +105,7 @@ describe("ops across shards", function () {
     };
 
     it("one claimer takes the best room, builders put up its spawn, and it lives on alone", () => {
-      const both = world(bot.file, { shard0: 299, shard1: 1 });
+      const both = world(bot.file, { shard0: 297, shard1: 3 });
       const { near, far, run } = both;
       for (const sim of [near, far]) setGcl(sim, 2);
       const { sent, watch } = abroad(both);
@@ -127,7 +127,7 @@ describe("ops across shards", function () {
     });
 
     it("once it is claimed the shard with most rooms splits the CPU by rooms", () => {
-      const both = world(bot.file, { shard0: 299, shard1: 1 });
+      const both = world(bot.file, { shard0: 297, shard1: 3 });
       const { near, far, run, splits } = both;
       for (const sim of [near, far]) setGcl(sim, 2);
       assert.isTrue(run(3500, () => splits.length > 0), "never split");
@@ -136,7 +136,7 @@ describe("ops across shards", function () {
     });
 
     it("rooms on the other shard count towards the GCL here", () => {
-      const both = world(bot.file, { shard0: 299, shard1: 1 });
+      const both = world(bot.file, { shard0: 297, shard1: 3 });
       const { near, far, run, splits } = both;
       for (const sim of [near, far]) setGcl(sim, 2);
       assert.isTrue(run(3500, () => splits.length > 0), "never claimed");
@@ -148,7 +148,7 @@ describe("ops across shards", function () {
     });
 
     it("while the spawn is not done, a new builder is there before the old one dies, and no more than that are sent", () => {
-      const both = world(bot.file, { shard0: 299, shard1: 1 });
+      const both = world(bot.file, { shard0: 297, shard1: 3 });
       const { near, far, run } = both;
       for (const sim of [near, far]) setGcl(sim, 2);
       const { sent, watch } = abroad(both);
@@ -166,7 +166,7 @@ describe("ops across shards", function () {
     });
 
     const settled = (): any => {
-      const both = world(bot.file, { shard0: 299, shard1: 1 });
+      const both = world(bot.file, { shard0: 297, shard1: 3 });
       for (const sim of [both.near, both.far]) setGcl(sim, 2);
       const owned = (): string[] => there(both.far, "controller").map(c => c.room);
       assert.isTrue(both.run(3500, () => there(both.far, "constructionSite").length > 0), "never settled");
@@ -199,7 +199,7 @@ describe("ops across shards", function () {
     });
 
     it("a stranger's spawn site left in the room does not keep ours out", () => {
-      const both = world(bot.file, { shard0: 299, shard1: 1 });
+      const both = world(bot.file, { shard0: 297, shard1: 3 });
       const { near, far, run } = both;
       for (const sim of [near, far]) setGcl(sim, 2);
       far.users.foe = { _id: "foe", username: "foe" };
@@ -210,7 +210,7 @@ describe("ops across shards", function () {
     });
 
     it("told not to share, the bot leaves the CPU as it was set by hand", () => {
-      const both = world(bot.file, { shard0: 299, shard1: 1 });
+      const both = world(bot.file, { shard0: 297, shard1: 3 });
       for (const sim of [both.near, both.far]) setGcl(sim, 2);
       both.run(1500, () => ((both.near.memoryData.shareCpu = both.far.memoryData.shareCpu = false), false));
       assert.isNotEmpty(there(both.far, "controller"), "nothing claimed");
@@ -218,7 +218,7 @@ describe("ops across shards", function () {
     });
 
     it("a claimer lost beyond the gate is not followed by another at once", () => {
-      const both = world(bot.file, { shard0: 299, shard1: 1 });
+      const both = world(bot.file, { shard0: 297, shard1: 3 });
       const { near, far, run } = both;
       for (const sim of [near, far]) setGcl(sim, 2);
       const { sent, watch } = abroad(both);
@@ -232,7 +232,7 @@ describe("ops across shards", function () {
 
     it("without a GCL level to spare, or when told not to claim, nobody is sent to claim", () => {
       for (const told of [false, true]) {
-        const both = world(bot.file, { shard0: 299, shard1: 1 });
+        const both = world(bot.file, { shard0: 297, shard1: 3 });
         if (told) for (const sim of [both.near, both.far]) setGcl(sim, 2);
         const { sent, watch } = abroad(both);
         both.run(2500, () => {
@@ -246,17 +246,17 @@ describe("ops across shards", function () {
     });
   });
 
-  it("a shard without CPU beyond a gate is given 1, and is then looked at", () => {
+  it("a shard without CPU beyond a gate is given 3, and is then looked at", () => {
     const { near, far, run, splits } = world(bot.file, { shard0: 300, shard1: 0 });
     assert.isTrue(run(1500, () => scoutsOn(far).length > 0), "no scout crossed");
-    assert.deepEqual(splits, [{ shard0: 299, shard1: 1 }]);
+    assert.deepEqual(splits, [{ shard0: 297, shard1: 3 }]);
     assert.deepEqual([...loopErrors(near), ...loopErrors(far)], []);
   });
 
-  it("a shard without rooms gives back all but 1", () => {
+  it("a shard without rooms gives back all but 3", () => {
     const { run, splits } = world(bot.file, { shard0: 272, shard1: 28 });
     assert.isTrue(run(1500, () => splits.length > 0), "never split");
-    assert.deepEqual(splits, [{ shard0: 299, shard1: 1 }]);
+    assert.deepEqual(splits, [{ shard0: 297, shard1: 3 }]);
   });
 
   it("told not to share, a shard without CPU is left alone: nobody would wake up there", () => {

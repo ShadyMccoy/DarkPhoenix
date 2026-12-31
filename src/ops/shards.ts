@@ -117,7 +117,7 @@ export function shareCpu(limits: Record<string, number>, rooms: Record<string, n
 }
 
 /** All that a shard without rooms gets, for its scouts. */
-const SCOUT_CPU = 1;
+const SCOUT_CPU = 3;
 
 /** The shards beyond a gate, or with CPU, where we have no room. One with CPU that has told nothing yet may have some. */
 function roomless(): string[] {
