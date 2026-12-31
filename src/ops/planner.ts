@@ -77,6 +77,7 @@ import {
   MARKET_CUT,
   bestBoostPlan,
   boostNetGainEt,
+  compoundFallbackCost,
   energyBidNet,
   energySale,
   offerPrice,
@@ -258,7 +259,7 @@ function priceBoost(
   const priced = boostNetGainEt({ ...base, market: ctx.market });
   if (Number.isFinite(priced.mineralCostEt)) return priced;
   const mineralCosts: Record<string, number> = {};
-  for (const { mineral } of boosts) mineralCosts[mineral] = usualWorth(mineral, ctx.market);
+  for (const { mineral } of boosts) mineralCosts[mineral] = compoundFallbackCost(mineral, ctx.market);
   return boostNetGainEt({ ...base, mineralCosts });
 }
 
@@ -3913,6 +3914,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const upgraderWork = burnable();
     const ghFirst =
       labCount < 6 &&
+      spawnTickWorth === 0 &&
       upgraderWork >= 5 &&
       !UPGRADE_BOOSTS.some(r => (boostsHeld[r] ?? 0) >= BOOST_MINERAL_PER_PART * (uBody?.work ?? 14));
     return {

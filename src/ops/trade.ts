@@ -7,7 +7,7 @@ import {
   SPAWN_TICKS_PER_PART
 } from "../primitives";
 import { FIRE, Goods, firingPeriod, planRecipe, recipeChain, recipeOf } from "./labs";
-import { MIN_LOT, Market, Use, shipShare } from "./worth";
+import { MIN_LOT, Market, Use, creditWorth, shipShare, usualWorth } from "./worth";
 
 /** The market's share of every order posted. */
 export const MARKET_CUT = 0.05;
@@ -407,7 +407,7 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
     if (price === null && (stock[r] || 0) < (uses[r] || 0)) return NOTHING;
     const p = price ?? 0;
     prices[i] = p;
-    costs[i] = p * credit * (1 + MARKET_CUT);
+    costs[i] = price === null ? usualWorth(r, market) : p * credit * (1 + MARKET_CUT);
   }
   let unitCost = 0;
   if (each) {
@@ -750,6 +750,20 @@ const compoundUnitCost = (target: string, market: Market, creditOverride?: numbe
   }
   return total;
 };
+
+export function compoundFallbackCost(target: string, market?: Market): number {
+  const credit = creditWorth(market);
+  if (credit === null) return 0;
+  const direct = market?.usual(target) ?? null;
+  if (direct !== null) return direct * credit;
+  const { raws, each } = rawInfoOf(target);
+  if (raws.length === 0 || !each) return usualWorth(target, market);
+  let total = 0;
+  for (const r of raws) {
+    total += (each[r] || 0) * usualWorth(r, market);
+  }
+  return total;
+}
 
 export function boostNetGainEt(option: BoostOption): BoostPrice {
   const boosts: BoostDose[] = [];
