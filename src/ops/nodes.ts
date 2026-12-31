@@ -893,6 +893,51 @@ function filterActiveList<T extends Structure>(
 
 const myName = (): string | undefined => Object.values(Game.spawns)[0]?.owner.username;
 
+const scanRoadSeen = new Int32Array(2500);
+const scanRoadKeys = new Int32Array(2500);
+const scanObsSeen = new Int32Array(2500);
+const scanObsKeys = new Int32Array(2500);
+const scanBaseSeen = new Int32Array(2500);
+const scanBaseKeys = new Int32Array(2500);
+const scanContSeen = new Int32Array(2500);
+const scanContKeys = new Int32Array(2500);
+const scanRampSeen = new Int32Array(2500);
+const scanRampKeys = new Int32Array(2500);
+let scanStamp = 0;
+
+interface RoomPosSets {
+  roadCount: number;
+  roadSum: number;
+  roadSq: number;
+  roadSig: string;
+  roadPositions: Set<number>;
+  obsCount: number;
+  obsSum: number;
+  obsSq: number;
+  obsSig: string;
+  obstaclePositions: Set<number>;
+  baseCount: number;
+  baseSum: number;
+  baseSq: number;
+  baseOccupied?: Set<number>;
+  contCount: number;
+  contSum: number;
+  contSq: number;
+  containerPositions?: Set<number>;
+  rampCount: number;
+  rampSum: number;
+  rampSq: number;
+  rampartPositions?: Set<number>;
+}
+
+const roomPosCache = new Map<string, RoomPosSets>();
+
+function setFromBuf(buf: Int32Array, len: number): Set<number> {
+  const s = new Set<number>();
+  for (let i = 0; i < len; i++) s.add(buf[i]);
+  return s;
+}
+
 function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   const allStructures = r.find(FIND_STRUCTURES);
   const myStructures = r.find(FIND_MY_STRUCTURES);
@@ -906,21 +951,39 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   }
   const sources = r.find(FIND_SOURCES);
   const sourcesById: Record<string, Source> = {};
-  for (const s of sources) sourcesById[`src:${s.id}`] = s;
+  for (const s of sources) {
+    sourcesById[`src:${s.id}`] = s;
+  }
   const minerals = typeof FIND_MINERALS !== "undefined" ? r.find(FIND_MINERALS) : [];
   const controller = r.controller ?? null;
   const isMine = Boolean(controller?.my);
   const containers: StructureContainer[] = [];
-  const containerPositions = isMine ? new Set<number>() : undefined;
   const built: Partial<Record<StructureConstant, number>> | undefined = isMine ? {} : undefined;
-  const baseOccupied = isMine ? new Set<number>() : undefined;
-  const roadPositions = new Set<number>();
+  scanStamp++;
+  if (scanStamp >= 0x7fffffff) {
+    scanRoadSeen.fill(0);
+    scanObsSeen.fill(0);
+    scanBaseSeen.fill(0);
+    scanContSeen.fill(0);
+    scanRampSeen.fill(0);
+    scanStamp = 1;
+  }
+  const stamp = scanStamp;
+  let roadCount = 0;
   let roadSum = 0;
   let roadSq = 0;
-  const obstaclePositions = new Set<number>();
+  let obsCount = 0;
   let obsSum = 0;
   let obsSq = 0;
-  let rampartPositions: Set<number> | undefined;
+  let baseCount = 0;
+  let baseSum = 0;
+  let baseSq = 0;
+  let contCount = 0;
+  let contSum = 0;
+  let contSq = 0;
+  let rampCount = 0;
+  let rampSum = 0;
+  let rampSq = 0;
   let walls: Structure[] | undefined;
   let stronghold: StructureInvaderCore | undefined;
   let core: Structure | undefined;
@@ -933,62 +996,192 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
     const k = pos.x * 50 + pos.y;
     if (built !== undefined) {
       built[type] = (built[type] ?? 0) + 1;
-      baseOccupied!.add(k);
-    }
-    if (type === STRUCTURE_ROAD) {
-      if (!roadPositions.has(k)) {
-        roadPositions.add(k);
-        roadSum += k;
-        roadSq += (k + 1) * (k + 1);
+      if (scanBaseSeen[k] !== stamp) {
+        scanBaseSeen[k] = stamp;
+        scanBaseKeys[baseCount++] = k;
+        baseSum += k;
+        baseSq += (k + 1) * (k + 1);
       }
-      continue;
     }
-    if (type === STRUCTURE_CONTAINER) {
-      containers.push(s as StructureContainer);
-      if (containerPositions !== undefined) containerPositions.add(k);
-      continue;
-    }
-    if (type === STRUCTURE_RAMPART) {
-      if (isMine) {
-        if (!rampartPositions) rampartPositions = new Set<number>();
-        rampartPositions.add(k);
+    switch (type) {
+      case "road": {
+        if (scanRoadSeen[k] !== stamp) {
+          scanRoadSeen[k] = stamp;
+          scanRoadKeys[roadCount++] = k;
+          roadSum += k;
+          roadSq += (k + 1) * (k + 1);
+        }
+        continue;
       }
-      const rampart = s as StructureRampart;
-      if (rampart.my || rampart.isPublic) continue;
-    }
-    if (!obstaclePositions.has(k)) {
-      obstaclePositions.add(k);
-      obsSum += k;
-      obsSq += (k + 1) * (k + 1);
-    }
-    if (type === STRUCTURE_WALL || type === STRUCTURE_RAMPART) {
-      if (!walls) walls = [];
-      walls.push(s);
-    } else if (type === STRUCTURE_INVADER_CORE) {
-      if (((s as StructureInvaderCore).level ?? 0) > 0) {
-        if (!stronghold) stronghold = s as StructureInvaderCore;
-      } else if (!core) {
-        core = s;
+      case "container": {
+        containers.push(s as StructureContainer);
+        if (isMine && scanContSeen[k] !== stamp) {
+          scanContSeen[k] = stamp;
+          scanContKeys[contCount++] = k;
+          contSum += k;
+          contSq += (k + 1) * (k + 1);
+        }
+        continue;
       }
-    } else if (type === STRUCTURE_KEEPER_LAIR) {
-      if (!lairs) lairs = [];
-      lairs.push(s);
-    } else if (type === STRUCTURE_PORTAL) {
-      const { destination, ticksToDecay } = s as StructurePortal;
-      if ("shard" in destination) {
-        if (!gates) gates = [];
-        gates.push({ x: pos.x, y: pos.y, to: { shard: destination.shard, room: destination.room } });
-      } else {
-        if (!portals) portals = [];
-        portals.push({
-          x: pos.x,
-          y: pos.y,
-          to: { x: destination.x, y: destination.y, room: destination.roomName },
-          ...(ticksToDecay ? { closes: Game.time + ticksToDecay } : {})
-        });
+      case "rampart": {
+        if (isMine && scanRampSeen[k] !== stamp) {
+          scanRampSeen[k] = stamp;
+          scanRampKeys[rampCount++] = k;
+          rampSum += k;
+          rampSq += (k + 1) * (k + 1);
+        }
+        const rampart = s as StructureRampart;
+        if (rampart.my || rampart.isPublic) continue;
+        if (scanObsSeen[k] !== stamp) {
+          scanObsSeen[k] = stamp;
+          scanObsKeys[obsCount++] = k;
+          obsSum += k;
+          obsSq += (k + 1) * (k + 1);
+        }
+        if (!walls) walls = [];
+        walls.push(s);
+        continue;
+      }
+      case "constructedWall": {
+        if (scanObsSeen[k] !== stamp) {
+          scanObsSeen[k] = stamp;
+          scanObsKeys[obsCount++] = k;
+          obsSum += k;
+          obsSq += (k + 1) * (k + 1);
+        }
+        if (!walls) walls = [];
+        walls.push(s);
+        continue;
+      }
+      case "invaderCore": {
+        if (scanObsSeen[k] !== stamp) {
+          scanObsSeen[k] = stamp;
+          scanObsKeys[obsCount++] = k;
+          obsSum += k;
+          obsSq += (k + 1) * (k + 1);
+        }
+        if (((s as StructureInvaderCore).level ?? 0) > 0) {
+          if (!stronghold) stronghold = s as StructureInvaderCore;
+        } else if (!core) {
+          core = s;
+        }
+        continue;
+      }
+      case "keeperLair": {
+        if (scanObsSeen[k] !== stamp) {
+          scanObsSeen[k] = stamp;
+          scanObsKeys[obsCount++] = k;
+          obsSum += k;
+          obsSq += (k + 1) * (k + 1);
+        }
+        if (!lairs) lairs = [];
+        lairs.push(s);
+        continue;
+      }
+      case "portal": {
+        if (scanObsSeen[k] !== stamp) {
+          scanObsSeen[k] = stamp;
+          scanObsKeys[obsCount++] = k;
+          obsSum += k;
+          obsSq += (k + 1) * (k + 1);
+        }
+        const { destination, ticksToDecay } = s as StructurePortal;
+        if ("shard" in destination) {
+          if (!gates) gates = [];
+          gates.push({ x: pos.x, y: pos.y, to: { shard: destination.shard, room: destination.room } });
+        } else {
+          if (!portals) portals = [];
+          portals.push({
+            x: pos.x,
+            y: pos.y,
+            to: { x: destination.x, y: destination.y, room: destination.roomName },
+            ...(ticksToDecay ? { closes: Game.time + ticksToDecay } : {})
+          });
+        }
+        continue;
+      }
+      default: {
+        if (scanObsSeen[k] !== stamp) {
+          scanObsSeen[k] = stamp;
+          scanObsKeys[obsCount++] = k;
+          obsSum += k;
+          obsSq += (k + 1) * (k + 1);
+        }
       }
     }
   }
+  let cachedPos = roomPosCache.get(r.name);
+  if (!cachedPos) {
+    cachedPos = {
+      roadCount,
+      roadSum,
+      roadSq,
+      roadSig: `${roadCount}:${roadSum}:${roadSq}`,
+      roadPositions: setFromBuf(scanRoadKeys, roadCount),
+      obsCount,
+      obsSum,
+      obsSq,
+      obsSig: `${obsCount}:${obsSum}:${obsSq}`,
+      obstaclePositions: setFromBuf(scanObsKeys, obsCount),
+      baseCount: isMine ? baseCount : -1,
+      baseSum: isMine ? baseSum : 0,
+      baseSq: isMine ? baseSq : 0,
+      baseOccupied: isMine ? setFromBuf(scanBaseKeys, baseCount) : undefined,
+      contCount: isMine ? contCount : -1,
+      contSum: isMine ? contSum : 0,
+      contSq: isMine ? contSq : 0,
+      containerPositions: isMine ? setFromBuf(scanContKeys, contCount) : undefined,
+      rampCount: isMine && rampCount > 0 ? rampCount : -1,
+      rampSum: isMine && rampCount > 0 ? rampSum : 0,
+      rampSq: isMine && rampCount > 0 ? rampSq : 0,
+      rampartPositions: isMine && rampCount > 0 ? setFromBuf(scanRampKeys, rampCount) : undefined
+    };
+    roomPosCache.set(r.name, cachedPos);
+  } else {
+    if (cachedPos.roadCount !== roadCount || cachedPos.roadSum !== roadSum || cachedPos.roadSq !== roadSq) {
+      cachedPos.roadCount = roadCount;
+      cachedPos.roadSum = roadSum;
+      cachedPos.roadSq = roadSq;
+      cachedPos.roadSig = `${roadCount}:${roadSum}:${roadSq}`;
+      cachedPos.roadPositions = setFromBuf(scanRoadKeys, roadCount);
+    }
+    if (cachedPos.obsCount !== obsCount || cachedPos.obsSum !== obsSum || cachedPos.obsSq !== obsSq) {
+      cachedPos.obsCount = obsCount;
+      cachedPos.obsSum = obsSum;
+      cachedPos.obsSq = obsSq;
+      cachedPos.obsSig = `${obsCount}:${obsSum}:${obsSq}`;
+      cachedPos.obstaclePositions = setFromBuf(scanObsKeys, obsCount);
+    }
+    if (isMine) {
+      if (cachedPos.baseCount !== baseCount || cachedPos.baseSum !== baseSum || cachedPos.baseSq !== baseSq) {
+        cachedPos.baseCount = baseCount;
+        cachedPos.baseSum = baseSum;
+        cachedPos.baseSq = baseSq;
+        cachedPos.baseOccupied = setFromBuf(scanBaseKeys, baseCount);
+      }
+      if (cachedPos.contCount !== contCount || cachedPos.contSum !== contSum || cachedPos.contSq !== contSq) {
+        cachedPos.contCount = contCount;
+        cachedPos.contSum = contSum;
+        cachedPos.contSq = contSq;
+        cachedPos.containerPositions = setFromBuf(scanContKeys, contCount);
+      }
+      if (rampCount > 0) {
+        if (cachedPos.rampCount !== rampCount || cachedPos.rampSum !== rampSum || cachedPos.rampSq !== rampSq) {
+          cachedPos.rampCount = rampCount;
+          cachedPos.rampSum = rampSum;
+          cachedPos.rampSq = rampSq;
+          cachedPos.rampartPositions = setFromBuf(scanRampKeys, rampCount);
+        }
+      }
+    }
+  }
+  const roadPositions = cachedPos.roadPositions;
+  const roadSig = cachedPos.roadSig;
+  const obstaclePositions = cachedPos.obstaclePositions;
+  const obsSig = cachedPos.obsSig;
+  const baseOccupied = isMine ? cachedPos.baseOccupied : undefined;
+  const containerPositions = isMine ? cachedPos.containerPositions : undefined;
+  const rampartPositions = isMine && rampCount > 0 ? cachedPos.rampartPositions : undefined;
   const storages: StructureStorage[] = [];
   const rawLinks: StructureLink[] = [];
   let linkSum = 0;
@@ -1016,48 +1209,74 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   let extRefillSq = 0;
   for (const s of myStructures) {
     const type = s.structureType;
-    if (type === STRUCTURE_STORAGE) {
-      storages.push(s as StructureStorage);
-    } else if (type === STRUCTURE_LINK) {
-      const k = s.pos.x * 50 + s.pos.y;
-      rawLinks.push(s as StructureLink);
-      linkSum += k;
-      linkSq += (k + 1) * (k + 1);
-    } else if (type === "extractor") {
-      const k = s.pos.x * 50 + s.pos.y;
-      rawExtractors.push(s as StructureExtractor);
-      extorSum += k;
-      extorSq += (k + 1) * (k + 1);
-    } else if (type === "terminal") {
-      const k = s.pos.x * 50 + s.pos.y;
-      rawTerminals.push(s as StructureTerminal);
-      termSum += k;
-      termSq += (k + 1) * (k + 1);
-    } else if (type === "lab") {
-      const k = s.pos.x * 50 + s.pos.y;
-      labs.push(s as StructureLab);
-      labSum += k;
-      labSq += (k + 1) * (k + 1);
-    } else if (type === STRUCTURE_TOWER) {
-      const k = s.pos.x * 50 + s.pos.y;
-      rawTowers.push(s as StructureTower);
-      towerSum += k;
-      towerSq += (k + 1) * (k + 1);
-    } else if (obsType !== undefined && type === obsType) {
-      if (!rawObservers) rawObservers = [];
-      rawObservers.push(s as StructureObserver);
-    } else if (type === STRUCTURE_SPAWN) {
-      const k = s.pos.x * 50 + s.pos.y;
-      refillStructures.push(s as StructureSpawn);
-      spawnRefillCount++;
-      spawnRefillSum += k;
-      spawnRefillSq += (k + 1) * (k + 1);
-    } else if (type === STRUCTURE_EXTENSION) {
-      const k = s.pos.x * 50 + s.pos.y;
-      refillStructures.push(s as StructureExtension);
-      extRefillCount++;
-      extRefillSum += k;
-      extRefillSq += (k + 1) * (k + 1);
+    switch (type) {
+      case "extension": {
+        const pos = s.pos;
+        const k = pos.x * 50 + pos.y;
+        refillStructures.push(s as StructureExtension);
+        extRefillCount++;
+        extRefillSum += k;
+        extRefillSq += (k + 1) * (k + 1);
+        break;
+      }
+      case "spawn": {
+        const pos = s.pos;
+        const k = pos.x * 50 + pos.y;
+        refillStructures.push(s as StructureSpawn);
+        spawnRefillCount++;
+        spawnRefillSum += k;
+        spawnRefillSq += (k + 1) * (k + 1);
+        break;
+      }
+      case "link": {
+        const pos = s.pos;
+        const k = pos.x * 50 + pos.y;
+        rawLinks.push(s as StructureLink);
+        linkSum += k;
+        linkSq += (k + 1) * (k + 1);
+        break;
+      }
+      case "tower": {
+        const pos = s.pos;
+        const k = pos.x * 50 + pos.y;
+        rawTowers.push(s as StructureTower);
+        towerSum += k;
+        towerSq += (k + 1) * (k + 1);
+        break;
+      }
+      case "storage":
+        storages.push(s as StructureStorage);
+        break;
+      case "lab": {
+        const pos = s.pos;
+        const k = pos.x * 50 + pos.y;
+        labs.push(s as StructureLab);
+        labSum += k;
+        labSq += (k + 1) * (k + 1);
+        break;
+      }
+      case "extractor": {
+        const pos = s.pos;
+        const k = pos.x * 50 + pos.y;
+        rawExtractors.push(s as StructureExtractor);
+        extorSum += k;
+        extorSq += (k + 1) * (k + 1);
+        break;
+      }
+      case "terminal": {
+        const pos = s.pos;
+        const k = pos.x * 50 + pos.y;
+        rawTerminals.push(s as StructureTerminal);
+        termSum += k;
+        termSq += (k + 1) * (k + 1);
+        break;
+      }
+      default:
+        if (obsType !== undefined && type === obsType) {
+          if (!rawObservers) rawObservers = [];
+          rawObservers.push(s as StructureObserver);
+        }
+        break;
     }
   }
   const links: StructureLink[] = [];
@@ -1136,9 +1355,9 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
     controller,
     hostiles: hostilesIn(r),
     roadPositions,
-    roadSig: `${roadPositions.size}:${roadSum}:${roadSq}`,
+    roadSig,
     obstaclePositions,
-    obsSig: `${obstaclePositions.size}:${obsSum}:${obsSq}`,
+    obsSig,
     rampartPositions,
     walls,
     stronghold,
@@ -1406,8 +1625,10 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     if (look && facts[look]?.scout !== c.name) facts[look] = { ...facts[look], scout: c.name, tried: Game.time };
     if (job) {
       if (job.startsWith("claim:") && opRoom) underway[job.slice(6)] = opRoom;
-      const bm = HOME_BUILD_RE.exec(job);
-      if (bm) blocked.add(bm[1]);
+      else if (job.startsWith("build:")) {
+        const bm = HOME_BUILD_RE.exec(job);
+        if (bm) blocked.add(bm[1]);
+      }
     }
   }
 
@@ -2984,7 +3205,7 @@ function homeOf(c: Creep, name: string, ctx: HomeContext): string {
   const source = HOME_SOURCE_RE.exec(job)?.[1];
   const miner = source && miningRoomOf[source];
   if (miner) return save(pick(miner));
-  const site = HOME_BUILD_RE.exec(job)?.[1];
+  const site = job.startsWith("build:") ? HOME_BUILD_RE.exec(job)?.[1] : undefined;
   if (site && hubRoomSet.has(site)) return save(pick(site));
   const hunter = job.startsWith("hunt:") && hunts[job.slice(5)]?.home;
   if (hunter) return save(pick(hunter));
@@ -3220,9 +3441,10 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
   const rawSpawns =
     homeScan.activeSpawns ??
     (homeScan.activeSpawns = filterActiveList(room.name, controller, STRUCTURE_SPAWN, room.find(FIND_MY_SPAWNS)));
-  const spawns = rawSpawns
-    .slice()
-    .sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)));
+  const spawns =
+    rawSpawns.length > 1
+      ? rawSpawns.slice().sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)))
+      : rawSpawns;
   const dropped = homeScan.dropped;
   const containers = homeScan.containers;
   const links = homeScan.links;
@@ -3288,18 +3510,22 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
 
   let spawnNode: WorldNode | null = null;
   if (primarySpawn && spawnNodeId) {
+    const primaryPos = primarySpawn.pos;
     const ctrlPos = controller?.pos ?? null;
-    const pilesHere = nearer(near(dropped, primarySpawn.pos.x, primarySpawn.pos.y, 4), primarySpawn.pos, ctrlPos, true);
-    const storesHere = nearer(near(stores, primarySpawn.pos.x, primarySpawn.pos.y, 4), primarySpawn.pos, ctrlPos, true);
-    const stock =
-      pilesHere.reduce((s, p) => s + p.amount, 0) + storesHere.reduce((s, st) => s + st.store[RESOURCE_ENERGY], 0);
+    const pilesHere = nearer(near(dropped, primaryPos.x, primaryPos.y, 4), primaryPos, ctrlPos, true);
+    const storesHere = nearer(near(stores, primaryPos.x, primaryPos.y, 4), primaryPos, ctrlPos, true);
+    let stock = 0;
+    for (const p of pilesHere) stock += p.amount;
+    for (const st of storesHere) stock += st.store[RESOURCE_ENERGY];
+    const ctrlLinkId = controllerNode?.link?.id;
+    const candidateLinks = ctrlLinkId && links.length > 0 ? links.filter(l => l.id !== ctrlLinkId) : links;
     spawnNode = {
       id: spawnNodeId,
       kind: "spawn",
       room: room.name,
-      x: primarySpawn.pos.x,
-      y: primarySpawn.pos.y,
-      spots: spotsAt(homeScan, primarySpawn.pos) ?? 8,
+      x: primaryPos.x,
+      y: primaryPos.y,
+      spots: spotsAt(homeScan, primaryPos) ?? 8,
       edges: {},
       bufferedEnergy: stock,
       live: true,
@@ -3308,12 +3534,7 @@ function placesOf(cache: TickWorldCache, room: Room): Places {
       refills,
       piles: pilesHere,
       stores: storesHere,
-      link: findLink(
-        links.filter(l => l.id !== controllerNode?.link?.id),
-        primarySpawn.pos.x,
-        primarySpawn.pos.y,
-        3
-      )
+      link: findLink(candidateLinks, primaryPos.x, primaryPos.y, 3)
     };
     spawnNode.post = findTellerPost(
       room.name,
@@ -4032,28 +4253,55 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const rawSpawns =
     homeScan.activeSpawns ??
     (homeScan.activeSpawns = filterActiveList(room.name, controller, STRUCTURE_SPAWN, room.find(FIND_MY_SPAWNS)));
-  const spawns = rawSpawns
-    .slice()
-    .sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)));
+  const spawns =
+    rawSpawns.length > 1
+      ? rawSpawns.slice().sort((a, b) => Number(builtSpawn(room.name, a.name)) - Number(builtSpawn(room.name, b.name)))
+      : rawSpawns;
   const sources = homeScan.sources;
   const allStructures = homeScan.allStructures;
   const containers = homeScan.containers;
   const towers = homeScan.activeTowers;
   const primarySpawn = spawns[0] ?? null;
+  const primaryPos = primarySpawn ? primarySpawn.pos : null;
   const places = placesOf(cache, room);
   const shared = sharedOf(cache);
   const ctrlNodeId = controller ? `ctrl:${controller.id}` : null;
   const { realm, atOnce } = cache;
   const settling = realm.colonies[room.name]?.room;
-  const claimMineRooms = new Set((realm.claimMine[room.name] ?? []).map(t => t.room));
-  const coreClearRooms = new Set(realm.coreClear[room.name] ?? []);
-  const claimed = new Set([...claimMineRooms, ...coreClearRooms]);
+  const claimMineList = realm.claimMine[room.name];
+  const coreClearList = realm.coreClear[room.name];
+  const claimMineRooms = new Set<string>();
+  const coreClearRooms = new Set<string>();
+  const claimed = new Set<string>();
+  if (claimMineList) {
+    for (const t of claimMineList) {
+      const rn = t.room;
+      claimMineRooms.add(rn);
+      claimed.add(rn);
+    }
+  }
+  if (coreClearList) {
+    for (const rn of coreClearList) {
+      coreClearRooms.add(rn);
+      claimed.add(rn);
+    }
+  }
 
   // 3. Which places are joined, and how far apart they are.
   const mined = cache.minedBy.get(room.name) ?? [];
   const minedIds = new Set(mined);
-  const ownController = shared.controllers.find(c => c.id === ctrlNodeId) ?? null;
-  const ownPlaces = [places.spawnNode, places.mineralNode, ...places.relayNodes, places.terminalNode, places.labNode];
+  let ownController: WorldNode | null = null;
+  if (ctrlNodeId) {
+    for (const c of shared.controllers) {
+      if (c.id === ctrlNodeId) {
+        ownController = c;
+        break;
+      }
+    }
+  }
+  const ownPlaces: (WorldNode | null)[] = [places.spawnNode, places.mineralNode];
+  for (const rn of places.relayNodes) ownPlaces.push(rn);
+  ownPlaces.push(places.terminalNode, places.labNode);
   const foreign: { node: WorldNode; room: string; isDesk: boolean }[] = [];
   if (places.spawnNode && places.bankNode) {
     for (const other of cache.owned) {
@@ -4064,29 +4312,33 @@ export function buildNodeGraph(room: Room): NodeGraph {
       if (places.terminalNode && theirTerm) foreign.push({ node: theirTerm, room: other.name, isDesk: true });
     }
   }
-  const sourcesInView = shared.sources.filter(
-    s => !(denRooms.has(s.room) || inKeeperCentre(s.room)) || minedIds.has(s.id)
-  );
-  const inView = [
-    ...(places.spawnNode ? [places.spawnNode] : []),
-    ...shared.controllers,
-    ...sourcesInView,
-    ...ownPlaces.slice(1).filter((n): n is WorldNode => n !== null),
-    ...foreign.map(f => f.node)
-  ];
-  const stamp = [
+  const sourcesInView: WorldNode[] = [];
+  for (const s of shared.sources) {
+    if (!(denRooms.has(s.room) || inKeeperCentre(s.room)) || minedIds.has(s.id)) sourcesInView.push(s);
+  }
+  const inView: WorldNode[] = [];
+  if (places.spawnNode) inView.push(places.spawnNode);
+  for (const c of shared.controllers) inView.push(c);
+  for (const s of sourcesInView) inView.push(s);
+  for (let i = 1; i < ownPlaces.length; i++) {
+    const n = ownPlaces[i];
+    if (n !== null) inView.push(n);
+  }
+  for (const f of foreign) inView.push(f.node);
+  const stampParts: (string | number | null | undefined)[] = [
     shared.version,
     tradeChanges.length,
     claimed.size > 0 || settling ? limitChanges.length : "",
-    settling,
-    ...claimed,
-    ...mined,
-    ...denRooms,
-    ...heldDens,
-    ctrlNodeId,
-    ...ownPlaces.map(placeStamp),
-    foreign.length > 0 ? deskStampOf(cache) : ""
-  ].join();
+    settling
+  ];
+  for (const rn of claimed) stampParts.push(rn);
+  for (const m of mined) stampParts.push(m);
+  for (const rn of denRooms) stampParts.push(rn);
+  for (const rn of heldDens) stampParts.push(rn);
+  stampParts.push(ctrlNodeId);
+  for (const p of ownPlaces) stampParts.push(placeStamp(p));
+  stampParts.push(foreign.length > 0 ? deskStampOf(cache) : "");
+  const stamp = stampParts.join();
   let inViewById: Map<string, WorldNode> | undefined;
   const nodeOf = (id: string): WorldNode | undefined =>
     (inViewById = inViewById ?? new Map(inView.map(n => [n.id, n]))).get(id);
@@ -4157,6 +4409,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const homeName = room.name;
   const goals = cache.goals;
   let pending = realm.pending;
+  const hasUnsettled = unsettled.size > 0 && !atOnce;
   const primaryWalks: Record<string, number> = {};
   for (const leg of legs) {
     const bare = leg.edge;
@@ -4165,7 +4418,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const b = nodes[leg.b.id];
     if (!a || !b) continue;
     const edge =
-      leg.minor && unsettled.size > 0 && !atOnce
+      leg.minor && hasUnsettled
         ? unpavedEdge(bare)
         : paveLeg(leg, a, b, homeScan, homeName, homeObsSig, cache.rooms, goals, atOnce);
     if (edge) a.edges[b.id] = edge;
@@ -4193,11 +4446,11 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (!(h.room in cutOff) && wayRaided(room.name, h.room)) cutOff[h.room] = true;
   }
   const hasActiveMine = (targetRoom: string): boolean => {
-    const ids = new Set<string>();
+    let ids: Set<string> | undefined;
     for (const s of sourceNodes) {
-      if (s.room === targetRoom) ids.add(s.id);
+      if (s.room === targetRoom) (ids ??= new Set<string>()).add(s.id);
     }
-    if (ids.size === 0) return false;
+    if (!ids) return false;
     const ops = Memory.opsPlans?.[room.name]?.ops;
     if (ops) {
       for (const op of ops) {
@@ -4228,45 +4481,50 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
 
   if (spawnNode) {
-    const mineableIds = new Set<string>();
-    const mineableCtrlIds = new Set<string>();
-    for (const s of mineable) {
-      mineableIds.add(s.id);
-      if (s.controllerNodeId) mineableCtrlIds.add(s.controllerNodeId);
-    }
-    for (const h of heldRemotes) mineableCtrlIds.add(h.controllerNodeId);
-    const allNodes = Object.values(nodes);
     const walks: Record<string, Record<string, number>> = {};
-    for (const s of spawns) {
-      if (s === primarySpawn) {
-        walks[s.name] = primaryWalks;
-        continue;
+    if (spawns.length <= 1) {
+      if (primarySpawn) walks[primarySpawn.name] = primaryWalks;
+    } else {
+      const mineableIds = new Set<string>();
+      const mineableCtrlIds = new Set<string>();
+      for (const s of mineable) {
+        mineableIds.add(s.id);
+        if (s.controllerNodeId) mineableCtrlIds.add(s.controllerNodeId);
       }
-      const from: Stop = { id: `spawnat:${s.name}`, kind: "spawn", room: room.name, x: s.pos.x, y: s.pos.y };
-      const side = sides[s.name] ?? (sides[s.name] = {});
-      const steps: Record<string, number> = {};
-      for (const n of allNodes) {
-        if (
-          n.room !== room.name &&
-          n.room !== settling &&
-          !(n.room in raids) &&
-          !(n.room in cores) &&
-          !claimMineRooms.has(n.room) &&
-          !mineableIds.has(n.id) &&
-          !(n.kind === "controller" && mineableCtrlIds.has(n.id))
-        ) {
+      for (const h of heldRemotes) mineableCtrlIds.add(h.controllerNodeId);
+      const allNodes = Object.values(nodes);
+      for (const s of spawns) {
+        if (s === primarySpawn) {
+          walks[s.name] = primaryWalks;
           continue;
         }
-        let leg = side[n.id];
-        if (!leg) {
-          const trailRoom = n.kind === "controller" && claimed.has(n.room) ? n.room : settling;
-          leg = side[n.id] = { ...newLeg(from, stopOf(n), trailRoom), open: true };
+        const sp = s.pos;
+        const from: Stop = { id: `spawnat:${s.name}`, kind: "spawn", room: room.name, x: sp.x, y: sp.y };
+        const side = sides[s.name] ?? (sides[s.name] = {});
+        const steps: Record<string, number> = {};
+        for (const n of allNodes) {
+          if (
+            n.room !== room.name &&
+            n.room !== settling &&
+            !(n.room in raids) &&
+            !(n.room in cores) &&
+            !claimMineRooms.has(n.room) &&
+            !mineableIds.has(n.id) &&
+            !(n.kind === "controller" && mineableCtrlIds.has(n.id))
+          ) {
+            continue;
+          }
+          let leg = side[n.id];
+          if (!leg) {
+            const trailRoom = n.kind === "controller" && claimed.has(n.room) ? n.room : settling;
+            leg = side[n.id] = { ...newLeg(from, stopOf(n), trailRoom), open: true };
+          }
+          if (leg.open) leg.open = !askLeg(leg, atOnce);
+          const dist = leg.guessed ? primaryWalks[n.id] : leg.edge?.dist;
+          if (dist !== undefined) steps[n.id] = dist;
         }
-        if (leg.open) leg.open = !askLeg(leg, atOnce);
-        const dist = leg.guessed ? primaryWalks[n.id] : leg.edge?.dist;
-        if (dist !== undefined) steps[n.id] = dist;
+        walks[s.name] = steps;
       }
-      walks[s.name] = steps;
     }
     spawnNode.walks = walks;
   }
@@ -4341,16 +4599,19 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const checkCtrlHaul = controller !== null && homeScan.links.length > 0;
   const ctrlRoute = checkCtrlHaul ? `->ctrl:${controller.id}` : "";
   const repairJob = `repair:${room.name}`;
+  let needCtrlHaul = checkCtrlHaul;
+  let needRepair = true;
   for (const c of creeps) {
-    const job = c.memory.job ?? "";
-    if (job === repairJob) repairCeiling = 0.95;
-    if (
-      checkCtrlHaul &&
-      !ctrlHaul &&
-      (job.startsWith("haul:") || job.startsWith("roadHaul:")) &&
-      job.endsWith(ctrlRoute)
-    ) {
+    const job = c.memory.job;
+    if (!job) continue;
+    if (needRepair && job === repairJob) {
+      repairCeiling = 0.95;
+      needRepair = false;
+      if (!needCtrlHaul) break;
+    } else if (needCtrlHaul && (job.startsWith("haul:") || job.startsWith("roadHaul:")) && job.endsWith(ctrlRoute)) {
       ctrlHaul = true;
+      needCtrlHaul = false;
+      if (!needRepair) break;
     }
   }
   if (checkCtrlHaul && !ctrlHaul) {
@@ -4420,7 +4681,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     voyage: realm.voyages[room.name],
     raids,
     cutOff,
-    spoils: primarySpawn ? readSpoils(cache, { room: room.name, x: primarySpawn.pos.x, y: primarySpawn.pos.y }) : {},
+    spoils: primaryPos ? readSpoils(cache, { room: room.name, x: primaryPos.x, y: primaryPos.y }) : {},
     safe: (controller?.safeMode ?? 0) > 0,
     cores,
     hostiles: cache.hostiles,
