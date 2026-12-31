@@ -131,6 +131,7 @@ export interface Inputs {
     amount: number;
     cost: number;
     range: number;
+    resource?: ResourceConstant;
   };
   claim: Crewed & { controllerNodeId: string };
   unclaim: { controllerNodeId: string; room: string };
@@ -171,7 +172,7 @@ export interface Yields {
   react: "compound";
   sell: "credits";
   bid: "mineral";
-  send: "energy";
+  send: "energy" | "mineral" | "compound";
   claim: "room";
   unclaim: "room";
   scout: "sight";
