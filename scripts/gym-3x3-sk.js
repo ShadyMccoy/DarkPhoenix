@@ -153,7 +153,7 @@ function runGym(opts = {}) {
 
   let key = stateKey(rooms);
   let desks = deskKey();
-  const done = () => rooms.length > 0 && rooms.every(r => r.level >= TOP);
+  const done = () => cfg.level < TOP && rooms.length > 0 && rooms.every(r => r.level >= TOP);
 
   while (!done() && simTicks < cfg.maxSimTicks && clock() < cfg.until) {
     sim.tick();
