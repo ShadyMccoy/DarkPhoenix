@@ -5795,9 +5795,11 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     if (op.kind !== "reserve") return false;
     const mines = minesByCtrl.get(op.inputs.controllerNodeId);
     if (!mines || mines.length === 0) return false;
+    const rem = reserveRemTicks(op);
+    const activeLow = rem > 0 && rem <= RESERVE_CUSHION;
     for (const m of mines) {
       if (countJobStaff(jobCreeps(m.id), 0) + (hired?.get(m.id) ?? 0) === 0) continue;
-      if (haulFromSource.has(m.inputs.sourceNodeId)) return false;
+      if (haulFromSource.has(m.inputs.sourceNodeId) || activeLow) return false;
       let waitingHaul = false;
       for (const h of ops) {
         if (isHaulLike(h) && !isCtrlHaul(h) && h.inputs.supply.at === m.inputs.sourceNodeId && waitingForMiner(h)) {
