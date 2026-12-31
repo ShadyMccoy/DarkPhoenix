@@ -119,13 +119,13 @@ import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock"
 import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { roundTripOf, scavengeCrew } from "./defs/scavenge";
 import { BATCH, chooseGoal } from "./chemistry";
+import { huntBoostNeeds, mineableSources } from "./nodes";
 import { CPU_PRICE } from "./upgradeScore";
 import { DEFAULT_ENERGY_RESERVE } from "./boostShare";
 import { FUEL_LOAD } from "./defs/haulMineral";
 import { boostWalkLoss } from "./defs/react";
 import { computeRoomPlacement } from "./placement";
 import { crossId } from "./shards";
-import { mineableSources } from "./nodes";
 import { needsClaimRefresh } from "./colonies";
 import { roomsRange } from "./paths";
 import { towerMend } from "./upkeep";
@@ -3883,6 +3883,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     let haulCount = 0;
     let hunterAttack = 0;
     let hunterGainEt = 0;
+    const countedHuntRooms = new Set<string>();
     for (const op of ops) {
       if (op.retiring) continue;
       if (op.kind === "mine") {
@@ -3897,10 +3898,39 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           if (op.kind === "roadHaul") roadedCount += count;
         }
       } else if (op.kind === "hunt") {
+        countedHuntRooms.add(op.inputs.room);
         hunterAttack += Math.max(0, op.target) * (op.body.attack ?? 0);
-        hunterGainEt += op.inputs.lairs * KEEPER_SOURCE_RATE;
+        const den = graph.dens?.[op.inputs.room];
+        if (den && den.sources > 0 && !hunterBody(budget, den.sources, den.lap)) {
+          hunterGainEt += op.inputs.lairs * KEEPER_SOURCE_RATE;
+        }
       } else if (op.kind === "build") {
         builderWork += Math.max(0, op.target) * op.body.work;
+      }
+    }
+    for (const [skRoom, den] of Object.entries(graph.dens ?? {})) {
+      if (countedHuntRooms.has(skRoom) || den.sources <= 0 || hunterBody(budget, den.sources, den.lap)) continue;
+      const cand = ATTACK_BOOSTS.map(a => hunterBody(budget, den.sources, den.lap, { attack: a })).find(Boolean);
+      if (cand?.attack) {
+        countedHuntRooms.add(skRoom);
+        hunterAttack += cand.attack;
+        hunterGainEt += den.sources * KEEPER_SOURCE_RATE;
+      }
+    }
+    if (labCount >= 3 && terminalNode?.terminal) {
+      const world = typeof Memory !== "undefined" ? Memory.opsWorld : undefined;
+      for (const skNeed of huntBoostNeeds(roomName)) {
+        if (countedHuntRooms.has(skNeed.room) || skNeed.options.length === 0) continue;
+        const opt = skNeed.options.find(o => o.resource === "UH") ?? skNeed.options[0];
+        const parts = Math.ceil(opt.amount / BOOST_MINERAL_PER_PART);
+        const srcCount = world
+          ? Object.values(world).filter(o => o.kind === "source" && o.room === skNeed.room).length
+          : 3;
+        if (parts > 0 && srcCount > 0) {
+          countedHuntRooms.add(skNeed.room);
+          hunterAttack += parts;
+          hunterGainEt += srcCount * KEEPER_SOURCE_RATE;
+        }
       }
     }
     const siteEnergy = graph.openSites.reduce(
