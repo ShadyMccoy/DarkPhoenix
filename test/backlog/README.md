@@ -101,19 +101,19 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 
 | Rank | Id | Expected Gain / Focus | Surface | Per-Change Verification Method |
 |---:|---|---|---|---|
-| 1 | **`TERM-FUEL-PRIME`** *(owner-approved 2026-12-30)* | Keep terminals stocked with a small standing shipping-energy buffer (`> DEFAULT_ENERGY_RESERVE = 1000`, e.g., `2000–3000e` via hub keeper / `minHaul` when storage has spare energy) so `runMineralSharing` and market ops act instead of stalling at `0–280e`. | `src/ops/planner.ts`, `src/ops/defs/minHaul.ts` | `ops-boost-share` + new unit/world test |
-| 2 | **`CPU-RUNOP-HAUL`** | Trim `runOp` (`32–47%` of tick CPU: `haulRun`/`runHauling`/`moveTo` `4.15ms` on `grid/start`, `7.97ms` on `3x3v2-rcl7-ss`). | `src/ops/defs/haul.ts`, `src/ops/defs/move.ts` | `scripts/bench-cpu.js` (exact plan/creep hashes) + `ops-hauler-ttl`/`ops-roadhaul-path` |
-| 3 | **`CPU-OTHER-MAIN`** | Profile & trim `other` (`27–29%`, `4.64–6.12ms/t`, largest growth since `e714fad`) across `runHome`, `planHome`, `assignCreeps`, `runMineralSharing`, `runBoostLending`, and `tickMarketLog`. | `src/ops/main.ts`, `src/ops/marketLog.ts` | `scripts/bench-cpu.js` (exact hashes) + `test:fast` |
-| 4 | **`CPU-GRAPH-CACHE`** | Trim `buildNodeGraph` (`23–36%`, `3.85–5.63ms/t`: `worldNow 2.42ms` + `buildTickCache 2.36ms` across 4 homes/tick) and `pickSpawn` (`1.19ms` on `grid/start`, `computePickSpawn 1.64ms`). | `src/ops/nodes.ts`, `src/ops/planner.ts` | `scripts/bench-cpu.js` (exact hashes) + `test:fast` |
+| 1 | ~~**`TERM-FUEL-PRIME`**~~ *(merged `4ee12ee`)* | Primes idle terminals to `2000–3000e` via `minHaul` when `bankSpare - bankReserve >= 10000` (`wasMinHaul` hysteresis) and protects `termFuel` from unloading (`ops-boost-share` priming PASS `sends=4`). | `src/ops/planner.ts` | `term-fuel-prime` `5/5`, `ops-min-haul` `3/3`, `ops-sell` `8/8`, `ops-buy` `8/8` |
+| 2 | ~~**`CPU-RUNOP-HAUL`**~~ *(merged `6f8cfef`)* | Cross-tick `terrainExitCache`, single-pass hauler `bodyStats`, pre-allocated `HAUL_OPTS_*` (`3x3v2 -3.5%`, `2x2 -9.6%` A/B, exact hashes; remaining `~2.8ms/t` is `moveTo`/`PathFinder.search` + `reusePath` expiry `0.37–0.59ms/t`). | `src/ops/defs/haul.ts`, `src/ops/defs/move.ts` | `scripts/bench-cpu.js` (exact hashes) + `ops-hauler-ttl`/`ops-roadhaul-path` `13/13` |
+| 3 | ~~**`CPU-OTHER-MAIN`**~~ *(merged `a397f1a`)* | Single `Game.creeps` scan, merged `runHome` passes, hoisted sets, skipped lend-room market checks, short-circuited empty `marketLog.ts` scans (`runBoostLends 1.54->0.27ms`, `runHome` excl. tracked `8.42->2.66ms`, exact hashes). | `src/ops/main.ts`, `src/ops/marketLog.ts` | `scripts/bench-cpu.js` (exact hashes) + `test:fast` `2076/2076` |
+| 4 | **`CPU-GRAPH-CACHE`** *(nodes.ts merged `b34dc56`)* | `nodes.ts` trimmed (`buildNodeGraph` `23.3->20.6%` `3x3v2`, `37.4->32.1%` `2x2`, `25.6->23.7%` `grid`, exact hashes). Remaining: `pickSpawn` (`1.19ms` on `grid/start`, `computePickSpawn 1.64ms` in `planner.ts`). | `src/ops/planner.ts` | `scripts/bench-cpu.js` (exact hashes) + `test:fast` |
 | 5 | **`CPU-INTENTS`** | Audit `9.00–9.59 iCPU/t` emitters (idle moves, redundant transfers, live `haul` CPU ratio check). | `src/ops/defs/*.ts` | `scripts/bench-cpu.js` + targeted world gyms |
 
 ### Tier 2 — Planner & Boost Economy Improvements
 
 | Rank | Id | Expected Gain / Focus | Surface | Per-Change Verification Method |
 |---:|---|---|---|---|
-| 6 | **`R56-STEADY-UPGRADE`** | Enable `steady` upgrader overlap below `5000` energy strictly when the controller is purely link-fed (`6666` probed `-0.47 bodies / +0.24 selfUp`). | `src/ops/planner.ts`, `src/ops/upgradeScore.ts` | `ops-stock`, `ops-hybrid-link`, `board:v2` R5/R6 |
+| 6 | ~~**`R56-STEADY-UPGRADE`**~~ *(already merged `73eb766`)* | Confirmed wired across `upgradeScore.ts:59,73` and all parked `planUpgraders` call sites in `planner.ts`. | `src/ops/planner.ts`, `src/ops/upgradeScore.ts` | `upgrade-score` `10/10`, `ops-stock` `13/13`, `ops-hybrid-link` `11/11` |
 | 7 | **`BOOST-R7-MIX`** | Isolate & fix 6-lab RCL7 multi-boost cadence (`gym-links --boost` `boost-haul-mine` `8.9/t, 3600e -> 6.6/t, 5100e`) and any gaps from `120k` post-RCL6 `50919ef`. | `src/ops/planner.ts`, `src/ops/defs/react.ts` | `gym-links --boost`, `ops-boost-centre`, `ops-boost` |
-| 8 | **`LAB-SITE-CRAMPED`** | Fallback lab cluster placement when terminal sits among extensions (`W1N1` layout in `docs/BOOSTS.md:78-80`, currently 0 labs all game). | `src/ops/labSite.ts`, `src/ops/placement.ts` | `ops-lab-site` + new cramped `W1N1` unit test |
+| 8 | ~~**`LAB-SITE-CRAMPED`**~~ *(merged `9d96290`)* | Relaxed `planLabSite(..., relax = true)` retry when `standingTerminal` yields `null` (keeps `solid`, `bank`, containers, range-1 buffers, and `withAccess`/`routesOk` intact; `stage-80.82.json` `W1N1` fixed). | `src/ops/labSite.ts` | `lab-site-cramped` `4/4`, `ops-lab-site`+`ops-lab-build` `13/13` |
 | 9 | **`EMPIRE-PLAN-STEP2`** | Multi-recipient donor splitting (`donor-split-2children`) & pooling decisions. | `src/ops/empire.ts`, `src/ops/planner.ts` | `npm run gym:links -- --case donor-split-2children` |
 | 10 | **`UNRESERVE-MULTI`** | Allow `>1` claimer/reserver when an invader-held remote controller has multiple open spots. | `src/ops/planner.ts`, `src/ops/defs/reserve.ts` | `ops-unreserve-remote` |
 | 11 | **`OPEN-6b`** | Evaluate throttling `3x2W=6W/src` pre-upgrader miner overbuy in `pickSpawn` (verify post-`t1000` payback before adopting). | `src/ops/planner.ts` | `scripts/opening.js` |
@@ -123,12 +123,12 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 
 | Rank | Id | Notes | Verification Method |
 |---:|---|---|---|
-| 13 | **`CREW-SHORTFALL-LOG`** | List worst rooms by `crew` shortfall from `Memory.opsVariance` in status output (`src/ops/ledger.ts`, `src/ops/main.ts`). | Unit test |
-| 14 | **`CHECKPOINT-4`** | Periodic `board:v2` + `board:gcl` + `race:sprint` on post-`083af9c` `HEAD` (`BOOST-2X2-POOL` + `FIX-GRID-BOOST-REGRESSION` + `fc3cc9a` + `634db7f`). | `board:v2`, `board:gcl`, `race:sprint` |
-| 15 | **`RACE-STALE-ROOMS`** | Fix `scripts/race-rcl8.js` exiting the loop after a final skip without refreshing `rooms` (caused `10fff7e`'s `.json` to show `20.2%` @ `129.5k` instead of `29.8%` @ `200k`). | Unit test / smoke check |
-| 16 | **`FASTSIM-POSTOFFER`** | Model passive `ORDER_SELL` fills in `test/sim/fastSim.js` so `race:rcl8 --market` exercises `fc3cc9a` `postOffer`. | FastSim unit test |
-| 17 | **`LINT-MAIN-IMPORTS`** | Fix pre-existing `sort-imports` warning in `src/ops/main.ts:79`. | `npm run lint` |
-| 18 | **`WALLED-EDGE` & `SIM-BORDERS-SAME-ROOM`** | Rampart/choke-wall cases (`README.md:47-49`) and same-room pathing via adjacent room (`README.md:190`). | `npm run gym:walled`, `ops-swamp-door` |
+| 13 | ~~**`CREW-SHORTFALL-LOG`**~~ *(merged `3d7879a`)* | Added `crewShortfalls`/`describeCrewShortfalls` in `ledger.ts` and `[CREW]` status output in `main.ts`. | `crew-shortfall-log` `3/3` |
+| 14 | ~~**`CHECKPOINT-4`**~~ *(done `d2765d0`)* | `board:v2` `32.24/36.78/52.72` (`0` err), `board:gcl` `15.44/34.70/9.49` (`0` err) — matches `88ec970` highs, zero regression. | `records/{v2-board-steady,gcl-board}-d2765d0.json` |
+| 15 | ~~**`RACE-STALE-ROOMS`**~~ *(merged `cb7e579`)* | Refreshes `rooms = goalRooms(sim, opt.goal)` right after the `while` loop exit in `scripts/race-rcl8.js`. | `race-stale-rooms` `2/2`, `race-rcl8` smoke ok |
+| 16 | ~~**`FASTSIM-POSTOFFER`**~~ *(merged `2e9997a`)* | Models passive `ORDER_SELL` fills in `test/sim/fastSim.js` + `test/sim/market.js`. | `fastsim-postoffer` `5/5`, market `27/27` |
+| 17 | ~~**`LINT-MAIN-IMPORTS`**~~ *(merged `3d7879a`)* | Fixed `sort-imports` warning in `src/ops/main.ts` (`0e/0w` repo-wide!). | `npm run lint` |
+| 18 | **`WALLED-EDGE` & `SIM-BORDERS-SAME-ROOM`** *(ramparts merged `b2dbc73`, `e29724e`)* | Hostile non-public ramparts counted in `nodes.ts` `scanRoom` & dismantled by `breach.ts`; remaining: same-room pathing via adjacent room (`README.md:190`). | `walled-rampart` `5/5`, `breach-rampart` `5/5`, `ops-walled-*` `12/12` |
 
 ### Owner-Gated, Parked & Closed
 
