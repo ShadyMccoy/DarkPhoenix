@@ -56,8 +56,8 @@ export const keepForTender = (roomName: string, posts: { x: number; y: number }[
   labPosts.set(roomName, posts);
 };
 
-let intents = new Map<string, DirectionConstant>();
-let working = new Map<string, { pos: RoomPosition; range: number }[]>();
+const intents = new Map<string, DirectionConstant>();
+const working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
 let stuck = new Map<string, { room: string; x: number; y: number; ticks: number; dir: DirectionConstant }>();
 let hasHeldUp = false;
@@ -83,6 +83,12 @@ const moveCache = new Map<string, number>();
 const workCache = new Map<string, number>();
 const roomStampCache = new Map<string, RoomCostStamp>();
 const exitsCache = new Map<string, Partial<Record<ExitKey, string>> | null>();
+const roadTileCache = new Map<string, Map<number, boolean>>();
+const nearBusyTileCache = new Map<string, Map<number, boolean>>();
+const occupantByRoom = new Map<string, Map<number, Creep>>();
+const usedOccupantRooms: Map<number, Creep>[] = [];
+const tuckClaimedByRoom = new Map<string, Set<number>>();
+const usedClaimedRooms: Set<number>[] = [];
 
 function resetCaches(tick: number): void {
   cacheTick = tick;
@@ -92,6 +98,8 @@ function resetCaches(tick: number): void {
   workCache.clear();
   roomStampCache.clear();
   exitsCache.clear();
+  roadTileCache.clear();
+  nearBusyTileCache.clear();
 }
 
 function syncTick(): void {
@@ -278,8 +286,6 @@ interface TuckStep {
   ty: number;
 }
 
-const tileKey = (room: string, x: number, y: number): string => `${room}:${x},${y}`;
-
 const isPassable = (s: Structure): boolean =>
   (typeof STRUCTURE_ROAD !== "undefined" && s.structureType === STRUCTURE_ROAD) ||
   (typeof STRUCTURE_CONTAINER !== "undefined" && s.structureType === STRUCTURE_CONTAINER) ||
@@ -304,19 +310,45 @@ function getBusyBuildingSet(): Set<StructureConstant> {
   return s;
 }
 
-const isRoadAt = (room: Room, x: number, y: number): boolean => {
+const isRoadAt = (room: Room, x: number, y: number, preloaded?: Structure[]): boolean => {
   if (typeof STRUCTURE_ROAD === "undefined") return false;
-  if (typeof LOOK_STRUCTURES !== "undefined") {
+  const packed = x * 50 + y;
+  const rName = room.name;
+  let rMap = roadTileCache.get(rName);
+  if (rMap) {
+    const cached = rMap.get(packed);
+    if (cached !== undefined) return cached;
+  }
+  let found = false;
+  if (preloaded !== undefined) {
+    for (const s of preloaded) {
+      if (s.structureType === STRUCTURE_ROAD) {
+        found = true;
+        break;
+      }
+    }
+  } else if (typeof LOOK_STRUCTURES !== "undefined") {
     for (const s of room.lookForAt(LOOK_STRUCTURES, x, y)) {
-      if (s.structureType === STRUCTURE_ROAD) return true;
+      if (s.structureType === STRUCTURE_ROAD) {
+        found = true;
+        break;
+      }
     }
   }
-  if (typeof LOOK_CONSTRUCTION_SITES !== "undefined") {
+  if (!found && typeof LOOK_CONSTRUCTION_SITES !== "undefined") {
     for (const s of room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y)) {
-      if (s.structureType === STRUCTURE_ROAD) return true;
+      if (s.structureType === STRUCTURE_ROAD) {
+        found = true;
+        break;
+      }
     }
   }
-  return false;
+  if (!rMap) {
+    rMap = new Map();
+    roadTileCache.set(rName, rMap);
+  }
+  rMap.set(packed, found);
+  return found;
 };
 
 function isReservedPost(roomName: string, x: number, y: number): boolean {
@@ -331,17 +363,34 @@ function isReservedPost(roomName: string, x: number, y: number): boolean {
 
 function isNearBusyBuilding(room: Room, x: number, y: number): boolean {
   if (typeof LOOK_STRUCTURES === "undefined" || typeof room.lookForAtArea !== "function") return false;
+  const packed = x * 50 + y;
+  const rName = room.name;
+  let rMap = nearBusyTileCache.get(rName);
+  if (rMap) {
+    const cached = rMap.get(packed);
+    if (cached !== undefined) return cached;
+  }
   const top = y > 0 ? y - 1 : 0;
   const left = x > 0 ? x - 1 : 0;
   const bottom = y < 49 ? y + 1 : 49;
   const right = x < 49 ? x + 1 : 49;
   const found = room.lookForAtArea(LOOK_STRUCTURES, top, left, bottom, right, true);
-  if (found.length === 0) return false;
-  const busy = getBusyBuildingSet();
-  for (const e of found) {
-    if (busy.has(e.structure.structureType)) return true;
+  let res = false;
+  if (found.length > 0) {
+    const busy = getBusyBuildingSet();
+    for (const e of found) {
+      if (busy.has(e.structure.structureType)) {
+        res = true;
+        break;
+      }
+    }
   }
-  return false;
+  if (!rMap) {
+    rMap = new Map();
+    nearBusyTileCache.set(rName, rMap);
+  }
+  rMap.set(packed, res);
+  return res;
 }
 
 const isBusyTile = (room: Room, x: number, y: number): boolean =>
@@ -365,11 +414,12 @@ function canSwap(blocker: Creep, x: number, y: number, allowDisplace = false): b
 function findTuckChain(
   mover: Creep,
   blocker: Creep,
-  occupant: Map<string, Creep>,
-  claimed: Set<string>,
+  occupant: Map<number, Creep> | undefined,
+  claimed: Set<number> | undefined,
   tucked: Set<string>
 ): TuckStep[] | undefined {
-  const roomName = mover.pos.roomName;
+  const mpos = mover.pos;
+  const roomName = mpos.roomName;
   const room = Game.rooms?.[roomName];
   if (!room || typeof Game.map?.getRoomTerrain !== "function" || typeof room.lookForAt !== "function") {
     return undefined;
@@ -394,29 +444,30 @@ function findTuckChain(
     (!inPeril(roomName, x, y) || inPeril(roomName, fromX, fromY)) &&
     (typeof LOOK_STRUCTURES === "undefined" || room.lookForAt(LOOK_STRUCTURES, x, y).every(isPassable));
   const score = (x: number, y: number): [number, number] => {
-    const dx = x - mover.pos.x;
-    const dy = y - mover.pos.y;
+    const dx = x - mpos.x;
+    const dy = y - mpos.y;
     return [Math.max(Math.abs(dx), Math.abs(dy)), dx * dx + dy * dy];
   };
-  const moverKey = tileKey(roomName, mover.pos.x, mover.pos.y);
+  const moverKey = mpos.x * 50 + mpos.y;
   const visited = new Set<string>([blocker.name]);
   const bfs: { creep: Creep; steps: TuckStep[] }[] = [{ creep: blocker, steps: [] }];
   while (bfs.length > 0) {
     const node = bfs.shift()!;
     if (node.steps.length >= MAX_TUCK_DEPTH) continue;
     const cur = node.creep;
+    const cpos = cur.pos;
     const empty: { step: TuckStep; sc: [number, number] }[] = [];
     const nextNodes: { creep: Creep; steps: TuckStep[] }[] = [];
     for (const d of ALL_DIRS) {
       const [dx, dy] = DIRECTIONS[d];
-      const nx = cur.pos.x + dx;
-      const ny = cur.pos.y + dy;
-      const tk = tileKey(roomName, nx, ny);
-      if (tk === moverKey || claimed.has(tk)) continue;
-      if (!isOpen(nx, ny, cur.pos.x, cur.pos.y)) continue;
+      const nx = cpos.x + dx;
+      const ny = cpos.y + dy;
+      const tk = nx * 50 + ny;
+      if (tk === moverKey || claimed?.has(tk)) continue;
+      if (!isOpen(nx, ny, cpos.x, cpos.y)) continue;
       if (!canSwap(cur, nx, ny, false)) continue;
       const steps = [...node.steps, { creep: cur, dir: d, tx: nx, ty: ny }];
-      const occ = occupant.get(tk);
+      const occ = occupant?.get(tk);
       if (!occ) {
         empty.push({ step: steps[steps.length - 1], sc: score(nx, ny) });
       } else if (canTuck(occ) && !visited.has(occ.name)) {
@@ -685,24 +736,50 @@ export function beginTraffic(): void {
     still.set(name, { room: pos.roomName, x: pos.x, y: pos.y, ticks, dir });
   }
   stuck = still;
-  intents = new Map();
-  working = new Map();
+  intents.clear();
+  working.clear();
+}
+
+function buildClaimedByRoom(): void {
+  for (const s of usedClaimedRooms) s.clear();
+  usedClaimedRooms.length = 0;
+  for (const [name, dir] of intents.entries()) {
+    const c = Game.creeps[name];
+    const off = DIRECTIONS[dir];
+    if (!c || !off || c.fatigue > 0) continue;
+    const pos = c.pos;
+    const rn = pos.roomName;
+    let set = tuckClaimedByRoom.get(rn);
+    if (!set) {
+      set = new Set<number>();
+      tuckClaimedByRoom.set(rn, set);
+    }
+    if (set.size === 0) usedClaimedRooms.push(set);
+    set.add((pos.x + off[0]) * 50 + (pos.y + off[1]));
+  }
 }
 
 /** Call after every creep has acted. */
 export function resolveTraffic(): void {
   if (intents.size === 0) return;
-  const occupant = new Map<string, Creep>();
-  for (const c of Object.values(Game.creeps)) occupant.set(tileKey(c.pos.roomName, c.pos.x, c.pos.y), c);
-
-  const claimed = new Set<string>();
-  for (const [name, dir] of intents.entries()) {
-    const c = Game.creeps[name];
-    const off = DIRECTIONS[dir];
-    if (!c || !off || c.fatigue > 0) continue;
-    claimed.add(tileKey(c.pos.roomName, c.pos.x + off[0], c.pos.y + off[1]));
+  for (const m of usedOccupantRooms) m.clear();
+  usedOccupantRooms.length = 0;
+  const creeps = Game.creeps;
+  for (const name in creeps) {
+    const c = creeps[name];
+    const pos = c.pos;
+    const rn = pos.roomName;
+    let map = occupantByRoom.get(rn);
+    if (!map) {
+      map = new Map<number, Creep>();
+      occupantByRoom.set(rn, map);
+    }
+    if (map.size === 0) usedOccupantRooms.push(map);
+    map.set(pos.x * 50 + pos.y, c);
   }
-  const tucked = new Set<string>();
+
+  let claimedBuilt = false;
+  let tucked: Set<string> | undefined;
 
   // Blockers ordered here join the queue, so a whole column shuffles forward.
   const queue = [...intents.keys()];
@@ -715,13 +792,17 @@ export function resolveTraffic(): void {
     queue.sort((a, b) => waited(b) - waited(a));
   }
   for (const name of queue) {
-    if (tucked.has(name)) continue;
-    const mover = Game.creeps[name];
+    if (tucked?.has(name)) continue;
+    const mover = creeps[name];
     const direction = intents.get(name);
     if (!mover || !direction || mover.fatigue > 0) continue;
     const off = DIRECTIONS[direction];
-    const blocker = occupant.get(tileKey(mover.pos.roomName, mover.pos.x + off[0], mover.pos.y + off[1]));
-    if (!blocker || tucked.has(blocker.name)) continue;
+    const mpos = mover.pos;
+    const mr = mpos.roomName;
+    const roomOcc = occupantByRoom.get(mr);
+    if (!roomOcc) continue;
+    const blocker = roomOcc.get((mpos.x + off[0]) * 50 + (mpos.y + off[1]));
+    if (!blocker || tucked?.has(blocker.name)) continue;
     const held = (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
     const passesEmpty = held && Boolean(mover.memory.d) && !blocker.memory.d && blocker.store.getUsedCapacity() === 0;
     const pushes =
@@ -730,16 +811,17 @@ export function resolveTraffic(): void {
           ? passesEmpty
           : !isMiner(blocker)
         : held && isMiner(mover) && waitsForLoad(blocker);
-    if (isBirthTile(mover.pos.roomName, mover.pos.x, mover.pos.y)) continue;
-    if (!canSwap(blocker, mover.pos.x, mover.pos.y, pushes)) continue;
+    if (isBirthTile(mr, mpos.x, mpos.y)) continue;
+    if (!canSwap(blocker, mpos.x, mpos.y, pushes)) continue;
     if (intents.has(blocker.name) && !pushes) continue;
-    if (
-      pushes &&
-      heavyWorker(blocker) &&
-      !intents.has(blocker.name) &&
-      !canSwap(blocker, mover.pos.x, mover.pos.y, false)
-    ) {
-      const chain = findTuckChain(mover, blocker, occupant, claimed, tucked);
+    if (pushes && heavyWorker(blocker) && !intents.has(blocker.name) && !canSwap(blocker, mpos.x, mpos.y, false)) {
+      if (!claimedBuilt) {
+        buildClaimedByRoom();
+        claimedBuilt = true;
+      }
+      if (!tucked) tucked = new Set<string>();
+      const roomClaimed = tuckClaimedByRoom.get(mr);
+      const chain = findTuckChain(mover, blocker, roomOcc, roomClaimed, tucked);
       if (chain) {
         let ok = true;
         for (let i = chain.length - 1; i >= 0; i--) {
@@ -749,7 +831,7 @@ export function resolveTraffic(): void {
             break;
           }
           tucked.add(step.creep.name);
-          claimed.add(tileKey(mover.pos.roomName, step.tx, step.ty));
+          if (roomClaimed) roomClaimed.add(step.tx * 50 + step.ty);
         }
         if (ok) continue;
       }
@@ -787,10 +869,14 @@ export function stepOffBusyTile(creep: Creep): boolean {
     if (tile === WALL) continue;
     if (isReservedPost(roomName, nx, ny)) continue;
     if (inPeril(roomName, nx, ny) && !inPeril(roomName, x, y)) continue;
-    if (typeof LOOK_STRUCTURES !== "undefined" && !room.lookForAt(LOOK_STRUCTURES, nx, ny).every(isPassable)) continue;
+    let structs: Structure[] | undefined;
+    if (typeof LOOK_STRUCTURES !== "undefined") {
+      structs = room.lookForAt(LOOK_STRUCTURES, nx, ny);
+      if (!structs.every(isPassable)) continue;
+    }
     if (typeof LOOK_CREEPS !== "undefined" && room.lookForAt(LOOK_CREEPS, nx, ny).length > 0) continue;
 
-    const road = isRoadAt(room, nx, ny);
+    const road = isRoadAt(room, nx, ny, structs);
     const nearBldg = isNearBusyBuilding(room, nx, ny);
     const bucket = !road && !nearBldg ? 0 : !road ? 100 : 200;
     const swamp = tile === SWAMP;
