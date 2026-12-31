@@ -27,6 +27,7 @@ import {
   KEEPER_SOURCE_ENERGY,
   KEEPER_SOURCE_RATE,
   LINK_PAYLOAD_CARRY,
+  LONG_WALK,
   PART_COST,
   SHOT_HIT,
   SOURCE_RATE,
@@ -40,7 +41,6 @@ import {
   haulRate,
   keeperOutShare,
   partCount,
-  LONG_WALK,
   walkPace
 } from "./primitives";
 
