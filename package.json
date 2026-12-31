@@ -37,6 +37,8 @@
     "gym:orphans": "npm run build:ops && node scripts/gym-orphans.js",
     "gym:walled": "npm run build:ops:fast && node scripts/gym-walled.js",
     "gym:3x3-sk": "npm run build:ops && node scripts/gym-3x3-sk.js",
+    "gym:cpu": "node scripts/gym-cpu.js",
+    "gym:cpu:snap": "npm run build:ops && node scripts/gym-cpu.js --save",
     "log:triage": "node scripts/log-query.js triage",
     "log:diff": "node scripts/log-query.js diff",
     "profit:graph": "node scripts/profit-graph.js",

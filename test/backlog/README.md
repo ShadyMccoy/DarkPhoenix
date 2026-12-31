@@ -88,6 +88,19 @@ Open improvements to evaluate here:
 - RCL 6+ mineral extraction, terminal balancing across 6 colonies holding distinct raw minerals, and lab synthesis / boosting under real market liquidity.
 - Fast-forward accuracy and market-funded RCL 5→8 pacing with `--market 1` vs `--market cheap` and `--no-skip`.
 
+## 5x5 CPU scaling & profiling gym (`GYM-5X5-CPU`, 2026-12-31, open)
+
+    npm run gym:cpu
+    node scripts/gym-cpu.js --ticks 200 --warmup 20 --profile 20
+    node scripts/gym-cpu.js --save test/fixtures/5x5-cpu.json --grow 2500 --level 6 --owned all
+
+Avenue for profiling and optimizing bot CPU at larger empire scale using `test/sim/world5x5cpu.js`, `scripts/gym-cpu.js`, and the stored snapshot `test/fixtures/5x5-cpu.json` (847.7 KB, tick 1501, 13 owned RCL 5 colonies + 12 remote rooms, 472 creeps, 13 spawns, 15 extensions, 0 errors; guard: `test/world/world5x5cpu.test.ts`).
+
+Baseline (`node scripts/gym-cpu.js --ticks 100 --warmup 20`, 0 errors, ~14s wall):
+
+- Total: `55.10 ms/t` (`p50 51.29`, `p95 84.77`), Intent CPU: `72.03/t` (`p50 73.00`, `p95 81.00`).
+- Phases: `runOp 30.14 ms (54.7%, 579.77 calls/t)`, `other 12.79 ms (23.2%)`, `buildNodeGraph 8.02 ms (14.5%, 13 calls/t)`, `pickSpawn 1.91 ms (3.5%)`, `resolveTraffic 1.30 ms (2.4%)`, `planRoom 0.95 ms (1.7%)`.
+
 ## Boosts are priced without the spawn time they save (`KH-SPAWN-PRICE`, 2026-12-31, open)
 
     npm run test:backlog -- -g KH-SPAWN-PRICE
