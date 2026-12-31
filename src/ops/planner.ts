@@ -84,7 +84,8 @@ import {
   energySale,
   offerPrice,
   roleBoostUses,
-  shopForBoost
+  shopForBoost,
+  thousandths
 } from "./trade";
 import {
   BOOST_MIN_TTL,
@@ -114,7 +115,18 @@ import { ClaimTarget, HeldRemote, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, W
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import { BATCH, chooseGoal } from "./chemistry";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
-import { MIN_LOT, Market, ORE_CAP, bestSale, creditWorth, fullLot, keepWorth, shipShare, usualWorth } from "./worth";
+import {
+  MIN_LOT,
+  Market,
+  ORE_CAP,
+  bestSale,
+  creditWorth,
+  fullLot,
+  holdWorth,
+  isThin,
+  shipShare,
+  usualWorth
+} from "./worth";
 import type { Raid, Wall } from "./ambient";
 import { Survey, bestSite, colonySite, holdsTile, offeredSites, paysBack, propose, siteId, tilesLeft } from "./sites";
 import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock";
@@ -4263,13 +4275,14 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         (own !== undefined && stock <= Math.max(own.amount, ORE_CAP / 2)) ||
         ((inUse ?? 0) > 0 && stock <= ORE_CAP / 2) ||
         (isRawBoost && labReserve > 0 && stock <= labReserve);
-      if (asks.length > 0 && credit !== null && credits > 0 && !neededForLabs) {
+      if (asks.length > 0 && credit !== null && credits > 0 && !neededForLabs && !isThin(ore, market)) {
         const usual = Math.max(inUse ?? 0, usualWorth(ore, market));
-        const keepFloor = Math.max(keepWorth(usual, stock), own && stock <= own.amount ? own.worth : 0);
+        const keepFloor = Math.max(holdWorth(usual, stock), own && stock <= own.amount ? own.worth : 0);
         const keepUnits = reserveUnits > 0 ? Math.ceil(Math.max(0, reserveUnits - (stock - atDesk))) : 0;
         const surplus = Math.max(0, atDesk - keepUnits);
         const tranche = Math.floor(Math.min(surplus, MINERAL_OFFER_TRANCHE));
-        const offerP = offerPrice(ore, market.bids(ore), asks, market.usual(ore), credit, keepFloor);
+        const patientP = keepFloor > 0 ? thousandths(keepFloor / credit / (1 - MARKET_CUT)) : null;
+        const offerP = offerPrice(ore, market.bids(ore), asks, market.usual(ore), credit, keepFloor) ?? patientP;
         const fee = offerP !== null ? Math.ceil(tranche * offerP * MARKET_CUT) : Infinity;
         if (
           offerP !== null &&

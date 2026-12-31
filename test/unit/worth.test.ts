@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { Bid, MIN_LOT, Market, ORE_CAP, bestSale, fullLot, keepWorth, median, shipShare, usualWorth } from "../../src/ops/worth";
+import { Bid, HOLD_SHARE, MIN_LOT, Market, ORE_CAP, bestSale, fullLot, holdWorth, isThin, keepWorth, median, shipShare, usualWorth } from "../../src/ops/worth";
 
 const bid = (id: string, price: number, range: number, amount = 10000): Bid => ({ id, price, range, amount });
 /** Energy usually costs 2 credits and Z 6, so Z is worth 3 energy. */
@@ -31,6 +31,22 @@ describe("gym 3: what a mineral is worth", () => {
     assert.equal(keepWorth(3, ORE_CAP / 2), 1.5);
     assert.equal(keepWorth(3, ORE_CAP * 2), 0);
   });
+
+  it("is held for its full price while the store has room, and let go cheaper only as it fills", () => {
+    assert.equal(holdWorth(3, 0), 3);
+    assert.equal(holdWorth(3, ORE_CAP * HOLD_SHARE), 3);
+    assert.closeTo(holdWorth(3, (ORE_CAP * (1 + HOLD_SHARE)) / 2), 1.5, 1e-9);
+    assert.equal(holdWorth(3, ORE_CAP), 0);
+    assert.equal(holdWorth(3, ORE_CAP * 2), 0);
+  });
+
+  it("is thin when a day trades little next to one lot, and not when the volume is unknown", () => {
+    const traded = (units: number | null) => ({ traded: () => units });
+    assert.isTrue(isThin("GH", traded(3310)));
+    assert.isFalse(isThin("X", traded(429755)));
+    assert.isFalse(isThin("X", traded(null)));
+    assert.isFalse(isThin("X", {}));
+  });
 });
 
 describe("gym 3: which bid to serve", () => {
@@ -54,7 +70,7 @@ describe("gym 3: which bid to serve", () => {
 
   it("sells down to the stock where keeping the next unit is worth as much", () => {
     const sale = sell([bid("fair", 4, 0, 1e6)], 30000)!;
-    assert.closeTo(keepWorth(3, sale.leave), sale.net, 1e-3);
+    assert.closeTo(holdWorth(3, sale.leave), sale.net, 1e-3);
     assert.equal(sale.amount, 30000 - sale.leave);
   });
 

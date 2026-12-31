@@ -40,6 +40,8 @@ export interface MyOrder {
 export interface Market {
   /** The usual price of a resource over the last days, in credits, or null when it has none. */
   usual(resource: string): number | null;
+  /** Units that change hands on a usual day, or null when that is not known. */
+  traded?(resource: string): number | null;
   /** Other players' standing buy orders. */
   bids(resource: string): Bid[];
   /** Other players' standing sell orders. */
@@ -78,13 +80,13 @@ export function fullLot(amount: number, range: number): number {
 }
 
 /** The energy one credit buys, or null when energy has no price. */
-export function creditWorth(market: Market | undefined): number | null {
+export function creditWorth(market: Pick<Market, "usual"> | undefined): number | null {
   const price = market?.usual("energy") ?? null;
   return price !== null && price > 0 ? 1 / price : null;
 }
 
 /** What a unit usually fetches, in energy. */
-export function usualWorth(resource: string, market?: Market): number {
+export function usualWorth(resource: string, market?: Pick<Market, "usual">): number {
   const credit = creditWorth(market);
   const price = market?.usual(resource) ?? null;
   return credit !== null && price !== null ? price * credit : worthOf(resource);
@@ -92,6 +94,19 @@ export function usualWorth(resource: string, market?: Market): number {
 
 /** What the next unit is worth when `stock` are already kept: less the fuller the stock, nothing at the cap. */
 export const keepWorth = (usual: number, stock: number): number => usual * Math.max(0, 1 - stock / ORE_CAP);
+
+/** A store this full or less costs nothing to keep, so nothing in it sells below its usual price. */
+export const HOLD_SHARE = 0.25;
+
+/** What a seller holds out for: the usual price while there is room, then less the fuller the store, nothing at the cap. */
+export const holdWorth = (usual: number, stock: number): number =>
+  Math.min(usual, keepWorth(usual, stock) / (1 - HOLD_SHARE));
+
+/** A good that trades less than this a day has no price worth waiting for: one lot would be over a twentieth of it. */
+const THIN_VOLUME = 100000;
+
+export const isThin = (resource: string, market: Pick<Market, "traded">): boolean =>
+  (market.traded?.(resource) ?? Infinity) < THIN_VOLUME;
 
 /**
  * The bid that gains the most over keeping the ore, and how much of it to serve: down to the stock at which
@@ -115,13 +130,13 @@ export function bestSale(
   for (const bid of market.bids(ore)) {
     const ship = shipShare(bid.range);
     const net = bid.price * credit - ship;
-    if (net <= keepWorth(usual, stock)) continue;
-    const keep = usual > 0 ? Math.max(0, ORE_CAP * (1 - net / usual)) : 0;
+    if (net <= holdWorth(usual, stock)) continue;
+    const keep = net < usual ? ORE_CAP * (1 - (1 - HOLD_SHARE) * (net / usual)) : 0;
     const wanted = own && net <= own.worth ? own.amount : 0;
     const leave = Math.max(0, Math.ceil(Math.max(keep, wanted) - (stock - atTerminal)));
     const amount = Math.floor(Math.min(bid.amount, atTerminal - leave, ship > 0 ? fuel / ship : Infinity));
     if (amount < MIN_LOT) continue;
-    const gain = amount * (net - keepWorth(usual, stock - amount / 2));
+    const gain = amount * (net - holdWorth(usual, stock - amount / 2));
     if (gain > bestGain) {
       best = { bid, amount, leave, net };
       bestGain = gain;

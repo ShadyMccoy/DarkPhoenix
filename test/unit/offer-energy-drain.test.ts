@@ -66,7 +66,9 @@ const makeMarket = (opts: {
   bids?: Record<string, Bid[]>;
   asks?: Record<string, Bid[]>;
   usual?: Record<string, number | null>;
+  traded?: Record<string, number>;
 }): Market => ({
+  traded: r => opts.traded?.[r] ?? null,
   credits: opts.credits ?? 100000,
   usual: r => (opts.usual && r in opts.usual ? opts.usual[r] : BASE_USUAL[r] ?? null),
   bids: r => {
@@ -413,5 +415,35 @@ describe("OFFER-ENERGY-DRAIN: urgent energy sales, minHaul fuel, and self-sell g
     assert.isDefined(hBid, "expected active bid for H");
     assert.isUndefined(hSell, "must not sell H while actively bidding to buy H");
     assert.isUndefined(hOffer, "must not offer H while actively bidding to buy H");
+  });
+
+  describe("a seller is patient while its store has room", () => {
+    const offerOf = (stock: number, opts: { ask?: number; traded?: number } = {}): OpOf<"offer"> | undefined => {
+      const market = makeMarket({
+        credits: 10e6,
+        bids: { X: [{ id: "b-X", price: 100, amount: 50000, range: 5 }] },
+        asks: { X: [{ id: "a-X", price: opts.ask ?? 400, amount: 50000, range: 5 }] },
+        traded: opts.traded === undefined ? {} : { X: opts.traded }
+      });
+      const { ops } = planLabRoom({ energy: 10000, X: stock }, market);
+      return ops.find((o): o is OpOf<"offer"> => o.kind === "offer" && o.inputs.resource === "X");
+    };
+
+    it("asks its usual price, after the fee, behind sellers who dump below it", () => {
+      assert.closeTo(offerOf(10000)!.inputs.price, 650 / 0.95, 0.01);
+    });
+
+    it("undercuts them once its store is nearly full", () => {
+      assert.closeTo(offerOf(45000)!.inputs.price, 399.999, 1e-6);
+    });
+
+    it("still takes the front of the queue where that pays more than usual", () => {
+      assert.closeTo(offerOf(10000, { ask: 900 })!.inputs.price, 899.999, 1e-6);
+    });
+
+    it("posts nothing for a good that hardly trades", () => {
+      assert.isUndefined(offerOf(10000, { traded: 3000 }));
+      assert.isDefined(offerOf(10000, { traded: 430000 }));
+    });
   });
 });

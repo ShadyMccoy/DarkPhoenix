@@ -20,6 +20,7 @@ require("../test/register-esbuild");
 const constants = require("@screeps/common/lib/constants");
 Object.assign(global, constants);
 const { catches, near, rankRooms } = require("../src/ops/roomRank");
+const { median, usualWorth } = require("../src/ops/worth");
 const { MINERAL_DENSITY } = constants;
 
 const API = "https://screeps.com/api/";
@@ -104,6 +105,18 @@ function landOf(terrain, objects, me) {
   };
 }
 
+/** The usual prices as the bot reads them, for those with a token; others get the fixed worths. */
+async function readPrices(resources) {
+  const prices = {};
+  if (token) {
+    await each(["energy", ...resources], async resource => {
+      const { stats = [] } = await get(`game/market/stats?resourceType=${resource}&shard=${SHARD}`, true);
+      prices[resource] = median(stats.map(day => day.avgPrice));
+    });
+  }
+  return { usual: resource => prices[resource] ?? null };
+}
+
 async function readWorld() {
   const player = option("player", undefined);
   if (!player && !token) throw new Error("name a player with --player, or set SCREEPS_TOKEN");
@@ -119,6 +132,9 @@ async function readWorld() {
     if (!terrain) return;
     world[room] = landOf(terrain, (await get(`game/room-objects?room=${room}&shard=${SHARD}`)).objects, me);
   });
+  const minerals = Object.values(world).flatMap(land => land.mineral || []);
+  const prices = await readPrices(new Set(minerals.map(m => m.type)));
+  for (const mineral of minerals) mineral.worth = usualWorth(mineral.type, prices);
   let caught = {};
   if (token && !player) {
     const { data } = await get(`user/memory?shard=${SHARD}`, true);

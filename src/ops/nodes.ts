@@ -3561,8 +3561,21 @@ function mineableIn(sources: WorldNode[], miningRoomOf: Record<string, string>, 
   return sources.filter(s => miningRoomOf[s.id] === room);
 }
 
+export function marketHistory(): Required<Pick<Market, "usual" | "traded">> {
+  const days = new Map<string, { price: number | null; volume: number | null }>();
+  const middleDay = (resource: string) => {
+    let known = days.get(resource);
+    if (!known) {
+      const history = Object.values(Game.market?.getHistory?.(resource as MarketResourceConstant) ?? {});
+      known = { price: median(history.map(d => d.avgPrice)), volume: median(history.map(d => d.volume)) };
+      days.set(resource, known);
+    }
+    return known;
+  };
+  return { usual: resource => middleDay(resource).price, traded: resource => middleDay(resource).volume };
+}
+
 function marketFor(home: string, buyingRooms = 1): Market & { buyingRooms: number } {
-  const usual = new Map<string, number | null>();
   const books = new Map<string, Bid[]>();
   const book = (type: ORDER_BUY | ORDER_SELL, resource: string): Bid[] => {
     const key = `${type}:${resource}`;
@@ -3612,13 +3625,7 @@ function marketFor(home: string, buyingRooms = 1): Market & { buyingRooms: numbe
       }
       return out;
     },
-    usual: resource => {
-      if (!usual.has(resource)) {
-        const days = Object.values(Game.market.getHistory(resource as MarketResourceConstant) ?? {});
-        usual.set(resource, median(days.map(d => d.avgPrice)));
-      }
-      return usual.get(resource) ?? null;
-    },
+    ...marketHistory(),
     bids: resource => book(ORDER_BUY, resource),
     asks: resource => book(ORDER_SELL, resource)
   };

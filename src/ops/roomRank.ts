@@ -1,10 +1,11 @@
 import { Far, plan } from "./imagine";
 import { Flood, Place, TerrainOf, limitRooms, roomsApart, roomsConnect } from "./paths";
 import { ObservedNode, RoomRankEntry } from "./ambient";
-import { holderIn, huntWalk, lastHolder } from "./nodes";
+import { holderIn, huntWalk, lastHolder, marketHistory } from "./nodes";
 import { openTerrainOf } from "./rooms";
 import { planSpawnSpot } from "./placement";
 import { rankOwnerSig } from "./colonies";
+import { usualWorth } from "./worth";
 
 interface Spot {
   x: number;
@@ -19,7 +20,7 @@ export interface Land {
   controller?: Spot;
   sources: (Spot & { id: string })[];
   lairs?: number;
-  mineral?: Spot & { type: string; amount: number };
+  mineral?: Spot & { type: string; amount: number; worth?: number };
   spawn?: Spot;
 }
 
@@ -179,7 +180,9 @@ class Base {
       remotes: far,
       reserves: reach.reserves,
       dens: reach.dens,
-      ...(mineral && walk < Infinity ? { mineral: { type: mineral.type, amount: mineral.amount, walk } } : {})
+      ...(mineral && walk < Infinity
+        ? { mineral: { type: mineral.type, amount: mineral.amount, worth: mineral.worth, walk } }
+        : {})
     });
     yield;
     const keepers: string[] = [];
@@ -258,13 +261,15 @@ function liveWorld(): Record<string, LandFacts> {
   const world: Record<string, LandFacts> = {};
   const entry = (room: string): LandFacts => world[room] ?? (world[room] = { sources: [] });
   const facts = Memory.opsRooms ?? {};
+  const prices = marketHistory();
   for (const [room, fact] of Object.entries(facts)) {
     const land = entry(room);
     if (fact.guards && fact.guards.length > 0) land.lairs = fact.guards.length;
     if (fact.mineral) {
       const amount = typeof MINERAL_DENSITY !== "undefined" ? MINERAL_DENSITY[fact.mineral.density] ?? 0 : 0;
       if (amount > 0) {
-        land.mineral = { x: fact.mineral.x, y: fact.mineral.y, type: fact.mineral.type, amount };
+        const { x, y, type } = fact.mineral;
+        land.mineral = { x, y, type, amount, worth: usualWorth(type, prices) };
       }
     }
   }
