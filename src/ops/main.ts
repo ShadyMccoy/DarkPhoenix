@@ -20,6 +20,7 @@ import {
   planBuildLends,
   siteLendPriority
 } from "./boostLend";
+import { BATCH } from "./chemistry";
 import type { BuildBoost, UpgradeBoost } from "../sizing";
 import { CREEP_LIFE, SPAWN_RATE, bodyCost } from "../primitives";
 import {
@@ -953,6 +954,8 @@ function canExecuteSell(desk: StructureTerminal, op: OpOf<"sell">): boolean {
   return Math.floor(Math.min(order.amount, spare, ships)) >= MIN_LOT;
 }
 
+const RAW_BOOST_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
+
 function addMissingRawReactantNeeds(
   compound: ResourceConstant,
   target: number,
@@ -1024,8 +1027,14 @@ export function buildRoomMineralState(
       if (includeAllowSend && !hasExecutableTermOp && canExecuteSell(desk, op)) hasExecutableTermOp = true;
     } else if (op.kind === "bid" && rcl >= 6 && op.inputs.amount > 0) {
       const resource = op.inputs.resource as ResourceConstant;
-      addNeed(resource, op.inputs.amount);
-      addReserve(resource, terminalStore[resource] ?? 0);
+      if (hasActiveLabs && RAW_BOOST_MINERALS.has(resource)) {
+        const bidNeed = Math.max(op.inputs.amount, BATCH);
+        addNeed(resource, bidNeed);
+        addReserve(resource, Math.min(terminalStore[resource] ?? 0, bidNeed));
+      } else {
+        addNeed(resource, op.inputs.amount);
+        addReserve(resource, terminalStore[resource] ?? 0);
+      }
     } else if (op.kind === "offer" && rcl >= 6 && op.inputs.amount > 0) {
       if (op.inputs.resource === RESOURCE_ENERGY) {
         energyReserve += op.inputs.amount;
