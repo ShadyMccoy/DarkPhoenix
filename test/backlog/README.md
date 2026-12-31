@@ -124,10 +124,11 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | Rank | Id | Notes | Verification Method |
 |---:|---|---|---|
 | 13 | **`CREW-SHORTFALL-LOG`** | List worst rooms by `crew` shortfall from `Memory.opsVariance` in status output (`src/ops/ledger.ts`, `src/ops/main.ts`). | Unit test |
-| 14 | **`CHECKPOINT-4`** | Periodic `board:v2` + `board:gcl` + `race:sprint` on `1bcb99a` vs `88ec970` / `164436a` (evaluator). | `board:v2`, `board:gcl`, `race:sprint` |
-| 15 | **`FASTSIM-POSTOFFER`** | Model passive `ORDER_SELL` fills in `test/sim/fastSim.js` so `race:rcl8 --market` exercises `fc3cc9a` `postOffer`. | FastSim unit test |
-| 16 | **`LINT-MAIN-IMPORTS`** | Fix pre-existing `sort-imports` warning in `src/ops/main.ts:79`. | `npm run lint` |
-| 17 | **`WALLED-EDGE` & `SIM-BORDERS-SAME-ROOM`** | Rampart/choke-wall cases (`README.md:47-49`) and same-room pathing via adjacent room (`README.md:190`). | `npm run gym:walled`, `ops-swamp-door` |
+| 14 | **`CHECKPOINT-4`** | Periodic `board:v2` + `board:gcl` + `race:sprint` on post-`083af9c` `HEAD` (`BOOST-2X2-POOL` + `FIX-GRID-BOOST-REGRESSION` + `fc3cc9a` + `634db7f`). | `board:v2`, `board:gcl`, `race:sprint` |
+| 15 | **`RACE-STALE-ROOMS`** | Fix `scripts/race-rcl8.js` exiting the loop after a final skip without refreshing `rooms` (caused `10fff7e`'s `.json` to show `20.2%` @ `129.5k` instead of `29.8%` @ `200k`). | Unit test / smoke check |
+| 16 | **`FASTSIM-POSTOFFER`** | Model passive `ORDER_SELL` fills in `test/sim/fastSim.js` so `race:rcl8 --market` exercises `fc3cc9a` `postOffer`. | FastSim unit test |
+| 17 | **`LINT-MAIN-IMPORTS`** | Fix pre-existing `sort-imports` warning in `src/ops/main.ts:79`. | `npm run lint` |
+| 18 | **`WALLED-EDGE` & `SIM-BORDERS-SAME-ROOM`** | Rampart/choke-wall cases (`README.md:47-49`) and same-room pathing via adjacent room (`README.md:190`). | `npm run gym:walled`, `ops-swamp-door` |
 
 ### Owner-Gated, Parked & Closed
 
