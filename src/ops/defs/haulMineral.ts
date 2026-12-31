@@ -21,7 +21,13 @@ import type { CreepOpType } from "../contract";
 import { bankSpare } from "../stock";
 import { moveToward } from "./move";
 
-export function scoreHaulMineral(body: BodyShape, dist: number, arrivalTtl: number, maxFlow: number): OpScore {
+export function scoreHaulMineral(
+  body: BodyShape,
+  dist: number,
+  arrivalTtl: number,
+  maxFlow: number,
+  worth = 1.5
+): OpScore {
   if (arrivalTtl <= 0 || body.carry <= 0) return invalidScore("no arrival ttl or CARRY");
   const capacityRate = haulRate(body.carry, Math.max(dist, 1));
   const gross = Math.min(capacityRate, maxFlow);
@@ -33,7 +39,7 @@ export function scoreHaulMineral(body: BodyShape, dist: number, arrivalTtl: numb
     arrivalTtl,
     cpEt: 0,
     consumes: { energyEt, spawnPartsEt, cpuPerTick },
-    value: gross * 1.5 - energyEt,
+    value: gross * worth - energyEt,
     note: `${body.carry}C @ d=${dist} yields ${gross.toFixed(2)} u/t (body ${energyEt.toFixed(2)} e/t)`
   };
 }

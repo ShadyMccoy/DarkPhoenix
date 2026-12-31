@@ -479,9 +479,12 @@ function legsOf(joints: Joints): Leg[] {
     const governor = n.kind === "source" ? byId.get(controllerOf(n.id) ?? "") : undefined;
     if (governor) connect(n, governor);
   }
-  const mineral = stops.find(n => n.kind === "mineral");
   const desk = stops.find(n => n.kind === "terminal" && n.room === home);
-  if (mineral && desk) connect(mineral, desk);
+  if (desk) {
+    for (const n of stops) {
+      if (n.kind === "mineral") connect(n, desk);
+    }
+  }
   return legs;
 }
 
@@ -1004,6 +1007,7 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
   let stronghold: StructureInvaderCore | undefined;
   let core: Structure | undefined;
   let lairs: Structure[] | undefined;
+  let unownedExtractors: StructureExtractor[] | undefined;
   let portals: Portal[] | undefined;
   let gates: Gate[] | undefined;
   for (const s of allStructures) {
@@ -1092,6 +1096,13 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
         }
         if (!lairs) lairs = [];
         lairs.push(s);
+        continue;
+      }
+      case "extractor": {
+        if (!controller && !(s as OwnedStructure).owner) {
+          if (!unownedExtractors) unownedExtractors = [];
+          unownedExtractors.push(s as StructureExtractor);
+        }
         continue;
       }
       case "portal": {
@@ -1300,6 +1311,14 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
     const states = getActiveMap(r.name, controller, STRUCTURE_LINK, rawLinks.length, linkSum, linkSq);
     for (const s of rawLinks) {
       if (memoActive(s, states)) links.push(s);
+    }
+  }
+  if (unownedExtractors) {
+    for (const s of unownedExtractors) {
+      const k = s.pos.x * 50 + s.pos.y;
+      rawExtractors.push(s);
+      extorSum += k;
+      extorSq += (k + 1) * (k + 1);
     }
   }
   const extractors: StructureExtractor[] = [];
@@ -2249,12 +2268,27 @@ function keeperRoomsKept(
 function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomScan | undefined): Den {
   const guarded = (lair: Structure): ObservedNode | undefined =>
     sources.find(s => Math.max(Math.abs(s.x - lair.pos.x), Math.abs(s.y - lair.pos.y)) <= LAIR_REACH);
-  const lairs = (scan?.allStructures ?? []).filter(
-    (s): s is StructureKeeperLair => s.structureType === STRUCTURE_KEEPER_LAIR && Boolean(guarded(s))
+  const allLairs = (scan?.allStructures ?? []).filter(
+    (s): s is StructureKeeperLair => s.structureType === STRUCTURE_KEEPER_LAIR
+  );
+  const lairs = allLairs.filter(s => Boolean(guarded(s)));
+  const activeMinerals = (scan?.minerals ?? []).filter(m => m.mineralAmount > 0);
+  const mineralLairs = allLairs.filter(
+    s =>
+      !guarded(s) &&
+      activeMinerals.some(m => Math.max(Math.abs(m.pos.x - s.pos.x), Math.abs(m.pos.y - s.pos.y)) <= LAIR_REACH)
   );
   const ends = lairs.map(l => guarded(l)!.id);
   const keepers = scan?.room.find(FIND_HOSTILE_CREEPS).filter(c => c.owner.username === KEEPER) ?? [];
-  return { walk, lap, hops: ends.map(a => ends.map(b => hops[a][b])), sources: sources.length, lairs, keepers };
+  return {
+    walk,
+    lap,
+    hops: ends.map(a => ends.map(b => hops[a][b])),
+    sources: sources.length,
+    lairs,
+    ...(mineralLairs.length > 0 ? { mineralLairs } : {}),
+    keepers
+  };
 }
 
 /** In each hunted room, a keeper's reach all the way from its lair to what it guards: while it is out, and from shortly before. */
@@ -4397,6 +4431,44 @@ export function buildNodeGraph(room: Room): NodeGraph {
   for (const s of shared.sources) {
     if (!(denRooms.has(s.room) || inKeeperCentre(s.room)) || minedIds.has(s.id)) sourcesInView.push(s);
   }
+  const remoteMineralNodes: WorldNode[] = [];
+  for (const name in realm.hunts) {
+    if (realm.hunts[name].home !== room.name) continue;
+    const skScan = cache.rooms.get(name);
+    if (!skScan || skScan.minerals.length === 0 || skScan.extractors.length === 0) continue;
+    for (const min of skScan.minerals) {
+      const extractor = skScan.extractors.find(e => e.pos.x === min.pos.x && e.pos.y === min.pos.y);
+      if (!extractor) continue;
+      const mt = min.mineralType;
+      const minPiles = near(skScan.droppedMinerals, min.pos.x, min.pos.y, 1).filter(p => p.resourceType === mt);
+      const minStores = near(skScan.containers, min.pos.x, min.pos.y, 1);
+      const bufferedMineral =
+        minPiles.reduce((s, p) => s + p.amount, 0) + minStores.reduce((s, st) => s + (st.store[mt] ?? 0), 0);
+      let mineralStock = 0;
+      for (const st of homeScan.storages) mineralStock += st.store[mt] ?? 0;
+      if (homeScan.terminal) mineralStock += homeScan.terminal.store[mt] ?? 0;
+      for (const lab of homeScan.labs) mineralStock += lab.store[mt] ?? 0;
+      remoteMineralNodes.push({
+        id: `min:${min.id}`,
+        kind: "mineral",
+        room: name,
+        x: min.pos.x,
+        y: min.pos.y,
+        spots: spotsAt(skScan, min.pos) ?? 0,
+        edges: {},
+        bufferedEnergy: 0,
+        bufferedMineral,
+        live: true,
+        mineralType: mt,
+        mineralAmount: min.mineralAmount,
+        mineralStock,
+        mineral: min,
+        extractor,
+        mineralPiles: minPiles,
+        stores: minStores
+      });
+    }
+  }
   const inView: WorldNode[] = [];
   if (places.spawnNode) inView.push(places.spawnNode);
   for (const c of shared.controllers) inView.push(c);
@@ -4405,6 +4477,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     const n = ownPlaces[i];
     if (n !== null) inView.push(n);
   }
+  for (const m of remoteMineralNodes) inView.push(m);
   for (const f of foreign) inView.push(f.node);
   const stampParts: (string | number | null | undefined)[] = [
     shared.version,
@@ -4418,6 +4491,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   for (const rn of heldDens) stampParts.push(rn);
   stampParts.push(ctrlNodeId);
   for (const p of ownPlaces) stampParts.push(placeStamp(p));
+  for (const m of remoteMineralNodes) stampParts.push(placeStamp(m));
   stampParts.push(foreign.length > 0 ? deskStampOf(cache) : "");
   const stamp = stampParts.join();
   let inViewById: Map<string, WorldNode> | undefined;
@@ -4487,6 +4561,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
   const sourceNodes = viewsOf(sourcesInView);
   const mineralNode = places.mineralNode && joined.has(places.mineralNode.id) ? viewOf(places.mineralNode) : null;
+  const remoteMinerals = viewsOf(remoteMineralNodes);
   const relayNodes = viewsOf(places.relayNodes);
   const terminalNode = places.terminalNode && joined.has(places.terminalNode.id) ? viewOf(places.terminalNode) : null;
   const labNode = places.labNode && joined.has(places.labNode.id) ? viewOf(places.labNode) : null;
@@ -4608,6 +4683,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
             !(n.room in cores) &&
             !claimMineRooms.has(n.room) &&
             !mineableIds.has(n.id) &&
+            n.kind !== "mineral" &&
             !(n.kind === "controller" && mineableCtrlIds.has(n.id))
           ) {
             continue;
@@ -4810,6 +4886,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     sourceNodes,
     relayNodes,
     mineralNode,
+    ...(remoteMinerals.length > 0 ? { remoteMinerals } : {}),
     terminalNode,
     labNode,
     banks,
