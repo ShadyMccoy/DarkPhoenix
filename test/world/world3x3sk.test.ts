@@ -168,6 +168,36 @@ describe("3x3 SK gym world", () => {
             )
           );
           assert.isTrue(hasPair, `${room} has 2 input labs within range 2 of all ${labs.length} labs`);
+          const g = makeGrid(
+            Number(/^W(\d+)N(\d+)$/.exec(room)![1]),
+            Number(/^W(\d+)N(\d+)$/.exec(room)![2]),
+            ROOM_SPECS[room]
+          );
+          const blocked = new Set(
+            inRoom
+              .filter(o => ["spawn", "storage", "terminal", "lab", "extension", "tower"].includes(o.type))
+              .map(o => `${o.x},${o.y}`)
+          );
+          const sp = spawns[0];
+          const q: [number, number][] = [[sp.x - 1, sp.y]];
+          const seen = new Set([`${sp.x - 1},${sp.y}`]);
+          while (q.length > 0) {
+            const [cx, cy] = q.shift()!;
+            for (let dx = -1; dx <= 1; dx++) {
+              for (let dy = -1; dy <= 1; dy++) {
+                if (dx === 0 && dy === 0) continue;
+                const nx = cx + dx;
+                const ny = cy + dy;
+                const k = `${nx},${ny}`;
+                if (nx >= 1 && nx <= 48 && ny >= 1 && ny <= 48 && g[ny][nx] !== "#" && !blocked.has(k) && !seen.has(k)) {
+                  seen.add(k);
+                  q.push([nx, ny]);
+                }
+              }
+            }
+          }
+          assert.isTrue(seen.has(`${p1.x},${p1.y}`), `${room} post1 (${p1.x},${p1.y}) reachable from spawn`);
+          assert.isTrue(seen.has(`${p2.x},${p2.y}`), `${room} post2 (${p2.x},${p2.y}) reachable from spawn`);
         }
       }
     };
