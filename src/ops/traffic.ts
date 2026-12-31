@@ -18,7 +18,7 @@
  * way that stays inside, if there is one.
  */
 
-import { GUARDED_COST, eachGuardedTile, isClosed, isGuarded } from "./paths";
+import { GUARDED_COST, eachGuardedTile, hasDoors, isClosed, isGuarded } from "./paths";
 import { inPeril, perilIn } from "./perils";
 import { doorToward } from "./rooms";
 
@@ -49,12 +49,6 @@ const DIRECTIONS: Record<number, [number, number]> = {
   7: [-1, 0],
   8: [-1, -1]
 };
-const EXIT_BORDERS: [ExitKey, (i: number) => [number, number]][] = [
-  ["1", i => [i, 0]],
-  ["3", i => [49, i]],
-  ["5", i => [i, 49]],
-  ["7", i => [0, i]]
-];
 
 const labPosts = new Map<string, { x: number; y: number }[]>();
 /** Everyone but the tender walks round the tiles it works from. */
@@ -71,12 +65,23 @@ const STUCK_TICKS = 2;
 /** Shorter waits are normal in a crowd: serving them out of turn costs more than it saves. */
 const HELD_UP_TICKS = 20;
 
+interface RoomCostStamp {
+  xs: number[];
+  ys: number[];
+  costs: number[];
+  ids: (string | undefined)[];
+  birthXs: number[];
+  birthYs: number[];
+}
+
+const EMPTY_NUMS: number[] = [];
+
 let cacheTick = -1;
 let birthBuilt = false;
 let birthByRoom: Map<string, number[]> | undefined;
 const moveCache = new Map<string, number>();
 const workCache = new Map<string, number>();
-const roomCreepsCache = new Map<string, Creep[]>();
+const roomStampCache = new Map<string, RoomCostStamp>();
 const exitsCache = new Map<string, Partial<Record<ExitKey, string>> | null>();
 
 function resetCaches(tick: number): void {
@@ -85,7 +90,7 @@ function resetCaches(tick: number): void {
   birthByRoom = undefined;
   moveCache.clear();
   workCache.clear();
-  roomCreepsCache.clear();
+  roomStampCache.clear();
   exitsCache.clear();
 }
 
@@ -164,14 +169,41 @@ function walksIntoPeril(c: Creep, direction: DirectionConstant): boolean {
   return inPeril(roomName, pos.x + off[0], pos.y + off[1]) && !inPeril(roomName, pos.x, pos.y);
 }
 
-function eachBirthTile(roomName: string, fn: (x: number, y: number) => void): void {
-  const map = getBirthByRoom();
-  if (!map) return;
-  const list = map.get(roomName);
-  if (!list) return;
-  for (const packed of list) {
-    fn(Math.floor(packed / 50), packed % 50);
+function getRoomCostStamp(roomName: string, room: Room): RoomCostStamp {
+  let stamp = roomStampCache.get(roomName);
+  if (stamp) return stamp;
+  const creeps = room.find(FIND_CREEPS);
+  const len = creeps.length;
+  const xs = new Array<number>(len);
+  const ys = new Array<number>(len);
+  const costs = new Array<number>(len);
+  const ids = new Array<string | undefined>(len);
+  for (let i = 0; i < len; i++) {
+    const other = creeps[i];
+    const opos = other.pos;
+    xs[i] = opos.x;
+    ys[i] = opos.y;
+    ids[i] = other.id;
+    costs[i] = !other.my || anchored(other) ? 255 : heavyWorker(other) ? HEAVY_WORKER_COST : CREEP_COST;
   }
+  const bmap = birthBuilt ? birthByRoom : getBirthByRoom();
+  const blist = bmap?.get(roomName);
+  let birthXs = EMPTY_NUMS;
+  let birthYs = EMPTY_NUMS;
+  if (blist && blist.length > 0) {
+    const blen = blist.length;
+    birthXs = new Array<number>(blen);
+    birthYs = new Array<number>(blen);
+    for (let i = 0; i < blen; i++) {
+      const packed = blist[i];
+      const by = packed % 50;
+      birthXs[i] = (packed - by) / 50;
+      birthYs[i] = by;
+    }
+  }
+  stamp = { xs, ys, costs, ids, birthXs, birthYs };
+  roomStampCache.set(roomName, stamp);
+  return stamp;
 }
 
 function isBirthTile(roomName: string, x: number, y: number): boolean {
@@ -474,11 +506,15 @@ export function installTraffic(): void {
     c?: MoveToOpts
   ): ScreepsReturnCode {
     const pos = this.pos;
+    const hereRoom = pos.roomName;
     const byXY = typeof a === "number";
     const target = byXY ? pos : (a as RoomPosition | { pos: RoomPosition });
-    const targetPos = "pos" in target ? target.pos : target;
-    const here = { room: pos.roomName, x: pos.x, y: pos.y };
-    const door = doorToward(here, targetPos.roomName);
+    const targetPos = byXY ? pos : "pos" in target ? target.pos : target;
+    const targetRoom = targetPos.roomName;
+    const door =
+      hereRoom === targetRoom || !hasDoors()
+        ? undefined
+        : doorToward({ room: hereRoom, x: pos.x, y: pos.y }, targetRoom);
     const goal = door ? new RoomPosition(door.x, door.y, door.room) : target;
     const goalPos = door ? (goal as RoomPosition) : targetPos;
     const goalRoom = goalPos.roomName;
@@ -494,14 +530,13 @@ export function installTraffic(): void {
       const room = Game.rooms[roomName];
       const guarded = isGuarded(roomName);
       const closed = isClosed(roomName);
-      if (closed && roomName !== pos.roomName && roomName !== goalRoom) return shut();
+      if (closed && roomName !== hereRoom && roomName !== goalRoom) return shut();
       let terrain: RoomTerrain | undefined;
       const terrainOf = (): RoomTerrain => {
         if (!terrain) terrain = Game.map.getRoomTerrain(roomName);
         return terrain;
       };
       if (guarded) {
-        // A cost overrides the terrain under it, walls included.
         const t = terrainOf();
         eachGuardedTile(roomName, (x, y) => {
           if (t.get(x, y) === WALL || matrix.get(x, y) >= GUARDED_TILE_COST) return;
@@ -509,38 +544,41 @@ export function installTraffic(): void {
         });
       }
       if (room) {
-        const wait = stuck.get(this.name);
+        const wait = hasHeldUp ? stuck.get(this.name) : undefined;
         const off =
           wait && wait.ticks >= HELD_UP_TICKS && wait.room === roomName && wait.x === pos.x && wait.y === pos.y
             ? DIRECTIONS[wait.dir]
             : undefined;
         const bx = off ? wait!.x + off[0] : -1;
         const by = off ? wait!.y + off[1] : -1;
-        let creeps = roomCreepsCache.get(roomName);
-        if (!creeps) {
-          creeps = room.find(FIND_CREEPS);
-          roomCreepsCache.set(roomName, creeps);
-        }
-        for (const other of creeps) {
-          if (other.id === this.id) continue;
-          const opos = other.pos;
-          const cost =
-            !other.my || anchored(other)
-              ? 255
-              : heavyWorker(other) || (opos.x === bx && opos.y === by)
-              ? HEAVY_WORKER_COST
-              : CREEP_COST;
-          matrix.set(opos.x, opos.y, cost);
-        }
-        if (birthByRoom) {
-          const list = birthByRoom.get(roomName);
-          if (list) {
-            for (const packed of list) {
-              matrix.set(Math.floor(packed / 50), packed % 50, 255);
-            }
+        const stamp = getRoomCostStamp(roomName, room);
+        const xs = stamp.xs;
+        const ys = stamp.ys;
+        const costs = stamp.costs;
+        const ids = stamp.ids;
+        const myId = this.id;
+        const n = xs.length;
+        if (bx === -1) {
+          for (let i = 0; i < n; i++) {
+            if (ids[i] === myId) continue;
+            matrix.set(xs[i], ys[i], costs[i]);
           }
-        } else if (!birthBuilt) {
-          eachBirthTile(roomName, (x, y) => matrix.set(x, y, 255));
+        } else {
+          for (let i = 0; i < n; i++) {
+            if (ids[i] === myId) continue;
+            const x = xs[i];
+            const y = ys[i];
+            const base = costs[i];
+            matrix.set(x, y, base < 255 && x === bx && y === by ? HEAVY_WORKER_COST : base);
+          }
+        }
+        const birthXs = stamp.birthXs;
+        const birthYs = stamp.birthYs;
+        const bn = birthXs.length;
+        if (bn > 0) {
+          for (let i = 0; i < bn; i++) {
+            matrix.set(birthXs[i], birthYs[i], 255);
+          }
         }
         if (!tender(this)) {
           const posts = labPosts.get(roomName);
@@ -555,8 +593,8 @@ export function installTraffic(): void {
           const tiles = perilIn(roomName)?.tiles;
           if (tiles) {
             for (const tile of tiles) {
-              const x = Math.floor(tile / 50);
               const y = tile % 50;
+              const x = (tile - y) / 50;
               if (matrix.get(x, y) < PERIL_COST) matrix.set(x, y, PERIL_COST);
             }
           }
@@ -568,26 +606,58 @@ export function installTraffic(): void {
         exitsCache.set(roomName, exits);
       }
       if (exits) {
-        for (const [key, at] of EXIT_BORDERS) {
-          const neighbor = exits[key];
-          if (!neighbor || neighbor === goalRoom) continue;
-          const penalty = isClosed(neighbor) ? 255 : isGuarded(neighbor) ? GUARDED_TILE_COST : 0;
-          if (!penalty) continue;
-          const t = terrainOf();
-          for (let i = 0; i < 50; i++) {
-            const [x, y] = at(i);
-            if (t.get(x, y) === WALL || matrix.get(x, y) >= penalty) continue;
-            matrix.set(x, y, penalty);
+        const nTop = exits["1"];
+        if (nTop && nTop !== goalRoom) {
+          const penalty = isClosed(nTop) ? 255 : isGuarded(nTop) ? GUARDED_TILE_COST : 0;
+          if (penalty) {
+            const t = terrainOf();
+            for (let i = 0; i < 50; i++) {
+              if (t.get(i, 0) === WALL || matrix.get(i, 0) >= penalty) continue;
+              matrix.set(i, 0, penalty);
+            }
+          }
+        }
+        const nRight = exits["3"];
+        if (nRight && nRight !== goalRoom) {
+          const penalty = isClosed(nRight) ? 255 : isGuarded(nRight) ? GUARDED_TILE_COST : 0;
+          if (penalty) {
+            const t = terrainOf();
+            for (let i = 0; i < 50; i++) {
+              if (t.get(49, i) === WALL || matrix.get(49, i) >= penalty) continue;
+              matrix.set(49, i, penalty);
+            }
+          }
+        }
+        const nBottom = exits["5"];
+        if (nBottom && nBottom !== goalRoom) {
+          const penalty = isClosed(nBottom) ? 255 : isGuarded(nBottom) ? GUARDED_TILE_COST : 0;
+          if (penalty) {
+            const t = terrainOf();
+            for (let i = 0; i < 50; i++) {
+              if (t.get(i, 49) === WALL || matrix.get(i, 49) >= penalty) continue;
+              matrix.set(i, 49, penalty);
+            }
+          }
+        }
+        const nLeft = exits["7"];
+        if (nLeft && nLeft !== goalRoom) {
+          const penalty = isClosed(nLeft) ? 255 : isGuarded(nLeft) ? GUARDED_TILE_COST : 0;
+          if (penalty) {
+            const t = terrainOf();
+            for (let i = 0; i < 50; i++) {
+              if (t.get(0, i) === WALL || matrix.get(0, i) >= penalty) continue;
+              matrix.set(0, i, penalty);
+            }
           }
         }
       }
       return matrix;
     };
     const rc = byXY ? moveTo.call(this, a, b, opts) : moveTo.call(this, goal, opts);
-    if (!onBorder(pos) || rc !== ERR_NO_PATH || goalRoom !== here.room || opts.maxRooms === 1) return rc;
+    if (rc !== ERR_NO_PATH || goalRoom !== hereRoom || opts.maxRooms === 1 || !onBorder(pos)) return rc;
     const end = byXY
-      ? new RoomPosition(a as number, b as number, here.room)
-      : new RoomPosition(goalPos.x, goalPos.y, here.room);
+      ? new RoomPosition(a as number, b as number, hereRoom)
+      : new RoomPosition(goalPos.x, goalPos.y, hereRoom);
     const inside = Object.assign({}, opts, { maxRooms: 1 });
     const last = pos.findPathTo(end, inside).pop();
     if (!last || Math.max(Math.abs(last.x - end.x), Math.abs(last.y - end.y)) > (opts.range ?? 0)) return rc;
