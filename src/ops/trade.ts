@@ -435,16 +435,27 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
     }
     return sum;
   };
+  let committed = 0;
+  if (market.myOrders) {
+    for (const o of market.myOrders) {
+      if (o.type === "buy" && o.active && o.remainingAmount > 0) {
+        committed += o.remainingAmount * o.price * (1 + MARKET_CUT);
+      }
+    }
+  }
+  const buyers = Math.max(1, (market as Market & { buyingRooms?: number }).buyingRooms ?? 1);
+  const available = Math.max(0, credits - committed);
+  const roomCap = available / buyers;
+  const budget = roomCap * BID_SHARE;
   let step = 0;
   let over = most + 1;
   while (over - step > 1) {
     const mid = Math.floor((step + over) / 2);
-    if (bill(mid) <= credits * BID_SHARE) step = mid;
+    if (bill(mid) <= budget) step = mid;
     else over = mid;
   }
-  /** A small balance still buys one lot, or it would never buy anything. */
-  if (step < MIN_LOT && bill(MIN_LOT) <= credits) step = MIN_LOT;
-  const short = Math.max(0, bill(Math.min(most, LOTS_AHEAD * MIN_LOT)) - credits);
+  if (step < MIN_LOT && bill(MIN_LOT) <= roomCap) step = MIN_LOT;
+  const short = Math.max(0, bill(Math.min(most, LOTS_AHEAD * MIN_LOT)) - roomCap);
   const fill = Math.min(step, most);
   const bids: Order[] = [];
   for (let i = 0; i < nameCount; i++) {
