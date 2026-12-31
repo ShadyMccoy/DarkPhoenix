@@ -66,52 +66,139 @@ let intents = new Map<string, DirectionConstant>();
 let working = new Map<string, { pos: RoomPosition; range: number }[]>();
 
 let stuck = new Map<string, { room: string; x: number; y: number; ticks: number; dir: DirectionConstant }>();
+let hasHeldUp = false;
 const STUCK_TICKS = 2;
 /** Shorter waits are normal in a crowd: serving them out of turn costs more than it saves. */
 const HELD_UP_TICKS = 20;
 
+let cacheTick = -1;
+let birthBuilt = false;
+let birthByRoom: Map<string, number[]> | undefined;
+const moveCache = new Map<string, number>();
+const workCache = new Map<string, number>();
+const roomCreepsCache = new Map<string, Creep[]>();
+const exitsCache = new Map<string, Partial<Record<ExitKey, string>> | null>();
+
+function resetCaches(tick: number): void {
+  cacheTick = tick;
+  birthBuilt = false;
+  birthByRoom = undefined;
+  moveCache.clear();
+  workCache.clear();
+  roomCreepsCache.clear();
+  exitsCache.clear();
+}
+
+function syncTick(): void {
+  const now = typeof Game !== "undefined" && typeof Game.time === "number" ? Game.time : -1;
+  if (now !== -1 && now === cacheTick) return;
+  resetCaches(now);
+}
+
+function getBirthByRoom(): Map<string, number[]> | undefined {
+  syncTick();
+  if (birthBuilt) return birthByRoom;
+  birthBuilt = true;
+  const spawns = Game.spawns;
+  if (!spawns) return undefined;
+  for (const name in spawns) {
+    const s = spawns[name];
+    const spawning = s.spawning;
+    if (!spawning || !spawning.directions) continue;
+    const baby = Game.creeps?.[spawning.name];
+    if (!baby || baby.getActiveBodyparts?.(MOVE) !== 0) continue;
+    const roomName = s.pos.roomName;
+    const sx = s.pos.x;
+    const sy = s.pos.y;
+    let list = birthByRoom?.get(roomName);
+    if (!list) {
+      if (!birthByRoom) birthByRoom = new Map();
+      list = [];
+      birthByRoom.set(roomName, list);
+    }
+    for (const d of spawning.directions) {
+      const offset = DIRECTIONS[d];
+      if (offset) list.push((sx + offset[0]) * 50 + (sy + offset[1]));
+    }
+  }
+  return birthByRoom;
+}
+
+function movePartsOf(c: Creep): number {
+  const key = c.name;
+  if (!key) return typeof c.getActiveBodyparts === "function" ? c.getActiveBodyparts(MOVE) : -1;
+  const cached = moveCache.get(key);
+  if (cached !== undefined) return cached;
+  const val = typeof c.getActiveBodyparts === "function" ? c.getActiveBodyparts(MOVE) : -1;
+  moveCache.set(key, val);
+  return val;
+}
+
+function workPartsOf(c: Creep): number {
+  const key = c.name;
+  if (!key) return c.getActiveBodyparts(WORK);
+  const cached = workCache.get(key);
+  if (cached !== undefined) return cached;
+  const val = c.getActiveBodyparts(WORK);
+  workCache.set(key, val);
+  return val;
+}
+
 const jobOf = (c: Creep): string => c.memory.job ?? "";
-const isMiner = (c: Creep): boolean => jobOf(c).startsWith("mine:") || jobOf(c).startsWith("mineMineral:");
-const anchored = (c: Creep): boolean =>
-  !c.my || (isMiner(c) && Boolean(c.memory.arrived)) || c.getActiveBodyparts?.(MOVE) === 0;
-const heavyWorker = (c: Creep): boolean => c.getActiveBodyparts(WORK) > c.getActiveBodyparts(MOVE);
-const hauler = (c: Creep): boolean => c.getActiveBodyparts(WORK) === 0;
+const isMiner = (c: Creep): boolean => {
+  const j = jobOf(c);
+  return j.startsWith("mine:") || j.startsWith("mineMineral:");
+};
+const anchored = (c: Creep): boolean => !c.my || (isMiner(c) && Boolean(c.memory.arrived)) || movePartsOf(c) === 0;
+const heavyWorker = (c: Creep): boolean => workPartsOf(c) > movePartsOf(c);
+const hauler = (c: Creep): boolean => workPartsOf(c) === 0;
 const tender = (c: Creep): boolean => jobOf(c).startsWith("react:");
 const hunter = (c: Creep): boolean => jobOf(c).startsWith("hunt:");
 
 /** From safety into a keeper's reach: everyone but the hunter waits instead. */
 function walksIntoPeril(c: Creep, direction: DirectionConstant): boolean {
-  const { roomName, x, y } = c.pos;
-  const [dx, dy] = DIRECTIONS[direction];
-  return !hunter(c) && inPeril(roomName, x + dx, y + dy) && !inPeril(roomName, x, y);
+  if (hunter(c)) return false;
+  const pos = c.pos;
+  const roomName = pos.roomName;
+  const off = DIRECTIONS[direction];
+  return inPeril(roomName, pos.x + off[0], pos.y + off[1]) && !inPeril(roomName, pos.x, pos.y);
 }
 
 function eachBirthTile(roomName: string, fn: (x: number, y: number) => void): void {
-  const spawns = Game.spawns;
-  if (!spawns) return;
-  for (const s of Object.values(spawns)) {
-    if (s.pos.roomName !== roomName || !s.spawning?.directions) continue;
-    const baby = Game.creeps?.[s.spawning.name];
-    if (!baby || baby.getActiveBodyparts?.(MOVE) !== 0) continue;
-    for (const d of s.spawning.directions) {
-      const offset = DIRECTIONS[d];
-      if (offset) fn(s.pos.x + offset[0], s.pos.y + offset[1]);
-    }
+  const map = getBirthByRoom();
+  if (!map) return;
+  const list = map.get(roomName);
+  if (!list) return;
+  for (const packed of list) {
+    fn(Math.floor(packed / 50), packed % 50);
   }
 }
 
 function isBirthTile(roomName: string, x: number, y: number): boolean {
-  let hit = false;
-  eachBirthTile(roomName, (bx, by) => {
-    if (bx === x && by === y) hit = true;
-  });
-  return hit;
+  const map = getBirthByRoom();
+  if (!map) return false;
+  const list = map.get(roomName);
+  if (!list) return false;
+  const packed = x * 50 + y;
+  for (const entry of list) {
+    if (entry === packed) return true;
+  }
+  return false;
 }
 
 function walksIntoBirth(c: Creep, direction: DirectionConstant): boolean {
+  const map = getBirthByRoom();
+  if (!map) return false;
+  const pos = c.pos;
+  const list = map.get(pos.roomName);
+  if (!list) return false;
   const offset = DIRECTIONS[direction];
   if (!offset) return false;
-  return isBirthTile(c.pos.roomName, c.pos.x + offset[0], c.pos.y + offset[1]);
+  const packed = (pos.x + offset[0]) * 50 + (pos.y + offset[1]);
+  for (const entry of list) {
+    if (entry === packed) return true;
+  }
+  return false;
 }
 const LOADS_AT_SOURCE = /^(haul:src|roadHaul:src|haulMineral):/;
 const waitsForLoad = (c: Creep): boolean =>
@@ -168,35 +255,61 @@ const isPassable = (s: Structure): boolean =>
     s.structureType === STRUCTURE_RAMPART &&
     (Boolean((s as StructureRampart).my) || Boolean((s as StructureRampart).isPublic)));
 
-const isBusyBuilding = (s: Structure): boolean =>
-  (typeof STRUCTURE_SPAWN !== "undefined" && s.structureType === STRUCTURE_SPAWN) ||
-  (typeof STRUCTURE_STORAGE !== "undefined" && s.structureType === STRUCTURE_STORAGE) ||
-  (typeof STRUCTURE_TERMINAL !== "undefined" && s.structureType === STRUCTURE_TERMINAL) ||
-  (typeof STRUCTURE_LINK !== "undefined" && s.structureType === STRUCTURE_LINK) ||
-  (typeof STRUCTURE_LAB !== "undefined" && s.structureType === STRUCTURE_LAB) ||
-  (typeof STRUCTURE_FACTORY !== "undefined" && s.structureType === STRUCTURE_FACTORY) ||
-  (typeof STRUCTURE_POWER_SPAWN !== "undefined" && s.structureType === STRUCTURE_POWER_SPAWN) ||
-  (typeof STRUCTURE_NUKER !== "undefined" && s.structureType === STRUCTURE_NUKER) ||
-  (typeof STRUCTURE_EXTRACTOR !== "undefined" && s.structureType === STRUCTURE_EXTRACTOR);
+let busyBuildingSet: Set<StructureConstant> | undefined;
+function getBusyBuildingSet(): Set<StructureConstant> {
+  if (busyBuildingSet) return busyBuildingSet;
+  const s = new Set<StructureConstant>();
+  if (typeof STRUCTURE_SPAWN !== "undefined") s.add(STRUCTURE_SPAWN);
+  if (typeof STRUCTURE_STORAGE !== "undefined") s.add(STRUCTURE_STORAGE);
+  if (typeof STRUCTURE_TERMINAL !== "undefined") s.add(STRUCTURE_TERMINAL);
+  if (typeof STRUCTURE_LINK !== "undefined") s.add(STRUCTURE_LINK);
+  if (typeof STRUCTURE_LAB !== "undefined") s.add(STRUCTURE_LAB);
+  if (typeof STRUCTURE_FACTORY !== "undefined") s.add(STRUCTURE_FACTORY);
+  if (typeof STRUCTURE_POWER_SPAWN !== "undefined") s.add(STRUCTURE_POWER_SPAWN);
+  if (typeof STRUCTURE_NUKER !== "undefined") s.add(STRUCTURE_NUKER);
+  if (typeof STRUCTURE_EXTRACTOR !== "undefined") s.add(STRUCTURE_EXTRACTOR);
+  busyBuildingSet = s;
+  return s;
+}
 
-const isRoadAt = (room: Room, x: number, y: number): boolean =>
-  typeof STRUCTURE_ROAD !== "undefined" &&
-  ((typeof LOOK_STRUCTURES !== "undefined" &&
-    room.lookForAt(LOOK_STRUCTURES, x, y).some(s => s.structureType === STRUCTURE_ROAD)) ||
-    (typeof LOOK_CONSTRUCTION_SITES !== "undefined" &&
-      room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(s => s.structureType === STRUCTURE_ROAD)));
+const isRoadAt = (room: Room, x: number, y: number): boolean => {
+  if (typeof STRUCTURE_ROAD === "undefined") return false;
+  if (typeof LOOK_STRUCTURES !== "undefined") {
+    for (const s of room.lookForAt(LOOK_STRUCTURES, x, y)) {
+      if (s.structureType === STRUCTURE_ROAD) return true;
+    }
+  }
+  if (typeof LOOK_CONSTRUCTION_SITES !== "undefined") {
+    for (const s of room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y)) {
+      if (s.structureType === STRUCTURE_ROAD) return true;
+    }
+  }
+  return false;
+};
 
 function isReservedPost(roomName: string, x: number, y: number): boolean {
-  return isBirthTile(roomName, x, y) || Boolean(labPosts.get(roomName)?.some(p => p.x === x && p.y === y));
+  if (isBirthTile(roomName, x, y)) return true;
+  const posts = labPosts.get(roomName);
+  if (!posts) return false;
+  for (const p of posts) {
+    if (p.x === x && p.y === y) return true;
+  }
+  return false;
 }
 
 function isNearBusyBuilding(room: Room, x: number, y: number): boolean {
   if (typeof LOOK_STRUCTURES === "undefined" || typeof room.lookForAtArea !== "function") return false;
-  const top = Math.max(0, y - 1);
-  const left = Math.max(0, x - 1);
-  const bottom = Math.min(49, y + 1);
-  const right = Math.min(49, x + 1);
-  return room.lookForAtArea(LOOK_STRUCTURES, top, left, bottom, right, true).some(e => isBusyBuilding(e.structure));
+  const top = y > 0 ? y - 1 : 0;
+  const left = x > 0 ? x - 1 : 0;
+  const bottom = y < 49 ? y + 1 : 49;
+  const right = x < 49 ? x + 1 : 49;
+  const found = room.lookForAtArea(LOOK_STRUCTURES, top, left, bottom, right, true);
+  if (found.length === 0) return false;
+  const busy = getBusyBuildingSet();
+  for (const e of found) {
+    if (busy.has(e.structure.structureType)) return true;
+  }
+  return false;
 }
 
 const isBusyTile = (room: Room, x: number, y: number): boolean =>
@@ -319,6 +432,8 @@ function shut(): CostMatrix {
 }
 
 export function installTraffic(): void {
+  resetCaches(-1);
+  hasHeldUp = false;
   const proto = Creep.prototype as unknown as {
     move: MoveFn;
     moveTo: MoveToFn;
@@ -342,7 +457,11 @@ export function installTraffic(): void {
     const act = proto[verb];
     proto[verb] = function (this: Creep, target: { pos: RoomPosition }, ...rest: unknown[]): ScreepsReturnCode {
       const rc = act.call(this, target, ...rest);
-      if (rc === OK) working.set(this.name, [...(working.get(this.name) ?? []), { pos: target.pos, range }]);
+      if (rc === OK) {
+        const list = working.get(this.name);
+        if (list) list.push({ pos: target.pos, range });
+        else working.set(this.name, [{ pos: target.pos, range }]);
+      }
       return rc;
     };
   }
@@ -354,91 +473,123 @@ export function installTraffic(): void {
     b?: number | MoveToOpts,
     c?: MoveToOpts
   ): ScreepsReturnCode {
+    const pos = this.pos;
     const byXY = typeof a === "number";
-    const target = byXY ? this.pos : (a as RoomPosition | { pos: RoomPosition });
-    const here = { room: this.pos.roomName, x: this.pos.x, y: this.pos.y };
-    const door = doorToward(here, ("pos" in target ? target.pos : target).roomName);
+    const target = byXY ? pos : (a as RoomPosition | { pos: RoomPosition });
+    const targetPos = "pos" in target ? target.pos : target;
+    const here = { room: pos.roomName, x: pos.x, y: pos.y };
+    const door = doorToward(here, targetPos.roomName);
     const goal = door ? new RoomPosition(door.x, door.y, door.room) : target;
-    const goalPos = "pos" in goal ? goal.pos : goal;
+    const goalPos = door ? (goal as RoomPosition) : targetPos;
     const goalRoom = goalPos.roomName;
-    const opts: MoveToOpts = {
-      ...((byXY ? c : b) as MoveToOpts | undefined),
-      ...(door ? { range: 0, maxRooms: undefined } : {}),
-      ignoreCreeps: true,
-      costCallback: (roomName: string, matrix: CostMatrix) => {
-        const room = Game.rooms[roomName];
-        const guarded = isGuarded(roomName);
-        const closed = isClosed(roomName);
-        if (closed && roomName !== this.pos.roomName && roomName !== goalRoom) return shut();
-        let terrain: RoomTerrain | undefined;
-        const terrainOf = (): RoomTerrain => {
-          if (!terrain) terrain = Game.map.getRoomTerrain(roomName);
-          return terrain;
-        };
-        if (guarded) {
-          // A cost overrides the terrain under it, walls included.
-          const t = terrainOf();
-          eachGuardedTile(roomName, (x, y) => {
-            if (t.get(x, y) === WALL || matrix.get(x, y) >= GUARDED_TILE_COST) return;
-            matrix.set(x, y, GUARDED_TILE_COST);
-          });
+    const rawOpts = (byXY ? c : b) as MoveToOpts | undefined;
+    const opts: MoveToOpts = rawOpts ? Object.assign({}, rawOpts) : {};
+    if (door) {
+      opts.range = 0;
+      opts.maxRooms = undefined;
+    }
+    opts.ignoreCreeps = true;
+    opts.costCallback = (roomName: string, matrix: CostMatrix) => {
+      syncTick();
+      const room = Game.rooms[roomName];
+      const guarded = isGuarded(roomName);
+      const closed = isClosed(roomName);
+      if (closed && roomName !== pos.roomName && roomName !== goalRoom) return shut();
+      let terrain: RoomTerrain | undefined;
+      const terrainOf = (): RoomTerrain => {
+        if (!terrain) terrain = Game.map.getRoomTerrain(roomName);
+        return terrain;
+      };
+      if (guarded) {
+        // A cost overrides the terrain under it, walls included.
+        const t = terrainOf();
+        eachGuardedTile(roomName, (x, y) => {
+          if (t.get(x, y) === WALL || matrix.get(x, y) >= GUARDED_TILE_COST) return;
+          matrix.set(x, y, GUARDED_TILE_COST);
+        });
+      }
+      if (room) {
+        const wait = stuck.get(this.name);
+        const off =
+          wait && wait.ticks >= HELD_UP_TICKS && wait.room === roomName && wait.x === pos.x && wait.y === pos.y
+            ? DIRECTIONS[wait.dir]
+            : undefined;
+        const bx = off ? wait!.x + off[0] : -1;
+        const by = off ? wait!.y + off[1] : -1;
+        let creeps = roomCreepsCache.get(roomName);
+        if (!creeps) {
+          creeps = room.find(FIND_CREEPS);
+          roomCreepsCache.set(roomName, creeps);
         }
-        if (room) {
-          const wait = stuck.get(this.name);
-          const off =
-            wait &&
-            wait.ticks >= HELD_UP_TICKS &&
-            wait.room === roomName &&
-            wait.x === this.pos.x &&
-            wait.y === this.pos.y
-              ? DIRECTIONS[wait.dir]
-              : undefined;
-          const bx = off ? wait!.x + off[0] : -1;
-          const by = off ? wait!.y + off[1] : -1;
-          for (const other of room.find(FIND_CREEPS)) {
-            if (other.id === this.id) continue;
-            const cost =
-              !other.my || anchored(other)
-                ? 255
-                : heavyWorker(other) || (other.pos.x === bx && other.pos.y === by)
-                ? HEAVY_WORKER_COST
-                : CREEP_COST;
-            matrix.set(other.pos.x, other.pos.y, cost);
+        for (const other of creeps) {
+          if (other.id === this.id) continue;
+          const opos = other.pos;
+          const cost =
+            !other.my || anchored(other)
+              ? 255
+              : heavyWorker(other) || (opos.x === bx && opos.y === by)
+              ? HEAVY_WORKER_COST
+              : CREEP_COST;
+          matrix.set(opos.x, opos.y, cost);
+        }
+        if (birthByRoom) {
+          const list = birthByRoom.get(roomName);
+          if (list) {
+            for (const packed of list) {
+              matrix.set(Math.floor(packed / 50), packed % 50, 255);
+            }
           }
+        } else if (!birthBuilt) {
           eachBirthTile(roomName, (x, y) => matrix.set(x, y, 255));
-          for (const { x, y } of (!tender(this) && labPosts.get(roomName)) || []) {
-            matrix.set(x, y, Math.max(matrix.get(x, y), PERIL_COST));
-          }
-          for (const tile of (!hunter(this) && perilIn(roomName)?.tiles) || []) {
-            const [x, y] = [Math.floor(tile / 50), tile % 50];
-            if (matrix.get(x, y) < PERIL_COST) matrix.set(x, y, PERIL_COST);
-          }
         }
-        const exits = typeof Game.map.describeExits === "function" ? Game.map.describeExits(roomName) : null;
-        if (exits) {
-          for (const [key, at] of EXIT_BORDERS) {
-            const neighbor = exits[key];
-            if (!neighbor || neighbor === goalRoom) continue;
-            const penalty = isClosed(neighbor) ? 255 : isGuarded(neighbor) ? GUARDED_TILE_COST : 0;
-            if (!penalty) continue;
-            const t = terrainOf();
-            for (let i = 0; i < 50; i++) {
-              const [x, y] = at(i);
-              if (t.get(x, y) === WALL || matrix.get(x, y) >= penalty) continue;
-              matrix.set(x, y, penalty);
+        if (!tender(this)) {
+          const posts = labPosts.get(roomName);
+          if (posts) {
+            for (const p of posts) {
+              const cur = matrix.get(p.x, p.y);
+              if (cur < PERIL_COST) matrix.set(p.x, p.y, PERIL_COST);
             }
           }
         }
-        return matrix;
+        if (!hunter(this)) {
+          const tiles = perilIn(roomName)?.tiles;
+          if (tiles) {
+            for (const tile of tiles) {
+              const x = Math.floor(tile / 50);
+              const y = tile % 50;
+              if (matrix.get(x, y) < PERIL_COST) matrix.set(x, y, PERIL_COST);
+            }
+          }
+        }
       }
+      let exits = exitsCache.get(roomName);
+      if (exits === undefined) {
+        exits = typeof Game.map.describeExits === "function" ? Game.map.describeExits(roomName) : null;
+        exitsCache.set(roomName, exits);
+      }
+      if (exits) {
+        for (const [key, at] of EXIT_BORDERS) {
+          const neighbor = exits[key];
+          if (!neighbor || neighbor === goalRoom) continue;
+          const penalty = isClosed(neighbor) ? 255 : isGuarded(neighbor) ? GUARDED_TILE_COST : 0;
+          if (!penalty) continue;
+          const t = terrainOf();
+          for (let i = 0; i < 50; i++) {
+            const [x, y] = at(i);
+            if (t.get(x, y) === WALL || matrix.get(x, y) >= penalty) continue;
+            matrix.set(x, y, penalty);
+          }
+        }
+      }
+      return matrix;
     };
     const rc = byXY ? moveTo.call(this, a, b, opts) : moveTo.call(this, goal, opts);
-    if (!onBorder(this.pos) || rc !== ERR_NO_PATH || goalRoom !== here.room || opts.maxRooms === 1) return rc;
+    if (!onBorder(pos) || rc !== ERR_NO_PATH || goalRoom !== here.room || opts.maxRooms === 1) return rc;
     const end = byXY
       ? new RoomPosition(a as number, b as number, here.room)
       : new RoomPosition(goalPos.x, goalPos.y, here.room);
-    const inside = { ...opts, maxRooms: 1 };
-    const last = this.pos.findPathTo(end, inside).pop();
+    const inside = Object.assign({}, opts, { maxRooms: 1 });
+    const last = pos.findPathTo(end, inside).pop();
     if (!last || Math.max(Math.abs(last.x - end.x), Math.abs(last.y - end.y)) > (opts.range ?? 0)) return rc;
     // eslint-disable-next-line no-underscore-dangle
     delete this.memory._move;
@@ -448,13 +599,18 @@ export function installTraffic(): void {
 
 /** Call before any creep acts. */
 export function beginTraffic(): void {
+  resetCaches(typeof Game !== "undefined" && typeof Game.time === "number" ? Game.time : -1);
+  hasHeldUp = false;
   const still = new Map<string, { room: string; x: number; y: number; ticks: number; dir: DirectionConstant }>();
   for (const [name, dir] of intents.entries()) {
     const c = Game.creeps[name];
     if (!c || c.fatigue > 0) continue;
     const was = stuck.get(name);
-    const same = was !== undefined && was.room === c.pos.roomName && was.x === c.pos.x && was.y === c.pos.y;
-    still.set(name, { room: c.pos.roomName, x: c.pos.x, y: c.pos.y, ticks: same ? was!.ticks + 1 : 0, dir });
+    const pos = c.pos;
+    const same = was !== undefined && was.room === pos.roomName && was.x === pos.x && was.y === pos.y;
+    const ticks = same ? was!.ticks + 1 : 0;
+    if (ticks >= HELD_UP_TICKS) hasHeldUp = true;
+    still.set(name, { room: pos.roomName, x: pos.x, y: pos.y, ticks, dir });
   }
   stuck = still;
   intents = new Map();
@@ -476,20 +632,23 @@ export function resolveTraffic(): void {
   }
   const tucked = new Set<string>();
 
-  // Whoever is held up for good asks first: a blocker makes one move a tick, and two creeps trading places use it up.
-  const waited = (name: string): number => {
-    const ticks = stuck.get(name)?.ticks ?? 0;
-    return ticks >= HELD_UP_TICKS ? ticks : 0;
-  };
   // Blockers ordered here join the queue, so a whole column shuffles forward.
-  const queue = [...intents.keys()].sort((a, b) => waited(b) - waited(a));
+  const queue = [...intents.keys()];
+  if (hasHeldUp) {
+    // Whoever is held up for good asks first: a blocker makes one move a tick, and two creeps trading places use it up.
+    const waited = (name: string): number => {
+      const ticks = stuck.get(name)?.ticks ?? 0;
+      return ticks >= HELD_UP_TICKS ? ticks : 0;
+    };
+    queue.sort((a, b) => waited(b) - waited(a));
+  }
   for (const name of queue) {
     if (tucked.has(name)) continue;
     const mover = Game.creeps[name];
     const direction = intents.get(name);
     if (!mover || !direction || mover.fatigue > 0) continue;
-    const [dx, dy] = DIRECTIONS[direction];
-    const blocker = occupant.get(tileKey(mover.pos.roomName, mover.pos.x + dx, mover.pos.y + dy));
+    const off = DIRECTIONS[direction];
+    const blocker = occupant.get(tileKey(mover.pos.roomName, mover.pos.x + off[0], mover.pos.y + off[1]));
     if (!blocker || tucked.has(blocker.name)) continue;
     const held = (stuck.get(mover.name)?.ticks ?? 0) >= STUCK_TICKS;
     const passesEmpty = held && Boolean(mover.memory.d) && !blocker.memory.d && blocker.store.getUsedCapacity() === 0;
@@ -535,6 +694,7 @@ const SWAMP = 2;
  * step it onto the best open neighbour. Empty pure-CARRY creeps prefer swamp over plain since they pay no fatigue.
  */
 export function stepOffBusyTile(creep: Creep): boolean {
+  syncTick();
   if (!creep.my || creep.spawning || creep.fatigue > 0 || anchored(creep)) return false;
   if (intents.has(creep.name) || working.has(creep.name) || heavyWorker(creep)) return false;
   const { roomName, x, y } = creep.pos;
