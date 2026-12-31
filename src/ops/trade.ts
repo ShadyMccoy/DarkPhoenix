@@ -455,7 +455,7 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
     else over = mid;
   }
   if (step < MIN_LOT && bill(MIN_LOT) <= roomCap) step = MIN_LOT;
-  const short = Math.max(0, bill(Math.min(most, LOTS_AHEAD * MIN_LOT)) - roomCap);
+  const short = Math.max(0, bill(Math.min(most, LOTS_AHEAD * MIN_LOT)) - available);
   const fill = Math.min(step, most);
   const bids: Order[] = [];
   for (let i = 0; i < nameCount; i++) {
