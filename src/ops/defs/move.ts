@@ -80,7 +80,31 @@ export function roomRaided(room: string): boolean {
   return raidsNow().has(room) || liveRaidIn(room);
 }
 
+const terrainExitCache = new Map<string, RoomPosition[]>();
+
 function roomExits(room: Room, exitDir: ExitConstant): RoomPosition[] {
+  if (typeof Game.map?.getRoomTerrain === "function") {
+    const key = `${room.name}:${exitDir}`;
+    const cached = terrainExitCache.get(key);
+    if (cached !== undefined) return cached;
+    let terrain: RoomTerrain | undefined;
+    try {
+      terrain = Game.map.getRoomTerrain(room.name);
+    } catch {
+      terrain = undefined;
+    }
+    if (terrain) {
+      const out: RoomPosition[] = [];
+      for (let i = 0; i < 50; i++) {
+        const x = exitDir === FIND_EXIT_LEFT ? 0 : exitDir === FIND_EXIT_RIGHT ? 49 : i;
+        const y = exitDir === FIND_EXIT_TOP ? 0 : exitDir === FIND_EXIT_BOTTOM ? 49 : i;
+        if (terrain.get(x, y) % 2 !== TERRAIN_MASK_WALL) out.push(new RoomPosition(x, y, room.name));
+      }
+      if (terrainExitCache.size >= 512) terrainExitCache.clear();
+      terrainExitCache.set(key, out);
+      return out;
+    }
+  }
   const tick = Game.time;
   let entry = exitCache.get(room);
   if (!entry) {
