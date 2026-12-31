@@ -15,13 +15,8 @@ const LAB_OFFSETS: [number, number][] = [
   [1, 2]
 ];
 
-function openTerrain(exits: { n?: boolean; s?: boolean; e?: boolean; w?: boolean }, swampBelt = false): string[] {
+function openTerrain(exits: { n?: boolean; s?: boolean; e?: boolean; w?: boolean }): string[] {
   const rows = BORDERED_TERRAIN.map(r => r.split(""));
-  if (swampBelt) {
-    for (let y = 10; y <= 40; y++) {
-      for (let x = 1; x <= 48; x++) rows[y][x] = "~";
-    }
-  }
   for (let i = 20; i <= 30; i++) {
     if (exits.n) rows[0][i] = ".";
     if (exits.s) rows[49][i] = ".";
@@ -34,7 +29,7 @@ function openTerrain(exits: { n?: boolean; s?: boolean; e?: boolean; w?: boolean
 }
 
 describe("gym: 2-colony raw-mineral terminal share -> synth KH -> boost (no market)", function () {
-  this.timeout(60000);
+  this.timeout(90000);
   const bot = opsBot("ops-boost-share-raw");
 
   function runScenario(donorK: number, ticks: number) {
@@ -53,7 +48,7 @@ describe("gym: 2-colony raw-mineral terminal share -> synth KH -> boost (no mark
       ...towers(6),
       ...extensions(40, { energy: 50, level: 6 })
     ]);
-    sim.addRoom(ROOM_B, openTerrain({ n: true }), [
+    sim.addRoom(ROOM_B, openTerrain({ n: true, w: true, s: true }), [
       { type: "controller", x: 25, y: 10, owned: true, level: 6, progress: 0 },
       { type: "source", x: 40, y: 25 },
       { type: "source", x: 10, y: 25 },
@@ -64,12 +59,30 @@ describe("gym: 2-colony raw-mineral terminal share -> synth KH -> boost (no mark
       ...towers(6),
       ...extensions(40, { energy: 50, level: 6 })
     ]);
-    sim.addRoom(SWAMP_TRANSIT, openTerrain({ n: true, s: true }, true), [
-      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 }
+    sim.addRoom(SWAMP_TRANSIT, openTerrain({ s: true, n: true }), [
+      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
+      { type: "source", x: 20, y: 20 },
+      { type: "source", x: 30, y: 20 }
     ]);
     sim.addRoom(REMOTE_SRC, openTerrain({ s: true }), [
       { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
-      { type: "source", x: 25, y: 25 }
+      { type: "source", x: 20, y: 20 },
+      { type: "source", x: 30, y: 20 }
+    ]);
+    sim.addRoom("W2N0", openTerrain({ e: true, w: true }), [
+      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
+      { type: "source", x: 20, y: 20 },
+      { type: "source", x: 30, y: 20 }
+    ]);
+    sim.addRoom("W3N0", openTerrain({ e: true }), [
+      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
+      { type: "source", x: 20, y: 20 },
+      { type: "source", x: 30, y: 20 }
+    ]);
+    sim.addRoom("W1S0", openTerrain({ n: true }), [
+      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 },
+      { type: "source", x: 20, y: 20 },
+      { type: "source", x: 30, y: 20 }
     ]);
 
     const roomMineral = (room: string, res: string): number =>
@@ -127,7 +140,7 @@ describe("gym: 2-colony raw-mineral terminal share -> synth KH -> boost (no mark
     };
   }
 
-  it("Room A ships raw K to Room B (holding H + 3 labs + swamp remote), B reacts >= 300 KH and boosts >= 1 creep", () => {
+  it("Room A ships raw K to Room B (holding H + 3 labs + spawn-saturating remotes), B reacts >= 300 KH and boosts >= 1 creep", () => {
     const TICKS = 2000;
     const control = runScenario(0, TICKS);
     const shared = runScenario(10000, TICKS);
