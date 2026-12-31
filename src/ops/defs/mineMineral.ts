@@ -18,7 +18,7 @@ import type { BodyShape } from "../../sizing";
 import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
 
-export function scoreMineMineral(body: BodyShape, arrivalTtl: number, mineralAmount = Infinity): OpScore {
+export function scoreMineMineral(body: BodyShape, arrivalTtl: number, mineralAmount = Infinity, worth = 1.5): OpScore {
   if (arrivalTtl <= 0 || body.work <= 0 || mineralAmount <= 0) return invalidScore("no ttl, WORK, or mineral");
   const gross = (body.work * HARVEST_MINERAL_POWER) / EXTRACTOR_PERIOD;
   const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
@@ -29,7 +29,7 @@ export function scoreMineMineral(body: BodyShape, arrivalTtl: number, mineralAmo
     arrivalTtl,
     cpEt: 0,
     consumes: { energyEt, spawnPartsEt, cpuPerTick },
-    value: gross * 1.5 - energyEt,
+    value: gross * worth - energyEt,
     note: `${body.work}W mineral yields ${gross.toFixed(2)} u/t (body ${energyEt.toFixed(2)} e/t @ ttl ${arrivalTtl})`
   };
 }

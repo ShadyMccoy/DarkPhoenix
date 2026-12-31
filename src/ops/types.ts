@@ -165,6 +165,7 @@ export interface Den {
   sources: number;
   /** The lairs that guard a source. The mineral's is left alone. */
   lairs: StructureKeeperLair[];
+  mineralLairs?: StructureKeeperLair[];
   keepers: Creep[];
 }
 
@@ -222,6 +223,7 @@ export interface NodeGraph {
   relayNodes: WorldNode[];
   /** The home mineral, with its extractor once one stands. */
   mineralNode: WorldNode | null;
+  remoteMinerals?: WorldNode[];
   terminalNode: WorldNode | null;
   /** Other owned rooms' storages, seen by a room that has one of its own. */
   banks?: WorldNode[];
