@@ -256,21 +256,21 @@ export function scoreHaul(
 
 const HAUL_OPTS_PLAIN: Record<number, MoveToOpts> = {
   4: { reusePath: 4 },
-  5: { reusePath: 5 },
-  8: { reusePath: 8 },
-  10: { reusePath: 10 }
+  5: { reusePath: 15 },
+  8: { reusePath: 20 },
+  10: { reusePath: 25 }
 };
 const HAUL_OPTS_HEAVY: Record<number, MoveToOpts> = {
   4: { reusePath: 4, plainCost: 5, swampCost: 25 },
-  5: { reusePath: 5, plainCost: 5, swampCost: 25 },
-  8: { reusePath: 8, plainCost: 5, swampCost: 25 },
-  10: { reusePath: 10, plainCost: 5, swampCost: 25 }
+  5: { reusePath: 15, plainCost: 5, swampCost: 25 },
+  8: { reusePath: 20, plainCost: 5, swampCost: 25 },
+  10: { reusePath: 25, plainCost: 5, swampCost: 25 }
 };
 const HAUL_OPTS_LIGHT: Record<number, MoveToOpts> = {
   4: { reusePath: 4, ignoreRoads: true, plainCost: 2, swampCost: 2 },
-  5: { reusePath: 5, ignoreRoads: true, plainCost: 2, swampCost: 2 },
-  8: { reusePath: 8, ignoreRoads: true, plainCost: 2, swampCost: 2 },
-  10: { reusePath: 10, ignoreRoads: true, plainCost: 2, swampCost: 2 }
+  5: { reusePath: 15, ignoreRoads: true, plainCost: 2, swampCost: 2 },
+  8: { reusePath: 20, ignoreRoads: true, plainCost: 2, swampCost: 2 },
+  10: { reusePath: 25, ignoreRoads: true, plainCost: 2, swampCost: 2 }
 };
 
 export function runHauling(
