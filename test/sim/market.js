@@ -88,6 +88,13 @@ function syntheticMarket({ scale, depth = 1, range = ENERGY.range, sellers = tru
       if (!mine) sim.addOrder({ type: o.type, resourceType: o.good, price: o.price, amount: Math.ceil(o.flow * EVERY), roomName: o.room });
       else mine.remainingAmount = mine.amount = Math.min(most, mine.remainingAmount + Math.ceil(o.flow * EVERY));
     }
+    for (const [good, r] of Object.entries(RAWS)) {
+      let left = Math.round(r.offered * depth * EVERY);
+      const offers = standing
+        .filter(x => x.user && x.type === "sell" && x.active && x.resourceType === good && x.price < r.ask * scale * 1000)
+        .sort((a, b) => a.price - b.price);
+      for (const offer of offers) if (left > 0) left -= sim.buyFrom(offer._id, left);
+    }
     if (!sellers) return;
     for (const [good, r] of Object.entries(RAWS)) {
       let left = Math.round(r.flow * depth * EVERY);

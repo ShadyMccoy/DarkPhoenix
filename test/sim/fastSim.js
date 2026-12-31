@@ -770,6 +770,7 @@ class FastSim {
     /** Orders by id, prices in thousandths of a credit as the server keeps them. */
     this.marketOrders = {};
     this.incoming = [];
+    this.outgoing = [];
     this.marketHistory = { all: [] };
     /** Terminals of trading partners, in rooms the bot cannot see. */
     this.farTerminals = {};
@@ -1000,6 +1001,26 @@ class FastSim {
     return units;
   }
 
+  /** Another player buys `amount` from one of our sell orders. Returns the units that changed hands. */
+  buyFrom(orderId, amount) {
+    const order = this.marketOrders[orderId];
+    if (!order || order.type !== "sell" || !order.active || !order.user) return 0;
+    const desk = Object.values(this.roomObjects).find(o => o.type === "terminal" && o.room === order.roomName);
+    if (!desk || !desk.store) return 0;
+    const available = desk.store[order.resourceType] || 0;
+    const units = Math.min(amount, order.remainingAmount, available);
+    if (units <= 0) return 0;
+    order.remainingAmount -= units;
+    desk.store[order.resourceType] = available - units;
+    this.user.money += units * order.price;
+    this.outgoing.unshift({
+      _id: fastDriver.makeId(), time: this.gameTime - 1, resourceType: order.resourceType, amount: units,
+      from: order.roomName, to: "E9N9", order: { id: orderId, type: "sell", price: order.price / 1000 }
+    });
+    this.outgoing.length = Math.min(this.outgoing.length, 100);
+    return units;
+  }
+
   /** What `resourceType` traded for on each of the last days. */
   setHistory(resourceType, prices) {
     const days = prices.map((avgPrice, i) => ({
@@ -1173,7 +1194,10 @@ class FastSim {
       userPowerCreeps: {},
       userCodeTimestamp: this.codeTimestamp,
       terminalConnectivity: {},
-      transactions: { incoming: this.incoming.map(t => ({ ...t })) },
+      transactions: {
+        incoming: this.incoming.map(t => ({ ...t })),
+        outgoing: this.outgoing.map(t => ({ ...t }))
+      },
       roomEventLog: this._eventLogView(),
       market: this._marketView()
     };
@@ -1881,6 +1905,7 @@ class FastSim {
       marketOrders: this.marketOrders,
       marketHistory: this.marketHistory,
       incoming: this.incoming,
+      outgoing: this.outgoing,
       farTerminals: this.farTerminals,
       observedRooms: [...this.observedRooms]
     };
@@ -1930,6 +1955,7 @@ class FastSim {
       all: Array.isArray(loadedHistory.all) ? loadedHistory.all : []
     };
     sim.incoming = Array.isArray(snap.incoming) ? snap.incoming : [];
+    sim.outgoing = Array.isArray(snap.outgoing) ? snap.outgoing : [];
     sim.farTerminals =
       snap.farTerminals && typeof snap.farTerminals === "object" && !Array.isArray(snap.farTerminals)
         ? snap.farTerminals
