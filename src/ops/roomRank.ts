@@ -1,7 +1,7 @@
 import { Far, plan } from "./imagine";
 import { Flood, Place, TerrainOf, limitRooms, roomsApart, roomsConnect } from "./paths";
 import { ObservedNode, RoomRankEntry } from "./ambient";
-import { holderIn, huntWalk, lastHolder, usualPrices } from "./nodes";
+import { holderIn, huntWalk, lastHolder, marketHistory } from "./nodes";
 import { openTerrainOf } from "./rooms";
 import { planSpawnSpot } from "./placement";
 import { rankOwnerSig } from "./colonies";
@@ -261,7 +261,7 @@ function liveWorld(): Record<string, LandFacts> {
   const world: Record<string, LandFacts> = {};
   const entry = (room: string): LandFacts => world[room] ?? (world[room] = { sources: [] });
   const facts = Memory.opsRooms ?? {};
-  const prices = { usual: usualPrices() };
+  const prices = marketHistory();
   for (const [room, fact] of Object.entries(facts)) {
     const land = entry(room);
     if (fact.guards && fact.guards.length > 0) land.lairs = fact.guards.length;

@@ -1023,8 +1023,9 @@ class FastSim {
 
   /** What `resourceType` traded for on each of the last days. */
   setHistory(resourceType, prices) {
+    const volume = resourceType.length === 1 || resourceType === "energy" ? 500000 : 5000;
     const days = prices.map((avgPrice, i) => ({
-      resourceType, date: `2026-01-${String(i + 1).padStart(2, "0")}`, transactions: 10, volume: 10000, avgPrice, stddevPrice: 0
+      resourceType, date: `2026-01-${String(i + 1).padStart(2, "0")}`, transactions: 10, volume, avgPrice, stddevPrice: 0
     }));
     this.marketHistory[resourceType] = days;
     this.marketHistory.all = this.marketHistory.all.filter(d => d.resourceType !== resourceType).concat(days);

@@ -185,7 +185,7 @@ const STEP = 0.001;
 /** With nobody else bidding, the share of the cheapest offer a first bid starts at. */
 const OPENING = 0.5;
 
-const thousandths = (price: number): number => Math.round(price * 1000) / 1000;
+export const thousandths = (price: number): number => Math.round(price * 1000) / 1000;
 
 /** Credits a unit that accepting the cheapest offer costs, shipping included, or null with no offers. */
 export function offerCost(offers: Quote[], credit: number): number | null {

@@ -3429,15 +3429,18 @@ function mineableIn(sources: WorldNode[], miningRoomOf: Record<string, string>, 
   return sources.filter(s => miningRoomOf[s.id] === room);
 }
 
-export function usualPrices(): Market["usual"] {
-  const usual = new Map<string, number | null>();
-  return resource => {
-    if (!usual.has(resource)) {
-      const days = Object.values(Game.market?.getHistory?.(resource as MarketResourceConstant) ?? {});
-      usual.set(resource, median(days.map(d => d.avgPrice)));
+export function marketHistory(): Required<Pick<Market, "usual" | "traded">> {
+  const days = new Map<string, { price: number | null; volume: number | null }>();
+  const middleDay = (resource: string) => {
+    let known = days.get(resource);
+    if (!known) {
+      const history = Object.values(Game.market?.getHistory?.(resource as MarketResourceConstant) ?? {});
+      known = { price: median(history.map(d => d.avgPrice)), volume: median(history.map(d => d.volume)) };
+      days.set(resource, known);
     }
-    return usual.get(resource) ?? null;
+    return known;
   };
+  return { usual: resource => middleDay(resource).price, traded: resource => middleDay(resource).volume };
 }
 
 function marketFor(home: string, buyingRooms = 1): Market & { buyingRooms: number } {
@@ -3490,7 +3493,7 @@ function marketFor(home: string, buyingRooms = 1): Market & { buyingRooms: numbe
       }
       return out;
     },
-    usual: usualPrices(),
+    ...marketHistory(),
     bids: resource => book(ORDER_BUY, resource),
     asks: resource => book(ORDER_SELL, resource)
   };
