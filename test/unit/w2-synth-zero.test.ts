@@ -58,7 +58,7 @@ const makeMarket = (): Market => {
   };
 };
 
-function planRoomWithLabs(termStore: Record<string, number>, labCount: number): OpPlan {
+function planRoomWithLabs(termStore: Record<string, number>, labCount: number, withoutPosts = false): OpPlan {
   const rcl = 7;
   const budget = 5600;
   const stor = {
@@ -131,10 +131,14 @@ function planRoomWithLabs(termStore: Record<string, number>, labCount: number): 
           stores: [],
           terminal: term,
           labs,
-          posts: [
-            { x: 24, y: 20 },
-            { x: 25, y: 20 }
-          ],
+          ...(withoutPosts
+            ? {}
+            : {
+                posts: [
+                  { x: 24, y: 20 },
+                  { x: 25, y: 20 }
+                ]
+              }),
           walks: {},
           edges: {}
         } as unknown as WorldNode)
@@ -291,6 +295,16 @@ describe("W2-SYNTH-ZERO: protect raw boost starter stock in active lab rooms", (
     const xOffer = plan.ops.find((o): o is OpOf<"offer"> => o.kind === "offer" && o.inputs.resource === "X");
     assert.isDefined(xOffer, "surplus X above starter batch should still be offered");
     assert.isAtMost(xOffer!.inputs.amount, 4000, "must retain 1000 X for labs when offering surplus");
+  });
+
+  it("retains <=1000 raw boost crumbs even when labState is null (idle react / missing posts)", () => {
+    const plan = planRoomWithLabs({ Z: 507, K: 300, O: 500, L: 219 }, 6, true);
+    for (const ore of ["Z", "K", "O", "L"]) {
+      assert.isUndefined(
+        plan.ops.find(o => (o.kind === "offer" || o.kind === "sell") && o.inputs.resource === ore),
+        `must retain ${ore} even when labState is null`
+      );
+    }
   });
 
   it("leaves 0-lab rooms free to offer or sell small raw mineral stocks", () => {
