@@ -1012,9 +1012,38 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   return done();
 }
 
-function bodyStats(creep: Creep): { work: number; carry: number; move: number; effMove: number } {
+interface BodyStats {
+  work: number;
+  carry: number;
+  move: number;
+  effMove: number;
+}
+
+interface BodyStatsEntry {
+  stats: BodyStats;
+  bodyLen: number;
+  hitsMax: number;
+}
+
+const bodyStatsCache = new Map<string, BodyStatsEntry>();
+let bodyStatsPruneAt = 0;
+
+function pruneBodyStats(): void {
+  if (typeof Game === "undefined" || !Game.creeps) return;
+  const liveIds = new Set<string>();
+  for (const name in Game.creeps) {
+    const id = Game.creeps[name]?.id;
+    if (id) liveIds.add(id);
+  }
+  for (const key of bodyStatsCache.keys()) {
+    if (!liveIds.has(key) && !(key in Game.creeps)) bodyStatsCache.delete(key);
+  }
+}
+
+function bodyStats(creep: Creep, allowCache = true): BodyStats {
   const body = creep.body;
-  if (!body || body.length === 0) {
+  const bodyLen = body ? body.length : 0;
+  if (bodyLen === 0) {
     const activeMove = creep.getActiveBodyparts(MOVE);
     return {
       work: creep.getActiveBodyparts(WORK),
@@ -1023,12 +1052,25 @@ function bodyStats(creep: Creep): { work: number; carry: number; move: number; e
       effMove: activeMove
     };
   }
+  const key = creep.id || creep.name;
+  const hits = creep.hits;
+  const hitsMax = creep.hitsMax;
+  const healthy = typeof hits === "number" && typeof hitsMax === "number" && hits === hitsMax;
+  if (allowCache && healthy && key) {
+    const cached = bodyStatsCache.get(key);
+    if (cached && cached.bodyLen === bodyLen && cached.hitsMax === hitsMax) {
+      return cached.stats;
+    }
+  } else if (!allowCache && key) {
+    bodyStatsCache.delete(key);
+  }
   let work = 0;
   let carry = 0;
   let moves = 0;
   let effMove = 0;
   let boosted = false;
-  for (const p of body) {
+  for (let idx = 0; idx < bodyLen; idx++) {
+    const p = body[idx];
     if (p.hits <= 0) continue;
     const t = p.type;
     if (t === WORK) work++;
@@ -1044,7 +1086,15 @@ function bodyStats(creep: Creep): { work: number; carry: number; move: number; e
       }
     }
   }
-  return { work, carry, move: moves, effMove: boosted ? effMove : moves };
+  const stats: BodyStats = { work, carry, move: moves, effMove: boosted ? effMove : moves };
+  if (allowCache && healthy && key) {
+    if (typeof Game !== "undefined" && bodyStatsCache.size > 200 && Game.time >= bodyStatsPruneAt) {
+      bodyStatsPruneAt = Game.time + 50;
+      pruneBodyStats();
+    }
+    bodyStatsCache.set(key, { stats, bodyLen, hitsMax });
+  }
+  return stats;
 }
 
 export function haulRun(
@@ -1073,7 +1123,7 @@ export function haulRun(
       : roaded && tiles > 0
       ? tiles
       : Math.max(1, i.dist - 1);
-  const { work, carry, move, effMove } = bodyStats(creep);
+  const { work, carry, move, effMove } = bodyStats(creep, !i.boost);
   const wait = effMove > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * effMove)) : 0;
   const unpavedExtra = roaded && hasEdge && edge.dist > edge.steps ? 2 * (edge.dist - edge.steps) : 0;
   const loadedTicks = loadedTripTicks(work, carry, effMove, steps, roaded) + unpavedExtra;
