@@ -798,7 +798,7 @@ function boostRoomObjects(level, opts = {}) {
 }
 
 function boostUpgradeGh(opts = {}) {
-  const { useMarket = false, terminalGH = 0, ticks = useMarket ? 5000 : 2500 } = opts;
+  const { useMarket = false, terminalGH = 0, ticks = useMarket ? 8000 : 2500 } = opts;
   return botFile => {
     const sim = new FastSim({ botFile, gclLevel: 1, logConsole: false, audit: true });
     sim.addRoom(
@@ -955,7 +955,7 @@ function boostHaulMine(opts = {}) {
 }
 
 const BOOST_LINKS = [
-  { id: "boost-upgrade-gh", ask: "level 6 buys+reacts GH via cheap market (>=1.35 CP/e)", run: boostUpgradeGh({ useMarket: true, ticks: 5000 }) },
+  { id: "boost-upgrade-gh", ask: "level 6 buys+reacts GH via cheap market (>=1.35 CP/e)", run: boostUpgradeGh({ useMarket: true, ticks: 8000 }) },
   { id: "boost-upgrade-stock", ask: "level 6 boosts upgraders from stocked GH (>=1.35 CP/e)", run: boostUpgradeGh({ useMarket: false, terminalGH: 3000, ticks: 2500 }) },
   { id: "boost-haul-mine", ask: "level 7 boosts long/swamp haul+mine (KH+ZO+UO)", run: boostHaulMine({ ticks: 3000, warm: 1000 }) }
 ];
