@@ -6032,15 +6032,17 @@ function samePickMemo(m: PickMemo, graph: NodeGraph, plan: OpPlan, gameTime: num
     return false;
   }
   const room = graph.rooms[graph.roomName];
+  const spawnNode = graph.spawnNode;
+  const ctrlNode = graph.controllerNode;
   if (
     m.energyAvailable !== room.energyAvailable ||
     m.energyCapacityAvailable !== room.energyCapacityAvailable ||
     m.banked !== bankedEnergy(graph) ||
-    m.inflowEt !== graph.spawnNode?.inflowEt ||
-    m.spawnBuf !== graph.spawnNode?.bufferedEnergy ||
-    m.ctrlBuf !== graph.controllerNode?.bufferedEnergy ||
-    m.downgrade !== graph.controllerNode?.controller?.ticksToDowngrade ||
-    m.ctrlLink !== linkEnergyOf(graph.controllerNode) ||
+    m.inflowEt !== spawnNode?.inflowEt ||
+    m.spawnBuf !== spawnNode?.bufferedEnergy ||
+    m.ctrlBuf !== ctrlNode?.bufferedEnergy ||
+    m.downgrade !== ctrlNode?.controller?.ticksToDowngrade ||
+    m.ctrlLink !== linkEnergyOf(ctrlNode) ||
     m.colonyRoom !== graph.colony?.room ||
     m.colonyCtrl !== graph.colony?.controllerNodeId
   ) {
@@ -6048,12 +6050,14 @@ function samePickMemo(m: PickMemo, graph: NodeGraph, plan: OpPlan, gameTime: num
   }
   const ops = plan.ops;
   for (let i = 0; i < m.opLen; i++) {
-    if (ops[i] !== m.opRefs[i] || Boolean(ops[i].retiring) !== m.opRetiring[i]) return false;
+    const op = ops[i];
+    if (op !== m.opRefs[i] || Boolean(op.retiring) !== m.opRetiring[i]) return false;
   }
   const relays = graph.relayNodes;
   if (relays.length !== m.relayLen) return false;
   for (let i = 0; i < m.relayLen; i++) {
-    if (relays[i] !== m.relayNodes[i] || linkEnergyOf(relays[i]) !== m.relayLinks[i]) return false;
+    const r = relays[i];
+    if (r !== m.relayNodes[i] || linkEnergyOf(r) !== m.relayLinks[i]) return false;
   }
   for (let i = 0; i < m.extraBufLen; i++) {
     if ((m.extraBufNodes[i]?.bufferedEnergy ?? 0) !== m.extraBufVals[i]) return false;
@@ -6061,7 +6065,7 @@ function samePickMemo(m: PickMemo, graph: NodeGraph, plan: OpPlan, gameTime: num
   for (let i = 0; i < m.reserveLen; i++) {
     if (m.reserveNodes[i]?.reservedUntil !== m.reserveVals[i]) return false;
   }
-  const spawns = graph.spawnNode?.spawns;
+  const spawns = spawnNode?.spawns;
   if (spawns !== m.spawns || (spawns?.length ?? 0) !== m.spawnLen) return false;
   if (spawns) {
     for (let i = 0; i < m.spawnLen; i++) {
@@ -6072,15 +6076,11 @@ function samePickMemo(m: PickMemo, graph: NodeGraph, plan: OpPlan, gameTime: num
   if (creeps !== m.creeps || creeps.length !== m.creepLen) return false;
   for (let i = 0; i < m.creepLen; i++) {
     const c = creeps[i];
-    if (
-      c !== m.creepRefs[i] ||
-      c.memory.job !== m.creepJobs[i] ||
-      Boolean(c.spawning) !== m.creepSpawning[i] ||
-      c.ticksToLive !== m.creepTtl[i] ||
-      Boolean(c.memory.adopted) !== m.creepAdopted[i]
-    ) {
+    if (c !== m.creepRefs[i] || Boolean(c.spawning) !== m.creepSpawning[i] || c.ticksToLive !== m.creepTtl[i]) {
       return false;
     }
+    const mem = c.memory;
+    if (mem.job !== m.creepJobs[i] || Boolean(mem.adopted) !== m.creepAdopted[i]) return false;
   }
   const openSites = graph.openSites;
   if (openSites !== m.openSites || (openSites?.length ?? 0) !== m.siteLen) return false;
@@ -6118,6 +6118,8 @@ function savePickMemo(
   const room = graph.rooms[graph.roomName];
   const ops = plan.ops;
   const nodes = graph.nodes;
+  const spawnNode = graph.spawnNode;
+  const ctrlNode = graph.controllerNode;
   m.graph = graph;
   m.result = result;
   m.gameTime = gameTime;
@@ -6129,11 +6131,11 @@ function savePickMemo(
   m.energyAvailable = room.energyAvailable;
   m.energyCapacityAvailable = room.energyCapacityAvailable;
   m.banked = bankedEnergy(graph);
-  m.inflowEt = graph.spawnNode?.inflowEt;
-  m.spawnBuf = graph.spawnNode?.bufferedEnergy;
-  m.ctrlBuf = graph.controllerNode?.bufferedEnergy;
-  m.downgrade = graph.controllerNode?.controller?.ticksToDowngrade;
-  m.ctrlLink = linkEnergyOf(graph.controllerNode);
+  m.inflowEt = spawnNode?.inflowEt;
+  m.spawnBuf = spawnNode?.bufferedEnergy;
+  m.ctrlBuf = ctrlNode?.bufferedEnergy;
+  m.downgrade = ctrlNode?.controller?.ticksToDowngrade;
+  m.ctrlLink = linkEnergyOf(ctrlNode);
   m.colonyRoom = graph.colony?.room;
   m.colonyCtrl = graph.colony?.controllerNodeId;
 
@@ -6174,7 +6176,7 @@ function savePickMemo(
     m.relayLinks[i] = linkEnergyOf(r);
   }
 
-  const spawns = graph.spawnNode?.spawns;
+  const spawns = spawnNode?.spawns;
   m.spawns = spawns;
   const spawnLen = spawns ? spawns.length : 0;
   m.spawnLen = spawnLen;
@@ -6187,11 +6189,12 @@ function savePickMemo(
   m.creepLen = creeps.length;
   for (let i = 0; i < creeps.length; i++) {
     const c = creeps[i];
+    const mem = c.memory;
     m.creepRefs[i] = c;
-    m.creepJobs[i] = c.memory.job;
+    m.creepJobs[i] = mem.job;
     m.creepSpawning[i] = Boolean(c.spawning);
     m.creepTtl[i] = c.ticksToLive;
-    m.creepAdopted[i] = Boolean(c.memory.adopted);
+    m.creepAdopted[i] = Boolean(mem.adopted);
   }
 
   const openSites = graph.openSites;
@@ -6261,12 +6264,34 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     understaffed,
     minesByCtrl
   } = headcount(graph, plan, hired);
-  const incomplete = understaffed.filter(x => x.op.kind !== "react");
+  const isSpawnFeed = (op: Op): boolean =>
+    isHaulLike(op) &&
+    op.inputs.toNodeId === graph.spawnNode?.id &&
+    op.inputs.supply.at !== graph.spawnNode?.id &&
+    !isCtrlHaul(op);
+  const isPrimaryFeedMine = (op: Op): boolean => op.kind === "mine" && op.priority === 500;
+  const isPrimaryFeedHaul = (op: Op): boolean =>
+    (isSpawnFeed(op) && op.priority === 400) ||
+    (isHaulLike(op) && op.inputs.supply.at === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
 
-  // One tender makes every upgrader worth more, so while the labs work for our own creeps it waits for no gap.
-  const boostTender = understaffed.find(
-    x => x.op.kind === "react" && (x.op.inputs.boost || x.op.inputs.own) && x.have === 0
-  );
+  const incomplete: { op: Op; have: number }[] = [];
+  let boostTender: { op: Op; have: number } | undefined;
+  let filler: { op: Op; have: number } | undefined;
+  let guardOp: { op: Op; have: number } | undefined;
+  let clearCoreOp: { op: Op; have: number } | undefined;
+  const primaryIncomplete: { op: Op; have: number }[] = [];
+  for (const x of understaffed) {
+    const op = x.op;
+    if (op.kind === "react") {
+      if (!boostTender && (op.inputs.boost || op.inputs.own) && x.have === 0) boostTender = x;
+      continue;
+    }
+    incomplete.push(x);
+    if (!filler && op.kind === "fill") filler = x;
+    if (!guardOp && op.kind === "guard") guardOp = x;
+    if (!clearCoreOp && op.kind === "clearCore") clearCoreOp = x;
+    if (isPrimaryFeedMine(op) || isPrimaryFeedHaul(op)) primaryIncomplete.push(x);
+  }
   const ownTender = boostTender?.op.kind === "react" && boostTender.op.inputs.own;
   const waiting = understaffed[0];
   if (incomplete.length === 0 && waiting && !ownTender) {
@@ -6299,7 +6324,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     const hiddenDue = buildClearsInGap
       ? plan.ops.reduce(
           (sum, op) =>
-            !op.retiring && !BODILESS.includes(op.kind) && sinkWaitsForBuild(op)
+            !op.retiring && !BODILESS_SET.has(op.kind) && sinkWaitsForBuild(op)
               ? sum + Math.max(0, op.target - staffOf(op, op.replaceLead + gap))
               : sum,
           0
@@ -6326,15 +6351,6 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     (ctrlNode?.controller?.ticksToDowngrade ?? Infinity) >= DOWNGRADE_GUARD &&
     (ctrlNode?.bufferedEnergy ?? 0) < opsBodyCost(op.body) &&
     (spawnNode?.bufferedEnergy ?? 0) < opsBodyCost(op.body) / 2;
-  const isSpawnFeed = (op: Op): boolean =>
-    isHaulLike(op) &&
-    op.inputs.toNodeId === graph.spawnNode?.id &&
-    op.inputs.supply.at !== graph.spawnNode?.id &&
-    !isCtrlHaul(op);
-  const isPrimaryFeedMine = (op: Op): boolean => op.kind === "mine" && op.priority === 500;
-  const isPrimaryFeedHaul = (op: Op): boolean =>
-    (isSpawnFeed(op) && op.priority === 400) ||
-    (isHaulLike(op) && op.inputs.supply.at === graph.spawnNode?.id && op.inputs.toNodeId === graph.spawnNode?.id);
 
   const minesIn = (room: string): Op[] =>
     plan.ops.filter(m => m.kind === "mine" && graph.nodes[m.inputs.sourceNodeId]?.room === room);
@@ -6342,7 +6358,15 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const chainIdxOf = (op: Op): number => {
     if (op.kind === "hunt") {
       // Just ahead of all that works in the room it opens.
-      return Math.min(999, ...minesIn(op.inputs.room).map(chainIdxOf)) - 0.5;
+      const room = op.inputs.room;
+      let best = 999;
+      for (const m of plan.ops) {
+        if (m.kind === "mine" && graph.nodes[m.inputs.sourceNodeId]?.room === room) {
+          const ci = chainIdxOf(m);
+          if (ci < best) best = ci;
+        }
+      }
+      return best - 0.5;
     }
     if (op.kind === "mine" || op.kind === "breach") return Math.max(0, Math.round((500 - op.priority) / 10));
     if (isHaulLike(op) && !isCtrlHaul(op) && op.inputs.supply.at !== op.inputs.toNodeId) {
@@ -6350,16 +6374,14 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     }
     return 999;
   };
-  const primaryIncomplete = incomplete.filter(x => isPrimaryFeedMine(x.op) || isPrimaryFeedHaul(x.op));
 
   // A missing filler comes right after the first miner and hauler, and before them when the bank can feed it.
-  const filler = incomplete.find(x => x.op.kind === "fill");
   if (filler && filler.have === 0 && (bankFlow(graph) > 0 || !primaryIncomplete.some(x => x.have === 0))) {
     const cost = opsBodyCost(filler.op.body);
     if (cost <= energyAvailable) return spawnPick(filler.op, true, "filler", [filler], 0);
     if (cost <= energyCapacityAvailable) return spawnPick(filler.op, false, "filler", [filler], 0);
   }
-  const guard = incomplete.find(x => x.op.kind === "guard") ?? incomplete.find(x => x.op.kind === "clearCore");
+  const guard = guardOp ?? clearCoreOp;
   if (
     guard &&
     ((guard.op.kind === "guard" && graph.raids[graph.roomName]) || !primaryIncomplete.some(x => x.have === 0))
@@ -6646,19 +6668,20 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
         } else {
           // 5. Expand outward ONE complete source chain at a time (src1, src2, ..., srcN),
           //    then scale remaining bridge/upgrade!
+          const tierOf = (op: Op): number => {
+            const ci = chainIdxOf(op);
+            if (ci < 999) return ci;
+            const k = op.kind;
+            if (k === "fill") return 1;
+            if (k === "reserve") return isCushionedReserve(op) ? 1300 : 50;
+            if (k === "claim" || k === "cross" || k === "scout" || k === "scavenge") return 50;
+            if (isCtrlHaul(op)) return 1000;
+            if (k === "upgrade") return 1100;
+            return 1200;
+          };
           pickList = incomplete.sort((a, b) => {
-            const tier = (op: Op): number => {
-              const ci = chainIdxOf(op);
-              if (ci < 999) return ci;
-              if (op.kind === "fill") return 1;
-              if (op.kind === "reserve") return isCushionedReserve(op) ? 1300 : 50;
-              if (["claim", "cross", "scout", "scavenge"].includes(op.kind)) return 50;
-              if (isCtrlHaul(op)) return 1000;
-              if (op.kind === "upgrade") return 1100;
-              return 1200;
-            };
-            const ta = tier(a.op);
-            const tb = tier(b.op);
+            const ta = tierOf(a.op);
+            const tb = tierOf(b.op);
             if (ta !== tb) return ta - tb;
             if (ta === 50) {
               const diff = urgentReserveDiff(a.op, b.op);
@@ -6682,8 +6705,10 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     pickList = [boostTender];
   }
 
-  // A sink may not spend what replacing a producing body due soon will need
-  // (ignoring producers already deferred behind urgent backpressure upgrades).
+  const underSet = understaffed.length > 0 ? new Set<Op>() : undefined;
+  if (underSet) {
+    for (const x of understaffed) underSet.add(x.op);
+  }
   let reserve = 0;
   for (const op of staffed) {
     if (!producing(op)) continue;
@@ -6697,39 +6722,51 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     ) {
       continue;
     }
-    let under = false;
-    for (const x of understaffed) {
-      if (x.op === op) {
-        under = true;
-        break;
-      }
-    }
-    if (under) continue;
+    if (underSet?.has(op)) continue;
     if (staffOf(op, op.replaceLead + REPLACE_HORIZON) < op.target) reserve = cost;
   }
   // With one spawn, nothing else may still be in it when the core crew needs replacing.
-  const spawns = spawnNode?.spawns ?? [];
-  const singleSpawn = spawns.length <= 1;
-  const postTile = spawnNode?.post;
-  const postSpawns = postTile ? spawns.filter(s => s.pos && cheb(s.pos, postTile) <= 1) : [];
-  const idleSpawns = spawns.filter(s => !s.spawning);
-  const onlyPostSpawnIdle = postSpawns.length === 1 && idleSpawns.length === 1 && idleSpawns[0] === postSpawns[0];
-  const tellerVital =
-    singleSpawn || onlyPostSpawnIdle
-      ? staffed.filter(
-          op =>
-            op.kind === "haul" &&
-            op.inputs.supply.at === spawnNode?.id &&
-            op.inputs.toNodeId === spawnNode?.id &&
-            op.body.move === 0
-        )
-      : [];
-  const vital = [
-    ...(singleSpawn ? staffed.filter(op => op.kind === "fill" || isPrimaryFeedMine(op) || isPrimaryFeedHaul(op)) : []),
-    ...tellerVital
-  ];
+  const spawns = spawnNode?.spawns;
+  const spawnCount = spawns ? spawns.length : 0;
+  const singleSpawn = spawnCount <= 1;
+  let onlyPostSpawnIdle = false;
+  if (!singleSpawn && spawns && spawnNode?.post) {
+    const postTile = spawnNode.post;
+    let postCount = 0;
+    let postSpawn: StructureSpawn | undefined;
+    let idleCount = 0;
+    let idleSpawn: StructureSpawn | undefined;
+    for (const s of spawns) {
+      if (s.pos && cheb(s.pos, postTile) <= 1) {
+        postCount++;
+        postSpawn = s;
+      }
+      if (!s.spawning) {
+        idleCount++;
+        idleSpawn = s;
+      }
+    }
+    onlyPostSpawnIdle = postCount === 1 && idleCount === 1 && idleSpawn === postSpawn;
+  }
+  const needVital = singleSpawn || onlyPostSpawnIdle;
+  let vital: Op[] | undefined;
+  if (needVital) {
+    const spawnNodeId = spawnNode?.id;
+    for (const op of staffed) {
+      const isCore = singleSpawn && (op.kind === "fill" || isPrimaryFeedMine(op) || isPrimaryFeedHaul(op));
+      const isTeller =
+        op.kind === "haul" &&
+        op.inputs.supply.at === spawnNodeId &&
+        op.inputs.toNodeId === spawnNodeId &&
+        op.body.move === 0;
+      if (isCore || isTeller) {
+        if (!vital) vital = [];
+        vital.push(op);
+      }
+    }
+  }
   const imminentVital = (op: Op): { op: Op; slack: number } | null => {
-    if (vital.length === 0 || op.heartbeat || vital.includes(op)) return null;
+    if (!vital || op.heartbeat || vital.includes(op)) return null;
     const ticks = opsPartCount(op.body) * SPAWN_TICKS_PER_PART;
     let best: { op: Op; slack: number } | null = null;
     for (const v of vital) {
