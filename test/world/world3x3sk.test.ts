@@ -147,16 +147,33 @@ describe("3x3 SK gym world", () => {
         assert.equal(exts.length, C.CONTROLLER_STRUCTURES.extension[level], `${room} ext count`);
         assert.equal(spawns.length, expectSpawns, `${room} spawn count`);
         const p1 = { x: term.x, y: term.y + 1 };
-        const p2 = { x: term.x - 1, y: term.y + 1 };
+        const p2 = level >= 8 ? { x: term.x - 1, y: term.y + 2 } : { x: term.x - 1, y: term.y + 1 };
         for (const lab of labs) {
           const d1 = Math.max(Math.abs(lab.x - p1.x), Math.abs(lab.y - p1.y));
           const d2 = Math.max(Math.abs(lab.x - p2.x), Math.abs(lab.y - p2.y));
           assert.isAtMost(Math.min(d1, d2), 1, `${room} lab (${lab.x},${lab.y}) reachable from posts`);
         }
+        if (labs.length >= 3) {
+          const hasPair = labs.some((a: any, i: number) =>
+            labs.some(
+              (b: any, j: number) =>
+                i !== j &&
+                labs.every(
+                  (c: any, k: number) =>
+                    k === i ||
+                    k === j ||
+                    (Math.max(Math.abs(c.x - a.x), Math.abs(c.y - a.y)) <= 2 &&
+                      Math.max(Math.abs(c.x - b.x), Math.abs(c.y - b.y)) <= 2)
+                )
+            )
+          );
+          assert.isTrue(hasPair, `${room} has 2 input labs within range 2 of all ${labs.length} labs`);
+        }
       }
     };
     checkSeeded(6, 3, 1);
     checkSeeded(7, 6, 2);
+    checkSeeded(8, 10, 3);
 
     const res = runGym({
       botFile: BOT_FILE,
@@ -176,5 +193,20 @@ describe("3x3 SK gym world", () => {
     assert.isObject(res.orders);
     assert.isNumber(res.market.minCredits);
     assert.isNumber(res.market.endCredits);
+
+    const res8 = runGym({
+      botFile: BOT_FILE,
+      level: 8,
+      seeded: true,
+      until: 20,
+      maxSimTicks: 20,
+      market: "1",
+      skip: false,
+      quiet: true
+    });
+    assert.equal(res8.errors, 0, res8.firstError || "unexpected L8 sim error");
+    assert.equal(res8.simTicks, 20);
+    assert.equal(res8.clock, 20);
+    assert.equal(res8.finished, false);
   });
 });
