@@ -212,17 +212,20 @@ describe("FIX-SPAWNLINK-FILLER-STEAL: outbound spawn.link protection", () => {
       stores: [emptyStorage],
       linkInflowEt: 0
     } as WorldNode;
+    const g = global as any;
     const c1 = makeCreep({ x: 26, y: 25 });
     assert.strictEqual(pickupTargetAt(c1.creep, emptyNode, 50, 400), link);
     assert.deepEqual(takeEnergyAt(c1.creep, emptyNode, 50), { found: true, took: 400 });
     assert.deepEqual(c1.actions, ["withdraw:spawnLink"]);
 
+    g.Game.time += 1;
     const lowNode = { ...emptyNode, stores: [lowStorage] } as WorldNode;
     const c2 = makeCreep({ x: 26, y: 25 });
     assert.strictEqual(pickupTargetAt(c2.creep, lowNode, 50, 400), link);
     assert.deepEqual(takeEnergyAt(c2.creep, lowNode, 50), { found: true, took: 400 });
     assert.deepEqual(c2.actions, ["withdraw:spawnLink"]);
 
+    g.Game.time += 1;
     const noStoreNode = { ...emptyNode, stores: [] } as WorldNode;
     const c3 = makeCreep({ x: 26, y: 25 });
     assert.strictEqual(pickupTargetAt(c3.creep, noStoreNode, 50, 400), link);
