@@ -497,5 +497,78 @@ describe("ops/shards", () => {
       splitCpu(18);
       assert.deepEqual(calls, [{ zShardMost: 225, [other]: 75 }]);
     });
+
+    describe("shards without rooms", () => {
+      let calls: Record<string, number>[];
+
+      beforeEach(() => {
+        calls = [];
+        console.log = () => undefined;
+        Game.cpu.setShardLimits = (limits: Record<string, number>) => {
+          calls.push(limits);
+          return 0;
+        };
+        Memory.opsRooms = { W0S30: { gates: [makeGate("shardNear", "W0S30"), makeGate("shardX", "W0S30")] } };
+      });
+
+      it("takes a shard that says it has no rooms down to 3 CPU, and gives 3 to one beyond a gate that has none", () => {
+        const told = nextShard();
+        setGlobal("InterShardMemory", {
+          getRemote: (s: string) => (s === told ? JSON.stringify([makeNews("W0S30", 4)]) : ""),
+          setLocal: () => undefined
+        });
+        Memory.opsRooms = { W0S30: { gates: [makeGate(told, "W0S30"), makeGate("shardX", "W0S30")] } };
+        Game.cpu.shardLimits = { shard0: 272, [told]: 28, shardFar: 0 };
+        splitCpu(33);
+        assert.deepEqual(calls, [{ shard0: 294, [told]: 3, shardFar: 0, shardX: 3 }]);
+      });
+
+      it("does not cut a shard that has told nothing: it may have rooms", () => {
+        const silent = nextShard();
+        Memory.opsRooms = {};
+        Game.cpu.shardLimits = { shard0: 272, [silent]: 28 };
+        splitCpu(33);
+        assert.deepEqual(calls, []);
+      });
+
+      it("shares what a roomless shard gives up by rooms", () => {
+        const [ours, told] = [nextShard(), nextShard()];
+        setGlobal("InterShardMemory", {
+          getRemote: (s: string) => JSON.stringify([makeNews("W0S30", 0, s === ours ? 5 : undefined)]),
+          setLocal: () => undefined
+        });
+        Memory.opsRooms = {};
+        Game.cpu.shardLimits = { shard0: 230, [ours]: 20, [told]: 50 };
+        splitCpu(10);
+        assert.deepEqual(calls, [{ shard0: 198, [ours]: 99, [told]: 3 }]);
+      });
+
+      it("works when all the CPU is on one shard", () => {
+        Game.cpu.shardLimits = { shard0: 300 };
+        splitCpu(33);
+        assert.deepEqual(calls, [{ shard0: 294, shardNear: 3, shardX: 3 }]);
+      });
+
+      it("does nothing on a server without shards", () => {
+        deleteGlobal("InterShardMemory");
+        setGlobal("Game", { time: 100, cpu: {} });
+        assert.doesNotThrow(() => splitCpu(1));
+      });
+
+      it("asks for nothing once each has some", () => {
+        Game.cpu.shardLimits = { shard0: 294, shardNear: 3, shardX: 3 };
+        splitCpu(33);
+        assert.deepEqual(calls, []);
+      });
+
+      it("does not go below the floor of the shard that pays, nor against Memory.shareCpu", () => {
+        Game.cpu.shardLimits = { shard0: 25 };
+        splitCpu(1);
+        Memory.shareCpu = false;
+        Game.cpu.shardLimits = { shard0: 300 };
+        splitCpu(1);
+        assert.deepEqual(calls, []);
+      });
+    });
   });
 });

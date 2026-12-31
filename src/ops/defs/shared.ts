@@ -9,6 +9,7 @@ import {
 } from "../../primitives";
 
 export { CLAIM_LIFE };
+export const INVADER = "Invader";
 import type { Crew, Score } from "../contract";
 import { Flow, Good, flow } from "../flow";
 import type { OpScore, OpsBodyShape, Refill, WorldNode } from "../types";

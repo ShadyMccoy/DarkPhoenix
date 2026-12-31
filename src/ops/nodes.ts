@@ -50,6 +50,7 @@ import {
   limitChanges,
   limitKey,
   limitRooms,
+  roomXY,
   roomsApart,
   roomsConnect,
   tripBetween
@@ -58,6 +59,7 @@ import {
   ClaimTarget,
   Colony,
   Den,
+  HeldRemote,
   NodeEdge,
   NodeGraph,
   Op,
@@ -1896,6 +1898,66 @@ const canClearCore = (
   return true;
 };
 
+/** Invaders hold it with no core left to renew their reservation, so every CLAIM there brings its end nearer. */
+const canWearDown = (
+  o: ObservedNode,
+  liveCtrl: StructureController | undefined | null,
+  me: string | undefined
+): boolean => {
+  const { core, closedUntil = 0 } = roomFacts()[o.room] ?? {};
+  const held = (o.takenUntil ?? 0) - Game.time;
+  return (
+    Boolean(o.taken && o.invaders) &&
+    held > 0 &&
+    held <= RESERVE_MAX &&
+    !core &&
+    closedUntil <= Game.time &&
+    !o.sealed &&
+    canClearCore(o, liveCtrl, me)
+  );
+};
+
+const canClearHeldCore = (
+  o: ObservedNode,
+  liveCtrl: StructureController | undefined | null,
+  me: string | undefined
+): boolean => {
+  const { core, closedUntil = 0 } = roomFacts()[o.room] ?? {};
+  const held = o.takenUntil !== undefined ? o.takenUntil - Game.time : undefined;
+  if (!core || closedUntil > Game.time || o.sealed || isGuarded(o.room)) return false;
+  if (o.taken && !o.invaders) return false;
+  if (o.taken && held !== undefined && held > RESERVE_MAX) return false;
+  return canClearCore(o, liveCtrl, me);
+};
+
+/** By the room that would mine them. */
+function heldRemotesOf(
+  controllers: ObservedNode[],
+  sources: ObservedNode[],
+  hubs: Place[],
+  atOnce: boolean
+): Record<string, HeldRemote[]> {
+  const held: Record<string, HeldRemote[]> = {};
+  if (controllers.length === 0) return held;
+  const { owners } = miningOwners(
+    sources.filter(s => controllers.some(c => c.id === s.controllerNodeId)),
+    hubs,
+    () => false,
+    atOnce
+  );
+  for (const { id, room } of controllers) {
+    for (const s of sources) {
+      const home = s.controllerNodeId === id ? owners[s.id] : undefined;
+      if (!home) continue;
+      const list = held[home] ?? (held[home] = []);
+      const known = list.find(h => h.controllerNodeId === id);
+      if (known) known.sourceNodeIds.push(s.id);
+      else list.push({ room, controllerNodeId: id, sourceNodeIds: [s.id] });
+    }
+  }
+  return held;
+}
+
 function dangerIn(room: string): number {
   const { foeAt } = roomFacts()[room] ?? {};
   return foeAt === undefined ? 0 : dangerAfter(Game.time - foeAt);
@@ -2284,6 +2346,7 @@ interface Realm {
   sheds: Record<string, { room: string; controllerNodeId: string }>;
   claimMine: Record<string, ClaimTarget[]>;
   coreClear: Record<string, string[]>;
+  heldRemotes: Record<string, HeldRemote[]>;
   voyages: Record<string, Voyage>;
   hunts: Record<string, Hunt & { home: string }>;
 }
@@ -2608,6 +2671,17 @@ function readRealm(
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
   }
   for (const s of sources) if (hunts[s.room]) miningRoomOf[s.id] = hunts[s.room].home;
+  const toClaim = new Set([
+    ...flatMap(Object.values(claimMine), list => list.map(c => c.controllerNodeId)),
+    ...Object.values(colonies).map(c => c.controllerNodeId)
+  ]);
+  const wearable = known.filter(
+    o =>
+      o.kind === "controller" &&
+      !toClaim.has(o.id) &&
+      (canWearDown(o, rooms.get(o.room)?.controller, me) || canClearHeldCore(o, rooms.get(o.room)?.controller, me))
+  );
+  const heldRemotes = heldRemotesOf(wearable, sources, hubs, atOnce);
   const { of: lookoutOf, by: watchedBy } = within(ASIDE, () => lookoutsOf(hubs));
   return {
     hubs,
@@ -2618,6 +2692,7 @@ function readRealm(
     sheds,
     claimMine,
     coreClear,
+    heldRemotes,
     voyages,
     hunts,
     pending: minersPending || voyagesPending
@@ -3560,6 +3635,115 @@ const canObserve = (from: string, target: string, range: number): boolean => {
   return dist !== undefined && Number.isFinite(dist) && dist <= range;
 };
 
+interface SweepCandidate {
+  room: string;
+  highway: number;
+  dist: number;
+}
+
+const OBSERVER_SWEEP_STALE = 2000;
+const OBSERVER_SWEEP_BUCKET = 5000;
+const OBSERVER_SWEEP_CPU_SHARE = 0.7;
+const sweepCandidatesCache = new Map<string, SweepCandidate[]>();
+
+const formatRoomName = (rx: number, ry: number): string =>
+  `${rx >= 0 ? `E${rx}` : `W${-rx - 1}`}${ry >= 0 ? `S${ry}` : `N${-ry - 1}`}`;
+
+const isHighwayXY = (rx: number, ry: number): boolean => {
+  const ax = rx >= 0 ? rx : -rx - 1;
+  const ay = ry >= 0 ? ry : -ry - 1;
+  return ax % 10 === 0 || ay % 10 === 0;
+};
+
+function sweepCandidatesFor(origin: string, range: number): SweepCandidate[] {
+  const key = `${origin}:${range}`;
+  const cached = sweepCandidatesCache.get(key);
+  if (cached) return cached;
+  if (!SAME_SHARD_ROOM.test(origin) || range <= 0) {
+    sweepCandidatesCache.set(key, []);
+    return [];
+  }
+  const { rx, ry } = roomXY(origin);
+  const out: SweepCandidate[] = [];
+  for (let dx = -range; dx <= range; dx++) {
+    for (let dy = -range; dy <= range; dy++) {
+      if (dx === 0 && dy === 0) continue;
+      const tx = rx + dx;
+      const ty = ry + dy;
+      out.push({
+        room: formatRoomName(tx, ty),
+        highway: isHighwayXY(tx, ty) ? 1 : 0,
+        dist: Math.max(Math.abs(dx), Math.abs(dy))
+      });
+    }
+  }
+  out.sort((a, b) => a.highway - b.highway || a.dist - b.dist || (a.room < b.room ? -1 : a.room > b.room ? 1 : 0));
+  sweepCandidatesCache.set(key, out);
+  return out;
+}
+
+const hasSpareSweepCpu = (): boolean => {
+  const cpu = Game.cpu;
+  if (typeof cpu?.bucket === "number" && cpu.bucket < OBSERVER_SWEEP_BUCKET) return false;
+  if (
+    typeof cpu?.limit === "number" &&
+    typeof cpu?.getUsed === "function" &&
+    cpu.getUsed() >= cpu.limit * OBSERVER_SWEEP_CPU_SHARE
+  ) {
+    return false;
+  }
+  return true;
+};
+
+const isNormalSweepRoom = (room: string): boolean => {
+  if (typeof Game.map?.getRoomStatus !== "function") return true;
+  return Game.map.getRoomStatus(room)?.status === "normal";
+};
+
+function idleSweepTargets(
+  origin: string,
+  range: number,
+  worldCache: NonNullable<Memory["opsWorld"]>,
+  observerCount: number
+): string[] {
+  const maxTargets = Math.max(8, observerCount + 4);
+  const facts = roomFacts();
+  const now = Game.time;
+  const ownedRooms = new Set<string>([origin]);
+  for (const entry of Object.values(worldCache)) {
+    if (entry.kind === "controller" && entry.owned) ownedRooms.add(entry.room);
+  }
+  const eligible: { room: string; seenTier: number; seenAt: number; highway: number; dist: number }[] = [];
+  let bestCount = 0;
+  for (const c of sweepCandidatesFor(origin, range)) {
+    if (Game.rooms[c.room] || ownedRooms.has(c.room)) continue;
+    const rawSeen = facts[c.room]?.seen;
+    const seenAt = typeof rawSeen === "number" && Number.isFinite(rawSeen) ? rawSeen : undefined;
+    if (seenAt !== undefined && now - seenAt < OBSERVER_SWEEP_STALE) continue;
+    if (!canObserve(origin, c.room, range) || !isNormalSweepRoom(c.room)) continue;
+    eligible.push({
+      room: c.room,
+      seenTier: seenAt === undefined ? 0 : 1,
+      seenAt: seenAt ?? -1,
+      highway: c.highway,
+      dist: c.dist
+    });
+    if (c.highway === 0 && seenAt === undefined) {
+      bestCount++;
+      if (bestCount >= maxTargets) break;
+    }
+  }
+  eligible.sort(
+    (a, b) =>
+      a.seenTier - b.seenTier ||
+      a.seenAt - b.seenAt ||
+      a.highway - b.highway ||
+      a.dist - b.dist ||
+      (a.room < b.room ? -1 : a.room > b.room ? 1 : 0)
+  );
+  return eligible.slice(0, maxTargets).map(e => e.room);
+}
+
 /** Rooms where creeps of ours dig or settle: what lies there on the ground is their own work. */
 function worksites(cache: TickWorldCache): Set<string> {
   const rooms = new Set(Object.values(cache.realm.colonies).map(c => c.room));
@@ -3773,7 +3957,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (raid) raids[name] = raid;
   }
   const cutOff: Record<string, true> = {};
-  for (const name of ours) if (wayRaided(room.name, name)) cutOff[name] = true;
+  const heldRemotes = realm.heldRemotes[room.name] ?? [];
+  for (const name of [...ours, ...heldRemotes.map(h => h.room)]) if (wayRaided(room.name, name)) cutOff[name] = true;
   const hasActiveMine = (targetRoom: string): boolean => {
     const ids = new Set<string>();
     for (const s of sourceNodes) if (s.room === targetRoom) ids.add(s.id);
@@ -3786,12 +3971,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
       return job.startsWith("mine:") && ids.has(job.slice(5));
     });
   };
+  const heldRemoteRooms = new Set(heldRemotes.map(h => h.room));
+  const canAffordClaim = (homeScan.room.energyCapacityAvailable ?? 0) >= CLAIMER_COST;
   const cores: Record<string, { x: number; y: number; hits: number }> = {};
   for (const [name, core] of cache.cores) {
     if (
       name === room.name ||
       ours.has(name) ||
       coreClearRooms.has(name) ||
+      (canAffordClaim && heldRemoteRooms.has(name) && !cutOff[name]) ||
       (realm.lookoutOf[name] === room.name && hasActiveMine(name))
     ) {
       cores[name] = core;
@@ -3800,7 +3988,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   if (spawnNode) {
     const mineableIds = new Set(mineable.map(s => s.id));
-    const mineableCtrlIds = new Set(mineable.map(s => s.controllerNodeId).filter(Boolean) as string[]);
+    const mineableCtrlIds = new Set([
+      ...(mineable.map(s => s.controllerNodeId).filter(Boolean) as string[]),
+      ...heldRemotes.map(h => h.controllerNodeId)
+    ]);
     const walks: Record<string, Record<string, number>> = {};
     for (const s of spawns) {
       if (s === primarySpawn) {
@@ -3932,7 +4123,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
           addIfReachable(target);
         }
       }
-      observeTargets = targets;
+      observeTargets =
+        targets.length === 0 && hasSpareSweepCpu()
+          ? idleSweepTargets(room.name, range, cache.worldCache, observerRooms.length)
+          : targets;
     }
   }
 
@@ -3944,6 +4138,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     colony,
     shed: realm.sheds[room.name],
     claimMine: realm.claimMine[room.name],
+    heldRemotes,
     voyage: realm.voyages[room.name],
     raids,
     cutOff,

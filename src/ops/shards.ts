@@ -1,7 +1,7 @@
 /**
  * Other shards. Each is a graph run by its own copy of the bot, with its own Memory: a creep that goes through a gate
  * arrives without a job, and only what is written to InterShardMemory comes back. CPU is the switch: a shard counts
- * once it has some, set by hand. From then on the CPU follows the rooms.
+ * once it has some. Without rooms it gets enough to be looked at; from its first room on the CPU follows the rooms.
  */
 import type { Gate } from "./ambient";
 import type { Trade } from "./types";
@@ -97,7 +97,7 @@ const CPU_FLOOR = 20;
 /** The game takes a new split once in 12 hours, so one is made only for a shard this far under its share. */
 const SHORT_OF_SHARE = 0.75;
 
-/** The limits by rooms, or null while those there are will do. A shard without rooms keeps what it has. */
+/** The limits by rooms, or null while those there are will do. Shards without rooms are not touched. */
 export function shareCpu(limits: Record<string, number>, rooms: Record<string, number>): Record<string, number> | null {
   const shards = Object.keys(limits)
     .filter(s => limits[s] > 0 && rooms[s] > 0)
@@ -116,14 +116,38 @@ export function shareCpu(limits: Record<string, number>, rooms: Record<string, n
   return shards.some(s => limits[s] < shares[s] * SHORT_OF_SHARE) ? shares : null;
 }
 
+/** All that a shard without rooms gets, for its scouts. */
+const SCOUT_CPU = 3;
+
+/** The shards beyond a gate, or with CPU, where we have no room. One with CPU that has told nothing yet may have some. */
+function roomless(): string[] {
+  const beyond = new Set<string>();
+  for (const { gates = [] } of Object.values(Memory.opsRooms ?? {})) for (const { to } of gates) beyond.add(to.shard);
+  const live = liveShards();
+  const told = live.filter(shard => newsFrom(shard).length > 0 && roomsOn(shard) === 0);
+  return [...[...beyond].filter(shard => shard !== Game.shard.name && !live.includes(shard)), ...told];
+}
+
+/** The limits with each of `scouted` at what its scouts need, the difference being on `payer`. */
+function scoutShares(limits: Record<string, number>, payer: string, scouted: string[]): Record<string, number> | null {
+  const wrong = scouted.filter(shard => limits[shard] !== SCOUT_CPU);
+  const left = wrong.reduce((cpu, shard) => cpu + (limits[shard] ?? 0) - SCOUT_CPU, limits[payer]);
+  if (wrong.length === 0 || !(left >= CPU_FLOOR)) return null;
+  const shares = { ...limits, [payer]: left };
+  for (const shard of wrong) shares[shard] = SCOUT_CPU;
+  return shares;
+}
+
 /** The shard with the most rooms splits the CPU for all. */
 export function splitCpu(ours: number): void {
+  if (Memory.shareCpu === false || typeof InterShardMemory === "undefined") return;
   const others = liveShards();
-  if (Memory.shareCpu === false || others.length === 0) return;
   const { name } = Game.shard;
   if (others.some(s => roomsOn(s) > ours || (roomsOn(s) === ours && s < name))) return;
   const rooms: Record<string, number> = { [name]: ours };
   for (const s of others) rooms[s] = roomsOn(s);
-  const shares = shareCpu(Game.cpu.shardLimits, rooms);
+  const limits = Game.cpu.shardLimits ?? {};
+  const scouted = scoutShares(limits, name, roomless());
+  const shares = shareCpu(scouted ?? limits, rooms) ?? scouted;
   if (shares && Game.cpu.setShardLimits(shares) === OK) console.log(`[ops] cpu by rooms: ${JSON.stringify(shares)}`);
 }

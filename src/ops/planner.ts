@@ -12,6 +12,29 @@
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
 import {
+  ATTACK_HIT,
+  BUILD_POWER,
+  CARRY_CAP,
+  CLAIM_LIFE,
+  CREEP_LIFE,
+  HARVEST_POWER,
+  KEEPER_LOOT,
+  KEEPER_SOURCE_RATE,
+  LINK_CAPACITY,
+  PART_COST,
+  SOURCE_RATE,
+  SOURCE_REGEN_TICKS,
+  SOURCE_SATURATION_WORK,
+  SPAWN_RATE,
+  SPAWN_TICKS_PER_PART,
+  UPGRADE_POWER,
+  haulRate,
+  loadedTripTicks,
+  plainWalk,
+  walkPace,
+  workmenPerSource
+} from "../primitives";
+import {
   AttackBoost,
   BREACH_HORIZON,
   BodyShape,
@@ -80,30 +103,8 @@ import {
   scoreWork,
   waitsAtLab
 } from "./ops";
-import {
-  BUILD_POWER,
-  CARRY_CAP,
-  CLAIM_LIFE,
-  CREEP_LIFE,
-  HARVEST_POWER,
-  KEEPER_LOOT,
-  KEEPER_SOURCE_RATE,
-  LINK_CAPACITY,
-  PART_COST,
-  SOURCE_RATE,
-  SOURCE_REGEN_TICKS,
-  SOURCE_SATURATION_WORK,
-  SPAWN_RATE,
-  SPAWN_TICKS_PER_PART,
-  UPGRADE_POWER,
-  haulRate,
-  loadedTripTicks,
-  plainWalk,
-  walkPace,
-  workmenPerSource
-} from "../primitives";
 import { BoostRequest, Goods, LabGoal, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
-import { ClaimTarget, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
+import { ClaimTarget, HeldRemote, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { MIN_LOT, Market, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
@@ -1045,6 +1046,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
   }
 
   for (const c of creeps) {
+    if (c.memory.lendTo) continue;
     // A teller cannot walk to another job.
     if (!c.spawning && c.getActiveBodyparts(MOVE) === 0) continue;
     if (c.memory.job && ids.has(c.memory.job) && !(c.memory.spare && surplusIn(c.memory.job))) continue;
@@ -1153,7 +1155,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     let have = haveOf(build.id);
     for (const c of creeps) {
       if (have >= build.target) break;
-      if (c.spawning || !jobOf(c)?.startsWith("upgrade:")) continue;
+      if (c.spawning || c.memory.lendTo || !jobOf(c)?.startsWith("upgrade:")) continue;
       if (builderShaped(c) && (c.ticksToLive ?? 0) > 60 && canReachOp(graph, build, c)) {
         moves.set(c, build.id);
         have++;
@@ -1190,7 +1192,7 @@ export function offerRecycling(
   const creeps: Inputs["recycle"]["creeps"] = [];
   for (const c of nobody ? [] : graph.rooms[graph.roomName].creeps) {
     const carried = c.store[RESOURCE_ENERGY];
-    if (!givenUpOn(c, graph.tick) || c.store.getUsedCapacity() > carried) continue;
+    if (c.memory.lendTo || !givenUpOn(c, graph.tick) || c.store.getUsedCapacity() > carried) continue;
     const dist = distOf(graph, hub, c);
     if (recycleWorth(c, dist) <= 0) continue;
     const walk = walkTicks(c, dist);
@@ -2303,7 +2305,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   }
   for (const target of claimMinePlan) {
     if (claimWaits(target.controllerNodeId, target.walk, 381)) continue;
-    const { body, count, replaceLead } = claimShift(graph, target, budget);
+    const job = `claim:${target.controllerNodeId}`;
+    const { body, count, replaceLead } = claimShift(
+      graph,
+      { ...target, job, gainEt: claimGainEt(target.sources) },
+      budget
+    );
     ops.push(
       ...makeCrewedOp(
         "claim",
@@ -2376,6 +2383,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
   }
 
+  /** What the remotes give for their share of the spawn: a nearer one may take it from a farther one. */
+  const remoteChains: { walk: number; spawn: number; netEt: number }[] = [];
   // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
     const seen = orderedSources[sIdx];
@@ -2706,6 +2715,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         }
       }
 
+      if (src.room !== roomName) {
+        const landsEt = chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost;
+        remoteChains.push({ walk: walkSteps, spawn: chain.totalSpawn + extraUpSpawn, netEt: Math.max(0, landsEt) });
+      }
       spawnUsed += chain.totalSpawn;
       upSpawnReserve += extraUpSpawn;
       usedUpDemandEt += upFlowEt;
@@ -2737,6 +2750,87 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         );
       }
     }
+  }
+
+  // --- Remotes Invaders still hold: a reserver wears the reservation down if the sources pay for it. ---
+  let laterSpawn = 0;
+  const heldRemoteCoreRooms = new Set<string>();
+  const clearHeldCoreRooms = new Set<string>();
+  for (const held of graph.heldRemotes ?? []) {
+    if (graph.cores?.[held.room] && !held.sourceNodeIds.some(srcId => graph.miningRoomOf[srcId] === roomName)) {
+      heldRemoteCoreRooms.add(held.room);
+    }
+  }
+  const heldWalk = (held: HeldRemote): number =>
+    Math.min(...held.sourceNodeIds.map(id => (graph.nodes[id] ? walkTo(graph, id) : Infinity)));
+  const nearestFirst = [...(graph.heldRemotes ?? [])].sort((a, b) => heldWalk(a) - heldWalk(b));
+  for (const held of resBody ? nearestFirst : []) {
+    const id = held.controllerNodeId;
+    if (!graph.nodes[id] || claimMineIds.has(id) || reserveEmitted.has(id)) continue;
+    const walk = walkTo(graph, id);
+    const core = graph.cores?.[held.room];
+    const reserving = scoreReserve(resBody!, walk, held.sourceNodeIds.length);
+    if (!reserving.ok) continue;
+    let gainEt = -reserving.consumes.energyEt;
+    let minersSpawn = reserving.consumes.spawnPartsEt;
+    for (const srcId of held.sourceNodeIds) {
+      const src = graph.nodes[srcId];
+      if (!src || src.sealed) continue;
+      const srcWalk = walkTo(graph, srcId);
+      const farther = remoteChains.filter(c => c.walk > srcWalk);
+      const fartherSpawn = farther.reduce((sum, c) => sum + c.spawn, 0);
+      const unusedSpawn = spawnCapPartsEt - spawnUsed - reservedUpSpawn() - laterSpawn - minersSpawn;
+      const spawnLeft = unusedSpawn + fartherSpawn;
+      const chain = spawnLeft > 0.005 && evalSourceChain(src, spawnNode, srcWalk, spawnLeft, false, SOURCE_RATE);
+      if (!chain) continue;
+      const taken = Math.max(0, chain.totalSpawn - Math.max(0, unusedSpawn));
+      const lostEt = taken > 0 ? (taken * farther.reduce((sum, c) => sum + c.netEt, 0)) / fartherSpawn : 0;
+      const netEt = chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost - lostEt;
+      if (netEt <= 0) continue;
+      gainEt += netEt;
+      minersSpawn += chain.totalSpawn;
+    }
+    if (gainEt <= 0) continue;
+    if (core) {
+      if (!heldRemoteCoreRooms.has(held.room)) continue;
+      const buster = coreBusterBody(budget);
+      const busterWalk = heldWalk(held);
+      const workTicks = CREEP_LIFE - busterWalk;
+      if (
+        !buster ||
+        !Number.isFinite(busterWalk) ||
+        workTicks <= 0 ||
+        graph.raids[held.room] ||
+        graph.cutOff?.[held.room]
+      ) {
+        continue;
+      }
+      const killTicks = Math.ceil(core.hits / (buster.attack * ATTACK_HIT));
+      const busters = Math.ceil(killTicks / workTicks);
+      const busterCost = busters * opsBodyCost(buster);
+      if (gainEt * BREACH_HORIZON <= busterCost) continue;
+      clearHeldCoreRooms.add(held.room);
+      laterSpawn += minersSpawn;
+      chains.push(`clearHeldCore(${held.room}): ${buster.attack}A for +${gainEt.toFixed(1)} e/t`);
+      continue;
+    }
+    const { body, count, replaceLead } = claimShift(
+      graph,
+      { job: `reserve:${id}`, controllerNodeId: id, walk, gainEt },
+      budget
+    );
+    if (count === 0) continue;
+    const [hire, wear] = makeCrewedOp(
+      "reserve",
+      roomName,
+      { spawnNodeId: spawnNode.id, controllerNodeId: id, body, count, walk, sources: held.sourceNodeIds.length },
+      { priority: 380, replaceLead }
+    );
+    ops.push(hire, wear);
+    spawnUsed += hire.score.spawnPartsEt;
+    totalBodyEnergyEt += hire.score.energyEt;
+    laterSpawn += minersSpawn;
+    chains.push(`unreserve(${held.room}): ${body.claim ?? 1}C for +${gainEt.toFixed(1)} e/t`);
   }
 
   // --- Mid-path link relays ("link abuse"): redirect converging cross-room haulers
@@ -3824,6 +3918,24 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (totalEnergy < BOOST_ENERGY_PER_PART * next.parts) continue;
       candidates.push({ creep, job, mineral: next.mineral, parts: next.parts });
     }
+    if (candidates.length === 0) {
+      for (const creep of graph.rooms[roomName].creeps) {
+        const { lendFrom, lendTo, lendBoosted, lendCompound } = creep.memory;
+        if (lendFrom !== roomName || !lendTo || lendBoosted || !lendCompound) continue;
+        const part = boostPartTypeOf(lendCompound);
+        if (!part || (!creep.spawning && (creep.ticksToLive ?? 0) <= BOOST_MIN_TTL)) continue;
+        const lentParts = unboostedPartsOf(creep, part);
+        if (lentParts <= 0) continue;
+        if ((labState.owned[lendCompound] ?? 0) - inWork(lendCompound) < BOOST_MINERAL_PER_PART * lentParts) continue;
+        if (totalEnergy < BOOST_ENERGY_PER_PART * lentParts) continue;
+        candidates.push({
+          creep,
+          job: { id: creep.memory.job ?? `lend:${lendTo}`, minerals: [lendCompound], priority: -1 },
+          mineral: lendCompound,
+          parts: lentParts
+        });
+      }
+    }
     candidates.sort(
       (a, b) =>
         Number(a.creep.spawning) - Number(b.creep.spawning) ||
@@ -3833,7 +3945,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
     const picked = candidates[0];
     if (!upgradeMineral && !picked && boostJobs.size === 0) return null;
-    const mixedSizes = picked ? candidates.some(c => c.mineral === picked.mineral && c.parts !== picked.parts) : false;
+    const isLentPicked = Boolean(picked?.creep.memory.lendTo);
+    const mixedSizes =
+      isLentPicked || (picked ? candidates.some(c => c.mineral === picked.mineral && c.parts !== picked.parts) : false);
     const request: BoostRequest | undefined = picked
       ? {
           mineral: picked.mineral,
@@ -4685,7 +4799,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
     }
   }
-  const defenceChains = planDefence(graph, spawnNode, ops);
+  const defenceChains = planDefence(graph, spawnNode, ops, heldRemoteCoreRooms, clearHeldCoreRooms);
   planSend();
 
   ops.push(...carriedWorkers(graph, ops));
@@ -4850,7 +4964,13 @@ export function mustLeaveHome(graph: NodeGraph): boolean {
 }
 
 /** Towers shoot at home. Elsewhere, and at home before the first tower, invaders are met by guards. */
-function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
+function planDefence(
+  graph: NodeGraph,
+  spawnNode: WorldNode,
+  ops: Op[],
+  heldRemoteCoreRooms: Set<string>,
+  clearHeldCoreRooms: Set<string>
+): string[] {
   const { roomName, raids, towers } = graph;
   const notes: string[] = [];
   if (towers.length > 0) {
@@ -4892,7 +5012,7 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
     .map(job => job.slice(10));
   for (const room of new Set([...Object.keys(graph.cores ?? {}), ...coreRooms])) {
     const core = graph.cores?.[room];
-    const active = Boolean(core && !raids[room]);
+    const active = Boolean(core && !raids[room] && (!heldRemoteCoreRooms.has(room) || clearHeldCoreRooms.has(room)));
     const body = coreBusterBody(graph.rooms[roomName].energyCapacityAvailable);
     if ((!active || !body) && !crewOn(graph, `clearCore:${room}`)) continue;
     const useBody = body ?? { work: 0, carry: 0, move: 1, attack: 1 };
@@ -4922,14 +5042,13 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
 /** The claimer to have now, and how long before the last one dies its relief must leave to find the room still held. */
 function claimShift(
   graph: NodeGraph,
-  { controllerNodeId, walk, sources }: ClaimTarget & { walk: number },
+  { job, controllerNodeId, walk, gainEt }: { job: string; controllerNodeId: string; walk: number; gainEt: number },
   budget: number
 ): { body: OpsBodyShape; count: number; replaceLead: number } {
-  const gainEt = claimGainEt(sources);
   let held = Math.max(0, (graph.nodes[controllerNodeId]?.heldUntil ?? 0) - graph.tick);
   const lifeOf = (c: Creep): number => c.ticksToLive ?? CLAIM_LIFE;
   const crew = graph.rooms[graph.roomName].creeps
-    .filter(c => c.memory.job === `claim:${controllerNodeId}`)
+    .filter(c => c.memory.job === job)
     .sort((a, b) => lifeOf(a) - lifeOf(b));
   let clock = 0;
   for (const c of crew) {

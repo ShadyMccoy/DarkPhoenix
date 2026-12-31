@@ -11,6 +11,17 @@
  */
 import "./ambient";
 import {
+  BoostLendOrder,
+  DEFAULT_MIN_MAJOR_SITE_PROGRESS,
+  BUILD_BOOSTS as LEND_BUILD_BOOSTS,
+  UPGRADE_BOOSTS as LEND_UPGRADE_BOOSTS,
+  LendRoomState,
+  planBoostLends,
+  planBuildLends,
+  siteLendPriority
+} from "./boostLend";
+import { CREEP_LIFE, SPAWN_RATE, bodyCost } from "../primitives";
+import {
   DEFAULT_ENERGY_RESERVE,
   MineralSendPlan,
   RoomMineralState,
@@ -21,6 +32,7 @@ import {
 import { Goods, recipeOf } from "./labs";
 import {
   Home,
+  SPAWN_HEADROOM,
   assignCreeps,
   bestAdoption,
   chooseSpawn,
@@ -44,6 +56,7 @@ import { beginTraffic, installTraffic, resolveTraffic, stepOffBusyTile } from ".
 import {
   birthDirections,
   opsBodyCost,
+  runBuilding,
   runCreepSpawning,
   runEvacuation,
   runFromKeepers,
@@ -54,7 +67,16 @@ import {
   runUpgrading
 } from "./ops";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
-import { boostMinerals, boostPartType, pinnedBoostStale } from "./defs/react";
+import {
+  boostMinTtl,
+  boostMinerals,
+  boostPartType,
+  pinnedBoostStale,
+  stepBoost,
+  unboostedParts,
+  waitsAtLab
+} from "./defs/react";
+import type { BuildBoost, UpgradeBoost } from "../sizing";
 import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
 import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
@@ -65,6 +87,8 @@ import { bankReserve } from "./stock";
 import { givenUpOn } from "./defs/recycle";
 import { inPeril } from "./perils";
 import { keepMemory } from "./keptMemory";
+import { moveToward } from "./defs/move";
+import { opsBodyList } from "./defs/spawn";
 import { pointsPerEnergy } from "./trade";
 import { runOutposts } from "./outposts";
 import { runSending } from "./defs/send";
@@ -223,6 +247,11 @@ function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRo
     if (tiles) return tilesLeft(graph, sr, tiles).length === 0;
     return Game.rooms[sr]?.lookForAt(LOOK_STRUCTURES, x, y).some(st => st.structureType === structureType) ?? false;
   });
+  const needsLentLab =
+    !cached?.ops.some(o => o.kind === "react" && !o.retiring) &&
+    graph.rooms[roomName].creeps.some(
+      c => c.memory.lendFrom === roomName && c.memory.lendTo && !c.memory.lendBoosted && Boolean(c.memory.lendCompound)
+    );
   const needsReplan =
     !cached ||
     Game.time - cached.tick >= PLAN_INTERVAL ||
@@ -232,6 +261,7 @@ function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRo
     cachedSiteDone ||
     cached.ops.some(o => o.kind === "breach" && !graph.nodes[o.inputs.nodeId]?.sealed) ||
     pinnedBoostStale(cached.tick, Game.time, cached.ops, graph.rooms[roomName].creeps) ||
+    needsLentLab ||
     (worldHasSite && !cachedHasSite);
 
   const replans = needsReplan && !graph.pending;
@@ -286,12 +316,31 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
   const leaving = leavesHome(graph);
   const recycling = plan.ops.find((o): o is OpOf<"recycle"> => o.kind === "recycle");
   const returning = new Set(recycling?.inputs.creeps.map(c => c.name));
+  const ctrlPos = graph.controllerNode;
+  const lentBoostedWork = Object.values(Game.creeps).reduce((sum, c) => {
+    if (
+      c.spawning ||
+      c.memory.lendTo !== roomName ||
+      c.memory.lendKind === "build" ||
+      !c.memory.lendBoosted ||
+      c.room.name !== roomName
+    ) {
+      return sum;
+    }
+    if (ctrlPos && Math.max(Math.abs(c.pos.x - ctrlPos.x), Math.abs(c.pos.y - ctrlPos.y)) > 5) return sum;
+    return sum + c.getActiveBodyparts(WORK);
+  }, 0);
+  const ctrlBuf = graph.controllerNode?.bufferedEnergy ?? 0;
+  const ctrlNearFull = Boolean(
+    graph.controllerNode?.stores?.some(s => (s.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0) < 200)
+  );
+  const deferLocalUpgraders = lentBoostedWork > 0 && !ctrlNearFull && ctrlBuf < 1500;
   for (const c of graph.rooms[graph.roomName].creeps) {
     if (leaving && !c.spawning && !postedAway(graph, opsById.get(c.memory.job ?? ""), c)) {
       runEvacuation(c);
       continue;
     }
-    if (c.spawning || !c.memory.job) continue;
+    if (c.spawning || !c.memory.job || c.memory.lendTo) continue;
     const op = opsById.get(c.memory.job);
     if (!op) {
       c.memory.idleSince = c.memory.idleSince ?? Game.time;
@@ -301,6 +350,9 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
     }
     delete c.memory.idleSince;
     if (op.kind === "recycle") continue;
+    if (deferLocalUpgraders && op.kind === "upgrade" && !c.body.some(p => p.type === WORK && p.boost)) {
+      continue;
+    }
     if (op.kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
       const c0 = Game.cpu.getUsed();
       runFromKeepers(c);
@@ -453,6 +505,10 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
       }
       const order = pick?.ready ? pick.op : null;
       if (!order) break;
+      if (order.kind === "upgrade" && lentBoostedWork > 0 && lentBoostedWork >= order.inputs.supply.rate) {
+        queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
+        continue;
+      }
       const hire = opsById.get(`spawn:${order.id}`);
       if (hire?.kind !== "spawn") {
         queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
@@ -777,6 +833,497 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
   return executed;
 }
 
+const LEND_BOOST_WAIT_MAX = 150;
+
+function lentCreepWork(c: Creep): number {
+  return c.spawning
+    ? c.body?.filter(p => p.type === WORK).length ?? 0
+    : typeof c.getActiveBodyparts === "function"
+    ? c.getActiveBodyparts(WORK)
+    : c.body?.filter(p => p.type === WORK && p.hits > 0).length ?? 0;
+}
+
+export function countExistingLentWork(creeps: Iterable<Creep> = Object.values(Game.creeps)): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const c of creeps) {
+    const dest = c.memory.lendTo;
+    if (!dest || c.memory.lendKind === "build") continue;
+    const work = lentCreepWork(c);
+    if (work > 0) counts.set(dest, (counts.get(dest) ?? 0) + work);
+  }
+  return counts;
+}
+
+export function countExistingLentBuildWork(creeps: Iterable<Creep> = Object.values(Game.creeps)): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const c of creeps) {
+    const dest = c.memory.lendTo;
+    if (!dest || c.memory.lendKind !== "build") continue;
+    const work = lentCreepWork(c);
+    if (work > 0) counts.set(dest, (counts.get(dest) ?? 0) + work);
+  }
+  return counts;
+}
+
+function hasLocalCtrlEnergyForLend(node: WorldNode): boolean {
+  return Boolean(
+    node.stores?.some(st => (st.store[RESOURCE_ENERGY] ?? 0) > 0) ||
+      node.piles?.some(p => p.amount > 0) ||
+      (!node.post && node.link && (node.link.store[RESOURCE_ENERGY] ?? 0) > 0)
+  );
+}
+
+function siteRemaining(site: ConstructionSite): number {
+  return Math.max(0, site.progressTotal - site.progress);
+}
+
+function recipientSites(
+  home: PlannedRoom | undefined,
+  destRoom: Room | undefined,
+  roomName: string
+): ConstructionSite[] {
+  const fromGraph = home?.graph.openSites?.filter(s => s.pos.roomName === roomName && siteRemaining(s) > 0) ?? [];
+  if (fromGraph.length > 0) return fromGraph;
+  if (destRoom && typeof destRoom.find === "function") {
+    return destRoom.find(FIND_MY_CONSTRUCTION_SITES).filter(s => siteRemaining(s) > 0);
+  }
+  return [];
+}
+
+function pickMajorSite(
+  sites: readonly ConstructionSite[],
+  minRemaining = DEFAULT_MIN_MAJOR_SITE_PROGRESS
+): ConstructionSite | null {
+  let best: ConstructionSite | null = null;
+  let bestPrio = -1;
+  let bestRem = -1;
+  for (const site of sites) {
+    const rem = siteRemaining(site);
+    if (rem < minRemaining) continue;
+    const prio = siteLendPriority(site.structureType);
+    if (prio > bestPrio || (prio === bestPrio && rem > bestRem)) {
+      best = site;
+      bestPrio = prio;
+      bestRem = rem;
+    }
+  }
+  return best;
+}
+
+function pickAnyBuildSite(sites: readonly ConstructionSite[], creep: Creep): ConstructionSite | null {
+  const major = pickMajorSite(sites);
+  if (major) return major;
+  let best: ConstructionSite | null = null;
+  let bestPrio = -1;
+  let bestDist = Infinity;
+  for (const site of sites) {
+    const prio = siteLendPriority(site.structureType);
+    const dist =
+      creep.room.name === site.pos.roomName
+        ? Math.max(Math.abs(creep.pos.x - site.pos.x), Math.abs(creep.pos.y - site.pos.y))
+        : 50;
+    if (prio > bestPrio || (prio === bestPrio && dist < bestDist)) {
+      best = site;
+      bestPrio = prio;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+function nodeHasEnergy(node: WorldNode | null | undefined, minEnergy = 25): boolean {
+  if (!node) return false;
+  if (node.stores?.some(st => (st.store[RESOURCE_ENERGY] ?? 0) >= minEnergy)) return true;
+  if (node.piles?.some(p => p.amount >= minEnergy)) return true;
+  if (!node.post && node.link && (node.link.store[RESOURCE_ENERGY] ?? 0) >= minEnergy) return true;
+  return false;
+}
+
+function siteDist(site: ConstructionSite, target: { x: number; y: number }): number {
+  return Math.max(Math.abs(site.pos.x - target.x), Math.abs(site.pos.y - target.y));
+}
+
+function pickBuildSupplyNode(
+  recipientHome: PlannedRoom | undefined,
+  destRoom: Room | undefined,
+  site: ConstructionSite
+): WorldNode | null {
+  if (recipientHome) {
+    const { spawnNode, controllerNode, sourceNodes } = recipientHome.graph;
+    if (
+      spawnNode &&
+      spawnNode.stores?.some(st => st.structureType === STRUCTURE_STORAGE && (st.store[RESOURCE_ENERGY] ?? 0) >= 25)
+    ) {
+      return spawnNode;
+    }
+    const candidates: WorldNode[] = [];
+    if (nodeHasEnergy(spawnNode)) candidates.push(spawnNode!);
+    if (nodeHasEnergy(controllerNode)) candidates.push(controllerNode!);
+    for (const src of sourceNodes) {
+      if (src.room === site.pos.roomName && nodeHasEnergy(src)) candidates.push(src);
+    }
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => siteDist(site, a) - siteDist(site, b));
+      return candidates[0];
+    }
+    const liveSources = sourceNodes.filter(s => s.room === site.pos.roomName && s.source && s.source.energy > 0);
+    if (liveSources.length > 0) {
+      liveSources.sort((a, b) => siteDist(site, a) - siteDist(site, b));
+      return liveSources[0];
+    }
+    if (spawnNode?.spawns?.some(sp => (sp.store?.[RESOURCE_ENERGY] ?? 0) >= 25)) return spawnNode;
+  }
+  if (destRoom && typeof destRoom.find === "function") {
+    const storage = destRoom.storage;
+    if (storage && (storage.store[RESOURCE_ENERGY] ?? 0) >= 25) {
+      return {
+        id: `storage:${destRoom.name}`,
+        kind: "spawn",
+        room: destRoom.name,
+        x: storage.pos.x,
+        y: storage.pos.y,
+        spots: 8,
+        edges: {},
+        bufferedEnergy: storage.store[RESOURCE_ENERGY] ?? 0,
+        stores: [storage]
+      };
+    }
+    const sources = destRoom.find(FIND_SOURCES).filter(s => s.energy > 0);
+    if (sources.length > 0) {
+      sources.sort((a, b) => siteDist(site, a.pos) - siteDist(site, b.pos));
+      const src = sources[0];
+      return {
+        id: `src:${destRoom.name}:${src.id}`,
+        kind: "source",
+        room: destRoom.name,
+        x: src.pos.x,
+        y: src.pos.y,
+        spots: 3,
+        edges: {},
+        bufferedEnergy: 0,
+        source: src
+      };
+    }
+  }
+  return null;
+}
+
+export function runBoostedLentCreeps(homes: readonly PlannedRoom[]): void {
+  const homeByRoom = new Map<string, PlannedRoom>();
+  for (const home of homes) homeByRoom.set(home.room.name, home);
+  for (const c of Object.values(Game.creeps)) {
+    const recipientRoom = c.memory.lendTo;
+    if (!recipientRoom || c.spawning || !c.memory.lendBoosted) continue;
+    const destRoom = Game.rooms[recipientRoom];
+    if (destRoom?.controller && !destRoom.controller.my) {
+      delete c.memory.lendTo;
+      c.memory.recycle = true;
+      continue;
+    }
+    const recipientHome = homeByRoom.get(recipientRoom);
+    const ctrlNode = recipientHome?.graph.controllerNode;
+    if (c.memory.lendKind === "build") {
+      const sites = recipientSites(recipientHome, destRoom, recipientRoom);
+      const site = pickAnyBuildSite(sites, c);
+      if (c.room.name !== recipientRoom) {
+        if (site) moveToward(c, { x: site.pos.x, y: site.pos.y, room: recipientRoom }, 3);
+        else if (ctrlNode) moveToward(c, ctrlNode, 3);
+        else if (destRoom?.controller) {
+          const { x, y } = destRoom.controller.pos;
+          moveToward(c, { x, y, room: recipientRoom }, 3);
+        } else {
+          moveToward(c, { x: 25, y: 25, room: recipientRoom }, 10);
+        }
+        continue;
+      }
+      if (site) {
+        const supplyNode = pickBuildSupplyNode(recipientHome, destRoom, site);
+        if (supplyNode) {
+          runBuilding(supplyNode, site, site.id, c);
+          continue;
+        }
+      }
+      if (ctrlNode && recipientHome) {
+        const upgradeOp = recipientHome.plan.ops.find((o): o is OpOf<"upgrade"> => o.kind === "upgrade" && !o.retiring);
+        const supplyNode =
+          hasLocalCtrlEnergyForLend(ctrlNode) || upgradeOp?.inputs.supply.at === ctrlNode.id
+            ? ctrlNode
+            : recipientHome.graph.spawnNode ?? ctrlNode;
+        runUpgrading(supplyNode, ctrlNode, c, recipientHome.graph.spawnNode);
+      } else if (c.room.controller && c.store[RESOURCE_ENERGY] > 0) {
+        if (c.upgradeController(c.room.controller) === ERR_NOT_IN_RANGE) c.moveTo(c.room.controller);
+      }
+      continue;
+    }
+    if (c.room.name !== recipientRoom) {
+      if (ctrlNode) moveToward(c, ctrlNode, 3);
+      else if (destRoom?.controller) {
+        const { x, y } = destRoom.controller.pos;
+        moveToward(c, { x, y, room: recipientRoom }, 3);
+      } else {
+        moveToward(c, { x: 25, y: 25, room: recipientRoom }, 10);
+      }
+      continue;
+    }
+    if (ctrlNode && recipientHome) {
+      const upgradeOp = recipientHome.plan.ops.find((o): o is OpOf<"upgrade"> => o.kind === "upgrade" && !o.retiring);
+      const supplyNode =
+        hasLocalCtrlEnergyForLend(ctrlNode) || upgradeOp?.inputs.supply.at === ctrlNode.id
+          ? ctrlNode
+          : recipientHome.graph.spawnNode ?? ctrlNode;
+      runUpgrading(supplyNode, ctrlNode, c, recipientHome.graph.spawnNode);
+    } else if (c.room.controller && c.store[RESOURCE_ENERGY] > 0) {
+      if (c.upgradeController(c.room.controller) === ERR_NOT_IN_RANGE) c.moveTo(c.room.controller);
+    }
+  }
+}
+
+function stepUnboostedLentCreeps(homeByRoom: Map<string, PlannedRoom>): void {
+  for (const c of Object.values(Game.creeps)) {
+    if (c.spawning || !c.memory.lendTo || c.memory.lendBoosted) continue;
+    const compound = c.memory.lendCompound;
+    if (!compound) {
+      c.memory.lendBoosted = true;
+      continue;
+    }
+    const part = boostPartType(compound);
+    const unboosted = part ? unboostedParts(c, part) : 0;
+    if (unboosted <= 0 || (c.ticksToLive ?? 0) <= boostMinTtl(compound)) {
+      c.memory.lendBoosted = true;
+      continue;
+    }
+    const donor = homeByRoom.get(c.memory.lendFrom ?? "");
+    const labNode = donor?.graph.labNode;
+    const labs = labNode?.labs;
+    if (!labNode || !labs?.length) {
+      c.memory.lendBoosted = true;
+      continue;
+    }
+    const inLabs = labs.reduce((sum, l) => sum + (l.mineralType === compound ? l.store[compound] ?? 0 : 0), 0);
+    const inTerm = labNode.terminal?.store[compound] ?? 0;
+    const energyInLabs = labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+    const energyInTerm = labNode.terminal?.store[RESOURCE_ENERGY] ?? 0;
+    const donorStorage = donor.graph.spawnNode ? storageOf(donor.graph.spawnNode) : undefined;
+    const energyInStorage = donorStorage?.store[RESOURCE_ENERGY] ?? 0;
+    const hasStock =
+      inLabs + inTerm >= LAB_BOOST_MINERAL * unboosted &&
+      energyInLabs + energyInTerm + energyInStorage >= LAB_BOOST_ENERGY * unboosted;
+    const age = CREEP_LIFE - (c.ticksToLive ?? CREEP_LIFE);
+    if ((!hasStock && !labNode.labPlan?.boostReady) || age > LEND_BOOST_WAIT_MAX) {
+      c.memory.lendBoosted = true;
+      continue;
+    }
+    const stepped = stepBoost(c, { mineral: compound, labNode }, labs, labNode.posts);
+    if (!stepped && !waitsAtLab(c, labNode)) moveToward(c, labNode, 3);
+  }
+}
+
+function buildLendRoomState(
+  home: PlannedRoom,
+  existingWork: Map<string, number>,
+  existingBuildWork: Map<string, number>
+): LendRoomState {
+  const { graph, plan, room } = home;
+  const roomName = room.name;
+  const rcl = graph.rooms[roomName]?.rcl ?? 0;
+  const labs = graph.labNode?.labs ?? [];
+  const labCount = labs.length;
+  const hasLabs = labCount >= 3;
+  const term = graph.terminalNode?.terminal;
+  const hasTerminal = Boolean(term);
+  const mineralState = hasTerminal ? buildRoomMineralState(home) : null;
+  const labStore = readLabCounts(graph);
+  const stock: Partial<Record<ResourceConstant, number>> = {};
+  const ownReserve: Partial<Record<UpgradeBoost | BuildBoost, number>> = {};
+  for (const compound of LEND_UPGRADE_BOOSTS) {
+    const held = (term?.store[compound] ?? 0) + (labStore[compound] ?? 0);
+    if (held > 0) stock[compound] = held;
+    const reserved = mineralState?.ownReserve?.[compound];
+    if (reserved !== undefined && reserved > 0) ownReserve[compound] = reserved;
+  }
+  const liveBuildWork = (graph.rooms[roomName]?.creeps ?? [])
+    .filter(c => !c.memory.lendTo && c.memory.job?.startsWith("build:"))
+    .reduce(
+      (sum, c) => sum + (c.body ? c.body.filter(p => p.type === WORK && (c.spawning || p.hits > 0)).length : 0),
+      0
+    );
+  const plannedBuildWork = plan.ops
+    .filter((o): o is OpOf<"build"> => o.kind === "build" && !o.retiring)
+    .reduce((sum, o) => sum + Math.max(1, o.target) * o.body.work, 0);
+  const ownBuildWork = Math.max(liveBuildWork, plannedBuildWork);
+  const buildReserveMin = ownBuildWork * LAB_BOOST_MINERAL;
+  for (const compound of LEND_BUILD_BOOSTS) {
+    const held = (term?.store[compound] ?? 0) + (labStore[compound] ?? 0);
+    if (held > 0) stock[compound] = held;
+    const reserved = Math.max(mineralState?.ownReserve?.[compound] ?? 0, buildReserveMin);
+    if (reserved > 0) ownReserve[compound] = reserved;
+  }
+  const storage = graph.spawnNode ? storageOf(graph.spawnNode) : undefined;
+  const labEnergy = labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+  const energyAvailable = hasTerminal
+    ? (term?.store[RESOURCE_ENERGY] ?? 0) + labEnergy + (storage?.store[RESOURCE_ENERGY] ?? 0)
+    : undefined;
+  const spawnCount = graph.spawnNode?.spawns?.length ?? 0;
+  const usedSpawnEt = plan.ops.reduce((sum, op) => (op.kind === "spawn" ? sum + op.score.spawnPartsEt : sum), 0);
+  const spawnSparePartsEt = Math.max(0, spawnCount * SPAWN_RATE * SPAWN_HEADROOM - usedSpawnEt);
+  const upgradeFlowEt = plan.ops
+    .filter((o): o is OpOf<"upgrade"> => o.kind === "upgrade" && !o.retiring)
+    .reduce((sum, o) => sum + o.inputs.supply.rate, 0);
+  const majorSite = pickMajorSite(recipientSites(home, Game.rooms[roomName], roomName));
+  const buildOp = majorSite
+    ? plan.ops.find((o): o is OpOf<"build"> => o.kind === "build" && !o.retiring && o.inputs.site.id === majorSite.id)
+    : undefined;
+  const buildSupplyNode = majorSite ? pickBuildSupplyNode(home, Game.rooms[roomName], majorSite) : null;
+  const buildSupplyDist =
+    buildOp && buildOp.inputs.dist > 0
+      ? buildOp.inputs.dist
+      : majorSite && buildSupplyNode
+      ? Math.max(1, siteDist(majorSite, buildSupplyNode))
+      : undefined;
+  const buildEnergyEt = buildOp && buildOp.inputs.supply.rate > 0 ? buildOp.inputs.supply.rate : undefined;
+  return {
+    room: roomName,
+    rcl,
+    owned: true,
+    hasLabs,
+    labCount,
+    hasTerminal,
+    energyCapacity: graph.rooms[roomName]?.energyCapacityAvailable ?? room.energyCapacityAvailable,
+    upgradeFlowEt,
+    existingLentWork: existingWork.get(roomName) ?? 0,
+    existingLentBuildWork: existingBuildWork.get(roomName) ?? 0,
+    buildRemainingProgress: majorSite ? siteRemaining(majorSite) : 0,
+    buildStructureType: majorSite?.structureType,
+    buildEnergyEt,
+    buildSupplyDist,
+    spawnSparePartsEt,
+    stock,
+    ownReserve,
+    ownBuildWork,
+    energyAvailable,
+    energyReserve: DEFAULT_ENERGY_RESERVE,
+    allowDonate: !leavesHome(graph)
+  };
+}
+
+export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
+  const homeByRoom = new Map<string, PlannedRoom>();
+  for (const home of homes) homeByRoom.set(home.room.name, home);
+  stepUnboostedLentCreeps(homeByRoom);
+  if (homes.length < 2) return [];
+  const allCreeps = Object.values(Game.creeps);
+  const existingWork = countExistingLentWork(allCreeps);
+  const existingBuildWork = countExistingLentBuildWork(allCreeps);
+  const states = homes.map(home => buildLendRoomState(home, existingWork, existingBuildWork));
+  const sampleMarket = homes.find(h => h.graph.market)?.graph.market;
+  const hasMarket = Boolean(
+    sampleMarket && (sampleMarket.bids("energy").length > 0 || (sampleMarket.usual("energy") ?? 0) > 0)
+  );
+  const planOpts = {
+    distance: (from: string, to: string) =>
+      typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
+        ? Game.map.getRoomLinearDistance(from, to, true)
+        : roomLinearDistance(from, to),
+    ...(hasMarket ? { market: sampleMarket } : {})
+  };
+  const buildOrders = planBuildLends(states, planOpts);
+  const spentSpawnByDonor = new Map<string, number>();
+  const spentEnergyByDonor = new Map<string, number>();
+  for (const order of buildOrders) {
+    spentSpawnByDonor.set(order.donorRoom, (spentSpawnByDonor.get(order.donorRoom) ?? 0) + order.spawnPartsEt);
+    spentEnergyByDonor.set(order.donorRoom, (spentEnergyByDonor.get(order.donorRoom) ?? 0) + order.energyCost);
+  }
+  const upgradeStates = states.map(state => {
+    const usedSpawn = spentSpawnByDonor.get(state.room) ?? 0;
+    const usedEnergy = spentEnergyByDonor.get(state.room) ?? 0;
+    if (usedSpawn <= 0 && usedEnergy <= 0) return state;
+    return {
+      ...state,
+      spawnSparePartsEt: Math.max(0, (state.spawnSparePartsEt ?? 0) - usedSpawn),
+      energyAvailable: state.energyAvailable === undefined ? undefined : Math.max(0, state.energyAvailable - usedEnergy)
+    };
+  });
+  const upgradeOrders = planBoostLends(upgradeStates, planOpts);
+  const orders = [...buildOrders, ...upgradeOrders];
+  const donorLabReady = (
+    donor: PlannedRoom,
+    kind: "upgrade" | "build",
+    compound: ResourceConstant,
+    work: number
+  ): boolean => {
+    const labNode = donor.graph.labNode;
+    if (!labNode?.labs?.length) return false;
+    const readyLab = labNode.labs.some(
+      l =>
+        l.mineralType === compound &&
+        (l.store[compound] ?? 0) >= LAB_BOOST_MINERAL * work &&
+        (l.store[RESOURCE_ENERGY] ?? 0) >= LAB_BOOST_ENERGY * work
+    );
+    if (readyLab) return true;
+    if (donor.graph.rooms[donor.room.name].creeps.some(c => !c.spawning && c.memory.job === `react:${labNode.id}`)) {
+      return true;
+    }
+    if (kind === "build" && labNode.labs.length >= 3 && !donor.plan.ops.some(o => o.kind === "react" && !o.retiring)) {
+      const term = labNode.terminal;
+      const inLabs = labNode.labs.reduce(
+        (sum, l) => sum + (l.mineralType === compound ? l.store[compound] ?? 0 : 0),
+        0
+      );
+      const inTerm = term?.store[compound] ?? 0;
+      const energyInLabs = labNode.labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+      const energyInTerm = term?.store[RESOURCE_ENERGY] ?? 0;
+      const donorStorage = donor.graph.spawnNode ? storageOf(donor.graph.spawnNode) : undefined;
+      const energyInStorage = donorStorage?.store[RESOURCE_ENERGY] ?? 0;
+      return (
+        inLabs + inTerm >= LAB_BOOST_MINERAL * work &&
+        energyInLabs + energyInTerm + energyInStorage >= LAB_BOOST_ENERGY * work
+      );
+    }
+    return false;
+  };
+  const usedDonors = new Set<string>();
+  for (const order of orders) {
+    const kind = order.kind === "build" ? "build" : "upgrade";
+    if (order.body.work < 4 || usedDonors.has(order.donorRoom)) continue;
+    const donor = homeByRoom.get(order.donorRoom);
+    if (!donor || leavesHome(donor.graph)) continue;
+    if (allCreeps.some(c => c.memory.lendFrom === order.donorRoom && c.memory.lendTo && !c.memory.lendBoosted))
+      continue;
+    if (!donorLabReady(donor, kind, order.compound, order.body.work)) continue;
+    const idleSpawns = donor.graph.spawnNode?.spawns?.filter(s => !s.spawning) ?? [];
+    if (idleSpawns.length === 0) continue;
+    const localPick = pickSpawn(donor.graph, donor.plan);
+    if (localPick?.op && localPick.op.kind !== "react") continue;
+    if (localPick && !localPick.ready && localPick.queue.some(q => !q.id.startsWith("react:"))) continue;
+    const cost = bodyCost(order.body);
+    const availEnergy = Math.min(donor.room.energyAvailable, donor.graph.rooms[donor.room.name].energyAvailable);
+    if (availEnergy < cost) continue;
+    const spawn = idleSpawns[0];
+    const name =
+      kind === "build"
+        ? `lendb_${order.recipientRoom}_${Game.time}_${spawn.name}`
+        : `lend_${order.recipientRoom}_${Game.time}_${spawn.name}`;
+    const rc = spawn.spawnCreep(opsBodyList(order.body), name, {
+      memory: {
+        job: kind === "build" ? `lendBuild:${order.recipientRoom}` : `lend:${order.recipientRoom}`,
+        opRoom: order.donorRoom,
+        lendFrom: order.donorRoom,
+        lendTo: order.recipientRoom,
+        ...(kind === "build" ? { lendKind: "build" as const } : {}),
+        lendCompound: order.compound,
+        lendBoosted: false,
+        spawnedAt: Game.time,
+        arrived: false
+      }
+    });
+    if (rc === OK) {
+      donor.graph.rooms[donor.room.name].energyAvailable -= cost;
+      usedDonors.add(order.donorRoom);
+    }
+  }
+  return orders;
+}
+
 const tick = (): void => {
   contain("empire", () => {
     beginTraffic();
@@ -821,12 +1368,14 @@ const tick = (): void => {
     contain("observer", () => runObservers(homes));
     contain("adoption", () => adoptIdle(homes));
     if (homes.length >= 2) contain("mineralShare", () => runMineralSharing(homes));
+    contain("boostLendCreeps", () => runBoostedLentCreeps(homes));
     for (const home of homes) {
       contain(home.room.name, () => {
         joinCrowds(home);
         runHome(home);
       });
     }
+    if (homes.length > 0) contain("boostLend", () => runBoostLends(homes));
 
     if (homes.length > 0) {
       for (const room of spawnless) {

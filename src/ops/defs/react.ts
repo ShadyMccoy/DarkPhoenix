@@ -387,6 +387,37 @@ export function pinnedBoostStale(
   return false;
 }
 
+export function findLentBoost(
+  creeps: readonly Creep[],
+  roomName: string
+): { creep: Creep; request: BoostRequest } | null {
+  const eligible: { creep: Creep; mineral: ResourceConstant; parts: number }[] = [];
+  for (const creep of creeps) {
+    const { lendFrom, lendTo, lendBoosted, lendCompound } = creep.memory;
+    if (lendFrom !== roomName || !lendTo || lendBoosted || !lendCompound) continue;
+    const part = boostPartType(lendCompound);
+    if (!part) continue;
+    if (!creep.spawning && (creep.ticksToLive ?? 0) <= boostMinTtl(lendCompound)) continue;
+    const parts = unboostedParts(creep, part);
+    if (parts <= 0) continue;
+    eligible.push({ creep, mineral: lendCompound, parts });
+  }
+  if (eligible.length === 0) return null;
+  eligible.sort(
+    (a, b) =>
+      Number(a.creep.spawning) - Number(b.creep.spawning) || (b.creep.ticksToLive ?? 0) - (a.creep.ticksToLive ?? 0)
+  );
+  const pick = eligible[0];
+  return {
+    creep: pick.creep,
+    request: {
+      mineral: pick.mineral,
+      ...(pick.creep.spawning ? {} : { creepId: pick.creep.id }),
+      parts: pick.parts
+    }
+  };
+}
+
 export const reactOp: CreepOpType<"react"> = {
   actor: "creep",
   traits: { domain: "mineral", carriesOre: true },
@@ -400,7 +431,8 @@ export const reactOp: CreepOpType<"react"> = {
     if (!node) return;
     const boost = i.boost;
     if (!boost) {
-      prepareLabs(node, i.goal, crew);
+      const lent = findLentBoost(allCreeps, graph.roomName);
+      prepareLabs(node, i.goal, crew, lent?.request, lent ? [lent.creep] : undefined);
       return;
     }
     const part = boostPartType(boost.mineral);
@@ -430,7 +462,12 @@ export const reactOp: CreepOpType<"react"> = {
       candidates.some(c => eligible(c, boost.parts)) ||
       (Boolean(boost.creepId) && allCreeps.some(c => fallbackMatch(c) && eligible(c, pinnedJobKind ? 1 : boost.parts)));
     const waiting = allCreeps.filter(c => !crew.includes(c) && (candidates.includes(c) || fallbackMatch(c)));
-    prepareLabs(node, i.goal, crew, active ? boost : undefined, candidates, waiting);
+    if (active) {
+      prepareLabs(node, i.goal, crew, boost, candidates, waiting);
+      return;
+    }
+    const lentBoost = findLentBoost(allCreeps, graph.roomName);
+    prepareLabs(node, i.goal, crew, lentBoost?.request, lentBoost ? [lentBoost.creep] : undefined);
   },
   run: ({ graph }, i, creep) => {
     const node = graph.nodes[i.labNodeId];

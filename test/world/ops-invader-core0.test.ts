@@ -59,9 +59,9 @@ describe("V05 lesser invader core (level 0) in a remote", function () {
     assert.equal(core().level, 0);
     assert.equal(core().hits, 100000);
 
-    runFor(sim, 10, () => stock(sim));
     const roomFact = () => sim.memoryData.opsRooms?.[REMOTE];
     const ctrlFact = () => sim.memoryData.opsWorld?.["ctrl:rctrl"];
+    runUntil(sim, 10, () => (stock(sim), Boolean(ctrlFact()?.taken)));
     assert.equal(ctrl().reservation?.user, INVADER, "core should reserve controller as Invader");
     assert.isUndefined(roomFact()?.closedUntil, "level-0 core does not close the room");
     assert.isUndefined(roomFact()?.raid, "level-0 core has no creeps so no raid");
@@ -83,6 +83,9 @@ describe("V05 lesser invader core (level 0) in a remote", function () {
 
     const destroyed = runUntil(sim, 600, () => (stock(sim), !core()));
     assert.isTrue(destroyed, "coreBuster destroys the level-0 core");
+    const { reservation } = ctrl();
+    const heldFor = reservation?.user === INVADER ? reservation.endTime - sim.gameTime : 0;
+    assert.isBelow(heldFor, 50, "the reserver on its post kept the core from building up a reservation");
     runFor(sim, 2, () => stock(sim));
     assert.isUndefined(roomFact()?.core, "core fact clears once destroyed");
 

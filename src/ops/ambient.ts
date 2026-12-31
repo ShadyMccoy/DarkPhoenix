@@ -129,6 +129,11 @@ declare global {
     idleSince?: number;
     /** It is done and asks for the recycler. Its job runs it until the recycler takes it. */
     recycle?: boolean;
+    lendTo?: string;
+    lendFrom?: string;
+    lendKind?: "upgrade" | "build";
+    lendCompound?: ResourceConstant;
+    lendBoosted?: boolean;
     spawnedAt?: number;
     arrived?: boolean;
     /** Hunter: the lair it is on its way to. */
