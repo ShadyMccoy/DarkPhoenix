@@ -20,7 +20,7 @@ describe("gym: 2-colony no-market raw leaf share -> G -> GH -> boost (NOMARKET-R
   this.timeout(90000);
   const bot = opsBot("ops-nomarket-share-atomic");
 
-  function runScenario(withDonorLeaves: boolean, ticks: number) {
+  function runScenario(withDonorLeaves: boolean, ticks: number, recvH = 200) {
     const at = (dx: number, dy: number) => ({ x: 32 + dx, y: 27 + dy });
     const donorStore: Record<string, number> = { energy: 25000 };
     if (withDonorLeaves) {
@@ -49,7 +49,7 @@ describe("gym: 2-colony no-market raw leaf share -> G -> GH -> boost (NOMARKET-R
       { type: "spawn", name: "SpawnR1", x: 25, y: 25, energy: 300 },
       { type: "spawn", name: "SpawnR2", x: 23, y: 25, energy: 300 },
       { type: "storage", x: 25, y: 23, energy: 80000 },
-      { type: "terminal", ...TERMINAL_POS, store: { energy: 25000, L: 2000, H: 200 } },
+      { type: "terminal", ...TERMINAL_POS, store: { energy: 25000, L: 2000, H: recvH } },
       ...LAB_OFFSETS.map(([dx, dy]) => ({ type: "lab", ...at(dx, dy) })),
       ...towers(7),
       ...extensions(50, { energy: 100, level: 7 })
@@ -97,6 +97,18 @@ describe("gym: 2-colony no-market raw leaf share -> G -> GH -> boost (NOMARKET-R
     assert.isAbove(res.peakG, 0, "receiver should synthesize G");
     assert.isAbove(res.peakGh, 0, "receiver should synthesize GH");
     assert.isAbove(res.boostedParts, 0, "receiver should apply GH boost");
+  });
+
+  it("pulls missing raw leaves (Z/K/U) even when receiver already holds H=2000 >= target and G=0", () => {
+    const res = runScenario(true, 1600, 2000);
+    assert.equal(res.errors, 0);
+    assert.equal(res.orders, 0);
+    assert.isAbove(res.peakZ, 0, "receiver with H=2000 should get Z from donor");
+    assert.isAbove(res.peakK, 0, "receiver with H=2000 should get K from donor");
+    assert.isAbove(res.peakU, 0, "receiver with H=2000 should get U from donor");
+    assert.isAbove(res.peakG, 0, "receiver with H=2000 should synthesize G");
+    assert.isAbove(res.peakGh, 0, "receiver with H=2000 should synthesize GH");
+    assert.isAbove(res.boostedParts, 0, "receiver with H=2000 should apply GH boost");
   });
 
   it("synthesizes neither G nor GH when donor lacks Z/K/U and market is closed", () => {
