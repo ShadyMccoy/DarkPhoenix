@@ -336,6 +336,7 @@ const FILLER_TRIP = 6;
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
 const RESERVE_CAP = 5000;
+const RESERVE_EARLY_RCL7_CAP = 2100;
 const RESERVE_CUSHION = 1500;
 const RESERVE_URGENT = 400;
 /** Energy kept in the terminal to ship ore with. */
@@ -6539,6 +6540,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     );
   }
   if (!waitingForEnergy && energyAvailable >= energyCapacityAvailable) {
+    const earlyResCap = graph.rooms[graph.roomName]?.rcl === 7 ? RESERVE_EARLY_RCL7_CAP : RESERVE_CAP;
     const earlyResCandidates = plan.ops
       .filter(
         op =>
@@ -6547,7 +6549,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
           !idleReservation(op) &&
           countJobStaff(jobCreeps(op.id), 0) + (hired?.get(op.id) ?? 0) === 0 &&
           reserveNetGain(op) > 0 &&
-          reserveRemTicks(op) + reserveNetGain(op) <= RESERVE_CAP &&
+          reserveRemTicks(op) + reserveNetGain(op) <= earlyResCap &&
           opsBodyCost(op.body) <= energyAvailable - reserve
       )
       .sort((a, b) => reserveRemTicks(a) - reserveRemTicks(b) || b.priority - a.priority);
