@@ -112,7 +112,7 @@ import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { MIN_LOT, Market, ORE_CAP, bestSale, creditWorth, fullLot, keepWorth, shipShare, usualWorth } from "./worth";
 import type { Raid, Wall } from "./ambient";
-import { Survey, bestSite, colonySite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
+import { Survey, bestSite, colonySite, holdsTile, offeredSites, paysBack, propose, siteId, tilesLeft } from "./sites";
 import { bankFlow, bankReserve, bankSpare, bankedEnergy, keepStock, stockFlow } from "./stock";
 import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { roundTripOf, scavengeCrew } from "./defs/scavenge";
@@ -1211,10 +1211,14 @@ function standingSite(graph: NodeGraph, standing: ConstructionSite, prior?: OpPl
  * is weighed again beside every other site. */
 function nextSite(survey: Survey, prior?: OpPlan): Site | null {
   const { graph } = survey;
-  const other = graph.openSites.find(s => s.structureType !== STRUCTURE_ROAD);
+  const isWorthFinishing = (s: ConstructionSite): boolean =>
+    graph.leavesIn === undefined ||
+    paysBack(graph, { cost: s.progressTotal - s.progress, gainEt: standingSite(graph, s, prior).gainEt });
+  const open = graph.openSites.filter(isWorthFinishing);
+  const other = open.find(s => s.structureType !== STRUCTURE_ROAD);
   if (other) return standingSite(graph, other, prior);
   const sites = offeredSites(survey);
-  const stray = graph.openSites.find(s => !sites.some(site => holdsTile(site, s.pos.roomName, s.pos)));
+  const stray = open.find(s => !sites.some(site => holdsTile(site, s.pos.roomName, s.pos)));
   return stray ? standingSite(graph, stray, prior) : bestSite(survey, sites);
 }
 
@@ -1420,7 +1424,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     focusTerm !== undefined &&
     Boolean(graph.terminalNode?.terminal) &&
     wantsEnergy(focusTerm.room, storedOf(focusTerm.room, focusBank) + focusTerm.bufferedEnergy);
-  const yieldToClimbing = (pooling || (rcl === 8 && hasClimbingNeighbor)) && !downgrading;
+  const yieldToClimbing =
+    (pooling || ((rcl === 8 || graph.leavesIn !== undefined) && hasClimbingNeighbor)) && !downgrading;
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
   // zero "home" vs "remote" split and path-independent once reserving is affordable!
@@ -2250,12 +2255,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   let directCtrlEt = 0;
   let totalBodyEnergyEt = 0;
   let usedUpDemandEt = bankedForUp;
-  // Multi-claim reservers (e.g. 2C) work 1/claim ticks in steady state regardless of whether target=0 or 1
+  // Reservers that bank time work 1/claims ticks in steady state regardless of how many are wanted
   // this tick; normalize them to steady duty cycle so reserve renewals don't whip steady directCtrlTarget.
   const priorReserveDeltaEt = (prior?.ops ?? []).reduce((delta, op) => {
     if (op.kind !== "spawn" || !op.inputs.forId?.startsWith("reserve:")) return delta;
     const claim = op.inputs.body.claim ?? 0;
-    if (claim <= 1) return delta;
+    if (claim <= 0) return delta;
     const steadyEt =
       op.score.energyEt > 0
         ? op.score.energyEt / claim
@@ -4577,7 +4582,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               : 1;
           const loss = shipShare(range);
           const needEt = wantEt - (target.inflowEt ?? 0);
-          const cap = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
+          const cap = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss, graph.leavesIn)));
           const loaderEt = termLoadBodyEt(Math.min(needEt, cap));
           const mostEt = Math.min(Math.max(0, idle - loaderEt) / (1 + loss), needEt);
           const sendCap = Math.max(0, cap - loaderEt) / (1 + loss);
@@ -4594,7 +4599,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const hScore = hBody ? scoreHaul(hBody, landDist, scoreSpawn(hBody, landDist).arrivalTtl ?? 0, mostEt) : null;
           if (hScore?.ok && loss >= hScore.consumes.energyEt / hScore.outputEt) continue;
         }
-        const cap = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
+        const cap = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss, graph.leavesIn)));
         const flowEt = Math.min(mostEt, Math.max(0, cap - termLoadBodyEt(Math.min(mostEt, cap))) / (1 + loss));
         if (flowEt < 1) continue;
         const targetFree = target.terminal?.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
@@ -4789,7 +4794,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const loss = quoteEach.consumes.energyEt / quoteEach.outputEt;
       const flowEt = Math.min(
         needEt,
-        Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss))) / (1 + loss)
+        Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss, graph.leavesIn))) / (1 + loss)
       );
       if (flowEt < 1) continue;
       const fleet = haulerFleetFor(flowEt, dist, budget);
@@ -4803,7 +4808,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (count < 1) continue;
       const bodyCostEt = count * each.consumes.energyEt;
       const eachLoss = each.consumes.energyEt / each.outputEt;
-      const sendLimit = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, eachLoss)));
+      const sendLimit = Math.min(
+        idle,
+        liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, eachLoss, graph.leavesIn))
+      );
       const sent = Math.min(flowEt, count * each.outputEt, Math.max(0, sendLimit - bodyCostEt));
       if (sent < 1) continue;
       ops.push(
@@ -5638,15 +5646,18 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     const ctrl = nodes[op.inputs.controllerNodeId];
     return ctrl?.reservedUntil ? Math.max(0, ctrl.reservedUntil - (graph.tick ?? 0)) : 0;
   };
+  const crewOf = (id: string): number => countJobStaff(jobCreeps(id), 0) + (hired?.get(id) ?? 0);
+  /** Ticks banked if one more joins those at work. A reservation runs out by one a tick, so a lone CLAIM only holds it. */
   const reserveNetGain = (op: Op): number => {
     if (op.kind !== "reserve") return 0;
-    const claim = op.body.claim ?? 0;
-    if (claim <= 1) return 0;
+    const claimsOf = (c: Creep): number => (isAlive(c, 0) ? c.getActiveBodyparts(CLAIM) : 0);
+    const working = jobCreeps(op.id).reduce((sum, c) => sum + claimsOf(c), 0);
+    const claim = working + (op.body.claim ?? 0) * (1 + (hired?.get(op.id) ?? 0));
+    if (claim <= 0) return 0;
     const walk = op.inputs.crew?.walk ?? Math.max(0, op.replaceLead - 15);
     return (claim - 1) * Math.max(0, CLAIM_LIFE - walk);
   };
   const isCushionedReserve = (op: Op): boolean => op.kind === "reserve" && reserveRemTicks(op) > RESERVE_CUSHION;
-  const crewOf = (id: string): number => countJobStaff(jobCreeps(id), 0) + (hired?.get(id) ?? 0);
   const minersOf = (op: Op): Op | undefined =>
     op.kind === "build" ? mineBySource.get(op.inputs.supply?.at ?? "") : undefined;
   const unfedBuild = (op: Op): boolean => {
@@ -6686,8 +6697,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
           op.kind === "reserve" &&
           !op.retiring &&
           !idleReservation(op) &&
-          countJobStaff(jobCreeps(op.id), 0) + (hired?.get(op.id) ?? 0) === 0 &&
-          reserveNetGain(op) > 0 &&
+          crewOf(op.id) < (graph.nodes[op.inputs.controllerNodeId]?.spots ?? 1) &&
           reserveRemTicks(op) + reserveNetGain(op) <= RESERVE_CAP &&
           opsBodyCost(op.body) <= energyAvailable - reserve
       )

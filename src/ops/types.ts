@@ -187,6 +187,8 @@ export interface NodeGraph {
   miningRoomOf: Record<string, string>;
   colony?: Colony;
   shed?: { room: string; controllerNodeId: string; targetRoom?: string; targetControllerNodeId?: string };
+  /** Ticks until we likely unclaim this room. Without it, it stays. */
+  leavesIn?: number;
   claimMine?: ClaimTarget[];
   /** Rooms Invaders still hold that this one would mine if they were free. */
   heldRemotes?: HeldRemote[];

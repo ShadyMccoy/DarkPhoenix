@@ -21,7 +21,10 @@ import {
 import {
   CLAIMER_COST,
   Homestead,
+  LEAVES_WITHIN,
   Land,
+  ShedPick,
+  WeakRoomOptions,
   claimMineTargets,
   claimWorth,
   dangerAfter,
@@ -2453,6 +2456,8 @@ interface Realm {
     string,
     { room: string; controllerNodeId: string; targetRoom?: string; targetControllerNodeId?: string }
   >;
+  /** The standing room that is next to be unclaimed. */
+  leaving?: string;
   claimMine: Record<string, ClaimTarget[]>;
   coreClear: Record<string, string[]>;
   heldRemotes: Record<string, HeldRemote[]>;
@@ -2537,6 +2542,7 @@ interface ShedClaim extends Claim {
 interface Claims {
   colonies: Record<string, Claim>;
   sheds: Record<string, ShedClaim>;
+  leaving?: string;
   claimMine: Record<string, Claim[]>;
   coreClear: Record<string, string[]>;
   openSlots: number;
@@ -2644,6 +2650,7 @@ function readRealm(
     const claimEnabled = Memory.claimRooms !== false;
     let shedPick = claimEnabled ? shedColony(homes, lands, slots, walk, blocked, least) : null;
     if (shedPick === undefined) return undefined;
+    let nextOut: string | undefined;
     if (!shedPick && claimEnabled && slots === 0) {
       const owners: Record<string, "us" | "them" | undefined> = {};
       for (const o of known) {
@@ -2688,17 +2695,14 @@ function readRealm(
         }
       }
       const hasUnderwayClaim = Object.keys(underway).some(id => !worldCache[id]?.owned && !activeShedTargets.has(id));
-      const weakPick = shedWeakRoom(
-        homes,
-        ownedStanding,
-        openCandidates,
-        slots,
-        walk,
-        { raided, underway: hasUnderwayClaim, hasSpawnless, claimEnabled },
-        least
-      );
+      const weakest = (options: WeakRoomOptions): ShedPick | null | undefined =>
+        shedWeakRoom(homes, ownedStanding, openCandidates, slots, walk, options, least);
+      const weakPick = weakest({ raided, underway: hasUnderwayClaim, hasSpawnless });
       if (weakPick === undefined) return undefined;
       shedPick = weakPick;
+      const mustWait = hasUnderwayClaim || hasSpawnless || raided.size > 0;
+      const next = weakPick ?? (mustWait ? weakest({}) : null);
+      nextOut = next === undefined ? lastClaims?.leaving : next?.room;
     }
     const coreRooms = new Set<string>();
     const coreBlockedLands: Land[] = [];
@@ -2767,7 +2771,7 @@ function readRealm(
     const mined = { blocked, miningRooms: new Set(sources.filter(isMined).map(s => s.room)), claimEnabled };
     const claimMineRaw = claimMineTargets(homes, lands, free, walk, sponsored, mined, least);
     if (!claimMineRaw) return undefined;
-    const choice: Claims = { colonies: {}, sheds: {}, claimMine: {}, coreClear: {}, openSlots: free };
+    const choice: Claims = { colonies: {}, sheds: {}, leaving: nextOut, claimMine: {}, coreClear: {}, openSlots: free };
     const claimOf = ({ room, controllerNodeId }: Claim): Claim => ({ room, controllerNodeId });
     if (shedPick) {
       choice.sheds[shedPick.home] = {
@@ -2799,7 +2803,7 @@ function readRealm(
       known.filter(o => o.kind === "controller"),
       slots
     );
-  const { sheds, coreClear, openSlots } = claims;
+  const { sheds, leaving, coreClear, openSlots } = claims;
   const sourcesOf = (ctrl: string): number => sources.filter(s => s.controllerNodeId === ctrl).length;
   const claimMine: Realm["claimMine"] = {};
   for (const home of Object.keys(claims.claimMine)) {
@@ -2840,6 +2844,7 @@ function readRealm(
     watchedBy,
     colonies,
     sheds,
+    leaving,
     claimMine,
     coreClear,
     heldRemotes,
@@ -3171,6 +3176,7 @@ const FOCUS_LABS = 6;
 /** The climbing room with boosts for upgraders, the most sources and labs: energy upgrades more there. */
 function focusOf(cache: TickWorldCache): string | undefined {
   const fit = cache.owned
+    .filter(room => room.name !== cache.realm.leaving)
     .map(room => {
       const { terminalNode, labNode, spawnNode } = placesOf(cache, room);
       const boosted = ["GH", "GH2O", "XGH2O"].some(
@@ -4122,7 +4128,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const banks: WorldNode[] = [];
   const terminalTargets: WorldNode[] = [];
   for (const { node, room: other, isDesk } of foreign) {
-    if (!joined.has(node.id)) continue;
+    if (!joined.has(node.id) || other === realm.leaving) continue;
     const { plannedEt: inflowEt } = sentTo(cache, other, room.name, sentIndex);
     (isDesk ? terminalTargets : banks).push(Object.assign(viewOf(node), { inflowEt }));
   }
@@ -4389,6 +4395,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     miningRoomOf: realm.miningRoomOf,
     colony,
     shed: realm.sheds[room.name],
+    ...(realm.leaving === room.name ? { leavesIn: LEAVES_WITHIN } : {}),
     claimMine: realm.claimMine[room.name],
     heldRemotes,
     voyage: realm.voyages[room.name],

@@ -10,7 +10,7 @@ export function stockFlow(stored: number, float: number): number {
 export const HORIZON = 200000;
 
 /** What a room should keep: a unit that waits loses its share of the horizon, one that is shipped loses `loss`. */
-export const keepStock = (burnEt: number, loss: number): number => burnEt * loss * HORIZON;
+export const keepStock = (burnEt: number, loss: number, stays = HORIZON): number => burnEt * loss * stays;
 
 /** Energy banked beside the spawn. */
 export function bankedEnergy(graph: NodeGraph): number {

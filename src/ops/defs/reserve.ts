@@ -8,7 +8,8 @@ import {
   nodeRange,
   nowCpu,
   opsBodyCost,
-  opsPartCount
+  opsPartCount,
+  signIfOther
 } from "./shared";
 import type { OpScore, OpsBodyShape, WorldNode } from "../types";
 import { Report, amount, flow } from "../flow";
@@ -51,6 +52,7 @@ export function runReserve(controllerNode: WorldNode, creep: Creep): Report<"cla
     return done();
   }
   const deliveredTtl = markArrived(creep);
+  signIfOther(creep, ctrl);
   if (ctrl.reservation && ctrl.reservation.username === creep.owner?.username && ctrl.reservation.ticksToEnd >= 4996) {
     return done(deliveredTtl);
   }

@@ -175,6 +175,8 @@ export function sponsorColonies(
 }
 
 export const SHED_HYSTERESIS = 1.2;
+/** Ticks the room next to be unclaimed is still ours: a creep life for the swap before it, and one for its own. */
+export const LEAVES_WITHIN = 3000;
 
 export interface ShedPick {
   home: string;
