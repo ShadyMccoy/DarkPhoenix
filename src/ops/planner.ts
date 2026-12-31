@@ -4719,7 +4719,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             liveCarry >= 2 &&
             baseBody !== null &&
             baseBody.carry > liveCarry &&
-            rawUnloadEt <= haulRate(liveCarry, dist) * 2;
+            rawUnloadEt <= haulRate(liveCarry, dist) * 1.15;
           const unloadEt = holdLive ? Math.min(baseUnloadEt, haulRate(liveCarry, dist)) : baseUnloadEt;
           const body = holdLive ? { work: 0, carry: liveCarry, move: liveCarry } : baseBody;
           const hire = holdLive && body ? scoreSpawn(body, dist) : baseHire;
