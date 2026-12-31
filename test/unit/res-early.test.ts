@@ -88,9 +88,10 @@ function ask(
     reservedUntil?: Record<string, number>;
     bufferedEnergy?: number;
     ctrlBuffered?: number;
+    spots?: number;
   } = {}
 ) {
-  const { energy = 1800, capacity = 1800, tick = 10000, reservedUntil = {}, bufferedEnergy = 1000, ctrlBuffered = 2000 } =
+  const { energy = 1800, capacity = 1800, tick = 10000, reservedUntil = {}, bufferedEnergy = 1000, ctrlBuffered = 2000, spots } =
     opts;
   const nodes: Record<string, any> = {
     "src:h0": { id: "src:h0", kind: "source", room: "W1N1", controllerNodeId: "ctrl:home" },
@@ -102,6 +103,7 @@ function ask(
       kind: "controller",
       room: "W0N1",
       owned: false,
+      spots,
       reservedUntil: reservedUntil["ctrl:r1"] ?? 0
     },
     "ctrl:r2": {
@@ -336,5 +338,30 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
       }
     );
     assert.isNull(pick6Dup?.op ?? null);
+  });
+
+  describe("a second reserver from an idle spawn", () => {
+    const early = (body: Body, have: number, spots: number, remTicks: number) =>
+      ask(
+        [m0, h0, fill, m1, h1, up, reserveOp("ctrl:r1", 0, body, 40)],
+        [...fullBaseCreeps(), ...Array.from({ length: have }, () => creep("reserve:ctrl:r1", body, 500))],
+        { reservedUntil: { "ctrl:r1": 10000 + remTicks }, spots }
+      )?.op?.id;
+
+    it("joins the first where a seat is free, also with one CLAIM each", () => {
+      assert.equal(early(RES_1C, 1, 2, 2000), "reserve:ctrl:r1");
+      assert.equal(early(RES_2C, 1, 2, 2000), "reserve:ctrl:r1");
+    });
+
+    it("stays away without a free seat", () => {
+      assert.isUndefined(early(RES_1C, 1, 1, 2000));
+      assert.isUndefined(early(RES_1C, 2, 2, 2000));
+    });
+
+    it("stays away when all of them together would pass the 5,000t cap", () => {
+      // One 2C banks 560 net, two of them 3 * 560.
+      assert.equal(early(RES_2C, 0, 2, 3500), "reserve:ctrl:r1");
+      assert.isUndefined(early(RES_2C, 1, 2, 3500));
+    });
   });
 });

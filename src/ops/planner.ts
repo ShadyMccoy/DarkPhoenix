@@ -330,6 +330,9 @@ const UPGRADE_RANGE = 3;
 const RESERVE_CAP = 5000;
 const RESERVE_CUSHION = 1500;
 const RESERVE_URGENT = 400;
+const RESERVE_THIN = 200;
+/** A reservation runs out by one a tick, so only the CLAIM parts past the first bank time. */
+const BANKING_CLAIMS = 2;
 /** Energy kept in the terminal to ship ore with. */
 const SHIPPING_FUEL = 1000;
 /** Ticks a new lab tender has to find a free tile beside the old one. */
@@ -2269,15 +2272,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   let directCtrlEt = 0;
   let totalBodyEnergyEt = 0;
   let usedUpDemandEt = bankedForUp;
-  // Multi-claim reservers (e.g. 2C) work 1/claim ticks in steady state regardless of whether target=0 or 1
+  // Reservers that bank time work 1/claims ticks in steady state regardless of how many are wanted
   // this tick; normalize them to steady duty cycle so reserve renewals don't whip steady directCtrlTarget.
   const priorReserveDeltaEt = (prior?.ops ?? []).reduce((delta, op) => {
     if (op.kind !== "spawn" || !op.inputs.forId?.startsWith("reserve:")) return delta;
     const claim = op.inputs.body.claim ?? 0;
-    if (claim <= 1) return delta;
+    if (claim <= 0) return delta;
     const steadyEt =
       op.score.energyEt > 0
-        ? op.score.energyEt / claim
+        ? op.score.energyEt / (claim * Math.max(1, op.inputs.count))
         : opsBodyCost(op.inputs.body) / Math.max(1, CLAIM_LIFE - op.inputs.walk) / claim;
     return delta + (steadyEt - op.score.energyEt);
   }, 0);
@@ -2608,7 +2611,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id)) {
         reserveEmitted.add(srcCtrl.id);
         const remTicks = srcCtrl.reservedUntil ? Math.max(0, srcCtrl.reservedUntil - graph.tick) : 0;
-        const targetRes = remTicks > RESERVE_CUSHION ? 0 : 1;
+        const team = Math.min(Math.max(1, srcCtrl.spots), Math.ceil(BANKING_CLAIMS / (resPlan.body.claim ?? 1)));
+        const targetRes = remTicks > RESERVE_CUSHION ? 0 : remTicks < RESERVE_THIN ? team : 1;
         ops.push(
           ...makeCrewedOp(
             "reserve",
@@ -5443,15 +5447,16 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     const ctrl = nodes[op.inputs.controllerNodeId];
     return ctrl?.reservedUntil ? Math.max(0, ctrl.reservedUntil - (graph.tick ?? 0)) : 0;
   };
+  const crewOf = (id: string): number => countJobStaff(jobCreeps(id), 0) + (hired?.get(id) ?? 0);
+  /** Ticks banked if one more joins those at work. */
   const reserveNetGain = (op: Op): number => {
     if (op.kind !== "reserve") return 0;
-    const claim = op.body.claim ?? 0;
+    const claim = (op.body.claim ?? 0) * (crewOf(op.id) + 1);
     if (claim <= 1) return 0;
     const walk = op.inputs.crew?.walk ?? Math.max(0, op.replaceLead - 15);
     return (claim - 1) * Math.max(0, CLAIM_LIFE - walk);
   };
   const isCushionedReserve = (op: Op): boolean => op.kind === "reserve" && reserveRemTicks(op) > RESERVE_CUSHION;
-  const crewOf = (id: string): number => countJobStaff(jobCreeps(id), 0) + (hired?.get(id) ?? 0);
   const minersOf = (op: Op): Op | undefined => {
     if (op.kind !== "build") return undefined;
     const at = op.inputs.supply?.at;
@@ -6477,7 +6482,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
           op.kind === "reserve" &&
           !op.retiring &&
           !idleReservation(op) &&
-          countJobStaff(jobCreeps(op.id), 0) + (hired?.get(op.id) ?? 0) === 0 &&
+          crewOf(op.id) < (graph.nodes[op.inputs.controllerNodeId]?.spots ?? 1) &&
           reserveNetGain(op) > 0 &&
           reserveRemTicks(op) + reserveNetGain(op) <= RESERVE_CAP &&
           opsBodyCost(op.body) <= energyAvailable - reserve
