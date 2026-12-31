@@ -16,7 +16,7 @@ Live is `fa507e4`. `master` is ahead of it and has not been pushed live.
 2. ~~**Before the next live push: `ops-centre-mining`**~~ (**fixed `01f0ae6`**, `ops-centre-mining` `6/6`): cross-room `src->ctrl`
    overflow stall + `FIX-REMOTE-HAUL-LASTTRIP` (`timing 1`: `centre.landed 32.57->37.28 e/t`, `0.814->0.932`, `buried 1050->0`).
    On `f07f750`: `ops-buy` (`7/7`), `ops-react-10` (`11/11`), and ~~`ops-cross-room-exit`~~ (`8/8`, stale `range=3` oracle fixed) are **green**;
-   `ops-fed-spawn2` (`0/1`): owner (2026-12-30) approved lowering `SPAWN_SATURATION` (`0.70 -> 0.55` in `src/ops/sites.ts`, worker `spawn2-gate` in flight).
+   ~~`ops-fed-spawn2`~~ (**fixed `2085885`, `SPAWN2-GATE`**, `1/1` in 45s): owner lowered `SPAWN_SATURATION` (`0.70 -> 0.55` in `src/ops/sites.ts`); `ops-multi-spawn` `3/3`, `ops-rcl78-routing` `3/3`.
 3. ~~**CPU of a lost shard:**~~ (**closed, owner 2026-12-30: fixed in master**). `shareCpu` (`src/ops/shards.ts`).
 4. **Crew shortfall by room** is in `Memory.opsVariance` (`crew` rows of the spawn ops) and nobody looks at it: E1S24
    had 10 of 44 creeps in place while its energy rows read 0 of 0. List the worst rooms in each status update.
