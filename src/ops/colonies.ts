@@ -176,6 +176,13 @@ export function sponsorColonies(
 
 export const SHED_HYSTERESIS = 1.2;
 
+export interface ShedPick {
+  home: string;
+  room: string;
+  controllerNodeId: string;
+  target: Land;
+}
+
 /** Undefined when it has to wait for a walk. */
 export function shedColony(
   homes: Homestead[],
@@ -184,7 +191,7 @@ export function shedColony(
   walk: ClaimWalk,
   blocked: Set<string>,
   least = NO_BOUND
-): { home: string; room: string; controllerNodeId: string } | null | undefined {
+): ShedPick | null | undefined {
   if (slots > 0) return null;
   const able = homes.filter(h => h.budget >= CLAIMER_COST);
   const owned = lands.filter(l => l.owned && !blocked.has(l.room));
@@ -223,7 +230,7 @@ export function shedColony(
   }
   if (!worstOwned || bestOpen.worth <= worstOwned.worth * SHED_HYSTERESIS) return null;
   const { room, controllerNodeId } = worstOwned.land;
-  return { home: bestOpen.home, room, controllerNodeId };
+  return { home: bestOpen.home, room, controllerNodeId, target: bestOpen.land };
 }
 
 export const RANK_NEIGHBOUR_RANGE = 3;
@@ -254,7 +261,7 @@ export function shedWeakRoom(
   walk: ClaimWalk,
   options: WeakRoomOptions = {},
   least = NO_BOUND
-): { home: string; room: string; controllerNodeId: string } | null | undefined {
+): ShedPick | null | undefined {
   if (options.claimEnabled === false || slots !== 0) return null;
   if (options.underway || options.hasSpawnless) return null;
   if (ownedStanding.length < 2 || open.length === 0) return null;
@@ -291,7 +298,7 @@ export function shedWeakRoom(
   if (!bestOpen) return null;
   const picked = bestOpen as Pair;
   if (picked.worth <= rankedWorth(weakest.rank as number, 0) * SHED_HYSTERESIS) return null;
-  return { home: picked.home, room: weakest.room, controllerNodeId: weakest.controllerNodeId };
+  return { home: picked.home, room: weakest.room, controllerNodeId: weakest.controllerNodeId, target: picked.land };
 }
 
 export const CLAIM_REFRESH_MARGIN = 50;

@@ -134,9 +134,51 @@ export function salvageTerminal(room: Room | undefined): boolean {
   return false;
 }
 
-export function runUnclaim(ctrl: StructureController | undefined, nodeId = `ctrl:${ctrl?.id ?? ""}`): boolean {
+export interface SwapTarget {
+  room: string;
+  controllerNodeId: string;
+}
+
+function myUsername(): string | undefined {
+  if (typeof Game === "undefined" || !Game.spawns) return undefined;
+  return Object.values(Game.spawns)[0]?.owner?.username;
+}
+
+/**
+ * True when a live claimer assigned to `target.controllerNodeId` is adjacent to
+ * an unowned, unreserved (or self-reserved) controller in `target.room` with enough
+ * life left to issue `claimController` on the next tick after we unclaim.
+ */
+export function claimerReadyForSwap(target: SwapTarget): boolean {
+  if (typeof Game === "undefined" || !Game.rooms || !Game.creeps) return false;
+  const room = Game.rooms[target.room];
+  const ctrl = room?.controller;
+  if (!ctrl || ctrl.my || ctrl.owner) return false;
+  const me = myUsername();
+  const resUser = ctrl.reservation?.username;
+  if (resUser && (!me || resUser !== me)) return false;
+  const job = `claim:${target.controllerNodeId}`;
+  for (const c of Object.values(Game.creeps)) {
+    if (!c || c.my === false) continue;
+    if (c.memory?.job !== job) continue;
+    if (c.room?.name !== target.room) continue;
+    if (typeof c.ticksToLive === "number" && c.ticksToLive < 2) continue;
+    const claimParts =
+      typeof c.getActiveBodyparts === "function" && typeof CLAIM !== "undefined" ? c.getActiveBodyparts(CLAIM) : 1;
+    if (claimParts <= 0) continue;
+    if (typeof c.pos?.getRangeTo === "function" && c.pos.getRangeTo(ctrl) <= 1) return true;
+  }
+  return false;
+}
+
+export function runUnclaim(
+  ctrl: StructureController | undefined,
+  nodeId = `ctrl:${ctrl?.id ?? ""}`,
+  target?: SwapTarget
+): boolean {
   if (!ctrl?.my) return false;
   if (!underActivePlayerRaid(ctrl.room) && salvageTerminal(ctrl.room)) return false;
+  if (target && !claimerReadyForSwap(target)) return false;
   if (ctrl.unclaim() !== OK) return false;
   const known = typeof Memory !== "undefined" ? Memory.opsWorld?.[nodeId] : undefined;
   if (known) known.owned = false;
@@ -154,8 +196,13 @@ export const unclaimOp: StructureOpType<"unclaim"> = {
     spawnPartsEt: 0,
     cpuPerBody: INTENT_CPU
   }),
-  run: (_ctx, i) =>
-    runUnclaim(Game.rooms[i.room]?.controller, i.controllerNodeId)
+  run: (_ctx, i) => {
+    const target =
+      i.targetRoom && i.targetControllerNodeId
+        ? { room: i.targetRoom, controllerNodeId: i.targetControllerNodeId }
+        : undefined;
+    return runUnclaim(Game.rooms[i.room]?.controller, i.controllerNodeId, target)
       ? { gave: [amount("room", i.controllerNodeId, 1)], cpu: INTENT_CPU }
-      : null
+      : null;
+  }
 };

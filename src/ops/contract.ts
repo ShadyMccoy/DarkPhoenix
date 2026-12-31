@@ -134,7 +134,7 @@ export interface Inputs {
     resource?: ResourceConstant;
   };
   claim: Crewed & { controllerNodeId: string };
-  unclaim: { controllerNodeId: string; room: string };
+  unclaim: { controllerNodeId: string; room: string; targetRoom?: string; targetControllerNodeId?: string };
   scout: Crewed & { homeNodeId: string };
   /** Sends its crew through the gate to the address `to`. */
   cross: Crewed & { to: string; trade: Trade };
