@@ -4158,50 +4158,50 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     let soldResource: string | null = null;
 
     if (shopping && shopping.short > 0) {
-      const eBids = market.bids("energy");
-      const eAsks = market.asks?.("energy") ?? [];
-      const eTakeBid = energyBidNet(eBids);
-      const eOffer = offerPrice("energy", eBids, eAsks, market.usual("energy"), energyCredit, 0);
-      const eTranche = Math.floor(Math.min(spare, ENERGY_OFFER_TRANCHE, Math.ceil(shopping.short / (eOffer || 1))));
-      const eFee = eOffer !== null ? Math.ceil(eTranche * eOffer * MARKET_CUT) : Infinity;
-      if (eOffer !== null && eTranche >= MIN_LOT && eOffer * (1 - MARKET_CUT) > eTakeBid && credits >= eFee) {
+      const paying = energySale(shopping, market, spare);
+      if (paying && paying.amount >= MIN_LOT) {
         ops.push(
           makeOp(
-            "offer",
+            "sell",
             roomName,
             {
               terminalNodeId: terminalNode.id,
               resource: RESOURCE_ENERGY,
-              price: eOffer,
-              amount: eTranche,
-              rate: eTranche / BOOST_CYCLE,
-              planned: graph.tick
+              orderId: paying.order,
+              price: paying.price,
+              amount: paying.amount,
+              leave: desk.store[RESOURCE_ENERGY] - Math.ceil(paying.amount * (1 + paying.ship)),
+              shipEach: paying.ship
             },
             { priority: 50, replaceLead: 0 }
           )
         );
-        chains.push(`offer: ${eTranche} energy @ ${eOffer} for credits`);
+        chains.push(`sell: ${paying.amount} energy @ ${paying.price} for credits`);
+        soldResource = RESOURCE_ENERGY;
       } else {
-        const paying = energySale(shopping, market, spare);
-        if (paying && paying.amount >= MIN_LOT) {
+        const eBids = market.bids("energy");
+        const eAsks = market.asks?.("energy") ?? [];
+        const eTakeBid = energyBidNet(eBids);
+        const eOffer = offerPrice("energy", eBids, eAsks, market.usual("energy"), energyCredit, 0);
+        const eTranche = Math.floor(Math.min(spare, ENERGY_OFFER_TRANCHE, Math.ceil(shopping.short / (eOffer || 1))));
+        const eFee = eOffer !== null ? Math.ceil(eTranche * eOffer * MARKET_CUT) : Infinity;
+        if (eOffer !== null && eTranche >= MIN_LOT && eOffer * (1 - MARKET_CUT) > eTakeBid && credits >= eFee) {
           ops.push(
             makeOp(
-              "sell",
+              "offer",
               roomName,
               {
                 terminalNodeId: terminalNode.id,
                 resource: RESOURCE_ENERGY,
-                orderId: paying.order,
-                price: paying.price,
-                amount: paying.amount,
-                leave: desk.store[RESOURCE_ENERGY] - Math.ceil(paying.amount * (1 + paying.ship)),
-                shipEach: paying.ship
+                price: eOffer,
+                amount: eTranche,
+                rate: eTranche / BOOST_CYCLE,
+                planned: graph.tick
               },
               { priority: 50, replaceLead: 0 }
             )
           );
-          chains.push(`sell: ${paying.amount} energy @ ${paying.price} for credits`);
-          soldResource = RESOURCE_ENERGY;
+          chains.push(`offer: ${eTranche} energy @ ${eOffer} for credits`);
         }
       }
     }
@@ -4253,7 +4253,13 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           continue;
         }
       }
-      if (!sale || soldResource !== null) continue;
+      if (
+        !sale ||
+        soldResource !== null ||
+        activeBids.has(ore) ||
+        (neededForLabs && sale.net <= Math.max(inUse ?? 0, own?.worth ?? 0))
+      )
+        continue;
       const { bid, amount, leave, net } = sale;
       ops.push(
         makeOp(
@@ -4482,8 +4488,16 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       if (!wantedGoods.includes(mineral)) wantedGoods.push(mineral);
     }
     const boostFuel = boostState?.storageEnergy ? Math.max(sellFuel, boostState.storageEnergy) : sellFuel;
-    const paying = shopping !== null && market !== undefined && energySale(shopping, market, ENERGY_LOT) !== null;
+    const hasEnergySell = ops.some(o => o.kind === "sell" && o.inputs.resource === RESOURCE_ENERGY);
+    const hasEnergyOffer = ops.some(o => o.kind === "offer" && o.inputs.resource === RESOURCE_ENERGY);
     const deskEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
+    const paying =
+      hasEnergySell ||
+      (!hasEnergyOffer &&
+        deskEnergy < BOOST_FUEL + 2 * MIN_LOT &&
+        shopping !== null &&
+        market !== undefined &&
+        energySale(shopping, market, ENERGY_LOT) !== null);
     const wasMinHaul = prior?.ops.some(o => o.id === `minHaul:${terminalNode.id}` && !o.retiring) ?? false;
     const needPrime = termPrimeFuel > 0 && deskEnergy < (wasMinHaul ? termPrimeFuel - FUEL_LOAD : TERM_PRIME_FLOOR);
     const fuel = paying ? BOOST_FUEL + ENERGY_LOT : Math.max(boostFuel, termPrimeFuel);
@@ -4516,7 +4530,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           dist,
           resources: wantedGoods,
           fuel,
-          broke: paying && shopping.broke
+          broke: paying && Boolean(shopping?.broke)
         },
         { priority: 65, replaceLead: 0 }
       )
