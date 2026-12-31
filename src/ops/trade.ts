@@ -1,4 +1,11 @@
-import { BUILD_POWER, FIGHT_PART_COST, HARVEST_POWER, PART_COST, SOURCE_RATE } from "../primitives";
+import {
+  BUILD_POWER,
+  FIGHT_PART_COST,
+  HARVEST_POWER,
+  PART_COST,
+  SOURCE_RATE,
+  SPAWN_TICKS_PER_PART
+} from "../primitives";
 import { FIRE, Goods, firingPeriod, planRecipe, recipeChain, recipeOf } from "./labs";
 import { MIN_LOT, Market, Use, shipShare } from "./worth";
 
@@ -379,6 +386,7 @@ export interface BoostDemand {
   haulerRoaded?: boolean;
   hunterAttack?: number;
   hunterGainEt?: number;
+  spawnTickWorth?: number;
 }
 
 const boostFactorsOf = (part: string, effect: string): { boost: string; factor: number }[] => {
@@ -436,6 +444,7 @@ const addScaledUses = (
 
 export function roleBoostUses(demand: BoostDemand, held: Record<string, number>): Record<string, Use> {
   const uses: Record<string, Use> = {};
+  const spawnWorth = Math.max(0, demand.spawnTickWorth ?? 0);
   if ((demand.upgraderWork ?? 0) > 0) {
     Object.assign(uses, upgraderUses(demand.upgraderWork!, held));
   }
@@ -456,6 +465,7 @@ export function roleBoostUses(demand: BoostDemand, held: Record<string, number>)
       if (work >= bestWork) dominated.add(boost);
       else bestWork = work;
     }
+    const minerPartValue = PART_COST.work + PART_COST.move / 2 + 1.5 * SPAWN_TICKS_PER_PART * spawnWorth;
     addScaledUses(
       uses,
       WORK,
@@ -464,9 +474,7 @@ export function roleBoostUses(demand: BoostDemand, held: Record<string, number>)
       f => minerSources * minerWork(f),
       f => {
         const work = minerWork(f);
-        return (
-          (((plainWork - work) * (PART_COST.work + PART_COST.move / 2)) / work - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL
-        );
+        return (((plainWork - work) * minerPartValue) / work - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL;
       },
       held,
       boost => !dominated.has(boost)
@@ -474,26 +482,29 @@ export function roleBoostUses(demand: BoostDemand, held: Record<string, number>)
   }
   const haulerCarry = demand.haulerCarry ?? 0;
   if (haulerCarry > 0) {
+    const moveParts = demand.haulerRoaded ? 0.5 : 1;
     const moveCost = demand.haulerRoaded ? PART_COST.move / 2 : PART_COST.move;
+    const carryPartValue = PART_COST.carry + moveCost + (1 + moveParts) * SPAWN_TICKS_PER_PART * spawnWorth;
     addScaledUses(
       uses,
       CARRY,
       "capacity",
       haulerCarry,
       f => Math.ceil(haulerCarry / f),
-      f => ((f - 1) * (PART_COST.carry + moveCost) - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
+      f => ((f - 1) * carryPartValue - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
       held
     );
   }
   const haulerMove = demand.haulerMove ?? 0;
   if (haulerMove > 0) {
+    const movePartValue = PART_COST.move + SPAWN_TICKS_PER_PART * spawnWorth;
     addScaledUses(
       uses,
       MOVE,
       "fatigue",
       haulerMove,
       f => Math.ceil(haulerMove / f),
-      f => ((f - 1) * PART_COST.move - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
+      f => ((f - 1) * movePartValue - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
       held
     );
   }
@@ -501,12 +512,13 @@ export function roleBoostUses(demand: BoostDemand, held: Record<string, number>)
   if (hunterAttack > 0) {
     const extraPerDose =
       (demand.hunterGainEt ?? 0) > 0 ? ((demand.hunterGainEt ?? 0) * CREEP_LIFE_TIME) / hunterAttack : 0;
+    const attackPartValue = FIGHT_PART_COST.attack + PART_COST.move + 2 * SPAWN_TICKS_PER_PART * spawnWorth;
     addPartUses(
       uses,
       ATTACK,
       "attack",
       hunterAttack,
-      f => ((f - 1) * (FIGHT_PART_COST.attack + PART_COST.move) + extraPerDose - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
+      f => ((f - 1) * attackPartValue + extraPerDose - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
       held
     );
   }
@@ -523,6 +535,9 @@ export interface BoostOption {
   plainBillEt: number;
   boostedBillEt: number;
   extraOutputEt?: number;
+  plainSpawnPartsEt?: number;
+  boostedSpawnPartsEt?: number;
+  spawnTickWorth?: number;
   lifeTicks?: number;
   mineralCosts?: Record<string, number>;
   credit?: number;
@@ -616,7 +631,11 @@ export function boostNetGainEt(option: BoostOption): BoostPrice {
       if (needed > 0) labTicksNeeded += labTicks(mineral, needed, stockLeft, option.labs);
     }
   }
-  const netGainEt = billSavingsEt + extraOutputEt - mineralCostEt - labEnergyEt;
+  const spawnSavingsEt =
+    ((option.plainSpawnPartsEt ?? 0) - (option.boostedSpawnPartsEt ?? 0)) *
+    SPAWN_TICKS_PER_PART *
+    Math.max(0, option.spawnTickWorth ?? 0);
+  const netGainEt = billSavingsEt + extraOutputEt + spawnSavingsEt - mineralCostEt - labEnergyEt;
   return {
     boosts: names,
     billSavingsEt,

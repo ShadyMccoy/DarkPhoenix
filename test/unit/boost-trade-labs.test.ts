@@ -244,6 +244,24 @@ describe("boost-trade-labs: multi-role boost pricing and lab switching", () => {
       }
       assert.isUndefined(uses.XUHO2);
     });
+
+    it("adds spawn time saved worth across roles only when spawnTickWorth is positive", () => {
+      const zero = roleBoostUses({ haulerCarry: 10, haulerMove: 10, spawnTickWorth: 0 }, {});
+      assert.closeTo(zero.KH.worth, (100 - 20) / 30, 1e-9);
+      assert.closeTo(zero.ZO.worth, (50 - 20) / 30, 1e-9);
+
+      const full = roleBoostUses(
+        { haulerCarry: 10, haulerMove: 10, minerSources: 2, hunterAttack: 15, spawnTickWorth: 20 },
+        {}
+      );
+      assert.closeTo(full.KH.worth, (100 + 6 * 20 - 20) / 30, 1e-9);
+      assert.closeTo(full.ZO.worth, (50 + 3 * 20 - 20) / 30, 1e-9);
+      assert.closeTo(full.UO.worth, ((3 * (125 + 4.5 * 20)) / 2 - 20) / 30, 1e-9);
+      assert.closeTo(full.UH.worth, (130 + 6 * 20 - 20) / 30, 1e-9);
+
+      const roaded = roleBoostUses({ haulerCarry: 10, haulerRoaded: true, spawnTickWorth: 20 }, {});
+      assert.closeTo(roaded.KH.worth, (75 + 4.5 * 20 - 20) / 30, 1e-9);
+    });
   });
 
   describe("boostNetGainEt unified pricing helper", () => {
@@ -349,6 +367,25 @@ describe("boost-trade-labs: multi-role boost pricing and lab switching", () => {
         stock: { KH: 150, ZO: 50 }
       });
       assert.closeTo(p.labTicksNeeded, labTicks("ZO", 100, { KH: 150, ZO: 50 }, 3), 1e-9);
+    });
+
+    it("credits saved spawn time only when spawnTickWorth is positive", () => {
+      const base = {
+        boosts: [{ mineral: "KH", parts: 5 }],
+        plainBillEt: 2,
+        boostedBillEt: 1.5,
+        plainSpawnPartsEt: 0.04,
+        boostedSpawnPartsEt: 0.02,
+        lifeTicks: 1500,
+        mineralCosts: { KH: 6 }
+      };
+      const slack = boostNetGainEt({ ...base, spawnTickWorth: 0 });
+      assert.isBelow(slack.netGainEt, 0);
+      assert.isFalse(slack.worthwhile);
+
+      const full = boostNetGainEt({ ...base, spawnTickWorth: 20 });
+      assert.closeTo(full.netGainEt, slack.netGainEt + (0.04 - 0.02) * 3 * 20, 1e-9);
+      assert.isTrue(full.worthwhile);
     });
   });
 

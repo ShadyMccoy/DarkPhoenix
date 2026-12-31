@@ -175,6 +175,7 @@ interface RoomBoostCtx {
   energy: number;
   market?: Market;
   reserved: (r: string) => number;
+  spawnTickWorth: number;
 }
 
 function boostPartTypeOf(mineral: ResourceConstant): BodyPartConstant | null {
@@ -237,13 +238,18 @@ function priceBoost(
   plainBillEt: number,
   boostedBillEt: number,
   extraOutputEt: number,
-  lifeTicks: number
+  lifeTicks: number,
+  plainSpawnPartsEt = 0,
+  boostedSpawnPartsEt = 0
 ) {
   const base = {
     boosts,
     plainBillEt,
     boostedBillEt,
     extraOutputEt,
+    plainSpawnPartsEt,
+    boostedSpawnPartsEt,
+    spawnTickWorth: ctx.spawnTickWorth,
     lifeTicks,
     stock: ctx.owned,
     labs: ctx.labCount
@@ -1270,6 +1276,10 @@ function landsAt(graph: NodeGraph, ops: Op[], id: string): string {
 
 /** Pure planner: NodeGraph in -> OpPlan out. */
 export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
+  return planRoomPass(graph, prior, 0);
+}
+
+function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWorth: number): OpPlan {
   const spawnNode = graph.spawnNode;
   const ctrlNode = graph.controllerNode;
   if (!spawnNode || !ctrlNode || mineableSources(graph).length === 0) {
@@ -1486,7 +1496,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       owned,
       energy,
       market,
-      reserved: (r: string) => inWorkFor(priorReactGoal, owned, r)
+      reserved: (r: string) => inWorkFor(priorReactGoal, owned, r),
+      spawnTickWorth
     };
   })();
 
@@ -1543,7 +1554,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (!each.ok || each.outputEt <= 0) continue;
       const candOut = Math.min(flowEt, fleet.count * each.outputEt);
       const candBill = fleet.count * each.consumes.energyEt;
-      const priced = priceBoost(boostCtx, doses, plainBill, candBill, candOut - plainOut, hSpawn.arrivalTtl ?? 0);
+      const priced = priceBoost(
+        boostCtx,
+        doses,
+        plainBill,
+        candBill,
+        candOut - plainOut,
+        hSpawn.arrivalTtl ?? 0,
+        plainFleet.count * plainEach.consumes.spawnPartsEt,
+        fleet.count * each.consumes.spawnPartsEt
+      );
       if (!priced.worthwhile || priced.netGainEt <= bestGain + 1e-6) continue;
       bestGain = priced.netGainEt;
       best = {
@@ -2048,7 +2068,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             plainBill,
             candBill,
             candRate - minedRate,
-            candSpawn.arrivalTtl ?? 0
+            candSpawn.arrivalTtl ?? 0,
+            minersWanted * mScore.consumes.spawnPartsEt,
+            candWanted * candScore.consumes.spawnPartsEt
           );
           if (!priced.worthwhile || priced.netGainEt <= bestGain + 1e-6) continue;
           bestGain = priced.netGainEt;
@@ -2395,6 +2417,30 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   /** What the remotes give for their share of the spawn: a nearer one may take it from a farther one. */
   const remoteChains: { walk: number; spawn: number; netEt: number }[] = [];
+  let turnedAwayWorth = 0;
+  const noteTurnedAway = (netEt: number, spawnPartsEt: number): void => {
+    if (netEt > 0 && spawnPartsEt > 0) {
+      const worth = netEt / (spawnPartsEt * SPAWN_TICKS_PER_PART);
+      if (worth > turnedAwayWorth) turnedAwayWorth = worth;
+    }
+  };
+  const measureTurnedAway = (
+    src: WorldNode,
+    walkSteps: number,
+    sourceRate: number,
+    huntShare: number,
+    resExtraSpawn: number,
+    resPlan: { score: { consumes: { energyEt: number } } } | undefined,
+    srcCtrl: WorldNode | undefined
+  ): void => {
+    if (spawnTickWorth !== 0 || !boostCtx) return;
+    const probe = evalSourceChain(src, spawnNode, walkSteps, spawnCapPartsEt, true, sourceRate);
+    if (!probe) return;
+    const lossEt = src.room !== roomName ? probe.leg.outputEt * REMOTE_LOSS : 0;
+    const claimEt = resPlan && srcCtrl ? resPlan.score.consumes.energyEt / (sourcesByCtrl.get(srcCtrl.id) ?? 1) : 0;
+    const netEt = probe.leg.outputEt - probe.totalBodyCost - huntShare - lossEt - claimEt;
+    noteTurnedAway(netEt, probe.totalSpawn + resExtraSpawn);
+  };
   // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
     const seen = orderedSources[sIdx];
@@ -2422,7 +2468,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       ? Math.min(spawnCount * SPAWN_RATE * 0.985, spawnCapPartsEt + spawnCount * SPAWN_RATE * 0.025)
       : spawnCapPartsEt;
     const maxSpawnLeft = Math.max(0, admitSpawnCap - spawnUsed - reservedUpSpawn() - resExtraSpawn);
-    if (maxSpawnLeft <= 0.005) continue;
+    if (maxSpawnLeft <= 0.005) {
+      if (sIdx > 0) measureTurnedAway(src, walkSteps, sourceRate, huntShare, resExtraSpawn, resPlan, srcCtrl);
+      continue;
+    }
 
     // Prioritize spawn-feeding until spawn has enough inflow for ALL body costs,
     // active construction, and wave headroom (never starve spawn/build!).
@@ -2567,6 +2616,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         dest.id === spawnNode.id && spawnDeliveredEt > totalBodyEnergyEt ? Math.min(upFlowEt, afterBodyNeedEt) : 0;
       const extraUpSpawn = upFlowEt * upSpawnPerEt + bridgeFlowEt * bridgeSpawnPerEt;
       if (sIdx > 0 && spawnUsed + reservedUpSpawn() + resExtraSpawn + chain.totalSpawn + extraUpSpawn > admitSpawnCap) {
+        const claimEt = resPlan && srcCtrl ? resPlan.score.consumes.energyEt / (sourcesByCtrl.get(srcCtrl.id) ?? 1) : 0;
+        noteTurnedAway(
+          chain.leg.outputEt - chain.totalBodyCost - huntShare - lossEt - claimEt,
+          chain.totalSpawn + resExtraSpawn + extraUpSpawn
+        );
         continue;
       }
 
@@ -2758,6 +2812,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       continue;
     }
 
+    if (!chosen && sIdx > 0) {
+      measureTurnedAway(src, walkSteps, sourceRate, huntShare, resExtraSpawn, resPlan, srcCtrl);
+    }
+
     if (src.sealed) continue;
 
     // If specialized didn't fit or didn't beat work, fall back to workmen on this source
@@ -2779,6 +2837,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         );
       }
     }
+  }
+
+  if (spawnTickWorth === 0 && turnedAwayWorth > 0 && boostCtx) {
+    return planRoomPass(graph, prior, turnedAwayWorth);
   }
 
   // --- Remotes Invaders still hold: a reserver wears the reservation down if the sources pay for it. ---
@@ -3198,7 +3260,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
                 Math.max(0, plainBill),
                 candBill,
                 extraOut,
-                cs.arrivalTtl ?? 0
+                cs.arrivalTtl ?? 0,
+                bTarget * sizedScore.consumes.spawnPartsEt,
+                candTarget * cb.consumes.spawnPartsEt
               );
               if (!priced.worthwhile || priced.netGainEt <= bestGain + 1e-6) continue;
               if (candTarget * cb.consumes.spawnPartsEt > capexSpawnLimit) continue;
@@ -3857,7 +3921,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       ...(!ghFirst && haulerCarry > 0 ? { haulerCarry } : {}),
       ...(!ghFirst && haulerMove > 0 ? { haulerMove } : {}),
       ...(!ghFirst && haulCount > 0 && roadedCount * 2 > haulCount ? { haulerRoaded: true } : {}),
-      ...(hunterAttack > 0 ? { hunterAttack, hunterGainEt } : {})
+      ...(hunterAttack > 0 ? { hunterAttack, hunterGainEt } : {}),
+      ...(spawnTickWorth > 0 ? { spawnTickWorth } : {})
     };
   };
   const roomBoostDemand = labNode ? boostDemand() : {};
@@ -5363,7 +5428,9 @@ function planHunts(
           plainBill,
           candBill,
           extraOut,
-          candTtl
+          candTtl,
+          plainBody ? scoreSpawn(plainBody, den.walk).consumes.spawnPartsEt : 0,
+          candSpawn.consumes.spawnPartsEt
         );
         if (!priced.worthwhile || priced.netGainEt <= bestGain + 1e-6) continue;
         bestGain = priced.netGainEt;
