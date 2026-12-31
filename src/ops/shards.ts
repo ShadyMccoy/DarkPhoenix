@@ -140,8 +140,8 @@ function scoutShares(limits: Record<string, number>, payer: string, scouted: str
 
 /** The shard with the most rooms splits the CPU for all. */
 export function splitCpu(ours: number): void {
+  if (Memory.shareCpu === false || typeof InterShardMemory === "undefined") return;
   const others = liveShards();
-  if (Memory.shareCpu === false) return;
   const { name } = Game.shard;
   if (others.some(s => roomsOn(s) > ours || (roomsOn(s) === ours && s < name))) return;
   const rooms: Record<string, number> = { [name]: ours };

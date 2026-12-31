@@ -549,6 +549,12 @@ describe("ops/shards", () => {
         assert.deepEqual(calls, [{ shard0: 294, shardNear: 3, shardX: 3 }]);
       });
 
+      it("does nothing on a server without shards", () => {
+        deleteGlobal("InterShardMemory");
+        setGlobal("Game", { time: 100, cpu: {} });
+        assert.doesNotThrow(() => splitCpu(1));
+      });
+
       it("asks for nothing once each has some", () => {
         Game.cpu.shardLimits = { shard0: 294, shardNear: 3, shardX: 3 };
         splitCpu(33);
