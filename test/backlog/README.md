@@ -75,6 +75,19 @@ within 5,000 ticks counts as no way there. The room is taken to give 10 energy a
 sends the breaker first and the claimer once the wall is down. Settlers from another shard still pass walled rooms over: they
 bring no breaker. Guard: `test/world/ops-walled-claim.test.ts`.
 
+## 3x3 SK + mineral + market gym (`GYM-3X3-SK`, 2026-12-31, open)
+
+    npm run gym:3x3-sk
+    node scripts/gym-3x3-sk.js [bot.js] --until 50000 --market 1 --credits 100000
+
+Avenue for improving multi-colony late-game economy and SK operations using `test/sim/world3x3sk.js` and `scripts/gym-3x3-sk.js` (guard: `test/world/world3x3sk.test.ts`). The world has 6 owned RCL 5 rooms on the left and middle columns (`W2N2..W2N0`, `W1N2..W1N0`), 3 Source Keeper rooms on the right column (`W0N2..W0N0`, each with 3 keeper sources, 4 staggered lairs, and an unowned extractor), real-style minerals covering all 7 raw types (`H`, `O`, `U`, `L`, `K`, `Z`, `X`, densities 2–4), fast-forward skipping (`test/sim/fastForward.js`), and a synthetic market (`test/sim/market.js`, enabled by default at scale `1`).
+
+Open improvements to evaluate here:
+
+- Multi-colony SK sharing and claim/hauling pressure across the 3 adjacent SK rooms (`W0N2`, `W0N1`, `W0N0`) from the 3 middle-column colonies.
+- RCL 6+ mineral extraction, terminal balancing across 6 colonies holding distinct raw minerals, and lab synthesis / boosting under real market liquidity.
+- Fast-forward accuracy and market-funded RCL 5→8 pacing with `--market 1` vs `--market cheap` and `--no-skip`.
+
 ## Boosts are priced without the spawn time they save (`KH-SPAWN-PRICE`, 2026-12-31, open)
 
     npm run test:backlog -- -g KH-SPAWN-PRICE
