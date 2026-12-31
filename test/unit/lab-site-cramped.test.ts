@@ -11,7 +11,7 @@ interface Tile {
   y: number;
 }
 
-const STAGE_PATH = path.resolve(__dirname, "../fixtures/race/2x2/stage-80.82.json");
+const STAGE_PATH = path.resolve(__dirname, "../fixtures/race/2x2/stage-76.45.json");
 const tileKey = (t: Tile): number => t.x * 50 + t.y;
 const posStr = (t: Tile): string => `${t.x},${t.y}`;
 const range = (a: Tile, b: Tile): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
