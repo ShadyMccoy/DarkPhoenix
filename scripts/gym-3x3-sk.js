@@ -16,6 +16,7 @@
  *   --credits <n>      Starting credits when market is enabled
  *   --range <rooms>    Distance to the synthetic energy buyer (default 34)
  *   --depth <share>    Mineral market depth multiplier (default 1)
+ *   --seeded           Pre-seed owned rooms with storage, terminal, full ext, labs, and 2nd spawn at RCL7+
  *   --quiet            Suppress progress lines
  */
 "use strict";
@@ -33,6 +34,7 @@ const LONGEST_SKIP = 150000;
 const MARGIN_CP = 100;
 const BUILDING_SHARE = 0.1;
 const POINTS_PER_ENERGY = 1.5;
+const RAW_MINERALS = new Set(["H", "O", "U", "L", "K", "Z", "X"]);
 
 const DEFAULTS = {
   level: 5,
@@ -44,6 +46,7 @@ const DEFAULTS = {
   measure: 3000,
   skip: true,
   market: "1",
+  seeded: false,
   quiet: false
 };
 
@@ -121,13 +124,17 @@ function runGym(opts = {}) {
   const market = trade ? syntheticMarket(trade) : null;
 
   const sim = new FastSim({ botFile, gclLevel: OWNED_ROOMS.length, logConsole: false, audit: true });
-  add3x3sk(sim, { level: cfg.level });
+  add3x3sk(sim, { level: cfg.level, seeded: cfg.seeded });
   sim.memoryData.claimRooms = false;
   if (market) market.open(sim);
 
   const groundStart = mineralGroundOf(sim);
   const say = cfg.quiet ? () => {} : msg => console.log(msg);
   const wallStart = Date.now();
+  const synthPeak = {};
+  const seenBoosts = new Set();
+  const boostsApplied = {};
+  let minCredits = market ? readCredits(sim) : 0;
 
   let simTicks = 0;
   let skipped = 0;
@@ -150,9 +157,36 @@ function runGym(opts = {}) {
 
   while (!done() && simTicks < cfg.maxSimTicks && clock() < cfg.until) {
     sim.tick();
-    if (market) market.step(sim);
+    if (market) {
+      market.step(sim);
+      const curCredits = readCredits(sim);
+      if (curCredits < minCredits) minCredits = curCredits;
+    }
     simTicks += 1;
     if (simTicks % SAMPLE_EVERY !== 0) continue;
+    const heldCompounds = {};
+    for (const o of Object.values(sim.roomObjects)) {
+      if (!o || !OWNED_ROOMS.includes(o.room)) continue;
+      if (o.type === "creep" && o.user === "bot" && Array.isArray(o.body)) {
+        for (const p of o.body) {
+          if (!p.boost) continue;
+          const bKey = `${o._id}:${p.boost}`;
+          if (!seenBoosts.has(bKey)) {
+            seenBoosts.add(bKey);
+            boostsApplied[p.boost] = (boostsApplied[p.boost] || 0) + 1;
+          }
+        }
+      } else if ((o.type === "storage" || o.type === "terminal" || o.type === "lab") && o.store) {
+        for (const [res, amt] of Object.entries(o.store)) {
+          if (res !== "energy" && !RAW_MINERALS.has(res) && amt > 0) {
+            heldCompounds[res] = (heldCompounds[res] || 0) + amt;
+          }
+        }
+      }
+    }
+    for (const [res, amt] of Object.entries(heldCompounds)) {
+      if (amt > (synthPeak[res] || 0)) synthPeak[res] = amt;
+    }
     rooms = ownedOf(sim);
 
     const now = stateKey(rooms);
@@ -256,6 +290,21 @@ function runGym(opts = {}) {
     };
   }
 
+  const landedMinerals = {};
+  for (const o of Object.values(sim.roomObjects)) {
+    if (!o || !OWNED_ROOMS.includes(o.room)) continue;
+    if ((o.type !== "storage" && o.type !== "terminal" && o.type !== "lab") || !o.store) continue;
+    for (const [res, amt] of Object.entries(o.store)) {
+      if (res !== "energy" && amt > 0) landedMinerals[res] = (landedMinerals[res] || 0) + amt;
+    }
+  }
+  const myOrders = Object.values(sim.marketOrders || {}).filter(o => o && o.user);
+  const orders = {
+    live: myOrders.filter(o => (o.remainingAmount || 0) > 0).length,
+    dead: myOrders.filter(o => (o.remainingAmount || 0) <= 0).length
+  };
+  const endCredits = market ? Math.round(readCredits(sim)) : 0;
+
   return {
     finished: done(),
     clock: clock(),
@@ -269,8 +318,20 @@ function runGym(opts = {}) {
     intentCpu: Number(((sim.intentCpuTotal || 0) + skippedCpu).toFixed(1)),
     rooms,
     minerals,
+    landedMinerals,
+    synthPeak,
+    boostsApplied,
+    orders,
     skStats,
-    market: market ? { mode: cfg.market, credits: Math.round(readCredits(sim)), purse: market.purse(sim) } : null,
+    market: market
+      ? {
+          mode: cfg.market,
+          credits: endCredits,
+          minCredits: Math.round(minCredits),
+          endCredits,
+          purse: market.purse(sim)
+        }
+      : null,
     errors: sim.errors.length,
     firstError: sim.errors[0] || null
   };
@@ -291,6 +352,7 @@ function parse(argv) {
     else if (a === "--credits") out.credits = Number(argv[++i]);
     else if (a === "--range") out.range = Number(argv[++i]);
     else if (a === "--depth") out.depth = Number(argv[++i]);
+    else if (a === "--seeded") out.seeded = true;
     else if (a === "--quiet") out.quiet = true;
     else positional.push(a);
   }
@@ -314,8 +376,13 @@ if (require.main === module) {
   for (const [name, s] of Object.entries(res.skStats)) {
     console.log(`  ${name}: mined=${s.mined} lairs=${s.lairs} keepers=${s.keepersOut} mineral=${s.mineral} dug=${s.mineralDug}`);
   }
+  console.log(`Landed minerals: ${JSON.stringify(res.landedMinerals)}`);
+  console.log(`Synth peak: ${JSON.stringify(res.synthPeak)} | Boosts applied: ${JSON.stringify(res.boostsApplied)}`);
+  console.log(`Orders: live=${res.orders.live} dead=${res.orders.dead}`);
   if (res.market) {
-    console.log(`Market (${res.market.mode}): credits=${res.market.credits}, stock=${Math.round(res.market.purse.stock)}`);
+    console.log(
+      `Market (${res.market.mode}): credits=${res.market.endCredits} (min=${res.market.minCredits}), stock=${Math.round(res.market.purse.stock)}`
+    );
   }
   if (res.firstError) console.error("First error:", res.firstError);
 }

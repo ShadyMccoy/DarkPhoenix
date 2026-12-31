@@ -121,4 +121,60 @@ describe("3x3 SK gym world", () => {
     assert.equal(Object.keys(res.minerals).length, 9);
     assert.isNotNull(res.market);
   });
+
+  it("supports --seeded mode with storage, terminal, full ext, findPosts-valid labs, and 2 spawns at RCL7+", function () {
+    this.timeout(60000);
+    const cfg = parse(["--seeded", "--level", "7", "--until", "20", "--no-skip", "--quiet"]);
+    assert.equal(cfg.seeded, true);
+    assert.equal(cfg.level, 7);
+
+    const checkSeeded = (level: number, expectLabs: number, expectSpawns: number) => {
+      const sim = new FastSim({ botFile: BOT_FILE, gclLevel: OWNED_ROOMS.length, logConsole: false });
+      add3x3sk(sim, { level, seeded: true });
+      const objects = Object.values(sim.roomObjects).filter(Boolean) as any[];
+      for (const room of OWNED_ROOMS) {
+        const inRoom = objects.filter(o => o.room === room);
+        const stor = inRoom.find(o => o.type === "storage");
+        const term = inRoom.find(o => o.type === "terminal");
+        const labs = inRoom.filter(o => o.type === "lab");
+        const exts = inRoom.filter(o => o.type === "extension");
+        const spawns = inRoom.filter(o => o.type === "spawn");
+        const mineral = inRoom.find(o => o.type === "mineral");
+        assert.equal(stor?.store?.energy, 50000, `${room} storage energy`);
+        assert.equal(term?.store?.energy, 5000, `${room} terminal energy`);
+        assert.equal(term?.store?.[mineral.mineralType], 2000, `${room} terminal home raw`);
+        assert.equal(labs.length, expectLabs, `${room} lab count`);
+        assert.equal(exts.length, C.CONTROLLER_STRUCTURES.extension[level], `${room} ext count`);
+        assert.equal(spawns.length, expectSpawns, `${room} spawn count`);
+        const p1 = { x: term.x, y: term.y + 1 };
+        const p2 = { x: term.x - 1, y: term.y + 1 };
+        for (const lab of labs) {
+          const d1 = Math.max(Math.abs(lab.x - p1.x), Math.abs(lab.y - p1.y));
+          const d2 = Math.max(Math.abs(lab.x - p2.x), Math.abs(lab.y - p2.y));
+          assert.isAtMost(Math.min(d1, d2), 1, `${room} lab (${lab.x},${lab.y}) reachable from posts`);
+        }
+      }
+    };
+    checkSeeded(6, 3, 1);
+    checkSeeded(7, 6, 2);
+
+    const res = runGym({
+      botFile: BOT_FILE,
+      level: 7,
+      seeded: true,
+      until: 20,
+      maxSimTicks: 20,
+      market: "1",
+      skip: false,
+      quiet: true
+    });
+    assert.equal(res.errors, 0, res.firstError || "unexpected sim error");
+    assert.equal(res.simTicks, 20);
+    assert.isObject(res.landedMinerals);
+    assert.isObject(res.synthPeak);
+    assert.isObject(res.boostsApplied);
+    assert.isObject(res.orders);
+    assert.isNumber(res.market.minCredits);
+    assert.isNumber(res.market.endCredits);
+  });
 });

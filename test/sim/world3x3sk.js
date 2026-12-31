@@ -228,10 +228,90 @@ function staggeredLairs(lairs, offset = 0) {
   }));
 }
 
+function buildSeededInfra(spec, terrain, level, spawnEnergy, name) {
+  const [sx, sy] = spec.spawn;
+  const used = new Set([`${sx},${sy}`]);
+  const mark = (x, y) => used.add(`${x},${y}`);
+  const free = (x, y) => x >= 2 && x <= 47 && y >= 2 && y <= 47 && terrain[y][x] !== "#" && !used.has(`${x},${y}`);
+
+  const storPos = [sx + 2, sy];
+  const termPos = [sx + 3, sy + 2];
+  const posts = [
+    [sx + 3, sy + 3],
+    [sx + 2, sy + 3]
+  ];
+  const labSpots = [
+    [sx + 2, sy + 2],
+    [sx + 2, sy + 4],
+    [sx + 3, sy + 4],
+    [sx + 4, sy + 2],
+    [sx + 4, sy + 3],
+    [sx + 4, sy + 4]
+  ];
+  mark(...storPos);
+  mark(...termPos);
+  for (const p of posts) mark(...p);
+  for (const l of labSpots) mark(...l);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) mark(sx + dx, sy + dy);
+  }
+
+  const out = [{ type: "storage", x: storPos[0], y: storPos[1], store: { energy: 50000 } }];
+  if (level >= 6) {
+    out.push({
+      type: "terminal",
+      x: termPos[0],
+      y: termPos[1],
+      store: { energy: 5000, [spec.mineral.mineralType]: 2000 }
+    });
+    const maxLabs = Math.min(level >= 7 ? 6 : 3, C.CONTROLLER_STRUCTURES.lab[level] || 0);
+    for (let i = 0; i < maxLabs; i++) {
+      const [lx, ly] = labSpots[i];
+      out.push({ type: "lab", x: lx, y: ly });
+    }
+  }
+  if (level >= 7 && free(sx - 2, sy)) {
+    mark(sx - 2, sy);
+    out.push({ type: "spawn", name: `Spawn2_${name}`, x: sx - 2, y: sy, energy: spawnEnergy });
+  }
+
+  const extCap = C.CONTROLLER_STRUCTURES.extension[level] || 0;
+  const eCap = C.EXTENSION_ENERGY_CAPACITY[level] || 50;
+  const nearAnchor = (x, y) =>
+    Math.max(Math.abs(x - spec.controller[0]), Math.abs(y - spec.controller[1])) <= 3 ||
+    spec.sources.some(([qx, qy]) => Math.max(Math.abs(x - qx), Math.abs(y - qy)) <= 2);
+  let placed = 0;
+  for (let dx = -3; dx >= -11 && placed < extCap; dx -= 2) {
+    for (let dy = -6; dy <= 6 && placed < extCap; dy += 2) {
+      const x = sx + dx;
+      const y = sy + dy;
+      if (!free(x, y) || nearAnchor(x, y)) continue;
+      mark(x, y);
+      out.push({ type: "extension", x, y, energy: eCap, level });
+      placed++;
+    }
+  }
+  for (let r = 4; r <= 14 && placed < extCap; r++) {
+    for (let dy = -r; dy <= r && placed < extCap; dy++) {
+      for (let dx = -r; dx <= r && placed < extCap; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r || (dx + dy) % 2 !== 0) continue;
+        const x = sx + dx;
+        const y = sy + dy;
+        if (!free(x, y) || nearAnchor(x, y)) continue;
+        mark(x, y);
+        out.push({ type: "extension", x, y, energy: eCap, level });
+        placed++;
+      }
+    }
+  }
+  return out;
+}
+
 function add3x3sk(sim, opts = {}) {
   const level = opts.level !== undefined ? opts.level : 5;
   const spawnEnergy = opts.spawnEnergy !== undefined ? opts.spawnEnergy : 300;
   const homeRoom = opts.home || HOME;
+  const seeded = Boolean(opts.seeded);
   const rooms = [];
 
   for (let rx = 0; rx < 3; rx++) {
@@ -277,6 +357,7 @@ function add3x3sk(sim, opts = {}) {
           },
           mineral
         );
+        if (seeded) objects.push(...buildSeededInfra(spec, terrain, level, spawnEnergy, name));
       }
 
       sim.addRoom(name, terrain, objects);
