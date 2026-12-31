@@ -7,7 +7,7 @@
  */
 import { Answer, Trip, Walks } from "./ways";
 import { Base, News, addressOf, crossId, liveShards, newsFrom, roomsElsewhere, worthLooking } from "./shards";
-import { Bid, Market, median } from "./worth";
+import { Bid, Market, MyOrder, median } from "./worth";
 import {
   CARRY_CAP,
   CREEP_LIFE,
@@ -3367,7 +3367,7 @@ function mineableIn(sources: WorldNode[], miningRoomOf: Record<string, string>, 
   return sources.filter(s => miningRoomOf[s.id] === room);
 }
 
-function marketFor(home: string): Market {
+function marketFor(home: string, buyingRooms = 1): Market & { buyingRooms: number } {
   const usual = new Map<string, number | null>();
   const books = new Map<string, Bid[]>();
   const book = (type: ORDER_BUY | ORDER_SELL, resource: string): Bid[] => {
@@ -3396,8 +3396,27 @@ function marketFor(home: string): Market {
     return open;
   };
   return {
+    buyingRooms: Math.max(1, buyingRooms),
     get credits() {
       return Game.market.credits;
+    },
+    get myOrders(): MyOrder[] {
+      const mine = Game.market.orders;
+      const out: MyOrder[] = [];
+      for (const id in mine) {
+        const o = mine[id];
+        if (!o || !o.roomName) continue;
+        out.push({
+          id: o.id,
+          type: o.type,
+          resourceType: o.resourceType,
+          roomName: o.roomName,
+          price: o.price,
+          remainingAmount: o.remainingAmount,
+          active: o.active !== false
+        });
+      }
+      return out;
     },
     usual: resource => {
       if (!usual.has(resource)) {
@@ -4848,6 +4867,12 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
   }
 
+  let buyingRooms = 0;
+  for (const owned of cache.owned) {
+    const p = placesOf(cache, owned);
+    if (p.terminalNode && p.labNode) buyingRooms++;
+  }
+
   return {
     tick: Game.time,
     roomName: room.name,
@@ -4892,7 +4917,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     banks,
     terminalTargets,
     focus: focusOf(cache),
-    market: marketFor(room.name),
+    market: marketFor(room.name, buyingRooms),
     openSites,
     sitesById,
     built,
