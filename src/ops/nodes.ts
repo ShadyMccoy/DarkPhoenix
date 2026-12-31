@@ -2344,7 +2344,7 @@ function mineralLapOf(room: string, stops: Place[]): number | undefined {
   } else if (n === 3) {
     lap = d[0][1] + d[1][2] + d[2][0];
   } else if (n === 4) {
-    lap = Math.min(
+    lap = Math.max(
       d[0][1] + d[1][2] + d[2][3] + d[3][0],
       d[0][1] + d[1][3] + d[3][2] + d[2][0],
       d[0][2] + d[2][1] + d[1][3] + d[3][0]
