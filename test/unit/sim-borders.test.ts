@@ -110,4 +110,103 @@ describe("sim borders", () => {
     };
     assert.isTrue(settleBoth(sim));
   });
+
+  function twoExitWorld(barrier: "#" | "~", opts: Record<string, unknown> = {}): any {
+    const north = Array.from({ length: 50 }, (_, y) => {
+      if (y === 49) {
+        return Array.from({ length: 50 }, (_, x) => ((x >= 15 && x <= 17) || (x >= 33 && x <= 35) ? "." : "#")).join("");
+      }
+      return Array.from({ length: 50 }, (_, x) => (x % 49 === 0 || y === 0 ? "#" : ".")).join("");
+    });
+    const south = Array.from({ length: 50 }, (_, y) => {
+      if (y === 0) {
+        return Array.from({ length: 50 }, (_, x) => ((x >= 15 && x <= 17) || (x >= 33 && x <= 35) ? "." : "#")).join("");
+      }
+      if (y === 49) return "#".repeat(50);
+      return Array.from({ length: 50 }, (_, x) => {
+        if (x === 0 || x === 49) return "#";
+        if (barrier === "#" && x === 25) return "#";
+        if (barrier === "~" && x >= 20 && x <= 30) return "~";
+        return ".";
+      }).join("");
+    });
+    const sim = new FastSim({ botCode: NOOP_BOT, ...opts });
+    sim.addRoom("W1N2", north, []);
+    sim.addRoom("W1N1", south, []);
+    return sim;
+  }
+
+  it("allows an interior same-room search to exit into an adjacent room and re-enter when cheaper than swamp", () => {
+    twoExitWorld("~");
+    const res = fastDriver.pathFinder.search(
+      { x: 16, y: 4, roomName: "W1N1" },
+      { pos: { x: 34, y: 4, roomName: "W1N1" }, range: 0 }
+    );
+    assert.isFalse(res.incomplete);
+    assert.isTrue(
+      res.path.some((p: any) => p.roomName === "W1N2"),
+      `expected same-room search to detour through W1N2, got cost=${res.cost} rooms=${[...new Set(res.path.map((p: any) => p.roomName))].join(",")}`
+    );
+    assert.isBelow(res.cost, 40, `expected cross-room detour cost < 40, got ${res.cost}`);
+  });
+
+  it("allows an interior same-room search to exit and re-enter when a wall splits the room", () => {
+    twoExitWorld("#");
+    const res = fastDriver.pathFinder.search(
+      { x: 16, y: 4, roomName: "W1N1" },
+      { pos: { x: 34, y: 4, roomName: "W1N1" }, range: 0 }
+    );
+    assert.isFalse(res.incomplete, "expected complete path through W1N2 around wall");
+    assert.isTrue(res.path.some((p: any) => p.roomName === "W1N2"));
+  });
+
+  it("keeps interior same-room search inside the room when maxRooms is 1", () => {
+    twoExitWorld("~");
+    const res = fastDriver.pathFinder.search(
+      { x: 16, y: 4, roomName: "W1N1" },
+      { pos: { x: 34, y: 4, roomName: "W1N1" }, range: 0 },
+      { maxRooms: 1 }
+    );
+    assert.isFalse(res.incomplete);
+    assert.isTrue(res.path.every((p: any) => p.roomName === "W1N1"));
+    assert.isAbove(res.cost, 50);
+  });
+
+  it("respects maxRooms: 2 for interior same-room cross-border detour", () => {
+    twoExitWorld("#");
+    const res = fastDriver.pathFinder.search(
+      { x: 16, y: 4, roomName: "W1N1" },
+      { pos: { x: 34, y: 4, roomName: "W1N1" }, range: 0 },
+      { maxRooms: 2 }
+    );
+    assert.isFalse(res.incomplete);
+    assert.isTrue(res.path.some((p: any) => p.roomName === "W1N2"));
+  });
+
+  it("keeps interior same-room search inside the room when realBorders is false", () => {
+    twoExitWorld("~", { realBorders: false });
+    const res = fastDriver.pathFinder.search(
+      { x: 16, y: 4, roomName: "W1N1" },
+      { pos: { x: 34, y: 4, roomName: "W1N1" }, range: 0 }
+    );
+    assert.isFalse(res.incomplete);
+    assert.isTrue(res.path.every((p: any) => p.roomName === "W1N1"));
+  });
+
+  it("calls roomCallback only once for the origin room on same-room cross-border fallback", () => {
+    twoExitWorld("#");
+    const calls: string[] = [];
+    const res = fastDriver.pathFinder.search(
+      { x: 16, y: 4, roomName: "W1N1" },
+      { pos: { x: 34, y: 4, roomName: "W1N1" }, range: 0 },
+      {
+        roomCallback: (name: string) => {
+          calls.push(name);
+          return undefined;
+        }
+      }
+    );
+    assert.isFalse(res.incomplete);
+    assert.strictEqual(calls.filter(n => n === "W1N1").length, 1);
+  });
 });
