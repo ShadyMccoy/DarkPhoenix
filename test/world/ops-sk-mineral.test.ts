@@ -71,6 +71,9 @@ function runScenario(botFile: string, mineralAmount: number, ticks: number) {
     { type: "mineral", x: 28, y: 25, mineralType: "X", density: 3, mineralAmount },
     { type: "extractor", x: 28, y: 25 }
   ]);
+  sim.setHistory("energy", Array(14).fill(148));
+  sim.setHistory("X", Array(14).fill(898));
+  sim.addOrder({ type: "buy", resourceType: "energy", price: 148, amount: 1000000, roomName: HOME });
 
   const skMineral = objects(sim).find((o: any) => o.room === SK_ROOM && o.type === "mineral")!;
   let maxHuntLairs = 0;

@@ -29,6 +29,7 @@ import {
   SPAWN_TICKS_PER_PART,
   UPGRADE_POWER,
   haulRate,
+  keeperOutShare,
   loadedTripTicks,
   plainWalk,
   walkPace,
@@ -119,13 +120,13 @@ import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock"
 import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { roundTripOf, scavengeCrew } from "./defs/scavenge";
 import { BATCH, chooseGoal } from "./chemistry";
-import { huntBoostNeeds, mineableSources } from "./nodes";
 import { CPU_PRICE } from "./upgradeScore";
 import { DEFAULT_ENERGY_RESERVE } from "./boostShare";
 import { FUEL_LOAD } from "./defs/haulMineral";
 import { boostWalkLoss } from "./defs/react";
 import { computeRoomPlacement } from "./placement";
 import { crossId } from "./shards";
+import { huntBoostNeeds, mineableSources } from "./nodes";
 import { needsClaimRefresh } from "./colonies";
 import { roomsRange } from "./paths";
 import { towerMend } from "./upkeep";
@@ -4424,6 +4425,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const den = isSk ? graph.dens?.[node.room] : undefined;
     const hunt = isSk ? hunts.get(node.room) : undefined;
     if (isSk && den && (!hunt || hunt[1].inputs.lairs <= den.sources)) return;
+    if (isSk && den && den.sources > 0 && !hunted.has(node.room)) return;
     const desk = terminalNode && node.edges[terminalNode.id] ? terminalNode : null;
     const deskFree = desk?.terminal?.store.getFreeCapacity() ?? 0;
     const to = desk && deskFree >= MINERAL_ROOM ? desk : spawnNode;
@@ -4459,7 +4461,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const crewOf = (miners: number): MineralCrew | null =>
       mineralCrewOf(miners, budget, dist, walk, worth, ore.mineralAmount);
 
-    const emitHunt = isSk && hunt && !hunted.has(node.room) ? hunt : undefined;
+    const emitHunt = isSk && den && den.sources === 0 && hunt && !hunted.has(node.room) ? hunt : undefined;
     const extraHuntEt = emitHunt ? emitHunt[0].score.energyEt : 0;
     const extraHuntParts = emitHunt ? emitHunt[0].score.spawnPartsEt : 0;
 
@@ -5558,6 +5560,7 @@ function planHunts(
     return { body, boost, energyEt: opsBodyCost(body) / ttl };
   };
   const skMineralPays = (room: string, extraHuntEt: number): boolean => {
+    if (!market || creditWorth(market) === null) return false;
     const mins = (graph.remoteMinerals ?? []).filter(
       n => n.room === room && n.extractor && n.mineral && n.mineral.mineralAmount > 0
     );
@@ -5597,11 +5600,19 @@ function planHunts(
     const minLairs = den.mineralLairs ?? [];
     if (minLairs.length > 0) {
       const totalLairs = den.sources + minLairs.length;
-      const fullLap = den.sources > 0 ? den.lap + 40 : 1;
+      const fullLap = den.sources > 0 ? Math.max(den.mineralLap ?? 0, den.lap + 40) : 1;
       const full = pickHunter(totalLairs, fullLap, den.walk);
       if (full) {
         const extraEt = base ? Math.max(0, full.energyEt - base.energyEt) : full.energyEt;
-        if (skMineralPays(room, extraEt)) {
+        const baseOut =
+          base && den.sources > 0 && !base.boost
+            ? keeperOutShare(base.body, den.sources, (1.1 * den.lap) / den.sources)
+            : 0;
+        const fullOut =
+          den.sources > 0 && !full.boost ? keeperOutShare(full.body, totalLairs, (1.1 * fullLap) / totalLairs) : 0;
+        const extraOutEt =
+          base && !base.boost && !full.boost ? den.sources * KEEPER_SOURCE_RATE * Math.max(0, fullOut - baseOut) : 0;
+        if (skMineralPays(room, extraEt + extraOutEt)) {
           chosen = full;
           lairs = totalLairs;
         }
