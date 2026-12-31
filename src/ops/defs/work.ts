@@ -18,7 +18,13 @@ import type { OpScore, WorldNode } from "../types";
 import { Report, amount, flow } from "../flow";
 import type { BodyShape } from "../../sizing";
 import type { CreepOpType } from "../contract";
-import { moveToward } from "./move";
+import { cachedMoveTo, moveToward } from "./move";
+
+function moveToObj(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): ScreepsReturnCode {
+  // eslint-disable-next-line no-underscore-dangle
+  if (creep.memory?._move) return cachedMoveTo(creep, target.pos, opts);
+  return creep.moveTo(target, opts);
+}
 
 export function scoreWork(body: BodyShape, distToBank: number, arrivalTtl: number): OpScore {
   if (arrivalTtl <= 0 || body.work <= 0 || body.carry <= 0) return invalidScore("no ttl or WORK/CARRY");
@@ -72,7 +78,7 @@ export function runWork(
         moveToward(creep, spawnNode, 1, roadMoveOpts(creep, 10, expectedEnergy));
       } else {
         const best = nearest(creep, refills!)!.item;
-        if (!near(creep, best)) creep.moveTo(best, roadMoveOpts(creep, 10, expectedEnergy));
+        if (!near(creep, best)) moveToObj(creep, best, roadMoveOpts(creep, 10, expectedEnergy));
       }
       return;
     }
@@ -84,7 +90,7 @@ export function runWork(
     const need = Math.max(1, cap - expectedEnergy);
     const bigPile = sourceNode.piles?.find(p => p.amount >= need);
     if (bigPile && creep.room.name === sourceNode.room) {
-      if (!near(creep, bigPile)) creep.moveTo(bigPile, roadMoveOpts(creep, 10, expectedEnergy));
+      if (!near(creep, bigPile)) moveToObj(creep, bigPile, roadMoveOpts(creep, 10, expectedEnergy));
       return;
     }
     if (sourceNode.source && !near(creep, sourceNode.source)) {
@@ -144,7 +150,7 @@ export function runWork(
     if (creep.room.name !== spawnNode.room) {
       moveToward(creep, spawnNode, 1, roadMoveOpts(creep, 10, carried));
     } else if (bestD > 1) {
-      creep.moveTo(best, roadMoveOpts(creep, 10, carried));
+      moveToObj(creep, best, roadMoveOpts(creep, 10, carried));
     } else if (creep.transfer(best, RESOURCE_ENERGY) === OK) {
       const transferred = Math.min(carried, best.store.getFreeCapacity(RESOURCE_ENERGY));
       const left = Math.max(0, carried - transferred);
@@ -154,7 +160,7 @@ export function runWork(
         const rest = refills!.filter(r => r !== best);
         if (rest.length > 0) {
           if (!rest.some(r => near(creep, r))) {
-            creep.moveTo(nearest(creep, rest)!.item, roadMoveOpts(creep, 10, left));
+            moveToObj(creep, nearest(creep, rest)!.item, roadMoveOpts(creep, 10, left));
           }
         } else if (ctrl) {
           if (near(creep, ctrl, 3)) {

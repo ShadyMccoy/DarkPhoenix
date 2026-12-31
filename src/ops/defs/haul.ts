@@ -32,8 +32,14 @@ import {
 import type { NodeGraph, OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
 import { linkExpectingShot, noteLinkInflow } from "./link";
-import { moveToward } from "./move";
+import { cachedMoveTo, moveToward } from "./move";
 import { stepOffBusyTile } from "../traffic";
+
+function moveToObj(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): ScreepsReturnCode {
+  // eslint-disable-next-line no-underscore-dangle
+  if (creep.memory?._move) return cachedMoveTo(creep, target.pos, opts);
+  return creep.moveTo(target, opts);
+}
 
 type HaulStore = NonNullable<WorldNode["stores"]>[number];
 
@@ -599,7 +605,7 @@ function hsMoveToReturn(): void {
   if (HS.hubTermStorageVal) {
     const target = pickupTargetAt(creep, HS.supplyNodeVal, needMin ? 1 : 50, hsCap());
     if (target) {
-      if (!near(creep, target)) creep.moveTo(target, hsMoveOpts(5, 0));
+      if (!near(creep, target)) moveToObj(creep, target, hsMoveOpts(5, 0));
     } else {
       hsWaitAtHub();
     }
@@ -707,13 +713,13 @@ function hsMoveToDelivery(expectedEnergy: number, skipRefills = false): void {
     if (hasNear(creep, toRefills)) return;
     const reachable = toRefills.length === 1 ? toRefills[0] : creep.pos.findClosestByPath(toRefills);
     if (reachable) {
-      if (creep.moveTo(reachable, hsMoveOpts(4, expectedEnergy)) !== ERR_NO_PATH || toRefills.length > 1) return;
+      if (moveToObj(creep, reachable, hsMoveOpts(4, expectedEnergy)) !== ERR_NO_PATH || toRefills.length > 1) return;
     }
   }
   hsLoadLink();
   const link = HS.depositLinkVal;
   if (link) {
-    if (!near(creep, link)) creep.moveTo(link, hsMoveOpts(8, expectedEnergy));
+    if (!near(creep, link)) moveToObj(creep, link, hsMoveOpts(8, expectedEnergy));
     return;
   }
   let deliveryRingFull = false;
@@ -732,11 +738,11 @@ function hsMoveToDelivery(expectedEnergy: number, skipRefills = false): void {
       toNode.kind === "controller" ? findRingCandidate(creep, deliveryStores, deliveryCtrlCont, st) : undefined;
     deliveryRingFull = ringCandidate !== undefined && storeRingFull(creep.room, ringCandidate);
     if (st && !deliveryRingFull) {
-      if (!near(creep, st)) creep.moveTo(st, hsMoveOpts(8, expectedEnergy));
+      if (!near(creep, st)) moveToObj(creep, st, hsMoveOpts(8, expectedEnergy));
       return;
     }
     if (deliveryCtrlCont && !deliveryRingFull) {
-      if (!near(creep, deliveryCtrlCont)) creep.moveTo(deliveryCtrlCont, hsMoveOpts(8, expectedEnergy));
+      if (!near(creep, deliveryCtrlCont)) moveToObj(creep, deliveryCtrlCont, hsMoveOpts(8, expectedEnergy));
       return;
     }
   }
@@ -874,7 +880,7 @@ export function runHauling(
   if (!creep.memory.d) {
     const relayPile = carried === 0 ? hsGetRelayScavengePile() : null;
     if (relayPile) {
-      if (!near(creep, relayPile)) creep.moveTo(relayPile, hsMoveOpts(5));
+      if (!near(creep, relayPile)) moveToObj(creep, relayPile, hsMoveOpts(5));
       else if (creep.pickup(relayPile) === OK) creep.memory.d = true;
       return haulDone(fromId, toId, output, refilled, c0, deliveredTtl);
     }
@@ -899,7 +905,7 @@ export function runHauling(
           } else {
             const rest = filterExcept(fromNode.refills, target);
             if (rest.length > 0 && !hasNear(creep, rest)) {
-              creep.moveTo(nearest(creep, rest)!.item, hsMoveOpts(8, left));
+              moveToObj(creep, nearest(creep, rest)!.item, hsMoveOpts(8, left));
             }
           }
         }
@@ -918,7 +924,7 @@ export function runHauling(
             hsMoveToDelivery(expected);
           } else if (fromNode.refills && fromNode.refills.length > 0) {
             const best = nearest(creep, fromNode.refills)!.item;
-            if (!near(creep, best)) creep.moveTo(best, hsMoveOpts(8, expected));
+            if (!near(creep, best)) moveToObj(creep, best, hsMoveOpts(8, expected));
           }
         }
       }
@@ -962,7 +968,7 @@ export function runHauling(
             ? findCarryMiner(creep, fromNode)
             : undefined;
         if (carryMiner) {
-          if (!near(creep, carryMiner)) creep.moveTo(carryMiner, hsMoveOpts(10));
+          if (!near(creep, carryMiner)) moveToObj(creep, carryMiner, hsMoveOpts(10));
         } else {
           hsWaitAtHub();
         }
@@ -1004,7 +1010,7 @@ export function runHauling(
             if (!hasNear(creep, rest)) {
               const next = rest.length === 1 ? rest[0] : creep.pos.findClosestByPath(rest);
               if (next) {
-                if (creep.moveTo(next, hsMoveOpts(4, left)) === ERR_NO_PATH && rest.length === 1) {
+                if (moveToObj(creep, next, hsMoveOpts(4, left)) === ERR_NO_PATH && rest.length === 1) {
                   hsMoveToDelivery(left, true);
                 }
               } else hsMoveToDelivery(left, true);
@@ -1018,7 +1024,7 @@ export function runHauling(
     }
     const reachable = refills.length === 1 ? refills[0] : creep.pos.findClosestByPath(refills);
     if (reachable) {
-      if (creep.moveTo(reachable, hsMoveOpts(4)) !== ERR_NO_PATH || refills.length > 1) {
+      if (moveToObj(creep, reachable, hsMoveOpts(4)) !== ERR_NO_PATH || refills.length > 1) {
         return haulDone(fromId, toId, output, refilled, c0, deliveredTtl);
       }
     }
@@ -1057,7 +1063,7 @@ export function runHauling(
       return haulDone(fromId, toId, output, refilled, c0, deliveredTtl);
     }
     if (ctrlCont && !ringFull && fromNode.room === toNode.room) {
-      if (!near(creep, ctrlCont)) creep.moveTo(ctrlCont, hsMoveOpts(8));
+      if (!near(creep, ctrlCont)) moveToObj(creep, ctrlCont, hsMoveOpts(8));
       return haulDone(fromId, toId, output, refilled, c0, deliveredTtl);
     }
   }
