@@ -24,8 +24,8 @@ const PRICE: Record<BodyPartConstant, number> = {
 };
 
 export function givenUpOn(c: Creep, tick: number): boolean {
-  const { idleSince, job, recycle } = c.memory;
-  if (c.spawning || recycle || idleSince === undefined) return false;
+  const { idleSince, job, recycle, lendTo } = c.memory;
+  if (c.spawning || recycle || lendTo || idleSince === undefined) return false;
   const kind = job?.split(":")[0];
   return tick - idleSince >= (kind === "haul" || kind === "roadHaul" ? HAULER_IDLE_LIMIT : IDLE_LIMIT);
 }

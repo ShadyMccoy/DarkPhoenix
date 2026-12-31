@@ -1045,6 +1045,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
   }
 
   for (const c of creeps) {
+    if (c.memory.lendTo) continue;
     // A teller cannot walk to another job.
     if (!c.spawning && c.getActiveBodyparts(MOVE) === 0) continue;
     if (c.memory.job && ids.has(c.memory.job) && !(c.memory.spare && surplusIn(c.memory.job))) continue;
@@ -1153,7 +1154,7 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
     let have = haveOf(build.id);
     for (const c of creeps) {
       if (have >= build.target) break;
-      if (c.spawning || !jobOf(c)?.startsWith("upgrade:")) continue;
+      if (c.spawning || c.memory.lendTo || !jobOf(c)?.startsWith("upgrade:")) continue;
       if (builderShaped(c) && (c.ticksToLive ?? 0) > 60 && canReachOp(graph, build, c)) {
         moves.set(c, build.id);
         have++;
@@ -1190,7 +1191,7 @@ export function offerRecycling(
   const creeps: Inputs["recycle"]["creeps"] = [];
   for (const c of nobody ? [] : graph.rooms[graph.roomName].creeps) {
     const carried = c.store[RESOURCE_ENERGY];
-    if (!givenUpOn(c, graph.tick) || c.store.getUsedCapacity() > carried) continue;
+    if (c.memory.lendTo || !givenUpOn(c, graph.tick) || c.store.getUsedCapacity() > carried) continue;
     const dist = distOf(graph, hub, c);
     if (recycleWorth(c, dist) <= 0) continue;
     const walk = walkTicks(c, dist);
@@ -3818,6 +3819,24 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (totalEnergy < BOOST_ENERGY_PER_PART * next.parts) continue;
       candidates.push({ creep, job, mineral: next.mineral, parts: next.parts });
     }
+    if (candidates.length === 0) {
+      for (const creep of graph.rooms[roomName].creeps) {
+        const { lendFrom, lendTo, lendBoosted, lendCompound } = creep.memory;
+        if (lendFrom !== roomName || !lendTo || lendBoosted || !lendCompound) continue;
+        const part = boostPartTypeOf(lendCompound);
+        if (!part || (!creep.spawning && (creep.ticksToLive ?? 0) <= BOOST_MIN_TTL)) continue;
+        const lentParts = unboostedPartsOf(creep, part);
+        if (lentParts <= 0) continue;
+        if ((labState.owned[lendCompound] ?? 0) - inWork(lendCompound) < BOOST_MINERAL_PER_PART * lentParts) continue;
+        if (totalEnergy < BOOST_ENERGY_PER_PART * lentParts) continue;
+        candidates.push({
+          creep,
+          job: { id: creep.memory.job ?? `lend:${lendTo}`, minerals: [lendCompound], priority: -1 },
+          mineral: lendCompound,
+          parts: lentParts
+        });
+      }
+    }
     candidates.sort(
       (a, b) =>
         Number(a.creep.spawning) - Number(b.creep.spawning) ||
@@ -3827,7 +3846,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
     const picked = candidates[0];
     if (!upgradeMineral && !picked && boostJobs.size === 0) return null;
-    const mixedSizes = picked ? candidates.some(c => c.mineral === picked.mineral && c.parts !== picked.parts) : false;
+    const isLentPicked = Boolean(picked?.creep.memory.lendTo);
+    const mixedSizes =
+      isLentPicked || (picked ? candidates.some(c => c.mineral === picked.mineral && c.parts !== picked.parts) : false);
     const request: BoostRequest | undefined = picked
       ? {
           mineral: picked.mineral,
