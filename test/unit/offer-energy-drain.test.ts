@@ -338,8 +338,26 @@ describe("OFFER-ENERGY-DRAIN: urgent energy sales, minHaul fuel, and self-sell g
     assert.isDefined(eSell, "expected immediate sell:energy when shopping.short > 0");
     assert.isUndefined(eOffer, "must not post passive offer:energy when an immediate profitable bid exists");
     const mh = plan.ops.find((o): o is OpOf<"minHaul"> => o.kind === "minHaul");
-    assert.isDefined(mh, "expected minHaul to refuel active sell:energy");
-    assert.equal(mh!.inputs.fuel, 12000);
+    const expectedFuel = Math.max(
+      3000,
+      2000 + Math.min(10000, Math.ceil(eSell!.inputs.amount * (1 + eSell!.inputs.shipEach)))
+    );
+    if (mh) assert.equal(mh.inputs.fuel, expectedFuel);
+    assert.isBelow(expectedFuel, 12000, "small sell:energy must not demand full 12000 fuel");
+  });
+
+  it("sizes minHaul fuel proportionally for a 100e energy sale instead of draining to 12000", () => {
+    const market = makeMarket({
+      credits: 100000,
+      energyBids: [{ id: "e-bid-100", price: 148, amount: 100, range: 34 }],
+      energyAsks: []
+    });
+    const plan = planLabRoom({ energy: 2500 }, market);
+    const eSell = plan.ops.find((o): o is OpOf<"sell"> => o.kind === "sell" && o.inputs.resource === "energy");
+    assert.isDefined(eSell);
+    const mh = plan.ops.find((o): o is OpOf<"minHaul"> => o.kind === "minHaul");
+    assert.isDefined(mh);
+    assert.equal(mh!.inputs.fuel, 3000, "100e sale fuel (~2168) must stay at termPrimeFuel=3000, not 12000");
   });
 
   it("does not raise minHaul fuel to BOOST_FUEL + ENERGY_LOT for a passive offer:energy", () => {

@@ -4243,7 +4243,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
 
     const credit = creditWorth(market);
     const activeBids = new Set(shopping?.bids.map(b => b.resource) ?? []);
-    const labReserve = labCount >= 3 && labState !== null ? BATCH : 0;
+    const labReserve = labCount >= 3 ? BATCH : 0;
     for (const ore of Object.keys(desk.store) as ResourceConstant[]) {
       if (ore === RESOURCE_ENERGY || usualWorth(ore, market) === 0) continue;
       const inUse = labChoice?.inUse[ore];
@@ -4559,7 +4559,13 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         energySale(shopping, market, ENERGY_LOT) !== null);
     const wasMinHaul = prior?.ops.some(o => o.id === `minHaul:${terminalNode.id}` && !o.retiring) ?? false;
     const needPrime = termPrimeFuel > 0 && deskEnergy < (wasMinHaul ? termPrimeFuel - FUEL_LOAD : TERM_PRIME_FLOOR);
-    const fuel = paying ? BOOST_FUEL + ENERGY_LOT : Math.max(boostFuel, termPrimeFuel);
+    const energySellOp = ops.find((o): o is OpOf<"sell"> => o.kind === "sell" && o.inputs.resource === RESOURCE_ENERGY);
+    const saleFuel = energySellOp
+      ? BOOST_FUEL + Math.min(ENERGY_LOT, Math.ceil(energySellOp.inputs.amount * (1 + energySellOp.inputs.shipEach)))
+      : paying
+      ? BOOST_FUEL + ENERGY_LOT
+      : 0;
+    const fuel = Math.max(boostFuel, termPrimeFuel, saleFuel);
     if (
       wantedGoods.length === 0 &&
       !needPrime &&
