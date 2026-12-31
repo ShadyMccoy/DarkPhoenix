@@ -51,9 +51,12 @@ export function boostMinTtl(mineral?: ResourceConstant): number {
   return BOOST_MIN_TTL;
 }
 
-export function boostWalkLoss(creep: Creep, labPos: Spot): number {
+export function boostWalkLoss(creep: Creep, labPos: Spot & { room?: string; roomName?: string }): number {
   if (!creep.body?.length || !creep.pos) return 0;
+  const labRoom = labPos.roomName ?? labPos.room;
+  if (creep.pos.roomName && labRoom && creep.pos.roomName !== labRoom) return 0;
   let heavy = 0;
+  let activeCarry = 0;
   let effMove = 0;
   const moveBoosts =
     typeof BOOSTS !== "undefined"
@@ -63,10 +66,14 @@ export function boostWalkLoss(creep: Creep, labPos: Spot): number {
     if (!creep.spawning && part.hits <= 0) continue;
     if (part.type === MOVE) {
       effMove += part.boost ? moveBoosts?.[part.boost]?.fatigue ?? 1 : 1;
+    } else if (part.type === CARRY) {
+      activeCarry += 1;
     } else {
       heavy += 1;
     }
   }
+  const used = typeof creep.store?.getUsedCapacity === "function" ? creep.store.getUsedCapacity() ?? 0 : 0;
+  heavy += Math.min(activeCarry, Math.ceil(used / 50));
   const pace = Math.max(1, Math.ceil(heavy / Math.max(1, effMove)));
   const dist = Math.max(Math.abs(creep.pos.x - labPos.x), Math.abs(creep.pos.y - labPos.y));
   return (creep.memory?.arrived ? 2 : 1) * dist * pace;

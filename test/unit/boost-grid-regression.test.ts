@@ -358,7 +358,7 @@ describe("boost-grid-regression", () => {
       arrived: true
     });
     const lossFar = boostWalkLoss(arrivedFar, lab.pos);
-    assert.equal(lossFar, 2 * 13 * 16);
+    assert.equal(lossFar, 2 * 13 * 15);
     assert.isFalse(stepBoost(arrivedFar, { mineral: "GH", labNode }, [lab], []));
     assert.equal(arrivedFar.moved, 0);
 
@@ -370,13 +370,24 @@ describe("boost-grid-regression", () => {
     });
     assert.equal(boostWalkLoss(zoCreep, lab.pos), 2 * 13 * 8);
 
+    const emptyHauler = makeCreep("h-empty", "haul:src:a->spawn:W1N0", makeWorkBody(0, 2, 1), {
+      x: 29,
+      y: 23,
+      ttl: 1000,
+      arrived: true
+    });
+    assert.equal(boostWalkLoss(emptyHauler, lab.pos), 2 * 10 * 1);
+    emptyHauler.store = makeStore({ energy: 100 }, 100);
+    assert.equal(boostWalkLoss(emptyHauler, lab.pos), 2 * 10 * 2);
+    assert.equal(boostWalkLoss(emptyHauler, { x: 39, y: 23, roomName: "W9N9" }), 0);
+
     const freshNear = makeCreep("u-fresh", `upgrade:ctrl:${ROOM}`, makeWorkBody(15, 1, 1), {
       x: 37,
       y: 24,
       ttl: 1490,
       arrived: false
     });
-    assert.equal(boostWalkLoss(freshNear, lab.pos), 1 * 2 * 16);
+    assert.equal(boostWalkLoss(freshNear, lab.pos), 1 * 2 * 15);
     labNode.labPlan.boostFor = "u-fresh";
     assert.isTrue(stepBoost(freshNear, { mineral: "GH", labNode }, [lab], []));
     assert.equal(freshNear.moved, 1);
