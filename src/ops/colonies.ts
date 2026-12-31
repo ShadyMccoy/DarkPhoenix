@@ -228,7 +228,11 @@ export function shedColony(
       worstOwned = { land, worth };
     }
   }
-  if (!worstOwned || bestOpen.worth <= worstOwned.worth * SHED_HYSTERESIS) return null;
+  if (!worstOwned) return null;
+  const clearsHysteresis =
+    bestOpen.worth > worstOwned.worth * SHED_HYSTERESIS ||
+    (useRank && bestOpen.land.sources > worstOwned.land.sources && bestOpen.worth > worstOwned.worth);
+  if (!clearsHysteresis) return null;
   const { room, controllerNodeId } = worstOwned.land;
   return { home: bestOpen.home, room, controllerNodeId, target: bestOpen.land };
 }
