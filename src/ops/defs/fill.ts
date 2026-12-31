@@ -16,8 +16,14 @@ import {
 } from "./shared";
 import type { CreepOpType } from "../contract";
 import type { Sac } from "../sacs";
-import { moveToward } from "./move";
+import { cachedMoveTo, moveToward } from "./move";
 import { scoreHaul } from "./haul";
+
+function moveToObj(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): ScreepsReturnCode {
+  // eslint-disable-next-line no-underscore-dangle
+  if (creep.memory?._move) return cachedMoveTo(creep, target.pos, opts);
+  return creep.moveTo(target, opts);
+}
 
 // =========================================================================
 // 9. fill — the extension filler. Fixed circuit: bank -> out along a sac -> back.
@@ -107,7 +113,7 @@ function followPath(
     while (join !== goal && isObstacleTile(creep.room, path[join].x, path[join].y, blocked)) join += step;
   }
   if (isObstacleTile(creep.room, path[join].x, path[join].y, blocked)) return;
-  creep.moveTo(new RoomPosition(path[join].x, path[join].y, room), { reusePath: 5 });
+  cachedMoveTo(creep, new RoomPosition(path[join].x, path[join].y, room), { reusePath: 5 });
 }
 
 interface FillerPeer {
@@ -206,7 +212,7 @@ function walkToRefill(
       if (out) followPath(creep, out, 0, blocked, hub.room, { x: sx, y: sy, room: hub.room });
       else {
         creep.memory.toSpawn = true;
-        creep.moveTo(spawn, { reusePath: 5 });
+        moveToObj(creep, spawn, { reusePath: 5 });
       }
       return;
     }
@@ -299,7 +305,7 @@ function walkToRefill(
       }
       if (restAll.length > 0) reachable = creep.pos.findClosestByPath(restAll);
     }
-    if (reachable) creep.moveTo(reachable, { reusePath: 5 });
+    if (reachable) moveToObj(creep, reachable, { reusePath: 5 });
   }
 }
 
