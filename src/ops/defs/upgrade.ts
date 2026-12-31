@@ -35,8 +35,27 @@ function hasAdjacentUpgradeEnergy(creep: Creep, node: WorldNode): boolean {
   ) {
     return true;
   }
-  if (node.piles?.some(p => p.amount > 0 && near(creep, p))) return true;
-  if (node.stores?.some(s => s.store[RESOURCE_ENERGY] > 0 && near(creep, s))) return true;
+  const piles = node.piles;
+  if (piles) {
+    for (const p of piles) {
+      if (p.amount > 0 && near(creep, p)) return true;
+    }
+  }
+  const stores = node.stores;
+  if (stores) {
+    for (const s of stores) {
+      if (s.store[RESOURCE_ENERGY] > 0 && near(creep, s)) return true;
+    }
+  }
+  return false;
+}
+
+function hasAdjacentPile(creep: Creep, node: WorldNode): boolean {
+  const piles = node.piles;
+  if (!piles) return false;
+  for (const p of piles) {
+    if (p.amount > 0 && near(creep, p)) return true;
+  }
   return false;
 }
 
@@ -54,118 +73,254 @@ function needsRelayLinkDrain(creep: Creep, node: WorldNode): boolean {
 }
 
 function hasLocalCtrlEnergy(node: WorldNode): boolean {
-  return Boolean(
-    node.stores?.some(st => st.store[RESOURCE_ENERGY] > 0) ||
-      node.piles?.some(p => p.amount > 0) ||
-      (!node.post && node.link && node.link.store[RESOURCE_ENERGY] > 0)
-  );
+  const stores = node.stores;
+  if (stores) {
+    for (const st of stores) {
+      if (st.store[RESOURCE_ENERGY] > 0) return true;
+    }
+  }
+  const piles = node.piles;
+  if (piles) {
+    for (const p of piles) {
+      if (p.amount > 0) return true;
+    }
+  }
+  return Boolean(!node.post && node.link && node.link.store[RESOURCE_ENERGY] > 0);
 }
 
-function upgraderParkSpot(creep: Creep, controllerNode: WorldNode): { x: number; y: number; room: string } | null {
+function pushAnchor(
+  anchors: { x: number; y: number }[],
+  ctrlX: number,
+  ctrlY: number,
+  pos: { x: number; y: number } | undefined
+): void {
+  if (!pos || range(pos.x, pos.y, ctrlX, ctrlY) > 4) return;
+  for (const a of anchors) {
+    if (a.x === pos.x && a.y === pos.y) return;
+  }
+  anchors.push(pos);
+}
+
+function nearAny(x: number, y: number, targets: { x: number; y: number }[]): boolean {
+  for (const t of targets) {
+    if (range(x, y, t.x, t.y) <= 1) return true;
+  }
+  return false;
+}
+
+function hasObstacleSiteAt(room: Room, x: number, y: number): boolean {
+  const sites = room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y);
+  for (const cs of sites) {
+    if (isObstacle(cs.structureType)) return true;
+  }
+  return false;
+}
+
+function scoreParkTile(
+  room: Room,
+  terrain: RoomTerrain,
+  creep: Creep,
+  ctrlX: number,
+  ctrlY: number,
+  controllerNode: WorldNode,
+  linkNeedsWork: boolean,
+  x: number,
+  y: number
+): number {
+  if (x <= 0 || x >= 49 || y <= 0 || y >= 49) return -Infinity;
+  if (range(x, y, ctrlX, ctrlY) > 3) return -Infinity;
+  const t = terrain.get(x, y);
+  if (t === TERRAIN_MASK_WALL) return -Infinity;
+  const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+  let hasRoad = false;
+  let hasContainer = false;
+  for (const s of structs) {
+    const st = s.structureType;
+    if (isObstacle(st)) return -Infinity;
+    if (st === STRUCTURE_ROAD) hasRoad = true;
+    else if (st === STRUCTURE_CONTAINER) hasContainer = true;
+  }
+  if (hasObstacleSiteAt(room, x, y)) return -Infinity;
+  const occ = room.lookForAt(LOOK_CREEPS, x, y)[0];
+  if (
+    occ &&
+    occ.id !== creep.id &&
+    (!occ.my || occ.spawning || occ.getActiveBodyparts(MOVE) === 0 || occ.getActiveBodyparts(WORK) > 0)
+  ) {
+    return -Infinity;
+  }
+  let score = -range(creep.pos.x, creep.pos.y, x, y);
+  if (t === TERRAIN_MASK_SWAMP && !hasRoad) score -= 30;
+  else if (hasRoad) score -= 4;
+  if (hasContainer) score -= 6;
+  const link = controllerNode.link;
+  if (
+    !linkNeedsWork &&
+    !controllerNode.post &&
+    link &&
+    controllerNode.stores?.length &&
+    range(x, y, link.pos.x, link.pos.y) <= 1
+  ) {
+    score -= 5;
+  }
+  return score;
+}
+
+function upgraderParkSpot(
+  creep: Creep,
+  controllerNode: WorldNode,
+  free: number
+): { x: number; y: number; room: string } | null {
   const ctrl = controllerNode.controller;
   if (!ctrl || creep.room.name !== controllerNode.room) return null;
-  const free = Math.max(1, creep.store.getFreeCapacity(RESOURCE_ENERGY));
+  const ctrlX = ctrl.pos.x;
+  const ctrlY = ctrl.pos.y;
   const anchors: { x: number; y: number }[] = [];
-  const seen = new Set<number>();
-  const pushAnchor = (pos: { x: number; y: number } | undefined): void => {
-    if (!pos || range(pos.x, pos.y, ctrl.pos.x, ctrl.pos.y) > 4) return;
-    const k = pos.x * 50 + pos.y;
-    if (seen.has(k)) return;
-    seen.add(k);
-    anchors.push(pos);
-  };
+  const link = controllerNode.link;
+  const stores = controllerNode.stores;
+  const piles = controllerNode.piles;
 
   const linkNeedsWork = Boolean(
-    !controllerNode.post &&
-      controllerNode.link &&
-      linkUnderstaffed(controllerNode.link, creep, controllerNode.linkInflowEt)
+    !controllerNode.post && link && linkUnderstaffed(link, creep, controllerNode.linkInflowEt)
   );
-  pushAnchor(pickupTargetAt(creep, controllerNode, 1, free)?.pos);
-  if (linkNeedsWork && controllerNode.link!.store[RESOURCE_ENERGY] > 0) {
-    pushAnchor(controllerNode.link!.pos);
+  pushAnchor(anchors, ctrlX, ctrlY, pickupTargetAt(creep, controllerNode, 1, Math.max(1, free))?.pos);
+  if (linkNeedsWork && link!.store[RESOURCE_ENERGY] > 0) {
+    pushAnchor(anchors, ctrlX, ctrlY, link!.pos);
   }
-  for (const st of controllerNode.stores ?? []) {
-    if (st.store[RESOURCE_ENERGY] > 0) pushAnchor(st.pos);
+  if (stores) {
+    for (const st of stores) {
+      if (st.store[RESOURCE_ENERGY] > 0) pushAnchor(anchors, ctrlX, ctrlY, st.pos);
+    }
   }
-  for (const p of controllerNode.piles ?? []) {
-    if (p.amount > 0) pushAnchor(p.pos);
+  if (piles) {
+    for (const p of piles) {
+      if (p.amount > 0) pushAnchor(anchors, ctrlX, ctrlY, p.pos);
+    }
   }
 
-  const linkFirst =
-    linkNeedsWork || (!controllerNode.post && Boolean(controllerNode.link) && !controllerNode.stores?.length);
-  if (linkFirst) pushAnchor(controllerNode.link?.pos);
-  for (const st of controllerNode.stores ?? []) pushAnchor(st.pos);
-  if (!linkFirst && !controllerNode.post) pushAnchor(controllerNode.link?.pos);
+  const linkFirst = linkNeedsWork || (!controllerNode.post && Boolean(link) && !stores?.length);
+  if (linkFirst) pushAnchor(anchors, ctrlX, ctrlY, link?.pos);
+  if (stores) {
+    for (const st of stores) pushAnchor(anchors, ctrlX, ctrlY, st.pos);
+  }
+  if (!linkFirst && !controllerNode.post) pushAnchor(anchors, ctrlX, ctrlY, link?.pos);
 
   if (anchors.length === 0) return null;
 
   const room = creep.room;
-  const terrain = Game.map.getRoomTerrain(room.name);
-  const validTile = (x: number, y: number): { ok: boolean; score: number } => {
-    if (x <= 0 || x >= 49 || y <= 0 || y >= 49) return { ok: false, score: -Infinity };
-    if (range(x, y, ctrl.pos.x, ctrl.pos.y) > 3) return { ok: false, score: -Infinity };
-    const t = terrain.get(x, y);
-    if (t === TERRAIN_MASK_WALL) return { ok: false, score: -Infinity };
-    const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
-    if (structs.some(s => isObstacle(s.structureType))) return { ok: false, score: -Infinity };
-    if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) {
-      return { ok: false, score: -Infinity };
-    }
-    const occ = room.lookForAt(LOOK_CREEPS, x, y)[0];
-    if (
-      occ &&
-      occ.id !== creep.id &&
-      (!occ.my || occ.spawning || occ.getActiveBodyparts(MOVE) === 0 || occ.getActiveBodyparts(WORK) > 0)
-    ) {
-      return { ok: false, score: -Infinity };
-    }
-    const hasRoad = structs.some(s => s.structureType === STRUCTURE_ROAD);
-    const hasContainer = structs.some(s => s.structureType === STRUCTURE_CONTAINER);
-    let score = -range(creep.pos.x, creep.pos.y, x, y);
-    if (t === TERRAIN_MASK_SWAMP && !hasRoad) score -= 30;
-    else if (hasRoad) score -= 4;
-    if (hasContainer) score -= 6;
-    if (
-      !linkNeedsWork &&
-      !controllerNode.post &&
-      controllerNode.link &&
-      controllerNode.stores?.length &&
-      range(x, y, controllerNode.link.pos.x, controllerNode.link.pos.y) <= 1
-    ) {
-      score -= 5;
-    }
-    return { ok: true, score };
-  };
+  const roomName = room.name;
+  const creepX = creep.pos.x;
+  const creepY = creep.pos.y;
+  const terrain = Game.map.getRoomTerrain(roomName);
+  const hasLinkAndStores = Boolean(link && stores?.length);
 
   for (const anchor of anchors) {
-    const anchorDist = range(anchor.x, anchor.y, ctrl.pos.x, ctrl.pos.y);
+    const anchorDist = range(anchor.x, anchor.y, ctrlX, ctrlY);
     if (
       anchorDist <= 2 &&
       (linkNeedsWork ||
-        !(controllerNode.link && controllerNode.stores?.length) ||
-        (near(creep, ctrl, 3) && anchors.some(a => range(creep.pos.x, creep.pos.y, a.x, a.y) <= 1)))
+        !hasLinkAndStores ||
+        (range(creepX, creepY, ctrlX, ctrlY) <= 3 && nearAny(creepX, creepY, anchors)))
     ) {
       return null;
     }
-    if (range(creep.pos.x, creep.pos.y, anchor.x, anchor.y) <= 1 && validTile(creep.pos.x, creep.pos.y).ok) {
-      return { x: creep.pos.x, y: creep.pos.y, room: room.name };
+    if (
+      range(creepX, creepY, anchor.x, anchor.y) <= 1 &&
+      scoreParkTile(room, terrain, creep, ctrlX, ctrlY, controllerNode, linkNeedsWork, creepX, creepY) > -Infinity
+    ) {
+      return { x: creepX, y: creepY, room: roomName };
     }
-    let best: { x: number; y: number } | null = null;
+    let bestX = -1;
+    let bestY = -1;
     let bestScore = -Infinity;
     for (let dx = -1; dx <= 1; dx++) {
+      const x = anchor.x + dx;
       for (let dy = -1; dy <= 1; dy++) {
-        const x = anchor.x + dx;
         const y = anchor.y + dy;
-        const { ok, score } = validTile(x, y);
-        if (ok && score > bestScore) {
+        const score = scoreParkTile(room, terrain, creep, ctrlX, ctrlY, controllerNode, linkNeedsWork, x, y);
+        if (score > bestScore) {
           bestScore = score;
-          best = { x, y };
+          bestX = x;
+          bestY = y;
         }
       }
     }
-    if (best) return { x: best.x, y: best.y, room: room.name };
+    if (bestX !== -1) return { x: bestX, y: bestY, room: roomName };
   }
   return null;
+}
+
+function scoreComboTile(
+  room: Room,
+  terrain: RoomTerrain,
+  ctrlX: number,
+  ctrlY: number,
+  linkX: number,
+  linkY: number,
+  targets: { x: number; y: number }[],
+  x: number,
+  y: number
+): number | null {
+  if (x <= 0 || x >= 49 || y <= 0 || y >= 49) return null;
+  if (range(x, y, ctrlX, ctrlY) > 3) return null;
+  if (range(x, y, linkX, linkY) > 1) return null;
+  if (!nearAny(x, y, targets)) return null;
+  const tile = terrain.get(x, y);
+  if (tile === TERRAIN_MASK_WALL) return null;
+  const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+  let hasRoad = false;
+  let hasContainer = false;
+  for (const s of structs) {
+    const st = s.structureType;
+    if (isObstacle(st)) return null;
+    if (st === STRUCTURE_ROAD) hasRoad = true;
+    else if (st === STRUCTURE_CONTAINER) hasContainer = true;
+  }
+  if (hasObstacleSiteAt(room, x, y)) return null;
+  if (room.lookForAt(LOOK_CREEPS, x, y).length > 0) return null;
+  let score = 0;
+  if (tile === TERRAIN_MASK_SWAMP && !hasRoad) score -= 30;
+  else if (hasRoad) score -= 4;
+  if (hasContainer) score -= 6;
+  return score;
+}
+
+function hasCloserUpgrader(
+  room: Room,
+  creep: Creep,
+  creepX: number,
+  creepY: number,
+  ctrlX: number,
+  ctrlY: number,
+  linkX: number,
+  linkY: number,
+  targets: { x: number; y: number }[],
+  tx: number,
+  ty: number
+): boolean {
+  for (let nx = tx - 1; nx <= tx + 1; nx++) {
+    if (nx <= 0 || nx >= 49) continue;
+    for (let ny = ty - 1; ny <= ty + 1; ny++) {
+      if (ny <= 0 || ny >= 49) continue;
+      if (nx === tx && ny === ty) continue;
+      if (nx === creepX && ny === creepY) continue;
+      if (range(nx, ny, ctrlX, ctrlY) > 3) continue;
+      if (range(nx, ny, linkX, linkY) > 1) continue;
+      if (nearAny(nx, ny, targets)) continue;
+      const occ = room.lookForAt(LOOK_CREEPS, nx, ny)[0];
+      if (
+        occ &&
+        occ.id !== creep.id &&
+        occ.my &&
+        !occ.spawning &&
+        occ.getActiveBodyparts(WORK) > 0 &&
+        occ.getActiveBodyparts(MOVE) > 0
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function comboSupplyStep(
@@ -176,104 +331,108 @@ function comboSupplyStep(
   const link = controllerNode.link;
   if (!link || creep.room.name !== controllerNode.room) return null;
   const targets: { x: number; y: number }[] = [];
-  for (const p of controllerNode.piles ?? []) {
-    if (p.amount > 0) targets.push(p.pos);
+  const piles = controllerNode.piles;
+  if (piles) {
+    for (const p of piles) {
+      if (p.amount > 0) targets.push(p.pos);
+    }
   }
-  for (const st of controllerNode.stores ?? []) {
-    if (st.store[RESOURCE_ENERGY] > 0) targets.push(st.pos);
+  const stores = controllerNode.stores;
+  if (stores) {
+    for (const st of stores) {
+      if (st.store[RESOURCE_ENERGY] > 0) targets.push(st.pos);
+    }
   }
   if (targets.length === 0) return null;
-  if (targets.some(pt => range(creep.pos.x, creep.pos.y, pt.x, pt.y) <= 1)) return null;
+  const creepX = creep.pos.x;
+  const creepY = creep.pos.y;
+  if (nearAny(creepX, creepY, targets)) return null;
   const room = creep.room;
-  const terrain = Game.map.getRoomTerrain(room.name);
-  const scoreComboTile = (x: number, y: number): number | null => {
-    if (x <= 0 || x >= 49 || y <= 0 || y >= 49) return null;
-    if (range(x, y, ctrl.pos.x, ctrl.pos.y) > 3) return null;
-    if (range(x, y, link.pos.x, link.pos.y) > 1) return null;
-    if (!targets.some(pt => range(x, y, pt.x, pt.y) <= 1)) return null;
-    const tile = terrain.get(x, y);
-    if (tile === TERRAIN_MASK_WALL) return null;
-    const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
-    if (structs.some(s => isObstacle(s.structureType))) return null;
-    if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) return null;
-    if (room.lookForAt(LOOK_CREEPS, x, y).length > 0) return null;
-    let score = 0;
-    if (tile === TERRAIN_MASK_SWAMP && !structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 30;
-    else if (structs.some(s => s.structureType === STRUCTURE_ROAD)) score -= 4;
-    if (structs.some(s => s.structureType === STRUCTURE_CONTAINER)) score -= 6;
-    return score;
-  };
-  const hasCloserUpgrader = (tx: number, ty: number): boolean => {
-    for (let nx = tx - 1; nx <= tx + 1; nx++) {
-      for (let ny = ty - 1; ny <= ty + 1; ny++) {
-        if (nx === tx && ny === ty) continue;
-        if (nx === creep.pos.x && ny === creep.pos.y) continue;
-        if (nx <= 0 || nx >= 49 || ny <= 0 || ny >= 49) continue;
-        if (range(nx, ny, ctrl.pos.x, ctrl.pos.y) > 3) continue;
-        if (range(nx, ny, link.pos.x, link.pos.y) > 1) continue;
-        if (targets.some(pt => range(nx, ny, pt.x, pt.y) <= 1)) continue;
-        const occ = room.lookForAt(LOOK_CREEPS, nx, ny)[0];
-        if (
-          occ &&
-          occ.id !== creep.id &&
-          occ.my &&
-          !occ.spawning &&
-          occ.getActiveBodyparts(WORK) > 0 &&
-          occ.getActiveBodyparts(MOVE) > 0
-        ) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
+  const roomName = room.name;
+  const ctrlX = ctrl.pos.x;
+  const ctrlY = ctrl.pos.y;
+  const linkX = link.pos.x;
+  const linkY = link.pos.y;
+  const terrain = Game.map.getRoomTerrain(roomName);
   for (let r = 1; r <= 2; r++) {
-    let best: { x: number; y: number } | null = null;
+    let bestX = -1;
+    let bestY = -1;
     let bestScore = -Infinity;
     for (let dx = -r; dx <= r; dx++) {
+      const adx = dx < 0 ? -dx : dx;
+      const x = creepX + dx;
       for (let dy = -r; dy <= r; dy++) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-        const x = creep.pos.x + dx;
-        const y = creep.pos.y + dy;
-        const baseScore = scoreComboTile(x, y);
+        const ady = dy < 0 ? -dy : dy;
+        if ((adx > ady ? adx : ady) !== r) continue;
+        const y = creepY + dy;
+        const baseScore = scoreComboTile(room, terrain, ctrlX, ctrlY, linkX, linkY, targets, x, y);
         if (baseScore === null) continue;
-        if (r === 2 && hasCloserUpgrader(x, y)) continue;
-        const score = r === 2 ? baseScore - Math.abs(dx) - Math.abs(dy) : baseScore;
+        if (r === 2 && hasCloserUpgrader(room, creep, creepX, creepY, ctrlX, ctrlY, linkX, linkY, targets, x, y)) {
+          continue;
+        }
+        const score = r === 2 ? baseScore - adx - ady : baseScore;
         if (score > bestScore) {
           bestScore = score;
-          best = { x, y };
+          bestX = x;
+          bestY = y;
         }
       }
     }
-    if (best) return { x: best.x, y: best.y, room: room.name };
+    if (bestX !== -1) return { x: bestX, y: bestY, room: roomName };
   }
   return null;
 }
 
-function drawFromBank(creep: Creep, hub: WorldNode | null, spend: number): boolean {
+function drawFromBank(creep: Creep, hub: WorldNode | null, spend: number, free: number, carryEnergy: number): boolean {
   const bank = hub && !hub.saving && creep.room.name === hub.room ? storageOf(hub) : undefined;
   if (!hub || !bank || !near(creep, bank)) return false;
-  const want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), bank.store[RESOURCE_ENERGY]);
+  const want = Math.min(free, bank.store[RESOURCE_ENERGY]);
   if (want <= 0 || hub.bufferedEnergy - heldForBodies(hub) < want) return false;
-  if (creep.store[RESOURCE_ENERGY] <= spend && creep.withdraw(bank, RESOURCE_ENERGY) === OK) hub.bufferedEnergy -= want;
+  if (carryEnergy <= spend && creep.withdraw(bank, RESOURCE_ENERGY) === OK) hub.bufferedEnergy -= want;
   return true;
 }
 
 export function upgradeCp(creep: Creep, spend: number, carryEnergy: number): number {
   const energy = Math.min(spend, carryEnergy);
-  if (energy <= 0 || !creep.body?.length) return energy;
-  const bonuses: number[] = [];
-  for (const p of creep.body) {
-    if (p.type === WORK && p.hits > 0) {
-      const mult = boostOf(p).upgradeController;
-      bonuses.push(mult && mult > 0 ? mult - 1 : 0);
+  const body = creep.body;
+  if (energy <= 0 || !body?.length) return energy;
+  let anyBoosted = false;
+  for (const p of body) {
+    if (p.type === WORK && p.hits > 0 && p.boost) {
+      anyBoosted = true;
+      break;
     }
   }
-  if (bonuses.every(b => b === 0)) return energy;
+  if (!anyBoosted) return energy;
+  const bonuses: number[] = [];
+  let hasBonus = false;
+  for (const p of body) {
+    if (p.type === WORK && p.hits > 0) {
+      const mult = boostOf(p).upgradeController;
+      const b = mult && mult > 0 ? mult - 1 : 0;
+      if (b !== 0) hasBonus = true;
+      bonuses.push(b);
+    }
+  }
+  if (!hasBonus) return energy;
   bonuses.sort((a, b) => b - a);
   let bonus = 0;
-  for (let i = 0; i < Math.min(energy, bonuses.length); i++) bonus += bonuses[i];
+  const lim = energy < bonuses.length ? energy : bonuses.length;
+  for (let i = 0; i < lim; i++) bonus += bonuses[i];
   return Math.floor(energy + bonus);
+}
+
+function finishUpgrade(
+  controllerNodeId: string,
+  cp: number,
+  c0: number,
+  deliveredTtl: number | undefined
+): Report<"control"> {
+  return {
+    gave: [amount("control", controllerNodeId, cp)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  };
 }
 
 export function runUpgrading(
@@ -284,75 +443,84 @@ export function runUpgrading(
   boost?: BoostSpec & { labNode: WorldNode }
 ): Report<"control"> {
   const c0 = nowCpu();
+  const ctrlId = controllerNode.id;
   let cp = 0;
   let deliveredTtl: number | undefined;
-  const done = (): Report<"control"> => ({
-    gave: [amount("control", controllerNode.id, cp)],
-    cpu: nowCpu() - c0,
-    deliveredTtl
-  });
 
-  if (stepBoost(creep, boost, boost?.labNode.labs, boost?.labNode.posts)) return done();
+  if (stepBoost(creep, boost, boost?.labNode.labs, boost?.labNode.posts)) {
+    return finishUpgrade(ctrlId, 0, c0, undefined);
+  }
 
   const ctrl = controllerNode.controller;
-  if (ctrl && near(creep, ctrl, 1)) signIfOther(creep, ctrl);
+  const sameCtrlRoom = ctrl !== undefined && creep.room.name === controllerNode.room;
+  let nearCtrl3 = false;
+  if (ctrl && sameCtrlRoom) {
+    nearCtrl3 = near(creep, ctrl, 3);
+    if (nearCtrl3 && near(creep, ctrl, 1)) signIfOther(creep, ctrl);
+  }
   const workParts = creep.getActiveBodyparts(WORK);
   const carryEnergy = creep.store[RESOURCE_ENERGY];
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
 
-  const heavyUpgrader = workParts > creep.getActiveBodyparts(MOVE) * 2;
-  const activeSupply =
-    ctrl &&
-    supplyNode.id !== controllerNode.id &&
-    creep.room.name === controllerNode.room &&
-    hasLocalCtrlEnergy(controllerNode) &&
-    (heavyUpgrader || (near(creep, ctrl, 3) && hasAdjacentUpgradeEnergy(creep, controllerNode)))
-      ? controllerNode
-      : supplyNode;
-
-  if (ctrl && activeSupply.id === controllerNode.id && near(creep, ctrl, 3)) {
-    const spend = Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity);
-    if (drawFromBank(creep, hub, spend)) {
-      deliveredTtl = markArrived(creep);
-      creep.memory.d = true;
-      if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) cp = upgradeCp(creep, spend, carryEnergy);
-      return done();
+  let activeSupply = supplyNode;
+  let adjCtrlEnergy: boolean | undefined;
+  if (ctrl && supplyNode.id !== ctrlId && sameCtrlRoom && hasLocalCtrlEnergy(controllerNode)) {
+    const heavyUpgrader = workParts > creep.getActiveBodyparts(MOVE) * 2;
+    if (heavyUpgrader) {
+      activeSupply = controllerNode;
+    } else if (nearCtrl3) {
+      adjCtrlEnergy = hasAdjacentUpgradeEnergy(creep, controllerNode);
+      if (adjCtrlEnergy) activeSupply = controllerNode;
     }
   }
 
-  const besideSupply = !activeSupply.filler && hasAdjacentUpgradeEnergy(creep, activeSupply);
-  if (besideSupply && ctrl && near(creep, ctrl, 3) && !needsRelayLinkDrain(creep, activeSupply)) {
+  const spend = ctrl ? Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity) : 0;
+
+  if (ctrl && activeSupply.id === ctrlId && nearCtrl3) {
+    if (drawFromBank(creep, hub, spend, free, carryEnergy)) {
+      deliveredTtl = markArrived(creep);
+      creep.memory.d = true;
+      if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) cp = upgradeCp(creep, spend, carryEnergy);
+      return finishUpgrade(ctrlId, cp, c0, deliveredTtl);
+    }
+  }
+
+  const besideSupply =
+    !activeSupply.filler &&
+    (activeSupply.id === ctrlId && adjCtrlEnergy !== undefined
+      ? adjCtrlEnergy
+      : hasAdjacentUpgradeEnergy(creep, activeSupply));
+  if (besideSupply && ctrl && nearCtrl3 && !needsRelayLinkDrain(creep, activeSupply)) {
     deliveredTtl = markArrived(creep);
     creep.memory.d = true;
-    const spend = Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity);
-    const besidePile = Boolean(activeSupply.piles?.some(p => p.amount > 0 && near(creep, p)));
-    const low = carryEnergy <= (besidePile ? spend * 2 : spend);
+    const low = carryEnergy <= spend || (carryEnergy <= spend * 2 && hasAdjacentPile(creep, activeSupply));
     if (low) {
       takeEnergyAt(creep, activeSupply, 1);
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
       cp = upgradeCp(creep, spend, carryEnergy);
     }
-    return done();
+    return finishUpgrade(ctrlId, cp, c0, deliveredTtl);
   }
 
-  const park = activeSupply.id === controllerNode.id && ctrl ? upgraderParkSpot(creep, controllerNode) : null;
+  const park = activeSupply.id === ctrlId && ctrl ? upgraderParkSpot(creep, controllerNode, free) : null;
   if (ctrl && park) {
     if (creep.pos.x !== park.x || creep.pos.y !== park.y) {
       moveToward(creep, park, 0, roadMoveOpts(creep, 5));
+      nearCtrl3 = near(creep, ctrl, 3);
     } else {
       deliveredTtl = markArrived(creep);
     }
-    if (near(creep, ctrl, 3)) {
+    if (nearCtrl3) {
       deliveredTtl = deliveredTtl ?? markArrived(creep);
       if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
-        cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
+        cp = upgradeCp(creep, spend, carryEnergy);
       }
     }
-    return done();
+    return finishUpgrade(ctrlId, cp, c0, deliveredTtl);
   }
 
-  if (activeSupply.id === controllerNode.id && ctrl && near(creep, ctrl, 3)) {
+  if (activeSupply.id === ctrlId && ctrl && nearCtrl3) {
     deliveredTtl = markArrived(creep);
     creep.memory.d = true;
     if (carryEnergy <= workParts * UPGRADE_POWER * 2) {
@@ -380,13 +548,13 @@ export function runUpgrading(
       }
     }
     if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) {
-      cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
+      cp = upgradeCp(creep, spend, carryEnergy);
     }
-    return done();
+    return finishUpgrade(ctrlId, cp, c0, deliveredTtl);
   }
 
   if (creep.memory.d && carryEnergy === 0) creep.memory.d = false;
-  if (!creep.memory.d && (free === 0 || (carryEnergy > 0 && ctrl !== undefined && near(creep, ctrl, 3)))) {
+  if (!creep.memory.d && (free === 0 || (carryEnergy > 0 && nearCtrl3))) {
     creep.memory.d = true;
   }
 
@@ -398,21 +566,20 @@ export function runUpgrading(
       if (carryEnergy > 0) creep.memory.d = true;
       else moveToward(creep, supplyNode, 2);
     }
-    if (!creep.memory.d) return done();
+    if (!creep.memory.d) return finishUpgrade(ctrlId, 0, c0, undefined);
   }
 
   if (ctrl) {
-    if (!near(creep, ctrl, 3)) {
+    if (!nearCtrl3) {
       moveToward(creep, controllerNode, 3);
     } else {
       deliveredTtl = markArrived(creep);
-      const rc = creep.upgradeController(ctrl);
-      if (rc === OK) {
-        cp = upgradeCp(creep, Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity), carryEnergy);
+      if (creep.upgradeController(ctrl) === OK) {
+        cp = upgradeCp(creep, spend, carryEnergy);
       }
     }
   }
-  return done();
+  return finishUpgrade(ctrlId, cp, c0, deliveredTtl);
 }
 
 export const upgradeOp: CreepOpType<"upgrade"> = {
