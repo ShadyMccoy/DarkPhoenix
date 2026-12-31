@@ -11,7 +11,7 @@ import { BoostSpec, stepBoost } from "./react";
 import type { Den, OpScore } from "../types";
 import { INTENT_CPU, crewed, nowCpu, range } from "./shared";
 import { Report, amount } from "../flow";
-import { moveToward, roomRaided, stepAway } from "./move";
+import { blockStructures, moveToward, roomRaided, stepAway } from "./move";
 import type { CreepOpType } from "../contract";
 
 export function scoreHunt(lairs: number): OpScore {
@@ -49,6 +49,62 @@ function lairToHunt(den: Den, creep: Creep, body: FighterShape): StructureKeeper
   memory.lair = lairs[next].id;
   memory.lairDue = Game.time + due[next];
   return lairs[next];
+}
+
+function moveAvoidingKeepers(
+  creep: Creep,
+  target: RoomPosition,
+  gap: number,
+  avoid: Creep[],
+  avoidRange: number
+): boolean {
+  const { room } = creep;
+  const search = (pad: number): PathFinderPath =>
+    PathFinder.search(
+      creep.pos,
+      { pos: target, range: gap },
+      {
+        maxRooms: 1,
+        plainCost: 1,
+        swampCost: 5,
+        roomCallback: () => {
+          const costs = new PathFinder.CostMatrix();
+          for (let i = 0; i < 50; i++) {
+            costs.set(0, i, 255);
+            costs.set(49, i, 255);
+            costs.set(i, 0, 255);
+            costs.set(i, 49, 255);
+          }
+          blockStructures(room, costs);
+          for (const s of room.find(FIND_SOURCES)) costs.set(s.pos.x, s.pos.y, 255);
+          for (const m of room.find(FIND_MINERALS)) costs.set(m.pos.x, m.pos.y, 255);
+          for (const k of avoid) {
+            const kx = k.pos.x;
+            const ky = k.pos.y;
+            for (let x = Math.max(1, kx - pad); x <= Math.min(48, kx + pad); x++) {
+              for (let y = Math.max(1, ky - pad); y <= Math.min(48, ky + pad); y++) {
+                costs.set(x, y, 255);
+              }
+            }
+          }
+          for (const c of room.find(FIND_CREEPS)) {
+            if (c.pos.x === creep.pos.x && c.pos.y === creep.pos.y) continue;
+            if (costs.get(c.pos.x, c.pos.y) < 10) costs.set(c.pos.x, c.pos.y, 10);
+          }
+          return costs;
+        }
+      }
+    );
+  let res = search(avoidRange);
+  if ((res.incomplete || res.path.length === 0) && avoidRange > 3) res = search(3);
+  if (!res.incomplete && res.path.length > 0) {
+    const step = res.path[0];
+    if (avoid.every(k => range(step.x, step.y, k.pos.x, k.pos.y) > 3)) {
+      creep.move(creep.pos.getDirectionTo(step));
+      return true;
+    }
+  }
+  return false;
 }
 
 export function runHunting(room: string, den: Den | undefined, creep: Creep, boost?: BoostSpec): Report<"damage"> {
@@ -127,7 +183,18 @@ export function runHunting(room: string, den: Den | undefined, creep: Creep, boo
         const lair = close ? undefined : lairToHunt(den, creep, body);
         const next = close ?? (lair && keeperOf(den, lair)) ?? lair;
         const gap = close && !engaged && !fit ? 4 : 1;
-        if (next) moveToward(creep, { x: next.pos.x, y: next.pos.y, room }, gap, { reusePath: 3, maxRooms: 1 });
+        if (next) {
+          const targetKeeper = (fit || engaged) && den.keepers.includes(next as Creep) ? (next as Creep) : undefined;
+          const avoid = den.keepers.filter(k => k !== targetKeeper);
+          if (avoid.length > 0) {
+            const avoidRange = fit ? 3 : 4;
+            if (!moveAvoidingKeepers(creep, next.pos, gap, avoid, avoidRange) && fit) {
+              moveToward(creep, { x: next.pos.x, y: next.pos.y, room }, gap, { reusePath: 3, maxRooms: 1 });
+            }
+          } else {
+            moveToward(creep, { x: next.pos.x, y: next.pos.y, room }, gap, { reusePath: 3, maxRooms: 1 });
+          }
+        }
       }
     }
   }
