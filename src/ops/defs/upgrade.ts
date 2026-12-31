@@ -476,12 +476,16 @@ export function runUpgrading(
 
   const spend = ctrl ? Math.min(workParts * UPGRADE_POWER, ctrl.level === 8 ? 15 : Infinity) : 0;
 
-  if (ctrl && activeSupply.id === ctrlId && nearCtrl3) {
-    if (drawFromBank(creep, hub, spend, free, carryEnergy)) {
-      deliveredTtl = markArrived(creep);
+  if (ctrl && activeSupply.id === ctrlId) {
+    if (nearCtrl3) {
+      if (drawFromBank(creep, hub, spend, free, carryEnergy)) {
+        deliveredTtl = markArrived(creep);
+        creep.memory.d = true;
+        if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) cp = upgradeCp(creep, spend, carryEnergy);
+        return finishUpgrade(ctrlId, cp, c0, deliveredTtl);
+      }
+    } else if (carryEnergy === 0 && drawFromBank(creep, hub, spend, free, carryEnergy)) {
       creep.memory.d = true;
-      if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) cp = upgradeCp(creep, spend, carryEnergy);
-      return finishUpgrade(ctrlId, cp, c0, deliveredTtl);
     }
   }
 
@@ -521,8 +525,10 @@ export function runUpgrading(
   }
 
   if (activeSupply.id === ctrlId && ctrl && nearCtrl3) {
-    deliveredTtl = markArrived(creep);
-    creep.memory.d = true;
+    if (carryEnergy > 0) {
+      deliveredTtl = markArrived(creep);
+      creep.memory.d = true;
+    }
     if (carryEnergy <= workParts * UPGRADE_POWER * 2) {
       const besideFedLink =
         !activeSupply.filler &&
