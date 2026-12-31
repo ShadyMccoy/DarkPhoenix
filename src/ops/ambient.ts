@@ -161,7 +161,16 @@ declare global {
     moveGoal?: { x: number; y: number };
     goalRoom?: string;
   }
+}
 
+export interface MarketLogState {
+  head: number;
+  lastSnap: number;
+  lastTxTick: number;
+  pendingClear?: boolean;
+}
+
+declare global {
   interface Memory {
     /** Set by hand: `false` stops the bot claiming new rooms. A room already claimed is settled either way. */
     claimRooms?: boolean;
@@ -180,6 +189,8 @@ declare global {
     /** Last spawn choice per room and why; overwritten, never read by the bot. */
     opsSpawn?: Record<string, SpawnReport>;
     roomRanks?: Record<string, RoomRankEntry>;
+    /** Tiny cursor for the rolling RawMemory market log (segments 90-99). */
+    marketLog?: MarketLogState;
   }
 }
 

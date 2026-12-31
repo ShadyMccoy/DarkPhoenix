@@ -385,7 +385,13 @@ describe("CLAIM-MINE-NODES (buildNodeGraph & readRealm wiring)", () => {
     });
     setupGame({ W1N1: home, W3N1: farOwned, W1N2: nearOpen }, 2, 400);
     const g = buildNodeGraph(home as any);
-    assert.deepEqual(g.shed, { room: "W3N1", controllerNodeId: "ctrl:cW3N1" });
+    assert.deepEqual(g.shed, {
+      room: "W3N1",
+      controllerNodeId: "ctrl:cW3N1",
+      targetRoom: "W1N2",
+      targetControllerNodeId: "ctrl:cW1N2"
+    });
+    assert.deepEqual(g.colony, { room: "W1N2", controllerNodeId: "ctrl:cW1N2", owned: false, site: undefined });
     assert.isUndefined(g.claimMine);
   });
 });

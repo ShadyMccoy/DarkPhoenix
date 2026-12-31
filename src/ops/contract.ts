@@ -132,6 +132,8 @@ export interface Inputs {
   };
   /** Keeps `amount` units on order at `price`. Set once, on the tick it was `planned`. `rate` is what the plan needs a tick. */
   bid: { terminalNodeId: string; resource: string; price: number; amount: number; rate: number; planned: number };
+  /** Keeps `amount` units offered for sale at `price`. Set once, on the tick it was `planned`. `rate` is expected fill rate a tick. */
+  offer: { terminalNodeId: string; resource: string; price: number; amount: number; rate: number; planned: number };
   send: {
     terminalNodeId: string;
     toRoom: string;
@@ -141,7 +143,7 @@ export interface Inputs {
     resource?: ResourceConstant;
   };
   claim: Crewed & { controllerNodeId: string };
-  unclaim: { controllerNodeId: string; room: string };
+  unclaim: { controllerNodeId: string; room: string; targetRoom?: string; targetControllerNodeId?: string };
   scout: Crewed & { homeNodeId: string };
   /** Sends its crew through the gate to the address `to`. */
   cross: Crewed & { to: string; trade: Trade };
@@ -179,6 +181,7 @@ export interface Yields {
   react: "compound";
   sell: "credits";
   bid: "mineral";
+  offer: "credits";
   send: "energy" | "mineral" | "compound";
   claim: "room";
   unclaim: "room";

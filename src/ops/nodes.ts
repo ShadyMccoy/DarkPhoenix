@@ -2343,7 +2343,10 @@ interface Realm {
   pending: boolean;
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
-  sheds: Record<string, { room: string; controllerNodeId: string }>;
+  sheds: Record<
+    string,
+    { room: string; controllerNodeId: string; targetRoom?: string; targetControllerNodeId?: string }
+  >;
   claimMine: Record<string, ClaimTarget[]>;
   coreClear: Record<string, string[]>;
   heldRemotes: Record<string, HeldRemote[]>;
@@ -2419,10 +2422,15 @@ interface Claim {
   controllerNodeId: string;
 }
 
+interface ShedClaim extends Claim {
+  targetRoom?: string;
+  targetControllerNodeId?: string;
+}
+
 /** Which home claims, settles, sheds or clears what. */
 interface Claims {
   colonies: Record<string, Claim>;
-  sheds: Record<string, Claim>;
+  sheds: Record<string, ShedClaim>;
   claimMine: Record<string, Claim[]>;
   coreClear: Record<string, string[]>;
   openSlots: number;
@@ -2436,6 +2444,15 @@ function plannedClaims(controllers: ObservedNode[], openSlots: number): Claims {
   for (const [home, { ops, colony }] of Object.entries(Memory.opsPlans ?? {})) {
     const settled = controllers.find(c => c.room === colony);
     if (settled) claims.colonies[home] = claimOf(settled);
+    const unclaim = ops.find(op => op.kind === "unclaim");
+    if (unclaim && unclaim.kind === "unclaim") {
+      claims.sheds[home] = {
+        room: unclaim.inputs.room,
+        controllerNodeId: unclaim.inputs.controllerNodeId,
+        targetRoom: unclaim.inputs.targetRoom,
+        targetControllerNodeId: unclaim.inputs.targetControllerNodeId
+      };
+    }
     const claimed = new Set(ops.map(op => (op.kind === "claim" ? op.inputs.controllerNodeId : "")));
     claims.claimMine[home] = controllers.filter(c => c !== settled && claimed.has(c.id)).map(claimOf);
     claims.coreClear[home] = flatMap(ops, op => (op.kind === "guard" ? [op.inputs.room] : []));
@@ -2547,7 +2564,15 @@ function readRealm(
         .map(l => ({ ...l, rank: freshRank(l.room) }));
       const raided = new Set(hubs.filter(h => raidOn(h.room)?.npc === false).map(h => h.room));
       const hasSpawnless = lands.some(l => l.owned);
-      const hasUnderwayClaim = Object.keys(underway).some(id => !worldCache[id]?.owned);
+      const activeShedTargets = new Set<string>();
+      for (const plan of Object.values(Memory.opsPlans ?? {})) {
+        for (const op of plan.ops) {
+          if (op.kind === "unclaim" && op.inputs.targetControllerNodeId) {
+            activeShedTargets.add(op.inputs.targetControllerNodeId);
+          }
+        }
+      }
+      const hasUnderwayClaim = Object.keys(underway).some(id => !worldCache[id]?.owned && !activeShedTargets.has(id));
       const weakPick = shedWeakRoom(
         homes,
         ownedStanding,
@@ -2618,7 +2643,9 @@ function readRealm(
       Object.values(coreSponsored ?? {}).filter(l => !l.owned && isCore(l)).length +
       Object.values(coreClaimMine ?? {}).reduce((sum, list) => sum + list.filter(isCore).length, 0);
     const free = Math.max(0, slots - coreReserved);
-    const sponsored = sponsorColonies(homes, kept(lands), free, walk, underway, least);
+    const shedHome = shedPick?.home;
+    const homesForColonies = shedHome ? homes.filter(h => h.room !== shedHome) : homes;
+    const sponsored = sponsorColonies(homesForColonies, kept(lands), free, walk, underway, least);
     if (!sponsored) return undefined;
     const settled = new Set(Object.values(sponsored).map(l => (l.owned ? l.room : "")));
     const isMined = (s: ObservedNode): boolean => Boolean(miningRoomOf[s.id] || settled.has(s.room) || hunts[s.room]);
@@ -2627,7 +2654,15 @@ function readRealm(
     if (!claimMineRaw) return undefined;
     const choice: Claims = { colonies: {}, sheds: {}, claimMine: {}, coreClear: {}, openSlots: free };
     const claimOf = ({ room, controllerNodeId }: Claim): Claim => ({ room, controllerNodeId });
-    if (shedPick) choice.sheds[shedPick.home] = claimOf(shedPick);
+    if (shedPick) {
+      choice.sheds[shedPick.home] = {
+        room: shedPick.room,
+        controllerNodeId: shedPick.controllerNodeId,
+        targetRoom: shedPick.target.room,
+        targetControllerNodeId: shedPick.target.controllerNodeId
+      };
+      choice.colonies[shedPick.home] = claimOf(shedPick.target);
+    }
     for (const home of Object.keys(sponsored)) choice.colonies[home] = claimOf(sponsored[home]);
     for (const home of Object.keys(claimMineRaw)) choice.claimMine[home] = claimMineRaw[home].map(claimOf);
     for (const { room: home } of homes) {

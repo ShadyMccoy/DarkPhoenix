@@ -513,10 +513,19 @@ describe("BOOST-LEND slice 2 (wiring)", () => {
     const recipient = makeRecipientHome({ upgradeFlowEt: 16 });
     const unstaffedCalls: any[] = [];
     const unstaffedDonor = makeDonorHome({ gh: 3000, spawnCalls: unstaffedCalls });
+    unstaffedDonor.plan.ops.push({ kind: "react", id: "react:lab:W0N0", inputs: {}, retiring: false } as any);
     withFakeGame({ creeps: {}, rooms: { W0N0: unstaffedDonor.room, W1N0: recipient.room } }, {}, () => {
       const orders = runBoostLends!([unstaffedDonor, recipient]);
       assert.isAtLeast(orders.length, 1);
-      assert.lengthOf(unstaffedCalls, 0, "donor without lab tender or loaded lab must not spawn lent creep");
+      assert.lengthOf(unstaffedCalls, 0, "donor with running react op but no tender or loaded lab must not spawn lent creep");
+    });
+
+    const idleStockedCalls: any[] = [];
+    const idleStockedDonor = makeDonorHome({ gh: 3000, spawnCalls: idleStockedCalls });
+    withFakeGame({ creeps: {}, rooms: { W0N0: idleStockedDonor.room, W1N0: recipient.room } }, {}, () => {
+      const orders = runBoostLends!([idleStockedDonor, recipient]);
+      assert.isAtLeast(orders.length, 1);
+      assert.lengthOf(idleStockedCalls, 1, "idle stocked 3-lab donor without running react op spawns upgrade lend");
     });
 
     const tender = makeCreep({

@@ -49,6 +49,7 @@ import {
   spawnShortfall,
   voyageKey
 } from "./planner";
+import { MarketLogRoomSummary, recordMarketLog } from "./marketLog";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp, typeOf } from "./kinds";
@@ -458,7 +459,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
   }
 
   const termOps = plan.ops
-    .filter(op => op.kind === "send" || op.kind === "sell" || op.kind === "bid")
+    .filter(op => op.kind === "send" || op.kind === "sell" || op.kind === "bid" || op.kind === "offer")
     .sort((a, b) => b.priority - a.priority);
   for (const op of termOps) {
     const res = runOp(op, ctx);
@@ -728,6 +729,12 @@ function buildRoomMineralState({ graph, plan }: Home): RoomMineralState | null {
       const resource = op.inputs.resource as ResourceConstant;
       addNeed(resource, op.inputs.amount);
       addReserve(resource, terminalStore[resource] ?? 0);
+    } else if (op.kind === "offer" && rcl >= 6 && op.inputs.amount > 0) {
+      if (op.inputs.resource === RESOURCE_ENERGY) {
+        energyReserve += op.inputs.amount;
+      } else {
+        addReserve(op.inputs.resource as ResourceConstant, op.inputs.amount);
+      }
     } else if (op.kind === "react" && !op.retiring && rcl >= 6) {
       if (op.inputs.boost) {
         const mineral = op.inputs.boost.mineral;
@@ -1251,12 +1258,7 @@ export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
   });
   const upgradeOrders = planBoostLends(upgradeStates, planOpts);
   const orders = [...buildOrders, ...upgradeOrders];
-  const donorLabReady = (
-    donor: PlannedRoom,
-    kind: "upgrade" | "build",
-    compound: ResourceConstant,
-    work: number
-  ): boolean => {
+  const donorLabReady = (donor: PlannedRoom, compound: ResourceConstant, work: number): boolean => {
     const labNode = donor.graph.labNode;
     if (!labNode?.labs?.length) return false;
     const readyLab = labNode.labs.some(
@@ -1269,7 +1271,7 @@ export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
     if (donor.graph.rooms[donor.room.name].creeps.some(c => !c.spawning && c.memory.job === `react:${labNode.id}`)) {
       return true;
     }
-    if (kind === "build" && labNode.labs.length >= 3 && !donor.plan.ops.some(o => o.kind === "react" && !o.retiring)) {
+    if (labNode.labs.length >= 3 && !donor.plan.ops.some(o => o.kind === "react" && !o.retiring)) {
       const term = labNode.terminal;
       const inLabs = labNode.labs.reduce(
         (sum, l) => sum + (l.mineralType === compound ? l.store[compound] ?? 0 : 0),
@@ -1295,7 +1297,7 @@ export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
     if (!donor || leavesHome(donor.graph)) continue;
     if (allCreeps.some(c => c.memory.lendFrom === order.donorRoom && c.memory.lendTo && !c.memory.lendBoosted))
       continue;
-    if (!donorLabReady(donor, kind, order.compound, order.body.work)) continue;
+    if (!donorLabReady(donor, order.compound, order.body.work)) continue;
     const idleSpawns = donor.graph.spawnNode?.spawns?.filter(s => !s.spawning) ?? [];
     if (idleSpawns.length === 0) continue;
     const localPick = pickSpawn(donor.graph, donor.plan);
@@ -1328,6 +1330,41 @@ export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
     }
   }
   return orders;
+}
+
+function tickMarketLog(homes: readonly PlannedRoom[]): void {
+  if (typeof RawMemory === "undefined" || !RawMemory.segments || typeof RawMemory.setActiveSegments !== "function") {
+    return;
+  }
+  if (typeof Game === "undefined" || !Game.market) return;
+  const rooms: MarketLogRoomSummary[] = [];
+  for (const home of homes) {
+    const desk = home.graph.terminalNode?.terminal;
+    if (!desk) continue;
+    const storage = home.graph.spawnNode ? storageOf(home.graph.spawnNode) : undefined;
+    rooms.push({
+      name: home.graph.roomName,
+      termEnergy: desk.store[RESOURCE_ENERGY] ?? 0,
+      storEnergy: storage?.store[RESOURCE_ENERGY] ?? 0,
+      termFree: typeof desk.store.getFreeCapacity === "function" ? desk.store.getFreeCapacity() : 0,
+      storFree: storage && typeof storage.store.getFreeCapacity === "function" ? storage.store.getFreeCapacity() : 0
+    });
+  }
+  if (rooms.length === 0) return;
+  const allowSnap =
+    typeof Game.cpu?.getUsed !== "function" || !Game.cpu.limit || Game.cpu.getUsed() < Game.cpu.limit * 0.8;
+  recordMarketLog({
+    tick: Game.time,
+    rawMemory: RawMemory as unknown as {
+      segments: Record<number, string | undefined>;
+      setActiveSegments: (ids: number[]) => void;
+    },
+    market: Game.market,
+    map: Game.map,
+    memory: Memory,
+    rooms,
+    allowSnap
+  });
 }
 
 const tick = (): void => {
@@ -1395,6 +1432,7 @@ const tick = (): void => {
 
     resolveTraffic();
 
+    contain("marketLog", () => tickMarketLog(homes));
     if (typeof Game.cpu?.getUsed === "function") contain("roomRank", () => tickRoomRanks(spareCpu(Game.cpu)));
   });
 };

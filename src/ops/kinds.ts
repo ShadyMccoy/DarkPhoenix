@@ -17,6 +17,7 @@ import { linkOp } from "./defs/link";
 import { minHaulOp } from "./defs/minHaul";
 import { mineMineralOp } from "./defs/mineMineral";
 import { mineOp } from "./defs/mine";
+import { offerOp } from "./defs/offer";
 import { reactOp } from "./defs/react";
 import { recycleOp } from "./defs/recycle";
 import { repairOp } from "./defs/repair";
@@ -55,6 +56,7 @@ export const OP_TYPES: OpTypes = {
   react: reactOp,
   sell: sellOp,
   bid: bidOp,
+  offer: offerOp,
   send: sendOp,
   claim: claimOp,
   unclaim: unclaimOp,
@@ -202,7 +204,10 @@ export function scoreAt(op: Op, onStation: OpsBodyShape[]): Score {
 /** Kinds that take no crew. */
 export const BODILESS = (Object.keys(OP_TYPES) as OpKind[]).filter(kind => OP_TYPES[kind].actor === "structure");
 
-export type CrewedKind = Exclude<OpKind, "spawn" | "link" | "sell" | "bid" | "send" | "unclaim" | "tower" | "recycle">;
+export type CrewedKind = Exclude<
+  OpKind,
+  "spawn" | "link" | "sell" | "bid" | "offer" | "send" | "unclaim" | "tower" | "recycle"
+>;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */
 export function makeCrewedOp<K extends CrewedKind>(

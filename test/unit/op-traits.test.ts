@@ -133,6 +133,7 @@ describe("op traits and symmetric takes", () => {
       "cross",
       "mine",
       "mineMineral",
+      "offer",
       "repair",
       "sell",
       "send",
