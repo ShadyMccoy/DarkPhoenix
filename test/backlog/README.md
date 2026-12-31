@@ -6,16 +6,16 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
-## Current State (`HEAD` `569e820`, 2026-12-31)
+## Current State (`HEAD` `07421b3`, 2026-12-31)
 
-- **Health & verification:** `build:ops:fast` ok (`499.7kb`), `typecheck` `0` errors, `lint` **`0` errors, `0` warnings**, `test:fast` **`2145/2145`**, **`test/world/` `181/181` suites green** (incl. `ops-centre-worth 6/6 [+11.59 e/t]`, `w6s25 9/9`, `w6s26 9/9`), **`8/8` gym suites green** (`orphans 6/6`, `walled 8/8`, `expand 13/13`, `feed 7/7`, `restart 7/7`, `hub 10/10`, `links 23/23`, `links --boost 3/3`).
-- **`CHECKPOINT-13` (`7e33646`, post-`RESTORE-RESERVE-MULTI`, `0` err):**
-  - `board:v2` (`155.2s`): `R5 32.13 (+0.44)` / `R6 37.17 (-0.02)` / `R7 50.90 (-1.47 vs cafdcd8 52.37; resD +3847, CP_sust 68.30, iCPU 8.51)`.
-  - `board:gcl` (`349.6s`, fastest ever): `open 18.38/0.01`, `rcl8 32.98/-12.58`, `multi 12.64/-38.63` (exact match to `cafdcd8`).
-  - `race:sprint` (`454s`): `1602k / 1664k / 1647k` est. (exact match to `106ea3a`; note `stage-80.82`/`86.39` are stale 0-terminal snapshots).
-  - `gym-links --boost` (`45s`): `3/3` PASS (`boost-upgrade-gh 1.488`, `boost-upgrade-stock 1.500`, `boost-haul-mine KH 37, ZO 27, UO 6, arrived 8.4/t, spawn 5100e [0.30 e/landed]`).
-- **`bench-cpu.js` (`cafdcd8` vs `1bcb99a` baseline, `0` err):** `3x3v2 11.39ms (-33.4% vs 17.09ms)`, `2x2 9.48ms (-35.3% vs 14.66ms; best 8.55ms)`, `grid 14.23ms (-31.6% vs 20.79ms; best 13.66ms)`. `CPU-PROFILE-W5` confirmed engine+sim is now `42–44%` of `sim.tick()` (`21–27%` of `loop()`), so further JS micro-opts are at diminishing returns.
-- **Big recent gameplay fixes:** `SAME-ROOM-MAXROOMS1` (`6090122`, `ops-multi-spawn 94.28 -> 113.11 e/t [+20.0%]`), `UPGRADE-DRY-SEAT-FIX` (`11cd2c4`) + `FAR-CTRL-FIX` (`255a3de`, `ops-shared-link 0.1032 -> 0.0335`, `ops-far-controller 206t -> 171t`), `CHAIN-ORDER-FIX` (`d154067`) + `RES-EARLY-FIX` (`5706e03`), `RESTORE-RESERVE-MULTI` (`8e56fb5`).
+- **Health & verification:** `build:ops` ok (`524.5kb`), `lint` **`0` errors, `0` warnings**, `test:fast` **`2233/2233`**, **`gym:links --boost` `3/3`**, **`ops-hunt` `7/7`**, **`ops-boost-centre` `3/3`**, **`ops-sk-mineral` `2/2`**, **`ops-rcl6-sk-sustain` `1/1`**, **`ops-nomarket-share-atomic` `3/3`**, **`ops-raw-share-t2t3` `1/1`**.
+- **`EVAL CHECKPOINT-07421B3` (`#203`, all 5 checks sequential, `0` errors):**
+  - `board:v2` (`93.1s`, `2.42×` faster): exact bit-for-bit highs **`R5 32.35` / `R6 37.13` / `R7 53.32` (`Err=0`)**.
+  - `gym-cpu.js` (`5x5-cpu`, exact hashes): **`32.348 ms/t` (`-41.3%` vs `55.10` baseline)** (`runOp 15.364 [-49%]`, `buildNodeGraph 5.476`, `resolveTraffic 0.735`, `other 8.502`).
+  - `gym-keeper.js --boost` (`111s`, `lost=0.0` all 13): `RCL8 near 51.6 (+36.0, SK=39.4)`, `W6S25 33.3 (+18.0, SK=38.5)`, `W6S25+ctr 39.4 (+24.1, SK=36.7)`, `RCL8-W6S26 47.2 (+31.5)`.
+  - `gym-keeper.js --boost --market` (`109s`, `lost=0.0` all 13): **`RCL7 near 55.0 (+36.0, X=5.60)`**, **`RCL8 near 97.9 (+81.2, X=16.69/20.00/14.58)`**, `RCL7 far 46.5`, `RCL7 mOnly 30.2 (X=6.05)`, `W6S26 51.6 (X=5.54)`, `RCL8-W6S26 78.0 (X=11.77)`. *(Residual: `W6S25 32.8 / W6S25+ctr 27.8` under market.)*
+  - `gym-3x3-sk.js --seeded --until 3000 --no-skip --market 1 --credits 100000`: **L6 `90.9k SK e + 3.6k min` (`kp=2/2/2`, `boosts=8`)** | **L7 `68.3k home + 293.3k SK e + 29.8k min` (`kp=0/0/0`, `boosts=19`, `19.66M cr`)** | **L8 `126.7k home + 314.7k SK e + 99.6k min` (`kp=0/0/1`, `T3 XGH2O:260`, `boosts=33`, `49.75M cr`)**.
+  - `gym-links --boost` (`27.7s`): `3/3` PASS (`boost-upgrade-gh 1.408`, `boost-upgrade-stock 1.500`, `boost-haul-mine KH 57, ZO 10, UO 6, arrived 8.6/t, 7700e [0.45 e/landed]`).
 - **Live reminder:** `Memory.opsVariance` `crew` rows emit `[CREW]` shortfall lines in status output (`3d7879a`). Ready-made boost compounds have negligible live market liquidity (`docs/MARKET.md:54-56`); synthesis must run from raw minerals.
 
 
