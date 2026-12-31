@@ -124,12 +124,11 @@ priced: `boostNetGainEt` (using a boost) and `roleBoostUses` (making one), both 
 - Tell "full" by work turned away, not by load: the red case turns two sources away at a planned load of 77%.
 - ZO, UO and the other boosts that shrink bodies take the same number. No rule for KH alone.
 
-**Still open:**
+**Fixed follow-ups (`75e3622`, `KH-LAB-SYNTH`):**
 
-- No test yet for the labs choosing to make KH. It competes with GH for lab time, and rooms with fewer than 6 labs stock
-  GH first (`ghFirst` in `src/ops/planner.ts`).
-- When neither the compound nor its minerals have a price, stocked KH counts as free.
-- The numbers are planned, not measured. Follow the green test with a gym (`gym:keeper` or a full-spawn room).
+- `ghFirst` (`src/ops/planner.ts`) now includes `spawnTickWorth === 0 &&` so spawn-saturated 3-lab rooms synthesize `KH`/`ZO`/`UO` instead of sitting idle when `G` is missing (`boost-grid-regression` slack 3-lab room preserved).
+- `compoundFallbackCost` (`src/ops/trade.ts`) prices unbid stocked compounds from raw `usualWorth` on active markets (keeping no-market stranded stock free), and `shopFor` uses `usualWorth` for unbid stocked raws.
+- Measured in `gym:links -- --boost` (`3/3`: `boost-haul-mine` `KH 41, ZO 2, UO 6, 8.4/t, 2100e [0.13 e/landed]`) and `gym-keeper.js "RCL7 near" --boost --market` (`38.4/+18.4, SK 38.4/40, k=25, lost=0`).
 
 ## The crew of a room we unclaimed stands still for good (`SHED-CREW`, seen live 2026-12-31, fixed `9ede03f`)
 
