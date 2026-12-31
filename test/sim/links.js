@@ -889,9 +889,13 @@ function boostHaulMine(opts = {}) {
       boostRoomObjects(7, { labs: 6, terminalStore: { KH: 3000, ZO: 3000, UO: 3000 } })
     );
     sim.addRoom(NEAR, makeClusterTerrain(NEAR, rooms, { swampBelt: true }), [
-      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0 }
+      { type: "controller", x: 25, y: 10, owned: false, level: 0, progress: 0, reservation: { user: "bot", endTime: 1001 } }
     ]);
-    sim.addRoom("W1N3", makeClusterTerrain("W1N3", rooms), makeUnownedRoomObjects({ sources: [[25, 25]], controller: [25, 10] }));
+    const w1n3Objects = makeUnownedRoomObjects({ sources: [[25, 25]], controller: [25, 10] });
+    for (const o of w1n3Objects) {
+      if (o.type === "controller") o.reservation = { user: "bot", endTime: 1001 };
+    }
+    sim.addRoom("W1N3", makeClusterTerrain("W1N3", rooms), w1n3Objects);
 
     const remoteSrc = Object.values(sim.roomObjects).find(o => o && o.room === "W1N3" && o.type === "source");
     const srcTag = remoteSrc ? remoteSrc._id : "W1N3";
