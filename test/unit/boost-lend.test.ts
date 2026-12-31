@@ -1,12 +1,15 @@
 import { assert } from "chai";
 import { CREEP_LIFE, bodyCost, partCount, walkPace } from "../../src/primitives";
-import { upgraderBody } from "../../src/sizing";
+import { builderBodyFor, upgraderBody } from "../../src/sizing";
 import {
+  BUILD_BOOSTS,
   DEFAULT_MAX_LEND_DIST,
   DEFAULT_MIN_DONOR_ENERGY_CAP,
+  DEFAULT_MIN_MAJOR_SITE_PROGRESS,
   DEFAULT_MIN_RECIPIENT_FLOW_ET,
   UPGRADE_BOOSTS,
   planBoostLends,
+  planBuildLends,
   type LendRoomState
 } from "../../src/ops/boostLend";
 
@@ -403,5 +406,227 @@ describe("BOOST-LEND slice 1: planBoostLends", () => {
       assert.lengthOf(orders, 1);
       assert.strictEqual(JSON.stringify([donor, recipient]), before);
     });
+  });
+});
+
+describe("BOOST-LEND-BUILDERS: planBuildLends", () => {
+  it("exports BUILD_BOOSTS priority order and default major site threshold", () => {
+    assert.deepEqual(BUILD_BOOSTS, ["XLH2O", "LH2O", "LH"]);
+    assert.strictEqual(DEFAULT_MIN_MAJOR_SITE_PROGRESS, 10000);
+  });
+
+  it("lends LH builder sized with builderBodyFor to owned room <= 2 rooms away with major site", () => {
+    const donor = donorRoom({ stock: { LH: 2000 } });
+    const recipient = recipientRoom({
+      room: "W1N0",
+      rcl: 5,
+      hasLabs: false,
+      upgradeFlowEt: 0,
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_SPAWN,
+      buildEnergyEt: 15,
+      buildSupplyDist: 4
+    });
+
+    const orders = planBuildLends([donor, recipient], { mineralCosts: { LH: 6 } });
+    assert.lengthOf(orders, 1);
+    const order = orders[0];
+    const expectedBody = builderBodyFor(2300, 4, 15, 50, { build: "LH" })!;
+    assert.strictEqual(order.kind, "build");
+    assert.strictEqual(order.donorRoom, "W0N0");
+    assert.strictEqual(order.recipientRoom, "W1N0");
+    assert.strictEqual(order.compound, "LH");
+    assert.deepEqual(order.body, expectedBody);
+    assert.strictEqual(order.count, 1);
+    assert.strictEqual(order.range, 1);
+    assert.strictEqual(order.walk, 50);
+    assert.strictEqual(order.mineralCost, expectedBody.work * LAB_BOOST_MINERAL);
+    assert.strictEqual(order.energyCost, expectedBody.work * LAB_BOOST_ENERGY);
+    assert.isAbove(order.netGainEt, 0);
+    assert.isAbove(order.extraOutputEt, 0);
+  });
+
+  it("skips recipients with minor sites (< 10000 remaining progress)", () => {
+    const donor = donorRoom({ stock: { XLH2O: 5000 } });
+    const minor = recipientRoom({
+      room: "W1N0",
+      rcl: 5,
+      buildRemainingProgress: 9999,
+      buildStructureType: STRUCTURE_EXTENSION
+    });
+    const exact = recipientRoom({
+      room: "W0N1",
+      rcl: 5,
+      buildRemainingProgress: 10000,
+      buildStructureType: STRUCTURE_STORAGE
+    });
+
+    const orders = planBuildLends([donor, minor, exact], { mineralCosts: { XLH2O: 15 } });
+    assert.lengthOf(orders, 1);
+    assert.strictEqual(orders[0].recipientRoom, "W0N1");
+  });
+
+  it("picks XLH2O over LH2O over LH and falls back on overpriced tiers", () => {
+    const recipient = recipientRoom({
+      room: "W1N0",
+      rcl: 5,
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_SPAWN
+    });
+    const prices = { LH: 6, LH2O: 11, XLH2O: 15 };
+
+    assert.strictEqual(
+      planBuildLends([donorRoom({ stock: { LH: 5000, LH2O: 5000, XLH2O: 5000 } }), recipient], {
+        mineralCosts: prices
+      })[0].compound,
+      "XLH2O"
+    );
+    assert.strictEqual(
+      planBuildLends([donorRoom({ stock: { LH: 5000, LH2O: 5000 } }), recipient], {
+        mineralCosts: prices
+      })[0].compound,
+      "LH2O"
+    );
+    assert.strictEqual(
+      planBuildLends([donorRoom({ stock: { LH: 5000 } }), recipient], {
+        mineralCosts: prices
+      })[0].compound,
+      "LH"
+    );
+    assert.strictEqual(
+      planBuildLends([donorRoom({ stock: { LH: 5000, LH2O: 5000, XLH2O: 5000 } }), recipient], {
+        mineralCosts: { XLH2O: 300, LH2O: 11, LH: 6 }
+      })[0].compound,
+      "LH2O"
+    );
+  });
+
+  it("protects donor ownReserve and ownBuildWork fallback reserve", () => {
+    const recipient = recipientRoom({
+      room: "W1N0",
+      rcl: 5,
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_SPAWN
+    });
+    const body = builderBodyFor(2300, 4, 15, 50, { build: "LH" })!;
+    const need = body.work * LAB_BOOST_MINERAL;
+
+    const atReserve = donorRoom({
+      stock: { LH: 300 + need - 1 },
+      ownReserve: { LH: 300 }
+    });
+    assert.deepEqual(planBuildLends([atReserve, recipient], { mineralCosts: { LH: 6 } }), []);
+
+    const byOwnBuildWork = donorRoom({
+      stock: { LH: 5 * LAB_BOOST_MINERAL + need - 1 },
+      ownBuildWork: 5
+    });
+    assert.deepEqual(planBuildLends([byOwnBuildWork, recipient], { mineralCosts: { LH: 6 } }), []);
+
+    const enough = donorRoom({
+      stock: { LH: 5 * LAB_BOOST_MINERAL + need },
+      ownBuildWork: 5
+    });
+    assert.lengthOf(planBuildLends([enough, recipient], { mineralCosts: { LH: 6 } }), 1);
+  });
+
+  it("enforces range <= 2 and respects custom maxRoomDist", () => {
+    const donor = donorRoom({ room: "W0N0", stock: { XLH2O: 5000 } });
+    const twoAway = recipientRoom({
+      room: "W2N0",
+      rcl: 5,
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_SPAWN
+    });
+    const threeAway = recipientRoom({
+      room: "W3N0",
+      rcl: 5,
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_SPAWN
+    });
+
+    const orders = planBuildLends([donor, twoAway, threeAway], { mineralCosts: { XLH2O: 15 } });
+    assert.lengthOf(orders, 1);
+    assert.strictEqual(orders[0].recipientRoom, "W2N0");
+    assert.strictEqual(orders[0].range, 2);
+
+    const extended = planBuildLends([donor, threeAway], { maxRoomDist: 3, mineralCosts: { XLH2O: 15 } });
+    assert.lengthOf(extended, 1);
+    assert.strictEqual(extended[0].range, 3);
+  });
+
+  it("dedups via existingLentBuildWork independently from existingLentWork", () => {
+    const donor = donorRoom({ stock: { LH: 5000 } });
+    const covered = recipientRoom({
+      room: "W1N0",
+      rcl: 5,
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_SPAWN,
+      existingLentBuildWork: 5
+    });
+    const upgradeLentOnly = recipientRoom({
+      room: "W0N1",
+      rcl: 5,
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_SPAWN,
+      existingLentWork: 15,
+      existingLentBuildWork: 0
+    });
+
+    const orders = planBuildLends([donor, covered, upgradeLentOnly], { mineralCosts: { LH: 6 } });
+    assert.lengthOf(orders, 1);
+    assert.strictEqual(orders[0].recipientRoom, "W0N1");
+  });
+
+  it("skips recipients with active labs and includes RCL >= 6 without labs", () => {
+    const donor = donorRoom({ stock: { LH2O: 5000 } });
+    const withLabs = recipientRoom({
+      room: "W1N0",
+      rcl: 6,
+      hasLabs: true,
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_SPAWN
+    });
+    const noLabsRcl6 = recipientRoom({
+      room: "W0N1",
+      rcl: 6,
+      hasLabs: false,
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_TERMINAL
+    });
+
+    const orders = planBuildLends([donor, withLabs, noLabsRcl6], { mineralCosts: { LH2O: 11 } });
+    assert.lengthOf(orders, 1);
+    assert.strictEqual(orders[0].recipientRoom, "W0N1");
+  });
+
+  it("prefers spawn over storage over terminal over labs when donor spawn is constrained", () => {
+    const oneBody = builderBodyFor(2300, 4, 15, 50, { build: "LH" })!;
+    const oneSpawnLoad = partCount(oneBody) / CREEP_LIFE;
+    const donor = donorRoom({ stock: { LH: 5000 }, spawnSparePartsEt: oneSpawnLoad });
+    const labRoom = recipientRoom({
+      room: "W1N0",
+      buildRemainingProgress: 50000,
+      buildStructureType: STRUCTURE_LAB
+    });
+    const termRoom = recipientRoom({
+      room: "W0N1",
+      buildRemainingProgress: 80000,
+      buildStructureType: STRUCTURE_TERMINAL
+    });
+    const storageRoom = recipientRoom({
+      room: "W1N1",
+      buildRemainingProgress: 30000,
+      buildStructureType: STRUCTURE_STORAGE
+    });
+    const spawnRoom = recipientRoom({
+      room: "W0S1",
+      buildRemainingProgress: 15000,
+      buildStructureType: STRUCTURE_SPAWN
+    });
+
+    const orders = planBuildLends([donor, labRoom, termRoom, storageRoom, spawnRoom], { mineralCosts: { LH: 6 } });
+    assert.lengthOf(orders, 1);
+    assert.strictEqual(orders[0].recipientRoom, "W0S1");
   });
 });

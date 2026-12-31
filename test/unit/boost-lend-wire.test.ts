@@ -11,6 +11,7 @@ Object.assign(global, require("@screeps/common/lib/constants"));
 
 type MainExports = {
   countExistingLentWork?: (creeps?: Iterable<Creep>) => Map<string, number>;
+  countExistingLentBuildWork?: (creeps?: Iterable<Creep>) => Map<string, number>;
   runBoostLends?: (homes: unknown[]) => BoostLendOrder[];
   runBoostedLentCreeps?: (homes: unknown[]) => void;
 };
@@ -162,6 +163,7 @@ function makePlan(room: string, ops: Op[] = []): OpPlan {
 function makeDonorHome(opts: {
   room?: string;
   gh?: number;
+  lh?: number;
   termEnergy?: number;
   storageEnergy?: number;
   energyAvailable?: number;
@@ -198,7 +200,8 @@ function makeDonorHome(opts: {
     store: makeStore(
       {
         [RESOURCE_ENERGY]: opts.termEnergy ?? 10000,
-        ...(opts.gh && opts.gh > 0 ? { [RESOURCE_GHODIUM_HYDRIDE]: opts.gh } : {})
+        ...(opts.gh && opts.gh > 0 ? { [RESOURCE_GHODIUM_HYDRIDE]: opts.gh } : {}),
+        ...(opts.lh && opts.lh > 0 ? { [RESOURCE_LEMERGIUM_HYDRIDE]: opts.lh } : {})
       },
       300000
     )
@@ -300,9 +303,28 @@ function makeDonorHome(opts: {
   };
 }
 
-function makeRecipientHome(opts: { room?: string; rcl?: number; upgradeFlowEt?: number; creeps?: Creep[] }): any {
+function makeRecipientHome(opts: {
+  room?: string;
+  rcl?: number;
+  upgradeFlowEt?: number;
+  creeps?: Creep[];
+  openSites?: ConstructionSite[];
+  storageEnergy?: number;
+  sourceNodes?: WorldNode[];
+}): any {
   const roomName = opts.room ?? "W1N0";
   const rcl = opts.rcl ?? 5;
+  const stores =
+    opts.storageEnergy && opts.storageEnergy > 0
+      ? [
+          {
+            id: `storage:${roomName}`,
+            structureType: STRUCTURE_STORAGE,
+            pos: { x: 25, y: 23, roomName },
+            store: makeStore({ [RESOURCE_ENERGY]: opts.storageEnergy }, 1000000)
+          } as unknown as StructureStorage
+        ]
+      : [];
   const spawnNode: WorldNode = {
     id: `spawn:${roomName}`,
     kind: "spawn",
@@ -311,8 +333,9 @@ function makeRecipientHome(opts: { room?: string; rcl?: number; upgradeFlowEt?: 
     y: 25,
     spots: 8,
     edges: {},
-    bufferedEnergy: 5000,
-    spawns: [{ id: `sp:${roomName}`, spawning: null } as any]
+    bufferedEnergy: opts.storageEnergy ?? 5000,
+    spawns: [{ id: `sp:${roomName}`, spawning: null } as any],
+    stores
   };
   const ctrlNode: WorldNode = {
     id: `ctrl:${roomName}`,
@@ -342,9 +365,9 @@ function makeRecipientHome(opts: { room?: string; rcl?: number; upgradeFlowEt?: 
     tick: 500,
     roomName,
     nodes: { [spawnNode.id]: spawnNode, [ctrlNode.id]: ctrlNode },
-    sourceNodes: [],
+    sourceNodes: opts.sourceNodes ?? [],
     relayNodes: [],
-    openSites: [],
+    openSites: opts.openSites ?? [],
     raids: {},
     spawnNode,
     controllerNode: ctrlNode,
@@ -360,7 +383,14 @@ function makeRecipientHome(opts: { room?: string; rcl?: number; upgradeFlowEt?: 
     }
   };
   return {
-    room: { name: roomName, controller: ctrlNode.controller, energyAvailable: 1800, energyCapacityAvailable: 1800 },
+    room: {
+      name: roomName,
+      controller: ctrlNode.controller,
+      energyAvailable: 1800,
+      energyCapacityAvailable: 1800,
+      find: (type: FindConstant) => (type === FIND_MY_CONSTRUCTION_SITES ? opts.openSites ?? [] : []),
+      lookForAt: () => []
+    },
     graph: graph as NodeGraph,
     plan: makePlan(roomName, [upgradeOp]),
     idle: [],
@@ -601,5 +631,289 @@ describe("BOOST-LEND slice 2 (wiring)", () => {
     assert.strictEqual(pick!.creep.name, "need_gh");
     assert.strictEqual(pick!.request.mineral, "GH");
     assert.strictEqual(pick!.request.parts, 14);
+  });
+});
+
+describe("BOOST-LEND-BUILDERS (wiring)", () => {
+  it("counts existing lent build work separately from lent upgrade work", () => {
+    const { countExistingLentWork, countExistingLentBuildWork, runBoostLends } = loadMain();
+    assert.isFunction(countExistingLentWork);
+    assert.isFunction(countExistingLentBuildWork);
+    assert.isFunction(runBoostLends);
+
+    const upgrader = makeCreep({
+      name: "lent_up",
+      room: "W1N0",
+      work: 14,
+      boosted: true,
+      memory: {
+        job: "lend:W1N0",
+        opRoom: "W0N0",
+        lendFrom: "W0N0",
+        lendTo: "W1N0",
+        lendCompound: "GH",
+        lendBoosted: true
+      }
+    });
+    const builder = makeCreep({
+      name: "lent_build",
+      room: "W0N0",
+      work: 5,
+      carry: 6,
+      move: 11,
+      spawning: true,
+      memory: {
+        job: "lendBuild:W1N0",
+        opRoom: "W0N0",
+        lendFrom: "W0N0",
+        lendTo: "W1N0",
+        lendKind: "build",
+        lendCompound: "LH",
+        lendBoosted: false
+      }
+    });
+
+    assert.strictEqual(countExistingLentWork!([upgrader, builder]).get("W1N0"), 14);
+    assert.strictEqual(countExistingLentBuildWork!([upgrader, builder]).get("W1N0"), 5);
+
+    const site = {
+      id: "site:spawn2",
+      structureType: STRUCTURE_SPAWN,
+      progress: 0,
+      progressTotal: 15000,
+      pos: { x: 20, y: 20, roomName: "W1N0" }
+    } as unknown as ConstructionSite;
+    const spawnCalls: any[] = [];
+    const donor = makeDonorHome({ lh: 3000, creeps: [builder], spawnCalls });
+    const recipient = makeRecipientHome({ openSites: [site], storageEnergy: 30000, creeps: [upgrader] });
+    withFakeGame(
+      { creeps: { [upgrader.name]: upgrader, [builder.name]: builder }, rooms: { W0N0: donor.room, W1N0: recipient.room } },
+      {},
+      () => {
+        const orders = runBoostLends!([donor, recipient]);
+        assert.deepEqual(orders, []);
+        assert.lengthOf(spawnCalls, 0);
+      }
+    );
+  });
+
+  it("spawns a cleanly tagged lent builder for LH when donor is ready and recipient has a major site", () => {
+    const { runBoostLends } = loadMain();
+    const tender = makeCreep({
+      name: "tender_W0N0",
+      room: "W0N0",
+      work: 0,
+      carry: 8,
+      move: 4,
+      memory: { job: "react:lab:W0N0", opRoom: "W0N0" }
+    });
+    const site = {
+      id: "site:storage",
+      structureType: STRUCTURE_STORAGE,
+      progress: 2000,
+      progressTotal: 30000,
+      pos: { x: 20, y: 20, roomName: "W1N0" }
+    } as unknown as ConstructionSite;
+    const spawnCalls: any[] = [];
+    const donor = makeDonorHome({ lh: 3000, creeps: [tender], spawnCalls });
+    const recipient = makeRecipientHome({ openSites: [site], storageEnergy: 30000 });
+    withFakeGame({ creeps: { [tender.name]: tender }, rooms: { W0N0: donor.room, W1N0: recipient.room } }, {}, () => {
+      const orders = runBoostLends!([donor, recipient]);
+      assert.isAtLeast(orders.length, 1);
+      assert.strictEqual(orders[0].kind, "build");
+      assert.strictEqual(orders[0].compound, "LH");
+      assert.lengthOf(spawnCalls, 1);
+      assert.deepEqual(spawnCalls[0].memory, {
+        job: "lendBuild:W1N0",
+        opRoom: "W0N0",
+        lendFrom: "W0N0",
+        lendTo: "W1N0",
+        lendKind: "build",
+        lendCompound: "LH",
+        lendBoosted: false,
+        spawnedAt: 500,
+        arrived: false
+      });
+    });
+  });
+
+  it("respects donor ownBuildWork reserve and skips minor sites (< 10k)", () => {
+    const { runBoostLends } = loadMain();
+    const tender = makeCreep({
+      name: "tender_W0N0",
+      room: "W0N0",
+      work: 0,
+      carry: 8,
+      move: 4,
+      memory: { job: "react:lab:W0N0", opRoom: "W0N0" }
+    });
+    const localBuilder = makeCreep({
+      name: "local_builder",
+      room: "W0N0",
+      work: 5,
+      carry: 5,
+      move: 5,
+      memory: { job: "build:site:local", opRoom: "W0N0" }
+    });
+    const majorSite = {
+      id: "site:spawn2",
+      structureType: STRUCTURE_SPAWN,
+      progress: 0,
+      progressTotal: 15000,
+      pos: { x: 20, y: 20, roomName: "W1N0" }
+    } as unknown as ConstructionSite;
+    const minorSite = {
+      id: "site:ext",
+      structureType: STRUCTURE_EXTENSION,
+      progress: 0,
+      progressTotal: 3000,
+      pos: { x: 22, y: 22, roomName: "W1N0" }
+    } as unknown as ConstructionSite;
+
+    const lowCalls: any[] = [];
+    const lowDonor = makeDonorHome({ lh: 150, creeps: [tender, localBuilder], spawnCalls: lowCalls });
+    const majorRecip = makeRecipientHome({ upgradeFlowEt: 0, openSites: [majorSite], storageEnergy: 30000 });
+    withFakeGame(
+      {
+        creeps: { [tender.name]: tender, [localBuilder.name]: localBuilder },
+        rooms: { W0N0: lowDonor.room, W1N0: majorRecip.room }
+      },
+      {},
+      () => {
+        const orders = runBoostLends!([lowDonor, majorRecip]);
+        assert.deepEqual(orders, []);
+        assert.lengthOf(lowCalls, 0);
+      }
+    );
+
+    const minorCalls: any[] = [];
+    const donor = makeDonorHome({ lh: 3000, creeps: [tender], spawnCalls: minorCalls });
+    const minorRecip = makeRecipientHome({ upgradeFlowEt: 0, openSites: [minorSite], storageEnergy: 30000 });
+    withFakeGame({ creeps: { [tender.name]: tender }, rooms: { W0N0: donor.room, W1N0: minorRecip.room } }, {}, () => {
+      const orders = runBoostLends!([donor, minorRecip]);
+      assert.deepEqual(orders, []);
+      assert.lengthOf(minorCalls, 0);
+    });
+  });
+
+  it("runBoostedLentCreeps runs runBuilding against recipient site when lendKind is build", () => {
+    const { runBoostedLentCreeps } = loadMain();
+    assert.isFunction(runBoostedLentCreeps);
+
+    const built: string[] = [];
+    const site = {
+      id: "site:spawn2",
+      structureType: STRUCTURE_SPAWN,
+      progress: 0,
+      progressTotal: 15000,
+      pos: { x: 20, y: 20, roomName: "W1N0" }
+    } as unknown as ConstructionSite;
+    const body = makeBody(5, 6, 11, true).map(p => (p.type === WORK ? { ...p, boost: "LH" } : p));
+    const store = makeStore({ [RESOURCE_ENERGY]: 300 }, 300);
+    const builder = {
+      id: "id:lent_b",
+      name: "lent_b",
+      my: true,
+      room: { name: "W1N0", lookForAt: () => [] },
+      pos: { x: 21, y: 20, roomName: "W1N0", getRangeTo: () => 1 },
+      body,
+      store,
+      spawning: false,
+      ticksToLive: 1200,
+      fatigue: 0,
+      memory: {
+        job: "lendBuild:W1N0",
+        opRoom: "W0N0",
+        lendFrom: "W0N0",
+        lendTo: "W1N0",
+        lendKind: "build",
+        lendCompound: "LH",
+        lendBoosted: true,
+        d: true
+      },
+      getActiveBodyparts: (type: BodyPartConstant) => body.filter(p => p.type === type && p.hits > 0).length,
+      moveTo: () => OK,
+      build: (s: ConstructionSite) => {
+        built.push(s.id);
+        return OK;
+      },
+      withdraw: () => OK,
+      pickup: () => OK,
+      harvest: () => OK
+    } as unknown as Creep;
+
+    const recipient = makeRecipientHome({ openSites: [site], storageEnergy: 30000, creeps: [builder] });
+    withFakeGame({ creeps: { [builder.name]: builder }, rooms: { W1N0: recipient.room } }, {}, () => {
+      runBoostedLentCreeps!([recipient]);
+    });
+    assert.deepEqual(built, ["site:spawn2"]);
+  });
+
+  it("runBoostedLentCreeps falls back to nearest recipient source when no store has energy", () => {
+    const { runBoostedLentCreeps } = loadMain();
+    const harvested: string[] = [];
+    const site = {
+      id: "site:spawn2",
+      structureType: STRUCTURE_SPAWN,
+      progress: 0,
+      progressTotal: 15000,
+      pos: { x: 20, y: 20, roomName: "W1N0" }
+    } as unknown as ConstructionSite;
+    const srcObj = {
+      id: "srcObj:1",
+      energy: 3000,
+      pos: { x: 19, y: 20, roomName: "W1N0" }
+    } as unknown as Source;
+    const sourceNode: WorldNode = {
+      id: "src:W1N0:1",
+      kind: "source",
+      room: "W1N0",
+      x: 19,
+      y: 20,
+      spots: 3,
+      edges: {},
+      bufferedEnergy: 0,
+      source: srcObj
+    };
+    const body = makeBody(5, 6, 11, true).map(p => (p.type === WORK ? { ...p, boost: "LH" } : p));
+    const store = makeStore({}, 300);
+    const builder = {
+      id: "id:lent_b2",
+      name: "lent_b2",
+      my: true,
+      room: { name: "W1N0", find: () => [], lookForAt: () => [] },
+      pos: { x: 19, y: 21, roomName: "W1N0", getRangeTo: () => 1 },
+      body,
+      store,
+      spawning: false,
+      ticksToLive: 1200,
+      fatigue: 0,
+      memory: {
+        job: "lendBuild:W1N0",
+        opRoom: "W0N0",
+        lendFrom: "W0N0",
+        lendTo: "W1N0",
+        lendKind: "build",
+        lendCompound: "LH",
+        lendBoosted: true,
+        d: false
+      },
+      getActiveBodyparts: (type: BodyPartConstant) => body.filter(p => p.type === type && p.hits > 0).length,
+      moveTo: () => OK,
+      build: () => OK,
+      withdraw: () => OK,
+      pickup: () => OK,
+      harvest: (s: Source) => {
+        harvested.push(s.id);
+        return OK;
+      }
+    } as unknown as Creep;
+
+    const recipient = makeRecipientHome({ openSites: [site], storageEnergy: 0, sourceNodes: [sourceNode], creeps: [builder] });
+    srcObj.room = recipient.room;
+    withFakeGame({ creeps: { [builder.name]: builder }, rooms: { W1N0: recipient.room } }, {}, () => {
+      runBoostedLentCreeps!([recipient]);
+    });
+    assert.deepEqual(harvested, ["srcObj:1"]);
   });
 });
