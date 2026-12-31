@@ -13,6 +13,7 @@ import {
   pickupTargetAt,
   range,
   roadMoveOpts,
+  signIfOther,
   storageOf,
   takeEnergyAt
 } from "./shared";
@@ -294,6 +295,7 @@ export function runUpgrading(
   if (stepBoost(creep, boost, boost?.labNode.labs, boost?.labNode.posts)) return done();
 
   const ctrl = controllerNode.controller;
+  if (ctrl && near(creep, ctrl, 1)) signIfOther(creep, ctrl);
   const workParts = creep.getActiveBodyparts(WORK);
   const carryEnergy = creep.store[RESOURCE_ENERGY];
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);

@@ -150,6 +150,8 @@ declare global {
     toSpawn?: boolean;
     /** Scout: the room it is on its way to, or the address of one on another shard. */
     look?: string;
+    /** Scout: controller sign progress in current room (s < 0 means skipped). */
+    sign?: { r: string; d: number; s: number };
     /** Repairer: the structure it stays with until whole. */
     fix?: string;
     /** Last packed tile (x * 50 + y) and room name for idle / traffic-jam tracking. */

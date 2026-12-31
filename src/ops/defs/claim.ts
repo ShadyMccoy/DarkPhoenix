@@ -1,4 +1,4 @@
-import { INTENT_CPU, INVADER, crewed, nodeRange, nowCpu, scoreSpawn } from "./shared";
+import { INTENT_CPU, INVADER, crewed, nodeRange, nowCpu, scoreSpawn, signIfOther } from "./shared";
 import type { OpScore, OpsBodyShape, WorldNode } from "../types";
 import { Report, amount } from "../flow";
 import type { CreepOpType } from "../contract";
@@ -30,6 +30,7 @@ export function runClaim(controllerNode: WorldNode, creep: Creep): Report<"room"
   }
   const first = !creep.memory.arrived;
   creep.memory.arrived = true;
+  signIfOther(creep, ctrl);
   if (ctrl.reservation?.username === INVADER) {
     creep.attackController(ctrl);
     return done(0, first ? creep.ticksToLive ?? 0 : undefined);

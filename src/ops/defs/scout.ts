@@ -1,10 +1,41 @@
 import { Report, amount, flow } from "../flow";
-import { crewTake, nowCpu } from "./shared";
+import { crewTake, near, needsControllerSign, nowCpu, range, signIfOther } from "./shared";
 import type { CreepOpType } from "../contract";
 import { doorsOf } from "../paths";
 import { gateTo } from "../shards";
 import { hopsBetween } from "../rooms";
 import { moveToward } from "./move";
+
+const SIGN_STUCK_TICKS = 5;
+
+function tryScoutSign(creep: Creep): boolean {
+  const { memory } = creep;
+  const ctrl = creep.room.controller;
+  if (memory.sign && memory.sign.r !== creep.room.name) memory.sign = undefined;
+  if (!needsControllerSign(creep, ctrl)) {
+    memory.sign = undefined;
+    return false;
+  }
+  if (near(creep, ctrl, 1)) {
+    signIfOther(creep, ctrl);
+    memory.sign = undefined;
+    return false;
+  }
+  if (ctrl.owner && ctrl.owner.username !== creep.owner?.username) return false;
+  if (memory.sign && memory.sign.s < 0) return false;
+  const dist = range(creep.pos.x, creep.pos.y, ctrl.pos.x, ctrl.pos.y);
+  if (!memory.sign || dist < memory.sign.d) {
+    memory.sign = { r: creep.room.name, d: dist, s: 0 };
+  } else {
+    memory.sign.s += 1;
+    if (memory.sign.s >= SIGN_STUCK_TICKS) {
+      memory.sign.s = -1;
+      return false;
+    }
+  }
+  moveToward(creep, { x: ctrl.pos.x, y: ctrl.pos.y, room: creep.room.name }, 1);
+  return true;
+}
 
 export function runScout(homeId: string, unseen: string[], creep: Creep): Report<"sight"> {
   const c0 = nowCpu();
@@ -14,6 +45,9 @@ export function runScout(homeId: string, unseen: string[], creep: Creep): Report
     memory.look = undefined;
     memory.arrived = true;
     seen = 1;
+  }
+  if (tryScoutSign(creep)) {
+    return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };
   }
   if (!memory.look || !unseen.includes(memory.look)) {
     const hops = (to: string): number => hopsBetween(creep.room.name, gateTo(to)?.room ?? to);

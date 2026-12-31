@@ -22,6 +22,7 @@ export const BANK_KEEP_FREE = 10000;
 export const DEAL_CPU = 0.2;
 export const INTENT_CPU = 0.2;
 export const RELAY_SHOT_MIN = 600;
+export const CONTROLLER_SIGN = "96";
 
 export const STEPS: Record<string, DirectionConstant> = {
   "0,-1": 1,
@@ -52,6 +53,19 @@ export function near(creep: Creep, target: { pos: { x: number; y: number; roomNa
     (!target.pos.roomName || creep.room.name === target.pos.roomName) &&
     range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) <= dist
   );
+}
+
+export function needsControllerSign(creep: Creep, ctrl: StructureController | undefined): ctrl is StructureController {
+  if (!ctrl) return false;
+  const me = creep.owner?.username;
+  if (me && ctrl.sign?.username === me) return false;
+  if (!me && ctrl.sign?.text === CONTROLLER_SIGN) return false;
+  return true;
+}
+
+export function signIfOther(creep: Creep, ctrl: StructureController | undefined): boolean {
+  if (!needsControllerSign(creep, ctrl) || typeof creep.signController !== "function") return false;
+  return creep.signController(ctrl, CONTROLLER_SIGN) === OK;
 }
 
 export function isObstacle(t: string): boolean {
