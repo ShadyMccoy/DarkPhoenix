@@ -188,8 +188,8 @@ describe("spawn sites: payback", () => {
     assert.notEqual(bestSite(s)?.structureType, "spawn");
   });
 
-  it("RCL7 unsaturated: below 70% spawn load a second spawn earns nothing and the extension wins", () => {
-    const s = survey(7, 1, 4, 4, (0.69 * capOf(1)) / 4);
+  it("RCL7 unsaturated: below 55% spawn load a second spawn earns nothing and the extension wins", () => {
+    const s = survey(7, 1, 4, 4, (0.54 * capOf(1)) / 4);
     assert.equal(spawnGainEt(s.graph, s.ops), 0);
     assert.equal(bestSite(s)?.structureType, "extension");
   });
@@ -207,7 +207,7 @@ describe("spawn sites: payback", () => {
   });
 
   it("RCL7 barely saturated with every source mined and burned: extension still wins first", () => {
-    const s = survey(7, 1, 6, 0, (0.75 * capOf(1)) / 6);
+    const s = survey(7, 1, 6, 0, (0.60 * capOf(1)) / 6);
     assert.isAbove(spawnGainEt(s.graph, s.ops), 0);
     assert.equal(bestSite(s)?.structureType, "extension");
   });
@@ -215,7 +215,7 @@ describe("spawn sites: payback", () => {
   it("RCL7 saturated with unburned mined surplus: unlocks spawn-throttled CP even with zero idle sources", () => {
     const s = survey(7, 1, 8, 0, (0.85 * capOf(1)) / 8, 34);
     const net = 8 * 8.5;
-    const expected = Math.min((SPAWN_RATE * net) / (0.85 * capOf(1)), net - 34 + (0.85 - 0.7) * net);
+    const expected = Math.min((SPAWN_RATE * net) / (0.85 * capOf(1)), net - 34 + (0.85 - 0.55) * net);
     assert.closeTo(spawnGainEt(s.graph, s.ops), expected, 1e-9);
     const site = bestSite(s)!;
     assert.equal(site.structureType, "spawn");
@@ -227,20 +227,21 @@ describe("spawn sites: payback", () => {
     const gain = spawnGainEt(s.graph, s.ops);
     const mined = 100;
     const net = mined - 10 * 1.5;
-    assert.closeTo(gain, Math.min((SPAWN_RATE * net) / capOf(1), (40 * net) / mined + (1 - 0.7) * net), 1e-9);
+    assert.closeTo(gain, Math.min((SPAWN_RATE * net) / capOf(1), (40 * net) / mined + (1 - 0.55) * net), 1e-9);
     const site = bestSite(s)!;
     assert.equal(site.structureType, "spawn");
     assert.deepEqual([site.x, site.y], [20, 28]);
     assert.isBelow(paybackTicks(site), 15000 / 0.3);
   });
 
-  it("the gain ramps from zero below 70% of spawn capacity to full at 85%", () => {
+  it("the gain ramps from zero below 55% of spawn capacity to full at 85%", () => {
     const at = (share: number) => {
       const s = survey(7, 1, 10, 8, (share * capOf(1)) / 10);
       return spawnGainEt(s.graph, s.ops);
     };
-    assert.equal(at(0.69), 0);
-    assert.isAbove(at(0.75), 0);
+    assert.equal(at(0.54), 0);
+    assert.isAbove(at(0.60), 0);
+    assert.isBelow(at(0.60), at(0.75));
     assert.isBelow(at(0.75), at(0.85));
   });
 
@@ -251,13 +252,13 @@ describe("spawn sites: payback", () => {
   });
 
   it("RCL8 unsaturated with two spawns and all sources mined: no third spawn is offered", () => {
-    const s = survey(8, 2, 12, 0, (0.65 * capOf(2)) / 12);
+    const s = survey(8, 2, 12, 0, (0.50 * capOf(2)) / 12);
     assert.equal(spawnGainEt(s.graph, s.ops, s.budget), 0);
     assert.notEqual(bestSite(s)?.structureType, "spawn");
   });
 
   it("RCL8 with unmined sources held back by the planner's RCL8 reservation offers the next spawn", () => {
-    const s = survey(8, 1, 8, 4, (0.58 * capOf(1)) / 8);
+    const s = survey(8, 1, 8, 4, (0.43 * capOf(1)) / 8);
     s.budget = 12300;
     assert.equal(spawnGainEt(s.graph, s.ops), 0);
     assert.isAbove(spawnGainEt(s.graph, s.ops, s.budget), 0);
@@ -291,13 +292,13 @@ describe("spawn sites: payback", () => {
     const sinkScale = 1;
     const net = grossNet - 12 * sinkScale;
     const busy = 0.04 + 0.76 * sinkScale;
-    const ramp = Math.min(1, (busy - 0.7) / 0.15);
-    const expected = ramp * Math.min((SPAWN_RATE * net) / (busy * capOf(1)), (busy - 0.7) * net);
+    const ramp = Math.min(1, (busy - 0.55) / 0.3);
+    const expected = ramp * Math.min((SPAWN_RATE * net) / (busy * capOf(1)), (busy - 0.55) * net);
     assert.closeTo(gain, expected, 1e-9);
     assert.isAbove(gain, 0);
   });
 
-  it("RCL7 donor-fed 1-source room below 70% busy stays at 1 spawn even with high inflowEt", () => {
+  it("RCL7 donor-fed 1-source room below 55% busy stays at 1 spawn even with high inflowEt", () => {
     const s = survey(7, 1, 1, 0, 0.04 * capOf(1), 56);
     (s.graph.spawnNode as any).inflowEt = 55;
     s.ops.push({
@@ -311,12 +312,13 @@ describe("spawn sites: payback", () => {
   });
 
   it("RCL7 donor inflow does not multiply idle local source demand", () => {
-    const plain = survey(7, 1, 1, 1, 0.85 * capOf(1), 8.5);
-    const fed = survey(7, 1, 1, 1, 0.85 * capOf(1), 8.5);
+    const plain = survey(7, 1, 1, 1, 0.65 * capOf(1), 8.5);
+    const fed = survey(7, 1, 1, 1, 0.65 * capOf(1), 8.5);
     (fed.graph.spawnNode as any).inflowEt = 100;
     const plainGain = spawnGainEt(plain.graph, plain.ops);
     const fedGain = spawnGainEt(fed.graph, fed.ops);
+    const ramp = (0.65 - 0.55) / 0.3;
     assert.isAbove(fedGain, plainGain);
-    assert.closeTo(fedGain, 8.5 + (108.5 - 8.5) + (0.85 - 0.7) * 108.5, 1e-9);
+    assert.closeTo(fedGain, ramp * (8.5 + (108.5 - 8.5) + (0.65 - 0.55) * 108.5), 1e-9);
   });
 });
