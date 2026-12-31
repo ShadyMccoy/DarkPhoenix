@@ -104,8 +104,8 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | 1 | ~~**`TERM-FUEL-PRIME`**~~ *(merged `4ee12ee`)* | Primes idle terminals to `2000–3000e` via `minHaul` when `bankSpare - bankReserve >= 10000` (`wasMinHaul` hysteresis) and protects `termFuel` from unloading (`ops-boost-share` priming PASS `sends=4`). | `src/ops/planner.ts` | `term-fuel-prime` `5/5`, `ops-min-haul` `3/3`, `ops-sell` `8/8`, `ops-buy` `8/8` |
 | 2 | ~~**`CPU-RUNOP-HAUL`**~~ *(merged `6f8cfef`)* | Cross-tick `terrainExitCache`, single-pass hauler `bodyStats`, pre-allocated `HAUL_OPTS_*` (`3x3v2 -3.5%`, `2x2 -9.6%` A/B, exact hashes; remaining `~2.8ms/t` is `moveTo`/`PathFinder.search` + `reusePath` expiry `0.37–0.59ms/t`). | `src/ops/defs/haul.ts`, `src/ops/defs/move.ts` | `scripts/bench-cpu.js` (exact hashes) + `ops-hauler-ttl`/`ops-roadhaul-path` `13/13` |
 | 3 | ~~**`CPU-OTHER-MAIN`**~~ *(merged `a397f1a`)* | Single `Game.creeps` scan, merged `runHome` passes, hoisted sets, skipped lend-room market checks, short-circuited empty `marketLog.ts` scans (`runBoostLends 1.54->0.27ms`, `runHome` excl. tracked `8.42->2.66ms`, exact hashes). | `src/ops/main.ts`, `src/ops/marketLog.ts` | `scripts/bench-cpu.js` (exact hashes) + `test:fast` `2076/2076` |
-| 4 | **`CPU-GRAPH-CACHE`** *(nodes.ts merged `b34dc56`)* | `nodes.ts` trimmed (`buildNodeGraph` `23.3->20.6%` `3x3v2`, `37.4->32.1%` `2x2`, `25.6->23.7%` `grid`, exact hashes). Remaining: `pickSpawn` (`1.19ms` on `grid/start`, `computePickSpawn 1.64ms` in `planner.ts`). | `src/ops/planner.ts` | `scripts/bench-cpu.js` (exact hashes) + `test:fast` |
-| 5 | **`CPU-INTENTS`** | Audit `9.00–9.59 iCPU/t` emitters (idle moves, redundant transfers, live `haul` CPU ratio check). | `src/ops/defs/*.ts` | `scripts/bench-cpu.js` + targeted world gyms |
+| 4 | ~~**`CPU-GRAPH-CACHE`**~~ *(merged `b34dc56`, `b65671f`)* | `nodes.ts` trimmed (`buildNodeGraph` `-1.9..5.3pp`) + `planner.ts` per-room `pickMemo` & single-pass `computePickSpawn` (`pickSpawn` **`-76.7%` `2x2`**, **`-68.9%` `grid`**, exact hashes). | `src/ops/{nodes,planner}.ts` | `scripts/bench-cpu.js` (exact hashes) + `test:fast` `2114/2114` |
+| 5 | ~~**`CPU-INTENTS`**~~ *(merged `9c919ff`, `c385dfb`)* | Eliminated miner park-move spam (`35->0`), tiny link-miner withdraws (`grid/start` `iCPU/t 9.59->9.47`), and duplicate container withdraws (`withdrawNoChange` `16->1` in `shared.ts`). | `src/ops/defs/{mine,shared}.ts` | `scripts/bench-cpu.js`, `mine-intent-waste` `11/11`, `shared-withdraw-claim` `6/6` |
 
 ### Tier 2 — Planner & Boost Economy Improvements
 
@@ -115,9 +115,9 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | 7 | ~~**`BOOST-R7-MIX`**~~ *(merged `b4cc579`)* | Excluded `react:`/`fill:` from stealing unpinned `KH`/`ZO` boosts in `react.ts:483` (`boost-haul-mine` **`6.2/t, 5100e -> 9.1/t, 3600e [0.20 e/landed]`**; follow-up: pre-existing `boost-upgrade-gh 1.344` FAIL). | `src/ops/defs/react.ts` | `boost-r7-mix` `1/1`, `gym-links --boost` |
 | 8 | ~~**`LAB-SITE-CRAMPED`**~~ *(merged `9d96290`)* | Relaxed `planLabSite(..., relax = true)` retry when `standingTerminal` yields `null` (keeps `solid`, `bank`, containers, range-1 buffers, and `withAccess`/`routesOk` intact; `stage-80.82.json` `W1N1` fixed). | `src/ops/labSite.ts` | `lab-site-cramped` `4/4`, `ops-lab-site`+`ops-lab-build` `13/13` |
 | 9 | **`EMPIRE-PLAN-STEP2`** | Multi-recipient donor splitting (`donor-split-2children`) & pooling decisions. | `src/ops/empire.ts`, `src/ops/planner.ts` | `npm run gym:links -- --case donor-split-2children` |
-| 10 | **`UNRESERVE-MULTI`** | Allow `>1` claimer/reserver when an invader-held remote controller has multiple open spots. | `src/ops/planner.ts`, `src/ops/defs/reserve.ts` | `ops-unreserve-remote` |
-| 11 | **`OPEN-6b`** | Evaluate throttling `3x2W=6W/src` pre-upgrader miner overbuy in `pickSpawn` (verify post-`t1000` payback before adopting). | `src/ops/planner.ts` | `scripts/opening.js` |
-| 12 | **`SAME-TICK-BW`** | Isolate `B1–B3` vs `W1–W4` same-tick builder/worker handoffs on RCL5–7 (kept on `fix/same-tick-ops`). | `src/ops/defs/{build,upgrade,work}.ts` | `ops-stock`, `ops-build-upgrade-sink` |
+| 10 | ~~**`UNRESERVE-MULTI`**~~ *(merged `e0a01a6`)* | Added `simulateParallelClaim` + `maxSpots`/`spawnLeft` in `claimShift` for `heldRemotes`. | `unreserve-remote` `10/10`, `ops-unreserve-remote`+`ops-invader-core0` `8/8` |
+| 11 | ~~**`OPEN-6b`**~~ *(parked)* | Re-verified via `scripts/opening.js`: `3x2W` pays back `bodies@1k=5483e` before `t2000` (`17.4–19.0 e/t`); prior `first-upgrader` patch regressed every room (`docs/EXPERIMENTS.md:300`). | `scripts/opening.js` |
+| 12 | ~~**`SAME-TICK-BW`**~~ *(already merged `4992bea`/`b514964`)* | Confirmed `B1/B3`, `W1–W4`, `R1–R3` already live in `build.ts`/`work.ts`/`upgrade.ts` (`ops-same-tick-bw` `5/5`). | `ops-same-tick-bw` `5/5` |
 
 ### Tier 3 — Live Visibility, Checkpoints & Hygiene
 
@@ -128,7 +128,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | 15 | ~~**`RACE-STALE-ROOMS`**~~ *(merged `cb7e579`)* | Refreshes `rooms = goalRooms(sim, opt.goal)` right after the `while` loop exit in `scripts/race-rcl8.js`. | `race-stale-rooms` `2/2`, `race-rcl8` smoke ok |
 | 16 | ~~**`FASTSIM-POSTOFFER`**~~ *(merged `2e9997a`)* | Models passive `ORDER_SELL` fills in `test/sim/fastSim.js` + `test/sim/market.js`. | `fastsim-postoffer` `5/5`, market `27/27` |
 | 17 | ~~**`LINT-MAIN-IMPORTS`**~~ *(merged `3d7879a`)* | Fixed `sort-imports` warning in `src/ops/main.ts` (`0e/0w` repo-wide!). | `npm run lint` |
-| 18 | **`WALLED-EDGE` & `SIM-BORDERS-SAME-ROOM`** *(ramparts merged `b2dbc73`, `e29724e`)* | Hostile non-public ramparts counted in `nodes.ts` `scanRoom` & dismantled by `breach.ts`; remaining: same-room pathing via adjacent room (`README.md:190`). | `walled-rampart` `5/5`, `breach-rampart` `5/5`, `ops-walled-*` `12/12` |
+| 18 | ~~**`WALLED-EDGE` & `SIM-BORDERS-SAME-ROOM`**~~ *(merged `b2dbc73`, `e29724e`, `34cc66c`)* | Hostile non-public ramparts counted in `nodes.ts` & dismantled by `breach.ts`; same-room pathing via adjacent room enabled in `fastDriver.js` under `realBorders`. | `walled-rampart` `5/5`, `breach-rampart` `5/5`, `sim-borders` `9/9`, `ops-swamp-door`+`fastsim-physics`+`ops-cross-room-exit` `19/19` |
 
 ### Owner-Gated, Parked & Closed
 
