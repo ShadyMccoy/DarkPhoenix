@@ -75,6 +75,35 @@ within 5,000 ticks counts as no way there. The room is taken to give 10 energy a
 sends the breaker first and the claimer once the wall is down. Settlers from another shard still pass walled rooms over: they
 bring no breaker. Guard: `test/world/ops-walled-claim.test.ts`.
 
+## Boosts are priced without the spawn time they save (`KH-SPAWN-PRICE`, 2026-12-31, open)
+
+    npm run test:backlog -- -g KH-SPAWN-PRICE
+
+KH doubles a CARRY part, so off-road each boosted part saves a CARRY and a MOVE: 100 energy and 6 spawn ticks. The bot
+counts only the energy. After the lab's 20 that is 2.7 energy a unit, against about 5.2 for the K and H (best bids of
+28 to 30 December, 83 credits an energy), so KH stays in stock even when the spawn is what holds the room back.
+
+| Level 6 home, one spawn, KH in stock | KH at market price | KH nearly free |
+|---|---|---|
+| 6 remote sources on offer | no KH, 6 of 8 sources mined (**red**) | KH, 8 of 8 mined |
+| 1 remote source | no KH, 3 of 3 mined (right) | KH, 3 of 3 mined |
+
+**Proposed fix (not built):** one number, the worth of a spawn tick, added as `spawn ticks saved * worth` where boosts are
+priced: `boostNetGainEt` (using a boost) and `roleBoostUses` (making one), both in `src/ops/trade.ts`.
+
+- Spawn has slack: 0, so nothing changes.
+- Work was turned away for want of spawn time: what the best such job would net per spawn tick. KH breaks even near 13;
+  a reserved source 50 tiles out nets roughly 50 (estimate).
+- Tell "full" by work turned away, not by load: the red case turns two sources away at a planned load of 77%.
+- ZO, UO and the other boosts that shrink bodies take the same number. No rule for KH alone.
+
+**Still open:**
+
+- No test yet for the labs choosing to make KH. It competes with GH for lab time, and rooms with fewer than 6 labs stock
+  GH first (`ghFirst` in `src/ops/planner.ts`).
+- When neither the compound nor its minerals have a price, stocked KH counts as free.
+- The numbers are planned, not measured. Follow the green test with a gym (`gym:keeper` or a full-spawn room).
+
 ## The crew of a room we unclaimed stands still for good (`SHED-CREW`, seen live 2026-12-31, open)
 
     npm run test:backlog -- -g SHED-CREW
@@ -143,6 +172,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | 4 | **`CPU-GRAPH-CACHE`** | Trim `buildNodeGraph` (`23–36%`, `3.85–5.63ms/t`: `worldNow 2.42ms` + `buildTickCache 2.36ms` across 4 homes/tick) and `pickSpawn` (`1.19ms` on `grid/start`, `computePickSpawn 1.64ms`). | `src/ops/nodes.ts`, `src/ops/planner.ts` | `scripts/bench-cpu.js` (exact hashes) + `test:fast` |
 | 5 | **`CPU-INTENTS`** | Audit `9.00–9.59 iCPU/t` emitters (idle moves, redundant transfers, live `haul` CPU ratio check). | `src/ops/defs/*.ts` | `scripts/bench-cpu.js` + targeted world gyms |
 | new | **`SHED-CREW`** *(seen live 2026-12-31, rank not agreed)* | Give the crew of a room we unclaim other work, or recycle it. In E1S29 25 creeps were left without orders (section above). | `src/ops/nodes.ts` (`homeOf`), `src/ops/main.ts` | `npm run test:backlog -- -g SHED-CREW` (2 of 3 red) + `gym:orphans` |
+| new | **`KH-SPAWN-PRICE`** *(2026-12-31, rank not agreed)* | Count the spawn time a boost saves, worth nothing while the spawn has slack. At market prices a level 6 room with KH in stock leaves it there and mines 6 of 8 sources; with KH nearly free it mines all 8. | `src/ops/trade.ts` (`roleBoostUses`, `boostNetGainEt`), `src/ops/planner.ts` (`priceBoost`) | `npm run test:backlog -- -g KH-SPAWN-PRICE` (1 of 3 red) |
 
 ### Tier 2 — Planner & Boost Economy Improvements
 
