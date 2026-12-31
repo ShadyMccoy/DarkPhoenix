@@ -137,12 +137,96 @@ function roomExits(room: Room, exitDir: ExitConstant): RoomPosition[] {
   return exits;
 }
 
+const targetPosCache = new Map<string, Map<number, RoomPosition>>();
+let targetPosRooms = 0;
+let targetPosCtor: unknown = null;
+
+function cachedPos(x: number, y: number, roomName: string): RoomPosition {
+  if (typeof RoomPosition === "undefined") return { x, y, roomName } as RoomPosition;
+  if (targetPosCtor !== RoomPosition) {
+    targetPosCache.clear();
+    targetPosRooms = 0;
+    targetPosCtor = RoomPosition;
+  }
+  let byTile = targetPosCache.get(roomName);
+  if (!byTile) {
+    if (targetPosRooms >= 512) {
+      targetPosCache.clear();
+      targetPosRooms = 0;
+    }
+    byTile = new Map<number, RoomPosition>();
+    targetPosCache.set(roomName, byTile);
+    targetPosRooms++;
+  }
+  const key = x * 50 + y;
+  let pos = byTile.get(key);
+  if (!pos) {
+    pos = new RoomPosition(x, y, roomName);
+    byTile.set(key, pos);
+  }
+  return pos;
+}
+
+const localOptsCache = new WeakMap<MoveToOpts, MoveToOpts>();
+const maxRooms2OptsCache = new WeakMap<MoveToOpts, MoveToOpts>();
+const wayRoundOptsCache = new WeakMap<MoveToOpts, (MoveToOpts | undefined)[]>();
+const borderOptsCache3 = new WeakMap<MoveToOpts, MoveToOpts>();
+const borderOptsCache20 = new WeakMap<MoveToOpts, MoveToOpts>();
+const spawnAnchorCache = new Map<string, { x: number; y: number; hasSpawn: boolean; room: Room }>();
+let spawnAnchorTick = -1;
+
+function optsWithMaxRooms(opts: MoveToOpts, maxRooms: 1 | 2): MoveToOpts {
+  const cache = maxRooms === 1 ? localOptsCache : maxRooms2OptsCache;
+  let cached = cache.get(opts);
+  if (!cached) {
+    cached = { ...opts, maxRooms };
+    cache.set(opts, cached);
+  }
+  return cached;
+}
+
+const WAY_ROUND_OPS = 20000;
+
+function optsWithWayRound(opts: MoveToOpts, stopRange: number): MoveToOpts {
+  if (stopRange < 0 || stopRange >= 16) {
+    return { ...opts, range: stopRange, reusePath: 50, maxOps: WAY_ROUND_OPS };
+  }
+  let list = wayRoundOptsCache.get(opts);
+  if (!list) {
+    list = new Array<MoveToOpts | undefined>(16);
+    wayRoundOptsCache.set(opts, list);
+  }
+  let cached = list[stopRange];
+  if (!cached) {
+    cached = { ...opts, range: stopRange, reusePath: 50, maxOps: WAY_ROUND_OPS };
+    list[stopRange] = cached;
+  }
+  return cached;
+}
+
 export function stepOffBorder(creep: Creep, opts: MoveToOpts): void {
   const { x, y, roomName: room } = creep.pos;
   if (Math.min(x, y, 49 - x, 49 - y) >= 4) return;
-  const spawn = creep.room.find(FIND_MY_SPAWNS)[0];
-  const anchor = spawn ? { x: spawn.pos.x, y: spawn.pos.y } : { x: 25, y: 25 };
-  creep.moveTo(new RoomPosition(anchor.x, anchor.y, room), { ...opts, range: spawn ? 3 : 20, maxRooms: 1 });
+  const tick = Game.time;
+  if (spawnAnchorTick !== tick) {
+    spawnAnchorCache.clear();
+    spawnAnchorTick = tick;
+  }
+  let anchor = spawnAnchorCache.get(room);
+  if (!anchor || anchor.room !== creep.room) {
+    const spawn = creep.room.find(FIND_MY_SPAWNS)[0];
+    anchor = spawn
+      ? { x: spawn.pos.x, y: spawn.pos.y, hasSpawn: true, room: creep.room }
+      : { x: 25, y: 25, hasSpawn: false, room: creep.room };
+    spawnAnchorCache.set(room, anchor);
+  }
+  const cache = anchor.hasSpawn ? borderOptsCache3 : borderOptsCache20;
+  let borderOpts = cache.get(opts);
+  if (!borderOpts) {
+    borderOpts = { ...opts, range: anchor.hasSpawn ? 3 : 20, maxRooms: 1 };
+    cache.set(opts, borderOpts);
+  }
+  creep.moveTo(cachedPos(anchor.x, anchor.y, room), borderOpts);
 }
 
 function roomManhattan(a: string, b: string): number {
@@ -415,7 +499,6 @@ export function exitEdgeOf(pos: { x: number; y: number }): { exit: ExitConstant;
   return exit === 0 ? null : { exit, dir: exitDirOf(exit) };
 }
 
-const WAY_ROUND_OPS = 20000;
 const DEFAULT_MOVE_OPTS: MoveToOpts = { reusePath: 10 };
 const DEFAULT_LOCAL_OPTS: MoveToOpts = { reusePath: 10, maxRooms: 1 };
 
@@ -436,7 +519,7 @@ export function moveToward(
     const dx = x > targetX ? x - targetX : targetX - x;
     const dy = y > targetY ? y - targetY : targetY - y;
     if ((dx > dy ? dx : dy) <= stopRange) return true;
-    creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), opts);
+    creep.moveTo(cachedPos(targetX, targetY, targetRoom), opts);
     return false;
   }
   const job = creep.memory.job;
@@ -446,15 +529,14 @@ export function moveToward(
     return false;
   }
   if (hasDoors() && doorToward({ room: roomName, x, y }, targetRoom)) {
-    creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), opts);
+    creep.moveTo(cachedPos(targetX, targetY, targetRoom), opts);
     return false;
   }
   if (
     (perilIn(roomName) !== undefined || perilIn(targetRoom) !== undefined) &&
     roomManhattan(roomName, targetRoom) === 1
   ) {
-    if (creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), { ...opts, maxRooms: 2 }) !== ERR_NO_PATH)
-      return false;
+    if (creep.moveTo(cachedPos(targetX, targetY, targetRoom), optsWithMaxRooms(opts, 2)) !== ERR_NO_PATH) return false;
   }
   const guardedHere = isGuarded(roomName);
   const exitDirs = guardedHere ? [] : nextExitsToward(roomName, targetRoom, allowRaids);
@@ -464,12 +546,7 @@ export function moveToward(
       stepOffBorder(creep, opts);
       return false;
     }
-    creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), {
-      ...opts,
-      range: stopRange,
-      reusePath: 50,
-      maxOps: WAY_ROUND_OPS
-    });
+    creep.moveTo(cachedPos(targetX, targetY, targetRoom), optsWithWayRound(opts, stopRange));
     return false;
   }
   const creepRoom = creep.room;
@@ -480,7 +557,7 @@ export function moveToward(
   const twoHop = Math.abs(to.rx - from.rx) + Math.abs(to.ry - from.ry) === 2;
   const edgeCode = exitCodeXY(x, y);
   const localOpts =
-    opts.maxRooms !== undefined ? opts : opts === DEFAULT_MOVE_OPTS ? DEFAULT_LOCAL_OPTS : { ...opts, maxRooms: 1 };
+    opts.maxRooms !== undefined ? opts : opts === DEFAULT_MOVE_OPTS ? DEFAULT_LOCAL_OPTS : optsWithMaxRooms(opts, 1);
   if (dirCount === 1) {
     const d0 = exitDirs[0];
     const cand = bestExitCandidate(
@@ -570,7 +647,7 @@ export function moveToward(
     stepOffBorder(creep, opts);
     return false;
   }
-  creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), opts);
+  creep.moveTo(cachedPos(targetX, targetY, targetRoom), opts);
   return false;
 }
 
