@@ -59,6 +59,7 @@ import {
   ClaimTarget,
   Colony,
   Den,
+  HeldRemote,
   NodeEdge,
   NodeGraph,
   Op,
@@ -1897,6 +1898,53 @@ const canClearCore = (
   return true;
 };
 
+/** Invaders hold it with no core left to renew their reservation, so every CLAIM there brings its end nearer. */
+const canWearDown = (
+  o: ObservedNode,
+  liveCtrl: StructureController | undefined | null,
+  me: string | undefined
+): boolean => {
+  const { core, closedUntil = 0 } = roomFacts()[o.room] ?? {};
+  const held = (o.takenUntil ?? 0) - Game.time;
+  return (
+    Boolean(o.taken && o.invaders) &&
+    held > 0 &&
+    held <= RESERVE_MAX &&
+    !core &&
+    closedUntil <= Game.time &&
+    !o.sealed &&
+    canClearCore(o, liveCtrl, me)
+  );
+};
+
+/** By the room that would mine them. */
+function heldRemotesOf(
+  controllers: ObservedNode[],
+  sources: ObservedNode[],
+  hubs: Place[],
+  atOnce: boolean
+): Record<string, HeldRemote[]> {
+  const held: Record<string, HeldRemote[]> = {};
+  if (controllers.length === 0) return held;
+  const { owners } = miningOwners(
+    sources.filter(s => controllers.some(c => c.id === s.controllerNodeId)),
+    hubs,
+    () => false,
+    atOnce
+  );
+  for (const { id, room } of controllers) {
+    for (const s of sources) {
+      const home = s.controllerNodeId === id ? owners[s.id] : undefined;
+      if (!home) continue;
+      const list = held[home] ?? (held[home] = []);
+      const known = list.find(h => h.controllerNodeId === id);
+      if (known) known.sourceNodeIds.push(s.id);
+      else list.push({ room, controllerNodeId: id, sourceNodeIds: [s.id] });
+    }
+  }
+  return held;
+}
+
 function dangerIn(room: string): number {
   const { foeAt } = roomFacts()[room] ?? {};
   return foeAt === undefined ? 0 : dangerAfter(Game.time - foeAt);
@@ -2285,6 +2333,7 @@ interface Realm {
   sheds: Record<string, { room: string; controllerNodeId: string }>;
   claimMine: Record<string, ClaimTarget[]>;
   coreClear: Record<string, string[]>;
+  heldRemotes: Record<string, HeldRemote[]>;
   voyages: Record<string, Voyage>;
   hunts: Record<string, Hunt & { home: string }>;
 }
@@ -2609,6 +2658,14 @@ function readRealm(
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
   }
   for (const s of sources) if (hunts[s.room]) miningRoomOf[s.id] = hunts[s.room].home;
+  const toClaim = new Set([
+    ...flatMap(Object.values(claimMine), list => list.map(c => c.controllerNodeId)),
+    ...Object.values(colonies).map(c => c.controllerNodeId)
+  ]);
+  const wearable = known.filter(
+    o => o.kind === "controller" && !toClaim.has(o.id) && canWearDown(o, rooms.get(o.room)?.controller, me)
+  );
+  const heldRemotes = heldRemotesOf(wearable, sources, hubs, atOnce);
   const { of: lookoutOf, by: watchedBy } = within(ASIDE, () => lookoutsOf(hubs));
   return {
     hubs,
@@ -2619,6 +2676,7 @@ function readRealm(
     sheds,
     claimMine,
     coreClear,
+    heldRemotes,
     voyages,
     hunts,
     pending: minersPending || voyagesPending
@@ -3883,7 +3941,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (raid) raids[name] = raid;
   }
   const cutOff: Record<string, true> = {};
-  for (const name of ours) if (wayRaided(room.name, name)) cutOff[name] = true;
+  const heldRemotes = realm.heldRemotes[room.name] ?? [];
+  for (const name of [...ours, ...heldRemotes.map(h => h.room)]) if (wayRaided(room.name, name)) cutOff[name] = true;
   const hasActiveMine = (targetRoom: string): boolean => {
     const ids = new Set<string>();
     for (const s of sourceNodes) if (s.room === targetRoom) ids.add(s.id);
@@ -3910,7 +3969,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   if (spawnNode) {
     const mineableIds = new Set(mineable.map(s => s.id));
-    const mineableCtrlIds = new Set(mineable.map(s => s.controllerNodeId).filter(Boolean) as string[]);
+    const mineableCtrlIds = new Set([
+      ...(mineable.map(s => s.controllerNodeId).filter(Boolean) as string[]),
+      ...heldRemotes.map(h => h.controllerNodeId)
+    ]);
     const walks: Record<string, Record<string, number>> = {};
     for (const s of spawns) {
       if (s === primarySpawn) {
@@ -4057,6 +4119,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     colony,
     shed: realm.sheds[room.name],
     claimMine: realm.claimMine[room.name],
+    heldRemotes,
     voyage: realm.voyages[room.name],
     raids,
     cutOff,

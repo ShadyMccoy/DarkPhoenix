@@ -103,7 +103,7 @@ import {
   workmenPerSource
 } from "../primitives";
 import { BoostRequest, Goods, LabGoal, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
-import { ClaimTarget, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
+import { ClaimTarget, HeldRemote, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { MIN_LOT, Market, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
@@ -2304,7 +2304,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   }
   for (const target of claimMinePlan) {
     if (claimWaits(target.controllerNodeId, target.walk, 381)) continue;
-    const { body, count, replaceLead } = claimShift(graph, target, budget);
+    const job = `claim:${target.controllerNodeId}`;
+    const { body, count, replaceLead } = claimShift(
+      graph,
+      { ...target, job, gainEt: claimGainEt(target.sources) },
+      budget
+    );
     ops.push(
       ...makeCrewedOp(
         "claim",
@@ -2377,6 +2382,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
   }
 
+  /** What the remotes give for their share of the spawn: a nearer one may take it from a farther one. */
+  const remoteChains: { walk: number; spawn: number; netEt: number }[] = [];
   // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
     const seen = orderedSources[sIdx];
@@ -2707,6 +2714,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         }
       }
 
+      if (src.room !== roomName) {
+        const landsEt = chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost;
+        remoteChains.push({ walk: walkSteps, spawn: chain.totalSpawn + extraUpSpawn, netEt: Math.max(0, landsEt) });
+      }
       spawnUsed += chain.totalSpawn;
       upSpawnReserve += extraUpSpawn;
       usedUpDemandEt += upFlowEt;
@@ -2738,6 +2749,56 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         );
       }
     }
+  }
+
+  // --- Remotes Invaders still hold: a reserver wears the reservation down if the sources pay for it. ---
+  let laterSpawn = 0;
+  const heldWalk = (held: HeldRemote): number =>
+    Math.min(...held.sourceNodeIds.map(id => (graph.nodes[id] ? walkTo(graph, id) : Infinity)));
+  const nearestFirst = [...(graph.heldRemotes ?? [])].sort((a, b) => heldWalk(a) - heldWalk(b));
+  for (const held of resBody ? nearestFirst : []) {
+    const id = held.controllerNodeId;
+    if (!graph.nodes[id] || claimMineIds.has(id) || reserveEmitted.has(id)) continue;
+    const walk = walkTo(graph, id);
+    const reserving = scoreReserve(resBody!, walk, held.sourceNodeIds.length);
+    if (!reserving.ok) continue;
+    let gainEt = -reserving.consumes.energyEt;
+    let minersSpawn = reserving.consumes.spawnPartsEt;
+    for (const srcId of held.sourceNodeIds) {
+      const src = graph.nodes[srcId];
+      if (!src || src.sealed) continue;
+      const srcWalk = walkTo(graph, srcId);
+      const farther = remoteChains.filter(c => c.walk > srcWalk);
+      const fartherSpawn = farther.reduce((sum, c) => sum + c.spawn, 0);
+      const unusedSpawn = spawnCapPartsEt - spawnUsed - reservedUpSpawn() - laterSpawn - minersSpawn;
+      const spawnLeft = unusedSpawn + fartherSpawn;
+      const chain = spawnLeft > 0.005 && evalSourceChain(src, spawnNode, srcWalk, spawnLeft, false, SOURCE_RATE);
+      if (!chain) continue;
+      const taken = Math.max(0, chain.totalSpawn - Math.max(0, unusedSpawn));
+      const lostEt = taken > 0 ? (taken * farther.reduce((sum, c) => sum + c.netEt, 0)) / fartherSpawn : 0;
+      const netEt = chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost - lostEt;
+      if (netEt <= 0) continue;
+      gainEt += netEt;
+      minersSpawn += chain.totalSpawn;
+    }
+    if (gainEt <= 0) continue;
+    const { body, count, replaceLead } = claimShift(
+      graph,
+      { job: `reserve:${id}`, controllerNodeId: id, walk, gainEt },
+      budget
+    );
+    if (count === 0) continue;
+    const [hire, wear] = makeCrewedOp(
+      "reserve",
+      roomName,
+      { spawnNodeId: spawnNode.id, controllerNodeId: id, body, count, walk, sources: held.sourceNodeIds.length },
+      { priority: 380, replaceLead }
+    );
+    ops.push(hire, wear);
+    spawnUsed += hire.score.spawnPartsEt;
+    totalBodyEnergyEt += hire.score.energyEt;
+    laterSpawn += minersSpawn;
+    chains.push(`unreserve(${held.room}): ${body.claim ?? 1}C for +${gainEt.toFixed(1)} e/t`);
   }
 
   // --- Mid-path link relays ("link abuse"): redirect converging cross-room haulers
@@ -4930,14 +4991,13 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
 /** The claimer to have now, and how long before the last one dies its relief must leave to find the room still held. */
 function claimShift(
   graph: NodeGraph,
-  { controllerNodeId, walk, sources }: ClaimTarget & { walk: number },
+  { job, controllerNodeId, walk, gainEt }: { job: string; controllerNodeId: string; walk: number; gainEt: number },
   budget: number
 ): { body: OpsBodyShape; count: number; replaceLead: number } {
-  const gainEt = claimGainEt(sources);
   let held = Math.max(0, (graph.nodes[controllerNodeId]?.heldUntil ?? 0) - graph.tick);
   const lifeOf = (c: Creep): number => c.ticksToLive ?? CLAIM_LIFE;
   const crew = graph.rooms[graph.roomName].creeps
-    .filter(c => c.memory.job === `claim:${controllerNodeId}`)
+    .filter(c => c.memory.job === job)
     .sort((a, b) => lifeOf(a) - lifeOf(b));
   let clock = 0;
   for (const c of crew) {

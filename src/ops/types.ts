@@ -144,6 +144,12 @@ export interface ClaimTarget {
   sources: number;
 }
 
+export interface HeldRemote {
+  room: string;
+  controllerNodeId: string;
+  sourceNodeIds: string[];
+}
+
 /** A keeper room this room hunts in. Its lairs and keepers are known only while someone is there. */
 export interface Den {
   /** Ticks from the spawn to the nearest source. */
@@ -178,6 +184,8 @@ export interface NodeGraph {
   colony?: Colony;
   shed?: { room: string; controllerNodeId: string };
   claimMine?: ClaimTarget[];
+  /** Rooms Invaders still hold that this one would mine if they were free. */
+  heldRemotes?: HeldRemote[];
   /** Raids on this room and on the rooms it mines or settles. */
   raids: Record<string, Raid>;
   /** Rooms this one mines or settles that no creep sets out for: every way there goes through a raid. */

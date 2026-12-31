@@ -1,10 +1,8 @@
-import { INTENT_CPU, crewed, nodeRange, nowCpu, scoreSpawn } from "./shared";
+import { INTENT_CPU, INVADER, crewed, nodeRange, nowCpu, scoreSpawn } from "./shared";
 import type { OpScore, OpsBodyShape, WorldNode } from "../types";
 import { Report, amount } from "../flow";
 import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
-
-const INVADER = "Invader";
 
 export function scoreClaim(body: OpsBodyShape, walkDist: number): OpScore {
   const born = scoreSpawn(body, walkDist);
