@@ -144,7 +144,7 @@ export function runSourceMining(
           other.fatigue === 0 &&
           other.getActiveBodyparts(MOVE) > 0 &&
           !spot(other) &&
-          other.getActiveBodyparts(WORK) > workParts
+          workHarvest(other, other.getActiveBodyparts(WORK)) > workHarvestPower
         ) {
           return other;
         }
@@ -272,7 +272,12 @@ export function runSourceMining(
         if (replacement) return yieldTo(replacement);
       } else if (creep.getActiveBodyparts(CARRY) === 0) {
         const occ = creep.room.lookForAt(LOOK_CREEPS, park.pos.x, park.pos.y)[0];
-        if (occ && occ.my && occ.memory.job === creep.memory.job && occ.getActiveBodyparts(WORK) > workParts) {
+        if (
+          occ &&
+          occ.my &&
+          occ.memory.job === creep.memory.job &&
+          workHarvest(occ, occ.getActiveBodyparts(WORK)) > workHarvestPower
+        ) {
           return done();
         }
         creep.moveTo(park, { reusePath: 10 });
