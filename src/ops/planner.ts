@@ -5718,15 +5718,6 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       }
     }
   }
-  const idleReservation = (op: Op): boolean => {
-    if (op.kind !== "reserve") return false;
-    const mines = minesByCtrl.get(op.inputs.controllerNodeId);
-    if (!mines || mines.length === 0) return false;
-    for (const m of mines) {
-      if (countJobStaff(jobCreeps(m.id), 0) + (hired?.get(m.id) ?? 0) !== 0) return false;
-    }
-    return true;
-  };
   const reserveRemTicks = (op: Op): number => {
     if (op.kind !== "reserve") return 0;
     const ctrl = nodes[op.inputs.controllerNodeId];
@@ -5799,6 +5790,24 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     }
     const hEta = scoreSpawn(op.body, hWalk).deliveryTicks ?? 0;
     return soonest > hEta;
+  };
+  const idleReservation = (op: Op): boolean => {
+    if (op.kind !== "reserve") return false;
+    const mines = minesByCtrl.get(op.inputs.controllerNodeId);
+    if (!mines || mines.length === 0) return false;
+    for (const m of mines) {
+      if (countJobStaff(jobCreeps(m.id), 0) + (hired?.get(m.id) ?? 0) === 0) continue;
+      if (haulFromSource.has(m.inputs.sourceNodeId)) return false;
+      let waitingHaul = false;
+      for (const h of ops) {
+        if (isHaulLike(h) && !isCtrlHaul(h) && h.inputs.supply.at === m.inputs.sourceNodeId && waitingForMiner(h)) {
+          waitingHaul = true;
+          break;
+        }
+      }
+      if (!waitingHaul) return false;
+    }
+    return true;
   };
   const sinkWaitsForBuild = (op: Op): boolean =>
     buildersFirst &&
