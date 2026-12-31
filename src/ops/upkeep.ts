@@ -25,9 +25,13 @@ export function nextRepair(creep: Creep, worn: Worn[]): Worn | undefined {
 }
 
 /** Share of a tower's power left at a distance. */
-export const towerReach = (dist: number): number =>
-  1 -
-  TOWER_FALLOFF * Math.min(1, Math.max(0, (dist - TOWER_OPTIMAL_RANGE) / (TOWER_FALLOFF_RANGE - TOWER_OPTIMAL_RANGE)));
+export const towerReach = (dist: number): number => {
+  const optimal = TOWER_OPTIMAL_RANGE;
+  if (dist <= optimal) return 1;
+  const falloffRange = TOWER_FALLOFF_RANGE;
+  if (dist >= falloffRange) return 1 - TOWER_FALLOFF;
+  return 1 - TOWER_FALLOFF * ((dist - optimal) / (falloffRange - optimal));
+};
 
 /** Hits of one tower repair at a distance. */
 export const towerMend = (dist: number): number => Math.floor(TOWER_POWER_REPAIR * towerReach(dist));
@@ -53,11 +57,6 @@ export interface TowerCare {
   decay: number;
 }
 
-const decayOf = (s: Worn): number =>
-  s.structureType === STRUCTURE_ROAD
-    ? (ROAD_DECAY_AMOUNT * s.hitsMax) / ROAD_HITS / ROAD_DECAY_TIME
-    : CONTAINER_DECAY / CONTAINER_DECAY_TIME_OWNED;
-
 export interface TowerCoords {
   roomName: string;
   coords: number[];
@@ -75,12 +74,18 @@ export function towerCoordsOf(towers: StructureTower[]): TowerCoords | null {
 }
 
 export function nearestTowerDist(x: number, y: number, coords: number[]): number {
-  let best = Infinity;
-  for (let i = 0; i < coords.length; i += 2) {
-    const dx = coords[i] - x;
-    const dy = coords[i + 1] - y;
-    const ax = dx < 0 ? -dx : dx;
-    const ay = dy < 0 ? -dy : dy;
+  const len = coords.length;
+  if (len === 0) return Infinity;
+  let dx = coords[0] - x;
+  let dy = coords[1] - y;
+  let ax = dx < 0 ? -dx : dx;
+  let ay = dy < 0 ? -dy : dy;
+  let best = ax > ay ? ax : ay;
+  for (let i = 2; i < len; i += 2) {
+    dx = coords[i] - x;
+    dy = coords[i + 1] - y;
+    ax = dx < 0 ? -dx : dx;
+    ay = dy < 0 ? -dy : dy;
     const d = ax > ay ? ax : ay;
     if (d < best) best = d;
   }
@@ -155,29 +160,82 @@ export function collectUpkeep(
   const wornRanked: RankedWorn[] = [];
   const towerRoom = tc !== null ? tc.roomName : "";
   const coords = tc !== null ? tc.coords : null;
-  for (const raw of structures) {
-    if (raw.structureType !== STRUCTURE_ROAD && raw.structureType !== STRUCTURE_CONTAINER) continue;
+  const cLen = coords !== null ? coords.length : 0;
+  const roadType = STRUCTURE_ROAD;
+  const contType = STRUCTURE_CONTAINER;
+  const hasSkip = skip !== undefined && skip.size > 0;
+  const hasDamaged = damaged !== undefined;
+  const optimal = TOWER_OPTIMAL_RANGE;
+  const falloffRange = TOWER_FALLOFF_RANGE;
+  const falloff = TOWER_FALLOFF;
+  const span = falloffRange - optimal;
+  const powerRepair = TOWER_POWER_REPAIR;
+  const maxMend = Math.floor(powerRepair);
+  const minMend = Math.floor(powerRepair * (1 - falloff));
+  const mendMin = CREW_HITS * (TOWER_ENERGY_COST + SHOT_CPU * CPU_PRICE);
+  const roadDecayAmount = ROAD_DECAY_AMOUNT;
+  const roadHits = ROAD_HITS;
+  const roadDecayTime = ROAD_DECAY_TIME;
+  const contDecayRate = CONTAINER_DECAY / CONTAINER_DECAY_TIME_OWNED;
+  for (let i = 0, len = structures.length; i < len; i++) {
+    const raw = structures[i];
+    const st = raw.structureType;
+    if (st !== roadType && st !== contType) continue;
     const s = raw as Worn;
-    if (skip?.has(s.id)) continue;
     const hits = s.hits;
     const hitsMax = s.hitsMax;
-    const health = hits / hitsMax;
-    const dist =
-      coords !== null && s.pos.roomName === towerRoom ? nearestTowerDist(s.pos.x, s.pos.y, coords) : Infinity;
-    if (dist !== Infinity && towerMends(dist)) {
-      if (hits < hitsMax * MEND_BELOW + towerMend(dist)) {
-        care.decay += decayOf(s);
-        if (health < MEND_BELOW) wornRanked.push({ s, health });
+    const halfHits = hitsMax * MEND_BELOW;
+    const needsCare = cLen > 0 && hits < halfHits + maxMend;
+    const belowCeiling = hasDamaged && hits < hitsMax * repairCeiling;
+    if (!needsCare && !belowCeiling) continue;
+    if (hasSkip && skip.has(s.id)) continue;
+    if (cLen > 0) {
+      const pos = s.pos;
+      if (pos.roomName === towerRoom) {
+        const sx = pos.x;
+        const sy = pos.y;
+        const tcCoords = coords as number[];
+        let dx = tcCoords[0] - sx;
+        let dy = tcCoords[1] - sy;
+        let ax = dx < 0 ? -dx : dx;
+        let ay = dy < 0 ? -dy : dy;
+        let best = ax > ay ? ax : ay;
+        for (let j = 2; j < cLen; j += 2) {
+          dx = tcCoords[j] - sx;
+          dy = tcCoords[j + 1] - sy;
+          ax = dx < 0 ? -dx : dx;
+          ay = dy < 0 ? -dy : dy;
+          const d = ax > ay ? ax : ay;
+          if (d < best) best = d;
+        }
+        const mend =
+          best <= optimal
+            ? maxMend
+            : best >= falloffRange
+            ? minMend
+            : Math.floor(powerRepair * (1 - falloff * ((best - optimal) / span)));
+        if (mend >= mendMin) {
+          if (needsCare && hits < halfHits + mend) {
+            care.decay += st === roadType ? (roadDecayAmount * hitsMax) / roadHits / roadDecayTime : contDecayRate;
+            if (hits < halfHits) {
+              wornRanked.push({ s, health: hits / hitsMax });
+            }
+          }
+          if (belowCeiling) {
+            const health = hits / hitsMax;
+            if (health < BREAKING) damaged.push({ s, health });
+          }
+          continue;
+        }
       }
-      if (damaged !== undefined && health < BREAKING && hits < hitsMax * repairCeiling) {
-        damaged.push({ s, health });
-      }
-    } else if (damaged !== undefined && hits < hitsMax * repairCeiling) {
-      damaged.push({ s, health });
+    }
+    if (belowCeiling) {
+      damaged.push({ s, health: hits / hitsMax });
     }
   }
-  if (wornRanked.length > 1) wornRanked.sort((a, b) => a.health - b.health);
-  for (const entry of wornRanked) care.worn.push(entry.s);
+  const wLen = wornRanked.length;
+  if (wLen > 1) wornRanked.sort((a, b) => a.health - b.health);
+  for (let i = 0; i < wLen; i++) care.worn.push(wornRanked[i].s);
   return care;
 }
 
@@ -194,19 +252,38 @@ export function collectRemoteDamaged(
 ): void {
   const towerRoom = tc !== null ? tc.roomName : "";
   const coords = tc !== null ? tc.coords : null;
-  for (const raw of structures) {
-    if (raw.structureType !== STRUCTURE_ROAD) continue;
+  const cLen = coords !== null ? coords.length : 0;
+  const roadType = STRUCTURE_ROAD;
+  const hasSkip = skip !== undefined && skip.size > 0;
+  const optimal = TOWER_OPTIMAL_RANGE;
+  const falloffRange = TOWER_FALLOFF_RANGE;
+  const falloff = TOWER_FALLOFF;
+  const span = falloffRange - optimal;
+  const powerRepair = TOWER_POWER_REPAIR;
+  const maxMend = Math.floor(powerRepair);
+  const minMend = Math.floor(powerRepair * (1 - falloff));
+  const mendMin = CREW_HITS * (TOWER_ENERGY_COST + SHOT_CPU * CPU_PRICE);
+  for (let i = 0, len = structures.length; i < len; i++) {
+    const raw = structures[i];
+    if (raw.structureType !== roadType) continue;
     const s = raw as Worn;
-    if (s.hits >= s.hitsMax * repairCeiling) continue;
-    if (skip?.has(s.id)) continue;
-    const health = s.hits / s.hitsMax;
-    if (
-      coords !== null &&
-      s.pos.roomName === towerRoom &&
-      health >= BREAKING &&
-      towerMends(nearestTowerDist(s.pos.x, s.pos.y, coords))
-    ) {
-      continue;
+    const hits = s.hits;
+    const hitsMax = s.hitsMax;
+    if (hits >= hitsMax * repairCeiling) continue;
+    if (hasSkip && skip.has(s.id)) continue;
+    const health = hits / hitsMax;
+    if (cLen > 0 && health >= BREAKING) {
+      const pos = s.pos;
+      if (pos.roomName === towerRoom) {
+        const dist = nearestTowerDist(pos.x, pos.y, coords as number[]);
+        const mend =
+          dist <= optimal
+            ? maxMend
+            : dist >= falloffRange
+            ? minMend
+            : Math.floor(powerRepair * (1 - falloff * ((dist - optimal) / span)));
+        if (mend >= mendMin) continue;
+      }
     }
     damaged.push({ s, health });
   }
