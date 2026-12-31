@@ -705,10 +705,9 @@ function hsMoveToDelivery(expectedEnergy: number, skipRefills = false): void {
   const toRefills = HS.toRefills;
   if (!skipRefills && toRefills && toRefills.length > 0) {
     if (hasNear(creep, toRefills)) return;
-    const reachable = creep.pos.findClosestByPath(toRefills);
+    const reachable = toRefills.length === 1 ? toRefills[0] : creep.pos.findClosestByPath(toRefills);
     if (reachable) {
-      creep.moveTo(reachable, hsMoveOpts(4, expectedEnergy));
-      return;
+      if (creep.moveTo(reachable, hsMoveOpts(4, expectedEnergy)) !== ERR_NO_PATH || toRefills.length > 1) return;
     }
   }
   hsLoadLink();
@@ -1003,9 +1002,12 @@ export function runHauling(
           const rest = filterExcept(refills, adj);
           if (rest.length > 0) {
             if (!hasNear(creep, rest)) {
-              const next = creep.pos.findClosestByPath(rest);
-              if (next) creep.moveTo(next, hsMoveOpts(4, left));
-              else hsMoveToDelivery(left, true);
+              const next = rest.length === 1 ? rest[0] : creep.pos.findClosestByPath(rest);
+              if (next) {
+                if (creep.moveTo(next, hsMoveOpts(4, left)) === ERR_NO_PATH && rest.length === 1) {
+                  hsMoveToDelivery(left, true);
+                }
+              } else hsMoveToDelivery(left, true);
             }
           } else {
             hsMoveToDelivery(left, true);
@@ -1014,10 +1016,11 @@ export function runHauling(
       }
       return haulDone(fromId, toId, output, refilled, c0, deliveredTtl);
     }
-    const reachable = creep.pos.findClosestByPath(refills);
+    const reachable = refills.length === 1 ? refills[0] : creep.pos.findClosestByPath(refills);
     if (reachable) {
-      creep.moveTo(reachable, hsMoveOpts(4));
-      return haulDone(fromId, toId, output, refilled, c0, deliveredTtl);
+      if (creep.moveTo(reachable, hsMoveOpts(4)) !== ERR_NO_PATH || refills.length > 1) {
+        return haulDone(fromId, toId, output, refilled, c0, deliveredTtl);
+      }
     }
     // All refills unreachable right now: fall through to stores/storage instead of deadlocking!
   }
