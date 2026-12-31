@@ -1917,6 +1917,19 @@ const canWearDown = (
   );
 };
 
+const canClearHeldCore = (
+  o: ObservedNode,
+  liveCtrl: StructureController | undefined | null,
+  me: string | undefined
+): boolean => {
+  const { core, closedUntil = 0 } = roomFacts()[o.room] ?? {};
+  const held = o.takenUntil !== undefined ? o.takenUntil - Game.time : undefined;
+  if (!core || closedUntil > Game.time || o.sealed || isGuarded(o.room)) return false;
+  if (o.taken && !o.invaders) return false;
+  if (o.taken && held !== undefined && held > RESERVE_MAX) return false;
+  return canClearCore(o, liveCtrl, me);
+};
+
 /** By the room that would mine them. */
 function heldRemotesOf(
   controllers: ObservedNode[],
@@ -2663,7 +2676,10 @@ function readRealm(
     ...Object.values(colonies).map(c => c.controllerNodeId)
   ]);
   const wearable = known.filter(
-    o => o.kind === "controller" && !toClaim.has(o.id) && canWearDown(o, rooms.get(o.room)?.controller, me)
+    o =>
+      o.kind === "controller" &&
+      !toClaim.has(o.id) &&
+      (canWearDown(o, rooms.get(o.room)?.controller, me) || canClearHeldCore(o, rooms.get(o.room)?.controller, me))
   );
   const heldRemotes = heldRemotesOf(wearable, sources, hubs, atOnce);
   const { of: lookoutOf, by: watchedBy } = within(ASIDE, () => lookoutsOf(hubs));
@@ -3955,12 +3971,15 @@ export function buildNodeGraph(room: Room): NodeGraph {
       return job.startsWith("mine:") && ids.has(job.slice(5));
     });
   };
+  const heldRemoteRooms = new Set(heldRemotes.map(h => h.room));
+  const canAffordClaim = (homeScan.room.energyCapacityAvailable ?? 0) >= CLAIMER_COST;
   const cores: Record<string, { x: number; y: number; hits: number }> = {};
   for (const [name, core] of cache.cores) {
     if (
       name === room.name ||
       ours.has(name) ||
       coreClearRooms.has(name) ||
+      (canAffordClaim && heldRemoteRooms.has(name) && !cutOff[name]) ||
       (realm.lookoutOf[name] === room.name && hasActiveMine(name))
     ) {
       cores[name] = core;

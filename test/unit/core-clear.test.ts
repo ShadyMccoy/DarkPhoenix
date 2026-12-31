@@ -184,7 +184,8 @@ describe("CORE-CLEAR (buildNodeGraph & readRealm)", () => {
       map: {
         getRoomTerrain: (name: string) => ({ get: terrainFor(name) }),
         getRoomStatus: () => ({ status: "normal" }),
-        describeExits: makeExits(neighbors)
+        describeExits: makeExits(neighbors),
+        findRoute: () => []
       },
       market: {
         getHistory: () => [],
@@ -406,7 +407,7 @@ describe("CORE-CLEAR (buildNodeGraph & readRealm)", () => {
     assert.isUndefined(buildNodeGraph(home as any).cores.W66N24, "fogged player-owned room must not be cleared");
   });
 
-  it("does not clear unmined core rooms when no GCL slot exists, claimRooms is false, or home cannot claim", () => {
+  it("clears a profitable unmined remote core without a GCL slot or claimRooms, but not when home cannot afford a claimer", () => {
     const home = mkRoom("W61N31", {
       owned: true,
       budget: 800,
@@ -424,11 +425,17 @@ describe("CORE-CLEAR (buildNodeGraph & readRealm)", () => {
     });
 
     setupGame({ W61N31: home, W61N32: coreRoom }, 1, 400);
-    assert.isUndefined(buildNodeGraph(home as any).cores.W61N32, "no GCL slot");
+    const noGcl = buildNodeGraph(home as any);
+    assert.isUndefined(noGcl.colony, "no GCL slot");
+    assert.deepEqual(noGcl.claimMine ?? [], [], "no claimMine without GCL slot");
+    assert.deepEqual(noGcl.cores.W61N32, { x: 27, y: 12, hits: 100000 }, "cleared as held remote");
 
     g.Memory.claimRooms = false;
     setupGame({ W61N31: home, W61N32: coreRoom }, 3, 401);
-    assert.isUndefined(buildNodeGraph(home as any).cores.W61N32, "claimRooms disabled");
+    const noClaim = buildNodeGraph(home as any);
+    assert.isUndefined(noClaim.colony, "claimRooms disabled");
+    assert.deepEqual(noClaim.claimMine ?? [], [], "no claimMine when claimRooms disabled");
+    assert.deepEqual(noClaim.cores.W61N32, { x: 27, y: 12, hits: 100000 }, "cleared as held remote");
 
     delete g.Memory.claimRooms;
     const poorHome = mkRoom("W61N31", {
@@ -442,7 +449,7 @@ describe("CORE-CLEAR (buildNodeGraph & readRealm)", () => {
     assert.isUndefined(buildNodeGraph(poorHome as any).cores.W61N32, "home cannot afford claimer");
   });
 
-  it("skips a worse core-blocked room when a better open room takes the last GCL slot", () => {
+  it("lets a better open room take the last GCL slot while clearing a worse adjacent remote core without claiming it", () => {
     const home = mkRoom("W61N41", {
       owned: true,
       budget: 800,
@@ -470,7 +477,8 @@ describe("CORE-CLEAR (buildNodeGraph & readRealm)", () => {
     setupGame({ W61N41: home, W61N42: bestOpen, W60N41: worseCore }, 2, 500);
     const graph = buildNodeGraph(home as any);
     assert.equal(graph.colony?.room, "W61N42");
-    assert.isUndefined(graph.cores.W60N41);
+    assert.deepEqual(graph.claimMine ?? [], []);
+    assert.deepEqual(graph.cores.W60N41, { x: 27, y: 12, hits: 100000 });
   });
 
   it("clears a better core-blocked room and holds the last GCL slot instead of claiming a worse open room, including while Invader reservation decays", () => {

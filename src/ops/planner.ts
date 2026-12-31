@@ -12,6 +12,29 @@
  *   - One headcount: live creeps outside their replaceLead + spawning creeps
  */
 import {
+  ATTACK_HIT,
+  BUILD_POWER,
+  CARRY_CAP,
+  CLAIM_LIFE,
+  CREEP_LIFE,
+  HARVEST_POWER,
+  KEEPER_LOOT,
+  KEEPER_SOURCE_RATE,
+  LINK_CAPACITY,
+  PART_COST,
+  SOURCE_RATE,
+  SOURCE_REGEN_TICKS,
+  SOURCE_SATURATION_WORK,
+  SPAWN_RATE,
+  SPAWN_TICKS_PER_PART,
+  UPGRADE_POWER,
+  haulRate,
+  loadedTripTicks,
+  plainWalk,
+  walkPace,
+  workmenPerSource
+} from "../primitives";
+import {
   AttackBoost,
   BREACH_HORIZON,
   BodyShape,
@@ -80,28 +103,6 @@ import {
   scoreWork,
   waitsAtLab
 } from "./ops";
-import {
-  BUILD_POWER,
-  CARRY_CAP,
-  CLAIM_LIFE,
-  CREEP_LIFE,
-  HARVEST_POWER,
-  KEEPER_LOOT,
-  KEEPER_SOURCE_RATE,
-  LINK_CAPACITY,
-  PART_COST,
-  SOURCE_RATE,
-  SOURCE_REGEN_TICKS,
-  SOURCE_SATURATION_WORK,
-  SPAWN_RATE,
-  SPAWN_TICKS_PER_PART,
-  UPGRADE_POWER,
-  haulRate,
-  loadedTripTicks,
-  plainWalk,
-  walkPace,
-  workmenPerSource
-} from "../primitives";
 import { BoostRequest, Goods, LabGoal, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
 import { ClaimTarget, HeldRemote, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
@@ -2753,6 +2754,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- Remotes Invaders still hold: a reserver wears the reservation down if the sources pay for it. ---
   let laterSpawn = 0;
+  const heldRemoteCoreRooms = new Set<string>();
+  const clearHeldCoreRooms = new Set<string>();
+  for (const held of graph.heldRemotes ?? []) {
+    if (graph.cores?.[held.room] && !held.sourceNodeIds.some(srcId => graph.miningRoomOf[srcId] === roomName)) {
+      heldRemoteCoreRooms.add(held.room);
+    }
+  }
   const heldWalk = (held: HeldRemote): number =>
     Math.min(...held.sourceNodeIds.map(id => (graph.nodes[id] ? walkTo(graph, id) : Infinity)));
   const nearestFirst = [...(graph.heldRemotes ?? [])].sort((a, b) => heldWalk(a) - heldWalk(b));
@@ -2760,6 +2768,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const id = held.controllerNodeId;
     if (!graph.nodes[id] || claimMineIds.has(id) || reserveEmitted.has(id)) continue;
     const walk = walkTo(graph, id);
+    const core = graph.cores?.[held.room];
     const reserving = scoreReserve(resBody!, walk, held.sourceNodeIds.length);
     if (!reserving.ok) continue;
     let gainEt = -reserving.consumes.energyEt;
@@ -2782,6 +2791,29 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       minersSpawn += chain.totalSpawn;
     }
     if (gainEt <= 0) continue;
+    if (core) {
+      if (!heldRemoteCoreRooms.has(held.room)) continue;
+      const buster = coreBusterBody(budget);
+      const busterWalk = heldWalk(held);
+      const workTicks = CREEP_LIFE - busterWalk;
+      if (
+        !buster ||
+        !Number.isFinite(busterWalk) ||
+        workTicks <= 0 ||
+        graph.raids[held.room] ||
+        graph.cutOff?.[held.room]
+      ) {
+        continue;
+      }
+      const killTicks = Math.ceil(core.hits / (buster.attack * ATTACK_HIT));
+      const busters = Math.ceil(killTicks / workTicks);
+      const busterCost = busters * opsBodyCost(buster);
+      if (gainEt * BREACH_HORIZON <= busterCost) continue;
+      clearHeldCoreRooms.add(held.room);
+      laterSpawn += minersSpawn;
+      chains.push(`clearHeldCore(${held.room}): ${buster.attack}A for +${gainEt.toFixed(1)} e/t`);
+      continue;
+    }
     const { body, count, replaceLead } = claimShift(
       graph,
       { job: `reserve:${id}`, controllerNodeId: id, walk, gainEt },
@@ -4754,7 +4786,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
     }
   }
-  const defenceChains = planDefence(graph, spawnNode, ops);
+  const defenceChains = planDefence(graph, spawnNode, ops, heldRemoteCoreRooms, clearHeldCoreRooms);
   planSend();
 
   ops.push(...carriedWorkers(graph, ops));
@@ -4919,7 +4951,13 @@ export function mustLeaveHome(graph: NodeGraph): boolean {
 }
 
 /** Towers shoot at home. Elsewhere, and at home before the first tower, invaders are met by guards. */
-function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[] {
+function planDefence(
+  graph: NodeGraph,
+  spawnNode: WorldNode,
+  ops: Op[],
+  heldRemoteCoreRooms: Set<string>,
+  clearHeldCoreRooms: Set<string>
+): string[] {
   const { roomName, raids, towers } = graph;
   const notes: string[] = [];
   if (towers.length > 0) {
@@ -4961,7 +4999,7 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
     .map(job => job.slice(10));
   for (const room of new Set([...Object.keys(graph.cores ?? {}), ...coreRooms])) {
     const core = graph.cores?.[room];
-    const active = Boolean(core && !raids[room]);
+    const active = Boolean(core && !raids[room] && (!heldRemoteCoreRooms.has(room) || clearHeldCoreRooms.has(room)));
     const body = coreBusterBody(graph.rooms[roomName].energyCapacityAvailable);
     if ((!active || !body) && !crewOn(graph, `clearCore:${room}`)) continue;
     const useBody = body ?? { work: 0, carry: 0, move: 1, attack: 1 };
