@@ -343,7 +343,7 @@ describe("min-boost wiring (MIN-BOOST PR2b-wire)", () => {
     const mh = plan.ops.find((o): o is OpOf<"minHaul"> => o.kind === "minHaul");
     assert.isDefined(mh);
     assert.include(mh!.inputs.resources, "GH");
-    assert.equal(mh!.inputs.fuel, 300);
+    assert.equal(mh!.inputs.fuel, 3000);
 
     const deskFull = planRoom(
       makeGraph({
@@ -355,7 +355,7 @@ describe("min-boost wiring (MIN-BOOST PR2b-wire)", () => {
     const mhNoFuel = deskFull.ops.find((o): o is OpOf<"minHaul"> => o.kind === "minHaul");
     assert.isDefined(mhNoFuel);
     assert.include(mhNoFuel!.inputs.resources, "GH");
-    assert.equal(mhNoFuel!.inputs.fuel, 0);
+    assert.equal(mhNoFuel!.inputs.fuel, 3000);
   });
 
   it("detours unboosted upgrader toward ready boost lab and skips boostRequest in react.prepare once boosted", () => {

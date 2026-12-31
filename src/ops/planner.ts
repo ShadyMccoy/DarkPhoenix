@@ -117,6 +117,8 @@ import { bankFlow, bankReserve, bankSpare, bankedEnergy, keepStock, stockFlow } 
 import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { roundTripOf, scavengeCrew } from "./defs/scavenge";
 import { CPU_PRICE } from "./upgradeScore";
+import { DEFAULT_ENERGY_RESERVE } from "./boostShare";
+import { FUEL_LOAD } from "./defs/haulMineral";
 import { boostWalkLoss } from "./defs/react";
 import { chooseGoal } from "./chemistry";
 import { computeRoomPlacement } from "./placement";
@@ -332,6 +334,9 @@ const RESERVE_CUSHION = 1500;
 const RESERVE_URGENT = 400;
 /** Energy kept in the terminal to ship ore with. */
 const SHIPPING_FUEL = 1000;
+const TERM_PRIME_FLOOR = DEFAULT_ENERGY_RESERVE + 1000;
+const TERM_PRIME_FUEL = DEFAULT_ENERGY_RESERVE + 2000;
+const TERM_PRIME_MIN_BANK = 10000;
 /** Ticks a new lab tender has to find a free tile beside the old one. */
 const RELIEF_OVERLAP = 20;
 
@@ -4365,6 +4370,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   };
   planMineral();
 
+  const termPrimeFuel = bankSpare(graph) - bankReserve(graph) >= TERM_PRIME_MIN_BANK ? TERM_PRIME_FUEL : 0;
   const planMinHaul = (): void => {
     const desk = terminalNode?.terminal;
     if (!terminalNode || !desk || !storage || !hasStaffedSource) return;
@@ -4392,8 +4398,17 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
     const boostFuel = boostState?.storageEnergy ? Math.max(sellFuel, boostState.storageEnergy) : sellFuel;
     const paying = shopping !== null && market !== undefined && energySale(shopping, market, ENERGY_LOT) !== null;
-    const fuel = paying ? BOOST_FUEL + ENERGY_LOT : boostFuel;
-    if (wantedGoods.length === 0 && !(fuel > 0 && (desk.store[RESOURCE_ENERGY] ?? 0) < fuel)) return;
+    const deskEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
+    const wasMinHaul = prior?.ops.some(o => o.id === `minHaul:${terminalNode.id}` && !o.retiring) ?? false;
+    const needPrime = termPrimeFuel > 0 && deskEnergy < (wasMinHaul ? termPrimeFuel - FUEL_LOAD : TERM_PRIME_FLOOR);
+    const fuel = paying ? BOOST_FUEL + ENERGY_LOT : Math.max(boostFuel, termPrimeFuel);
+    if (
+      wantedGoods.length === 0 &&
+      !needPrime &&
+      !(boostFuel > 0 && deskEnergy < boostFuel) &&
+      !(paying && deskEnergy < fuel)
+    )
+      return;
     const dist = Math.max(1, edgeDist(graph, spawnNode.id, terminalNode.id));
     if (!Number.isFinite(dist)) return;
     const walk = walkTo(graph, spawnNode.id);
@@ -4552,7 +4567,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const hasSale =
       ops.some(o => o.kind === "sell") ||
       Boolean(desk && (Object.keys(desk.store) as ResourceConstant[]).some(wouldSell));
-    const termFuel = hasSale ? SHIPPING_FUEL : 0;
+    const termFuel = Math.max(hasSale ? SHIPPING_FUEL : 0, termPrimeFuel);
     const sentByTerm = new Set<string>();
     let sendingTerm = false;
     let termTargetFull = false;

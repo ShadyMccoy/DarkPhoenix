@@ -134,4 +134,53 @@ describe("gym: empire terminal mineral sharing boosts RCL6 receiver with no mark
         ).toFixed(1)}%`
     );
   });
+
+  it("primes a donor terminal starting at 200e when storage has 50000e so runMineralSharing acts", () => {
+    const at = (dx: number, dy: number) => ({ x: 32 + dx, y: 27 + dy });
+    const sim = new FastSim({ botFile: bot.file, logConsole: false, audit: true });
+    sim.addRoom(ROOM_A, BORDERED_TERRAIN, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 6, progress: 0 },
+      { type: "source", x: 40, y: 25 },
+      { type: "source", x: 10, y: 25 },
+      { type: "spawn", name: "SpawnA", x: 25, y: 25, energy: 300 },
+      { type: "storage", x: 25, y: 23, energy: 50000 },
+      { type: "terminal", ...TERMINAL_POS, store: { energy: 200, GH: 3000 } },
+      ...extensions(40, { energy: 50, level: 6 })
+    ]);
+    sim.addRoom(ROOM_B, BORDERED_TERRAIN, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 6, progress: 0 },
+      { type: "source", x: 40, y: 25 },
+      { type: "source", x: 10, y: 25 },
+      { type: "spawn", name: "SpawnB", x: 25, y: 25, energy: 300 },
+      { type: "storage", x: 25, y: 23, energy: 50000 },
+      { type: "terminal", ...TERMINAL_POS, store: { energy: 200 } },
+      ...LAB_OFFSETS.map(([dx, dy]) => ({ type: "lab", ...at(dx, dy) })),
+      ...extensions(40, { energy: 50, level: 6 })
+    ]);
+
+    const roomGH = (room: string): number =>
+      objects(sim)
+        .filter((o: any) => o.room === room)
+        .reduce((sum: number, o: any) => sum + (o.store?.GH || 0), 0);
+
+    let firstReceivedTick: number | null = null;
+    runFor(sim, 1200, tick => {
+      if (firstReceivedTick === null && roomGH(ROOM_B) > 0) firstReceivedTick = tick;
+    });
+
+    const auditA = sim.audit?.[ROOM_A] ?? {};
+    const termA = findAll(sim, "terminal").find((t: any) => t.room === ROOM_A);
+    const termB = findAll(sim, "terminal").find((t: any) => t.room === ROOM_B);
+    assert.equal(sim.errors.length, 0, sim.errors[0]);
+    assert.isAtLeast(auditA.terminalSends ?? 0, 1, "Room A must prime fuel and ship GH to Room B");
+    assert.isNotNull(firstReceivedTick, "Room B must receive GH from Room A");
+    assert.isAbove(termA?.store?.energy ?? 0, 1000, "Room A terminal must stay primed above DEFAULT_ENERGY_RESERVE");
+    assert.isAbove(termB?.store?.energy ?? 0, 1000, "Room B terminal must stay primed above DEFAULT_ENERGY_RESERVE");
+    // eslint-disable-next-line no-console
+    console.log(
+      `[ops-boost-share/prime] sends=${auditA.terminalSends ?? 0} recvTick=${firstReceivedTick} termA=${
+        termA?.store?.energy ?? 0
+      } termB=${termB?.store?.energy ?? 0} ghA=${roomGH(ROOM_A)} ghB=${roomGH(ROOM_B)}`
+    );
+  });
 });
