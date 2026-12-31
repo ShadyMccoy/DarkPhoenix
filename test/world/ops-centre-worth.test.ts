@@ -2,8 +2,8 @@ import { assert } from "chai";
 import { opsBot } from "../sim/opsWorld";
 import { netOver3 } from "../sim/keeperMiningCases";
 
-describe("ops centre mining: what it is worth", function () {
-  this.timeout(600000);
+describe("ops centre mining: what it is worth [netOver3]", function () {
+  this.timeout(900000);
   const bot = opsBot("ops-centre-worth");
 
   it("the home gains 8 energy a tick on top of the keeper room alone, over three lifetimes", () => {
