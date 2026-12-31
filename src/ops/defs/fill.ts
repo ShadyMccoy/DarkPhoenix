@@ -25,9 +25,29 @@ import { scoreHaul } from "./haul";
 
 function tileBlocked(room: Room, x: number, y: number, blocked: Set<number>): boolean {
   if (blocked.has(x * 50 + y)) return true;
-  return room
-    .lookForAt(LOOK_CREEPS, x, y)
-    .some(c => c.my && (c.getActiveBodyparts(MOVE) === 0 || (Boolean(c.memory.arrived) && isMineJob(c.memory.job))));
+  const creeps = room.lookForAt(LOOK_CREEPS, x, y);
+  for (const c of creeps) {
+    if (c.my && (c.getActiveBodyparts(MOVE) === 0 || (Boolean(c.memory.arrived) && isMineJob(c.memory.job)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isObstacleTile(room: Room, x: number, y: number, blocked: Set<number>): boolean {
+  if (blocked.has(x * 50 + y)) return true;
+  const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+  for (const st of structs) {
+    if (isObstacle(st.structureType)) return true;
+  }
+  return false;
+}
+
+function pathIndex(path: { x: number; y: number }[], x: number, y: number): number {
+  for (let i = 0; i < path.length; i++) {
+    if (path[i].x === x && path[i].y === y) return i;
+  }
+  return -1;
 }
 
 /** The sac whose path leads home from here, if every tile of the way is open. */
@@ -37,11 +57,24 @@ function openLaneHome(
   blocked: Set<number>,
   home?: { x: number; y: number }
 ): Sac | undefined {
-  return sacs.find(s => {
-    if (home && (s.path.length === 0 || range(s.path[0].x, s.path[0].y, home.x, home.y) > 1)) return false;
-    const here = s.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y);
-    return here > 0 && s.path.slice(0, here).every(t => !tileBlocked(creep.room, t.x, t.y, blocked));
-  });
+  const cx = creep.pos.x;
+  const cy = creep.pos.y;
+  const room = creep.room;
+  for (const s of sacs) {
+    const path = s.path;
+    if (home && (path.length === 0 || range(path[0].x, path[0].y, home.x, home.y) > 1)) continue;
+    const here = pathIndex(path, cx, cy);
+    if (here <= 0) continue;
+    let ok = true;
+    for (let i = 0; i < here; i++) {
+      if (tileBlocked(room, path[i].x, path[i].y, blocked)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return s;
+  }
+  return undefined;
 }
 
 /** One step along the sac path toward `path[goal]`; pathfinds only when off it. */
@@ -53,10 +86,11 @@ function followPath(
   room: string,
   fallback?: { x: number; y: number; room: string }
 ): void {
-  const here = sac.path.findIndex(t => t.x === creep.pos.x && t.y === creep.pos.y);
+  const path = sac.path;
+  const here = pathIndex(path, creep.pos.x, creep.pos.y);
   if (here === goal) return;
   if (here >= 0) {
-    const next = sac.path[here + Math.sign(goal - here)];
+    const next = path[here + Math.sign(goal - here)];
     if (!tileBlocked(creep.room, next.x, next.y, blocked)) {
       creep.move(STEPS[`${next.x - creep.pos.x},${next.y - creep.pos.y}`]);
       return;
@@ -67,16 +101,13 @@ function followPath(
     return;
   }
   // Off the circuit: rejoin it at the bank end.
-  const isObstacleAt = (t: { x: number; y: number }): boolean =>
-    blocked.has(t.x * 50 + t.y) ||
-    creep.room.lookForAt(LOOK_STRUCTURES, t.x, t.y).some(s => isObstacle(s.structureType));
   let join = here < 0 ? 0 : goal;
   if (here < 0) {
     const step = goal >= join ? 1 : -1;
-    while (join !== goal && isObstacleAt(sac.path[join])) join += step;
+    while (join !== goal && isObstacleTile(creep.room, path[join].x, path[join].y, blocked)) join += step;
   }
-  if (isObstacleAt(sac.path[join])) return;
-  creep.moveTo(new RoomPosition(sac.path[join].x, sac.path[join].y, room), { reusePath: 5 });
+  if (isObstacleTile(creep.room, path[join].x, path[join].y, blocked)) return;
+  creep.moveTo(new RoomPosition(path[join].x, path[join].y, room), { reusePath: 5 });
 }
 
 interface FillerPeer {
@@ -90,6 +121,35 @@ interface FillerPeer {
   hasRoom?: boolean;
 }
 
+function spawnDistTo(x: number, y: number, toSpawn: boolean, sx: number, sy: number, sacs: Sac[]): number {
+  if (!toSpawn) {
+    for (const sac of sacs) {
+      const path = sac.path;
+      const idx = pathIndex(path, x, y);
+      if (idx > 0) return idx + range(path[0].x, path[0].y, sx, sy);
+    }
+  }
+  return range(x, y, sx, sy);
+}
+
+function hasPeerNear(peers: FillerPeer[], tx: number, ty: number): boolean {
+  for (const p of peers) {
+    if (p.energy > 0 && range(p.x, p.y, tx, ty) <= 1) return true;
+  }
+  return false;
+}
+
+function tryMoveRefill(creep: Creep, target: Refill): boolean {
+  if (typeof creep.pos.findPathTo !== "function") {
+    return creep.moveTo(target, { range: 1, maxRooms: 1, reusePath: 1 }) !== ERR_NO_PATH;
+  }
+  const path = creep.pos.findPathTo(target, { range: 1, maxRooms: 1 });
+  if (path.length === 0) return false;
+  const end = path[path.length - 1];
+  if (range(end.x, end.y, target.pos.x, target.pos.y) > 1) return false;
+  return creep.moveTo(target, { range: 1, maxRooms: 1, reusePath: 1 }) !== ERR_NO_PATH;
+}
+
 /** Head for the next refill: the spawn, then sac by sac from the mouth out, then strays. */
 function walkToRefill(
   creep: Creep,
@@ -100,35 +160,50 @@ function walkToRefill(
   slot: number,
   peers: FillerPeer[]
 ): void {
-  const hasExt = needy.some(r => r.structureType === STRUCTURE_EXTENSION);
-  const spawn = needy.find(
-    r => r.structureType === STRUCTURE_SPAWN && (!hasExt || r.store.getFreeCapacity(RESOURCE_ENERGY) >= 50)
-  );
+  let hasExt = false;
+  for (const r of needy) {
+    if (r.structureType === STRUCTURE_EXTENSION) {
+      hasExt = true;
+      break;
+    }
+  }
+  let spawn: Refill | undefined;
+  for (const r of needy) {
+    if (r.structureType === STRUCTURE_SPAWN && (!hasExt || r.store.getFreeCapacity(RESOURCE_ENERGY) >= 50)) {
+      spawn = r;
+      break;
+    }
+  }
+  const cx = creep.pos.x;
+  const cy = creep.pos.y;
   if (spawn) {
-    const spawnDist = (x: number, y: number, toSpawn: boolean): number => {
-      if (!toSpawn) {
-        for (const s of sacs) {
-          const idx = s.path.findIndex(t => t.x === x && t.y === y);
-          if (idx > 0) return idx + range(s.path[0].x, s.path[0].y, spawn.pos.x, spawn.pos.y);
-        }
-      }
-      return range(x, y, spawn.pos.x, spawn.pos.y);
-    };
+    const sx = spawn.pos.x;
+    const sy = spawn.pos.y;
     const myCommitted = Boolean(creep.memory.toSpawn);
-    const myD = spawnDist(creep.pos.x, creep.pos.y, myCommitted);
-    const peerCloser = peers.some(p => {
-      if (p.energy <= 0) return false;
+    const myD = spawnDistTo(cx, cy, myCommitted, sx, sy, sacs);
+    let peerCloser = false;
+    for (const p of peers) {
+      if (p.energy <= 0) continue;
       const peerCommitted = Boolean(p.toSpawn);
-      const pd = spawnDist(p.x, p.y, peerCommitted);
-      if (pd !== myD) return pd < myD;
-      if (peerCommitted !== myCommitted) return peerCommitted;
-      return (p.slot ?? Infinity) < slot;
-    });
+      const pd = spawnDistTo(p.x, p.y, peerCommitted, sx, sy, sacs);
+      if (pd !== myD) {
+        if (pd < myD) {
+          peerCloser = true;
+          break;
+        }
+      } else if (peerCommitted !== myCommitted) {
+        if (peerCommitted) {
+          peerCloser = true;
+          break;
+        }
+      } else if ((p.slot ?? Infinity) < slot) {
+        peerCloser = true;
+        break;
+      }
+    }
     if (!peerCloser) {
-      // Out on a spine, come back down it first. Once the leg to the spawn has
-      // started it is kept, or a route over another sac's path would flip it back.
-      const out = creep.memory.toSpawn ? undefined : openLaneHome(creep, sacs, blocked);
-      if (out) followPath(creep, out, 0, blocked, hub.room, { x: spawn.pos.x, y: spawn.pos.y, room: hub.room });
+      const out = myCommitted ? undefined : openLaneHome(creep, sacs, blocked);
+      if (out) followPath(creep, out, 0, blocked, hub.room, { x: sx, y: sy, room: hub.room });
       else {
         creep.memory.toSpawn = true;
         creep.moveTo(spawn, { reusePath: 5 });
@@ -137,55 +212,93 @@ function walkToRefill(
     }
   }
   creep.memory.toSpawn = false;
-  const byTile = new Map(needy.map(r => [r.pos.x * 50 + r.pos.y, r]));
-  const peerBusyAt = (t: { x: number; y: number }): boolean =>
-    peers.some(p => p.energy > 0 && range(p.x, p.y, t.x, t.y) <= 1);
+  const byTile = new Map<number, Refill>();
+  for (const r of needy) {
+    byTile.set(r.pos.x * 50 + r.pos.y, r);
+  }
   let unreachable: Set<Refill> | undefined;
-  const tryMoveRefill = (target: Refill): boolean => {
-    if (typeof creep.pos.findPathTo !== "function") {
-      return creep.moveTo(target, { range: 1, maxRooms: 1, reusePath: 1 }) !== ERR_NO_PATH;
-    }
-    const path = creep.pos.findPathTo(target, { range: 1, maxRooms: 1 });
-    if (path.length === 0) return false;
-    const end = path[path.length - 1];
-    if (range(end.x, end.y, target.pos.x, target.pos.y) > 1) return false;
-    return creep.moveTo(target, { range: 1, maxRooms: 1, reusePath: 1 }) !== ERR_NO_PATH;
-  };
-  for (const allowBusy of [false, true]) {
-    for (let k = 0; k < sacs.length; k++) {
-      const sac = sacs[(k + slot) % sacs.length];
-      for (const t of sac.extensions) {
+  const sacCount = sacs.length;
+  for (let pass = 0; pass < 2; pass++) {
+    const allowBusy = pass === 1;
+    for (let k = 0; k < sacCount; k++) {
+      const sac = sacs[(k + slot) % sacCount];
+      const exts = sac.extensions;
+      const path = sac.path;
+      for (const t of exts) {
         const ext = byTile.get(t.x * 50 + t.y);
-        if (!ext || unreachable?.has(ext) || (!allowBusy && peerBusyAt(t))) continue;
-        const goal = sac.path.findIndex(p => range(p.x, p.y, t.x, t.y) <= 1);
-        const open = goal >= 0 && sac.path.slice(0, goal + 1).every(p => !tileBlocked(creep.room, p.x, p.y, blocked));
+        if (!ext || (unreachable && unreachable.has(ext)) || (!allowBusy && hasPeerNear(peers, t.x, t.y))) continue;
+        let goal = -1;
+        for (let pi = 0; pi < path.length; pi++) {
+          if (range(path[pi].x, path[pi].y, t.x, t.y) <= 1) {
+            goal = pi;
+            break;
+          }
+        }
+        let open = goal >= 0;
+        if (open) {
+          for (let pi = 0; pi <= goal; pi++) {
+            if (tileBlocked(creep.room, path[pi].x, path[pi].y, blocked)) {
+              open = false;
+              break;
+            }
+          }
+        }
         if (open) {
           followPath(creep, sac, goal, blocked, hub.room);
           return;
         }
-        if (tryMoveRefill(ext)) return;
+        if (tryMoveRefill(creep, ext)) return;
         if (!unreachable) unreachable = new Set();
         unreachable.add(ext);
       }
     }
   }
-  const candidates = unreachable ? needy.filter(r => !unreachable!.has(r)) : needy;
+  let candidates = needy;
+  if (unreachable) {
+    candidates = [];
+    for (const r of needy) {
+      if (!unreachable.has(r)) candidates.push(r);
+    }
+  }
   if (candidates.length === 0) return;
-  const activePeers = peers.filter(p => p.energy > 0);
-  const unclaimed =
-    activePeers.length > 0
-      ? candidates.filter(r => {
-          const myD = range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y);
-          return !activePeers.some(p => range(p.x, p.y, r.pos.x, r.pos.y) < myD);
-        })
-      : candidates;
+  let hasActivePeers = false;
+  for (const p of peers) {
+    if (p.energy > 0) {
+      hasActivePeers = true;
+      break;
+    }
+  }
+  let unclaimed = candidates;
+  if (hasActivePeers) {
+    unclaimed = [];
+    for (const r of candidates) {
+      const rx = r.pos.x;
+      const ry = r.pos.y;
+      const myD = range(cx, cy, rx, ry);
+      let closerPeer = false;
+      for (const p of peers) {
+        if (p.energy > 0 && range(p.x, p.y, rx, ry) < myD) {
+          closerPeer = true;
+          break;
+        }
+      }
+      if (!closerPeer) unclaimed.push(r);
+    }
+  }
   const best = nearest(creep, unclaimed)?.item ?? nearest(creep, candidates)?.item ?? candidates[0];
-  if (!tryMoveRefill(best)) {
-    const restUnclaimed = unclaimed.filter(r => r !== best);
-    const restAll = candidates.filter(r => r !== best);
-    const reachable =
-      (restUnclaimed.length > 0 ? creep.pos.findClosestByPath(restUnclaimed) : null) ??
-      (restAll.length > 0 ? creep.pos.findClosestByPath(restAll) : null);
+  if (!tryMoveRefill(creep, best)) {
+    const restUnclaimed: Refill[] = [];
+    for (const r of unclaimed) {
+      if (r !== best) restUnclaimed.push(r);
+    }
+    let reachable = restUnclaimed.length > 0 ? creep.pos.findClosestByPath(restUnclaimed) : null;
+    if (!reachable) {
+      const restAll: Refill[] = [];
+      for (const r of candidates) {
+        if (r !== best) restAll.push(r);
+      }
+      if (restAll.length > 0) reachable = creep.pos.findClosestByPath(restAll);
+    }
     if (reachable) creep.moveTo(reachable, { reusePath: 5 });
   }
 }
@@ -195,25 +308,198 @@ function walkToRefill(
 function fillerSupply(hub: WorldNode, creep: Creep) {
   const bank = hub.bank;
   const storage = storageOf(hub);
-  const onBank = (p: { pos: RoomPosition }): boolean => !bank || (p.pos.x === bank.x && p.pos.y === bank.y);
-  const closest = <T extends { pos: RoomPosition }>(items: T[]): T | undefined =>
-    items.sort((a, b) => creep.pos.getRangeTo(a.pos) - creep.pos.getRangeTo(b.pos))[0];
-  const bankPile = storage ? undefined : closest((hub.piles ?? []).filter(p => onBank(p) && p.amount > 0));
-  const bankStore =
-    storage && storage.store[RESOURCE_ENERGY] > 0
-      ? storage
-      : closest((hub.stores ?? []).filter(s => onBank(s) && s.store[RESOURCE_ENERGY] > 0));
-  const fallbackPile =
-    !storage && !bankPile && !bankStore ? closest((hub.piles ?? []).filter(p => p.amount > 0)) : undefined;
-  const fallbackStore =
-    !storage && !bankPile && !bankStore && !fallbackPile
-      ? closest((hub.stores ?? []).filter(s => s.store[RESOURCE_ENERGY] > 0))
-      : undefined;
-  const pile = bankPile ?? fallbackPile;
-  const store = bankStore ?? fallbackStore;
+  const cx = creep.pos.x;
+  const cy = creep.pos.y;
+  let bankPile: Resource<RESOURCE_ENERGY> | undefined;
+  let bankPileD = Infinity;
+  let fallbackPile: Resource<RESOURCE_ENERGY> | undefined;
+  let fallbackPileD = Infinity;
+  if (!storage && hub.piles) {
+    const piles = hub.piles;
+    for (const p of piles) {
+      if (p.amount <= 0) continue;
+      const d = range(cx, cy, p.pos.x, p.pos.y);
+      if (d < fallbackPileD) {
+        fallbackPileD = d;
+        fallbackPile = p;
+      }
+      if ((!bank || (p.pos.x === bank.x && p.pos.y === bank.y)) && d < bankPileD) {
+        bankPileD = d;
+        bankPile = p;
+      }
+    }
+  }
+  let bankStore: typeof storage | NonNullable<WorldNode["stores"]>[number] | undefined;
+  let fallbackStore: NonNullable<WorldNode["stores"]>[number] | undefined;
+  if (storage && storage.store[RESOURCE_ENERGY] > 0) {
+    bankStore = storage;
+  } else if (hub.stores) {
+    const stores = hub.stores;
+    let bankStoreD = Infinity;
+    let fallbackStoreD = Infinity;
+    const wantFallback = !storage && !bankPile;
+    for (const s of stores) {
+      if (s.store[RESOURCE_ENERGY] <= 0) continue;
+      const d = range(cx, cy, s.pos.x, s.pos.y);
+      if (wantFallback && d < fallbackStoreD) {
+        fallbackStoreD = d;
+        fallbackStore = s;
+      }
+      if ((!bank || (s.pos.x === bank.x && s.pos.y === bank.y)) && d < bankStoreD) {
+        bankStoreD = d;
+        bankStore = s;
+      }
+    }
+  }
+  const useFallbackPile = !storage && !bankPile && !bankStore ? fallbackPile : undefined;
+  const useFallbackStore = !storage && !bankPile && !bankStore && !useFallbackPile ? fallbackStore : undefined;
+  const pile = bankPile ?? useFallbackPile;
+  const store = bankStore ?? useFallbackStore;
   const at: { x: number; y: number } =
-    storage?.pos ?? fallbackPile?.pos ?? fallbackStore?.pos ?? bank ?? pile?.pos ?? store?.pos ?? hub;
+    storage?.pos ?? useFallbackPile?.pos ?? useFallbackStore?.pos ?? bank ?? pile?.pos ?? store?.pos ?? hub;
   return { pile, store, at };
+}
+
+function energyReport(hubId: string, output: number, c0: number, deliveredTtl?: number): Report<"energy"> {
+  return {
+    gave: [amount("energy", hubId, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  };
+}
+
+function waitForBankTile(
+  creep: Creep,
+  at: { x: number; y: number },
+  cap: number,
+  pile: Resource<RESOURCE_ENERGY> | undefined,
+  store: { store: StoreDefinition } | undefined,
+  needyLen: number,
+  peers: FillerPeer[],
+  blocked: Set<number>
+): boolean {
+  const scarce = (pile?.amount ?? 0) + (store?.store[RESOURCE_ENERGY] ?? 0) < cap;
+  if (!scarce) return false;
+  let taken = false;
+  const cx = creep.pos.x;
+  const cy = creep.pos.y;
+  for (const p of peers) {
+    if (
+      p.hasRoom &&
+      (needyLen === 0 || p.loading) &&
+      range(p.x, p.y, at.x, at.y) <= 1 &&
+      range(p.x, p.y, cx, cy) <= 1
+    ) {
+      taken = true;
+      break;
+    }
+  }
+  if (!taken) return false;
+  const terrain = creep.room.getTerrain();
+  for (let x = at.x - 1; x <= at.x + 1; x++) {
+    for (let y = at.y - 1; y <= at.y + 1; y++) {
+      if (range(x, y, cx, cy) > 1 || terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+      if (blocked.has(x * 50 + y) || creep.room.lookForAt(LOOK_CREEPS, x, y).length > 0) continue;
+      creep.move(creep.pos.getDirectionTo(x, y));
+      return true;
+    }
+  }
+  return true;
+}
+
+function goHomeToBank(
+  creep: Creep,
+  hub: WorldNode,
+  sacs: Sac[],
+  blocked: Set<number>,
+  at: { x: number; y: number },
+  atBank: boolean,
+  cap: number,
+  pile: Resource<RESOURCE_ENERGY> | undefined,
+  store: { store: StoreDefinition } | undefined,
+  needyLen: number,
+  peers: FillerPeer[]
+): void {
+  if (atBank || waitForBankTile(creep, at, cap, pile, store, needyLen, peers, blocked)) return;
+  const homeTarget = { x: at.x, y: at.y, room: hub.room };
+  const sac = openLaneHome(creep, sacs, blocked, homeTarget);
+  if (sac) followPath(creep, sac, 0, blocked, hub.room, homeTarget);
+  else moveToward(creep, homeTarget, 1);
+}
+
+function isRoadTile(room: Room, x: number, y: number): boolean {
+  const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+  for (const st of structs) {
+    if (st.structureType === STRUCTURE_ROAD) return true;
+  }
+  const sites = room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y);
+  for (const cs of sites) {
+    if (cs.structureType === STRUCTURE_ROAD) return true;
+  }
+  return false;
+}
+
+function canParkTile(room: Room, terrain: RoomTerrain, blocked: Set<number>, x: number, y: number): boolean {
+  return (
+    x >= 1 &&
+    x <= 48 &&
+    y >= 1 &&
+    y <= 48 &&
+    terrain.get(x, y) !== TERRAIN_MASK_WALL &&
+    !blocked.has(x * 50 + y) &&
+    !isRoadTile(room, x, y)
+  );
+}
+
+function isOccupiedByOther(room: Room, x: number, y: number, selfId: Id<Creep>): boolean {
+  const creeps = room.lookForAt(LOOK_CREEPS, x, y);
+  for (const c of creeps) {
+    if (c.id !== selfId) return true;
+  }
+  return false;
+}
+
+function pickParkTile(
+  creep: Creep,
+  terrain: RoomTerrain,
+  blocked: Set<number>,
+  anchors: { x: number; y: number }[],
+  preferFirst: boolean
+): { x: number; y: number } | undefined {
+  let bestX = -1;
+  let bestY = -1;
+  let bestScore = Infinity;
+  const cx = creep.pos.x;
+  const cy = creep.pos.y;
+  const room = creep.room;
+  const selfId = creep.id;
+  for (let ai = 0; ai < anchors.length; ai++) {
+    const anchor = anchors[ai];
+    const prio = preferFirst && ai === 0 ? 0 : preferFirst ? 100 : 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const x = anchor.x + dx;
+        const y = anchor.y + dy;
+        if (!canParkTile(room, terrain, blocked, x, y) || isOccupiedByOther(room, x, y, selfId)) continue;
+        const d = range(cx, cy, x, y);
+        const sw = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 10 : 0;
+        const score = prio + d * 2 + sw;
+        if (score < bestScore) {
+          bestScore = score;
+          bestX = x;
+          bestY = y;
+        }
+      }
+    }
+  }
+  return bestX >= 0 ? { x: bestX, y: bestY } : undefined;
+}
+
+function findAdjacentRefill(creep: Creep, needy: Refill[]): Refill | undefined {
+  for (const r of needy) {
+    if (near(creep, r)) return r;
+  }
+  return undefined;
 }
 
 export function runFilling(
@@ -227,14 +513,9 @@ export function runFilling(
   const c0 = nowCpu();
   let output = 0;
   let deliveredTtl: number | undefined;
-  const done = (): Report<"energy"> => ({
-    gave: [amount("energy", hub.id, output)],
-    cpu: nowCpu() - c0,
-    deliveredTtl
-  });
   if (creep.room.name !== hub.room) {
     moveToward(creep, hub, 2);
-    return done();
+    return energyReport(hub.id, output, c0, deliveredTtl);
   }
   const { pile, store, at } = fillerSupply(hub, creep);
 
@@ -244,9 +525,13 @@ export function runFilling(
   const needy = hub.refills ?? [];
   const need = refillNeed(hub);
   const minLoad = Math.min(cap, Math.max(50, Math.ceil(cap / 2)));
-  const urgentSpawn = needy.some(
-    r => r.structureType === STRUCTURE_SPAWN && r.store.getFreeCapacity(RESOURCE_ENERGY) >= 50
-  );
+  let urgentSpawn = false;
+  for (const r of needy) {
+    if (r.structureType === STRUCTURE_SPAWN && r.store.getFreeCapacity(RESOURCE_ENERGY) >= 50) {
+      urgentSpawn = true;
+      break;
+    }
+  }
 
   if (carried === 0) creep.memory.d = false;
   if (
@@ -259,59 +544,39 @@ export function runFilling(
   const atBank = range(creep.pos.x, creep.pos.y, at.x, at.y) <= 1;
   if (atBank) deliveredTtl = markArrived(creep);
 
-  /** Another filler still loads from a bank with too little for both: take a free tile there or stay, or the two trade places for good. */
-  const waitForBank = (): boolean => {
-    const scarce = (pile?.amount ?? 0) + (store?.store[RESOURCE_ENERGY] ?? 0) < cap;
-    const taken = peers.some(
-      p =>
-        p.hasRoom &&
-        (needy.length === 0 || p.loading) &&
-        range(p.x, p.y, at.x, at.y) <= 1 &&
-        range(p.x, p.y, creep.pos.x, creep.pos.y) <= 1
-    );
-    if (!scarce || !taken) return false;
-    const terrain = creep.room.getTerrain();
-    for (let x = at.x - 1; x <= at.x + 1; x++) {
-      for (let y = at.y - 1; y <= at.y + 1; y++) {
-        if (range(x, y, creep.pos.x, creep.pos.y) > 1 || terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-        if (blocked.has(x * 50 + y) || creep.room.lookForAt(LOOK_CREEPS, x, y).length > 0) continue;
-        creep.move(creep.pos.getDirectionTo(x, y));
-        return true;
-      }
-    }
-    return true;
-  };
-
-  const goHome = (): void => {
-    if (atBank || waitForBank()) return;
-    const homeTarget = { x: at.x, y: at.y, room: hub.room };
-    const sac = openLaneHome(creep, sacs, blocked, homeTarget);
-    if (sac) followPath(creep, sac, 0, blocked, hub.room, homeTarget);
-    else moveToward(creep, homeTarget, 1);
-  };
-
   const ttl = creep.ticksToLive ?? CREEP_LIFE_TIME;
   let retireEmpty = ttl <= 2;
   let flushDepositAfterTransfer: { pos: RoomPosition } | undefined;
   if (ttl <= 54) {
     const storage = storageOf(hub);
     const bankPos = hub.bank;
-    const deposit =
-      storage && storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-        ? storage
-        : hub.stores?.find(
-            s =>
-              (!bankPos || (s.pos.x === bankPos.x && s.pos.y === bankPos.y)) &&
-              s.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-          );
+    let deposit: typeof storage | NonNullable<WorldNode["stores"]>[number] | undefined;
+    if (storage && storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+      deposit = storage;
+    } else if (hub.stores) {
+      for (const s of hub.stores) {
+        if (
+          (!bankPos || (s.pos.x === bankPos.x && s.pos.y === bankPos.y)) &&
+          s.store.getFreeCapacity(RESOURCE_ENERGY) > 0
+        ) {
+          deposit = s;
+          break;
+        }
+      }
+    }
     const depositPos = deposit?.pos ?? at;
-    const distToDeposit = range(creep.pos.x, creep.pos.y, depositPos.x, depositPos.y);
+    const cx = creep.pos.x;
+    const cy = creep.pos.y;
+    const distToDeposit = range(cx, cy, depositPos.x, depositPos.y);
     const idleThreshold = Math.max(10, distToDeposit + 4);
-    const hasAdjNeedy = needy.some(r => near(creep, r));
-    const minNeedyDist = needy.reduce(
-      (min, r) => Math.min(min, range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y)),
-      Infinity
-    );
+    let minNeedyDist = Infinity;
+    let adjNeedy: Refill | undefined;
+    for (const r of needy) {
+      const d = range(cx, cy, r.pos.x, r.pos.y);
+      if (d < minNeedyDist) minNeedyDist = d;
+      if (!adjNeedy && d <= 1) adjNeedy = r;
+    }
+    const hasAdjNeedy = adjNeedy !== undefined;
     const noNeedyReachable = needy.length > 0 && minNeedyDist > Math.max(1, ttl - 1);
     const lowTtlForLoad = needy.length > 0 && ttl <= distToDeposit + Math.max(0, minNeedyDist - 1) * 2 + 2;
     const mustReturn = Boolean(deposit) && carried > 0 && ttl <= distToDeposit + 4;
@@ -328,20 +593,17 @@ export function runFilling(
       creep.memory.toSpawn = false;
       creep.memory.d = false;
       if (near(creep, deposit!)) creep.transfer(deposit!, RESOURCE_ENERGY);
-      else if (!atBank && range(deposit!.pos.x, deposit!.pos.y, at.x, at.y) <= 1) goHome();
-      else moveToward(creep, { x: deposit!.pos.x, y: deposit!.pos.y, room: hub.room }, 1);
-      return done();
+      else if (!atBank && range(deposit!.pos.x, deposit!.pos.y, at.x, at.y) <= 1) {
+        goHomeToBank(creep, hub, sacs, blocked, at, atBank, cap, pile, store, needy.length, peers);
+      } else moveToward(creep, { x: deposit!.pos.x, y: deposit!.pos.y, room: hub.room }, 1);
+      return energyReport(hub.id, output, c0, deliveredTtl);
     }
     if (ttl <= 2 && carried > 0 && deposit && near(creep, deposit)) {
-      const adj = needy.find(r => near(creep, r));
-      const adjFree = adj?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
-      if (
-        (ttl <= 1 && adjFree < carried) ||
-        (ttl === 2 && needy.every(r => range(creep.pos.x, creep.pos.y, r.pos.x, r.pos.y) > ttl))
-      ) {
+      const adjFree = adjNeedy?.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+      if ((ttl <= 1 && adjFree < carried) || (ttl === 2 && minNeedyDist > ttl)) {
         creep.memory.toSpawn = false;
         creep.transfer(deposit, RESOURCE_ENERGY);
-        return done();
+        return energyReport(hub.id, output, c0, deliveredTtl);
       }
     }
   }
@@ -350,7 +612,7 @@ export function runFilling(
     creep.memory.toSpawn = false;
     if (hub.spawns && hub.spawns.length > 0) creep.memory.recycle = true;
     stepOffExit(creep, hub, { reusePath: 4 });
-    return done();
+    return energyReport(hub.id, output, c0, deliveredTtl);
   }
   if (!retireEmpty && carried === 0 && (creep.memory.retired || creep.memory.recycle)) {
     delete creep.memory.retired;
@@ -362,7 +624,7 @@ export function runFilling(
     creep.memory.toSpawn = false;
     let took = 0;
     let depleted = false;
-    if (!atBank) goHome();
+    if (!atBank) goHomeToBank(creep, hub, sacs, blocked, at, atBank, cap, pile, store, needy.length, peers);
     else if (pile && near(creep, pile)) {
       if (creep.pickup(pile) === OK) {
         took = Math.min(free, pile.amount);
@@ -376,98 +638,67 @@ export function runFilling(
     } else {
       stepOffExit(creep, hub, { reusePath: 4 });
     }
-    if (took > 0 && needy.length > 0 && !needy.some(r => near(creep, r))) {
+    if (took > 0 && needy.length > 0 && !findAdjacentRefill(creep, needy)) {
       const expected = Math.min(cap, carried + took);
       const willDepart =
         expected >= cap || expected >= need || (depleted && (expected >= minLoad || (urgentSpawn && expected >= 50)));
       if (willDepart) walkToRefill(creep, hub, sacs, blocked, needy, slot, peers);
     }
-    return done();
+    return energyReport(hub.id, output, c0, deliveredTtl);
   }
 
-  const adjacent = needy.find(r => near(creep, r));
+  const adjacent = findAdjacentRefill(creep, needy);
   let left = carried;
   let rest = needy;
   if (adjacent && creep.transfer(adjacent, RESOURCE_ENERGY) === OK) {
     output = Math.min(carried, adjacent.store.getFreeCapacity(RESOURCE_ENERGY));
     left -= output;
-    rest = needy.filter(r => r !== adjacent);
+    if (needy.length === 1) {
+      rest = [];
+    } else {
+      rest = [];
+      for (const r of needy) {
+        if (r !== adjacent) rest.push(r);
+      }
+    }
   }
 
   // Transfer and move share a tick: step on as soon as nothing else is in reach.
-  if (left === 0) goHome();
+  if (left === 0) goHomeToBank(creep, hub, sacs, blocked, at, atBank, cap, pile, store, needy.length, peers);
   else if (rest.length === 0) {
     creep.memory.toSpawn = false;
     const home = sacs[0];
     if (home && !adjacent) {
       const mTile = home.path[home.mouth];
       const terrain = creep.room.getTerrain();
-      const isRoad = (x: number, y: number): boolean =>
-        creep.room.lookForAt(LOOK_STRUCTURES, x, y).some(s => s.structureType === STRUCTURE_ROAD) ||
-        creep.room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(s => s.structureType === STRUCTURE_ROAD);
-      const canPark = (x: number, y: number): boolean =>
-        x >= 1 &&
-        x <= 48 &&
-        y >= 1 &&
-        y <= 48 &&
-        terrain.get(x, y) !== TERRAIN_MASK_WALL &&
-        !blocked.has(x * 50 + y) &&
-        !isRoad(x, y);
-      const occ = (x: number, y: number): boolean =>
-        creep.room.lookForAt(LOOK_CREEPS, x, y).some(c => c.id !== creep.id);
-      const nearMouth = (x: number, y: number): boolean => Boolean(mTile && range(x, y, mTile.x, mTile.y) <= 1);
-      const nearBank = (x: number, y: number): boolean => range(x, y, at.x, at.y) <= 1;
-      const pickPark = (
-        anchors: { x: number; y: number }[],
-        preferFirst: boolean
-      ): { x: number; y: number } | undefined => {
-        let best: { x: number; y: number; score: number } | undefined;
-        for (let ai = 0; ai < anchors.length; ai++) {
-          const anchor = anchors[ai];
-          const prio = preferFirst && ai === 0 ? 0 : preferFirst ? 100 : 0;
-          for (let dx = -1; dx <= 1; dx++) {
-            for (let dy = -1; dy <= 1; dy++) {
-              const x = anchor.x + dx;
-              const y = anchor.y + dy;
-              if (!canPark(x, y) || occ(x, y)) continue;
-              const d = range(creep.pos.x, creep.pos.y, x, y);
-              const sw = terrain.get(x, y) === TERRAIN_MASK_SWAMP ? 10 : 0;
-              const score = prio + d * 2 + sw;
-              if (!best || score < best.score) best = { x, y, score };
-            }
-          }
-        }
-        return best;
-      };
+      const room = creep.room;
+      const cx = creep.pos.x;
+      const cy = creep.pos.y;
+      const nearMouth = mTile !== undefined && range(cx, cy, mTile.x, mTile.y) <= 1;
 
       let moved = false;
-      if (mTile && canPark(mTile.x, mTile.y)) {
-        if (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) {
-          if (!occ(mTile.x, mTile.y)) {
+      if (mTile && canParkTile(room, terrain, blocked, mTile.x, mTile.y)) {
+        if (cx !== mTile.x || cy !== mTile.y) {
+          if (!isOccupiedByOther(room, mTile.x, mTile.y, creep.id)) {
             followPath(creep, home, home.mouth, blocked, hub.room);
             moved = true;
-          } else if (!(canPark(creep.pos.x, creep.pos.y) && nearMouth(creep.pos.x, creep.pos.y))) {
-            const park = pickPark([mTile, at], true);
+          } else if (!(canParkTile(room, terrain, blocked, cx, cy) && nearMouth)) {
+            const park = pickParkTile(creep, terrain, blocked, [mTile, at], true);
             if (park) {
               moveToward(creep, { x: park.x, y: park.y, room: hub.room }, 0, { reusePath: 3 });
               moved = true;
             }
           }
         }
-      } else if (
-        !(
-          canPark(creep.pos.x, creep.pos.y) &&
-          (nearMouth(creep.pos.x, creep.pos.y) || nearBank(creep.pos.x, creep.pos.y))
-        )
-      ) {
-        const park = pickPark(mTile ? [mTile, at] : [at], false);
+      } else if (!(canParkTile(room, terrain, blocked, cx, cy) && (nearMouth || atBank))) {
+        const park = pickParkTile(creep, terrain, blocked, mTile ? [mTile, at] : [at], false);
         if (park) {
           moveToward(creep, { x: park.x, y: park.y, room: hub.room }, 0, { reusePath: 3 });
           moved = true;
         } else if (
           mTile &&
-          (creep.pos.x !== mTile.x || creep.pos.y !== mTile.y) &&
-          !(occ(mTile.x, mTile.y) && nearMouth(creep.pos.x, creep.pos.y))
+          (cx !== mTile.x || cy !== mTile.y) &&
+          !(isOccupiedByOther(room, mTile.x, mTile.y, creep.id) && nearMouth)
         ) {
           followPath(creep, home, home.mouth, blocked, hub.room);
           moved = true;
@@ -479,13 +710,39 @@ export function runFilling(
     }
   } else if (flushDepositAfterTransfer && !near(creep, flushDepositAfterTransfer)) {
     creep.memory.toSpawn = false;
-    if (!atBank && range(flushDepositAfterTransfer.pos.x, flushDepositAfterTransfer.pos.y, at.x, at.y) <= 1) goHome();
-    else
+    if (!atBank && range(flushDepositAfterTransfer.pos.x, flushDepositAfterTransfer.pos.y, at.x, at.y) <= 1) {
+      goHomeToBank(creep, hub, sacs, blocked, at, atBank, cap, pile, store, needy.length, peers);
+    } else {
       moveToward(creep, { x: flushDepositAfterTransfer.pos.x, y: flushDepositAfterTransfer.pos.y, room: hub.room }, 1);
-  } else if (!rest.some(r => near(creep, r))) {
+    }
+  } else if (!findAdjacentRefill(creep, rest)) {
     walkToRefill(creep, hub, sacs, blocked, rest, slot, peers);
   }
-  return done();
+  return energyReport(hub.id, output, c0, deliveredTtl);
+}
+
+let cachedFillTick = -1;
+let cachedFillRoom = "";
+let cachedFillCreeps: Creep[] | undefined;
+let cachedFillJob: string | undefined;
+let cachedFillCrew: Creep[] = [];
+
+function getFillerCrew(creeps: Creep[], roomName: string, job: string | undefined): Creep[] {
+  const tick = Game.time;
+  if (cachedFillTick === tick && cachedFillRoom === roomName && cachedFillCreeps === creeps && cachedFillJob === job) {
+    return cachedFillCrew;
+  }
+  const crew: Creep[] = [];
+  for (const c of creeps) {
+    if (!c.spawning && c.memory.job === job) crew.push(c);
+  }
+  if (crew.length > 1) crew.sort((a, b) => a.name.localeCompare(b.name));
+  cachedFillTick = tick;
+  cachedFillRoom = roomName;
+  cachedFillCreeps = creeps;
+  cachedFillJob = job;
+  cachedFillCrew = crew;
+  return crew;
 }
 
 export const fillOp: CreepOpType<"fill"> = {
@@ -505,25 +762,26 @@ export const fillOp: CreepOpType<"fill"> = {
   run: ({ graph, sacs }, i, creep) => {
     const hub = graph.nodes[i.supply.at];
     if (!hub) return null;
-    const crew = graph.rooms[graph.roomName].creeps
-      .filter(c => !c.spawning && c.memory.job === creep.memory.job)
-      .sort((a, b) => a.name.localeCompare(b.name));
-    const slot = Math.max(
-      0,
-      crew.findIndex(c => c.id === creep.id)
-    );
-    const peers = crew
-      .map((c, idx) => ({ c, idx }))
-      .filter(p => p.c.id !== creep.id)
-      .map(({ c, idx }) => ({
-        x: c.pos.x,
-        y: c.pos.y,
-        energy: c.store[RESOURCE_ENERGY],
-        slot: idx,
-        toSpawn: Boolean(c.memory.toSpawn),
-        loading: !c.memory.d,
-        hasRoom: c.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-      }));
+    const crew = getFillerCrew(graph.rooms[graph.roomName].creeps, graph.roomName, creep.memory.job);
+    let slot = 0;
+    const peers: FillerPeer[] = [];
+    const selfId = creep.id;
+    for (let idx = 0; idx < crew.length; idx++) {
+      const c = crew[idx];
+      if (c.id === selfId) {
+        slot = idx;
+      } else {
+        peers.push({
+          x: c.pos.x,
+          y: c.pos.y,
+          energy: c.store[RESOURCE_ENERGY],
+          slot: idx,
+          toSpawn: Boolean(c.memory.toSpawn),
+          loading: !c.memory.d,
+          hasRoom: c.store.getFreeCapacity(RESOURCE_ENERGY) > 0
+        });
+      }
+    }
     return runFilling(hub, sacs, graph.obstaclePositions, creep, slot, peers);
   }
 };
