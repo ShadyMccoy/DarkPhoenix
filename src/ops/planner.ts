@@ -112,21 +112,21 @@ import {
 import { BoostRequest, Goods, LabGoal, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
 import { ClaimTarget, HeldRemote, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
+import { BATCH, chooseGoal } from "./chemistry";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { MIN_LOT, Market, ORE_CAP, bestSale, creditWorth, fullLot, keepWorth, shipShare, usualWorth } from "./worth";
 import type { Raid, Wall } from "./ambient";
 import { Survey, bestSite, colonySite, holdsTile, offeredSites, paysBack, propose, siteId, tilesLeft } from "./sites";
 import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock";
 import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
+import { huntBoostNeeds, mineableSources } from "./nodes";
 import { roundTripOf, scavengeCrew } from "./defs/scavenge";
-import { BATCH, chooseGoal } from "./chemistry";
 import { CPU_PRICE } from "./upgradeScore";
 import { DEFAULT_ENERGY_RESERVE } from "./boostShare";
 import { FUEL_LOAD } from "./defs/haulMineral";
 import { boostWalkLoss } from "./defs/react";
 import { computeRoomPlacement } from "./placement";
 import { crossId } from "./shards";
-import { huntBoostNeeds, mineableSources } from "./nodes";
 import { needsClaimRefresh } from "./colonies";
 import { roomsRange } from "./paths";
 import { towerMend } from "./upkeep";
@@ -4576,12 +4576,20 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const dist = Math.max(1, edgeDist(graph, spawnNode.id, terminalNode.id));
     if (!Number.isFinite(dist)) return;
     const walk = walkTo(graph, spawnNode.id);
-    const body = haulerBodyFor(SOURCE_RATE, dist, Math.min(budget, 8 * (PART_COST.carry + PART_COST.move)), false);
+    const urgentPrime =
+      needPrime && deskEnergy < DEFAULT_ENERGY_RESERVE && (storage.store[RESOURCE_ENERGY] ?? 0) >= TERM_PRIME_MIN_BANK;
+    let body = haulerBodyFor(SOURCE_RATE, dist, Math.min(budget, 8 * (PART_COST.carry + PART_COST.move)), false);
     if (!body) return;
-    const hire = scoreSpawn(body, walk);
-    const score = scoreMinHaul(body, dist, hire.arrivalTtl ?? 0, Infinity);
+    let hire = scoreSpawn(body, walk);
+    let score = scoreMinHaul(body, dist, hire.arrivalTtl ?? 0, Infinity);
+    if (!score.ok || !leavesBurners(score.consumes.energyEt, score.consumes.spawnPartsEt)) {
+      if (!urgentPrime) return;
+      body = { work: 0, carry: 2, move: 2 };
+      hire = scoreSpawn(body, walk);
+      score = scoreMinHaul(body, dist, hire.arrivalTtl ?? 0, Infinity);
+      if (!score.ok) return;
+    }
     const { energyEt, spawnPartsEt } = score.consumes;
-    if (!score.ok || !leavesBurners(energyEt, spawnPartsEt)) return;
     ops.push(
       ...makeCrewedOp(
         "minHaul",
@@ -4597,7 +4605,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           fuel,
           broke: paying && Boolean(shopping?.broke)
         },
-        { priority: 65, replaceLead: 0 }
+        { priority: urgentPrime ? 110 : 65, replaceLead: 0 }
       )
     );
     spawnUsed += spawnPartsEt;
