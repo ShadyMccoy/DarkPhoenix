@@ -89,6 +89,10 @@ export function propose(home: string, offer: Offer): Site {
 export const paybackTicks = (site: { cost: number; gainEt: number }): number =>
   site.gainEt > 0 ? site.cost / site.gainEt : Infinity;
 
+/** Whether a site earns what it still costs while the room is ours. */
+export const paysBack = (graph: NodeGraph, site: { cost: number; gainEt: number }): boolean =>
+  paybackTicks(site) < (graph.leavesIn ?? Infinity);
+
 /** Body cost of the crews hauling on the legs `match` picks. */
 function haulCost(ops: Op[], match: (leg: { from: string; to: string }) => boolean): number {
   let sum = 0;
@@ -1494,7 +1498,7 @@ export function layRoad(graph: NodeGraph, site: Site, tiles: RoadTile[]): void {
 export function offeredSites(survey: Survey): Site[] {
   return STRATEGIES.reduce<Offer[]>((list, strategy) => list.concat(strategy(survey)), [])
     .map(offer => propose(survey.graph.roomName, offer))
-    .filter(site => levelAllows(survey.graph, site) && paybackTicks(site) < Infinity);
+    .filter(site => levelAllows(survey.graph, site) && paysBack(survey.graph, site));
 }
 
 /** The shortest payback wins; ties go to the earlier strategy. A route under way keeps

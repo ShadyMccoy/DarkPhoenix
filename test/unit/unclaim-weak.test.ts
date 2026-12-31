@@ -2,6 +2,7 @@
 import { assert } from "chai";
 import {
   CLAIMER_COST,
+  LEAVES_WITHIN,
   Land,
   SHED_HYSTERESIS,
   rankOwnerSig,
@@ -527,6 +528,44 @@ describe("UNCLAIM-WEAK (nodes.ts & roomRank.ts integration)", () => {
     (global as any).Memory.opsFoes = { enemy: 200 };
     (global as any).Game = makeGame(raidedRooms, 2, {}, 206);
     assert.isUndefined(buildNodeGraph(raidedRooms.W1N1 as any).shed);
+  });
+
+  const staysOf = (rooms: Record<string, any>): Record<string, number | undefined> => ({
+    W1N1: buildNodeGraph(rooms.W1N1 as any).leavesIn,
+    W2N1: buildNodeGraph(rooms.W2N1 as any).leavesIn
+  });
+
+  it("LEAVING-ROOM: only the room picked for unclaiming is leaving", () => {
+    const rooms = baseRooms();
+    seedRanks(rooms);
+    (global as any).Game = makeGame(rooms, 2, {}, 220);
+    assert.deepEqual(staysOf(rooms), { W1N1: undefined, W2N1: LEAVES_WITHIN });
+  });
+
+  it("LEAVING-ROOM: the next to go is leaving already while another claim is underway", () => {
+    const rooms = baseRooms();
+    seedRanks(rooms);
+    const claimer = {
+      name: "clm1",
+      spawning: false,
+      room: rooms.W1N1,
+      memory: { job: "claim:ctrl:c_w1n2", opRoom: "W1N1" }
+    };
+    (global as any).Game = makeGame(rooms, 2, { clm1: claimer }, 221);
+    assert.isUndefined(buildNodeGraph(rooms.W1N1 as any).shed);
+    assert.deepEqual(staysOf(rooms), { W1N1: undefined, W2N1: LEAVES_WITHIN });
+  });
+
+  it("LEAVING-ROOM: the weakest room stays when no open room beats it, or a slot is free", () => {
+    const rooms = baseRooms();
+    seedRanks(rooms);
+    (global as any).Memory.roomRanks.W1N2.mean = 37;
+    (global as any).Game = makeGame(rooms, 2, {}, 222);
+    assert.deepEqual(staysOf(rooms), { W1N1: undefined, W2N1: undefined });
+
+    seedRanks(rooms);
+    (global as any).Game = makeGame(rooms, 3, {}, 223);
+    assert.deepEqual(staysOf(rooms), { W1N1: undefined, W2N1: undefined });
   });
 
   it("waits in buildNodeGraph when the weakest standing room is the only able home", () => {

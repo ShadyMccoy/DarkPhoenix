@@ -112,7 +112,7 @@ import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { MIN_LOT, Market, ORE_CAP, bestSale, creditWorth, fullLot, keepWorth, shipShare, usualWorth } from "./worth";
 import type { Raid, Wall } from "./ambient";
-import { Survey, bestSite, colonySite, holdsTile, offeredSites, propose, siteId, tilesLeft } from "./sites";
+import { Survey, bestSite, colonySite, holdsTile, offeredSites, paysBack, propose, siteId, tilesLeft } from "./sites";
 import { bankFlow, bankReserve, bankSpare, bankedEnergy, keepStock, stockFlow } from "./stock";
 import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { roundTripOf, scavengeCrew } from "./defs/scavenge";
@@ -1230,10 +1230,14 @@ function standingSite(graph: NodeGraph, standing: ConstructionSite, prior?: OpPl
  * is weighed again beside every other site. */
 function nextSite(survey: Survey, prior?: OpPlan): Site | null {
   const { graph } = survey;
-  const other = graph.openSites.find(s => s.structureType !== STRUCTURE_ROAD);
+  const isWorthFinishing = (s: ConstructionSite): boolean =>
+    graph.leavesIn === undefined ||
+    paysBack(graph, { cost: s.progressTotal - s.progress, gainEt: standingSite(graph, s, prior).gainEt });
+  const open = graph.openSites.filter(isWorthFinishing);
+  const other = open.find(s => s.structureType !== STRUCTURE_ROAD);
   if (other) return standingSite(graph, other, prior);
   const sites = offeredSites(survey);
-  const stray = graph.openSites.find(s => !sites.some(site => holdsTile(site, s.pos.roomName, s.pos)));
+  const stray = open.find(s => !sites.some(site => holdsTile(site, s.pos.roomName, s.pos)));
   return stray ? standingSite(graph, stray, prior) : bestSite(survey, sites);
 }
 
@@ -1439,7 +1443,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     focusTerm !== undefined &&
     Boolean(graph.terminalNode?.terminal) &&
     wantsEnergy(focusTerm.room, storedOf(focusTerm.room, focusBank) + focusTerm.bufferedEnergy);
-  const yieldToClimbing = (pooling || (rcl === 8 && hasClimbingNeighbor)) && !downgrading;
+  const yieldToClimbing =
+    (pooling || ((rcl === 8 || graph.leavesIn !== undefined) && hasClimbingNeighbor)) && !downgrading;
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
   // zero "home" vs "remote" split and path-independent once reserving is affordable!
@@ -4582,7 +4587,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
               : 1;
           const loss = shipShare(range);
           const needEt = wantEt - (target.inflowEt ?? 0);
-          const cap = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
+          const cap = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss, graph.leavesIn)));
           const loaderEt = termLoadBodyEt(Math.min(needEt, cap));
           const mostEt = Math.min(Math.max(0, idle - loaderEt) / (1 + loss), needEt);
           const sendCap = Math.max(0, cap - loaderEt) / (1 + loss);
@@ -4599,7 +4604,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const hScore = hBody ? scoreHaul(hBody, landDist, scoreSpawn(hBody, landDist).arrivalTtl ?? 0, mostEt) : null;
           if (hScore?.ok && loss >= hScore.consumes.energyEt / hScore.outputEt) continue;
         }
-        const cap = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss)));
+        const cap = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss, graph.leavesIn)));
         const flowEt = Math.min(mostEt, Math.max(0, cap - termLoadBodyEt(Math.min(mostEt, cap))) / (1 + loss));
         if (flowEt < 1) continue;
         const targetFree = target.terminal?.store?.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
@@ -4794,7 +4799,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       const loss = quoteEach.consumes.energyEt / quoteEach.outputEt;
       const flowEt = Math.min(
         needEt,
-        Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss))) / (1 + loss)
+        Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, loss, graph.leavesIn))) / (1 + loss)
       );
       if (flowEt < 1) continue;
       const fleet = haulerFleetFor(flowEt, dist, budget);
@@ -4808,7 +4813,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (count < 1) continue;
       const bodyCostEt = count * each.consumes.energyEt;
       const eachLoss = each.consumes.energyEt / each.outputEt;
-      const sendLimit = Math.min(idle, liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, eachLoss)));
+      const sendLimit = Math.min(
+        idle,
+        liveLeft + stockFlow(bankSpare(graph), keepStock(burnEt, eachLoss, graph.leavesIn))
+      );
       const sent = Math.min(flowEt, count * each.outputEt, Math.max(0, sendLimit - bodyCostEt));
       if (sent < 1) continue;
       ops.push(
