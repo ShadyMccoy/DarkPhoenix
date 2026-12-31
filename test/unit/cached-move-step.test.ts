@@ -156,4 +156,27 @@ describe("cachedMoveTo (PERF CACHED-MOVE-STEP)", () => {
     assert.equal(moves.length, 0);
     assert.equal(moveTos.length, 2);
   });
+
+  it("falls back to moveTo if bumped back to origin after advancing past step 0 (splice parity)", () => {
+    const dest = makePos(24, 14, "W1N1");
+    const mem = {
+      _move: {
+        dest: { x: 24, y: 14, room: "W1N1" },
+        time: 100,
+        room: "W1N1",
+        path: "241768823"
+      }
+    };
+    const { creep, moves, moveTos } = makeCreep("b1", makePos(24, 17, "W1N1"), mem);
+    (global as any).Game.creeps = { b1: creep };
+
+    cachedMoveTo(creep, dest, { reusePath: 10 });
+    assert.deepEqual(moves, [8]);
+    assert.equal(moveTos.length, 0);
+
+    (global as any).Game.time = 101;
+    creep.pos = makePos(25, 16, "W1N1");
+    cachedMoveTo(creep, dest, { reusePath: 10 });
+    assert.equal(moveTos.length, 1);
+  });
 });

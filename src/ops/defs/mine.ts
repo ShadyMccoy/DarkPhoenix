@@ -17,7 +17,17 @@ import {
 } from "./shared";
 import type { OpScore, Refill, WorldNode } from "../types";
 import { Report, amount } from "../flow";
-import { moveToward } from "./move";
+import { cachedMoveTo, moveToward } from "./move";
+
+const OPTS_REUSE_5: MoveToOpts = { reusePath: 5 };
+const OPTS_REUSE_10: MoveToOpts = { reusePath: 10 };
+const OPTS_R1_REUSE_10: MoveToOpts = { range: 1, reusePath: 10 };
+
+function moveToObj(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): ScreepsReturnCode {
+  return creep.memory && Object.prototype.hasOwnProperty.call(creep.memory, "_move")
+    ? cachedMoveTo(creep, target.pos, opts)
+    : creep.moveTo(target as unknown as RoomPosition, opts);
+}
 
 function harvestBoostMult(boost?: BoostInput): number {
   let mult = 1;
@@ -469,7 +479,7 @@ export function runSourceMining(
         return energyReport(handTo, output, c0, deliveredTtl);
       }
       if (creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0 && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-        if (!atLink) creep.moveTo(link, { reusePath: 5 });
+        if (!atLink) moveToObj(creep, link, OPTS_REUSE_5);
         else creep.transfer(link, RESOURCE_ENERGY);
         return energyReport(handTo, output, c0, deliveredTtl);
       }
@@ -500,7 +510,7 @@ export function runSourceMining(
         }
       }
       if (bestX >= 0) {
-        creep.moveTo(new RoomPosition(bestX, bestY, sourceNode.room), { reusePath: 10 });
+        cachedMoveTo(creep, new RoomPosition(bestX, bestY, sourceNode.room), OPTS_REUSE_10);
         return energyReport(handTo, output, c0, deliveredTtl);
       }
     }
@@ -532,7 +542,7 @@ export function runSourceMining(
           return energyReport(handTo, output, c0, deliveredTtl);
         }
         if (!(sameJob && occPower === workHarvestPower && near(creep, park))) {
-          creep.moveTo(park, { reusePath: 10 });
+          moveToObj(creep, park, OPTS_REUSE_10);
         }
         if (near(creep, src) && src.energy > 0) {
           if (creep.harvest(src) === OK) output = claimHarvest(src, workHarvestPower);
@@ -577,7 +587,7 @@ export function runSourceMining(
           creep.room.lookForAt(LOOK_CREEPS, tx, ty).length > 0 ||
           hasObstacleStructOrSite(creep.room, tx, ty, true);
         if (!blocked) {
-          if (creep.fatigue === 0) creep.moveTo(mainPile, { reusePath: 5 });
+          if (creep.fatigue === 0) moveToObj(creep, mainPile, OPTS_REUSE_5);
           if (near(creep, src)) {
             deliveredTtl = markArrived(creep);
             if (creep.getActiveBodyparts(CARRY) > 0 && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) {
@@ -625,7 +635,7 @@ export function runSourceMining(
         if (near(creep, weakOcc)) {
           if (creep.fatigue === 0) creep.move(creep.pos.getDirectionTo(weakOcc));
         } else {
-          creep.moveTo(weakOcc, { range: 1, reusePath: 10 });
+          moveToObj(creep, weakOcc, OPTS_R1_REUSE_10);
         }
       } else {
         moveToward(creep, sourceNode, 1);

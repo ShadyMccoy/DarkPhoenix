@@ -192,6 +192,8 @@ function runKeeperCase(bot, c, { warm, ticks, draw = 0, boost = false, market = 
     sim.addRoomObjects(HOME, BOOST_LABS.map(p => ({ type: "lab", ...p })));
   }
   if (market) {
+    sim.setHistory("energy", Array(14).fill(148));
+    sim.setHistory("X", Array(14).fill(898));
     for (const [resourceType, price] of Object.entries(BOOST_MARKET_BIDS)) {
       sim.addOrder({ type: "buy", resourceType, price, amount: 1000000, roomName: HOME });
     }

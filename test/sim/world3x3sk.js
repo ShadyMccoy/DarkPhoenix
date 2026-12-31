@@ -235,23 +235,49 @@ function buildSeededInfra(spec, terrain, level, spawnEnergy, name) {
   const free = (x, y) => x >= 2 && x <= 47 && y >= 2 && y <= 47 && terrain[y][x] !== "#" && !used.has(`${x},${y}`);
 
   const storPos = [sx + 2, sy];
-  const termPos = [sx + 3, sy + 2];
-  const posts = [
-    [sx + 3, sy + 3],
-    [sx + 2, sy + 3]
-  ];
-  const labSpots = [
-    [sx + 2, sy + 2],
-    [sx + 2, sy + 4],
-    [sx + 3, sy + 4],
-    [sx + 4, sy + 2],
-    [sx + 4, sy + 3],
-    [sx + 4, sy + 4]
-  ];
+  const termPos = level >= 8 ? [sx + 3, sy + 1] : [sx + 3, sy + 2];
+  const posts =
+    level >= 8
+      ? [
+          [sx + 3, sy + 2],
+          [sx + 2, sy + 3]
+        ]
+      : [
+          [sx + 3, sy + 3],
+          [sx + 2, sy + 3]
+        ];
+  const labSpots =
+    level >= 8
+      ? [
+          [sx + 2, sy + 1],
+          [sx + 2, sy + 2],
+          [sx + 3, sy + 3],
+          [sx + 4, sy + 1],
+          [sx + 4, sy + 2],
+          [sx + 4, sy + 3],
+          [sx + 1, sy + 2],
+          [sx + 1, sy + 3],
+          [sx + 1, sy + 4],
+          [sx + 2, sy + 4]
+        ]
+      : [
+          [sx + 2, sy + 2],
+          [sx + 2, sy + 4],
+          [sx + 3, sy + 4],
+          [sx + 4, sy + 2],
+          [sx + 4, sy + 3],
+          [sx + 4, sy + 4]
+        ];
   mark(...storPos);
   mark(...termPos);
   for (const p of posts) mark(...p);
   for (const l of labSpots) mark(...l);
+  if (level >= 8) {
+    mark(sx + 3, sy + 4);
+    mark(sx + 4, sy + 4);
+    mark(sx + 5, sy + 3);
+    mark(sx + 5, sy + 2);
+  }
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) mark(sx + dx, sy + dy);
   }
@@ -264,7 +290,7 @@ function buildSeededInfra(spec, terrain, level, spawnEnergy, name) {
       y: termPos[1],
       store: { energy: 5000, [spec.mineral.mineralType]: 2000 }
     });
-    const maxLabs = Math.min(level >= 7 ? 6 : 3, C.CONTROLLER_STRUCTURES.lab[level] || 0);
+    const maxLabs = Math.min(level >= 8 ? 10 : level >= 7 ? 6 : 3, C.CONTROLLER_STRUCTURES.lab[level] || 0);
     for (let i = 0; i < maxLabs; i++) {
       const [lx, ly] = labSpots[i];
       out.push({ type: "lab", x: lx, y: ly });
@@ -273,6 +299,10 @@ function buildSeededInfra(spec, terrain, level, spawnEnergy, name) {
   if (level >= 7 && free(sx - 2, sy)) {
     mark(sx - 2, sy);
     out.push({ type: "spawn", name: `Spawn2_${name}`, x: sx - 2, y: sy, energy: spawnEnergy });
+  }
+  if (level >= 8 && free(sx - 2, sy + 2)) {
+    mark(sx - 2, sy + 2);
+    out.push({ type: "spawn", name: `Spawn3_${name}`, x: sx - 2, y: sy + 2, energy: spawnEnergy });
   }
 
   const extCap = C.CONTROLLER_STRUCTURES.extension[level] || 0;

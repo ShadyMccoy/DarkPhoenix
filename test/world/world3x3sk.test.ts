@@ -147,16 +147,63 @@ describe("3x3 SK gym world", () => {
         assert.equal(exts.length, C.CONTROLLER_STRUCTURES.extension[level], `${room} ext count`);
         assert.equal(spawns.length, expectSpawns, `${room} spawn count`);
         const p1 = { x: term.x, y: term.y + 1 };
-        const p2 = { x: term.x - 1, y: term.y + 1 };
+        const p2 = level >= 8 ? { x: term.x - 1, y: term.y + 2 } : { x: term.x - 1, y: term.y + 1 };
         for (const lab of labs) {
           const d1 = Math.max(Math.abs(lab.x - p1.x), Math.abs(lab.y - p1.y));
           const d2 = Math.max(Math.abs(lab.x - p2.x), Math.abs(lab.y - p2.y));
           assert.isAtMost(Math.min(d1, d2), 1, `${room} lab (${lab.x},${lab.y}) reachable from posts`);
         }
+        if (labs.length >= 3) {
+          const hasPair = labs.some((a: any, i: number) =>
+            labs.some(
+              (b: any, j: number) =>
+                i !== j &&
+                labs.every(
+                  (c: any, k: number) =>
+                    k === i ||
+                    k === j ||
+                    (Math.max(Math.abs(c.x - a.x), Math.abs(c.y - a.y)) <= 2 &&
+                      Math.max(Math.abs(c.x - b.x), Math.abs(c.y - b.y)) <= 2)
+                )
+            )
+          );
+          assert.isTrue(hasPair, `${room} has 2 input labs within range 2 of all ${labs.length} labs`);
+          const g = makeGrid(
+            Number(/^W(\d+)N(\d+)$/.exec(room)![1]),
+            Number(/^W(\d+)N(\d+)$/.exec(room)![2]),
+            ROOM_SPECS[room]
+          );
+          const blocked = new Set(
+            inRoom
+              .filter(o => ["spawn", "storage", "terminal", "lab", "extension", "tower"].includes(o.type))
+              .map(o => `${o.x},${o.y}`)
+          );
+          const sp = spawns[0];
+          const q: [number, number][] = [[sp.x - 1, sp.y]];
+          const seen = new Set([`${sp.x - 1},${sp.y}`]);
+          while (q.length > 0) {
+            const [cx, cy] = q.shift()!;
+            for (let dx = -1; dx <= 1; dx++) {
+              for (let dy = -1; dy <= 1; dy++) {
+                if (dx === 0 && dy === 0) continue;
+                const nx = cx + dx;
+                const ny = cy + dy;
+                const k = `${nx},${ny}`;
+                if (nx >= 1 && nx <= 48 && ny >= 1 && ny <= 48 && g[ny][nx] !== "#" && !blocked.has(k) && !seen.has(k)) {
+                  seen.add(k);
+                  q.push([nx, ny]);
+                }
+              }
+            }
+          }
+          assert.isTrue(seen.has(`${p1.x},${p1.y}`), `${room} post1 (${p1.x},${p1.y}) reachable from spawn`);
+          assert.isTrue(seen.has(`${p2.x},${p2.y}`), `${room} post2 (${p2.x},${p2.y}) reachable from spawn`);
+        }
       }
     };
     checkSeeded(6, 3, 1);
     checkSeeded(7, 6, 2);
+    checkSeeded(8, 10, 3);
 
     const res = runGym({
       botFile: BOT_FILE,
@@ -176,5 +223,20 @@ describe("3x3 SK gym world", () => {
     assert.isObject(res.orders);
     assert.isNumber(res.market.minCredits);
     assert.isNumber(res.market.endCredits);
+
+    const res8 = runGym({
+      botFile: BOT_FILE,
+      level: 8,
+      seeded: true,
+      until: 20,
+      maxSimTicks: 20,
+      market: "1",
+      skip: false,
+      quiet: true
+    });
+    assert.equal(res8.errors, 0, res8.firstError || "unexpected L8 sim error");
+    assert.equal(res8.simTicks, 20);
+    assert.equal(res8.clock, 20);
+    assert.equal(res8.finished, false);
   });
 });

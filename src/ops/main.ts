@@ -22,6 +22,7 @@ import {
 } from "./boostLend";
 import type { BuildBoost, UpgradeBoost } from "../sizing";
 import { CREEP_LIFE, SPAWN_RATE, bodyCost } from "../primitives";
+import { BATCH } from "./chemistry";
 import {
   DEFAULT_ENERGY_RESERVE,
   MineralSendPlan,
@@ -953,12 +954,15 @@ function canExecuteSell(desk: StructureTerminal, op: OpOf<"sell">): boolean {
   return Math.floor(Math.min(order.amount, spare, ships)) >= MIN_LOT;
 }
 
+const RAW_BOOST_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
+
 function addMissingRawReactantNeeds(
   compound: ResourceConstant,
   target: number,
   combinedStock: Goods,
   labStore: Partial<Record<ResourceConstant, number>>,
-  addNeed: (resource: ResourceConstant, amt: number) => void
+  addNeed: (resource: ResourceConstant, amt: number) => void,
+  otherTerminalStock?: Partial<Record<ResourceConstant, number>>
 ): void {
   const missingCompound = Math.max(0, Math.ceil(target - (combinedStock[compound] ?? 0)));
   if (missingCompound <= 0) return;
@@ -972,8 +976,27 @@ function addMissingRawReactantNeeds(
   const haveRight = combinedStock[right] ?? 0;
   if (haveLeft >= needLeft && haveRight < needRight) {
     addNeed(right as ResourceConstant, Math.max(0, needRight - (labStore[right as ResourceConstant] ?? 0)));
-  } else if (haveRight >= needRight && haveLeft < needLeft) {
+    if (!otherTerminalStock || (otherTerminalStock[right as ResourceConstant] ?? 0) >= MIN_LOT) return;
+  }
+  if (haveRight >= needRight && haveLeft < needLeft) {
     addNeed(left as ResourceConstant, Math.max(0, needLeft - (labStore[left as ResourceConstant] ?? 0)));
+    if (!otherTerminalStock || (otherTerminalStock[left as ResourceConstant] ?? 0) >= MIN_LOT) return;
+  }
+  if (!otherTerminalStock) return;
+  const rawMissing: [ResourceConstant, number][] = [];
+  let haveSomeRaw = false;
+  for (const [res, amt] of Object.entries(recipe)) {
+    if (!RAW_BOOST_MINERALS.has(res) || amt <= 0) continue;
+    const have = combinedStock[res] ?? 0;
+    if (have >= Math.min(amt, MIN_LOT)) haveSomeRaw = true;
+    if (have < amt) {
+      if ((otherTerminalStock[res as ResourceConstant] ?? 0) < MIN_LOT) return;
+      rawMissing.push([res as ResourceConstant, amt]);
+    }
+  }
+  if (!haveSomeRaw || rawMissing.length === 0) return;
+  for (const [res, amt] of rawMissing) {
+    addNeed(res, Math.max(0, amt - (labStore[res] ?? 0)));
   }
 }
 
@@ -1024,8 +1047,14 @@ export function buildRoomMineralState(
       if (includeAllowSend && !hasExecutableTermOp && canExecuteSell(desk, op)) hasExecutableTermOp = true;
     } else if (op.kind === "bid" && rcl >= 6 && op.inputs.amount > 0) {
       const resource = op.inputs.resource as ResourceConstant;
-      addNeed(resource, op.inputs.amount);
-      addReserve(resource, terminalStore[resource] ?? 0);
+      if (hasActiveLabs && RAW_BOOST_MINERALS.has(resource)) {
+        const bidNeed = Math.max(op.inputs.amount, BATCH);
+        addNeed(resource, bidNeed);
+        addReserve(resource, Math.min(terminalStore[resource] ?? 0, bidNeed));
+      } else {
+        addNeed(resource, op.inputs.amount);
+        addReserve(resource, terminalStore[resource] ?? 0);
+      }
     } else if (op.kind === "offer" && rcl >= 6 && op.inputs.amount > 0) {
       if (op.inputs.resource === RESOURCE_ENERGY) {
         energyReserve += op.inputs.amount;
@@ -1084,7 +1113,14 @@ export function buildRoomMineralState(
         addNeed(RESOURCE_GHODIUM_HYDRIDE, Math.max(0, target - (labStore[RESOURCE_GHODIUM_HYDRIDE] ?? 0)));
       }
       if (!hasHigher) {
-        addMissingRawReactantNeeds(RESOURCE_GHODIUM_HYDRIDE, target, combinedStock, labStore, addNeed);
+        addMissingRawReactantNeeds(
+          RESOURCE_GHODIUM_HYDRIDE,
+          target,
+          combinedStock,
+          labStore,
+          addNeed,
+          otherTerminalStock
+        );
       }
     }
     const hasCarryHaul = plan.ops.some(
@@ -1092,6 +1128,10 @@ export function buildRoomMineralState(
     );
     if (hasCarryHaul) {
       addMissingRawReactantNeeds("KH" as ResourceConstant, boostMin, combinedStock, labStore, addNeed);
+    }
+    const hasMine = plan.ops.some(o => !o.retiring && o.kind === "mine");
+    if (hasMine) {
+      addMissingRawReactantNeeds("UO" as ResourceConstant, boostMin, combinedStock, labStore, addNeed);
     }
     for (const skNeed of huntBoostNeeds(roomName)) {
       if (skNeed.options.some(opt => (combinedStock[opt.resource] ?? 0) >= opt.amount)) continue;

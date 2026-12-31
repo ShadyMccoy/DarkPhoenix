@@ -1929,11 +1929,29 @@ function labHubStores(
   return { room, terminal, storage: scan.storages[0], labs };
 }
 
-function hubHunterBody(roomName: string, sources: number, lap: number, scans?: Map<string, RoomScan>) {
+function hasLiveBoostedHunter(roomName: string, skRoom: string): boolean {
+  if (typeof Game === "undefined" || !Game.creeps) return false;
+  const job = `hunt:${skRoom}`;
+  for (const name in Game.creeps) {
+    const c = Game.creeps[name];
+    if (c.spawning || (c.ticksToLive ?? 0) <= 0) continue;
+    if (c.memory.opRoom !== roomName || c.memory.job !== job) continue;
+    if (c.body.some(p => p.type === ATTACK && Boolean(p.boost))) return true;
+  }
+  return false;
+}
+
+function hubHunterBody(roomName: string, sources: number, lap: number, scans?: Map<string, RoomScan>, skRoom?: string) {
   const room = typeof Game !== "undefined" ? Game.rooms?.[roomName] : undefined;
   if (!room || room.energyCapacityAvailable <= 0) return null;
   const plain = hunterBody(room.energyCapacityAvailable, sources, lap);
   if (plain) return plain;
+  if (skRoom && hasLiveBoostedHunter(roomName, skRoom)) {
+    for (const attack of ATTACK_BOOSTS) {
+      const cand = hunterBody(room.energyCapacityAvailable, sources, lap, { attack });
+      if (cand) return cand;
+    }
+  }
   const hub = labHubStores(roomName, scans);
   if (!hub) return null;
   const minPerPart = boostMineralPerPart();
@@ -1954,6 +1972,12 @@ function hubHunterBody(roomName: string, sources: number, lap: number, scans?: M
   return null;
 }
 
+const roomManhattan = (a: string, b: string): number => {
+  const p = roomXY(a);
+  const q = roomXY(b);
+  return Math.abs(p.rx - q.rx) + Math.abs(p.ry - q.ry);
+};
+
 export function huntBoostNeeds(roomName: string, scans?: Map<string, RoomScan>): HuntBoostNeed[] {
   if (typeof Game === "undefined" || typeof Memory === "undefined" || !Memory.opsRooms) return [];
   const hub = labHubStores(roomName, scans);
@@ -1967,10 +1991,24 @@ export function huntBoostNeeds(roomName: string, scans?: Map<string, RoomScan>):
     hub.labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
   const world = Memory.opsWorld;
   const rooms = Memory.opsRooms;
+  const ownedLabRooms = Object.keys(Game.rooms).filter(
+    r => r !== roomName && Game.rooms[r]?.controller?.my && Boolean(labHubStores(r, scans))
+  );
   const out: HuntBoostNeed[] = [];
   for (const skRoom of Object.keys(rooms)) {
     if (!rooms[skRoom].guards || (rooms[skRoom].closedUntil ?? 0) > Game.time) continue;
-    if (roomsApart(roomName, skRoom) > HUNT_REACH) continue;
+    const dist = roomsApart(roomName, skRoom);
+    if (dist > HUNT_REACH) continue;
+    const manhattan = roomManhattan(roomName, skRoom);
+    if (
+      manhattan > 1 &&
+      ownedLabRooms.some(other => {
+        const od = roomsApart(other, skRoom);
+        return od < dist || (dist === 1 && od === 1 && roomManhattan(other, skRoom) === 1);
+      })
+    ) {
+      continue;
+    }
     const sourceCount = world ? Object.values(world).filter(o => o.kind === "source" && o.room === skRoom).length : 0;
     if (sourceCount <= 0) continue;
     if (hunterBody(hub.room.energyCapacityAvailable, sourceCount, 0)) continue;
@@ -1979,7 +2017,7 @@ export function huntBoostNeeds(roomName: string, scans?: Map<string, RoomScan>):
       const cand = hunterBody(hub.room.energyCapacityAvailable, sourceCount, 0, { attack });
       if (!cand || !cand.attack) continue;
       if (energy < cand.attack * enPerPart) continue;
-      options.push({ resource: attack, amount: Math.max(boostMin, cand.attack * minPerPart) });
+      options.push({ resource: attack, amount: Math.max(boostMin, cand.attack * minPerPart * 2) });
     }
     if (options.length > 0) out.push({ room: skRoom, options });
   }
@@ -2044,8 +2082,24 @@ function nearestHunts(
       targets = [{ id: `min:${room}`, kind: "source", room, x: minInfo.x, y: minInfo.y, spots: 1 }];
       huntLairs = 1;
     }
+    const orthoLabClaim = inReach.some(
+      h =>
+        roomManhattan(h.room, room) === 1 &&
+        (Boolean(hubHunterBody(h.room, huntLairs, 0, scans, room)) ||
+          huntBoostNeeds(h.room, scans).some(n => n.room === room))
+    );
+    const adjacentLabClaim = inReach.some(
+      h =>
+        roomsApart(h.room, room) === 1 &&
+        (Boolean(hubHunterBody(h.room, huntLairs, 0, scans, room)) ||
+          huntBoostNeeds(h.room, scans).some(n => n.room === room))
+    );
     for (const hub of inReach) {
-      if (!hubHunterBody(hub.room, huntLairs, 0, scans)) continue;
+      const dist = roomsApart(hub.room, room);
+      const manhattan = roomManhattan(hub.room, room);
+      if (dist > 1 && adjacentLabClaim) continue;
+      if (manhattan > 1 && orthoLabClaim) continue;
+      if (!hubHunterBody(hub.room, huntLairs, 0, scans, room)) continue;
       const hunt = askHunt(hub, room, targets, shut, atOnce(room));
       if (hunt === undefined) pending = true;
       else if (hunt && (!nearest[room] || hunt.walk < nearest[room].walk)) nearest[room] = { ...hunt, home: hub.room };
@@ -2310,6 +2364,70 @@ function keeperRoomsKept(
   return kept;
 }
 
+const mineralLapCache = new Map<string, number | undefined>();
+
+function mineralLapOf(room: string, stops: Place[]): number | undefined {
+  const n = stops.length;
+  if (n <= 1) return 0;
+  let key = room;
+  for (const p of stops) key += `|${p.x},${p.y}`;
+  if (mineralLapCache.has(key)) return mineralLapCache.get(key);
+  if (mineralLapCache.size >= 256) mineralLapCache.clear();
+  const terrain = openTerrainOf(room);
+  if (!terrain) {
+    mineralLapCache.set(key, undefined);
+    return undefined;
+  }
+  const inside: TerrainOf = name => (name === room ? terrain : undefined);
+  const d: number[][] = [];
+  for (let i = 0; i < n; i++) d.push(new Array<number>(n).fill(0));
+  for (let i = 0; i < n; i++) {
+    const flood = new Flood(inside, stops[i], [room]);
+    for (let j = i + 1; j < n; j++) {
+      const dist = flood.walk(stops[j], 1)?.dist ?? Infinity;
+      if (!Number.isFinite(dist)) {
+        mineralLapCache.set(key, undefined);
+        return undefined;
+      }
+      d[i][j] = d[j][i] = dist;
+    }
+  }
+  let lap: number;
+  if (n === 2) {
+    lap = d[0][1] * 2;
+  } else if (n === 3) {
+    lap = d[0][1] + d[1][2] + d[2][0];
+  } else if (n === 4) {
+    lap = Math.max(
+      d[0][1] + d[1][2] + d[2][3] + d[3][0],
+      d[0][1] + d[1][3] + d[3][2] + d[2][0],
+      d[0][2] + d[2][1] + d[1][3] + d[3][0]
+    );
+  } else {
+    const used = new Array<boolean>(n).fill(false);
+    let cur = 0;
+    used[0] = true;
+    lap = 0;
+    for (let step = 1; step < n; step++) {
+      let best = -1;
+      let bestD = Infinity;
+      for (let j = 0; j < n; j++) {
+        if (!used[j] && d[cur][j] < bestD) {
+          bestD = d[cur][j];
+          best = j;
+        }
+      }
+      if (best === -1) break;
+      used[best] = true;
+      lap += bestD;
+      cur = best;
+    }
+    lap += d[cur][0];
+  }
+  mineralLapCache.set(key, lap);
+  return lap;
+}
+
 function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomScan | undefined): Den {
   const guarded = (lair: Structure): ObservedNode | undefined =>
     sources.find(s => Math.max(Math.abs(s.x - lair.pos.x), Math.abs(s.y - lair.pos.y)) <= LAIR_REACH);
@@ -2325,6 +2443,19 @@ function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomSca
   );
   const ends = lairs.map(l => guarded(l)!.id);
   const keepers = scan?.room.find(FIND_HOSTILE_CREEPS).filter(c => c.owner.username === KEEPER) ?? [];
+  let mineralLap: number | undefined;
+  if (mineralLairs.length > 0 && scan) {
+    const room = scan.room.name;
+    const stops: Place[] = [];
+    for (const s of sources) stops.push({ room, x: s.x, y: s.y });
+    for (const ml of mineralLairs) {
+      const m = activeMinerals.find(
+        cand => Math.max(Math.abs(cand.pos.x - ml.pos.x), Math.abs(cand.pos.y - ml.pos.y)) <= LAIR_REACH
+      );
+      if (m) stops.push({ room, x: m.pos.x, y: m.pos.y });
+    }
+    mineralLap = mineralLapOf(room, stops);
+  }
   return {
     walk,
     lap,
@@ -2332,6 +2463,7 @@ function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomSca
     sources: sources.length,
     lairs,
     ...(mineralLairs.length > 0 ? { mineralLairs } : {}),
+    ...(mineralLap !== undefined ? { mineralLap } : {}),
     keepers
   };
 }
