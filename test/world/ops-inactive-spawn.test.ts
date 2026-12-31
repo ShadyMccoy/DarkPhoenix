@@ -109,7 +109,17 @@ describe("ops inactive spawns and structures", function () {
       STRUCTURE_RAMPART: "rampart",
       TERRAIN_MASK_WALL: 1,
       CREEP_LIFE_TIME: 1500,
-      CREEP_CLAIM_LIFE_TIME: 600
+      CREEP_CLAIM_LIFE_TIME: 600,
+      TOWER_OPTIMAL_RANGE: 5,
+      TOWER_FALLOFF_RANGE: 20,
+      TOWER_FALLOFF: 0.75,
+      TOWER_POWER_REPAIR: 800,
+      TOWER_ENERGY_COST: 10,
+      ROAD_DECAY_AMOUNT: 100,
+      ROAD_HITS: 5000,
+      ROAD_DECAY_TIME: 1000,
+      CONTAINER_DECAY: 5000,
+      CONTAINER_DECAY_TIME_OWNED: 500
     };
     for (const k of Object.keys(globals)) {
       savedGlobals[k] = (global as any)[k];
