@@ -66,6 +66,18 @@ describe("upgrader scoring", () => {
     }
   });
 
+  it("switches to sustained sizing above 6 upgraders (>90 e/t) at RCL7 while staying smooth in flow", () => {
+    const high = planUpgraders(115, 5600, 0, 12, 20)!;
+    assert.deepEqual({ count: high.count, body: high.body }, { count: 9, body: { work: 15, carry: 2, move: 1 } });
+    for (const walk of [7, 12]) {
+      for (let flow = 50; flow < 140; flow += 0.5) {
+        const less = planUpgraders(flow, 5600, 0, walk, 20)!;
+        const more = planUpgraders(flow + 0.5, 5600, 0, walk, 20)!;
+        assert.isAtMost(more.net - less.net, 0.5 + 1e-6, `flow ${flow.toFixed(1)}, walk ${walk}`);
+      }
+    }
+  });
+
   it("keeps steady off for count > 1 at RCL6 budget < 5000", () => {
     const f50 = planUpgraders(50, 2300, 0, 7, 20)!;
     assert.deepEqual({ count: f50.count, body: f50.body }, { count: 4, body: { work: 14, carry: 1, move: 1 } });

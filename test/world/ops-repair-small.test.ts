@@ -20,7 +20,7 @@ describe("ops repair-small-wire: decay-scaled home repairer body", function () {
   const bot = opsBot("ops-repair-small");
 
   it("picks 1W1C1M for light-decay home roads across all 4 stage-22.17 rooms", () => {
-    const sim = FastSim.loadSnapshot("test/fixtures/race/2x2/stage-22.17.json", {
+    const sim = FastSim.loadSnapshot("test/fixtures/race/2x2/stage-44.97.json", {
       botFile: bot.file,
       logConsole: false
     });

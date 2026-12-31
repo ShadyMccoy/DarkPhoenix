@@ -89,10 +89,19 @@ function ask(
     bufferedEnergy?: number;
     ctrlBuffered?: number;
     spots?: number;
+    rcl?: number;
   } = {}
 ) {
-  const { energy = 1800, capacity = 1800, tick = 10000, reservedUntil = {}, bufferedEnergy = 1000, ctrlBuffered = 2000, spots } =
-    opts;
+  const {
+    energy = 1800,
+    capacity = 1800,
+    tick = 10000,
+    reservedUntil = {},
+    bufferedEnergy = 1000,
+    ctrlBuffered = 2000,
+    spots,
+    rcl
+  } = opts;
   const nodes: Record<string, any> = {
     "src:h0": { id: "src:h0", kind: "source", room: "W1N1", controllerNodeId: "ctrl:home" },
     "src:r1": { id: "src:r1", kind: "source", room: "W0N1", controllerNodeId: "ctrl:r1" },
@@ -118,7 +127,7 @@ function ask(
   const graph: any = {
     tick,
     roomName: "W1N1",
-    rooms: { W1N1: { creeps, energyAvailable: energy, energyCapacityAvailable: capacity } },
+    rooms: { W1N1: { rcl, creeps, energyAvailable: energy, energyCapacityAvailable: capacity } },
     relayNodes: [],
     raids: {},
     hostiles: {},
@@ -360,7 +369,6 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
     });
 
     it("counts CLAIM parts, not creeps", () => {
-      // A 1C at work and a 2C to join: 3 CLAIM bank 2 * 560, so 3,700 fits under the cap and 3,900 does not.
       const mixed = (remTicks: number) =>
         ask(
           [m0, h0, fill, m1, h1, up, reserveOp("ctrl:r1", 0, RES_2C, 40)],
@@ -372,9 +380,40 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
     });
 
     it("stays away when all of them together would pass the 5,000t cap", () => {
-      // One 2C banks 560 net, two of them 3 * 560.
       assert.equal(early(RES_2C, 0, 2, 3500), "reserve:ctrl:r1");
       assert.isUndefined(early(RES_2C, 1, 2, 3500));
     });
+  });
+
+  it("caps RCL7 reserve-early at 2100t while keeping 5000t at RCL6 and RCL8", () => {
+    const res2 = reserveOp("ctrl:r1", 0, RES_2C, 40);
+    const r7Ok = ask([m0, h0, fill, m1, h1, up, res2], fullBaseCreeps(), {
+      tick: 10000,
+      energy: 5600,
+      capacity: 5600,
+      rcl: 7,
+      reservedUntil: { "ctrl:r1": 11520 }
+    });
+    assert.equal(r7Ok?.op?.id, res2.id);
+    assert.equal(r7Ok?.rule, "reserve-early");
+
+    const r7Cap = ask([m0, h0, fill, m1, h1, up, res2], fullBaseCreeps(), {
+      tick: 10000,
+      energy: 5600,
+      capacity: 5600,
+      rcl: 7,
+      reservedUntil: { "ctrl:r1": 11600 }
+    });
+    assert.isNull(r7Cap?.op ?? null);
+
+    const r6Ok = ask([m0, h0, fill, m1, h1, up, res2], fullBaseCreeps(), {
+      tick: 10000,
+      energy: 2300,
+      capacity: 2300,
+      rcl: 6,
+      reservedUntil: { "ctrl:r1": 11600 }
+    });
+    assert.equal(r6Ok?.op?.id, res2.id);
+    assert.equal(r6Ok?.rule, "reserve-early");
   });
 });

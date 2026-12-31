@@ -19,7 +19,7 @@ const C = require("@screeps/common/lib/constants");
 const { FastSim } = require("../test/sim/fastSim");
 const { applyColonyJitter } = require("./audit-gcl");
 
-const DEFAULT_FIXTURE = path.resolve(__dirname, "../test/fixtures/race/2x2/stage-86.39.json");
+const DEFAULT_FIXTURE = path.resolve(__dirname, "../test/fixtures/race/2x2/stage-87.57.json");
 const DEFAULT_BOT = path.resolve(__dirname, "../dist/ops-main.js");
 const ROOMS = ["W0N0", "W0N1", "W1N0", "W1N1"];
 

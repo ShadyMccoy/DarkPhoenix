@@ -78,6 +78,7 @@ import {
   reconcile
 } from "./ledger";
 import {
+  boostDemandNeedsReplan,
   boostMinTtl,
   boostMinerals,
   boostPartType,
@@ -421,6 +422,12 @@ function planHome(
       if (!needsReplan && graph.openSites.length > 0 && !cachedHasSite) needsReplan = true;
       if (!needsReplan && !hasHeartbeat && !feedsSpawn(graph, ops)) needsReplan = true;
       if (!needsReplan && pinnedBoostStale(cached.tick, Game.time, ops, roomCreeps)) needsReplan = true;
+      if (
+        !needsReplan &&
+        boostDemandNeedsReplan(cached.tick, Game.time, ops, roomCreeps, graph.labNode, room.storage)
+      ) {
+        needsReplan = true;
+      }
       if (!needsReplan && !hasActiveReact) {
         if (unboostedLentRooms !== undefined) {
           if (unboostedLentRooms.has(roomName)) needsReplan = true;
@@ -765,17 +772,19 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
           queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
           continue;
         }
+        const station = graph.nodes[hire.inputs.at];
+        const toward = station && station.room === roomName ? { x: station.x, y: station.y } : undefined;
         // Only a spawn touching a free post can build a body without MOVE.
         const able: StructureSpawn[] = [];
         for (const s of idle) {
-          if (birthDirections(s, hire.inputs, reserved) !== null) able.push(s);
+          if (birthDirections(s, hire.inputs, reserved, toward) !== null) able.push(s);
         }
         if (able.length === 0) {
           queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
           continue;
         }
         const spawn = chooseSpawn(able, hire.inputs, walks, postTiles);
-        if (!runCreepSpawning(spawn, hire, Game.time, reserved).spawned) break;
+        if (!runCreepSpawning(spawn, hire, Game.time, reserved, toward).spawned) break;
         bookSpawn(ledger, hire);
         hired.set(order.id, (hired.get(order.id) ?? 0) + 1);
         roomState.energyAvailable -= opsBodyCost(order.body);

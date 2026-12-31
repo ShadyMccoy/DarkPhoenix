@@ -336,6 +336,7 @@ const FILLER_TRIP = 6;
 const SAVE_TICKS = 30;
 const UPGRADE_RANGE = 3;
 const RESERVE_CAP = 5000;
+const RESERVE_EARLY_RCL7_CAP = 2100;
 const RESERVE_CUSHION = 1500;
 const RESERVE_URGENT = 400;
 /** Energy kept in the terminal to ship ore with. */
@@ -4097,10 +4098,21 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       ? labs.reduce((most, l) => (l.mineralType === mineral ? Math.max(most, l.store[RESOURCE_ENERGY] ?? 0) : most), 0)
       : 0;
     const energyShort = parts > 0 ? Math.max(0, BOOST_ENERGY_PER_PART * parts - (deskEnergy + energyAtBoost)) : 0;
+    let keepTender = false;
+    const hasTender = graph.rooms[roomName].creeps.some(c => c.memory.job === `react:${labNode.id}`);
+    if (!request && hasTender && boostJobs.size > 0 && totalEnergy >= BOOST_ENERGY_PER_PART) {
+      for (const job of boostJobs.values()) {
+        if (job.minerals.some(m => (labState.owned[m] ?? 0) - inWork(m) >= BOOST_MINERAL_PER_PART)) {
+          keepTender = true;
+          break;
+        }
+      }
+    }
     return {
       mineral: upgradeMineral,
       labNodeId: labNode.id,
       request,
+      keepTender,
       storageMineral: storageMinerals[0],
       storageMinerals,
       storageEnergy: energyShort > 0 ? Math.min(BOOST_MAX_HAUL_ENERGY, BOOST_ENERGY_PER_PART * parts) : 0
@@ -4299,7 +4311,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
   /** Reacting turns minerals into compounds worth more, for the price of a tender. */
   const planReact = (): void => {
     if (!labNode || !tender || !tenderHire || !hasStaffedSource) return;
-    if (!labChoice && !boostState?.request) return;
+    if (!labChoice && !boostState?.request && !boostState?.keepTender) return;
     let goal = labChoice?.goal ?? null;
     if (goal && labState && boostState?.mineral === undefined) {
       const recipe = recipeOf(goal.target);
@@ -4352,7 +4364,9 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         ? `react: ${labCount} labs ${labChoice.goal.batch} ${labChoice.goal.target} => ${labChoice.gainEt.toFixed(
             2
           )} e/t`
-        : `react: boost ${boost!.mineral} x${boost!.parts}`
+        : boost
+        ? `react: boost ${boost.mineral} x${boost.parts}`
+        : `react: standby (${labCount} labs)`
     );
   };
   planReact();
@@ -6541,6 +6555,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     );
   }
   if (!waitingForEnergy && energyAvailable >= energyCapacityAvailable) {
+    const earlyResCap = graph.rooms[graph.roomName]?.rcl === 7 ? RESERVE_EARLY_RCL7_CAP : RESERVE_CAP;
     const earlyResCandidates = plan.ops
       .filter(
         op =>
@@ -6548,7 +6563,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
           !op.retiring &&
           !idleReservation(op) &&
           crewOf(op.id) < (graph.nodes[op.inputs.controllerNodeId]?.spots ?? 1) &&
-          reserveRemTicks(op) + reserveNetGain(op) <= RESERVE_CAP &&
+          reserveRemTicks(op) + reserveNetGain(op) <= earlyResCap &&
           opsBodyCost(op.body) <= energyAvailable - reserve
       )
       .sort((a, b) => reserveRemTicks(a) - reserveRemTicks(b) || b.priority - a.priority);

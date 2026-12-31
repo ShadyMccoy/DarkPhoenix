@@ -116,6 +116,7 @@ function main() {
           { header: "WNet/t", width: 6, value: r => r.netWeightedGclPerTick.toFixed(1) },
           { header: "iCPU", width: 5, value: r => r.intentCpuPerTick.toFixed(2) },
           { header: "clm#", width: 4, value: r => r.claimerSpawns },
+          { header: "res#", width: 4, value: r => r.reserverSpawns },
           { header: "wall", width: 5, value: r => r.wallMsPerTick.toFixed(1) },
           { header: "err", width: 3, value: r => r.errors }
         ],

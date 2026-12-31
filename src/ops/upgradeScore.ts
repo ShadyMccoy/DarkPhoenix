@@ -76,7 +76,8 @@ export function planUpgraders(
   const sharedPace = far ? 0 : walkPace(lastBody);
   const limit = Math.max(1, Math.min(maxCount, Math.ceil(flowEt)));
   const canSteady = fullBody && supplyDist <= 0;
-  const steadyAlways = canSteady && (budget >= 5000 || linkFed);
+  const steadyAlways = canSteady && linkFed;
+  const steadyHighBudget = canSteady && budget >= 5000;
   const supplyPad = supplyDist <= 0 ? 0 : 2 * supplyDist + 1;
 
   let validCount = 0;
@@ -109,7 +110,7 @@ export function planUpgraders(
   let bestNet = -Infinity;
   for (let count = 1; count <= limit; count++) {
     const perCap = flowEt / count;
-    const steady = steadyAlways || (canSteady && count === 1);
+    const steady = steadyAlways || (canSteady && count === 1) || (steadyHighBudget && count <= 6);
     let countSlack = count > bestCount ? slack : 1;
     for (let i = 0; i < validCount; i++) {
       const sustained = SCRATCH_SUSTAINED[i];

@@ -11,7 +11,7 @@ const path = require("path");
 const { execFile } = require("child_process");
 const { FastSim } = require("../test/sim/fastSim");
 
-const STAGE = path.resolve(__dirname, "../test/fixtures/race/2x2/stage-22.17.json");
+const STAGE = path.resolve(__dirname, "../test/fixtures/race/2x2/stage-44.97.json");
 const [WARM, TICKS] = [1500, 4000];
 const BOOSTS = ["none", "GH", "GH2O", "XGH2O"];
 

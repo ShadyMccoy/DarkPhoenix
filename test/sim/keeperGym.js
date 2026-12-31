@@ -171,9 +171,31 @@ function promisedAt(sim, ids) {
 
 const costOf = creep => creep.body.reduce((sum, p) => sum + C.BODYPART_COST[p.type], 0);
 
+/** RCL6/7/8-safe 6-lab cluster next to terminal (27, 23), tender posts at (28, 24) and (29, 24). */
+const BOOST_LABS = [
+  { x: 28, y: 23 },
+  { x: 28, y: 25 },
+  { x: 27, y: 24 },
+  { x: 29, y: 23 },
+  { x: 29, y: 25 },
+  { x: 30, y: 24 }
+];
+const BOOST_STOCK = { energy: 20000, KH: 10000, ZO: 10000, UO: 10000 };
+const BOOST_MARKET_BIDS = { energy: 83, K: 80, H: 354, Z: 120, U: 110, O: 100 };
+
 /** Runs one case and reports the ticks after `warm`. */
-function runKeeperCase(bot, c, { warm, ticks, draw = 0, onWorld }) {
+function runKeeperCase(bot, c, { warm, ticks, draw = 0, boost = false, market = false, onWorld }) {
   const sim = keeperGymWorld(bot, c, draw);
+  if (boost) {
+    const term = Object.values(sim.roomObjects).find(o => o && o.room === HOME && o.type === "terminal");
+    if (term && term.store) Object.assign(term.store, BOOST_STOCK);
+    sim.addRoomObjects(HOME, BOOST_LABS.map(p => ({ type: "lab", ...p })));
+  }
+  if (market) {
+    for (const [resourceType, price] of Object.entries(BOOST_MARKET_BIDS)) {
+      sim.addOrder({ type: "buy", resourceType, price, amount: 1000000, roomName: HOME });
+    }
+  }
   if (onWorld) onWorld(sim);
   for (let t = 0; t < warm; t++) sim.tick();
 
@@ -192,6 +214,8 @@ function runKeeperCase(bot, c, { warm, ticks, draw = 0, onWorld }) {
     ground: inGround()
   };
   const seen = { kills: 0, keepers: 0, lost: 0, busy: 0, spawns: 0, promisedEnergy: 0, promisedMineral: 0, burned: 0, built: 0 };
+  const seenBoostCreep = new Set();
+  const boostedParts = {};
   // Counted from the creeps: at RCL8 the controller itself stops counting.
   sim.onCreepAction = (_creep, action, delta) => {
     if (action === "upgradeController") seen.burned -= delta;
@@ -211,9 +235,19 @@ function runKeeperCase(bot, c, { warm, ticks, draw = 0, onWorld }) {
     before = inKeeperRoom();
     seen.keepers += before.filter(o => o.user === KEEPER).length;
     for (const o of all()) {
-      if (o.type !== "spawn") continue;
-      seen.spawns++;
-      if (o.spawning) seen.busy++;
+      if (o.type === "spawn") {
+        seen.spawns++;
+        if (o.spawning) seen.busy++;
+      } else if (boost && o.type === "creep" && o.user === PLAYER && Array.isArray(o.body) && !seenBoostCreep.has(o._id)) {
+        let any = false;
+        for (const p of o.body) {
+          if (p.boost) {
+            boostedParts[p.boost] = (boostedParts[p.boost] || 0) + 1;
+            any = true;
+          }
+        }
+        if (any) seenBoostCreep.add(o._id);
+      }
     }
     seen.promisedEnergy += promisedAt(sim, sources);
     seen.promisedMineral += promisedAt(sim, minerals);
@@ -246,6 +280,7 @@ function runKeeperCase(bot, c, { warm, ticks, draw = 0, onWorld }) {
     lostEt: seen.lost / ticks,
     spawnBusy: seen.busy / seen.spawns,
     rot: audits.reduce((sum, a) => sum + a.pileDecay, 0) / ticks,
+    boostedParts,
     bodies: bodiesIn(sim),
     ...failuresOf(sim)
   };
@@ -278,6 +313,9 @@ module.exports = {
   SPAWN,
   BANK,
   CASES,
+  BOOST_LABS,
+  BOOST_STOCK,
+  BOOST_MARKET_BIDS,
   lair,
   keeperSource,
   controlOf,

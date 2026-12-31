@@ -80,7 +80,7 @@ describe("controllers sit in rock, as in real rooms", () => {
     });
   }
 
-  for (const file of ["3x3v2-rcl7-ss.json", "3x3-t20000.json", "race/2x2/stage-22.17.json", "race/grid/start.json"]) {
+  for (const file of ["3x3v2-rcl7-ss.json", "3x3-t20000.json", "race/2x2/stage-44.97.json", "race/grid/start.json"]) {
     it(`the saved world ${file}, with nothing buried`, () => {
       const sim = FastSim.loadSnapshot(path.resolve(__dirname, "../fixtures", file), {
         botCode: "module.exports.loop = () => {};",

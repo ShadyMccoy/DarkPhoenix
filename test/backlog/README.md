@@ -76,6 +76,32 @@ within 5,000 ticks counts as no way there. The room is taken to give 10 energy a
 sends the breaker first and the claimer once the wall is down. Settlers from another shard still pass walled rooms over: they
 bring no breaker. Guard: `test/world/ops-walled-claim.test.ts`.
 
+## 3x3 SK + mineral + market gym (`GYM-3X3-SK`, 2026-12-31, open)
+
+    npm run gym:3x3-sk
+    node scripts/gym-3x3-sk.js [bot.js] --until 50000 --market 1 --credits 100000
+
+Avenue for improving multi-colony late-game economy and SK operations using `test/sim/world3x3sk.js` and `scripts/gym-3x3-sk.js` (guard: `test/world/world3x3sk.test.ts`). The world has 6 owned RCL 5 rooms on the left and middle columns (`W2N2..W2N0`, `W1N2..W1N0`), 3 Source Keeper rooms on the right column (`W0N2..W0N0`, each with 3 keeper sources, 4 staggered lairs, and an unowned extractor), real-style minerals covering all 7 raw types (`H`, `O`, `U`, `L`, `K`, `Z`, `X`, densities 2–4), fast-forward skipping (`test/sim/fastForward.js`), and a synthetic market (`test/sim/market.js`, enabled by default at scale `1`).
+
+Open improvements to evaluate here:
+
+- Multi-colony SK sharing and claim/hauling pressure across the 3 adjacent SK rooms (`W0N2`, `W0N1`, `W0N0`) from the 3 middle-column colonies.
+- RCL 6+ mineral extraction, terminal balancing across 6 colonies holding distinct raw minerals, and lab synthesis / boosting under real market liquidity.
+- Fast-forward accuracy and market-funded RCL 5→8 pacing with `--market 1` vs `--market cheap` and `--no-skip`.
+
+## 5x5 CPU scaling & profiling gym (`GYM-5X5-CPU`, 2026-12-31, open)
+
+    npm run gym:cpu
+    node scripts/gym-cpu.js --ticks 200 --warmup 20 --profile 20
+    node scripts/gym-cpu.js --save test/fixtures/5x5-cpu.json --grow 2500 --level 6 --owned all
+
+Avenue for profiling and optimizing bot CPU at larger empire scale using `test/sim/world5x5cpu.js`, `scripts/gym-cpu.js`, and the stored snapshot `test/fixtures/5x5-cpu.json` (847.7 KB, tick 1501, 13 owned RCL 5 colonies + 12 remote rooms, 472 creeps, 13 spawns, 15 extensions, 0 errors; guard: `test/world/world5x5cpu.test.ts`).
+
+Baseline (`node scripts/gym-cpu.js --ticks 100 --warmup 20`, 0 errors, ~14s wall):
+
+- Total: `55.10 ms/t` (`p50 51.29`, `p95 84.77`), Intent CPU: `72.03/t` (`p50 73.00`, `p95 81.00`).
+- Phases: `runOp 30.14 ms (54.7%, 579.77 calls/t)`, `other 12.79 ms (23.2%)`, `buildNodeGraph 8.02 ms (14.5%, 13 calls/t)`, `pickSpawn 1.91 ms (3.5%)`, `resolveTraffic 1.30 ms (2.4%)`, `planRoom 0.95 ms (1.7%)`.
+
 ## Boosts are priced without the spawn time they save (`KH-SPAWN-PRICE`, 2026-12-31, open)
 
     npm run test:backlog -- -g KH-SPAWN-PRICE

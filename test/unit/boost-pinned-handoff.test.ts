@@ -1,6 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { assert } from "chai";
-import { boostMinTtl, pinnedBoostStale, reactOp, stepBoost } from "../../src/ops/defs/react";
+import {
+  boostDemandNeedsReplan,
+  boostMinTtl,
+  pinnedBoostStale,
+  reactOp,
+  stepBoost
+} from "../../src/ops/defs/react";
 import type { BoostRequest } from "../../src/ops/labs";
 import type { WorldNode } from "../../src/ops/types";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -202,6 +208,72 @@ describe("boost pinned handoff", () => {
       const noBoostOps = reactOps(undefined);
       assert.isFalse(pinnedBoostStale(100, 101, noBoostOps, []));
       assert.isFalse(pinnedBoostStale(100, 101, [], []));
+    });
+  });
+
+  describe("boostDemandNeedsReplan", () => {
+    const mineOp = (id: string, minerals: ResourceConstant[]) => ({
+      id,
+      kind: "mine",
+      inputs: { boost: { minerals } }
+    });
+    const reactOpEntry = (boost: { mineral: ResourceConstant; creepId?: string; parts: number } | undefined) => ({
+      id: `react:lab:${ROOM}`,
+      kind: "react",
+      inputs: { boost }
+    });
+    const makeLabNodeFor = (store: Record<string, number>, labs: StructureLab[] = []) => {
+      const { labNode } = makeLabCtx([], labs.length ? labs : [makeLab("l0", 33, 27, null, { energy: 1000 })], store);
+      return labNode;
+    };
+
+    it("fires when a spawning creep on a boosted op needs a boost and react has none or is absent", () => {
+      const spawningMiner = makeCreep("m1", "mine:src:s1", minerBody(4, 2), { spawning: true });
+      const labNode = makeLabNodeFor({ energy: 10000, UO: 120 });
+      assert.isTrue(
+        boostDemandNeedsReplan(100, 101, [mineOp("mine:src:s1", ["UO"]), reactOpEntry(undefined)], [spawningMiner], labNode)
+      );
+      assert.isTrue(boostDemandNeedsReplan(100, 101, [mineOp("mine:src:s1", ["UO"])], [spawningMiner], labNode));
+    });
+
+    it("does not fire when stock or energy is insufficient, or when cachedTick is current", () => {
+      const spawningMiner = makeCreep("m1", "mine:src:s1", minerBody(4, 2), { spawning: true });
+      const lowMineral = makeLabNodeFor({ energy: 10000, UO: 90 });
+      const lowEnergy = makeLabNodeFor({ energy: 10, UO: 1000 }, [makeLab("l0", 33, 27, null, { energy: 10 })]);
+      const ops = [mineOp("mine:src:s1", ["UO"]), reactOpEntry(undefined)];
+      assert.isFalse(boostDemandNeedsReplan(100, 101, ops, [spawningMiner], lowMineral));
+      assert.isFalse(boostDemandNeedsReplan(100, 101, ops, [spawningMiner], lowEnergy));
+
+      const okLab = makeLabNodeFor({ energy: 10000, UO: 1000 });
+      assert.isFalse(boostDemandNeedsReplan(101, 101, ops, [spawningMiner], okLab));
+    });
+
+    it("does not fire when react already prepares the boost or while another eligible creep still needs the active one", () => {
+      const spawningMiner = makeCreep("m1", "mine:src:s1", minerBody(4, 2), { spawning: true });
+      const waitingHauler = makeCreep("h1", "haul:src:s1->spawn:W0N0", haulerBody(6, 3), { ttl: 1200 });
+      const labNode = makeLabNodeFor({ energy: 10000, UO: 1000, KH: 1000 });
+      const ops = [
+        mineOp("mine:src:s1", ["UO"]),
+        mineOp("haul:src:s1->spawn:W0N0", ["KH"]),
+        reactOpEntry({ mineral: "KH", parts: 6 })
+      ];
+      // Already preparing UO -> false
+      assert.isFalse(
+        boostDemandNeedsReplan(
+          100,
+          101,
+          [mineOp("mine:src:s1", ["UO"]), reactOpEntry({ mineral: "UO", parts: 4 })],
+          [spawningMiner],
+          labNode
+        )
+      );
+      // Hauler still needs KH -> do not yank lab away mid-load
+      assert.isFalse(boostDemandNeedsReplan(100, 101, ops, [spawningMiner, waitingHauler], labNode));
+      // Once hauler is boosted, switch immediately to spawning miner's UO
+      const boostedHauler = makeCreep("h1", "haul:src:s1->spawn:W0N0", haulerBody(6, 3, { carryBoost: "KH" }), {
+        ttl: 1200
+      });
+      assert.isTrue(boostDemandNeedsReplan(100, 101, ops, [spawningMiner, boostedHauler], labNode));
     });
   });
 
