@@ -13,13 +13,34 @@ const away = (a: { x: number; y: number }, b: { x: number; y: number }): number 
 export function nextRepair(creep: Creep, worn: Worn[]): Worn | undefined {
   const worst = worn[0];
   if (!worst) return undefined;
-  const held = worn.find(s => s.id === creep.memory.fix);
-  if (held && (healthOf(worst) >= BREAKING || healthOf(held) < SHAKY)) return held;
-  const here = worn.filter(s => s.pos.roomName === creep.room.name);
-  const next =
-    healthOf(worst) < SHAKY || here.length === 0
-      ? worst
-      : here.reduce((best, s) => (away(creep.pos, s.pos) < away(creep.pos, best.pos) ? s : best));
+  const worstHealth = healthOf(worst);
+  const fixId = creep.memory.fix;
+  const roomName = creep.room.name;
+  const cx = creep.pos.x;
+  const cy = creep.pos.y;
+  let held: Worn | undefined;
+  let bestHere: Worn | undefined;
+  let bestDist = Infinity;
+  for (let i = 0, len = worn.length; i < len; i++) {
+    const s = worn[i];
+    if (s.id === fixId) {
+      held = s;
+      if (worstHealth >= BREAKING || healthOf(s) < SHAKY) return s;
+    }
+    if (worstHealth >= SHAKY && s.pos.roomName === roomName) {
+      const dx = cx - s.pos.x;
+      const dy = cy - s.pos.y;
+      const ax = dx < 0 ? -dx : dx;
+      const ay = dy < 0 ? -dy : dy;
+      const d = ax > ay ? ax : ay;
+      if (d < bestDist) {
+        bestDist = d;
+        bestHere = s;
+      }
+    }
+  }
+  if (held && (worstHealth >= BREAKING || healthOf(held) < SHAKY)) return held;
+  const next = worstHealth < SHAKY || bestHere === undefined ? worst : bestHere;
   creep.memory.fix = next.id;
   return next;
 }
@@ -117,31 +138,102 @@ export interface LinkSkipInput {
   ctrlHaul?: boolean;
 }
 
+const EMPTY_DEAD = new Set<string>();
+
+const byHealth = (a: RankedWorn, b: RankedWorn): number => a.health - b.health;
+
 export function deadLinkContainers(structures: Structure[], input: LinkSkipInput): Set<string> {
-  const dead = new Set<string>();
   const { sources, controller, links, ctrlHaul = false } = input;
-  if (links.length === 0) return dead;
-  const linkedSources = sources.filter(src => links.some(l => away(src.pos, l.pos) <= 2));
-  const linkedCtrl = Boolean(controller && !ctrlHaul && links.some(l => away(controller.pos, l.pos) <= 2));
-  if (linkedSources.length === 0 && !linkedCtrl) return dead;
-  for (const s of structures) {
-    if (s.structureType !== STRUCTURE_CONTAINER) continue;
+  const lLen = links.length;
+  if (lLen === 0) return EMPTY_DEAD;
+  const srcLen = sources.length;
+  let linkedSources: { x: number; y: number }[] | null = null;
+  for (let i = 0; i < srcLen; i++) {
+    const sp = sources[i].pos;
+    const sx = sp.x;
+    const sy = sp.y;
+    for (let j = 0; j < lLen; j++) {
+      const lp = links[j].pos;
+      const dx = sx - lp.x;
+      if (dx > 2 || dx < -2) continue;
+      const dy = sy - lp.y;
+      if (dy <= 2 && dy >= -2) {
+        if (linkedSources === null) linkedSources = [{ x: sx, y: sy }];
+        else linkedSources.push({ x: sx, y: sy });
+        break;
+      }
+    }
+  }
+  let linkedCtrl = false;
+  let ctrlX = 0;
+  let ctrlY = 0;
+  if (controller) {
+    ctrlX = controller.pos.x;
+    ctrlY = controller.pos.y;
+    if (!ctrlHaul) {
+      for (let j = 0; j < lLen; j++) {
+        const lp = links[j].pos;
+        const dx = ctrlX - lp.x;
+        if (dx > 2 || dx < -2) continue;
+        const dy = ctrlY - lp.y;
+        if (dy <= 2 && dy >= -2) {
+          linkedCtrl = true;
+          break;
+        }
+      }
+    }
+  }
+  if (linkedSources === null && !linkedCtrl) return EMPTY_DEAD;
+  let dead: Set<string> | null = null;
+  const lsLen = linkedSources !== null ? linkedSources.length : 0;
+  const contType = STRUCTURE_CONTAINER;
+  const energyRes = RESOURCE_ENERGY;
+  for (let i = 0, len = structures.length; i < len; i++) {
+    const s = structures[i];
+    if (s.structureType !== contType) continue;
     const cont = s as StructureContainer;
-    if (linkedSources.some(src => away(cont.pos, src.pos) <= 2)) {
-      if (cont.store.getUsedCapacity() === cont.store.getUsedCapacity(RESOURCE_ENERGY)) dead.add(cont.id);
+    const cx = cont.pos.x;
+    const cy = cont.pos.y;
+    let nearLinkedSource = false;
+    for (let j = 0; j < lsLen; j++) {
+      const lp = (linkedSources as { x: number; y: number }[])[j];
+      const dx = cx - lp.x;
+      if (dx > 2 || dx < -2) continue;
+      const dy = cy - lp.y;
+      if (dy <= 2 && dy >= -2) {
+        nearLinkedSource = true;
+        break;
+      }
+    }
+    if (nearLinkedSource) {
+      if (cont.store.getUsedCapacity() === cont.store.getUsedCapacity(energyRes)) {
+        if (dead === null) dead = new Set<string>();
+        dead.add(cont.id);
+      }
       continue;
     }
-    if (
-      linkedCtrl &&
-      controller &&
-      !sources.some(src => away(cont.pos, src.pos) <= 2) &&
-      away(cont.pos, controller.pos) <= 3 &&
-      cont.store.getUsedCapacity() === 0
-    ) {
+    if (!linkedCtrl) continue;
+    const cdx = cx - ctrlX;
+    if (cdx > 3 || cdx < -3) continue;
+    const cdy = cy - ctrlY;
+    if (cdy > 3 || cdy < -3) continue;
+    let nearAnySource = false;
+    for (let j = 0; j < srcLen; j++) {
+      const sp = sources[j].pos;
+      const dx = cx - sp.x;
+      if (dx > 2 || dx < -2) continue;
+      const dy = cy - sp.y;
+      if (dy <= 2 && dy >= -2) {
+        nearAnySource = true;
+        break;
+      }
+    }
+    if (!nearAnySource && cont.store.getUsedCapacity() === 0) {
+      if (dead === null) dead = new Set<string>();
       dead.add(cont.id);
     }
   }
-  return dead;
+  return dead !== null ? dead : EMPTY_DEAD;
 }
 
 export interface RankedWorn {
@@ -157,7 +249,7 @@ export function collectUpkeep(
   damaged?: RankedWorn[]
 ): TowerCare {
   const care: TowerCare = { worn: [], decay: 0 };
-  const wornRanked: RankedWorn[] = [];
+  let wornRanked: RankedWorn[] | null = null;
   const towerRoom = tc !== null ? tc.roomName : "";
   const coords = tc !== null ? tc.coords : null;
   const cLen = coords !== null ? coords.length : 0;
@@ -197,16 +289,21 @@ export function collectUpkeep(
         const tcCoords = coords as number[];
         let dx = tcCoords[0] - sx;
         let dy = tcCoords[1] - sy;
-        let ax = dx < 0 ? -dx : dx;
+        let best = dx < 0 ? -dx : dx;
         let ay = dy < 0 ? -dy : dy;
-        let best = ax > ay ? ax : ay;
-        for (let j = 2; j < cLen; j += 2) {
-          dx = tcCoords[j] - sx;
-          dy = tcCoords[j + 1] - sy;
-          ax = dx < 0 ? -dx : dx;
-          ay = dy < 0 ? -dy : dy;
-          const d = ax > ay ? ax : ay;
-          if (d < best) best = d;
+        if (ay > best) best = ay;
+        if (best > optimal) {
+          for (let j = 2; j < cLen; j += 2) {
+            dx = tcCoords[j] - sx;
+            dy = tcCoords[j + 1] - sy;
+            let d = dx < 0 ? -dx : dx;
+            ay = dy < 0 ? -dy : dy;
+            if (ay > d) d = ay;
+            if (d < best) {
+              best = d;
+              if (best <= optimal) break;
+            }
+          }
         }
         const mend =
           best <= optimal
@@ -215,14 +312,17 @@ export function collectUpkeep(
             ? minMend
             : Math.floor(powerRepair * (1 - falloff * ((best - optimal) / span)));
         if (mend >= mendMin) {
+          let health = -1;
           if (needsCare && hits < halfHits + mend) {
             care.decay += st === roadType ? (roadDecayAmount * hitsMax) / roadHits / roadDecayTime : contDecayRate;
             if (hits < halfHits) {
-              wornRanked.push({ s, health: hits / hitsMax });
+              health = hits / hitsMax;
+              if (wornRanked === null) wornRanked = [{ s, health }];
+              else wornRanked.push({ s, health });
             }
           }
           if (belowCeiling) {
-            const health = hits / hitsMax;
+            if (health < 0) health = hits / hitsMax;
             if (health < BREAKING) damaged.push({ s, health });
           }
           continue;
@@ -233,9 +333,11 @@ export function collectUpkeep(
       damaged.push({ s, health: hits / hitsMax });
     }
   }
-  const wLen = wornRanked.length;
-  if (wLen > 1) wornRanked.sort((a, b) => a.health - b.health);
-  for (let i = 0; i < wLen; i++) care.worn.push(wornRanked[i].s);
+  if (wornRanked !== null) {
+    const wLen = wornRanked.length;
+    if (wLen > 1) wornRanked.sort(byHealth);
+    for (let i = 0; i < wLen; i++) care.worn.push(wornRanked[i].s);
+  }
   return care;
 }
 
@@ -275,13 +377,33 @@ export function collectRemoteDamaged(
     if (cLen > 0 && health >= BREAKING) {
       const pos = s.pos;
       if (pos.roomName === towerRoom) {
-        const dist = nearestTowerDist(pos.x, pos.y, coords as number[]);
+        const sx = pos.x;
+        const sy = pos.y;
+        const tcCoords = coords as number[];
+        let dx = tcCoords[0] - sx;
+        let dy = tcCoords[1] - sy;
+        let best = dx < 0 ? -dx : dx;
+        let ay = dy < 0 ? -dy : dy;
+        if (ay > best) best = ay;
+        if (best > optimal) {
+          for (let j = 2; j < cLen; j += 2) {
+            dx = tcCoords[j] - sx;
+            dy = tcCoords[j + 1] - sy;
+            let d = dx < 0 ? -dx : dx;
+            ay = dy < 0 ? -dy : dy;
+            if (ay > d) d = ay;
+            if (d < best) {
+              best = d;
+              if (best <= optimal) break;
+            }
+          }
+        }
         const mend =
-          dist <= optimal
+          best <= optimal
             ? maxMend
-            : dist >= falloffRange
+            : best >= falloffRange
             ? minMend
-            : Math.floor(powerRepair * (1 - falloff * ((dist - optimal) / span)));
+            : Math.floor(powerRepair * (1 - falloff * ((best - optimal) / span)));
         if (mend >= mendMin) continue;
       }
     }
@@ -297,11 +419,26 @@ export const leftToCrew = (s: Worn, towers: StructureTower[], skip?: ReadonlySet
 export function mendWithTower(worn: Worn[], towers: StructureTower[]): number {
   const target = worn[0];
   if (!target || Game.time % MEND_EVERY !== 0) return 0;
-  const tower = towers
-    .filter(t => t.store[RESOURCE_ENERGY] >= TOWER_CAPACITY / 2 && towerMends(away(t.pos, target.pos)))
-    .sort((a, b) => away(a.pos, target.pos) - away(b.pos, target.pos))[0];
-  if (!tower || tower.repair(target) !== OK) return 0;
-  return Math.min(target.hitsMax - target.hits, towerMend(away(tower.pos, target.pos)));
+  const minEnergy = TOWER_CAPACITY / 2;
+  const tx = target.pos.x;
+  const ty = target.pos.y;
+  let bestTower: StructureTower | undefined;
+  let bestDist = Infinity;
+  for (let i = 0, len = towers.length; i < len; i++) {
+    const t = towers[i];
+    if (t.store[RESOURCE_ENERGY] < minEnergy) continue;
+    const dx = t.pos.x - tx;
+    const dy = t.pos.y - ty;
+    const ax = dx < 0 ? -dx : dx;
+    const ay = dy < 0 ? -dy : dy;
+    const d = ax > ay ? ax : ay;
+    if (d < bestDist && towerMends(d)) {
+      bestDist = d;
+      bestTower = t;
+    }
+  }
+  if (!bestTower || bestTower.repair(target) !== OK) return 0;
+  return Math.min(target.hitsMax - target.hits, towerMend(bestDist));
 }
 
 const boostTable = (): Record<string, Record<string, { heal?: number; damage?: number }>> =>

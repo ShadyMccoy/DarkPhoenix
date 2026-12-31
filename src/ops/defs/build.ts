@@ -38,17 +38,31 @@ const STEP_DIRS: [DirectionConstant, number, number][] = [
   [8, -1, -1]
 ];
 
-const hasMinerNear = (source: Source): boolean =>
-  source.room.find(FIND_MY_CREEPS).some(c => isMineJob(c.memory.job) && near(c, source, 3));
+function hasMinerNear(source: Source): boolean {
+  const creeps = source.room.find(FIND_MY_CREEPS);
+  for (let i = 0, len = creeps.length; i < len; i++) {
+    const c = creeps[i];
+    if (isMineJob(c.memory.job) && near(c, source, 3)) return true;
+  }
+  return false;
+}
 
 function clearSiteTile(room: Room, site: { x: number; y: number }): void {
-  const blockers = room
-    .lookForAt(LOOK_CREEPS, site.x, site.y)
-    .filter(c => c.my && !c.spawning && c.fatigue === 0 && c.getActiveBodyparts(MOVE) > 0);
-  if (blockers.length === 0) return;
+  const tileCreeps = room.lookForAt(LOOK_CREEPS, site.x, site.y);
+  let blockers: Creep[] | null = null;
+  let hasUpgrader = false;
+  for (let i = 0, len = tileCreeps.length; i < len; i++) {
+    const c = tileCreeps[i];
+    if (c.my && !c.spawning && c.fatigue === 0 && c.getActiveBodyparts(MOVE) > 0) {
+      if (blockers === null) blockers = [c];
+      else blockers.push(c);
+      if (!hasUpgrader && c.memory.job?.startsWith("upgrade:")) hasUpgrader = true;
+    }
+  }
+  if (blockers === null) return;
   const terrain = room.getTerrain();
   const ctrl = room.controller;
-  const supplies = blockers.some(c => c.memory.job?.startsWith("upgrade:"))
+  const supplies = hasUpgrader
     ? room.find(FIND_STRUCTURES, {
         filter: s =>
           s.structureType === STRUCTURE_CONTAINER ||
@@ -56,69 +70,102 @@ function clearSiteTile(room: Room, site: { x: number; y: number }): void {
           s.structureType === STRUCTURE_LINK
       })
     : [];
-  for (const creep of blockers) {
+  const sLen = supplies.length;
+  for (let b = 0, bLen = blockers.length; b < bLen; b++) {
+    const creep = blockers[b];
     const upgrading = creep.memory.job?.startsWith("upgrade:") ?? false;
     let bestDir: DirectionConstant | undefined;
     let bestScore = -Infinity;
-    for (const [dir, dx, dy] of STEP_DIRS) {
-      const nx = site.x + dx;
-      const ny = site.y + dy;
+    for (let i = 0, dLen = STEP_DIRS.length; i < dLen; i++) {
+      const step = STEP_DIRS[i];
+      const nx = site.x + step[1];
+      const ny = site.y + step[2];
       if (nx <= 0 || nx >= 49 || ny <= 0 || ny >= 49) continue;
       const t = terrain.get(nx, ny);
       if (t === TERRAIN_MASK_WALL) continue;
       const structs = room.lookForAt(LOOK_STRUCTURES, nx, ny);
-      if (structs.some(s => isObstacle(s.structureType))) continue;
-      if (room.lookForAt(LOOK_CONSTRUCTION_SITES, nx, ny).some(cs => isObstacle(cs.structureType))) continue;
-      const occupants = room.lookForAt(LOOK_CREEPS, nx, ny);
-      if (
-        occupants.some(
-          o =>
-            !o.my ||
-            o.spawning ||
-            o.getActiveBodyparts(MOVE) === 0 ||
-            (o.memory.job?.startsWith("mine:") ?? false) ||
-            (o.memory.job?.startsWith("mineMineral:") ?? false)
-        )
-      ) {
-        continue;
+      let blocked = false;
+      let hasRoad = false;
+      let hasContainer = false;
+      for (let j = 0, jLen = structs.length; j < jLen; j++) {
+        const st = structs[j].structureType;
+        if (isObstacle(st)) {
+          blocked = true;
+          break;
+        }
+        if (st === STRUCTURE_ROAD) hasRoad = true;
+        else if (st === STRUCTURE_CONTAINER) hasContainer = true;
       }
-      const hasRoad = structs.some(s => s.structureType === STRUCTURE_ROAD);
-      const hasContainer = structs.some(s => s.structureType === STRUCTURE_CONTAINER);
+      if (blocked) continue;
+      const sites = room.lookForAt(LOOK_CONSTRUCTION_SITES, nx, ny);
+      for (let j = 0, jLen = sites.length; j < jLen; j++) {
+        if (isObstacle(sites[j].structureType)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      const occupants = room.lookForAt(LOOK_CREEPS, nx, ny);
+      for (let j = 0, jLen = occupants.length; j < jLen; j++) {
+        const o = occupants[j];
+        const job = o.memory.job;
+        if (
+          !o.my ||
+          o.spawning ||
+          o.getActiveBodyparts(MOVE) === 0 ||
+          (job !== undefined && (job.startsWith("mine:") || job.startsWith("mineMineral:")))
+        ) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
       let score = occupants.length === 0 ? 1000 : 0;
       if (hasRoad) score += 20;
       else if (t !== TERRAIN_MASK_SWAMP) score += 10;
       if (!hasContainer) score += 5;
       if (upgrading && ctrl) {
         if (Math.max(Math.abs(nx - ctrl.pos.x), Math.abs(ny - ctrl.pos.y)) <= 3) score += 100;
-        if (supplies.some(s => Math.max(Math.abs(s.pos.x - nx), Math.abs(s.pos.y - ny)) <= 1)) score += 50;
+        for (let j = 0; j < sLen; j++) {
+          const sp = supplies[j].pos;
+          if (Math.max(Math.abs(sp.x - nx), Math.abs(sp.y - ny)) <= 1) {
+            score += 50;
+            break;
+          }
+        }
       }
       if (score > bestScore) {
         bestScore = score;
-        bestDir = dir;
+        bestDir = step[0];
       }
     }
     if (bestDir !== undefined) creep.move(bestDir);
   }
 }
 
+function pickBestBoost<K extends keyof typeof BOOST_MULTS>(
+  minerals: string[],
+  kind: K
+): keyof (typeof BOOST_MULTS)[K] | undefined {
+  let best: string | undefined;
+  let bestMult = 1;
+  for (let i = 0, len = minerals.length; i < len; i++) {
+    const m = minerals[i];
+    const mult = boostMult(kind, m);
+    if (mult > bestMult) {
+      best = m;
+      bestMult = mult;
+    }
+  }
+  return best as keyof (typeof BOOST_MULTS)[K] | undefined;
+}
+
 function buildBoostProfile(boost?: BoostInput): BoostProfile | undefined {
   const minerals = boostMinerals(boost);
   if (minerals.length === 0) return undefined;
-  const pick = <K extends keyof typeof BOOST_MULTS>(kind: K): keyof (typeof BOOST_MULTS)[K] | undefined => {
-    let best: string | undefined;
-    let bestMult = 1;
-    for (const m of minerals) {
-      const mult = boostMult(kind, m);
-      if (mult > bestMult) {
-        best = m;
-        bestMult = mult;
-      }
-    }
-    return best as keyof (typeof BOOST_MULTS)[K] | undefined;
-  };
-  const build = pick("build");
-  const carry = pick("carry");
-  const move = pick("move");
+  const build = pickBestBoost(minerals, "build");
+  const carry = pickBestBoost(minerals, "carry");
+  const move = pickBestBoost(minerals, "move");
   return build || carry || move ? { build, carry, move } : undefined;
 }
 
@@ -147,6 +194,8 @@ export function scoreBuild(
   };
 }
 
+const desc = (a: number, b: number): number => b - a;
+
 function buildOutcome(
   creep: Creep,
   workParts: number,
@@ -157,7 +206,8 @@ function buildOutcome(
   if (base <= 0 || !creep.body?.length) return { progress: base, spent: base };
   const mults: number[] = [];
   let hasBoost = false;
-  for (const p of creep.body) {
+  for (let i = 0, len = creep.body.length; i < len; i++) {
+    const p = creep.body[i];
     if (p.type !== WORK || p.hits <= 0) continue;
     const mult = boostOf(p).build;
     if (mult && mult > 1) {
@@ -168,11 +218,12 @@ function buildOutcome(
     }
   }
   if (!hasBoost) return { progress: base, spent: base };
-  mults.sort((a, b) => b - a);
+  mults.sort(desc);
   let energyLeft = Math.min(avail, workParts * BUILD_POWER);
   let spent = 0;
   let total = 0;
-  for (const mult of mults) {
+  for (let i = 0, len = mults.length; i < len; i++) {
+    const mult = mults[i];
     if (energyLeft <= 0 || Math.floor(total + 1e-9) >= buildRemaining) break;
     const take = Math.min(BUILD_POWER, energyLeft);
     const add = take * mult;
@@ -191,6 +242,14 @@ function buildOutcome(
   return { progress: Math.min(buildRemaining, Math.floor(total + 1e-9)), spent };
 }
 
+function makeReport(at: string, output: number, c0: number, deliveredTtl?: number): Report<"progress"> {
+  return {
+    gave: [amount("progress", at, output)],
+    cpu: nowCpu() - c0,
+    deliveredTtl
+  };
+}
+
 export function runBuilding(
   supplyNode: WorldNode,
   site: ConstructionSite,
@@ -201,12 +260,9 @@ export function runBuilding(
   const c0 = nowCpu();
   let output = 0;
   let deliveredTtl: number | undefined;
-  const done = (): Report<"progress"> => ({
-    gave: [amount("progress", at, output)],
-    cpu: nowCpu() - c0,
-    deliveredTtl
-  });
-  if (stepBoost(creep, boost, boost?.labNode?.labs, boost?.labNode?.posts)) return done();
+  if (stepBoost(creep, boost, boost?.labNode?.labs, boost?.labNode?.posts)) {
+    return makeReport(at, output, c0, deliveredTtl);
+  }
 
   const carried = creep.store[RESOURCE_ENERGY];
   const cap = creep.store.getCapacity(RESOURCE_ENERGY);
@@ -218,44 +274,24 @@ export function runBuilding(
     isObstacle(site.structureType) &&
     creep.room.lookForAt(LOOK_CREEPS, site.pos.x, site.pos.y).length > 0;
   const buildRemaining = Math.max(0, site.progressTotal - site.progress);
-  const supplyLowForSpawn = (draw: number): boolean => {
-    const need = supplyNode.kind === "spawn" ? refillNeed(supplyNode) : 0;
-    return need > 0 && (supplyNode.bufferedEnergy <= need || (draw > 0 && supplyNode.bufferedEnergy - draw < need));
-  };
-  const tryBuild = (avail: number): number => {
-    if (!atSite || avail <= 0) return avail;
-    deliveredTtl = markArrived(creep);
-    if (siteBlocked) return avail;
-    if (creep.build(site) === OK) {
-      const { progress, spent } = buildOutcome(creep, workParts, avail, buildRemaining);
-      output = progress;
-      return Math.max(0, avail - spent);
-    }
-    return avail;
-  };
-  const stepToSite = (expectedEnergy: number): void => {
-    if (!atSite) moveToPos(creep, site, 3, roadMoveOpts(creep, 8, expectedEnergy));
-  };
-  const stepToSupply = (): void => {
-    moveToSupply(creep, supplyNode, 25, cap);
-  };
 
   syncDelivery(creep);
 
   if (!creep.memory.d) {
     if (creep.room.name !== supplyNode.room) {
       moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
-      return done();
+      return makeReport(at, output, c0, deliveredTtl);
     }
     const freeCap = creep.store.getFreeCapacity(RESOURCE_ENERGY);
     const adj = adjacentEnergySource(creep, supplyNode, 25, freeCap);
     const draw = adj?.draw ?? 0;
-    if (supplyLowForSpawn(draw)) {
+    const need = supplyNode.kind === "spawn" ? refillNeed(supplyNode) : 0;
+    if (need > 0 && (supplyNode.bufferedEnergy <= need || (draw > 0 && supplyNode.bufferedEnergy - draw < need))) {
       if (carried >= cap * 0.75) {
         creep.memory.d = true;
       } else {
         moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
-        return done();
+        return makeReport(at, output, c0, deliveredTtl);
       }
     }
     if (!creep.memory.d) {
@@ -266,24 +302,68 @@ export function runBuilding(
         if (!near(creep, source)) moveToward(creep, supplyNode, 1, roadMoveOpts(creep, 10, carried));
         else if (creep.harvest(source) === OK) {
           const expected = carried + claimHarvest(source, workParts * HARVEST_POWER);
-          if (expected >= cap) stepToSite(cap);
+          if (expected >= cap && !atSite) moveToPos(creep, site, 3, roadMoveOpts(creep, 8, cap));
         }
       } else if (!found) {
         moveToward(creep, supplyNode, 2, roadMoveOpts(creep, 10, carried));
       } else if (took > 0) {
         const expected = Math.min(cap, carried + took);
-        if (expected >= cap) stepToSite(expected);
+        if (expected >= cap && !atSite) moveToPos(creep, site, 3, roadMoveOpts(creep, 8, expected));
       }
-      return done();
+      return makeReport(at, output, c0, deliveredTtl);
     }
   }
 
   if (!atSite) {
-    stepToSite(carried);
-    return done();
+    moveToPos(creep, site, 3, roadMoveOpts(creep, 8, carried));
+    return makeReport(at, output, c0, deliveredTtl);
   }
-  if (tryBuild(carried) === 0 && !siteBlocked && output > 0) stepToSupply();
-  return done();
+  let rem = carried;
+  if (carried > 0) {
+    deliveredTtl = markArrived(creep);
+    if (!siteBlocked && creep.build(site) === OK) {
+      const { progress, spent } = buildOutcome(creep, workParts, carried, buildRemaining);
+      output = progress;
+      rem = Math.max(0, carried - spent);
+    }
+  }
+  if (rem === 0 && !siteBlocked && output > 0) moveToSupply(creep, supplyNode, 25, cap);
+  return makeReport(at, output, c0, deliveredTtl);
+}
+
+function findMatchingOpenSite(
+  openSites: ConstructionSite[],
+  colonySite: ConstructionSite | undefined,
+  roomName: string,
+  structureType: BuildableStructureConstant,
+  x: number,
+  y: number
+): ConstructionSite | undefined {
+  for (let i = 0, len = openSites.length; i < len; i++) {
+    const s = openSites[i];
+    if (s.pos.x === x && s.pos.y === y && s.pos.roomName === roomName && s.structureType === structureType) {
+      return s;
+    }
+  }
+  if (
+    colonySite &&
+    colonySite.pos.x === x &&
+    colonySite.pos.y === y &&
+    colonySite.pos.roomName === roomName &&
+    colonySite.structureType === structureType
+  ) {
+    return colonySite;
+  }
+  return undefined;
+}
+
+function spawnNameTaken(name: string): boolean {
+  if (Game.spawns[name]) return true;
+  const sites = Game.constructionSites;
+  for (const id in sites) {
+    if ((sites[id] as { name?: string }).name === name) return true;
+  }
+  return false;
 }
 
 export const buildOp: CreepOpType<"build"> = {
@@ -303,20 +383,29 @@ export const buildOp: CreepOpType<"build"> = {
       i.supply
     );
     if (buildMult === 1 || !sc.takes) return sc;
-    return {
-      ...sc,
-      takes: sc.takes.map(t => (t.good === "energy" ? { ...t, rate: t.rate / buildMult } : t))
-    };
+    const takes = sc.takes;
+    const scaled = new Array<(typeof takes)[number]>(takes.length);
+    for (let j = 0, len = takes.length; j < len; j++) {
+      const t = takes[j];
+      scaled[j] = t.good === "energy" ? { ...t, rate: t.rate / buildMult } : t;
+    }
+    return { ...sc, takes: scaled };
   },
   prepare: ({ graph }, inputs) => {
     const { site, supply } = inputs;
     const from = graph.nodes[supply.at];
     if (from?.kind === "source") {
       const job = buildOp.id(inputs, graph.roomName);
-      const crew = graph.rooms[graph.roomName].creeps.filter(
-        c => c.memory.job === job && !c.spawning && c.room.name === from.room
-      );
-      from.owed = crew.reduce((sum, c) => sum + c.store.getCapacity(RESOURCE_ENERGY), 0);
+      const creeps = graph.rooms[graph.roomName].creeps;
+      const fromRoom = from.room;
+      let owed = 0;
+      for (let i = 0, len = creeps.length; i < len; i++) {
+        const c = creeps[i];
+        if (c.memory.job === job && !c.spawning && c.room.name === fromRoom) {
+          owed += c.store.getCapacity(RESOURCE_ENERGY);
+        }
+      }
+      from.owed = owed;
     }
     const room = Game.rooms[site.room];
     if (!room) return;
@@ -324,47 +413,56 @@ export const buildOp: CreepOpType<"build"> = {
     const settling = site.room === graph.colony?.room;
     const colonySite = graph.colony?.site;
     const obstacle = isObstacle(site.structureType);
-    const standing = [...graph.openSites, ...(colonySite ? [colonySite] : [])].some(
-      s =>
-        s.pos.roomName === site.room &&
-        s.pos.x === site.x &&
-        s.pos.y === site.y &&
-        s.structureType === site.structureType
-    );
-    if (standing) {
+    const openSites = graph.openSites;
+    if (findMatchingOpenSite(openSites, colonySite, site.room, site.structureType, site.x, site.y)) {
       if (obstacle) clearSiteTile(room, site);
       return;
     }
-    if (settling ? colonySite : graph.openSites.some(s => s.structureType !== STRUCTURE_ROAD)) return;
+    if (settling) {
+      if (colonySite) return;
+    } else {
+      for (let i = 0, len = openSites.length; i < len; i++) {
+        if (openSites[i].structureType !== STRUCTURE_ROAD) return;
+      }
+    }
     if (site.structureType === STRUCTURE_STORAGE) {
-      const inTheWay = room
-        .lookForAt(LOOK_STRUCTURES, site.x, site.y)
-        .find(s => s.structureType === STRUCTURE_CONTAINER);
-      if (inTheWay) {
-        inTheWay.destroy();
-        return;
+      const structs = room.lookForAt(LOOK_STRUCTURES, site.x, site.y);
+      for (let i = 0, len = structs.length; i < len; i++) {
+        if (structs[i].structureType === STRUCTURE_CONTAINER) {
+          structs[i].destroy();
+          return;
+        }
       }
     }
     if (obstacle) clearSiteTile(room, site);
     if (settling) markFirstSpawn(room, site);
     else if (site.structureType === STRUCTURE_SPAWN) {
-      const taken = (n: string): boolean =>
-        Boolean(Game.spawns[n]) || Object.values(Game.constructionSites).some(s => (s as { name?: string }).name === n);
       let k = 2;
-      while (taken(spawnName(room.name, k))) k++;
+      while (spawnNameTaken(spawnName(room.name, k))) k++;
       room.createConstructionSite(site.x, site.y, STRUCTURE_SPAWN, spawnName(room.name, k));
     } else room.createConstructionSite(site.x, site.y, site.structureType);
   },
   run: ({ graph }, i, creep) => {
     const from = graph.nodes[i.supply.at];
-    const spots = i.site.tiles ?? [i.site];
-    const open = [...graph.openSites, ...(graph.colony?.site ? [graph.colony.site] : [])].filter(
-      s => s.pos.roomName === i.site.room && s.structureType === i.site.structureType
-    );
-    const next = spots.find(t => open.some(s => s.pos.x === t.x && s.pos.y === t.y));
-    const standing = next && open.find(s => s.pos.x === next.x && s.pos.y === next.y);
+    if (!from) return null;
+    const openSites = graph.openSites;
+    const colonySite = graph.colony?.site;
+    const roomName = i.site.room;
+    const structureType = i.site.structureType;
+    let standing: ConstructionSite | undefined;
+    const tiles = i.site.tiles;
+    if (tiles) {
+      for (let t = 0, len = tiles.length; t < len; t++) {
+        const pt = tiles[t];
+        standing = findMatchingOpenSite(openSites, colonySite, roomName, structureType, pt.x, pt.y);
+        if (standing) break;
+      }
+    } else {
+      standing = findMatchingOpenSite(openSites, colonySite, roomName, structureType, i.site.x, i.site.y);
+    }
+    if (!standing) return null;
     const labNode = i.boost?.labNodeId ? graph.nodes[i.boost.labNodeId] : graph.labNode ?? undefined;
     const boost = i.boost && labNode ? { mineral: i.boost.mineral, minerals: i.boost.minerals, labNode } : undefined;
-    return from && standing ? runBuilding(from, standing, i.site.id, creep, boost) : null;
+    return runBuilding(from, standing, i.site.id, creep, boost);
   }
 };
