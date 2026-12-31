@@ -587,6 +587,76 @@ export function pinnedBoostStale(
   return false;
 }
 
+/**
+ * True when an eligible (spawning or alive) creep belongs to a boosted op and needs a boost
+ * that the cached `react` op isn't already preparing (and the room has stock for it), so the
+ * labs start loading as soon as the creep begins spawning instead of waiting for the next replan.
+ */
+export function boostDemandNeedsReplan(
+  cachedTick: number,
+  now: number,
+  ops: readonly { id: string; kind: string; retiring?: boolean; inputs: unknown }[],
+  creeps: readonly Creep[],
+  labNode: WorldNode | null | undefined,
+  storage?: StructureStorage | null
+): boolean {
+  if (cachedTick >= now || !labNode || !labNode.terminal || !labNode.labs?.length) return false;
+  const boostJobs = new Map<string, ResourceConstant[]>();
+  let hasReact = false;
+  let reactBoost: BoostRequest | undefined;
+  for (const op of ops) {
+    if (op.retiring) continue;
+    if (op.kind === "react") {
+      hasReact = true;
+      reactBoost = (op.inputs as { boost?: BoostRequest }).boost;
+      continue;
+    }
+    const boost = (op.inputs as { boost?: { mineral?: ResourceConstant; minerals?: ResourceConstant[] } }).boost;
+    const minerals = boostMinerals(boost);
+    if (minerals.length > 0) boostJobs.set(op.id, minerals);
+  }
+  if (boostJobs.size === 0) return false;
+
+  const terminal = labNode.terminal;
+  const labs = labNode.labs;
+  let totalEnergy = (terminal.store[RESOURCE_ENERGY] ?? 0) + (storage?.store[RESOURCE_ENERGY] ?? 0);
+  for (const l of labs) totalEnergy += l.store[RESOURCE_ENERGY] ?? 0;
+
+  const haveMineral = (mineral: ResourceConstant): number => {
+    let total = (terminal.store[mineral] ?? 0) + (storage?.store[mineral] ?? 0);
+    for (const l of labs) {
+      if (l.mineralType === mineral) total += l.store[mineral] ?? 0;
+    }
+    return total;
+  };
+
+  let activeRequestStillNeeded = false;
+  let needsOtherBoost = false;
+  for (const creep of creeps) {
+    const minerals = creep.memory.job ? boostJobs.get(creep.memory.job) : undefined;
+    if (!minerals) continue;
+    const next = nextBoostMineral(creep, { minerals });
+    if (!next) continue;
+    if (!creep.spawning && (creep.ticksToLive ?? 0) <= boostMinTtl(next) + boostWalkLoss(creep, labNode)) continue;
+    const part = boostPartType(next);
+    const parts = part ? unboostedParts(creep, part) : 0;
+    if (parts <= 0) continue;
+    if (next === "GH" && parts < 2) continue;
+    if (haveMineral(next) < LAB_BOOST_MINERAL * parts || totalEnergy < LAB_BOOST_ENERGY * parts) continue;
+    if (!hasReact || !reactBoost) return true;
+    if (
+      reactBoost.mineral === next &&
+      (reactBoost.creepId ? reactBoost.creepId === creep.id : reactBoost.parts >= parts)
+    ) {
+      activeRequestStillNeeded = true;
+    } else {
+      needsOtherBoost = true;
+    }
+  }
+  if (hasReact && reactBoost && !activeRequestStillNeeded && needsOtherBoost) return true;
+  return false;
+}
+
 export function findLentBoost(
   creeps: readonly Creep[],
   roomName: string

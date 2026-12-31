@@ -78,6 +78,7 @@ import {
   reconcile
 } from "./ledger";
 import {
+  boostDemandNeedsReplan,
   boostMinTtl,
   boostMinerals,
   boostPartType,
@@ -421,6 +422,12 @@ function planHome(
       if (!needsReplan && graph.openSites.length > 0 && !cachedHasSite) needsReplan = true;
       if (!needsReplan && !hasHeartbeat && !feedsSpawn(graph, ops)) needsReplan = true;
       if (!needsReplan && pinnedBoostStale(cached.tick, Game.time, ops, roomCreeps)) needsReplan = true;
+      if (
+        !needsReplan &&
+        boostDemandNeedsReplan(cached.tick, Game.time, ops, roomCreeps, graph.labNode, room.storage)
+      ) {
+        needsReplan = true;
+      }
       if (!needsReplan && !hasActiveReact) {
         if (unboostedLentRooms !== undefined) {
           if (unboostedLentRooms.has(roomName)) needsReplan = true;
