@@ -423,6 +423,100 @@ describe("BOOST-EMPIRE-SEND slice 1", () => {
       assert.strictEqual(byTo.get("W1N0")?.fromRoom, "W0N0");
       assert.strictEqual(byTo.get("W9N0")?.fromRoom, "W10N0");
     });
+
+    it("preserves donor ownReserve for UH while shipping only surplus to RCL6 receiver", () => {
+      const plans = planMineralSends([
+        baseRoom("W0N0", {
+          terminalStore: { [RESOURCE_ENERGY]: 20000, ["UH" as ResourceConstant]: 600 },
+          ownReserve: { ["UH" as ResourceConstant]: 420 }
+        }),
+        baseRoom("W1N0", {
+          rcl: 6,
+          needs: { ["UH" as ResourceConstant]: 420 }
+        })
+      ]);
+      assert.lengthOf(plans, 1);
+      assert.strictEqual(plans[0].resource, "UH");
+      assert.strictEqual(plans[0].amount, 180);
+    });
+
+    it("prefers higher-tier attack boosts (XUH2O > UH2O > UH) even when lower tier needs more units, and skips duplicate tier sends", () => {
+      const plans = planMineralSends([
+        baseRoom("W0N0", {
+          terminalStore: {
+            [RESOURCE_ENERGY]: 20000,
+            ["UH" as ResourceConstant]: 1000,
+            ["UH2O" as ResourceConstant]: 1000
+          }
+        }),
+        baseRoom("W2N0", {
+          terminalStore: {
+            [RESOURCE_ENERGY]: 20000,
+            ["UH" as ResourceConstant]: 1000
+          }
+        }),
+        baseRoom("W1N0", {
+          rcl: 6,
+          needs: {
+            ["UH" as ResourceConstant]: 420,
+            ["UH2O" as ResourceConstant]: 360
+          }
+        })
+      ]);
+      assert.lengthOf(plans, 1);
+      assert.strictEqual(plans[0].fromRoom, "W0N0");
+      assert.strictEqual(plans[0].resource, "UH2O");
+      assert.strictEqual(plans[0].amount, 360);
+    });
+
+    it("skips 100-unit raw mineral top-ups when receiver already holds >= MIN_LOT, while allowing starter and >=200 sends", () => {
+      const topUp = planMineralSends([
+        baseRoom("W0N0", { terminalStore: { [RESOURCE_ENERGY]: 20000, [RESOURCE_UTRIUM]: 2000 } }),
+        baseRoom("W1N0", {
+          rcl: 6,
+          terminalStore: { [RESOURCE_ENERGY]: 20000, [RESOURCE_UTRIUM]: 200 },
+          needs: { [RESOURCE_UTRIUM]: 300 }
+        })
+      ]);
+      assert.deepEqual(topUp, []);
+
+      const starter = planMineralSends([
+        baseRoom("W0N0", { terminalStore: { [RESOURCE_ENERGY]: 20000, [RESOURCE_UTRIUM]: 2000 } }),
+        baseRoom("W1N0", {
+          rcl: 6,
+          terminalStore: { [RESOURCE_ENERGY]: 20000 },
+          needs: { [RESOURCE_UTRIUM]: 100 }
+        })
+      ]);
+      assert.lengthOf(starter, 1);
+      assert.strictEqual(starter[0].amount, 100);
+
+      const batch = planMineralSends([
+        baseRoom("W0N0", { terminalStore: { [RESOURCE_ENERGY]: 20000, [RESOURCE_UTRIUM]: 2000 } }),
+        baseRoom("W1N0", {
+          rcl: 6,
+          terminalStore: { [RESOURCE_ENERGY]: 20000, [RESOURCE_UTRIUM]: 200 },
+          needs: { [RESOURCE_UTRIUM]: 400 }
+        })
+      ]);
+      assert.lengthOf(batch, 1);
+      assert.strictEqual(batch[0].amount, 200);
+    });
+
+    it("prevents equal-stock raw mineral ping-pong when sender also has needs or ownReserve", () => {
+      const plans = planMineralSends([
+        baseRoom("W0N0", {
+          terminalStore: { [RESOURCE_ENERGY]: 20000, [RESOURCE_KEANIUM]: 550 },
+          needs: { [RESOURCE_KEANIUM]: 400 }
+        }),
+        baseRoom("W1N0", {
+          rcl: 6,
+          terminalStore: { [RESOURCE_ENERGY]: 20000, [RESOURCE_KEANIUM]: 450 },
+          needs: { [RESOURCE_KEANIUM]: 650 }
+        })
+      ]);
+      assert.deepEqual(plans, []);
+    });
   });
 });
 
