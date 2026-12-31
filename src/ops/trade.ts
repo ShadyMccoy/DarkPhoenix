@@ -439,7 +439,7 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
   if (market.myOrders) {
     for (const o of market.myOrders) {
       if (o.type === "buy" && o.active && o.remainingAmount > 0) {
-        committed += o.remainingAmount * o.price * (1 + MARKET_CUT);
+        committed += o.remainingAmount * o.price;
       }
     }
   }

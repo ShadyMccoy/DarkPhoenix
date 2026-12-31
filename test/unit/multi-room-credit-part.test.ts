@@ -77,7 +77,7 @@ describe("multi-room credit partitioning in shopFor and marketFor", () => {
       { id: "bOff", type: "buy", resourceType: "H", roomName: "W1N1", price: 100, remainingAmount: 500, active: false },
       { id: "s1", type: "sell", resourceType: "O", roomName: "W1N1", price: 200, remainingAmount: 2000, active: true }
     ];
-    const committed = 1500 * 100 * 1.05;
+    const committed = 1500 * 100;
     const largeAvail = 600_000 - committed;
     const scaled = shopFor("KH", 5000, 24, {}, makeMarket(600_000, { myOrders: orders }));
     assert.isAbove(billOf(scaled.bids), 0);
@@ -85,6 +85,11 @@ describe("multi-room credit partitioning in shopFor and marketFor", () => {
 
     const floor = shopFor("KH", 5000, 24, {}, makeMarket(200_000, { myOrders: orders }));
     assert.isAtMost(billOf(floor.bids), 200_000 - committed + 1e-6);
+
+    const exactAvail = shopFor("KH", 5000, 24, {}, makeMarket(155_000, { myOrders: orders }));
+    assert.isBelow(exactAvail.short, 150_000 * 1.05, "should reflect 5,000 liquid credits without 5% double-count");
+    const withOldFee = shopFor("KH", 5000, 24, {}, makeMarket(150_000, { myOrders: orders }));
+    assert.isBelow(exactAvail.short, withOldFee.short);
 
     const exhausted = shopFor("KH", 5000, 24, {}, makeMarket(150_000, { myOrders: orders }));
     assert.isEmpty(exhausted.bids);
