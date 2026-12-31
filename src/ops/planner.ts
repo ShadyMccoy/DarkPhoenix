@@ -114,6 +114,7 @@ import { bankFlow, bankReserve, bankSpare, bankedEnergy, keepStock, stockFlow } 
 import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { roundTripOf, scavengeCrew } from "./defs/scavenge";
 import { CPU_PRICE } from "./upgradeScore";
+import { boostWalkLoss } from "./defs/react";
 import { chooseGoal } from "./chemistry";
 import { computeRoomPlacement } from "./placement";
 import { crossId } from "./shards";
@@ -3812,13 +3813,18 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const builderDuty = includeBuilder
       ? Math.min(1, siteEnergy / Math.max(1, builderWork * BUILD_POWER * BOOST_CYCLE))
       : 0;
+    const upgraderWork = burnable();
+    const ghFirst =
+      labCount < 6 &&
+      upgraderWork >= 5 &&
+      !UPGRADE_BOOSTS.some(r => (boostsHeld[r] ?? 0) >= BOOST_MINERAL_PER_PART * (uBody?.work ?? 14));
     return {
-      upgraderWork: burnable(),
+      upgraderWork,
       ...(includeBuilder ? { builderWork, builderDuty } : {}),
-      ...(minerSources > 0 ? { minerSources, minerSourceRate } : {}),
-      ...(haulerCarry > 0 ? { haulerCarry } : {}),
-      ...(haulerMove > 0 ? { haulerMove } : {}),
-      ...(haulCount > 0 && roadedCount * 2 > haulCount ? { haulerRoaded: true } : {}),
+      ...(!ghFirst && minerSources > 0 ? { minerSources, minerSourceRate } : {}),
+      ...(!ghFirst && haulerCarry > 0 ? { haulerCarry } : {}),
+      ...(!ghFirst && haulerMove > 0 ? { haulerMove } : {}),
+      ...(!ghFirst && haulCount > 0 && roadedCount * 2 > haulCount ? { haulerRoaded: true } : {}),
       ...(hunterAttack > 0 ? { hunterAttack, hunterGainEt } : {})
     };
   };
@@ -3865,8 +3871,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const totalEnergy = labEnergy + deskEnergy + (storage?.store[RESOURCE_ENERGY] ?? 0);
     const upgradeJobId = `upgrade:${ctrlNode.id}`;
     const eligibleUpWork = graph.rooms[roomName].creeps
-      .filter(c => c.memory.job === upgradeJobId && (c.spawning || (c.ticksToLive ?? 0) > BOOST_MIN_TTL))
-      .map(c => unboostedPartsOf(c, WORK))
+      .filter(
+        c =>
+          c.memory.job === upgradeJobId &&
+          (c.spawning || (c.ticksToLive ?? 0) > BOOST_MIN_TTL + boostWalkLoss(c, labNode))
+      )
+      .map(c => {
+        const w = unboostedPartsOf(c, WORK);
+        const active = c.spawning ? c.body.filter(p => p.type === WORK).length : c.getActiveBodyparts(WORK);
+        return w >= Math.min(active, 2) ? w : 0;
+      })
       .filter(w => w > 0);
     const needUpWork =
       eligibleUpWork.length > 0 && uBody ? Math.min(uBody.work, Math.min(...eligibleUpWork)) : uBody?.work ?? 0;
@@ -3905,9 +3919,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }[] = [];
     for (const creep of graph.rooms[roomName].creeps) {
       const job = creep.memory.job ? boostJobs.get(creep.memory.job) : undefined;
-      if (!job || (!creep.spawning && (creep.ticksToLive ?? 0) <= BOOST_MIN_TTL)) continue;
+      if (!job || (!creep.spawning && (creep.ticksToLive ?? 0) <= BOOST_MIN_TTL + boostWalkLoss(creep, labNode))) {
+        continue;
+      }
       const next = nextBoostForCreep(creep, job.minerals);
       if (!next) continue;
+      if (next.mineral === "GH" && next.parts < 2) continue;
       if ((labState.owned[next.mineral] ?? 0) - inWork(next.mineral) < BOOST_MINERAL_PER_PART * next.parts) continue;
       if (totalEnergy < BOOST_ENERGY_PER_PART * next.parts) continue;
       candidates.push({ creep, job, mineral: next.mineral, parts: next.parts });
@@ -4122,8 +4139,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         !UPGRADE_BOOSTS.some(r => (labState.owned[r] ?? 0) >= needOne)
       ) {
         const ready = Math.min(labState.owned[recipe[0]] ?? 0, labState.owned[recipe[1]] ?? 0);
-        const batch = Math.floor(Math.min(goal.batch, ready) / 5) * 5;
-        if (batch >= 150 && batch < goal.batch) goal = { target: goal.target, batch };
+        const flushBatch = Math.ceil((needOne - haveTarget) / 5) * 5;
+        if (ready >= flushBatch && flushBatch >= 150 && flushBatch < goal.batch) {
+          goal = { target: goal.target, batch: flushBatch };
+        }
       }
     }
     const reactEt = labChoice?.reactEt ?? 0;

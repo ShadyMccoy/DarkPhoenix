@@ -51,6 +51,27 @@ export function boostMinTtl(mineral?: ResourceConstant): number {
   return BOOST_MIN_TTL;
 }
 
+export function boostWalkLoss(creep: Creep, labPos: Spot): number {
+  if (!creep.body?.length || !creep.pos) return 0;
+  let heavy = 0;
+  let effMove = 0;
+  const moveBoosts =
+    typeof BOOSTS !== "undefined"
+      ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[MOVE]
+      : undefined;
+  for (const part of creep.body) {
+    if (!creep.spawning && part.hits <= 0) continue;
+    if (part.type === MOVE) {
+      effMove += part.boost ? moveBoosts?.[part.boost]?.fatigue ?? 1 : 1;
+    } else {
+      heavy += 1;
+    }
+  }
+  const pace = Math.max(1, Math.ceil(heavy / Math.max(1, effMove)));
+  const dist = Math.max(Math.abs(creep.pos.x - labPos.x), Math.abs(creep.pos.y - labPos.y));
+  return (creep.memory?.arrived ? 2 : 1) * dist * pace;
+}
+
 export function unboostedParts(creep: Creep, part: BodyPartConstant): number {
   if (!creep.body?.length) return 0;
   return creep.body.filter(p => p.type === part && (creep.spawning || p.hits > 0) && !p.boost).length;
@@ -110,6 +131,7 @@ export function nextBoostMineral(
 
 function matchesBoostRequest(creep: Creep, request: BoostRequest): boolean {
   if (creep.spawning || request.parts <= 0) return false;
+  if (creep.ticksToLive !== undefined && creep.ticksToLive <= boostMinTtl(request.mineral)) return false;
   if (request.creepId && creep.id !== request.creepId) return false;
   const part = boostPartType(request.mineral);
   if (!part) return false;
@@ -211,12 +233,15 @@ export function stepBoost(
     const plan = boost.labNode.labPlan;
     const planned = plan?.boostLab ? labs.find(l => l.id === plan.boostLab) : undefined;
     if (!planned) return false;
+    if (plan?.boostFor && plan.boostFor !== creep.id && creep.memory.arrived) return false;
     if (planned.mineralType && planned.mineralType !== mineral && (planned.store[planned.mineralType] ?? 0) > 0) {
       const alt = labs.find(isReady);
       if (!alt) return false;
+      if ((creep.ticksToLive ?? 0) <= boostMinTtl(mineral) + boostWalkLoss(creep, alt.pos)) return false;
       moveToBoostLab(creep, alt, posts, turn ?? { next: false, ready: true });
       return true;
     }
+    if ((creep.ticksToLive ?? 0) <= boostMinTtl(mineral) + boostWalkLoss(creep, planned.pos)) return false;
     if (!plan?.boostReady) {
       const term = boost.labNode.terminal;
       const inLabs = labs.reduce((sum, l) => sum + (l.mineralType === mineral ? l.store[mineral] ?? 0 : 0), 0);
@@ -240,6 +265,7 @@ export function stepBoost(
     labs.find(isReady) ??
     (turn && !turn.ready ? labs.find(l => l.mineralType === mineral && (l.store[mineral] ?? 0) > 0) : undefined);
   if (!lab) return false;
+  if ((creep.ticksToLive ?? 0) <= boostMinTtl(mineral) + boostWalkLoss(creep, lab.pos)) return false;
   moveToBoostLab(creep, lab, posts, turn ?? { next: true, ready: true });
   return true;
 }
@@ -425,7 +451,9 @@ export const reactOp: CreepOpType<"react"> = {
       return true;
     };
     const eligible = (c: Creep, minParts: number): boolean =>
-      part !== null && (c.spawning || (c.ticksToLive ?? 0) > minTtl) && unboostedParts(c, part) >= minParts;
+      part !== null &&
+      (c.spawning || (c.ticksToLive ?? 0) > minTtl + boostWalkLoss(c, node)) &&
+      unboostedParts(c, part) >= minParts;
     const pinned = boost.creepId ? allCreeps.find(c => c.id === boost.creepId) : undefined;
     const candidates = boost.creepId ? (pinned ? [pinned] : []) : allCreeps.filter(jobMatch);
     const pinnedJobKind = pinned?.memory.job?.split(":")[0];
@@ -436,7 +464,10 @@ export const reactOp: CreepOpType<"react"> = {
     };
     const active =
       candidates.some(c => eligible(c, boost.parts)) ||
-      (Boolean(boost.creepId) && allCreeps.some(c => fallbackMatch(c) && eligible(c, pinnedJobKind ? 1 : boost.parts)));
+      (Boolean(boost.creepId) &&
+        allCreeps.some(
+          c => fallbackMatch(c) && eligible(c, pinnedJobKind ? (boost.mineral === "GH" ? 2 : 1) : boost.parts)
+        ));
     if (active) {
       prepareLabs(node, i.goal, crew, boost, candidates);
       return;
