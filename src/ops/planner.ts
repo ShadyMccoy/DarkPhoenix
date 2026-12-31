@@ -3923,7 +3923,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       for (const skNeed of huntBoostNeeds(roomName)) {
         if (countedHuntRooms.has(skNeed.room) || skNeed.options.length === 0) continue;
         const opt = skNeed.options.find(o => o.resource === "UH") ?? skNeed.options[0];
-        const parts = Math.ceil(opt.amount / BOOST_MINERAL_PER_PART);
+        const parts = Math.ceil(opt.amount / (2 * BOOST_MINERAL_PER_PART));
         const srcCount = world
           ? Object.values(world).filter(o => o.kind === "source" && o.room === skNeed.room).length
           : 3;
@@ -5502,7 +5502,16 @@ function planHunts(
 ): Map<string, [OpOf<"spawn">, OpOf<"hunt">]> {
   const hunts = new Map<string, [OpOf<"spawn">, OpOf<"hunt">]>();
   const budget = graph.rooms[graph.roomName].energyCapacityAvailable;
+  const liveBoostedHunterOf = (room: string, attack: AttackBoost, replaceLead: number): boolean =>
+    graph.rooms[graph.roomName].creeps.some(
+      c =>
+        !c.spawning &&
+        (c.ticksToLive ?? 0) > replaceLead &&
+        c.memory.job === `hunt:${room}` &&
+        c.body.some(p => p.type === ATTACK && p.boost === attack)
+    );
   const pickHunter = (
+    room: string,
     lairs: number,
     lap: number,
     walk: number
@@ -5514,7 +5523,9 @@ function planHunts(
       const plainBill = plainBody
         ? opsBodyCost(plainBody) / Math.max(1, scoreSpawn(plainBody, walk).arrivalTtl ?? 1)
         : 0;
-      const availAttack = ATTACK_BOOSTS.filter(m => (boostCtx.owned[m] ?? 0) >= BOOST_MINERAL_PER_PART);
+      const availAttack = ATTACK_BOOSTS.filter(
+        m => (boostCtx.owned[m] ?? 0) >= BOOST_MINERAL_PER_PART || (!plainBody && liveBoostedHunterOf(room, m, 0))
+      );
       const availHeal = HEAL_BOOSTS.filter(m => (boostCtx.owned[m] ?? 0) >= BOOST_MINERAL_PER_PART);
       const availMove = MOVE_BOOSTS.filter(m => (boostCtx.owned[m] ?? 0) >= BOOST_MINERAL_PER_PART);
       const profiles: BoostProfile[] = [];
@@ -5539,10 +5550,18 @@ function planHunts(
         const candBody = hunterBody(budget, lairs, lap, profile);
         if (!candBody) continue;
         const doses = boostDosesFor(candBody, profile);
-        if (doses.length === 0 || !doses.every(d => hasBoostParts(boostCtx, d.mineral, d.parts))) continue;
         const candSpawn = scoreSpawn(candBody, walk);
         const candTtl = candSpawn.arrivalTtl ?? 0;
         if (candTtl <= 0) continue;
+        const lead = (candSpawn.deliveryTicks ?? 0) + HUNTER_LEAD;
+        const liveCovered = Boolean(!plainBody && profile.attack && liveBoostedHunterOf(room, profile.attack, lead));
+        if (
+          doses.length === 0 ||
+          !doses.every(
+            d => hasBoostParts(boostCtx, d.mineral, d.parts) || (d.mineral === profile.attack && liveCovered)
+          )
+        )
+          continue;
         const candBill = opsBodyCost(candBody) / candTtl;
         const extraOut = plainBody ? 0 : lairs * KEEPER_SOURCE_RATE;
         const priced = priceBoost(
@@ -5559,6 +5578,18 @@ function planHunts(
         bestGain = priced.netGainEt;
         body = candBody;
         boost = { minerals: boostProfileMinerals(profile), labNodeId: boostCtx.labNodeId };
+      }
+    }
+    if (!body && !plainBody) {
+      for (const attack of ATTACK_BOOSTS) {
+        const candBody = hunterBody(budget, lairs, lap, { attack });
+        if (!candBody) continue;
+        const lead = (scoreSpawn(candBody, walk).deliveryTicks ?? 0) + HUNTER_LEAD;
+        if (liveBoostedHunterOf(room, attack, lead)) {
+          body = candBody;
+          boost = { minerals: [attack], labNodeId: boostCtx?.labNodeId };
+          break;
+        }
       }
     }
     if (!body) return null;
@@ -5600,14 +5631,14 @@ function planHunts(
     return false;
   };
   for (const [room, den] of Object.entries(graph.dens ?? {})) {
-    const base = pickHunter(den.sources, den.lap, den.walk);
+    const base = pickHunter(room, den.sources, den.lap, den.walk);
     let chosen = base;
     let lairs = den.sources;
     const minLairs = den.mineralLairs ?? [];
     if (minLairs.length > 0) {
       const totalLairs = den.sources + minLairs.length;
       const fullLap = den.sources > 0 ? Math.max(den.mineralLap ?? 0, den.lap + 40) : 1;
-      const full = pickHunter(totalLairs, fullLap, den.walk);
+      const full = pickHunter(room, totalLairs, fullLap, den.walk);
       if (full) {
         const extraEt = base ? Math.max(0, full.energyEt - base.energyEt) : full.energyEt;
         const baseOut =
