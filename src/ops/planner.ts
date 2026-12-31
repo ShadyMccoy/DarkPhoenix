@@ -158,6 +158,7 @@ const RAW_BOOST_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
 const HAUL_BOOST_MIN_DIST = 10;
 const BUILD_BOOST_MIN_TICKS = 200;
 const BOOST_MINERAL_PER_PART = 30;
+const BOOST_STAGE_LEAD = 30;
 /** Free space a store must have before ore is sent to it. */
 const MINERAL_ROOM = 2000;
 /** Miners at one mineral at most. The first may take from upgrading, each further one only gets what that cannot use.
@@ -248,10 +249,12 @@ function priceBoost(
   plainSpawnPartsEt = 0,
   boostedSpawnPartsEt = 0
 ) {
+  const detour = boosts.length * BOOST_STAGE_LEAD;
+  const effBill = lifeTicks > detour ? (boostedBillEt * lifeTicks) / (lifeTicks - detour) : boostedBillEt;
   const base = {
     boosts,
     plainBillEt,
-    boostedBillEt,
+    boostedBillEt: effBill,
     extraOutputEt,
     plainSpawnPartsEt,
     boostedSpawnPartsEt,
@@ -1329,7 +1332,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         roomName,
         { spawnNodeId: spawnNode.id, ...inputs },
         tiles,
-        { priority, replaceLead: deliveryTicks + 10 },
+        { priority, replaceLead: deliveryTicks + 10 + boostMineralsOf(inputs.boost).length * BOOST_STAGE_LEAD },
         swampTiles
       )
     );
@@ -2730,7 +2733,8 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           priority: 500 - sIdx * 10,
           replaceLead:
             (chain.mSpawn.deliveryTicks ?? 0) +
-            (budget >= 550 ? (handFed && chain.mineBody.move === 0 && (src.posts?.length ?? 0) <= 1 ? 2 : 35) : 10)
+            (budget >= 550 ? (handFed && chain.mineBody.move === 0 && (src.posts?.length ?? 0) <= 1 ? 2 : 35) : 10) +
+            boostMineralsOf(chain.mineBoost).length * BOOST_STAGE_LEAD
         }
       );
       ops.push(miners, mine);
@@ -5523,10 +5527,16 @@ function planHunts(
     lairs: number,
     lap: number,
     walk: number
-  ): { body: NonNullable<ReturnType<typeof hunterBody>>; boost?: BoostInputLocal; energyEt: number } | null => {
+  ): {
+    body: NonNullable<ReturnType<typeof hunterBody>>;
+    boost?: BoostInputLocal;
+    energyEt: number;
+    holdReplace?: boolean;
+  } | null => {
     const plainBody = hunterBody(budget, lairs, lap);
     let body = plainBody;
     let boost: BoostInputLocal | undefined;
+    let holdReplace = false;
     if (boostCtx) {
       const plainBill = plainBody
         ? opsBodyCost(plainBody) / Math.max(1, scoreSpawn(plainBody, walk).arrivalTtl ?? 1)
@@ -5561,13 +5571,14 @@ function planHunts(
         const candSpawn = scoreSpawn(candBody, walk);
         const candTtl = candSpawn.arrivalTtl ?? 0;
         if (candTtl <= 0) continue;
-        const lead = (candSpawn.deliveryTicks ?? 0) + HUNTER_LEAD;
-        const liveCovered = Boolean(!plainBody && profile.attack && liveBoostedHunterOf(room, profile.attack, lead));
+        const hasAllParts = doses.length > 0 && doses.every(d => hasBoostParts(boostCtx, d.mineral, d.parts));
+        const liveCovered = Boolean(!plainBody && profile.attack && liveBoostedHunterOf(room, profile.attack, 0));
         if (
           doses.length === 0 ||
-          !doses.every(
-            d => hasBoostParts(boostCtx, d.mineral, d.parts) || (d.mineral === profile.attack && liveCovered)
-          )
+          (!hasAllParts &&
+            !doses.every(
+              d => hasBoostParts(boostCtx, d.mineral, d.parts) || (d.mineral === profile.attack && liveCovered)
+            ))
         )
           continue;
         const candBill = opsBodyCost(candBody) / candTtl;
@@ -5586,23 +5597,24 @@ function planHunts(
         bestGain = priced.netGainEt;
         body = candBody;
         boost = { minerals: boostProfileMinerals(profile), labNodeId: boostCtx.labNodeId };
+        holdReplace = !hasAllParts && liveCovered;
       }
     }
     if (!body && !plainBody) {
       for (const attack of ATTACK_BOOSTS) {
         const candBody = hunterBody(budget, lairs, lap, { attack });
         if (!candBody) continue;
-        const lead = (scoreSpawn(candBody, walk).deliveryTicks ?? 0) + HUNTER_LEAD;
-        if (liveBoostedHunterOf(room, attack, lead)) {
+        if (liveBoostedHunterOf(room, attack, 0)) {
           body = candBody;
           boost = { minerals: [attack], labNodeId: boostCtx?.labNodeId };
+          holdReplace = true;
           break;
         }
       }
     }
     if (!body) return null;
     const ttl = Math.max(1, scoreSpawn(body, walk).arrivalTtl ?? 1);
-    return { body, boost, energyEt: opsBodyCost(body) / ttl };
+    return { body, boost, energyEt: opsBodyCost(body) / ttl, ...(holdReplace ? { holdReplace } : {}) };
   };
   const skMineralPays = (room: string, extraHuntEt: number): boolean => {
     if (!market || creditWorth(market) === null) return false;
@@ -5664,7 +5676,7 @@ function planHunts(
       }
     }
     if (!chosen) continue;
-    const { body, boost } = chosen;
+    const { body, boost, holdReplace } = chosen;
     const lead = scoreSpawn(body, den.walk).deliveryTicks ?? 0;
     hunts.set(
       room,
@@ -5680,7 +5692,7 @@ function planHunts(
           walk: den.walk,
           ...(boost ? { boost } : {})
         },
-        { priority: 380, replaceLead: lead + HUNTER_LEAD }
+        { priority: 380, replaceLead: holdReplace ? 0 : lead + HUNTER_LEAD }
       )
     );
   }
