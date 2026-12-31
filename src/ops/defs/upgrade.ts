@@ -383,9 +383,16 @@ function comboSupplyStep(
   return null;
 }
 
-function drawFromBank(creep: Creep, hub: WorldNode | null, spend: number, free: number, carryEnergy: number): boolean {
+function drawFromBank(
+  creep: Creep,
+  hub: WorldNode | null,
+  ctrl: StructureController,
+  spend: number,
+  free: number,
+  carryEnergy: number
+): boolean {
   const bank = hub && !hub.saving && creep.room.name === hub.room ? storageOf(hub) : undefined;
-  if (!hub || !bank || !near(creep, bank)) return false;
+  if (!hub || !bank || !near(creep, bank) || range(bank.pos.x, bank.pos.y, ctrl.pos.x, ctrl.pos.y) > 4) return false;
   const want = Math.min(free, bank.store[RESOURCE_ENERGY]);
   if (want <= 0 || hub.bufferedEnergy - heldForBodies(hub) < want) return false;
   if (carryEnergy <= spend && creep.withdraw(bank, RESOURCE_ENERGY) === OK) hub.bufferedEnergy -= want;
@@ -478,13 +485,13 @@ export function runUpgrading(
 
   if (ctrl && activeSupply.id === ctrlId) {
     if (nearCtrl3) {
-      if (drawFromBank(creep, hub, spend, free, carryEnergy)) {
+      if (drawFromBank(creep, hub, ctrl, spend, free, carryEnergy)) {
         deliveredTtl = markArrived(creep);
         creep.memory.d = true;
         if (carryEnergy > 0 && creep.upgradeController(ctrl) === OK) cp = upgradeCp(creep, spend, carryEnergy);
         return finishUpgrade(ctrlId, cp, c0, deliveredTtl);
       }
-    } else if (carryEnergy === 0 && drawFromBank(creep, hub, spend, free, carryEnergy)) {
+    } else if (carryEnergy === 0 && drawFromBank(creep, hub, ctrl, spend, free, carryEnergy)) {
       creep.memory.d = true;
     }
   }
@@ -525,8 +532,8 @@ export function runUpgrading(
   }
 
   if (activeSupply.id === ctrlId && ctrl && nearCtrl3) {
+    deliveredTtl = markArrived(creep);
     if (carryEnergy > 0) {
-      deliveredTtl = markArrived(creep);
       creep.memory.d = true;
     }
     if (carryEnergy <= workParts * UPGRADE_POWER * 2) {
