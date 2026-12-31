@@ -143,6 +143,7 @@ in the open no longer do. Their bars are unchanged, so they are red until the bo
 | 4 | **`CPU-GRAPH-CACHE`** | Trim `buildNodeGraph` (`23–36%`, `3.85–5.63ms/t`: `worldNow 2.42ms` + `buildTickCache 2.36ms` across 4 homes/tick) and `pickSpawn` (`1.19ms` on `grid/start`, `computePickSpawn 1.64ms`). | `src/ops/nodes.ts`, `src/ops/planner.ts` | `scripts/bench-cpu.js` (exact hashes) + `test:fast` |
 | 5 | **`CPU-INTENTS`** | Audit `9.00–9.59 iCPU/t` emitters (idle moves, redundant transfers, live `haul` CPU ratio check). | `src/ops/defs/*.ts` | `scripts/bench-cpu.js` + targeted world gyms |
 | new | **`SHED-CREW`** *(seen live 2026-12-31, rank not agreed)* | Give the crew of a room we unclaim other work, or recycle it. In E1S29 25 creeps were left without orders (section above). | `src/ops/nodes.ts` (`homeOf`), `src/ops/main.ts` | `npm run test:backlog -- -g SHED-CREW` (2 of 3 red) + `gym:orphans` |
+| new | **`KH-SPAWN-PRICE`** *(2026-12-31, rank not agreed)* | Count the spawn time a boost saves, worth nothing while the spawn has slack. At market prices a level 6 room with KH in stock leaves it there and mines 6 of 8 sources; with KH nearly free it mines all 8. | `src/ops/trade.ts` (`roleBoostUses`, `boostNetGainEt`), `src/ops/planner.ts` (`priceBoost`) | `npm run test:backlog -- -g KH-SPAWN-PRICE` (1 of 3 red) |
 
 ### Tier 2 — Planner & Boost Economy Improvements
 
