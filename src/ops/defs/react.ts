@@ -62,8 +62,10 @@ export function boostWalkLoss(creep: Creep, labPos: Spot & { room?: string; room
     typeof BOOSTS !== "undefined"
       ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[MOVE]
       : undefined;
-  for (const part of creep.body) {
-    if (!creep.spawning && part.hits <= 0) continue;
+  const body = creep.body;
+  const spawning = creep.spawning;
+  for (const part of body) {
+    if (!spawning && part.hits <= 0) continue;
     if (part.type === MOVE) {
       effMove += part.boost ? moveBoosts?.[part.boost]?.fatigue ?? 1 : 1;
     } else if (part.type === CARRY) {
@@ -80,8 +82,14 @@ export function boostWalkLoss(creep: Creep, labPos: Spot & { room?: string; room
 }
 
 export function unboostedParts(creep: Creep, part: BodyPartConstant): number {
-  if (!creep.body?.length) return 0;
-  return creep.body.filter(p => p.type === part && (creep.spawning || p.hits > 0) && !p.boost).length;
+  const body = creep.body;
+  if (!body?.length) return 0;
+  const spawning = creep.spawning;
+  let count = 0;
+  for (const p of body) {
+    if (p.type === part && (spawning || p.hits > 0) && !p.boost) count++;
+  }
+  return count;
 }
 
 export function unboostedWorkParts(creep: Creep): number {
@@ -104,13 +112,25 @@ export function scoreReact(body: BodyShape, arrivalTtl: number, rate: number): O
   };
 }
 
+let cachedBoostsRef: unknown = null;
+let cachedBoostParts: Record<string, BodyPartConstant> = Object.create(null) as Record<string, BodyPartConstant>;
+
 export function boostPartType(mineral: ResourceConstant): BodyPartConstant | null {
   if (typeof BOOSTS === "undefined") return null;
-  const table = BOOSTS as Record<string, Record<string, Record<string, number>>>;
-  for (const part of Object.keys(table)) {
-    if (table[part]?.[mineral]) return part as BodyPartConstant;
+  if (BOOSTS !== cachedBoostsRef) {
+    const map = Object.create(null) as Record<string, BodyPartConstant>;
+    const table = BOOSTS as Record<string, Record<string, Record<string, number>>>;
+    for (const part of Object.keys(table)) {
+      const byMineral = table[part];
+      if (!byMineral) continue;
+      for (const m of Object.keys(byMineral)) {
+        if (map[m] === undefined) map[m] = part as BodyPartConstant;
+      }
+    }
+    cachedBoostsRef = BOOSTS;
+    cachedBoostParts = map;
   }
-  return null;
+  return cachedBoostParts[mineral] ?? null;
 }
 
 export function boostMinerals(boost?: {
@@ -161,7 +181,14 @@ export function tryBoostCreep(
 
 const steps = (a: Spot, b: Spot): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
-const isAt = (creep: Creep, spots: Spot[]): boolean => spots.some(s => s.x === creep.pos.x && s.y === creep.pos.y);
+const hasSpot = (spots: Spot[], x: number, y: number): boolean => {
+  for (const s of spots) {
+    if (s.x === x && s.y === y) return true;
+  }
+  return false;
+};
+
+const isAt = (creep: Creep, spots: Spot[]): boolean => hasSpot(spots, creep.pos.x, creep.pos.y);
 
 function openTilesBeside({ pos, room }: StructureLab, posts: Spot[]): Spot[] {
   if (typeof room?.lookForAt !== "function" || typeof room.getTerrain !== "function") return [];
@@ -169,8 +196,16 @@ function openTilesBeside({ pos, room }: StructureLab, posts: Spot[]): Spot[] {
   const tiles: Spot[] = [];
   for (let x = pos.x - 1; x <= pos.x + 1; x++) {
     for (let y = pos.y - 1; y <= pos.y + 1; y++) {
-      if (terrain.get(x, y) === TERRAIN_MASK_WALL || posts.some(p => p.x === x && p.y === y)) continue;
-      if (!room.lookForAt(LOOK_STRUCTURES, x, y).some(s => isObstacle(s.structureType))) tiles.push({ x, y });
+      if (terrain.get(x, y) === TERRAIN_MASK_WALL || hasSpot(posts, x, y)) continue;
+      const structures = room.lookForAt(LOOK_STRUCTURES, x, y);
+      let blocked = false;
+      for (const s of structures) {
+        if (isObstacle(s.structureType)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) tiles.push({ x, y });
     }
   }
   return tiles;
@@ -204,10 +239,34 @@ export function moveToBoostLab(
   const beside = near(creep, boostLab);
   if (beside && !inTheWay) return true;
   const tiles = posts.length > 0 ? openTilesBeside(boostLab, posts) : [];
-  const nearestOf = (some: Spot[]): Spot | undefined =>
-    [...some].sort((a, b) => steps(creep.pos, a) - steps(creep.pos, b))[0];
-  const empty = tiles.filter(t => boostLab.room.lookForAt(LOOK_CREEPS, t.x, t.y).every(c => c.id === creep.id));
-  const spot = nearestOf(empty) ?? (next ? nearestOf(tiles) : undefined);
+  let bestEmpty: Spot | undefined;
+  let bestEmptyDist = Infinity;
+  let bestTile: Spot | undefined;
+  let bestTileDist = Infinity;
+  const cpos = creep.pos;
+  const cid = creep.id;
+  for (const t of tiles) {
+    const dist = Math.max(Math.abs(cpos.x - t.x), Math.abs(cpos.y - t.y));
+    if (dist < bestTileDist) {
+      bestTileDist = dist;
+      bestTile = t;
+    }
+    if (dist < bestEmptyDist) {
+      const occupants = boostLab.room.lookForAt(LOOK_CREEPS, t.x, t.y);
+      let isEmpty = true;
+      for (const c of occupants) {
+        if (c.id !== cid) {
+          isEmpty = false;
+          break;
+        }
+      }
+      if (isEmpty) {
+        bestEmptyDist = dist;
+        bestEmpty = t;
+      }
+    }
+  }
+  const spot = bestEmpty ?? (next ? bestTile : undefined);
   if (spot) creep.moveTo(spot.x, spot.y, roadMoveOpts(creep, 5));
   else if (posts.length === 0 || (tiles.length === 0 && next && ready)) {
     if (beside) return true;
@@ -232,19 +291,37 @@ export function stepBoost(
   if (!part) return false;
   const unboosted = unboostedParts(creep, part);
   if (unboosted <= 0) return false;
-  const isReady = (l: StructureLab): boolean =>
-    l.mineralType === mineral &&
-    (l.store[mineral] ?? 0) >= LAB_BOOST_MINERAL * unboosted &&
-    (l.store[RESOURCE_ENERGY] ?? 0) >= LAB_BOOST_ENERGY * unboosted;
+  const needMineral = LAB_BOOST_MINERAL * unboosted;
+  const needEnergy = LAB_BOOST_ENERGY * unboosted;
+  const findReady = (): StructureLab | undefined => {
+    for (const l of labs) {
+      if (
+        l.mineralType === mineral &&
+        (l.store[mineral] ?? 0) >= needMineral &&
+        (l.store[RESOURCE_ENERGY] ?? 0) >= needEnergy
+      ) {
+        return l;
+      }
+    }
+    return undefined;
+  };
   if (boost.labNode) {
     const plan = boost.labNode.labPlan;
-    const planned = plan?.boostLab ? labs.find(l => l.id === plan.boostLab) : undefined;
+    let planned: StructureLab | undefined;
+    if (plan?.boostLab) {
+      for (const l of labs) {
+        if (l.id === plan.boostLab) {
+          planned = l;
+          break;
+        }
+      }
+    }
     if (!planned) return false;
     const queue = plan?.boostMineral === mineral && !creep.memory?.lendTo ? plan.boostQueue : undefined;
     if (queue && !queue.includes(creep.id)) return false;
     if (plan?.boostFor && plan.boostFor !== creep.id && creep.memory.arrived) return false;
     if (planned.mineralType && planned.mineralType !== mineral && (planned.store[planned.mineralType] ?? 0) > 0) {
-      const alt = labs.find(isReady);
+      const alt = findReady();
       if (!alt) return false;
       if ((creep.ticksToLive ?? 0) <= boostMinTtl(mineral) + boostWalkLoss(creep, alt.pos)) return false;
       moveToBoostLab(creep, alt, posts, turn ?? { next: false, ready: true });
@@ -253,11 +330,15 @@ export function stepBoost(
     if ((creep.ticksToLive ?? 0) <= boostMinTtl(mineral) + boostWalkLoss(creep, planned.pos)) return false;
     if (!plan?.boostReady) {
       const term = boost.labNode.terminal;
-      const inLabs = labs.reduce((sum, l) => sum + (l.mineralType === mineral ? l.store[mineral] ?? 0 : 0), 0);
-      const energyInLabs = labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+      let inLabs = 0;
+      let energyInLabs = 0;
+      for (const l of labs) {
+        if (l.mineralType === mineral) inLabs += l.store[mineral] ?? 0;
+        energyInLabs += l.store[RESOURCE_ENERGY] ?? 0;
+      }
       if (
-        inLabs + (term?.store[mineral] ?? 0) < LAB_BOOST_MINERAL * unboosted ||
-        energyInLabs + (term?.store[RESOURCE_ENERGY] ?? 0) < LAB_BOOST_ENERGY * unboosted
+        inLabs + (term?.store[mineral] ?? 0) < needMineral ||
+        energyInLabs + (term?.store[RESOURCE_ENERGY] ?? 0) < needEnergy
       ) {
         return false;
       }
@@ -270,9 +351,15 @@ export function stepBoost(
     );
     return true;
   }
-  const lab =
-    labs.find(isReady) ??
-    (turn && !turn.ready ? labs.find(l => l.mineralType === mineral && (l.store[mineral] ?? 0) > 0) : undefined);
+  let lab = findReady();
+  if (!lab && turn && !turn.ready) {
+    for (const l of labs) {
+      if (l.mineralType === mineral && (l.store[mineral] ?? 0) > 0) {
+        lab = l;
+        break;
+      }
+    }
+  }
   if (!lab) return false;
   if ((creep.ticksToLive ?? 0) <= boostMinTtl(mineral) + boostWalkLoss(creep, lab.pos)) return false;
   moveToBoostLab(creep, lab, posts, turn ?? { next: true, ready: true });
@@ -283,48 +370,71 @@ export function labWorld(node: WorldNode, tenders: Creep[], boostRequest?: Boost
   const { terminal, labs, posts } = node;
   if (!terminal || !labs || !posts) return null;
   const goods = (store: StoreDefinition): Goods => ({ ...(store as unknown as Goods) });
-  return {
-    labs: labs.map(l => ({
+  const labEntries: LabWorld["labs"] = [];
+  for (const l of labs) {
+    const mineral = l.mineralType ?? null;
+    labEntries.push({
       id: l.id,
       x: l.pos.x,
       y: l.pos.y,
-      mineral: l.mineralType ?? null,
-      amount: l.mineralType ? l.store[l.mineralType] ?? 0 : 0,
+      mineral,
+      amount: mineral ? l.store[mineral] ?? 0 : 0,
       cooldown: l.cooldown,
       energy: l.store[RESOURCE_ENERGY] ?? 0
-    })),
+    });
+  }
+  const tenderEntries: LabWorld["tenders"] = [];
+  for (const c of tenders) {
+    if (c.spawning) continue;
+    tenderEntries.push({
+      id: c.id,
+      x: c.pos.x,
+      y: c.pos.y,
+      ttl: c.ticksToLive ?? CREEP_LIFE,
+      capacity: c.store.getCapacity(),
+      store: goods(c.store)
+    });
+  }
+  return {
+    labs: labEntries,
     terminal: { id: terminal.id, x: terminal.pos.x, y: terminal.pos.y, store: goods(terminal.store) },
-    tenders: tenders
-      .filter(c => !c.spawning)
-      .map(c => ({
-        id: c.id,
-        x: c.pos.x,
-        y: c.pos.y,
-        ttl: c.ticksToLive ?? CREEP_LIFE,
-        capacity: c.store.getCapacity(),
-        store: goods(c.store)
-      })),
+    tenders: tenderEntries,
     posts,
     ...(boostRequest ? { boostRequest } : {})
   };
 }
 
-/** The creeps the stock has a dose for: those at the labs already, then those with most of their life ahead. */
 function boostQueue(node: WorldNode, { mineral, creepId }: BoostRequest, pool: Creep[]): string[] {
   const part = boostPartType(mineral);
   if (!part) return [];
-  const inLabs = (node.labs ?? []).reduce((sum, l) => sum + (l.mineralType === mineral ? l.store[mineral] ?? 0 : 0), 0);
+  const labs = node.labs;
+  let inLabs = 0;
+  if (labs) {
+    for (const l of labs) {
+      if (l.mineralType === mineral) inLabs += l.store[mineral] ?? 0;
+    }
+  }
   let left = inLabs + (node.terminal?.store[mineral] ?? 0);
-  const first = (c: Creep): number => (c.id === creepId ? 2 : waitsAtLab(c, node) ? 1 : 0);
-  const ttl = (c: Creep): number => c.ticksToLive ?? CREEP_LIFE;
+  const minTtl = boostMinTtl(mineral);
+  const waiting: { id: string; prio: number; ttl: number; parts: number }[] = [];
+  for (const c of pool) {
+    if (c.spawning) continue;
+    const ttl = c.ticksToLive ?? CREEP_LIFE;
+    if (ttl <= minTtl + boostWalkLoss(c, node)) continue;
+    const parts = unboostedParts(c, part);
+    if (parts <= 0) continue;
+    const prio = c.id === creepId ? 2 : waitsAtLab(c, node) ? 1 : 0;
+    waiting.push({ id: c.id, prio, ttl, parts });
+  }
+  if (waiting.length === 0) return [];
+  if (waiting.length > 1) {
+    waiting.sort((a, b) => b.prio - a.prio || b.ttl - a.ttl);
+  }
   const queue: string[] = [];
-  const waiting = pool
-    .filter(c => !c.spawning && ttl(c) > boostMinTtl(mineral) + boostWalkLoss(c, node) && unboostedParts(c, part) > 0)
-    .sort((a, b) => first(b) - first(a) || ttl(b) - ttl(a));
-  for (const c of waiting) {
-    left -= LAB_BOOST_MINERAL * unboostedParts(c, part);
+  for (const entry of waiting) {
+    left -= LAB_BOOST_MINERAL * entry.parts;
     if (left < 0) break;
-    queue.push(c.id);
+    queue.push(entry.id);
   }
   return queue;
 }
@@ -338,27 +448,51 @@ export function prepareLabs(
   boostWaiting?: Creep[]
 ): void {
   const world = labWorld(node, tenders, boostRequest);
-  if (!world || !node.labs) return;
-  const making = tenders.find(c => c.memory.make)?.memory.make ?? null;
+  const labs = node.labs;
+  if (!world || !labs) return;
+  let making: string | null = null;
+  for (const c of tenders) {
+    const m = c.memory.make;
+    if (m) {
+      making = m;
+      break;
+    }
+  }
   const plan = planLabs(world, goal, making);
-  for (const c of tenders) c.memory.make = plan.make ?? undefined;
-  const byId = new Map(node.labs.map(l => [l.id as string, l]));
-  plan.reactions = plan.reactions.filter(({ lab, from }) => {
-    const target = byId.get(lab);
-    const a = byId.get(from[0]);
-    const b = byId.get(from[1]);
-    return Boolean(target && a && b && target.runReaction(a, b) === OK);
-  });
+  const nextMake = plan.make ?? undefined;
+  for (const c of tenders) c.memory.make = nextMake;
+  const byId = new Map<string, StructureLab>();
+  for (const l of labs) {
+    byId.set(l.id as string, l);
+  }
+  const reactions = plan.reactions;
+  let writeIdx = 0;
+  for (const r of reactions) {
+    const target = byId.get(r.lab);
+    const a = byId.get(r.from[0]);
+    const b = byId.get(r.from[1]);
+    if (target && a && b && target.runReaction(a, b) === OK) {
+      reactions[writeIdx++] = r;
+    }
+  }
+  reactions.length = writeIdx;
   const boostLab = boostRequest && plan.boostLab ? byId.get(plan.boostLab) : undefined;
   if (boostRequest && boostLab) {
     const pool = boostCandidates ?? (boostLab.room?.find ? boostLab.room.find(FIND_MY_CREEPS) : tenders);
-    const next = pool
-      .filter(
-        c =>
-          (!boostLab.pos.roomName || !c.room?.name || c.room.name === boostLab.pos.roomName) &&
-          matchesBoostRequest(c, boostRequest)
-      )
-      .sort((a, b) => steps(a.pos, boostLab.pos) - steps(b.pos, boostLab.pos))[0];
+    const boostRoomName = boostLab.pos.roomName;
+    const bx = boostLab.pos.x;
+    const by = boostLab.pos.y;
+    let next: Creep | undefined;
+    let bestDist = Infinity;
+    for (const c of pool) {
+      if (boostRoomName && c.room?.name && c.room.name !== boostRoomName) continue;
+      if (!matchesBoostRequest(c, boostRequest)) continue;
+      const dist = Math.max(Math.abs(c.pos.x - bx), Math.abs(c.pos.y - by));
+      if (dist < bestDist) {
+        bestDist = dist;
+        next = c;
+      }
+    }
     plan.boostMineral = boostRequest.mineral;
     plan.boostQueue = boostQueue(node, boostRequest, boostWaiting ?? pool);
     if (next) {
@@ -371,6 +505,17 @@ export function prepareLabs(
   node.labPlan = plan;
 }
 
+function findLabOrTerminal(
+  labs: StructureLab[],
+  terminal: StructureTerminal,
+  id: string
+): StructureLab | StructureTerminal {
+  for (const l of labs) {
+    if (l.id === id) return l;
+  }
+  return terminal;
+}
+
 export function runTending(node: WorldNode, creep: Creep, crew: Creep[]): Report<"compound"> | null {
   const c0 = nowCpu();
   const { labPlan, terminal, labs } = node;
@@ -379,20 +524,35 @@ export function runTending(node: WorldNode, creep: Creep, crew: Creep[]): Report
   if (creep.room && node.room && creep.room.name !== node.room) {
     moveToward(creep, node, 1);
   } else {
-    const at = (id: string): StructureLab | StructureTerminal => labs.find(l => l.id === id) ?? terminal;
-    const taker = (id: string): Creep | StructureLab | StructureTerminal => crew.find(c => c.id === id) ?? at(id);
-    const order = labPlan.orders.find(o => o.tender === creep.id);
+    const orders = labPlan.orders;
+    let order: (typeof orders)[number] | undefined;
+    for (const o of orders) {
+      if (o.tender === creep.id) {
+        order = o;
+        break;
+      }
+    }
     if (order) {
       const { withdraw: w, transfer: t, goTo } = order;
-      if (w) creep.withdraw(at(w.target), w.resource as ResourceConstant, w.amount);
-      if (t) creep.transfer(taker(t.target), t.resource as ResourceConstant, t.amount);
+      if (w) creep.withdraw(findLabOrTerminal(labs, terminal, w.target), w.resource as ResourceConstant, w.amount);
+      if (t) {
+        let target: Creep | StructureLab | StructureTerminal | undefined;
+        for (const c of crew) {
+          if (c.id === t.target) {
+            target = c;
+            break;
+          }
+        }
+        creep.transfer(target ?? findLabOrTerminal(labs, terminal, t.target), t.resource as ResourceConstant, t.amount);
+      }
       if (goTo) creep.moveTo(goTo.x, goTo.y);
       if (order.retire) creep.memory.recycle = true;
     }
     if (!order?.goTo && !order?.retire && creep.room && node.room && exitEdgeOf(creep.pos)) {
       moveToward(creep, node, 0, { reusePath: 4, maxRooms: 1 });
     }
-    const posted = (node.posts ?? []).some(p => p.x === creep.pos.x && p.y === creep.pos.y);
+    const posts = node.posts;
+    const posted = posts ? hasSpot(posts, creep.pos.x, creep.pos.y) : false;
     deliveredTtl = posted ? markArrived(creep) : undefined;
   }
   const made = labPlan.reactions.length * FIRE;
@@ -413,7 +573,13 @@ export function pinnedBoostStale(
     if (!boost?.creepId) continue;
     const part = boostPartType(boost.mineral);
     if (!part) continue;
-    const creep = creeps.find(c => c.id === boost.creepId);
+    let creep: Creep | undefined;
+    for (const c of creeps) {
+      if (c.id === boost.creepId) {
+        creep = c;
+        break;
+      }
+    }
     if (!creep) return true;
     if (!creep.spawning && (creep.ticksToLive ?? 0) <= boostMinTtl(boost.mineral)) return true;
     if (unboostedParts(creep, part) < boost.parts) return true;
@@ -425,31 +591,44 @@ export function findLentBoost(
   creeps: readonly Creep[],
   roomName: string
 ): { creep: Creep; request: BoostRequest } | null {
-  const eligible: { creep: Creep; mineral: ResourceConstant; parts: number }[] = [];
+  let bestCreep: Creep | undefined;
+  let bestMineral: ResourceConstant | undefined;
+  let bestParts = 0;
+  let bestSpawning = 2;
+  let bestTtl = -1;
   for (const creep of creeps) {
     const { lendFrom, lendTo, lendBoosted, lendCompound } = creep.memory;
     if (lendFrom !== roomName || !lendTo || lendBoosted || !lendCompound) continue;
     const part = boostPartType(lendCompound);
     if (!part) continue;
-    if (!creep.spawning && (creep.ticksToLive ?? 0) <= boostMinTtl(lendCompound)) continue;
+    const spawning = creep.spawning ? 1 : 0;
+    const ttl = creep.ticksToLive ?? 0;
+    if (!spawning && ttl <= boostMinTtl(lendCompound)) continue;
     const parts = unboostedParts(creep, part);
     if (parts <= 0) continue;
-    eligible.push({ creep, mineral: lendCompound, parts });
+    if (spawning < bestSpawning || (spawning === bestSpawning && ttl > bestTtl)) {
+      bestCreep = creep;
+      bestMineral = lendCompound;
+      bestParts = parts;
+      bestSpawning = spawning;
+      bestTtl = ttl;
+    }
   }
-  if (eligible.length === 0) return null;
-  eligible.sort(
-    (a, b) =>
-      Number(a.creep.spawning) - Number(b.creep.spawning) || (b.creep.ticksToLive ?? 0) - (a.creep.ticksToLive ?? 0)
-  );
-  const pick = eligible[0];
+  if (!bestCreep || !bestMineral) return null;
   return {
-    creep: pick.creep,
+    creep: bestCreep,
     request: {
-      mineral: pick.mineral,
-      ...(pick.creep.spawning ? {} : { creepId: pick.creep.id }),
-      parts: pick.parts
+      mineral: bestMineral,
+      ...(bestCreep.spawning ? {} : { creepId: bestCreep.id }),
+      parts: bestParts
     }
   };
+}
+
+function jobPrefix(job: string | undefined): string | undefined {
+  if (!job) return undefined;
+  const idx = job.indexOf(":");
+  return idx === -1 ? job : job.slice(0, idx);
 }
 
 export const reactOp: CreepOpType<"react"> = {
@@ -460,9 +639,13 @@ export const reactOp: CreepOpType<"react"> = {
   score: i => crewed("compound", i.labNodeId, i.crew, ttl => scoreReact(i.crew.body, ttl, i.rate), i.rate),
   prepare: ({ graph }, i) => {
     const node = graph.nodes[i.labNodeId];
-    const allCreeps = graph.rooms[graph.roomName].creeps;
-    const crew = allCreeps.filter(c => c.memory.job === `react:${i.labNodeId}`);
     if (!node) return;
+    const allCreeps = graph.rooms[graph.roomName].creeps;
+    const jobId = `react:${i.labNodeId}`;
+    const crew: Creep[] = [];
+    for (const c of allCreeps) {
+      if (c.memory.job === jobId) crew.push(c);
+    }
     const boost = i.boost;
     if (!boost) {
       const lent = findLentBoost(allCreeps, graph.roomName);
@@ -476,31 +659,60 @@ export const reactOp: CreepOpType<"react"> = {
       part === WORK && typeof BOOSTS !== "undefined"
         ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[WORK]?.[boost.mineral]
         : undefined;
-    const jobMatch = (c: Creep): boolean => {
-      if (workEffects?.upgradeController) return c.memory.job === upgradeJob;
-      if (workEffects?.harvest) return Boolean(c.memory.job?.startsWith("mine:"));
-      if (workEffects?.build) return Boolean(c.memory.job?.startsWith("build:"));
-      return !c.memory.job?.startsWith("react:") && !c.memory.job?.startsWith("fill:");
+    const matchMode = workEffects?.upgradeController ? 1 : workEffects?.harvest ? 2 : workEffects?.build ? 3 : 0;
+    const matchesJob = (job: string | undefined): boolean => {
+      if (matchMode === 1) return job === upgradeJob;
+      if (matchMode === 2) return Boolean(job?.startsWith("mine:"));
+      if (matchMode === 3) return Boolean(job?.startsWith("build:"));
+      return !job?.startsWith("react:") && !job?.startsWith("fill:");
     };
     const eligible = (c: Creep, minParts: number): boolean =>
       part !== null &&
       (c.spawning || (c.ticksToLive ?? 0) > minTtl + boostWalkLoss(c, node)) &&
       unboostedParts(c, part) >= minParts;
-    const pinned = boost.creepId ? allCreeps.find(c => c.id === boost.creepId) : undefined;
-    const candidates = boost.creepId ? (pinned ? [pinned] : []) : allCreeps.filter(jobMatch);
-    const pinnedJobKind = pinned?.memory.job?.split(":")[0];
-    const fallbackMatch = (c: Creep): boolean => {
-      if (c.id === boost.creepId || !jobMatch(c)) return false;
-      if (pinnedJobKind) return c.memory.job?.split(":")[0] === pinnedJobKind;
-      return !c.memory.job?.startsWith("react:") && !c.memory.job?.startsWith("fill:");
-    };
-    const active =
-      candidates.some(c => eligible(c, boost.parts)) ||
-      (Boolean(boost.creepId) &&
-        allCreeps.some(
-          c => fallbackMatch(c) && eligible(c, pinnedJobKind ? (boost.mineral === "GH" ? 2 : 1) : boost.parts)
-        ));
-    const waiting = allCreeps.filter(c => !crew.includes(c) && (candidates.includes(c) || fallbackMatch(c)));
+    const pinnedId = boost.creepId;
+    let pinned: Creep | undefined;
+    const candidates: Creep[] = [];
+    if (pinnedId) {
+      for (const c of allCreeps) {
+        if (c.id === pinnedId) {
+          pinned = c;
+          candidates.push(c);
+          break;
+        }
+      }
+    } else {
+      for (const c of allCreeps) {
+        if (matchesJob(c.memory.job)) candidates.push(c);
+      }
+    }
+    const pinnedJobKind = jobPrefix(pinned?.memory.job);
+    const fallbackMinParts = pinnedJobKind ? (boost.mineral === "GH" ? 2 : 1) : boost.parts;
+    let active = false;
+    for (const c of candidates) {
+      if (eligible(c, boost.parts)) {
+        active = true;
+        break;
+      }
+    }
+    const waiting: Creep[] = [];
+    for (const c of allCreeps) {
+      const job = c.memory.job;
+      const matched = matchesJob(job);
+      let isFallback = false;
+      if (c.id !== pinnedId && matched) {
+        isFallback = pinnedJobKind
+          ? jobPrefix(job) === pinnedJobKind
+          : !job?.startsWith("react:") && !job?.startsWith("fill:");
+      }
+      if (pinnedId && !active && isFallback && eligible(c, fallbackMinParts)) {
+        active = true;
+      }
+      if (job !== jobId) {
+        const isCand = pinnedId ? c === pinned : matched;
+        if (isCand || isFallback) waiting.push(c);
+      }
+    }
     if (active) {
       prepareLabs(node, i.goal, crew, boost, candidates, waiting);
       return;
