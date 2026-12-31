@@ -27,8 +27,11 @@ export function runSending(node: WorldNode, req: Inputs["send"]): Report<SendGoo
     resource === RESOURCE_ENERGY
       ? haveEnergy >= req.amount + req.cost
       : (desk.store[resource] ?? 0) >= req.amount && haveEnergy >= req.cost;
-  if (!desk.cooldown && req.amount > 0 && canSend) {
-    if (desk.send(resource, req.amount, req.toRoom) === OK) output = req.amount;
+  if (!desk.cooldown && node.sentAt !== Game.time && req.amount > 0 && canSend) {
+    if (desk.send(resource, req.amount, req.toRoom) === OK) {
+      output = req.amount;
+      node.sentAt = Game.time;
+    }
   }
   return { gave: [amount(good, req.toRoom, output)], cpu: nowCpu() - c0 };
 }

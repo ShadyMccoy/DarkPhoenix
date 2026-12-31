@@ -282,6 +282,8 @@ function boostMineralsOf(boost?: BoostInputLocal): ResourceConstant[] {
   return boost.mineral ? [boost.mineral] : [];
 }
 const ENERGY_LOT = 10000;
+/** Six labs keep about 60 WORK parts on GH, and a room feeds about 15 by itself. */
+const FOCUS_WANT_ET = 45;
 const BANK_NEW_FREE = 15000;
 const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
@@ -1424,7 +1426,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const theirBank = (graph.banks ?? []).find(b => b.room === t.room);
         return wantsEnergy(t.room, storedOf(t.room, theirBank) + t.bufferedEnergy);
       }));
-  const yieldToClimbing = rcl === 8 && hasClimbingNeighbor && !downgrading;
+  const focusTerm = (graph.terminalTargets ?? []).find(t => t.room === graph.focus);
+  const focusBank = (graph.banks ?? []).find(b => b.room === graph.focus);
+  /** A room with labs boosts its own upgraders: that saves shipping the energy. */
+  const ownLabs = (graph.labNode?.labs?.length ?? 0) >= 3;
+  const pooling =
+    !ownLabs &&
+    focusTerm !== undefined &&
+    Boolean(graph.terminalNode?.terminal) &&
+    wantsEnergy(focusTerm.room, storedOf(focusTerm.room, focusBank) + focusTerm.bufferedEnergy);
+  const yieldToClimbing = (pooling || (rcl === 8 && hasClimbingNeighbor)) && !downgrading;
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
   // zero "home" vs "remote" split and path-independent once reserving is affordable!
@@ -1796,7 +1807,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     };
   };
 
-  const ctrlWalk = plainWalk(walkTo(graph, ctrlNode.id), spawnNode.edges[ctrlNode.id]?.roadCoverage);
+  const straightWalk = plainWalk(walkTo(graph, ctrlNode.id), spawnNode.edges[ctrlNode.id]?.roadCoverage);
+  const boostsUpgraders =
+    graph.labNode &&
+    (UPGRADE_BOOSTS.some(r => (graph.terminalNode?.terminal?.store[r] ?? 0) >= BOOST_MINERAL_PER_PART) ||
+      (prior?.ops ?? []).some(o => o.kind === "upgrade" && o.inputs.boost));
+  /** Upgraders that get a boost walk round by the labs. */
+  const ctrlWalk =
+    boostsUpgraders && graph.labNode && Number.isFinite(walkTo(graph, graph.labNode.id))
+      ? Math.max(straightWalk, walkTo(graph, graph.labNode.id) + cheb(graph.labNode, ctrlNode))
+      : straightWalk;
   const plainUpBody = upgraderBody(budget, 15, ctrlWalk);
   const upgradeSizingMineral: ResourceConstant | undefined =
     boostCtx && plainUpBody
@@ -3613,7 +3633,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         boost?.mineral === "GH" && body.work > 1 && body.work % 2 === 1
           ? upgraderBody(budget, body.work, ctrlWalk, { upgrade: "GH" }) ?? body
           : body;
-      const leadTicks = scoreSpawn(emitBody, maxWalkTo(graph, ctrlNode.id)).deliveryTicks ?? 0;
+      const leadTicks = scoreSpawn(emitBody, Math.max(ctrlWalk, maxWalkTo(graph, ctrlNode.id))).deliveryTicks ?? 0;
       ops.push(
         ...makeCrewedOp(
           "upgrade",
@@ -4451,6 +4471,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (terminalNode && desk) {
       const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
       const ranked = (graph.terminalTargets ?? [])
+        .filter(target => !pooling || target === focusTerm)
         .map(target => {
           const theirs = levelOf(target.room);
           if (rcl === 8 && theirs >= 8) {
@@ -4462,7 +4483,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0 };
           }
           const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
-          const wantEt = stockFlow(wanted, theirStored);
+          const wantEt = Math.max(stockFlow(wanted, theirStored), pooling ? FOCUS_WANT_ET : 0);
           const range =
             typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
               ? Game.map.getRoomLinearDistance(roomName, target.room, true)
@@ -4656,6 +4677,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (sentByTerm.has(bank.room)) continue;
       const theirs = levelOf(bank.room);
       if (rcl === 8 && theirs >= 8) continue;
+      if (pooling && bank !== focusBank) continue;
       if (!yieldToClimbing && theirs === rcl && spawnNode.bufferedEnergy < bank.bufferedEnergy + 5000) continue;
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;

@@ -211,7 +211,8 @@ export function stepBoost(
     const plan = boost.labNode.labPlan;
     const planned = plan?.boostLab ? labs.find(l => l.id === plan.boostLab) : undefined;
     if (!planned) return false;
-    if (plan?.boostMineral === mineral && plan.boostQueue && !plan.boostQueue.includes(creep.id)) return false;
+    const queue = plan?.boostMineral === mineral && !creep.memory?.lendTo ? plan.boostQueue : undefined;
+    if (queue && !queue.includes(creep.id)) return false;
     if (planned.mineralType && planned.mineralType !== mineral && (planned.store[planned.mineralType] ?? 0) > 0) {
       const alt = labs.find(isReady);
       if (!alt) return false;

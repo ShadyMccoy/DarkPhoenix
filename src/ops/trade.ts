@@ -150,7 +150,7 @@ export interface Shopping {
   /** The raw goods the target still takes, each worth what it costs to buy again. */
   needs: Record<string, Use>;
   bids: Order[];
-  /** Credits missing before the bids for a full stock fit in their share of the balance. */
+  /** Credits missing for the next few lots. A full stock is not saved for: every room draws on one balance. */
   short: number;
   /** Energy worth gained by each credit spent on the target. */
   creditGain: number;
@@ -211,14 +211,15 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
   }
   /** A small balance still buys one lot, or it would never buy anything. */
   if (step < MIN_LOT && bill(MIN_LOT) <= credits) step = MIN_LOT;
+  const short = Math.max(0, bill(Math.min(most, LOTS_AHEAD * MIN_LOT)) - credits);
   const bids = asks(Math.min(step, most)).filter(o => o.amount >= MIN_LOT);
   return {
     needs,
     bids,
-    short: Math.max(0, (wanted * unitCost) / credit / BID_SHARE - credits),
+    short,
     creditGain: unitCost > 0 ? (worth * credit) / unitCost : 0,
     gain,
-    broke: bill(Math.min(most, LOTS_AHEAD * MIN_LOT)) > credits
+    broke: short > 0
   };
 }
 
@@ -239,7 +240,7 @@ export function energySale(shopping: Shopping, market: Market, spare: number): E
     .sort((a, b) => net(b) - net(a))[0];
   if (!best || net(best) * shopping.creditGain <= 1) return null;
   const ship = shipShare(best.range);
-  const amount = Math.floor(Math.min(best.amount, spare / (1 + ship), Math.ceil(shopping.short / best.price)));
+  const amount = Math.floor(Math.min(best.amount, spare / (1 + ship), Math.max(MIN_LOT, Math.ceil(shopping.short / best.price))));
   return { order: best.id, price: best.price, amount: Math.max(0, amount), ship };
 }
 

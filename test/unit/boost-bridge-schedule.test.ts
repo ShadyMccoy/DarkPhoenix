@@ -333,6 +333,23 @@ describe("boostState bridge hauler scheduling", () => {
   });
 
   for (const kind of ["haul", "roadHaul"] as const) {
+    it(`upgraders get the legs for the walk round by far labs (${kind})`, () => {
+      const planned = (labX: number, labWalk: number): OpOf<"upgrade"> => {
+        const graph = makeGraph(kind);
+        graph.labNode.x = labX;
+        for (const walks of Object.values<any>(graph.spawnNode.walks)) {
+          walks[`lab:${ROOM}`] = labWalk;
+          walks[`ctrl:${ROOM}`] = 10;
+        }
+        return planRoom(graph, graph.prior).ops.find((o): o is OpOf<"upgrade"> => o.kind === "upgrade")!;
+      };
+      const near = planned(28, 3);
+      const far = planned(45, 20);
+      assert.isAbove(far.body.move, near.body.move);
+      assert.isAtLeast((far.inputs as any).crew.walk, 35);
+      assert.isAbove(far.body.work, 1);
+    });
+
     it(`schedules a waiting boosted ${kind} bridge hauler ahead of a distant remote hauler`, () => {
       const graph = makeGraph(kind);
       const plan = planRoom(graph, graph.prior);
