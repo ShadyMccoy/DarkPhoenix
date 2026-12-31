@@ -487,6 +487,32 @@ describe("term-unload d<=1 churn guard", () => {
     assert.equal(unload!.target, 1);
   });
 
+  it("scales up a live d=1 2C2M unloader once excess pushes rawUnloadEt past 1.15x haulRate instead of trapping until 2x", () => {
+    const graph = makeDonorGraph({
+      storageEnergy: 500,
+      donorTermEnergy: 3200,
+      energyAvailable: 12000,
+      storPos: [31, 20],
+      termPos: [31, 18],
+      spawnTermEdgeDist: 1,
+      targetInflowEt: 200
+    });
+    const unloadId = `haul:${graph.terminalNode!.id}->${graph.spawnNode!.id}`;
+    graph.rooms[graph.roomName].creeps = [makeHaulerCreep("u_trap", unloadId, 2, 2, 993)];
+    const plan = planRoom(graph);
+    const unload = plan.ops.find(
+      (o): o is OpOf<"haul"> =>
+        o.kind === "haul" && o.inputs.supply.at === graph.terminalNode!.id && o.inputs.toNodeId === graph.spawnNode!.id
+    );
+    assert.exists(unload, "expected term-unload op");
+    assert.isAtLeast(
+      unload!.body.carry,
+      3,
+      `expected excess=3200 (rawUnloadEt=64 > 1.15*50) to scale up past 2C2M, got ${unload!.body.carry}C`
+    );
+    assert.equal(unload!.target, 1);
+  });
+
   it("still scales normally for far terminals (d=3) even with a live 2C2M creep", () => {
     const graph = makeDonorGraph({
       storageEnergy: 500,
