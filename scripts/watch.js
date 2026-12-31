@@ -39,8 +39,8 @@ const NO_BOT_ARG = new Set(["filler", "ms12", "towers"]);
 const SCENARIOS = {
   coldstart: { title: "Cold start, 2x2 from one spawn", ticks: 3000 },
   timelapse: { title: "Cold start, time lapse of 20,000 ticks", ticks: 20000, every: 20 },
-  midgame: { title: "2x2 mid-game, 22% of the way to level 8", snap: "race/2x2/stage-22.17.json", ticks: 1500 },
-  lategame: { title: "2x2 late game, 86% of the way to level 8", snap: "race/2x2/stage-86.39.json", ticks: 1500 },
+  midgame: { title: "2x2 mid-game, 45% of the way to level 8", snap: "race/2x2/stage-44.97.json", ticks: 1500 },
+  lategame: { title: "2x2 late game, 88% of the way to level 8", snap: "race/2x2/stage-87.57.json", ticks: 1500 },
   "3x3-7888": { title: "3x3 at levels 7/8/8/8, terminals feeding the last room", snap: "watch/3x3-7888.json", ticks: 1500 },
   labs: { title: "Ten labs making XGH2O, close up", ticks: 3000, labs: true },
   keeper: { title: "Mining a source keeper room", keeper: "RCL7 near", ticks: 2000, from: 500 },

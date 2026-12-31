@@ -24,7 +24,7 @@ const ROOT = path.resolve(__dirname, "..");
 const MAIN_PATH = path.resolve(ROOT, "src/ops/main.ts");
 const DEFAULT_FIXTURES = [
   "test/fixtures/3x3v2-rcl7-ss.json",
-  "test/fixtures/race/2x2/stage-15.28.json",
+  "test/fixtures/race/2x2/stage-44.97.json",
   "test/fixtures/race/grid/start.json"
 ];
 const PHASES = ["buildNodeGraph", "planRoom", "pickSpawn", "runOp", "resolveTraffic"];

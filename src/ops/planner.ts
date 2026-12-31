@@ -2278,12 +2278,12 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
   let directCtrlEt = 0;
   let totalBodyEnergyEt = 0;
   let usedUpDemandEt = bankedForUp;
-  // Multi-claim reservers (e.g. 2C) work 1/claim ticks in steady state regardless of whether target=0 or 1
+  // Reservers that bank time work 1/claims ticks in steady state regardless of how many are wanted
   // this tick; normalize them to steady duty cycle so reserve renewals don't whip steady directCtrlTarget.
   const priorReserveDeltaEt = (prior?.ops ?? []).reduce((delta, op) => {
     if (op.kind !== "spawn" || !op.inputs.forId?.startsWith("reserve:")) return delta;
     const claim = op.inputs.body.claim ?? 0;
-    if (claim <= 1) return delta;
+    if (claim <= 0) return delta;
     const steadyEt =
       op.score.energyEt > 0
         ? op.score.energyEt / claim
@@ -5737,15 +5737,17 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     const ctrl = nodes[op.inputs.controllerNodeId];
     return ctrl?.reservedUntil ? Math.max(0, ctrl.reservedUntil - (graph.tick ?? 0)) : 0;
   };
+  const crewOf = (id: string): number => countJobStaff(jobCreeps(id), 0) + (hired?.get(id) ?? 0);
   const reserveNetGain = (op: Op): number => {
     if (op.kind !== "reserve") return 0;
-    const claim = op.body.claim ?? 0;
-    if (claim <= 1) return 0;
+    const claimsOf = (c: Creep): number => (isAlive(c, 0) ? c.getActiveBodyparts(CLAIM) : 0);
+    const working = jobCreeps(op.id).reduce((sum, c) => sum + claimsOf(c), 0);
+    const claim = working + (op.body.claim ?? 0) * (1 + (hired?.get(op.id) ?? 0));
+    if (claim <= 0) return 0;
     const walk = op.inputs.crew?.walk ?? Math.max(0, op.replaceLead - 15);
     return (claim - 1) * Math.max(0, CLAIM_LIFE - walk);
   };
   const isCushionedReserve = (op: Op): boolean => op.kind === "reserve" && reserveRemTicks(op) > RESERVE_CUSHION;
-  const crewOf = (id: string): number => countJobStaff(jobCreeps(id), 0) + (hired?.get(id) ?? 0);
   const minersOf = (op: Op): Op | undefined =>
     op.kind === "build" ? mineBySource.get(op.inputs.supply?.at ?? "") : undefined;
   const unfedBuild = (op: Op): boolean => {
@@ -6560,8 +6562,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
           op.kind === "reserve" &&
           !op.retiring &&
           !idleReservation(op) &&
-          countJobStaff(jobCreeps(op.id), 0) + (hired?.get(op.id) ?? 0) === 0 &&
-          reserveNetGain(op) > 0 &&
+          crewOf(op.id) < (graph.nodes[op.inputs.controllerNodeId]?.spots ?? 1) &&
           reserveRemTicks(op) + reserveNetGain(op) <= earlyResCap &&
           opsBodyCost(op.body) <= energyAvailable - reserve
       )

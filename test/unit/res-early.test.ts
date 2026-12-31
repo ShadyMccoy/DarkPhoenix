@@ -88,6 +88,7 @@ function ask(
     reservedUntil?: Record<string, number>;
     bufferedEnergy?: number;
     ctrlBuffered?: number;
+    spots?: number;
     rcl?: number;
   } = {}
 ) {
@@ -98,6 +99,7 @@ function ask(
     reservedUntil = {},
     bufferedEnergy = 1000,
     ctrlBuffered = 2000,
+    spots,
     rcl
   } = opts;
   const nodes: Record<string, any> = {
@@ -110,6 +112,7 @@ function ask(
       kind: "controller",
       room: "W0N1",
       owned: false,
+      spots,
       reservedUntil: reservedUntil["ctrl:r1"] ?? 0
     },
     "ctrl:r2": {
@@ -181,13 +184,14 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
     assert.isNull(pick?.op ?? null);
   });
 
-  it("Guard: never spawns a 1C1M reserver early when cushioned (netGain === 0)", () => {
+  it("Lever 1: an idle spawn also sends a lone 1C1M reserver, which holds the bank", () => {
     const res1 = reserveOp("ctrl:r1", 0, RES_1C, 40);
     const pick = ask([m0, h0, fill, m1, h1, up, res1], fullBaseCreeps(), {
       tick: 10000,
       reservedUntil: { "ctrl:r1": 13800 }
     });
-    assert.isNull(pick?.op ?? null);
+    assert.equal(pick?.op?.id, res1.id);
+    assert.equal(pick?.rule, "reserve-early");
   });
 
   it("Guard: never spawns early for an unmined (idleReservation) or retiring remote", () => {
@@ -346,9 +350,43 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
     assert.isNull(pick6Dup?.op ?? null);
   });
 
+  describe("a second reserver from an idle spawn", () => {
+    const early = (body: Body, have: number, spots: number, remTicks: number) =>
+      ask(
+        [m0, h0, fill, m1, h1, up, reserveOp("ctrl:r1", 0, body, 40)],
+        [...fullBaseCreeps(), ...Array.from({ length: have }, () => creep("reserve:ctrl:r1", body, 500))],
+        { reservedUntil: { "ctrl:r1": 10000 + remTicks }, spots }
+      )?.op?.id;
+
+    it("joins the first where a seat is free, also with one CLAIM each", () => {
+      assert.equal(early(RES_1C, 1, 2, 2000), "reserve:ctrl:r1");
+      assert.equal(early(RES_2C, 1, 2, 2000), "reserve:ctrl:r1");
+    });
+
+    it("stays away without a free seat", () => {
+      assert.isUndefined(early(RES_1C, 1, 1, 2000));
+      assert.isUndefined(early(RES_1C, 2, 2, 2000));
+    });
+
+    it("counts CLAIM parts, not creeps", () => {
+      const mixed = (remTicks: number) =>
+        ask(
+          [m0, h0, fill, m1, h1, up, reserveOp("ctrl:r1", 0, RES_2C, 40)],
+          [...fullBaseCreeps(), creep("reserve:ctrl:r1", RES_1C, 500)],
+          { reservedUntil: { "ctrl:r1": 10000 + remTicks }, spots: 2 }
+        )?.op?.id;
+      assert.equal(mixed(3700), "reserve:ctrl:r1");
+      assert.isUndefined(mixed(3900));
+    });
+
+    it("stays away when all of them together would pass the 5,000t cap", () => {
+      assert.equal(early(RES_2C, 0, 2, 3500), "reserve:ctrl:r1");
+      assert.isUndefined(early(RES_2C, 1, 2, 3500));
+    });
+  });
+
   it("caps RCL7 reserve-early at 2100t while keeping 5000t at RCL6 and RCL8", () => {
     const res2 = reserveOp("ctrl:r1", 0, RES_2C, 40);
-    // remTicks = 1520, netGain = 560 -> 2080 <= 2100 (allowed at RCL7)
     const r7Ok = ask([m0, h0, fill, m1, h1, up, res2], fullBaseCreeps(), {
       tick: 10000,
       energy: 5600,
@@ -359,7 +397,6 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
     assert.equal(r7Ok?.op?.id, res2.id);
     assert.equal(r7Ok?.rule, "reserve-early");
 
-    // remTicks = 1600, netGain = 560 -> 2160 > 2100 (capped at RCL7, allowed at RCL6)
     const r7Cap = ask([m0, h0, fill, m1, h1, up, res2], fullBaseCreeps(), {
       tick: 10000,
       energy: 5600,
