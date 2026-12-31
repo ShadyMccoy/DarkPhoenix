@@ -2343,7 +2343,10 @@ interface Realm {
   pending: boolean;
   /** By the owned room that settles it. */
   colonies: Record<string, Colony>;
-  sheds: Record<string, { room: string; controllerNodeId: string; targetRoom?: string; targetControllerNodeId?: string }>;
+  sheds: Record<
+    string,
+    { room: string; controllerNodeId: string; targetRoom?: string; targetControllerNodeId?: string }
+  >;
   claimMine: Record<string, ClaimTarget[]>;
   coreClear: Record<string, string[]>;
   heldRemotes: Record<string, HeldRemote[]>;
