@@ -254,6 +254,25 @@ export function scoreHaul(
   };
 }
 
+const HAUL_OPTS_PLAIN: Record<number, MoveToOpts> = {
+  4: { reusePath: 4 },
+  5: { reusePath: 5 },
+  8: { reusePath: 8 },
+  10: { reusePath: 10 }
+};
+const HAUL_OPTS_HEAVY: Record<number, MoveToOpts> = {
+  4: { reusePath: 4, plainCost: 5, swampCost: 25 },
+  5: { reusePath: 5, plainCost: 5, swampCost: 25 },
+  8: { reusePath: 8, plainCost: 5, swampCost: 25 },
+  10: { reusePath: 10, plainCost: 5, swampCost: 25 }
+};
+const HAUL_OPTS_LIGHT: Record<number, MoveToOpts> = {
+  4: { reusePath: 4, ignoreRoads: true, plainCost: 2, swampCost: 2 },
+  5: { reusePath: 5, ignoreRoads: true, plainCost: 2, swampCost: 2 },
+  8: { reusePath: 8, ignoreRoads: true, plainCost: 2, swampCost: 2 },
+  10: { reusePath: 10, ignoreRoads: true, plainCost: 2, swampCost: 2 }
+};
+
 export function runHauling(
   fromNode: WorldNode,
   toNode: WorldNode,
@@ -261,7 +280,9 @@ export function runHauling(
   tripTicks = 0,
   roundTripTicks = tripTicks,
   leave = 0,
-  boost?: BoostSpec
+  boost?: BoostSpec,
+  initWork?: number,
+  initMove?: number
 ): Report<"energy"> {
   const c0 = nowCpu();
   let output = 0;
@@ -279,18 +300,18 @@ export function runHauling(
   const getCap = (): number => capValue ?? (capValue = creep.store.getCapacity(RESOURCE_ENERGY));
   let freeValue: number | undefined;
   const getFree = (): number => freeValue ?? (freeValue = creep.store.getFreeCapacity(RESOURCE_ENERGY));
-  let workParts: number | undefined;
-  let moveParts: number | undefined;
+  let workParts = initWork;
+  let moveParts = initMove;
   const haulMoveOpts = (reusePath: number, expectedEnergy: number | undefined = carried): MoveToOpts => {
     const energy = expectedEnergy ?? 0;
     const used = Math.ceil(energy / 50);
     if (workParts === undefined) workParts = creep.getActiveBodyparts(WORK);
     if (moveParts === undefined) moveParts = creep.getActiveBodyparts(MOVE);
-    if (workParts + used > moveParts) return { reusePath, plainCost: 5, swampCost: 25 };
+    if (workParts + used > moveParts) return HAUL_OPTS_HEAVY[reusePath] ?? { reusePath, plainCost: 5, swampCost: 25 };
     if (used === 0 && moveParts > 0 && workParts * 5 <= moveParts) {
-      return { reusePath, ignoreRoads: true, plainCost: 2, swampCost: 2 };
+      return HAUL_OPTS_LIGHT[reusePath] ?? { reusePath, ignoreRoads: true, plainCost: 2, swampCost: 2 };
     }
-    return { reusePath };
+    return HAUL_OPTS_PLAIN[reusePath] ?? { reusePath };
   };
   const creepRoomName = creep.room.name;
   // A live filler serves the spawn and extensions; haulers only feed its bank.
@@ -991,22 +1012,39 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   return done();
 }
 
-function effectiveMove(creep: Creep): number {
-  const move = creep.getActiveBodyparts(MOVE);
-  if (move <= 0 || !creep.body?.length) return move;
-  let total = 0;
+function bodyStats(creep: Creep): { work: number; carry: number; move: number; effMove: number } {
+  const body = creep.body;
+  if (!body || body.length === 0) {
+    const activeMove = creep.getActiveBodyparts(MOVE);
+    return {
+      work: creep.getActiveBodyparts(WORK),
+      carry: creep.getActiveBodyparts(CARRY),
+      move: activeMove,
+      effMove: activeMove
+    };
+  }
+  let work = 0;
+  let carry = 0;
+  let moves = 0;
+  let effMove = 0;
   let boosted = false;
-  for (const p of creep.body) {
-    if (p.type !== MOVE || p.hits <= 0) continue;
-    const mult = boostOf(p).fatigue;
-    if (mult && mult > 1) {
-      total += mult;
-      boosted = true;
-    } else {
-      total += 1;
+  for (const p of body) {
+    if (p.hits <= 0) continue;
+    const t = p.type;
+    if (t === WORK) work++;
+    else if (t === CARRY) carry++;
+    else if (t === MOVE) {
+      moves++;
+      const mult = p.boost ? boostOf(p).fatigue : undefined;
+      if (mult && mult > 1) {
+        effMove += mult;
+        boosted = true;
+      } else {
+        effMove += 1;
+      }
     }
   }
-  return boosted ? total : move;
+  return { work, carry, move: moves, effMove: boosted ? effMove : moves };
 }
 
 export function haulRun(
@@ -1035,10 +1073,7 @@ export function haulRun(
       : roaded && tiles > 0
       ? tiles
       : Math.max(1, i.dist - 1);
-  const work = creep.getActiveBodyparts(WORK);
-  const carry = creep.getActiveBodyparts(CARRY);
-  const move = creep.getActiveBodyparts(MOVE);
-  const effMove = effectiveMove(creep);
+  const { work, carry, move, effMove } = bodyStats(creep);
   const wait = effMove > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * effMove)) : 0;
   const unpavedExtra = roaded && hasEdge && edge.dist > edge.steps ? 2 * (edge.dist - edge.steps) : 0;
   const loadedTicks = loadedTripTicks(work, carry, effMove, steps, roaded) + unpavedExtra;
@@ -1053,7 +1088,7 @@ export function haulRun(
   const roundTripTicks = wait + emptySteps * emptyPace + loadedTicks;
   const labNode = i.boost?.labNodeId ? graph.nodes[i.boost.labNodeId] : graph.labNode ?? undefined;
   const boost = i.boost && labNode ? { mineral: i.boost.mineral, minerals: i.boost.minerals, labNode } : undefined;
-  return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0, boost);
+  return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0, boost, work, move);
 }
 
 export const haulOp: CreepOpType<"haul"> = {
