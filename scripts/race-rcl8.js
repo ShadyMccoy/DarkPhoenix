@@ -379,6 +379,7 @@ function race(sim, options = {}) {
     if (opt.save) opt.save(sim, state);
   }
 
+  rooms = goalRooms(sim, opt.goal);
   const cp = pointsOf(rooms);
   const need = rooms.length * ROOM_CP;
   const sources = Object.values(sim.roomObjects).filter(o => o && o.type === "source").length;
