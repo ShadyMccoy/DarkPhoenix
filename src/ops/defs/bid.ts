@@ -5,6 +5,36 @@ import { MIN_LOT } from "../worth";
 import type { WorldNode } from "../types";
 
 const LOWER_BY = 0.05;
+const ORDER_PRUNE_HEADROOM = 10;
+
+export function resolveOrder(
+  market: typeof Game.market,
+  type: ORDER_BUY | ORDER_SELL,
+  resourceType: MarketResourceConstant,
+  roomName: string
+): Order | undefined {
+  const orders = Object.values(market.orders);
+  let keep: Order | undefined;
+  for (const o of orders) {
+    if (o.type !== type || o.resourceType !== resourceType || o.roomName !== roomName) continue;
+    if (
+      !keep ||
+      o.remainingAmount > keep.remainingAmount ||
+      (o.remainingAmount === keep.remainingAmount && o.active !== false && keep.active === false)
+    ) {
+      keep = o;
+    }
+  }
+  if (typeof market.cancelOrder === "function") {
+    const maxOrders = typeof MARKET_MAX_ORDERS !== "undefined" ? MARKET_MAX_ORDERS : 300;
+    const pruneEmpire = orders.length >= maxOrders - ORDER_PRUNE_HEADROOM;
+    for (const o of orders) {
+      if (o.id === keep?.id || o.remainingAmount > 0) continue;
+      if (o.roomName === roomName || pruneEmpire) market.cancelOrder(o.id);
+    }
+  }
+  return keep;
+}
 
 export function runBidding(
   node: WorldNode,
@@ -20,9 +50,7 @@ export function runBidding(
     .filter(t => t.time === tick - 1 && t.order && t.to === node.room && t.resourceType === resourceType)
     .reduce((sum, t) => sum + t.amount, 0);
   if (tick === bid.planned) {
-    const order = Object.values(market.orders).find(
-      o => o.type === ORDER_BUY && o.resourceType === resourceType && o.roomName === node.room
-    );
+    const order = resolveOrder(market, ORDER_BUY, resourceType, node.room);
     if (!order) market.createOrder({ type: ORDER_BUY, resourceType, price, totalAmount: wanted, roomName: node.room });
     else {
       if (price > order.price || price < order.price * (1 - LOWER_BY)) market.changeOrderPrice(order.id, price);

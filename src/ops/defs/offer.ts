@@ -4,6 +4,7 @@ import { Report, amount, flow } from "../flow";
 import { MARKET_CUT } from "../trade";
 import { MIN_LOT } from "../worth";
 import type { WorldNode } from "../types";
+import { resolveOrder } from "./bid";
 
 /** Reprice an existing sell offer only when the target shifts past this share either way. */
 export const OFFER_DEADBAND = 0.05;
@@ -22,14 +23,14 @@ export function runOffering(
     .filter(t => t.time === tick - 1 && t.order && t.from === node.room && t.resourceType === resourceType)
     .reduce((sum, t) => sum + t.amount * t.order!.price * (1 - MARKET_CUT), 0);
   if (tick === offer.planned && price > 0 && wanted >= MIN_LOT) {
-    const order = Object.values(market.orders).find(
-      o => o.type === ORDER_SELL && o.resourceType === resourceType && o.roomName === node.room
-    );
+    const order = resolveOrder(market, ORDER_SELL, resourceType, node.room);
     if (!order) {
       const fee = Math.ceil(price * wanted * MARKET_CUT);
       if (market.credits >= fee) {
         market.createOrder({ type: ORDER_SELL, resourceType, price, totalAmount: wanted, roomName: node.room });
       }
+    } else if (order.remainingAmount <= 0 && market.credits < Math.ceil(price * wanted * MARKET_CUT)) {
+      if (typeof market.cancelOrder === "function") market.cancelOrder(order.id);
     } else {
       const lower = price < order.price * (1 - OFFER_DEADBAND);
       const raise = price > order.price * (1 + OFFER_DEADBAND);
