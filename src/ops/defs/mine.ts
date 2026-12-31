@@ -79,21 +79,198 @@ export function scoreMineRound(body: BodyShape, arrivalTtl: number, energy: numb
   };
 }
 
-const LOADING_JOB = /^(haul|roadHaul):(src|spawn):/;
+function isLoadingJob(job: string | undefined): boolean {
+  if (!job) return false;
+  const c0 = job.charCodeAt(0);
+  if (c0 === 104) {
+    return job.startsWith("haul:src:") || job.startsWith("haul:spawn:");
+  }
+  if (c0 === 114) {
+    return job.startsWith("roadHaul:src:") || job.startsWith("roadHaul:spawn:");
+  }
+  return false;
+}
+
+const INDEX_MIN_CREW = 8;
+const INDEX_MIN_REFILLS = 4;
+
+let cachedMineTick = -1;
+let cachedMineRoom = "";
+let cachedMineRaw: Creep[] | undefined;
+const cachedMineCrew: Creep[] = [];
+
+let crewIndexTick = -1;
+let crewIndexRoom = "";
+let crewIndexRaw: Creep[] | undefined;
+const crewRoomMaps = new Map<string, Map<number, number[]>>();
+const usedCrewBuckets: number[][] = [];
+let crewIndexValid = false;
+
+let refillIndexTick = -1;
+let refillIndexRoom = "";
+let refillIndexRaw: Refill[] | undefined;
+const refillRoomMaps = new Map<string, Map<number, number[]>>();
+const usedRefillBuckets: number[][] = [];
+let refillIndexValid = false;
+
+function ensureRoomTileBucket(
+  roomMaps: Map<string, Map<number, number[]>>,
+  usedBuckets: number[][],
+  roomName: string,
+  tileKey: number
+): number[] {
+  let map = roomMaps.get(roomName);
+  if (!map) {
+    map = new Map<number, number[]>();
+    roomMaps.set(roomName, map);
+  }
+  let bucket = map.get(tileKey);
+  if (!bucket) {
+    bucket = [];
+    map.set(tileKey, bucket);
+  }
+  if (bucket.length === 0) usedBuckets.push(bucket);
+  return bucket;
+}
+
+function getCrewRoomMap(crew: Creep[]): Map<string, Map<number, number[]>> | null {
+  if (typeof Game === "undefined" || crew !== cachedMineCrew || crew.length <= INDEX_MIN_CREW) return null;
+  if (crewIndexTick !== cachedMineTick || crewIndexRoom !== cachedMineRoom || crewIndexRaw !== cachedMineRaw) {
+    for (const bucket of usedCrewBuckets) bucket.length = 0;
+    usedCrewBuckets.length = 0;
+    crewIndexValid = true;
+    for (let i = 0; i < crew.length; i++) {
+      const p = crew[i].pos;
+      const rn = p.roomName;
+      if (!rn) {
+        crewIndexValid = false;
+        break;
+      }
+      const bucket = ensureRoomTileBucket(crewRoomMaps, usedCrewBuckets, rn, p.x * 50 + p.y);
+      bucket.push(i);
+    }
+    crewIndexTick = cachedMineTick;
+    crewIndexRoom = cachedMineRoom;
+    crewIndexRaw = cachedMineRaw;
+  }
+  return crewIndexValid ? crewRoomMaps : null;
+}
+
+function getRefillRoomMap(refills: Refill[], crew: Creep[]): Map<string, Map<number, number[]>> | null {
+  if (typeof Game === "undefined" || crew !== cachedMineCrew || refills.length <= INDEX_MIN_REFILLS) return null;
+  const tick = Game.time;
+  if (refillIndexTick !== tick || refillIndexRoom !== cachedMineRoom || refillIndexRaw !== refills) {
+    for (const bucket of usedRefillBuckets) bucket.length = 0;
+    usedRefillBuckets.length = 0;
+    refillIndexValid = true;
+    for (let i = 0; i < refills.length; i++) {
+      const p = refills[i].pos;
+      const rn = p.roomName;
+      if (!rn) {
+        refillIndexValid = false;
+        break;
+      }
+      const bucket = ensureRoomTileBucket(refillRoomMaps, usedRefillBuckets, rn, p.x * 50 + p.y);
+      bucket.push(i);
+    }
+    refillIndexTick = tick;
+    refillIndexRoom = cachedMineRoom;
+    refillIndexRaw = refills;
+  }
+  return refillIndexValid ? refillRoomMaps : null;
+}
 
 /** Who beside a full miner can take its load, so it never lies on the ground: a spawn or extension with room,
  * a hauler loading here, else the one crew mate that drops for all (a pile loses 1 e/t however small it is). */
 function besideMiner(creep: Creep, crew: Creep[], refills: Refill[]) {
-  for (const r of refills) {
-    if (near(creep, r) && r.store.getFreeCapacity(RESOURCE_ENERGY) > 0) return r;
+  const roomName = creep.room.name;
+  const cx = creep.pos.x;
+  const cy = creep.pos.y;
+  const rMaps = getRefillRoomMap(refills, crew);
+  if (rMaps) {
+    const rTileMap = rMaps.get(roomName);
+    if (rTileMap) {
+      let bestIdx = refills.length;
+      let bestRefill: Refill | undefined;
+      for (let dx = -1; dx <= 1; dx++) {
+        const tx = cx + dx;
+        if (tx < 0 || tx > 49) continue;
+        const base = tx * 50;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ty = cy + dy;
+          if (ty < 0 || ty > 49) continue;
+          const bucket = rTileMap.get(base + ty);
+          if (!bucket) continue;
+          for (const idx of bucket) {
+            if (idx >= bestIdx) break;
+            const r = refills[idx];
+            if (r.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+              bestIdx = idx;
+              bestRefill = r;
+              break;
+            }
+          }
+        }
+      }
+      if (bestRefill) return bestRefill;
+    }
+  } else {
+    for (const r of refills) {
+      if (near(creep, r) && r.store.getFreeCapacity(RESOURCE_ENERGY) > 0) return r;
+    }
   }
-  let fallback: Creep | undefined;
+
   const myJob = creep.memory.job;
   const myName = creep.name;
+  const cMaps = getCrewRoomMap(crew);
+  if (cMaps) {
+    const cTileMap = cMaps.get(roomName);
+    if (!cTileMap) return undefined;
+    let bestLoadIdx = crew.length;
+    let bestLoad: Creep | undefined;
+    let bestFallIdx = crew.length;
+    let bestFall: Creep | undefined;
+    for (let dx = -1; dx <= 1; dx++) {
+      const tx = cx + dx;
+      if (tx < 0 || tx > 49) continue;
+      const base = tx * 50;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ty = cy + dy;
+        if (ty < 0 || ty > 49) continue;
+        const bucket = cTileMap.get(base + ty);
+        if (!bucket) continue;
+        for (const idx of bucket) {
+          if (idx >= bestLoadIdx && idx >= bestFallIdx) break;
+          const c = crew[idx];
+          if (c === creep || c.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) continue;
+          const job = c.memory.job;
+          if (idx < bestLoadIdx && isLoadingJob(job) && !c.memory.d && !c.memory.retired) {
+            bestLoadIdx = idx;
+            bestLoad = c;
+            break;
+          }
+          if (
+            idx < bestLoadIdx &&
+            idx < bestFallIdx &&
+            job === myJob &&
+            c.memory.arrived &&
+            c.getActiveBodyparts(CARRY) > 0 &&
+            c.name < myName
+          ) {
+            bestFallIdx = idx;
+            bestFall = c;
+          }
+        }
+      }
+    }
+    return bestLoad ?? bestFall;
+  }
+
+  let fallback: Creep | undefined;
   for (const c of crew) {
     if (c === creep || !near(creep, c) || c.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) continue;
     const job = c.memory.job;
-    if (LOADING_JOB.test(job ?? "") && !c.memory.d && !c.memory.retired) return c;
+    if (isLoadingJob(job) && !c.memory.d && !c.memory.retired) return c;
     if (!fallback && job === myJob && c.memory.arrived && c.getActiveBodyparts(CARRY) > 0 && c.name < myName) {
       fallback = c;
     }
@@ -497,25 +674,19 @@ export function runSourceMining(
   return energyReport(handTo, output, c0, deliveredTtl);
 }
 
-let cachedMineTick = -1;
-let cachedMineRoom = "";
-let cachedMineRaw: Creep[] | undefined;
-let cachedMineCrew: Creep[] = [];
-
 function getLiveCrew(creeps: Creep[], roomName: string): Creep[] {
   const tick = Game.time;
   if (cachedMineTick === tick && cachedMineRoom === roomName && cachedMineRaw === creeps) {
     return cachedMineCrew;
   }
-  const crew: Creep[] = [];
+  cachedMineCrew.length = 0;
   for (const c of creeps) {
-    if (!c.spawning) crew.push(c);
+    if (!c.spawning) cachedMineCrew.push(c);
   }
   cachedMineTick = tick;
   cachedMineRoom = roomName;
   cachedMineRaw = creeps;
-  cachedMineCrew = crew;
-  return crew;
+  return cachedMineCrew;
 }
 
 export const mineOp: CreepOpType<"mine"> = {
