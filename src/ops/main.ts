@@ -304,6 +304,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
   if (graph.spawnNode) {
     graph.spawnNode.short = spawnShortfall(graph, plan);
     graph.spawnNode.saving = savesEnergy(graph, plan);
+    graph.spawnNode.broke = plan.ops.some(o => o.kind === "minHaul" && o.inputs.broke);
   }
   for (const op of plan.ops) prepareOp(op, ctx);
 
@@ -714,10 +715,11 @@ function buildRoomMineralState({ graph, plan }: Home): RoomMineralState | null {
   let hasExecutableTermOp = false;
   const hasActiveLabs = (graph.labNode?.labs?.length ?? 0) >= 3;
   const boostMin = Math.max(300, LAB_BOOST_MINERAL);
+  const givesAway = Boolean(graph.focus) && graph.focus !== roomName && !hasActiveLabs;
 
   for (const op of plan.ops) {
     if (op.kind === "send") {
-      if ((op.inputs.resource ?? RESOURCE_ENERGY) === RESOURCE_ENERGY && op.inputs.amount > 0) {
+      if (!givesAway && (op.inputs.resource ?? RESOURCE_ENERGY) === RESOURCE_ENERGY && op.inputs.amount > 0) {
         energyReserve += op.inputs.amount + op.inputs.cost;
       }
       if (canExecuteSend(desk, op)) hasExecutableTermOp = true;
@@ -775,7 +777,12 @@ function buildRoomMineralState({ graph, plan }: Home): RoomMineralState | null {
     if (upWork > 0) {
       const target = Math.max(boostMin, upWork * LAB_BOOST_MINERAL);
       const hasHigher = UPGRADE_BOOSTS.slice(0, -1).some(r => (combinedStock[r] ?? 0) >= target);
-      if (!hasHigher) {
+      if (graph.focus === roomName) {
+        for (const r of UPGRADE_BOOSTS) {
+          addReserve(r, target);
+          addNeed(r, target);
+        }
+      } else if (!hasHigher) {
         addReserve(RESOURCE_GHODIUM_HYDRIDE, target);
         addNeed(RESOURCE_GHODIUM_HYDRIDE, Math.max(0, target - (labStore[RESOURCE_GHODIUM_HYDRIDE] ?? 0)));
       }
@@ -796,7 +803,7 @@ function buildRoomMineralState({ graph, plan }: Home): RoomMineralState | null {
     needs,
     ownReserve,
     energyReserve,
-    allowSend: (desk.cooldown ?? 0) <= 0 && energy > DEFAULT_ENERGY_RESERVE && !hasExecutableTermOp
+    allowSend: (desk.cooldown ?? 0) <= 0 && energy > DEFAULT_ENERGY_RESERVE && (givesAway || !hasExecutableTermOp)
   };
 }
 
@@ -814,7 +821,7 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
   const plans = planMineralSends(states, {
     distance: (from, to) =>
       typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
-        ? Game.map.getRoomLinearDistance(from, to, true)
+        ? Game.map.getRoomLinearDistance(from, to)
         : roomLinearDistance(from, to),
     costFn: (amount, from, to, range) =>
       typeof Game !== "undefined" && Game.market?.calcTransactionCost
@@ -1228,7 +1235,7 @@ export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
   const planOpts = {
     distance: (from: string, to: string) =>
       typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
-        ? Game.map.getRoomLinearDistance(from, to, true)
+        ? Game.map.getRoomLinearDistance(from, to)
         : roomLinearDistance(from, to),
     ...(hasMarket ? { market: sampleMarket } : {})
   };

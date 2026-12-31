@@ -113,6 +113,33 @@ describe("marketLog: RawMemory segment ring buffer", () => {
     assert.deepEqual(meta.counts, { s: 1, f: 1, o: 1 });
   });
 
+  it("measures order range as the terminal pays it, never wrapped around the map edge", () => {
+    const WORLD = 202;
+    const west = (room: string) => Number(/^W(\d+)/.exec(room)![1]);
+    const map = {
+      getRoomLinearDistance: (a: string, b: string, continuous?: boolean) => {
+        const d = Math.abs(west(a) - west(b));
+        return continuous ? Math.min(d, WORLD - d) : d;
+      }
+    };
+    const rawMemory = makeRawMemory({ [MARKET_META_SEGMENT]: "", [MARKET_DATA_START]: "" });
+    const memory: { marketLog?: any } = {};
+    const rooms = [{ name: "W1S32", termEnergy: 5000, storEnergy: 50000, termFree: 200000, storFree: 800000 }];
+    const market = makeMarket({
+      allOrders: [{ id: "far", type: C.ORDER_BUY, resourceType: "energy", price: 140, amount: 10000, roomName: "W181S32" }]
+    });
+    recordMarketLog({ tick: 100, rawMemory, market, map, memory, rooms, allowSnap: true });
+    const sold = makeMarket({
+      outgoingTransactions: [
+        { time: 100, from: "W1S32", to: "W181S32", resourceType: "energy", amount: 500, order: { price: 140 } }
+      ]
+    });
+    recordMarketLog({ tick: 101, rawMemory, market: sold, map, memory, rooms, allowSnap: true });
+    const parsed = parseMarketLogSegments(rawMemory.segments) as any[];
+    assert.equal(parsed.find(r => r.k === "s").b.energy[1], 180);
+    assert.equal(parsed.find(r => r.k === "f")?.rng, 180);
+  });
+
   it("rotates cleanly to the next segment when current segment reaches max bytes", () => {
     const rawMemory = makeRawMemory({
       [MARKET_META_SEGMENT]: "",

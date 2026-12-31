@@ -103,8 +103,12 @@ export interface WorldNode {
   short?: number;
   /** Spawn node only: the bank is saving up, for a mineral crew or a load of shipping energy, and feeds no upgraders. */
   saving?: boolean;
+  /** Spawn node only: the labs wait for goods this room cannot pay for yet, so source haulers bring the bank what they had for the controller. */
+  broke?: boolean;
   /** Source node only: a load for the builders fed here, which haulers leave behind. */
   owed?: number;
+  /** Terminal node only: the tick it last sent something, as a second send would take the place of the first. */
+  sentAt?: number;
   /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */
   post?: { x: number; y: number };
   /** On a source: open tiles that also touch the spawn, where a miner can feed it without walking.
@@ -220,6 +224,8 @@ export interface NodeGraph {
   /** Other owned rooms' storages, seen by a room that has one of its own. */
   banks?: WorldNode[];
   terminalTargets?: WorldNode[];
+  /** The climbing room with boosts for upgraders: rooms without labs send it their energy. */
+  focus?: string;
   /** Three or more labs and a terminal that one tender can serve. */
   labNode: WorldNode | null;
   /** Read only when asked: orders are costly to list. */

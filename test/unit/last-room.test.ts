@@ -246,6 +246,41 @@ describe("LAST-ROOM and DONOR-RING", () => {
     );
   });
 
+  it("a room without labs feeds the climbing room that has boosts, and one with labs upgrades by itself", () => {
+    const planned = (labs: number, focus?: string): string[] => {
+      const graph = makeRoomGraph({
+        room: "W1N1",
+        rcl: 7,
+        storageEnergy: 5000,
+        neighbor: { room: "W0N1", rcl: 7, storageEnergy: 2000, dist: 50 }
+      });
+      const desk = (room: string, x: number): WorldNode =>
+        ({
+          id: `term:${room}`,
+          kind: "terminal",
+          room,
+          x,
+          y: 25,
+          bufferedEnergy: 5000,
+          edges: {},
+          terminal: { ...makeStorage(room, 5000, x, 25), id: `desk_${room}`, structureType: "terminal" }
+        } as unknown as WorldNode);
+      const own = desk("W1N1", 28);
+      const edge = { dist: 3, steps: 3, roaded: false, tiles: 0 };
+      graph.spawnNode!.edges[own.id] = edge as never;
+      own.edges[graph.spawnNode!.id] = edge as never;
+      graph.nodes[own.id] = own;
+      graph.terminalNode = own;
+      graph.terminalTargets = [desk("W0N1", 28)];
+      graph.focus = focus;
+      if (labs) graph.labNode = { id: "lab", kind: "lab", room: "W1N1", x: 30, y: 25, edges: {}, labs: Array(labs).fill({ store: {}, pos: {} }) } as never;
+      return planRoom(graph).ops.filter(o => o.kind === "upgrade" || o.kind === "send").map(o => o.kind);
+    };
+    assert.deepEqual(planned(0, "W0N1"), ["send"]);
+    assert.include(planned(0), "upgrade");
+    assert.include(planned(3, "W0N1"), "upgrade");
+  });
+
   it("RCL8 beside only another RCL8 room keeps upgrading 15 CP/t and sends nothing (DONOR-RING)", () => {
     const graph = makeRoomGraph({
       room: "W1N1",

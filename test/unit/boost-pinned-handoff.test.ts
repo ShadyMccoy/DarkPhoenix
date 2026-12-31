@@ -290,6 +290,32 @@ describe("boost pinned handoff", () => {
       assert.isUndefined(labNode.labPlan?.boostLab);
     });
 
+    it("sends no more creeps to the lab than there are doses, the youngest first, and the rest keep working", () => {
+      const going = (stock: number): string[] => {
+        const lab = makeLab("l0", 33, 27, "KH", { KH: 100, energy: 1000 });
+        const tender = makeCreep("t1", `react:lab:${ROOM}`, minerBody(0, 4, 2), { x: 33, y: 28 });
+        const job = "haul:src:a->spawn:W0N0";
+        const haulers = [
+          makeCreep("old", job, haulerBody(20, 10), { x: 20, y: 28, ttl: 700 }),
+          makeCreep("young", job, haulerBody(20, 10), { x: 12, y: 28, ttl: 1400 })
+        ];
+        const { ctx, labNode } = makeLabCtx([tender, ...haulers], [lab], { energy: 10000, KH: stock - 100 });
+        reactOp.prepare(ctx, {
+          labNodeId: labNode.id,
+          goal: null,
+          rate: 1,
+          boost: { mineral: "KH", parts: 20 },
+          crew: { good: "crew", at: labNode.id, rate: 1, body: { work: 0, carry: 4, move: 2 }, walk: 5, arrivalTtl: 1400, deliveryTicks: 20, spawnNodeId: `spawn:${ROOM}` }
+        } as any);
+        return haulers
+          .filter(h => stepBoost(h, { minerals: ["KH"], labNode }, labNode.labs, labNode.posts))
+          .map(h => h.id);
+      };
+      assert.deepEqual(going(600), ["young"]);
+      assert.deepEqual(going(1100), ["young"]);
+      assert.deepEqual(going(1200), ["old", "young"]);
+    });
+
     it("still boosts only the pinned creep while it needs boosting", () => {
       const boostCalls: { creepId: string; parts?: number }[] = [];
       const lab = makeLab("l0", 33, 27, "KH", { KH: 1500, energy: 1000 }, boostCalls);

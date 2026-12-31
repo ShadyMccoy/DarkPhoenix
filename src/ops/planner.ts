@@ -286,6 +286,8 @@ function boostMineralsOf(boost?: BoostInputLocal): ResourceConstant[] {
   return boost.mineral ? [boost.mineral] : [];
 }
 const ENERGY_LOT = 10000;
+/** Six labs keep about 60 WORK parts on GH, and a room feeds about 15 by itself. */
+const FOCUS_WANT_ET = 45;
 const BANK_NEW_FREE = 15000;
 const upgradeCap = (rcl: number): number => (rcl === 8 ? 15 : Infinity);
 /** What a unit of energy is worth in each sink (owner 2026-12-24). */
@@ -1428,7 +1430,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         const theirBank = (graph.banks ?? []).find(b => b.room === t.room);
         return wantsEnergy(t.room, storedOf(t.room, theirBank) + t.bufferedEnergy);
       }));
-  const yieldToClimbing = rcl === 8 && hasClimbingNeighbor && !downgrading;
+  const focusTerm = (graph.terminalTargets ?? []).find(t => t.room === graph.focus);
+  const focusBank = (graph.banks ?? []).find(b => b.room === graph.focus);
+  /** A room with labs boosts its own upgraders: that saves shipping the energy. */
+  const ownLabs = (graph.labNode?.labs?.length ?? 0) >= 3;
+  const pooling =
+    !ownLabs &&
+    focusTerm !== undefined &&
+    Boolean(graph.terminalNode?.terminal) &&
+    wantsEnergy(focusTerm.room, storedOf(focusTerm.room, focusBank) + focusTerm.bufferedEnergy);
+  const yieldToClimbing = (pooling || (rcl === 8 && hasClimbingNeighbor)) && !downgrading;
 
   // Sort ALL world sources greedily by rate-adjusted efficiency to the hub —
   // zero "home" vs "remote" split and path-independent once reserving is affordable!
@@ -1800,7 +1811,16 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     };
   };
 
-  const ctrlWalk = plainWalk(walkTo(graph, ctrlNode.id), spawnNode.edges[ctrlNode.id]?.roadCoverage);
+  const straightWalk = plainWalk(walkTo(graph, ctrlNode.id), spawnNode.edges[ctrlNode.id]?.roadCoverage);
+  const boostsUpgraders =
+    graph.labNode &&
+    (UPGRADE_BOOSTS.some(r => (graph.terminalNode?.terminal?.store[r] ?? 0) >= BOOST_MINERAL_PER_PART) ||
+      (prior?.ops ?? []).some(o => o.kind === "upgrade" && o.inputs.boost));
+  /** Upgraders that get a boost walk round by the labs. */
+  const ctrlWalk =
+    boostsUpgraders && graph.labNode && Number.isFinite(walkTo(graph, graph.labNode.id))
+      ? Math.max(straightWalk, walkTo(graph, graph.labNode.id) + cheb(graph.labNode, ctrlNode))
+      : straightWalk;
   const plainUpBody = upgraderBody(budget, 15, ctrlWalk);
   const upgradeSizingMineral: ResourceConstant | undefined =
     boostCtx && plainUpBody
@@ -3617,7 +3637,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         boost?.mineral === "GH" && body.work > 1 && body.work % 2 === 1
           ? upgraderBody(budget, body.work, ctrlWalk, { upgrade: "GH" }) ?? body
           : body;
-      const leadTicks = scoreSpawn(emitBody, maxWalkTo(graph, ctrlNode.id)).deliveryTicks ?? 0;
+      const leadTicks = scoreSpawn(emitBody, Math.max(ctrlWalk, maxWalkTo(graph, ctrlNode.id))).deliveryTicks ?? 0;
       ops.push(
         ...makeCrewedOp(
           "upgrade",
@@ -3856,9 +3876,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : market && hasStaffedSource
       ? shopForBoost(labCount, ownUses, owned, market)
       : null;
+    const best = planned?.best;
+    /** Energy a tick that buys the raw goods the labs can use up. */
+    const rawsEt = best
+      ? (Math.min(best.units, (best.units * BOOST_CYCLE) / best.labTicks) / BOOST_CYCLE) *
+        (planned!.uses[best.target].worth - best.list.gain)
+      : 0;
     const wants = { ...shopped?.list.needs, ...ownUses };
     const choice = chooseGoal(labCount, held, owned, energyEt, hire, market, target, wants);
-    return { labCount, held, owned, energyEt, hire, target, choice, reserved: wants, shopped };
+    return { labCount, held, owned, energyEt, hire, target, choice, reserved: wants, shopped, rawsEt };
   })();
   const shopping = labState?.shopped?.list ?? null;
   /** What our own creeps want, and the raw goods it is made of. */
@@ -4221,7 +4247,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const reactEt = labChoice?.reactEt ?? 0;
     const walk = walkTo(graph, labNode.id);
     const { energyEt, spawnPartsEt } = scoreReact(tender, tenderHire.arrivalTtl ?? 0, Math.max(reactEt, 1)).consumes;
-    if (!leavesBurners(energyEt, spawnPartsEt)) return;
+    const own = goal !== null && (ownUses[goal.target]?.amount ?? 0) > (labState?.owned[goal.target] ?? 0);
+    const fits = own
+      ? energyEt <= spawnResidualEt && spawnUsed + spawnPartsEt <= spawnCapPartsEt
+      : leavesBurners(energyEt, spawnPartsEt);
+    if (!fits) return;
     const boost = boostState?.request;
     ops.push(
       ...makeCrewedOp(
@@ -4235,6 +4265,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           walk,
           goal,
           rate: reactEt,
+          ...(own ? { own } : {}),
           ...(boost ? { boost } : {})
         },
         { priority: 80, replaceLead: (tenderHire.deliveryTicks ?? 0) + RELIEF_OVERLAP }
@@ -4384,13 +4415,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           walk,
           dist,
           resources: wantedGoods,
-          fuel
+          fuel,
+          broke: paying && shopping.broke
         },
         { priority: 65, replaceLead: 0 }
       )
     );
     spawnUsed += spawnPartsEt;
     spawnResidualEt -= energyEt;
+    if (paying) spawnResidualEt = Math.max(0, spawnResidualEt - (labState?.rawsEt ?? 0));
     chains.push(`minHaul: ${body.carry}C @ d=${dist.toFixed(0)} [${wantedGoods.join(",")}] fuel=${fuel}`);
   };
   planMinHaul();
@@ -4530,6 +4563,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     if (terminalNode && desk) {
       const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
       const ranked = (graph.terminalTargets ?? [])
+        .filter(target => !pooling || target === focusTerm)
         .map(target => {
           const theirs = levelOf(target.room);
           if (rcl === 8 && theirs >= 8) {
@@ -4541,10 +4575,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
             return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0 };
           }
           const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
-          const wantEt = stockFlow(wanted, theirStored);
+          const wantEt = Math.max(stockFlow(wanted, theirStored), pooling ? FOCUS_WANT_ET : 0);
           const range =
             typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
-              ? Game.map.getRoomLinearDistance(roomName, target.room, true)
+              ? Game.map.getRoomLinearDistance(roomName, target.room)
               : 1;
           const loss = shipShare(range);
           const needEt = wantEt - (target.inflowEt ?? 0);
@@ -4735,6 +4769,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       if (sentByTerm.has(bank.room)) continue;
       const theirs = levelOf(bank.room);
       if (rcl === 8 && theirs >= 8) continue;
+      if (pooling && bank !== focusBank) continue;
       if (!yieldToClimbing && theirs === rcl && spawnNode.bufferedEnergy < bank.bufferedEnergy + 5000) continue;
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;
@@ -5945,8 +5980,13 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   } = headcount(graph, plan, hired);
   const incomplete = understaffed.filter(x => x.op.kind !== "react");
 
+  // One tender makes every upgrader worth more, so while the labs work for our own creeps it waits for no gap.
+  const boostTender = understaffed.find(
+    x => x.op.kind === "react" && (x.op.inputs.boost || x.op.inputs.own) && x.have === 0
+  );
+  const ownTender = boostTender?.op.kind === "react" && boostTender.op.inputs.own;
   const waiting = understaffed[0];
-  if (incomplete.length === 0 && waiting) {
+  if (incomplete.length === 0 && waiting && !ownTender) {
     const cost = opsBodyCost(waiting.op.body);
     // A tender goes into a gap: nobody else comes due before its spawn is free and all it left empty is refilled.
     const refill = (cost - bankSpare(graph)) / Math.max(1, plan.expectedMinedEt);
@@ -6334,9 +6374,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     }
   }
 
-  // One tender makes every upgrader worth more, so with a boost asked for it comes before the next of them.
-  const boostTender = understaffed.find(x => x.op.kind === "react" && x.op.inputs.boost && x.have === 0);
-  if (boostTender && pickList[0]?.op.kind === "upgrade") {
+  if (boostTender && (pickList.length === 0 || pickList[0].op.kind === "upgrade")) {
     rule = "tender-before-upgraders";
     pickList = [boostTender];
   }

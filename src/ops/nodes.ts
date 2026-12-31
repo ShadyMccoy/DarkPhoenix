@@ -2919,7 +2919,7 @@ function marketFor(home: string): Market {
         id: o.id,
         price: o.price,
         amount: o.amount,
-        range: Game.map.getRoomLinearDistance(home, o.roomName!, true)
+        range: Game.map.getRoomLinearDistance(home, o.roomName!)
       }));
     books.set(key, open);
     return open;
@@ -3045,6 +3045,28 @@ function sharedOf(cache: TickWorldCache): Shared {
 }
 
 /** One owned room's own places: spawn, mineral, relay links, terminal and labs. */
+/** Three labs only just boost what a room burns by itself. */
+const FOCUS_LABS = 6;
+
+/** The climbing room with boosts for upgraders, the most sources and labs: energy upgrades more there. */
+function focusOf(cache: TickWorldCache): string | undefined {
+  const fit = cache.owned
+    .map(room => {
+      const { terminalNode, labNode, spawnNode } = placesOf(cache, room);
+      const boosted = ["GH", "GH2O", "XGH2O"].some(
+        good =>
+          (terminalNode?.terminal?.store[good as ResourceConstant] ?? 0) > 0 ||
+          labNode?.labs?.some(l => l.mineralType === good)
+      );
+      const labs = boosted && spawnNode ? labNode?.labs?.length ?? 0 : 0;
+      const sources = cache.rooms.get(room.name)?.sources?.length ?? 0;
+      return { name: room.name, level: room.controller?.level ?? 0, labs, sources };
+    })
+    .filter(r => r.labs >= FOCUS_LABS && r.level < 8);
+  fit.sort((a, b) => b.level - a.level || b.sources - a.sources || b.labs - a.labs || (a.name < b.name ? -1 : 1));
+  return cache.owned.length > 1 ? fit[0]?.name : undefined;
+}
+
 function placesOf(cache: TickWorldCache, room: Room): Places {
   const known = cache.places.get(room.name);
   if (known) return known;
@@ -3666,7 +3688,7 @@ const observerRange = (): number => (typeof OBSERVER_RANGE !== "undefined" ? OBS
 
 const canObserve = (from: string, target: string, range: number): boolean => {
   if (from === target || !SAME_SHARD_ROOM.test(from) || !SAME_SHARD_ROOM.test(target)) return false;
-  const dist = Game.map?.getRoomLinearDistance?.(from, target, false);
+  const dist = Game.map?.getRoomLinearDistance?.(from, target);
   return dist !== undefined && Number.isFinite(dist) && dist <= range;
 };
 
@@ -4206,6 +4228,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     labNode,
     banks,
     terminalTargets,
+    focus: focusOf(cache),
     market: marketFor(room.name),
     openSites,
     sitesById,

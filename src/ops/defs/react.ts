@@ -240,6 +240,8 @@ export function stepBoost(
     const plan = boost.labNode.labPlan;
     const planned = plan?.boostLab ? labs.find(l => l.id === plan.boostLab) : undefined;
     if (!planned) return false;
+    const queue = plan?.boostMineral === mineral && !creep.memory?.lendTo ? plan.boostQueue : undefined;
+    if (queue && !queue.includes(creep.id)) return false;
     if (plan?.boostFor && plan.boostFor !== creep.id && creep.memory.arrived) return false;
     if (planned.mineralType && planned.mineralType !== mineral && (planned.store[planned.mineralType] ?? 0) > 0) {
       const alt = labs.find(isReady);
@@ -307,12 +309,33 @@ export function labWorld(node: WorldNode, tenders: Creep[], boostRequest?: Boost
   };
 }
 
+/** The creeps the stock has a dose for: those at the labs already, then those with most of their life ahead. */
+function boostQueue(node: WorldNode, { mineral, creepId }: BoostRequest, pool: Creep[]): string[] {
+  const part = boostPartType(mineral);
+  if (!part) return [];
+  const inLabs = (node.labs ?? []).reduce((sum, l) => sum + (l.mineralType === mineral ? l.store[mineral] ?? 0 : 0), 0);
+  let left = inLabs + (node.terminal?.store[mineral] ?? 0);
+  const first = (c: Creep): number => (c.id === creepId ? 2 : waitsAtLab(c, node) ? 1 : 0);
+  const ttl = (c: Creep): number => c.ticksToLive ?? CREEP_LIFE;
+  const queue: string[] = [];
+  const waiting = pool
+    .filter(c => !c.spawning && ttl(c) > boostMinTtl(mineral) + boostWalkLoss(c, node) && unboostedParts(c, part) > 0)
+    .sort((a, b) => first(b) - first(a) || ttl(b) - ttl(a));
+  for (const c of waiting) {
+    left -= LAB_BOOST_MINERAL * unboostedParts(c, part);
+    if (left < 0) break;
+    queue.push(c.id);
+  }
+  return queue;
+}
+
 export function prepareLabs(
   node: WorldNode,
   goal: LabGoal | null,
   tenders: Creep[],
   boostRequest?: BoostRequest,
-  boostCandidates?: Creep[]
+  boostCandidates?: Creep[],
+  boostWaiting?: Creep[]
 ): void {
   const world = labWorld(node, tenders, boostRequest);
   if (!world || !node.labs) return;
@@ -336,6 +359,8 @@ export function prepareLabs(
           matchesBoostRequest(c, boostRequest)
       )
       .sort((a, b) => steps(a.pos, boostLab.pos) - steps(b.pos, boostLab.pos))[0];
+    plan.boostMineral = boostRequest.mineral;
+    plan.boostQueue = boostQueue(node, boostRequest, boostWaiting ?? pool);
     if (next) {
       plan.boostFor = next.id;
       if (plan.boostReady && near(next, boostLab)) {
@@ -475,8 +500,9 @@ export const reactOp: CreepOpType<"react"> = {
         allCreeps.some(
           c => fallbackMatch(c) && eligible(c, pinnedJobKind ? (boost.mineral === "GH" ? 2 : 1) : boost.parts)
         ));
+    const waiting = allCreeps.filter(c => !crew.includes(c) && (candidates.includes(c) || fallbackMatch(c)));
     if (active) {
-      prepareLabs(node, i.goal, crew, boost, candidates);
+      prepareLabs(node, i.goal, crew, boost, candidates, waiting);
       return;
     }
     const lentBoost = findLentBoost(allCreeps, graph.roomName);
