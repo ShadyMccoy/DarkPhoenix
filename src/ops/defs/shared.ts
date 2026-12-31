@@ -39,20 +39,39 @@ export function nowCpu(): number {
   return Game.cpu.getUsed();
 }
 
+let obstacleTypes: Set<string> | undefined;
+
+function obstacleTypeSet(): Set<string> {
+  if (!obstacleTypes) obstacleTypes = new Set<string>(OBSTACLE_OBJECT_TYPES as string[]);
+  return obstacleTypes;
+}
+
 export function range(ax: number, ay: number, bx: number, by: number): number {
-  return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+  const dx = ax - bx;
+  const dy = ay - by;
+  const adx = dx < 0 ? -dx : dx;
+  const ady = dy < 0 ? -dy : dy;
+  return adx > ady ? adx : ady;
 }
 
 export function nodeRange(creep: Creep, target: { x: number; y: number; room: string }): number {
   if (creep.room.name !== target.room) return Infinity;
-  return range(creep.pos.x, creep.pos.y, target.x, target.y);
+  const cp = creep.pos;
+  const dx = cp.x - target.x;
+  const dy = cp.y - target.y;
+  const adx = dx < 0 ? -dx : dx;
+  const ady = dy < 0 ? -dy : dy;
+  return adx > ady ? adx : ady;
 }
 
 export function near(creep: Creep, target: { pos: { x: number; y: number; roomName?: string } }, dist = 1): boolean {
-  return (
-    (!target.pos.roomName || creep.room.name === target.pos.roomName) &&
-    range(creep.pos.x, creep.pos.y, target.pos.x, target.pos.y) <= dist
-  );
+  const tp = target.pos;
+  if (tp.roomName && creep.room.name !== tp.roomName) return false;
+  const cp = creep.pos;
+  const dx = cp.x - tp.x;
+  if ((dx < 0 ? -dx : dx) > dist) return false;
+  const dy = cp.y - tp.y;
+  return (dy < 0 ? -dy : dy) <= dist;
 }
 
 export function needsControllerSign(creep: Creep, ctrl: StructureController | undefined): ctrl is StructureController {
@@ -69,7 +88,7 @@ export function signIfOther(creep: Creep, ctrl: StructureController | undefined)
 }
 
 export function isObstacle(t: string): boolean {
-  return (OBSTACLE_OBJECT_TYPES as string[]).includes(t);
+  return obstacleTypeSet().has(t);
 }
 
 export function nearest<T extends { pos: { x: number; y: number } }>(
@@ -78,8 +97,15 @@ export function nearest<T extends { pos: { x: number; y: number } }>(
 ): { item: T; dist: number } | undefined {
   let best: T | undefined;
   let bestD = Infinity;
+  const cx = creep.pos.x;
+  const cy = creep.pos.y;
   for (const item of items) {
-    const d = range(creep.pos.x, creep.pos.y, item.pos.x, item.pos.y);
+    const p = item.pos;
+    const dx = cx - p.x;
+    const dy = cy - p.y;
+    const adx = dx < 0 ? -dx : dx;
+    const ady = dy < 0 ? -dy : dy;
+    const d = adx > ady ? adx : ady;
     if (d < bestD) {
       best = item;
       bestD = d;
@@ -92,12 +118,10 @@ export const isMineJob = (job: string | undefined): boolean =>
   Boolean(job?.startsWith("mine:") || job?.startsWith("mineMineral:"));
 
 export function isStationaryCreep(c: Creep): boolean {
-  return (
-    !c.my ||
-    c.fatigue > 0 ||
-    c.getActiveBodyparts(MOVE) === 0 ||
-    (Boolean(c.memory.arrived) && (isMineJob(c.memory.job) || Boolean(c.memory.job?.startsWith("upgrade:"))))
-  );
+  if (!c.my || c.fatigue > 0 || c.getActiveBodyparts(MOVE) === 0) return true;
+  if (!c.memory.arrived) return false;
+  const job = c.memory.job;
+  return Boolean(job && (job.startsWith("mine:") || job.startsWith("mineMineral:") || job.startsWith("upgrade:")));
 }
 
 export const storageOf = (node: WorldNode): StructureStorage | undefined =>
@@ -110,18 +134,41 @@ export function bodyAmort(body: BodyShape, arrivalTtl: number): { energyEt: numb
   };
 }
 
+const REUSE_OPTS_CACHE = new Map<number, MoveToOpts>();
+const ROAD_HEAVY_CACHE = new Map<number, MoveToOpts>();
+const ROAD_FAST_CACHE = new Map<number, MoveToOpts>();
+
+function cachedReuseOpts(reusePath: number): MoveToOpts {
+  let o = REUSE_OPTS_CACHE.get(reusePath);
+  if (!o) {
+    o = { reusePath };
+    REUSE_OPTS_CACHE.set(reusePath, o);
+  }
+  return o;
+}
+
 export function roadMoveOpts(creep: Creep, reusePath: number, expectedEnergy?: number): MoveToOpts {
   const energy = expectedEnergy ?? creep.store[RESOURCE_ENERGY] ?? 0;
   const used = Math.ceil(energy / 50);
   const work = creep.getActiveBodyparts(WORK);
   const move = creep.getActiveBodyparts(MOVE);
   if (work + used > move) {
-    return { reusePath, plainCost: 5, swampCost: 25 };
+    let o = ROAD_HEAVY_CACHE.get(reusePath);
+    if (!o) {
+      o = { reusePath, plainCost: 5, swampCost: 25 };
+      ROAD_HEAVY_CACHE.set(reusePath, o);
+    }
+    return o;
   }
   if (used === 0 && move > 0 && work * 5 <= move) {
-    return { reusePath, ignoreRoads: true, plainCost: 2, swampCost: 2 };
+    let o = ROAD_FAST_CACHE.get(reusePath);
+    if (!o) {
+      o = { reusePath, ignoreRoads: true, plainCost: 2, swampCost: 2 };
+      ROAD_FAST_CACHE.set(reusePath, o);
+    }
+    return o;
   }
-  return { reusePath };
+  return cachedReuseOpts(reusePath);
 }
 
 export function markArrived(creep: Creep): number | undefined {
@@ -228,19 +275,40 @@ export function biggestPile(
 
 function hasMinerAt(room: Room | undefined, pos: RoomPosition): boolean {
   if (!room) return false;
-  return room.lookForAt(LOOK_CREEPS, pos.x, pos.y).some(c => c.my && c.memory.job?.startsWith("mine:"));
+  for (const c of room.lookForAt(LOOK_CREEPS, pos.x, pos.y)) {
+    if (c.my && c.memory.job?.startsWith("mine:")) return true;
+  }
+  return false;
 }
 
-function orphanSourcePile(
-  node: WorldNode,
-  minAmount: number,
-  keep: (p: Resource<RESOURCE_ENERGY>) => boolean = () => true
-): Resource<RESOURCE_ENERGY> | null {
-  if (node.kind !== "source" || !node.piles || node.piles.length < 2) return null;
-  const room = node.source?.room ?? node.piles[0]?.room;
-  const anyManned = node.piles.some(p => p.amount > 0 && hasMinerAt(room, p.pos));
-  const anchor = anyManned ? null : biggestPile(node.piles, p => p.amount > 0);
-  return biggestPile(node.piles, p => p.amount >= minAmount && p !== anchor && !hasMinerAt(room, p.pos) && keep(p));
+function getMinedFlag(
+  piles: Resource<RESOURCE_ENERGY>[],
+  room: Room | undefined,
+  idx: number,
+  mined: number[]
+): boolean {
+  let flag = mined[idx];
+  if (flag === undefined || flag === 0) {
+    flag = hasMinerAt(room, piles[idx].pos) ? 1 : -1;
+    mined[idx] = flag;
+  }
+  return flag === 1;
+}
+
+function pickAnchorIdx(piles: Resource<RESOURCE_ENERGY>[], room: Room | undefined, mined: number[]): number {
+  let bestIdx = -1;
+  let bestAmt = -1;
+  for (let i = 0; i < piles.length; i++) {
+    const amt = piles[i].amount;
+    if (amt > 0) {
+      if (getMinedFlag(piles, room, i, mined)) return -1;
+      if (amt > bestAmt) {
+        bestAmt = amt;
+        bestIdx = i;
+      }
+    }
+  }
+  return bestIdx;
 }
 
 export function moveToPos(
@@ -249,9 +317,10 @@ export function moveToPos(
   stopRange: number,
   opts: MoveToOpts | number = 5
 ): void {
-  const moveOpts = typeof opts === "number" ? { reusePath: opts } : opts;
-  if (creep.room.name !== target.pos.roomName) {
-    moveToward(creep, { x: target.pos.x, y: target.pos.y, room: target.pos.roomName }, stopRange, moveOpts);
+  const moveOpts = typeof opts === "number" ? (opts === 5 ? DEFAULT_REUSE_5 : cachedReuseOpts(opts)) : opts;
+  const tp = target.pos;
+  if (creep.room.name !== tp.roomName) {
+    moveToward(creep, { x: tp.x, y: tp.y, room: tp.roomName }, stopRange, moveOpts);
     return;
   }
   creep.moveTo(target, moveOpts);
@@ -320,16 +389,41 @@ export function claimHarvest(src: Source, want: number): number {
   return got;
 }
 
+function hasObstacleStructure(room: Room, x: number, y: number): boolean {
+  const obstacles = obstacleTypeSet();
+  for (const s of room.lookForAt(LOOK_STRUCTURES, x, y)) {
+    if (obstacles.has(s.structureType)) return true;
+  }
+  return false;
+}
+
+function hasObstacleSite(room: Room, x: number, y: number): boolean {
+  const obstacles = obstacleTypeSet();
+  for (const cs of room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y)) {
+    if (obstacles.has(cs.structureType)) return true;
+  }
+  return false;
+}
+
+function hasOtherCreep(room: Room, x: number, y: number, selfId: Id<Creep>): boolean {
+  for (const c of room.lookForAt(LOOK_CREEPS, x, y)) {
+    if (c.id !== selfId) return true;
+  }
+  return false;
+}
+
 export function storeRingFull(room: Room, st: Structure): boolean {
   const terrain = Game.map.getRoomTerrain(room.name);
+  const sx = st.pos.x;
+  const sy = st.pos.y;
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) {
       if (dx === 0 && dy === 0) continue;
-      const x = st.pos.x + dx;
-      const y = st.pos.y + dy;
+      const x = sx + dx;
+      const y = sy + dy;
       if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
       if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-      if (room.lookForAt(LOOK_STRUCTURES, x, y).some(s => isObstacle(s.structureType))) continue;
+      if (hasObstacleStructure(room, x, y)) continue;
       if (room.lookForAt(LOOK_CREEPS, x, y).length === 0) return false;
     }
   }
@@ -360,61 +454,188 @@ export function linkUnderstaffed(link: StructureLink, self: Creep, inflowEt?: nu
 }
 
 function pileReachable(creep: Creep, p: Resource<RESOURCE_ENERGY>): boolean {
-  if (creep.room.name !== p.pos.roomName) return true;
-  if (near(creep, p)) return true;
+  const pp = p.pos;
   const room = creep.room;
+  if (room.name !== pp.roomName) return true;
+  const cp = creep.pos;
+  const dx0 = cp.x - pp.x;
+  const dy0 = cp.y - pp.y;
+  if ((dx0 < 0 ? -dx0 : dx0) <= 1 && (dy0 < 0 ? -dy0 : dy0) <= 1) return true;
   const terrain = Game.map.getRoomTerrain(room.name);
+  const px = pp.x;
+  const py = pp.y;
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) {
       if (dx === 0 && dy === 0) continue;
-      const x = p.pos.x + dx;
-      const y = p.pos.y + dy;
+      const x = px + dx;
+      const y = py + dy;
       if (x <= 0 || x >= 49 || y <= 0 || y >= 49) continue;
       if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-      if (room.lookForAt(LOOK_STRUCTURES, x, y).some(s => isObstacle(s.structureType))) continue;
-      if (room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y).some(cs => isObstacle(cs.structureType))) continue;
-      if (room.lookForAt(LOOK_CREEPS, x, y).some(c => c.id !== creep.id)) continue;
+      if (hasObstacleStructure(room, x, y)) continue;
+      if (hasObstacleSite(room, x, y)) continue;
+      if (hasOtherCreep(room, x, y, creep.id)) continue;
       return true;
     }
   }
   return false;
 }
 
+function isReachableCached(creep: Creep, piles: Resource<RESOURCE_ENERGY>[], idx: number, reach: number[]): boolean {
+  let flag = reach[idx];
+  if (flag === undefined || flag === 0) {
+    flag = pileReachable(creep, piles[idx]) ? 1 : -1;
+    reach[idx] = flag;
+  }
+  return flag === 1;
+}
+
+function biggestReachablePile(
+  creep: Creep,
+  piles: Resource<RESOURCE_ENERGY>[] | undefined,
+  minAmount: number,
+  strictPositive: boolean,
+  capped: boolean,
+  maxDraw: number,
+  reach: number[]
+): Resource<RESOURCE_ENERGY> | null {
+  if (!piles || piles.length === 0) return null;
+  const n = piles.length;
+  for (;;) {
+    let bestIdx = -1;
+    let bestAmt = -1;
+    for (let i = 0; i < n; i++) {
+      if (reach[i] === -1) continue;
+      const p = piles[i];
+      const amt = p.amount;
+      if (strictPositive ? amt <= 0 : amt < minAmount) continue;
+      if (capped && amt > maxDraw) continue;
+      if (amt > bestAmt) {
+        bestAmt = amt;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) return null;
+    if (isReachableCached(creep, piles, bestIdx, reach)) return piles[bestIdx];
+  }
+}
+
+function biggestReachableOrphan(
+  creep: Creep,
+  node: WorldNode,
+  minAmount: number,
+  capped: boolean,
+  maxDraw: number,
+  mined: number[],
+  reach: number[]
+): Resource<RESOURCE_ENERGY> | null {
+  const piles = node.piles;
+  if (node.kind !== "source" || !piles || piles.length < 2) return null;
+  const room = node.source?.room ?? piles[0]?.room;
+  const anchorIdx = pickAnchorIdx(piles, room, mined);
+  const n = piles.length;
+  for (;;) {
+    let bestIdx = -1;
+    let bestAmt = -1;
+    for (let i = 0; i < n; i++) {
+      if (i === anchorIdx || reach[i] === -1) continue;
+      const amt = piles[i].amount;
+      if (amt < minAmount) continue;
+      if (capped && amt > maxDraw) continue;
+      if (getMinedFlag(piles, room, i, mined)) continue;
+      if (amt > bestAmt) {
+        bestAmt = amt;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) return null;
+    if (isReachableCached(creep, piles, bestIdx, reach)) return piles[bestIdx];
+  }
+}
+
+function biggestAdjacentOrphan(
+  creep: Creep,
+  node: WorldNode,
+  minAmount: number,
+  capped: boolean,
+  maxDraw: number,
+  mined: number[]
+): Resource<RESOURCE_ENERGY> | null {
+  const piles = node.piles;
+  if (node.kind !== "source" || !piles || piles.length < 2) return null;
+  const room = node.source?.room ?? piles[0]?.room;
+  const anchorIdx = pickAnchorIdx(piles, room, mined);
+  let best: Resource<RESOURCE_ENERGY> | null = null;
+  let bestAmt = -1;
+  for (let i = 0; i < piles.length; i++) {
+    if (i === anchorIdx) continue;
+    const p = piles[i];
+    const amt = p.amount;
+    if (amt < minAmount) continue;
+    if (capped && amt > maxDraw) continue;
+    if (!near(creep, p)) continue;
+    if (getMinedFlag(piles, room, i, mined)) continue;
+    if (amt > bestAmt) {
+      bestAmt = amt;
+      best = p;
+    }
+  }
+  return best;
+}
+
+function hasStoreWithEnergy(stores: WorldNode["stores"], threshold: number): boolean {
+  if (!stores) return false;
+  for (const s of stores) {
+    if (s.store[RESOURCE_ENERGY] >= threshold) return true;
+  }
+  return false;
+}
+
 function preferStoreAtCtrl(creep: Creep, node: WorldNode, threshold: number, besideLink: boolean): boolean {
   if (node.kind !== "controller" || besideLink || !node.link || near(creep, node.link)) return false;
-  return Boolean(
-    node.stores?.some(
-      s =>
-        s.store[RESOURCE_ENERGY] >= threshold &&
-        (near(creep, s) || !linkUnderstaffed(node.link!, creep, node.linkInflowEt))
-    )
-  );
+  const stores = node.stores;
+  if (!stores) return false;
+  const link = node.link;
+  for (const s of stores) {
+    if (
+      s.store[RESOURCE_ENERGY] >= threshold &&
+      (near(creep, s) || !linkUnderstaffed(link, creep, node.linkInflowEt))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function shouldUseLink(creep: Creep, node: WorldNode, threshold: number, linkEnergy: number): boolean {
   if (
     node.kind === "spawn" &&
     !(node.linkInflowEt && node.linkInflowEt > 0) &&
-    Boolean(node.stores?.some(s => s.store[RESOURCE_ENERGY] >= threshold))
+    hasStoreWithEnergy(node.stores, threshold)
   ) {
     return false;
   }
+  const link = node.link!;
+  const piles = node.piles;
+  let hasAdjPile = false;
+  if (node.kind === "controller" && piles) {
+    for (const p of piles) {
+      if (p.amount >= threshold && near(creep, p)) {
+        hasAdjPile = true;
+        break;
+      }
+    }
+  }
   const besideLink =
     linkEnergy >= Math.max(1, threshold) &&
-    ((Boolean(node.linkFed) && near(creep, node.link!)) ||
-      (node.kind === "controller" &&
-        creep.getActiveBodyparts(WORK) > 0 &&
-        near(creep, node.link!) &&
-        !node.piles?.some(p => p.amount >= threshold && near(creep, p))) ||
+    ((Boolean(node.linkFed) && near(creep, link)) ||
+      (node.kind === "controller" && creep.getActiveBodyparts(WORK) > 0 && near(creep, link) && !hasAdjPile) ||
       (Boolean(node.linkWired) &&
-        node.link!.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN &&
-        (near(creep, node.link!) || linkUnderstaffed(node.link!, creep, node.linkInflowEt))));
-  if (
-    node.kind === "controller" &&
-    !besideLink &&
-    Boolean(node.piles?.some(p => p.amount >= threshold && pileReachable(creep, p)))
-  ) {
-    return false;
+        link.store.getFreeCapacity(RESOURCE_ENERGY) < RELAY_SHOT_MIN &&
+        (near(creep, link) || linkUnderstaffed(link, creep, node.linkInflowEt))));
+  if (node.kind === "controller" && !besideLink && piles) {
+    for (const p of piles) {
+      if (p.amount >= threshold && pileReachable(creep, p)) return false;
+    }
   }
   return !preferStoreAtCtrl(creep, node, threshold, besideLink);
 }
@@ -439,15 +660,26 @@ export function takeEnergyAt(
   }
   const piles = node.piles;
   const stores = node.stores;
+  const mined: number[] = piles && piles.length >= 2 && node.kind === "source" ? new Array<number>(piles.length) : [];
   if (creep.room.name === node.room) {
     const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
-    const adjOrphan = orphanSourcePile(node, adjMin, p => near(creep, p) && (!capped || p.amount <= maxDraw));
+    const adjOrphan = biggestAdjacentOrphan(creep, node, adjMin, capped, maxDraw, mined);
     if (adjOrphan) {
       return { found: true, took: creep.pickup(adjOrphan) === OK ? Math.min(free, adjOrphan.amount) : 0 };
     }
-    const adjPile = biggestPile(piles, p => p.amount >= adjMin && near(creep, p) && (!capped || p.amount <= maxDraw));
-    if (adjPile) {
-      return { found: true, took: creep.pickup(adjPile) === OK ? Math.min(free, adjPile.amount) : 0 };
+    if (piles && piles.length > 0) {
+      let adjPile: Resource<RESOURCE_ENERGY> | null = null;
+      let adjAmt = -1;
+      for (const p of piles) {
+        const amt = p.amount;
+        if (amt >= adjMin && (!capped || amt <= maxDraw) && amt > adjAmt && near(creep, p)) {
+          adjAmt = amt;
+          adjPile = p;
+        }
+      }
+      if (adjPile) {
+        return { found: true, took: creep.pickup(adjPile) === OK ? Math.min(free, adjPile.amount) : 0 };
+      }
     }
     if (stores && stores.length > 0) {
       for (const st of stores) {
@@ -460,18 +692,20 @@ export function takeEnergyAt(
       }
     }
   }
-  const orphan = orphanSourcePile(
+  const reach: number[] = piles && piles.length > 0 ? new Array<number>(piles.length) : [];
+  const orphan = biggestReachableOrphan(
+    creep,
     node,
     Math.min(free, Math.max(threshold, ORPHAN_PILE_MIN)),
-    p => (!capped || p.amount <= maxDraw) && pileReachable(creep, p)
+    capped,
+    maxDraw,
+    mined,
+    reach
   );
   if (orphan) {
     return { found: true, took: moveOrPickup(creep, orphan, moveOpts) };
   }
-  const bigPile = biggestPile(
-    piles,
-    p => p.amount >= threshold && (!capped || p.amount <= maxDraw) && pileReachable(creep, p)
-  );
+  const bigPile = biggestReachablePile(creep, piles, threshold, false, capped, maxDraw, reach);
   if (bigPile) {
     return { found: true, took: moveOrPickup(creep, bigPile, moveOpts) };
   }
@@ -482,7 +716,7 @@ export function takeEnergyAt(
       }
     }
   }
-  const best = biggestPile(piles, p => p.amount > 0 && (!capped || p.amount <= maxDraw) && pileReachable(creep, p));
+  const best = biggestReachablePile(creep, piles, 0, true, capped, maxDraw, reach);
   if (best) {
     const waitMin = Math.min(threshold, 40);
     if (best.amount < waitMin) {
@@ -509,18 +743,26 @@ export function pickupTargetAt(
   }
   const piles = node.piles;
   const stores = node.stores;
-  const orphan = orphanSourcePile(node, Math.min(expectedFree, Math.max(threshold, ORPHAN_PILE_MIN)), p =>
-    pileReachable(creep, p)
+  const mined: number[] = piles && piles.length >= 2 && node.kind === "source" ? new Array<number>(piles.length) : [];
+  const reach: number[] = piles && piles.length > 0 ? new Array<number>(piles.length) : [];
+  const orphan = biggestReachableOrphan(
+    creep,
+    node,
+    Math.min(expectedFree, Math.max(threshold, ORPHAN_PILE_MIN)),
+    false,
+    Infinity,
+    mined,
+    reach
   );
   if (orphan) return orphan;
-  const bigPile = biggestPile(piles, p => p.amount >= threshold && pileReachable(creep, p));
+  const bigPile = biggestReachablePile(creep, piles, threshold, false, false, Infinity, reach);
   if (bigPile) return bigPile;
   if (stores && stores.length > 0) {
     for (const st of stores) {
       if (st.store[RESOURCE_ENERGY] >= threshold) return st;
     }
   }
-  return biggestPile(piles, p => p.amount > 0 && pileReachable(creep, p));
+  return biggestReachablePile(creep, piles, 0, true, false, Infinity, reach);
 }
 
 export function moveToSupply(creep: Creep, node: WorldNode, minAmount: number, cap: number): void {
@@ -546,26 +788,47 @@ export function adjacentEnergySource(
   draw: number;
 } | null {
   if (free <= 0 || creep.room.name !== node.room) return null;
-  if (
-    node.kind !== "source" &&
-    !node.post &&
-    node.link &&
-    node.link.store[RESOURCE_ENERGY] > 0 &&
-    near(creep, node.link)
-  ) {
-    return { target: node.link, draw: Math.min(free, node.link.store[RESOURCE_ENERGY]) };
+  if (node.kind !== "source" && !node.post && node.link) {
+    const linkEnergy = node.link.store[RESOURCE_ENERGY];
+    if (linkEnergy > 0 && near(creep, node.link)) {
+      return { target: node.link, draw: Math.min(free, linkEnergy) };
+    }
   }
-  const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
-  const adjPile = biggestPile(node.piles, p => p.amount >= adjMin && near(creep, p));
-  if (adjPile) return { target: adjPile, draw: Math.min(free, adjPile.amount) };
-  const threshold = Math.min(minAmount, free);
-  const adjStore = node.stores?.find(s => s.store[RESOURCE_ENERGY] >= threshold && near(creep, s));
-  if (adjStore) return { target: adjStore, draw: Math.min(free, adjStore.store[RESOURCE_ENERGY]) };
+  const piles = node.piles;
+  if (piles && piles.length > 0) {
+    const adjMin = Math.min(free, creep.store[RESOURCE_ENERGY] > 0 ? 15 : 20);
+    let adjPile: Resource<RESOURCE_ENERGY> | null = null;
+    let adjAmt = -1;
+    for (const p of piles) {
+      const amt = p.amount;
+      if (amt >= adjMin && amt > adjAmt && near(creep, p)) {
+        adjAmt = amt;
+        adjPile = p;
+      }
+    }
+    if (adjPile) return { target: adjPile, draw: Math.min(free, adjPile.amount) };
+  }
+  const stores = node.stores;
+  if (stores && stores.length > 0) {
+    const threshold = Math.min(minAmount, free);
+    for (const s of stores) {
+      const avail = s.store[RESOURCE_ENERGY];
+      if (avail >= threshold && near(creep, s)) {
+        return { target: s, draw: Math.min(free, avail) };
+      }
+    }
+  }
   return null;
 }
 
 export function refillNeed(node: WorldNode): number {
-  return node.refills?.reduce((s, r) => s + r.store.getFreeCapacity(RESOURCE_ENERGY), 0) ?? 0;
+  const refills = node.refills;
+  if (!refills || refills.length === 0) return 0;
+  let total = 0;
+  for (const r of refills) {
+    total += r.store.getFreeCapacity(RESOURCE_ENERGY);
+  }
+  return total;
 }
 
 export const heldForBodies = (node: WorldNode): number => refillNeed(node) + (node.reserve ?? 0);
