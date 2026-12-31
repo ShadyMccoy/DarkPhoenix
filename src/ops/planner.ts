@@ -118,11 +118,11 @@ import { Survey, bestSite, colonySite, holdsTile, offeredSites, paysBack, propos
 import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock";
 import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { roundTripOf, scavengeCrew } from "./defs/scavenge";
+import { BATCH, chooseGoal } from "./chemistry";
 import { CPU_PRICE } from "./upgradeScore";
 import { DEFAULT_ENERGY_RESERVE } from "./boostShare";
 import { FUEL_LOAD } from "./defs/haulMineral";
 import { boostWalkLoss } from "./defs/react";
-import { chooseGoal } from "./chemistry";
 import { computeRoomPlacement } from "./placement";
 import { crossId } from "./shards";
 import { mineableSources } from "./nodes";
@@ -153,6 +153,7 @@ const ALL_BOOSTS: ResourceConstant[] = [
   ...ATTACK_BOOSTS,
   ...HEAL_BOOSTS
 ];
+const RAW_BOOST_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
 const HAUL_BOOST_MIN_DIST = 10;
 const BUILD_BOOST_MIN_TICKS = 200;
 const BOOST_MINERAL_PER_PART = 30;
@@ -4211,22 +4212,26 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
 
     const credit = creditWorth(market);
     const activeBids = new Set(shopping?.bids.map(b => b.resource) ?? []);
+    const labReserve = labCount >= 3 && labState !== null ? BATCH : 0;
     for (const ore of Object.keys(desk.store) as ResourceConstant[]) {
       if (ore === RESOURCE_ENERGY || usualWorth(ore, market) === 0) continue;
       const inUse = labChoice?.inUse[ore];
       const stock = oreStock(ore);
       const atDesk = desk.store[ore];
       const own = reserved[ore];
+      const isRawBoost = RAW_BOOST_MINERALS.has(ore);
+      const reserveUnits = Math.max(own?.amount ?? 0, isRawBoost ? labReserve : 0);
       const sale = bestSale(ore, market, stock, atDesk, desk.store[RESOURCE_ENERGY], inUse, own);
       const asks = market.asks?.(ore) ?? [];
       const neededForLabs =
         activeBids.has(ore) ||
         (own !== undefined && stock <= Math.max(own.amount, ORE_CAP / 2)) ||
-        ((inUse ?? 0) > 0 && stock <= ORE_CAP / 2);
+        ((inUse ?? 0) > 0 && stock <= ORE_CAP / 2) ||
+        (isRawBoost && labReserve > 0 && stock <= labReserve);
       if (asks.length > 0 && credit !== null && credits > 0 && !neededForLabs) {
         const usual = Math.max(inUse ?? 0, usualWorth(ore, market));
         const keepFloor = Math.max(keepWorth(usual, stock), own && stock <= own.amount ? own.worth : 0);
-        const keepUnits = own ? Math.ceil(Math.max(0, own.amount - (stock - atDesk))) : 0;
+        const keepUnits = reserveUnits > 0 ? Math.ceil(Math.max(0, reserveUnits - (stock - atDesk))) : 0;
         const surplus = Math.max(0, atDesk - keepUnits);
         const tranche = Math.floor(Math.min(surplus, MINERAL_OFFER_TRANCHE));
         const offerP = offerPrice(ore, market.bids(ore), asks, market.usual(ore), credit, keepFloor);
@@ -4260,6 +4265,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         !sale ||
         soldResource !== null ||
         activeBids.has(ore) ||
+        (isRawBoost && labReserve > 0 && stock <= labReserve) ||
         (neededForLabs && sale.net <= Math.max(inUse ?? 0, own?.worth ?? 0))
       )
         continue;
