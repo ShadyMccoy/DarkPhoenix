@@ -248,21 +248,37 @@ function controllerDropTarget(
   return bareControllerDropSpot(room, toNode, creep);
 }
 
+const hubLoadCache = new Map<string, { active: boolean; room: Room }>();
+let hubLoadCacheTick = -1;
+
 function hubTermLoadStorage(fromNode: WorldNode, toNode: WorldNode, creep: Creep): StructureStorage | undefined {
   if (fromNode.kind !== "spawn" || toNode.kind !== "terminal" || fromNode.room !== toNode.room) return undefined;
   const storage = storageOf(fromNode);
   if (!storage || range(storage.pos.x, storage.pos.y, toNode.x, toNode.y) > 2) return undefined;
   const room = creep.room.name === fromNode.room ? creep.room : undefined;
   if (!room?.find) return undefined;
-  const suffix = `->${fromNode.id}`;
-  const creeps = room.find(FIND_MY_CREEPS);
-  for (const c of creeps) {
-    const job = c.memory?.job ?? "";
-    if ((job.startsWith("haul:src:") || job.startsWith("roadHaul:src:")) && job.endsWith(suffix)) {
-      return storage;
-    }
+  const tick = Game.time;
+  if (hubLoadCacheTick !== tick) {
+    hubLoadCache.clear();
+    hubLoadCacheTick = tick;
   }
-  return undefined;
+  const key = fromNode.id;
+  let entry = hubLoadCache.get(key);
+  if (!entry || entry.room !== room) {
+    let active = false;
+    const suffix = `->${key}`;
+    const creeps = room.find(FIND_MY_CREEPS);
+    for (const c of creeps) {
+      const job = c.memory?.job ?? "";
+      if ((job.startsWith("haul:src:") || job.startsWith("roadHaul:src:")) && job.endsWith(suffix)) {
+        active = true;
+        break;
+      }
+    }
+    entry = { active, room };
+    hubLoadCache.set(key, entry);
+  }
+  return entry.active ? storage : undefined;
 }
 
 export function boostMultFor(kind: keyof typeof BOOST_MULTS, boost?: BoostInput): number {
