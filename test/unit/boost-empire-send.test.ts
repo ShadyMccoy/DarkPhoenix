@@ -425,3 +425,552 @@ describe("BOOST-EMPIRE-SEND slice 1", () => {
     });
   });
 });
+
+describe("BOOST-EMPIRE-SEND slice 2 (runMineralSharing)", () => {
+  type SentCall = [ResourceConstant, number, string];
+  type FakeMain = {
+    runMineralSharing: (homes: unknown[]) => {
+      fromRoom: string;
+      toRoom: string;
+      resource: ResourceConstant;
+      amount: number;
+      cost: number;
+      range: number;
+    }[];
+  };
+
+  function loadMain(): FakeMain {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require("../../src/ops/main") as FakeMain;
+  }
+
+  function withSharingGame(
+    opts: { orders?: Record<string, { id: string; price: number; amount: number }> } = {},
+    fn: () => void
+  ): void {
+    let clock = 0;
+    const g = global as Record<string, unknown>;
+    const prevMemory = g.Memory;
+    const prevCreep = g.Creep;
+    const prevRawMemory = g.RawMemory;
+    g.Memory = {};
+    if (g.Creep === undefined) {
+      g.Creep = class MockCreep {
+        public move(): number {
+          return OK;
+        }
+        public moveTo(): number {
+          return OK;
+        }
+      };
+    }
+    if (g.RawMemory === undefined) {
+      g.RawMemory = { get: () => "{}", set: () => undefined };
+    }
+    try {
+      withGame(
+        {
+          time: 100,
+          cpu: { getUsed: () => ++clock },
+          market: {
+            getOrderById: (id: string) => opts.orders?.[id] ?? null
+          }
+        },
+        fn
+      );
+    } finally {
+      if (prevMemory === undefined) delete g.Memory;
+      else g.Memory = prevMemory;
+      if (prevCreep === undefined) delete g.Creep;
+      else g.Creep = prevCreep;
+      if (prevRawMemory === undefined) delete g.RawMemory;
+      else g.RawMemory = prevRawMemory;
+    }
+  }
+
+  function makeStore(data: Partial<Record<ResourceConstant, number>>, freeCap = 50000) {
+    return {
+      ...data,
+      getFreeCapacity: () => freeCap
+    };
+  }
+
+  function makeHome(
+    room: string,
+    opts: {
+      rcl?: number;
+      terminal?: Partial<Record<ResourceConstant, number>>;
+      storage?: Partial<Record<ResourceConstant, number>>;
+      cooldown?: number;
+      terminalFree?: number;
+      labs?: { mineralType?: ResourceConstant; store: Partial<Record<ResourceConstant, number>> }[];
+      creeps?: {
+        spawning?: boolean;
+        memory: { job?: string };
+        body: { type: BodyPartConstant; hits: number; boost?: ResourceConstant }[];
+      }[];
+      ops?: unknown[];
+      hasTerminal?: boolean;
+    } = {}
+  ) {
+    const sent: SentCall[] = [];
+    const termStore = makeStore(opts.terminal ?? { [RESOURCE_ENERGY]: 20000 }, opts.terminalFree ?? 50000);
+    const terminal =
+      opts.hasTerminal === false
+        ? undefined
+        : {
+            cooldown: opts.cooldown ?? 0,
+            store: termStore,
+            send: (res: ResourceConstant, amt: number, dest: string) => {
+              sent.push([res, amt, dest]);
+              return OK;
+            }
+          };
+    const termNode = terminal
+      ? ({
+          id: `term:${room}`,
+          kind: "terminal",
+          room,
+          x: 25,
+          y: 25,
+          terminal,
+          stores: [terminal]
+        } as unknown as WorldNode)
+      : null;
+    const storageNode = opts.storage
+      ? ({
+          id: `spawn:${room}`,
+          kind: "spawn",
+          room,
+          x: 25,
+          y: 24,
+          stores: [
+            {
+              structureType: STRUCTURE_STORAGE,
+              store: makeStore(opts.storage)
+            }
+          ]
+        } as unknown as WorldNode)
+      : null;
+    const labNode =
+      opts.labs && opts.labs.length > 0
+        ? ({
+            id: `lab:${room}`,
+            kind: "lab",
+            room,
+            x: 26,
+            y: 25,
+            labs: opts.labs,
+            terminal
+          } as unknown as WorldNode)
+        : null;
+    const nodes: Record<string, WorldNode> = {};
+    if (termNode) nodes[termNode.id] = termNode;
+    if (storageNode) nodes[storageNode.id] = storageNode;
+    if (labNode) nodes[labNode.id] = labNode;
+
+    return {
+      sent,
+      home: {
+        graph: {
+          tick: 100,
+          roomName: room,
+          rooms: {
+            [room]: {
+              rcl: opts.rcl ?? 6,
+              rclProgress: 0,
+              rclProgressTotal: 1000,
+              energyAvailable: 300,
+              energyCapacityAvailable: 2300,
+              creeps: opts.creeps ?? []
+            }
+          },
+          nodes,
+          spawnNode: storageNode,
+          terminalNode: termNode,
+          labNode
+        },
+        plan: {
+          tick: 100,
+          room,
+          ops: opts.ops ?? [],
+          chains: [],
+          expectedCpEt: 0,
+          expectedMinedEt: 0,
+          expectedSpawnLoad: 0,
+          expectedCpuPerTick: 0
+        },
+        idle: [],
+        room: { name: room },
+        placement: null
+      }
+    };
+  }
+
+  function workCreep(job: string, workParts: number, spawning = false) {
+    return {
+      spawning,
+      memory: { job },
+      body: Array.from({ length: workParts }, () => ({ type: WORK, hits: 100 }))
+    };
+  }
+
+  function emptyLabs(count: number) {
+    return Array.from({ length: count }, () => ({ store: {} }));
+  }
+
+  it("shares surplus minerals to satisfy receiver bid ops via runSending", () => {
+    const sender = makeHome("W0N0", {
+      terminal: { [RESOURCE_ENERGY]: 20000, [RESOURCE_HYDROGEN]: 1500 }
+    });
+    const receiver = makeHome("W1N0", {
+      rcl: 6,
+      terminal: { [RESOURCE_ENERGY]: 5000, [RESOURCE_HYDROGEN]: 0 },
+      ops: [
+        makeOp(
+          "bid",
+          "W1N0",
+          {
+            terminalNodeId: "term:W1N0",
+            resource: RESOURCE_HYDROGEN,
+            price: 1,
+            amount: 800,
+            rate: 1,
+            planned: 100
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      ]
+    });
+
+    withSharingGame({}, () => {
+      const executed = loadMain().runMineralSharing([sender.home, receiver.home]);
+      assert.lengthOf(executed, 1);
+      assert.strictEqual(executed[0].fromRoom, "W0N0");
+      assert.strictEqual(executed[0].toRoom, "W1N0");
+      assert.strictEqual(executed[0].resource, RESOURCE_HYDROGEN);
+      assert.strictEqual(executed[0].amount, 800);
+      assert.deepEqual(sender.sent, [[RESOURCE_HYDROGEN, 800, "W1N0"]]);
+    });
+  });
+
+  it("yields sender terminal when on cooldown, low on energy, or when energy send/sell can execute", () => {
+    const receiver = makeHome("W5N0", {
+      rcl: 6,
+      terminal: { [RESOURCE_ENERGY]: 5000 },
+      ops: [
+        makeOp(
+          "bid",
+          "W5N0",
+          {
+            terminalNodeId: "term:W5N0",
+            resource: RESOURCE_CATALYST,
+            price: 2,
+            amount: 500,
+            rate: 1,
+            planned: 100
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      ]
+    });
+    const onCooldown = makeHome("W0N0", {
+      cooldown: 4,
+      terminal: { [RESOURCE_ENERGY]: 20000, [RESOURCE_CATALYST]: 2000 }
+    });
+    const lowEnergy = makeHome("W1N0", {
+      terminal: { [RESOURCE_ENERGY]: DEFAULT_ENERGY_RESERVE, [RESOURCE_CATALYST]: 2000 }
+    });
+    const energySender = makeHome("W2N0", {
+      terminal: { [RESOURCE_ENERGY]: 20000, [RESOURCE_CATALYST]: 2000 },
+      ops: [
+        makeOp(
+          "send",
+          "W2N0",
+          {
+            terminalNodeId: "term:W2N0",
+            toRoom: "W6N0",
+            amount: 2000,
+            cost: 200,
+            range: 1
+          },
+          { priority: 70, replaceLead: 0 }
+        )
+      ]
+    });
+    const seller = makeHome("W3N0", {
+      terminal: { [RESOURCE_ENERGY]: 20000, [RESOURCE_CATALYST]: 2000, [RESOURCE_OXYGEN]: 1000 },
+      ops: [
+        makeOp(
+          "sell",
+          "W3N0",
+          {
+            terminalNodeId: "term:W3N0",
+            resource: RESOURCE_OXYGEN,
+            orderId: "ord-1",
+            price: 1,
+            amount: 500,
+            leave: 0,
+            shipEach: 0.1
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      ]
+    });
+
+    withSharingGame({ orders: { "ord-1": { id: "ord-1", price: 1.5, amount: 1000 } } }, () => {
+      const executed = loadMain().runMineralSharing([
+        onCooldown.home,
+        lowEnergy.home,
+        energySender.home,
+        seller.home,
+        receiver.home
+      ]);
+      assert.deepEqual(executed, []);
+      assert.lengthOf(onCooldown.sent, 0);
+      assert.lengthOf(lowEnergy.sent, 0);
+      assert.lengthOf(energySender.sent, 0);
+      assert.lengthOf(seller.sent, 0);
+    });
+  });
+
+  it("protects planned energy send amount+cost via energyReserve even when energy send cannot fire yet", () => {
+    const sender = makeHome("W0N0", {
+      terminal: { [RESOURCE_ENERGY]: 3000, [RESOURCE_UTRIUM]: 1000 },
+      ops: [
+        makeOp(
+          "send",
+          "W0N0",
+          {
+            terminalNodeId: "term:W0N0",
+            toRoom: "W2N0",
+            amount: 3000,
+            cost: 300,
+            range: 2
+          },
+          { priority: 70, replaceLead: 0 }
+        )
+      ]
+    });
+    const receiver = makeHome("W1N0", {
+      rcl: 6,
+      terminal: { [RESOURCE_ENERGY]: 5000 },
+      ops: [
+        makeOp(
+          "bid",
+          "W1N0",
+          {
+            terminalNodeId: "term:W1N0",
+            resource: RESOURCE_UTRIUM,
+            price: 1,
+            amount: 500,
+            rate: 1,
+            planned: 100
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      ]
+    });
+
+    withSharingGame({}, () => {
+      const executed = loadMain().runMineralSharing([sender.home, receiver.home]);
+      assert.deepEqual(executed, []);
+      assert.lengthOf(sender.sent, 0);
+    });
+  });
+
+  it("protects sender own bid stock, react goal ingredients/product, and only ships surplus", () => {
+    const bidSender = makeHome("W0N0", {
+      terminal: { [RESOURCE_ENERGY]: 20000, [RESOURCE_GHODIUM]: 500 },
+      storage: { [RESOURCE_GHODIUM]: 1000 },
+      ops: [
+        makeOp(
+          "bid",
+          "W0N0",
+          {
+            terminalNodeId: "term:W0N0",
+            resource: RESOURCE_GHODIUM,
+            price: 5,
+            amount: 400,
+            rate: 1,
+            planned: 100
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      ]
+    });
+    const reactSender = makeHome("W1N0", {
+      rcl: 6,
+      labs: emptyLabs(3),
+      terminal: {
+        [RESOURCE_ENERGY]: 20000,
+        [RESOURCE_GHODIUM]: 1000,
+        [RESOURCE_HYDROGEN]: 1000,
+        [RESOURCE_GHODIUM_HYDRIDE]: 1600
+      },
+      ops: [
+        {
+          id: "react:lab:W1N0",
+          kind: "react",
+          room: "W1N0",
+          inputs: {
+            labNodeId: "lab:W1N0",
+            goal: { target: RESOURCE_GHODIUM_HYDRIDE, batch: 1000 },
+            rate: 1
+          },
+          score: { gives: [], energyEt: 0, spawnPartsEt: 0, cpuPerBody: 0 },
+          body: { work: 0, carry: 2, move: 2 },
+          target: 1,
+          priority: 80,
+          replaceLead: 0
+        }
+      ]
+    });
+    const receiverG = makeHome("W2N0", {
+      rcl: 6,
+      terminal: { [RESOURCE_ENERGY]: 5000 },
+      ops: [
+        makeOp(
+          "bid",
+          "W2N0",
+          {
+            terminalNodeId: "term:W2N0",
+            resource: RESOURCE_GHODIUM,
+            price: 5,
+            amount: 500,
+            rate: 1,
+            planned: 100
+          },
+          { priority: 50, replaceLead: 0 }
+        ),
+        makeOp(
+          "bid",
+          "W2N0",
+          {
+            terminalNodeId: "term:W2N0",
+            resource: RESOURCE_GHODIUM_HYDRIDE,
+            price: 5,
+            amount: 1000,
+            rate: 1,
+            planned: 100
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      ]
+    });
+
+    withSharingGame({}, () => {
+      const executed = loadMain().runMineralSharing([bidSender.home, reactSender.home, receiverG.home]);
+      assert.lengthOf(bidSender.sent, 0);
+      assert.lengthOf(executed, 1);
+      assert.strictEqual(executed[0].fromRoom, "W1N0");
+      assert.strictEqual(executed[0].resource, RESOURCE_GHODIUM_HYDRIDE);
+      assert.strictEqual(executed[0].amount, 600);
+      assert.deepEqual(reactSender.sent, [[RESOURCE_GHODIUM_HYDRIDE, 600, "W2N0"]]);
+    });
+  });
+
+  it("requests GH for an RCL6 receiver with terminal, 3 active labs, live upgraders, and no market/stock", () => {
+    const sender = makeHome("W0N0", {
+      rcl: 6,
+      labs: emptyLabs(3),
+      terminal: { [RESOURCE_ENERGY]: 20000, [RESOURCE_GHODIUM_HYDRIDE]: 3000 },
+      creeps: [workCreep("upgrade:ctrl:W0N0", 10)]
+    });
+    const receiver = makeHome("W1N0", {
+      rcl: 6,
+      labs: emptyLabs(3),
+      terminal: { [RESOURCE_ENERGY]: 5000 },
+      creeps: [workCreep("upgrade:ctrl:W1N0", 12)]
+    });
+    const noLabsReceiver = makeHome("W2N0", {
+      rcl: 6,
+      labs: emptyLabs(2),
+      terminal: { [RESOURCE_ENERGY]: 5000 },
+      creeps: [workCreep("upgrade:ctrl:W2N0", 12)]
+    });
+
+    withSharingGame({}, () => {
+      const executed = loadMain().runMineralSharing([sender.home, receiver.home, noLabsReceiver.home]);
+      assert.lengthOf(executed, 1);
+      assert.strictEqual(executed[0].fromRoom, "W0N0");
+      assert.strictEqual(executed[0].toRoom, "W1N0");
+      assert.strictEqual(executed[0].resource, RESOURCE_GHODIUM_HYDRIDE);
+      assert.strictEqual(executed[0].amount, 12 * LAB_BOOST_MINERAL);
+      assert.deepEqual(sender.sent, [[RESOURCE_GHODIUM_HYDRIDE, 360, "W1N0"]]);
+    });
+
+    const labLoadedSender = makeHome("W0N0", {
+      rcl: 6,
+      terminal: { [RESOURCE_ENERGY]: 20000, [RESOURCE_GHODIUM_HYDRIDE]: 3000 }
+    });
+    const labLoadedReceiver = makeHome("W1N0", {
+      rcl: 6,
+      labs: [
+        { mineralType: RESOURCE_GHODIUM_HYDRIDE, store: { [RESOURCE_GHODIUM_HYDRIDE]: 360 } },
+        { store: {} },
+        { store: {} }
+      ],
+      terminal: { [RESOURCE_ENERGY]: 5000 },
+      creeps: [workCreep("upgrade:ctrl:W1N0", 12)]
+    });
+    withSharingGame({}, () => {
+      const executed = loadMain().runMineralSharing([labLoadedSender.home, labLoadedReceiver.home]);
+      assert.deepEqual(executed, []);
+      assert.lengthOf(labLoadedSender.sent, 0);
+    });
+  });
+
+  it("reserves compound for boosted ops and does not request GH when receiver already has higher-tier XGH2O", () => {
+    const sender = makeHome("W0N0", {
+      rcl: 6,
+      terminal: { [RESOURCE_ENERGY]: 20000, [RESOURCE_UTRIUM_HYDRIDE]: 600, [RESOURCE_GHODIUM_HYDRIDE]: 1000 },
+      ops: [
+        {
+          id: "hunt:W2N0",
+          kind: "hunt",
+          room: "W0N0",
+          inputs: {
+            room: "W2N0",
+            lairs: 3,
+            boost: { mineral: RESOURCE_UTRIUM_HYDRIDE, labNodeId: "lab:W0N0" }
+          },
+          score: { gives: [], energyEt: 0, spawnPartsEt: 0, cpuPerBody: 0 },
+          body: { work: 0, carry: 0, move: 15, attack: 15 },
+          target: 1,
+          priority: 90,
+          replaceLead: 0
+        }
+      ]
+    });
+    const receiver = makeHome("W1N0", {
+      rcl: 6,
+      labs: emptyLabs(3),
+      terminal: { [RESOURCE_ENERGY]: 5000, [RESOURCE_CATALYZED_GHODIUM_ACID]: 500 },
+      creeps: [workCreep("upgrade:ctrl:W1N0", 10)],
+      ops: [
+        makeOp(
+          "bid",
+          "W1N0",
+          {
+            terminalNodeId: "term:W1N0",
+            resource: RESOURCE_UTRIUM_HYDRIDE,
+            price: 2,
+            amount: 500,
+            rate: 1,
+            planned: 100
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      ]
+    });
+
+    withSharingGame({}, () => {
+      const executed = loadMain().runMineralSharing([sender.home, receiver.home]);
+      assert.lengthOf(executed, 1);
+      assert.strictEqual(executed[0].resource, RESOURCE_UTRIUM_HYDRIDE);
+      assert.strictEqual(executed[0].amount, 600 - 15 * LAB_BOOST_MINERAL);
+      assert.deepEqual(sender.sent, [[RESOURCE_UTRIUM_HYDRIDE, 150, "W1N0"]]);
+    });
+  });
+});
