@@ -20,6 +20,10 @@ export function scoreBreach(body: BodyShape): OpScore {
   };
 }
 
+const isBreachTarget = (s: Structure): boolean =>
+  s.structureType === STRUCTURE_WALL ||
+  (s.structureType === STRUCTURE_RAMPART && !(s as StructureRampart).my && !(s as StructureRampart).isPublic);
+
 export function runBreach(node: WorldNode, at: { x: number; y: number }, creep: Creep): Report<"damage" | "energy"> {
   const c0 = nowCpu();
   let hits = 0;
@@ -28,7 +32,7 @@ export function runBreach(node: WorldNode, at: { x: number; y: number }, creep: 
     moveToward(creep, { ...at, room: node.room }, 1);
   } else {
     deliveredTtl = markArrived(creep);
-    const wall = creep.room.lookForAt(LOOK_STRUCTURES, at.x, at.y).find(s => s.structureType === STRUCTURE_WALL);
+    const wall = creep.room.lookForAt(LOOK_STRUCTURES, at.x, at.y).find(isBreachTarget);
     if (wall && creep.dismantle(wall) === OK) {
       hits = Math.min(wall.hits, creep.getActiveBodyparts(WORK) * DISMANTLE_HITS);
     }
