@@ -480,7 +480,7 @@ export const reactOp: CreepOpType<"react"> = {
       if (workEffects?.upgradeController) return c.memory.job === upgradeJob;
       if (workEffects?.harvest) return Boolean(c.memory.job?.startsWith("mine:"));
       if (workEffects?.build) return Boolean(c.memory.job?.startsWith("build:"));
-      return true;
+      return !c.memory.job?.startsWith("react:") && !c.memory.job?.startsWith("fill:");
     };
     const eligible = (c: Creep, minParts: number): boolean =>
       part !== null &&
