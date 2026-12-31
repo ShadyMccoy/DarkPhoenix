@@ -174,45 +174,55 @@ function ensureState(memory: { marketLog?: MarketLogState }, tick: number): Mark
 }
 
 /** Collects fill events from market incoming/outgoing transactions newer than `lastTxTick`. */
+const TRACKED_MARKET_RESOURCE_SET = new Set(TRACKED_MARKET_RESOURCES);
+
 export function collectMarketFills(
   market: typeof Game.market,
   rooms: readonly string[],
   lastTxTick: number,
   map?: MarketLogDeps["map"]
 ): { fills: MarketLogRecord[]; maxTxTick: number } {
+  const incoming = market.incomingTransactions;
+  const outgoing = market.outgoingTransactions;
+  if ((!incoming || incoming.length === 0) && (!outgoing || outgoing.length === 0)) {
+    return { fills: [], maxTxTick: lastTxTick };
+  }
   const owned = new Set(rooms);
   const fills: MarketLogRecord[] = [];
   let maxTxTick = lastTxTick;
-  const dist = (a: string, b: string): number | null =>
-    typeof map?.getRoomLinearDistance === "function" ? map.getRoomLinearDistance(a, b) : null;
+  const distFn = typeof map?.getRoomLinearDistance === "function" ? map.getRoomLinearDistance.bind(map) : null;
 
-  for (const tx of market.incomingTransactions ?? []) {
-    if (!tx.order || tx.time <= lastTxTick || !owned.has(tx.to)) continue;
-    if (tx.time > maxTxTick) maxTxTick = tx.time;
-    fills.push({
-      k: "f",
-      t: tx.time,
-      d: "in",
-      r: tx.resourceType,
-      a: tx.amount,
-      p: r3(tx.order.price),
-      rm: tx.from,
-      rng: dist(tx.to, tx.from)
-    });
+  if (incoming) {
+    for (const tx of incoming) {
+      if (!tx.order || tx.time <= lastTxTick || !owned.has(tx.to)) continue;
+      if (tx.time > maxTxTick) maxTxTick = tx.time;
+      fills.push({
+        k: "f",
+        t: tx.time,
+        d: "in",
+        r: tx.resourceType,
+        a: tx.amount,
+        p: r3(tx.order.price),
+        rm: tx.from,
+        rng: distFn ? distFn(tx.to, tx.from) : null
+      });
+    }
   }
-  for (const tx of market.outgoingTransactions ?? []) {
-    if (!tx.order || tx.time <= lastTxTick || !owned.has(tx.from)) continue;
-    if (tx.time > maxTxTick) maxTxTick = tx.time;
-    fills.push({
-      k: "f",
-      t: tx.time,
-      d: "out",
-      r: tx.resourceType,
-      a: tx.amount,
-      p: r3(tx.order.price),
-      rm: tx.to,
-      rng: dist(tx.from, tx.to)
-    });
+  if (outgoing) {
+    for (const tx of outgoing) {
+      if (!tx.order || tx.time <= lastTxTick || !owned.has(tx.from)) continue;
+      if (tx.time > maxTxTick) maxTxTick = tx.time;
+      fills.push({
+        k: "f",
+        t: tx.time,
+        d: "out",
+        r: tx.resourceType,
+        a: tx.amount,
+        p: r3(tx.order.price),
+        rm: tx.to,
+        rng: distFn ? distFn(tx.from, tx.to) : null
+      });
+    }
   }
   return { fills, maxTxTick };
 }
@@ -291,10 +301,9 @@ export function buildMarketSnapshot(
       ? map.getRoomLinearDistance(home, roomName)
       : null;
 
-  const tracked = new Set(TRACKED_MARKET_RESOURCES);
   const byRes = new Map<string, Order[]>();
   for (const o of market.getAllOrders() ?? []) {
-    if (!tracked.has(o.resourceType) || mine[o.id] || !o.roomName || o.amount < MIN_LOT) continue;
+    if (!TRACKED_MARKET_RESOURCE_SET.has(o.resourceType) || mine[o.id] || !o.roomName || o.amount < MIN_LOT) continue;
     let list = byRes.get(o.resourceType);
     if (!list) {
       list = [];
@@ -379,15 +388,20 @@ export function recordMarketLog(deps: MarketLogDeps): number {
   if (rooms.length === 0) return 0;
 
   const state = ensureState(memory, tick);
-  const { fills, maxTxTick } = collectMarketFills(
-    market,
-    rooms.map(r => r.name),
-    state.lastTxTick,
-    map
-  );
-  state.lastTxTick = maxTxTick;
+  const hasTx =
+    (market.incomingTransactions && market.incomingTransactions.length > 0) ||
+    (market.outgoingTransactions && market.outgoingTransactions.length > 0);
+  if (hasTx) {
+    const { fills, maxTxTick } = collectMarketFills(
+      market,
+      rooms.map(r => r.name),
+      state.lastTxTick,
+      map
+    );
+    state.lastTxTick = maxTxTick;
+    if (fills.length > 0) pendingLines.push(...fills);
+  }
   const orderEvents = diffMyOrders(market, tick);
-  if (fills.length > 0) pendingLines.push(...fills);
   if (orderEvents.length > 0) pendingLines.push(...orderEvents);
 
   if (allowSnap && tick - state.lastSnap >= MARKET_SNAP_INTERVAL) {
