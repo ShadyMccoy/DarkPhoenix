@@ -16,9 +16,9 @@ import {
 } from "./shared";
 import type { OpScore, WorldNode } from "../types";
 import { Report, amount, flow } from "../flow";
+import { cachedMoveTo, moveToward } from "./move";
 import type { BodyShape } from "../../sizing";
 import type { CreepOpType } from "../contract";
-import { cachedMoveTo, moveToward } from "./move";
 
 function moveToObj(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): ScreepsReturnCode {
   // eslint-disable-next-line no-underscore-dangle

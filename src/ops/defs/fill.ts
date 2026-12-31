@@ -14,9 +14,9 @@ import {
   stepOffExit,
   storageOf
 } from "./shared";
+import { cachedMoveTo, moveToward } from "./move";
 import type { CreepOpType } from "../contract";
 import type { Sac } from "../sacs";
-import { cachedMoveTo, moveToward } from "./move";
 import { scoreHaul } from "./haul";
 
 function moveToObj(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): ScreepsReturnCode {

@@ -20,9 +20,9 @@ import {
   planBuildLends,
   siteLendPriority
 } from "./boostLend";
-import { BATCH } from "./chemistry";
 import type { BuildBoost, UpgradeBoost } from "../sizing";
 import { CREEP_LIFE, SPAWN_RATE, bodyCost } from "../primitives";
+import { BATCH } from "./chemistry";
 import {
   DEFAULT_ENERGY_RESERVE,
   MineralSendPlan,
