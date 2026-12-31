@@ -12,7 +12,7 @@ import { BoostSpec, stepBoost } from "./react";
 import type { Den, OpScore } from "../types";
 import { INTENT_CPU, boostOf, crewed, nowCpu, range } from "./shared";
 import { Report, amount } from "../flow";
-import { blockStructures, moveToward, roomRaided, stepAway } from "./move";
+import { blockStructures, moveToward, roomRaided, stepAway, stepOffBorder } from "./move";
 import type { CreepOpType } from "../contract";
 import { boostMult } from "../../sizing";
 
@@ -245,7 +245,12 @@ export function runHunting(
   }
   if (creep.room.name !== room || !den) {
     if (wounded) creep.heal(creep);
-    moveToward(creep, { x: 25, y: 25, room }, 20);
+    const profile = hunterProfileOf(creep);
+    if (!boost && creep.room.name !== room && profile.body.heal > 0 && !hunterFit(profile, 0)) {
+      stepOffBorder(creep, { reusePath: 10 });
+    } else {
+      moveToward(creep, { x: 25, y: 25, room }, 20);
+    }
   } else {
     if (!creep.memory.arrived) {
       creep.memory.arrived = true;
