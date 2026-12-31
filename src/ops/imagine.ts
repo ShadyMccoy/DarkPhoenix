@@ -36,7 +36,7 @@ export interface Imagined {
   upgradeSwampTiles?: number;
   reserves?: Record<string, number>;
   dens?: Record<string, { walk: number; lap: number }>;
-  mineral?: { type: string; amount: number; walk: number; spots?: number; swampTiles?: number };
+  mineral?: { type: string; amount: number; walk: number; worth?: number; spots?: number; swampTiles?: number };
   bank?: number;
   neighbour?: { walk: number; rcl: number; bank?: number; swampTiles?: number };
   links?: ImaginedLinks;
@@ -420,7 +420,7 @@ function oreNet(settled: OpPlan, mineral: Imagined["mineral"]): number {
   if (!mineral || rate <= 0) return 0;
   const digs = mineral.amount / rate;
   const share = digs / (digs + MINERAL_REGEN_TIME);
-  return share * (rate * usualWorth(mineral.type) - crewEt);
+  return Math.max(0, share * (rate * (mineral.worth ?? usualWorth(mineral.type)) - crewEt));
 }
 
 const isRegularBody = (target: OpKind): boolean => {

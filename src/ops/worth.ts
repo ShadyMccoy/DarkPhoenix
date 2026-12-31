@@ -78,13 +78,13 @@ export function fullLot(amount: number, range: number): number {
 }
 
 /** The energy one credit buys, or null when energy has no price. */
-export function creditWorth(market: Market | undefined): number | null {
+export function creditWorth(market: Pick<Market, "usual"> | undefined): number | null {
   const price = market?.usual("energy") ?? null;
   return price !== null && price > 0 ? 1 / price : null;
 }
 
 /** What a unit usually fetches, in energy. */
-export function usualWorth(resource: string, market?: Market): number {
+export function usualWorth(resource: string, market?: Pick<Market, "usual">): number {
   const credit = creditWorth(market);
   const price = market?.usual(resource) ?? null;
   return credit !== null && price !== null ? price * credit : worthOf(resource);
