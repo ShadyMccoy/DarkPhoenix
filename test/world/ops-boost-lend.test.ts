@@ -169,3 +169,177 @@ describe("gym: donor RCL6 lab room boosts GH upgrader and lends it to RCL5 room 
     );
   });
 });
+
+describe("gym: donor RCL6 lab room boosts LH builder and lends it to RCL5 room (BOOST-LEND-BUILDERS)", function () {
+  this.timeout(90000);
+  const bot = opsBot("ops-boost-lend-builders");
+
+  function runScenario(donorLH: number, ticks: number) {
+    const at = (dx: number, dy: number) => ({ x: 32 + dx, y: 27 + dy });
+    const donorTermStore: Record<string, number> = { energy: 10000 };
+    if (donorLH > 0) donorTermStore.LH = donorLH;
+
+    const sim = new FastSim({ botFile: bot.file, logConsole: false, audit: true });
+    sim.addRoom(ROOM_A, terrainWithDoor("west"), [
+      { type: "controller", x: 25, y: 10, owned: true, level: 6, progress: 0 },
+      { type: "source", x: 40, y: 25 },
+      { type: "source", x: 10, y: 25 },
+      { type: "spawn", name: "SpawnA", x: 25, y: 25, energy: 300 },
+      { type: "storage", x: 25, y: 23, energy: 50000 },
+      { type: "terminal", ...TERMINAL_POS, store: donorTermStore },
+      ...LAB_OFFSETS.map(([dx, dy]) => ({ type: "lab", ...at(dx, dy) })),
+      ...extensions(40, { energy: 50, level: 6 })
+    ]);
+    sim.addRoom(ROOM_B, terrainWithDoor("east"), [
+      { type: "controller", x: 25, y: 10, owned: true, level: 5, progress: 0 },
+      { type: "source", x: 40, y: 25 },
+      { type: "source", x: 10, y: 25 },
+      { type: "spawn", name: "SpawnB", x: 25, y: 25, energy: 300 },
+      { type: "container", x: 25, y: 21, energy: 2000 },
+      { type: "container", x: 25, y: 12, energy: 1000 },
+      { type: "constructionSite", structureType: "storage", x: 25, y: 23, progress: 0, progressTotal: 30000 },
+      ...extensions(30, { energy: 50, level: 5 })
+    ]);
+
+    let firstLentSpawnTick: number | null = null;
+    let firstLentBoostTick: number | null = null;
+    let firstLentArrivalTick: number | null = null;
+    let finishTick: number | null = null;
+    let boostedLentCount = 0;
+    let lentWorkParts = 0;
+    const seenBoosted = new Set<string>();
+    const seenArrived = new Set<string>();
+    const prevEnergy = new Map<string, number>();
+
+    let builtB = 0;
+    let buildEnergyB = 0;
+    let postArrivalBuiltB = 0;
+    let postArrivalEnergyB = 0;
+    let lentBuiltB = 0;
+    let lentEnergyB = 0;
+
+    runFor(sim, ticks, tick => {
+      const memCreeps = sim.memoryData?.creeps ?? {};
+      const byId = new Map<string, any>();
+      for (const c of objects(sim)) {
+        if (c.type !== "creep") continue;
+        byId.set(String(c._id), c);
+        const m = memCreeps[c.name];
+        if (!m || m.lendTo !== ROOM_B || m.lendKind !== "build") continue;
+        if (firstLentSpawnTick === null) firstLentSpawnTick = tick;
+        const hasBoost = Array.isArray(c.body) && c.body.some((p: any) => p.type === "work" && p.boost === "LH");
+        if (hasBoost && !seenBoosted.has(c.name)) {
+          seenBoosted.add(c.name);
+          boostedLentCount++;
+          lentWorkParts = Math.max(
+            lentWorkParts,
+            c.body.filter((p: any) => p.type === "work").length
+          );
+          if (firstLentBoostTick === null) firstLentBoostTick = tick;
+        }
+        if (hasBoost && c.room === ROOM_B && !c.spawning && !seenArrived.has(c.name)) {
+          seenArrived.add(c.name);
+          if (firstLentArrivalTick === null) firstLentArrivalTick = tick;
+        }
+      }
+
+      for (const ev of sim.eventLogs?.[ROOM_B] || []) {
+        if (ev.event === C.EVENT_BUILD) {
+          const amt = ev.data.amount || 0;
+          const actor = byId.get(String(ev.objectId));
+          const isLentActor = Boolean(
+            actor && memCreeps[actor.name]?.lendTo === ROOM_B && memCreeps[actor.name]?.lendKind === "build"
+          );
+          const energyNow = actor?.store?.energy ?? actor?.energy ?? 0;
+          const energyPrev = prevEnergy.get(String(ev.objectId));
+          const inferred =
+            typeof ev.data.energySpent === "number"
+              ? ev.data.energySpent
+              : energyPrev !== undefined && energyPrev > energyNow
+              ? energyPrev - energyNow
+              : amt /
+                (actor && Array.isArray(actor.body) && actor.body.some((p: any) => p.type === "work" && p.boost === "LH")
+                  ? 1.5
+                  : 1);
+          builtB += amt;
+          buildEnergyB += inferred;
+          if (firstLentArrivalTick !== null) {
+            postArrivalBuiltB += amt;
+            postArrivalEnergyB += inferred;
+          }
+          if (isLentActor) {
+            lentBuiltB += amt;
+            lentEnergyB += inferred;
+          }
+        }
+      }
+
+      prevEnergy.clear();
+      for (const [id, c] of byId) prevEnergy.set(id, c.store?.energy ?? c.energy ?? 0);
+
+      if (finishTick === null) {
+        const hasStorage = objects(sim).some((o: any) => o.room === ROOM_B && o.type === "storage");
+        if (hasStorage) finishTick = tick;
+      }
+    });
+
+    return {
+      sim,
+      firstLentSpawnTick,
+      firstLentBoostTick,
+      firstLentArrivalTick,
+      finishTick,
+      boostedLentCount,
+      lentWorkParts,
+      builtB,
+      buildEnergyB,
+      builtPerEnergyB: buildEnergyB > 0 ? builtB / buildEnergyB : 0,
+      postArrivalBuiltB,
+      postArrivalEnergyB,
+      postArrivalBuiltPerEnergyB: postArrivalEnergyB > 0 ? postArrivalBuiltB / postArrivalEnergyB : 0,
+      lentBuiltB,
+      lentEnergyB,
+      lentBuiltPerEnergyB: lentEnergyB > 0 ? lentBuiltB / lentEnergyB : 0
+    };
+  }
+
+  it("Room A lends a boosted LH builder to Room B, finishing the 30k storage site faster with higher built/energy and 0 errors", () => {
+    const TICKS = 1800;
+    const control = runScenario(0, TICKS);
+    const lent = runScenario(3000, TICKS);
+
+    // eslint-disable-next-line no-console
+    console.log(
+      `[ops-boost-lend-builders] control: finish=${control.finishTick} builtB=${control.builtB} eB=${
+        control.buildEnergyB
+      } built/eB=${control.builtPerEnergyB.toFixed(4)} | ` +
+        `lent: spawnTick=${lent.firstLentSpawnTick} boostTick=${lent.firstLentBoostTick} arrTick=${
+          lent.firstLentArrivalTick
+        } finish=${lent.finishTick} count=${lent.boostedLentCount} work=${lent.lentWorkParts} builtB=${
+          lent.builtB
+        } eB=${lent.buildEnergyB} built/eB=${lent.builtPerEnergyB.toFixed(
+          4
+        )} postBuilt/eB=${lent.postArrivalBuiltPerEnergyB.toFixed(4)} lentBuilt=${lent.lentBuiltB} lentE=${
+          lent.lentEnergyB
+        } lentBuilt/e=${lent.lentBuiltPerEnergyB.toFixed(4)}`
+    );
+
+    assert.equal(control.sim.errors.length, 0, control.sim.errors[0]);
+    assert.equal(lent.sim.errors.length, 0, lent.sim.errors[0]);
+    assert.equal(control.boostedLentCount, 0, "control without LH must not lend boosted builders");
+    assert.isAtLeast(lent.boostedLentCount, 1, "Room A must boost and lend >= 1 LH builder to Room B");
+    assert.isNotNull(lent.firstLentArrivalTick, "boosted lent builder must arrive in Room B");
+    assert.isNotNull(lent.finishTick, "boosted lent builder must finish the storage site");
+    assert.isAbove(lent.lentBuiltB, 1000, "boosted lent builder must perform substantial building on the site");
+    assert.isAtLeast(lent.lentBuiltPerEnergyB, 1.45, "boosted LH builder itself must build >= 1.45 per energy");
+    assert.isAbove(lent.builtPerEnergyB, control.builtPerEnergyB, "built/energy must exceed unboosted control");
+    assert.isAtLeast(
+      lent.postArrivalBuiltPerEnergyB,
+      control.builtPerEnergyB * 1.1,
+      `expected post-arrival built/e >= 1.10x control (${control.builtPerEnergyB.toFixed(4)})`
+    );
+    if (control.finishTick !== null) {
+      assert.isBelow(lent.finishTick!, control.finishTick, "lent LH builder must finish major site faster than control");
+    }
+  });
+});
