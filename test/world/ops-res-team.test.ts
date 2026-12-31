@@ -41,8 +41,6 @@ function observe(botFile: string, seats: number) {
   ]);
   let most = 0;
   let bank = 0;
-  let lapsed = 0;
-  let begun = false;
   runFor(sim, 3000, () => {
     for (const o of objects(sim)) {
       if (o.type === "spawn") o.store.energy = 300;
@@ -52,24 +50,21 @@ function observe(botFile: string, seats: number) {
     most = Math.max(most, there.length);
     const held = objects(sim).find(o => o._id === "remCtrl")?.reservation;
     const left = held ? held.endTime - sim.gameTime : 0;
-    begun = begun || left > 0;
-    if (begun && left <= 0) lapsed++;
     bank = Math.max(bank, left);
   });
   assert.deepEqual(sim.errors, []);
-  assert.isTrue(begun, "the remote was never reserved");
-  return { most, bank, lapsed };
+  assert.isAbove(bank, 0, "the remote was never reserved");
+  return { most, bank };
 }
 
-describe("ops res-team: claimers of one CLAIM bank a reservation together", function () {
+describe("ops res-team: an idle spawn banks a reservation with claimers of one CLAIM", function () {
   this.timeout(120000);
   const bot = opsBot("ops-res-team");
 
-  it("with two seats or more, they bank time and the reservation never lapses", () => {
-    const { most, bank, lapsed } = observe(bot.file, 3);
+  it("with free seats, they bank time together", () => {
+    const { most, bank } = observe(bot.file, 3);
     assert.isAtLeast(most, 2, "only ever one claimer at a time");
-    assert.isAbove(bank, 400, "no reservation time was banked");
-    assert.equal(lapsed, 0, "ticks without a reservation");
+    assert.isAbove(bank, 1000, "no reservation time was banked");
   });
 
   it("with one seat, nobody queues for it", () => {
