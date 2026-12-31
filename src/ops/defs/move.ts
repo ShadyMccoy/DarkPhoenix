@@ -1,9 +1,9 @@
 import { hasDoors, isClosed, isGuarded, limitKey, roomXY } from "../paths";
 import { doorToward } from "../rooms";
-import { nodeRange } from "./shared";
 import { perilIn } from "../perils";
 
-const routeCache = new Map<string, ExitConstant[]>();
+const routeCacheBlock = new Map<string, Map<string, ExitConstant[]>>();
+const routeCacheAllow = new Map<string, Map<string, ExitConstant[]>>();
 let routedLimitKey = "";
 let routedRaidStamp = "";
 let routedInit = false;
@@ -13,17 +13,19 @@ let activeRaids = new Set<string>();
 const exitCache = new WeakMap<Room, { tick: number; exits: Map<ExitConstant, RoomPosition[]> }>();
 const liveRaidCache = new WeakMap<Room, { tick: number; foes: unknown; raided: boolean }>();
 const midExitCache = new Map<string, Int16Array>();
+const midQueryCache = new Map<string, Int16Array | null>();
 let lastExitTotal = 0;
 let lastExitThere = 0;
 
-function raidsNow(): Set<string> {
-  if (raidTick === Game.time) return activeRaids;
-  raidTick = Game.time;
+function raidsNow(tick = Game.time): Set<string> {
+  if (raidTick === tick) return activeRaids;
+  raidTick = tick;
   const rooms = typeof Memory !== "undefined" ? Memory.opsRooms : undefined;
   const next = new Set<string>();
   if (rooms) {
-    for (const [name, info] of Object.entries(rooms)) {
-      if ((info?.raid?.until ?? 0) > Game.time) next.add(name);
+    for (const name in rooms) {
+      const info = rooms[name];
+      if ((info?.raid?.until ?? 0) > tick) next.add(name);
     }
   }
   activeRaids = next;
@@ -51,10 +53,9 @@ export function raidersIn(room: string): Creep[] {
   return out;
 }
 
-function liveRaidIn(room: string): boolean {
+function liveRaidIn(room: string, tick = Game.time): boolean {
   const live = Game.rooms[room];
   if (!live) return false;
-  const tick = Game.time;
   const foes = typeof Memory !== "undefined" ? Memory.opsFoes : undefined;
   const hit = liveRaidCache.get(live);
   if (hit && hit.tick === tick && hit.foes === foes) return hit.raided;
@@ -77,19 +78,24 @@ function liveRaidIn(room: string): boolean {
 }
 
 export function roomRaided(room: string): boolean {
-  return raidsNow().has(room) || liveRaidIn(room);
+  const tick = Game.time;
+  return (raidTick === tick ? activeRaids : raidsNow(tick)).has(room) || liveRaidIn(room, tick);
 }
 
-const terrainExitCache = new Map<string, RoomPosition[]>();
+const terrainExitCache = new Map<string, (RoomPosition[] | undefined)[]>();
+let terrainExitCount = 0;
 
 function roomExits(room: Room, exitDir: ExitConstant): RoomPosition[] {
   if (typeof Game.map?.getRoomTerrain === "function") {
-    const key = `${room.name}:${exitDir}`;
-    const cached = terrainExitCache.get(key);
-    if (cached !== undefined) return cached;
+    const roomName = room.name;
+    let byDir = terrainExitCache.get(roomName);
+    if (byDir !== undefined) {
+      const cached = byDir[exitDir];
+      if (cached !== undefined) return cached;
+    }
     let terrain: RoomTerrain | undefined;
     try {
-      terrain = Game.map.getRoomTerrain(room.name);
+      terrain = Game.map.getRoomTerrain(roomName);
     } catch {
       terrain = undefined;
     }
@@ -98,10 +104,19 @@ function roomExits(room: Room, exitDir: ExitConstant): RoomPosition[] {
       for (let i = 0; i < 50; i++) {
         const x = exitDir === FIND_EXIT_LEFT ? 0 : exitDir === FIND_EXIT_RIGHT ? 49 : i;
         const y = exitDir === FIND_EXIT_TOP ? 0 : exitDir === FIND_EXIT_BOTTOM ? 49 : i;
-        if (terrain.get(x, y) % 2 !== TERRAIN_MASK_WALL) out.push(new RoomPosition(x, y, room.name));
+        if (terrain.get(x, y) % 2 !== TERRAIN_MASK_WALL) out.push(new RoomPosition(x, y, roomName));
       }
-      if (terrainExitCache.size >= 512) terrainExitCache.clear();
-      terrainExitCache.set(key, out);
+      if (terrainExitCount >= 512) {
+        terrainExitCache.clear();
+        terrainExitCount = 0;
+        byDir = undefined;
+      }
+      if (byDir === undefined) {
+        byDir = new Array<RoomPosition[] | undefined>(8);
+        terrainExitCache.set(roomName, byDir);
+      }
+      byDir[exitDir] = out;
+      terrainExitCount++;
       return out;
     }
   }
@@ -143,30 +158,38 @@ export function nextExitsToward(fromRoom: string, toRoom: string, allowRaids = f
     routedInit = true;
     routedLimitKey = lk;
     routedRaidStamp = raidStamp;
-    routeCache.clear();
+    routeCacheBlock.clear();
+    routeCacheAllow.clear();
+  }
+  const cache = allowRaids ? routeCacheAllow : routeCacheBlock;
+  let inner = cache.get(fromRoom);
+  if (inner !== undefined) {
+    const cached = inner.get(toRoom);
+    if (cached !== undefined) return cached;
+  } else {
+    inner = new Map<string, ExitConstant[]>();
+    cache.set(fromRoom, inner);
   }
   const raids = allowRaids ? undefined : activeRaids;
-  const key = `${allowRaids ? "g:" : ""}${fromRoom}->${toRoom}`;
-  const cached = routeCache.get(key);
-  if (cached !== undefined) return cached;
   const barred = (name: string): boolean =>
     (isClosed(name) || isGuarded(name) || Boolean(raids?.has(name))) && name !== toRoom;
   const routeCallback = (name: string): number => (barred(name) ? Infinity : 1);
   const route = Game.map.findRoute(fromRoom, toRoom, { routeCallback });
   if (!Array.isArray(route) || route.length === 0) {
-    routeCache.set(key, []);
-    return [];
+    const empty: ExitConstant[] = [];
+    inner.set(toRoom, empty);
+    return empty;
   }
   const minHops = route.length;
   if (minHops === 1) {
     const single = [route[0].exit];
-    routeCache.set(key, single);
+    inner.set(toRoom, single);
     return single;
   }
   const exits = typeof Game.map.describeExits === "function" ? Game.map.describeExits(fromRoom) : null;
   if (!exits) {
     const single = [route[0].exit];
-    routeCache.set(key, single);
+    inner.set(toRoom, single);
     return single;
   }
   const out: ExitConstant[] = [];
@@ -188,7 +211,7 @@ export function nextExitsToward(fromRoom: string, toRoom: string, allowRaids = f
     if (Array.isArray(sub) && sub.length === minHops - 1) out.push(dir);
   }
   if (out.length === 0) out.push(route[0].exit);
-  routeCache.set(key, out);
+  inner.set(toRoom, out);
   return out;
 }
 
@@ -214,36 +237,46 @@ function midExitDistances(
   targetY: number
 ): Int16Array | null {
   if (typeof Game.map.describeExits !== "function" || typeof Game.map.getRoomTerrain !== "function") return null;
+  const qKey = `${fromRoom}:${exitDir}:${targetRoom}:${targetX},${targetY}`;
+  const qCached = midQueryCache.get(qKey);
+  if (qCached !== undefined) return qCached;
+  const storeQuery = (val: Int16Array | null): Int16Array | null => {
+    if (midQueryCache.size >= 256) midQueryCache.clear();
+    midQueryCache.set(qKey, val);
+    return val;
+  };
   const fromExits = Game.map.describeExits(fromRoom);
   const midRoom = fromExits?.[exitDir];
-  if (!midRoom) return null;
+  if (!midRoom) return storeQuery(null);
   const midExits = Game.map.describeExits(midRoom);
-  if (!midExits) return null;
+  if (!midExits) return storeQuery(null);
   let targetDir: ExitConstant | 0 = 0;
-  for (const [k, name] of Object.entries(midExits)) {
-    if (name === targetRoom) {
+  for (const k in midExits) {
+    if (midExits[k as unknown as ExitKey] === targetRoom) {
       targetDir = Number(k) as ExitConstant;
       break;
     }
   }
-  if (targetDir === 0) return null;
+  if (targetDir === 0) return storeQuery(null);
   const entryDir = oppositeExit(exitDir);
   const key = `${midRoom}:${entryDir}:${targetDir}:${targetX},${targetY}`;
   const cached = midExitCache.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return storeQuery(cached);
   let terrain: RoomTerrain;
   try {
     terrain = Game.map.getRoomTerrain(midRoom);
   } catch {
     return null;
   }
+  const raw = typeof terrain.getRawBuffer === "function" ? terrain.getRawBuffer() : undefined;
   const dist = new Int16Array(2500);
   dist.fill(-1);
   const buckets: number[][] = [];
   let minD = Infinity;
   let maxD = -1;
   const push = (idx: number, d: number): void => {
-    if (dist[idx] !== -1 && dist[idx] <= d) return;
+    const prev = dist[idx];
+    if (prev !== -1 && prev <= d) return;
     dist[idx] = d;
     if (d < minD) minD = d;
     if (d > maxD) maxD = d;
@@ -254,33 +287,46 @@ function midExitDistances(
   for (let i = 0; i < 50; i++) {
     const sx = targetDir === FIND_EXIT_LEFT ? 0 : targetDir === FIND_EXIT_RIGHT ? 49 : i;
     const sy = targetDir === FIND_EXIT_TOP ? 0 : targetDir === FIND_EXIT_BOTTOM ? 49 : i;
-    if (terrain.get(sx, sy) % 2 === TERRAIN_MASK_WALL) continue;
+    const idx = sy * 50 + sx;
+    if (raw ? raw[idx] % 2 === TERRAIN_MASK_WALL : terrain.get(sx, sy) % 2 === TERRAIN_MASK_WALL) {
+      dist[idx] = -2;
+      continue;
+    }
     const lx = targetDir === FIND_EXIT_LEFT ? 49 : targetDir === FIND_EXIT_RIGHT ? 0 : sx;
     const ly = targetDir === FIND_EXIT_TOP ? 49 : targetDir === FIND_EXIT_BOTTOM ? 0 : sy;
     const dx = lx > targetX ? lx - targetX : targetX - lx;
     const dy = ly > targetY ? ly - targetY : targetY - ly;
-    push(sy * 50 + sx, (dx > dy ? dx : dy) + 1);
+    push(idx, (dx > dy ? dx : dy) + 1);
   }
-  if (maxD < 0) return null;
+  if (maxD < 0) return storeQuery(null);
   for (let d = minD; d <= maxD; d++) {
     const b = buckets[d];
     if (!b) continue;
+    const nd = d + 1;
     for (const idx of b) {
       if (dist[idx] !== d) continue;
       const x = idx % 50;
       const y = (idx - x) / 50;
-      const nd = d + 1;
-      for (let ox = -1; ox <= 1; ox++) {
-        const nx = x + ox;
-        if (nx < 0 || nx > 49) continue;
-        for (let oy = -1; oy <= 1; oy++) {
-          if (ox === 0 && oy === 0) continue;
-          const ny = y + oy;
-          if (ny < 0 || ny > 49) continue;
-          const ni = ny * 50 + nx;
-          if (dist[ni] !== -1 && dist[ni] <= nd) continue;
-          if (terrain.get(nx, ny) % 2 === TERRAIN_MASK_WALL) continue;
-          push(ni, nd);
+      const xMin = x > 0 ? x - 1 : 0;
+      const xMax = x < 49 ? x + 1 : 49;
+      const yMin = y > 0 ? y - 1 : 0;
+      const yMax = y < 49 ? y + 1 : 49;
+      for (let ny = yMin; ny <= yMax; ny++) {
+        const row = ny * 50;
+        for (let nx = xMin; nx <= xMax; nx++) {
+          const ni = row + nx;
+          if (ni === idx) continue;
+          const prev = dist[ni];
+          if (prev !== -1 && prev <= nd) continue;
+          if (raw ? raw[ni] % 2 === TERRAIN_MASK_WALL : terrain.get(nx, ny) % 2 === TERRAIN_MASK_WALL) {
+            dist[ni] = -2;
+            continue;
+          }
+          dist[ni] = nd;
+          if (nd > maxD) maxD = nd;
+          const nb = buckets[nd];
+          if (nb) nb.push(ni);
+          else buckets[nd] = [ni];
         }
       }
     }
@@ -289,11 +335,12 @@ function midExitDistances(
   for (let i = 0; i < 50; i++) {
     const ex = entryDir === FIND_EXIT_LEFT ? 0 : entryDir === FIND_EXIT_RIGHT ? 49 : i;
     const ey = entryDir === FIND_EXIT_TOP ? 0 : entryDir === FIND_EXIT_BOTTOM ? 49 : i;
-    out[i] = dist[ey * 50 + ex];
+    const v = dist[ey * 50 + ex];
+    out[i] = v < 0 ? -1 : v;
   }
   if (midExitCache.size >= 128) midExitCache.clear();
   midExitCache.set(key, out);
-  return out;
+  return storeQuery(out);
 }
 
 function bestExitCandidate(
@@ -348,11 +395,11 @@ function bestExitCandidate(
   return best;
 }
 
-function exitCodeOf(pos: { x: number; y: number }): ExitConstant | 0 {
-  if (pos.y === 0) return FIND_EXIT_TOP;
-  if (pos.y === 49) return FIND_EXIT_BOTTOM;
-  if (pos.x === 0) return FIND_EXIT_LEFT;
-  if (pos.x === 49) return FIND_EXIT_RIGHT;
+function exitCodeXY(x: number, y: number): ExitConstant | 0 {
+  if (y === 0) return FIND_EXIT_TOP;
+  if (y === 49) return FIND_EXIT_BOTTOM;
+  if (x === 0) return FIND_EXIT_LEFT;
+  if (x === 49) return FIND_EXIT_RIGHT;
   return 0;
 }
 
@@ -364,7 +411,7 @@ function exitDirOf(exit: ExitConstant): DirectionConstant {
 }
 
 export function exitEdgeOf(pos: { x: number; y: number }): { exit: ExitConstant; dir: DirectionConstant } | null {
-  const exit = exitCodeOf(pos);
+  const exit = exitCodeXY(pos.x, pos.y);
   return exit === 0 ? null : { exit, dir: exitDirOf(exit) };
 }
 
@@ -378,112 +425,152 @@ export function moveToward(
   stopRange: number,
   opts: MoveToOpts = DEFAULT_MOVE_OPTS
 ): boolean {
-  if (nodeRange(creep, target) <= stopRange) return true;
-  const { x, y, roomName: room } = creep.pos;
+  const pos = creep.pos;
+  const x = pos.x;
+  const y = pos.y;
+  const roomName = pos.roomName;
   const targetRoom = target.room;
+  const targetX = target.x;
+  const targetY = target.y;
+  if (roomName === targetRoom) {
+    const dx = x > targetX ? x - targetX : targetX - x;
+    const dy = y > targetY ? y - targetY : targetY - y;
+    if ((dx > dy ? dx : dy) <= stopRange) return true;
+    creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), opts);
+    return false;
+  }
   const job = creep.memory.job;
   const allowRaids = job !== undefined && (job.startsWith("guard:") || job.startsWith("scout:"));
-  if (!allowRaids && room !== targetRoom && targetRoom !== creep.memory.opRoom && roomRaided(targetRoom)) {
+  if (!allowRaids && targetRoom !== creep.memory.opRoom && roomRaided(targetRoom)) {
     stepOffBorder(creep, opts);
     return false;
   }
-  if (room !== targetRoom && hasDoors() && doorToward({ room, x, y }, targetRoom)) {
-    creep.moveTo(new RoomPosition(target.x, target.y, targetRoom), opts);
+  if (hasDoors() && doorToward({ room: roomName, x, y }, targetRoom)) {
+    creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), opts);
     return false;
   }
-  const creepRoom = creep.room;
-  const roomName = creepRoom.name;
-  if (roomName !== targetRoom) {
-    if (
-      (perilIn(roomName) !== undefined || perilIn(targetRoom) !== undefined) &&
-      roomManhattan(roomName, targetRoom) === 1
-    ) {
-      if (creep.moveTo(new RoomPosition(target.x, target.y, targetRoom), { ...opts, maxRooms: 2 }) !== ERR_NO_PATH)
-        return false;
-    }
-    const guardedHere = isGuarded(roomName);
-    const exitDirs = guardedHere ? [] : nextExitsToward(roomName, targetRoom, allowRaids);
-    const dirCount = exitDirs.length;
-    if (dirCount === 0) {
-      if (!allowRaids && !guardedHere && wayRaided(roomName, targetRoom)) {
-        stepOffBorder(creep, opts);
-        return false;
-      }
-      creep.moveTo(new RoomPosition(target.x, target.y, targetRoom), {
-        ...opts,
-        range: stopRange,
-        reusePath: 50,
-        maxOps: WAY_ROUND_OPS
-      });
+  if (
+    (perilIn(roomName) !== undefined || perilIn(targetRoom) !== undefined) &&
+    roomManhattan(roomName, targetRoom) === 1
+  ) {
+    if (creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), { ...opts, maxRooms: 2 }) !== ERR_NO_PATH)
       return false;
-    }
-    const from = roomXY(roomName);
-    const to = roomXY(targetRoom);
-    const destX = (to.rx - from.rx) * 50 + target.x;
-    const destY = (to.ry - from.ry) * 50 + target.y;
-    const twoHop = Math.abs(to.rx - from.rx) + Math.abs(to.ry - from.ry) === 2;
-    const edgeCode = exitCodeOf(creep.pos);
-    const localOpts =
-      opts.maxRooms !== undefined ? opts : opts === DEFAULT_MOVE_OPTS ? DEFAULT_LOCAL_OPTS : { ...opts, maxRooms: 1 };
-    const midFor = (dir: ExitConstant): Int16Array | null =>
-      twoHop ? midExitDistances(roomName, dir, targetRoom, target.x, target.y) : null;
-    if (dirCount === 1) {
-      const cand = bestExitCandidate(creepRoom, x, y, exitDirs[0], destX, destY, midFor(exitDirs[0]));
-      if (cand !== null) {
-        if (edgeCode !== 0 && exitCodeOf(cand) === edgeCode) {
-          creep.move(exitDirOf(edgeCode));
-          return false;
-        }
-        if (creep.moveTo(cand, localOpts) !== ERR_NO_PATH) return false;
-      }
-    } else if (dirCount === 2) {
-      let p0 = bestExitCandidate(creepRoom, x, y, exitDirs[0], destX, destY, midFor(exitDirs[0]));
-      const t0 = lastExitTotal;
-      const th0 = lastExitThere;
-      let p1 = bestExitCandidate(creepRoom, x, y, exitDirs[1], destX, destY, midFor(exitDirs[1]));
-      if (p0 !== null && p1 !== null && (lastExitTotal < t0 || (lastExitTotal === t0 && lastExitThere < th0))) {
-        const tmp = p0;
-        p0 = p1;
-        p1 = tmp;
-      }
-      if (p0 !== null) {
-        if (edgeCode !== 0 && exitCodeOf(p0) === edgeCode) {
-          creep.move(exitDirOf(edgeCode));
-          return false;
-        }
-        if (creep.moveTo(p0, localOpts) !== ERR_NO_PATH) return false;
-      }
-      if (p1 !== null) {
-        if (edgeCode !== 0 && exitCodeOf(p1) === edgeCode) {
-          creep.move(exitDirOf(edgeCode));
-          return false;
-        }
-        if (creep.moveTo(p1, localOpts) !== ERR_NO_PATH) return false;
-      }
-    } else {
-      const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
-      for (let i = 0; i < dirCount; i++) {
-        const dir = exitDirs[i];
-        const cand = bestExitCandidate(creepRoom, x, y, dir, destX, destY, midFor(dir));
-        if (cand !== null) candidates.push({ pos: cand, total: lastExitTotal, there: lastExitThere });
-      }
-      candidates.sort((a, b) => a.total - b.total || a.there - b.there);
-      for (const c of candidates) {
-        const cand = c.pos;
-        if (edgeCode !== 0 && exitCodeOf(cand) === edgeCode) {
-          creep.move(exitDirOf(edgeCode));
-          return false;
-        }
-        if (creep.moveTo(cand, localOpts) !== ERR_NO_PATH) return false;
-      }
-    }
-    if (!allowRaids && raidsNow().size > 0 && nextExitsToward(roomName, targetRoom, true).length > 0) {
+  }
+  const guardedHere = isGuarded(roomName);
+  const exitDirs = guardedHere ? [] : nextExitsToward(roomName, targetRoom, allowRaids);
+  const dirCount = exitDirs.length;
+  if (dirCount === 0) {
+    if (!allowRaids && !guardedHere && wayRaided(roomName, targetRoom)) {
       stepOffBorder(creep, opts);
       return false;
     }
+    creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), {
+      ...opts,
+      range: stopRange,
+      reusePath: 50,
+      maxOps: WAY_ROUND_OPS
+    });
+    return false;
   }
-  const pos = new RoomPosition(target.x, target.y, targetRoom);
-  creep.moveTo(pos, opts);
+  const creepRoom = creep.room;
+  const from = roomXY(roomName);
+  const to = roomXY(targetRoom);
+  const destX = (to.rx - from.rx) * 50 + targetX;
+  const destY = (to.ry - from.ry) * 50 + targetY;
+  const twoHop = Math.abs(to.rx - from.rx) + Math.abs(to.ry - from.ry) === 2;
+  const edgeCode = exitCodeXY(x, y);
+  const localOpts =
+    opts.maxRooms !== undefined ? opts : opts === DEFAULT_MOVE_OPTS ? DEFAULT_LOCAL_OPTS : { ...opts, maxRooms: 1 };
+  if (dirCount === 1) {
+    const d0 = exitDirs[0];
+    const cand = bestExitCandidate(
+      creepRoom,
+      x,
+      y,
+      d0,
+      destX,
+      destY,
+      twoHop ? midExitDistances(roomName, d0, targetRoom, targetX, targetY) : null
+    );
+    if (cand !== null) {
+      if (edgeCode !== 0 && exitCodeXY(cand.x, cand.y) === edgeCode) {
+        creep.move(exitDirOf(edgeCode));
+        return false;
+      }
+      if (creep.moveTo(cand, localOpts) !== ERR_NO_PATH) return false;
+    }
+  } else if (dirCount === 2) {
+    const d0 = exitDirs[0];
+    const d1 = exitDirs[1];
+    let p0 = bestExitCandidate(
+      creepRoom,
+      x,
+      y,
+      d0,
+      destX,
+      destY,
+      twoHop ? midExitDistances(roomName, d0, targetRoom, targetX, targetY) : null
+    );
+    const t0 = lastExitTotal;
+    const th0 = lastExitThere;
+    let p1 = bestExitCandidate(
+      creepRoom,
+      x,
+      y,
+      d1,
+      destX,
+      destY,
+      twoHop ? midExitDistances(roomName, d1, targetRoom, targetX, targetY) : null
+    );
+    if (p0 !== null && p1 !== null && (lastExitTotal < t0 || (lastExitTotal === t0 && lastExitThere < th0))) {
+      const tmp = p0;
+      p0 = p1;
+      p1 = tmp;
+    }
+    if (p0 !== null) {
+      if (edgeCode !== 0 && exitCodeXY(p0.x, p0.y) === edgeCode) {
+        creep.move(exitDirOf(edgeCode));
+        return false;
+      }
+      if (creep.moveTo(p0, localOpts) !== ERR_NO_PATH) return false;
+    }
+    if (p1 !== null) {
+      if (edgeCode !== 0 && exitCodeXY(p1.x, p1.y) === edgeCode) {
+        creep.move(exitDirOf(edgeCode));
+        return false;
+      }
+      if (creep.moveTo(p1, localOpts) !== ERR_NO_PATH) return false;
+    }
+  } else {
+    const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
+    for (let i = 0; i < dirCount; i++) {
+      const dir = exitDirs[i];
+      const cand = bestExitCandidate(
+        creepRoom,
+        x,
+        y,
+        dir,
+        destX,
+        destY,
+        twoHop ? midExitDistances(roomName, dir, targetRoom, targetX, targetY) : null
+      );
+      if (cand !== null) candidates.push({ pos: cand, total: lastExitTotal, there: lastExitThere });
+    }
+    candidates.sort((a, b) => a.total - b.total || a.there - b.there);
+    for (const c of candidates) {
+      const cand = c.pos;
+      if (edgeCode !== 0 && exitCodeXY(cand.x, cand.y) === edgeCode) {
+        creep.move(exitDirOf(edgeCode));
+        return false;
+      }
+      if (creep.moveTo(cand, localOpts) !== ERR_NO_PATH) return false;
+    }
+  }
+  if (!allowRaids && raidsNow().size > 0 && nextExitsToward(roomName, targetRoom, true).length > 0) {
+    stepOffBorder(creep, opts);
+    return false;
+  }
+  creep.moveTo(new RoomPosition(targetX, targetY, targetRoom), opts);
   return false;
 }
 
