@@ -195,10 +195,7 @@ describe("ops boost centre gym: multi-role boosting on keeper and centre worlds"
     assert.isAtLeast(boosted.landedEff, Math.min(0.85, plain.landedEff - 0.03));
   });
 
-  // Blocked outside surface lock: src/ops/nodes.ts:1518 (nearestHunts) and src/ops/nodes.ts:1666 (rankKeeperRooms)
-  // gate keeper rooms with unboosted hunterBody(cap, here.length, ...), filtering out RCL6 (2300e) before
-  // planner.ts planHunts can consider stocked UH/UH2O/XUH2O (hunterBody(2300, 4, 80, { attack: "UH" }) fits at 2300e).
-  it.skip("RCL6 with 3 labs and stocked UH hunts a keeper room and lands positive energy where plain RCL6 cannot", () => {
+  it("RCL6 with 3 labs and stocked UH hunts a keeper room and lands positive energy where plain RCL6 cannot", () => {
     const runRcl6 = (withBoosts: boolean) => {
       const sim = keeperWorld(bot.file, { rcl: 6, layout: "near" }, TIMINGS[0]);
       equipHome(sim, {
