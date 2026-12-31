@@ -50,6 +50,7 @@ import {
   limitChanges,
   limitKey,
   limitRooms,
+  roomXY,
   roomsApart,
   roomsConnect,
   tripBetween
@@ -3618,6 +3619,115 @@ const canObserve = (from: string, target: string, range: number): boolean => {
   return dist !== undefined && Number.isFinite(dist) && dist <= range;
 };
 
+interface SweepCandidate {
+  room: string;
+  highway: number;
+  dist: number;
+}
+
+const OBSERVER_SWEEP_STALE = 2000;
+const OBSERVER_SWEEP_BUCKET = 5000;
+const OBSERVER_SWEEP_CPU_SHARE = 0.7;
+const sweepCandidatesCache = new Map<string, SweepCandidate[]>();
+
+const formatRoomName = (rx: number, ry: number): string =>
+  `${rx >= 0 ? `E${rx}` : `W${-rx - 1}`}${ry >= 0 ? `S${ry}` : `N${-ry - 1}`}`;
+
+const isHighwayXY = (rx: number, ry: number): boolean => {
+  const ax = rx >= 0 ? rx : -rx - 1;
+  const ay = ry >= 0 ? ry : -ry - 1;
+  return ax % 10 === 0 || ay % 10 === 0;
+};
+
+function sweepCandidatesFor(origin: string, range: number): SweepCandidate[] {
+  const key = `${origin}:${range}`;
+  const cached = sweepCandidatesCache.get(key);
+  if (cached) return cached;
+  if (!SAME_SHARD_ROOM.test(origin) || range <= 0) {
+    sweepCandidatesCache.set(key, []);
+    return [];
+  }
+  const { rx, ry } = roomXY(origin);
+  const out: SweepCandidate[] = [];
+  for (let dx = -range; dx <= range; dx++) {
+    for (let dy = -range; dy <= range; dy++) {
+      if (dx === 0 && dy === 0) continue;
+      const tx = rx + dx;
+      const ty = ry + dy;
+      out.push({
+        room: formatRoomName(tx, ty),
+        highway: isHighwayXY(tx, ty) ? 1 : 0,
+        dist: Math.max(Math.abs(dx), Math.abs(dy))
+      });
+    }
+  }
+  out.sort((a, b) => a.highway - b.highway || a.dist - b.dist || (a.room < b.room ? -1 : a.room > b.room ? 1 : 0));
+  sweepCandidatesCache.set(key, out);
+  return out;
+}
+
+const hasSpareSweepCpu = (): boolean => {
+  const cpu = Game.cpu;
+  if (typeof cpu?.bucket === "number" && cpu.bucket < OBSERVER_SWEEP_BUCKET) return false;
+  if (
+    typeof cpu?.limit === "number" &&
+    typeof cpu?.getUsed === "function" &&
+    cpu.getUsed() >= cpu.limit * OBSERVER_SWEEP_CPU_SHARE
+  ) {
+    return false;
+  }
+  return true;
+};
+
+const isNormalSweepRoom = (room: string): boolean => {
+  if (typeof Game.map?.getRoomStatus !== "function") return true;
+  return Game.map.getRoomStatus(room)?.status === "normal";
+};
+
+function idleSweepTargets(
+  origin: string,
+  range: number,
+  worldCache: NonNullable<Memory["opsWorld"]>,
+  observerCount: number
+): string[] {
+  const maxTargets = Math.max(8, observerCount + 4);
+  const facts = roomFacts();
+  const now = Game.time;
+  const ownedRooms = new Set<string>([origin]);
+  for (const entry of Object.values(worldCache)) {
+    if (entry.kind === "controller" && entry.owned) ownedRooms.add(entry.room);
+  }
+  const eligible: { room: string; seenTier: number; seenAt: number; highway: number; dist: number }[] = [];
+  let bestCount = 0;
+  for (const c of sweepCandidatesFor(origin, range)) {
+    if (Game.rooms[c.room] || ownedRooms.has(c.room)) continue;
+    const rawSeen = facts[c.room]?.seen;
+    const seenAt = typeof rawSeen === "number" && Number.isFinite(rawSeen) ? rawSeen : undefined;
+    if (seenAt !== undefined && now - seenAt < OBSERVER_SWEEP_STALE) continue;
+    if (!canObserve(origin, c.room, range) || !isNormalSweepRoom(c.room)) continue;
+    eligible.push({
+      room: c.room,
+      seenTier: seenAt === undefined ? 0 : 1,
+      seenAt: seenAt ?? -1,
+      highway: c.highway,
+      dist: c.dist
+    });
+    if (c.highway === 0 && seenAt === undefined) {
+      bestCount++;
+      if (bestCount >= maxTargets) break;
+    }
+  }
+  eligible.sort(
+    (a, b) =>
+      a.seenTier - b.seenTier ||
+      a.seenAt - b.seenAt ||
+      a.highway - b.highway ||
+      a.dist - b.dist ||
+      (a.room < b.room ? -1 : a.room > b.room ? 1 : 0)
+  );
+  return eligible.slice(0, maxTargets).map(e => e.room);
+}
+
 /** Rooms where creeps of ours dig or settle: what lies there on the ground is their own work. */
 function worksites(cache: TickWorldCache): Set<string> {
   const rooms = new Set(Object.values(cache.realm.colonies).map(c => c.room));
@@ -3994,7 +4104,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
           addIfReachable(target);
         }
       }
-      observeTargets = targets;
+      observeTargets =
+        targets.length === 0 && hasSpareSweepCpu()
+          ? idleSweepTargets(room.name, range, cache.worldCache, observerRooms.length)
+          : targets;
     }
   }
 
