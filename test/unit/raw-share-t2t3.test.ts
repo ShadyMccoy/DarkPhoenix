@@ -144,4 +144,31 @@ describe("raw mineral sharing for T2/T3 bid and react rooms (RAW-SHARE-T2T3)", (
     });
     assert.equal(buildRoomMineralState(compoundBid.home).needs.GH2O, 200);
   });
+
+  it("pulls missing raw leaf ingredients of GH when empire terminals stock all missing leaves", () => {
+    const zRoom = makeHome("W1N0", 7, {
+      term: { energy: 15000, Z: 2000 },
+      labs: 6,
+      ops: [{ kind: "upgrade", target: 1, body: { work: 15 }, inputs: {} }]
+    });
+    const state = buildRoomMineralState(zRoom.home, true, { K: 2000, U: 2000, L: 2000, H: 2000 });
+    assert.isAtLeast(state.needs.K, 450);
+    assert.isAtLeast(state.needs.U, 450);
+    assert.isAtLeast(state.needs.L, 450);
+    assert.isAtLeast(state.needs.H, 450);
+    assert.isUndefined(state.needs.Z);
+  });
+
+  it("does not pull partial GH raw leaves when any missing leaf is absent across the empire", () => {
+    const zRoom = makeHome("W1N0", 7, {
+      term: { energy: 15000, Z: 2000 },
+      labs: 6,
+      ops: [{ kind: "upgrade", target: 1, body: { work: 15 }, inputs: {} }]
+    });
+    const state = buildRoomMineralState(zRoom.home, true, { K: 2000, L: 2000, H: 2000 });
+    assert.isUndefined(state.needs.K);
+    assert.isUndefined(state.needs.U);
+    assert.isUndefined(state.needs.L);
+    assert.isUndefined(state.needs.H);
+  });
 });

@@ -961,7 +961,8 @@ function addMissingRawReactantNeeds(
   target: number,
   combinedStock: Goods,
   labStore: Partial<Record<ResourceConstant, number>>,
-  addNeed: (resource: ResourceConstant, amt: number) => void
+  addNeed: (resource: ResourceConstant, amt: number) => void,
+  otherTerminalStock?: Partial<Record<ResourceConstant, number>>
 ): void {
   const missingCompound = Math.max(0, Math.ceil(target - (combinedStock[compound] ?? 0)));
   if (missingCompound <= 0) return;
@@ -975,8 +976,27 @@ function addMissingRawReactantNeeds(
   const haveRight = combinedStock[right] ?? 0;
   if (haveLeft >= needLeft && haveRight < needRight) {
     addNeed(right as ResourceConstant, Math.max(0, needRight - (labStore[right as ResourceConstant] ?? 0)));
-  } else if (haveRight >= needRight && haveLeft < needLeft) {
+    return;
+  }
+  if (haveRight >= needRight && haveLeft < needLeft) {
     addNeed(left as ResourceConstant, Math.max(0, needLeft - (labStore[left as ResourceConstant] ?? 0)));
+    return;
+  }
+  if (!otherTerminalStock) return;
+  const rawMissing: [ResourceConstant, number][] = [];
+  let haveSomeRaw = false;
+  for (const [res, amt] of Object.entries(recipe)) {
+    if (!RAW_BOOST_MINERALS.has(res) || amt <= 0) continue;
+    const have = combinedStock[res] ?? 0;
+    if (have >= Math.min(amt, MIN_LOT)) haveSomeRaw = true;
+    if (have < amt) {
+      if ((otherTerminalStock[res as ResourceConstant] ?? 0) < MIN_LOT) return;
+      rawMissing.push([res as ResourceConstant, amt]);
+    }
+  }
+  if (!haveSomeRaw || rawMissing.length === 0) return;
+  for (const [res, amt] of rawMissing) {
+    addNeed(res, Math.max(0, amt - (labStore[res] ?? 0)));
   }
 }
 
@@ -1093,7 +1113,14 @@ export function buildRoomMineralState(
         addNeed(RESOURCE_GHODIUM_HYDRIDE, Math.max(0, target - (labStore[RESOURCE_GHODIUM_HYDRIDE] ?? 0)));
       }
       if (!hasHigher) {
-        addMissingRawReactantNeeds(RESOURCE_GHODIUM_HYDRIDE, target, combinedStock, labStore, addNeed);
+        addMissingRawReactantNeeds(
+          RESOURCE_GHODIUM_HYDRIDE,
+          target,
+          combinedStock,
+          labStore,
+          addNeed,
+          otherTerminalStock
+        );
       }
     }
     const hasCarryHaul = plan.ops.some(
@@ -1101,6 +1128,10 @@ export function buildRoomMineralState(
     );
     if (hasCarryHaul) {
       addMissingRawReactantNeeds("KH" as ResourceConstant, boostMin, combinedStock, labStore, addNeed);
+    }
+    const hasMine = plan.ops.some(o => !o.retiring && o.kind === "mine");
+    if (hasMine) {
+      addMissingRawReactantNeeds("UO" as ResourceConstant, boostMin, combinedStock, labStore, addNeed);
     }
     for (const skNeed of huntBoostNeeds(roomName)) {
       if (skNeed.options.some(opt => (combinedStock[opt.resource] ?? 0) >= opt.amount)) continue;
