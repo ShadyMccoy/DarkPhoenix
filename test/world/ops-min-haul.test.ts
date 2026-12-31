@@ -90,7 +90,7 @@ describe("gym: hauling stored minerals to terminal", function () {
     assert.isAbove(sim.credits, 0);
   });
 
-  it("reacts stored minerals with no extractor, mineral crew, or buy orders and ships no terminal energy", () => {
+  it("reacts stored minerals with no extractor, mineral crew, or buy orders and primes terminal shipping buffer", () => {
     const sim = world(bot.file, {
       labs: 3,
       storage: { energy: 50000, O: 2000, H: 2000 },
@@ -108,7 +108,8 @@ describe("gym: hauling stored minerals to terminal", function () {
     assert.isBelow(bank.O || 0, 2000);
     assert.isBelow(bank.H || 0, 2000);
     assert.isAtLeast(oh, 500);
-    assert.equal(desk.energy || 0, 0);
+    assert.isAtLeast(desk.energy || 0, 2000);
+    assert.isAtMost(desk.energy || 0, 3000);
   });
 
   it("respects bank reserve and never stalls the spawn when storage energy is low", () => {
