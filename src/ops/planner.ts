@@ -2303,7 +2303,12 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
   }
   for (const target of claimMinePlan) {
     if (claimWaits(target.controllerNodeId, target.walk, 381)) continue;
-    const { body, count, replaceLead } = claimShift(graph, target, budget);
+    const job = `claim:${target.controllerNodeId}`;
+    const { body, count, replaceLead } = claimShift(
+      graph,
+      { ...target, job, gainEt: claimGainEt(target.sources) },
+      budget
+    );
     ops.push(
       ...makeCrewedOp(
         "claim",
@@ -2737,6 +2742,47 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         );
       }
     }
+  }
+
+  // --- Remotes Invaders still hold: a reserver wears the reservation down if the sources pay for it. ---
+  let laterSpawn = 0;
+  for (const held of resBody ? graph.heldRemotes ?? [] : []) {
+    const id = held.controllerNodeId;
+    if (!graph.nodes[id] || claimMineIds.has(id) || reserveEmitted.has(id)) continue;
+    const walk = walkTo(graph, id);
+    const reserving = scoreReserve(resBody!, walk, held.sourceNodeIds.length);
+    if (!reserving.ok) continue;
+    let gainEt = -reserving.consumes.energyEt;
+    let minersSpawn = reserving.consumes.spawnPartsEt;
+    for (const srcId of held.sourceNodeIds) {
+      const src = graph.nodes[srcId];
+      if (!src || src.sealed) continue;
+      const spawnLeft = spawnCapPartsEt - spawnUsed - reservedUpSpawn() - laterSpawn - minersSpawn;
+      const chain =
+        spawnLeft > 0.005 && evalSourceChain(src, spawnNode, walkTo(graph, srcId), spawnLeft, false, SOURCE_RATE);
+      const netEt = chain ? chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost : 0;
+      if (!chain || netEt <= 0) continue;
+      gainEt += netEt;
+      minersSpawn += chain.totalSpawn;
+    }
+    if (gainEt <= 0) continue;
+    const { body, count, replaceLead } = claimShift(
+      graph,
+      { job: `reserve:${id}`, controllerNodeId: id, walk, gainEt },
+      budget
+    );
+    if (count === 0) continue;
+    const [hire, wear] = makeCrewedOp(
+      "reserve",
+      roomName,
+      { spawnNodeId: spawnNode.id, controllerNodeId: id, body, count, walk, sources: held.sourceNodeIds.length },
+      { priority: 380, replaceLead }
+    );
+    ops.push(hire, wear);
+    spawnUsed += hire.score.spawnPartsEt;
+    totalBodyEnergyEt += hire.score.energyEt;
+    laterSpawn += minersSpawn;
+    chains.push(`unreserve(${held.room}): ${body.claim ?? 1}C for +${gainEt.toFixed(1)} e/t`);
   }
 
   // --- Mid-path link relays ("link abuse"): redirect converging cross-room haulers
@@ -4903,14 +4949,13 @@ function planDefence(graph: NodeGraph, spawnNode: WorldNode, ops: Op[]): string[
 /** The claimer to have now, and how long before the last one dies its relief must leave to find the room still held. */
 function claimShift(
   graph: NodeGraph,
-  { controllerNodeId, walk, sources }: ClaimTarget & { walk: number },
+  { job, controllerNodeId, walk, gainEt }: { job: string; controllerNodeId: string; walk: number; gainEt: number },
   budget: number
 ): { body: OpsBodyShape; count: number; replaceLead: number } {
-  const gainEt = claimGainEt(sources);
   let held = Math.max(0, (graph.nodes[controllerNodeId]?.heldUntil ?? 0) - graph.tick);
   const lifeOf = (c: Creep): number => c.ticksToLive ?? CLAIM_LIFE;
   const crew = graph.rooms[graph.roomName].creeps
-    .filter(c => c.memory.job === `claim:${controllerNodeId}`)
+    .filter(c => c.memory.job === job)
     .sort((a, b) => lifeOf(a) - lifeOf(b));
   let clock = 0;
   for (const c of crew) {
