@@ -371,7 +371,7 @@ describe("assignCreeps cross-room TTL reachability guard", () => {
   });
 });
 
-describe("spawnShortfall, savesEnergy, and pickSpawn memoization", () => {
+describe("spawnShortfall, savesEnergy, and pickSpawn", () => {
   const savedGame = (global as any).Game;
   afterEach(() => {
     (global as any).Game = savedGame;
@@ -435,36 +435,30 @@ describe("spawnShortfall, savesEnergy, and pickSpawn memoization", () => {
     assert.equal(getReads(), 0, "spawnShortfall with no loading haulers must not evaluate pickSpawn");
   });
 
-  it("memoizes pickSpawn across spawnShortfall, savesEnergy, and empty-hired pickSpawn calls", () => {
+  it("agrees across spawnShortfall, savesEnergy, and empty-hired pickSpawn calls", () => {
     (global as any).Game = { time: 1000 };
-    const { graph, plan, mineOp, getReads, resetReads } = setupSpawnCase(300, 2, true);
+    const { graph, plan, mineOp } = setupSpawnCase(300, 2, true);
     const expected = Math.ceil((opsBodyCost(mineOp.body) - 300) / 2);
 
     assert.equal(spawnShortfall(graph, plan), expected);
-    const afterFirst = getReads();
-    assert.isAbove(afterFirst, 0);
-
-    resetReads();
     assert.isTrue(savesEnergy(graph, plan));
     const p1 = pickSpawn(graph, plan);
     const p2 = pickSpawn(graph, plan, new Map());
-    assert.equal(getReads(), 0, "savesEnergy and pickSpawn must hit the memoized result");
-    assert.strictEqual(p1, p2);
+    assert.deepEqual(p1, p2);
     assert.equal(p1?.op?.id, mineOp.id);
     assert.isFalse(p1?.ready);
   });
 
-  it("invalidates the memo across Game.time, energyAvailable, hired, creep job, bufferedEnergy, spawn busy, creeps array, and openSites", () => {
+  it("reflects energyAvailable, hired, creep job, bufferedEnergy, spawn busy, creeps array, and openSites changes", () => {
     (global as any).Game = { time: 2000 };
-    const { graph, plan, creeps, mineOp, getReads, resetReads } = setupSpawnCase(300, 1, false);
+    const { graph, plan, creeps, mineOp } = setupSpawnCase(300, 1, false);
     const first = pickSpawn(graph, plan);
     assert.isFalse(first?.ready);
 
-    resetReads();
     (global as any).Game.time = 2001;
     const afterTick = pickSpawn(graph, plan);
-    assert.isAbove(getReads(), 0, "Game.time change must invalidate memo");
-    assert.notStrictEqual(afterTick, first);
+    assert.equal(afterTick?.op?.id, mineOp.id);
+    assert.isFalse(afterTick?.ready);
 
     graph.rooms.W0N1.energyAvailable = opsBodyCost(mineOp.body);
     const afterEnergy = pickSpawn(graph, plan);
