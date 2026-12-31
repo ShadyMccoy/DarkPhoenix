@@ -480,3 +480,51 @@ export function describeVariance(v: Variance): string {
     `cpu ${v.cpu.toFixed(2)}/${v.plannedCpu.toFixed(2)}${tags.length ? ` ${tags.join(" ")}` : ""}`
   );
 }
+
+export interface RoomCrewShortfall {
+  room: string;
+  shortfall: number;
+  ops: number;
+  worstOp: string;
+  worstShortfall: number;
+}
+
+export function crewShortfalls(byRoom: Record<string, Variance[]> | undefined, limit = 5): RoomCrewShortfall[] {
+  if (!byRoom || limit <= 0) return [];
+  const out: RoomCrewShortfall[] = [];
+  for (const room of Object.keys(byRoom)) {
+    const rows = byRoom[room];
+    if (!rows) continue;
+    let shortfall = 0;
+    let ops = 0;
+    let worstOp = "";
+    let worstShortfall = 0;
+    for (const v of rows) {
+      if (v.good !== "crew") continue;
+      const gap = v.planned - v.actual;
+      if (gap <= 0) continue;
+      shortfall += gap;
+      ops += 1;
+      if (gap > worstShortfall) {
+        worstShortfall = gap;
+        worstOp = v.id;
+      }
+    }
+    if (shortfall > 0) out.push({ room, shortfall, ops, worstOp, worstShortfall });
+  }
+  out.sort((a, b) => b.shortfall - a.shortfall || a.room.localeCompare(b.room));
+  return out.slice(0, limit);
+}
+
+export function describeCrewShortfalls(byRoom: Record<string, Variance[]> | undefined, limit = 5): string | undefined {
+  const worst = crewShortfalls(byRoom, limit);
+  if (worst.length === 0) return undefined;
+  return (
+    `[CREW] ` +
+    worst
+      .map(
+        r => `${r.room} -${r.shortfall.toFixed(2)} (${r.ops} ops, worst ${r.worstOp} -${r.worstShortfall.toFixed(2)})`
+      )
+      .join(" | ")
+  );
+}
