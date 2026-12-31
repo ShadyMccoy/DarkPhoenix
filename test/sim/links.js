@@ -899,6 +899,8 @@ function boostHaulMine(opts = {}) {
 
     const remoteSrc = Object.values(sim.roomObjects).find(o => o && o.room === "W1N3" && o.type === "source");
     const srcTag = remoteSrc ? remoteSrc._id : "W1N3";
+    const remoteCtrl = Object.values(sim.roomObjects).find(o => o && o.room === "W1N3" && o.type === "controller");
+    const ctrlTag = remoteCtrl ? remoteCtrl._id : "W1N3";
     const seenSpawn = new Set();
     const boosted = { KH: 0, ZO: 0, UO: 0 };
     const seenBoostCreep = new Set();
@@ -923,7 +925,8 @@ function boostHaulMine(opts = {}) {
       for (const o of Object.values(sim.roomObjects)) {
         if (!o || o.type !== "creep" || !Array.isArray(o.body)) continue;
         const job = (sim.memoryData.creeps[o.name] || {}).job || "";
-        const isRemote = job.includes(srcTag) || job.startsWith("reserve:ctrl:") && job.includes("W1N3");
+        const isRemote =
+          job.includes(srcTag) || (job.startsWith("reserve:ctrl:") && (job.includes("W1N3") || job.includes(ctrlTag)));
         if (t > warm && isRemote && o.spawning && !seenSpawn.has(o._id)) {
           seenSpawn.add(o._id);
           spawnEnergy += bodyCost(o.body);
