@@ -9,9 +9,11 @@ import {
   ingredientWorth,
   labTicks,
   nextWorth,
+  offerPrice,
   pointsPerEnergy,
   shopFor,
   shopForBoost,
+  takeBidNet,
   upgraderUses
 } from "../../src/ops/trade";
 import { Bid, MIN_LOT, Market, shipShare } from "../../src/ops/worth";
@@ -170,6 +172,38 @@ describe("trade: what a unit is worth and what a move gains", () => {
       assert.closeTo(pointsPerEnergy([creep(work(9, "GH"))]), 13 / 9, 1e-9);
       assert.closeTo(pointsPerEnergy([creep(work(1, "GH")), creep(work(1, "GH"))]), 1, 1e-9);
       assert.closeTo(pointsPerEnergy([creep(work(25, "GH2O"))]), 1.8, 1e-9);
+    });
+  });
+
+  describe("takeBidNet and offerPrice", () => {
+    const q = (price: number, amount: number, range = 0) => ({ price, amount, range });
+
+    it("takeBidNet handles energy and non-energy bids and ignores dust", () => {
+      assert.closeTo(takeBidNet("energy", [q(150, 1000, 15)], 1 / 100), 150 / (1 + shipShare(15)), 1e-9);
+      assert.closeTo(takeBidNet("H", [q(400, 1000, 10), q(999, MIN_LOT - 1, 0)], 1 / 100), 400 - shipShare(10) * 100, 1e-9);
+      assert.equal(takeBidNet("H", [], 1 / 100), 0);
+    });
+
+    it("filters placeholder joke walls above 3x reference and falls back to 1.02x best bid for energy", () => {
+      const bids = [q(150, 10000, 20)];
+      const walls = [q(3000, 2000), q(5000, 2000), q(7000, 2000)];
+      assert.closeTo(offerPrice("energy", bids, walls, 150, 1 / 90, 0, 5000)!, 153, 1e-9);
+    });
+
+    it("undercuts the first valid ask past queue ahead", () => {
+      const asks = [q(200, 3000), q(210, 3000), q(250, 5000)];
+      assert.closeTo(offerPrice("H", [q(100, 5000)], asks, 200, 1 / 100, 0, 5000)!, 209.999, 1e-9);
+    });
+
+    it("returns null when cheaper asks below the floor already fill the queue", () => {
+      const asks = [q(100, 6000)];
+      // Live bid of 120 (range 0) puts floor at 120 / 0.95 = 126.316 > 100.
+      assert.isNull(offerPrice("H", [q(120, 5000, 0)], asks, 120, 1 / 100, 0, 5000));
+    });
+
+    it("respects minWorth floor when no higher bid exists", () => {
+      // minWorth = 5 e at credit = 1/100 => 500 cr net => floor 500 / 0.95 = 526.316.
+      assert.closeTo(offerPrice("H", [], [], 300, 1 / 100, 5, 5000)!, 526.316, 1e-3);
     });
   });
 });

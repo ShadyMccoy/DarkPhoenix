@@ -21,6 +21,7 @@ export { planUpgraders, scoreUpgrade } from "./upgradeScore";
 export { runBidding } from "./defs/bid";
 export { runBreach, salvageOf, scoreBreach } from "./defs/breach";
 export { runBuilding, scoreBuild } from "./defs/build";
+export { runOffering } from "./defs/offer";
 export { runClaim, scoreClaim } from "./defs/claim";
 export { runCoreBuster } from "./defs/clearCore";
 export { runCrossing } from "./defs/cross";

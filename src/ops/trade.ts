@@ -137,6 +137,68 @@ export function bidPrice(bids: Quote[], offers: Quote[], credit: number, most: n
 export const QUEUE_AHEAD = 5000;
 /** No more than this share of the balance goes into open bids. */
 const BID_SHARE = 0.25;
+/** Multiplier above max(bestRawBid, histMed) past which asks are treated as placeholder joke walls. */
+export const OFFER_CEILING_MULT = 3;
+/** Markup above the best raw bid used as fallback when no valid asks sit under the ceiling (e.g. energy). */
+export const OFFER_FALLBACK_MARKUP = 1.02;
+
+/** Credits a unit that accepting the best standing bid pays, shipping included (0 when no valid bid exists). */
+export function takeBidNet(resource: string, bids: Quote[], credit: number): number {
+  const valid = bids.filter(b => b.amount >= MIN_LOT);
+  if (valid.length === 0) return 0;
+  if (resource === "energy") return energyBidNet(valid);
+  if (!Number.isFinite(credit) || credit <= 0) return 0;
+  return valid.reduce((best, b) => Math.max(best, b.price - shipShare(b.range) / credit), 0);
+}
+
+/**
+ * What to ask when posting a sell offer, in credits: just under the first valid ask (<= ceiling) that leaves no
+ * more than `ahead` units before us, and never below `floor` (the better of taking a live bid or `minWorth`).
+ * Falls back to `max(floor, bestRawBid * 1.02)` (or `histMed`) when the ask book is empty or holds only joke walls.
+ * Returns null when cheaper asks below `floor` already exceed `ahead` (meaning `takeBid` or holding wins).
+ */
+export function offerPrice(
+  resource: string,
+  bids: Quote[],
+  offers: Quote[],
+  histMed: number | null,
+  credit: number,
+  minWorth = 0,
+  ahead = QUEUE_AHEAD
+): number | null {
+  const bestBid = takeBidNet(resource, bids, credit);
+  const minCredits = credit > 0 && minWorth > 0 ? minWorth / credit : 0;
+  const floor = Math.max(bestBid, minCredits) / (1 - MARKET_CUT);
+  const bestRawBid = bids.filter(b => b.amount >= MIN_LOT).reduce((m, b) => Math.max(m, b.price), 0);
+  const refHigh = Math.max(bestRawBid, histMed ?? 0);
+  const ceiling = refHigh > 0 ? refHigh * OFFER_CEILING_MULT : Infinity;
+  const fallbackRaw =
+    bestRawBid > 0
+      ? thousandths(bestRawBid * OFFER_FALLBACK_MARKUP)
+      : histMed !== null && histMed > 0
+      ? thousandths(histMed)
+      : null;
+  const floorTick = floor > 0 ? thousandths(floor) : 0;
+  const fallback = fallbackRaw !== null ? Math.max(floorTick, fallbackRaw) : floorTick > 0 ? floorTick : null;
+
+  const valid = offers.filter(o => o.amount >= MIN_LOT && o.price <= ceiling).sort((a, b) => a.price - b.price);
+  if (valid.length === 0) return fallback !== null && fallback > 0 ? fallback : null;
+
+  let before = 0;
+  let price: number | null = null;
+  for (const ask of valid) {
+    if (ask.price - STEP < floor) {
+      before += ask.amount;
+      if (before > ahead) return null;
+    } else {
+      price = thousandths(ask.price - STEP);
+      before += ask.amount;
+      if (before > ahead) return price;
+    }
+  }
+  if (price !== null && price > 0) return price;
+  return before <= ahead && fallback !== null && fallback > 0 ? fallback : null;
+}
 
 export interface Order {
   resource: string;
