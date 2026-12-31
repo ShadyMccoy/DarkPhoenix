@@ -2919,7 +2919,7 @@ function marketFor(home: string): Market {
         id: o.id,
         price: o.price,
         amount: o.amount,
-        range: Game.map.getRoomLinearDistance(home, o.roomName!, true)
+        range: Game.map.getRoomLinearDistance(home, o.roomName!)
       }));
     books.set(key, open);
     return open;
@@ -3666,7 +3666,7 @@ const observerRange = (): number => (typeof OBSERVER_RANGE !== "undefined" ? OBS
 
 const canObserve = (from: string, target: string, range: number): boolean => {
   if (from === target || !SAME_SHARD_ROOM.test(from) || !SAME_SHARD_ROOM.test(target)) return false;
-  const dist = Game.map?.getRoomLinearDistance?.(from, target, false);
+  const dist = Game.map?.getRoomLinearDistance?.(from, target);
   return dist !== undefined && Number.isFinite(dist) && dist <= range;
 };
 

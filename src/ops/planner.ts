@@ -4544,7 +4544,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           const wantEt = stockFlow(wanted, theirStored);
           const range =
             typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
-              ? Game.map.getRoomLinearDistance(roomName, target.room, true)
+              ? Game.map.getRoomLinearDistance(roomName, target.room)
               : 1;
           const loss = shipShare(range);
           const needEt = wantEt - (target.inflowEt ?? 0);

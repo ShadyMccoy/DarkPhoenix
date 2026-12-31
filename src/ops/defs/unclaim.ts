@@ -31,7 +31,7 @@ function readAmount(store: Record<string, unknown>, key: string): number {
 }
 
 function roomRange(from: string, to: string): number {
-  const d = typeof Game !== "undefined" ? Game.map?.getRoomLinearDistance?.(from, to, true) : undefined;
+  const d = typeof Game !== "undefined" ? Game.map?.getRoomLinearDistance?.(from, to) : undefined;
   return typeof d === "number" && Number.isFinite(d) ? d : Infinity;
 }
 
