@@ -12,10 +12,74 @@ import { MIN_LOT, Market, Use, shipShare } from "./worth";
 /** The market's share of every order posted. */
 export const MARKET_CUT = 0.05;
 
+interface BoostFactor {
+  boost: string;
+  factor: number;
+}
+
+const EMPTY_QUOTES: Quote[] = [];
+const byWorthDesc = (a: Use, b: Use): number => b.worth - a.worth;
+const byFactorDesc = (a: BoostFactor, b: BoostFactor): number => b.factor - a.factor;
+const byPriceDesc = (a: Quote, b: Quote): number => b.price - a.price;
+const byPriceAsc = (a: Quote, b: Quote): number => a.price - b.price;
+
+let cachedBoostsRef: unknown = null;
+let boostFactorsCache: Record<string, Record<string, BoostFactor[]>> = Object.create(null) as Record<
+  string,
+  Record<string, BoostFactor[]>
+>;
+
+function boostFactorsOf(part: string, effect: string): BoostFactor[] {
+  if (cachedBoostsRef !== BOOSTS) {
+    cachedBoostsRef = BOOSTS;
+    boostFactorsCache = Object.create(null) as Record<string, Record<string, BoostFactor[]>>;
+  }
+  let byEffect = boostFactorsCache[part];
+  if (byEffect) {
+    const hit = byEffect[effect];
+    if (hit) return hit;
+  } else {
+    byEffect = Object.create(null) as Record<string, BoostFactor[]>;
+    boostFactorsCache[part] = byEffect;
+  }
+  const table = (BOOSTS as Record<string, Record<string, Record<string, number>>>)[part];
+  if (!table) {
+    const empty: BoostFactor[] = [];
+    byEffect[effect] = empty;
+    return empty;
+  }
+  const out: BoostFactor[] = [];
+  for (const boost of Object.keys(table)) {
+    const factor = table[boost][effect] ?? 1;
+    if (factor > 1) out.push({ boost, factor });
+  }
+  out.sort(byFactorDesc);
+  byEffect[effect] = out;
+  return out;
+}
+
+function filterMinLot(quotes: Quote[] | undefined): Quote[] {
+  if (!quotes || quotes.length === 0) return EMPTY_QUOTES;
+  let out: Quote[] | null = null;
+  for (let i = 0; i < quotes.length; i++) {
+    const q = quotes[i];
+    if (q.amount >= MIN_LOT) {
+      if (out !== null) out.push(q);
+    } else if (out === null) {
+      out = quotes.slice(0, i);
+    }
+  }
+  return out ?? quotes;
+}
+
 /** What one more unit is worth: stock covers the best uses first, and beyond the last use it is worth nothing. */
 export function nextWorth(uses: Use[], stock: number): number {
+  const len = uses.length;
+  if (len === 0) return 0;
+  if (len === 1) return stock < uses[0].amount ? uses[0].worth : 0;
+  const sorted = uses.slice().sort(byWorthDesc);
   let covered = 0;
-  for (const use of [...uses].sort((a, b) => b.worth - a.worth)) {
+  for (const use of sorted) {
     covered += use.amount;
     if (stock < covered) return use.worth;
   }
@@ -23,10 +87,15 @@ export function nextWorth(uses: Use[], stock: number): number {
 }
 
 /** Credits the best bid gives for each energy spent on it, shipping included. */
-export const energyBidNet = (bids: { price: number; range: number; amount?: number }[]): number =>
-  bids
-    .filter(b => (b.amount ?? Infinity) >= MIN_LOT)
-    .reduce((best, b) => Math.max(best, b.price / (1 + shipShare(b.range))), 0);
+export function energyBidNet(bids: { price: number; range: number; amount?: number }[]): number {
+  let best = 0;
+  for (const b of bids) {
+    if (b.amount !== undefined && !(b.amount >= MIN_LOT)) continue;
+    const net = b.price / (1 + shipShare(b.range));
+    if (net > best) best = net;
+  }
+  return best;
+}
 
 /**
  * The energy a credit is worth: what `soldAt` credits an energy make it when the balance is empty, sliding to what
@@ -50,7 +119,8 @@ export function ingredientWorth(
   costs: Record<string, number>
 ): Record<string, number> {
   const names = Object.keys(uses);
-  const left = names.reduce((sum, r) => sum - uses[r] * costs[r], product);
+  let left = product;
+  for (const r of names) left -= uses[r] * costs[r];
   const worth: Record<string, number> = {};
   for (const r of names) worth[r] = costs[r] + left / uses[r];
   return worth;
@@ -71,16 +141,21 @@ export interface Trade {
   there?: number;
 }
 
-const GAINS: Record<Move, (t: Trade) => number> = {
-  takeBid: t => t.price * t.credit - shipShare(t.range) - t.here,
-  postOffer: t => t.price * t.credit * (1 - MARKET_CUT) - t.here,
-  takeOffer: t => t.here - t.price * t.credit - shipShare(t.range),
-  postBid: t => t.here - t.price * t.credit * (1 + MARKET_CUT),
-  send: t => (t.there ?? 0) - t.here - shipShare(t.range)
-};
-
 /** Energy worth gained by each unit a move trades. */
-export const gainOf = (move: Move, trade: Trade): number => GAINS[move](trade);
+export function gainOf(move: Move, t: Trade): number {
+  switch (move) {
+    case "takeBid":
+      return t.price * t.credit - shipShare(t.range) - t.here;
+    case "postOffer":
+      return t.price * t.credit * (1 - MARKET_CUT) - t.here;
+    case "takeOffer":
+      return t.here - t.price * t.credit - shipShare(t.range);
+    case "postBid":
+      return t.here - t.price * t.credit * (1 + MARKET_CUT);
+    case "send":
+      return (t.there ?? 0) - t.here - shipShare(t.range);
+  }
+}
 
 /** Lives of every WORK part for which a boost is kept in stock. */
 const BOOST_LIVES = 2;
@@ -88,10 +163,7 @@ const BOOST_LIVES = 2;
 /** What our own upgraders want of each boost: two lives of every WORK part, less what stronger boosts in stock cover. */
 export function upgraderUses(workParts: number, held: Record<string, number>): Record<string, Use> {
   const wanted = workParts * LAB_BOOST_MINERAL * BOOST_LIVES;
-  const factors = Object.entries(BOOSTS.work as Record<string, Record<string, number>>)
-    .map(([boost, effects]) => ({ boost, factor: effects.upgradeController ?? 1 }))
-    .filter(b => b.factor > 1)
-    .sort((a, b) => b.factor - a.factor);
+  const factors = boostFactorsOf(WORK, "upgradeController");
   const uses: Record<string, Use> = {};
   let covered = 0;
   for (const { boost, factor } of factors) {
@@ -118,7 +190,12 @@ const thousandths = (price: number): number => Math.round(price * 1000) / 1000;
 /** Credits a unit that accepting the cheapest offer costs, shipping included, or null with no offers. */
 export function offerCost(offers: Quote[], credit: number): number | null {
   if (offers.length === 0) return null;
-  return Math.min(...offers.map(o => o.price + shipShare(o.range) / credit));
+  let best = Infinity;
+  for (const o of offers) {
+    const cost = o.price + shipShare(o.range) / credit;
+    if (cost < best) best = cost;
+  }
+  return best;
 }
 
 /**
@@ -130,12 +207,23 @@ export function bidPrice(bids: Quote[], offers: Quote[], credit: number, most: n
   const cap = Math.min(most, offer ?? Infinity) / (1 + MARKET_CUT);
   let before = 0;
   let price = offer === null ? null : thousandths(offer * OPENING);
-  for (const bid of [...bids].sort((a, b) => b.price - a.price)) {
+  const len = bids.length;
+  if (len === 1) {
+    const bid = bids[0];
     if (bid.price + STEP <= cap) {
       price = thousandths(bid.price + STEP);
       before += bid.amount;
       if (before > ahead) return price;
-    } else before += bid.amount;
+    }
+  } else if (len > 1) {
+    const sorted = bids.slice().sort(byPriceDesc);
+    for (const bid of sorted) {
+      if (bid.price + STEP <= cap) {
+        price = thousandths(bid.price + STEP);
+        before += bid.amount;
+        if (before > ahead) return price;
+      } else before += bid.amount;
+    }
   }
   return price !== null && price > 0 && price <= cap ? price : null;
 }
@@ -151,11 +239,24 @@ export const OFFER_FALLBACK_MARKUP = 1.02;
 
 /** Credits a unit that accepting the best standing bid pays, shipping included (0 when no valid bid exists). */
 export function takeBidNet(resource: string, bids: Quote[], credit: number): number {
-  const valid = bids.filter(b => b.amount >= MIN_LOT);
-  if (valid.length === 0) return 0;
-  if (resource === "energy") return energyBidNet(valid);
+  if (bids.length === 0) return 0;
+  if (resource === "energy") {
+    let bestEnergy = 0;
+    for (const b of bids) {
+      if (!(b.amount >= MIN_LOT)) continue;
+      const net = b.price / (1 + shipShare(b.range));
+      if (net > bestEnergy) bestEnergy = net;
+    }
+    return bestEnergy;
+  }
   if (!Number.isFinite(credit) || credit <= 0) return 0;
-  return valid.reduce((best, b) => Math.max(best, b.price - shipShare(b.range) / credit), 0);
+  let best = 0;
+  for (const b of bids) {
+    if (!(b.amount >= MIN_LOT)) continue;
+    const net = b.price - shipShare(b.range) / credit;
+    if (net > best) best = net;
+  }
+  return best;
 }
 
 /**
@@ -173,10 +274,23 @@ export function offerPrice(
   minWorth = 0,
   ahead = QUEUE_AHEAD
 ): number | null {
-  const bestBid = takeBidNet(resource, bids, credit);
+  let bestBid = 0;
+  let bestRawBid = 0;
+  const isEnergy = resource === "energy";
+  const validCredit = Number.isFinite(credit) && credit > 0;
+  for (const b of bids) {
+    if (!(b.amount >= MIN_LOT)) continue;
+    if (b.price > bestRawBid) bestRawBid = b.price;
+    if (isEnergy) {
+      const net = b.price / (1 + shipShare(b.range));
+      if (net > bestBid) bestBid = net;
+    } else if (validCredit) {
+      const net = b.price - shipShare(b.range) / credit;
+      if (net > bestBid) bestBid = net;
+    }
+  }
   const minCredits = credit > 0 && minWorth > 0 ? minWorth / credit : 0;
   const floor = Math.max(bestBid, minCredits) / (1 - MARKET_CUT);
-  const bestRawBid = bids.filter(b => b.amount >= MIN_LOT).reduce((m, b) => Math.max(m, b.price), 0);
   const refHigh = Math.max(bestRawBid, histMed ?? 0);
   const ceiling = refHigh > 0 ? refHigh * OFFER_CEILING_MULT : Infinity;
   const fallbackRaw =
@@ -188,8 +302,12 @@ export function offerPrice(
   const floorTick = floor > 0 ? thousandths(floor) : 0;
   const fallback = fallbackRaw !== null ? Math.max(floorTick, fallbackRaw) : floorTick > 0 ? floorTick : null;
 
-  const valid = offers.filter(o => o.amount >= MIN_LOT && o.price <= ceiling).sort((a, b) => a.price - b.price);
+  const valid: Quote[] = [];
+  for (const o of offers) {
+    if (o.amount >= MIN_LOT && o.price <= ceiling) valid.push(o);
+  }
   if (valid.length === 0) return fallback !== null && fallback > 0 ? fallback : null;
+  valid.sort(byPriceAsc);
 
   let before = 0;
   let price: number | null = null;
@@ -233,6 +351,41 @@ export interface Shopping {
 const LOTS_AHEAD = 5;
 const NOTHING: Shopping = { needs: {}, bids: [], short: 0, creditGain: 0, gain: 0, broke: false };
 
+interface RawInfo {
+  raws: string[];
+  plenty: Goods;
+  each: Goods | null;
+}
+
+let cachedReactionsRef: unknown = null;
+let rawInfoCache: Record<string, RawInfo> = Object.create(null) as Record<string, RawInfo>;
+
+function rawInfoOf(target: string): RawInfo {
+  if (cachedReactionsRef !== REACTIONS) {
+    cachedReactionsRef = REACTIONS;
+    rawInfoCache = Object.create(null) as Record<string, RawInfo>;
+  }
+  const hit = rawInfoCache[target];
+  if (hit) return hit;
+  const seen = new Set<string>();
+  for (const product of recipeChain(target)) {
+    const recipe = recipeOf(product);
+    if (!recipe) continue;
+    for (const r of recipe) {
+      if (!recipeOf(r)) seen.add(r);
+    }
+  }
+  const raws = Array.from(seen);
+  const plenty: Goods = {};
+  for (const r of raws) plenty[r] = Infinity;
+  const each = raws.length > 0 ? planRecipe(target, 1, plenty)?.uses ?? null : null;
+  const info: RawInfo = { raws, plenty, each };
+  rawInfoCache[target] = info;
+  return info;
+}
+
+const byBoostPick = (a: BoostPick, b: BoostPick): number => b.gainEt - a.gainEt || b.gainPerLabTick - a.gainPerLabTick;
+
 /** What to bid for so that the labs can keep `wanted` of `target`, worth `worth` energy each, in stock. */
 export function shopFor(target: string, wanted: number, worth: number, stock: Goods, market: Market): Shopping {
   const usual = market.usual("energy");
@@ -241,36 +394,47 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
   const credits = market.credits ?? 0;
   const credit = 1 / (energyBidNet(market.bids("energy")) || usual);
 
-  const raws = new Set<string>();
-  for (const product of recipeChain(target)) for (const r of recipeOf(product)!) if (!recipeOf(r)) raws.add(r);
-  const plenty: Goods = {};
-  for (const r of raws) plenty[r] = Infinity;
-  const each = planRecipe(target, 1, plenty)!.uses;
+  const { raws: names, plenty, each } = rawInfoOf(target);
+  const nameCount = names.length;
   const { uses } = planRecipe(target, units, { ...stock, ...plenty, [target]: 0 })!;
 
-  const prices: Goods = {};
-  const costs: Goods = {};
-  for (const r of raws) {
-    const offers = (market.asks?.(r) ?? []).filter(o => o.amount >= MIN_LOT);
+  const prices = new Array<number>(nameCount);
+  const costs = new Array<number>(nameCount);
+  for (let i = 0; i < nameCount; i++) {
+    const r = names[i];
+    const offers = filterMinLot(market.asks?.(r));
     const price = bidPrice(market.bids(r), offers, credit, Infinity, QUEUE_AHEAD);
     if (price === null && (stock[r] || 0) < (uses[r] || 0)) return NOTHING;
-    prices[r] = price ?? 0;
-    costs[r] = prices[r] * credit * (1 + MARKET_CUT);
+    const p = price ?? 0;
+    prices[i] = p;
+    costs[i] = p * credit * (1 + MARKET_CUT);
   }
-  const names = [...raws];
-  const unitCost = names.reduce((sum, r) => sum + each[r] * costs[r], 0);
+  let unitCost = 0;
+  if (each) {
+    for (let i = 0; i < nameCount; i++) unitCost += each[names[i]] * costs[i];
+  }
   const gain = worth - unitCost;
   if (gain <= 0) return NOTHING;
 
   const needs: Record<string, Use> = {};
-  for (const r of names) needs[r] = { worth: costs[r], amount: uses[r] || 0 };
-
-  const missing = (r: string): number => Math.max(0, Math.ceil((uses[r] || 0) - (stock[r] || 0)));
-  const most = Math.max(...names.map(missing));
-  /** The labs stop at the ingredient that runs out, so the scarcest is filled up first, `step` units of it. */
-  const asks = (fill: number): { resource: string; price: number; amount: number }[] =>
-    names.map(r => ({ resource: r, price: prices[r], amount: Math.max(0, missing(r) - most + fill) }));
-  const bill = (fill: number): number => asks(fill).reduce((sum, o) => sum + o.amount * o.price * (1 + MARKET_CUT), 0);
+  const missingCounts = new Array<number>(nameCount);
+  let most = -Infinity;
+  for (let i = 0; i < nameCount; i++) {
+    const r = names[i];
+    const need = uses[r] || 0;
+    needs[r] = { worth: costs[i], amount: need };
+    const miss = Math.max(0, Math.ceil(need - (stock[r] || 0)));
+    missingCounts[i] = miss;
+    if (miss > most) most = miss;
+  }
+  const bill = (fillAmount: number): number => {
+    let sum = 0;
+    for (let i = 0; i < nameCount; i++) {
+      const amount = missingCounts[i] - most + fillAmount;
+      if (amount > 0) sum += amount * prices[i] * (1 + MARKET_CUT);
+    }
+    return sum;
+  };
   let step = 0;
   let over = most + 1;
   while (over - step > 1) {
@@ -281,7 +445,12 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
   /** A small balance still buys one lot, or it would never buy anything. */
   if (step < MIN_LOT && bill(MIN_LOT) <= credits) step = MIN_LOT;
   const short = Math.max(0, bill(Math.min(most, LOTS_AHEAD * MIN_LOT)) - credits);
-  const bids = asks(Math.min(step, most)).filter(o => o.amount >= MIN_LOT);
+  const fill = Math.min(step, most);
+  const bids: Order[] = [];
+  for (let i = 0; i < nameCount; i++) {
+    const amount = missingCounts[i] - most + fill;
+    if (amount >= MIN_LOT) bids.push({ resource: names[i], price: prices[i], amount });
+  }
   return {
     needs,
     bids,
@@ -302,12 +471,18 @@ export interface EnergySale {
 /** The energy to sell for the credits `shopping` is short of, when they gain more than the energy they cost. */
 export function energySale(shopping: Shopping, market: Market, spare: number): EnergySale | null {
   if (shopping.short <= 0) return null;
-  const net = (b: Quote): number => b.price / (1 + shipShare(b.range));
-  const best = market
-    .bids("energy")
-    .filter(b => b.amount >= MIN_LOT)
-    .sort((a, b) => net(b) - net(a))[0];
-  if (!best || net(best) * shopping.creditGain <= 1) return null;
+  const energyBids = market.bids("energy");
+  let best: (typeof energyBids)[number] | undefined;
+  let bestNet = -Infinity;
+  for (const b of energyBids) {
+    if (!(b.amount >= MIN_LOT)) continue;
+    const net = b.price / (1 + shipShare(b.range));
+    if (net > bestNet) {
+      bestNet = net;
+      best = b;
+    }
+  }
+  if (!best || bestNet * shopping.creditGain <= 1) return null;
   const ship = shipShare(best.range);
   const amount = Math.floor(
     Math.min(best.amount, spare / (1 + ship), Math.max(MIN_LOT, Math.ceil(shopping.short / best.price)))
@@ -321,13 +496,17 @@ export const BOOST_CYCLE = BOOST_LIVES * 1500;
 /** Ticks `labs` need for `units` of the target when every raw good is at hand and `stock` holds the rest. */
 export function labTicks(target: string, units: number, stock: Goods, labs: number): number {
   if (labs < 3) return Infinity;
+  const { raws } = rawInfoOf(target);
   const goods: Goods = { ...stock, [target]: 0 };
-  for (const product of recipeChain(target)) for (const r of recipeOf(product)!) if (!recipeOf(r)) goods[r] = Infinity;
+  for (const r of raws) goods[r] = Infinity;
   const { makes } = planRecipe(target, units, goods)!;
-  return Object.keys(makes).reduce(
-    (sum, p) => sum + (makes[p] * firingPeriod(labs, (REACTION_TIME as Goods)[p])) / (FIRE * labs),
-    0
-  );
+  const denom = FIRE * labs;
+  const times = REACTION_TIME as Goods;
+  let sum = 0;
+  for (const p of Object.keys(makes)) {
+    sum += (makes[p] * firingPeriod(labs, times[p])) / denom;
+  }
+  return sum;
 }
 
 /**
@@ -345,11 +524,12 @@ export function shopForBoost(
   let most = 0;
   for (const target of Object.keys(uses)) {
     const { worth, amount } = uses[target];
-    const units = Math.floor(amount - (stock[target] || 0));
+    const held = stock[target] || 0;
+    const units = Math.floor(amount - held);
     if (units < MIN_LOT) continue;
     const list = shopFor(target, amount, worth, stock, market);
     const made = Math.min(units, (units * BOOST_CYCLE) / labTicks(target, units, stock, labs));
-    const total = ((stock[target] || 0) + made) * list.gain;
+    const total = (held + made) * list.gain;
     if (total > most) {
       best = { target, list };
       most = total;
@@ -358,19 +538,24 @@ export function shopForBoost(
   return best;
 }
 
-const factorOf = (boost?: string): number =>
-  (boost && (BOOSTS.work as Record<string, Record<string, number>>)[boost]?.upgradeController) || 1;
-
 /** Controller points one energy gives with these creeps at work. */
 export function pointsPerEnergy(creeps: Creep[]): number {
+  const workBoosts = BOOSTS.work as Record<string, Record<string, number>>;
   let points = 0;
   let count = 0;
   for (const c of creeps) {
     if (c.spawning) continue;
-    const work = c.body.filter(p => p.type === WORK && p.hits !== 0);
-    if (work.length === 0) continue;
-    points += Math.floor(work.reduce((sum, p) => sum + factorOf(p.boost as string | undefined), 0) + 1e-9);
-    count += work.length;
+    let workSum = 0;
+    let workCount = 0;
+    for (const p of c.body) {
+      if (p.type !== WORK || p.hits === 0) continue;
+      const boost = p.boost as string | undefined;
+      workSum += (boost && workBoosts[boost]?.upgradeController) || 1;
+      workCount++;
+    }
+    if (workCount === 0) continue;
+    points += Math.floor(workSum + 1e-9);
+    count += workCount;
   }
   return count === 0 ? 1 : points / count;
 }
@@ -388,15 +573,6 @@ export interface BoostDemand {
   hunterGainEt?: number;
   spawnTickWorth?: number;
 }
-
-const boostFactorsOf = (part: string, effect: string): { boost: string; factor: number }[] => {
-  const table = (BOOSTS as Record<string, Record<string, Record<string, number>>>)[part];
-  if (!table) return [];
-  return Object.entries(table)
-    .map(([boost, effects]) => ({ boost, factor: effects[effect] ?? 1 }))
-    .filter(b => b.factor > 1)
-    .sort((a, b) => b.factor - a.factor);
-};
 
 const addPartUses = (
   uses: Record<string, Use>,
@@ -460,7 +636,9 @@ export function roleBoostUses(demand: BoostDemand, held: Record<string, number>)
     const minerWork = (factor: number): number => Math.ceil(sourceRate / (HARVEST_POWER * factor));
     const dominated = new Set<string>();
     let bestWork = plainWork;
-    for (const { boost, factor } of [...boostFactorsOf(WORK, "harvest")].reverse()) {
+    const harvestFactors = boostFactorsOf(WORK, "harvest");
+    for (let i = harvestFactors.length - 1; i >= 0; i--) {
+      const { boost, factor } = harvestFactors[i];
       const work = minerWork(factor);
       if (work >= bestWork) dominated.add(boost);
       else bestWork = work;
@@ -561,16 +739,11 @@ const compoundUnitCost = (target: string, market: Market, creditOverride?: numbe
   const energyRate = energyBidNet(market.bids("energy")) || market.usual("energy") || 0;
   const credit = creditOverride ?? (energyRate > 0 ? 1 / energyRate : 0);
   if (credit <= 0) return null;
-  const raws = new Set<string>();
-  for (const product of recipeChain(target)) for (const r of recipeOf(product)!) if (!recipeOf(r)) raws.add(r);
-  if (raws.size === 0) return null;
-  const plenty: Goods = {};
-  for (const r of raws) plenty[r] = Infinity;
-  const each = planRecipe(target, 1, plenty)?.uses;
-  if (!each) return null;
+  const { raws, each } = rawInfoOf(target);
+  if (raws.length === 0 || !each) return null;
   let total = 0;
   for (const r of raws) {
-    const offers = (market.asks?.(r) ?? []).filter(o => o.amount >= MIN_LOT);
+    const offers = filterMinLot(market.asks?.(r));
     const price = bidPrice(market.bids(r), offers, credit, Infinity, QUEUE_AHEAD);
     if (price === null) return null;
     total += (each[r] || 0) * price * credit * (1 + MARKET_CUT);
@@ -579,8 +752,14 @@ const compoundUnitCost = (target: string, market: Market, creditOverride?: numbe
 };
 
 export function boostNetGainEt(option: BoostOption): BoostPrice {
-  const boosts = option.boosts.filter(b => b.parts > 0);
-  const names = boosts.map(b => b.mineral);
+  const boosts: BoostDose[] = [];
+  const names: string[] = [];
+  for (const b of option.boosts) {
+    if (b.parts > 0) {
+      boosts.push(b);
+      names.push(b.mineral);
+    }
+  }
   const billSavingsEt = option.plainBillEt - option.boostedBillEt;
   const extraOutputEt = option.extraOutputEt ?? 0;
   const life = option.lifeTicks ?? CREEP_LIFE_TIME;
@@ -599,7 +778,8 @@ export function boostNetGainEt(option: BoostOption): BoostPrice {
   let mineralCostEt = 0;
   let labEnergyEt = 0;
   let labTicksNeeded = 0;
-  const stockLeft: Goods = { ...(option.stock ?? {}) };
+  const hasLabs = Boolean(option.labs && option.labs >= 3);
+  const stockLeft: Goods | null = hasLabs ? { ...(option.stock ?? {}) } : null;
   for (const { mineral, parts } of boosts) {
     const units = parts * LAB_BOOST_MINERAL;
     labEnergyEt += (parts * LAB_BOOST_ENERGY) / life;
@@ -624,11 +804,11 @@ export function boostNetGainEt(option: BoostOption): BoostPrice {
       };
     }
     mineralCostEt += (units * unitCost) / life;
-    if (option.labs && option.labs >= 3) {
+    if (stockLeft !== null) {
       const held = stockLeft[mineral] || 0;
       const needed = Math.max(0, units - held);
       stockLeft[mineral] = Math.max(0, held - units);
-      if (needed > 0) labTicksNeeded += labTicks(mineral, needed, stockLeft, option.labs);
+      if (needed > 0) labTicksNeeded += labTicks(mineral, needed, stockLeft, option.labs!);
     }
   }
   const spawnSavingsEt =
@@ -669,17 +849,18 @@ export function bestBoostPlan(labs: number, demand: BoostDemand, held: Goods, ow
   const ranked: BoostPick[] = [];
   for (const target of Object.keys(uses)) {
     const { worth, amount } = uses[target];
-    const units = Math.floor(amount - (owned[target] || 0));
+    const heldOwned = owned[target] || 0;
+    const units = Math.floor(amount - heldOwned);
     if (units < LAB_BOOST_MINERAL || worth <= 0) continue;
     const list = shopFor(target, amount, worth, owned, market);
     if (list.gain <= 0) continue;
     const ticks = labTicks(target, units, owned, labs);
     if (!Number.isFinite(ticks) || ticks <= 0) continue;
     const made = Math.min(units, (units * BOOST_CYCLE) / ticks);
-    const gainEt = (((owned[target] || 0) + made) * list.gain) / BOOST_CYCLE;
+    const gainEt = ((heldOwned + made) * list.gain) / BOOST_CYCLE;
     const gainPerLabTick = (units * list.gain) / ticks;
     ranked.push({ target, list, units, labTicks: ticks, gainEt, gainPerLabTick });
   }
-  ranked.sort((a, b) => b.gainEt - a.gainEt || b.gainPerLabTick - a.gainPerLabTick);
+  ranked.sort(byBoostPick);
   return { uses, ranked, best: ranked[0] ?? null };
 }
