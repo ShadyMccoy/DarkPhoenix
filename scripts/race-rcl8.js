@@ -15,9 +15,11 @@
  *   --until <n>            Stop at this tick of game time
  *   --resume               Go on from the last saved state of this version
  *   --version <tag>        Name of the run (default: git short hash)
- *   --market <scale>       Other players trade (test/sim/market.js); minerals cost this many times the saved books.
+ *   --market <mode>        Other players trade (test/sim/market.js); minerals cost this many times the saved books.
  *                          We start without credits, so minerals are paid with our own energy and ore.
- *                          "sell": they buy, but sell no minerals, which leaves trading without boosts
+ *                          "sell": they buy, but sell no minerals, which leaves trading without boosts.
+ *                          "cheap": low-price abundant market (scale 0.01, depth 10, 1M starting credits) for boost hill-climbing
+ *   --credits <n>          Override starting credits when --market is enabled
  *   --range <rooms>        How far the energy buyer is, whose shipping we pay (default 34)
  *   --depth <share>        How much of the minerals trades against the saved books (default 1)
  *
@@ -40,7 +42,7 @@ const { execSync, execFile } = require("child_process");
 const { FastSim } = require("../test/sim/fastSim");
 const { add3x3v2, HOME, CORNER, QUAD, GRID } = require("../test/sim/world3x3v2");
 const { TOP, ROOM_CP, totalCp, readRooms, lastingRates, planSkip, applySkip } = require("../test/sim/fastForward");
-const { syntheticMarket, purseRate } = require("../test/sim/market");
+const { syntheticMarket, resolveMarket, purseRate } = require("../test/sim/market");
 const { applyColonyJitter } = require("./audit-gcl");
 
 const RECORDS_DIR = path.resolve(__dirname, "../records");
@@ -99,6 +101,111 @@ function reading(sim, rooms) {
     intentCpu: sim.intentCpuTotal || 0,
     byRoom: Object.fromEntries(rooms.map(r => [r.room, { cp: totalCp(r.level, r.progress), bank: r.bank }]))
   };
+}
+
+function sortCounts(map) {
+  const out = {};
+  for (const key of Object.keys(map).sort()) {
+    if (map[key] > 0) out[key] = map[key];
+  }
+  return out;
+}
+
+function emptyBoostBucket() {
+  return { terminals: 0, labs: 0, boostedCreeps: 0, boostedParts: 0, byCompound: {}, minerals: {} };
+}
+
+/**
+ * Pure read-only boost/lab/terminal/mineral telemetry for the given goal rooms.
+ * Zero entries are omitted from `byCompound` and `minerals` to keep JSON compact.
+ */
+function readBoostTelemetry(sim, roomNames) {
+  const goalSet = roomNames ? new Set(roomNames) : null;
+  const ownerId = sim && sim.user && sim.user._id ? sim.user._id : null;
+  const total = emptyBoostBucket();
+  const byRoom = {};
+  if (goalSet) {
+    for (const room of goalSet) byRoom[room] = emptyBoostBucket();
+  }
+
+  const objects = sim && sim.roomObjects ? Object.values(sim.roomObjects) : [];
+  for (const o of objects) {
+    if (!o || !o.room) continue;
+    if (goalSet && !goalSet.has(o.room)) continue;
+    if (ownerId && o.user && o.user !== ownerId) continue;
+    let bucket = byRoom[o.room];
+    if (!bucket) bucket = byRoom[o.room] = emptyBoostBucket();
+
+    if (o.type === "terminal" || o.type === "lab") {
+      if (o.type === "terminal") {
+        bucket.terminals += 1;
+        total.terminals += 1;
+      } else {
+        bucket.labs += 1;
+        total.labs += 1;
+      }
+      if (o.store) {
+        for (const [res, amount] of Object.entries(o.store)) {
+          if (res === "energy" || !(amount > 0) || !Number.isFinite(amount)) continue;
+          bucket.minerals[res] = (bucket.minerals[res] || 0) + amount;
+          total.minerals[res] = (total.minerals[res] || 0) + amount;
+        }
+      }
+    } else if (o.type === "creep" && Array.isArray(o.body)) {
+      if (o.hits !== undefined && o.hits <= 0) continue;
+      let hasBoost = false;
+      for (const part of o.body) {
+        if (!part || !part.boost || part.hits <= 0) continue;
+        hasBoost = true;
+        bucket.boostedParts += 1;
+        total.boostedParts += 1;
+        bucket.byCompound[part.boost] = (bucket.byCompound[part.boost] || 0) + 1;
+        total.byCompound[part.boost] = (total.byCompound[part.boost] || 0) + 1;
+      }
+      if (hasBoost) {
+        bucket.boostedCreeps += 1;
+        total.boostedCreeps += 1;
+      }
+    }
+  }
+
+  const sortedRooms = {};
+  for (const room of Object.keys(byRoom).sort()) {
+    const b = byRoom[room];
+    sortedRooms[room] = {
+      terminals: b.terminals,
+      labs: b.labs,
+      boostedCreeps: b.boostedCreeps,
+      boostedParts: b.boostedParts,
+      byCompound: sortCounts(b.byCompound),
+      minerals: sortCounts(b.minerals)
+    };
+  }
+  return {
+    terminals: total.terminals,
+    labs: total.labs,
+    boostedCreeps: total.boostedCreeps,
+    boostedParts: total.boostedParts,
+    byCompound: sortCounts(total.byCompound),
+    minerals: sortCounts(total.minerals),
+    byRoom: sortedRooms
+  };
+}
+
+function readCredits(sim) {
+  if (sim && Number.isFinite(sim.credits)) return Number(sim.credits.toFixed(2));
+  if (sim && sim.user && Number.isFinite(sim.user.money)) return Number((sim.user.money / 1000).toFixed(2));
+  return null;
+}
+
+function formatBoostSummary(boosts, credits) {
+  const parts = [`labs=${boosts.labs}`, `term=${boosts.terminals}`, `creeps=${boosts.boostedCreeps}`];
+  const compounds = Object.entries(boosts.byCompound || {}).filter(([, n]) => n > 0);
+  if (compounds.length) parts.push(`(${compounds.map(([k, n]) => `${k}:${n}`).join(",")})`);
+  const mins = Object.entries(boosts.minerals || {}).filter(([, n]) => n > 0);
+  if (mins.length) parts.push(`min=[${mins.map(([k, n]) => `${k}:${n}`).join(",")}]`);
+  if (credits !== undefined && credits !== null) parts.push(`credits=${credits.toLocaleString()}`);
+  return `boosts: ${parts.join(" ")}`;
 }
 
 function ratesBetween(a, b) {
@@ -278,6 +385,8 @@ function race(sim, options = {}) {
   const finished = done();
   const intentCpu = intentBefore + (sim.intentCpuTotal || 0) + state.skippedCpu;
   const topAt = rooms.map(r => (state.levels[r.room] || {})[TOP]).filter(t => t !== undefined);
+  const boosts = readBoostTelemetry(sim, rooms.map(r => r.room));
+  const credits = market ? readCredits(sim) : null;
   return {
     finished,
     score: finished ? clock() : null,
@@ -293,6 +402,8 @@ function race(sim, options = {}) {
     spawns: state.spawns,
     skips: state.skips,
     rooms,
+    boosts,
+    ...(credits !== null ? { credits } : {}),
     errors: sim.errors.length,
     wallSec: Math.round((Date.now() - wallStart) / 1000)
   };
@@ -414,6 +525,7 @@ function parse(argv) {
     if (numbers[a]) out.race[numbers[a]] = Number(argv[++i]);
     else if (a === "--world") out.world = argv[++i];
     else if (a === "--market") out.market = argv[++i];
+    else if (a === "--credits") out.credits = Number(argv[++i]);
     else if (a === "--depth") out.depth = Number(argv[++i]);
     else if (a === "--range") out.range = Number(argv[++i]);
     else if (a === "--draw") out.draw = Number(argv[++i]);
@@ -430,12 +542,12 @@ function parse(argv) {
     else throw new Error(`unknown option ${a}; the header of scripts/race-rcl8.js lists them`);
   }
   if (!WORLDS[out.world]) throw new Error("--world is 2x2, 3x3 or grid");
+  if (out.credits !== undefined && (!(out.credits >= 0) || !Number.isFinite(out.credits))) {
+    throw new Error("--credits must be a non-negative finite number");
+  }
   if (out.market !== undefined) {
-    const sellers = out.market !== "sell";
-    const scale = sellers ? Number(out.market) : 1;
-    if (!(scale > 0)) throw new Error("--market is a number above 0, or sell");
     if (out.sprint) throw new Error("the sprint's stage worlds were grown without a market; race instead");
-    out.trade = { scale, sellers, depth: out.depth, range: out.range };
+    out.trade = resolveMarket(out.market, { depth: out.depth, range: out.range, credits: out.credits });
   }
   return out;
 }
@@ -458,7 +570,11 @@ function main() {
     });
     return;
   }
-  const trade = args.trade ? `-m${args.market}${args.depth ? `x${args.depth}` : ""}${args.range ? `r${args.range}` : ""}` : "";
+  const trade = args.trade
+    ? `-m${args.market}${args.depth ? `x${args.depth}` : ""}${args.range ? `r${args.range}` : ""}${
+        args.credits !== undefined ? `c${args.credits}` : ""
+      }`
+    : "";
   const name = `race-rcl8-${args.world}${trade}-${version}${args.draw ? `-d${args.draw}` : ""}`;
   fs.mkdirSync(RECORDS_DIR, { recursive: true });
   const file = ext => path.join(RECORDS_DIR, `${name}${ext}`);
@@ -475,7 +591,7 @@ function main() {
     sim = buildWorld(args.world, simOptions).sim;
     applyColonyJitter(sim, args.draw);
   }
-  if (market) market.open(sim);
+  if (market) market.open(sim, { setCredits: !args.resume });
   if (args.saveStages) {
     fs.mkdirSync(path.join(STAGES_DIR, args.world), { recursive: true });
     if (!args.resume) for (const f of stageFiles(args.world)) fs.unlinkSync(path.join(STAGES_DIR, args.world, f));
@@ -503,14 +619,19 @@ function main() {
     `floor ${result.floor.toLocaleString()} | simulated ${result.simTicks.toLocaleString()} in ${result.wallSec}s | ` +
       `${result.skips.length} skips | intent CPU ${result.intentCpuPerTick}/t | errors ${result.errors}`
   );
+  console.log(formatBoostSummary(result.boosts, result.credits));
   console.log(`wrote ${path.relative(process.cwd(), file(".json"))}`);
 }
 
 module.exports = {
   race,
   buildWorld,
+  parse,
   ratesBetween,
   averageRates,
+  readBoostTelemetry,
+  readCredits,
+  formatBoostSummary,
   LONGEST_SKIP,
   LONG_SKIP,
   CONFIRM_SPREAD,

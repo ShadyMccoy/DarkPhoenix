@@ -187,9 +187,11 @@ describe("gym 4: buying what our own boosts are made of", function () {
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 
-  it("ingredients that cost more than GH saves are left alone", () => {
-    const sim = world(bot.file, 12e6, { ...BIDS, H: 5000 });
-    for (const o of Object.values(sim.marketOrders) as any[]) if (o.type === "sell" && o.resourceType === "H") o.price = 6e6;
+  it("ingredients that cost more than boosts save are left alone", () => {
+    const sim = world(bot.file, 12e6, { ...BIDS, H: 5000, O: 5000 });
+    for (const o of Object.values(sim.marketOrders) as any[]) {
+      if (o.type === "sell" && (o.resourceType === "H" || o.resourceType === "O")) o.price = 6e6;
+    }
     runFor(sim, 300);
     assert.equal(mine(sim).length, 0);
     assert.equal(sim.credits, 12e6);

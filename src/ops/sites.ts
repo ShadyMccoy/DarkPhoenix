@@ -1,3 +1,4 @@
+import { BOOST_CYCLE, labTicks, shopForBoost, upgraderUses } from "./trade";
 import {
   CREEP_LIFE,
   EXTRACTOR_PERIOD,
@@ -133,13 +134,18 @@ const sourceContainers: Strategy = ({ graph, placement }) => {
   return offers;
 };
 
-function isContainerTileFree(graph: NodeGraph, t: Tile): boolean {
+function isTileBuildableOverRoad(graph: NodeGraph, t: Tile): boolean {
   const k = tile(t);
   if (!graph.occupiedPositions.has(k)) return true;
   if (!graph.roadPositions?.has(k)) return false;
   const room = typeof Game !== "undefined" ? Game.rooms?.[graph.roomName] : undefined;
   if (!room || typeof room.lookForAt !== "function") return false;
-  if (room.lookForAt(LOOK_STRUCTURES, t.x, t.y).some(st => st.structureType !== STRUCTURE_ROAD)) return false;
+  return !room.lookForAt(LOOK_STRUCTURES, t.x, t.y).some(st => st.structureType !== STRUCTURE_ROAD);
+}
+
+function isContainerTileFree(graph: NodeGraph, t: Tile): boolean {
+  if (!isTileBuildableOverRoad(graph, t)) return false;
+  if (!graph.occupiedPositions.has(tile(t))) return true;
   return !graph.openSites?.some(s => s.pos.roomName === graph.roomName && s.pos.x === t.x && s.pos.y === t.y);
 }
 
@@ -655,7 +661,7 @@ const terminalSite: Strategy = ({ graph, placement, budget }) => {
   if (!feedsRooms && lin1Gain <= 0 && !marketOpen) return [];
   const labPlan = marketOpen ? computeLabSite(graph, placement) : null;
   const labSpot =
-    labPlan && labPlan.labs.length >= 3 && !graph.occupiedPositions.has(tile(labPlan.terminal))
+    labPlan && labPlan.labs.length >= 3 && isTileBuildableOverRoad(graph, labPlan.terminal)
       ? {
           structureType: STRUCTURE_TERMINAL,
           x: labPlan.terminal.x,
@@ -664,7 +670,7 @@ const terminalSite: Strategy = ({ graph, placement, budget }) => {
         }
       : null;
   const spot = labSpot ?? placement.terminal;
-  if (!spot || graph.occupiedPositions.has(tile(spot))) return [];
+  if (!spot || !isTileBuildableOverRoad(graph, spot)) return [];
   return [{ ...spot, gainEt: feedsRooms || marketOpen ? TERMINAL_GAIN_ET : lin1Gain, why: "shipping and market" }];
 };
 
@@ -697,27 +703,81 @@ function tenderUpkeep(budget: number, labs: number, walk: number): { upkeepEt: n
   };
 }
 
-function labGainEt(standing: number, stock: Goods, budget: number, walk: number, market: Market): number {
+function upgraderWorkParts(graph: NodeGraph, ops: Op[]): number {
+  const ctrlId = graph.controllerNode?.id;
+  const spawnId = graph.spawnNode?.id;
+  const sinkSpawns = new Set<string>();
+  let upgradeEt = 0;
+  let minedEt = 0;
+  for (const op of ops) {
+    if (op.kind === "upgrade") {
+      upgradeEt += rateOf(op.score, "control");
+      sinkSpawns.add(`spawn:${op.id}`);
+    } else if (
+      (op.kind === "haul" || op.kind === "roadHaul") &&
+      spawnId &&
+      ctrlId &&
+      op.inputs.supply.at === spawnId &&
+      op.inputs.toNodeId === ctrlId
+    ) {
+      sinkSpawns.add(`spawn:${op.id}`);
+    } else if (op.kind === "mine" || op.kind === "work") {
+      minedEt += rateOf(op.score, "energy");
+    }
+  }
+  let harvestBodyEt = 0;
+  for (const op of ops) {
+    if (op.kind !== "spawn" || sinkSpawns.has(op.id) || op.id.startsWith("spawn:build:")) continue;
+    harvestBodyEt += op.score.energyEt;
+  }
+  const inflowEt = Math.max(0, graph.spawnNode?.inflowEt ?? 0);
+  const raw = Math.max(upgradeEt, minedEt + inflowEt - harvestBodyEt);
+  return graph.rooms[graph.roomName].rcl === 8 ? Math.min(15, raw) : raw;
+}
+
+function ownBoostGainEt(labs: number, stock: Goods, upkeepEt: number, market: Market, workParts: number): number {
+  if (labs < 3 || workParts <= 0 || typeof BOOSTS === "undefined") return 0;
+  const uses = upgraderUses(workParts, stock);
+  const picked = shopForBoost(labs, uses, stock, market);
+  if (!picked || picked.list.gain <= 0) return 0;
+  const { target, list } = picked;
+  const units = Math.floor((uses[target]?.amount ?? 0) - (stock[target] || 0));
+  if (units <= 0) return 0;
+  const ticks = labTicks(target, units, stock, labs);
+  const made = Math.min(units, (units * BOOST_CYCLE) / ticks);
+  const gainEt = (made * list.gain) / BOOST_CYCLE;
+  return gainEt > upkeepEt ? gainEt - upkeepEt : 0;
+}
+
+function labGainEt(
+  standing: number,
+  stock: Goods,
+  budget: number,
+  walk: number,
+  market: Market,
+  workParts = 0
+): number {
+  const uses = workParts > 0 && typeof BOOSTS !== "undefined" ? upgraderUses(workParts, stock) : {};
+  const netFor = (labs: number, hire: number, upkeepEt: number): number => {
+    const choice = chooseGoal(labs, stock, stock, upkeepEt, hire, market, undefined, uses);
+    const stockNet = choice ? Math.max(0, choice.gainEt - upkeepEt) : 0;
+    const ownNet = ownBoostGainEt(labs, stock, upkeepEt, market, workParts);
+    return Math.max(stockNet, ownNet);
+  };
   if (standing < 3) {
     const t3 = tenderUpkeep(budget, 3, walk);
     if (!t3) return 0;
-    const choice = chooseGoal(3, stock, stock, t3.upkeepEt, t3.hire, market);
-    if (!choice) return 0;
-    const net = choice.gainEt - t3.upkeepEt;
+    const net = netFor(3, t3.hire, t3.upkeepEt);
     return net > 0 ? net / (3 - standing) : 0;
   }
   const tCur = tenderUpkeep(budget, standing, walk);
   const tNext = tenderUpkeep(budget, standing + 1, walk);
   if (!tCur || !tNext) return 0;
   const minGain = COST.lab ?? 50000;
-  const cur = chooseGoal(standing, stock, stock, tCur.upkeepEt, minGain, market);
-  const next = chooseGoal(standing + 1, stock, stock, tNext.upkeepEt, minGain, market);
-  if (!next) return 0;
-  const curNet = cur ? Math.max(0, cur.gainEt - tCur.upkeepEt) : 0;
-  return Math.max(0, next.gainEt - tNext.upkeepEt - curNet);
+  return Math.max(0, netFor(standing + 1, minGain, tNext.upkeepEt) - netFor(standing, minGain, tCur.upkeepEt));
 }
 
-const labSite: Strategy = ({ graph, placement, budget }) => {
+const labSite: Strategy = ({ graph, placement, ops, budget }) => {
   const { rcl } = graph.rooms[graph.roomName];
   const cap = CONTROLLER_STRUCTURES[STRUCTURE_LAB]?.[rcl] ?? 0;
   const standing = graph.built.lab ?? 0;
@@ -731,13 +791,20 @@ const labSite: Strategy = ({ graph, placement, budget }) => {
   const site = computeLabSite(graph, placement);
   if (!site || site.labs.length < 3 || site.terminal.x !== termPos.x || site.terminal.y !== termPos.y) return [];
   const standingLabs = new Set((graph.labPositions ?? []).map(tile));
-  if (site.labs.slice(0, 2).some(s => graph.occupiedPositions.has(tile(s)) && !standingLabs.has(tile(s)))) return [];
-  const spot = site.labs.slice(0, cap).find(s => !graph.occupiedPositions.has(tile(s)));
+  if (site.labs.slice(0, 2).some(s => !standingLabs.has(tile(s)) && !isTileBuildableOverRoad(graph, s))) return [];
+  const spot = site.labs.slice(0, cap).find(s => !standingLabs.has(tile(s)) && isContainerTileFree(graph, s));
   if (!spot) return [];
   const walk =
     graph.spawnNode.edges?.[graph.terminalNode.id]?.dist ??
     Math.max(Math.abs(termPos.x - graph.spawnNode.x), Math.abs(termPos.y - graph.spawnNode.y));
-  const gainEt = labGainEt(standing, labStock(graph, terminal), budget, walk, graph.market);
+  const gainEt = labGainEt(
+    standing,
+    labStock(graph, terminal),
+    budget,
+    walk,
+    graph.market,
+    upgraderWorkParts(graph, ops)
+  );
   if (gainEt <= 0) return [];
   return [
     {

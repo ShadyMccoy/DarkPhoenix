@@ -1,7 +1,12 @@
+import { BOOST_MULTS, BodyShape, boostMult } from "../../sizing";
+import type { BoostInput, CreepOpType } from "../contract";
+import { BoostSpec, boostMinerals, stepBoost } from "./react";
+import { CARRY_CAP, haulRate, loadedTripTicks } from "../../primitives";
 import {
   INTENT_CPU,
   biggestPile,
   bodyAmort,
+  boostOf,
   crewed,
   haulPath,
   heldForBodies,
@@ -27,10 +32,7 @@ import {
 } from "./shared";
 import type { NodeGraph, OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
-import { haulRate, loadedTripTicks } from "../../primitives";
 import { linkExpectingShot, noteLinkInflow } from "./link";
-import type { BodyShape } from "../../sizing";
-import type { CreepOpType } from "../contract";
 import { moveToward } from "./move";
 import { stepOffBusyTile } from "../traffic";
 
@@ -211,12 +213,33 @@ function hubTermLoadStorage(fromNode: WorldNode, toNode: WorldNode, creep: Creep
   return hasSourceHaul ? storage : undefined;
 }
 
+export function boostMultFor(kind: keyof typeof BOOST_MULTS, boost?: BoostInput): number {
+  let mult = 1;
+  for (const m of boostMinerals(boost)) mult = Math.max(mult, boostMult(kind, m));
+  return mult;
+}
+
 // =========================================================================
 // 3. hauling — moves energy fromNode -> toNode (spawn refills first!)
 // =========================================================================
-export function scoreHaul(body: BodyShape, dist: number, arrivalTtl: number, maxFlow: number): OpScore {
+export function scoreHaul(
+  body: BodyShape,
+  dist: number,
+  arrivalTtl: number,
+  maxFlow: number,
+  boost?: BoostInput
+): OpScore {
   if (arrivalTtl <= 0 || body.carry <= 0) return invalidScore("no arrival ttl or CARRY");
-  const gross = Math.min(haulRate(body.carry, Math.max(dist, 1)), maxFlow);
+  const d = Math.max(dist, 1);
+  const carryMult = boostMultFor("carry", boost);
+  const moveMult = boostMultFor("move", boost);
+  let rate = haulRate(body.carry, d);
+  if (carryMult !== 1 || moveMult !== 1) {
+    const loaded = body.move > 0 ? Math.max(1, Math.ceil((body.work + body.carry) / (body.move * moveMult))) : 1;
+    const empty = body.move > 0 ? Math.max(1, Math.ceil(body.work / (body.move * moveMult))) : 1;
+    rate = (body.carry * CARRY_CAP * carryMult) / (d * (loaded + empty));
+  }
+  const gross = Math.min(rate, maxFlow);
   const { energyEt, spawnPartsEt } = bodyAmort(body, arrivalTtl);
   // Hauler issues ~1 move intent almost every tick
   const cpuPerTick = INTENT_CPU + 0.05;
@@ -237,7 +260,8 @@ export function runHauling(
   creep: Creep,
   tripTicks = 0,
   roundTripTicks = tripTicks,
-  leave = 0
+  leave = 0,
+  boost?: BoostSpec
 ): Report<"energy"> {
   const c0 = nowCpu();
   let output = 0;
@@ -248,6 +272,7 @@ export function runHauling(
     cpu: nowCpu() - c0,
     deliveredTtl
   });
+  if (stepBoost(creep, boost, boost?.labNode?.labs, boost?.labNode?.posts)) return done();
 
   const carried = creep.store[RESOURCE_ENERGY];
   let capValue: number | undefined;
@@ -725,7 +750,7 @@ export function runHauling(
       if (output > 0 && carried - output === 0) finishDeliveryReturn();
       return done();
     }
-    if (ctrlCont && !ringFull) {
+    if (ctrlCont && !ringFull && fromNode.room === toNode.room) {
       if (!near(creep, ctrlCont)) creep.moveTo(ctrlCont, haulMoveOpts(8));
       return done();
     }
@@ -966,9 +991,27 @@ export function runTeller(hubNode: WorldNode, ctrlNode: WorldNode | undefined, c
   return done();
 }
 
+function effectiveMove(creep: Creep): number {
+  const move = creep.getActiveBodyparts(MOVE);
+  if (move <= 0 || !creep.body?.length) return move;
+  let total = 0;
+  let boosted = false;
+  for (const p of creep.body) {
+    if (p.type !== MOVE || p.hits <= 0) continue;
+    const mult = boostOf(p).fatigue;
+    if (mult && mult > 1) {
+      total += mult;
+      boosted = true;
+    } else {
+      total += 1;
+    }
+  }
+  return boosted ? total : move;
+}
+
 export function haulRun(
   graph: NodeGraph,
-  i: { supply: { at: string }; toNodeId: string; dist: number; leave?: number },
+  i: { supply: { at: string }; toNodeId: string; dist: number; leave?: number; boost?: BoostInput },
   creep: Creep,
   roaded: boolean,
   tiles: number
@@ -980,17 +1023,35 @@ export function haulRun(
     const ctrl = graph.controllerNode ?? undefined;
     return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);
   }
-  const steps = roaded && tiles > 0 ? tiles : Math.max(1, i.dist - 1);
+  const edge = from.edges?.[to.id];
+  const hasEdge = edge !== undefined && edge.dist > 0 && i.dist >= edge.dist;
+  const excess = hasEdge ? i.dist - edge.dist : 0;
+  const loadedEdge = hasEdge ? (edge.dist > edge.steps ? 2 * edge.dist - edge.steps : edge.steps) : undefined;
+  const steps =
+    !roaded && loadedEdge !== undefined
+      ? Math.max(1, loadedEdge + excess - 1)
+      : roaded && tiles > 0
+      ? tiles
+      : Math.max(1, i.dist - 1);
   const work = creep.getActiveBodyparts(WORK);
   const carry = creep.getActiveBodyparts(CARRY);
   const move = creep.getActiveBodyparts(MOVE);
-  const wait = move > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * move)) : 0;
-  const loadedTicks = loadedTripTicks(work, carry, move, steps, roaded);
-  const emptyPace = move <= 0 ? 1 : Math.max(1, Math.ceil(work / (move * (roaded ? 2 : 1))));
-  const emptySteps = roaded && work * 5 <= move ? Math.max(1, Math.min(steps, i.dist - 1)) : steps;
+  const effMove = effectiveMove(creep);
+  const wait = effMove > 0 && creep.fatigue > 0 ? Math.ceil(creep.fatigue / (2 * effMove)) : 0;
+  const unpavedExtra = roaded && hasEdge && edge.dist > edge.steps ? 2 * (edge.dist - edge.steps) : 0;
+  const loadedTicks = loadedTripTicks(work, carry, effMove, steps, roaded) + unpavedExtra;
+  const emptyPace = effMove <= 0 ? 1 : Math.max(1, Math.ceil(work / (effMove * (roaded ? 2 : 1))));
+  const emptySteps =
+    !roaded && hasEdge
+      ? Math.max(1, edge.steps + excess - 1)
+      : roaded && work * 5 <= move
+      ? Math.max(1, Math.min(steps, i.dist - 1))
+      : steps;
   const tripTicks = wait + loadedTicks;
   const roundTripTicks = wait + emptySteps * emptyPace + loadedTicks;
-  return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0);
+  const labNode = i.boost?.labNodeId ? graph.nodes[i.boost.labNodeId] : graph.labNode ?? undefined;
+  const boost = i.boost && labNode ? { mineral: i.boost.mineral, minerals: i.boost.minerals, labNode } : undefined;
+  return runHauling(from, to, creep, tripTicks, roundTripTicks, i.leave ?? 0, boost);
 }
 
 export const haulOp: CreepOpType<"haul"> = {
@@ -1003,7 +1064,7 @@ export const haulOp: CreepOpType<"haul"> = {
       "energy",
       i.toNodeId,
       i.crew,
-      ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate),
+      ttl => scoreHaul(i.crew.body, i.dist, ttl, i.supply.rate, i.boost),
       i.supply.rate,
       i.supply
     ),

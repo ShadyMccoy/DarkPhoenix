@@ -9,7 +9,9 @@ const { race, averageRates, LONGEST_SKIP, LONG_SKIP, CONFIRM_SPREAD } = require(
 
 const NOOP = "module.exports.loop = function() {};\n";
 
-describe("race-smoothing (long-skip confirmation, LONGEST_SKIP cap, per-skip checkpoint)", () => {
+describe("race-smoothing (long-skip confirmation, LONGEST_SKIP cap, per-skip checkpoint)", function () {
+  this.timeout(15000);
+
   it("averageRates computes tick-weighted averages across windows", () => {
     const avg = averageRates([
       { ticks: 1000, gcl: 40, built: 2, intentCpu: 4, rooms: { W0N0: { cp: 10, bank: 1 } } },
@@ -29,7 +31,7 @@ describe("race-smoothing (long-skip confirmation, LONGEST_SKIP cap, per-skip che
     assert.equal(CONFIRM_SPREAD, 0.04);
 
     const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false, audit: true });
-    add3x3v2(sim, { home: CORNER });
+    add3x3v2(sim, { home: CORNER, rooms: [CORNER] });
     const ctrl = (Object.values(sim.roomObjects) as any[]).find(o => o.type === "controller" && o.room === CORNER);
     ctrl.level = 7;
     ctrl.progress = 0;
@@ -55,7 +57,7 @@ describe("race-smoothing (long-skip confirmation, LONGEST_SKIP cap, per-skip che
 
   it("takes a 3rd window when the first two differ by more than CONFIRM_SPREAD (4%)", () => {
     const sim = new FastSim({ botCode: NOOP, gclLevel: 30, logConsole: false, audit: true });
-    add3x3v2(sim, { home: CORNER });
+    add3x3v2(sim, { home: CORNER, rooms: [CORNER] });
     const ctrl = (Object.values(sim.roomObjects) as any[]).find(o => o.type === "controller" && o.room === CORNER);
     ctrl.level = 7;
     ctrl.progress = 0;

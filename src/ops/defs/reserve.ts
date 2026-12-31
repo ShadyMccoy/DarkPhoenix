@@ -1,6 +1,7 @@
 import {
   CLAIM_LIFE,
   INTENT_CPU,
+  INVADER,
   crewTake,
   invalidScore,
   markArrived,
@@ -53,7 +54,8 @@ export function runReserve(controllerNode: WorldNode, creep: Creep): Report<"cla
   if (ctrl.reservation && ctrl.reservation.username === creep.owner?.username && ctrl.reservation.ticksToEnd >= 4996) {
     return done(deliveredTtl);
   }
-  if (creep.reserveController(ctrl) === OK) {
+  const isInvaders = ctrl.reservation?.username === INVADER;
+  if ((isInvaders ? creep.attackController(ctrl) : creep.reserveController(ctrl)) === OK) {
     output = creep.getActiveBodyparts(CLAIM);
   }
   return done(deliveredTtl);

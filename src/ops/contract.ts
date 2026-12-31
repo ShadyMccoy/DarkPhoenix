@@ -76,17 +76,23 @@ interface Carry extends Fed {
   leave?: number;
 }
 
+export interface BoostInput {
+  mineral?: ResourceConstant;
+  minerals?: ResourceConstant[];
+  labNodeId?: string;
+}
+
 export interface Inputs {
   spawn: Hire & { at: string; forId: string };
   /** With `handTo` the crew stands beside that node and puts what it mines straight into it. */
-  mine: Crewed & { sourceNodeId: string; sourceRate: number; handTo?: string };
-  haul: Carry;
-  roadHaul: Carry & { tiles: number; swampTiles?: number };
+  mine: Crewed & { sourceNodeId: string; sourceRate: number; handTo?: string; boost?: BoostInput };
+  haul: Carry & { boost?: BoostInput };
+  roadHaul: Carry & { tiles: number; swampTiles?: number; boost?: BoostInput };
   link: { supply: Flow<"energy">; toNodeId: string; range: number };
   upgrade: Fed & {
     controllerNodeId: string;
     eachCap: number;
-    boost?: { mineral: ResourceConstant; labNodeId: string };
+    boost?: BoostInput;
   };
   work: Crewed & {
     spawnNodeId: string;
@@ -95,7 +101,7 @@ export interface Inputs {
     dist: number;
     feedSpawn: boolean;
   };
-  build: Fed & { site: Site };
+  build: Fed & { site: Site; boost?: BoostInput };
   repair: Fed;
   reserve: Crewed & { controllerNodeId: string; sources: number };
   fill: Fed;
@@ -125,6 +131,7 @@ export interface Inputs {
     amount: number;
     cost: number;
     range: number;
+    resource?: ResourceConstant;
   };
   claim: Crewed & { controllerNodeId: string };
   unclaim: { controllerNodeId: string; room: string };
@@ -136,7 +143,7 @@ export interface Inputs {
   /** Takes down one of the walls that seal a source or a controller. */
   breach: Crewed & { nodeId: string; wall: Tile; hits: number };
   /** Kills the keeper of each of `lairs` lairs as it comes out. */
-  hunt: Crewed & { room: string; lairs: number };
+  hunt: Crewed & { room: string; lairs: number; boost?: BoostInput };
   /** `decay` is the hits a tick lost by the roads and containers the towers look after. */
   tower: { room: string; count: number; raided: boolean; decay: number };
   /** Creeps no job wants. `refund` is what each gives back once it is at the spawn, `walk` ticks from now. */
@@ -165,7 +172,7 @@ export interface Yields {
   react: "compound";
   sell: "credits";
   bid: "mineral";
-  send: "energy";
+  send: "energy" | "mineral" | "compound";
   claim: "room";
   unclaim: "room";
   scout: "sight";

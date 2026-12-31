@@ -348,8 +348,13 @@ export function runFilling(
   if (retireEmpty && carried === 0) {
     creep.memory.retired = true;
     creep.memory.toSpawn = false;
+    if (hub.spawns && hub.spawns.length > 0) creep.memory.recycle = true;
     stepOffExit(creep, hub, { reusePath: 4 });
     return done();
+  }
+  if (!retireEmpty && carried === 0 && (creep.memory.retired || creep.memory.recycle)) {
+    delete creep.memory.retired;
+    delete creep.memory.recycle;
   }
 
   // Loading; an idle filler also tops up here unless retiring.

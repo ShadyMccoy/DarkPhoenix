@@ -341,4 +341,46 @@ describe("ctrl bridge overflow (no dumping onto full ctrlCont)", () => {
     runHauling(makeSpawnNode(), makeCtrlNode({ linkFed: true, withLink: true }), h.creep, 20, 40);
     assert.lengthOf(h.drops, 1);
   });
+
+  it("drops overflow for cross-room source->ctrl haulers when linkFed ctrlCont is full instead of stalling", () => {
+    const remoteSrc = {
+      id: "src:r0",
+      kind: "source",
+      room: "W5S25",
+      x: 38,
+      y: 14,
+      bufferedEnergy: 2000,
+      stores: [],
+      piles: [],
+      edges: {}
+    } as unknown as WorldNode;
+    const hAdj = makeCreep({ x: 33, y: 34, energy: 900, capacity: 900, d: true, job: "haul:src:r0->ctrl:c0" });
+    runHauling(remoteSrc, makeCtrlNode({ contEnergy: 2000, linkFed: true, withLink: true }), hAdj.creep, 120, 240);
+    assert.lengthOf(hAdj.transfers, 0);
+    assert.lengthOf(hAdj.moves, 1);
+
+    const hOn = makeCreep({ x: 34, y: 34, energy: 900, capacity: 900, d: true, job: "haul:src:r0->ctrl:c0" });
+    runHauling(remoteSrc, makeCtrlNode({ contEnergy: 2000, linkFed: true, withLink: true }), hOn.creep, 120, 240);
+    assert.lengthOf(hOn.drops, 1);
+    assert.lengthOf(hOn.transfers, 0);
+  });
+
+  it("still transfers into linkFed ctrlCont for cross-room source->ctrl haulers when room exists", () => {
+    const remoteSrc = {
+      id: "src:r0",
+      kind: "source",
+      room: "W5S25",
+      x: 38,
+      y: 14,
+      bufferedEnergy: 2000,
+      stores: [],
+      piles: [],
+      edges: {}
+    } as unknown as WorldNode;
+    const h = makeCreep({ x: 33, y: 34, energy: 900, capacity: 900, d: true, job: "haul:src:r0->ctrl:c0" });
+    runHauling(remoteSrc, makeCtrlNode({ contEnergy: 1500, linkFed: true, withLink: true }), h.creep, 120, 240);
+    assert.lengthOf(h.drops, 0);
+    assert.lengthOf(h.transfers, 1);
+    assert.equal(h.transfers[0].id, "ctrl-cont");
+  });
 });

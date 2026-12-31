@@ -1,9 +1,9 @@
+import { Amount, Report, amount, flow } from "../flow";
+import { BANK_KEEP_FREE, CLAIM_LIFE, INTENT_CPU, PLAN_INTERVAL, near, nowCpu, storageOf } from "./shared";
 import { CREEP_LIFE, FIGHT_PART_COST, PART_COST, loadedTripTicks } from "../../primitives";
 import type { Inputs, RunContext, StructureOpType } from "../contract";
-import type { WorldNode } from "../types";
-import { BANK_KEEP_FREE, CLAIM_LIFE, INTENT_CPU, PLAN_INTERVAL, near, nowCpu, storageOf } from "./shared";
-import { Amount, Report, amount, flow } from "../flow";
 import { CPU_PRICE } from "../upgradeScore";
+import type { WorldNode } from "../types";
 import { moveToward } from "./move";
 import { roomsRange } from "../paths";
 
@@ -89,18 +89,24 @@ export function runRecycling({ graph, wanted }: RunContext, i: Inputs["recycle"]
   if (!hub || !first) return done();
   const home: Desk = { room: hub.room, x: hub.x, y: hub.y, at: hub.id, spawn: first, storage: storageOf(hub) };
   const taking = new Set<string>();
+  const own = idIn(graph.roomName);
   const send = (c: Creep, desk: Desk): void => {
     if (!near(c, desk.spawn)) moveToward(c, desk, 1);
     else if (!taking.has(desk.at) && desk.spawn.recycleCreep(c) === OK) {
       taking.add(desk.at);
+      c.memory.job = own;
       gave.push(amount("energy", desk.at, refundOf(c.body, c.ticksToLive ?? 0) + c.store[RESOURCE_ENERGY]));
     }
   };
   const named = new Set(i.creeps.map(c => c.name));
   const { creeps } = graph.rooms[graph.roomName];
-  const own = idIn(graph.roomName);
   for (const c of creeps) {
-    if (c.memory.recycle && !c.spawning && isRelieved(c, creeps, wanted?.get(c.memory.job ?? "") ?? 0)) {
+    if (
+      c.memory.recycle &&
+      !c.spawning &&
+      c.room.name === deskFor(c, home).room &&
+      isRelieved(c, creeps, wanted?.get(c.memory.job ?? "") ?? 0)
+    ) {
       c.memory = { job: own, opRoom: graph.roomName };
     }
     if (c.memory.job === own) {

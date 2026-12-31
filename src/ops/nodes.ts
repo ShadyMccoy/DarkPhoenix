@@ -58,6 +58,7 @@ import {
   ClaimTarget,
   Colony,
   Den,
+  HeldRemote,
   NodeEdge,
   NodeGraph,
   Op,
@@ -71,12 +72,12 @@ import {
 import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
 import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
 import { KEEPER_REACH, setPerils } from "./perils";
-import { hoardNow, openStores, readHoards } from "./hoards";
 import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { claimOpensIn, hunterBody } from "../sizing";
 import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
+import { hoardNow, openStores, readHoards } from "./hoards";
 import { findPosts } from "./labs";
 import { keepForTender } from "./traffic";
 import { nearer } from "./stock";
@@ -1197,6 +1198,7 @@ const expiredClaims = (known: ObservedNode[]): Set<string> =>
   );
 
 const INVADER = "Invader";
+const RESERVE_MAX = 5000;
 
 const isInvaderReserved = (ctrl: StructureController | undefined | null): boolean =>
   Boolean(ctrl && !ctrl.owner && ctrl.reservation?.username === INVADER && ctrl.reservation.ticksToEnd > 0);
@@ -1290,7 +1292,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   const known = Object.values(worldCache);
   const sources = known.filter(o => o.kind === "source");
   // Before anything is walked.
-  const { hunts, pending } = readHunts(sources, hubs, atOnce);
+  const { hunts, pending } = readHunts(sources, hubs, atOnce, rooms);
   const held = heldRooms(hunts, hubs);
   shutRooms(hunts, held);
   setPerils(readPerils(held, rooms));
@@ -1484,14 +1486,57 @@ const barredNow = (): string[] => {
 
 type Hunts = Record<string, Hunt & { home: string }>;
 
+const ATTACK_BOOSTS: ("XUH2O" | "UH2O" | "UH")[] = ["XUH2O", "UH2O", "UH"];
+const boostMineralPerPart = (): number => (typeof LAB_BOOST_MINERAL !== "undefined" ? LAB_BOOST_MINERAL : 30);
+const boostEnergyPerPart = (): number => (typeof LAB_BOOST_ENERGY !== "undefined" ? LAB_BOOST_ENERGY : 20);
+
+function hubHunterBody(roomName: string, sources: number, lap: number, scans?: Map<string, RoomScan>) {
+  const room = Game.rooms[roomName];
+  if (!room || room.energyCapacityAvailable <= 0) return null;
+  const plain = hunterBody(room.energyCapacityAvailable, sources, lap);
+  if (plain) return plain;
+  const cached = scans?.get(roomName) ?? tickCache?.rooms.get(roomName);
+  const scan = cached && cached.room === room ? cached : scanRoom(room, safeGetTerrain(roomName));
+  const terminal = scan.terminal;
+  const labs = scan.activeLabs;
+  if (!terminal || labs.length < 3 || !scan.terrain) return null;
+  const blocked = getRoomObstacles(scan).obstaclePositions;
+  const free = (x: number, y: number): boolean =>
+    scan.terrain!.get(x, y) !== TERRAIN_MASK_WALL && !blocked.has(x * 50 + y);
+  const at = (s: Structure): { x: number; y: number } => ({ x: s.pos.x, y: s.pos.y });
+  if (!findPosts(labs.map(at), at(terminal), free)) return null;
+  const storage = scan.storages[0];
+  const minPerPart = boostMineralPerPart();
+  const enPerPart = boostEnergyPerPart();
+  const energy =
+    (terminal.store[RESOURCE_ENERGY] ?? 0) +
+    (storage?.store[RESOURCE_ENERGY] ?? 0) +
+    labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+  for (const attack of ATTACK_BOOSTS) {
+    const cand = hunterBody(room.energyCapacityAvailable, sources, lap, { attack });
+    if (!cand || !cand.attack) continue;
+    const stock =
+      (terminal.store[attack] ?? 0) +
+      (storage?.store[attack] ?? 0) +
+      labs.reduce((sum, l) => sum + (l.store[attack] ?? 0), 0);
+    if (stock >= cand.attack * minPerPart && energy >= cand.attack * enPerPart) return cand;
+  }
+  return null;
+}
+
 /** The keeper rooms to hunt in. While walks are not known yet, those hunted in now. */
-function readHunts(sources: ObservedNode[], hubs: Place[], atOnce: boolean): { hunts: Hunts; pending: boolean } {
+function readHunts(
+  sources: ObservedNode[],
+  hubs: Place[],
+  atOnce: boolean,
+  scans?: Map<string, RoomScan>
+): { hunts: Hunts; pending: boolean } {
   const shut = barredNow();
   const hunted = new Set(flatMap(hubs, h => huntedBy(h.room)));
-  const { nearest, pending } = nearestHunts(sources, hubs, shut, room => atOnce || hunted.has(room));
+  const { nearest, pending } = nearestHunts(sources, hubs, shut, room => atOnce || hunted.has(room), scans);
   const hunts = pending
     ? undefined
-    : keeperRoomsKept(nearest, sources, hubs, shut, roomFacts(), heldRooms(nearest, hubs), atOnce);
+    : keeperRoomsKept(nearest, sources, hubs, shut, roomFacts(), heldRooms(nearest, hubs), atOnce, scans);
   if (hunts) return { hunts, pending: false };
   const held: Hunts = {};
   for (const room of Object.keys(nearest)) if (hunted.has(room)) held[room] = nearest[room];
@@ -1503,7 +1548,8 @@ function nearestHunts(
   sources: ObservedNode[],
   hubs: Place[],
   shut: string[],
-  atOnce: (room: string) => boolean
+  atOnce: (room: string) => boolean,
+  scans?: Map<string, RoomScan>
 ): { nearest: Hunts; pending: boolean } {
   const nearest: Hunts = {};
   let pending = false;
@@ -1514,7 +1560,7 @@ function nearestHunts(
     if (inReach.length === 0) continue;
     const here = sources.filter(s => s.room === room);
     for (const hub of inReach) {
-      if (!hunterBody(Game.rooms[hub.room].energyCapacityAvailable, here.length, 0)) continue;
+      if (!hubHunterBody(hub.room, here.length, 0, scans)) continue;
       const hunt = askHunt(hub, room, here, shut, atOnce(room));
       if (hunt === undefined) pending = true;
       else if (hunt && (!nearest[room] || hunt.walk < nearest[room].walk)) nearest[room] = { ...hunt, home: hub.room };
@@ -1632,7 +1678,8 @@ function rankKeeperRooms(
   shut: string[],
   rooms: Record<string, ObservedRoom>,
   held: Set<string>,
-  atOnce: boolean
+  atOnce: boolean,
+  scans?: Map<string, RoomScan>
 ): { scores: Record<string, KeeperScore>; groupOf: Record<string, string> } | undefined {
   const hubByRoom = new Map(hubs.map(h => [h.room, h]));
   const otherReachable = new Map<string, Set<string>>();
@@ -1661,8 +1708,7 @@ function rankKeeperRooms(
     const dists = measureKeeperDists(hub, room, here, sources, shut, rooms, atOnce);
     if (!dists) return undefined;
     const rawOwnEt = dists.own.reduce((sum, d) => (Number.isFinite(d) ? sum + richSourceNetEt(d, true) : sum), 0);
-    const budget = Game.rooms[hunt.home]?.energyCapacityAvailable ?? 0;
-    const body = budget > 0 ? hunterBody(budget, here.length, hunt.lap) : null;
+    const body = hubHunterBody(hunt.home, here.length, hunt.lap, scans);
     const hunterEt = body ? (body.move * 50 + body.attack * 80 + body.heal * 250) / CREEP_LIFE : 0;
     const ownEt = Math.max(0, rawOwnEt - hunterEt);
     const blockedCentres = otherReachable.get(hunt.home);
@@ -1737,7 +1783,8 @@ function keeperRoomsKept(
   shut: string[],
   rooms: Record<string, ObservedRoom>,
   held: Set<string>,
-  atOnce: boolean
+  atOnce: boolean,
+  scans?: Map<string, RoomScan>
 ): Hunts | undefined {
   const byHome = new Map<string, string[]>();
   for (const [room, hunt] of Object.entries(hunts)) {
@@ -1753,7 +1800,7 @@ function keeperRoomsKept(
     }
   }
   if (!hasMulti) return hunts;
-  const ranking = rankKeeperRooms(hunts, sources, hubs, shut, rooms, held, atOnce);
+  const ranking = rankKeeperRooms(hunts, sources, hubs, shut, rooms, held, atOnce, scans);
   if (!ranking) return undefined;
   const { scores, groupOf } = ranking;
   const kept: Record<string, Hunt & { home: string }> = {};
@@ -1849,6 +1896,53 @@ const canClearCore = (
   }
   return true;
 };
+
+/** Invaders hold it with no core left to renew their reservation, so every CLAIM there brings its end nearer. */
+const canWearDown = (
+  o: ObservedNode,
+  liveCtrl: StructureController | undefined | null,
+  me: string | undefined
+): boolean => {
+  const { core, closedUntil = 0 } = roomFacts()[o.room] ?? {};
+  const held = (o.takenUntil ?? 0) - Game.time;
+  return (
+    Boolean(o.taken && o.invaders) &&
+    held > 0 &&
+    held <= RESERVE_MAX &&
+    !core &&
+    closedUntil <= Game.time &&
+    !o.sealed &&
+    canClearCore(o, liveCtrl, me)
+  );
+};
+
+/** By the room that would mine them. */
+function heldRemotesOf(
+  controllers: ObservedNode[],
+  sources: ObservedNode[],
+  hubs: Place[],
+  atOnce: boolean
+): Record<string, HeldRemote[]> {
+  const held: Record<string, HeldRemote[]> = {};
+  if (controllers.length === 0) return held;
+  const { owners } = miningOwners(
+    sources.filter(s => controllers.some(c => c.id === s.controllerNodeId)),
+    hubs,
+    () => false,
+    atOnce
+  );
+  for (const { id, room } of controllers) {
+    for (const s of sources) {
+      const home = s.controllerNodeId === id ? owners[s.id] : undefined;
+      if (!home) continue;
+      const list = held[home] ?? (held[home] = []);
+      const known = list.find(h => h.controllerNodeId === id);
+      if (known) known.sourceNodeIds.push(s.id);
+      else list.push({ room, controllerNodeId: id, sourceNodeIds: [s.id] });
+    }
+  }
+  return held;
+}
 
 function dangerIn(room: string): number {
   const { foeAt } = roomFacts()[room] ?? {};
@@ -2238,6 +2332,7 @@ interface Realm {
   sheds: Record<string, { room: string; controllerNodeId: string }>;
   claimMine: Record<string, ClaimTarget[]>;
   coreClear: Record<string, string[]>;
+  heldRemotes: Record<string, HeldRemote[]>;
   voyages: Record<string, Voyage>;
   hunts: Record<string, Hunt & { home: string }>;
 }
@@ -2461,7 +2556,11 @@ function readRealm(
         if ((info?.closedUntil ?? 0) > Game.time) continue;
         const liveCtrl = rooms.get(o.room)?.controller;
         const hasCore = Boolean(info?.core);
-        const invaderHeld = liveCtrl ? isInvaderReserved(liveCtrl) : Boolean(o.taken && o.invaders);
+        const held =
+          liveCtrl?.reservation?.ticksToEnd ?? (o.takenUntil !== undefined ? o.takenUntil - Game.time : undefined);
+        const invaderHeld =
+          (liveCtrl ? isInvaderReserved(liveCtrl) : Boolean(o.taken && o.invaders)) &&
+          (held === undefined || held <= RESERVE_MAX);
         if (!hasCore && !invaderHeld) continue;
         if (!canClearCore(o, liveCtrl, me)) continue;
         const srcCount = sources.filter(s => s.controllerNodeId === o.id).length;
@@ -2558,6 +2657,14 @@ function readRealm(
     for (const s of sources) if (ours && s.room === room) miningRoomOf[s.id] = home;
   }
   for (const s of sources) if (hunts[s.room]) miningRoomOf[s.id] = hunts[s.room].home;
+  const toClaim = new Set([
+    ...flatMap(Object.values(claimMine), list => list.map(c => c.controllerNodeId)),
+    ...Object.values(colonies).map(c => c.controllerNodeId)
+  ]);
+  const wearable = known.filter(
+    o => o.kind === "controller" && !toClaim.has(o.id) && canWearDown(o, rooms.get(o.room)?.controller, me)
+  );
+  const heldRemotes = heldRemotesOf(wearable, sources, hubs, atOnce);
   const { of: lookoutOf, by: watchedBy } = within(ASIDE, () => lookoutsOf(hubs));
   return {
     hubs,
@@ -2568,6 +2675,7 @@ function readRealm(
     sheds,
     claimMine,
     coreClear,
+    heldRemotes,
     voyages,
     hunts,
     pending: minersPending || voyagesPending
@@ -3128,7 +3236,7 @@ function sentIn(plan: OpPlan): Sent[] {
   let sent = sentBy.get(plan);
   if (!sent) {
     sent = flatMap(plan.ops, (op): Sent[] =>
-      op.kind === "send"
+      op.kind === "send" && (!op.inputs.resource || op.inputs.resource === RESOURCE_ENERGY)
         ? [{ op, toRoom: op.inputs.toRoom }]
         : op.kind === "haul"
         ? [{ op, toNodeId: op.inputs.toNodeId }]
@@ -3723,7 +3831,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
     if (raid) raids[name] = raid;
   }
   const cutOff: Record<string, true> = {};
-  for (const name of ours) if (wayRaided(room.name, name)) cutOff[name] = true;
+  const heldRemotes = realm.heldRemotes[room.name] ?? [];
+  for (const name of [...ours, ...heldRemotes.map(h => h.room)]) if (wayRaided(room.name, name)) cutOff[name] = true;
   const hasActiveMine = (targetRoom: string): boolean => {
     const ids = new Set<string>();
     for (const s of sourceNodes) if (s.room === targetRoom) ids.add(s.id);
@@ -3750,7 +3859,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
 
   if (spawnNode) {
     const mineableIds = new Set(mineable.map(s => s.id));
-    const mineableCtrlIds = new Set(mineable.map(s => s.controllerNodeId).filter(Boolean) as string[]);
+    const mineableCtrlIds = new Set([
+      ...(mineable.map(s => s.controllerNodeId).filter(Boolean) as string[]),
+      ...heldRemotes.map(h => h.controllerNodeId)
+    ]);
     const walks: Record<string, Record<string, number>> = {};
     for (const s of spawns) {
       if (s === primarySpawn) {
@@ -3894,6 +4006,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     colony,
     shed: realm.sheds[room.name],
     claimMine: realm.claimMine[room.name],
+    heldRemotes,
     voyage: realm.voyages[room.name],
     raids,
     cutOff,

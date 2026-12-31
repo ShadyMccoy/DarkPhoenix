@@ -59,7 +59,7 @@ const makeMarket = (usual: Record<string, number | null>, bids: Record<string, B
   bids: r => bids[r] ?? []
 });
 
-function installGlobals(roomName: string) {
+function installGlobals(roomName: string, structuresAt?: (x: number, y: number) => any[]) {
   const g = global as any;
   const saved: Record<string, any> = {};
   for (const [k, v] of Object.entries(constants)) {
@@ -68,13 +68,20 @@ function installGlobals(roomName: string) {
   }
   saved.Game = g.Game;
   saved.RoomPosition = g.RoomPosition;
+  saved.BOOSTS = g.BOOSTS;
+  saved.LAB_BOOST_ENERGY = g.LAB_BOOST_ENERGY;
+  saved.LAB_BOOST_MINERAL = g.LAB_BOOST_MINERAL;
   g.RoomPosition = class {
     constructor(public x: number, public y: number, public roomName: string) {}
   };
   g.Game = {
     time: 1000,
     rooms: {
-      [roomName]: { name: roomName, controller: { my: true, level: 6 }, lookForAt: () => [] }
+      [roomName]: {
+        name: roomName,
+        controller: { my: true, level: 6 },
+        lookForAt: (_type: string, x: number, y: number) => (structuresAt ? structuresAt(x, y) : [])
+      }
     },
     map: {
       getRoomTerrain: () => ({ get: () => 0 }),
@@ -82,7 +89,10 @@ function installGlobals(roomName: string) {
     }
   };
   return () => {
-    for (const [k, v] of Object.entries(saved)) g[k] = v;
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete g[k];
+      else g[k] = v;
+    }
   };
 }
 
@@ -106,9 +116,11 @@ function makeSurvey(opts: {
   builtLabs?: number;
   labPositions?: { x: number; y: number }[];
   occupied?: number[];
+  roads?: number[];
   standingTowers?: number;
   withContainers?: boolean;
   haulCostEt?: number;
+  upgradeEt?: number;
   market?: Market;
 }): Survey {
   const {
@@ -123,9 +135,11 @@ function makeSurvey(opts: {
     builtLabs = 0,
     labPositions = [],
     occupied = [],
+    roads = [],
     standingTowers = 2,
     withContainers = true,
-    haulCostEt = 0
+    haulCostEt = 0,
+    upgradeEt = 0
   } = opts;
   const market = "market" in opts ? opts.market : PROFITABLE_MARKET;
   const cap = rcl >= 8 ? 12900 : rcl >= 7 ? 5600 : rcl >= 6 ? 2300 : 1800;
@@ -226,6 +240,14 @@ function makeSurvey(opts: {
       }
     );
   }
+  if (upgradeEt > 0) {
+    ops.push({
+      id: `upgrade:${ctrlNode.id}`,
+      kind: "upgrade",
+      inputs: { toNodeId: ctrlNode.id },
+      score: { ok: true, energyEt: 0, spawnPartsEt: 0, gives: [{ good: "control", at: ctrlNode.id, rate: upgradeEt }] }
+    });
+  }
   const nodes: Record<string, any> = {
     [spawnNode.id]: spawnNode,
     [ctrlNode.id]: ctrlNode,
@@ -277,7 +299,7 @@ function makeSurvey(opts: {
     containerPositions: new Set(withContainers ? [25 * 50 + 12, 15 * 50 + 21] : []),
     occupiedPositions: new Set(occupied),
     obstaclePositions: new Set(),
-    roadPositions: new Set(),
+    roadPositions: new Set(roads),
     damagedRoads: [],
     market
   };
@@ -602,6 +624,205 @@ describe("lab site strategy (MIN-BUILD)", () => {
       const lab2 = offeredSites(feedersBuilt).find(o => o.structureType === "lab")!;
       assert.isOk(lab2);
       assert.deepEqual([lab2.x, lab2.y], [site.labs[2].x, site.labs[2].y]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("allows placing labs and a lab-aligned terminal over a road, while still rejecting non-road structures on a road tile", () => {
+    const roomName = nextRoom();
+    let roadTile = { x: -1, y: -1 };
+    let extra: any[] = [];
+    const restore = installGlobals(roomName, (x, y) => (x === roadTile.x && y === roadTile.y ? [{ structureType: "road" }, ...extra] : []));
+    try {
+      const base = makeSurvey({ roomName, rcl: 6, builtLabs: 0 });
+      const site = computeLabSite(base.graph, base.placement)!;
+      assert.isOk(site);
+      assert.isAtLeast(site.labs.length, 3);
+
+      roadTile = site.labs[1];
+      const rk = tileKey(roadTile);
+
+      const withRoad0 = makeSurvey({ roomName, rcl: 6, builtLabs: 0, occupied: [rk], roads: [rk] });
+      const lab0 = offeredSites(withRoad0).find(o => o.structureType === "lab")!;
+      assert.isOk(lab0, "road on lab[1] must not block lab[0]");
+      assert.deepEqual([lab0.x, lab0.y], [site.labs[0].x, site.labs[0].y]);
+
+      const withRoad1 = makeSurvey({
+        roomName,
+        rcl: 6,
+        builtLabs: 1,
+        labPositions: [site.labs[0]],
+        occupied: [tileKey(site.labs[0]), rk],
+        roads: [rk]
+      });
+      const lab1 = offeredSites(withRoad1).find(o => o.structureType === "lab")!;
+      assert.isOk(lab1, "road on lab[1] must not block placing lab[1]");
+      assert.deepEqual([lab1.x, lab1.y], [site.labs[1].x, site.labs[1].y]);
+
+      extra = [{ structureType: "extension" }];
+      assert.isFalse(offeredSites(withRoad0).some(o => o.structureType === "lab"), "extension + road on lab[1] must block");
+      extra = [];
+
+      const preTerm = makeSurvey({ roomName, rcl: 6, hasTerminal: false });
+      const termPlan = computeLabSite(preTerm.graph, preTerm.placement)!;
+      assert.isOk(termPlan);
+      assert.notDeepEqual(termPlan.terminal, { x: 28, y: 25 });
+      roadTile = termPlan.terminal;
+      const trk = tileKey(roadTile);
+      const termSurvey = makeSurvey({
+        roomName,
+        rcl: 6,
+        hasTerminal: false,
+        terminalPos: { x: 28, y: 25 },
+        occupied: [trk],
+        roads: [trk]
+      });
+      const term = offeredSites(termSurvey).find(o => o.structureType === "terminal")!;
+      assert.isOk(term, "terminal offer missing");
+      assert.deepEqual([term.x, term.y], [termPlan.terminal.x, termPlan.terminal.y], "road on lab-aligned terminal must not force fallback");
+    } finally {
+      restore();
+    }
+  });
+
+  it("prices labGainEt for own-use boosts on a market-open room with no starting mineral stock, without triggering on sell-only or overpriced markets", () => {
+    const raws: Record<string, { bid: number; ask: number; from: number }> = {
+      H: { bid: 354, ask: 481, from: 36 },
+      K: { bid: 80, ask: 66, from: 27 },
+      U: { bid: 60, ask: 58, from: 10 },
+      L: { bid: 18, ask: 466, from: 29 },
+      Z: { bid: 3.5, ask: 1.4, from: 22 },
+      O: { bid: 221, ask: 305, from: 27 },
+      X: { bid: 700, ask: 1096, from: 27 }
+    };
+    const makeBoostMarket = (scale: number, withMinerals = true): Market => ({
+      usual: r => (r === "energy" ? 148 : withMinerals && raws[r] ? ((raws[r].bid + raws[r].ask) / 2) * scale : null),
+      bids: r =>
+        r === "energy"
+          ? [{ id: "e-bid", price: 148, amount: 100000, range: 34 }]
+          : withMinerals && raws[r]
+          ? [{ id: `${r}-bid`, price: raws[r].bid * scale, amount: 100000, range: 20 }]
+          : [],
+      asks: r =>
+        withMinerals && raws[r] ? [{ id: `${r}-ask`, price: raws[r].ask * scale, amount: 100000, range: raws[r].from }] : [],
+      credits: 100000
+    });
+
+    const installBoosts = () => {
+      const g = global as any;
+      g.BOOSTS = C.BOOSTS;
+      g.LAB_BOOST_ENERGY = C.LAB_BOOST_ENERGY;
+      g.LAB_BOOST_MINERAL = C.LAB_BOOST_MINERAL;
+    };
+
+    const rCheap = nextRoom();
+    let restore = installGlobals(rCheap);
+    try {
+      installBoosts();
+      const s = makeSurvey({
+        roomName: rCheap,
+        rcl: 6,
+        storageStore: {},
+        terminalStore: {},
+        upgradeEt: 15,
+        market: makeBoostMarket(0.01)
+      });
+      const lab = offeredSites(s).find(o => o.structureType === "lab")!;
+      assert.isOk(lab, "cheap market with no stock should offer lab 1 for own-use boosts");
+      assert.isAbove(lab.gainEt, 1, "own-use labGainEt should reflect boost savings");
+    } finally {
+      restore();
+    }
+
+    const rReal = nextRoom();
+    restore = installGlobals(rReal);
+    try {
+      installBoosts();
+      const s = makeSurvey({
+        roomName: rReal,
+        rcl: 6,
+        storageStore: {},
+        terminalStore: {},
+        upgradeEt: 15,
+        market: makeBoostMarket(1)
+      });
+      const lab = offeredSites(s).find(o => o.structureType === "lab")!;
+      assert.isOk(lab, "real-price market with no stock should offer lab 1 for own-use boosts");
+      assert.isAbove(lab.gainEt, 1);
+    } finally {
+      restore();
+    }
+
+    const rSellOnly = nextRoom();
+    restore = installGlobals(rSellOnly);
+    try {
+      installBoosts();
+      const s = makeSurvey({
+        roomName: rSellOnly,
+        rcl: 6,
+        storageStore: {},
+        terminalStore: {},
+        upgradeEt: 15,
+        market: makeBoostMarket(1, false)
+      });
+      assert.isFalse(offeredSites(s).some(o => o.structureType === "lab"), "sell-only market without mineral orders must offer 0 labs");
+    } finally {
+      restore();
+    }
+
+    const rExpensive = nextRoom();
+    restore = installGlobals(rExpensive);
+    try {
+      installBoosts();
+      const s = makeSurvey({
+        roomName: rExpensive,
+        rcl: 6,
+        storageStore: {},
+        terminalStore: {},
+        upgradeEt: 15,
+        market: makeBoostMarket(100)
+      });
+      assert.isFalse(offeredSites(s).some(o => o.structureType === "lab"), "overpriced minerals must offer 0 labs");
+    } finally {
+      restore();
+    }
+
+    const rNoMarket = nextRoom();
+    restore = installGlobals(rNoMarket);
+    try {
+      installBoosts();
+      const s = makeSurvey({
+        roomName: rNoMarket,
+        rcl: 6,
+        storageStore: {},
+        terminalStore: {},
+        upgradeEt: 15,
+        market: undefined
+      });
+      assert.isFalse(offeredSites(s).some(o => o.structureType === "lab"), "closed market must offer 0 labs");
+    } finally {
+      restore();
+    }
+
+    const rStocked = nextRoom();
+    restore = installGlobals(rStocked);
+    try {
+      installBoosts();
+      const base = makeSurvey({ roomName: rStocked, rcl: 7, builtLabs: 0 });
+      const site = computeLabSite(base.graph, base.placement)!;
+      const s = makeSurvey({
+        roomName: rStocked,
+        rcl: 7,
+        builtLabs: 3,
+        labPositions: site.labs.slice(0, 3),
+        occupied: site.labs.slice(0, 3).map(tileKey),
+        storageStore: { GH: 1200 },
+        terminalStore: {},
+        upgradeEt: 15,
+        market: makeBoostMarket(0.01)
+      });
+      assert.isFalse(offeredSites(s).some(o => o.structureType === "lab"), "2 lives of GH already stocked should not add a 4th lab");
     } finally {
       restore();
     }

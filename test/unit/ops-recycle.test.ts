@@ -251,4 +251,50 @@ describe("ops recycle: the run", () => {
     assert.deepEqual(res().gave, []);
     assert.equal(h.graph.spawnNode.spawns[0].recycled.length, 0);
   });
+
+  it("defers a recycle request while the creep is in a room with no spawn, even when relieved", () => {
+    let died = 0;
+    let moved = 0;
+    const c = creep("away", { carry: 10, move: 10 }, {
+      ttl: 238,
+      pos: { x: 12, y: 21, roomName: "W5S25" },
+      room: { name: "W5S25", find: () => [] },
+      suicide: () => ++died,
+      moveTo: () => ++moved
+    });
+    c.memory = { job: "haul:src:a->ctrl:ctrl", recycle: true };
+    const replacement = {
+      name: "next",
+      spawning: true,
+      memory: { job: "haul:src:a->ctrl:ctrl" },
+      store: { energy: 0, getUsedCapacity: () => 0 }
+    };
+    const h = home([c, replacement]);
+    const op = offered(h);
+    recycleOp.run(
+      { graph: h.graph, sacs: [], onStation: new Map(), wanted: new Map([["haul:src:a->ctrl:ctrl", 1]]) },
+      op.inputs
+    );
+    assert.equal(c.memory.job, "haul:src:a->ctrl:ctrl");
+    assert.deepEqual(h.graph.spawnNode.spawns[0].recycled, []);
+    assert.equal(died, 0);
+    assert.equal(moved, 0);
+
+    c.pos = { x: 26, y: 25, roomName: "W1N1" };
+    c.room = { name: "W1N1", find: () => [h.graph.spawnNode.spawns[0]] };
+    recycleOp.run(
+      { graph: h.graph, sacs: [], onStation: new Map(), wanted: new Map([["haul:src:a->ctrl:ctrl", 1]]) },
+      op.inputs
+    );
+    assert.equal(c.memory.job, "recycle:W1N1");
+    assert.deepEqual(h.graph.spawnNode.spawns[0].recycled, ["away"]);
+  });
+
+  it("tags an idle creep's job as recycle:<room> when the spawn recycles it", () => {
+    const c = creep("idle", { work: 5, move: 5 }, { x: 26 });
+    const h = home([c]);
+    ran(h).res();
+    assert.deepEqual(h.graph.spawnNode.spawns[0].recycled, ["idle"]);
+    assert.equal(c.memory.job, "recycle:W1N1");
+  });
 });
