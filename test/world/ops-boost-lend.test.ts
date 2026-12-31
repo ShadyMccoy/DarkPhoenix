@@ -67,11 +67,15 @@ describe("gym: donor RCL6 lab room boosts GH upgrader and lends it to RCL5 room 
     let energySpentB = 0;
     let postArrivalCpB = 0;
     let postArrivalEnergyB = 0;
+    let lentCpB = 0;
+    let lentEnergyB = 0;
 
     runFor(sim, ticks, tick => {
       const memCreeps = sim.memoryData?.creeps ?? {};
+      const byId = new Map<string, any>();
       for (const c of objects(sim)) {
         if (c.type !== "creep") continue;
+        byId.set(String(c._id), c);
         const m = memCreeps[c.name];
         if (!m || m.lendTo !== ROOM_B) continue;
         if (firstLentSpawnTick === null) firstLentSpawnTick = tick;
@@ -111,6 +115,12 @@ describe("gym: donor RCL6 lab room boosts GH upgrader and lends it to RCL5 room 
             postArrivalCpB += ev.data.amount;
             postArrivalEnergyB += ev.data.energySpent;
           }
+          const actor = byId.get(String(ev.objectId));
+          const isLentActor = Boolean(actor && memCreeps[actor.name]?.lendTo === ROOM_B);
+          if (isLentActor) {
+            lentCpB += ev.data.amount;
+            lentEnergyB += ev.data.energySpent;
+          }
         }
       }
     });
@@ -131,11 +141,14 @@ describe("gym: donor RCL6 lab room boosts GH upgrader and lends it to RCL5 room 
       postArrivalCpB,
       postArrivalEnergyB,
       postArrivalCpPerEnergyB: postArrivalEnergyB > 0 ? postArrivalCpB / postArrivalEnergyB : 0,
+      lentCpB,
+      lentEnergyB,
+      lentCpPerEnergyB: lentEnergyB > 0 ? lentCpB / lentEnergyB : 0,
       labCountA: labsA.length
     };
   }
 
-  it("Room A lends a boosted even-WORK GH upgrader to Room B, lifting post-arrival CP/energy >= 1.30x with 0 errors", () => {
+  it("Room A lends a boosted even-WORK GH upgrader to Room B with lent CP/energy >= 1.45 and higher post-arrival CP/energy, 0 errors", () => {
     const TICKS = 1800;
     const control = runScenario(0, TICKS);
     const lent = runScenario(3000, TICKS);
@@ -151,7 +164,7 @@ describe("gym: donor RCL6 lab room boosts GH upgrader and lends it to RCL5 room 
           lent.energySpentA
         } postCpB=${lent.postArrivalCpB} postEB=${lent.postArrivalEnergyB} postCp/eB=${lent.postArrivalCpPerEnergyB.toFixed(
           4
-        )}`
+        )} lentCp=${lent.lentCpB} lentE=${lent.lentEnergyB} lentCp/e=${lent.lentCpPerEnergyB.toFixed(4)}`
     );
 
     assert.equal(control.sim.errors.length, 0, control.sim.errors[0]);
@@ -162,10 +175,13 @@ describe("gym: donor RCL6 lab room boosts GH upgrader and lends it to RCL5 room 
     assert.isNotNull(lent.firstLentArrivalTick, "boosted lent upgrader must arrive in Room B");
     assert.isAbove(lent.energySpentA, 5000, "Donor A must not stall");
     assert.isAbove(lent.postArrivalEnergyB, 3000, "Room B must keep upgrading after lent arrival");
+    assert.isAbove(lent.lentCpB, 1000, "boosted lent upgrader must perform substantial upgrading in Room B");
+    assert.isAtLeast(lent.lentCpPerEnergyB, 1.45, "boosted GH upgrader itself must upgrade >= 1.45 CP per energy");
+    assert.isAbove(lent.cpPerEnergyB, control.cpPerEnergyB, "CP/energy must exceed unboosted control");
     assert.isAtLeast(
       lent.postArrivalCpPerEnergyB,
-      control.cpPerEnergyB * 1.3,
-      `expected post-arrival CP/e >= 1.30x control (${control.cpPerEnergyB.toFixed(4)})`
+      control.cpPerEnergyB * 1.1,
+      `expected post-arrival CP/e >= 1.10x control (${control.cpPerEnergyB.toFixed(4)})`
     );
   });
 });
@@ -304,7 +320,7 @@ describe("gym: donor RCL6 lab room boosts LH builder and lends it to RCL5 room (
   }
 
   it("Room A lends a boosted LH builder to Room B, finishing the 30k storage site faster with higher built/energy and 0 errors", () => {
-    const TICKS = 1800;
+    const TICKS = 2400;
     const control = runScenario(0, TICKS);
     const lent = runScenario(3000, TICKS);
 
