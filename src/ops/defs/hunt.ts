@@ -9,11 +9,11 @@ import {
   nextLair
 } from "../../primitives";
 import { BoostSpec, stepBoost } from "./react";
+import type { Den, OpScore } from "../types";
 import { INTENT_CPU, boostOf, crewed, nowCpu, range } from "./shared";
 import { Report, amount } from "../flow";
 import { blockStructures, moveToward, roomRaided, stepAway } from "./move";
 import type { CreepOpType } from "../contract";
-import type { Den, OpScore } from "../types";
 import { boostMult } from "../../sizing";
 
 const PART_HITS = 100;

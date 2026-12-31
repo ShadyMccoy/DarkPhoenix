@@ -5,9 +5,17 @@ import { bankReserve, bankSpare } from "../stock";
 import type { BodyShape } from "../../sizing";
 import type { CreepOpType } from "../contract";
 import { FUEL_LOAD } from "./haulMineral";
+import { cachedMoveTo } from "./move";
 import { haulRate } from "../../primitives";
 
 const HOMEWARD_SPARE = 10;
+const OPTS_REUSE_10: MoveToOpts = { reusePath: 10 };
+
+function moveToObj(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): ScreepsReturnCode {
+  return creep.memory && Object.prototype.hasOwnProperty.call(creep.memory, "_move")
+    ? cachedMoveTo(creep, target.pos, opts)
+    : creep.moveTo(target as unknown as RoomPosition, opts);
+}
 
 export function scoreMinHaul(body: BodyShape, dist: number, arrivalTtl: number, total: number): OpScore {
   if (arrivalTtl <= 0 || body.carry <= 0 || body.move <= 0) return invalidScore("no arrival ttl, CARRY, or MOVE");
@@ -55,7 +63,7 @@ export function runMinHaul(
 
   const cargo = (Object.keys(creep.store) as ResourceConstant[]).find(r => (creep.store[r] ?? 0) > 0);
   if (cargo) {
-    if (!near(creep, desk)) creep.moveTo(desk, { reusePath: 10 });
+    if (!near(creep, desk)) moveToObj(creep, desk, OPTS_REUSE_10);
     else {
       deliveredTtl = markArrived(creep);
       const sent = Math.min(
@@ -80,7 +88,7 @@ export function runMinHaul(
     const have = bank.store[r] ?? 0;
     const deskFree = desk.store.getFreeCapacity(r) ?? 0;
     if (have > 0 && deskFree > 0) {
-      if (!near(creep, bank)) creep.moveTo(bank, { reusePath: 10 });
+      if (!near(creep, bank)) moveToObj(creep, bank, OPTS_REUSE_10);
       else creep.withdraw(bank, r, Math.min(free, have, deskFree));
       return done();
     }
@@ -91,7 +99,7 @@ export function runMinHaul(
   if (deskEnergy < fuel && Math.min(missing, spare) >= FUEL_LOAD) {
     const draw = Math.min(free, missing, spare, bank.store[RESOURCE_ENERGY] ?? 0);
     if (draw > 0) {
-      if (!near(creep, bank)) creep.moveTo(bank, { reusePath: 10 });
+      if (!near(creep, bank)) moveToObj(creep, bank, OPTS_REUSE_10);
       else creep.withdraw(bank, RESOURCE_ENERGY, draw);
     }
   }

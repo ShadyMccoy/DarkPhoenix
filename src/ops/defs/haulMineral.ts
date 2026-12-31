@@ -16,10 +16,12 @@ import type { OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
 import { haulRate, loadedTripTicks } from "../../primitives";
 import { mineralStepTile, stepMineralTo } from "./mineMineral";
+import { cachedMoveTo, moveToward } from "./move";
 import type { BodyShape } from "../../sizing";
 import type { CreepOpType } from "../contract";
 import { bankSpare } from "../stock";
-import { moveToward } from "./move";
+
+const OPTS_REUSE_10: MoveToOpts = { reusePath: 10 };
 
 export function scoreHaulMineral(
   body: BodyShape,
@@ -66,13 +68,19 @@ function errandFor(creep: Creep, from: WorldNode, desk: StructureTerminal, erran
     creep.memory.fetch = ore;
 }
 
+function moveToObj(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): ScreepsReturnCode {
+  return creep.memory && Object.prototype.hasOwnProperty.call(creep.memory, "_move")
+    ? cachedMoveTo(creep, target.pos, opts)
+    : creep.moveTo(target as unknown as RoomPosition, opts);
+}
+
 function runErrand(creep: Creep, desk: StructureTerminal, errand: FuelErrand): boolean {
   const wanted = creep.memory.fetch;
   const bank = storageOf(errand.hub);
   if (!wanted) return false;
   const cargo = (Object.keys(creep.store) as ResourceConstant[]).find(r => creep.store[r] > 0);
   if (cargo) {
-    if (!near(creep, desk)) creep.moveTo(desk, { reusePath: 10 });
+    if (!near(creep, desk)) moveToObj(creep, desk, OPTS_REUSE_10);
     else if (creep.transfer(desk, cargo) === OK) delete creep.memory.fetch;
     return true;
   }
@@ -82,7 +90,7 @@ function runErrand(creep: Creep, desk: StructureTerminal, errand: FuelErrand): b
     delete creep.memory.fetch;
     return false;
   }
-  if (!near(creep, bank)) creep.moveTo(bank, { reusePath: 10 });
+  if (!near(creep, bank)) moveToObj(creep, bank, OPTS_REUSE_10);
   else creep.withdraw(bank, wanted, load);
   return true;
 }

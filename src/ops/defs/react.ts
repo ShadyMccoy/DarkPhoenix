@@ -12,11 +12,12 @@ import {
 } from "./shared";
 import type { OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
-import { exitEdgeOf, moveToward } from "./move";
+import { cachedMoveTo, exitEdgeOf, moveToward } from "./move";
 import type { BodyShape } from "../../sizing";
 import { CREEP_LIFE } from "../../primitives";
 import type { CreepOpType } from "../contract";
 
+const OPTS_REUSE_5: MoveToOpts = { reusePath: 5 };
 export const BOOST_MIN_TTL = 450;
 
 const BOOST_MIN_TTL_BY_MINERAL: Partial<Record<ResourceConstant, number>> = {
@@ -267,12 +268,37 @@ export function moveToBoostLab(
     }
   }
   const spot = bestEmpty ?? (next ? bestTile : undefined);
-  if (spot) creep.moveTo(spot.x, spot.y, roadMoveOpts(creep, 5));
-  else if (posts.length === 0 || (tiles.length === 0 && next && ready)) {
+  if (spot) {
+    if (
+      creep.memory &&
+      Object.prototype.hasOwnProperty.call(creep.memory, "_move") &&
+      typeof RoomPosition !== "undefined"
+    ) {
+      cachedMoveTo(creep, new RoomPosition(spot.x, spot.y, boostLab.pos.roomName), roadMoveOpts(creep, 5));
+    } else {
+      creep.moveTo(spot.x, spot.y, roadMoveOpts(creep, 5));
+    }
+  } else if (posts.length === 0 || (tiles.length === 0 && next && ready)) {
     if (beside) return true;
-    creep.moveTo(boostLab, roadMoveOpts(creep, 5));
+    if (
+      creep.memory &&
+      Object.prototype.hasOwnProperty.call(creep.memory, "_move") &&
+      typeof RoomPosition !== "undefined"
+    ) {
+      cachedMoveTo(creep, boostLab.pos, roadMoveOpts(creep, 5));
+    } else {
+      creep.moveTo(boostLab, roadMoveOpts(creep, 5));
+    }
   } else if (steps(creep.pos, boostLab.pos) > HOLD_RANGE) {
-    creep.moveTo(boostLab, { ...roadMoveOpts(creep, 5), range: HOLD_RANGE });
+    if (
+      creep.memory &&
+      Object.prototype.hasOwnProperty.call(creep.memory, "_move") &&
+      typeof RoomPosition !== "undefined"
+    ) {
+      cachedMoveTo(creep, boostLab.pos, { ...roadMoveOpts(creep, 5), range: HOLD_RANGE });
+    } else {
+      creep.moveTo(boostLab, { ...roadMoveOpts(creep, 5), range: HOLD_RANGE });
+    }
   }
   return false;
 }
@@ -545,7 +571,17 @@ export function runTending(node: WorldNode, creep: Creep, crew: Creep[]): Report
         }
         creep.transfer(target ?? findLabOrTerminal(labs, terminal, t.target), t.resource as ResourceConstant, t.amount);
       }
-      if (goTo) creep.moveTo(goTo.x, goTo.y);
+      if (goTo) {
+        if (
+          creep.memory &&
+          Object.prototype.hasOwnProperty.call(creep.memory, "_move") &&
+          typeof RoomPosition !== "undefined"
+        ) {
+          cachedMoveTo(creep, new RoomPosition(goTo.x, goTo.y, creep.room.name), OPTS_REUSE_5);
+        } else {
+          creep.moveTo(goTo.x, goTo.y);
+        }
+      }
       if (order.retire) creep.memory.recycle = true;
     }
     if (!order?.goTo && !order?.retire && creep.room && node.room && exitEdgeOf(creep.pos)) {
