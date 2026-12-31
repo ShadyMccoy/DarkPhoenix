@@ -48,7 +48,11 @@ describe("V05 lesser invader core (level 0) in a remote", function () {
     const sim = remoteColony(bot.file);
     const mining = (): boolean =>
       mine(sim, "mine").some(c => jobOf(sim, c).startsWith("mine:src:r") && c.room === REMOTE);
-    assert.isTrue(runUntil(sim, 1000, () => (stock(sim), mining())), "remote never mined");
+    const reserverPosted = (): boolean => mine(sim, "reserve").some(c => c.room === REMOTE);
+    assert.isTrue(
+      runUntil(sim, 1000, () => (stock(sim), mining() && reserverPosted())),
+      "remote never mined with a reserver posted"
+    );
     const ctrl = () => objects(sim).find(o => o._id === "rctrl");
     const eye = objects(sim).find(o => o.name === "eye");
     if (eye) delete sim.roomObjects[eye._id];
