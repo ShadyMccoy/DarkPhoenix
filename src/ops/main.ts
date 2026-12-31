@@ -176,10 +176,11 @@ const bodyShapeCache = new Map<string, { id: string; hitsMax: number; shape: Ops
 
 function activeBodyShape(c: Creep): OpsBodyShape {
   const id = c.id;
+  const name = c.name;
   const hitsMax = c.hitsMax;
   const undamaged = typeof hitsMax === "number" && c.hits === hitsMax;
-  if (undamaged && id && c.name) {
-    const cached = bodyShapeCache.get(c.name);
+  if (undamaged && id && name) {
+    const cached = bodyShapeCache.get(name);
     if (cached && cached.id === id && cached.hitsMax === hitsMax) return cached.shape;
   }
   let shape: OpsBodyShape;
@@ -214,8 +215,8 @@ function activeBodyShape(c: Creep): OpsBodyShape {
     }
     shape = { work, carry, move, claim, ranged, attack, heal };
   }
-  if (undamaged && id && c.name) {
-    bodyShapeCache.set(c.name, { id, hitsMax, shape });
+  if (undamaged && id && name) {
+    bodyShapeCache.set(name, { id, hitsMax, shape });
   }
   return shape;
 }
@@ -592,7 +593,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
       stepOffBusyTile(c);
       continue;
     }
-    delete mem.idleSince;
+    if (mem.idleSince !== undefined) delete mem.idleSince;
     const kind = op.kind;
     if (kind === "recycle") continue;
     if (deferLocalUpgraders && kind === "upgrade" && !hasBoostedWork(c)) {
@@ -1590,6 +1591,14 @@ export function runBoostLends(homes: readonly PlannedRoom[], lentCreeps?: readon
   for (const home of homes) homeByRoom.set(home.room.name, home);
   if (creeps.length > 0) stepUnboostedLentCreeps(homeByRoom, creeps);
   if (homes.length < 2) return [];
+  let hasDonor = false;
+  for (const home of homes) {
+    if (home.graph.terminalNode?.terminal && (home.graph.labNode?.labs?.length ?? 0) >= 3) {
+      hasDonor = true;
+      break;
+    }
+  }
+  if (!hasDonor) return [];
   const existingWork = countExistingLentWork(creeps);
   const existingBuildWork = countExistingLentBuildWork(creeps);
   const states = homes.map(home => buildLendRoomState(home, existingWork, existingBuildWork));

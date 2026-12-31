@@ -75,10 +75,18 @@ const OP_CACHE_SYM = Symbol("opCache");
 
 let keyCacheSize = 0;
 const keyCache = new Map<Good, Map<string, string>>();
+const stockKeyCache = new Map<string, string>();
 const creepKindCache = Object.create(null) as Partial<Record<OpKind, boolean>>;
 
 interface CachedScore {
   bodies: number[] | null;
+  b0w: number;
+  b0c: number;
+  b0m: number;
+  b0cl: number;
+  b0r: number;
+  b0a: number;
+  b0h: number;
   bodyCount: number;
   giveKey0: string | undefined;
   giveRate0: number;
@@ -95,6 +103,7 @@ interface OpCache {
   giveGood0: Good | undefined;
   giveAt0: string | undefined;
   giveKey0: string | undefined;
+  giveRate0: number;
   giveKeys: string[] | null;
   supplyFrom: string | undefined;
   supplyGood: Good | undefined;
@@ -168,18 +177,30 @@ function key(good: Good, at: string): string {
   return cached;
 }
 
+function stockKey(raw: string): string {
+  let cached = stockKeyCache.get(raw);
+  if (cached === undefined) {
+    if (stockKeyCache.size >= KEY_CACHE_MAX) stockKeyCache.clear();
+    cached = raw.indexOf("@") !== -1 ? raw : key("energy", raw);
+    stockKeyCache.set(raw, cached);
+  }
+  return cached;
+}
+
 const stockOf = (map: Record<string, number> | undefined, good: Good, place: string): number =>
   map?.[key(good, place)] ?? (good === "energy" ? map?.[place] : undefined) ?? 0;
 
 function getOpCache(op: Op): OpCache {
   const holder = op as OpWithCache;
-  let entry = holder[OP_CACHE_SYM] ?? opCacheFallback.get(op);
+  let entry = holder[OP_CACHE_SYM];
+  if (entry === undefined) entry = opCacheFallback.get(op);
   if (entry === undefined || entry.score !== op.score || entry.inputs !== op.inputs || entry.kind !== op.kind) {
     const gives = op.score.gives;
     const len = gives.length;
     const giveGood0 = len > 0 ? gives[0].good : undefined;
     const giveAt0 = len > 0 ? gives[0].at : undefined;
     const giveKey0 = len > 0 ? key(gives[0].good, gives[0].at) : undefined;
+    const giveRate0 = len > 0 ? gives[0].rate : 0;
     let giveKeys: string[] | null = null;
     if (len > 1) {
       giveKeys = new Array<string>(len);
@@ -195,6 +216,7 @@ function getOpCache(op: Op): OpCache {
       giveGood0,
       giveAt0,
       giveKey0,
+      giveRate0,
       giveKeys,
       supplyFrom: op.kind === "spawn" ? op.inputs.spawnNodeId : supply?.at,
       supplyGood: op.kind === "spawn" ? "energy" : supply?.good,
@@ -276,8 +298,34 @@ function buildCachedScore(op: Op, entry: OpCache, station: OpsBodyShape[], bodyC
       }
     }
   }
+  if (bodyCount === 1) {
+    const b = station[0];
+    return {
+      bodies: null,
+      b0w: b.work,
+      b0c: b.carry,
+      b0m: b.move,
+      b0cl: b.claim ?? 0,
+      b0r: b.ranged ?? 0,
+      b0a: b.attack ?? 0,
+      b0h: b.heal ?? 0,
+      bodyCount,
+      giveKey0,
+      giveRate0,
+      giveKeys,
+      giveRates,
+      cpuPerBody: given.cpuPerBody
+    };
+  }
   return {
-    bodies: bodyCount > 0 ? snapshotBodies(station) : null,
+    bodies: bodyCount > 1 ? snapshotBodies(station) : null,
+    b0w: 0,
+    b0c: 0,
+    b0m: 0,
+    b0cl: 0,
+    b0r: 0,
+    b0a: 0,
+    b0h: 0,
     bodyCount,
     giveKey0,
     giveRate0,
@@ -297,8 +345,23 @@ function getCachedScore(op: Op, entry: OpCache, station: OpsBodyShape[] | undefi
     return cached;
   }
   const last = entry.last;
-  if (last !== null && last.bodyCount === stationLen && last.bodies !== null && bodiesMatch(last.bodies, station!)) {
-    return last;
+  if (last !== null && last.bodyCount === stationLen) {
+    if (stationLen === 1) {
+      const b = station![0];
+      if (
+        b.work === last.b0w &&
+        b.carry === last.b0c &&
+        b.move === last.b0m &&
+        (b.claim ?? 0) === last.b0cl &&
+        (b.ranged ?? 0) === last.b0r &&
+        (b.attack ?? 0) === last.b0a &&
+        (b.heal ?? 0) === last.b0h
+      ) {
+        return last;
+      }
+    } else if (last.bodies !== null && bodiesMatch(last.bodies, station!)) {
+      return last;
+    }
   }
   const built = buildCachedScore(op, entry, station!, stationLen);
   entry.last = built;
@@ -318,7 +381,7 @@ export function bookPlan(
   const to = ledger.stockTo ?? (ledger.stockTo = {});
   for (const raw in stock) {
     if (!Object.prototype.hasOwnProperty.call(stock, raw)) continue;
-    const k = raw.indexOf("@") !== -1 ? raw : key("energy", raw);
+    const k = stockKey(raw);
     const v = stock[raw];
     if (from[k] === undefined) from[k] = v;
     to[k] = v;
@@ -367,13 +430,13 @@ export function bookPlan(
       if (gk0 !== undefined) {
         if (!r.headline) r.headline = gk0;
         const promised = r.promised;
-        const gives = score.gives;
         const gKeys = entry.giveKeys;
         if (gKeys === null) {
           const prev = promised[gk0];
-          const rate = gives[0].rate;
+          const rate = entry.giveRate0;
           promised[gk0] = prev === undefined ? rate : prev + rate;
         } else {
+          const gives = score.gives;
           for (let j = 0; j < gKeys.length; j++) {
             const gk = gKeys[j];
             const prev = promised[gk];
