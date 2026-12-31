@@ -342,6 +342,27 @@ export function runTending(node: WorldNode, creep: Creep, crew: Creep[]): Report
   return { gave: [amount("compound", node.id, made)], cpu: nowCpu() - c0, deliveredTtl };
 }
 
+export function pinnedBoostStale(
+  cachedTick: number,
+  now: number,
+  ops: readonly { kind: string; inputs: unknown }[],
+  creeps: readonly Creep[]
+): boolean {
+  if (cachedTick >= now) return false;
+  for (const op of ops) {
+    if (op.kind !== "react") continue;
+    const boost = (op.inputs as { boost?: BoostRequest }).boost;
+    if (!boost?.creepId) continue;
+    const part = boostPartType(boost.mineral);
+    if (!part) continue;
+    const creep = creeps.find(c => c.id === boost.creepId);
+    if (!creep) return true;
+    if (!creep.spawning && (creep.ticksToLive ?? 0) <= boostMinTtl(boost.mineral)) return true;
+    if (unboostedParts(creep, part) < boost.parts) return true;
+  }
+  return false;
+}
+
 export const reactOp: CreepOpType<"react"> = {
   actor: "creep",
   traits: { domain: "mineral", carriesOre: true },
@@ -365,21 +386,25 @@ export const reactOp: CreepOpType<"react"> = {
       part === WORK && typeof BOOSTS !== "undefined"
         ? (BOOSTS as Record<string, Record<string, Record<string, number>>>)[WORK]?.[boost.mineral]
         : undefined;
-    const candidates = allCreeps.filter(c => {
-      if (boost.creepId) return c.id === boost.creepId;
+    const jobMatch = (c: Creep): boolean => {
       if (workEffects?.upgradeController) return c.memory.job === upgradeJob;
       if (workEffects?.harvest) return Boolean(c.memory.job?.startsWith("mine:"));
       if (workEffects?.build) return Boolean(c.memory.job?.startsWith("build:"));
       return true;
-    });
+    };
+    const eligible = (c: Creep, minParts: number): boolean =>
+      part !== null && (c.spawning || (c.ticksToLive ?? 0) > minTtl) && unboostedParts(c, part) >= minParts;
+    const pinned = boost.creepId ? allCreeps.find(c => c.id === boost.creepId) : undefined;
+    const candidates = boost.creepId ? (pinned ? [pinned] : []) : allCreeps.filter(jobMatch);
+    const pinnedJobKind = pinned?.memory.job?.split(":")[0];
+    const fallbackMatch = (c: Creep): boolean => {
+      if (c.id === boost.creepId || !jobMatch(c)) return false;
+      if (pinnedJobKind) return c.memory.job?.split(":")[0] === pinnedJobKind;
+      return !c.memory.job?.startsWith("react:") && !c.memory.job?.startsWith("fill:");
+    };
     const active =
-      part !== null &&
-      candidates.some(
-        c =>
-          (c.spawning || (c.ticksToLive ?? 0) > minTtl) &&
-          (!boost.creepId || c.id === boost.creepId) &&
-          unboostedParts(c, part) >= boost.parts
-      );
+      candidates.some(c => eligible(c, boost.parts)) ||
+      (Boolean(boost.creepId) && allCreeps.some(c => fallbackMatch(c) && eligible(c, pinnedJobKind ? 1 : boost.parts)));
     prepareLabs(node, i.goal, crew, active ? boost : undefined, candidates);
   },
   run: ({ graph }, i, creep) => {
