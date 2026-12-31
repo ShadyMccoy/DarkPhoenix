@@ -391,8 +391,10 @@ export function runUpgrading(
   }
 
   if (!creep.memory.d) {
-    const reserved = Boolean(supplyNode.filler && heldForBodies(supplyNode) >= supplyNode.bufferedEnergy);
-    if (reserved || !takeEnergyAt(creep, supplyNode, 25).found) {
+    const maxDraw = supplyNode.filler ? supplyNode.bufferedEnergy - heldForBodies(supplyNode) : Infinity;
+    const take = takeEnergyAt(creep, supplyNode, 25, undefined, maxDraw);
+    if (supplyNode.filler && take.took > 0) supplyNode.bufferedEnergy -= take.took;
+    if (!take.found) {
       if (carryEnergy > 0) creep.memory.d = true;
       else moveToward(creep, supplyNode, 2);
     }
