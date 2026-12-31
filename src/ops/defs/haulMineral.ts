@@ -14,9 +14,9 @@ import {
 } from "./shared";
 import type { OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
+import { cachedMoveTo, moveToward } from "./move";
 import { haulRate, loadedTripTicks } from "../../primitives";
 import { mineralStepTile, stepMineralTo } from "./mineMineral";
-import { cachedMoveTo, moveToward } from "./move";
 import type { BodyShape } from "../../sizing";
 import type { CreepOpType } from "../contract";
 import { bankSpare } from "../stock";

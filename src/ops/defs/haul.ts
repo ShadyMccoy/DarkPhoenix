@@ -31,8 +31,8 @@ import {
 } from "./shared";
 import type { NodeGraph, OpScore, WorldNode } from "../types";
 import { Report, amount } from "../flow";
-import { linkExpectingShot, noteLinkInflow } from "./link";
 import { cachedMoveTo, moveToward } from "./move";
+import { linkExpectingShot, noteLinkInflow } from "./link";
 import { stepOffBusyTile } from "../traffic";
 
 function moveToObj(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): ScreepsReturnCode {
