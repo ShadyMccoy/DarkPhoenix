@@ -338,7 +338,42 @@ export function runSourceMining(
       }
     }
     if (!near(creep, src)) {
-      moveToward(creep, sourceNode, 1);
+      const job = creep.memory.job;
+      let weakOcc: Creep | undefined;
+      if (job && creep.getActiveBodyparts(MOVE) > 0 && range(creep.pos.x, creep.pos.y, src.pos.x, src.pos.y) <= 3) {
+        const entries = creep.room.lookForAtArea(
+          LOOK_CREEPS,
+          Math.max(0, src.pos.y - 1),
+          Math.max(0, src.pos.x - 1),
+          Math.min(49, src.pos.y + 1),
+          Math.min(49, src.pos.x + 1),
+          true
+        );
+        for (const e of entries) {
+          const other = e.creep;
+          if (
+            other.id !== creep.id &&
+            other.my &&
+            !other.spawning &&
+            other.memory.job === job &&
+            other.fatigue === 0 &&
+            other.getActiveBodyparts(MOVE) > 0 &&
+            workHarvest(other, other.getActiveBodyparts(WORK)) < workHarvestPower
+          ) {
+            weakOcc = other;
+            break;
+          }
+        }
+      }
+      if (weakOcc) {
+        if (near(creep, weakOcc)) {
+          if (creep.fatigue === 0) creep.move(creep.pos.getDirectionTo(weakOcc));
+        } else {
+          creep.moveTo(weakOcc, { range: 1, reusePath: 10 });
+        }
+      } else {
+        moveToward(creep, sourceNode, 1);
+      }
     } else {
       deliveredTtl = markArrived(creep);
       // If this miner has CARRY (no link): transfer to adjacent container or taker
