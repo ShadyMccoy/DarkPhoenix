@@ -106,8 +106,7 @@ bring no breaker. Guard: `test/world/ops-walled-claim.test.ts`.
 A hauler too old to go round again asks for the recycler instead of ending itself. Once its relief is there it is
 recycled where it stands, if that room has a spawn (`docs/CREW_RULES.md`, rule 4).
 
-- **Still open:** a filler (`src/ops/defs/fill.ts`) also marks itself `retired` in its last 54 ticks or fewer, but does not
-  ask yet. It stands by the storage until it dies, though it is close to a spawn.
+- **Fixed (`0118f9f`, `FILLER-RECYCLE`):** a retiring empty filler (`src/ops/defs/fill.ts`) in its home room with a spawn now sets `memory.recycle = true` after flushing any carried energy (cleared if `!retireEmpty && carried === 0`); `recycle.ts` handles relief/desk/fate guards (`ops-filler-recycle` `4/4`, `ops-filler`+`ops-recycle`+`ops-bare-bank` `23/23`).
 
 ## Crowded controllers (2026-12-29)
 

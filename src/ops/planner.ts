@@ -3839,7 +3839,13 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     }
     if (upgradeMineral) addJob(`upgrade:${ctrlNode.id}`, { mineral: upgradeMineral }, 100);
     for (const op of prior?.ops ?? []) {
-      if (op.retiring || op.kind !== "build") continue;
+      if (op.retiring) continue;
+      if (
+        op.kind !== "build" &&
+        !(isHaulLike(op) && op.inputs.toNodeId === ctrlNode.id && op.inputs.supply.at === spawnNode.id)
+      ) {
+        continue;
+      }
       const opBoost = (op.inputs as { boost?: BoostInputLocal }).boost;
       if (opBoost) addJob(op.id, opBoost, op.priority);
     }
