@@ -456,18 +456,61 @@ function retireOrder(world: LabWorld, tender: TenderView): TenderOrder {
   return { tender: tender.id, goTo: world.posts.find(p => range(p, world.terminal) <= 1) };
 }
 
+const ESCAPE_TILES = 24;
+const ESCAPE_RANGE = 4;
+
+function hasPostEscape(start: Spot, terminal: Spot, free: (x: number, y: number) => boolean): boolean {
+  const seen = new Set<number>([start.x * 50 + start.y]);
+  const queue: Spot[] = [start];
+  for (const cur of queue) {
+    if (range(cur, terminal) > ESCAPE_RANGE || seen.size >= ESCAPE_TILES) return true;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
+        const key = nx * 50 + ny;
+        if (seen.has(key) || !free(nx, ny)) continue;
+        seen.add(key);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+  }
+  return false;
+}
+
 /** Two neighbouring tiles, the first beside the terminal, from which every lab is in reach. */
-export function findPosts(labs: Spot[], terminal: Spot, free: (x: number, y: number) => boolean): Spot[] | null {
+export function findPosts(
+  labs: Spot[],
+  terminal: Spot,
+  free: (x: number, y: number) => boolean,
+  reachable?: (x: number, y: number) => boolean
+): Spot[] | null {
   const around = (s: Spot): Spot[] => {
     const tiles: Spot[] = [];
     for (let x = s.x - 1; x <= s.x + 1; x++)
       for (let y = s.y - 1; y <= s.y + 1; y++) if (free(x, y)) tiles.push({ x, y });
     return tiles;
   };
+  const escapeCache = new Map<number, boolean>();
+  const canReach = (p: Spot): boolean => {
+    if (reachable) return reachable(p.x, p.y);
+    const key = p.x * 50 + p.y;
+    let ok = escapeCache.get(key);
+    if (ok === undefined) {
+      ok = hasPostEscape(p, terminal, free);
+      escapeCache.set(key, ok);
+    }
+    return ok;
+  };
   for (const first of around(terminal)) {
+    if (!canReach(first)) continue;
     for (const second of around(first)) {
       if (sameSpot(first, second)) continue;
-      if (labs.every(l => range(l, first) <= 1 || range(l, second) <= 1)) return [first, second];
+      if (labs.every(l => range(l, first) <= 1 || range(l, second) <= 1)) {
+        if (canReach(second)) return [first, second];
+      }
     }
   }
   return null;
