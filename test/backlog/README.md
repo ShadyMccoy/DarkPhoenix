@@ -97,10 +97,10 @@ Open improvements to evaluate here:
 
 Avenue for profiling and optimizing bot CPU at larger empire scale using `test/sim/world5x5cpu.js`, `scripts/gym-cpu.js`, and the stored snapshot `test/fixtures/5x5-cpu.json` (847.7 KB, tick 1501, 13 owned RCL 5 colonies + 12 remote rooms, 472 creeps, 13 spawns, 15 extensions, 0 errors; guard: `test/world/world5x5cpu.test.ts`).
 
-Baseline (`node scripts/gym-cpu.js --ticks 100 --warmup 20`, 0 errors, ~14s wall):
+Baseline (`55.10 ms/t`) → **Current (`b7299aa`, `#197`, `node scripts/gym-cpu.js --ticks 100 --warmup 20`, exact hashes, `0` errors):**
 
-- Total: `55.10 ms/t` (`p50 51.29`, `p95 84.77`), Intent CPU: `72.03/t` (`p50 73.00`, `p95 81.00`).
-- Phases: `runOp 30.14 ms (54.7%, 579.77 calls/t)`, `other 12.79 ms (23.2%)`, `buildNodeGraph 8.02 ms (14.5%, 13 calls/t)`, `pickSpawn 1.91 ms (3.5%)`, `resolveTraffic 1.30 ms (2.4%)`, `planRoom 0.95 ms (1.7%)`.
+- Total: **`31.984 ms/t` (`-42.0%` vs `55.10`)** (`p50 31.223`, `p95 40.316`), Intent CPU: **`71.53/t`** (`p50 72.20`, `p95 80.20`).
+- Phases: `runOp 15.446 ms (48.3%, -48.8%)`, `other 8.340 ms (26.1%, -34.8%)`, `buildNodeGraph 5.453 ms (17.0%, -32.0%)`, `pickSpawn 1.368 ms (4.3%, -28.4%)`, `planRoom 0.698 ms (2.2%, -26.5%)`, `resolveTraffic 0.679 ms (2.1%, -47.8%)`.
 
 ## Boosts are priced without the spawn time they save (`KH-SPAWN-PRICE`, 2026-12-31, open)
 
