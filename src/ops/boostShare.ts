@@ -133,6 +133,49 @@ function fuelBudgetOf(sender: RoomMineralState, defaultEnergyReserve: number, de
   return Math.max(0, Math.min(energy - reserve, cap));
 }
 
+const BOOST_FAMILY_TIER: Partial<Record<string, { family: string; tier: number }>> = {
+  XUH2O: { family: "attack", tier: 3 },
+  UH2O: { family: "attack", tier: 2 },
+  UH: { family: "attack", tier: 1 },
+  XGH2O: { family: "upgrade", tier: 3 },
+  GH2O: { family: "upgrade", tier: 2 },
+  GH: { family: "upgrade", tier: 1 },
+  XKH2O: { family: "carry", tier: 3 },
+  KH2O: { family: "carry", tier: 2 },
+  KH: { family: "carry", tier: 1 },
+  XZHO2: { family: "move", tier: 3 },
+  ZHO2: { family: "move", tier: 2 },
+  ZO: { family: "move", tier: 1 },
+  XUHO2: { family: "harvest", tier: 3 },
+  UHO2: { family: "harvest", tier: 2 },
+  UO: { family: "harvest", tier: 1 },
+  XLH2O: { family: "build", tier: 3 },
+  LH2O: { family: "build", tier: 2 },
+  LH: { family: "build", tier: 1 },
+  XLHO2: { family: "heal", tier: 3 },
+  LHO2: { family: "heal", tier: 2 },
+  LO: { family: "heal", tier: 1 },
+  XKHO2: { family: "ranged", tier: 3 },
+  KHO2: { family: "ranged", tier: 2 },
+  KO: { family: "ranged", tier: 1 },
+  XZH2O: { family: "dismantle", tier: 3 },
+  ZH2O: { family: "dismantle", tier: 2 },
+  ZH: { family: "dismantle", tier: 1 },
+  XGHO2: { family: "tough", tier: 3 },
+  GHO2: { family: "tough", tier: 2 },
+  GO: { family: "tough", tier: 1 }
+};
+
+const RAW_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
+
+function rawTransferCap(sender: RoomMineralState, receiver: RoomMineralState, resource: ResourceConstant): number {
+  if (!RAW_MINERALS.has(resource)) return Infinity;
+  if (readStock(sender.needs, resource) <= 0 && readStock(sender.ownReserve, resource) <= 0) return Infinity;
+  const senderTotal = readStock(sender.terminalStore, resource) + readStock(sender.storageStore, resource);
+  const receiverTotal = readStock(receiver.terminalStore, resource) + readStock(receiver.storageStore, resource);
+  return Math.max(0, Math.floor((senderTotal - receiverTotal) / 2));
+}
+
 export function planMineralSends(
   rooms: readonly RoomMineralState[],
   options: PlanMineralSendsOptions = {}
@@ -160,7 +203,9 @@ export function planMineralSends(
       if (need <= 0) continue;
       const have = readStock(room.terminalStore, resource) + readStock(room.storageStore, resource);
       const missing = need - have;
-      if (missing >= minLot) {
+      const minSend =
+        options.minLot === undefined && RAW_MINERALS.has(resource) && have >= minLot ? minLot * 2 : minLot;
+      if (missing >= minSend) {
         deficits.push({ receiver: room, resource, remaining: missing });
       }
     }
@@ -179,7 +224,10 @@ export function planMineralSends(
       if (sender.room === deficit.receiver.room) continue;
       const range = distance(sender.room, deficit.receiver.room);
       if (!Number.isFinite(range) || range < 0) continue;
-      const surplus = senderMineralSurplus(sender, deficit.resource);
+      const surplus = Math.min(
+        senderMineralSurplus(sender, deficit.resource),
+        rawTransferCap(sender, deficit.receiver, deficit.resource)
+      );
       if (surplus < minLot) continue;
       const fuelBudget = fuelBudgetOf(sender, defaultEnergyReserve, defaultMaxFuel);
       const possible = maxMineralSendable(
@@ -195,9 +243,14 @@ export function planMineralSends(
     }
   }
 
-  candidates.sort(
-    (a, b) =>
-      a.range - b.range ||
+  candidates.sort((a, b) => {
+    if (a.range !== b.range) return a.range - b.range;
+    if (a.deficit.receiver.room === b.deficit.receiver.room) {
+      const fa = BOOST_FAMILY_TIER[a.deficit.resource];
+      const fb = BOOST_FAMILY_TIER[b.deficit.resource];
+      if (fa && fb && fa.family === fb.family && fa.tier !== fb.tier) return fb.tier - fa.tier;
+    }
+    return (
       b.deficit.remaining - a.deficit.remaining ||
       b.surplus - a.surplus ||
       (a.deficit.receiver.room < b.deficit.receiver.room
@@ -207,13 +260,18 @@ export function planMineralSends(
         : 0) ||
       (a.deficit.resource < b.deficit.resource ? -1 : a.deficit.resource > b.deficit.resource ? 1 : 0) ||
       (a.sender.room < b.sender.room ? -1 : a.sender.room > b.sender.room ? 1 : 0)
-  );
+    );
+  });
 
   const usedSenders = new Set<string>();
+  const filledFamilies = new Set<string>();
   const plans: MineralSendPlan[] = [];
 
   for (const c of candidates) {
     if (usedSenders.has(c.sender.room)) continue;
+    const fam = BOOST_FAMILY_TIER[c.deficit.resource];
+    const famKey = fam ? `${c.deficit.receiver.room}:${fam.family}` : null;
+    if (famKey && filledFamilies.has(famKey)) continue;
     if (c.deficit.remaining < minLot) continue;
     const destFree = freeByReceiver.get(c.deficit.receiver.room) ?? Infinity;
     if (destFree < minLot) continue;
@@ -224,6 +282,7 @@ export function planMineralSends(
     if (cost > c.fuelBudget) continue;
 
     usedSenders.add(c.sender.room);
+    if (famKey) filledFamilies.add(famKey);
     c.deficit.remaining -= amount;
     if (Number.isFinite(destFree)) {
       freeByReceiver.set(c.deficit.receiver.room, destFree - amount);
