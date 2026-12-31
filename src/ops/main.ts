@@ -54,6 +54,7 @@ import { bankReserve } from "./stock";
 import { givenUpOn } from "./defs/recycle";
 import { inPeril } from "./perils";
 import { keepMemory } from "./keptMemory";
+import { pinnedBoostStale } from "./defs/react";
 import { pointsPerEnergy } from "./trade";
 import { runOutposts } from "./outposts";
 import { tilesLeft } from "./sites";
@@ -218,6 +219,7 @@ function planHome(room: Room, plans: NonNullable<Memory["opsPlans"]>): PlannedRo
     (!hasLiveInflow && !cached.ops.some(o => o.heartbeat)) ||
     cachedSiteDone ||
     cached.ops.some(o => o.kind === "breach" && !graph.nodes[o.inputs.nodeId]?.sealed) ||
+    pinnedBoostStale(cached.tick, Game.time, cached.ops, graph.rooms[roomName].creeps) ||
     (worldHasSite && !cachedHasSite);
 
   const replans = needsReplan && !graph.pending;
