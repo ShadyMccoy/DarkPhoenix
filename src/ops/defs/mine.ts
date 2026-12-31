@@ -179,7 +179,11 @@ export function runSourceMining(
         const cont =
           free > 0 && linkFree > 0 && !pile
             ? sourceNode.stores?.find(
-                st => st.structureType === STRUCTURE_CONTAINER && st.store[RESOURCE_ENERGY] > 0 && near(creep, st)
+                st =>
+                  st.structureType === STRUCTURE_CONTAINER &&
+                  st.store[RESOURCE_ENERGY] > 0 &&
+                  near(creep, st) &&
+                  !(free <= harvestRate && st.store[RESOURCE_ENERGY] > free)
               )
             : undefined;
         const willTransfer = carried > 0 && linkFree > 0 && (free <= harvestRate || Boolean(pile) || Boolean(cont));
@@ -272,15 +276,14 @@ export function runSourceMining(
         if (replacement) return yieldTo(replacement);
       } else if (creep.getActiveBodyparts(CARRY) === 0) {
         const occ = creep.room.lookForAt(LOOK_CREEPS, park.pos.x, park.pos.y)[0];
-        if (
-          occ &&
-          occ.my &&
-          occ.memory.job === creep.memory.job &&
-          workHarvest(occ, occ.getActiveBodyparts(WORK)) > workHarvestPower
-        ) {
+        const sameJob = Boolean(occ && occ.my && occ.memory.job === creep.memory.job);
+        const occPower = sameJob ? workHarvest(occ, occ.getActiveBodyparts(WORK)) : 0;
+        if (sameJob && occPower > workHarvestPower) {
           return done();
         }
-        creep.moveTo(park, { reusePath: 10 });
+        if (!(sameJob && occPower === workHarvestPower && near(creep, park))) {
+          creep.moveTo(park, { reusePath: 10 });
+        }
         if (near(creep, src) && src.energy > 0) {
           if (creep.harvest(src) === OK) output = claimHarvest(src, workHarvestPower);
         }
