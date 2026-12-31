@@ -58,6 +58,18 @@ describe("multi-room credit partitioning in shopFor and marketFor", () => {
     assert.isBelow(billOf(perRoom.bids), billOf(single.bids));
   });
 
+  it("computes shopping.short and broke against shared available credits rather than roomCap", () => {
+    const credits = 600_000;
+    const res = shopFor("KH", 5000, 24, {}, makeMarket(credits, { buyingRooms: 6 }));
+    assert.equal(res.short, 0);
+    assert.isFalse(res.broke);
+    assert.isAtMost(billOf(res.bids) * 6, credits * 0.25 + 1e-6);
+
+    const trulyShort = shopFor("KH", 5000, 24, {}, makeMarket(50_000, { buyingRooms: 6 }));
+    assert.isAbove(trulyShort.short, 0);
+    assert.isTrue(trulyShort.broke);
+  });
+
   it("subtracts active buy order commitments from available credits while ignoring sell/dead/inactive orders", () => {
     const orders: MyOrder[] = [
       { id: "b1", type: "buy", resourceType: "K", roomName: "W1N1", price: 100, remainingAmount: 1500, active: true },
