@@ -950,14 +950,15 @@ function scanRoom(r: Room, terrain: RoomTerrain | undefined): RoomScan {
         if (!rampartPositions) rampartPositions = new Set<number>();
         rampartPositions.add(k);
       }
-      continue;
+      const rampart = s as StructureRampart;
+      if (rampart.my || rampart.isPublic) continue;
     }
     if (!obstaclePositions.has(k)) {
       obstaclePositions.add(k);
       obsSum += k;
       obsSq += (k + 1) * (k + 1);
     }
-    if (type === STRUCTURE_WALL) {
+    if (type === STRUCTURE_WALL || type === STRUCTURE_RAMPART) {
       if (!walls) walls = [];
       walls.push(s);
     } else if (type === STRUCTURE_INVADER_CORE) {
