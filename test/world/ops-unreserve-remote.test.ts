@@ -9,6 +9,7 @@ const AWAY = "W0N1";
 const CTRL = "ctrl:actrl";
 const HELD = 3000;
 const OPEN = BORDERED_TERRAIN.map((row, y) => (y === 0 || y === 49 ? row : `.${row.slice(1, 49)}.`));
+const OPEN_ALL = Array.from({ length: 50 }, () => ".".repeat(50));
 const LOOP_ERRORS = (sim: any): string[] => sim.consoleLines.filter((l: string) => l.includes("LOOP ERROR"));
 const jobOf = (sim: any, c: any): string => String(sim.memoryData.creeps?.[c.name]?.job ?? "");
 const byId = (sim: any, id: string): any => objects(sim).find((o: any) => o._id === id);
@@ -122,6 +123,47 @@ describe("ops unreserve remote", function () {
       return claimersIn(sim).length > 0 || (plan?.ops ?? []).some((o: any) => o.id === `reserve:${CTRL}`);
     });
     assert.isFalse(sent, "planned a claimer at 550 energy");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
+
+  it("opens held rooms nearer than the sources that already fill the spawn", () => {
+    const sim = new FastSim({ botFile: bot.file, logConsole: false });
+    sim.memoryData.claimRooms = false;
+    sim.addRoom("W1N2", OPEN_ALL, [
+      { type: "controller", _id: "bctrl", x: 25, y: 25 },
+      { type: "source", _id: "ba", x: 25, y: 12 }
+    ]);
+    sim.addRoom(HOME, OPEN_ALL, [
+      { type: "controller", x: 25, y: 10, owned: true, level: 3, progress: 0 },
+      { type: "source", _id: "ha", x: 30, y: 32 },
+      { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 },
+      ...extensions(8, { energy: 50, level: 3 })
+    ]);
+    sim.addRoom("W2N1", OPEN_ALL, []);
+    sim.addRoom("W3N1", OPEN_ALL, [
+      { type: "controller", _id: "fctrl", x: 25, y: 10 },
+      { type: "source", _id: "fa", x: 3, y: 20 },
+      { type: "source", _id: "fb", x: 3, y: 32 },
+      { type: "source", _id: "fc", x: 12, y: 26 }
+    ]);
+    sim.addRoom(AWAY, OPEN_ALL, [
+      { type: "controller", _id: "actrl", x: 25, y: 25 },
+      { type: "source", _id: "aa", x: 5, y: 20 }
+    ]);
+    const chains = (): string[] => sim.memoryData.opsPlans?.[HOME]?.chains ?? [];
+    let full = 0;
+    let near = 0;
+    runUntil(sim, 900, () => {
+      stock(sim);
+      for (const id of ["actrl", "bctrl"]) byId(sim, id).reservation = { user: "2", endTime: sim.gameTime + HELD };
+      if (chains().filter(c => /^src\d+@W3N1/.test(c)).length >= 2) {
+        full++;
+        if ([AWAY, "W1N2"].every(r => chains().some(c => c.startsWith(`unreserve(${r})`)))) near++;
+      }
+      return false;
+    });
+    assert.isAbove(full, 300, "the far sources were hardly ever both mined");
+    assert.isAtLeast(near / full, 0.95, `${near} of ${full} ticks: ${JSON.stringify(chains())}`);
     assert.deepEqual(LOOP_ERRORS(sim), []);
   });
 });

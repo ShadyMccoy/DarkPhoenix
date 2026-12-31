@@ -103,7 +103,7 @@ import {
   workmenPerSource
 } from "../primitives";
 import { BoostRequest, Goods, LabGoal, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
-import { ClaimTarget, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
+import { ClaimTarget, HeldRemote, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import { MIN_LOT, Market, ORE_CAP, bestSale, fullLot, shipShare, usualWorth } from "./worth";
@@ -2381,6 +2381,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     );
   }
 
+  /** What the remotes give for their share of the spawn: a nearer one may take it from a farther one. */
+  const remoteChains: { walk: number; spawn: number; netEt: number }[] = [];
   // --- Evaluate & fund source chains across ALL world sources equally! ---
   for (let sIdx = 0; sIdx < orderedSources.length; sIdx++) {
     const seen = orderedSources[sIdx];
@@ -2711,6 +2713,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
         }
       }
 
+      if (src.room !== roomName) {
+        const landsEt = chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost;
+        remoteChains.push({ walk: walkSteps, spawn: chain.totalSpawn + extraUpSpawn, netEt: Math.max(0, landsEt) });
+      }
       spawnUsed += chain.totalSpawn;
       upSpawnReserve += extraUpSpawn;
       usedUpDemandEt += upFlowEt;
@@ -2746,7 +2752,10 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
 
   // --- Remotes Invaders still hold: a reserver wears the reservation down if the sources pay for it. ---
   let laterSpawn = 0;
-  for (const held of resBody ? graph.heldRemotes ?? [] : []) {
+  const heldWalk = (held: HeldRemote): number =>
+    Math.min(...held.sourceNodeIds.map(id => (graph.nodes[id] ? walkTo(graph, id) : Infinity)));
+  const nearestFirst = [...(graph.heldRemotes ?? [])].sort((a, b) => heldWalk(a) - heldWalk(b));
+  for (const held of resBody ? nearestFirst : []) {
     const id = held.controllerNodeId;
     if (!graph.nodes[id] || claimMineIds.has(id) || reserveEmitted.has(id)) continue;
     const walk = walkTo(graph, id);
@@ -2757,11 +2766,17 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     for (const srcId of held.sourceNodeIds) {
       const src = graph.nodes[srcId];
       if (!src || src.sealed) continue;
-      const spawnLeft = spawnCapPartsEt - spawnUsed - reservedUpSpawn() - laterSpawn - minersSpawn;
-      const chain =
-        spawnLeft > 0.005 && evalSourceChain(src, spawnNode, walkTo(graph, srcId), spawnLeft, false, SOURCE_RATE);
-      const netEt = chain ? chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost : 0;
-      if (!chain || netEt <= 0) continue;
+      const srcWalk = walkTo(graph, srcId);
+      const farther = remoteChains.filter(c => c.walk > srcWalk);
+      const fartherSpawn = farther.reduce((sum, c) => sum + c.spawn, 0);
+      const unusedSpawn = spawnCapPartsEt - spawnUsed - reservedUpSpawn() - laterSpawn - minersSpawn;
+      const spawnLeft = unusedSpawn + fartherSpawn;
+      const chain = spawnLeft > 0.005 && evalSourceChain(src, spawnNode, srcWalk, spawnLeft, false, SOURCE_RATE);
+      if (!chain) continue;
+      const taken = Math.max(0, chain.totalSpawn - Math.max(0, unusedSpawn));
+      const lostEt = taken > 0 ? (taken * farther.reduce((sum, c) => sum + c.netEt, 0)) / fartherSpawn : 0;
+      const netEt = chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost - lostEt;
+      if (netEt <= 0) continue;
       gainEt += netEt;
       minersSpawn += chain.totalSpawn;
     }
