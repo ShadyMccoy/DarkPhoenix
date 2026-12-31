@@ -137,6 +137,191 @@ function roomExits(room: Room, exitDir: ExitConstant): RoomPosition[] {
   return exits;
 }
 
+const STEP_DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+const STEP_DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+
+interface StepCacheEntry {
+  rawPath: string;
+  time: number;
+  destX: number;
+  destY: number;
+  destRoom: string;
+  room: string;
+  xs: number[];
+  ys: number[];
+  dirs: DirectionConstant[];
+  hint: number;
+  lastX: number;
+  lastY: number;
+  lastTick: number;
+  stallTicks: number;
+}
+
+const stepCache = new Map<string, StepCacheEntry>();
+let stepCacheCreeps: unknown = null;
+let stepCacheMemory: unknown = null;
+let stepCachePruneTick = -1;
+
+function parseMovePath(raw: string): { xs: number[]; ys: number[]; dirs: DirectionConstant[] } | null {
+  const len = raw.length;
+  if (len < 5) return null;
+  const c0 = raw.charCodeAt(0) - 48;
+  const c1 = raw.charCodeAt(1) - 48;
+  const c2 = raw.charCodeAt(2) - 48;
+  const c3 = raw.charCodeAt(3) - 48;
+  if (c0 < 0 || c0 > 9 || c1 < 0 || c1 > 9 || c2 < 0 || c2 > 9 || c3 < 0 || c3 > 9) return null;
+  let x = c0 * 10 + c1;
+  let y = c2 * 10 + c3;
+  const count = len - 4;
+  const xs = new Array<number>(count);
+  const ys = new Array<number>(count);
+  const dirs = new Array<DirectionConstant>(count);
+  for (let i = 0; i < count; i++) {
+    const dir = raw.charCodeAt(4 + i) - 48;
+    if (dir < 1 || dir > 8) return null;
+    if (i > 0) {
+      x += STEP_DX[dir];
+      y += STEP_DY[dir];
+    }
+    xs[i] = x;
+    ys[i] = y;
+    dirs[i] = dir as DirectionConstant;
+  }
+  return { xs, ys, dirs };
+}
+
+function pruneStepCache(tick: number): void {
+  if (stepCachePruneTick === tick || stepCache.size <= 512) return;
+  stepCachePruneTick = tick;
+  const creeps = Game.creeps;
+  for (const name of stepCache.keys()) {
+    if (!creeps[name]) stepCache.delete(name);
+  }
+  if (stepCache.size > 1024) stepCache.clear();
+}
+
+interface RawMove {
+  path?: string;
+  time?: number;
+  room?: string;
+  dest?: { x: number; y: number; room: string };
+}
+
+export function cachedMoveTo(creep: Creep, target: RoomPosition, opts: MoveToOpts): ScreepsReturnCode {
+  if (opts.visualizePathStyle || !creep.memory) return creep.moveTo(target, opts);
+  const reusePath = opts.reusePath === undefined ? 5 : Math.floor(Number(opts.reusePath));
+  if (!(reusePath > 0)) return creep.moveTo(target, opts);
+  if (stepCacheCreeps !== Game.creeps || stepCacheMemory !== Memory) {
+    stepCache.clear();
+    stepCacheCreeps = Game.creeps;
+    stepCacheMemory = Memory;
+  }
+  const tick = Game.time;
+  pruneStepCache(tick);
+  // eslint-disable-next-line no-underscore-dangle
+  const rawMove = creep.memory._move as RawMove | undefined;
+  const pos = creep.pos;
+  const px = pos.x;
+  const py = pos.y;
+  const roomName = pos.roomName;
+  const destX = target.x;
+  const destY = target.y;
+  const destRoom = target.roomName;
+  if (px === destX && py === destY && roomName === destRoom) return OK;
+  if (
+    !rawMove ||
+    typeof rawMove.path !== "string" ||
+    rawMove.path.length < 5 ||
+    typeof rawMove.time !== "number" ||
+    rawMove.room !== roomName ||
+    !rawMove.dest ||
+    rawMove.dest.room !== destRoom ||
+    rawMove.dest.x !== destX ||
+    rawMove.dest.y !== destY ||
+    tick > rawMove.time + reusePath
+  ) {
+    stepCache.delete(creep.name);
+    return creep.moveTo(target, opts);
+  }
+  const name = creep.name;
+  let entry = stepCache.get(name);
+  if (
+    !entry ||
+    entry.rawPath !== rawMove.path ||
+    entry.time !== rawMove.time ||
+    entry.room !== roomName ||
+    entry.destX !== destX ||
+    entry.destY !== destY ||
+    entry.destRoom !== destRoom
+  ) {
+    const parsed = parseMovePath(rawMove.path);
+    if (!parsed) {
+      stepCache.delete(name);
+      return creep.moveTo(target, opts);
+    }
+    entry = {
+      rawPath: rawMove.path,
+      time: rawMove.time,
+      destX,
+      destY,
+      destRoom,
+      room: roomName,
+      xs: parsed.xs,
+      ys: parsed.ys,
+      dirs: parsed.dirs,
+      hint: -1,
+      lastX: -1,
+      lastY: -1,
+      lastTick: -2,
+      stallTicks: 0
+    };
+    stepCache.set(name, entry);
+  }
+  if (entry.lastTick === tick - 1 && entry.lastX === px && entry.lastY === py && creep.fatigue === 0) {
+    entry.stallTicks++;
+  } else if (entry.lastTick !== tick) {
+    entry.stallTicks = 0;
+  }
+  entry.lastX = px;
+  entry.lastY = py;
+  entry.lastTick = tick;
+  if (entry.stallTicks >= 2) {
+    stepCache.delete(name);
+    return creep.moveTo(target, opts);
+  }
+  const { xs, ys, dirs } = entry;
+  const len = xs.length;
+  let idx = -2;
+  const h = entry.hint;
+  if (h >= 0 && h < len && xs[h] === px && ys[h] === py) idx = h;
+  else if (h + 1 >= 0 && h + 1 < len && xs[h + 1] === px && ys[h + 1] === py) idx = h + 1;
+  else {
+    for (let i = 0; i < len; i++) {
+      if (xs[i] === px && ys[i] === py) {
+        idx = i;
+        break;
+      }
+    }
+  }
+  if (idx === -2) {
+    const originX = xs[0] - STEP_DX[dirs[0]];
+    const originY = ys[0] - STEP_DY[dirs[0]];
+    if (originX === px && originY === py) idx = -1;
+  }
+  if (idx === -2 || idx + 1 >= len) {
+    stepCache.delete(name);
+    return creep.moveTo(target, opts);
+  }
+  entry.hint = idx;
+  const dir = dirs[idx + 1];
+  const rc = creep.move(dir);
+  if (rc !== OK && rc !== ERR_TIRED) {
+    stepCache.delete(name);
+    return creep.moveTo(target, opts);
+  }
+  return rc;
+}
+
 const targetPosCache = new Map<string, Map<number, RoomPosition>>();
 let targetPosRooms = 0;
 let targetPosCtor: unknown = null;
@@ -226,7 +411,7 @@ export function stepOffBorder(creep: Creep, opts: MoveToOpts): void {
     borderOpts = { ...opts, range: anchor.hasSpawn ? 3 : 20, maxRooms: 1 };
     cache.set(opts, borderOpts);
   }
-  creep.moveTo(cachedPos(anchor.x, anchor.y, room), borderOpts);
+  cachedMoveTo(creep, cachedPos(anchor.x, anchor.y, room), borderOpts);
 }
 
 function roomManhattan(a: string, b: string): number {
@@ -519,7 +704,7 @@ export function moveToward(
     const dx = x > targetX ? x - targetX : targetX - x;
     const dy = y > targetY ? y - targetY : targetY - y;
     if ((dx > dy ? dx : dy) <= stopRange) return true;
-    creep.moveTo(cachedPos(targetX, targetY, targetRoom), opts);
+    cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), opts);
     return false;
   }
   const job = creep.memory.job;
@@ -529,14 +714,15 @@ export function moveToward(
     return false;
   }
   if (hasDoors() && doorToward({ room: roomName, x, y }, targetRoom)) {
-    creep.moveTo(cachedPos(targetX, targetY, targetRoom), opts);
+    cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), opts);
     return false;
   }
   if (
     (perilIn(roomName) !== undefined || perilIn(targetRoom) !== undefined) &&
     roomManhattan(roomName, targetRoom) === 1
   ) {
-    if (creep.moveTo(cachedPos(targetX, targetY, targetRoom), optsWithMaxRooms(opts, 2)) !== ERR_NO_PATH) return false;
+    if (cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), optsWithMaxRooms(opts, 2)) !== ERR_NO_PATH)
+      return false;
   }
   const guardedHere = isGuarded(roomName);
   const exitDirs = guardedHere ? [] : nextExitsToward(roomName, targetRoom, allowRaids);
@@ -546,7 +732,7 @@ export function moveToward(
       stepOffBorder(creep, opts);
       return false;
     }
-    creep.moveTo(cachedPos(targetX, targetY, targetRoom), optsWithWayRound(opts, stopRange));
+    cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), optsWithWayRound(opts, stopRange));
     return false;
   }
   const creepRoom = creep.room;
@@ -574,7 +760,7 @@ export function moveToward(
         creep.move(exitDirOf(edgeCode));
         return false;
       }
-      if (creep.moveTo(cand, localOpts) !== ERR_NO_PATH) return false;
+      if (cachedMoveTo(creep, cand, localOpts) !== ERR_NO_PATH) return false;
     }
   } else if (dirCount === 2) {
     const d0 = exitDirs[0];
@@ -609,14 +795,14 @@ export function moveToward(
         creep.move(exitDirOf(edgeCode));
         return false;
       }
-      if (creep.moveTo(p0, localOpts) !== ERR_NO_PATH) return false;
+      if (cachedMoveTo(creep, p0, localOpts) !== ERR_NO_PATH) return false;
     }
     if (p1 !== null) {
       if (edgeCode !== 0 && exitCodeXY(p1.x, p1.y) === edgeCode) {
         creep.move(exitDirOf(edgeCode));
         return false;
       }
-      if (creep.moveTo(p1, localOpts) !== ERR_NO_PATH) return false;
+      if (cachedMoveTo(creep, p1, localOpts) !== ERR_NO_PATH) return false;
     }
   } else {
     const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
@@ -640,14 +826,14 @@ export function moveToward(
         creep.move(exitDirOf(edgeCode));
         return false;
       }
-      if (creep.moveTo(cand, localOpts) !== ERR_NO_PATH) return false;
+      if (cachedMoveTo(creep, cand, localOpts) !== ERR_NO_PATH) return false;
     }
   }
   if (!allowRaids && raidsNow().size > 0 && nextExitsToward(roomName, targetRoom, true).length > 0) {
     stepOffBorder(creep, opts);
     return false;
   }
-  creep.moveTo(cachedPos(targetX, targetY, targetRoom), opts);
+  cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), opts);
   return false;
 }
 
