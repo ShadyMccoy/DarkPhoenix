@@ -156,9 +156,13 @@ export interface Shopping {
   creditGain: number;
   /** Energy worth gained by each unit of the target. */
   gain: number;
+  /** The balance does not pay for the next few lots, so the labs wait for money. */
+  broke: boolean;
 }
 
-const NOTHING: Shopping = { needs: {}, bids: [], short: 0, creditGain: 0, gain: 0 };
+/** Lots of the scarcest ingredients the balance should always pay for. */
+const LOTS_AHEAD = 5;
+const NOTHING: Shopping = { needs: {}, bids: [], short: 0, creditGain: 0, gain: 0, broke: false };
 
 /** What to bid for so that the labs can keep `wanted` of `target`, worth `worth` energy each, in stock. */
 export function shopFor(target: string, wanted: number, worth: number, stock: Goods, market: Market): Shopping {
@@ -193,17 +197,28 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
   for (const r of names) needs[r] = { worth: costs[r], amount: uses[r] || 0 };
 
   const missing = (r: string): number => Math.max(0, Math.ceil((uses[r] || 0) - (stock[r] || 0)));
-  const bill = names.reduce((sum, r) => sum + missing(r) * prices[r] * (1 + MARKET_CUT), 0);
-  const fits = bill > 0 ? Math.min(1, (credits * BID_SHARE) / bill) : 1;
-  const bids = names
-    .map(r => ({ resource: r, price: prices[r], amount: Math.floor(missing(r) * fits) }))
-    .filter(o => o.amount >= MIN_LOT);
+  const most = Math.max(...names.map(missing));
+  /** The labs stop at the ingredient that runs out, so the scarcest is filled up first, `step` units of it. */
+  const asks = (fill: number): { resource: string; price: number; amount: number }[] =>
+    names.map(r => ({ resource: r, price: prices[r], amount: Math.max(0, missing(r) - most + fill) }));
+  const bill = (fill: number): number => asks(fill).reduce((sum, o) => sum + o.amount * o.price * (1 + MARKET_CUT), 0);
+  let step = 0;
+  let over = most + 1;
+  while (over - step > 1) {
+    const mid = Math.floor((step + over) / 2);
+    if (bill(mid) <= credits * BID_SHARE) step = mid;
+    else over = mid;
+  }
+  /** A small balance still buys one lot, or it would never buy anything. */
+  if (step < MIN_LOT && bill(MIN_LOT) <= credits) step = MIN_LOT;
+  const bids = asks(Math.min(step, most)).filter(o => o.amount >= MIN_LOT);
   return {
     needs,
     bids,
     short: Math.max(0, (wanted * unitCost) / credit / BID_SHARE - credits),
     creditGain: unitCost > 0 ? (worth * credit) / unitCost : 0,
-    gain
+    gain,
+    broke: bill(Math.min(most, LOTS_AHEAD * MIN_LOT)) > credits
   };
 }
 

@@ -103,6 +103,8 @@ export interface WorldNode {
   short?: number;
   /** Spawn node only: the bank is saving up, for a mineral crew or a load of shipping energy, and feeds no upgraders. */
   saving?: boolean;
+  /** Spawn node only: the labs wait for goods this room cannot pay for yet, so source haulers bring the bank what they had for the controller. */
+  broke?: boolean;
   /** Source node only: a load for the builders fed here, which haulers leave behind. */
   owed?: number;
   /** Spawn node only: the teller's tile, adjacent to spawn, core link and bank store. */

@@ -1017,8 +1017,10 @@ export function haulRun(
   tiles: number
 ): Report<"energy"> | null {
   const from = graph.nodes[i.supply.at];
-  const to = graph.nodes[i.toNodeId];
-  if (!from || !to) return null;
+  const sink = graph.nodes[i.toNodeId];
+  if (!from || !sink) return null;
+  const hub = graph.spawnNode;
+  const to = hub?.saving && hub.broke && from.kind === "source" && sink.kind === "controller" ? hub : sink;
   if (from.id === to.id && from.kind === "spawn" && from.link) {
     const ctrl = graph.controllerNode ?? undefined;
     return creep.getActiveBodyparts(MOVE) === 0 ? runTeller(from, ctrl, creep) : runHubKeeper(from, ctrl, creep);

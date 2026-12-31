@@ -273,6 +273,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom): void {
   if (graph.spawnNode) {
     graph.spawnNode.short = spawnShortfall(graph, plan);
     graph.spawnNode.saving = savesEnergy(graph, plan);
+    graph.spawnNode.broke = plan.ops.some(o => o.kind === "minHaul" && o.inputs.broke);
   }
   for (const op of plan.ops) prepareOp(op, ctx);
 

@@ -78,6 +78,24 @@ describe("shopping: what to bid, and for how much", () => {
       assert.isAtMost(open, 250000);
       assert.isAbove(open, 240000);
     });
+    it("the scarcest ingredients come first, as the labs stop at the one that runs out", () => {
+      const { bids } = shopFor("GH", 5000, 24, { H: 2000, K: 2000, L: 2000 }, market({ credits: 2e5 }));
+      assert.sameMembers(bids.map(b => b.resource), ["U", "Z"]);
+      const even = shopFor("GH", 5000, 24, { H: 300, K: 300, L: 300 }, market({ credits: 4e6 }));
+      const held = { H: 300, K: 300, L: 300, U: 0, Z: 0 } as Record<string, number>;
+      assert.lengthOf([...new Set(even.bids.map(b => b.amount + held[b.resource]))], 1);
+    });
+    it("is broke until the balance pays for the next few lots", () => {
+      const broke = (credits: number, stock = {}): boolean => shopFor("GH", 5000, 24, stock, market({ credits })).broke;
+      assert.isTrue(broke(1e5));
+      assert.isFalse(broke(4e5));
+      assert.isFalse(broke(1e5, { H: 2000, K: 2000, L: 2000 }), "only the cheap ones are missing");
+    });
+    it("a balance too small for a quarter of it to buy a lot still buys one", () => {
+      const { bids } = shopFor("GH", 5000, 24, {}, market({ credits: 60000 }));
+      assert.deepEqual(bids.map(b => b.amount), [100, 100, 100, 100, 100]);
+      assert.isEmpty(shopFor("GH", 5000, 24, {}, market({ credits: 40000 })).bids);
+    });
   });
 
   describe("which boost", () => {

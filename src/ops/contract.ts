@@ -110,9 +110,16 @@ export interface Inputs {
   mineMineral: Crewed & { mineralNodeId: string; mineralRate: number };
   /** `fuel`: shipping energy the terminal should hold, which the hauler tops up between loads. */
   haulMineral: Crewed & { supply: Flow<"mineral">; toNodeId: string; dist: number; fuel: number };
-  minHaul: Crewed & { terminalNodeId: string; dist: number; resources: ResourceConstant[]; fuel: number };
+  minHaul: Crewed & {
+    terminalNodeId: string;
+    dist: number;
+    resources: ResourceConstant[];
+    fuel: number;
+    broke?: boolean;
+  };
   /** `rate` is what the labs react a tick over all steps. With no goal the crew empties the labs. */
-  react: Crewed & { labNodeId: string; goal: LabGoal | null; rate: number; boost?: BoostRequest };
+  /** `own`: the goal ends in a boost our own creeps want, so the labs never wait for a tender. */
+  react: Crewed & { labNodeId: string; goal: LabGoal | null; rate: number; boost?: BoostRequest; own?: boolean };
   /** `amount` is what the plan expects to sell; the run sells down to `leave` at no less than `price`. */
   sell: {
     terminalNodeId: string;

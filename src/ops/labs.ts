@@ -66,6 +66,9 @@ export interface LabPlan {
   boostReady?: boolean;
   /** Whose turn it is at the boost lab. */
   boostFor?: string;
+  /** What the lab is filled with, and whom the stock of it covers. The others go on working. */
+  boostMineral?: string;
+  boostQueue?: string[];
 }
 
 /** Units one reaction makes. */

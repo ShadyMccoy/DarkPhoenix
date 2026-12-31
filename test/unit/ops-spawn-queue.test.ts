@@ -86,15 +86,27 @@ describe("ops spawn queue", () => {
 });
 
 /** Everybody is hired but the lab tender and the upgraders after the first. */
-function askAtTheLabs({ boost, tenders = 0, banked = 200 }: { boost: boolean; tenders?: number; banked?: number }) {
+function askAtTheLabs({
+  boost,
+  own = false,
+  tenders = 0,
+  upgraders = 1,
+  banked = 200
+}: {
+  boost: boolean;
+  own?: boolean;
+  tenders?: number;
+  upgraders?: number;
+  banked?: number;
+}) {
   const upgrade = op("upgrade:ctrl", UPGRADER, {
     target: 4,
     inputs: { supply: { at: "ctrl" } },
     score: { gives: [{ good: "control", at: "ctrl", rate: 4 }] }
   });
-  const react = op("react:lab", HAULER, { priority: 80, inputs: boost ? { boost: { mineral: "GH", parts: 1 } } : {} });
+  const react = op("react:lab", HAULER, { priority: 80, inputs: { own, ...(boost ? { boost: { mineral: "GH", parts: 1 } } : {}) } });
   const creeps = [creep("mine:a", { work: 5, carry: 0, move: 1 }), creep("haul:a->spawn", HAULER)];
-  creeps.push(creep("upgrade:ctrl", UPGRADER));
+  for (let i = 0; i < upgraders; i++) creeps.push(creep("upgrade:ctrl", UPGRADER));
   for (let i = 0; i < tenders; i++) creeps.push(creep("react:lab", HAULER));
   const graph: any = {
     roomName: "W0N0",
@@ -115,6 +127,15 @@ describe("ops spawn queue: the lab tender", () => {
 
   it("is hired once, then the upgraders go on", () => {
     assert.equal(askAtTheLabs({ boost: true, tenders: 1 }), "upgrade:ctrl");
+  });
+
+  it("comes before the next upgrader while the labs make a boost for our own creeps", () => {
+    assert.equal(askAtTheLabs({ boost: false, own: true }), "react:lab");
+    assert.equal(askAtTheLabs({ boost: false, own: true, tenders: 1 }), "upgrade:ctrl");
+  });
+
+  it("does not wait for a gap either when nobody else is missing", () => {
+    assert.equal(askAtTheLabs({ boost: false, own: true, upgraders: 4 }), "react:lab");
   });
 
   it("still waits for a gap when the labs only make goods", () => {

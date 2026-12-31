@@ -3753,9 +3753,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       : market && hasStaffedSource
       ? shopForBoost(labCount, ownUses, owned, market)
       : null;
+    const best = planned?.best;
+    /** Energy a tick that buys the raw goods the labs can use up. */
+    const rawsEt = best
+      ? (Math.min(best.units, (best.units * BOOST_CYCLE) / best.labTicks) / BOOST_CYCLE) *
+        (planned!.uses[best.target].worth - best.list.gain)
+      : 0;
     const wants = { ...shopped?.list.needs, ...ownUses };
     const choice = chooseGoal(labCount, held, owned, energyEt, hire, market, target, wants);
-    return { labCount, held, owned, energyEt, hire, target, choice, reserved: wants, shopped };
+    return { labCount, held, owned, energyEt, hire, target, choice, reserved: wants, shopped, rawsEt };
   })();
   const shopping = labState?.shopped?.list ?? null;
   /** What our own creeps want, and the raw goods it is made of. */
@@ -4015,7 +4021,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const reactEt = labChoice?.reactEt ?? 0;
     const walk = walkTo(graph, labNode.id);
     const { energyEt, spawnPartsEt } = scoreReact(tender, tenderHire.arrivalTtl ?? 0, Math.max(reactEt, 1)).consumes;
-    if (!leavesBurners(energyEt, spawnPartsEt)) return;
+    const own = goal !== null && (ownUses[goal.target]?.amount ?? 0) > (labState?.owned[goal.target] ?? 0);
+    const fits = own
+      ? energyEt <= spawnResidualEt && spawnUsed + spawnPartsEt <= spawnCapPartsEt
+      : leavesBurners(energyEt, spawnPartsEt);
+    if (!fits) return;
     const boost = boostState?.request;
     ops.push(
       ...makeCrewedOp(
@@ -4029,6 +4039,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           walk,
           goal,
           rate: reactEt,
+          ...(own ? { own } : {}),
           ...(boost ? { boost } : {})
         },
         { priority: 80, replaceLead: (tenderHire.deliveryTicks ?? 0) + RELIEF_OVERLAP }
@@ -4178,13 +4189,15 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           walk,
           dist,
           resources: wantedGoods,
-          fuel
+          fuel,
+          broke: paying && shopping.broke
         },
         { priority: 65, replaceLead: 0 }
       )
     );
     spawnUsed += spawnPartsEt;
     spawnResidualEt -= energyEt;
+    if (paying) spawnResidualEt = Math.max(0, spawnResidualEt - (labState?.rawsEt ?? 0));
     chains.push(`minHaul: ${body.carry}C @ d=${dist.toFixed(0)} [${wantedGoods.join(",")}] fuel=${fuel}`);
   };
   planMinHaul();
@@ -5734,8 +5747,13 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   } = headcount(graph, plan, hired);
   const incomplete = understaffed.filter(x => x.op.kind !== "react");
 
+  // One tender makes every upgrader worth more, so while the labs work for our own creeps it waits for no gap.
+  const boostTender = understaffed.find(
+    x => x.op.kind === "react" && (x.op.inputs.boost || x.op.inputs.own) && x.have === 0
+  );
+  const ownTender = boostTender?.op.kind === "react" && boostTender.op.inputs.own;
   const waiting = understaffed[0];
-  if (incomplete.length === 0 && waiting) {
+  if (incomplete.length === 0 && waiting && !ownTender) {
     const cost = opsBodyCost(waiting.op.body);
     // A tender goes into a gap: nobody else comes due before its spawn is free and all it left empty is refilled.
     const refill = (cost - bankSpare(graph)) / Math.max(1, plan.expectedMinedEt);
@@ -6123,9 +6141,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     }
   }
 
-  // One tender makes every upgrader worth more, so with a boost asked for it comes before the next of them.
-  const boostTender = understaffed.find(x => x.op.kind === "react" && x.op.inputs.boost && x.have === 0);
-  if (boostTender && pickList[0]?.op.kind === "upgrade") {
+  if (boostTender && (pickList.length === 0 || pickList[0].op.kind === "upgrade")) {
     rule = "tender-before-upgraders";
     pickList = [boostTender];
   }
