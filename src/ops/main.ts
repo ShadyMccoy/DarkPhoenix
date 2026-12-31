@@ -11,6 +11,15 @@
  */
 import "./ambient";
 import {
+  DEFAULT_ENERGY_RESERVE,
+  MineralSendPlan,
+  RoomMineralState,
+  mineralSendCost,
+  planMineralSends,
+  roomLinearDistance
+} from "./boostShare";
+import { Goods, recipeOf } from "./labs";
+import {
   Home,
   assignCreeps,
   bestAdoption,
@@ -45,18 +54,21 @@ import {
   runUpgrading
 } from "./ops";
 import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
+import { boostMinerals, boostPartType, pinnedBoostStale } from "./defs/react";
 import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
 import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
 import { spareCpu, tickRoomRanks } from "./roomRank";
+import { MIN_LOT } from "./worth";
 import { Tile } from "./sacs";
 import { bankReserve } from "./stock";
 import { givenUpOn } from "./defs/recycle";
 import { inPeril } from "./perils";
 import { keepMemory } from "./keptMemory";
-import { pinnedBoostStale } from "./defs/react";
 import { pointsPerEnergy } from "./trade";
 import { runOutposts } from "./outposts";
+import { runSending } from "./defs/send";
+import { storageOf } from "./defs/shared";
 import { tilesLeft } from "./sites";
 import { wakes } from "./waking";
 
@@ -176,7 +188,7 @@ function contain(where: string, work: () => void): void {
   }
 }
 
-interface PlannedRoom extends Home {
+export interface PlannedRoom extends Home {
   room: Room;
   placement: ReturnType<typeof computeRoomPlacement> | null;
 }
@@ -537,6 +549,233 @@ export function runObservers(homes: Home[]): void {
   }
 }
 
+const UPGRADE_BOOSTS: ResourceConstant[] = ["XGH2O", "GH2O", "GH"];
+
+function readStoreCounts(store: StoreDefinition | undefined): Partial<Record<ResourceConstant, number>> {
+  const out: Partial<Record<ResourceConstant, number>> = {};
+  if (!store) return out;
+  for (const key of Object.keys(store) as ResourceConstant[]) {
+    const val = store[key];
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) out[key] = val;
+  }
+  return out;
+}
+
+function readLabCounts(graph: NodeGraph): Partial<Record<ResourceConstant, number>> {
+  const out: Partial<Record<ResourceConstant, number>> = {};
+  for (const lab of graph.labNode?.labs ?? []) {
+    const res = lab.mineralType;
+    if (!res) continue;
+    const amt = lab.store[res] ?? 0;
+    if (amt > 0) out[res] = (out[res] ?? 0) + amt;
+  }
+  return out;
+}
+
+function collectRecipeNeeds(target: string, batch: number, stock: Goods): Goods {
+  const needed: Goods = {};
+  const walk = (resource: string, amt: number, depth: number): void => {
+    if (!resource || amt <= 0 || depth > 8) return;
+    needed[resource] = Math.max(needed[resource] ?? 0, Math.ceil(amt));
+    const recipe = recipeOf(resource);
+    if (!recipe) return;
+    const have = depth === 0 ? 0 : stock[resource] ?? 0;
+    const missing = Math.max(0, amt - have);
+    if (missing <= 0) return;
+    for (const ingredient of recipe) walk(ingredient, missing, depth + 1);
+  };
+  walk(target, batch, 0);
+  return needed;
+}
+
+function boostPartCount(op: Op, part: BodyPartConstant): number {
+  const count = Math.max(1, op.target);
+  if (part === WORK) return op.body.work * count;
+  if (part === CARRY) return op.body.carry * count;
+  if (part === MOVE) return op.body.move * count;
+  if (part === ATTACK) return (op.body.attack ?? 0) * count;
+  if (part === RANGED_ATTACK) return (op.body.ranged ?? 0) * count;
+  if (part === HEAL) return (op.body.heal ?? 0) * count;
+  if (part === CLAIM) return (op.body.claim ?? 0) * count;
+  return 0;
+}
+
+function canExecuteSend(desk: StructureTerminal, op: OpOf<"send">): boolean {
+  if ((desk.cooldown ?? 0) > 0 || op.inputs.amount <= 0) return false;
+  const resource = op.inputs.resource ?? RESOURCE_ENERGY;
+  const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
+  return resource === RESOURCE_ENERGY
+    ? haveEnergy >= op.inputs.amount + op.inputs.cost
+    : (desk.store[resource] ?? 0) >= op.inputs.amount && haveEnergy >= op.inputs.cost;
+}
+
+function canExecuteSell(desk: StructureTerminal, op: OpOf<"sell">): boolean {
+  if ((desk.cooldown ?? 0) > 0) return false;
+  const sale = op.inputs;
+  const order =
+    typeof Game !== "undefined" && Game.market?.getOrderById ? Game.market.getOrderById(sale.orderId) : null;
+  if (!order || order.price < sale.price) return false;
+  const resource = sale.resource as ResourceConstant;
+  const spare = (desk.store[resource] ?? 0) - sale.leave;
+  const ships =
+    resource === RESOURCE_ENERGY
+      ? spare / (1 + sale.shipEach)
+      : sale.shipEach > 0
+      ? (desk.store[RESOURCE_ENERGY] ?? 0) / sale.shipEach
+      : Infinity;
+  return Math.floor(Math.min(order.amount, spare, ships)) >= MIN_LOT;
+}
+
+function buildRoomMineralState({ graph, plan }: Home): RoomMineralState | null {
+  const termNode = graph.terminalNode;
+  const desk = termNode?.terminal;
+  if (!termNode || !desk) return null;
+  const roomName = graph.roomName;
+  const rcl = graph.rooms[roomName]?.rcl ?? 0;
+  const storage = graph.spawnNode ? storageOf(graph.spawnNode) : undefined;
+  const terminalStore = readStoreCounts(desk.store);
+  const storageStore = readStoreCounts(storage?.store);
+  const labStore = readLabCounts(graph);
+  const combinedStock: Goods = {};
+  for (const store of [terminalStore, storageStore, labStore]) {
+    for (const [res, amt] of Object.entries(store)) {
+      if (amt && amt > 0) combinedStock[res] = (combinedStock[res] ?? 0) + amt;
+    }
+  }
+  const needs: Partial<Record<ResourceConstant, number>> = {};
+  const ownReserve: Partial<Record<ResourceConstant, number>> = {};
+  const addNeed = (resource: ResourceConstant, amt: number): void => {
+    if (!resource || resource === RESOURCE_ENERGY || amt <= 0) return;
+    needs[resource] = Math.max(needs[resource] ?? 0, Math.ceil(amt));
+  };
+  const addReserve = (resource: ResourceConstant, amt: number): void => {
+    if (!resource || resource === RESOURCE_ENERGY || amt <= 0) return;
+    ownReserve[resource] = Math.max(ownReserve[resource] ?? 0, Math.ceil(amt));
+  };
+
+  let energyReserve = DEFAULT_ENERGY_RESERVE;
+  let hasExecutableTermOp = false;
+  const hasActiveLabs = (graph.labNode?.labs?.length ?? 0) >= 3;
+  const boostMin = Math.max(300, LAB_BOOST_MINERAL);
+
+  for (const op of plan.ops) {
+    if (op.kind === "send") {
+      if ((op.inputs.resource ?? RESOURCE_ENERGY) === RESOURCE_ENERGY && op.inputs.amount > 0) {
+        energyReserve += op.inputs.amount + op.inputs.cost;
+      }
+      if (canExecuteSend(desk, op)) hasExecutableTermOp = true;
+    } else if (op.kind === "sell") {
+      if (canExecuteSell(desk, op)) hasExecutableTermOp = true;
+    } else if (op.kind === "bid" && rcl >= 6 && op.inputs.amount > 0) {
+      const resource = op.inputs.resource as ResourceConstant;
+      addNeed(resource, op.inputs.amount);
+      addReserve(resource, terminalStore[resource] ?? 0);
+    } else if (op.kind === "react" && !op.retiring && rcl >= 6) {
+      if (op.inputs.boost) {
+        const mineral = op.inputs.boost.mineral;
+        const target = Math.max(boostMin, op.inputs.boost.parts * LAB_BOOST_MINERAL);
+        addReserve(mineral, target);
+        addNeed(mineral, Math.max(0, target - (labStore[mineral] ?? 0)));
+      }
+      if (op.inputs.goal && hasActiveLabs) {
+        const recipe = collectRecipeNeeds(op.inputs.goal.target, op.inputs.goal.batch, combinedStock);
+        for (const [res, amt] of Object.entries(recipe)) {
+          addReserve(res as ResourceConstant, amt);
+          addNeed(res as ResourceConstant, amt);
+        }
+      }
+    } else if (!op.retiring && rcl >= 6) {
+      const opBoost = (op.inputs as { boost?: { mineral?: ResourceConstant; minerals?: ResourceConstant[] } }).boost;
+      if (opBoost) {
+        for (const mineral of boostMinerals(opBoost)) {
+          const part = boostPartType(mineral);
+          const parts = part ? boostPartCount(op, part) : 0;
+          const target = Math.max(boostMin, parts * LAB_BOOST_MINERAL);
+          addReserve(mineral, target);
+          addNeed(mineral, Math.max(0, target - (labStore[mineral] ?? 0)));
+        }
+      }
+    }
+  }
+
+  if (rcl >= 6 && hasActiveLabs) {
+    const liveUpWork = (graph.rooms[roomName]?.creeps ?? [])
+      .filter(c => c.memory.job?.startsWith("upgrade:"))
+      .reduce(
+        (sum, c) => sum + (c.body ? c.body.filter(p => p.type === WORK && (c.spawning || p.hits > 0)).length : 0),
+        0
+      );
+    const plannedUpWork = plan.ops
+      .filter((o): o is OpOf<"upgrade"> => o.kind === "upgrade" && !o.retiring)
+      .reduce((sum, o) => sum + Math.max(1, o.target) * o.body.work, 0);
+    const upWork = Math.max(liveUpWork, plannedUpWork);
+    if (upWork > 0) {
+      const target = Math.max(boostMin, upWork * LAB_BOOST_MINERAL);
+      const hasHigher = UPGRADE_BOOSTS.slice(0, -1).some(r => (combinedStock[r] ?? 0) >= target);
+      if (!hasHigher) {
+        addReserve(RESOURCE_GHODIUM_HYDRIDE, target);
+        addNeed(RESOURCE_GHODIUM_HYDRIDE, Math.max(0, target - (labStore[RESOURCE_GHODIUM_HYDRIDE] ?? 0)));
+      }
+    }
+  }
+
+  const energy = desk.store[RESOURCE_ENERGY] ?? 0;
+  const terminalFree = typeof desk.store.getFreeCapacity === "function" ? desk.store.getFreeCapacity() : undefined;
+  return {
+    room: roomName,
+    rcl,
+    terminalNodeId: termNode.id,
+    terminalStore,
+    storageStore,
+    terminalFree,
+    terminalCooldown: desk.cooldown ?? 0,
+    hasTerminal: true,
+    needs,
+    ownReserve,
+    energyReserve,
+    allowSend: (desk.cooldown ?? 0) <= 0 && energy > DEFAULT_ENERGY_RESERVE && !hasExecutableTermOp
+  };
+}
+
+export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPlan[] {
+  if (homes.length < 2) return [];
+  const states: RoomMineralState[] = [];
+  const homeByRoom = new Map<string, PlannedRoom>();
+  for (const home of homes) {
+    const state = buildRoomMineralState(home);
+    if (!state) continue;
+    states.push(state);
+    homeByRoom.set(state.room, home);
+  }
+  if (states.length < 2) return [];
+  const plans = planMineralSends(states, {
+    distance: (from, to) =>
+      typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
+        ? Game.map.getRoomLinearDistance(from, to, true)
+        : roomLinearDistance(from, to),
+    costFn: (amount, from, to, range) =>
+      typeof Game !== "undefined" && Game.market?.calcTransactionCost
+        ? Game.market.calcTransactionCost(amount, from, to)
+        : mineralSendCost(amount, range)
+  });
+  const executed: MineralSendPlan[] = [];
+  for (const sendPlan of plans) {
+    const sender = homeByRoom.get(sendPlan.fromRoom);
+    const termNode = sender?.graph.nodes[sendPlan.terminalNodeId] ?? sender?.graph.terminalNode;
+    if (!termNode) continue;
+    const report = runSending(termNode, {
+      terminalNodeId: sendPlan.terminalNodeId,
+      toRoom: sendPlan.toRoom,
+      resource: sendPlan.resource,
+      amount: sendPlan.amount,
+      cost: sendPlan.cost,
+      range: sendPlan.range
+    });
+    if (report && report.gave.some(a => a.amount > 0)) executed.push(sendPlan);
+  }
+  return executed;
+}
+
 const tick = (): void => {
   contain("empire", () => {
     beginTraffic();
@@ -580,6 +819,7 @@ const tick = (): void => {
     for (const room of owned) contain(room.name, () => clearForeign(room));
     contain("observer", () => runObservers(homes));
     contain("adoption", () => adoptIdle(homes));
+    if (homes.length >= 2) contain("mineralShare", () => runMineralSharing(homes));
     for (const home of homes) {
       contain(home.room.name, () => {
         joinCrowds(home);

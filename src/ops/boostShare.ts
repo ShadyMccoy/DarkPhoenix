@@ -12,6 +12,7 @@ export interface RoomMineralState {
   terminalCooldown?: number;
   hasTerminal?: boolean;
   needs?: Partial<Record<ResourceConstant, number>>;
+  ownReserve?: Partial<Record<ResourceConstant, number>>;
   energyReserve?: number;
   maxFuelPerSend?: number;
   allowSend?: boolean;
@@ -107,7 +108,8 @@ export function senderMineralSurplus(room: RoomMineralState, resource: ResourceC
   if (inTerminal <= 0) return 0;
   const inStorage = readStock(room.storageStore, resource);
   const ownNeed = readStock(room.needs, resource);
-  const keepInTerminal = Math.max(0, ownNeed - inStorage);
+  const reserveInTerminal = readStock(room.ownReserve, resource);
+  const keepInTerminal = Math.max(0, ownNeed - inStorage, reserveInTerminal);
   return Math.max(0, inTerminal - keepInTerminal);
 }
 
