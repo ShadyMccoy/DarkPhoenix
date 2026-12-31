@@ -167,20 +167,31 @@ exports.setRealBorders = on => {
 
 // A search whose goals all lie in other rooms: one A* over world coordinates. A border is
 // crossed straight, from an edge tile to the tile facing it.
-function searchAcrossRooms(origin, goals, opts) {
+function searchAcrossRooms(origin, goals, opts, initialRoom) {
   const plainCost = opts.plainCost !== undefined ? opts.plainCost : 1;
   const swampCost = opts.swampCost !== undefined ? opts.swampCost : 5;
   const maxOps = opts.maxOps !== undefined ? opts.maxOps : 20000;
+  const maxRooms = opts.maxRooms !== undefined ? opts.maxRooms : 16;
   const weight = opts.heuristicWeight !== undefined ? opts.heuristicWeight : 1.2;
 
   const rooms = new Map();
+  let roomCount = 0;
+  if (initialRoom !== undefined) {
+    rooms.set(origin.roomName, initialRoom);
+    if (initialRoom) roomCount = 1;
+  }
   const roomData = name => {
     if (!rooms.has(name)) {
       let data = null;
-      const terrain = terrainByRoom.get(name);
-      if (terrain) {
-        const cb = opts.roomCallback ? opts.roomCallback(name) : null;
-        if (cb !== false) data = { terrain, matrix: cb && cb._bits };
+      if (roomCount < maxRooms) {
+        const terrain = terrainByRoom.get(name);
+        if (terrain) {
+          const cb = opts.roomCallback ? opts.roomCallback(name) : null;
+          if (cb !== false) {
+            data = { terrain, matrix: cb && cb._bits };
+            roomCount++;
+          }
+        }
       }
       rooms.set(name, data);
     }
@@ -321,7 +332,8 @@ exports.pathFinder = {
       if (flee || allGoals.length === 0) return { path: [], ops: 0, cost: 0, incomplete: true };
       return searchAcrossRooms(origin, allGoals, opts);
     }
-    if (realBorders && !flee && opts.maxRooms !== 1 && (onEdge(origin.x) || onEdge(origin.y))) {
+    const canLeaveRoom = realBorders && !flee && opts.maxRooms !== 1;
+    if (canLeaveRoom && (onEdge(origin.x) || onEdge(origin.y))) {
       return searchAcrossRooms(origin, goals, { ...opts, maxOps });
     }
 
@@ -432,6 +444,10 @@ exports.pathFinder = {
 
         const c = tileCost(nx, ny);
         if (c >= 255) continue;
+
+        if (canLeaveRoom && (nx === 0 || nx === 49 || ny === 0 || ny === 49)) {
+          return searchAcrossRooms(origin, goals, { ...opts, maxOps }, { terrain, matrix: costMatrix });
+        }
 
         const tentative = curG + c;
         if (st < seenGen || tentative < pfGScore[nIdx]) {
