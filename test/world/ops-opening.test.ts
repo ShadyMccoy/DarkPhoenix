@@ -21,7 +21,7 @@ describe("ops opening", function () {
   it("from a bare RCL2 room, both home sources' planned miners and haulers are alive within 800 ticks", () => {
     const sim = room(bot.file, 2, 300);
     const home = (): any[] =>
-      (plan(sim, ROOM)?.ops ?? []).filter((o: any) => /^(mine:src:s[12]|haul:src:s[12]->spawn)/.test(o.id));
+      (plan(sim, ROOM)?.ops ?? []).filter((o: any) => /^(mine:src:s[12]|haul:src:s[12]->(spawn|ctrl))/.test(o.id));
     const staffed = (): boolean => home().length === 4 && home().every(o => crewOf(sim, o.id) >= o.target);
     assert.isTrue(
       runUntil(sim, 800, staffed),
