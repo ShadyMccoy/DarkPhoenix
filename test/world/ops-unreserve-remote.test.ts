@@ -166,4 +166,33 @@ describe("ops unreserve remote", function () {
     assert.isAtLeast(near / full, 0.95, `${near} of ${full} ticks: ${JSON.stringify(chains())}`);
     assert.deepEqual(LOOP_ERRORS(sim), []);
   });
+
+  it("clears a standing level-0 core in an unmined adjacent remote, then wears down the reservation and mines it", () => {
+    const sim = heldRemote(bot.file, 20, [{ type: "invaderCore", level: 0, x: 27, y: 12 }]);
+    sim.memoryData.claimRooms = false;
+    const start = sim.gameTime;
+    let busterAt = 0;
+    let coreDeadAt = 0;
+    let openedAt = 0;
+    let claimerBeforeKill = false;
+    const done = runUntil(sim, 3500, () => {
+      stock(sim);
+      const core = objects(sim).find((o: any) => o.type === "invaderCore");
+      const busters = (objects(sim) as any[]).filter(o => o.type === "creep" && jobOf(sim, o) === `clearCore:${AWAY}`);
+      if (!busterAt && busters.length > 0) busterAt = sim.gameTime;
+      if (core && claimersIn(sim).length > 0) claimerBeforeKill = true;
+      if (!coreDeadAt && !core) coreDeadAt = sim.gameTime;
+      const { reservation } = byId(sim, "actrl");
+      if (!openedAt && coreDeadAt > 0 && reservation?.user !== "2") openedAt = sim.gameTime;
+      return openedAt > 0 && reservation?.user === "bot" && byId(sim, "aa").energy < 3000;
+    });
+    const trail = `buster ${busterAt - start}, coreDead ${coreDeadAt - start}, opened ${openedAt - start}, mined ${
+      sim.gameTime - start
+    }`;
+    assert.isAbove(busterAt, 0, `never sent coreBuster: ${trail}`);
+    assert.isFalse(claimerBeforeKill, `sent claimer while core stood: ${trail}`);
+    assert.isAbove(coreDeadAt, 0, `core never died: ${trail}`);
+    assert.isTrue(done, `never mined after clearing core: ${trail}`);
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
 });
