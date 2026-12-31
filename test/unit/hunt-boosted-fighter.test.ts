@@ -270,4 +270,34 @@ describe("hunt: boosted fighter evaluation and blow calculation", () => {
     const report = hunt.runHunting(ROOM, den, creep);
     assert.equal(report.gave[0].amount, 1800);
   });
+
+  it("keeps an unboosted unfit 15A1H17M hunter off the border instead of entering the SK room", () => {
+    const moveTargets: FakeRoomPosition[] = [];
+    const creep: any = {
+      name: "hunt_unfit",
+      hits: 3300,
+      hitsMax: 3300,
+      body: makeBody({ move: 17, attack: 15, heal: 1 }),
+      pos: new FakeRoomPosition(49, 14, "W7S25"),
+      room: {
+        name: "W7S25",
+        find: (t: number) => (t === C.FIND_MY_SPAWNS ? [{ pos: new FakeRoomPosition(25, 25, "W7S25") }] : [])
+      },
+      memory: { opRoom: "W7S25" },
+      getActiveBodyparts: (t: string) => (t === C.ATTACK ? 15 : t === C.MOVE ? 17 : t === C.HEAL ? 1 : 0),
+      move: () => C.OK,
+      moveTo: (pos: FakeRoomPosition) => {
+        moveTargets.push(pos);
+        return C.OK;
+      },
+      heal: () => C.OK,
+      attack: () => C.OK
+    };
+
+    hunt.runHunting(ROOM, undefined, creep);
+    assert.isAtLeast(moveTargets.length, 1);
+    assert.equal(moveTargets[0].roomName, "W7S25");
+    assert.equal(moveTargets[0].x, 25);
+    assert.equal(moveTargets[0].y, 25);
+  });
 });
