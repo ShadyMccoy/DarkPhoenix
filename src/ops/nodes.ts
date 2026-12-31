@@ -1854,7 +1854,7 @@ function askHunt(
   shut: string[],
   atOnce: boolean
 ): Hunt | null | undefined {
-  const key = `${from.room}:${from.x},${from.y}>${room}|${sources.length}`;
+  const key = `${from.room}:${from.x},${from.y}>${room}|${sources.map(s => s.id).join()}`;
   const measure = (): Hunt | null => measureHunt(from, room, sources, shut);
   return measured(huntWalks, key, shutNear(from, shut), measure, atOnce)?.value;
 }
@@ -2028,9 +2028,25 @@ function nearestHunts(
     const inReach = hubs.filter(hub => roomsApart(hub.room, room) <= HUNT_REACH);
     if (inReach.length === 0) continue;
     const here = sources.filter(s => s.room === room);
+    let targets = here;
+    let huntLairs = here.length;
+    if (here.length === 0) {
+      const minInfo = rooms[room].mineral;
+      const scan = scans?.get(room);
+      const hasActiveMin =
+        Boolean(minInfo) &&
+        (!scan ||
+          (scan.extractors.length > 0 &&
+            scan.minerals.some(
+              m => m.mineralAmount > 0 && scan.extractors.some(e => e.pos.x === m.pos.x && e.pos.y === m.pos.y)
+            )));
+      if (!hasActiveMin || !minInfo) continue;
+      targets = [{ id: `min:${room}`, kind: "source", room, x: minInfo.x, y: minInfo.y, spots: 1 }];
+      huntLairs = 1;
+    }
     for (const hub of inReach) {
-      if (!hubHunterBody(hub.room, here.length, 0, scans)) continue;
-      const hunt = askHunt(hub, room, here, shut, atOnce(room));
+      if (!hubHunterBody(hub.room, huntLairs, 0, scans)) continue;
+      const hunt = askHunt(hub, room, targets, shut, atOnce(room));
       if (hunt === undefined) pending = true;
       else if (hunt && (!nearest[room] || hunt.walk < nearest[room].walk)) nearest[room] = { ...hunt, home: hub.room };
     }
