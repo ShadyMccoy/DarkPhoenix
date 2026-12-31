@@ -17,7 +17,22 @@ const posAt = (x: number, y: number, roomName = ROOM): any => ({
   getRangeTo: (a: any, b?: number) =>
     Math.max(Math.abs(x - (typeof a === "number" ? a : a.x)), Math.abs(y - (typeof a === "number" ? b! : a.y))),
   inRangeTo: (a: any, r: number) => Math.max(Math.abs(x - a.x), Math.abs(y - a.y)) <= r,
-  isNearTo: (a: any) => Math.max(Math.abs(x - (a.pos ? a.pos.x : a.x)), Math.abs(y - (a.pos ? a.pos.y : a.y))) <= 1
+  isNearTo: (a: any) => Math.max(Math.abs(x - (a.pos ? a.pos.x : a.x)), Math.abs(y - (a.pos ? a.pos.y : a.y))) <= 1,
+  getDirectionTo: (a: any) => {
+    const tx = a.pos ? a.pos.x : a.x;
+    const ty = a.pos ? a.pos.y : a.y;
+    const dx = Math.sign(tx - x);
+    const dy = Math.sign(ty - y);
+    if (dx === 0 && dy === -1) return C.TOP;
+    if (dx === 1 && dy === -1) return C.TOP_RIGHT;
+    if (dx === 1 && dy === 0) return C.RIGHT;
+    if (dx === 1 && dy === 1) return C.BOTTOM_RIGHT;
+    if (dx === 0 && dy === 1) return C.BOTTOM;
+    if (dx === -1 && dy === 1) return C.BOTTOM_LEFT;
+    if (dx === -1 && dy === 0) return C.LEFT;
+    if (dx === -1 && dy === -1) return C.TOP_LEFT;
+    return 0;
+  }
 });
 
 const parts = (type: string, count: number, boost?: string, hits = 100): any[] =>
@@ -43,6 +58,7 @@ const makeCreep = (
     fatigue?: number;
     memory?: Record<string, any>;
     room?: any;
+    onMove?: (dir: any) => number;
     onMoveTo?: (...args: any[]) => void;
     onHarvest?: () => number;
     onBuild?: () => number;
@@ -72,7 +88,7 @@ const makeCreep = (
       getUsedCapacity: () => energy
     },
     getActiveBodyparts: (part: string) => body.filter(p => p.type === part && p.hits > 0).length,
-    move: () => C.OK,
+    move: (dir: any) => (opts.onMove ? opts.onMove(dir) : C.OK),
     moveTo: (...args: any[]) => {
       opts.onMoveTo?.(...args);
       return C.OK;
@@ -382,6 +398,211 @@ describe("boost runtime parity", () => {
       const boosted = makeCreep("mNoTable", 10, 11, [...parts("work", 2, "XUHO2"), ...parts("move", 1)]);
       delete g.BOOSTS;
       assert.equal(runSourceMining(makeSourceNode(100), boosted).gave[0].amount, 4);
+    });
+
+    it("compares boosted harvest power in container-parking yield so UO relief does not stall", () => {
+      const container = {
+        id: "c1",
+        structureType: C.STRUCTURE_CONTAINER,
+        pos: posAt(10, 11),
+        store: { energy: 0, getFreeCapacity: () => 2000 }
+      };
+      const makeParkNode = (): any => ({
+        ...makeSourceNode(100),
+        stores: [container]
+      });
+      const makeParkRoom = (creeps: any[]): any => ({
+        ...makeRoom(ROOM),
+        lookForAt: (type: string, x: number, y: number) =>
+          type === C.LOOK_CREEPS ? creeps.filter(c => c.pos.x === x && c.pos.y === y) : [],
+        lookForAtArea: (type: string, top: number, left: number, bottom: number, right: number) =>
+          type === C.LOOK_CREEPS
+            ? creeps
+                .filter(c => c.pos.y >= top && c.pos.y <= bottom && c.pos.x >= left && c.pos.x <= right)
+                .map(c => ({ x: c.pos.x, y: c.pos.y, creep: c }))
+            : []
+      });
+
+      const strongerCases = [
+        { reliefWork: 2, reliefBoost: "UO", reliefPower: 12, occWork: 5 },
+        { reliefWork: 3, reliefBoost: "UO", reliefPower: 18, occWork: 7 }
+      ];
+      for (const tc of strongerCases) {
+        g.Game.time += 1;
+        let reliefMovedTo: any = undefined;
+        let occMovedDir: any = undefined;
+        const creeps: any[] = [];
+        const room = makeParkRoom(creeps);
+        const occ = makeCreep("occ", 10, 11, [...parts("work", tc.occWork), ...parts("move", 1)], {
+          room,
+          memory: { job: "mine:src1", arrived: true },
+          onMove: dir => {
+            occMovedDir = dir;
+            return C.OK;
+          }
+        });
+        const relief = makeCreep(
+          "relief",
+          11,
+          11,
+          [...parts("work", tc.reliefWork, tc.reliefBoost), ...parts("move", 1)],
+          {
+            room,
+            memory: { job: "mine:src1" },
+            onMoveTo: target => {
+              reliefMovedTo = target;
+            }
+          }
+        );
+        creeps.push(occ, relief);
+
+        const reliefReport = runSourceMining(makeParkNode(), relief);
+        assert.equal(
+          reliefMovedTo,
+          container,
+          `${tc.reliefWork}W(${tc.reliefBoost})=${tc.reliefPower} should advance onto container held by plain ${tc.occWork}W=${tc.occWork * 2}`
+        );
+        assert.equal(reliefReport.gave[0].amount, tc.reliefPower);
+
+        const occReport = runSourceMining(makeParkNode(), occ);
+        assert.equal(
+          occMovedDir,
+          C.RIGHT,
+          `plain ${tc.occWork}W occupant should yield toward ${tc.reliefWork}W(${tc.reliefBoost}) relief miner`
+        );
+        assert.isUndefined(occ.memory.arrived);
+        assert.equal(occReport.gave[0].amount, 0);
+      }
+
+      g.Game.time += 1;
+      let weakMovedTo: any = undefined;
+      let strongOccMoved = false;
+      const weakCreeps: any[] = [];
+      const weakRoom = makeParkRoom(weakCreeps);
+      const strongOcc = makeCreep("occ5", 10, 11, [...parts("work", 5), ...parts("move", 1)], {
+        room: weakRoom,
+        memory: { job: "mine:src1", arrived: true },
+        onMove: () => {
+          strongOccMoved = true;
+          return C.OK;
+        }
+      });
+      const weakRelief = makeCreep("weak1", 11, 11, [...parts("work", 1, "UO"), ...parts("move", 1)], {
+        room: weakRoom,
+        memory: { job: "mine:src1" },
+        onMoveTo: target => {
+          weakMovedTo = target;
+        }
+      });
+      weakCreeps.push(strongOcc, weakRelief);
+
+      const weakReport = runSourceMining(makeParkNode(), weakRelief);
+      assert.isUndefined(weakMovedTo, "1W(UO)=6 must NOT displace plain 5W=10 on container");
+      assert.equal(weakReport.gave[0].amount, 0);
+
+      const strongOccReport = runSourceMining(makeParkNode(), strongOcc);
+      assert.isFalse(strongOccMoved, "plain 5W=10 must NOT yield to 1W(UO)=6 on container");
+      assert.isTrue(strongOcc.memory.arrived);
+      assert.equal(strongOccReport.gave[0].amount, 10);
+    });
+
+    it("compares boosted harvest power in strongerBeside on link spots", () => {
+      const link = {
+        id: "l1",
+        pos: posAt(9, 12),
+        store: { energy: 0, getFreeCapacity: () => 800 }
+      };
+      const makeLinkRoom = (creeps: any[]): any => ({
+        ...makeRoom(ROOM),
+        lookForAtArea: (type: string, top: number, left: number, bottom: number, right: number) =>
+          type === C.LOOK_CREEPS
+            ? creeps
+                .filter(c => c.pos.y >= top && c.pos.y <= bottom && c.pos.x >= left && c.pos.x <= right)
+                .map(c => ({ x: c.pos.x, y: c.pos.y, creep: c }))
+            : []
+      });
+
+      const strongerCases = [
+        { reliefWork: 2, reliefBoost: "UO", occWork: 5 },
+        { reliefWork: 3, reliefBoost: "UO", occWork: 7 }
+      ];
+      for (const tc of strongerCases) {
+        g.Game.time += 1;
+        let occMovedDir: any = undefined;
+        const creeps: any[] = [];
+        const room = makeLinkRoom(creeps);
+        const occ = makeCreep(
+          "occLink",
+          10,
+          11,
+          [...parts("work", tc.occWork), ...parts("carry", 1), ...parts("move", 1)],
+          {
+            room,
+            energy: 0,
+            capacity: 50,
+            memory: { job: "mine:src1", arrived: true },
+            onMove: dir => {
+              occMovedDir = dir;
+              return C.OK;
+            }
+          }
+        );
+        const relief = makeCreep(
+          "reliefLink",
+          11,
+          11,
+          [...parts("work", tc.reliefWork, tc.reliefBoost), ...parts("carry", 1), ...parts("move", 1)],
+          {
+            room,
+            energy: 0,
+            capacity: 50,
+            memory: { job: "mine:src1" }
+          }
+        );
+        creeps.push(occ, relief);
+
+        const occReport = runSourceMining(makeSourceNode(100, link), occ);
+        assert.equal(
+          occMovedDir,
+          C.RIGHT,
+          `plain ${tc.occWork}W link occupant should yield toward ${tc.reliefWork}W(${tc.reliefBoost}) relief miner`
+        );
+        assert.isUndefined(occ.memory.arrived);
+        assert.equal(occReport.gave[0].amount, 0);
+      }
+
+      g.Game.time += 1;
+      let strongOccMoved = false;
+      const weakCreeps: any[] = [];
+      const weakRoom = makeLinkRoom(weakCreeps);
+      const strongOcc = makeCreep("occLink5", 10, 11, [...parts("work", 5), ...parts("carry", 1), ...parts("move", 1)], {
+        room: weakRoom,
+        energy: 0,
+        capacity: 50,
+        memory: { job: "mine:src1", arrived: true },
+        onMove: () => {
+          strongOccMoved = true;
+          return C.OK;
+        }
+      });
+      const weakRelief = makeCreep(
+        "weakLink1",
+        11,
+        11,
+        [...parts("work", 1, "UO"), ...parts("carry", 1), ...parts("move", 1)],
+        {
+          room: weakRoom,
+          energy: 0,
+          capacity: 50,
+          memory: { job: "mine:src1" }
+        }
+      );
+      weakCreeps.push(strongOcc, weakRelief);
+
+      const strongOccReport = runSourceMining(makeSourceNode(100, link), strongOcc);
+      assert.isFalse(strongOccMoved, "plain 5W=10 link occupant must NOT yield to 1W(UO)=6");
+      assert.isTrue(strongOcc.memory.arrived);
+      assert.equal(strongOccReport.gave[0].amount, 10);
     });
   });
 
