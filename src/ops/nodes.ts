@@ -1859,11 +1859,22 @@ const ATTACK_BOOSTS: ("XUH2O" | "UH2O" | "UH")[] = ["XUH2O", "UH2O", "UH"];
 const boostMineralPerPart = (): number => (typeof LAB_BOOST_MINERAL !== "undefined" ? LAB_BOOST_MINERAL : 30);
 const boostEnergyPerPart = (): number => (typeof LAB_BOOST_ENERGY !== "undefined" ? LAB_BOOST_ENERGY : 20);
 
-function hubHunterBody(roomName: string, sources: number, lap: number, scans?: Map<string, RoomScan>) {
-  const room = Game.rooms[roomName];
+export interface HuntBoostNeed {
+  room: string;
+  options: { resource: "XUH2O" | "UH2O" | "UH"; amount: number }[];
+}
+
+function labHubStores(
+  roomName: string,
+  scans?: Map<string, RoomScan>
+): {
+  room: Room;
+  terminal: StructureTerminal;
+  storage?: StructureStorage;
+  labs: StructureLab[];
+} | null {
+  const room = typeof Game !== "undefined" ? Game.rooms?.[roomName] : undefined;
   if (!room || room.energyCapacityAvailable <= 0) return null;
-  const plain = hunterBody(room.energyCapacityAvailable, sources, lap);
-  if (plain) return plain;
   const cached = scans?.get(roomName) ?? tickCache?.rooms.get(roomName);
   const scan = cached && cached.room === room ? cached : scanRoom(room, safeGetTerrain(roomName));
   const terminal = scan.terminal;
@@ -1874,23 +1885,64 @@ function hubHunterBody(roomName: string, sources: number, lap: number, scans?: M
     scan.terrain!.get(x, y) !== TERRAIN_MASK_WALL && !blocked.has(x * 50 + y);
   const at = (s: Structure): { x: number; y: number } => ({ x: s.pos.x, y: s.pos.y });
   if (!findPosts(labs.map(at), at(terminal), free)) return null;
-  const storage = scan.storages[0];
+  return { room, terminal, storage: scan.storages[0], labs };
+}
+
+function hubHunterBody(roomName: string, sources: number, lap: number, scans?: Map<string, RoomScan>) {
+  const room = typeof Game !== "undefined" ? Game.rooms?.[roomName] : undefined;
+  if (!room || room.energyCapacityAvailable <= 0) return null;
+  const plain = hunterBody(room.energyCapacityAvailable, sources, lap);
+  if (plain) return plain;
+  const hub = labHubStores(roomName, scans);
+  if (!hub) return null;
   const minPerPart = boostMineralPerPart();
   const enPerPart = boostEnergyPerPart();
   const energy =
-    (terminal.store[RESOURCE_ENERGY] ?? 0) +
-    (storage?.store[RESOURCE_ENERGY] ?? 0) +
-    labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+    (hub.terminal.store[RESOURCE_ENERGY] ?? 0) +
+    (hub.storage?.store[RESOURCE_ENERGY] ?? 0) +
+    hub.labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
   for (const attack of ATTACK_BOOSTS) {
-    const cand = hunterBody(room.energyCapacityAvailable, sources, lap, { attack });
+    const cand = hunterBody(hub.room.energyCapacityAvailable, sources, lap, { attack });
     if (!cand || !cand.attack) continue;
     const stock =
-      (terminal.store[attack] ?? 0) +
-      (storage?.store[attack] ?? 0) +
-      labs.reduce((sum, l) => sum + (l.store[attack] ?? 0), 0);
+      (hub.terminal.store[attack] ?? 0) +
+      (hub.storage?.store[attack] ?? 0) +
+      hub.labs.reduce((sum, l) => sum + (l.store[attack] ?? 0), 0);
     if (stock >= cand.attack * minPerPart && energy >= cand.attack * enPerPart) return cand;
   }
   return null;
+}
+
+export function huntBoostNeeds(roomName: string, scans?: Map<string, RoomScan>): HuntBoostNeed[] {
+  if (typeof Game === "undefined" || typeof Memory === "undefined" || !Memory.opsRooms) return [];
+  const hub = labHubStores(roomName, scans);
+  if (!hub) return [];
+  const minPerPart = boostMineralPerPart();
+  const enPerPart = boostEnergyPerPart();
+  const boostMin = Math.max(300, minPerPart);
+  const energy =
+    (hub.terminal.store[RESOURCE_ENERGY] ?? 0) +
+    (hub.storage?.store[RESOURCE_ENERGY] ?? 0) +
+    hub.labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+  const world = Memory.opsWorld;
+  const rooms = Memory.opsRooms;
+  const out: HuntBoostNeed[] = [];
+  for (const skRoom of Object.keys(rooms)) {
+    if (!rooms[skRoom].guards || (rooms[skRoom].closedUntil ?? 0) > Game.time) continue;
+    if (roomsApart(roomName, skRoom) > HUNT_REACH) continue;
+    const sourceCount = world ? Object.values(world).filter(o => o.kind === "source" && o.room === skRoom).length : 0;
+    if (sourceCount <= 0) continue;
+    if (hunterBody(hub.room.energyCapacityAvailable, sourceCount, 0)) continue;
+    const options: { resource: "XUH2O" | "UH2O" | "UH"; amount: number }[] = [];
+    for (const attack of ATTACK_BOOSTS) {
+      const cand = hunterBody(hub.room.energyCapacityAvailable, sourceCount, 0, { attack });
+      if (!cand || !cand.attack) continue;
+      if (energy < cand.attack * enPerPart) continue;
+      options.push({ resource: attack, amount: Math.max(boostMin, cand.attack * minPerPart) });
+    }
+    if (options.length > 0) out.push({ room: skRoom, options });
+  }
+  return out;
 }
 
 /** The keeper rooms to hunt in. While walks are not known yet, those hunted in now. */

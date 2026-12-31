@@ -87,7 +87,7 @@ import {
   unboostedParts,
   waitsAtLab
 } from "./defs/react";
-import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
+import { buildNodeGraph, distTo, hasReachableHub, huntBoostNeeds, worldNodes } from "./nodes";
 import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
 import { spareCpu, tickRoomRanks } from "./roomRank";
@@ -952,7 +952,35 @@ function canExecuteSell(desk: StructureTerminal, op: OpOf<"sell">): boolean {
   return Math.floor(Math.min(order.amount, spare, ships)) >= MIN_LOT;
 }
 
-function buildRoomMineralState({ graph, plan }: Home, includeAllowSend = true): RoomMineralState | null {
+function addMissingRawReactantNeeds(
+  compound: ResourceConstant,
+  target: number,
+  combinedStock: Goods,
+  labStore: Partial<Record<ResourceConstant, number>>,
+  addNeed: (resource: ResourceConstant, amt: number) => void
+): void {
+  const missingCompound = Math.max(0, Math.ceil(target - (combinedStock[compound] ?? 0)));
+  if (missingCompound <= 0) return;
+  const direct = recipeOf(compound);
+  if (!direct || direct.length !== 2) return;
+  const recipe = collectRecipeNeeds(compound, missingCompound, combinedStock);
+  const [left, right] = direct;
+  const needLeft = recipe[left] ?? 0;
+  const needRight = recipe[right] ?? 0;
+  const haveLeft = combinedStock[left] ?? 0;
+  const haveRight = combinedStock[right] ?? 0;
+  if (haveLeft >= needLeft && haveRight < needRight) {
+    addNeed(right as ResourceConstant, Math.max(0, needRight - (labStore[right as ResourceConstant] ?? 0)));
+  } else if (haveRight >= needRight && haveLeft < needLeft) {
+    addNeed(left as ResourceConstant, Math.max(0, needLeft - (labStore[left as ResourceConstant] ?? 0)));
+  }
+}
+
+export function buildRoomMineralState(
+  { graph, plan }: Home,
+  includeAllowSend = true,
+  otherTerminalStock?: Partial<Record<ResourceConstant, number>>
+): RoomMineralState | null {
   const termNode = graph.terminalNode;
   const desk = termNode?.terminal;
   if (!termNode || !desk) return null;
@@ -1054,6 +1082,29 @@ function buildRoomMineralState({ graph, plan }: Home, includeAllowSend = true): 
         addReserve(RESOURCE_GHODIUM_HYDRIDE, target);
         addNeed(RESOURCE_GHODIUM_HYDRIDE, Math.max(0, target - (labStore[RESOURCE_GHODIUM_HYDRIDE] ?? 0)));
       }
+      if (!hasHigher) {
+        addMissingRawReactantNeeds(RESOURCE_GHODIUM_HYDRIDE, target, combinedStock, labStore, addNeed);
+      }
+    }
+    const hasCarryHaul = plan.ops.some(
+      o => !o.retiring && (o.kind === "haul" || o.kind === "roadHaul" || o.kind === "haulMineral") && o.body.carry > 0
+    );
+    if (hasCarryHaul) {
+      addMissingRawReactantNeeds("KH" as ResourceConstant, boostMin, combinedStock, labStore, addNeed);
+    }
+    for (const skNeed of huntBoostNeeds(roomName)) {
+      if (skNeed.options.some(opt => (combinedStock[opt.resource] ?? 0) >= opt.amount)) continue;
+      const chosen =
+        skNeed.options.find(opt => (otherTerminalStock?.[opt.resource] ?? 0) >= opt.amount) ??
+        skNeed.options.find(opt => (otherTerminalStock?.[opt.resource] ?? 0) >= MIN_LOT);
+      if (chosen) {
+        addNeed(chosen.resource, Math.max(0, chosen.amount - (labStore[chosen.resource] ?? 0)));
+      } else {
+        const uhOpt = skNeed.options[skNeed.options.length - 1];
+        if (uhOpt) {
+          addMissingRawReactantNeeds("UH" as ResourceConstant, uhOpt.amount, combinedStock, labStore, addNeed);
+        }
+      }
     }
   }
 
@@ -1077,10 +1128,29 @@ function buildRoomMineralState({ graph, plan }: Home, includeAllowSend = true): 
 
 export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPlan[] {
   if (homes.length < 2) return [];
+  const totalTermStock: Partial<Record<ResourceConstant, number>> = {};
+  const homeTermStock = new Map<string, Partial<Record<ResourceConstant, number>>>();
+  for (const home of homes) {
+    const desk = home.graph.terminalNode?.terminal;
+    if (!desk) continue;
+    const counts = readStoreCounts(desk.store);
+    homeTermStock.set(home.graph.roomName, counts);
+    for (const [res, amt] of Object.entries(counts)) {
+      if (amt && amt > 0) {
+        totalTermStock[res as ResourceConstant] = (totalTermStock[res as ResourceConstant] ?? 0) + amt;
+      }
+    }
+  }
   const states: RoomMineralState[] = [];
   const homeByRoom = new Map<string, PlannedRoom>();
   for (const home of homes) {
-    const state = buildRoomMineralState(home);
+    const own = homeTermStock.get(home.graph.roomName);
+    const other: Partial<Record<ResourceConstant, number>> = {};
+    for (const [res, amt] of Object.entries(totalTermStock)) {
+      const left = (amt ?? 0) - (own?.[res as ResourceConstant] ?? 0);
+      if (left > 0) other[res as ResourceConstant] = left;
+    }
+    const state = buildRoomMineralState(home, true, other);
     if (!state) continue;
     states.push(state);
     homeByRoom.set(state.room, home);
