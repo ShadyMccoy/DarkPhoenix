@@ -6,16 +6,16 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
-## Current State (`HEAD` `1bcb99a`, 2026-12-31)
+## Current State (`HEAD` post-`c51e6bb`, 2026-12-31)
 
-- **Health & verification:** `build:ops` ok, `lint` `0` errors (`1` pre-existing `sort-imports` warning at `src/ops/main.ts:79`), `test:fast` **`2063/2063`**, `ops-boost-centre` **`3/3`** (`eff=0.912, spawn=0.134, maxUnserved=0`), `ops-boost-lend` **`2/2`** (`GH` upgrader `1.4689`, `LH` builder `1.4809`), `ops-buy` **`8/8`**, `ops-sell` **`8/8`**, `ops-unclaim-weak` **`2/2`**, `ops-centre-mining` **`6/6`**, `ops-fed-spawn2` **`1/1`**.
-- **Completed wave highlights:** Boost economy (`BOOST-SIZING` → `BOOST-WIRE-PLANNER` → `BOOST-RUNTIME-PARITY` → `BOOST-MINE-RELIEF` → `BOOST-RCL6-KEEPER` → `BOOST-PINNED-HANDOFF` → `BOOST-CENTRE-GYM` → `BOOST-EMPIRE-SEND` → `BOOST-LEND` upgraders & builders → `FIX-GRID-BOOST-REGRESSION` `50919ef`), `FILLER-RECYCLE`, `OBSERVER-O4-SWEEP`, `SPAWN2-GATE` (`0.70 -> 0.55`), `UNRESERVE-REMOTE`/`NEAREST`/`CORE0`, `634db7f` (hold Nth room until swap claimer ready), and `fc3cc9a` (`postOffer` market op + RawMemory segment market logger `90–99`).
-- **Fresh `scripts/bench-cpu.js` baseline (`--ticks 60 --warmup 15` on `1bcb99a`):**
-  - `3x3v2-rcl7-ss`: **`17.09ms/t`** (`runOp 7.97ms [46.6%]`, `other 4.64ms [27.2%]`, `buildNodeGraph 3.85ms [22.6%]`, `planRoom 0.43ms`), **`9.00 iCPU/t`** (up from `11.60ms` at `e714fad`).
-  - `2x2/stage-22.17`: **`14.66ms/t`** (`buildNodeGraph 5.33ms [36.3%]`, `other 3.90ms [26.6%]`, `runOp 3.78ms [25.8%]`), **`4.40 iCPU/t`** (up from `11.59ms` at `e714fad`).
-  - `grid/start`: **`20.79ms/t`** (`runOp 6.74ms [32.4%]`, `other 6.12ms [29.4%]`, `buildNodeGraph 5.63ms [27.1%]`, `pickSpawn 1.19ms [5.7%]`), **`9.59 iCPU/t`** (up from `16.95ms` at `e714fad`).
-  - V8 profile (`grid/start`) hot paths: `haulRun`/`runHauling`/`moveTo` (`4.15ms`), `worldNow` (`2.42ms`) + `buildTickCache` (`2.36ms`), `runHome`/`planHome` overhead, `computePickSpawn` (`1.64ms`).
-- **Live reminder:** `Memory.opsVariance` `crew` rows already record shortfall (e.g., `E1S24` had `10/44` creeps while energy rows read `0/0`). Ready-made boost compounds have negligible live market liquidity (`docs/MARKET.md:54-56`); synthesis must run from raw minerals.
+- **Health & verification:** `build:ops` ok, `lint` **`0` errors, `0` warnings repo-wide**, `test:fast` **`2105/2105`**, `ops-lab-site`+`ops-lab-build` `13/13`, `ops-walled-*` `12/12`, `ops-buy` `8/8`, `ops-sell` `8/8`, `ops-min-haul` `3/3`, `gym-links --boost` `boost-haul-mine` **`9.1/t, 3600e (0.20 e/landed)`** (`boost-upgrade-stock` `1.500`, pre-existing `boost-upgrade-gh` `1.344` FAIL open).
+- **Swarm wave merged (`d2765d0..c51e6bb`):** `CPU-OTHER-MAIN` (`a397f1a`), `CPU-RUNOP-HAUL` (`6f8cfef`), `TERM-FUEL-PRIME` (`4ee12ee` + `7def1ce`), `LAB-SITE-CRAMPED` (`9d96290`), `CPU-GRAPH-CACHE` `nodes.ts` (`b34dc56`), `RACE-STALE-ROOMS` (`cb7e579`), `FASTSIM-POSTOFFER` (`2e9997a`), `CREW-SHORTFALL-LOG` + `LINT-MAIN-IMPORTS` (`3d7879a`), `WALLED-EDGE` (`b2dbc73`, `e29724e`), `BOOST-R7-MIX` (`b4cc579`); confirmed `R56-STEADY-UPGRADE` already merged (`73eb766`).
+- **`CHECKPOINT-5` (`1214cb7`, `0` errors):** `board:v2` `R5 32.24 / R6 36.78 / R7 52.72` (exact match vs `d2765d0`, wall `229.5->196.6s`); `board:gcl` `open 15.44/0.06`, `rcl8 34.70/-9.66`, **`multi 9.49->13.08 (+3.59), Bank -41.59->-39.49 (+2.10), iCPU 8.25->7.83, Rot 6.71->5.33`** (`750.9->405s`, `-46.1%`).
+- **Fresh `scripts/bench-cpu.js` (`--ticks 60 --warmup 15` on `1214cb7`, exact hashes vs `1bcb99a`):**
+  - `3x3v2-rcl7-ss`: **`13.80ms/t`** (down from `17.09ms`, **`-19.2%`**; `runOp 6.37ms [46.2%]`, `other 3.69ms [26.7%]`, `buildNodeGraph 3.27ms [23.7%]`, `9.00 iCPU/t`).
+  - `2x2/stage-22.17`: **`11.03ms/t`** (down from `14.66ms`, **`-24.8%`**; `buildNodeGraph 3.81ms [34.6%]`, `runOp 3.00ms [27.2%]`, `other 2.84ms [25.7%]`, `4.40 iCPU/t`).
+  - `grid/start`: **`16.96ms/t`** (down from `20.79ms`, **`-18.4%`**; `runOp 5.72ms [33.7%]`, `other 4.49ms [26.5%]`, `buildNodeGraph 4.39ms [25.9%]`, `9.59 iCPU/t`).
+- **Live reminder:** `Memory.opsVariance` `crew` rows now emit `[CREW]` shortfall lines in status output (`3d7879a`). Ready-made boost compounds have negligible live market liquidity (`docs/MARKET.md:54-56`); synthesis must run from raw minerals.
 
 
 ## A source walled in by another player (`WALLED-SRC`, 2026-12-30, fixed)
