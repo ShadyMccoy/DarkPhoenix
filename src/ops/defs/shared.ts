@@ -214,29 +214,6 @@ const DEFAULT_REUSE_5: MoveToOpts = { reusePath: 5 };
 let harvestTick = -1;
 const harvested = new Map<string, number>();
 
-let withdrawTick = -1;
-const withdrawn = new Map<string, number>();
-
-function storeDrawn(st: { id: string }): number {
-  if (withdrawTick !== Game.time) {
-    withdrawTick = Game.time;
-    withdrawn.clear();
-  }
-  return withdrawn.get(st.id) ?? 0;
-}
-
-function recordWithdraw(st: { id: string }, amount: number): void {
-  if (withdrawTick !== Game.time) {
-    withdrawTick = Game.time;
-    withdrawn.clear();
-  }
-  withdrawn.set(st.id, (withdrawn.get(st.id) ?? 0) + amount);
-}
-
-function storeEnergyLeft(st: { id: string; store: { [RESOURCE_ENERGY]: number } }): number {
-  return Math.max(0, st.store[RESOURCE_ENERGY] - storeDrawn(st));
-}
-
 export function biggestPile(
   piles: Resource<RESOURCE_ENERGY>[] | undefined,
   keep: (p: Resource<RESOURCE_ENERGY>) => boolean
@@ -298,16 +275,12 @@ export function moveOrWithdraw(
     moveToPos(creep, target, 1, opts);
     return 0;
   }
-  const want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), storeEnergyLeft(target), maxDraw);
+  const want = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), target.store[RESOURCE_ENERGY], maxDraw);
   if (want <= 0) return 0;
   const rc = Number.isFinite(maxDraw)
     ? creep.withdraw(target, RESOURCE_ENERGY, want)
     : creep.withdraw(target, RESOURCE_ENERGY);
-  if (rc === OK) {
-    recordWithdraw(target, want);
-    return want;
-  }
-  return 0;
+  return rc === OK ? want : 0;
 }
 
 export function moveOrTransfer(
@@ -459,7 +432,7 @@ export function takeEnergyAt(
   const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   const threshold = Math.min(minAmount, free);
   if (node.kind !== "source" && !node.post && node.link) {
-    const linkEnergy = storeEnergyLeft(node.link);
+    const linkEnergy = node.link.store[RESOURCE_ENERGY];
     if (linkEnergy > 0 && shouldUseLink(creep, node, threshold, linkEnergy)) {
       return { found: true, took: moveOrWithdraw(creep, node.link, moveOpts, maxDraw) };
     }
@@ -478,15 +451,11 @@ export function takeEnergyAt(
     }
     if (stores && stores.length > 0) {
       for (const st of stores) {
-        const avail = storeEnergyLeft(st);
-        if (avail > 0 && avail >= threshold && near(creep, st)) {
+        const avail = st.store[RESOURCE_ENERGY];
+        if (avail >= threshold && near(creep, st)) {
           const want = Math.min(free, avail, maxDraw);
           const rc = capped ? creep.withdraw(st, RESOURCE_ENERGY, want) : creep.withdraw(st, RESOURCE_ENERGY);
-          if (rc === OK) {
-            recordWithdraw(st, want);
-            return { found: true, took: want };
-          }
-          return { found: true, took: 0 };
+          return { found: true, took: rc === OK ? want : 0 };
         }
       }
     }
@@ -508,8 +477,7 @@ export function takeEnergyAt(
   }
   if (stores && stores.length > 0) {
     for (const st of stores) {
-      const avail = storeEnergyLeft(st);
-      if (avail > 0 && avail >= threshold) {
+      if (st.store[RESOURCE_ENERGY] >= threshold) {
         return { found: true, took: moveOrWithdraw(creep, st, moveOpts, maxDraw) };
       }
     }
