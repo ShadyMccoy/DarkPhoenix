@@ -151,6 +151,7 @@ interface StepCacheEntry {
   ys: number[];
   dirs: DirectionConstant[];
   hint: number;
+  minIdx: number;
   lastX: number;
   lastY: number;
   lastTick: number;
@@ -270,6 +271,7 @@ export function cachedMoveTo(creep: Creep, target: RoomPosition, opts: MoveToOpt
       ys: parsed.ys,
       dirs: parsed.dirs,
       hint: -1,
+      minIdx: -1,
       lastX: -1,
       lastY: -1,
       lastTick: -2,
@@ -291,19 +293,21 @@ export function cachedMoveTo(creep: Creep, target: RoomPosition, opts: MoveToOpt
   }
   const { xs, ys, dirs } = entry;
   const len = xs.length;
+  const minIdx = entry.minIdx;
   let idx = -2;
   const h = entry.hint;
-  if (h >= 0 && h < len && xs[h] === px && ys[h] === py) idx = h;
-  else if (h + 1 >= 0 && h + 1 < len && xs[h + 1] === px && ys[h + 1] === py) idx = h + 1;
+  if (h >= minIdx && h >= 0 && h < len && xs[h] === px && ys[h] === py) idx = h;
+  else if (h + 1 >= minIdx && h + 1 >= 0 && h + 1 < len && xs[h + 1] === px && ys[h + 1] === py) idx = h + 1;
   else {
-    for (let i = 0; i < len; i++) {
+    const start = minIdx > 0 ? minIdx : 0;
+    for (let i = start; i < len; i++) {
       if (xs[i] === px && ys[i] === py) {
         idx = i;
         break;
       }
     }
   }
-  if (idx === -2) {
+  if (idx === -2 && minIdx === -1) {
     const originX = xs[0] - STEP_DX[dirs[0]];
     const originY = ys[0] - STEP_DY[dirs[0]];
     if (originX === px && originY === py) idx = -1;
@@ -312,8 +316,21 @@ export function cachedMoveTo(creep: Creep, target: RoomPosition, opts: MoveToOpt
     stepCache.delete(name);
     return creep.moveTo(target, opts);
   }
-  entry.hint = idx;
   const dir = dirs[idx + 1];
+  if (idx >= 0) {
+    const nx = xs[idx + 1];
+    const ny = ys[idx + 1];
+    const trimmed = (nx > 9 ? `${nx}` : `0${nx}`) + (ny > 9 ? `${ny}` : `0${ny}`) + rawMove.path.slice(4 + idx + 1);
+    rawMove.path = trimmed;
+    entry.rawPath = trimmed;
+    xs.splice(0, idx + 1);
+    ys.splice(0, idx + 1);
+    dirs.splice(0, idx + 1);
+    entry.hint = -1;
+    entry.minIdx = -1;
+  } else {
+    entry.hint = idx;
+  }
   const rc = creep.move(dir);
   if (rc !== OK && rc !== ERR_TIRED) {
     stepCache.delete(name);

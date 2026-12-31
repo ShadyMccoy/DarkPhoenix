@@ -13,7 +13,7 @@ export const INVADER = "Invader";
 import type { Crew, Score } from "../contract";
 import { Flow, Good, flow } from "../flow";
 import type { OpScore, OpsBodyShape, Refill, WorldNode } from "../types";
-import { exitEdgeOf, moveToward } from "./move";
+import { cachedMoveTo, exitEdgeOf, moveToward } from "./move";
 import type { BodyShape } from "../../sizing";
 
 export const PLAN_INTERVAL = 25;
@@ -311,6 +311,15 @@ function pickAnchorIdx(piles: Resource<RESOURCE_ENERGY>[], room: Room | undefine
   return bestIdx;
 }
 
+function moveToObject(creep: Creep, target: { pos: RoomPosition }, opts: MoveToOpts): void {
+  // eslint-disable-next-line no-underscore-dangle
+  if (creep.memory?._move) {
+    cachedMoveTo(creep, target.pos, opts);
+    return;
+  }
+  creep.moveTo(target, opts);
+}
+
 export function moveToPos(
   creep: Creep,
   target: { pos: RoomPosition },
@@ -323,7 +332,7 @@ export function moveToPos(
     moveToward(creep, { x: tp.x, y: tp.y, room: tp.roomName }, stopRange, moveOpts);
     return;
   }
-  creep.moveTo(target, moveOpts);
+  moveToObject(creep, target, moveOpts);
 }
 
 export function moveOrPickup(creep: Creep, pile: Resource<RESOURCE_ENERGY>, opts: MoveToOpts | number = 5): number {
@@ -772,7 +781,7 @@ export function moveToSupply(creep: Creep, node: WorldNode, minAmount: number, c
   }
   const target = pickupTargetAt(creep, node, minAmount, cap);
   if (target) {
-    if (!near(creep, target)) creep.moveTo(target, roadMoveOpts(creep, 5, 0));
+    if (!near(creep, target)) moveToObject(creep, target, roadMoveOpts(creep, 5, 0));
   } else {
     moveToward(creep, node, 2, roadMoveOpts(creep, 10, 0));
   }
