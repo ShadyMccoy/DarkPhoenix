@@ -1244,12 +1244,7 @@ export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
   });
   const upgradeOrders = planBoostLends(upgradeStates, planOpts);
   const orders = [...buildOrders, ...upgradeOrders];
-  const donorLabReady = (
-    donor: PlannedRoom,
-    kind: "upgrade" | "build",
-    compound: ResourceConstant,
-    work: number
-  ): boolean => {
+  const donorLabReady = (donor: PlannedRoom, compound: ResourceConstant, work: number): boolean => {
     const labNode = donor.graph.labNode;
     if (!labNode?.labs?.length) return false;
     const readyLab = labNode.labs.some(
@@ -1262,7 +1257,7 @@ export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
     if (donor.graph.rooms[donor.room.name].creeps.some(c => !c.spawning && c.memory.job === `react:${labNode.id}`)) {
       return true;
     }
-    if (kind === "build" && labNode.labs.length >= 3 && !donor.plan.ops.some(o => o.kind === "react" && !o.retiring)) {
+    if (labNode.labs.length >= 3 && !donor.plan.ops.some(o => o.kind === "react" && !o.retiring)) {
       const term = labNode.terminal;
       const inLabs = labNode.labs.reduce(
         (sum, l) => sum + (l.mineralType === compound ? l.store[compound] ?? 0 : 0),
@@ -1288,7 +1283,7 @@ export function runBoostLends(homes: readonly PlannedRoom[]): BoostLendOrder[] {
     if (!donor || leavesHome(donor.graph)) continue;
     if (allCreeps.some(c => c.memory.lendFrom === order.donorRoom && c.memory.lendTo && !c.memory.lendBoosted))
       continue;
-    if (!donorLabReady(donor, kind, order.compound, order.body.work)) continue;
+    if (!donorLabReady(donor, order.compound, order.body.work)) continue;
     const idleSpawns = donor.graph.spawnNode?.spawns?.filter(s => !s.spawning) ?? [];
     if (idleSpawns.length === 0) continue;
     const localPick = pickSpawn(donor.graph, donor.plan);
