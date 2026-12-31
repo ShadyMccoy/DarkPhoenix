@@ -228,7 +228,7 @@ describe("RCL6-SK-BOOST Phase 1 & raw-reactant terminal sharing", () => {
     assert.equal(needs.length, 1);
     assert.equal(needs[0].room, "W2N0");
     assert.deepEqual(needs[0].options.map(o => o.resource), ["XUH2O", "UH2O", "UH"]);
-    const expectedUh = Math.max(300, hunterBody(2300, 3, 0, { attack: "UH" })!.attack! * 30);
+    const expectedUh = Math.max(300, hunterBody(2300, 3, 0, { attack: "UH" })!.attack! * 30 * 2);
     assert.equal(needs[0].options.find(o => o.resource === "UH")!.amount, expectedUh);
 
     const plans = runMineralSharing([donor.home, recv.home]);

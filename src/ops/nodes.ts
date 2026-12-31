@@ -1929,11 +1929,29 @@ function labHubStores(
   return { room, terminal, storage: scan.storages[0], labs };
 }
 
-function hubHunterBody(roomName: string, sources: number, lap: number, scans?: Map<string, RoomScan>) {
+function hasLiveBoostedHunter(roomName: string, skRoom: string): boolean {
+  if (typeof Game === "undefined" || !Game.creeps) return false;
+  const job = `hunt:${skRoom}`;
+  for (const name in Game.creeps) {
+    const c = Game.creeps[name];
+    if (c.spawning || (c.ticksToLive ?? 0) <= 0) continue;
+    if (c.memory.opRoom !== roomName || c.memory.job !== job) continue;
+    if (c.body.some(p => p.type === ATTACK && Boolean(p.boost))) return true;
+  }
+  return false;
+}
+
+function hubHunterBody(roomName: string, sources: number, lap: number, scans?: Map<string, RoomScan>, skRoom?: string) {
   const room = typeof Game !== "undefined" ? Game.rooms?.[roomName] : undefined;
   if (!room || room.energyCapacityAvailable <= 0) return null;
   const plain = hunterBody(room.energyCapacityAvailable, sources, lap);
   if (plain) return plain;
+  if (skRoom && hasLiveBoostedHunter(roomName, skRoom)) {
+    for (const attack of ATTACK_BOOSTS) {
+      const cand = hunterBody(room.energyCapacityAvailable, sources, lap, { attack });
+      if (cand) return cand;
+    }
+  }
   const hub = labHubStores(roomName, scans);
   if (!hub) return null;
   const minPerPart = boostMineralPerPart();
@@ -1967,10 +1985,15 @@ export function huntBoostNeeds(roomName: string, scans?: Map<string, RoomScan>):
     hub.labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
   const world = Memory.opsWorld;
   const rooms = Memory.opsRooms;
+  const ownedLabRooms = Object.keys(Game.rooms).filter(
+    r => r !== roomName && Game.rooms[r]?.controller?.my && Boolean(labHubStores(r, scans))
+  );
   const out: HuntBoostNeed[] = [];
   for (const skRoom of Object.keys(rooms)) {
     if (!rooms[skRoom].guards || (rooms[skRoom].closedUntil ?? 0) > Game.time) continue;
-    if (roomsApart(roomName, skRoom) > HUNT_REACH) continue;
+    const dist = roomsApart(roomName, skRoom);
+    if (dist > HUNT_REACH) continue;
+    if (dist > 1 && ownedLabRooms.some(other => roomsApart(other, skRoom) < dist)) continue;
     const sourceCount = world ? Object.values(world).filter(o => o.kind === "source" && o.room === skRoom).length : 0;
     if (sourceCount <= 0) continue;
     if (hunterBody(hub.room.energyCapacityAvailable, sourceCount, 0)) continue;
@@ -1979,7 +2002,7 @@ export function huntBoostNeeds(roomName: string, scans?: Map<string, RoomScan>):
       const cand = hunterBody(hub.room.energyCapacityAvailable, sourceCount, 0, { attack });
       if (!cand || !cand.attack) continue;
       if (energy < cand.attack * enPerPart) continue;
-      options.push({ resource: attack, amount: Math.max(boostMin, cand.attack * minPerPart) });
+      options.push({ resource: attack, amount: Math.max(boostMin, cand.attack * minPerPart * 2) });
     }
     if (options.length > 0) out.push({ room: skRoom, options });
   }
@@ -2044,8 +2067,16 @@ function nearestHunts(
       targets = [{ id: `min:${room}`, kind: "source", room, x: minInfo.x, y: minInfo.y, spots: 1 }];
       huntLairs = 1;
     }
+    const adjacentLabClaim = inReach.some(
+      h =>
+        roomsApart(h.room, room) === 1 &&
+        (Boolean(hubHunterBody(h.room, huntLairs, 0, scans, room)) ||
+          huntBoostNeeds(h.room, scans).some(n => n.room === room))
+    );
     for (const hub of inReach) {
-      if (!hubHunterBody(hub.room, huntLairs, 0, scans)) continue;
+      const dist = roomsApart(hub.room, room);
+      if (dist > 1 && adjacentLabClaim) continue;
+      if (!hubHunterBody(hub.room, huntLairs, 0, scans, room)) continue;
       const hunt = askHunt(hub, room, targets, shut, atOnce(room));
       if (hunt === undefined) pending = true;
       else if (hunt && (!nearest[room] || hunt.walk < nearest[room].walk)) nearest[room] = { ...hunt, home: hub.room };
