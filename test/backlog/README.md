@@ -75,6 +75,42 @@ within 5,000 ticks counts as no way there. The room is taken to give 10 energy a
 sends the breaker first and the claimer once the wall is down. Settlers from another shard still pass walled rooms over: they
 bring no breaker. Guard: `test/world/ops-walled-claim.test.ts`.
 
+## The crew of a room we unclaimed stands still for good (`SHED-CREW`, seen live 2026-12-31, open)
+
+    npm run test:backlog -- -g SHED-CREW
+
+Two seconds, one deterministic run per case. Red until fixed; the control is green.
+
+**Seen live.** At tick 80072385 the bot gave up E1S29 (rank 27.9). It then owned 33 rooms, the newest W7S33 (rank 102.7).
+The last move of every one of the 25 creeps left was at that tick or before. At tick 80072893, 508 ticks later, the
+23 still alive had no newer move order; they held 1,953 energy, and the unused life of their bodies was worth about 5,200 more.
+
+**Why.** Two steps, both in the bot:
+
+1. `homeOf` (`src/ops/nodes.ts`) says which room runs a creep. The source is mined by nobody and `opRoom` is no longer ours,
+   so it falls back to the room the creep stands in.
+2. That room is not ours, so it has no plan and is no `Home` in `src/ops/main.ts`. `adoptIdle`, `joinCrowds`, `runHome` and
+   the recycler only see the creeps of a `Home`. Nothing gives the creep an order again.
+
+**The repro.** `test/backlog/shed-crew.test.ts`: a level 2 room with a miner, a hauler and an upgrader loses its controller,
+as the engine's unclaim leaves it. Ticks without an op, out of 60:
+
+| Case | miner | hauler | upgrader |
+|---|---:|---:|---:|
+| control: room kept | 0 | 0 | 0 |
+| unclaimed, next home 4 rooms away (as E1S29) | **59** | **59** | **59** |
+| unclaimed, next home beside it | 0 | 0 | **59** |
+
+Beside a home, rule 1 of `docs/CREW_RULES.md` works: that home takes over the source, and its crew with it. The upgrader has
+no such way out. The bar, two planning rounds (50 ticks), is the one `npm run gym:orphans` uses: a proposal, not agreed.
+
+**Not covered:** the choice to unclaim, which the test skips (`ops-unclaim-weak` holds that), and a room lost to an attack or
+to downgrade. The same two steps should strand that crew too, but nobody has checked.
+
+**Not this fault:** `mine_80072537_Spawn34` and `mine_80072013_Spawn34` in W7S23, which led to the find. Both have a job in
+W6S23's plan. The first is the relief for a miner about to die, walking slowly (3 WORK, 1 MOVE); the second waits beside its
+source when that is empty, because 3 WORK dig 6 a tick from a source that refills 5.
+
 ## Recycle a hauler at the end of its last trip (`HAUL-RECYCLE`, owner idea 2026-12-30, built the same day)
 
 A hauler too old to go round again asks for the recycler instead of ending itself. Once its relief is there it is
