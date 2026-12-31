@@ -523,6 +523,8 @@ export function installTraffic(): void {
     if (door) {
       opts.range = 0;
       opts.maxRooms = undefined;
+    } else if (goalRoom === hereRoom && opts.maxRooms === undefined) {
+      opts.maxRooms = 1;
     }
     opts.ignoreCreeps = true;
     opts.costCallback = (roomName: string, matrix: CostMatrix) => {
