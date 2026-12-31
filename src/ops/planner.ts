@@ -4567,7 +4567,7 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     const hasSale =
       ops.some(o => o.kind === "sell") ||
       Boolean(desk && (Object.keys(desk.store) as ResourceConstant[]).some(wouldSell));
-    const termFuel = Math.max(hasSale ? SHIPPING_FUEL : 0, termPrimeFuel);
+    const termFuel = hasSale ? SHIPPING_FUEL : 0;
     const sentByTerm = new Set<string>();
     let sendingTerm = false;
     let termTargetFull = false;
@@ -4703,8 +4703,8 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
           hasSale ||
           (yieldToClimbing && bankSpare(graph) > 0) ||
           ops.some(o => o.kind === "mineMineral" || (o.kind === "minHaul" && o.inputs.fuel > 0))
-            ? Math.max(termFuel, 5000, ...ops.map(o => (o.kind === "minHaul" ? o.inputs.fuel : 0)))
-            : termFuel;
+            ? Math.max(termFuel, termPrimeFuel, 5000, ...ops.map(o => (o.kind === "minHaul" ? o.inputs.fuel : 0)))
+            : Math.max(termFuel, termPrimeFuel);
         const excess = haveEnergy - unloadReserve;
         const unloadMin = hasSale ? SHIPPING_FUEL : MIN_LOT;
         if (excess >= unloadMin) {
