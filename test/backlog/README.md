@@ -221,7 +221,7 @@ Plain RCL6 (`2,300e` capacity) cannot afford the cheapest unboosted hunter (`2,7
 ### P2 — Medium–High Impact / Targeted Improvements
 
 | Rank | Id | Impact | Effort | Focus & Evidence | Surface | Per-Change Verification |
-+|---:|---|:---:|:---:|---|---|---|
+|---:|---|:---:|:---:|---|---|---|
 | 8 | ~~**`RCL6-SK-BOOST` (Phase 2)**~~ *(merged `14c0745`)* | **Med–High** | **Low–Med** | `BOOST_FAMILY_TIER` priority (`XUH2O>UH2O>UH`) + `filledFamilies` dedup + raw top-up hysteresis & `rawTransferCap` ping-pong guard in `boostShare.ts`. | `src/ops/boostShare.ts` | `boost-empire-send`, `ops-boost-share`+`ops-boost-centre`+`ops-rcl6-sk-donor` `6/6` |
 | 9 | **`MULTI-ROOM-CREDIT-PART`** | **Med–High** | **Low–Med** | Populate `market.myOrders` (or active credit commitments) in `nodes.ts` and partition `BID_SHARE` across colonies in `trade.ts` so 6 colonies don't commit `150%` of `credits`. | `src/ops/{nodes,trade}.ts` | Unit test + `GYM-3X3-SK` |
 | 10 | **`ABSORB-7-HEADROOM`** | **Med–High** | **Med** | `gym:links absorb-7` sits at `72%/18%` after `262a619` (remaining gap largely structural `5600` vs `2300` float + `11%` `stockFlow` ODE floor). | `src/ops/planner.ts`, `src/ops/upgradeScore.ts` | `gym:links --case absorb-7` |
