@@ -88,10 +88,9 @@ function ask(
     reservedUntil?: Record<string, number>;
     bufferedEnergy?: number;
     ctrlBuffered?: number;
-    spots?: number;
   } = {}
 ) {
-  const { energy = 1800, capacity = 1800, tick = 10000, reservedUntil = {}, bufferedEnergy = 1000, ctrlBuffered = 2000, spots } =
+  const { energy = 1800, capacity = 1800, tick = 10000, reservedUntil = {}, bufferedEnergy = 1000, ctrlBuffered = 2000 } =
     opts;
   const nodes: Record<string, any> = {
     "src:h0": { id: "src:h0", kind: "source", room: "W1N1", controllerNodeId: "ctrl:home" },
@@ -103,7 +102,6 @@ function ask(
       kind: "controller",
       room: "W0N1",
       owned: false,
-      spots,
       reservedUntil: reservedUntil["ctrl:r1"] ?? 0
     },
     "ctrl:r2": {
@@ -175,14 +173,13 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
     assert.isNull(pick?.op ?? null);
   });
 
-  it("Lever 1: an idle spawn also sends a lone 1C1M reserver, which holds the bank", () => {
+  it("Guard: never spawns a 1C1M reserver early when cushioned (netGain === 0)", () => {
     const res1 = reserveOp("ctrl:r1", 0, RES_1C, 40);
     const pick = ask([m0, h0, fill, m1, h1, up, res1], fullBaseCreeps(), {
       tick: 10000,
       reservedUntil: { "ctrl:r1": 13800 }
     });
-    assert.equal(pick?.op?.id, res1.id);
-    assert.equal(pick?.rule, "reserve-early");
+    assert.isNull(pick?.op ?? null);
   });
 
   it("Guard: never spawns early for an unmined (idleReservation) or retiring remote", () => {
@@ -339,42 +336,5 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
       }
     );
     assert.isNull(pick6Dup?.op ?? null);
-  });
-
-  describe("a second reserver from an idle spawn", () => {
-    const early = (body: Body, have: number, spots: number, remTicks: number) =>
-      ask(
-        [m0, h0, fill, m1, h1, up, reserveOp("ctrl:r1", 0, body, 40)],
-        [...fullBaseCreeps(), ...Array.from({ length: have }, () => creep("reserve:ctrl:r1", body, 500))],
-        { reservedUntil: { "ctrl:r1": 10000 + remTicks }, spots }
-      )?.op?.id;
-
-    it("joins the first where a seat is free, also with one CLAIM each", () => {
-      assert.equal(early(RES_1C, 1, 2, 2000), "reserve:ctrl:r1");
-      assert.equal(early(RES_2C, 1, 2, 2000), "reserve:ctrl:r1");
-    });
-
-    it("stays away without a free seat", () => {
-      assert.isUndefined(early(RES_1C, 1, 1, 2000));
-      assert.isUndefined(early(RES_1C, 2, 2, 2000));
-    });
-
-    it("counts CLAIM parts, not creeps", () => {
-      // A 1C at work and a 2C to join: 3 CLAIM bank 2 * 560, so 3,700 fits under the cap and 3,900 does not.
-      const mixed = (remTicks: number) =>
-        ask(
-          [m0, h0, fill, m1, h1, up, reserveOp("ctrl:r1", 0, RES_2C, 40)],
-          [...fullBaseCreeps(), creep("reserve:ctrl:r1", RES_1C, 500)],
-          { reservedUntil: { "ctrl:r1": 10000 + remTicks }, spots: 2 }
-        )?.op?.id;
-      assert.equal(mixed(3700), "reserve:ctrl:r1");
-      assert.isUndefined(mixed(3900));
-    });
-
-    it("stays away when all of them together would pass the 5,000t cap", () => {
-      // One 2C banks 560 net, two of them 3 * 560.
-      assert.equal(early(RES_2C, 0, 2, 3500), "reserve:ctrl:r1");
-      assert.isUndefined(early(RES_2C, 1, 2, 3500));
-    });
   });
 });
