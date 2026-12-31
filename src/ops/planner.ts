@@ -2571,9 +2571,28 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       }
 
       if (src.wall) {
+        const shutCtrl = srcCtrl && shutControllers.get(srcCtrl.id);
+        const ctrlBreakable = Boolean(
+          shutCtrl &&
+            srcCtrl?.wall &&
+            breakerBody(energyCapacityAvailable, CONTROLLER_BREAKER, {
+              hits: srcCtrl.wall.hits,
+              walk: shutCtrl.walk,
+              gainEt: shutCtrl.gainEt,
+              horizon: BREACH_HORIZON
+            })
+        );
+        const fullBody = ctrlBreakable ? minerBody(budget, SOURCE_RATE, walkSteps) : null;
+        const atLeast = fullBody
+          ? {
+              ...chain.mineBody,
+              work: Math.max(chain.mineBody.work, fullBody.work),
+              move: Math.max(chain.mineBody.move, fullBody.move)
+            }
+          : chain.mineBody;
         const claimEt = resPlan ? resPlan.score.consumes.energyEt / (sourcesByCtrl.get(resPlan.ctrl.id) ?? 1) : 0;
         const breach = planBreach(graph, spawnNode, src, src.wall, {
-          atLeast: chain.mineBody,
+          atLeast,
           walk: walkSteps,
           gainEt: chain.leg.outputEt - chain.totalBodyCost - huntShare - claimEt,
           priority: 500 - sIdx * 10
