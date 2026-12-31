@@ -20,6 +20,7 @@ import {
   planBuildLends,
   siteLendPriority
 } from "./boostLend";
+import type { BuildBoost, UpgradeBoost } from "../sizing";
 import { CREEP_LIFE, SPAWN_RATE, bodyCost } from "../primitives";
 import {
   DEFAULT_ENERGY_RESERVE,
@@ -67,7 +68,15 @@ import {
   runUnload,
   runUpgrading
 } from "./ops";
-import { bookPlan, bookRun, bookSpawn, describeVariance, openLedger, reconcile } from "./ledger";
+import {
+  bookPlan,
+  bookRun,
+  bookSpawn,
+  describeCrewShortfalls,
+  describeVariance,
+  openLedger,
+  reconcile
+} from "./ledger";
 import {
   boostMinTtl,
   boostMinerals,
@@ -77,7 +86,6 @@ import {
   unboostedParts,
   waitsAtLab
 } from "./defs/react";
-import type { BuildBoost, UpgradeBoost } from "../sizing";
 import { buildNodeGraph, distTo, hasReachableHub, worldNodes } from "./nodes";
 import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
@@ -660,6 +668,8 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
         `cp ${gained === undefined ? "?" : gained.toFixed(2)}/${(ledger.plannedCp / ledger.ticks).toFixed(2)} | ` +
         variances.map(describeVariance).join(" | ")
     );
+    const crewSummary = describeCrewShortfalls(Memory.opsVariance);
+    if (crewSummary) console.log(crewSummary);
     ledgers[roomName] = openLedger(Game.time, roomState.rcl, roomState.rclProgress);
   }
 }
