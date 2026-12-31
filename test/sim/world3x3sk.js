@@ -272,6 +272,12 @@ function buildSeededInfra(spec, terrain, level, spawnEnergy, name) {
   mark(...termPos);
   for (const p of posts) mark(...p);
   for (const l of labSpots) mark(...l);
+  if (level >= 8) {
+    mark(sx + 3, sy + 4);
+    mark(sx + 4, sy + 4);
+    mark(sx + 5, sy + 3);
+    mark(sx + 5, sy + 2);
+  }
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) mark(sx + dx, sy + dy);
   }
