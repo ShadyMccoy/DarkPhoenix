@@ -254,12 +254,6 @@ function* rankOne(
   };
 }
 
-function ownerSigOf(room: string, world: Record<string, LandFacts>): string {
-  const owners: Record<string, "us" | "them" | undefined> = {};
-  for (const [n, land] of Object.entries(world)) owners[n] = land.owner;
-  return rankOwnerSig(room, owners);
-}
-
 function liveWorld(): Record<string, LandFacts> {
   const world: Record<string, LandFacts> = {};
   const entry = (room: string): LandFacts => world[room] ?? (world[room] = { sources: [] });
@@ -300,11 +294,13 @@ function liveWorld(): Record<string, LandFacts> {
 
 function staleRooms(world: Record<string, LandFacts>): { room: string; sig: string }[] {
   const prev = Memory.roomRanks ?? {};
+  const owners: Record<string, "us" | "them" | undefined> = {};
+  for (const n in world) owners[n] = world[n].owner;
   const stale: { room: string; sig: string; tier: number; at: number }[] = [];
-  for (const room of Object.keys(world)) {
+  for (const room in world) {
     const land = world[room];
     if (!land.controller || land.owner === "them" || land.sources.length === 0) continue;
-    const sig = ownerSigOf(room, world);
+    const sig = rankOwnerSig(room, owners);
     const cached = prev[room];
     if (!cached) {
       stale.push({ room, sig, tier: 0, at: -1 });
