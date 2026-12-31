@@ -1419,7 +1419,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     minedBy.get(realm.miningRoomOf[s.id])?.push(s.id);
   }
   const creepsByHome = new Map<string, Creep[]>();
-  const homeCtx = makeHomeContext(realm, known, worldCache);
+  const homeCtx = makeHomeContext(realm, known, worldCache, owned);
   for (let i = 0; i < creepNames.length; i++) {
     const c = allCreeps[i];
     const home = homeOf(c, creepNames[i], homeCtx);
@@ -2859,6 +2859,7 @@ const HOME_SOURCE_RE = /(?:^(?:mine|breach|work|haul|roadHaul):|<)(src:[^-]+)/;
 interface HomeContext {
   hubs: Place[];
   hubRoomSet: Set<string>;
+  ownedRoomSet: Set<string>;
   miningRoomOf: Record<string, string>;
   hunts: Realm["hunts"];
   known: ObservedNode[];
@@ -2886,9 +2887,18 @@ function pruneHomeCache(creepNames: string[]): void {
   for (const k of homeCache.keys()) if (!live.has(k)) homeCache.delete(k);
 }
 
-function buildRealmStamp(hubs: Place[], miningRoomOf: Record<string, string>, hunts: Realm["hunts"]): string {
+function buildRealmStamp(
+  hubs: Place[],
+  hubRoomSet: Set<string>,
+  owned: Room[],
+  miningRoomOf: Record<string, string>,
+  hunts: Realm["hunts"]
+): string {
   const parts: string[] = [limitKey()];
   for (const h of hubs) parts.push(`h:${h.room}`);
+  for (const r of owned) {
+    if (!hubRoomSet.has(r.name)) parts.push(`o:${r.name}`);
+  }
   for (const k of Object.keys(miningRoomOf)) parts.push(`m:${k}=${miningRoomOf[k]}`);
   for (const k of Object.keys(hunts)) parts.push(`x:${k}=${hunts[k].home}`);
   return parts.join("\0");
@@ -2897,7 +2907,8 @@ function buildRealmStamp(hubs: Place[], miningRoomOf: Record<string, string>, hu
 function makeHomeContext(
   { hubs, miningRoomOf, hunts }: Realm,
   known: ObservedNode[],
-  worldCache: Record<string, ObservedNode>
+  worldCache: Record<string, ObservedNode>,
+  owned: Room[]
 ): HomeContext {
   const limit = limitKey();
   const doorsOpen = hasDoors();
@@ -2919,13 +2930,16 @@ function makeHomeContext(
   }
   const hubRoomSet = new Set<string>();
   for (const h of hubs) hubRoomSet.add(h.room);
+  const ownedRoomSet = new Set<string>();
+  for (const r of owned) ownedRoomSet.add(r.name);
   return {
     hubs,
     hubRoomSet,
+    ownedRoomSet,
     miningRoomOf,
     hunts,
     known,
-    realmStamp: buildRealmStamp(hubs, miningRoomOf, hunts)
+    realmStamp: buildRealmStamp(hubs, hubRoomSet, owned, miningRoomOf, hunts)
   };
 }
 
@@ -2992,9 +3006,14 @@ function homeOf(c: Creep, name: string, ctx: HomeContext): string {
     if (miners && miners.length > 0 && !miners.includes(opRoom ?? "")) return save(pick(miners[0]));
   }
   if (opRoom && hubRoomSet.has(opRoom)) return save(pick(opRoom));
-  // Who comes through a gate knows nothing.
-  const lost = !opRoom && !job && !hubRoomSet.has(roomName);
-  return save(lost && hubs.length > 0 ? pick(hubs[0].room) : roomName);
+  if (!hubRoomSet.has(roomName) && !ctx.ownedRoomSet.has(roomName) && hubs.length > 0) {
+    if (hubs.length === 1) return save(pick(hubs[0].room));
+    const ranked = hubs.slice().sort((a, b) => roomsApart(roomName, a.room) - roomsApart(roomName, b.room));
+    for (const h of ranked) {
+      if (roomName === h.room || cachedTrailConnects(roomName, h.room)) return save(h.room);
+    }
+  }
+  return save(roomName);
 }
 
 /** The owned room that builds in `room`: the one mining the source nearest to the site. */
