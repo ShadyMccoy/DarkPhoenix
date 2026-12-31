@@ -2819,9 +2819,11 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
       chains.push(`clearHeldCore(${held.room}): ${buster.attack}A for +${gainEt.toFixed(1)} e/t`);
       continue;
     }
+    const ctrlSpots = Math.max(1, graph.nodes[id].spots ?? 1);
+    const claimSpawnLeft = Math.max(0, spawnCapPartsEt - spawnUsed - reservedUpSpawn() - laterSpawn);
     const { body, count, replaceLead } = claimShift(
       graph,
-      { job: `reserve:${id}`, controllerNodeId: id, walk, gainEt },
+      { job: `reserve:${id}`, controllerNodeId: id, walk, gainEt, maxSpots: ctrlSpots, spawnLeft: claimSpawnLeft },
       budget
     );
     if (count === 0) continue;
@@ -2835,7 +2837,9 @@ export function planRoom(graph: NodeGraph, prior?: OpPlan): OpPlan {
     spawnUsed += hire.score.spawnPartsEt;
     totalBodyEnergyEt += hire.score.energyEt;
     laterSpawn += minersSpawn;
-    chains.push(`unreserve(${held.room}): ${body.claim ?? 1}C for +${gainEt.toFixed(1)} e/t`);
+    chains.push(
+      `unreserve(${held.room}): ${count > 1 ? `${count}x` : ""}${body.claim ?? 1}C for +${gainEt.toFixed(1)} e/t`
+    );
   }
 
   // --- Mid-path link relays ("link abuse"): redirect converging cross-room haulers
@@ -5144,17 +5148,115 @@ function planDefence(
   return notes;
 }
 
-/** The claimer to have now, and how long before the last one dies its relief must leave to find the room still held. */
+function simulateParallelClaim(
+  held: number,
+  walk: number,
+  crew: { start: number; end: number; claims: number }[],
+  claim: number,
+  slots: number,
+  maxWaves = 20
+): { opensIn: number; added: number; reliefNeeded: boolean } {
+  const workTicks = CLAIM_LIFE - walk;
+  const spawnT = 2 * claim * SPAWN_TICKS_PER_PART;
+  const active = crew.filter(c => c.end > c.start && c.claims > 0).map(c => ({ ...c }));
+  let spawnClock = 0;
+  let added = 0;
+  let reliefNeeded = false;
+  const scheduleOne = (earliestStart: number): void => {
+    const start = Math.max(spawnClock + spawnT + walk, earliestStart);
+    spawnClock = Math.max(spawnClock, start - walk - spawnT) + spawnT;
+    active.push({ start, end: start + workTicks, claims: claim });
+    added++;
+  };
+  while (active.length < slots && added < maxWaves) scheduleOne(0);
+  let rem = held;
+  let t = 0;
+  let waves = 0;
+  while (rem > 0 && waves < maxWaves) {
+    let nextT = Infinity;
+    let rate = 1;
+    for (const c of active) {
+      if (c.start > t && c.start < nextT) nextT = c.start;
+      if (c.end > t && c.end < nextT) nextT = c.end;
+      if (c.start <= t && c.end > t) rate += c.claims;
+    }
+    if (!Number.isFinite(nextT)) return { opensIn: t + Math.ceil(rem / rate), added, reliefNeeded };
+    const drop = (nextT - t) * rate;
+    if (drop >= rem) return { opensIn: t + Math.ceil(rem / rate), added, reliefNeeded };
+    rem -= drop;
+    t = nextT;
+    let endedCount = 0;
+    for (let i = active.length - 1; i >= 0; i--) {
+      if (active[i].end <= t) {
+        active.splice(i, 1);
+        endedCount++;
+      }
+    }
+    if (endedCount > 0 && active.length < slots) {
+      if (crew.length > 0) reliefNeeded = true;
+      while (active.length < slots && waves < maxWaves) {
+        scheduleOne(t);
+        waves++;
+      }
+    }
+  }
+  return { opensIn: t + rem, added, reliefNeeded };
+}
+
 function claimShift(
   graph: NodeGraph,
-  { job, controllerNodeId, walk, gainEt }: { job: string; controllerNodeId: string; walk: number; gainEt: number },
+  {
+    job,
+    controllerNodeId,
+    walk,
+    gainEt,
+    maxSpots = 1,
+    spawnLeft = Infinity
+  }: { job: string; controllerNodeId: string; walk: number; gainEt: number; maxSpots?: number; spawnLeft?: number },
   budget: number
 ): { body: OpsBodyShape; count: number; replaceLead: number } {
-  let held = Math.max(0, (graph.nodes[controllerNodeId]?.heldUntil ?? 0) - graph.tick);
+  const held0 = Math.max(0, (graph.nodes[controllerNodeId]?.heldUntil ?? 0) - graph.tick);
   const lifeOf = (c: Creep): number => c.ticksToLive ?? CLAIM_LIFE;
   const crew = graph.rooms[graph.roomName].creeps
     .filter(c => c.memory.job === job)
     .sort((a, b) => lifeOf(a) - lifeOf(b));
+  const isRelief = crew.length > 0;
+  if (maxSpots > 1 && held0 > 0 && CLAIM_LIFE - walk > 0) {
+    const pairCost = opsBodyCost({ work: 0, carry: 0, move: 1, claim: 1 });
+    const most = Math.min(Math.floor(budget / pairCost), 25);
+    const intervals = crew.map(c => ({
+      start: c.memory.arrived ? 0 : walk,
+      end: lifeOf(c),
+      claims: c.spawning ? c.body.filter(p => p.type === CLAIM).length : c.getActiveBodyparts(CLAIM)
+    }));
+    const workTicks = Math.max(1, CLAIM_LIFE - walk);
+    const slotsCap = Math.max(1, maxSpots);
+    let best: { body: OpsBodyShape; count: number; replaceLead: number; worth: number } | null = null;
+    if (!isRelief) {
+      best = {
+        body: { work: 0, carry: 0, move: 1, claim: 1 },
+        count: 0,
+        replaceLead: 0,
+        worth: -gainEt * held0
+      };
+    }
+    for (let claim = 1; claim <= most; claim++) {
+      const singlePartsEt = (2 * claim) / workTicks;
+      const candBody: OpsBodyShape = { work: 0, carry: 0, move: claim, claim };
+      for (let slots = 1; slots <= slotsCap; slots++) {
+        if (slots > 1 && slots * singlePartsEt > Math.max(singlePartsEt, spawnLeft)) break;
+        const sim = simulateParallelClaim(held0, walk, intervals, claim, slots);
+        const worth = -gainEt * sim.opensIn - sim.added * claim * pairCost;
+        if (best && worth <= best.worth) continue;
+        const count = slots;
+        const replaceLead =
+          crew.length >= count && sim.reliefNeeded ? (scoreSpawn(candBody, walk).deliveryTicks ?? 0) + 10 : 0;
+        best = { body: candBody, count, replaceLead, worth };
+      }
+    }
+    if (best) return { body: best.body, count: best.count, replaceLead: best.replaceLead };
+  }
+  let held = held0;
   let clock = 0;
   for (const c of crew) {
     const from = Math.max(clock, c.memory.arrived ? 0 : walk);
@@ -5163,7 +5265,6 @@ function claimShift(
     held -= from - clock + works * (claims + 1);
     clock = from + works;
   }
-  const isRelief = crew.length > 0;
   const plan = held >= 0 ? claimerFor(budget, { held: isRelief ? held + walk : held, walk, gainEt }) : null;
   if (!plan) return { body: { work: 0, carry: 0, move: 1, claim: 1 }, count: 1, replaceLead: 0 };
   const { body, waits } = plan;

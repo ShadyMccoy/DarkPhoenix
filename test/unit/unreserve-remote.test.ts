@@ -346,3 +346,269 @@ describe("level-0 core in candidate held remotes", () => {
   });
 });
 
+describe("multi-claimer unreserve for invader-held remotes", () => {
+  const g = global as any;
+  const openAll = () => 0;
+  let savedGame: any;
+  let savedMemory: any;
+
+  beforeEach(() => {
+    savedGame = g.Game;
+    savedMemory = g.Memory;
+    g.Memory = { opsWorld: {}, opsRooms: {}, opsPlans: {}, claimRooms: false };
+  });
+
+  afterEach(() => {
+    if (savedGame === undefined) delete g.Game;
+    else g.Game = savedGame;
+    if (savedMemory === undefined) delete g.Memory;
+    else g.Memory = savedMemory;
+    limitRooms([], {});
+  });
+
+  const pos = (roomName: string, x: number, y: number) => ({
+    x,
+    y,
+    roomName,
+    inRangeTo: (ox: number, oy: number, r: number) => Math.max(Math.abs(x - ox), Math.abs(y - oy)) <= r,
+    getRangeTo: (ox: number, oy: number) => Math.max(Math.abs(x - ox), Math.abs(y - oy))
+  });
+
+  const mkStore = (energy: number, free: number) => ({
+    energy,
+    energyCapacity: energy + free,
+    [RESOURCE_ENERGY]: energy,
+    getUsedCapacity: (r?: string) => (r && r !== RESOURCE_ENERGY ? 0 : energy),
+    getFreeCapacity: () => free
+  });
+
+  function mkRoom(
+    name: string,
+    opts: {
+      owned?: boolean;
+      level?: number;
+      budget?: number;
+      spawns?: { x: number; y: number; name: string }[];
+      ctrl?: {
+        id: string;
+        x: number;
+        y: number;
+        my?: boolean;
+        reservation?: { username: string; ticksToEnd: number };
+      };
+      sources?: { id: string; x: number; y: number }[];
+      structures?: any[];
+    } = {}
+  ) {
+    const level = opts.level ?? (opts.owned ? 4 : 0);
+    const spawnObjs = (opts.spawns ?? []).map(s => ({
+      id: `sp_${s.name}`,
+      name: s.name,
+      owner: { username: "me" },
+      structureType: STRUCTURE_SPAWN,
+      pos: pos(name, s.x, s.y),
+      store: mkStore(300, 0),
+      my: true,
+      isActive: () => true
+    }));
+    const ctrlObj = opts.ctrl
+      ? {
+          id: opts.ctrl.id,
+          my: opts.ctrl.my ?? opts.owned ?? false,
+          owner: opts.owned ? { username: "me" } : undefined,
+          reservation: opts.ctrl.reservation,
+          level,
+          progress: 0,
+          progressTotal: 1000,
+          pos: pos(name, opts.ctrl.x, opts.ctrl.y)
+        }
+      : undefined;
+    const srcObjs = (opts.sources ?? []).map(s => ({
+      id: s.id,
+      pos: pos(name, s.x, s.y),
+      energyCapacity: 3000,
+      energy: 3000
+    }));
+    const extraStructs = (opts.structures ?? []).map(s => ({ ...s, pos: pos(name, s.x, s.y) }));
+    const allStructures = [...spawnObjs, ...extraStructs];
+    return {
+      name,
+      controller: ctrlObj,
+      energyAvailable: opts.budget ?? 1300,
+      energyCapacityAvailable: opts.budget ?? 1300,
+      getEventLog: () => [],
+      find(type: number) {
+        if (type === FIND_MY_SPAWNS) return spawnObjs;
+        if (type === FIND_MY_STRUCTURES) return spawnObjs;
+        if (type === FIND_STRUCTURES) return allStructures;
+        if (type === FIND_SOURCES) return srcObjs;
+        return [];
+      }
+    };
+  }
+
+  function setup(
+    rooms: Record<string, any>,
+    creeps: Record<string, any> = {},
+    terrainAt: (room: string, x: number, y: number) => number = openAll,
+    time = 100
+  ) {
+    const spawns: Record<string, any> = {};
+    for (const r of Object.values(rooms)) {
+      for (const s of r.find(FIND_MY_SPAWNS)) spawns[s.name] = s;
+    }
+    g.Game = {
+      time,
+      rooms,
+      creeps,
+      spawns,
+      gcl: { level: 1 },
+      cpu: { getUsed: () => 0, tickLimit: 500, limit: 20 },
+      map: {
+        getRoomTerrain: (room: string) => ({ get: (x: number, y: number) => terrainAt(room, x, y) }),
+        getRoomStatus: () => ({ status: "normal" }),
+        describeExits: () => ({})
+      },
+      market: { getHistory: () => [], getAllOrders: () => [] }
+    };
+  }
+
+  function reserveTarget(plan: ReturnType<typeof planRoom>, ctrlId: string): number {
+    const op = plan.ops.find(o => o.id === `reserve:ctrl:${ctrlId}`);
+    return op ? op.target : 0;
+  }
+
+  it("plans more than 1 claimer when an invader-held remote controller has >=2 open spots and payback improves", () => {
+    const home = mkRoom("W81N11", {
+      owned: true,
+      budget: 1300,
+      spawns: [{ name: "Sp1", x: 25, y: 25 }],
+      ctrl: { id: "cHome81", x: 25, y: 15 },
+      sources: [{ id: "sHome81", x: 15, y: 25 }]
+    });
+    const remote = mkRoom("W80N11", {
+      ctrl: { id: "cRem80", x: 25, y: 25, reservation: { username: "Invader", ticksToEnd: 3000 } },
+      sources: [
+        { id: "sRem80a", x: 12, y: 20 },
+        { id: "sRem80b", x: 12, y: 30 }
+      ]
+    });
+    const wallsFor3Spots = [
+      [24, 24],
+      [25, 24],
+      [26, 24],
+      [24, 25],
+      [26, 25]
+    ];
+    setup({ W81N11: home, W80N11: remote }, {}, (room, x, y) =>
+      room === "W80N11" && wallsFor3Spots.some(([wx, wy]) => wx === x && wy === y) ? TERRAIN_MASK_WALL : 0
+    );
+    const graph = buildNodeGraph(home as any);
+    assert.equal(graph.nodes["ctrl:cRem80"].spots, 3);
+    const plan = planRoom(graph);
+    const target = reserveTarget(plan, "cRem80");
+    assert.isAbove(target, 1, "expected >1 claimer for 3-spot invader-held controller");
+    assert.isAtMost(target, 3, "must not exceed open controller spots");
+  });
+
+  it("caps claimers at 1 when the invader-held remote controller has only 1 open spot", () => {
+    const home = mkRoom("W82N11", {
+      owned: true,
+      budget: 1300,
+      spawns: [{ name: "Sp1", x: 25, y: 25 }],
+      ctrl: { id: "cHome82", x: 25, y: 15 },
+      sources: [{ id: "sHome82", x: 15, y: 25 }]
+    });
+    const remote = mkRoom("W83N11", {
+      ctrl: { id: "cRem83", x: 25, y: 25, reservation: { username: "Invader", ticksToEnd: 3000 } },
+      sources: [
+        { id: "sRem83a", x: 12, y: 20 },
+        { id: "sRem83b", x: 12, y: 30 }
+      ]
+    });
+    const wallsFor1Spot = [
+      [24, 24],
+      [25, 24],
+      [26, 24],
+      [24, 25],
+      [26, 25],
+      [24, 26],
+      [26, 26]
+    ];
+    setup({ W82N11: home, W83N11: remote }, {}, (room, x, y) =>
+      room === "W83N11" && wallsFor1Spot.some(([wx, wy]) => wx === x && wy === y) ? TERRAIN_MASK_WALL : 0
+    );
+    const graph = buildNodeGraph(home as any);
+    assert.equal(graph.nodes["ctrl:cRem83"].spots, 1);
+    const plan = planRoom(graph);
+    assert.equal(reserveTarget(plan, "cRem83"), 1);
+  });
+
+  it("keeps target > 1 after the first claimer spawns so the parallel partner is still hired", () => {
+    const home = mkRoom("W84N11", {
+      owned: true,
+      budget: 1300,
+      spawns: [{ name: "Sp1", x: 25, y: 25 }],
+      ctrl: { id: "cHome84", x: 25, y: 15 },
+      sources: [{ id: "sHome84", x: 15, y: 25 }]
+    });
+    const remote = mkRoom("W85N11", {
+      ctrl: { id: "cRem85", x: 25, y: 25, reservation: { username: "Invader", ticksToEnd: 3000 } },
+      sources: [
+        { id: "sRem85a", x: 12, y: 20 },
+        { id: "sRem85b", x: 12, y: 30 }
+      ]
+    });
+    const wallsFor2Spots = [
+      [24, 24],
+      [25, 24],
+      [26, 24],
+      [24, 25],
+      [26, 25],
+      [24, 26]
+    ];
+    const creeps = {
+      res1: {
+        name: "res1",
+        room: home,
+        pos: pos("W84N11", 25, 26),
+        spawning: false,
+        ticksToLive: 590,
+        body: [
+          { type: MOVE, hits: 100 },
+          { type: MOVE, hits: 100 },
+          { type: CLAIM, hits: 100 },
+          { type: CLAIM, hits: 100 }
+        ],
+        getActiveBodyparts: (p: string) => (p === CLAIM || p === MOVE ? 2 : 0),
+        memory: { job: "reserve:ctrl:cRem85", opRoom: "W84N11" }
+      }
+    };
+    setup({ W84N11: home, W85N11: remote }, creeps, (room, x, y) =>
+      room === "W85N11" && wallsFor2Spots.some(([wx, wy]) => wx === x && wy === y) ? TERRAIN_MASK_WALL : 0
+    );
+    const graph = buildNodeGraph(home as any);
+    assert.equal(graph.nodes["ctrl:cRem85"].spots, 2);
+    const plan = planRoom(graph);
+    assert.equal(reserveTarget(plan, "cRem85"), 2);
+  });
+
+  it("stays at 1 claimer when reservation remaining is short enough that a 2nd creep does not pay back", () => {
+    const home = mkRoom("W86N11", {
+      owned: true,
+      budget: 1300,
+      spawns: [{ name: "Sp1", x: 25, y: 25 }],
+      ctrl: { id: "cHome86", x: 25, y: 15 },
+      sources: [{ id: "sHome86", x: 15, y: 25 }]
+    });
+    const remote = mkRoom("W87N11", {
+      ctrl: { id: "cRem87", x: 25, y: 25, reservation: { username: "Invader", ticksToEnd: 250 } },
+      sources: [{ id: "sRem87a", x: 12, y: 20 }]
+    });
+    setup({ W86N11: home, W87N11: remote });
+    const graph = buildNodeGraph(home as any);
+    const plan = planRoom(graph);
+    assert.isAtMost(reserveTarget(plan, "cRem87"), 1);
+  });
+});
+
