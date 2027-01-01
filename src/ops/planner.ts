@@ -130,6 +130,7 @@ import {
   fullLot,
   holdWorth,
   isThin,
+  resaleWorth,
   shipShare,
   usualWorth
 } from "./worth";
@@ -1520,6 +1521,19 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
   const storage = spawnNode.stores?.find(s => s.structureType === STRUCTURE_STORAGE);
   const oreStock = (ore: ResourceConstant): number =>
     (storage?.store[ore] ?? 0) + (terminalNode?.terminal?.store[ore] ?? 0);
+  const uncommittedOreStock = (ore: ResourceConstant): number => {
+    const stock = oreStock(ore);
+    if (!market || isThin(ore, market) || creditWorth(market) === null) return stock;
+    const atDesk = terminalNode?.terminal?.store[ore] ?? 0;
+    if (atDesk <= 0) return stock;
+    let offered = 0;
+    for (const o of market.myOrders ?? []) {
+      if (o.type === "sell" && o.active && o.resourceType === ore && o.roomName === roomName && o.remainingAmount > 0) {
+        offered += o.remainingAmount;
+      }
+    }
+    return Math.max(0, stock - Math.min(offered, atDesk));
+  };
   const labCount = labNode?.labs?.length ?? 0;
   const priorReactGoal = prior?.ops.find((op): op is OpOf<"react"> => op.kind === "react" && !op.retiring)?.inputs.goal;
   const boostCtx: RoomBoostCtx | null = (() => {
@@ -2238,7 +2252,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
   const reserveEmitted = new Set<string>();
   /** Controllers worth reserving once a wall in front of them is down. */
   const shutControllers = new Map<string, { walk: number; gainEt: number }>();
-  const hunts = planHunts(graph, spawnNode, boostCtx, market, oreStock);
+  const hunts = planHunts(graph, spawnNode, boostCtx, market, oreStock, uncommittedOreStock);
   const hunted = new Set<string>();
   const resBody: OpsBodyShape | null =
     budget >= 10000
@@ -4292,9 +4306,14 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         )
       : null;
 
+  const skipSale = (good: ResourceConstant): boolean =>
+    !market ||
+    good === RESOURCE_ENERGY ||
+    (resaleWorth(good, market) === 0 && (isThin(good, market) || usualWorth(good, market) === 0));
+
   /** Some bid beats keeping it, once the terminal has the energy to ship. */
   const wouldSell = (good: ResourceConstant): boolean => {
-    if (!market || good === RESOURCE_ENERGY || usualWorth(good, market) === 0) return false;
+    if (!market || skipSale(good)) return false;
     const stock = oreStock(good);
     return bestSale(good, market, stock, stock, SHIPPING_FUEL, labChoice?.inUse[good], reserved[good]) !== null;
   };
@@ -4389,7 +4408,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const activeBids = new Set(shopping?.bids.map(b => b.resource) ?? []);
     const labReserve = labCount >= 3 ? BATCH : 0;
     for (const ore of Object.keys(desk.store) as ResourceConstant[]) {
-      if (ore === RESOURCE_ENERGY || usualWorth(ore, market) === 0) continue;
+      if (skipSale(ore)) continue;
       const inUse = labChoice?.inUse[ore];
       const stock = oreStock(ore);
       const atDesk = desk.store[ore];
@@ -4683,8 +4702,9 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       (labChoice?.inUse[ore.mineralType] ?? 0) > 0 ||
       hasNoMarketLabNeed(graph, labCount, ore.mineralType, stock);
     const stockCap = isSk && noMarket ? NOMARKET_CATALYST_CAP : ORE_CAP;
+    const capStock = uncommittedOreStock(ore.mineralType);
 
-    let crew = skAllowed && (stock < stockCap || started) && room >= MINERAL_ROOM ? crewOf(1) : null;
+    let crew = skAllowed && (capStock < stockCap || started) && room >= MINERAL_ROOM ? crewOf(1) : null;
     let cost = crew && costOf(crew);
     if (
       crew &&
@@ -5787,7 +5807,8 @@ function planHunts(
   spawnNode: WorldNode,
   boostCtx: RoomBoostCtx | null = null,
   market?: Market,
-  oreStock?: (ore: ResourceConstant) => number
+  oreStock?: (ore: ResourceConstant) => number,
+  capOreStock?: (ore: ResourceConstant) => number
 ): Map<string, [OpOf<"spawn">, OpOf<"hunt">]> {
   const hunts = new Map<string, [OpOf<"spawn">, OpOf<"hunt">]>();
   const budget = graph.rooms[graph.roomName].energyCapacityAvailable;
@@ -5921,8 +5942,9 @@ function planHunts(
     for (const node of mins) {
       const ore = node.mineral!;
       const stock = oreStock ? oreStock(ore.mineralType) : 0;
+      const capStock = capOreStock ? capOreStock(ore.mineralType) : stock;
       if (noMarket && !hasNoMarketLabNeed(graph, labCount, ore.mineralType, stock)) continue;
-      if (stock >= (noMarket ? NOMARKET_CATALYST_CAP : ORE_CAP)) continue;
+      if (capStock >= (noMarket ? NOMARKET_CATALYST_CAP : ORE_CAP)) continue;
       const to = graph.terminalNode && node.edges[graph.terminalNode.id] ? graph.terminalNode : spawnNode;
       const dist = edgeDist(graph, node.id, to.id) + 1;
       const walk = walkTo(graph, node.id);
