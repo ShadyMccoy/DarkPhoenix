@@ -1089,6 +1089,8 @@ export function buildRoomMineralState(
     }
   }
 
+  let hasUrgentResources = false;
+  const urgentResources: Partial<Record<ResourceConstant, boolean>> = {};
   if (rcl >= 6 && hasActiveLabs) {
     const liveUpWork = (graph.rooms[roomName]?.creeps ?? [])
       .filter(c => c.memory.job?.startsWith("upgrade:"))
@@ -1140,10 +1142,30 @@ export function buildRoomMineralState(
         skNeed.options.find(opt => (otherTerminalStock?.[opt.resource] ?? 0) >= MIN_LOT);
       if (chosen) {
         addNeed(chosen.resource, Math.max(0, chosen.amount - (labStore[chosen.resource] ?? 0)));
-      } else {
-        const uhOpt = skNeed.options[skNeed.options.length - 1];
-        if (uhOpt) {
-          addMissingRawReactantNeeds("UH" as ResourceConstant, uhOpt.amount, combinedStock, labStore, addNeed);
+      }
+      const uhOpt = skNeed.options[skNeed.options.length - 1];
+      if (uhOpt) {
+        const oneDose = Math.max(MIN_LOT, Math.ceil(uhOpt.amount / 2));
+        const haveUh = combinedStock[uhOpt.resource] ?? 0;
+        if (haveUh < oneDose) {
+          const shortOne = Math.max(MIN_LOT, Math.ceil(oneDose - haveUh));
+          for (const raw of ["U", "H"] as ResourceConstant[]) {
+            if ((combinedStock[raw] ?? 0) < shortOne) {
+              addNeed(raw, Math.max(0, shortOne - (labStore[raw] ?? 0)));
+              urgentResources[raw] = true;
+              hasUrgentResources = true;
+            }
+          }
+        }
+        if (!chosen) {
+          addMissingRawReactantNeeds(
+            "UH" as ResourceConstant,
+            uhOpt.amount,
+            combinedStock,
+            labStore,
+            addNeed,
+            otherTerminalStock
+          );
         }
       }
     }
@@ -1163,7 +1185,8 @@ export function buildRoomMineralState(
     needs,
     ownReserve,
     energyReserve,
-    allowSend: (desk.cooldown ?? 0) <= 0 && energy > DEFAULT_ENERGY_RESERVE && (givesAway || !hasExecutableTermOp)
+    allowSend: (desk.cooldown ?? 0) <= 0 && energy > DEFAULT_ENERGY_RESERVE && (givesAway || !hasExecutableTermOp),
+    ...(hasUrgentResources ? { urgentResources } : {})
   };
 }
 
