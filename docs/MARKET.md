@@ -345,3 +345,69 @@ energy a tick at the market price. The core's energy is 360 a tick.
 2. Own-use worth in the chemistry, and a first small batch of GH.
 3. Boosting step with that batch, then GH2O.
 4. The trading framework: worths first, then `buy`, `post` and `send`.
+
+---
+
+## Colony dark pool and room credit accounts (draft 2027-01-01)
+
+**The idea (owner, 2027-01-01):** replace separate emergency-mineral sharing (`boostShare.ts`),
+terminal energy feeds, and uniform `1 / buyingRooms` market budgets with one **internal dark pool**
+backed by **per-room credit accounts** (`src/ops/darkPool.ts`). Every terminal room trades all
+resource types (`energy`, raw minerals, lab intermediates, finished boosts, and bars/batteries)
+on the same credit yardstick. Internal fills use `terminal.send` (0% fee); residual supply and
+demand fall through to `Game.market` (5% order fee).
+
+### 1. Room credit accounts and zero-sum treasury
+
+Each terminal room $i$ holds an internal account `(balance, floor, target, ceiling, dripWeight)`:
+
+| Parameter | Meaning | Tuning effect |
+|---|---|---|
+| `balance` ($b_i$) | Room's current internal credits | Rises on internal/external sales; falls on purchases |
+| `floor` ($L_i$) | Credit limit (minimum balance) | **Negative** ($-500\text{k}$): overdraft line so a fast-leveling room draws imports. **Positive** ($+500\text{k}$): reserve floor ("negative spending limit") inducing a donor room to sell |
+| `target` ($W_i$) | Comfort headroom above `floor` | Span over which the room's credit rate slides from `short` to `rich` |
+| `ceiling` ($U_i$) | Optional cap above which excess sweeps to Treasury | Turns RCL 8 / mineral rooms into steady credit generators |
+| `dripWeight` ($w_i$) | Share of Empire Treasury drip | Sustains continuous feeding of priority growth rooms (`empire.ts` focus or manual weight) |
+
+**Colony-wide conservation:**
+
+$$\text{treasury} + \sum_i b_i = \text{Game.market.credits}$$
+
+- **Internal fill** ($q$ units from $S \to B$ at $p_{\text{dark}}$): $b_S \leftarrow b_S + q \cdot p_{\text{dark}}$ and $b_B \leftarrow b_B - q \cdot p_{\text{dark}}$ ($\Delta \sum b_i = 0$, no 5% fee).
+- **External fill / fee**: credited to or debited from the room whose terminal executed or posted the order.
+- **Sweep & drip** (`stepTreasury`): sweeps $\max(0, b_i - U_i)$ into `treasury` and drips `treasury` out to rooms by `dripWeight`, keeping total empire credits strictly balanced.
+
+### 2. Local credit rate $c_i$
+
+Let headroom $h_i = b_i - L_i$. Extending `creditRate` (`src/ops/trade.ts`):
+
+- For $0 \le h_i \le W_i$: $c_i$ slides linearly from $c_{\text{short}} = 1 / \text{soldAt}$ down to $c_{\text{rich}} = 1 / \max(\text{soldAt}, \text{boughtAt})$.
+- For $h_i < 0$ (below a positive reserve floor $L_i$): debt share $u_i = \min(1, -h_i / W_i)$ raises $c_i$ up to $(1 + \tau_{\text{debt}} u_i) \cdot c_{\text{short}}$, making external sales and dark-pool supply profitable even for spare energy at the bid floor.
+- **Consumption vs. resale rule:** local consumption uses (`upgrade`, `build`, `hunt`, `react`) convert from energy worth to credits using the room's tilted $c_i$, while pure holding/resale (`holdWorth`) converts using the neutral empire rate $c_{\text{empire}}$. A subsidized room imports only what it will consume, never hoarding raw ore for resale.
+
+### 3. Unified marginal pricing and clearing across all goods
+
+Shipping 1 unit of resource $r$ over distance $d$ burns $f(d) = 1 - e^{-d/30}$ terminal energy (`shipShare(d)`):
+
+- **Seller $S$'s marginal sacrifice** for the $k$-th unit leaving stock $s_S$ (evaluated at $s_S - k$) is:
+  - Consumption loss $V_{S,\text{use}}(r, s_S - k) / c_S$ or holding loss $V_{S,\text{hold}}(r, s_S - k) / c_{\text{empire}}$, **plus** fuel cost $f(d) \cdot V_S(\text{energy}) / c_S$.
+  - Notice `r === "energy"` is the exact same expression: $(1 + f(d)) \cdot V_S(\text{energy}) / c_S$.
+  - Bounded below by $S$'s immediate external sale option $p_{\text{extBidNet}}(S, r)$ (`takeBidNet`), so $S$ never ships 45 rooms internally when an adjacent market buyer pays more net credits.
+- **Buyer $B$'s marginal bid** for the $k$-th unit arriving on top of stock $s_B$ (evaluated at $s_B + k - 1$) is:
+  - $V_{B,\text{use}}(r, s_B + k - 1) / c_B$, bounded above by $B$'s immediate external buy cost $p_{\text{extAskCost}}(B, r)$ (when liquid `Game.market.credits` can cover it) and by $B$'s remaining credit headroom $b_B - L_B$.
+
+**Clearing quantity & midpoint price:**
+- A pair $(S, B, r)$ clears the largest lot $q^* \ge \text{MIN\_LOT}$ (respecting sender surplus, fuel reserve, receiver free space, and buyer credit limit) where $p_{\text{bid}}(B, q^*) \ge p_{\text{ask}}(S \to B, q^*)$.
+- Clearing price $p_{\text{dark}} = \frac{1}{2}\big(p_{\text{bid}}(B, q^*) + p_{\text{ask}}(S \to B, q^*)\big)$ splits the saved 5% fee + spread between sender and receiver.
+- **Consequences:**
+  1. *Emergency keeper minerals (`U`, `H`, `UH`):* high `hunterGainEt` gives the first dose a top-of-book bid without boolean `urgentResources` overrides.
+  2. *Unlisted compounds (`GH`, `GH2O`, `LH2O`, `UH`):* clear internally from reservation worths even when the public order book is empty.
+  3. *No ping-ponging:* evaluating seller sacrifice at `stock - q` and buyer gain at `stock + q - 1` with `shipShare(d) > 0` makes reverse sends strictly negative-surplus on the next tick.
+  4. *Automatic credit teleportation:* close neighbours ($d \le 15$) match in the dark pool at 0% fee; distant clusters ($d \ge 30$) refuse direct shipping whenever external bids/asks near each cluster beat `shipShare(d)`, settling across the map via credits instead.
+
+### 4. Per-tick execution order
+
+1. **Settle & drip:** book prior-tick external market fills to each room's $b_i$, then run zero-sum `stepTreasury` sweep/drip.
+2. **Dark-pool pass:** match internal $(S, B, r)$ pairs in descending total credit surplus per terminal cooldown (`q * (p_bid - p_ask)`), one send per ready sender terminal.
+3. **External market pass:** subtract dark-pool fills from room needs/surpluses and route remaining demand and supply to `Game.market`, clamping external buy commitments to actual liquid `Game.market.credits`.
+
