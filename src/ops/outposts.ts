@@ -2,8 +2,8 @@
  * A shard on which we have no spawn: creeps come in by a gate, scouts look round, a claimer takes the best room, and
  * workmen dig there and build the first spawn. From then on the room plans for itself like any other.
  */
-import { NEWS_EVERY, splitCpu, tellNews } from "./shards";
-import { bestLand, lostRooms, newsOf, readBase, readOutposts, worldNodes } from "./nodes";
+import { NEWS_EVERY, addressOf, gateTo, splitCpu, tellNews } from "./shards";
+import { Outpost, bestLand, lostRooms, newsOf, readBase, readOutposts, worldNodes } from "./nodes";
 import { runClaim, runPioneer, runScout, runUnclaim } from "./ops";
 import { WorldNode } from "./types";
 import { markFirstSpawn } from "./sites";
@@ -229,6 +229,22 @@ function targetFor(c: Creep, base: Settling, targets: Map<string, Settling>): Se
   return assigned ?? base;
 }
 
+/** What a scout looks at. Of those that land here every other one goes on to a shard further out, and so does one that
+ * finds nothing left to see. */
+function sightsFor(scout: Creep, { gate, unseen, beyond }: Outpost): string[] {
+  const { memory } = scout;
+  if (memory.onward) return gateTo(memory.onward) ? [memory.onward] : unseen;
+  if (beyond.length === 0) return unseen;
+  const facts = Memory.opsRooms ?? (Memory.opsRooms = {});
+  const here = addressOf({ ...gate, to: { shard: Game.shard.name, room: gate.room } });
+  const landed = memory.onward === undefined;
+  const goesOn = unseen.length === 0 || (landed && facts[here]?.wentOn === false);
+  if (!goesOn && !landed) return unseen;
+  memory.onward = goesOn ? beyond[0] : null;
+  facts[here] = { ...facts[here], wentOn: goesOn };
+  return goesOn ? [beyond[0]] : unseen;
+}
+
 export function runOutposts(): void {
   const unclaimed = new Set<string>();
   for (const ctrl of lostRooms()) {
@@ -266,7 +282,7 @@ export function runOutposts(): void {
     const post = outposts.find(({ gate }) => gate.room === (c.memory.opRoom ?? c.room.name));
     if (!post) continue;
     c.memory.opRoom = post.gate.room;
-    if (c.body.every(p => p.type === MOVE)) runScout(post.gate.room, post.unseen, c);
+    if (c.body.every(p => p.type === MOVE)) runScout(post.gate.room, sightsFor(c, post), c);
     else if (!base && c.getActiveBodyparts(CLAIM) > 0) {
       const goal = bestLand(post.gate);
       if (goal) runClaim(goal, c);

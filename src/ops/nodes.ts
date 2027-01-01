@@ -6,7 +6,17 @@
  * objects directly to each node so ops never have to fish through Game.*.
  */
 import { Answer, Trip, Walks } from "./ways";
-import { Base, News, addressOf, crossId, liveShards, newsFrom, roomsElsewhere, worthLooking } from "./shards";
+import {
+  Base,
+  News,
+  addressOf,
+  crossId,
+  liveShards,
+  newsFrom,
+  roomsElsewhere,
+  shardsBeyond,
+  worthLooking
+} from "./shards";
 import { Bid, Market, MyOrder, median } from "./worth";
 import {
   CARRY_CAP,
@@ -2924,32 +2934,30 @@ function lookoutsOf(hubs: Place[]): typeof lookouts {
   return (lookouts = { reaches: found, of, by });
 }
 
-function roomsToSee(home: string, reach: string[], expired: ReadonlySet<string>, throughGates: boolean): string[] {
+function needsLook(name: string, expired: ReadonlySet<string>): boolean {
+  if (Game.rooms[name] || isClosed(name)) return false;
+  const { seen, scout, tried, closedUntil } = roomFacts()[name] ?? {};
+  const reopened = closedUntil !== undefined && seen !== undefined && seen < closedUntil && Game.time >= closedUntil;
+  if (!expired.has(name) && !reopened && seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
+  if (tried === undefined || Game.time - tried >= TRY_AGAIN) return true;
+  return Game.time - tried < SCOUT_PATIENCE && Game.creeps[scout ?? ""]?.memory.look === name;
+}
+
+/** The addresses behind the gates in these rooms. */
+function gatesToSee(reach: string[], expired: ReadonlySet<string> = EMPTY_SET): string[] {
   const rooms = roomFacts();
   const out: string[] = [];
-  const check = (name: string): boolean => {
-    if (name === home || Game.rooms[name] || isClosed(name)) return false;
-    const { seen, scout, tried, closedUntil } = rooms[name] ?? {};
-    const reopened = closedUntil !== undefined && seen !== undefined && seen < closedUntil && Game.time >= closedUntil;
-    if (!expired.has(name) && !reopened && seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
-    if (tried === undefined || Game.time - tried >= TRY_AGAIN) return true;
-    return Game.time - tried < SCOUT_PATIENCE && Game.creeps[scout ?? ""]?.memory.look === name;
-  };
   for (const name of reach) {
-    if (check(name)) out.push(name);
-  }
-  if (throughGates) {
-    for (const name of reach) {
-      const gates = rooms[name]?.gates;
-      if (!gates) continue;
-      for (const g of gates) {
-        if (!worthLooking(g)) continue;
-        const addr = addressOf(g);
-        if (check(addr)) out.push(addr);
-      }
+    for (const g of rooms[name]?.gates ?? []) {
+      if (worthLooking(g) && needsLook(addressOf(g), expired)) out.push(addressOf(g));
     }
   }
   return out;
+}
+
+function roomsToSee(home: string, reach: string[], expired: ReadonlySet<string>, throughGates: boolean): string[] {
+  const out = reach.filter(name => name !== home && needsLook(name, expired));
+  return throughGates ? out.concat(gatesToSee(reach, expired)) : out;
 }
 
 /** What every owned room must agree on, read once a tick. */
@@ -4254,15 +4262,32 @@ export function hasReachableHub(roomName: string): boolean {
   return hubs.some(h => h.room === roomName || trailConnects(roomName, h.room));
 }
 
-export function readOutposts(): { gate: Place; unseen: string[] }[] {
+export interface Outpost {
+  gate: Place;
+  unseen: string[];
+  /** Gates to shards further out that are worth a look, the one not used for longest first. */
+  beyond: string[];
+}
+
+/** A gate further off leaves a scout too little life for the shard behind it. */
+const GATE_DETOUR = 300;
+
+export function readOutposts(): Outpost[] {
   worldNow();
   const rooms = roomFacts();
-  const out: { gate: Place; unseen: string[] }[] = [];
+  const out: Outpost[] = [];
   for (const room of Object.keys(rooms)) {
     const first = rooms[room].gates?.[0];
     if (!first) continue;
     const gate = { room, x: first.x, y: first.y };
-    out.push({ gate, unseen: roomsToSee(gate.room, Object.keys(scoutReach(gate)), EMPTY_SET, false) });
+    const reach = scoutReach(gate);
+    const close = Object.keys(reach).filter(r => reach[r] <= GATE_DETOUR);
+    const lastUse = (address: string): number => rooms[address]?.tried ?? 0;
+    out.push({
+      gate,
+      unseen: roomsToSee(gate.room, Object.keys(reach), EMPTY_SET, false),
+      beyond: gatesToSee(close).sort((a, b) => lastUse(a) - lastUse(b))
+    });
   }
   return out;
 }
@@ -4399,7 +4424,8 @@ export function bestLand(gate: Place): WorldNode | undefined {
 }
 
 /** What the shards beyond `gate` need to know. */
-export function newsOf({ gate, unseen }: { gate: Place; unseen: string[] }): News {
+export function newsOf({ gate, unseen, beyond }: Outpost): News {
+  const to = shardsBeyond(roomFacts()[gate.room]?.gates);
   const ours = readBase();
   const base: Base | undefined = ours
     ? {
@@ -4410,11 +4436,13 @@ export function newsOf({ gate, unseen }: { gate: Place; unseen: string[] }): New
         spots: ours.sources.map(s => s.spots)
       }
     : undefined;
-  if (base?.standing) return { room: gate.room, unseen: 0, lands: [], base };
+  if (base?.standing) return { room: gate.room, unseen: 0, to, lands: [], base };
   const lands = landsFrom(gate).slice(0, LANDS_TOLD);
   return {
     room: gate.room,
     unseen: unseen.length,
+    beyond: beyond.length,
+    to,
     lands: lands.map(({ ctrl, sources, walk }) => ({ room: ctrl.room, sources, walk })),
     ...(base ? { base } : {})
   };

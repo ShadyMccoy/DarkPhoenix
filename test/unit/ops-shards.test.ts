@@ -334,10 +334,70 @@ describe("ops/shards", () => {
       Game.cpu.shardLimits = { shard0: 100, [seenShard]: 20, [unseenShard]: 20, [absentShard]: 20, [deadShard]: 0 };
       setGlobal("InterShardMemory", { getRemote: (s: string) => remote[s] ?? "", setLocal: () => undefined });
 
+      setGlobal("Memory", {
+        opsRooms: { W0N0: { gates: [seenShard, unseenShard, absentShard, deadShard].map(s => makeGate(s, "E1N1")) } }
+      });
+      Game.spawns = { Spawn1: {} as StructureSpawn };
+
       assert.isFalse(worthLooking(makeGate(seenShard, "E1N1")));
       assert.isTrue(worthLooking(makeGate(unseenShard, "E1N1")));
       assert.isTrue(worthLooking(makeGate(absentShard, "E1N1")));
       assert.isFalse(worthLooking(makeGate(deadShard, "E1N1")));
+    });
+  });
+
+  describe("from shard to shard", () => {
+    const told = (room: string, to: string[], unseen = 0, beyond = 0): News => ({ ...makeNews(room, unseen), to, beyond });
+
+    /** home - middle - last, and home - side: seen from `here`. */
+    function look(here: "home" | "middle" | "side" | "last", last = told("E1N1", [], 1)): (shard: string) => boolean {
+      const id = { home: nextShard(), middle: nextShard(), side: nextShard(), last: nextShard() };
+      const links: Record<string, string[]> = {
+        home: [id.middle, id.side],
+        middle: [id.home, id.side, id.last],
+        side: [id.home, id.middle],
+        last: [id.middle]
+      };
+      const news: Record<string, News[]> = {
+        [id.home]: [{ ...makeNews("E1N1", 0, 3), to: links.home }],
+        [id.middle]: [told("E1N1", links.middle, 0, last.unseen)],
+        [id.side]: [told("E1N1", links.side, 1)],
+        [id.last]: [{ ...last, to: links.last }]
+      };
+      Game.shard.name = id[here];
+      Game.spawns = here === "home" ? { Spawn1: {} as StructureSpawn } : {};
+      Game.cpu.shardLimits = { [id.home]: 291, [id.middle]: 3, [id.side]: 3, [id.last]: 3 };
+      Memory.opsRooms = { E1N1: { gates: links[here].map(s => makeGate(s, "E1N1")) } };
+      setGlobal("InterShardMemory", { getRemote: (s: string) => JSON.stringify(news[s]), setLocal: () => undefined });
+      return shard => worthLooking(makeGate(id[shard as keyof typeof id], "E1N1"));
+    }
+
+    it("a shard where all is seen is still gone through for what lies behind it", () => {
+      assert.isTrue(look("home")("middle"));
+      assert.isFalse(look("home", told("E1N1", [], 0))("middle"));
+    });
+
+    it("scouts only go further out: not home, not sideways", () => {
+      const fromMiddle = look("middle");
+      assert.isTrue(fromMiddle("last"));
+      assert.isFalse(fromMiddle("home"));
+      assert.isFalse(fromMiddle("side"));
+      assert.isFalse(look("last")("middle"));
+    });
+
+    it("every shard that news tells of gets 3 CPU in one split", () => {
+      const [near, far, farther] = [nextShard(), nextShard(), nextShard()];
+      Game.cpu.shardLimits = { shard0: 297, [near]: 3 };
+      Memory.opsRooms = { W0N0: { gates: [makeGate(near, "E1N1")] } };
+      setGlobal("InterShardMemory", {
+        getRemote: () => JSON.stringify([told("E1N1", ["shard0", far, farther])]),
+        setLocal: () => undefined
+      });
+      const splits: unknown[] = [];
+      Game.cpu.setShardLimits = limits => (splits.push(limits), 0);
+      console.log = () => undefined;
+      splitCpu(5);
+      assert.deepEqual(splits, [{ shard0: 291, [near]: 3, [far]: 3, [farther]: 3 }]);
     });
   });
 

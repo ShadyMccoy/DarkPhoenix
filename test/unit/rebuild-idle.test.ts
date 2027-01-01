@@ -526,7 +526,7 @@ describe("outposts.ts REBUILD-IDLE haulers", () => {
     };
     loadRunOutposts({
       base,
-      outposts: [{ gate: { room: "W1S32" }, unseen: ["W2S32"] }],
+      outposts: [{ gate: { room: "W1S32" }, unseen: ["W2S32"], beyond: [] }],
       ops: {
         runScout: (_home: string, _unseen: string[], c: any) => scouted.push(c.name),
         runPioneer: (_src: any, _site: any, c: any) => pioneered.push(c.name)

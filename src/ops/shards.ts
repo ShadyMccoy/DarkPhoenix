@@ -35,6 +35,10 @@ export interface News {
   room: string;
   /** Rooms still to be looked at. */
   unseen: number;
+  /** Gates in reach to shards further out where there is still something to look at. */
+  beyond?: number;
+  /** The shards the gates in this room lead to. */
+  to?: string[];
   /** Free rooms, the best first. */
   lands: Land[];
   base?: Base;
@@ -82,9 +86,53 @@ export function liveShards(): string[] {
   return Object.keys(limits).filter(shard => shard !== Game.shard.name && limits[shard] > 0);
 }
 
-/** Whether a scout is of use beyond: the shard runs our code, and has not said that all is seen. */
+export const shardsBeyond = (gates: Gate[] = []): string[] => [...new Set(gates.map(g => g.to.shard))];
+
+function gatesHere(): Gate[] {
+  const out: Gate[] = [];
+  for (const { gates = [] } of Object.values(Memory.opsRooms ?? {})) out.push(...gates);
+  return out;
+}
+
+function gatesTold(shard: string): string[] {
+  const out: string[] = [];
+  for (const { to = [] } of newsFrom(shard)) out.push(...to);
+  return out;
+}
+
+let measured: { tick: number; rooms: typeof Memory.opsRooms; game: Game; out: Record<string, number> } | undefined;
+
+/** Gates between each shard and the nearest one where a spawn of ours stands. */
+function shardsOut(): Record<string, number> {
+  const rooms = Memory.opsRooms;
+  if (measured && measured.tick === Game.time && measured.rooms === rooms && measured.game === Game)
+    return measured.out;
+  const here = Game.shard.name;
+  const live = liveShards();
+  const leadsTo = (shard: string): string[] => (shard === here ? shardsBeyond(gatesHere()) : gatesTold(shard));
+  const queue = live.filter(shard => newsFrom(shard).some(n => n.base?.standing));
+  if (Object.keys(Game.spawns ?? {}).length > 0) queue.push(here);
+  const out: Record<string, number> = {};
+  for (const shard of queue) out[shard] = 0;
+  for (const shard of queue) {
+    for (const next of leadsTo(shard)) {
+      if (out[next] !== undefined || (next !== here && !live.includes(next))) continue;
+      out[next] = out[shard] + 1;
+      queue.push(next);
+    }
+  }
+  measured = { tick: Game.time, rooms, game: Game, out };
+  return out;
+}
+
+/** Whether a scout is of use beyond: the shard runs our code, lies further out than this one, so that nobody turns
+ * back, and has not said that all is seen there and behind it. */
 export function worthLooking({ to }: Gate): boolean {
-  return liveShards().includes(to.shard) && newsFrom(to.shard).find(n => n.room === to.room)?.unseen !== 0;
+  if (!liveShards().includes(to.shard)) return false;
+  const out = shardsOut();
+  if (!(out[to.shard] > out[Game.shard.name])) return false;
+  const there = newsFrom(to.shard).find(n => n.room === to.room);
+  return !there || there.unseen !== 0 || (there.beyond ?? 0) > 0;
 }
 
 /** Our rooms on another shard, as last told. */
@@ -119,11 +167,12 @@ export function shareCpu(limits: Record<string, number>, rooms: Record<string, n
 /** All that a shard without rooms gets, for its scouts. */
 const SCOUT_CPU = 3;
 
-/** The shards beyond a gate, or with CPU, where we have no room. One with CPU that has told nothing yet may have some. */
+/** The shards beyond a gate here or on a shard that tells of it, or with CPU, where we have no room. One with CPU that
+ * has told nothing yet may have some. */
 function roomless(): string[] {
-  const beyond = new Set<string>();
-  for (const { gates = [] } of Object.values(Memory.opsRooms ?? {})) for (const { to } of gates) beyond.add(to.shard);
   const live = liveShards();
+  const beyond = new Set(shardsBeyond(gatesHere()));
+  for (const shard of live) for (const next of gatesTold(shard)) beyond.add(next);
   const told = live.filter(shard => newsFrom(shard).length > 0 && roomsOn(shard) === 0);
   return [...[...beyond].filter(shard => shard !== Game.shard.name && !live.includes(shard)), ...told];
 }

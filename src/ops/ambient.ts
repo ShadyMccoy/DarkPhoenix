@@ -113,6 +113,8 @@ export interface ObservedRoom {
   /** The last scout sent, and when. All there is under an address on another shard. */
   scout?: string;
   tried?: number;
+  /** Under the address of a gate room of ours: whether the last scout to land there went on to another shard. */
+  wentOn?: boolean;
 }
 
 declare global {
@@ -150,6 +152,8 @@ declare global {
     toSpawn?: boolean;
     /** Scout: the room it is on its way to, or the address of one on another shard. */
     look?: string;
+    /** On a shard without a spawn, the gate it goes on through: none when it looks round where it landed. */
+    onward?: string | null;
     /** Scout: controller sign progress in current room (s < 0 means skipped). */
     sign?: { r: string; d: number; s: number };
     /** Repairer: the structure it stays with until whole. */
