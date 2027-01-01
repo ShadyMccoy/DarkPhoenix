@@ -4279,19 +4279,22 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       const reserveUnits = Math.max(own?.amount ?? 0, isRawBoost ? labReserve : 0);
       const sale = bestSale(ore, market, stock, atDesk, desk.store[RESOURCE_ENERGY], inUse, own);
       const asks = market.asks?.(ore) ?? [];
+      const offerFloor = Math.max(own?.amount ?? 0, labReserve, MINERAL_OFFER_TRANCHE);
       const neededForLabs =
         activeBids.has(ore) ||
-        (own !== undefined && stock <= Math.max(own.amount, ORE_CAP / 2)) ||
-        ((inUse ?? 0) > 0 && stock <= ORE_CAP / 2) ||
+        (own !== undefined && stock <= offerFloor) ||
+        ((inUse ?? 0) > 0 && stock <= offerFloor) ||
         (isRawBoost && labReserve > 0 && stock <= labReserve);
       if (asks.length > 0 && credit !== null && credits > 0 && !neededForLabs && !isThin(ore, market)) {
         const usual = Math.max(inUse ?? 0, usualWorth(ore, market));
         const keepFloor = Math.max(holdWorth(usual, stock), own && stock <= own.amount ? own.worth : 0);
         const keepUnits = reserveUnits > 0 ? Math.ceil(Math.max(0, reserveUnits - (stock - atDesk))) : 0;
         const surplus = Math.max(0, atDesk - keepUnits);
-        const tranche = Math.floor(Math.min(surplus, MINERAL_OFFER_TRANCHE));
+        const rawTranche = Math.floor(Math.min(surplus, MINERAL_OFFER_TRANCHE));
         const patientP = keepFloor > 0 ? thousandths(keepFloor / credit / (1 - MARKET_CUT)) : null;
         const offerP = offerPrice(ore, market.bids(ore), asks, market.usual(ore), credit, keepFloor) ?? patientP;
+        const maxAfford = offerP !== null && offerP > 0 ? Math.floor(credits / (offerP * MARKET_CUT)) : 0;
+        const tranche = Math.min(rawTranche, maxAfford);
         const fee = offerP !== null ? Math.ceil(tranche * offerP * MARKET_CUT) : Infinity;
         if (
           offerP !== null &&
