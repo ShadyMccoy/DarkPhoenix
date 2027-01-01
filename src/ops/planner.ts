@@ -753,49 +753,48 @@ const crewOn = (graph: NodeGraph, job: string): boolean =>
 /** Something alive brings energy to the spawn: a workman, a filler with a stocked bank, or a haul (spawning counts: it is paid for) or link into it.
  * A miner alone does not - what it mines sits at the source. */
 export function feedsSpawn(graph: NodeGraph, ops: Op[]): boolean {
-  const { creeps } = graph.rooms[graph.roomName];
-  const working = creeps.some(
-    c =>
-      !c.spawning &&
-      c.room.name === graph.roomName &&
-      (c.memory.job ?? "").startsWith("work:") &&
-      c.getActiveBodyparts(WORK) > 0
-  );
-  const filling = bankFlow(graph) > 0 && creeps.some(c => (c.memory.job ?? "").startsWith("fill:"));
-  return working || filling || hasLiveHaul(graph, ops);
+  const roomName = graph.roomName;
+  const { creeps } = graph.rooms[roomName];
+  const hasBank = bankFlow(graph) > 0;
+  for (const c of creeps) {
+    const job = c.memory.job;
+    if (!job) continue;
+    if (hasBank && job.startsWith("fill:")) return true;
+    if (!c.spawning && job.startsWith("work:") && c.room.name === roomName && c.getActiveBodyparts(WORK) > 0) {
+      return true;
+    }
+  }
+  return hasLiveHaul(graph, ops);
 }
 
 function hasLiveHaul(graph: NodeGraph, ops: Op[], onlySupplied = true, includeHand = true): boolean {
-  const { creeps } = graph.rooms[graph.roomName];
-  const linkFed = ops.some(
-    o =>
-      o.kind === "link" &&
-      o.inputs.toNodeId === graph.spawnNode?.id &&
-      creeps.some(c => !c.spawning && c.memory.job === `mine:${o.inputs.supply.at}` && c.getActiveBodyparts(CARRY) > 0)
-  );
-  const handFed =
-    includeHand &&
-    graph.rooms[graph.roomName].creeps.some(
-      c =>
-        (c.memory.job ?? "").startsWith("mine:") && c.getActiveBodyparts(CARRY) > 0 && c.getActiveBodyparts(MOVE) === 0
-    );
-  return (
-    linkFed ||
-    handFed ||
-    creeps.some(
-      c =>
-        c.getActiveBodyparts(MOVE) > 0 &&
-        c.memory.job !== undefined &&
-        isHaulJob(c.memory.job) &&
-        !c.memory.job.includes(`->${graph.controllerNode?.id ?? "__none__"}`) &&
-        (!onlySupplied ||
-          haulSupplied(
-            graph,
-            c.memory.job.slice(c.memory.job.indexOf(":") + 1, c.memory.job.indexOf("->")),
-            j => j.memory.job
-          ))
-    )
-  );
+  const roomName = graph.roomName;
+  const { creeps } = graph.rooms[roomName];
+  const spawnId = graph.spawnNode?.id;
+  const ctrlExclude = `->${graph.controllerNode?.id ?? "__none__"}`;
+  for (const c of creeps) {
+    const job = c.memory.job;
+    if (!job) continue;
+    if (includeHand && job.startsWith("mine:") && c.getActiveBodyparts(CARRY) > 0 && c.getActiveBodyparts(MOVE) === 0) {
+      return true;
+    }
+    if (
+      isHaulJob(job) &&
+      !job.includes(ctrlExclude) &&
+      c.getActiveBodyparts(MOVE) > 0 &&
+      (!onlySupplied || haulSupplied(graph, job.slice(job.indexOf(":") + 1, job.indexOf("->")), j => j.memory.job))
+    ) {
+      return true;
+    }
+  }
+  for (const o of ops) {
+    if (o.kind !== "link" || o.inputs.toNodeId !== spawnId) continue;
+    const mineJob = `mine:${o.inputs.supply.at}`;
+    for (const c of creeps) {
+      if (!c.spawning && c.memory.job === mineJob && c.getActiveBodyparts(CARRY) > 0) return true;
+    }
+  }
+  return false;
 }
 
 function haulSupplied(graph: NodeGraph, at: string, jobOf: (c: Creep) => string | undefined): boolean {
