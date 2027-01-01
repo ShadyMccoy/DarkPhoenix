@@ -34,7 +34,7 @@ const BUILT = path.join(ROOT, "dist/ops-main.js");
 const WORLD_TESTS = ["test/world", "test/backlog", "test/scenarios"];
 const AT_ONCE = Math.max(1, Math.min(4, Math.floor(os.cpus().length / 3)));
 /** Gyms whose first argument is not the bot to run. */
-const NO_BOT_ARG = new Set(["filler", "ms12", "towers"]);
+const NO_BOT_ARG = new Set(["filler", "ms12", "phalanx", "towers"]);
 
 const SCENARIOS = {
   coldstart: { title: "Cold start, 2x2 from one spawn", ticks: 3000 },

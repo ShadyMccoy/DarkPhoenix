@@ -58,6 +58,17 @@ export const keepForTender = (roomName: string, posts: { x: number; y: number }[
 
 const intents = new Map<string, DirectionConstant>();
 const working = new Map<string, { pos: RoomPosition; range: number }[]>();
+const phalanxNames = new Set<string>();
+
+export const markPhalanxCreep = (name: string): void => {
+  phalanxNames.add(name);
+};
+
+export const isPhalanxCreep = (name: string): boolean => phalanxNames.size > 0 && phalanxNames.has(name);
+
+export const clearPhalanxCreeps = (): void => {
+  if (phalanxNames.size > 0) phalanxNames.clear();
+};
 
 let stuck = new Map<string, { room: string; x: number; y: number; ticks: number; dir: DirectionConstant }>();
 let hasHeldUp = false;
@@ -162,7 +173,8 @@ const isMiner = (c: Creep): boolean => {
   const j = jobOf(c);
   return j.startsWith("mine:") || j.startsWith("mineMineral:");
 };
-const anchored = (c: Creep): boolean => !c.my || (isMiner(c) && Boolean(c.memory.arrived)) || movePartsOf(c) === 0;
+const anchored = (c: Creep): boolean =>
+  !c.my || isPhalanxCreep(c.name) || (isMiner(c) && Boolean(c.memory.arrived)) || movePartsOf(c) === 0;
 const heavyWorker = (c: Creep): boolean => workPartsOf(c) > movePartsOf(c);
 const hauler = (c: Creep): boolean => workPartsOf(c) === 0;
 const tender = (c: Creep): boolean => jobOf(c).startsWith("react:");
@@ -170,7 +182,7 @@ const hunter = (c: Creep): boolean => jobOf(c).startsWith("hunt:");
 
 /** From safety into a keeper's reach: everyone but the hunter waits instead. */
 function walksIntoPeril(c: Creep, direction: DirectionConstant): boolean {
-  if (hunter(c)) return false;
+  if (hunter(c) || isPhalanxCreep(c.name)) return false;
   const pos = c.pos;
   const roomName = pos.roomName;
   const off = DIRECTIONS[direction];
@@ -738,6 +750,7 @@ export function beginTraffic(): void {
   stuck = still;
   intents.clear();
   working.clear();
+  clearPhalanxCreeps();
 }
 
 function buildClaimedByRoom(): void {
@@ -887,4 +900,42 @@ export function stepOffBusyTile(creep: Creep): boolean {
 
   if (!best) return false;
   return creep.move(best.dir) === OK;
+}
+
+export function yieldCivilianTile(
+  room: Room,
+  x: number,
+  y: number,
+  forbiddenTiles: ReadonlySet<number>,
+  vacatedTiles?: ReadonlySet<number>
+): boolean {
+  syncTick();
+  if (typeof LOOK_CREEPS === "undefined" || typeof room.lookForAt !== "function") return true;
+  const found = room.lookForAt(LOOK_CREEPS, x, y);
+  if (found.length === 0) return true;
+  const civ = found[0];
+  if (!civ.my || civ.spawning || civ.fatigue > 0 || anchored(civ)) return false;
+  if (typeof Game.map?.getRoomTerrain !== "function") return false;
+  const terrain = Game.map.getRoomTerrain(room.name);
+  let fallbackVacated: DirectionConstant | undefined;
+  for (const dir of ALL_DIRS) {
+    const [dx, dy] = DIRECTIONS[dir];
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx <= 0 || nx >= 49 || ny <= 0 || ny >= 49) continue;
+    if (terrain.get(nx, ny) === WALL) continue;
+    const packed = ny * 50 + nx;
+    if (forbiddenTiles.has(packed)) continue;
+    if (isBirthTile(room.name, nx, ny)) continue;
+    if (typeof LOOK_STRUCTURES !== "undefined" && !room.lookForAt(LOOK_STRUCTURES, nx, ny).every(isPassable)) continue;
+    const occ = room.lookForAt(LOOK_CREEPS, nx, ny);
+    if (occ.length === 0) {
+      return civ.move(dir) === OK;
+    }
+    if (!fallbackVacated && vacatedTiles?.has(packed)) {
+      fallbackVacated = dir;
+    }
+  }
+  if (fallbackVacated !== undefined) return civ.move(fallbackVacated) === OK;
+  return false;
 }
