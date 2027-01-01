@@ -118,7 +118,7 @@ import {
   waitsAtLab
 } from "./ops";
 import { BoostRequest, Goods, LabGoal, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
-import { ClaimTarget, HeldRemote, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
+import { ClaimTarget, HeldRemote, NodeEdge, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import {
@@ -455,6 +455,35 @@ export function maxWalkTo(graph: NodeGraph, nodeId: string): number {
   return walks.length > 0 ? Math.max(...walks) : walkTo(graph, nodeId);
 }
 
+function roadedTileCounts(
+  walkSteps: number,
+  edge?: NodeEdge
+): { paved: number; unpavedPlain: number; unpavedSwamp: number } | null {
+  if (!edge?.roaded || edge.steps <= 0 || walkSteps < edge.steps) return null;
+  const cov = Math.min(1, Math.max(0, edge.roadCoverage ?? 1));
+  const unpaved = Math.min(edge.steps, Math.max(0, Math.ceil(edge.steps * (1 - cov) - 1e-9)));
+  const extra = Math.max(0, edge.dist - edge.steps);
+  const unpavedSwamp = Math.min(unpaved, Math.max(0, Math.ceil((2 * extra - unpaved) / 8)));
+  const unpavedPlain = Math.max(0, unpaved - unpavedSwamp);
+  return { paved: Math.max(0, edge.steps - unpavedPlain - unpavedSwamp), unpavedPlain, unpavedSwamp };
+}
+
+export function edgeWalkTicks(body: OpsBodyShape, walkSteps: number, edge?: NodeEdge): number {
+  const tiles = roadedTileCounts(walkSteps, edge);
+  if (!tiles) return walkSteps * walkPace(body);
+  const heavy = body.work + (body.claim ?? 0);
+  const roadPace = body.move <= 0 ? 1 : Math.max(1, Math.ceil(heavy / (body.move * 2)));
+  const plainPace = walkPace(body);
+  const swampPace = body.move <= 0 ? 1 : Math.max(1, Math.ceil((heavy * 5) / body.move));
+  return tiles.paved * roadPace + tiles.unpavedPlain * plainPace + tiles.unpavedSwamp * swampPace;
+}
+
+function roadedMinerWalk(walkSteps: number, edge?: NodeEdge): { walk: number; roaded: boolean } {
+  const tiles = roadedTileCounts(walkSteps, edge);
+  if (!tiles) return { walk: walkSteps, roaded: false };
+  return { walk: tiles.paved + 2 * tiles.unpavedPlain + 10 * tiles.unpavedSwamp, roaded: true };
+}
+
 const EMPTY_CREEPS: Creep[] = [];
 const BODILESS_SET = new Set<string>(BODILESS);
 const EMPTY_STRINGS = new Set<string>();
@@ -610,7 +639,9 @@ function dueBill(graph: NodeGraph): number {
   for (const [job, crew] of byJob) {
     const from = job.split("->")[0].replace(/^[a-zA-Z]+:/, "");
     const dueBy = (c: Creep): number =>
-      c.body.length * SPAWN_TICKS_PER_PART + walkTo(graph, from) * walkPace(creepBody(c)) + REPLACE_HORIZON;
+      c.body.length * SPAWN_TICKS_PER_PART +
+      edgeWalkTicks(creepBody(c), walkTo(graph, from), graph.spawnNode?.edges[from]) +
+      REPLACE_HORIZON;
     const due = crew.filter(c => !c.spawning && (c.ticksToLive ?? 0) <= dueBy(c));
     if (due.length === 0 || due.length < crew.length) continue;
     bill += due.reduce((sum, c) => sum + c.body.reduce((e, p) => e + BODYPART_COST[p.type], 0), 0);
@@ -2092,23 +2123,46 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     if (atPost) return atPost;
     let best: SourceChain | null = null;
 
+    const srcEdge = spawnNode.edges[src.id];
+    const minerMove = roadedMinerWalk(walkSteps, srcEdge);
+    const scoreMinerSpawn = (body: BodyShape) => {
+      const base = scoreSpawn(body, walkSteps);
+      if (!minerMove.roaded) return base;
+      const travelTicks = edgeWalkTicks(body, walkSteps, srcEdge);
+      const parts = opsPartCount(body);
+      const buildTicks = parts * SPAWN_TICKS_PER_PART;
+      const arrivalTtl = Math.max(0, CREEP_LIFE - travelTicks);
+      return {
+        ...base,
+        ok: arrivalTtl > 0,
+        outputEt: arrivalTtl > 0 ? 1 / arrivalTtl : 0,
+        arrivalTtl,
+        deliveryTicks: buildTicks + travelTicks,
+        consumes: {
+          ...base.consumes,
+          spawnPartsEt: arrivalTtl > 0 ? parts / arrivalTtl : Infinity
+        },
+        value: arrivalTtl / CREEP_LIFE
+      };
+    };
+
     for (const withLinkMiner of tryModes) {
       const hasContainer = src.stores?.some(st => st.structureType === STRUCTURE_CONTAINER);
       const sizeMiner = (profile?: BoostProfile): BodyShape | null =>
         sourceRate > SOURCE_RATE
           ? richMinerBody(budget, CPU_PRICE * INTENT_CPU, graph.dens?.[src.room] ? "keepers" : "calm", profile)
           : !hasContainer && !withLinkMiner && !src.link && rcl >= 8 && spawnCount >= 3 && budget >= 10000
-          ? carryingMinerBody(budget, sourceRate, 5, walkSteps, profile)
+          ? carryingMinerBody(budget, sourceRate, 5, minerMove.walk, profile, minerMove.roaded)
           : withLinkMiner ||
             (src.link && budget >= 600) ||
             (!hasContainer && (!opening || mined) && budget >= 300 && budget < 550) ||
             (!hasContainer && rcl >= 7 && budget >= 5000)
-          ? carryingMinerBody(budget, sourceRate, 1, walkSteps, profile)
-          : minerBody(budget, sourceRate, walkSteps, profile);
+          ? carryingMinerBody(budget, sourceRate, 1, minerMove.walk, profile, minerMove.roaded)
+          : minerBody(budget, sourceRate, minerMove.walk, profile, minerMove.roaded);
       const plainBody = sizeMiner();
       if (!plainBody) continue;
       let mBody = plainBody;
-      let mSpawn = scoreSpawn(mBody, walkSteps);
+      let mSpawn = scoreMinerSpawn(mBody);
       let mScore = scoreMine(mBody, mSpawn.arrivalTtl ?? 0, sourceRate);
       if (!mScore.ok || mScore.outputEt <= 0) continue;
       let minersWanted = withLinkMiner ? 1 : Math.min(src.spots, Math.ceil(sourceRate / mScore.outputEt));
@@ -2121,7 +2175,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           const profile: BoostProfile = { harvest };
           const candBody = sizeMiner(profile);
           if (!candBody || !hasBoostParts(boostCtx, harvest, candBody.work)) continue;
-          const candSpawn = scoreSpawn(candBody, walkSteps);
+          const candSpawn = scoreMinerSpawn(candBody);
           const candScore = scoreMine(candBody, candSpawn.arrivalTtl ?? 0, sourceRate, { mineral: harvest });
           if (!candScore.ok || candScore.outputEt <= 0) continue;
           const candWanted = withLinkMiner ? 1 : Math.min(src.spots, Math.ceil(sourceRate / candScore.outputEt));
@@ -6342,7 +6396,8 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
         return false;
       }
     }
-    const roaded = Boolean(spawnNode?.edges?.[srcId]?.roaded);
+    const srcEdge = spawnNode?.edges?.[srcId];
+    const roaded = Boolean(srcEdge?.roaded);
     let soonest = Infinity;
     for (const c of miners) {
       if (!isAlive(c, 0)) continue;
@@ -6353,7 +6408,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
         ? (c.body?.length ?? (mineOp ? opsPartCount(mineOp.body) : 0)) * SPAWN_TICKS_PER_PART
         : 0;
       const age = c.spawning ? 0 : Math.max(0, CREEP_LIFE - (c.ticksToLive ?? CREEP_LIFE));
-      const byAge = Math.max(0, walk * pace - age);
+      const byAge = Math.max(0, edgeWalkTicks(body, walk, srcEdge) - age);
       const byPos = !c.spawning && c.pos && c.room?.name ? roomsRange(c.pos, src) * pace : 0;
       const eta = spawnLeft + (c.room?.name === src.room && c.pos ? byPos : Math.max(byAge, byPos));
       if (eta < soonest) soonest = eta;

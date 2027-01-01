@@ -118,12 +118,18 @@ export function workmanBody(budget: number): BodyShape | null {
  * more MOVE. Floor [1W,1M] at 150; WORK capped at saturation (5) because a sixth WORK on a source mines
  * nothing. Null below the floor, or when no body would earn its cost.
  */
-export function minerBody(budget: number, sourceRate = SOURCE_RATE, walk = 0, boost?: BoostProfile): BodyShape | null {
+export function minerBody(
+  budget: number,
+  sourceRate = SOURCE_RATE,
+  walk = 0,
+  boost?: BoostProfile,
+  roaded = false
+): BodyShape | null {
   const power = HARVEST_POWER * boostMult("harvest", boost?.harvest);
   const moveMult = boostMult("move", boost?.move);
   const candidates: BodyShape[] = [];
   for (let work = 1; work <= Math.ceil(sourceRate / power); work++) {
-    const maxMove = Math.ceil(work / moveMult);
+    const maxMove = Math.ceil(work / (roaded ? 2 * moveMult : moveMult));
     for (let move = 1; move <= maxMove; move++) {
       const body = { work, carry: 0, move };
       if (bodyCost(body) <= budget && partCount(body) <= BODY_PART_LIMIT) candidates.push(body);
@@ -133,10 +139,13 @@ export function minerBody(budget: number, sourceRate = SOURCE_RATE, walk = 0, bo
   let best: BodyShape | null = null;
   let bestNet = 0;
   for (const body of candidates) {
-    const life = CREEP_LIFE - walk * boostedWalkPace(body, moveMult);
+    const pace = roaded
+      ? Math.max(1, Math.ceil(body.work / (2 * body.move * moveMult)))
+      : boostedWalkPace(body, moveMult);
+    const life = CREEP_LIFE - walk * pace;
     if (life <= 0) continue;
     const net = Math.min(body.work * power, sourceRate) - bodyCost(body) / life;
-    if (net > (best ? bestNet + 0.05 : 0)) {
+    if (net > (best ? bestNet + 1e-6 : 0)) {
       best = body;
       bestNet = net;
     }
@@ -191,12 +200,13 @@ export function carryingMinerBody(
   sourceRate = SOURCE_RATE,
   carryParts = 1,
   walk = 0,
-  boost?: BoostProfile
+  boost?: BoostProfile,
+  roaded = false
 ): BodyShape | null {
   const carryMult = boostMult("carry", boost?.carry);
   const rawCarry = Math.max(0, Math.floor(carryParts));
   const carry = rawCarry === 0 ? 0 : Math.ceil(rawCarry / carryMult);
-  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate, walk, boost);
+  const rest = minerBody(budget - carry * PART_COST.carry, sourceRate, walk, boost, roaded);
   if (!rest) return null;
   const body = { ...rest, carry };
   return partCount(body) <= BODY_PART_LIMIT ? body : null;
