@@ -213,6 +213,7 @@ function runOpsBuildScenario(opts: {
   let firstBoostTick: number | null = null;
   let firstBoostPlanTick: number | null = null;
   let planBoostMineral: string | null = null;
+  let maxBoostedMineralNeeded = 0;
   let maxBoostedWork = 0;
   const seenBuilderIds = new Set<string>();
   let builderBodyPartsSpawned = 0;
@@ -227,9 +228,13 @@ function runOpsBuildScenario(opts: {
     const buildOps = (p?.ops || []).filter((o: any) => o.kind === "build" && !o.retiring);
     for (const op of buildOps) {
       const m = op.inputs?.boost?.minerals?.[0] || op.inputs?.boost?.mineral;
-      if (m && firstBoostPlanTick === null) {
-        firstBoostPlanTick = tick;
-        planBoostMineral = m;
+      if (m) {
+        const needed = (op.target || 0) * (op.body?.work || 0) * C.LAB_BOOST_MINERAL;
+        if (needed > maxBoostedMineralNeeded) maxBoostedMineralNeeded = needed;
+        if (firstBoostPlanTick === null) {
+          firstBoostPlanTick = tick;
+          planBoostMineral = m;
+        }
       }
     }
 
@@ -316,6 +321,7 @@ function runOpsBuildScenario(opts: {
     firstBoostTick,
     firstBoostPlanTick,
     planBoostMineral,
+    maxBoostedMineralNeeded,
     mineralConsumed,
     maxBoostedWork,
     buildersSpawned: seenBuilderIds.size,
@@ -492,5 +498,50 @@ describe("gym: end-to-end real opsBot LH/LH2O/XLH2O builder boosting", function 
     assert.equal(containerRes.mineralConsumed, 0, "should not consume LH for 5k container site");
     assert.isNull(roadRes.planBoostMineral, "should not assign LH2O boost to 300 road site");
     assert.equal(roadRes.mineralConsumed, 0, "should not consume LH2O for 300 road site");
+  });
+
+  it("does NOT plan LH on a 15k spawn site or over-commit target on LH:300 for a 50k lab site", () => {
+    const spawnRes = runOpsBuildScenario({
+      rcl: 7,
+      sites: [{ structureType: "spawn", name: "Spawn2", x: 22, y: 23 }],
+      mineral: "LH",
+      amount: 3000,
+      where: "terminal",
+      ticks: 600,
+      botFile: bot.file
+    });
+    const shortLh = runOpsBuildScenario({
+      rcl: 7,
+      sites: [{ structureType: "lab", ...LAB_SITE_POS }],
+      mineral: "LH",
+      amount: 300,
+      where: "terminal",
+      ticks: 1400,
+      botFile: bot.file
+    });
+
+    // eslint-disable-next-line no-console
+    console.log(
+      `[ops-boost-build-e2e:reg] ` +
+        `spawn15k(LH:3000): prog=${spawnRes.progressBuilt}/${spawnRes.totalTarget} finish=${spawnRes.finishTick} ` +
+        `planBoost=${spawnRes.planBoostMineral} lh=${spawnRes.mineralConsumed} | ` +
+        `lab50k(LH:300): prog=${shortLh.progressBuilt}/${shortLh.totalTarget} finish=${shortLh.finishTick} ` +
+        `planBoost=${shortLh.planBoostMineral} maxNeed=${shortLh.maxBoostedMineralNeeded} lh=${shortLh.mineralConsumed} bp/e=${shortLh.boostedProgPerE.toFixed(3)}`
+    );
+
+    assert.equal(spawnRes.sim.errors.length, 0, spawnRes.sim.errors[0]);
+    assert.equal(spawnRes.progressBuilt, C.CONSTRUCTION_COST.spawn);
+    assert.isNotNull(spawnRes.finishTick);
+    assert.isNull(spawnRes.planBoostMineral, "should not assign LH boost to 15k spawn site");
+    assert.equal(spawnRes.mineralConsumed, 0, "should not consume LH for 15k spawn site");
+
+    assert.equal(shortLh.sim.errors.length, 0, shortLh.sim.errors[0]);
+    assert.equal(shortLh.progressBuilt, C.CONSTRUCTION_COST.lab);
+    assert.isNotNull(shortLh.finishTick);
+    assert.isAtMost(shortLh.maxBoostedMineralNeeded, 300, "must not over-commit boosted target beyond LH:300");
+    if (shortLh.mineralConsumed > 0) {
+      assert.isAtLeast(shortLh.boostedProgPerE, 1.45);
+      assert.isAtMost(shortLh.mineralConsumed, 300);
+    }
   });
 });
