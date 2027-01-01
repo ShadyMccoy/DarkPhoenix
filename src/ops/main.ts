@@ -11,6 +11,16 @@
  */
 import "./ambient";
 import {
+  BUILD_POWER,
+  CREEP_LIFE,
+  FIGHT_PART_COST,
+  HARVEST_POWER,
+  PART_COST,
+  SOURCE_RATE,
+  SPAWN_RATE,
+  bodyCost
+} from "../primitives";
+import {
   BoostLendOrder,
   DEFAULT_MIN_MAJOR_SITE_PROGRESS,
   BUILD_BOOSTS as LEND_BUILD_BOOSTS,
@@ -21,7 +31,6 @@ import {
   siteLendPriority
 } from "./boostLend";
 import type { BuildBoost, UpgradeBoost } from "../sizing";
-import { CREEP_LIFE, SPAWN_RATE, bodyCost } from "../primitives";
 import {
   DEFAULT_ENERGY_RESERVE,
   MineralSendPlan,
@@ -87,12 +96,13 @@ import {
   unboostedParts,
   waitsAtLab
 } from "./defs/react";
-import { buildNodeGraph, distTo, hasReachableHub, huntBoostNeeds, worldNodes } from "./nodes";
+import { MARKET_CUT, boostWorth, effectiveWorth, pointsPerEnergy } from "./trade";
+import { MIN_LOT, Market, creditWorth, worthOf } from "./worth";
+import { buildNodeGraph, distTo, hasReachableHub, huntBoostNeeds, marketHistory, worldNodes } from "./nodes";
 import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
 import { spareCpu, tickRoomRanks } from "./roomRank";
 import { BATCH } from "./chemistry";
-import { MIN_LOT } from "./worth";
 import { Tile } from "./sacs";
 import { bankReserve } from "./stock";
 import { givenUpOn } from "./defs/recycle";
@@ -100,7 +110,6 @@ import { inPeril } from "./perils";
 import { keepMemory } from "./keptMemory";
 import { moveToward } from "./defs/move";
 import { opsBodyList } from "./defs/spawn";
-import { pointsPerEnergy } from "./trade";
 import { runOutposts } from "./outposts";
 import { runSending } from "./defs/send";
 import { storageOf } from "./defs/shared";
@@ -1151,13 +1160,75 @@ export function collectEmpireLabPartners(
   return hasPartner ? partnerTotals : undefined;
 }
 
+const T2_TO_T3: Partial<Record<ResourceConstant, ResourceConstant>> = {
+  GH2O: "XGH2O" as ResourceConstant,
+  UHO2: "XUHO2" as ResourceConstant,
+  KH2O: "XKH2O" as ResourceConstant,
+  UH2O: "XUH2O" as ResourceConstant,
+  ZHO2: "XZHO2" as ResourceConstant,
+  LHO2: "XLHO2" as ResourceConstant,
+  LH2O: "XLH2O" as ResourceConstant,
+  ZH2O: "XZH2O" as ResourceConstant,
+  KHO2: "XKHO2" as ResourceConstant,
+  GHO2: "XGHO2" as ResourceConstant
+};
+
+function boostSendWorth(mineral: ResourceConstant, isHunt = false): number | undefined {
+  if (typeof BOOSTS === "undefined") return undefined;
+  const table = BOOSTS as Record<string, Record<string, Record<string, number>>>;
+  if (table.work?.[mineral]?.upgradeController) {
+    return boostWorth(table.work[mineral].upgradeController, 1);
+  }
+  if (table.work?.[mineral]?.build) {
+    return boostWorth(table.work[mineral].build, BUILD_POWER);
+  }
+  if (table.work?.[mineral]?.harvest) {
+    const factor = table.work[mineral].harvest;
+    const plainWork = Math.ceil(SOURCE_RATE / HARVEST_POWER);
+    const work = Math.ceil(SOURCE_RATE / (HARVEST_POWER * factor));
+    const minerPartValue = PART_COST.work + PART_COST.move / 2;
+    return (((plainWork - work) * minerPartValue) / work - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL;
+  }
+  if (table.work?.[mineral]?.dismantle) {
+    return boostWorth(table.work[mineral].dismantle, 1);
+  }
+  if (table.carry?.[mineral]?.capacity) {
+    return (
+      ((table.carry[mineral].capacity - 1) * (PART_COST.carry + PART_COST.move) - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL
+    );
+  }
+  if (table.move?.[mineral]?.fatigue) {
+    return ((table.move[mineral].fatigue - 1) * PART_COST.move - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL;
+  }
+  if (table.attack?.[mineral]?.attack) {
+    const factor = table.attack[mineral].attack;
+    if (isHunt) return boostWorth(factor, 1);
+    return ((factor - 1) * (FIGHT_PART_COST.attack + PART_COST.move) - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL;
+  }
+  if (table.heal?.[mineral]?.heal) {
+    return (
+      ((table.heal[mineral].heal - 1) * (FIGHT_PART_COST.heal + PART_COST.move) - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL
+    );
+  }
+  if (table.ranged_attack?.[mineral]?.rangedAttack) {
+    const cost = (typeof BODYPART_COST !== "undefined" ? BODYPART_COST.ranged_attack : 150) + PART_COST.move;
+    return ((table.ranged_attack[mineral].rangedAttack - 1) * cost - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL;
+  }
+  if (table.tough?.[mineral]?.damage) {
+    const cost = (typeof BODYPART_COST !== "undefined" ? BODYPART_COST.tough : 10) + PART_COST.move;
+    return ((1 / table.tough[mineral].damage - 1) * cost - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL;
+  }
+  return undefined;
+}
+
 function addMissingRawReactantNeeds(
   compound: ResourceConstant,
   target: number,
   combinedStock: Goods,
   labStore: Partial<Record<ResourceConstant, number>>,
-  addNeed: (resource: ResourceConstant, amt: number) => void,
-  otherTerminalStock?: Partial<Record<ResourceConstant, number>>
+  addNeed: (resource: ResourceConstant, amt: number, worth?: number) => void,
+  otherTerminalStock?: Partial<Record<ResourceConstant, number>>,
+  compoundWorth?: number
 ): void {
   const missingCompound = Math.max(0, Math.ceil(target - (combinedStock[compound] ?? 0)));
   if (missingCompound <= 0) return;
@@ -1170,11 +1241,15 @@ function addMissingRawReactantNeeds(
   const haveLeft = combinedStock[left] ?? 0;
   const haveRight = combinedStock[right] ?? 0;
   if (haveLeft >= needLeft && haveRight < needRight) {
-    addNeed(right as ResourceConstant, Math.max(0, needRight - (labStore[right as ResourceConstant] ?? 0)));
+    addNeed(
+      right as ResourceConstant,
+      Math.max(0, needRight - (labStore[right as ResourceConstant] ?? 0)),
+      compoundWorth
+    );
     if (!otherTerminalStock || (otherTerminalStock[right as ResourceConstant] ?? 0) >= MIN_LOT) return;
   }
   if (haveRight >= needRight && haveLeft < needLeft) {
-    addNeed(left as ResourceConstant, Math.max(0, needLeft - (labStore[left as ResourceConstant] ?? 0)));
+    addNeed(left as ResourceConstant, Math.max(0, needLeft - (labStore[left as ResourceConstant] ?? 0)), compoundWorth);
     if (!otherTerminalStock || (otherTerminalStock[left as ResourceConstant] ?? 0) >= MIN_LOT) return;
   }
   if (!otherTerminalStock) return;
@@ -1190,15 +1265,17 @@ function addMissingRawReactantNeeds(
     }
   }
   if (!haveSomeRaw || rawMissing.length === 0) return;
+  const perRawWorth = compoundWorth !== undefined ? compoundWorth / rawMissing.length : undefined;
   for (const [res, amt] of rawMissing) {
-    addNeed(res, Math.max(0, amt - (labStore[res] ?? 0)));
+    addNeed(res, Math.max(0, amt - (labStore[res] ?? 0)), perRawWorth);
   }
 }
 
 export function buildRoomMineralState(
   { graph, plan }: Home,
   includeAllowSend = true,
-  otherTerminalStock?: Partial<Record<ResourceConstant, number>>
+  otherTerminalStock?: Partial<Record<ResourceConstant, number>>,
+  market?: Pick<Market, "usual" | "bids">
 ): RoomMineralState | null {
   const termNode = graph.terminalNode;
   const desk = termNode?.terminal;
@@ -1215,11 +1292,18 @@ export function buildRoomMineralState(
       if (amt && amt > 0) combinedStock[res] = (combinedStock[res] ?? 0) + amt;
     }
   }
+  const credit = creditWorth(market);
   const needs: Partial<Record<ResourceConstant, number>> = {};
   const ownReserve: Partial<Record<ResourceConstant, number>> = {};
-  const addNeed = (resource: ResourceConstant, amt: number): void => {
+  const needWorth: Partial<Record<ResourceConstant, number>> = {};
+  let hasNeedWorth = false;
+  const addNeed = (resource: ResourceConstant, amt: number, worth?: number): void => {
     if (!resource || resource === RESOURCE_ENERGY || amt <= 0) return;
     needs[resource] = Math.max(needs[resource] ?? 0, Math.ceil(amt));
+    if (worth !== undefined && Number.isFinite(worth)) {
+      needWorth[resource] = Math.max(needWorth[resource] ?? -Infinity, worth);
+      hasNeedWorth = true;
+    }
   };
   const addReserve = (resource: ResourceConstant, amt: number): void => {
     if (!resource || resource === RESOURCE_ENERGY || amt <= 0) return;
@@ -1250,12 +1334,13 @@ export function buildRoomMineralState(
       if (includeAllowSend && !hasExecutableTermOp && canExecuteBuy(desk, op)) hasExecutableTermOp = true;
     } else if (op.kind === "bid" && rcl >= 6 && op.inputs.amount > 0) {
       const resource = op.inputs.resource as ResourceConstant;
+      const bidWorth = credit !== null && op.inputs.price > 0 ? op.inputs.price * credit * (1 + MARKET_CUT) : undefined;
       if (hasActiveLabs && RAW_BOOST_MINERALS.has(resource)) {
         const bidNeed = Math.max(op.inputs.amount, BATCH);
-        addNeed(resource, bidNeed);
+        addNeed(resource, bidNeed, bidWorth);
         addReserve(resource, Math.min(terminalStore[resource] ?? 0, bidNeed));
       } else {
-        addNeed(resource, op.inputs.amount);
+        addNeed(resource, op.inputs.amount, bidWorth);
         addReserve(resource, terminalStore[resource] ?? 0);
       }
     } else if (op.kind === "offer" && rcl >= 6 && op.inputs.amount > 0) {
@@ -1269,13 +1354,27 @@ export function buildRoomMineralState(
         const mineral = op.inputs.boost.mineral;
         const target = Math.max(boostMin, op.inputs.boost.parts * LAB_BOOST_MINERAL);
         addReserve(mineral, target);
-        addNeed(mineral, Math.max(0, target - (labStore[mineral] ?? 0)));
+        addNeed(mineral, Math.max(0, target - (labStore[mineral] ?? 0)), boostSendWorth(mineral));
       }
       if (op.inputs.goal && hasActiveLabs) {
+        const goalTarget = op.inputs.goal.target as ResourceConstant;
+        const boostVal = boostSendWorth(goalTarget);
+        const fallbackVal = market ? effectiveWorth(goalTarget, market) : worthOf(goalTarget);
+        const goalWorth = boostVal !== undefined ? boostVal : fallbackVal > 0 ? fallbackVal : undefined;
         const recipe = collectRecipeNeeds(op.inputs.goal.target, op.inputs.goal.batch, combinedStock);
+        const rawCount = Object.keys(recipe).filter(r => RAW_BOOST_MINERALS.has(r)).length;
         for (const [res, amt] of Object.entries(recipe)) {
-          addReserve(res as ResourceConstant, amt);
-          addNeed(res as ResourceConstant, amt);
+          const rc = res as ResourceConstant;
+          const resWorth =
+            rc === goalTarget
+              ? goalWorth
+              : RAW_BOOST_MINERALS.has(rc)
+              ? goalWorth !== undefined
+                ? goalWorth / Math.max(1, rawCount)
+                : undefined
+              : boostSendWorth(rc) ?? goalWorth;
+          addReserve(rc, amt);
+          addNeed(rc, amt, resWorth);
         }
       }
     } else if (!op.retiring && rcl >= 6) {
@@ -1286,7 +1385,7 @@ export function buildRoomMineralState(
           const parts = part ? boostPartCount(op, part) : 0;
           const target = Math.max(boostMin, parts * LAB_BOOST_MINERAL);
           addReserve(mineral, target);
-          addNeed(mineral, Math.max(0, target - (labStore[mineral] ?? 0)));
+          addNeed(mineral, Math.max(0, target - (labStore[mineral] ?? 0)), boostSendWorth(mineral, op.kind === "hunt"));
         }
       }
     }
@@ -1311,11 +1410,15 @@ export function buildRoomMineralState(
       if (graph.focus === roomName) {
         for (const r of UPGRADE_BOOSTS) {
           addReserve(r, target);
-          addNeed(r, target);
+          addNeed(r, target, boostSendWorth(r));
         }
       } else if (!hasHigher) {
         addReserve(RESOURCE_GHODIUM_HYDRIDE, target);
-        addNeed(RESOURCE_GHODIUM_HYDRIDE, Math.max(0, target - (labStore[RESOURCE_GHODIUM_HYDRIDE] ?? 0)));
+        addNeed(
+          RESOURCE_GHODIUM_HYDRIDE,
+          Math.max(0, target - (labStore[RESOURCE_GHODIUM_HYDRIDE] ?? 0)),
+          boostSendWorth(RESOURCE_GHODIUM_HYDRIDE)
+        );
       }
       if (!hasHigher) {
         addMissingRawReactantNeeds(
@@ -1324,7 +1427,8 @@ export function buildRoomMineralState(
           combinedStock,
           labStore,
           addNeed,
-          otherTerminalStock
+          otherTerminalStock,
+          boostSendWorth(RESOURCE_GHODIUM_HYDRIDE)
         );
       }
     }
@@ -1332,11 +1436,13 @@ export function buildRoomMineralState(
       o => !o.retiring && (o.kind === "haul" || o.kind === "roadHaul" || o.kind === "haulMineral") && o.body.carry > 0
     );
     if (hasCarryHaul) {
-      addMissingRawReactantNeeds("KH" as ResourceConstant, boostMin, combinedStock, labStore, addNeed);
+      const kh = "KH" as ResourceConstant;
+      addMissingRawReactantNeeds(kh, boostMin, combinedStock, labStore, addNeed, undefined, boostSendWorth(kh));
     }
     const hasMine = plan.ops.some(o => !o.retiring && o.kind === "mine");
     if (hasMine) {
-      addMissingRawReactantNeeds("UO" as ResourceConstant, boostMin, combinedStock, labStore, addNeed);
+      const uo = "UO" as ResourceConstant;
+      addMissingRawReactantNeeds(uo, boostMin, combinedStock, labStore, addNeed, undefined, boostSendWorth(uo));
     }
     for (const skNeed of huntBoostNeeds(roomName)) {
       if (skNeed.options.some(opt => (combinedStock[opt.resource] ?? 0) >= opt.amount)) continue;
@@ -1344,17 +1450,22 @@ export function buildRoomMineralState(
         skNeed.options.find(opt => (otherTerminalStock?.[opt.resource] ?? 0) >= opt.amount) ??
         skNeed.options.find(opt => (otherTerminalStock?.[opt.resource] ?? 0) >= MIN_LOT);
       if (chosen) {
-        addNeed(chosen.resource, Math.max(0, chosen.amount - (labStore[chosen.resource] ?? 0)));
+        addNeed(
+          chosen.resource,
+          Math.max(0, chosen.amount - (labStore[chosen.resource] ?? 0)),
+          boostSendWorth(chosen.resource, true)
+        );
       }
       const uhOpt = skNeed.options[skNeed.options.length - 1];
       if (uhOpt) {
+        const uhHuntWorth = boostSendWorth(uhOpt.resource, true);
         const oneDose = Math.max(MIN_LOT, Math.ceil(uhOpt.amount / 2));
         const haveUh = combinedStock[uhOpt.resource] ?? 0;
         if (haveUh < oneDose) {
           const shortOne = Math.max(MIN_LOT, Math.ceil(oneDose - haveUh));
           for (const raw of ["U", "H"] as ResourceConstant[]) {
             if ((combinedStock[raw] ?? 0) < shortOne) {
-              addNeed(raw, Math.max(0, shortOne - (labStore[raw] ?? 0)));
+              addNeed(raw, Math.max(0, shortOne - (labStore[raw] ?? 0)), uhHuntWorth);
               urgentResources[raw] = true;
               hasUrgentResources = true;
             }
@@ -1367,7 +1478,8 @@ export function buildRoomMineralState(
             combinedStock,
             labStore,
             addNeed,
-            otherTerminalStock
+            otherTerminalStock,
+            uhHuntWorth
           );
         }
       }
@@ -1377,7 +1489,19 @@ export function buildRoomMineralState(
       (combinedStock[RESOURCE_CATALYST] ?? 0) < BATCH &&
       T2_BOOST_COMPOUNDS.some(c => (combinedStock[c] ?? 0) >= MIN_LOT)
     ) {
-      addNeed(RESOURCE_CATALYST, Math.max(0, BATCH - (labStore[RESOURCE_CATALYST] ?? 0)));
+      let catalystWorth = 0;
+      for (const c of T2_BOOST_COMPOUNDS) {
+        if ((combinedStock[c] ?? 0) < MIN_LOT) continue;
+        const t3 = T2_TO_T3[c];
+        if (!t3) continue;
+        const gain = (boostSendWorth(t3) ?? 0) - (boostSendWorth(c) ?? 0);
+        if (gain > catalystWorth) catalystWorth = gain;
+      }
+      addNeed(
+        RESOURCE_CATALYST,
+        Math.max(0, BATCH - (labStore[RESOURCE_CATALYST] ?? 0)),
+        catalystWorth > 0 ? catalystWorth : undefined
+      );
     }
   }
 
@@ -1396,12 +1520,17 @@ export function buildRoomMineralState(
     ownReserve,
     energyReserve,
     allowSend: (desk.cooldown ?? 0) <= 0 && energy > DEFAULT_ENERGY_RESERVE && (givesAway || !hasExecutableTermOp),
+    ...(hasNeedWorth ? { needWorth } : {}),
     ...(hasUrgentResources ? { urgentResources } : {})
   };
 }
 
 export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPlan[] {
   if (homes.length < 2) return [];
+  const prices = marketHistory();
+  const credit = creditWorth(prices);
+  const market: Pick<Market, "usual" | "bids"> | undefined =
+    credit !== null ? { usual: prices.usual, bids: () => [] } : undefined;
   const totalTermStock: Partial<Record<ResourceConstant, number>> = {};
   const homeTermStock = new Map<string, Partial<Record<ResourceConstant, number>>>();
   for (const home of homes) {
@@ -1424,7 +1553,7 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
       const left = (amt ?? 0) - (own?.[res as ResourceConstant] ?? 0);
       if (left > 0) other[res as ResourceConstant] = left;
     }
-    const state = buildRoomMineralState(home, true, other);
+    const state = buildRoomMineralState(home, true, other, market);
     if (!state) continue;
     states.push(state);
     homeByRoom.set(state.room, home);
@@ -1438,7 +1567,10 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
     costFn: (amount, from, to, range) =>
       typeof Game !== "undefined" && Game.market?.calcTransactionCost
         ? Game.market.calcTransactionCost(amount, from, to)
-        : mineralSendCost(amount, range)
+        : mineralSendCost(amount, range),
+    ...(market && credit !== null
+      ? { market, credit }
+      : { worthOf: (_room, _res, side) => (side === "here" ? 0 : undefined) })
   });
   const executed: MineralSendPlan[] = [];
   for (const sendPlan of plans) {
