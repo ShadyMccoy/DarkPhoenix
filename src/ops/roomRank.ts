@@ -1,7 +1,16 @@
 import { Far, RemoteMineralSpec, plan } from "./imagine";
 import { Flood, Place, TerrainOf, inKeeperCentre, limitRooms, roomsApart, roomsConnect } from "./paths";
 import { ObservedNode, RoomRankEntry } from "./ambient";
-import { holderIn, huntWalk, lastHolder, marketHistory } from "./nodes";
+import {
+  compactOwnerSig,
+  holderIn,
+  huntWalk,
+  lastHolder,
+  marketHistory,
+  ownerSigMatches,
+  round2,
+  round3
+} from "./nodes";
 import { creditWorth } from "./worth";
 import { effectiveWorth } from "./trade";
 import { openTerrainOf } from "./rooms";
@@ -292,13 +301,13 @@ function liveWorld(): Record<string, LandFacts> {
       }
     }
   }
-  for (const obs of Object.values(Memory.opsWorld ?? {})) {
+  for (const [key, obs] of Object.entries(Memory.opsWorld ?? {})) {
     const land = entry(obs.room);
     if (obs.kind === "controller") {
       land.controller = { x: obs.x, y: obs.y };
       land.owner = lastHolder(obs);
     } else if (obs.kind === "source") {
-      land.sources.push({ id: obs.id.replace(/^src:/, ""), x: obs.x, y: obs.y });
+      land.sources.push({ id: (obs.id ?? key).replace(/^src:/, ""), x: obs.x, y: obs.y });
     }
   }
   const me = Object.values(Game.spawns ?? {})[0]?.owner?.username;
@@ -328,7 +337,7 @@ function staleRooms(world: Record<string, LandFacts>): { room: string; sig: stri
     const cached = prev[room];
     if (!cached) {
       stale.push({ room, sig, tier: 0, at: -1 });
-    } else if (cached.ownerSig !== sig) {
+    } else if (!ownerSigMatches(cached.ownerSig, sig)) {
       stale.push({ room, sig, tier: 1, at: cached.at });
     } else if (Game.time - cached.at >= STALE_TICKS) {
       stale.push({ room, sig, tier: 2, at: cached.at });
@@ -372,12 +381,14 @@ export function tickRoomRanks(budgetMs: number, maxRooms = 1): number {
       const row = step.value;
       if (!row) return true;
       const ranks: Record<string, RoomRankEntry> = Memory.roomRanks ?? (Memory.roomRanks = {});
+      const alone = round2(row.alone);
+      const added = round2(row.adds);
       ranks[ranking.room] = {
-        alone: row.alone,
-        added: row.adds,
-        mean: row.score,
+        alone,
+        added,
+        mean: round3((alone + added) / 2),
         at: Game.time,
-        ownerSig: ranking.sig
+        ownerSig: compactOwnerSig(ranking.sig)
       };
       done++;
       return true;

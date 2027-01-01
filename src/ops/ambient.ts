@@ -39,6 +39,8 @@ export interface ObservedNode {
   energyCapacity?: number;
 }
 
+export type StoredObservedNode = Omit<ObservedNode, "id"> & { id?: string };
+
 /** Armed hostiles in a room. It lasts until the oldest age the last look promised them. */
 export interface Raid {
   until: number;
@@ -186,7 +188,7 @@ declare global {
     opsLedger?: Record<string, RoomLedger>;
     /** Last closed window per room. */
     opsVariance?: Record<string, Variance[]>;
-    opsWorld?: Record<string, ObservedNode>;
+    opsWorld?: Record<string, StoredObservedNode>;
     opsRooms?: Record<string, ObservedRoom>;
     /** Creeps sent to another shard, where this one cannot see them, and the tick until which each stands for its job. */
     opsSent?: Record<string, { job: string; until: number }>;
