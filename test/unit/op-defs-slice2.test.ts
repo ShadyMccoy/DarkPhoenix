@@ -288,7 +288,7 @@ describe("op-defs slice 2 (send, link & tower vertical slices)", () => {
       takes: [],
       energyEt: 0,
       spawnPartsEt: 0,
-      cpuPerBody: 0.4
+      cpuPerBody: (INTENT_CPU * 100) / towerMend(0)
     });
 
     const raided = { room: "W0N0", count: 3, raided: true, decay: 100 };
