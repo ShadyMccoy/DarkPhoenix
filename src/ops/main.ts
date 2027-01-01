@@ -32,11 +32,22 @@ import {
 } from "./boostLend";
 import type { BuildBoost, UpgradeBoost } from "../sizing";
 import {
+  CreditMemoryHost,
+  OpsCreditAccountConfig,
+  OpsCreditMemory,
+  RoomDarkState,
+  applyDarkPoolSend,
+  defaultRoomCreditPolicy,
+  planDarkPool,
+  readCreditLedger,
+  settleCreditLedger,
+  writeCreditLedger
+} from "./darkPool";
+import {
   DEFAULT_ENERGY_RESERVE,
   MineralSendPlan,
   RoomMineralState,
   mineralSendCost,
-  planMineralSends,
   roomLinearDistance
 } from "./boostShare";
 import { Goods, recipeOf } from "./labs";
@@ -59,8 +70,8 @@ import {
   spawnShortfall,
   voyageKey
 } from "./planner";
-import { MARKET_CUT, boostWorth, effectiveWorth, pointsPerEnergy } from "./trade";
-import { MIN_LOT, Market, creditWorth, worthOf } from "./worth";
+import { MARKET_CUT, boostWorth, effectiveWorth, gainOf, pointsPerEnergy } from "./trade";
+import { MIN_LOT, Market, Use, creditWorth, worthOf } from "./worth";
 import { MarketLogRoomSummary, recordMarketLog } from "./marketLog";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 import { OpOf, RunContext } from "./contract";
@@ -1014,6 +1025,8 @@ function forgetLostRooms(): void {
   forgetInRecord(Memory.opsLedger, gameRooms);
   forgetInRecord(Memory.opsVariance, gameRooms);
   forgetInRecord(Memory.opsSpawn, gameRooms);
+  const credits = readCreditLedger(Memory as unknown as CreditMemoryHost);
+  if (credits) forgetInRecord(credits.accounts, gameRooms);
 }
 
 export function runObservers(homes: Home[]): void {
@@ -1525,12 +1538,184 @@ export function buildRoomMineralState(
   };
 }
 
+const ATTACK_BOOST_SET = new Set<string>(["UH", "UH2O", "XUH2O"]);
+
+let lastExternalBudgets: Record<string, number> = {};
+let lastResidualUses: Record<string, Partial<Record<ResourceConstant, Use[]>>> = {};
+
+export function getDarkPoolExternalBudgets(): Readonly<Record<string, number>> {
+  return lastExternalBudgets;
+}
+
+export function getDarkPoolResidualUses(): Readonly<Record<string, Partial<Record<ResourceConstant, Use[]>>>> {
+  return lastResidualUses;
+}
+
+function strandedSubDoseSenders(states: readonly RoomMineralState[]): Map<string, Set<string>> {
+  const byRes = new Map<string, { room: string; have: number; oneDose: number }[]>();
+  for (const s of states) {
+    if (s.rcl < 6 || !s.needs) continue;
+    for (const res of ATTACK_BOOST_SET) {
+      const need = s.needs[res as ResourceConstant] ?? 0;
+      if (need <= 0) continue;
+      if ((s.ownReserve?.[res as ResourceConstant] ?? 0) > 0) continue;
+      const oneDose = Math.ceil(need / 2);
+      const have = (s.terminalStore[res as ResourceConstant] ?? 0) + (s.storageStore?.[res as ResourceConstant] ?? 0);
+      if (have <= 0 || have >= oneDose) continue;
+      let list = byRes.get(res);
+      if (!list) {
+        list = [];
+        byRes.set(res, list);
+      }
+      list.push({ room: s.room, have, oneDose });
+    }
+  }
+  const stranded = new Map<string, Set<string>>();
+  for (const [res, list] of byRes) {
+    if (list.length < 2) continue;
+    let best = list[0];
+    let total = 0;
+    for (const entry of list) {
+      total += entry.have;
+      if (entry.have > best.have || (entry.have === best.have && entry.room < best.room)) best = entry;
+    }
+    if (total < best.oneDose) continue;
+    const set = new Set<string>();
+    for (const entry of list) {
+      if (entry.room !== best.room) set.add(entry.room);
+    }
+    stranded.set(res, set);
+  }
+  return stranded;
+}
+
+function committedBuyCreditsByRoom(): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (typeof Game === "undefined" || !Game.market?.orders) return out;
+  const orders = Game.market.orders;
+  for (const id in orders) {
+    const o = orders[id];
+    if (!o || o.type !== ORDER_BUY || o.active === false || !o.roomName || o.remainingAmount <= 0) continue;
+    out[o.roomName] = (out[o.roomName] ?? 0) + o.remainingAmount * o.price;
+  }
+  return out;
+}
+
+const ENERGY_DONOR_STOCK = 200000;
+const ENERGY_HUNGRY_STOCK = 20000;
+
+function totalRoomEnergy(s: RoomMineralState): number {
+  return (s.terminalStore[RESOURCE_ENERGY] ?? 0) + (s.storageStore?.[RESOURCE_ENERGY] ?? 0);
+}
+
+function energyUseCurve(rcl: number): Use[] {
+  if (rcl >= 8) {
+    return [
+      { worth: 1.0, amount: ENERGY_DONOR_STOCK },
+      { worth: 0.4, amount: 1500000 }
+    ];
+  }
+  return [
+    { worth: 1.4, amount: ENERGY_HUNGRY_STOCK },
+    { worth: 1.0, amount: ENERGY_DONOR_STOCK - ENERGY_HUNGRY_STOCK },
+    { worth: 0.4, amount: 1500000 }
+  ];
+}
+
+function defaultNeedWorth(resource: ResourceConstant): number {
+  const bWorth = boostSendWorth(resource);
+  if (bWorth !== undefined && bWorth > 0) return bWorth;
+  const base = worthOf(resource);
+  return base > 0 ? base : 1;
+}
+
+function buildCreditPolicies(
+  terminalRooms: readonly { room: string; rcl: number }[],
+  focus: string | undefined
+): Record<string, OpsCreditAccountConfig> {
+  const hasClimbing = terminalRooms.some(r => r.rcl < 8);
+  const policies: Record<string, OpsCreditAccountConfig> = {};
+  for (const { room, rcl } of terminalRooms) {
+    policies[room] = defaultRoomCreditPolicy(rcl, focus === room, hasClimbing);
+  }
+  return policies;
+}
+
+export function settleEmpireCredits(
+  owned: readonly Room[],
+  homes?: readonly PlannedRoom[]
+): OpsCreditMemory | undefined {
+  if (typeof Game === "undefined" || typeof Memory === "undefined") return undefined;
+  const terminalRooms: { room: string; rcl: number }[] = [];
+  for (const room of owned) {
+    if (!room.terminal) continue;
+    terminalRooms.push({ room: room.name, rcl: room.controller?.level ?? 0 });
+  }
+  const focus = homes?.find(h => h.graph.focus)?.graph.focus;
+  const policies = buildCreditPolicies(terminalRooms, focus);
+  const market = Game.market;
+  const host = Memory as unknown as CreditMemoryHost;
+  const ledger = settleCreditLedger(
+    readCreditLedger(host),
+    {
+      credits: market?.credits ?? 0,
+      incomingTransactions: market?.incomingTransactions,
+      outgoingTransactions: market?.outgoingTransactions
+    },
+    terminalRooms.map(r => r.room),
+    Game.time,
+    policies
+  );
+  writeCreditLedger(host, ledger);
+  return ledger;
+}
+
+function settleForSharing(states: readonly RoomMineralState[], homes: readonly PlannedRoom[]): OpsCreditMemory {
+  const focus = homes.find(h => h.graph.focus)?.graph.focus;
+  const seen = new Set<string>();
+  const terminalRooms: { room: string; rcl: number }[] = [];
+  if (typeof Game !== "undefined" && Game.rooms) {
+    for (const roomName in Game.rooms) {
+      const r = Game.rooms[roomName];
+      if (!r?.controller?.my || !r.terminal) continue;
+      seen.add(roomName);
+      terminalRooms.push({ room: roomName, rcl: r.controller.level ?? 0 });
+    }
+  }
+  for (const s of states) {
+    if (seen.has(s.room)) continue;
+    seen.add(s.room);
+    terminalRooms.push({ room: s.room, rcl: s.rcl });
+  }
+  const policies = buildCreditPolicies(terminalRooms, focus);
+  const gameTick = typeof Game !== "undefined" ? Game.time : 0;
+  const market = typeof Game !== "undefined" ? Game.market : undefined;
+  const existing = typeof Memory !== "undefined" ? readCreditLedger(Memory as unknown as CreditMemoryHost) : undefined;
+  const ledger = settleCreditLedger(
+    existing,
+    {
+      credits: market?.credits ?? 0,
+      incomingTransactions: market?.incomingTransactions,
+      outgoingTransactions: market?.outgoingTransactions
+    },
+    terminalRooms.map(r => r.room),
+    gameTick,
+    policies
+  );
+  if (typeof Memory !== "undefined") {
+    writeCreditLedger(Memory as unknown as CreditMemoryHost, ledger);
+  }
+  return ledger;
+}
+
 export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPlan[] {
   if (homes.length < 2) return [];
   const prices = marketHistory();
   const credit = creditWorth(prices);
-  const market: Pick<Market, "usual" | "bids"> | undefined =
-    credit !== null ? { usual: prices.usual, bids: () => [] } : undefined;
+  const hasMarket = credit !== null;
+  const marketHist: Pick<Market, "usual" | "bids"> | undefined = hasMarket
+    ? { usual: prices.usual, bids: () => [] }
+    : undefined;
   const totalTermStock: Partial<Record<ResourceConstant, number>> = {};
   const homeTermStock = new Map<string, Partial<Record<ResourceConstant, number>>>();
   for (const home of homes) {
@@ -1553,13 +1738,84 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
       const left = (amt ?? 0) - (own?.[res as ResourceConstant] ?? 0);
       if (left > 0) other[res as ResourceConstant] = left;
     }
-    const state = buildRoomMineralState(home, true, other, market);
+    const state = buildRoomMineralState(home, true, other, marketHist);
     if (!state) continue;
     states.push(state);
     homeByRoom.set(state.room, home);
   }
   if (states.length < 2) return [];
-  const plans = planMineralSends(states, {
+
+  let ledger = settleForSharing(states, homes);
+  const stranded = strandedSubDoseSenders(states);
+  const committedByRoom = committedBuyCreditsByRoom();
+  const fallbackMarket: Market | undefined = hasMarket
+    ? { usual: prices.usual, traded: prices.traded, bids: () => [], asks: () => [], credits: Game.market?.credits ?? 0 }
+    : undefined;
+  const mineralCosts: Partial<Record<string, number>> = {};
+  for (const s of states) {
+    for (const store of [s.terminalStore, s.storageStore, s.needs]) {
+      if (!store) continue;
+      for (const res of Object.keys(store)) {
+        if (res === RESOURCE_ENERGY || res === "energy") continue;
+        if (!hasMarket) {
+          mineralCosts[res] = 0;
+        } else if (fallbackMarket && recipeOf(res) === null && mineralCosts[res] === undefined) {
+          mineralCosts[res] = effectiveWorth(res, fallbackMarket);
+        }
+      }
+    }
+  }
+
+  const hasEnergyDonor = states.some(s => s.rcl >= 8 || totalRoomEnergy(s) > ENERGY_DONOR_STOCK);
+  const darkStates: RoomDarkState[] = states.map(s => {
+    const home = homeByRoom.get(s.room);
+    const uses: Partial<Record<ResourceConstant, Use[]>> = hasEnergyDonor
+      ? { [RESOURCE_ENERGY]: energyUseCurve(s.rcl) }
+      : {};
+    if (s.needs) {
+      for (const res of Object.keys(s.needs) as ResourceConstant[]) {
+        if (res === RESOURCE_ENERGY) continue;
+        const need = s.needs[res] ?? 0;
+        if (need <= 0) continue;
+        if (stranded.get(res)?.has(s.room)) continue;
+        const worth = s.needWorth?.[res] ?? defaultNeedWorth(res);
+        uses[res] = [{ worth, amount: need }];
+      }
+    }
+    const ownReserve: Partial<Record<ResourceConstant, number>> = {};
+    if (s.ownReserve) {
+      for (const res of Object.keys(s.ownReserve) as ResourceConstant[]) {
+        const reserve = s.ownReserve[res] ?? 0;
+        if (reserve <= 0) continue;
+        ownReserve[res] = reserve + (s.storageStore?.[res] ?? 0);
+      }
+    }
+    const roomMarket = hasMarket ? home?.graph.market ?? fallbackMarket : undefined;
+    return {
+      room: s.room,
+      rcl: s.rcl,
+      terminalNodeId: s.terminalNodeId,
+      terminalStore: s.terminalStore,
+      storageStore: s.storageStore,
+      terminalFree: s.terminalFree,
+      terminalCooldown: s.terminalCooldown,
+      hasTerminal: s.hasTerminal,
+      allowSend: s.allowSend,
+      allowReceive: true,
+      energyReserve: s.energyReserve,
+      maxFuelPerSend: s.maxFuelPerSend,
+      uses,
+      ownReserve,
+      ...(roomMarket ? { market: roomMarket } : {}),
+      committedCredits: committedByRoom[s.room] ?? 0,
+      account: ledger.accounts[s.room] ?? { balance: 0 }
+    };
+  });
+
+  const result = planDarkPool(darkStates, {
+    ...(fallbackMarket ? { market: fallbackMarket } : {}),
+    liquidCredits: typeof Game !== "undefined" ? Game.market?.credits ?? 0 : 0,
+    mineralCosts,
     distance: (from, to) =>
       typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
         ? Game.map.getRoomLinearDistance(from, to)
@@ -1567,25 +1823,55 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
     costFn: (amount, from, to, range) =>
       typeof Game !== "undefined" && Game.market?.calcTransactionCost
         ? Game.market.calcTransactionCost(amount, from, to)
-        : mineralSendCost(amount, range),
-    ...(market && credit !== null
-      ? { market, credit }
-      : { worthOf: (_room, _res, side) => (side === "here" ? 0 : undefined) })
+        : mineralSendCost(amount, range)
   });
+
+  lastExternalBudgets = result.externalBudgets;
+  lastResidualUses = result.residualUses;
+
+  const stateByRoom = new Map<string, RoomMineralState>();
+  for (const s of states) stateByRoom.set(s.room, s);
   const executed: MineralSendPlan[] = [];
-  for (const sendPlan of plans) {
-    const sender = homeByRoom.get(sendPlan.fromRoom);
-    const termNode = sender?.graph.nodes[sendPlan.terminalNodeId] ?? sender?.graph.terminalNode;
+  for (const send of result.sends) {
+    const sender = homeByRoom.get(send.fromRoom);
+    const termNode = sender?.graph.nodes[send.terminalNodeId] ?? sender?.graph.terminalNode;
     if (!termNode) continue;
     const report = runSending(termNode, {
-      terminalNodeId: sendPlan.terminalNodeId,
-      toRoom: sendPlan.toRoom,
-      resource: sendPlan.resource,
-      amount: sendPlan.amount,
-      cost: sendPlan.cost,
-      range: sendPlan.range
+      terminalNodeId: send.terminalNodeId,
+      toRoom: send.toRoom,
+      resource: send.resource,
+      amount: send.amount,
+      cost: send.fuelCost,
+      range: send.range
     });
-    if (report && report.gave.some(a => a.amount > 0)) executed.push(sendPlan);
+    if (!report || !report.gave.some(a => a.amount > 0)) continue;
+    ledger = applyDarkPoolSend(ledger, send);
+    const recvState = stateByRoom.get(send.toRoom);
+    const recvNeed = recvState?.needs?.[send.resource] ?? 0;
+    const recvHave = (recvState?.terminalStore[send.resource] ?? 0) + (recvState?.storageStore?.[send.resource] ?? 0);
+    const recvWorth = recvState?.needWorth?.[send.resource] ?? defaultNeedWorth(send.resource);
+    const hereWorth = hasMarket && fallbackMarket ? effectiveWorth(send.resource, fallbackMarket) : 0;
+    const unitGain = gainOf("send", {
+      price: 0,
+      credit: credit ?? 0,
+      range: send.range,
+      here: hereWorth,
+      there: recvWorth
+    });
+    executed.push({
+      fromRoom: send.fromRoom,
+      terminalNodeId: send.terminalNodeId,
+      toRoom: send.toRoom,
+      resource: send.resource,
+      amount: send.amount,
+      cost: send.fuelCost,
+      range: send.range,
+      needRemaining: Math.max(0, recvNeed - recvHave - send.amount),
+      unitGain
+    });
+  }
+  if (executed.length > 0 && typeof Memory !== "undefined") {
+    writeCreditLedger(Memory as unknown as CreditMemoryHost, ledger);
   }
   return executed;
 }
@@ -2207,6 +2493,7 @@ const tick = (): void => {
     for (const room of owned) contain(room.name, () => clearForeign(room));
     contain("observer", () => runObservers(homes));
     contain("adoption", () => adoptIdle(homes));
+    contain("creditLedger", () => settleEmpireCredits(owned, homes));
     if (homes.length >= 2) contain("mineralShare", () => runMineralSharing(homes));
     if (lentCreeps.length > 0) contain("boostLendCreeps", () => runBoostedLentCreeps(homes, lentCreeps));
     for (const home of homes) {

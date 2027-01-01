@@ -6,6 +6,11 @@ export const DEFAULT_CREDIT_TARGET = 100000;
 export const DEFAULT_DEBT_TILT = 0.25;
 export const DEFAULT_ENERGY_SOLD_AT = 85;
 export const DEFAULT_ENERGY_BOUGHT_AT = 140;
+export const DEFAULT_OVERDRAFT_FLOOR = -500000;
+export const DEFAULT_DONOR_RESERVE_FLOOR = 500000;
+export const DEFAULT_DONOR_CEILING = 500000;
+export const DEFAULT_GROWTH_DRIP_WEIGHT = 1;
+export const DEFAULT_FOCUS_DRIP_WEIGHT = 3;
 
 const GAIN_EPS = 1e-6;
 const EMPTY_USES: Use[] = [];
@@ -795,4 +800,140 @@ export function planDarkPool(rooms: readonly RoomDarkState[], options: PlanDarkP
   }
 
   return { sends, accounts, residualUses, externalBudgets };
+}
+
+export interface OpsCreditAccountConfig {
+  floor: number;
+  target: number;
+  ceiling?: number;
+  dripWeight: number;
+}
+
+export interface OpsCreditMemory extends EmpireCreditLedger {
+  settledTick?: number;
+}
+
+export interface CreditMemoryHost {
+  opsCredits?: OpsCreditMemory;
+}
+
+export interface MarketTxLike {
+  time: number;
+  from: string;
+  to: string;
+  resourceType: string;
+  amount: number;
+  order?: { price: number };
+}
+
+export interface MarketLedgerInput {
+  credits: number;
+  incomingTransactions?: readonly MarketTxLike[];
+  outgoingTransactions?: readonly MarketTxLike[];
+}
+
+export function readCreditLedger(memory: CreditMemoryHost): OpsCreditMemory | undefined {
+  return memory.opsCredits;
+}
+
+export function writeCreditLedger(memory: CreditMemoryHost, ledger: OpsCreditMemory): void {
+  memory.opsCredits = ledger;
+}
+
+export function defaultRoomCreditPolicy(
+  rcl: number,
+  isFocus: boolean,
+  hasClimbingRooms: boolean,
+  isDonor = false
+): OpsCreditAccountConfig {
+  if ((rcl >= 8 || isDonor) && hasClimbingRooms) {
+    return {
+      floor: DEFAULT_DONOR_RESERVE_FLOOR,
+      target: DEFAULT_CREDIT_TARGET,
+      ceiling: DEFAULT_DONOR_CEILING,
+      dripWeight: 0
+    };
+  }
+  if (rcl >= 8) {
+    return {
+      floor: DEFAULT_OVERDRAFT_FLOOR,
+      target: DEFAULT_CREDIT_TARGET,
+      ceiling: DEFAULT_DONOR_CEILING,
+      dripWeight: DEFAULT_GROWTH_DRIP_WEIGHT
+    };
+  }
+  return {
+    floor: DEFAULT_OVERDRAFT_FLOOR,
+    target: DEFAULT_CREDIT_TARGET,
+    dripWeight: isFocus ? DEFAULT_FOCUS_DRIP_WEIGHT : DEFAULT_GROWTH_DRIP_WEIGHT
+  };
+}
+
+export function settleCreditLedger(
+  ledger: OpsCreditMemory | undefined,
+  market: MarketLedgerInput,
+  roomNames: readonly string[],
+  tick: number,
+  policies?: Record<string, OpsCreditAccountConfig>,
+  maxDrip = Infinity
+): OpsCreditMemory {
+  const roomSet = new Set(roomNames);
+  let working: OpsCreditMemory = ledger
+    ? { treasury: ledger.treasury, accounts: { ...ledger.accounts }, settledTick: ledger.settledTick }
+    : { treasury: market.credits, accounts: {} };
+
+  if (working.settledTick !== tick) {
+    const prevTick = tick - 1;
+    if (market.incomingTransactions) {
+      for (const tx of market.incomingTransactions) {
+        if (tx.time === prevTick && tx.order && roomSet.has(tx.to)) {
+          const next = bookExternalDeal(working, tx.to, -tx.amount * tx.order.price);
+          working = { treasury: next.treasury, accounts: next.accounts, settledTick: working.settledTick };
+        }
+      }
+    }
+    if (market.outgoingTransactions) {
+      for (const tx of market.outgoingTransactions) {
+        if (tx.time === prevTick && tx.order && roomSet.has(tx.from)) {
+          const next = bookExternalDeal(working, tx.from, tx.amount * tx.order.price);
+          working = { treasury: next.treasury, accounts: next.accounts, settledTick: working.settledTick };
+        }
+      }
+    }
+    working.settledTick = tick;
+  }
+
+  const reconciled = reconcileCreditLedger(working, market.credits, roomNames);
+  if (policies) {
+    for (const room of roomNames) {
+      const p = policies[room];
+      if (!p) continue;
+      const acc = reconciled.accounts[room];
+      acc.floor = p.floor;
+      acc.target = p.target;
+      if (p.ceiling !== undefined) acc.ceiling = p.ceiling;
+      else delete acc.ceiling;
+      acc.dripWeight = p.dripWeight;
+    }
+  }
+  const stepped = stepTreasury(reconciled, maxDrip);
+  return { treasury: stepped.treasury, accounts: stepped.accounts, settledTick: tick };
+}
+
+export function applyDarkPoolSend(
+  ledger: OpsCreditMemory,
+  send: Pick<DarkPoolSend, "fromRoom" | "toRoom" | "creditAmount">
+): OpsCreditMemory {
+  if (!Number.isFinite(send.creditAmount) || send.creditAmount === 0) return ledger;
+  const fromPrev = ledger.accounts[send.fromRoom] ?? { balance: 0 };
+  const toPrev = ledger.accounts[send.toRoom] ?? { balance: 0 };
+  return {
+    treasury: ledger.treasury,
+    settledTick: ledger.settledTick,
+    accounts: {
+      ...ledger.accounts,
+      [send.fromRoom]: { ...fromPrev, balance: fromPrev.balance + send.creditAmount },
+      [send.toRoom]: { ...toPrev, balance: toPrev.balance - send.creditAmount }
+    }
+  };
 }

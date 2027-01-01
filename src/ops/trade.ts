@@ -409,6 +409,15 @@ function rawInfoOf(target: string): RawInfo {
   return info;
 }
 
+function roomExternalBudget(market: Market, available: number): number {
+  const ext = (market as Market & { roomBudget?: number }).roomBudget;
+  if (typeof ext === "number" && Number.isFinite(ext)) {
+    return Math.max(0, Math.min(available, ext));
+  }
+  const buyers = Math.max(1, (market as Market & { buyingRooms?: number }).buyingRooms ?? 1);
+  return available / buyers;
+}
+
 const byBoostPick = (a: BoostPick, b: BoostPick): number => b.gainEt - a.gainEt || b.gainPerLabTick - a.gainPerLabTick;
 
 /** What to bid for so that the labs can keep `wanted` of `target`, worth `worth` energy each, in stock. */
@@ -468,9 +477,8 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
       }
     }
   }
-  const buyers = Math.max(1, (market as Market & { buyingRooms?: number }).buyingRooms ?? 1);
   const available = Math.max(0, credits - committed);
-  const roomCap = available / buyers;
+  const roomCap = roomExternalBudget(market, available);
   const budget = roomCap * BID_SHARE;
   let step = 0;
   let over = most + 1;
@@ -529,9 +537,8 @@ export function bestRawOfferBuy(
       }
     }
   }
-  const buyers = Math.max(1, (market as Market & { buyingRooms?: number }).buyingRooms ?? 1);
   const available = Math.max(0, credits - committed);
-  const budget = (available / buyers) * BID_SHARE;
+  const budget = roomExternalBudget(market, available) * BID_SHARE;
   if (budget <= 0) return null;
 
   const evalMarket: Market = {
