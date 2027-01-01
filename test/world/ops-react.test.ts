@@ -172,7 +172,13 @@ describe("gym 2: labs in a working room", function () {
     assert.equal(made[made.length - 1], made[made.length - 5], "never stopped");
     assert.isBelow(made[made.length - 1], n / 2, "went on until the minerals ran out");
     assert.isAtMost(made[made.length - 1], 1.2 * most, "more than the upgraders want");
-    assert.equal(tenders(sim).length, 0, "the tender was kept");
+    assert.isFalse(
+      plan(sim, ROOM).ops.some((o: any) => o.kind === "react" && o.inputs?.goal),
+      "kept a reaction goal"
+    );
+    for (const r of ["Z", "K", "U", "L", "H", "ZK", "UL", "G", "GH"]) {
+      assert.equal(inLabs(sim, r), 0, `${r} left in the labs`);
+    }
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 
