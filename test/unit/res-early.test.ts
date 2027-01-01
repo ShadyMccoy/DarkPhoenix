@@ -358,9 +358,9 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
         { reservedUntil: { "ctrl:r1": 10000 + remTicks }, spots }
       )?.op?.id;
 
-    it("joins the first where a seat is free, also with one CLAIM each", () => {
+    it("joins a lone 1C1M where a seat is free, and refuses to stack 2C2M", () => {
       assert.equal(early(RES_1C, 1, 2, 2000), "reserve:ctrl:r1");
-      assert.equal(early(RES_2C, 1, 2, 2000), "reserve:ctrl:r1");
+      assert.isUndefined(early(RES_2C, 1, 2, 2000));
     });
 
     it("stays away without a free seat", () => {
@@ -368,14 +368,14 @@ describe("RES-EARLY: remote reservation as a spawn-time battery", () => {
       assert.isUndefined(early(RES_1C, 2, 2, 2000));
     });
 
-    it("counts CLAIM parts, not creeps", () => {
+    it("never overlaps a 2C2M onto a live 1C1M in reserve-early", () => {
       const mixed = (remTicks: number) =>
         ask(
           [m0, h0, fill, m1, h1, up, reserveOp("ctrl:r1", 0, RES_2C, 40)],
           [...fullBaseCreeps(), creep("reserve:ctrl:r1", RES_1C, 500)],
           { reservedUntil: { "ctrl:r1": 10000 + remTicks }, spots: 2 }
         )?.op?.id;
-      assert.equal(mixed(3700), "reserve:ctrl:r1");
+      assert.isUndefined(mixed(3700));
       assert.isUndefined(mixed(3900));
     });
 
