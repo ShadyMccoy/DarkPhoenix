@@ -18,6 +18,7 @@ import {
   CLAIM_LIFE,
   CREEP_LIFE,
   HARVEST_POWER,
+  HEAL_HIT,
   KEEPER_LOOT,
   KEEPER_SOURCE_RATE,
   LINK_CAPACITY,
@@ -29,6 +30,7 @@ import {
   SPAWN_TICKS_PER_PART,
   UPGRADE_POWER,
   haulRate,
+  keeperDuel,
   keeperOutShare,
   loadedTripTicks,
   plainWalk,
@@ -5534,6 +5536,14 @@ function planHunts(
         c.memory.job === `hunt:${room}` &&
         c.body.some(p => p.type === ATTACK && p.boost === attack)
     );
+  const huntCycleTicks = (cand: OpsBodyShape, profile: BoostProfile, lairs: number, walkLap: number): number => {
+    const effA = (cand.attack ?? 0) * (profile.attack ? boostMult("attack", profile.attack) : 1);
+    const effH = (cand.heal ?? 0) * (profile.heal ? boostMult("heal", profile.heal) : 1);
+    const duel = keeperDuel({ work: 0, carry: 0, attack: effA, heal: effH, move: cand.move });
+    if (!Number.isFinite(duel.lost)) return Infinity;
+    const healT = duel.lost / Math.max(1, effH * HEAL_HIT);
+    return lairs * (duel.ticks + healT) + walkLap;
+  };
   const pickHunter = (
     room: string,
     lairs: number,
@@ -5546,6 +5556,9 @@ function planHunts(
     holdReplace?: boolean;
   } | null => {
     const plainBody = hunterBody(budget, lairs, lap);
+    const walkLap = Math.max(lap, 1.1 * lap);
+    const plainKeep =
+      plainBody && lairs >= 4 ? Math.min(1, SOURCE_REGEN_TICKS / huntCycleTicks(plainBody, {}, lairs, walkLap)) : 1;
     let body = plainBody;
     let boost: BoostInputLocal | undefined;
     let holdReplace = false;
@@ -5577,39 +5590,54 @@ function planHunts(
       const plainSpawnParts = plainBody ? scoreSpawn(plainBody, walk).consumes.spawnPartsEt : 0;
       let bestGain = 0;
       for (const profile of profiles) {
-        const candBody = hunterBody(budget, lairs, lap, profile);
-        if (!candBody) continue;
-        const doses = boostDosesFor(candBody, profile);
-        const candSpawn = scoreSpawn(candBody, walk);
-        const candTtl = candSpawn.arrivalTtl ?? 0;
-        if (candTtl <= 0) continue;
-        const hasAllParts = doses.length > 0 && doses.every(d => hasBoostParts(boostCtx, d.mineral, d.parts));
-        const liveCovered = Boolean(!plainBody && profile.attack && liveBoostedHunterOf(room, profile.attack, 0));
-        if (
-          doses.length === 0 ||
-          (!hasAllParts &&
-            !doses.every(
-              d => hasBoostParts(boostCtx, d.mineral, d.parts) || (d.mineral === profile.attack && liveCovered)
-            ))
-        )
-          continue;
-        const candBill = opsBodyCost(candBody) / candTtl;
-        const extraOut = plainBody ? 0 : lairs * KEEPER_SOURCE_RATE;
-        const priced = priceBoost(
-          boostCtx,
-          doses,
-          plainBill,
-          candBill,
-          extraOut,
-          candTtl,
-          plainSpawnParts,
-          candSpawn.consumes.spawnPartsEt
-        );
-        if (!priced.worthwhile || priced.netGainEt <= bestGain + 1e-6) continue;
-        bestGain = priced.netGainEt;
-        body = candBody;
-        boost = { minerals: boostProfileMinerals(profile), labNodeId: boostCtx.labNodeId };
-        holdReplace = !hasAllParts && liveCovered;
+        const candidates: NonNullable<ReturnType<typeof hunterBody>>[] = [];
+        const sized = hunterBody(budget, lairs, lap, profile);
+        if (sized) candidates.push(sized);
+        if (plainBody && plainKeep < 1 && !profile.move && (profile.attack || profile.heal)) {
+          candidates.push(plainBody);
+        }
+        for (const candBody of candidates) {
+          const doses = boostDosesFor(candBody, profile);
+          const candSpawn = scoreSpawn(candBody, walk);
+          const candTtl = candSpawn.arrivalTtl ?? 0;
+          if (candTtl <= 0) continue;
+          const hasAllParts = doses.length > 0 && doses.every(d => hasBoostParts(boostCtx, d.mineral, d.parts));
+          const liveCovered = Boolean(!plainBody && profile.attack && liveBoostedHunterOf(room, profile.attack, 0));
+          if (
+            doses.length === 0 ||
+            (!hasAllParts &&
+              !doses.every(
+                d => hasBoostParts(boostCtx, d.mineral, d.parts) || (d.mineral === profile.attack && liveCovered)
+              ))
+          )
+            continue;
+          const candBill = opsBodyCost(candBody) / candTtl;
+          const extraOut = plainBody
+            ? plainKeep < 1 && !profile.move && candBody === plainBody
+              ? (graph.dens?.[room]?.sources ?? 0) *
+                KEEPER_SOURCE_RATE *
+                Math.max(
+                  0,
+                  Math.min(1, SOURCE_REGEN_TICKS / huntCycleTicks(candBody, profile, lairs, walkLap)) - plainKeep
+                )
+              : 0
+            : lairs * KEEPER_SOURCE_RATE;
+          const priced = priceBoost(
+            boostCtx,
+            doses,
+            plainBill,
+            candBill,
+            extraOut,
+            candTtl,
+            plainSpawnParts,
+            candSpawn.consumes.spawnPartsEt
+          );
+          if (!priced.worthwhile || priced.netGainEt <= bestGain + 1e-6) continue;
+          bestGain = priced.netGainEt;
+          body = candBody;
+          boost = { minerals: boostProfileMinerals(profile), labNodeId: boostCtx.labNodeId };
+          holdReplace = !hasAllParts && liveCovered;
+        }
       }
     }
     if (!body && !plainBody) {
