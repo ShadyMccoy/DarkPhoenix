@@ -658,7 +658,8 @@ function dispatchCreepOp(c: Creep, ownHome: PreparedHome | undefined, worldOps: 
   const mem = c.memory;
   const job = mem.job;
   const ownOp = ownHome && job ? ownHome.opsById.get(job) : undefined;
-  const entry: WorldOpEntry | undefined = ownHome && ownOp ? { op: ownOp, home: ownHome } : job ? worldOps.get(job) : undefined;
+  const entry: WorldOpEntry | undefined =
+    ownHome && ownOp ? { op: ownOp, home: ownHome } : job ? worldOps.get(job) : undefined;
   if (ownHome && ownHome.leaving && !c.spawning && !postedAway(ownHome.graph, entry?.op, c)) {
     runEvacuation(c);
     return;

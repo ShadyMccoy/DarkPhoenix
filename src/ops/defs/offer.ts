@@ -1,7 +1,7 @@
+import { BOOST_FUEL, MARKET_CUT } from "../trade";
 import { DEAL_CPU, PLAN_INTERVAL, nowCpu } from "./shared";
 import type { Inputs, StructureOpType } from "../contract";
 import { Report, amount, flow } from "../flow";
-import { MARKET_CUT } from "../trade";
 import { MIN_LOT } from "../worth";
 import type { WorldNode } from "../types";
 import { resolveOrder } from "./bid";
@@ -22,6 +22,11 @@ export function runOffering(
   const earned = market.outgoingTransactions
     .filter(t => t.time === tick - 1 && t.order && t.from === node.room && t.resourceType === resourceType)
     .reduce((sum, t) => sum + t.amount * t.order!.price * (1 - MARKET_CUT), 0);
+  if (resourceType === RESOURCE_ENERGY && (node.terminal.store[RESOURCE_ENERGY] ?? 0) <= BOOST_FUEL) {
+    const order = resolveOrder(market, ORDER_SELL, resourceType, node.room);
+    if (order && typeof market.cancelOrder === "function") market.cancelOrder(order.id);
+    return { gave: [amount("credits", node.id, earned)], cpu: nowCpu() - c0 };
+  }
   if (tick === offer.planned && price > 0 && wanted >= MIN_LOT) {
     const order = resolveOrder(market, ORDER_SELL, resourceType, node.room);
     if (!order) {

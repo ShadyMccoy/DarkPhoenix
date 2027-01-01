@@ -16,7 +16,10 @@ export function runBuying(node: WorldNode, buy: Inputs["buy"], market: typeof Ga
     const ships = buy.shipEach > 0 ? spareEnergy / buy.shipEach : Infinity;
     const afford = market.credits / order.price;
     const freeCap = typeof desk.store.getFreeCapacity === "function" ? desk.store.getFreeCapacity(resource) : Infinity;
-    const lot = Math.floor(Math.min(order.amount, buy.amount, ships, afford, freeCap));
+    let lot = Math.floor(Math.min(order.amount, buy.amount, ships, afford, freeCap));
+    if (buy.shipEach > 0) {
+      while (lot > 0 && Math.ceil(lot * buy.shipEach) > spareEnergy) lot--;
+    }
     if (lot >= MIN_LOT && market.deal(order.id, lot, node.room) === OK) bought = lot;
   }
   return { gave: [amount("mineral", node.id, bought)], cpu: nowCpu() - c0 };
