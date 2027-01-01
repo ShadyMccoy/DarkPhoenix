@@ -206,12 +206,14 @@ function runGym(opts = {}) {
       say(`t=${clock()} (sim ${simTicks}) levels ${rooms.map(r => r.level).join("")} spawns ${rooms.map(r => r.spawns).join("")}`);
       continue;
     }
-    if (deskKey() !== desks) {
-      desks = deskKey();
+    const nowDesks = deskKey();
+    const totalBuildRem = rooms.reduce((n, r) => n + (r.buildRem || 0), 0);
+    if (nowDesks !== desks && totalBuildRem === 0) {
+      desks = nowDesks;
       deskEvent = lastEvent = simTicks;
       from = null;
       windows = [];
-      say(`t=${clock()} (sim ${simTicks}) ${desks} terminals and labs`);
+      say(`t=${clock()} (sim ${simTicks}) ${desks} terminals and labs (batch settled)`);
       continue;
     }
     if (!cfg.skip || simTicks - deskEvent < cfg.settleTrade) continue;
