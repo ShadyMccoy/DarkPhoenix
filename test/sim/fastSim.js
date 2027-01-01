@@ -734,6 +734,8 @@ class FastSim {
     this.eventLogs = {};
     /** Another player's code: (creep, roomObjects) => its intents this tick. */
     this.strangers = null;
+    /** Another player's towers: (towers, roomObjects, gameTime) => ({ [towerId]: { attack|heal|repair: { id } } }). */
+    this.strangerTowers = null;
     this.consoleLines = [];
     this.errors = [];
     this.intentCpuTotal = 0;
@@ -1416,6 +1418,22 @@ class FastSim {
         if ([USER_ID, INVADER_ID, KEEPER_ID].includes(stranger.user)) continue;
         const orders = this.strangers(stranger, roomObjects);
         if (orders) creepIntents(stranger, orders, scope);
+      }
+
+      if (this.strangerTowers) {
+        const foeTowers = [];
+        for (const id of roomObjIds) {
+          const tower = roomObjects[id];
+          if (!tower || tower.type !== "tower" || !tower.user) continue;
+          if ([USER_ID, INVADER_ID, KEEPER_ID].includes(tower.user)) continue;
+          foeTowers.push(tower);
+        }
+        if (foeTowers.length > 0) {
+          const ordersByTower = this.strangerTowers(foeTowers, roomObjects, this.gameTime) || {};
+          for (const tower of foeTowers) {
+            if (ordersByTower[tower._id]) towerIntents(tower, ordersByTower[tower._id], scope);
+          }
+        }
       }
 
       for (const id of roomObjIds) {

@@ -36,6 +36,7 @@
     "gym:keeper": "npm run build:ops && node scripts/gym-keeper.js",
     "gym:orphans": "npm run build:ops && node scripts/gym-orphans.js",
     "gym:walled": "npm run build:ops:fast && node scripts/gym-walled.js",
+    "gym:phalanx": "node scripts/gym-phalanx.js",
     "gym:3x3-sk": "npm run build:ops && node scripts/gym-3x3-sk.js",
     "gym:cpu": "node scripts/gym-cpu.js",
     "gym:cpu:snap": "npm run build:ops && node scripts/gym-cpu.js --save",

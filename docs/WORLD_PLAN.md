@@ -653,7 +653,7 @@ rooms that ask the real planner in milliseconds (`test/sim/imagine.ts`).
 rooms and the home mineral included, and ranks by the mean of what it earns alone (our other rooms given up) and what
 it adds to them. The bot does not use it yet: it still picks by sources over walk (`landWorth`). Bringing it into the bot is `ROOM-RANK` in `test/backlog/README.md`. Checked: a keeper
 room comes to +19 to +21 e/t at level 7, against +20 and +22 measured (W8). Left out: roads, links, raids, the
-minerals of keeper and centre rooms, what a level 8 room can use (15 e/t of upgrading), and that two rooms may want the
+minerals of keeper and centre rooms (`docs/MARKET.md`, "Minerals of the keeper core"), what a level 8 room can use (15 e/t of upgrading), and that two rooms may want the
 same sources, so rank again after each claim.
 
 **Settled since the tie-off**
