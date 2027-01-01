@@ -1,4 +1,5 @@
-import { MIN_LOT, shipShare } from "./worth";
+import { MIN_LOT, Market, creditWorth, shipShare } from "./worth";
+import { effectiveWorth, gainOf } from "./trade";
 
 export const DEFAULT_ENERGY_RESERVE = 1000;
 
@@ -13,6 +14,8 @@ export interface RoomMineralState {
   hasTerminal?: boolean;
   needs?: Partial<Record<ResourceConstant, number>>;
   ownReserve?: Partial<Record<ResourceConstant, number>>;
+  localWorth?: Partial<Record<ResourceConstant, number>>;
+  needWorth?: Partial<Record<ResourceConstant, number>>;
   energyReserve?: number;
   maxFuelPerSend?: number;
   allowSend?: boolean;
@@ -28,6 +31,7 @@ export interface MineralSendPlan {
   cost: number;
   range: number;
   needRemaining: number;
+  unitGain?: number;
 }
 
 export interface PlanMineralSendsOptions {
@@ -37,6 +41,9 @@ export interface PlanMineralSendsOptions {
   distance?: (fromRoom: string, toRoom: string) => number;
   costFn?: (amount: number, fromRoom: string, toRoom: string, range: number) => number;
   isEligibleReceiver?: (room: RoomMineralState) => boolean;
+  market?: Pick<Market, "usual" | "bids">;
+  credit?: number;
+  worthOf?: (room: RoomMineralState, resource: ResourceConstant, side: "here" | "there") => number | undefined;
 }
 
 interface Deficit {
@@ -52,6 +59,8 @@ interface Candidate {
   range: number;
   surplus: number;
   fuelBudget: number;
+  sendable: number;
+  unitGain?: number;
 }
 
 const ROOM_NAME_RE = /^([WE])(\d+)([NS])(\d+)$/;
@@ -216,6 +225,23 @@ function attackConsolidationTargets(deficits: readonly Deficit[]): Map<ResourceC
   return targets;
 }
 
+function resolveSendGain(
+  sender: RoomMineralState,
+  receiver: RoomMineralState,
+  resource: ResourceConstant,
+  range: number,
+  options: PlanMineralSendsOptions,
+  credit: number
+): number | undefined {
+  const explicitHere = sender.localWorth?.[resource] ?? options.worthOf?.(sender, resource, "here");
+  const explicitThere = receiver.needWorth?.[resource] ?? options.worthOf?.(receiver, resource, "there");
+  const here =
+    explicitHere !== undefined ? explicitHere : options.market ? effectiveWorth(resource, options.market) : undefined;
+  if (here === undefined || explicitThere === undefined) return undefined;
+  if (!Number.isFinite(here) || !Number.isFinite(explicitThere)) return undefined;
+  return gainOf("send", { price: 0, credit, range, here, there: explicitThere });
+}
+
 export function planMineralSends(
   rooms: readonly RoomMineralState[],
   options: PlanMineralSendsOptions = {}
@@ -226,6 +252,7 @@ export function planMineralSends(
   const distance = options.distance ?? roomLinearDistance;
   const costFn = options.costFn ?? defaultCost;
   const isEligibleReceiver = options.isEligibleReceiver ?? defaultReceiverEligible;
+  const credit = options.credit ?? creditWorth(options.market) ?? 0;
 
   const deficits: Deficit[] = [];
   const freeByReceiver = new Map<string, number>();
@@ -318,12 +345,26 @@ export function planMineralSends(
         costFn
       );
       if (possible < minLot) continue;
-      candidates.push({ deficit, sender, range, surplus, fuelBudget });
+      const destFree = freeByReceiver.get(deficit.receiver.room) ?? Infinity;
+      const sendable = Math.min(possible, destFree);
+      if (sendable < minLot) continue;
+      const unitGain = resolveSendGain(sender, deficit.receiver, deficit.resource, range, options, credit);
+      if (unitGain !== undefined && unitGain <= 0) continue;
+      candidates.push({ deficit, sender, range, surplus, fuelBudget, sendable, unitGain });
     }
   }
 
   candidates.sort((a, b) => {
     if (a.deficit.urgent !== b.deficit.urgent) return a.deficit.urgent ? -1 : 1;
+    const aHasGain = a.unitGain !== undefined;
+    const bHasGain = b.unitGain !== undefined;
+    if (aHasGain !== bHasGain) return aHasGain ? -1 : 1;
+    if (aHasGain && bHasGain) {
+      const aTotal = a.unitGain! * a.sendable;
+      const bTotal = b.unitGain! * b.sendable;
+      if (aTotal !== bTotal) return bTotal - aTotal;
+      if (a.unitGain! !== b.unitGain!) return b.unitGain! - a.unitGain!;
+    }
     if (a.range !== b.range) return a.range - b.range;
     if (a.deficit.receiver.room === b.deficit.receiver.room) {
       const fa = BOOST_FAMILY_TIER[a.deficit.resource];
@@ -376,7 +417,8 @@ export function planMineralSends(
       amount,
       cost,
       range: c.range,
-      needRemaining: c.deficit.remaining
+      needRemaining: c.deficit.remaining,
+      ...(c.unitGain !== undefined ? { unitGain: c.unitGain } : {})
     });
   }
 
