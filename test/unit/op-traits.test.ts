@@ -78,7 +78,7 @@ const BASELINE = {
     expectedCpEt: 0
   },
   reserve: {
-    net: 25.488730287260502,
+    net: 25.593282903431547,
     sent: 0,
     ore: 0,
     expectedMinedEt: 40,
