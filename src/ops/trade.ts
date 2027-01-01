@@ -582,6 +582,8 @@ export interface BoostDemand {
   haulerRoaded?: boolean;
   hunterAttack?: number;
   hunterGainEt?: number;
+  hunterHeal?: number;
+  hunterHealGainEt?: number;
   spawnTickWorth?: number;
 }
 
@@ -708,6 +710,20 @@ export function roleBoostUses(demand: BoostDemand, held: Record<string, number>)
       "attack",
       hunterAttack,
       f => ((f - 1) * attackPartValue + extraPerDose - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
+      held
+    );
+  }
+  const hunterHeal = demand.hunterHeal ?? 0;
+  if (hunterHeal > 0) {
+    const extraPerDose =
+      (demand.hunterHealGainEt ?? 0) > 0 ? ((demand.hunterHealGainEt ?? 0) * CREEP_LIFE_TIME) / hunterHeal : 0;
+    const healPartValue = FIGHT_PART_COST.heal + PART_COST.move + 2 * SPAWN_TICKS_PER_PART * spawnWorth;
+    addPartUses(
+      uses,
+      HEAL,
+      "heal",
+      hunterHeal,
+      f => ((f - 1) * healPartValue + extraPerDose - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
       held
     );
   }
