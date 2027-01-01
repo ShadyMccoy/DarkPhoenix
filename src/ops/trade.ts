@@ -6,7 +6,19 @@ import {
   SOURCE_RATE,
   SPAWN_TICKS_PER_PART
 } from "../primitives";
-import { Buy, MIN_LOT, Market, Use, bestBuy, creditWorth, shipShare, usualWorth, worthOf } from "./worth";
+import {
+  Buy,
+  HIST_SHIP_RANGE,
+  MIN_LOT,
+  Market,
+  Use,
+  bestBuy,
+  creditWorth,
+  shipShare,
+  usualWorth,
+  worthOf
+} from "./worth";
+export { HIST_SHIP_RANGE };
 import { FIRE, Goods, firingPeriod, planRecipe, recipeChain, recipeOf } from "./labs";
 
 /** The market's share of every order posted. */
@@ -259,8 +271,6 @@ export function takeBidNet(resource: string, bids: Quote[], credit: number): num
   }
   return best;
 }
-
-export const HIST_SHIP_RANGE = 30;
 
 export function effectiveWorth(resource: string, market?: Pick<Market, "usual" | "bids">): number {
   const credit = creditWorth(market);

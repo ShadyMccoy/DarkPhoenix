@@ -144,7 +144,7 @@ export function bestSale(
 ): Sale | null {
   const credit = creditWorth(market);
   if (credit === null) return null;
-  const usual = Math.max(inUse, usualWorth(ore, market));
+  const usual = isThin(ore, market) ? inUse : Math.max(inUse, usualWorth(ore, market));
   let best: Sale | null = null;
   let bestGain = 0;
   for (const bid of market.bids(ore)) {

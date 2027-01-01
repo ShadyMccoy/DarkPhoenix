@@ -135,3 +135,47 @@ describe("trade: what our own creeps want is not sold cheaply", () => {
   it("a bid worth more than it saves gets all of it", () =>
     assert.equal(bestSale("GH", m(60), 600, 600, 1e6, 0, own)!.amount, 600));
 });
+
+describe("bestSale: thinly-traded surplus ignores sparse historical average", () => {
+  const mkt = (bids: Bid[], traded: number | null | undefined, usual: Record<string, number> = { energy: 140, GH: 2800 }): Market => ({
+    ...market(bids, usual),
+    ...(traded !== undefined ? { traded: () => traded } : {})
+  });
+  const thinMarket = (bids: Bid[], usual?: Record<string, number>): Market => mkt(bids, 3310, usual);
+
+  it("sells thin surplus into a net-positive live bid below sparse avgPrice", () => {
+    const sale = bestSale("GH", thinMarket([bid("live", 1500, 10, 500)]), 500, 500, 1e6, 0);
+    assert.isNotNull(sale);
+    assert.equal(sale!.bid.id, "live");
+    assert.equal(sale!.amount, 500);
+    assert.equal(sale!.leave, 0);
+    assert.closeTo(sale!.net, 1500 / 140 - shipShare(10), 1e-9);
+  });
+
+  it("refuses thin bids whose net after shipping is not positive or smaller than MIN_LOT", () => {
+    assert.isNull(bestSale("GH", thinMarket([bid("eat", 50, 30, 500)]), 500, 500, 1e6, 0));
+    assert.isNull(bestSale("GH", thinMarket([bid("dust", 1500, 0, MIN_LOT - 1)]), 500, 500, 1e6, 0));
+  });
+
+  it("still protects inUse and own for thin goods", () => {
+    const inUse = 12;
+    assert.isNull(bestSale("GH", thinMarket([bid("below", 1500, 0, 1000)]), 1000, 1000, 1e6, inUse));
+    assert.equal(bestSale("GH", thinMarket([bid("above", 2000, 0, 1000)]), 1000, 1000, 1e6, inUse)!.amount, 1000);
+
+    const own = { worth: 20, amount: 600 };
+    assert.equal(bestSale("GH", thinMarket([bid("mid", 1500, 0, 1000)]), 1000, 1000, 1e6, 0, own)!.amount, 400);
+    assert.isNull(bestSale("GH", thinMarket([bid("mid", 1500, 0, 1000)]), 600, 600, 1e6, 0, own));
+    assert.equal(bestSale("GH", thinMarket([bid("high", 3500, 0, 1000)]), 600, 600, 1e6, 0, own)!.amount, 600);
+  });
+
+  it("keeps holdWorth(usualWorth, stock) for liquid goods and unknown volume", () => {
+    for (const traded of [100000, 429755, null, undefined]) {
+      assert.isNull(bestSale("GH", mkt([bid("low", 1500, 10, 500)], traded), 500, 500, 1e6, 0));
+      const full = bestSale("GH", mkt([bid("fair", 1500, 0, 1e6)], traded), 40000, 40000, 1e6, 0);
+      assert.isNotNull(full);
+      assert.closeTo(holdWorth(2800 / 140, full!.leave), full!.net, 1e-3);
+      assert.equal(full!.amount, 40000 - full!.leave);
+    }
+  });
+});
+
