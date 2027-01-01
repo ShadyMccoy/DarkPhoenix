@@ -6,15 +6,16 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
-## Current State (`HEAD` `07421b3`, 2026-12-31)
+## Current State (`HEAD` `d575b92`, 2026-12-31)
 
-- **Health & verification:** `build:ops` ok (`524.5kb`), `lint` **`0` errors, `0` warnings**, `test:fast` **`2233/2233`**, **`gym:links --boost` `3/3`**, **`ops-hunt` `7/7`**, **`ops-boost-centre` `3/3`**, **`ops-sk-mineral` `2/2`**, **`ops-rcl6-sk-sustain` `1/1`**, **`ops-nomarket-share-atomic` `3/3`**, **`ops-raw-share-t2t3` `1/1`**.
-- **`EVAL CHECKPOINT-07421B3` (`#203`, all 5 checks sequential, `0` errors):**
-  - `board:v2` (`93.1s`, `2.42×` faster): exact bit-for-bit highs **`R5 32.35` / `R6 37.13` / `R7 53.32` (`Err=0`)**.
-  - `gym-cpu.js` (`5x5-cpu`, exact hashes): **`32.348 ms/t` (`-41.3%` vs `55.10` baseline)** (`runOp 15.364 [-49%]`, `buildNodeGraph 5.476`, `resolveTraffic 0.735`, `other 8.502`).
-  - `gym-keeper.js --boost` (`111s`, `lost=0.0` all 13): `RCL8 near 51.6 (+36.0, SK=39.4)`, `W6S25 33.3 (+18.0, SK=38.5)`, `W6S25+ctr 39.4 (+24.1, SK=36.7)`, `RCL8-W6S26 47.2 (+31.5)`.
-  - `gym-keeper.js --boost --market` (`109s`, `lost=0.0` all 13): **`RCL7 near 55.0 (+36.0, X=5.60)`**, **`RCL8 near 97.9 (+81.2, X=16.69/20.00/14.58)`**, `RCL7 far 46.5`, `RCL7 mOnly 30.2 (X=6.05)`, `W6S26 51.6 (X=5.54)`, `RCL8-W6S26 78.0 (X=11.77)`. *(Residual: `W6S25 32.8 / W6S25+ctr 27.8` under market.)*
-  - `gym-3x3-sk.js --seeded --until 3000 --no-skip --market 1 --credits 100000`: **L6 `90.9k SK e + 3.6k min` (`kp=2/2/2`, `boosts=8`)** | **L7 `68.3k home + 293.3k SK e + 29.8k min` (`kp=0/0/0`, `boosts=19`, `19.66M cr`)** | **L8 `126.7k home + 314.7k SK e + 99.6k min` (`kp=0/0/1`, `T3 XGH2O:260`, `boosts=33`, `49.75M cr`)**.
+- **Health & verification:** `build:ops` ok (`525.1kb`), `lint` **`0` errors, `0` warnings**, `test:fast` **`2247/2247`**, **`gym:links --boost` `3/3`**, **`ops-hunt` `7/7`**, **`ops-boost-centre` `3/3`**, **`ops-sk-mineral` `2/2`**, **`ops-rcl6-sk-sustain` `1/1`**, **`ops-nomarket-share-atomic` `3/3`**, **`ops-raw-share-t2t3` `1/1`**, **`ops-rcl6-uh-raw-priority` `1/1`**.
+- **`EVAL CHECKPOINT-D575B92` (`#255`) + `EVAL RACE-SPRINT-A373484` (`#247`, all sequential, `0` errors):**
+  - `board:v2` (`9` draws, `Err=0`): exact bit-for-bit highs **`R5 32.35` / `R6 37.13` / `R7 53.32`**.
+  - `race:sprint` (`3` draws, `24` stage runs, `Err=0`): **`1205k / 1206k / 1203k` est.** (`6–9k` faster than `106ea3a` `1212k` champ; exact parity vs `07421b3`).
+  - `gym-cpu.js` (`5x5-cpu`, exact hashes `7955094359/b748b54291`, `iCPU=71.53`): `other 24.7%` (`31.984 ms/t [-42.0%]` unloaded low `#197`; `37.468 ms/t` under parallel worker load).
+  - `gym-keeper.js --boost` (`#203`, `lost=0.0` all 13): `RCL8 near 51.6 (+36.0, SK=39.4)`, `W6S25 33.3 (+18.0, SK=38.5)`, `W6S25+ctr 39.4 (+24.1, SK=36.7)`, `RCL8-W6S26 47.2 (+31.5)`.
+  - `gym-keeper.js --boost --market` (`#255`, `lost=0.0` all 13): **NEW ALL-TIME `RCL8 near 101.0 (+84.3, X=17.50/19.73/15.48)`**, **`RCL7 near 57.0 (+37.9, X=5.84)`**, `RCL7 far 46.8`, `RCL7 eOnly 41.0`, `RCL7 mOnly 30.2 (X=6.05)`, `W6S26 52.1 (X=5.18)`, `W6S25 33.1`, **`W6S25+ctr 31.6 (+3.8)`**, `RCL8-W6S26 76.9`.
+  - `gym-3x3-sk.js --seeded --until 3000 --no-skip --market 1 --credits 100000`: **L6 `107.7k SK e + 6.5k min` (`orders 14/0`, `4.55M cr` on `c5914a4`; `--market none` `54.3k SK e`, `5.76×`!)** | **L7 `68.3k home + 293.3k SK e + 29.8k min` (`kp=0/0/0`, `boosts=19`, `19.66M cr`)** | **L8 `126.7k home + 314.7k SK e + 99.6k min` (`T3 XGH2O:260`, `boosts=33`, `49.75M cr`; `4000t` `#234` hits `XGH2O:400 + XUHO2:225`, `0` idle ticks in `t=3000..4000`)**.
   - `gym-links --boost` (`27.7s`): `3/3` PASS (`boost-upgrade-gh 1.408`, `boost-upgrade-stock 1.500`, `boost-haul-mine KH 57, ZO 10, UO 6, arrived 8.6/t, 7700e [0.45 e/landed]`).
 - **Live reminder:** `Memory.opsVariance` `crew` rows emit `[CREW]` shortfall lines in status output (`3d7879a`). Ready-made boost compounds have negligible live market liquidity (`docs/MARKET.md:54-56`); synthesis must run from raw minerals.
 
