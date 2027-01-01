@@ -132,13 +132,13 @@ import {
 import type { Raid, Wall } from "./ambient";
 import { Survey, bestSite, colonySite, holdsTile, offeredSites, paysBack, propose, siteId, tilesLeft } from "./sites";
 import { bankFlow, bankReserve, bankSpare, keepStock, stockFlow } from "./stock";
+import { boostPartType, boostWalkLoss } from "./defs/react";
 import { givenUpOn, isFull, recycleWorth, refundOf, walkTicks } from "./defs/recycle";
 import { huntBoostNeeds, mineableSources } from "./nodes";
 import { roundTripOf, scavengeCrew } from "./defs/scavenge";
 import { CPU_PRICE } from "./upgradeScore";
 import { DEFAULT_ENERGY_RESERVE } from "./boostShare";
 import { FUEL_LOAD } from "./defs/haulMineral";
-import { boostWalkLoss } from "./defs/react";
 import { computeRoomPlacement } from "./placement";
 import { crossId } from "./shards";
 import { needsClaimRefresh } from "./colonies";
@@ -283,6 +283,15 @@ function priceBoost(
   const mineralCosts: Record<string, number> = {};
   for (const { mineral } of boosts) mineralCosts[mineral] = compoundFallbackCost(mineral, ctx.market);
   return boostNetGainEt({ ...base, mineralCosts });
+}
+
+function huntCycleTicks(cand: OpsBodyShape, profile: BoostProfile, lairs: number, walkLap: number): number {
+  const effA = (cand.attack ?? 0) * (profile.attack ? boostMult("attack", profile.attack) : 1);
+  const effH = (cand.heal ?? 0) * (profile.heal ? boostMult("heal", profile.heal) : 1);
+  const duel = keeperDuel({ work: 0, carry: 0, attack: effA, heal: effH, move: cand.move });
+  if (!Number.isFinite(duel.lost)) return Infinity;
+  const healT = duel.lost / Math.max(1, effH * HEAL_HIT);
+  return lairs * (duel.ticks + healT) + walkLap;
 }
 
 function boostProfileMinerals(profile?: BoostProfile): ResourceConstant[] {
@@ -3909,6 +3918,8 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     let haulCount = 0;
     let hunterAttack = 0;
     let hunterGainEt = 0;
+    let hunterHeal = 0;
+    let hunterHealGainEt = 0;
     const countedHuntRooms = new Set<string>();
     for (const op of ops) {
       if (op.retiring) continue;
@@ -3929,6 +3940,22 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         const den = graph.dens?.[op.inputs.room];
         if (den && den.sources > 0 && !hunterBody(budget, den.sources, den.lap)) {
           hunterGainEt += op.inputs.lairs * KEEPER_SOURCE_RATE;
+        }
+        if (den && den.sources > 0 && op.inputs.lairs >= 4) {
+          const lap = Math.max(den.mineralLap ?? 0, den.lap + 40);
+          const plain = hunterBody(budget, op.inputs.lairs, lap);
+          if (plain && (plain.heal ?? 0) > 0) {
+            const walkLap = Math.max(lap, 1.1 * lap);
+            const plainKeep = Math.min(1, SOURCE_REGEN_TICKS / huntCycleTicks(plain, {}, op.inputs.lairs, walkLap));
+            const loKeep = Math.min(
+              1,
+              SOURCE_REGEN_TICKS / huntCycleTicks(plain, { heal: "LO" }, op.inputs.lairs, walkLap)
+            );
+            if (plainKeep < 1 && loKeep > plainKeep) {
+              hunterHeal += Math.max(1, op.target) * (plain.heal ?? 0);
+              hunterHealGainEt += den.sources * KEEPER_SOURCE_RATE * (loKeep - plainKeep);
+            }
+          }
         }
       } else if (op.kind === "build") {
         builderWork += Math.max(0, op.target) * op.body.work;
@@ -3985,6 +4012,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       ...(!ghFirst && haulerMove > 0 ? { haulerMove } : {}),
       ...(!ghFirst && haulCount > 0 && roadedCount * 2 > haulCount ? { haulerRoaded: true } : {}),
       ...(hunterAttack > 0 ? { hunterAttack, hunterGainEt } : {}),
+      ...(hunterHeal > 0 ? { hunterHeal, hunterHealGainEt } : {}),
       ...(spawnTickWorth > 0 ? { spawnTickWorth } : {})
     };
   };
@@ -5554,14 +5582,6 @@ function planHunts(
         c.memory.job === `hunt:${room}` &&
         c.body.some(p => p.type === ATTACK && p.boost === attack)
     );
-  const huntCycleTicks = (cand: OpsBodyShape, profile: BoostProfile, lairs: number, walkLap: number): number => {
-    const effA = (cand.attack ?? 0) * (profile.attack ? boostMult("attack", profile.attack) : 1);
-    const effH = (cand.heal ?? 0) * (profile.heal ? boostMult("heal", profile.heal) : 1);
-    const duel = keeperDuel({ work: 0, carry: 0, attack: effA, heal: effH, move: cand.move });
-    if (!Number.isFinite(duel.lost)) return Infinity;
-    const healT = duel.lost / Math.max(1, effH * HEAL_HIT);
-    return lairs * (duel.ticks + healT) + walkLap;
-  };
   const pickHunter = (
     room: string,
     lairs: number,
@@ -6728,8 +6748,30 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     }
   }
 
-  if (boostTender && (pickList.length === 0 || pickList[0].op.kind === "upgrade")) {
-    rule = "tender-before-upgraders";
+  const huntBoostMineral = boostTender?.op.kind === "react" ? boostTender.op.inputs.boost?.mineral : undefined;
+  const huntBoostPart = huntBoostMineral ? boostPartType(huntBoostMineral) : null;
+  const huntWaitingBoost = Boolean(
+    huntBoostPart &&
+      graph.rooms[graph.roomName].creeps.some(
+        c => !c.spawning && c.memory.job?.startsWith("hunt:") && c.body.some(p => p.type === huntBoostPart && !p.boost)
+      )
+  );
+  const topOp = pickList[0]?.op;
+  const protectTop = Boolean(
+    topOp &&
+      (topOp.heartbeat ||
+        topOp.kind === "fill" ||
+        topOp.kind === "guard" ||
+        topOp.kind === "clearCore" ||
+        isPrimaryFeedMine(topOp) ||
+        isPrimaryFeedHaul(topOp))
+  );
+  if (
+    boostTender &&
+    (pickList.length === 0 || pickList[0].op.kind === "upgrade" || (huntWaitingBoost && !protectTop))
+  ) {
+    rule =
+      huntWaitingBoost && pickList[0]?.op.kind !== "upgrade" ? "tender-for-waiting-hunter" : "tender-before-upgraders";
     pickList = [boostTender];
   }
 
