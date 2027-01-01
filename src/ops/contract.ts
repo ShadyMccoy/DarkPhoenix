@@ -130,6 +130,15 @@ export interface Inputs {
     leave: number;
     shipEach: number;
   };
+  buy: {
+    terminalNodeId: string;
+    resource: string;
+    orderId: string;
+    price: number;
+    amount: number;
+    shipEach: number;
+    leaveEnergy?: number;
+  };
   /** Keeps `amount` units on order at `price`. Set once, on the tick it was `planned`. `rate` is what the plan needs a tick. */
   bid: { terminalNodeId: string; resource: string; price: number; amount: number; rate: number; planned: number };
   /** Keeps `amount` units offered for sale at `price`. Set once, on the tick it was `planned`. `rate` is expected fill rate a tick. */
@@ -180,6 +189,7 @@ export interface Yields {
   minHaul: "mineral";
   react: "compound";
   sell: "credits";
+  buy: "mineral";
   bid: "mineral";
   offer: "credits";
   send: "energy" | "mineral" | "compound";

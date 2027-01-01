@@ -7,6 +7,7 @@ import type { Report } from "./flow";
 import { bidOp } from "./defs/bid";
 import { breachOp } from "./defs/breach";
 import { buildOp } from "./defs/build";
+import { buyOp } from "./defs/buy";
 import { claimOp } from "./defs/claim";
 import { clearCoreOp } from "./defs/clearCore";
 import { crossOp } from "./defs/cross";
@@ -55,6 +56,7 @@ export const OP_TYPES: OpTypes = {
   minHaul: minHaulOp,
   react: reactOp,
   sell: sellOp,
+  buy: buyOp,
   bid: bidOp,
   offer: offerOp,
   send: sendOp,
@@ -206,7 +208,7 @@ export const BODILESS = (Object.keys(OP_TYPES) as OpKind[]).filter(kind => OP_TY
 
 export type CrewedKind = Exclude<
   OpKind,
-  "spawn" | "link" | "sell" | "bid" | "offer" | "send" | "unclaim" | "tower" | "recycle"
+  "spawn" | "link" | "sell" | "buy" | "bid" | "offer" | "send" | "unclaim" | "tower" | "recycle"
 >;
 
 /** A creep op and the spawn op that crews it. There is no way to order one alone. */

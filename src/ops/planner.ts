@@ -80,7 +80,9 @@ import {
   BOOST_CYCLE,
   BoostDemand,
   MARKET_CUT,
+  RawOfferBuy,
   bestBoostPlan,
+  bestRawOfferBuy,
   boostNetGainEt,
   compoundFallbackCost,
   effectiveWorth,
@@ -4392,20 +4394,64 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
   };
   planSale();
 
+  const planBuy = (): RawOfferBuy | null => {
+    const desk = terminalNode?.terminal;
+    if (!terminalNode || !desk || !market || !shopping || !labState?.shopped) return null;
+    if (ops.some(o => o.kind === "sell")) return null;
+    const deskEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
+    const spareEnergy = Math.max(0, deskEnergy - BOOST_FUEL);
+    const bankCanSupply = Boolean(storage && bankSpare(graph) > bankReserve(graph));
+    const maxShipFuel = bankCanSupply ? Math.max(spareEnergy, ENERGY_LOT) : spareEnergy;
+    const offer = bestRawOfferBuy(
+      shopping,
+      labState.shopped.target,
+      market,
+      labState.owned,
+      maxShipFuel,
+      r => RAW_BOOST_MINERALS.has(r),
+      BATCH
+    );
+    if (!offer) return null;
+    ops.push(
+      makeOp(
+        "buy",
+        roomName,
+        {
+          terminalNodeId: terminalNode.id,
+          resource: offer.resource,
+          orderId: offer.orderId,
+          price: offer.price,
+          amount: offer.amount,
+          shipEach: offer.shipEach,
+          leaveEnergy: BOOST_FUEL
+        },
+        { priority: 50, replaceLead: 0 }
+      )
+    );
+    chains.push(
+      `buy: ${offer.amount} ${offer.resource} @ ${offer.price} (${offer.reason}) => ${offer.unitCost.toFixed(2)} e each`
+    );
+    return offer;
+  };
+  const plannedBuy = planBuy();
+
   /** Standing orders for the ingredients of our own boost. */
   const planBids = (): void => {
     if (!terminalNode || !shopping) return;
     for (const { resource, price, amount } of shopping.bids) {
+      const bought = plannedBuy && plannedBuy.resource === resource ? plannedBuy.amount : 0;
+      const bidAmount = Math.floor(amount - bought);
+      if (bidAmount < MIN_LOT) continue;
       const rate = shopping.needs[resource].amount / BOOST_CYCLE;
       ops.push(
         makeOp(
           "bid",
           roomName,
-          { terminalNodeId: terminalNode.id, resource, price, amount, rate, planned: graph.tick },
+          { terminalNodeId: terminalNode.id, resource, price, amount: bidAmount, rate, planned: graph.tick },
           { priority: 50, replaceLead: 0 }
         )
       );
-      chains.push(`bid: ${amount} ${resource} @ ${price} for ${String(labState?.shopped?.target)}`);
+      chains.push(`bid: ${bidAmount} ${resource} @ ${price} for ${String(labState?.shopped?.target)}`);
     }
   };
   planBids();
@@ -4646,11 +4692,17 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       : paying
       ? BOOST_FUEL + ENERGY_LOT
       : 0;
-    const fuel = Math.max(boostFuel, termPrimeFuel, saleFuel);
+    const buyOp = ops.find((o): o is OpOf<"buy"> => o.kind === "buy");
+    const buyShipFuel =
+      buyOp && buyOp.inputs.shipEach > 0
+        ? BOOST_FUEL + Math.min(ENERGY_LOT, Math.ceil(buyOp.inputs.amount * buyOp.inputs.shipEach))
+        : 0;
+    const fuel = Math.max(boostFuel, termPrimeFuel, saleFuel, buyShipFuel);
     if (
       wantedGoods.length === 0 &&
       !needPrime &&
       !(boostFuel > 0 && deskEnergy < boostFuel) &&
+      !(buyShipFuel > 0 && deskEnergy < buyShipFuel) &&
       !(paying && deskEnergy < fuel)
     )
       return;
@@ -4824,7 +4876,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       return each?.ok ? each.consumes.energyEt : 0;
     };
     const hasSale =
-      ops.some(o => o.kind === "sell") ||
+      ops.some(o => o.kind === "sell" || o.kind === "buy") ||
       Boolean(desk && (Object.keys(desk.store) as ResourceConstant[]).some(wouldSell));
     const termFuel = hasSale ? SHIPPING_FUEL : 0;
     const sentByTerm = new Set<string>();

@@ -6,8 +6,8 @@ import {
   SOURCE_RATE,
   SPAWN_TICKS_PER_PART
 } from "../primitives";
+import { Buy, MIN_LOT, Market, Use, bestBuy, creditWorth, shipShare, usualWorth, worthOf } from "./worth";
 import { FIRE, Goods, firingPeriod, planRecipe, recipeChain, recipeOf } from "./labs";
-import { MIN_LOT, Market, Use, creditWorth, shipShare, usualWorth, worthOf } from "./worth";
 
 /** The market's share of every order posted. */
 export const MARKET_CUT = 0.05;
@@ -484,6 +484,102 @@ export function shopFor(target: string, wanted: number, worth: number, stock: Go
     gain,
     broke: short > 0
   };
+}
+
+export interface RawOfferBuy {
+  resource: string;
+  orderId: string;
+  price: number;
+  amount: number;
+  shipEach: number;
+  unitCost: number;
+  netGain: number;
+  reason: "cheaperThanBid" | "urgent";
+}
+
+export function bestRawOfferBuy(
+  shopping: Shopping,
+  target: string,
+  market: Market,
+  stock: Goods,
+  fuel: number,
+  rawFilter: (resource: string) => boolean,
+  urgentBatch: number
+): RawOfferBuy | null {
+  const usual = market.usual("energy");
+  if (!usual || !market.asks || shopping.gain <= 0) return null;
+  const credit = 1 / (energyBidNet(market.bids("energy")) || usual);
+  const credits = market.credits ?? 0;
+  let committed = 0;
+  if (market.myOrders) {
+    for (const o of market.myOrders) {
+      if (o.type === "buy" && o.active && o.remainingAmount > 0) {
+        committed += o.remainingAmount * o.price;
+      }
+    }
+  }
+  const buyers = Math.max(1, (market as Market & { buyingRooms?: number }).buyingRooms ?? 1);
+  const available = Math.max(0, credits - committed);
+  const budget = (available / buyers) * BID_SHARE;
+  if (budget <= 0) return null;
+
+  const evalMarket: Market = {
+    ...market,
+    usual: r => (r === "energy" ? 1 / credit : market.usual(r)),
+    asks: r => market.asks!(r).filter(o => o.price > 0)
+  };
+  const { each } = rawInfoOf(target);
+  const plannedBids = new Map<string, number>();
+  for (const b of shopping.bids) plannedBids.set(b.resource, b.price);
+
+  let best: RawOfferBuy | null = null;
+  let bestGain = 0;
+  for (const resource of Object.keys(shopping.needs)) {
+    if (!rawFilter(resource)) continue;
+    const needEntry = shopping.needs[resource];
+    const held = stock[resource] || 0;
+    const missing = Math.ceil(needEntry.amount - held);
+    if (missing < MIN_LOT) continue;
+    const perUnit = each?.[resource] ?? 0;
+    const vWorth = perUnit > 0 ? needEntry.worth + shopping.gain / perUnit : needEntry.worth;
+    if (vWorth <= 0) continue;
+
+    let bestStandingBid = 0;
+    for (const b of market.bids(resource)) {
+      if (b.amount >= MIN_LOT && b.price > bestStandingBid) bestStandingBid = b.price;
+    }
+    const refBidPrice = Math.max(plannedBids.get(resource) ?? 0, bestStandingBid);
+    const bidCost = refBidPrice > 0 ? refBidPrice * credit * (1 + MARKET_CUT) : 0;
+    const cheaperTarget = bidCost > 0 ? Math.min(vWorth, bidCost + 1e-12) : 0;
+
+    let candidate: Buy | null = null;
+    let reason: RawOfferBuy["reason"] = "cheaperThanBid";
+    if (cheaperTarget > 0) {
+      candidate = bestBuy(resource, evalMarket, cheaperTarget, missing, fuel, budget);
+    }
+    if (!candidate && bestStandingBid <= 0 && held < urgentBatch) {
+      const urgentNeed = Math.min(missing, Math.max(0, urgentBatch - held));
+      if (urgentNeed >= MIN_LOT) {
+        candidate = bestBuy(resource, evalMarket, vWorth, urgentNeed, fuel, budget);
+        reason = "urgent";
+      }
+    }
+    if (!candidate) continue;
+    const netGain = candidate.amount * (vWorth - candidate.unitCost);
+    if (netGain <= 0 || netGain <= bestGain) continue;
+    bestGain = netGain;
+    best = {
+      resource,
+      orderId: candidate.ask.id,
+      price: candidate.ask.price,
+      amount: candidate.amount,
+      shipEach: shipShare(candidate.ask.range),
+      unitCost: candidate.unitCost,
+      netGain,
+      reason
+    };
+  }
+  return best;
 }
 
 export interface EnergySale {

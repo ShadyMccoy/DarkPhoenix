@@ -493,6 +493,7 @@ const isCreepOp = (kind: Op["kind"]): boolean =>
   kind !== "link" &&
   kind !== "send" &&
   kind !== "sell" &&
+  kind !== "buy" &&
   kind !== "bid" &&
   kind !== "offer" &&
   kind !== "unclaim";
@@ -528,7 +529,7 @@ function prepareHomeRun(
       if ((op as OpOf<"minHaul">).inputs.broke) hasBrokeMinHaul = true;
     } else if (kind === "link") {
       linkOps.push(op as OpOf<"link">);
-    } else if (kind === "send" || kind === "sell" || kind === "bid" || kind === "offer") {
+    } else if (kind === "send" || kind === "sell" || kind === "buy" || kind === "bid" || kind === "offer") {
       termOps.push(op);
     } else if (kind === "unclaim") {
       postOps.push(op);
@@ -1098,6 +1099,19 @@ function canExecuteSell(desk: StructureTerminal, op: OpOf<"sell">): boolean {
   return Math.floor(Math.min(order.amount, spare, ships)) >= MIN_LOT;
 }
 
+function canExecuteBuy(desk: StructureTerminal, op: OpOf<"buy">): boolean {
+  if ((desk.cooldown ?? 0) > 0) return false;
+  const buy = op.inputs;
+  const order = typeof Game !== "undefined" && Game.market?.getOrderById ? Game.market.getOrderById(buy.orderId) : null;
+  if (!order || (order.type && order.type !== ORDER_SELL) || order.price <= 0 || order.price > buy.price) return false;
+  const resource = buy.resource as ResourceConstant;
+  const spareEnergy = Math.max(0, (desk.store[RESOURCE_ENERGY] ?? 0) - (buy.leaveEnergy ?? 0));
+  const ships = buy.shipEach > 0 ? spareEnergy / buy.shipEach : Infinity;
+  const afford = (Game.market?.credits ?? 0) / order.price;
+  const freeCap = typeof desk.store.getFreeCapacity === "function" ? desk.store.getFreeCapacity(resource) : Infinity;
+  return Math.floor(Math.min(order.amount, buy.amount, ships, afford, freeCap)) >= MIN_LOT;
+}
+
 const RAW_BOOST_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
 const T2_BOOST_COMPOUNDS = [
   "GH2O",
@@ -1225,6 +1239,14 @@ export function buildRoomMineralState(
       if (includeAllowSend && !hasExecutableTermOp && canExecuteSend(desk, op)) hasExecutableTermOp = true;
     } else if (op.kind === "sell") {
       if (includeAllowSend && !hasExecutableTermOp && canExecuteSell(desk, op)) hasExecutableTermOp = true;
+    } else if (op.kind === "buy") {
+      if (op.inputs.shipEach > 0) {
+        energyReserve = Math.max(
+          energyReserve,
+          (op.inputs.leaveEnergy ?? 0) + Math.ceil(op.inputs.amount * op.inputs.shipEach)
+        );
+      }
+      if (includeAllowSend && !hasExecutableTermOp && canExecuteBuy(desk, op)) hasExecutableTermOp = true;
     } else if (op.kind === "bid" && rcl >= 6 && op.inputs.amount > 0) {
       const resource = op.inputs.resource as ResourceConstant;
       if (hasActiveLabs && RAW_BOOST_MINERALS.has(resource)) {
