@@ -13,7 +13,10 @@ const TERRAIN = makeClusterTerrain(ROOM, [ROOM]);
 const PRICES: Record<string, number> = { energy: 1, O: 1, H: 1, OH: 40 };
 
 function setPrices(sim: any, prices: Record<string, number>): void {
-  for (const r of Object.keys(prices)) sim.setHistory(r, Array(14).fill(prices[r]));
+  for (const r of Object.keys(prices)) {
+    sim.setHistory(r, Array(14).fill(prices[r]));
+    for (const day of sim.marketHistory[r]) day.volume = 500000;
+  }
 }
 
 const posKey = (p: { x: number; y: number }): string => `${p.x},${p.y}`;

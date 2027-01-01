@@ -43,7 +43,10 @@ function world(botFile: string, { labs = 3, level = 6, goods = { O: 20000, H: 20
 }
 
 function setPrices(sim: any, prices: Record<string, number>): void {
-  for (const r of Object.keys(prices)) sim.setHistory(r, Array(14).fill(prices[r]));
+  for (const r of Object.keys(prices)) {
+    sim.setHistory(r, Array(14).fill(prices[r]));
+    for (const day of sim.marketHistory[r]) day.volume = 500000;
+  }
 }
 
 const jobOf = (sim: any, name: string): string => sim.memoryData.creeps?.[name]?.job ?? "";
@@ -128,7 +131,7 @@ describe("gym 2: labs in a working room", function () {
     const sim = world(bot.file, { prices: { OH: 12 } });
     runFor(sim, 1200);
     assert.isAbove(total(sim, "OH"), 100);
-    setPrices(sim, { OH: 4 });
+    setPrices(sim, { OH: 3 });
     runFor(sim, 100);
     const made = total(sim, "OH");
     runFor(sim, 300);

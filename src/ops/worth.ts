@@ -108,6 +108,26 @@ const THIN_VOLUME = 100000;
 export const isThin = (resource: string, market: Pick<Market, "traded">): boolean =>
   (market.traded?.(resource) ?? Infinity) < THIN_VOLUME;
 
+export const HIST_SHIP_RANGE = 30;
+
+export function resaleWorth(resource: string, market?: Market): number {
+  const credit = creditWorth(market);
+  if (!market || credit === null) return worthOf(resource);
+  let bestBid = 0;
+  let hasBid = false;
+  for (const b of market.bids(resource)) {
+    if (b.amount < MIN_LOT) continue;
+    hasBid = true;
+    const net = b.price * credit - shipShare(b.range);
+    if (net > bestBid) bestBid = net;
+  }
+  if (isThin(resource, market)) return bestBid;
+  const price = market.usual(resource);
+  if (price === null && !hasBid) return worthOf(resource);
+  const histNet = price !== null ? Math.max(0, price * credit - shipShare(HIST_SHIP_RANGE)) : 0;
+  return Math.max(bestBid, histNet);
+}
+
 /**
  * The bid that gains the most over keeping the ore, and how much of it to serve: down to the stock at which
  * keeping is worth as much, and no more than `fuel` ships. `inUse` is what a unit is worth to the labs. What our own

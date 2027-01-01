@@ -36,7 +36,7 @@ describe("gym 2: what the labs make", () => {
   it("makes a compound worth more than its ingredients, and not one worth less", () => {
     const dear = chooseGoal(3, plenty, plenty, 0.2, 300, market({ O: 1, H: 1, OH: 3 }))!;
     assert.deepEqual(dear.goal, { target: "OH", batch: BATCH });
-    assert.isNull(chooseGoal(3, plenty, plenty, 0.2, 300, market({ O: 1, H: 1, OH: 1.5 })));
+    assert.isNull(chooseGoal(3, plenty, plenty, 0.2, 300, market({ O: 1, H: 1, OH: 1 })));
   });
 
   it("the tender's price counts: a gain smaller than its upkeep is not worth making", () => {
@@ -109,7 +109,7 @@ describe("gym 2: what the labs make", () => {
       assert.isNull(goal({ ...raw, GH: 600 }, { GH }));
     });
     it("not when it saves less than its ingredients are worth", () =>
-      assert.isNull(goal(raw, { GH: { worth: 4, amount: 600 } })));
+      assert.isNull(goal(raw, { GH: { worth: 1, amount: 600 } })));
     it("a buyer who pays more than we save still gets a full batch", () =>
       assert.deepEqual(goal(raw, { GH }, market({ Z: 1, K: 1, U: 1, L: 1, H: 1, O: 1, GH: 50 })), { target: "GH", batch: BATCH }));
     it("GH first; once upgraders have it, it becomes GH2O only for the difference", () => {
@@ -142,5 +142,104 @@ describe("gym 2: what the labs make", () => {
     assert.isTrue(near(posts[0], posts[1]));
     for (const l of labs) assert.isTrue(posts.some(p => near(p, l)));
     assert.isNull(findPosts([...labs, { x: 30, y: 30 }], desk, free));
+  });
+
+  describe("thinly-traded compounds and net-of-shipping resale", () => {
+    const raw = { Z: 9000, K: 9000, U: 9000, L: 9000, H: 9000, O: 9000 };
+    const tradedMarket = (
+      usual: Record<string, number>,
+      traded: Record<string, number | null>,
+      bids: Record<string, Bid[]> = {}
+    ): Market => ({
+      usual: r => usual[r] ?? null,
+      traded: r => traded[r] ?? null,
+      bids: r => bids[r] ?? [],
+      asks: () => [],
+      credits: 0
+    });
+    const realRawPrices = { energy: 140, Z: 5, K: 66, U: 53, L: 15, O: 299, H: 414, GH: 2800 };
+    const realTraded = { energy: 1e7, Z: 5e5, K: 5e5, U: 5e5, L: 5e5, O: 5e5, H: 5e5, GH: 3310 };
+
+    it("never synthesizes a thin compound for speculative resale from sparse avgPrice", () => {
+      const m = tradedMarket(realRawPrices, realTraded);
+      assert.isNull(chooseGoal(3, raw, raw, 0.2, 300, m, undefined, {}));
+      assert.isNull(
+        chooseGoal(3, { ...raw, GH: 600 }, { ...raw, GH: 600 }, 0.2, 300, m, undefined, {
+          GH: { worth: 24, amount: 600 }
+        })
+      );
+    });
+
+    it("still makes a thin compound for own creep demand only, valued at own.worth", () => {
+      const m = tradedMarket(realRawPrices, realTraded);
+      assert.deepEqual(
+        chooseGoal(3, raw, raw, 0.2, 300, m, undefined, { GH: { worth: 24, amount: 600 } })!.goal,
+        { target: "GH", batch: 600 }
+      );
+      assert.deepEqual(
+        chooseGoal(3, { ...raw, GH: 500 }, { ...raw, GH: 500 }, 0.2, 300, m, undefined, {
+          GH: { worth: 24, amount: 600 }
+        })!.goal,
+        { target: "GH", batch: 100 }
+      );
+      const costly = tradedMarket(
+        { ...realRawPrices, H: 1400 },
+        realTraded
+      );
+      assert.isNull(
+        chooseGoal(3, raw, raw, 0.2, 300, costly, undefined, { GH: { worth: 4, amount: 600 } }),
+        "sparse avgPrice 2800 must not prop up an unprofitable own-use boost"
+      );
+    });
+
+    it("values a thin compound using live standing bids >= MIN_LOT net of shipping, capped by bid depth", () => {
+      const bidMarket = (bids: Bid[]) => tradedMarket(realRawPrices, realTraded, { GH: bids });
+      const live = chooseGoal(3, raw, raw, 0.2, 300, bidMarket([{ id: "b1", price: 3000, amount: 400, range: 1 }]))!;
+      assert.isNotNull(live);
+      assert.deepEqual(live.goal, { target: "GH", batch: 400 });
+
+      const dust = bidMarket([{ id: "d", price: 99999, amount: 50, range: 0 }]);
+      assert.isNull(chooseGoal(3, raw, raw, 0.2, 300, dust));
+
+      const farBad = bidMarket([{ id: "f", price: 100, amount: 5000, range: 60 }]);
+      assert.isNull(chooseGoal(3, raw, raw, 0.2, 300, farBad));
+
+      const covered = bidMarket([{ id: "b1", price: 3000, amount: 400, range: 1 }]);
+      assert.isNull(chooseGoal(3, { ...raw, GH: 400 }, { ...raw, GH: 400 }, 0.2, 300, covered));
+    });
+
+    it("does not value a thin intermediate at sparse avgPrice when upgrading it for own creeps", () => {
+      const m = tradedMarket(
+        { ...realRawPrices, GH: 2800 },
+        { ...realTraded, GH: 3310, GH2O: 500 }
+      );
+      const stock = { ...raw, GH: 600 };
+      const goal = chooseGoal(3, stock, stock, 0.2, 300, m, undefined, {
+        GH2O: { worth: 39, amount: 600 }
+      });
+      assert.isNotNull(goal);
+      assert.deepEqual(goal!.goal, { target: "GH2O", batch: 600 });
+    });
+
+    it("uses net-of-shipping market value for liquid goods and preserves no-market fallback", () => {
+      const liquidPrices = { energy: 140, Z: 5, K: 66, ZK: 66 };
+      const liquidTraded = { energy: 1e7, Z: 5e5, K: 5e5, ZK: 5e5 };
+      assert.isNull(chooseGoal(3, raw, raw, 0, 0, tradedMarket(liquidPrices, liquidTraded)));
+
+      const ohMarket = tradedMarket(
+        { energy: 100, O: 200, H: 200, OH: 500 },
+        { energy: 1e7, O: 5e5, H: 5e5, OH: 5e5 }
+      );
+      const ohChoice = chooseGoal(3, plenty, plenty, 0, 0, ohMarket)!;
+      assert.equal(ohChoice.goal.target, "OH");
+      const ship30 = 1 - Math.exp(-30 / 30);
+      const rawKeep = 1 - 10000 / 50000;
+      const expectedGainPerUnit = 5 - ship30 - 2 * (2 - ship30) * rawKeep;
+      const expectedTime = (BATCH * (C.REACTION_TIME as Record<string, number>).OH) / (5 * 3);
+      assert.closeTo(ohChoice.gainEt, (BATCH * expectedGainPerUnit) / expectedTime, 1e-6);
+
+      assert.isNull(chooseGoal(3, raw, raw, 0.2, 300, undefined));
+      assert.isNull(chooseGoal(3, raw, raw, 0.2, 300, { usual: () => null, bids: () => [] }));
+    });
   });
 });
