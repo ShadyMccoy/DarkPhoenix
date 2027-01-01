@@ -346,4 +346,29 @@ describe("no-market SK catalyst mining gate (SK-MINERAL-NOMKT-LAB-NEED)", () => 
     const plan = planNoMarketX({ labCount: 0, empireLabPartners: { GH2O: 500 } });
     assert.isFalse(plan.ops.some(o => o.kind === "mineMineral" && o.id === `mineMineral:min:${SK}:X`));
   });
+
+  it("excludes combat hunter UH2O from empireLabPartners so RCL6 UH2O does not trigger premature X mining", () => {
+    const g = global as any;
+    const savedCreep = g.Creep;
+    const savedRaw = g.RawMemory;
+    if (!g.Creep) g.Creep = class {};
+    if (!g.RawMemory) g.RawMemory = { get: () => "{}" };
+    try {
+      const { collectEmpireLabPartners } = require("../../src/ops/main");
+      const uh2oOnly = {
+        W1N2: { controller: { my: true }, terminal: { store: { UH2O: 155 } } }
+      } as unknown as Record<string, Room>;
+      assert.isUndefined(collectEmpireLabPartners(uh2oOnly));
+
+      const withEcoT2 = {
+        W1N2: { controller: { my: true }, terminal: { store: { UH2O: 155, GH2O: 155 } } }
+      } as unknown as Record<string, Room>;
+      assert.deepEqual(collectEmpireLabPartners(withEcoT2), { GH2O: 155 });
+    } finally {
+      if (savedCreep === undefined) delete g.Creep;
+      else g.Creep = savedCreep;
+      if (savedRaw === undefined) delete g.RawMemory;
+      else g.RawMemory = savedRaw;
+    }
+  });
 });
