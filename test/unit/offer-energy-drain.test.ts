@@ -401,7 +401,7 @@ describe("OFFER-ENERGY-DRAIN: urgent energy sales, minHaul fuel, and self-sell g
         Z: [{ id: "b-Z", price: 2, amount: 50000, range: 5 }]
       },
       asks: {
-        H: [{ id: "a-H", price: 1050, amount: 50000, range: 5 }],
+        H: [{ id: "a-H", price: 1300, amount: 50000, range: 5 }],
         K: [{ id: "a-K", price: 90, amount: 50000, range: 5 }],
         U: [{ id: "a-U", price: 70, amount: 50000, range: 5 }],
         L: [{ id: "a-L", price: 490, amount: 50000, range: 5 }],

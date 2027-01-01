@@ -129,6 +129,7 @@ describe("op traits and symmetric takes", () => {
     assert.deepEqual(withTrait("boundary"), [
       "bid",
       "build",
+      "buy",
       "claim",
       "cross",
       "mine",
