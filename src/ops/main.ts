@@ -970,6 +970,30 @@ const T2_BOOST_COMPOUNDS = [
   "GHO2"
 ] as ResourceConstant[];
 
+export function collectEmpireLabPartners(
+  gameRooms: Record<string, Room>
+): Partial<Record<ResourceConstant, number>> | undefined {
+  const partnerTotals: Partial<Record<ResourceConstant, number>> = {};
+  let hasPartner = false;
+  for (const roomName in gameRooms) {
+    const room = gameRooms[roomName];
+    if (!room.controller || !room.controller.my) continue;
+    const ss = room.storage?.store;
+    const ts = room.terminal?.store;
+    if (!ss && !ts) continue;
+    for (const compound of T2_BOOST_COMPOUNDS) {
+      if (compound === "UH2O") continue;
+      const amt = (ss?.[compound] ?? 0) + (ts?.[compound] ?? 0);
+      if (amt > 0) {
+        const next = (partnerTotals[compound] ?? 0) + amt;
+        partnerTotals[compound] = next;
+        if (next >= MIN_LOT) hasPartner = true;
+      }
+    }
+  }
+  return hasPartner ? partnerTotals : undefined;
+}
+
 function addMissingRawReactantNeeds(
   compound: ResourceConstant,
   target: number,
@@ -1864,24 +1888,7 @@ const tick = (): void => {
 
     const owned: Room[] = [];
     const gameRooms = Game.rooms;
-    const partnerTotals: Partial<Record<ResourceConstant, number>> = {};
-    let hasPartner = false;
-    for (const roomName in gameRooms) {
-      const room = gameRooms[roomName];
-      if (!room.controller || !room.controller.my) continue;
-      const ss = room.storage?.store;
-      const ts = room.terminal?.store;
-      if (!ss && !ts) continue;
-      for (const compound of T2_BOOST_COMPOUNDS) {
-        const amt = (ss?.[compound] ?? 0) + (ts?.[compound] ?? 0);
-        if (amt > 0) {
-          const next = (partnerTotals[compound] ?? 0) + amt;
-          partnerTotals[compound] = next;
-          if (next >= MIN_LOT) hasPartner = true;
-        }
-      }
-    }
-    const empireLabPartners = hasPartner ? partnerTotals : undefined;
+    const empireLabPartners = collectEmpireLabPartners(gameRooms);
 
     for (const roomName in gameRooms) {
       const room = gameRooms[roomName];
