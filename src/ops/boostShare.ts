@@ -169,6 +169,7 @@ const BOOST_FAMILY_TIER: Partial<Record<string, { family: string; tier: number }
 };
 
 const RAW_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
+const ATTACK_BOOST_SET = new Set<string>(["UH", "UH2O", "XUH2O"]);
 
 function rawTransferCap(sender: RoomMineralState, receiver: RoomMineralState, resource: ResourceConstant): number {
   if (!RAW_MINERALS.has(resource)) return Infinity;
@@ -176,6 +177,37 @@ function rawTransferCap(sender: RoomMineralState, receiver: RoomMineralState, re
   const senderTotal = readStock(sender.terminalStore, resource) + readStock(sender.storageStore, resource);
   const receiverTotal = readStock(receiver.terminalStore, resource) + readStock(receiver.storageStore, resource);
   return Math.max(0, Math.floor((senderTotal - receiverTotal) / 2));
+}
+
+function attackConsolidationTargets(deficits: readonly Deficit[]): Map<ResourceConstant, string> {
+  const byRes = new Map<ResourceConstant, { room: RoomMineralState; have: number; oneDose: number }[]>();
+  for (const d of deficits) {
+    if (!ATTACK_BOOST_SET.has(d.resource)) continue;
+    const need = readStock(d.receiver.needs, d.resource);
+    const oneDose = Math.ceil(need / 2);
+    const have = readStock(d.receiver.terminalStore, d.resource) + readStock(d.receiver.storageStore, d.resource);
+    if (have <= 0 || have >= oneDose || readStock(d.receiver.ownReserve, d.resource) > 0) continue;
+    let list = byRes.get(d.resource);
+    if (!list) {
+      list = [];
+      byRes.set(d.resource, list);
+    }
+    list.push({ room: d.receiver, have, oneDose });
+  }
+  const targets = new Map<ResourceConstant, string>();
+  for (const [res, list] of byRes) {
+    if (list.length < 2) continue;
+    let best = list[0];
+    let poolTotal = 0;
+    for (const entry of list) {
+      poolTotal += entry.have;
+      if (entry.have > best.have || (entry.have === best.have && entry.room.room < best.room.room)) {
+        best = entry;
+      }
+    }
+    if (poolTotal >= best.oneDose) targets.set(res, best.room.room);
+  }
+  return targets;
 }
 
 export function planMineralSends(
@@ -221,19 +253,31 @@ export function planMineralSends(
   );
   if (senders.length === 0) return [];
 
+  const consolidateTargets = attackConsolidationTargets(deficits);
+
   const candidates: Candidate[] = [];
   for (const deficit of deficits) {
+    const consolidateTo = consolidateTargets.get(deficit.resource);
     for (const sender of senders) {
       if (sender.room === deficit.receiver.room) continue;
       const range = distance(sender.room, deficit.receiver.room);
       if (!Number.isFinite(range) || range < 0) continue;
       const urgentOverride = deficit.urgent && !sender.urgentResources?.[deficit.resource];
-      const surplus = urgentOverride
-        ? readStock(sender.terminalStore, deficit.resource)
-        : Math.min(
-            senderMineralSurplus(sender, deficit.resource),
-            rawTransferCap(sender, deficit.receiver, deficit.resource)
-          );
+      const senderNeed = readStock(sender.needs, deficit.resource);
+      const senderHave =
+        readStock(sender.terminalStore, deficit.resource) + readStock(sender.storageStore, deficit.resource);
+      const consolidateOverride =
+        consolidateTo === deficit.receiver.room &&
+        senderNeed > 0 &&
+        readStock(sender.ownReserve, deficit.resource) === 0 &&
+        senderHave < Math.ceil(senderNeed / 2);
+      const surplus =
+        urgentOverride || consolidateOverride
+          ? readStock(sender.terminalStore, deficit.resource)
+          : Math.min(
+              senderMineralSurplus(sender, deficit.resource),
+              rawTransferCap(sender, deficit.receiver, deficit.resource)
+            );
       if (surplus < minLot) continue;
       const fuelBudget = fuelBudgetOf(sender, defaultEnergyReserve, defaultMaxFuel);
       const possible = maxMineralSendable(
@@ -278,7 +322,8 @@ export function planMineralSends(
     if (usedSenders.has(c.sender.room)) continue;
     const fam = BOOST_FAMILY_TIER[c.deficit.resource];
     const famKey = fam ? `${c.deficit.receiver.room}:${fam.family}` : null;
-    if (famKey && filledFamilies.has(famKey)) continue;
+    const consolidating = consolidateTargets.get(c.deficit.resource) === c.deficit.receiver.room;
+    if (famKey && filledFamilies.has(famKey) && !consolidating) continue;
     if (c.deficit.remaining < minLot) continue;
     const destFree = freeByReceiver.get(c.deficit.receiver.room) ?? Infinity;
     if (destFree < minLot) continue;
