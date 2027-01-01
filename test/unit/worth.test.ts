@@ -1,5 +1,5 @@
 import { assert } from "chai";
-import { Bid, HOLD_SHARE, MIN_LOT, Market, ORE_CAP, bestSale, fullLot, holdWorth, isThin, keepWorth, median, shipShare, usualWorth } from "../../src/ops/worth";
+import { Bid, HIST_SHIP_RANGE, HOLD_SHARE, MIN_LOT, Market, ORE_CAP, bestSale, fullLot, holdWorth, isThin, keepWorth, median, resaleWorth, shipShare, usualWorth } from "../../src/ops/worth";
 
 const bid = (id: string, price: number, range: number, amount = 10000): Bid => ({ id, price, range, amount });
 /** Energy usually costs 2 credits and Z 6, so Z is worth 3 energy. */
@@ -46,6 +46,20 @@ describe("gym 3: what a mineral is worth", () => {
     assert.isFalse(isThin("X", traded(429755)));
     assert.isFalse(isThin("X", traded(null)));
     assert.isFalse(isThin("X", {}));
+  });
+
+  it("resaleWorth ignores sparse usual for thin goods, nets shipping for liquid goods, and keeps no-market fallback", () => {
+    const thinNoBids: Market = { ...market([], { energy: 140, GH: 2800 }), traded: () => 3310 };
+    assert.equal(resaleWorth("GH", thinNoBids), 0);
+    const thinDust: Market = { ...market([bid("d", 99999, 0, MIN_LOT - 1)], { energy: 140, GH: 2800 }), traded: () => 3310 };
+    assert.equal(resaleWorth("GH", thinDust), 0);
+    const thinLive: Market = { ...market([bid("b", 2800, 10, 500)], { energy: 140, GH: 99999 }), traded: () => 3310 };
+    assert.closeTo(resaleWorth("GH", thinLive), 2800 / 140 - shipShare(10), 1e-9);
+    const liquid: Market = { ...market([], { energy: 140, H: 414, K: 66 }), traded: () => 500000 };
+    assert.closeTo(resaleWorth("H", liquid), 414 / 140 - shipShare(HIST_SHIP_RANGE), 1e-9);
+    assert.equal(resaleWorth("K", liquid), 0);
+    assert.equal(resaleWorth("Z"), 1.5);
+    assert.equal(resaleWorth("GH"), 0);
   });
 });
 

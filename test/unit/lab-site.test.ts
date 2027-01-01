@@ -101,7 +101,7 @@ const nextRoom = (): string => `W${10 + roomSeq++}N10`;
 
 const PROFITABLE_MARKET = makeMarket({ energy: 1, O: 1, H: 1, OH: 20 });
 const MODEST_MARKET = makeMarket({ energy: 1, O: 1, H: 1, OH: 3 });
-const UNPROFITABLE_MARKET = makeMarket({ energy: 1, O: 1, H: 1, OH: 1.5 });
+const UNPROFITABLE_MARKET = makeMarket({ energy: 1, O: 1, H: 1, OH: 1 });
 const PLENTY_OH = { O: 10000, H: 10000 };
 
 function makeSurvey(opts: {

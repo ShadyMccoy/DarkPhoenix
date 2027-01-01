@@ -44,7 +44,10 @@ function world(botFile: string, { goods = { O: 20000, H: 20000 }, prices = {} }:
 }
 
 function setPrices(sim: any, prices: Record<string, number>): void {
-  for (const r of Object.keys(prices)) sim.setHistory(r, Array(14).fill(prices[r]));
+  for (const r of Object.keys(prices)) {
+    sim.setHistory(r, Array(14).fill(prices[r]));
+    for (const day of sim.marketHistory[r]) day.volume = 500000;
+  }
 }
 
 const jobOf = (sim: any, name: string): string => sim.memoryData.creeps?.[name]?.job ?? "";
