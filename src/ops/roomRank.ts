@@ -1,11 +1,12 @@
-import { Far, plan } from "./imagine";
-import { Flood, Place, TerrainOf, limitRooms, roomsApart, roomsConnect } from "./paths";
+import { Far, RemoteMineralSpec, plan } from "./imagine";
+import { Flood, Place, TerrainOf, inKeeperCentre, limitRooms, roomsApart, roomsConnect } from "./paths";
 import { ObservedNode, RoomRankEntry } from "./ambient";
 import { holderIn, huntWalk, lastHolder, marketHistory } from "./nodes";
+import { creditWorth } from "./worth";
+import { effectiveWorth } from "./trade";
 import { openTerrainOf } from "./rooms";
 import { planSpawnSpot } from "./placement";
 import { rankOwnerSig } from "./colonies";
-import { usualWorth } from "./worth";
 
 interface Spot {
   x: number;
@@ -69,6 +70,7 @@ interface Reach {
   far: (Far & { id: string })[];
   reserves: Record<string, number>;
   dens: Record<string, { walk: number; lap: number }>;
+  remoteMinerals: RemoteMineralSpec[];
 }
 
 const STALE_TICKS = 10000;
@@ -135,7 +137,7 @@ class Base {
   private *measure(held: string[]): Steps<Reach | null> {
     const open = this.open(held);
     const flood = new Flood(open, this.at, held);
-    const out: Reach = { far: [], reserves: {}, dens: {} };
+    const out: Reach = { far: [], reserves: {}, dens: {}, remoteMinerals: [] };
     const shut = Object.keys(this.world).filter(n => !open(n));
     for (const name of held) {
       const sources: ObservedNode[] = this.world[name].sources.map(s => ({
@@ -153,10 +155,24 @@ class Base {
     }
     for (const name of this.names) {
       if (!open(name) || !roomsConnect(open, this.room, name)) continue;
-      const { sources, controller } = this.world[name];
+      const { sources, controller, mineral, lairs } = this.world[name];
       for (const s of sources) {
         const walk = flood.walk({ room: name, x: s.x, y: s.y }, 1)?.dist ?? Infinity;
         if (walk <= REACH) out.far.push({ id: s.id, room: name, walk, rich: !controller });
+        yield;
+      }
+      if (mineral && mineral.amount > 0 && (out.dens[name] || inKeeperCentre(name))) {
+        const walk = flood.walk({ room: name, x: mineral.x, y: mineral.y }, 1)?.dist ?? Infinity;
+        if (walk <= REACH) {
+          out.remoteMinerals.push({
+            room: name,
+            type: mineral.type,
+            amount: mineral.amount,
+            walk,
+            worth: mineral.worth,
+            guarded: Boolean(lairs)
+          });
+        }
         yield;
       }
       const toClaim = controller && flood.walk({ room: name, x: controller.x, y: controller.y }, 1)?.dist;
@@ -182,7 +198,8 @@ class Base {
       dens: reach.dens,
       ...(mineral && walk < Infinity
         ? { mineral: { type: mineral.type, amount: mineral.amount, worth: mineral.worth, walk } }
-        : {})
+        : {}),
+      ...(reach.remoteMinerals.length > 0 ? { remoteMinerals: reach.remoteMinerals } : {})
     });
     yield;
     const keepers: string[] = [];
@@ -262,6 +279,8 @@ function liveWorld(): Record<string, LandFacts> {
   const entry = (room: string): LandFacts => world[room] ?? (world[room] = { sources: [] });
   const facts = Memory.opsRooms ?? {};
   const prices = marketHistory();
+  const hasMarket = creditWorth(prices) !== null;
+  const market = { usual: prices.usual, bids: () => [] };
   for (const [room, fact] of Object.entries(facts)) {
     const land = entry(room);
     if (fact.guards && fact.guards.length > 0) land.lairs = fact.guards.length;
@@ -269,7 +288,7 @@ function liveWorld(): Record<string, LandFacts> {
       const amount = typeof MINERAL_DENSITY !== "undefined" ? MINERAL_DENSITY[fact.mineral.density] ?? 0 : 0;
       if (amount > 0) {
         const { x, y, type } = fact.mineral;
-        land.mineral = { x, y, type, amount, worth: usualWorth(type, prices) };
+        land.mineral = hasMarket ? { x, y, type, amount, worth: effectiveWorth(type, market) } : { x, y, type, amount };
       }
     }
   }

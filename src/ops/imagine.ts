@@ -1,3 +1,4 @@
+import { MIN_LOT, Market, usualWorth } from "./worth";
 import { NodeGraph, OpPlan, WorldNode } from "./types";
 import type { Op, OpKind, Score } from "./contract";
 import { kindOfId, scoreAt, targetKindOf, typeOf } from "./kinds";
@@ -5,7 +6,6 @@ import type { Flow } from "./flow";
 import { KEEPER_SOURCE_RATE } from "../primitives";
 import { planRoom } from "./planner";
 import { rateOf } from "./flow";
-import { usualWorth } from "./worth";
 
 export interface SourceSpec {
   walk: number;
@@ -19,6 +19,20 @@ export interface Far {
   rich?: boolean;
   spots?: number;
   swampTiles?: number;
+}
+
+export interface MineralSpec {
+  type: string;
+  amount: number;
+  walk: number;
+  worth?: number;
+  spots?: number;
+  swampTiles?: number;
+}
+
+export interface RemoteMineralSpec extends MineralSpec {
+  room: string;
+  guarded?: boolean;
 }
 
 export interface ImaginedLinks {
@@ -35,8 +49,9 @@ export interface Imagined {
   controllerSpots?: number;
   upgradeSwampTiles?: number;
   reserves?: Record<string, number>;
-  dens?: Record<string, { walk: number; lap: number }>;
-  mineral?: { type: string; amount: number; walk: number; worth?: number; spots?: number; swampTiles?: number };
+  dens?: Record<string, { walk: number; lap: number; mineralLap?: number }>;
+  mineral?: MineralSpec;
+  remoteMinerals?: RemoteMineralSpec[];
   bank?: number;
   neighbour?: { walk: number; rcl: number; bank?: number; swampTiles?: number };
   links?: ImaginedLinks;
@@ -155,6 +170,7 @@ export function imagine(room: Imagined): NodeGraph {
     reserves = {},
     dens = {},
     mineral,
+    remoteMinerals = [],
     links,
     labs,
     relays,
@@ -274,7 +290,7 @@ export function imagine(room: Imagined): NodeGraph {
     store: { energy: 0, getFreeCapacity: () => 300000 }
   };
   const terminalNode =
-    mineral || hasLabs
+    mineral || remoteMinerals.length > 0 || hasLabs
       ? node("terminal:home", "terminal", HOME, {
           spots: 8,
           terminal: desk as unknown as StructureTerminal
@@ -296,6 +312,22 @@ export function imagine(room: Imagined): NodeGraph {
     join(spawnNode, mineralNode, mineral!.walk, mineral!.swampTiles);
     join(terminalNode, mineralNode, mineral!.walk, mineral!.swampTiles);
   }
+  const remoteMineralNodes: WorldNode[] = remoteMinerals.map((m, i) => {
+    const rn = node(`mineral:remote:${i}`, "mineral", m.room, {
+      spots: m.spots ?? 5,
+      mineralType: m.type as MineralConstant,
+      mineralAmount: m.amount,
+      mineral: {
+        mineralType: m.type,
+        mineralAmount: m.amount,
+        pos: at(25, 25, m.room)
+      } as unknown as Mineral,
+      extractor: { structureType: STRUCTURE_EXTRACTOR } as unknown as StructureExtractor
+    });
+    join(spawnNode, rn, m.walk, m.swampTiles);
+    if (terminalNode) join(terminalNode, rn, m.walk, m.swampTiles);
+    return rn;
+  });
   const labNode =
     hasLabs && terminalNode
       ? node("lab:home", "lab", HOME, {
@@ -314,7 +346,7 @@ export function imagine(room: Imagined): NodeGraph {
     join(spawnNode, labNode, 1);
     join(terminalNode, labNode, 1);
   }
-  const extras = [terminalNode, mineralNode, labNode].filter((n): n is WorldNode => n !== null);
+  const extras = [terminalNode, mineralNode, ...remoteMineralNodes, labNode].filter((n): n is WorldNode => n !== null);
   spawnNode.walks = {};
   for (const s of spawns) {
     const walks: Record<string, number> = {};
@@ -338,14 +370,42 @@ export function imagine(room: Imagined): NodeGraph {
   for (const s of sourceNodes) miningRoomOf[s.id] = HOME;
   const graphDens: NonNullable<NodeGraph["dens"]> = {};
   for (const [name, den] of Object.entries(dens)) {
+    const hasMineralLair = remoteMinerals.some(m => m.room === name && (m.guarded ?? true));
     graphDens[name] = {
       ...den,
       hops: [],
       lairs: [],
       keepers: [],
+      ...(hasMineralLair
+        ? {
+            mineralLairs: [{} as StructureKeeperLair],
+            mineralLap: den.mineralLap ?? den.lap + 40
+          }
+        : {}),
       sources: remotes.filter(r => r.room === name).length
     };
   }
+  const mineralWorths = new Map<string, number>();
+  if (mineral?.worth !== undefined) mineralWorths.set(mineral.type, mineral.worth);
+  for (const m of remoteMinerals) {
+    if (m.worth !== undefined && !mineralWorths.has(m.type)) mineralWorths.set(m.type, m.worth);
+  }
+  const market: Market | undefined =
+    mineralWorths.size > 0
+      ? {
+          usual: resource => {
+            if (resource === RESOURCE_ENERGY) return 1;
+            const w = mineralWorths.get(resource);
+            if (w === undefined) return null;
+            return w > 0 ? w : 0;
+          },
+          bids: resource => {
+            const w = mineralWorths.get(resource);
+            if (w === undefined || w <= 0) return [];
+            return [{ id: `imagined:${resource}`, price: w, amount: MIN_LOT, range: 0 }];
+          }
+        }
+      : undefined;
   const firstSourceLinked = Boolean(sourceNodes.find(s => s.id === "src:0")?.link);
   return {
     tick: 1000,
@@ -377,8 +437,10 @@ export function imagine(room: Imagined): NodeGraph {
     sourceNodes,
     relayNodes,
     mineralNode,
+    ...(remoteMineralNodes.length > 0 ? { remoteMinerals: remoteMineralNodes } : {}),
     terminalNode,
     labNode,
+    ...(market ? { market } : {}),
     banks,
     openSites: [],
     sitesById: {},
@@ -414,13 +476,58 @@ function mineralExtracted(ops: Op[]): number {
   }, 0);
 }
 
-function oreNet(settled: OpPlan, mineral: Imagined["mineral"]): number {
-  const rate = mineralExtracted(settled.ops);
-  const crewEt = settled.ops.reduce((n, o) => (hireTraits(o)?.domain === "mineral" ? n + energyTaken(o.score) : n), 0);
-  if (!mineral || rate <= 0) return 0;
-  const digs = mineral.amount / rate;
+function mineralNodeIdOf(op: Op): string | undefined {
+  if (op.kind === "mineMineral") return op.inputs.mineralNodeId;
+  if (op.kind === "haulMineral") return op.inputs.supply.at;
+  return undefined;
+}
+
+function depositNet(spec: MineralSpec, rate: number, crewEt: number): number {
+  if (rate <= 0) return 0;
+  const digs = spec.amount / rate;
   const share = digs / (digs + MINERAL_REGEN_TIME);
-  return Math.max(0, share * (rate * (mineral.worth ?? usualWorth(mineral.type)) - crewEt));
+  return Math.max(0, share * (rate * (spec.worth ?? usualWorth(spec.type)) - crewEt));
+}
+
+function oreNet(settled: OpPlan, room: Imagined, graph?: NodeGraph): number {
+  const { mineral, remoteMinerals } = room;
+  if (!remoteMinerals || remoteMinerals.length === 0) {
+    const rate = mineralExtracted(settled.ops);
+    const crewEt = settled.ops.reduce(
+      (n, o) => (hireTraits(o)?.domain === "mineral" ? n + energyTaken(o.score) : n),
+      0
+    );
+    return mineral ? depositNet(mineral, rate, crewEt) : 0;
+  }
+  const opsById = new Map<string, Op>();
+  for (const o of settled.ops) opsById.set(o.id, o);
+  const buckets = new Map<string, { spec: MineralSpec; rate: number; crewEt: number }>();
+  for (let i = 0; i < remoteMinerals.length; i++) {
+    const id = graph?.remoteMinerals?.[i]?.id ?? `mineral:remote:${i}`;
+    buckets.set(id, { spec: remoteMinerals[i], rate: 0, crewEt: 0 });
+  }
+  const home = mineral ? { spec: mineral, rate: 0, crewEt: 0 } : null;
+  for (const o of settled.ops) {
+    const { domain, boundary } = typeOf(o.kind).traits;
+    if (
+      domain === "mineral" &&
+      boundary &&
+      !(o.score.takes ?? []).some(f => f.good === "mineral" || f.good === "credits")
+    ) {
+      const id = mineralNodeIdOf(o);
+      const bucket = (id !== undefined ? buckets.get(id) : undefined) ?? home;
+      if (bucket) bucket.rate += rateOf(o.score, "mineral");
+    }
+    if (hireTraits(o)?.domain === "mineral") {
+      const targetOp = opsById.get(o.id.slice(o.id.indexOf(":") + 1));
+      const id = targetOp ? mineralNodeIdOf(targetOp) : undefined;
+      const bucket = (id !== undefined ? buckets.get(id) : undefined) ?? home;
+      if (bucket) bucket.crewEt += energyTaken(o.score);
+    }
+  }
+  let total = home ? depositNet(home.spec, home.rate, home.crewEt) : 0;
+  for (const b of buckets.values()) total += depositNet(b.spec, b.rate, b.crewEt);
+  return total;
 }
 
 const isRegularBody = (target: OpKind): boolean => {
@@ -449,7 +556,7 @@ export function evaluatePlan(
     const oneHireEt = energyTaken(oneHireScore(hire));
     return n + (dutyRate > 0 ? oneHireEt / dutyRate : energyTaken(hire.score));
   }, 0);
-  const ore = oreNet(settled, room.mineral);
+  const ore = oreNet(settled, room, graph);
   const bankIds = new Set((graph?.banks ?? []).map(b => b.id));
   const bankRooms = new Set((graph?.banks ?? []).map(b => b.room));
   const sent = settled.ops.reduce((n, o) => {
