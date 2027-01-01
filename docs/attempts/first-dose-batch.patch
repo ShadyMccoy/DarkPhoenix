@@ -1,0 +1,59 @@
+diff --git a/src/ops/labs.ts b/src/ops/labs.ts
+index a715cf2..9c11dcf 100644
+--- a/src/ops/labs.ts
++++ b/src/ops/labs.ts
+@@ -170,11 +170,16 @@ function chooseLastStep(goal: LabGoal, current: string | null, deepestFirst: str
+   return current && open.includes(current) ? current : open[0] || null;
+ }
+ 
++function intermediateCap(goal: LabGoal, stock: Goods): number {
++  return (stock[goal.target] || 0) > 0 ? goal.batch : goal.batch / 2;
++}
++
+ export function chooseReaction(goal: LabGoal, current: string | null, labCount: number, stock: Goods): string | null {
+   const has = (resource: string): number => stock[resource] || 0;
+   const wanted = (product: string, level: number): boolean => product === goal.target || has(product) < level;
+   const floor = FIRE * labCount;
+-  if (current && wanted(current, goal.batch) && recipeOf(current)?.every(r => has(r) >= floor)) return current;
++  if (current && wanted(current, intermediateCap(goal, stock)) && recipeOf(current)?.every(r => has(r) >= floor))
++    return current;
+   const ready = (r: string): boolean => has(r) >= (recipeOf(r) ? goal.batch / 2 : floor);
+   const deepestFirst = recipeChain(goal.target).reverse();
+   const next = deepestFirst.find(p => wanted(p, goal.batch / 2) && recipeOf(p)!.every(ready));
+@@ -563,10 +568,11 @@ export function planLabs(world: LabWorld, goal: LabGoal | null, making: string |
+   const recipe = recipeOf(make)!;
+   const roles = assignRoles(world, recipe, (REACTION_TIME as Goods)[make]);
+   if (worker) {
+-    const remaining = make === goal.target ? Infinity : goal.batch - (stock[make] || 0);
++    const cap = intermediateCap(goal, stock);
++    const remaining = make === goal.target ? Infinity : Math.max(0, cap - (stock[make] || 0));
+     const activeCount = roles.ring.length + roles.crowd.length;
+     const closing = remaining <= CLOSING_ROUNDS * FIRE * activeCount;
+-    const next = closing && chooseReaction(goal, null, activeCount, { ...stock, [make]: goal.batch });
++    const next = closing && chooseReaction(goal, null, activeCount, { ...stock, [make]: cap });
+     const upcoming = (next && recipeOf(next)) || [];
+     const { withdraws, transfers } = serviceTasks(world, worker, roles, recipe, make, remaining, upcoming);
+     if (withdraws.length > 0 || transfers.length > 0 || !roles.boost || roles.ring.length >= 3) {
+diff --git a/test/unit/chemistry.test.ts b/test/unit/chemistry.test.ts
+index 7c6be59..ec5a951 100644
+--- a/test/unit/chemistry.test.ts
++++ b/test/unit/chemistry.test.ts
+@@ -127,6 +127,18 @@ describe("gym 2: what the labs make", () => {
+     assert.isNull(chooseReaction(goal, null, 6, { X: 105, OH: 60 }));
+   });
+ 
++  it("stops intermediates at half-batch while target stock is empty, then keeps full-batch hysteresis", () => {
++    const goal = { target: "GH", batch: 1000 };
++    const ulHalf = { U: 1000, L: 1000, Z: 1000, K: 1000, H: 1000, UL: 500 };
++    assert.equal(chooseReaction(goal, "UL", 3, ulHalf), "ZK");
++    const bothHalf = { U: 1000, L: 1000, Z: 1000, K: 1000, H: 1000, UL: 500, ZK: 500 };
++    assert.equal(chooseReaction(goal, "ZK", 3, bothHalf), "G");
++    const gHalf = { U: 1000, L: 1000, Z: 1000, K: 1000, H: 1000, G: 500 };
++    assert.equal(chooseReaction(goal, "G", 3, gHalf), "GH");
++    const withTarget = { ...ulHalf, GH: 10 };
++    assert.equal(chooseReaction(goal, "UL", 3, withTarget), "UL");
++  });
++
+   it("posts: two neighbouring tiles, the first at the terminal, reaching every lab", () => {
+     const labs = [
+       { x: 11, y: 10 },
