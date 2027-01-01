@@ -4314,9 +4314,10 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         ((inUse ?? 0) > 0 && stock <= offerFloor) ||
         (isRawBoost && labReserve > 0 && stock <= labReserve);
       if (asks.length > 0 && credit !== null && credits > 0 && !neededForLabs && !isThin(ore, market)) {
-        const usual = Math.max(inUse ?? 0, usualWorth(ore, market));
-        const keepFloor = Math.max(holdWorth(usual, stock), own && stock <= own.amount ? own.worth : 0);
-        const keepUnits = reserveUnits > 0 ? Math.ceil(Math.max(0, reserveUnits - (stock - atDesk))) : 0;
+        const marketUsual = usualWorth(ore, market);
+        const keepFloor = Math.max(holdWorth(marketUsual, stock), own && stock <= own.amount ? own.worth : 0);
+        const offerKeep = Math.max(reserveUnits, (inUse ?? 0) > 0 ? offerFloor : 0);
+        const keepUnits = offerKeep > 0 ? Math.ceil(Math.max(0, offerKeep - (stock - atDesk))) : 0;
         const surplus = Math.max(0, atDesk - keepUnits);
         const rawTranche = Math.floor(Math.min(surplus, MINERAL_OFFER_TRANCHE));
         const patientP = keepFloor > 0 ? thousandths(keepFloor / credit / (1 - MARKET_CUT)) : null;
