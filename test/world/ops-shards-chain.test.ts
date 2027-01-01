@@ -12,7 +12,7 @@ const OPEN = BORDERED_TERRAIN.map((row, y) =>
     .map((c, x) => ((x % 49 === 0 && y > 20 && y < 30) || (y % 49 === 0 && x > 20 && x < 30) ? "." : c))
     .join("")
 );
-const gate = (shard: string, x: number): object => ({ type: "portal", x, y: 10, destination: { shard, room: GATE } });
+const gate = (shard: string, x: number, room = GATE): object => ({ type: "portal", x, y: 10, destination: { shard, room } });
 const wild = (id: string, sources: number): object[] => [
   { type: "controller", x: 25, y: 10 },
   ...Array.from({ length: sources }, (_, i) => ({ type: "source", _id: `${id}${i}`, x: 12 + i * 20, y: 35 }))
@@ -84,6 +84,19 @@ describe("ops scouts through one shard to the next", function () {
     run(2200);
     assert.equal(hired.size, sent, "scouts sent after all was seen");
     for (const trip of Object.values<string[]>(trips)) assert.deepEqual(trip, [...new Set(trip)].sort(), "turned back");
+    assert.deepEqual(errors(), []);
+  });
+
+  it("a portal back to a part of the home shard nobody has seen is an exit like any other", () => {
+    const { home, middle, run, errors } = chain(bot.file, { ...SCOUTED });
+    const FAR = "W20S30";
+    middle.addRoomObjects(GATE, [gate("shard0", 40, FAR)]);
+    home.addRoom(FAR, OPEN, [gate("shard1", 10)]);
+    home.addRoom("W21S30", OPEN);
+    home.addRoom("W21S31", OPEN, wild("far", 2));
+    const seen = (room: string): boolean => home.memoryData.opsRooms?.[room]?.seen !== undefined;
+    assert.isTrue(run(9000, () => seen(FAR)), "never came back out on shard0");
+    assert.isTrue(run(6000, () => seen("W21S31")), "looked no further than where it came out");
     assert.deepEqual(errors(), []);
   });
 

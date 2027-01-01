@@ -3,7 +3,7 @@
  * workmen dig there and build the first spawn. From then on the room plans for itself like any other.
  */
 import { NEWS_EVERY, addressOf, gateTo, splitCpu, tellNews } from "./shards";
-import { Outpost, bestLand, lostRooms, newsOf, readBase, readOutposts, worldNodes } from "./nodes";
+import { Outpost, bestLand, hasReachableHub, lostRooms, newsOf, readBase, readOutposts, worldNodes } from "./nodes";
 import { runClaim, runPioneer, runScout, runUnclaim } from "./ops";
 import { WorldNode } from "./types";
 import { markFirstSpawn } from "./sites";
@@ -245,13 +245,22 @@ function sightsFor(scout: Creep, { gate, unseen, beyond }: Outpost): string[] {
   return goesOn ? [beyond[0]] : unseen;
 }
 
+const isScout = (c: Creep): boolean => c.body.every(p => p.type === MOVE);
+
+/** With a spawn on the shard its rooms run the creeps, all but a scout that came out where none of them can be reached. */
+function crewHere(): Creep[] {
+  const creeps = Object.values(Game.creeps);
+  if (Object.keys(Game.spawns).length === 0) return creeps;
+  return creeps.filter(c => !c.memory.job && isScout(c) && !hasReachableHub(c.room.name));
+}
+
 export function runOutposts(): void {
   const unclaimed = new Set<string>();
   for (const ctrl of lostRooms()) {
     if (runUnclaim(ctrl) && ctrl.room?.name) unclaimed.add(ctrl.room.name);
   }
   const tells = Game.time % NEWS_EVERY === 0;
-  const crew = Object.keys(Game.spawns).length === 0 ? Object.values(Game.creeps) : [];
+  const crew = crewHere();
   if (crew.length === 0 && !tells) return;
   const outposts = readOutposts();
   const base = readBase();
@@ -282,7 +291,7 @@ export function runOutposts(): void {
     const post = outposts.find(({ gate }) => gate.room === (c.memory.opRoom ?? c.room.name));
     if (!post) continue;
     c.memory.opRoom = post.gate.room;
-    if (c.body.every(p => p.type === MOVE)) runScout(post.gate.room, sightsFor(c, post), c);
+    if (isScout(c)) runScout(post.gate.room, sightsFor(c, post), c);
     else if (!base && c.getActiveBodyparts(CLAIM) > 0) {
       const goal = bestLand(post.gate);
       if (goal) runClaim(goal, c);

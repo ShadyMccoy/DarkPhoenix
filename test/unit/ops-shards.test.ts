@@ -377,7 +377,14 @@ describe("ops/shards", () => {
       assert.isFalse(look("home", told("E1N1", [], 0))("middle"));
     });
 
-    it("scouts only go further out: not home, not sideways", () => {
+    it("a room not seen yet is worth it on any shard, also on one come from", () => {
+      look("middle");
+      const home = Memory.opsRooms!.E1N1.gates![0].to.shard;
+      assert.isFalse(worthLooking(makeGate(home, "E1N1")));
+      assert.isTrue(worthLooking(makeGate(home, "W9N9")));
+    });
+
+    it("to rooms already seen, scouts only go further out: not home, not sideways", () => {
       const fromMiddle = look("middle");
       assert.isTrue(fromMiddle("last"));
       assert.isFalse(fromMiddle("home"));

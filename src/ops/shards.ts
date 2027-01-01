@@ -125,13 +125,15 @@ function shardsOut(): Record<string, number> {
   return out;
 }
 
-/** Whether a scout is of use beyond: the shard runs our code, lies further out than this one, so that nobody turns
- * back, and has not said that all is seen there and behind it. */
+/** Whether a scout is of use beyond, on a shard that runs our code. A room not seen yet is, on any shard. One that is
+ * seen is only for what lies behind it, and only further out, or scouts would go back and forth. */
 export function worthLooking({ to }: Gate): boolean {
   if (!liveShards().includes(to.shard)) return false;
+  const news = newsFrom(to.shard);
+  const there = news.find(n => n.room === to.room);
+  if (news.length > 0 && !there) return true;
   const out = shardsOut();
   if (!(out[to.shard] > out[Game.shard.name])) return false;
-  const there = newsFrom(to.shard).find(n => n.room === to.room);
   return !there || there.unseen !== 0 || (there.beyond ?? 0) > 0;
 }
 
