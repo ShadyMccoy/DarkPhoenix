@@ -22,7 +22,6 @@ import {
 } from "./boostLend";
 import type { BuildBoost, UpgradeBoost } from "../sizing";
 import { CREEP_LIFE, SPAWN_RATE, bodyCost } from "../primitives";
-import { BATCH } from "./chemistry";
 import {
   DEFAULT_ENERGY_RESERVE,
   MineralSendPlan,
@@ -92,6 +91,7 @@ import { buildNodeGraph, distTo, hasReachableHub, huntBoostNeeds, worldNodes } f
 import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
 import { spareCpu, tickRoomRanks } from "./roomRank";
+import { BATCH } from "./chemistry";
 import { MIN_LOT } from "./worth";
 import { Tile } from "./sacs";
 import { bankReserve } from "./stock";
