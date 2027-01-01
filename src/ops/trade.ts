@@ -717,15 +717,19 @@ export function roleBoostUses(demand: BoostDemand, held: Record<string, number>)
   if (hunterHeal > 0) {
     const extraPerDose =
       (demand.hunterHealGainEt ?? 0) > 0 ? ((demand.hunterHealGainEt ?? 0) * CREEP_LIFE_TIME) / hunterHeal : 0;
-    const healPartValue = FIGHT_PART_COST.heal + PART_COST.move + 2 * SPAWN_TICKS_PER_PART * spawnWorth;
-    addPartUses(
-      uses,
-      HEAL,
-      "heal",
-      hunterHeal,
-      f => ((f - 1) * healPartValue + extraPerDose - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL,
-      held
-    );
+    const loWorth = (extraPerDose - LAB_BOOST_ENERGY) / LAB_BOOST_MINERAL;
+    if (loWorth > 0) {
+      addScaledUses(
+        uses,
+        HEAL,
+        "heal",
+        hunterHeal,
+        () => hunterHeal,
+        () => loWorth,
+        held,
+        boost => boost === "LO"
+      );
+    }
   }
   return uses;
 }
