@@ -6281,11 +6281,22 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     return ctrl?.reservedUntil ? Math.max(0, ctrl.reservedUntil - (graph.tick ?? 0)) : 0;
   };
   const crewOf = (id: string): number => countJobStaff(jobCreeps(id), 0) + (hired?.get(id) ?? 0);
+  const claimPartsOf = (c: Creep, fallback: number): number =>
+    c.spawning
+      ? c.body?.reduce((sum, p) => sum + (p.type === CLAIM ? 1 : 0), 0) || fallback
+      : c.getActiveBodyparts(CLAIM);
+  const reserveLiveClaims = (op: Op): number => {
+    if (op.kind !== "reserve") return 0;
+    const bodyClaim = op.body.claim ?? 0;
+    let total = (hired?.get(op.id) ?? 0) * bodyClaim;
+    for (const c of jobCreeps(op.id)) {
+      if (isAlive(c, 0)) total += claimPartsOf(c, bodyClaim);
+    }
+    return total;
+  };
   const reserveNetGain = (op: Op): number => {
     if (op.kind !== "reserve") return 0;
-    const claimsOf = (c: Creep): number => (isAlive(c, 0) ? c.getActiveBodyparts(CLAIM) : 0);
-    const working = jobCreeps(op.id).reduce((sum, c) => sum + claimsOf(c), 0);
-    const claim = working + (op.body.claim ?? 0) * (1 + (hired?.get(op.id) ?? 0));
+    const claim = reserveLiveClaims(op) + (op.body.claim ?? 0);
     if (claim <= 0) return 0;
     const walk = op.inputs.crew?.walk ?? Math.max(0, op.replaceLead - 15);
     return (claim - 1) * Math.max(0, CLAIM_LIFE - walk);
@@ -6424,6 +6435,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     staffOf,
     idleReservation,
     reserveRemTicks,
+    reserveLiveClaims,
     reserveNetGain,
     isCushionedReserve,
     crewOf,
@@ -6535,6 +6547,7 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     staffOf,
     idleReservation,
     reserveRemTicks,
+    reserveLiveClaims,
     reserveNetGain,
     isCushionedReserve,
     crewOf,
@@ -7122,15 +7135,17 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   if (!waitingForEnergy && energyAvailable >= energyCapacityAvailable) {
     const earlyResCap = graph.rooms[graph.roomName]?.rcl === 7 ? RESERVE_EARLY_RCL7_CAP : RESERVE_CAP;
     const earlyResCandidates = plan.ops
-      .filter(
-        op =>
-          op.kind === "reserve" &&
-          !op.retiring &&
-          !idleReservation(op) &&
-          crewOf(op.id) < (graph.nodes[op.inputs.controllerNodeId]?.spots ?? 1) &&
-          reserveRemTicks(op) + reserveNetGain(op) <= earlyResCap &&
-          opsBodyCost(op.body) <= energyAvailable - reserve
-      )
+      .filter(op => {
+        if (op.kind !== "reserve" || op.retiring || idleReservation(op)) return false;
+        const spots = graph.nodes[op.inputs.controllerNodeId]?.spots ?? 1;
+        const liveCrew = crewOf(op.id);
+        if (liveCrew >= spots) return false;
+        const bodyClaim = op.body.claim ?? 0;
+        if (bodyClaim > 1 ? liveCrew > 0 : reserveLiveClaims(op) >= 2) return false;
+        return (
+          reserveRemTicks(op) + reserveNetGain(op) <= earlyResCap && opsBodyCost(op.body) <= energyAvailable - reserve
+        );
+      })
       .sort((a, b) => reserveRemTicks(a) - reserveRemTicks(b) || b.priority - a.priority);
     for (const op of earlyResCandidates) {
       const blocker = imminentVital(op);
