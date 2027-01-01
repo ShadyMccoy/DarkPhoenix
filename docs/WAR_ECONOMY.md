@@ -178,3 +178,34 @@ Following DarkPhoenix's gym-first, measured-not-vibes discipline, prove phalanx 
 2. **Wartime sizing & boost demand** in `src/sizing.ts`, `src/ops/trade.ts`, `src/ops/chemistry.ts`, and `src/ops/boostShare.ts` (add `ZH`/`KO`/`GO` boost multipliers, specialist quad bodies, automatic market buying & rear→front boost shipping, `T3 → T2 → T1` fallback).
 3. **Theater intel & target dossier** in `src/ops/nodes.ts` + `war.ts` (enemy owned rooms, safe mode state, tower fingerprint, enemy remotes, breach targets; civilian avoidance preserved while war ops enter).
 4. **Wartime empire allocation & FOB expansion** in `src/ops/empire.ts`, `src/ops/colonies.ts`, and `src/ops/planner.ts` (sink switch, multi-foundry pooling, FOB proximity scoring & RCL build-up payback, remote harasser ops, phalanx ops in `src/ops/contract.ts` / `src/ops/kinds.ts`).
+
+---
+
+## 8. Thought-Experiment Addendum (2027-01-01)
+
+Additional doctrine notes (unimplemented; ideas to test in gyms when war work resumes):
+
+### Backline RCL 8 Spawn → RCL 6 FOB Renew → Boost
+- **Order of operations (hard Screeps rule):** backline RCL 8 rooms spawn unboosted fighter bodies → walk them to the FOB → **renew at the FOB spawn first** → **boost at the FOB labs**. `spawn.renewCreep()` rejects boosted creeps, and delaying boosts keeps expensive T3 compounds off the road during transit.
+- **Throughput multiplier:** renewing a 50-part creep restores `floor(600 / 50) = 12` ticks of TTL per spawn tick (vs. `150` spawn ticks to build locally). One RCL 6 FOB spawn can top off many more fighters than it could spawn itself, easing the spawn-capacity floor in Section 1.
+- **Energy trade-off:** `renewCreep` costs `1.2×` per tick of life restored compared to spawning—worth paying on a short walk (say 15–25% of TTL) when backline spawns are idle and frontline TTL/proximity is the bottleneck.
+- **Two constraints to respect:**
+  1. **Unboosted `10M / 40 other` fatigue:** without `XZHO2`, a T3-ratio body has `4×` less move power (`2` ticks/tile on roads, `4` on plains, `20` on swamp). Feeder rooms should sit ~1–3 rooms behind the FOB on paved roads so transit doesn't eat TTL and renew ticks.
+  2. **RCL 6 lab cap (`3` labs):** a single RCL 6 FOB cannot hold a full 6-lab Boost Bar. Either **specialize paired RCL 6 FOBs** (e.g., `XZHO2` + `XGHO2` + one role boost per FOB), rotate compounds between waves, or push the FOB to **RCL 7** (`6` labs) when payback allows.
+
+### Active Defense: In-Transit Interception & "Shield Wall"
+- **Intercept before owned rooms:** with high visibility from planted `1-MOVE` scouts and observers (`OBSERVER_RANGE = 10`), intercepting enemy squads in neutral/transit rooms avoids rampart/storage risk, denies enemy repairers and safe mode, and exploits swamp/choke terrain.
+- **Reuse anti-room flow fields (`src/ops/flowField.ts`):** swap Dijkstra seeds from static enemy structures to a **containment arc / intercept centroid** between the enemy cluster and the room being protected. Hydrodynamic occupancy bumping naturally spreads friendly creeps into a surround/concave shield wall at `O(1)` CPU per creep.
+- **Moving-target cadence:** refresh the coarse intercept field every ~5–10 ticks on the predicted centroid/choke and use cheap local contact steering at range 1–2, avoiding per-tick Dijkstra rebuilds. In transit rooms `towerDps` is `0`; in owned rooms friendly tower coverage becomes a terrain bonus rather than a penalty.
+
+### Unified War-Economy Scoring (`OpScore`)
+- Treat combat objectives as the same currency as peacetime ops, plugging directly into `OpScore` / `OpResources` (`src/ops/types.ts`) alongside `SINK_WORTH` (`src/ops/planner.ts`):
+  - **Consumes:** `energyEt`, `spawnPartsEt`, `cpuPerTick`, plus boost compound demand.
+  - **Delivery:** `deliveryTicks` and `arrivalTtl`, allowing the planner to compare local spawning directly against backline spawn → FOB renew → boost.
+  - **Tunable reward curves:**
+    - **Home defense:** hard priority floor when an owned room is threatened.
+    - **In-transit intercept:** scales with enemy combat/boosted parts, inverse distance to the threatened room, and terrain advantage (swamp/choke bonus).
+    - **Enemy room siege:** scales with target RCL/industrial value, drops sharply on safe mode (instant pivot to the next target), and applies diminishing returns past wall-contact / tower-proof saturation.
+    - **Remote harass:** cheap ROI based on enemy `e/t` denied per spawn/CPU tick spent.
+- Keeping defense, interception, siege, and harassment in one scored space avoids brittle mode switches; weights can be tuned in gyms while the same planner allocates spawns, FOBs, boosts, and flow fields continuously.
+
