@@ -72,6 +72,7 @@ import {
   workmanBody
 } from "../sizing";
 import { BANK_KEEP_FREE, storageOf } from "./defs/shared";
+import { BATCH, chooseGoal } from "./chemistry";
 import { BODILESS, PLAN_INTERVAL, kindOfId, makeCrewedOp, makeOp, typeOf } from "./kinds";
 import {
   BOOST_CYCLE,
@@ -113,7 +114,6 @@ import {
 import { BoostRequest, Goods, LabGoal, planRecipe, recipeChain, recipeOf, totalStock } from "./labs";
 import { ClaimTarget, HeldRemote, NodeGraph, Op, OpPlan, OpsBodyShape, Voyage, WorldNode } from "./types";
 import { Flow, flow, flowOf, rateOf } from "./flow";
-import { BATCH, chooseGoal } from "./chemistry";
 import type { Hire, Inputs, OpKind, OpOf, Site } from "./contract";
 import {
   MIN_LOT,
