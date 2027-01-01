@@ -16,6 +16,7 @@ export interface RoomMineralState {
   energyReserve?: number;
   maxFuelPerSend?: number;
   allowSend?: boolean;
+  urgentResources?: Partial<Record<ResourceConstant, boolean>>;
 }
 
 export interface MineralSendPlan {
@@ -42,6 +43,7 @@ interface Deficit {
   receiver: RoomMineralState;
   resource: ResourceConstant;
   remaining: number;
+  urgent: boolean;
 }
 
 interface Candidate {
@@ -203,10 +205,11 @@ export function planMineralSends(
       if (need <= 0) continue;
       const have = readStock(room.terminalStore, resource) + readStock(room.storageStore, resource);
       const missing = need - have;
+      const urgent = Boolean(room.urgentResources?.[resource]);
       const minSend =
-        options.minLot === undefined && RAW_MINERALS.has(resource) && have >= minLot ? minLot * 2 : minLot;
+        !urgent && options.minLot === undefined && RAW_MINERALS.has(resource) && have >= minLot ? minLot * 2 : minLot;
       if (missing >= minSend) {
-        deficits.push({ receiver: room, resource, remaining: missing });
+        deficits.push({ receiver: room, resource, remaining: missing, urgent });
       }
     }
   }
@@ -224,10 +227,13 @@ export function planMineralSends(
       if (sender.room === deficit.receiver.room) continue;
       const range = distance(sender.room, deficit.receiver.room);
       if (!Number.isFinite(range) || range < 0) continue;
-      const surplus = Math.min(
-        senderMineralSurplus(sender, deficit.resource),
-        rawTransferCap(sender, deficit.receiver, deficit.resource)
-      );
+      const urgentOverride = deficit.urgent && !sender.urgentResources?.[deficit.resource];
+      const surplus = urgentOverride
+        ? readStock(sender.terminalStore, deficit.resource)
+        : Math.min(
+            senderMineralSurplus(sender, deficit.resource),
+            rawTransferCap(sender, deficit.receiver, deficit.resource)
+          );
       if (surplus < minLot) continue;
       const fuelBudget = fuelBudgetOf(sender, defaultEnergyReserve, defaultMaxFuel);
       const possible = maxMineralSendable(
@@ -244,6 +250,7 @@ export function planMineralSends(
   }
 
   candidates.sort((a, b) => {
+    if (a.deficit.urgent !== b.deficit.urgent) return a.deficit.urgent ? -1 : 1;
     if (a.range !== b.range) return a.range - b.range;
     if (a.deficit.receiver.room === b.deficit.receiver.room) {
       const fa = BOOST_FAMILY_TIER[a.deficit.resource];
