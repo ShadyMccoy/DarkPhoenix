@@ -175,6 +175,7 @@ const ALL_BOOSTS: ResourceConstant[] = [
 const RAW_BOOST_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
 const HAUL_BOOST_MIN_DIST = 10;
 const BUILD_BOOST_MIN_TICKS = 200;
+const BUILD_BOOST_MIN_ENERGY = 20000;
 const BOOST_MINERAL_PER_PART = 30;
 const BOOST_STAGE_LEAD = 30;
 /** Free space a store must have before ore is sent to it. */
@@ -3282,11 +3283,13 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           let buildBoost: BoostInputLocal | undefined;
           let emitBody = sizedBody;
           let emitTarget = bTarget;
+          let emitScore = sizedScore;
           if (
             boostCtx &&
             !covered &&
             sizedScore.ok &&
             buildEnergyEt >= 5 &&
+            remProg >= BUILD_BOOST_MIN_ENERGY &&
             remProg / Math.max(1, buildEnergyEt) >= BUILD_BOOST_MIN_TICKS
           ) {
             const plainBill = bTarget * (sizedScore.consumes.energyEt - Math.min(buildEnergyEt, sizedScore.outputEt));
@@ -3304,12 +3307,14 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
                 1,
                 Math.min(maxBuilders, Math.ceil(buildEnergyEt / Math.max(cb.outputEt / buildMult, 0.1)))
               );
+              const totalWork = candTarget * candBody.work;
+              if (!hasBoostParts(boostCtx, build, totalWork)) continue;
               const candEnergyUsed = Math.min(buildEnergyEt, candTarget * (cb.outputEt / buildMult));
               const candBill = (candTarget * opsBodyCost(candBody)) / Math.max(1, cs.arrivalTtl ?? 1);
               const extraOut = (buildMult - 1) * candEnergyUsed + (candEnergyUsed - plainOut);
               const priced = priceBoost(
                 boostCtx,
-                [{ mineral: build, parts: candBody.work }],
+                [{ mineral: build, parts: totalWork }],
                 Math.max(0, plainBill),
                 candBill,
                 extraOut,
@@ -3322,17 +3327,18 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
               bestGain = priced.netGainEt;
               emitBody = candBody;
               emitTarget = candTarget;
+              emitScore = cb;
               buildBoost = { minerals: [build], labNodeId: boostCtx.labNodeId };
             }
           }
           if (
-            sizedScore.ok &&
-            (covered || emitTarget * sizedScore.consumes.spawnPartsEt <= capexSpawnLimit || buildBoost)
+            emitScore.ok &&
+            (covered || emitTarget * emitScore.consumes.spawnPartsEt <= capexSpawnLimit || buildBoost)
           ) {
             const crew = reusable.slice(0, emitTarget);
             const crewEt = crew.reduce(
               (sum, c) => sum + rateFor(c, buildEnergyEt),
-              (emitTarget - crew.length) * sizedScore.outputEt
+              (emitTarget - crew.length) * emitScore.outputEt
             );
             ops.push(
               ...makeCrewedOp(
@@ -3351,7 +3357,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
                 { priority: site.structureType === STRUCTURE_ROAD ? 190 : 220, replaceLead }
               )
             );
-            spawnUsed += emitTarget * sizedScore.consumes.spawnPartsEt;
+            spawnUsed += emitTarget * emitScore.consumes.spawnPartsEt;
             const draw = Math.min(crewEt, buildEnergyEt);
             if (tap) {
               const { priority, replaceLead: lead, heartbeat, inputs, kind } = tap;
@@ -3372,9 +3378,9 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
               )} e/t (${site.why})`
             );
             chains.push(
-              `build: ${bTarget}xB(${sizedBody.work}W${sizedBody.carry}C) -> ${site.structureType}@(${site.x},${
+              `build: ${emitTarget}xB(${emitBody.work}W${emitBody.carry}C) -> ${site.structureType}@(${site.x},${
                 site.y
-              }) ~${(bTarget * sizedScore.outputEt).toFixed(1)} p/t`
+              }) ~${(emitTarget * emitScore.outputEt).toFixed(1)} p/t`
             );
           }
         }
@@ -4002,11 +4008,11 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       (sum, s) => (s.structureType === STRUCTURE_ROAD ? sum : sum + Math.max(0, s.progressTotal - s.progress)),
       0
     );
-    if (builderWork === 0 && siteEnergy >= 20000) {
+    if (builderWork === 0 && siteEnergy >= BUILD_BOOST_MIN_ENERGY) {
       const priorBuild = prior?.ops.find((o): o is OpOf<"build"> => o.kind === "build" && !o.retiring);
       if (priorBuild) builderWork = Math.max(0, priorBuild.target) * priorBuild.body.work;
     }
-    const includeBuilder = builderWork > 0 && siteEnergy >= 20000;
+    const includeBuilder = builderWork > 0 && siteEnergy >= BUILD_BOOST_MIN_ENERGY;
     const builderDuty = includeBuilder
       ? Math.min(1, siteEnergy / Math.max(1, builderWork * BUILD_POWER * BOOST_CYCLE))
       : 0;
@@ -4110,7 +4116,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
   /** What our own creeps want, and the raw goods it is made of. */
   const reserved = labState?.reserved ?? {};
   const labChoice = labState?.choice ?? null;
-  const boostState = (() => {
+  const computeBoostState = (skipBuildBoostIds?: Set<string>) => {
     if (!labNode || !terminalNode || labCount < 1 || !labState) return null;
     const goal = labState.choice?.goal;
     const inWork = (r: string): number => inWorkFor(goal, labState.owned, r);
@@ -4143,9 +4149,11 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       if (minerals.length === 0 || boostJobs.has(id)) return;
       boostJobs.set(id, { id, minerals, priority });
     };
+    const unboostedBuilds = new Set<string>(skipBuildBoostIds);
     for (const op of ops) {
-      if (op.retiring) continue;
+      if (op.retiring || op.kind === "react") continue;
       const opBoost = (op.inputs as { boost?: BoostInputLocal }).boost;
+      if (op.kind === "build" && !opBoost) unboostedBuilds.add(op.id);
       if (opBoost) addJob(op.id, opBoost, op.priority);
     }
     if (upgradeMineral) addJob(`upgrade:${ctrlNode.id}`, { mineral: upgradeMineral }, 100);
@@ -4157,6 +4165,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       ) {
         continue;
       }
+      if (op.kind === "build" && unboostedBuilds.has(op.id)) continue;
       const opBoost = (op.inputs as { boost?: BoostInputLocal }).boost;
       if (opBoost) addJob(op.id, opBoost, op.priority);
     }
@@ -4262,7 +4271,8 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       storageMinerals,
       storageEnergy: energyShort > 0 ? Math.min(BOOST_MAX_HAUL_ENERGY, BOOST_ENERGY_PER_PART * parts) : 0
     };
-  })();
+  };
+  const boostState = computeBoostState();
   upgradeBoostRef.value = boostState?.mineral
     ? { mineral: boostState.mineral, labNodeId: boostState.labNodeId }
     : undefined;
@@ -4881,6 +4891,47 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       if (downgrading) spawnResidualEt = Math.max(0, spawnResidualEt - expectedCpEt);
       else if (upgradeFirstRcl8) spawnResidualEt = Math.max(0, spawnResidualEt - upgradeSpawnDrawEt);
       planBuild();
+    }
+  }
+  const droppedBuildBoosts = new Set<string>();
+  for (const op of prior?.ops ?? []) {
+    if (op.retiring || op.kind !== "build" || !op.inputs.boost) continue;
+    const cur = ops.find(o => !o.retiring && o.kind === "build" && o.id === op.id);
+    if (cur && cur.kind === "build" && !cur.inputs.boost) droppedBuildBoosts.add(op.id);
+  }
+  if (droppedBuildBoosts.size > 0) {
+    const nextBoostState = computeBoostState(droppedBuildBoosts);
+    const reactIdx = ops.findIndex(o => o.kind === "react" && !o.retiring);
+    if (reactIdx >= 0 && labNode && tender && tenderHire) {
+      const reactOp = ops[reactIdx] as OpOf<"react">;
+      const reactChainIdx = chains.findIndex(c => c.startsWith("react: "));
+      if (!labChoice && !nextBoostState?.request && !nextBoostState?.keepTender) {
+        const reactSpawnIdx = ops.findIndex(o => o.kind === "spawn" && o.inputs.forId === reactOp.id);
+        const reactCost = scoreReact(tender, tenderHire.arrivalTtl ?? 0, Math.max(reactOp.inputs.rate, 1)).consumes;
+        spawnUsed = Math.max(0, spawnUsed - reactCost.spawnPartsEt);
+        spawnResidualEt += reactCost.energyEt;
+        if (reactSpawnIdx > reactIdx) {
+          ops.splice(reactSpawnIdx, 1);
+          ops.splice(reactIdx, 1);
+        } else {
+          ops.splice(reactIdx, 1);
+          if (reactSpawnIdx >= 0) ops.splice(reactSpawnIdx, 1);
+        }
+        if (reactChainIdx >= 0) chains.splice(reactChainIdx, 1);
+      } else {
+        const nextInputs = { ...reactOp.inputs };
+        if (nextBoostState?.request) nextInputs.boost = nextBoostState.request;
+        else delete nextInputs.boost;
+        ops[reactIdx] = makeOp("react", roomName, nextInputs, {
+          priority: reactOp.priority,
+          replaceLead: reactOp.replaceLead
+        });
+        if (!labChoice && reactChainIdx >= 0) {
+          chains[reactChainIdx] = nextBoostState?.request
+            ? `react: boost ${nextBoostState.request.mineral} x${nextBoostState.request.parts}`
+            : `react: standby (${labCount} labs)`;
+        }
+      }
     }
   }
   if (spawnNode.post) {
