@@ -59,13 +59,18 @@ function readCredits(sim) {
 
 function reading(sim, rooms, market) {
   let built = 0;
-  for (const r of rooms) built += sim.getEnergyAudit(r.room).built || 0;
+  const byRoom = {};
+  for (const r of rooms) {
+    const rb = sim.getEnergyAudit(r.room).built || 0;
+    built += rb;
+    byRoom[r.room] = { cp: totalCp(r.level, r.progress), bank: r.bank, built: rb };
+  }
   return {
     tick: sim.gameTime,
     gcl: sim.user.gcl || 0,
     built,
     intentCpu: sim.intentCpuTotal || 0,
-    byRoom: Object.fromEntries(rooms.map(r => [r.room, { cp: totalCp(r.level, r.progress), bank: r.bank }])),
+    byRoom,
     purse: market ? market.purse(sim) : null
   };
 }
@@ -74,10 +79,11 @@ function ratesBetween(a, b) {
   const ticks = Math.max(1, b.tick - a.tick);
   const rooms = {};
   for (const [room, end] of Object.entries(b.byRoom)) {
-    const start = a.byRoom[room] || { cp: 0, bank: 0 };
+    const start = a.byRoom[room] || { cp: 0, bank: 0, built: 0 };
     rooms[room] = {
       cp: (end.cp - start.cp) / ticks,
-      bank: (end.bank - start.bank) / ticks
+      bank: (end.bank - start.bank) / ticks,
+      build: ((end.built || 0) - (start.built || 0)) / ticks
     };
   }
   return {
@@ -94,14 +100,16 @@ function averageRates(windows) {
   const rooms = {};
   for (const w of windows) {
     for (const [room, r] of Object.entries(w.rooms)) {
-      const acc = (rooms[room] = rooms[room] || { cp: 0, bank: 0 });
+      const acc = (rooms[room] = rooms[room] || { cp: 0, bank: 0, build: 0 });
       acc.cp += r.cp * w.ticks;
       acc.bank += r.bank * w.ticks;
+      acc.build += (r.build || 0) * w.ticks;
     }
   }
   for (const r of Object.values(rooms)) {
     r.cp /= totalTicks;
     r.bank /= totalTicks;
+    r.build /= totalTicks;
   }
   const avg = key => windows.reduce((n, w) => n + w[key] * w.ticks, 0) / totalTicks;
   return { ticks: totalTicks, gcl: avg("gcl"), built: avg("built"), intentCpu: avg("intentCpu"), rooms };
@@ -255,10 +263,11 @@ function runGym(opts = {}) {
     windows = [];
     applySkip(sim, lasting, gclRate, skip.ticks);
     if (market && !broke) sim.user.money = Math.max(0, Math.round(sim.user.money + credits * skip.ticks * 1000));
-    skips.push({ at: clock(), ...skip, gclRate: Number(gclRate.toFixed(2)), ...(market ? { credits: Math.round(credits) } : {}) });
+    const builtRate = rooms.reduce((n, r) => n + (lasting[r.room].build || 0), 0);
+    skips.push({ at: clock(), ...skip, gclRate: Number(gclRate.toFixed(2)), ...(builtRate > 0 ? { buildRate: Number(builtRate.toFixed(2)) } : {}), ...(market ? { credits: Math.round(credits) } : {}) });
     skipped += skip.ticks;
     skippedCpu += rates.intentCpu * skip.ticks;
-    say(`  skipped ${skip.ticks} to ${skip.room} (${skip.why}) at ${gclRate.toFixed(1)} cp/t${market ? `, ${credits.toFixed(0)} cr/t` : ""}`);
+    say(`  skipped ${skip.ticks} to ${skip.room} (${skip.why}) at ${gclRate.toFixed(1)} cp/t${builtRate > 0 ? `, ${builtRate.toFixed(1)} build/t` : ""}${market ? `, ${credits.toFixed(0)} cr/t` : ""}`);
   }
 
   rooms = ownedOf(sim);
