@@ -448,7 +448,7 @@ describe("gym: RCL6 first terminal coming online (W8S26-like)", function () {
   const bot = opsBot("ops-first-terminal");
 
   it("Case A (1M cr): primes terminal, avoids negative-net Z sales and speculative GH resale, and starts boosting", () => {
-    const t = runScenario(bot.file, "A-rich", 1_000_000, TICKS);
+    const t = runScenario(bot.file, "A-rich", 1_000_000, 2500);
     logTelemetry(t);
 
     assert.deepEqual(t.errors, [], t.errors[0]);
@@ -456,18 +456,20 @@ describe("gym: RCL6 first terminal coming online (W8S26-like)", function () {
     assert.isAtLeast(t.termEnergyMax, 2000, "terminal was never primed to BOOST_FUEL");
     assert.isNotNull(t.firstBidTick, "colony never placed ingredient buy orders");
     assert.equal(t.zSold, 0, "negative-net Z must not be sold at range 30");
+    assert.equal(t.bought.Z || 0, 0, "home room should not buy Z while its standing extractor covers it");
+    assert.isAbove(t.zMined, 0, "home room must mine its own Z when skipping Z bids");
     assert.equal(t.ghOffersPosted, 0, "thinly traded GH with no book should not be offered for resale");
     assert.equal(t.ghSold, 0, "GH should not be sold away");
     assert.isAbove(t.bought.H || 0, 0, "expected H bids to fill");
     assert.isAbove(t.ghMade, 0, "expected labs to synthesize GH");
-    // NOTE (src/ finding on 202efa0): shopForBoost switches GH -> GH2O at t1487 and opens an unfillable
-    // O bid at 131.838 (no takeOffer/buy op on 202efa0); GH upgrader boosting finishes at t2328 (> TICKS=2000).
+    assert.isTrue(
+      t.targetSwitches.every(s => !s.includes("GH2O")),
+      `3 labs switched prematurely to GH2O: ${t.targetSwitches.join("->")}`
+    );
     assert.equal(t.spawnStallTicks, 0, "spawning should not stall");
     assert.equal(t.spawnIdleLowEnergyTicks, 0, "spawn should not sit idle below 300 energy");
     assert.isAbove(t.upgradeEnergy, 5000, "upgrading stalled");
     assert.isAbove(t.creditsEnd, 0, "credits went negative");
-    // Note: continuous RCL6 upgrading naturally drains the 50k starting storage to 0 around t1800-1850
-    // even with no market (control trace reached 0 at t1838), so bankMin===0 is expected here.
   });
 
   it("Case B (5k cr): sells energy cleanly to fund bids without stalling spawns or draining terminal fuel", () => {
@@ -481,13 +483,17 @@ describe("gym: RCL6 first terminal coming online (W8S26-like)", function () {
     assert.isNotNull(t.firstEnergySellTick, "first energy sell tick should be recorded");
     assert.isNotNull(t.firstBidTick, "expected bids to be placed after energy sales fund credits");
     assert.equal(t.zSold, 0, "negative-net Z must not be sold at range 30");
+    assert.equal(t.bought.Z || 0, 0, "home room should not buy Z while its standing extractor covers it");
+    assert.isAbove(t.zMined, 0, "home room must mine its own Z when skipping Z bids");
     assert.equal(t.ghOffersPosted, 0, "thinly traded GH with no book should not be offered for resale");
     assert.isAbove(t.bought.H || 0, 0, "expected H bids to fill after selling energy");
+    assert.isTrue(
+      t.targetSwitches.every(s => !s.includes("GH2O")),
+      `3 labs switched prematurely to GH2O: ${t.targetSwitches.join("->")}`
+    );
     assert.equal(t.spawnStallTicks, 0, "spawning should not stall while funding market bids");
     assert.equal(t.spawnIdleLowEnergyTicks, 0, "spawn should not sit idle below 300 energy while funding bids");
-    // NOTE (src/ finding on 202efa0): stale standing offer: 100 energy posted at t1722 fills its last 50
-    // at t1800 after terminal energy drops to 2000, dipping 50 below BOOST_FUEL (2000 -> 1950).
-    assert.isAtLeast(t.termEnergyEnd, 1900, "energy sales dipped unexpectedly far below BOOST_FUEL");
+    assert.isAtLeast(t.termEnergyEnd, 2000, "energy sales must not drain terminal below BOOST_FUEL");
     assert.isAbove(t.upgradeEnergy, 5000, "upgrading stalled under credit pressure");
     assert.isAtLeast(t.creditsMin, 0, "credits dropped below zero");
   });

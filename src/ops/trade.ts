@@ -11,6 +11,7 @@ import { FIRE, Goods, firingPeriod, planRecipe, recipeChain, recipeOf } from "./
 
 /** The market's share of every order posted. */
 export const MARKET_CUT = 0.05;
+export const BOOST_FUEL = 2000;
 
 interface BoostFactor {
   boost: string;
@@ -630,6 +631,17 @@ export function labTicks(target: string, units: number, stock: Goods, labs: numb
   return sum;
 }
 
+function boostProgressStock(target: string, uses: Record<string, Use>, stock: Goods): Goods {
+  const targetWorth = uses[target]?.worth ?? 0;
+  const out: Goods = {};
+  for (const key of Object.keys(uses)) {
+    const qty = stock[key] || 0;
+    if (qty <= 0) continue;
+    if (key === target || qty >= uses[key].amount || uses[key].worth > targetWorth) out[key] = qty;
+  }
+  return out;
+}
+
 /**
  * The boost to shop for: what the units in stock, and those the labs can add before they are used up, gain in all.
  * A stronger boost wins when the labs are many enough, or when the stock already holds part of the way to it.
@@ -649,7 +661,8 @@ export function shopForBoost(
     const units = Math.floor(amount - held);
     if (units < MIN_LOT) continue;
     const list = shopFor(target, amount, worth, stock, market);
-    const made = Math.min(units, (units * BOOST_CYCLE) / labTicks(target, units, stock, labs));
+    const ticks = labTicks(target, units, boostProgressStock(target, uses, stock), labs);
+    const made = Math.min(units, (units * BOOST_CYCLE) / ticks);
     const total = (held + made) * list.gain;
     if (total > most) {
       best = { target, list };
@@ -1009,7 +1022,7 @@ export function bestBoostPlan(labs: number, demand: BoostDemand, held: Goods, ow
     if (units < LAB_BOOST_MINERAL || worth <= 0) continue;
     const list = shopFor(target, amount, worth, owned, market);
     if (list.gain <= 0) continue;
-    const ticks = labTicks(target, units, owned, labs);
+    const ticks = labTicks(target, units, boostProgressStock(target, uses, owned), labs);
     if (!Number.isFinite(ticks) || ticks <= 0) continue;
     const made = Math.min(units, (units * BOOST_CYCLE) / ticks);
     const gainEt = ((heldOwned + made) * list.gain) / BOOST_CYCLE;

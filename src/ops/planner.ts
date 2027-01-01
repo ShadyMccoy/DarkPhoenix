@@ -78,6 +78,7 @@ import { BATCH, chooseGoal } from "./chemistry";
 import { BODILESS, PLAN_INTERVAL, kindOfId, makeCrewedOp, makeOp, typeOf } from "./kinds";
 import {
   BOOST_CYCLE,
+  BOOST_FUEL,
   BoostDemand,
   MARKET_CUT,
   RawOfferBuy,
@@ -183,8 +184,6 @@ const MINERAL_ROOM = 2000;
 const MAX_MINERAL_MINERS = 3;
 const BOOST_ENERGY_PER_PART = 20;
 const BOOST_MAX_HAUL_ENERGY = 4000;
-/** Energy kept in the terminal for the lab that boosts, and what is brought on top to sell. */
-const BOOST_FUEL = 2000;
 
 interface BoostInputLocal {
   mineral?: ResourceConstant;
@@ -4047,12 +4046,42 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const { energyEt } = scoreReact(tender, tenderHire.arrivalTtl ?? 0, 1).consumes;
     const hire = crew.length > 0 ? 0 : opsBodyCost(tender);
     const target = before?.inputs.goal?.target;
+    const localMineralCover = (() => {
+      const minNode = graph.mineralNode;
+      const ore = minNode?.mineral;
+      if (!minNode?.extractor || !ore || ore.mineralAmount <= 0 || !storage || !hasStaffedSource) return null;
+      const activeOp = prior?.ops.find(
+        (op): op is OpOf<"mineMineral"> =>
+          op.kind === "mineMineral" && !op.retiring && op.inputs.mineralNodeId === minNode.id
+      );
+      let rate = activeOp?.inputs.mineralRate ?? 0;
+      if (rate <= 0) {
+        const desk = terminalNode && minNode.edges[terminalNode.id] ? terminalNode : null;
+        const deskFree = desk?.terminal?.store.getFreeCapacity() ?? 0;
+        const to = desk && deskFree >= MINERAL_ROOM ? desk : spawnNode;
+        const room = to === desk ? deskFree : storageFree;
+        const dist = edgeDist(graph, minNode.id, to.id) + 1;
+        const started = ore.mineralAmount < (MINERAL_DENSITY[ore.density] ?? 0);
+        if (room < MINERAL_ROOM || !Number.isFinite(dist) || (oreStock(ore.mineralType) >= ORE_CAP && !started)) {
+          return null;
+        }
+        const walk = walkTo(graph, minNode.id);
+        const worth = Math.max(effectiveWorth(ore.mineralType, market), usualWorth(ore.mineralType, market), 1);
+        const minerCrew = mineralCrewOf(1, budget, dist, walk, worth, ore.mineralAmount);
+        rate = minerCrew?.rate ?? 0;
+      }
+      const cover = Math.min(Math.floor(ore.mineralAmount), Math.floor(rate * BOOST_CYCLE));
+      return cover > 0 ? { resource: ore.mineralType, amount: cover } : null;
+    })();
+    const shopOwned = localMineralCover
+      ? { ...owned, [localMineralCover.resource]: (owned[localMineralCover.resource] || 0) + localMineralCover.amount }
+      : owned;
     const planned =
-      market && hasStaffedSource ? bestBoostPlan(labCount, roomBoostDemand, boostsHeld, owned, market) : null;
+      market && hasStaffedSource ? bestBoostPlan(labCount, roomBoostDemand, boostsHeld, shopOwned, market) : null;
     const shopped = planned?.best
       ? { target: planned.best.target, list: planned.best.list }
       : market && hasStaffedSource
-      ? shopForBoost(labCount, ownUses, owned, market)
+      ? shopForBoost(labCount, ownUses, shopOwned, market)
       : null;
     const best = planned?.best;
     /** Energy a tick that buys the raw goods the labs can use up. */
@@ -4062,7 +4091,20 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       : 0;
     const wants = { ...shopped?.list.needs, ...ownUses };
     const choice = chooseGoal(labCount, held, owned, energyEt, hire, market, target, wants);
-    return { labCount, held, owned, energyEt, hire, target, choice, reserved: wants, shopped, rawsEt };
+    return {
+      labCount,
+      held,
+      owned,
+      shopOwned,
+      localMineralCover,
+      energyEt,
+      hire,
+      target,
+      choice,
+      reserved: wants,
+      shopped,
+      rawsEt
+    };
   })();
   const shopping = labState?.shopped?.list ?? null;
   /** What our own creeps want, and the raw goods it is made of. */
@@ -4258,6 +4300,32 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const spare = (desk.store[RESOURCE_ENERGY] ?? 0) - BOOST_FUEL;
     let soldResource: string | null = null;
 
+    const hasOpenEnergyOffer =
+      market.myOrders?.some(
+        o =>
+          o.type === ORDER_SELL &&
+          o.resourceType === RESOURCE_ENERGY &&
+          o.roomName === roomName &&
+          o.remainingAmount > 0
+      ) ?? false;
+    if (spare <= 0 && hasOpenEnergyOffer) {
+      ops.push(
+        makeOp(
+          "offer",
+          roomName,
+          {
+            terminalNodeId: terminalNode.id,
+            resource: RESOURCE_ENERGY,
+            price: 0,
+            amount: 0,
+            rate: 0,
+            planned: graph.tick
+          },
+          { priority: 50, replaceLead: 0 }
+        )
+      );
+    }
+
     if (shopping && shopping.short > 0) {
       const paying = energySale(shopping, market, spare);
       if (paying && paying.amount >= MIN_LOT) {
@@ -4406,7 +4474,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       shopping,
       labState.shopped.target,
       market,
-      labState.owned,
+      labState.shopOwned,
       maxShipFuel,
       r => RAW_BOOST_MINERALS.has(r),
       BATCH
@@ -4550,7 +4618,26 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const dist = edgeDist(graph, node.id, to.id) + 1;
     const walk = walkTo(graph, node.id);
     if (!Number.isFinite(dist)) return;
-    const worth = Math.max(labChoice?.inUse[ore.mineralType] ?? 0, effectiveWorth(ore.mineralType, market));
+    const ownMineralNeed =
+      !isSk &&
+      labState?.localMineralCover?.resource === ore.mineralType &&
+      labState.shopped?.list.needs[ore.mineralType]
+        ? labState.shopped.list.needs[ore.mineralType]
+        : undefined;
+    const ownTargetUnits =
+      ownMineralNeed && labState?.shopped
+        ? Math.max(1, (ownUses[labState.shopped.target]?.amount ?? 0) - (labState.owned[labState.shopped.target] || 0))
+        : 0;
+    const ownPerUnit = ownMineralNeed && ownTargetUnits > 0 ? ownMineralNeed.amount / ownTargetUnits : 0;
+    const ownMineralWorth =
+      ownMineralNeed && stock < ownMineralNeed.amount && labState?.shopped && ownPerUnit > 0
+        ? ownMineralNeed.worth + labState.shopped.list.gain / ownPerUnit
+        : 0;
+    const worth = Math.max(
+      labChoice?.inUse[ore.mineralType] ?? 0,
+      ownMineralWorth,
+      effectiveWorth(ore.mineralType, market)
+    );
     const goods = [ore.mineralType, ...(Object.keys(terminalNode?.terminal?.store ?? {}) as ResourceConstant[])];
     const fuel = to === desk && goods.some(wouldSell) ? SHIPPING_FUEL : 0;
     const pushHauler = (hauler: BodyShape, supply: Flow<"mineral">, count: number): void => {
@@ -4644,7 +4731,9 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const type = node.mineral?.mineralType;
     return type ? Math.max(labChoice?.inUse[type] ?? 0, effectiveWorth(type, market)) : 0;
   };
-  const orderedRemotes = (graph.remoteMinerals ?? []).slice().sort((a, b) => remoteMineralWorth(b) - remoteMineralWorth(a));
+  const orderedRemotes = (graph.remoteMinerals ?? [])
+    .slice()
+    .sort((a, b) => remoteMineralWorth(b) - remoteMineralWorth(a));
   for (const remote of orderedRemotes) planMineralFor(remote, true);
 
   const termPrimeFuel = bankSpare(graph) - bankReserve(graph) >= TERM_PRIME_MIN_BANK ? TERM_PRIME_FUEL : 0;
@@ -4675,7 +4764,9 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     }
     const boostFuel = boostState?.storageEnergy ? Math.max(sellFuel, boostState.storageEnergy) : sellFuel;
     const hasEnergySell = ops.some(o => o.kind === "sell" && o.inputs.resource === RESOURCE_ENERGY);
-    const hasEnergyOffer = ops.some(o => o.kind === "offer" && o.inputs.resource === RESOURCE_ENERGY);
+    const hasEnergyOffer = ops.some(
+      o => o.kind === "offer" && o.inputs.resource === RESOURCE_ENERGY && o.inputs.amount > 0
+    );
     const deskEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
     const paying =
       hasEnergySell ||
