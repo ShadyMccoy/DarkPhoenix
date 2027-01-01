@@ -4,7 +4,7 @@ import { roleBoostUses } from "../../src/ops/trade";
 
 const C = require("@screeps/common/lib/constants");
 
-describe("FEAT HUNT-LO-TRADE: optional hunterHeal / hunterHealGainEt in roleBoostUses", () => {
+describe("FEAT HUNT-LO-TRADE: LO-only hunterHeal in roleBoostUses", () => {
   const saved: Record<string, unknown> = {};
   before(() => {
     const g = global as Record<string, unknown>;
@@ -29,19 +29,23 @@ describe("FEAT HUNT-LO-TRADE: optional hunterHeal / hunterHealGainEt in roleBoos
     assert.isUndefined(bare.XLHO2);
   });
 
-  it("emits positive LO, LHO2, and XLHO2 uses scaled by extraPerDose when hunterHeal > 0", () => {
-    const base = roleBoostUses({ hunterHeal: 4 }, {});
+  it("emits only LO at exact loWorth and never emits LHO2 or XLHO2", () => {
+    assert.isUndefined(roleBoostUses({ hunterHeal: 4 }, {}).LO);
     const boosted = roleBoostUses({ hunterHeal: 4, hunterHealGainEt: 8 }, {});
-    for (const m of ["LO", "LHO2", "XLHO2"] as const) {
-      assert.isDefined(boosted[m], `expected ${m} use`);
-      assert.equal(boosted[m].amount, 4 * 30 * 2);
-      assert.isAbove(boosted[m].worth, base[m].worth, "hunterHealGainEt must raise mineral worth");
-    }
-    const extraPerMineral = (8 * C.CREEP_LIFE_TIME) / (4 * 30);
-    assert.closeTo(boosted.LO.worth - base.LO.worth, extraPerMineral, 1e-9);
-    const covered = roleBoostUses({ hunterHeal: 4, hunterHealGainEt: 8 }, { XLHO2: 120 });
-    assert.equal(covered.XLHO2.amount, 240);
-    assert.equal(covered.LHO2.amount, 120);
-    assert.equal(covered.LO.amount, 120);
+    assert.isDefined(boosted.LO);
+    assert.isUndefined(boosted.LHO2);
+    assert.isUndefined(boosted.XLHO2);
+    assert.equal(boosted.LO.amount, 4 * 30 * 2);
+    const extraPerDose = (8 * C.CREEP_LIFE_TIME) / 4;
+    const expectedWorth = (extraPerDose - C.LAB_BOOST_ENERGY) / C.LAB_BOOST_MINERAL;
+    assert.closeTo(boosted.LO.worth, expectedWorth, 1e-9);
+
+    const coveredByXlho2 = roleBoostUses({ hunterHeal: 4, hunterHealGainEt: 8 }, { XLHO2: 120 });
+    assert.isUndefined(coveredByXlho2.LHO2);
+    assert.isUndefined(coveredByXlho2.XLHO2);
+    assert.equal(coveredByXlho2.LO.amount, 120);
+
+    const coveredByLo = roleBoostUses({ hunterHeal: 4, hunterHealGainEt: 8 }, { LO: 120 });
+    assert.equal(coveredByLo.LO.amount, 240);
   });
 });
