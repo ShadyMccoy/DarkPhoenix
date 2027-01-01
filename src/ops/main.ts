@@ -163,15 +163,7 @@ function mineralStockKey(id: string): string {
   return k;
 }
 
-const runOpsById = new Map<string, Op>();
-const runWanted = new Map<string, number>();
-const runOnStation = new Map<string, OpsBodyShape[]>();
-const runReturning = new Set<string>();
 const runAtWork: Creep[] = [];
-const runSpawnTowerOps: Op[] = [];
-const runLinkOps: OpOf<"link">[] = [];
-const runTermOps: Op[] = [];
-const runPostOps: Op[] = [];
 
 const bodyShapeCache = new Map<string, { id: string; hitsMax: number; shape: OpsBodyShape }>();
 
@@ -464,37 +456,82 @@ function planHome(
   return { graph, plan, idle, room, placement };
 }
 
-function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: readonly Creep[]): void {
+interface PreparedHome {
+  graph: NodeGraph;
+  plan: OpPlan;
+  room: Room;
+  roomState: NodeGraph["rooms"][string];
+  roomCreeps: Creep[];
+  ops: Op[];
+  opsById: Map<string, Op>;
+  wanted: Map<string, number>;
+  onStation: Map<string, OpsBodyShape[]>;
+  returning: Set<string>;
+  hasReturning: boolean;
+  spawnTowerOps: Op[];
+  linkOps: OpOf<"link">[];
+  termOps: Op[];
+  postOps: Op[];
+  ledgers: NonNullable<Memory["opsLedger"]>;
+  ledger: NonNullable<Memory["opsLedger"]>[string];
+  ctx: RunContext;
+  storageCapped: boolean;
+  leaving: boolean;
+  lentBoostedWork: number;
+  deferLocalUpgraders: boolean;
+}
+
+interface WorldOpEntry {
+  op: Op;
+  home: PreparedHome;
+}
+
+const isCreepOp = (kind: Op["kind"]): boolean =>
+  kind !== "recycle" &&
+  kind !== "spawn" &&
+  kind !== "tower" &&
+  kind !== "link" &&
+  kind !== "send" &&
+  kind !== "sell" &&
+  kind !== "bid" &&
+  kind !== "offer" &&
+  kind !== "unclaim";
+
+function prepareHomeRun(
+  { graph, plan, room, placement }: PlannedRoom,
+  lentCreeps: readonly Creep[] | undefined,
+  worldOps: Map<string, WorldOpEntry>
+): PreparedHome {
   const roomName = room.name;
   const roomState = graph.rooms[roomName];
   const roomCreeps = roomState.creeps;
   const ops = plan.ops;
-  runOpsById.clear();
-  runWanted.clear();
-  runOnStation.clear();
-  runSpawnTowerOps.length = 0;
-  runLinkOps.length = 0;
-  runTermOps.length = 0;
-  runPostOps.length = 0;
+  const opsById = new Map<string, Op>();
+  const wanted = new Map<string, number>();
+  const onStation = new Map<string, OpsBodyShape[]>();
+  const spawnTowerOps: Op[] = [];
+  const linkOps: OpOf<"link">[] = [];
+  const termOps: Op[] = [];
+  const postOps: Op[] = [];
   let recycling: OpOf<"recycle"> | undefined;
   let hasBrokeMinHaul = false;
   for (const op of ops) {
-    runOpsById.set(op.id, op);
-    runWanted.set(op.id, typeOf(op.kind).traits.casual ? 0 : op.target);
+    opsById.set(op.id, op);
+    wanted.set(op.id, typeOf(op.kind).traits.casual ? 0 : op.target);
     const kind = op.kind;
     if (kind === "spawn" || kind === "tower") {
-      runSpawnTowerOps.push(op);
+      spawnTowerOps.push(op);
     } else if (kind === "recycle") {
       if (!recycling) recycling = op as OpOf<"recycle">;
-      runPostOps.push(op);
+      postOps.push(op);
     } else if (kind === "minHaul") {
       if ((op as OpOf<"minHaul">).inputs.broke) hasBrokeMinHaul = true;
     } else if (kind === "link") {
-      runLinkOps.push(op as OpOf<"link">);
+      linkOps.push(op as OpOf<"link">);
     } else if (kind === "send" || kind === "sell" || kind === "bid" || kind === "offer") {
-      runTermOps.push(op);
+      termOps.push(op);
     } else if (kind === "unclaim") {
-      runPostOps.push(op);
+      postOps.push(op);
     }
   }
 
@@ -503,8 +540,8 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
   const ctx: RunContext = {
     graph,
     sacs: placement?.sacs ?? [],
-    onStation: runOnStation,
-    wanted: runWanted
+    onStation,
+    wanted
   };
 
   if (graph.spawnNode) {
@@ -528,10 +565,10 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
   }
 
   const leaving = leavesHome(graph);
+  const returning = new Set<string>();
   let hasReturning = false;
   if (recycling && recycling.inputs.creeps.length > 0) {
-    runReturning.clear();
-    for (const c of recycling.inputs.creeps) runReturning.add(c.name);
+    for (const c of recycling.inputs.creeps) returning.add(c.name);
     hasReturning = true;
   }
   const ctrlPos = graph.controllerNode;
@@ -581,64 +618,132 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
     }
     deferLocalUpgraders = !ctrlNearFull;
   }
-  for (const c of roomCreeps) {
-    const mem = c.memory;
-    const job = mem.job;
-    if (leaving && !c.spawning && !postedAway(graph, job ? runOpsById.get(job) : undefined, c)) {
-      runEvacuation(c);
-      continue;
+
+  const prepared: PreparedHome = {
+    graph,
+    plan,
+    room,
+    roomState,
+    roomCreeps,
+    ops,
+    opsById,
+    wanted,
+    onStation,
+    returning,
+    hasReturning,
+    spawnTowerOps,
+    linkOps,
+    termOps,
+    postOps,
+    ledgers,
+    ledger,
+    ctx,
+    storageCapped,
+    leaving,
+    lentBoostedWork,
+    deferLocalUpgraders
+  };
+
+  for (const op of ops) {
+    if (isCreepOp(op.kind) && !worldOps.has(op.id)) {
+      worldOps.set(op.id, { op, home: prepared });
     }
-    if (c.spawning || !job || mem.lendTo) continue;
-    const op = runOpsById.get(job);
-    if (!op) {
-      mem.idleSince = mem.idleSince ?? Game.time;
-      if (!hasReturning || !runReturning.has(c.name) || !givenUpOn(c, Game.time)) finishLoad(c, graph);
-      stepOffBusyTile(c);
-      continue;
-    }
-    if (mem.idleSince !== undefined) delete mem.idleSince;
-    const kind = op.kind;
-    if (kind === "recycle") continue;
-    if (deferLocalUpgraders && kind === "upgrade" && !hasBoostedWork(c)) {
-      continue;
-    }
-    if (kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
-      const c0 = Game.cpu.getUsed();
-      runFromKeepers(c);
-      bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
-      continue;
-    }
-    const raided = raidedRoom(graph, op);
-    if (raided && graph.spawnNode && !(mem.d && c.room.name !== raided)) {
-      const c0 = Game.cpu.getUsed();
-      runRetreat(graph.spawnNode, raided, c);
-      bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
-      continue;
-    }
-    if (storageCapped && op.retiring && (kind === "mine" || kind === "haul" || kind === "roadHaul")) {
-      bookRun(ledger, op, { cpu: 0, gave: [], idle: true });
-      continue;
-    }
-    const res = runOp(op, ctx, c);
-    if (!res) continue;
-    const pos = c.pos;
-    const curRoom = c.room.name;
-    const posKey = pos.x * 50 + pos.y;
-    const sameTile = mem.lr === curRoom && mem.lp === posKey;
-    mem.lp = posKey;
-    mem.lr = curRoom;
-    if (sameTile && kind !== "react" && !hasPositiveAmount(res.gave)) {
-      const isHaul = kind === "haul" || kind === "roadHaul";
-      const isMobile = isHaul || kind === "work" || kind === "reserve" || kind === "fill" || kind === "haulMineral";
-      if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
-      else if ((isHaul || kind === "fill" || kind === "haulMineral") && !mem.d && c.fatigue === 0) {
-        res.wait = true;
-        if (isHaul || kind === "haulMineral") stepOffBusyTile(c);
-      } else if (c.fatigue === 0 && (!mem.arrived || isMobile)) res.jam = true;
-      else res.idle = true;
-    }
-    bookRun(ledger, op, res);
   }
+
+  return prepared;
+}
+
+function dispatchCreepOp(c: Creep, ownHome: PreparedHome | undefined, worldOps: Map<string, WorldOpEntry>): void {
+  const mem = c.memory;
+  const job = mem.job;
+  const ownOp = ownHome && job ? ownHome.opsById.get(job) : undefined;
+  const entry: WorldOpEntry | undefined = ownHome && ownOp ? { op: ownOp, home: ownHome } : job ? worldOps.get(job) : undefined;
+  if (ownHome && ownHome.leaving && !c.spawning && !postedAway(ownHome.graph, entry?.op, c)) {
+    runEvacuation(c);
+    return;
+  }
+  if (c.spawning || !job || mem.lendTo) return;
+  if (!entry) {
+    if (ownHome) {
+      mem.idleSince = mem.idleSince ?? Game.time;
+      if (!ownHome.hasReturning || !ownHome.returning.has(c.name) || !givenUpOn(c, Game.time)) {
+        finishLoad(c, ownHome.graph);
+      }
+      stepOffBusyTile(c);
+    }
+    return;
+  }
+  const { op, home } = entry;
+  const { graph, ledger, ctx, storageCapped, deferLocalUpgraders } = home;
+  if (!ownHome && home.leaving && !postedAway(graph, op, c)) {
+    runEvacuation(c);
+    return;
+  }
+  if (mem.idleSince !== undefined) delete mem.idleSince;
+  const kind = op.kind;
+  if (kind === "recycle") return;
+  if (deferLocalUpgraders && kind === "upgrade" && !hasBoostedWork(c)) {
+    return;
+  }
+  if (kind !== "hunt" && inPeril(c.pos.roomName, c.pos.x, c.pos.y)) {
+    const c0 = Game.cpu.getUsed();
+    runFromKeepers(c);
+    bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
+    return;
+  }
+  const raided = raidedRoom(graph, op);
+  if (raided && graph.spawnNode && !(mem.d && c.room.name !== raided)) {
+    const c0 = Game.cpu.getUsed();
+    runRetreat(graph.spawnNode, raided, c);
+    bookRun(ledger, op, { cpu: Game.cpu.getUsed() - c0, gave: [], idle: true });
+    return;
+  }
+  if (storageCapped && op.retiring && (kind === "mine" || kind === "haul" || kind === "roadHaul")) {
+    bookRun(ledger, op, { cpu: 0, gave: [], idle: true });
+    return;
+  }
+  const res = runOp(op, ctx, c);
+  if (!res) return;
+  const pos = c.pos;
+  const curRoom = c.room.name;
+  const posKey = pos.x * 50 + pos.y;
+  const sameTile = mem.lr === curRoom && mem.lp === posKey;
+  mem.lp = posKey;
+  mem.lr = curRoom;
+  if (sameTile && kind !== "react" && !hasPositiveAmount(res.gave)) {
+    const isHaul = kind === "haul" || kind === "roadHaul";
+    const isMobile = isHaul || kind === "work" || kind === "reserve" || kind === "fill" || kind === "haulMineral";
+    if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
+    else if ((isHaul || kind === "fill" || kind === "haulMineral") && !mem.d && c.fatigue === 0) {
+      res.wait = true;
+      if (isHaul || kind === "haulMineral") stepOffBusyTile(c);
+    } else if (c.fatigue === 0 && (!mem.arrived || isMobile)) res.jam = true;
+    else res.idle = true;
+  }
+  bookRun(ledger, op, res);
+}
+
+function finishHomeRun(h: PreparedHome): void {
+  const {
+    graph,
+    plan,
+    room,
+    roomState,
+    roomCreeps,
+    ops,
+    opsById,
+    onStation,
+    spawnTowerOps,
+    linkOps,
+    termOps,
+    postOps,
+    ledgers,
+    ledger,
+    ctx,
+    leaving,
+    lentBoostedWork
+  } = h;
+  const roomName = room.name;
 
   clearPosts(room, graph.spawnNode, plan);
 
@@ -661,14 +766,14 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
     if (c.spawning || !job) continue;
     if (arrived) {
       const shape = activeBodyShape(c);
-      let list = runOnStation.get(job);
+      let list = onStation.get(job);
       if (!list) {
         list = [];
-        runOnStation.set(job, list);
+        onStation.set(job, list);
       }
       list.push(shape);
     }
-    const op = runOpsById.get(job);
+    const op = opsById.get(job);
     if (!op) continue;
     const kind = op.kind;
     if (kind === "haul" || kind === "roadHaul") {
@@ -684,8 +789,8 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
       }
     }
   }
-  bookPlan(ledger, ops, plan.expectedCpEt * pointsPerEnergy(runAtWork), runOnStation, stock);
-  for (const op of runSpawnTowerOps) {
+  bookPlan(ledger, ops, plan.expectedCpEt * pointsPerEnergy(runAtWork), onStation, stock);
+  for (const op of spawnTowerOps) {
     const res = runOp(op, ctx);
     if (res) bookRun(ledger, op, res);
   }
@@ -693,31 +798,31 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
   // --- Execute bodiless structure ops (links) directly from node handles ---
   // Prioritize unbuffered source/relay links (fullest first) ahead of storage-backed
   // spawn->ctrl links so incoming sources never overflow while waiting on ctrlLink space.
-  if (runLinkOps.length > 0) {
-    if (runLinkOps.length > 1) {
+  if (linkOps.length > 0) {
+    if (linkOps.length > 1) {
       const stored = (id: string): number => graph.nodes[id]?.link?.store[RESOURCE_ENERGY] ?? 0;
-      runLinkOps.sort((a, b) => {
+      linkOps.sort((a, b) => {
         const aIsSpawn = a.inputs.supply.at === spawnNodeId ? 1 : 0;
         const bIsSpawn = b.inputs.supply.at === spawnNodeId ? 1 : 0;
         if (aIsSpawn !== bIsSpawn) return aIsSpawn - bIsSpawn;
         return stored(b.inputs.supply.at) - stored(a.inputs.supply.at);
       });
     }
-    for (const op of runLinkOps) {
+    for (const op of linkOps) {
       const res = runOp(op, ctx);
       if (res) bookRun(ledger, op, res);
     }
   }
 
-  if (runTermOps.length > 0) {
-    if (runTermOps.length > 1) runTermOps.sort((a, b) => b.priority - a.priority);
-    for (const op of runTermOps) {
+  if (termOps.length > 0) {
+    if (termOps.length > 1) termOps.sort((a, b) => b.priority - a.priority);
+    for (const op of termOps) {
       const res = runOp(op, ctx);
       if (res) bookRun(ledger, op, res);
     }
   }
-  if (runPostOps.length > 0) {
-    for (const op of runPostOps) {
+  if (postOps.length > 0) {
+    for (const op of postOps) {
       if (op.kind === "unclaim" || (op.kind === "recycle" && !leaving)) {
         const res = runOp(op, ctx);
         if (res) bookRun(ledger, op, res);
@@ -736,7 +841,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
     }
     if (idle) {
       const reserved: Tile[] = [];
-      for (const o of runSpawnTowerOps) {
+      for (const o of spawnTowerOps) {
         if (o.kind === "spawn" && o.inputs.posts) {
           for (const p of o.inputs.posts) reserved.push(p);
         }
@@ -771,7 +876,7 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
           queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
           continue;
         }
-        const hire = runOpsById.get(`spawn:${order.id}`);
+        const hire = opsById.get(`spawn:${order.id}`);
         if (hire?.kind !== "spawn") {
           queue = { ...queue, ops: queue.ops.filter(o => o !== order) };
           continue;
@@ -810,6 +915,43 @@ function runHome({ graph, plan, room, placement }: PlannedRoom, lentCreeps?: rea
     const crewSummary = describeCrewShortfalls(Memory.opsVariance);
     if (crewSummary) console.log(crewSummary);
     ledgers[roomName] = openLedger(Game.time, roomState.rcl, roomState.rclProgress);
+  }
+}
+
+export function runHomes(homes: readonly PlannedRoom[], lentCreeps?: readonly Creep[]): void {
+  const worldOps = new Map<string, WorldOpEntry>();
+  const prepared: PreparedHome[] = [];
+  for (const home of homes) {
+    contain(home.room.name, () => {
+      prepared.push(prepareHomeRun(home, lentCreeps, worldOps));
+    });
+  }
+  const seen = new Set<string>();
+  for (const h of prepared) {
+    contain(h.room.name, () => {
+      for (const c of h.roomCreeps) {
+        seen.add(c.name);
+        dispatchCreepOp(c, h, worldOps);
+      }
+    });
+  }
+  if (worldOps.size > 0) {
+    const gameCreeps = Game.creeps;
+    for (const name in gameCreeps) {
+      if (seen.has(name)) continue;
+      const c = gameCreeps[name];
+      const job = c.memory.job;
+      if (!job || !worldOps.has(job)) continue;
+      const entry = worldOps.get(job)!;
+      contain(entry.home.room.name, () => {
+        dispatchCreepOp(c, undefined, worldOps);
+      });
+    }
+  }
+  for (const h of prepared) {
+    contain(h.room.name, () => {
+      finishHomeRun(h);
+    });
   }
 }
 
@@ -1915,9 +2057,9 @@ const tick = (): void => {
     for (const home of homes) {
       contain(home.room.name, () => {
         joinCrowds(home);
-        runHome(home, lentCreeps);
       });
     }
+    runHomes(homes, lentCreeps);
     if (homes.length > 0) contain("boostLend", () => runBoostLends(homes, lentCreeps));
 
     if (homes.length > 0) {
