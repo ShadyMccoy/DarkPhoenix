@@ -277,13 +277,35 @@ export function planMineralSends(
         senderNeed > 0 &&
         readStock(sender.ownReserve, deficit.resource) === 0 &&
         senderHave < Math.ceil(senderNeed / 2);
+      const isAttack = ATTACK_BOOST_SET.has(deficit.resource);
+      const receiverNeed = readStock(deficit.receiver.needs, deficit.resource);
+      const receiverHave =
+        readStock(deficit.receiver.terminalStore, deficit.resource) +
+        readStock(deficit.receiver.storageStore, deficit.resource);
+      const receiverOneDose = Math.ceil(receiverNeed / 2);
+      const senderOneDose = Math.ceil(senderNeed / 2);
+      const oneDoseSpare = isAttack && senderNeed > 0 && receiverHave < receiverOneDose && senderHave > senderOneDose;
+      const spareFromOneDose = oneDoseSpare
+        ? Math.max(
+            0,
+            readStock(sender.terminalStore, deficit.resource) -
+              Math.max(
+                0,
+                senderOneDose - readStock(sender.storageStore, deficit.resource),
+                readStock(sender.ownReserve, deficit.resource)
+              )
+          )
+        : 0;
       const surplus = consolidateOverride
         ? readStock(sender.terminalStore, deficit.resource)
-        : Math.min(
-            urgentOverride
-              ? readStock(sender.terminalStore, deficit.resource)
-              : senderMineralSurplus(sender, deficit.resource),
-            rawTransferCap(sender, deficit.receiver, deficit.resource)
+        : Math.max(
+            spareFromOneDose,
+            Math.min(
+              urgentOverride
+                ? readStock(sender.terminalStore, deficit.resource)
+                : senderMineralSurplus(sender, deficit.resource),
+              rawTransferCap(sender, deficit.receiver, deficit.resource)
+            )
           );
       if (surplus < minLot) continue;
       const fuelBudget = fuelBudgetOf(sender, defaultEnergyReserve, defaultMaxFuel);
