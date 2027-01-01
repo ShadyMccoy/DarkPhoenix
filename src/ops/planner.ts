@@ -367,6 +367,14 @@ const SHIPPING_FUEL = 1000;
 const TERM_PRIME_FLOOR = DEFAULT_ENERGY_RESERVE + 1000;
 const TERM_PRIME_FUEL = DEFAULT_ENERGY_RESERVE + 2000;
 const TERM_PRIME_MIN_BANK = 10000;
+const NOMARKET_CATALYST_CAP = 5000;
+
+function hasNoMarketLabNeed(graph: NodeGraph, labCount: number, oreType: ResourceConstant, stock: number): boolean {
+  if (labCount < 3 || !graph.empireLabPartners || stock >= NOMARKET_CATALYST_CAP) return false;
+  const table = (REACTIONS as Record<string, Record<string, string>>)[oreType];
+  if (!table) return false;
+  return Object.keys(table).some(p => (graph.empireLabPartners![p as ResourceConstant] ?? 0) >= MIN_LOT);
+}
 /** Ticks a new lab tender has to find a free tile beside the old one. */
 const RELIEF_OVERLAP = 20;
 
@@ -4482,8 +4490,15 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const emitHunt = isSk && den && den.sources === 0 && hunt && !hunted.has(node.room) ? hunt : undefined;
     const extraHuntEt = emitHunt ? emitHunt[0].score.energyEt : 0;
     const extraHuntParts = emitHunt ? emitHunt[0].score.spawnPartsEt : 0;
+    const noMarket = !market || creditWorth(market) === null;
+    const skAllowed =
+      !isSk ||
+      !noMarket ||
+      (labChoice?.inUse[ore.mineralType] ?? 0) > 0 ||
+      hasNoMarketLabNeed(graph, labCount, ore.mineralType, stock);
+    const stockCap = isSk && noMarket ? NOMARKET_CATALYST_CAP : ORE_CAP;
 
-    let crew = (stock < ORE_CAP || started) && room >= MINERAL_ROOM ? crewOf(1) : null;
+    let crew = skAllowed && (stock < stockCap || started) && room >= MINERAL_ROOM ? crewOf(1) : null;
     let cost = crew && costOf(crew);
     if (
       crew &&
@@ -5657,7 +5672,8 @@ function planHunts(
     return { body, boost, energyEt: opsBodyCost(body) / ttl, ...(holdReplace ? { holdReplace } : {}) };
   };
   const skMineralPays = (room: string, extraHuntEt: number): boolean => {
-    if (!market || creditWorth(market) === null) return false;
+    const noMarket = !market || creditWorth(market) === null;
+    const labCount = graph.labNode?.labs?.length ?? 0;
     const mins = (graph.remoteMinerals ?? []).filter(
       n => n.room === room && n.extractor && n.mineral && n.mineral.mineralAmount > 0
     );
@@ -5665,7 +5681,8 @@ function planHunts(
     for (const node of mins) {
       const ore = node.mineral!;
       const stock = oreStock ? oreStock(ore.mineralType) : 0;
-      if (stock >= ORE_CAP) continue;
+      if (noMarket && !hasNoMarketLabNeed(graph, labCount, ore.mineralType, stock)) continue;
+      if (stock >= (noMarket ? NOMARKET_CATALYST_CAP : ORE_CAP)) continue;
       const to = graph.terminalNode && node.edges[graph.terminalNode.id] ? graph.terminalNode : spawnNode;
       const dist = edgeDist(graph, node.id, to.id) + 1;
       const walk = walkTo(graph, node.id);

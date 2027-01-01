@@ -342,10 +342,12 @@ export interface PlannedRoom extends Home {
 function planHome(
   room: Room,
   plans: NonNullable<Memory["opsPlans"]>,
-  unboostedLentRooms?: Set<string>
+  unboostedLentRooms?: Set<string>,
+  empireLabPartners?: Partial<Record<ResourceConstant, number>>
 ): PlannedRoom | null {
   const roomName = room.name;
   const graph = buildNodeGraph(room);
+  if (empireLabPartners) graph.empireLabPartners = empireLabPartners;
   if (graph.pending && !plans[roomName]) return null;
   const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
   const roomCreeps = graph.rooms[roomName].creeps;
@@ -1843,6 +1845,37 @@ const tick = (): void => {
 
     const owned: Room[] = [];
     const gameRooms = Game.rooms;
+    const t2Partners = [
+      "GH2O",
+      "UHO2",
+      "KH2O",
+      "UH2O",
+      "ZHO2",
+      "LHO2",
+      "LH2O",
+      "ZH2O",
+      "KHO2",
+      "GHO2"
+    ] as ResourceConstant[];
+    const partnerTotals: Partial<Record<ResourceConstant, number>> = {};
+    let hasPartner = false;
+    for (const roomName in gameRooms) {
+      const room = gameRooms[roomName];
+      if (!room.controller || !room.controller.my) continue;
+      const ss = room.storage?.store;
+      const ts = room.terminal?.store;
+      if (!ss && !ts) continue;
+      for (const compound of t2Partners) {
+        const amt = (ss?.[compound] ?? 0) + (ts?.[compound] ?? 0);
+        if (amt > 0) {
+          const next = (partnerTotals[compound] ?? 0) + amt;
+          partnerTotals[compound] = next;
+          if (next >= MIN_LOT) hasPartner = true;
+        }
+      }
+    }
+    const empireLabPartners = hasPartner ? partnerTotals : undefined;
+
     for (const roomName in gameRooms) {
       const room = gameRooms[roomName];
       if (!room.controller || !room.controller.my) continue;
@@ -1854,7 +1887,7 @@ const tick = (): void => {
 
       if (!wakes(roomName, cannotWait(roomName, plans))) continue;
       contain(roomName, () => {
-        const home = planHome(room, plans, unboostedLentRooms);
+        const home = planHome(room, plans, unboostedLentRooms, empireLabPartners);
         if (home) homes.push(home);
       });
     }
