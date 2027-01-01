@@ -337,6 +337,15 @@ const SETTLE_SOURCES = 4;
 /** Builders on one site at once. */
 const MAX_BUILDERS = 3;
 const BUILD_SITE_WINDOW = 50;
+const isBatchBuild = (type: StructureConstant): boolean =>
+  type === STRUCTURE_SPAWN ||
+  type === STRUCTURE_EXTENSION ||
+  type === STRUCTURE_STORAGE ||
+  type === STRUCTURE_TERMINAL ||
+  type === STRUCTURE_LAB ||
+  type === STRUCTURE_FACTORY ||
+  type === STRUCTURE_NUKER ||
+  type === STRUCTURE_POWER_SPAWN;
 /** Guards that may be spent on one raid: home is worth a long fight, a remote is waited out. */
 const GUARDS_FOR_HOME = 8;
 const GUARDS_FOR_REMOTE = 2;
@@ -3099,7 +3108,8 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const standing = graph.openSites.find(
       s => s.pos.roomName === site.room && s.pos.x === site.x && s.pos.y === site.y && !site.tiles
     );
-    if (!standing || storage || leftEt >= residualEt * BUILD_SITE_WINDOW) return 0;
+    if (!standing || leftEt >= residualEt * BUILD_SITE_WINDOW) return 0;
+    if (storage && !isBatchBuild(standing.structureType)) return 0;
     const at = standing.pos.x * 50 + standing.pos.y;
     const container = standing.structureType === STRUCTURE_CONTAINER;
     const afterStanding: NodeGraph = {
@@ -3110,7 +3120,9 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       containerPositions: container ? new Set([...graph.containerPositions, at]) : graph.containerPositions
     };
     const next = bestSite({ graph: afterStanding, placement: computeRoomPlacement(graph), ops, budget });
-    return next && next.structureType !== STRUCTURE_ROAD ? Math.min(site.cost - leftEt, next.cost) : 0;
+    if (!next || next.structureType === STRUCTURE_ROAD) return 0;
+    if (storage && !isBatchBuild(next.structureType)) return 0;
+    return Math.min(site.cost - leftEt, next.cost);
   };
 
   /** One way to feed a site: the crew it takes, and what it builds beyond that crew's own cost. */
@@ -3259,9 +3271,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
                 (site.structureType === "extractor" ||
                   (site.structureType === STRUCTURE_CONTAINER && cheb(site, minNode!) <= 1))));
           const maxBuilders =
-            isMineralSite ||
-            site.structureType === STRUCTURE_ROAD ||
-            (storage && site.structureType !== STRUCTURE_SPAWN && site.structureType !== STRUCTURE_EXTENSION)
+            isMineralSite || site.structureType === STRUCTURE_ROAD || (storage && !isBatchBuild(site.structureType))
               ? 1
               : MAX_BUILDERS;
           const bTarget = covered
@@ -4692,7 +4702,13 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const snapTotalBodyEnergyEt = totalBodyEnergyEt;
     const snapTotalMinedEt = totalMinedEt;
     planUpgrade();
-    if (!downgrading && priorSiteBuilt && !storage && SINK_WORTH.build > SINK_WORTH.upgrade) {
+    if (
+      !downgrading &&
+      !upgradeFirstRcl8 &&
+      priorSiteBuilt &&
+      (!storage || justFinishedExt || Boolean(priorSite && isBatchBuild(priorSite.structureType))) &&
+      SINK_WORTH.build > SINK_WORTH.upgrade
+    ) {
       const proposed =
         rcl >= 2 && hasStaffedSource && Math.max(0, spawnResidualEt + directCtrlEt) > 0.5
           ? bestSite({ graph, placement: computeRoomPlacement(graph), ops, budget })
