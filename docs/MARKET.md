@@ -295,7 +295,8 @@ energy a tick at the market price. The core's energy is 360 a tick.
 1. How much CPU we have to spare. It decides whether credits per CPU is the right measure yet.
 2. Whether O can be sold: its only bid on 1 January was 0.06, so it depends on our posted offers being taken.
 3. Whether a level 6 room beats the mineral's keeper, and what that guard costs.
-4. Whether taking shipping off the worth, and digging the best mineral first, earns more in a gym.
+4. Whether taking shipping off the worth, and digging the best mineral first, earns more in a gym. `MIN-NET` in
+   `test/backlog/README.md`.
 5. `rank:rooms` leaves these minerals out.
 
 ## What is uncertain
