@@ -139,8 +139,13 @@ from the game, so nothing new is stored in Memory.
 ### 10. What is built
 
 `src/ops/trade.ts` holds `V`, `c`, the gains of the five moves, and what boosts and their
-ingredients are worth. Two moves are wired in: posting bids, and accepting bids for energy.
-Posting offers, accepting offers and `send` are not, and `keepWorth` still stands.
+ingredients are worth. Four moves are wired in: posting bids, accepting bids (energy and surplus minerals/compounds),
+posting sell offers, and accepting sell offers for raw boost ingredients (`buy` op, `bestRawOfferBuy`).
+Inter-room mineral/compound `send` (`src/ops/boostShare.ts` + `runMineralSharing` in `src/ops/main.ts`) now gates
+and ranks sends by `gainOf("send", ...)` using `V/c` valuations (`marketHistory`, `boostSendWorth`, `T2_TO_T3`).
+`chemistry.ts` now uses `V/c` tranche pricing with thin-compound protection (`isThin` + live bid depth) and
+shipping-net liquid floors; `bestSale` (`worth.ts`) also skips sparse historical averages for thin surplus so live
+bids are accepted. `keepWorth` still serves as the liquid stock-fill curve in `worth.ts`.
 
 The lab planner now counts what a boost saves our own upgraders (`upgraderUses`): two lives of
 30 units for every WORK part, less what stronger boosts in stock cover. It makes GH first, then
@@ -175,21 +180,26 @@ add before they are used up. WORK parts the labs keep boosted, with no stock to 
 So from nothing 3 labs make GH, 6 GH2O and 10 XGH2O, while 3 labs that are given GH2O buy X and
 make XGH2O. All of these end with boosted upgraders in `test/world/ops-buy.test.ts`.
 
-**Buying** (`shopFor`, and the `bid` op). The bot buys the raw goods of that boost, as much as
-two lives of our upgraders still need, less what is in stock or half made. One order stands per
-good. Raw minerals are taken to be always available, by market or by mining (owner, 2026-12-29),
-so one in stock is worth what it costs to buy again.
+**Buying** (`shopFor`, `bestRawOfferBuy`, and the `bid` / `buy` ops). The bot buys the raw goods of that boost,
+as much as two lives of our upgraders still need, less what is in stock, covered by our active home extractor
+(`localMineralCover`), or half made. One order stands per good. Raw minerals are taken to be always available, by
+market or by mining (owner, 2026-12-29), so one in stock is worth what it costs to buy again.
 
 - *Price.* Just over the first bid that leaves no more than 5,000 units ahead of us, but never
   more, fee included, than accepting the cheapest offer costs. It reads the live book. The
   5,000 was picked on the first 60% of the saved books, and still filled on the rest.
+- *Accepting offers (`buy` op).* For raw boost ingredients only (never ready-made compounds),
+  accepts a standing sell offer immediately when it beats posting a bid (`<= bidCost`) or when
+  local stock is `< BATCH` with no standing bid book, deducting the bought amount from `planBids`
+  and keeping `BOOST_FUEL` safe.
 - *Amount.* Open bids take at most a quarter of the balance. Nothing is bought when the
   ingredients cost more than the GH saves, or when one of them has no price.
 - *Fees.* It raises a bid whenever the rule says so, and lowers it only past 5%.
 - *Paying.* When credits are short it sells energy to the best bid, if the credits gain more
   than the energy. On 29 December the account held 12.8 million, so this would not start yet.
 - *Energy in the terminal.* `minHaul` brings what the boosting lab needs, and 12,000 while energy
-  is being sold. If the bank is empty the upgraders wait for it.
+  is being sold. `runBuying` and `runOffering` guard `BOOST_FUEL = 2000` (canceling open energy sell
+  offers if terminal energy falls to `<= BOOST_FUEL`). If the bank is empty the upgraders wait for it.
 
 `node scripts/market-buy-replay.js` runs that rule over the saved books, all fees included:
 524 credits for one GH by our bids, 1,203 by the cheapest offers (0.44 of the price). It
@@ -199,17 +209,18 @@ only 12 saves.
 
 Still open:
 
-- Nothing sends compounds between our own rooms yet, and ready-made ones are not bought.
-- No path check (`Game.map.hasTerminalConnection`) before selling to a bid.
+- Ready-made boost compounds are not bought (live liquidity is negligible).
 - The rate at which real sellers take our bids is a guess until it has run live.
+- Fast first-dose batching (`docs/attempts/first-dose-batch.patch`) is parked pending owner call on `boost-upgrade-gh` post-window scoring.
 
 Ruled (owner, 2026-12-29): buying more than is needed at once is fine within reason, since it will
 be of use later and there is room for it. A full bank makes the bot buy for a peak of upgraders:
 in the simulator about 1,100 of 2,900 units of each good were unused when boosting began. The
 quarter of the balance is the limit.
 
-Known flaw, older than this: a compound that hardly trades still gets a price from its few
-days of history (GH: about 2,800), so the labs may make more of it to sell than anyone buys.
+Fixed (2027-01-01, `THIN-CHEM` + `WORTH-THIN-SALE` + `ORE-CAP-AND-RESALE`): thinly-traded compounds
+(`< THIN_VOLUME`) no longer use sparse historical averages (e.g. `GH ~2,800`) in `chemistry.ts`,
+`bestSale`, or `wouldSell`/`planSale`.
 
 `node scripts/market-replay.js` runs it over the saved books. First result, 28 December:
 
@@ -298,7 +309,7 @@ energy a tick at the market price. The core's energy is 360 a tick.
 2. Whether O can be sold: its only bid on 1 January was 0.06, so it depends on our posted offers being taken.
 3. Whether a level 6 room beats the mineral's keeper, and what that guard costs.
 4. Whether `effectiveWorth` + descending effective-worth ordering earns more in `gym:keeper --boost --market` (`MIN-NET` in `test/backlog/README.md`).
-5. `rank:rooms` leaves these minerals out.
+5. ~~`rank:rooms` leaves these minerals out.~~ **Done (`RANK-MINERALS`, `202efa0`):** `liveWorld()`, `scripts/rank-rooms.js`, `roomRank.ts`, and `imagine.ts` now use shipping-net `effectiveWorth` and include reachable SK and keeper-centre minerals.
 
 ## What is uncertain
 

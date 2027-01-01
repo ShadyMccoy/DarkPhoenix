@@ -59,6 +59,8 @@ import {
   spawnShortfall,
   voyageKey
 } from "./planner";
+import { MARKET_CUT, boostWorth, effectiveWorth, pointsPerEnergy } from "./trade";
+import { MIN_LOT, Market, creditWorth, worthOf } from "./worth";
 import { MarketLogRoomSummary, recordMarketLog } from "./marketLog";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 import { OpOf, RunContext } from "./contract";
@@ -96,8 +98,6 @@ import {
   unboostedParts,
   waitsAtLab
 } from "./defs/react";
-import { MARKET_CUT, boostWorth, effectiveWorth, pointsPerEnergy } from "./trade";
-import { MIN_LOT, Market, creditWorth, worthOf } from "./worth";
 import { buildNodeGraph, distTo, hasReachableHub, huntBoostNeeds, marketHistory, worldNodes } from "./nodes";
 import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
