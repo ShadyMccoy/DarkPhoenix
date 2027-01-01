@@ -220,7 +220,7 @@ days of history (GH: about 2,800), so the labs may make more of it to sell than 
   its sell offers are cheaper than its best bids.
 - A bid must follow the market. K at 73.9 stopped filling when others began to pay 80.
 
-## Minerals of the keeper core (draft 2027-01-01, nothing ruled, nothing built)
+## Minerals of the keeper core (draft 2027-01-01, nothing ruled)
 
 **The idea (owner, 2027-01-01):** a unit of the right mineral can be worth several times a unit of
 energy, and takes the same effort to carry. So judge every good by the credits it leaves after
@@ -282,12 +282,21 @@ energy a tick at the market price. The core's energy is 360 a tick.
 | W6S26 (stronghold) | H | 70,000 | W5S26 | K | 70,000 |
 | W4S26 | H | 35,000 | | | |
 
+### What the bot does already
+
+- It mines keeper-room minerals when the crew and the guard cost less than the mineral is worth
+  (`planMineralFor` and `skMineralPays` in `src/ops/planner.ts`), and posts sell offers (`offer` op).
+- That worth is the usual price over the energy price (`usualWorth`), with **no shipping taken off**. So K
+  counts as about 0.5 energy, where selling it 30 rooms away keeps about 0.1.
+- It takes keeper minerals in list order, not best first, and stops a mineral at 50,000 in stock.
+
 ### Still open
 
 1. How much CPU we have to spare. It decides whether credits per CPU is the right measure yet.
-2. Whether O can be sold: its only bid on 1 January was 0.06, so it needs posted offers, not built.
+2. Whether O can be sold: its only bid on 1 January was 0.06, so it depends on our posted offers being taken.
 3. Whether a level 6 room beats the mineral's keeper, and what that guard costs.
-4. `rank:rooms` and `scoreMineMineral` (a default worth of 1.5) do not see any of this.
+4. Whether taking shipping off the worth, and digging the best mineral first, earns more in a gym.
+5. `rank:rooms` leaves these minerals out.
 
 ## What is uncertain
 
