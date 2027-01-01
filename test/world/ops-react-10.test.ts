@@ -180,9 +180,22 @@ describe("gym 2: 10 labs (RCL8) in a working room", function () {
     const goods = { X: n, Z: n, K: n, U: n, L: n, O: n, H: 2 * n };
     const sim = world(bot.file, { goods, prices: { XGH2O: 200 } });
     const watch = labWatch(sim);
-    runFor(sim, 3500, watch.look);
-    if (process.env.SHOW) console.log("10-lab XGH2O:", find(sim, "terminal")!.store, total(sim, "XGH2O"), watch.busy());
-    assert.isAtLeast(total(sim, "XGH2O"), 0.95 * n);
+    const boostedPartsByCreep = new Map<string, number>();
+    runFor(sim, 3500, () => {
+      watch.look();
+      for (const o of objects(sim)) {
+        if (o.type === "creep" && Array.isArray(o.body)) {
+          const count = o.body.filter((p: any) => p.boost === "XGH2O").length;
+          if (count > (boostedPartsByCreep.get(o.name) ?? 0)) boostedPartsByCreep.set(o.name, count);
+        }
+      }
+    });
+    let consumed = 0;
+    for (const parts of boostedPartsByCreep.values()) consumed += parts * 30;
+    const produced = total(sim, "XGH2O") + consumed;
+    if (process.env.SHOW)
+      console.log("10-lab XGH2O:", find(sim, "terminal")!.store, total(sim, "XGH2O"), { consumed, produced }, watch.busy());
+    assert.isAtLeast(produced, 0.95 * n);
     assert.equal(sim.errors.length, 0, sim.errors[0]);
   });
 
