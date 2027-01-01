@@ -259,15 +259,18 @@ export function takeBidNet(resource: string, bids: Quote[], credit: number): num
   return best;
 }
 
+export const HIST_SHIP_RANGE = 30;
+
 export function effectiveWorth(resource: string, market?: Pick<Market, "usual" | "bids">): number {
   const credit = creditWorth(market);
   if (credit === null || !market) return usualWorth(resource, market);
   const bids = market.bids(resource);
-  for (const bid of bids) {
-    if (bid.amount >= MIN_LOT) return Math.max(0, takeBidNet(resource, bids, credit) * credit);
-  }
+  const hasBid = bids.some(bid => bid.amount >= MIN_LOT);
+  const liveBest = hasBid ? takeBidNet(resource, bids, credit) * credit : null;
   const price = market.usual(resource);
-  return price !== null ? Math.max(0, price * credit * (1 - MARKET_CUT)) : worthOf(resource);
+  const histNet = price !== null ? price * credit - shipShare(HIST_SHIP_RANGE) : null;
+  if (liveBest === null && histNet === null) return worthOf(resource);
+  return Math.max(0, liveBest ?? 0, histNet ?? 0);
 }
 
 /**

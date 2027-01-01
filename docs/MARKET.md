@@ -288,9 +288,8 @@ energy a tick at the market price. The core's energy is 360 a tick.
   (`planMineralFor` and `skMineralPays` in `src/ops/planner.ts`), and posts sell offers (`offer` op).
 - **Policy (owner, 2027-01-01):** market value is always **effective price net of shipping**, never
   list price. `trade.ts` already enforces this for order matching (`energyBidNet`, `offerCost`,
-  `takeBidNet`), and `planMineralFor` / `skMineralPays` now use `effectiveWorth` (best standing bid
-  net of `shipShare(range)`, falling back to `usual * credit * (1 - MARKET_CUT)` when no standing
-  bids exist).
+  `takeBidNet`), and `planMineralFor` / `skMineralPays` now use `effectiveWorth` (max of best standing bid
+  net of `shipShare(range)` and historical `usual * credit - shipShare(30)`, clamped >= 0).
 - It takes keeper minerals in list order, not best first, and stops a mineral at 50,000 in stock.
 
 ### Still open
