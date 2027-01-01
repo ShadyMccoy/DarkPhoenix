@@ -408,6 +408,7 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
   if (ctrl) blocked.add(ctrl.x * 50 + ctrl.y);
   const homeSources = graph.sourceNodes.filter(s => s.room === graph.roomName);
   for (const s of homeSources) blocked.add(s.x * 50 + s.y);
+  for (const p of graph.labNode?.posts ?? []) blocked.add(p.x * 50 + p.y);
 
   const spawnDist = spawn ? bfsFrom(terrainGrid, spawn.x, spawn.y) : new Float32Array(2500);
 
@@ -629,7 +630,8 @@ export function computeRoomPlacement(graph: NodeGraph): RoomPlacement {
       terminal,
       tellerPost,
       ...Object.values(sourceLinks),
-      ...standingSpawns(graph, spawn)
+      ...standingSpawns(graph, spawn),
+      ...(graph.labNode?.posts ?? [])
     ].filter((t): t is Tile => t !== null);
     const taken = [controllerContainer, ...Object.values(sourceContainers)].filter((t): t is PlacedSpot => t !== null);
     const posts = sourcePosts(terrain, spawn, homeSources);
