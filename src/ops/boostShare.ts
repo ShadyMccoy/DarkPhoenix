@@ -173,9 +173,15 @@ const ATTACK_BOOST_SET = new Set<string>(["UH", "UH2O", "XUH2O"]);
 
 function rawTransferCap(sender: RoomMineralState, receiver: RoomMineralState, resource: ResourceConstant): number {
   if (!RAW_MINERALS.has(resource)) return Infinity;
-  if (readStock(sender.needs, resource) <= 0 && readStock(sender.ownReserve, resource) <= 0) return Infinity;
   const senderTotal = readStock(sender.terminalStore, resource) + readStock(sender.storageStore, resource);
   const receiverTotal = readStock(receiver.terminalStore, resource) + readStock(receiver.storageStore, resource);
+  if (
+    readStock(sender.needs, resource) <= 0 &&
+    readStock(sender.ownReserve, resource) <= 0 &&
+    senderTotal > readStock(receiver.needs, resource)
+  ) {
+    return Infinity;
+  }
   return Math.max(0, Math.floor((senderTotal - receiverTotal) / 2));
 }
 
@@ -271,13 +277,14 @@ export function planMineralSends(
         senderNeed > 0 &&
         readStock(sender.ownReserve, deficit.resource) === 0 &&
         senderHave < Math.ceil(senderNeed / 2);
-      const surplus =
-        urgentOverride || consolidateOverride
-          ? readStock(sender.terminalStore, deficit.resource)
-          : Math.min(
-              senderMineralSurplus(sender, deficit.resource),
-              rawTransferCap(sender, deficit.receiver, deficit.resource)
-            );
+      const surplus = consolidateOverride
+        ? readStock(sender.terminalStore, deficit.resource)
+        : Math.min(
+            urgentOverride
+              ? readStock(sender.terminalStore, deficit.resource)
+              : senderMineralSurplus(sender, deficit.resource),
+            rawTransferCap(sender, deficit.receiver, deficit.resource)
+          );
       if (surplus < minLot) continue;
       const fuelBudget = fuelBudgetOf(sender, defaultEnergyReserve, defaultMaxFuel);
       const possible = maxMineralSendable(
