@@ -286,8 +286,11 @@ energy a tick at the market price. The core's energy is 360 a tick.
 
 - It mines keeper-room minerals when the crew and the guard cost less than the mineral is worth
   (`planMineralFor` and `skMineralPays` in `src/ops/planner.ts`), and posts sell offers (`offer` op).
-- That worth is the usual price over the energy price (`usualWorth`), with **no shipping taken off**. So K
-  counts as about 0.5 energy, where selling it 30 rooms away keeps about 0.1.
+- **Policy (owner, 2027-01-01):** market value is always **effective price net of shipping**, never
+  list price. `trade.ts` already enforces this for order matching (`energyBidNet`, `offerCost`,
+  `takeBidNet`), and `planMineralFor` / `skMineralPays` now use `effectiveWorth` (best standing bid
+  net of `shipShare(range)`, falling back to `usual * credit * (1 - MARKET_CUT)` when no standing
+  bids exist).
 - It takes keeper minerals in list order, not best first, and stops a mineral at 50,000 in stock.
 
 ### Still open
@@ -295,8 +298,8 @@ energy a tick at the market price. The core's energy is 360 a tick.
 1. How much CPU we have to spare. It decides whether credits per CPU is the right measure yet.
 2. Whether O can be sold: its only bid on 1 January was 0.06, so it depends on our posted offers being taken.
 3. Whether a level 6 room beats the mineral's keeper, and what that guard costs.
-4. Whether taking shipping off the worth, and digging the best mineral first, earns more in a gym. `MIN-NET` in
-   `test/backlog/README.md`.
+4. Whether digging the best mineral first (sorted by effective net value) earns more in a gym. `MIN-NET` in
+   `test/backlog/README.md` (shipping subtraction is now live via `effectiveWorth`).
 5. `rank:rooms` leaves these minerals out.
 
 ## What is uncertain

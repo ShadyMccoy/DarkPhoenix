@@ -7,7 +7,7 @@ import {
   SPAWN_TICKS_PER_PART
 } from "../primitives";
 import { FIRE, Goods, firingPeriod, planRecipe, recipeChain, recipeOf } from "./labs";
-import { MIN_LOT, Market, Use, creditWorth, shipShare, usualWorth } from "./worth";
+import { MIN_LOT, Market, Use, creditWorth, shipShare, usualWorth, worthOf } from "./worth";
 
 /** The market's share of every order posted. */
 export const MARKET_CUT = 0.05;
@@ -257,6 +257,17 @@ export function takeBidNet(resource: string, bids: Quote[], credit: number): num
     if (net > best) best = net;
   }
   return best;
+}
+
+export function effectiveWorth(resource: string, market?: Pick<Market, "usual" | "bids">): number {
+  const credit = creditWorth(market);
+  if (credit === null || !market) return usualWorth(resource, market);
+  const bids = market.bids(resource);
+  for (const bid of bids) {
+    if (bid.amount >= MIN_LOT) return Math.max(0, takeBidNet(resource, bids, credit) * credit);
+  }
+  const price = market.usual(resource);
+  return price !== null ? Math.max(0, price * credit * (1 - MARKET_CUT)) : worthOf(resource);
 }
 
 /**

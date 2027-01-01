@@ -83,6 +83,7 @@ import {
   bestBoostPlan,
   boostNetGainEt,
   compoundFallbackCost,
+  effectiveWorth,
   energyBidNet,
   energySale,
   offerPrice,
@@ -4503,7 +4504,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const dist = edgeDist(graph, node.id, to.id) + 1;
     const walk = walkTo(graph, node.id);
     if (!Number.isFinite(dist)) return;
-    const worth = Math.max(labChoice?.inUse[ore.mineralType] ?? 0, usualWorth(ore.mineralType, market));
+    const worth = Math.max(labChoice?.inUse[ore.mineralType] ?? 0, effectiveWorth(ore.mineralType, market));
     const goods = [ore.mineralType, ...(Object.keys(terminalNode?.terminal?.store ?? {}) as ResourceConstant[])];
     const fuel = to === desk && goods.some(wouldSell) ? SHIPPING_FUEL : 0;
     const pushHauler = (hauler: BodyShape, supply: Flow<"mineral">, count: number): void => {
@@ -5727,7 +5728,7 @@ function planHunts(
       const dist = edgeDist(graph, node.id, to.id) + 1;
       const walk = walkTo(graph, node.id);
       if (!Number.isFinite(dist)) continue;
-      const worth = usualWorth(ore.mineralType, market);
+      const worth = effectiveWorth(ore.mineralType, market);
       const crew = mineralCrewOf(1, budget, dist, walk, worth, ore.mineralAmount);
       if (!crew) continue;
       const minerCost = scoreMineMineral(
