@@ -957,6 +957,18 @@ function canExecuteSell(desk: StructureTerminal, op: OpOf<"sell">): boolean {
 }
 
 const RAW_BOOST_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
+const T2_BOOST_COMPOUNDS = [
+  "GH2O",
+  "UHO2",
+  "KH2O",
+  "UH2O",
+  "ZHO2",
+  "LHO2",
+  "LH2O",
+  "ZH2O",
+  "KHO2",
+  "GHO2"
+] as ResourceConstant[];
 
 function addMissingRawReactantNeeds(
   compound: ResourceConstant,
@@ -1170,6 +1182,13 @@ export function buildRoomMineralState(
           );
         }
       }
+    }
+    if (
+      (otherTerminalStock?.[RESOURCE_CATALYST] ?? 0) >= MIN_LOT &&
+      (combinedStock[RESOURCE_CATALYST] ?? 0) < BATCH &&
+      T2_BOOST_COMPOUNDS.some(c => (combinedStock[c] ?? 0) >= MIN_LOT)
+    ) {
+      addNeed(RESOURCE_CATALYST, Math.max(0, BATCH - (labStore[RESOURCE_CATALYST] ?? 0)));
     }
   }
 
@@ -1845,18 +1864,6 @@ const tick = (): void => {
 
     const owned: Room[] = [];
     const gameRooms = Game.rooms;
-    const t2Partners = [
-      "GH2O",
-      "UHO2",
-      "KH2O",
-      "UH2O",
-      "ZHO2",
-      "LHO2",
-      "LH2O",
-      "ZH2O",
-      "KHO2",
-      "GHO2"
-    ] as ResourceConstant[];
     const partnerTotals: Partial<Record<ResourceConstant, number>> = {};
     let hasPartner = false;
     for (const roomName in gameRooms) {
@@ -1865,7 +1872,7 @@ const tick = (): void => {
       const ss = room.storage?.store;
       const ts = room.terminal?.store;
       if (!ss && !ts) continue;
-      for (const compound of t2Partners) {
+      for (const compound of T2_BOOST_COMPOUNDS) {
         const amt = (ss?.[compound] ?? 0) + (ts?.[compound] ?? 0);
         if (amt > 0) {
           const next = (partnerTotals[compound] ?? 0) + amt;
