@@ -220,6 +220,75 @@ days of history (GH: about 2,800), so the labs may make more of it to sell than 
   its sell offers are cheaper than its best bids.
 - A bid must follow the market. K at 73.9 stopped filling when others began to pay 80.
 
+## Minerals of the keeper core (draft 2027-01-01, nothing ruled, nothing built)
+
+**The idea (owner, 2027-01-01):** a unit of the right mineral can be worth several times a unit of
+energy, and takes the same effort to carry. So judge every good by the credits it leaves after
+shipping, and dig the best first. Minerals are what we sell; energy is what we grow on.
+
+All sums here are on paper. No gym has run them. Prices are mean daily averages for 26 to 31
+December, which mix dumps with dear sales, so use them to rank goods, not to set a price.
+
+### Worth after shipping
+
+Sending one unit `d` rooms costs `f = 1 - e^(-d/30)` energy, whatever the good. Energy sold at price
+`e` therefore keeps `e / (1 + f)`, and a mineral sold at `p` keeps `p - f * e / (1 + f)`.
+
+| Good | Price | Kept at 10 rooms | Kept at 30 | At 30, against energy |
+|---|---|---|---|---|
+| X | 794 | 763 | 740 | 8.6x |
+| H | 414 | 383 | 360 | 4.2x |
+| O | 299 | 268 | 245 | 2.9x |
+| Energy | 140 | 109 | 86 | 1x |
+| K | 66 | 35 | 12 | 0.1x |
+| U | 53 | 22 | -1 | none |
+
+This is for a room with energy to spare. Energy bought from 30 rooms away costs `e / (1 - f)`, about
+380 a unit, so a room short of energy should dig energy first.
+
+### A roaming crew
+
+- The refill (50,000 ticks) limits a deposit, not the crew: strip one and move to the next.
+- 40 WORK digs 6.7 a tick, so 70,000 takes 10,500 ticks. One core keeps about one such crew busy.
+- Only the mineral's own keeper has to be beaten, and only while digging.
+- Digging minerals never brings a raid: the engine counts only energy dug (`harvest.js`, 4.3.4).
+- The centre room has no keepers, and its extractor is already there.
+
+Credits kept per CPU, for H sold 30 rooms away, a 150-tick round trip, guards left out:
+
+| Miner | Hauler | Credits per CPU |
+|---|---|---|
+| energy, 13 a tick | 1,600 | 2,500 |
+| H, 40 WORK | 1,600 | 15,000 |
+| H, 40 WORK with XUHO2 (x7) | 1,600 | 18,500 |
+| H, 40 WORK | 6,600, with XKH2O (x4) | 38,000 |
+| H, 40 WORK with XUHO2 | 6,600, with XKH2O | 68,000 |
+
+Carry boosts add no weight, so the hauler is no slower. Both boosts together nearly strip 70,000 in one
+creep life. They cost about 4 million credits in ingredients against about 25 million of H, and save about
+1,200 CPU: worth it only when CPU is the limit and other deposits are waiting. K and U, not worth
+shipping, are ingredients of these two.
+
+**Volume is small.** Our core's H and O come to about 1,500 credits a tick before crew costs, or about 11
+energy a tick at the market price. The core's energy is 360 a tick.
+
+### Our core (live map, 2027-01-01)
+
+| Room | Mineral | Left | Room | Mineral | Left |
+|---|---|---|---|---|---|
+| W6S24 | O | 70,000 | W5S24 | H | 70,000 |
+| W4S24 | K | 35,000 | W6S25 | U | 70,000 |
+| W5S25 (centre) | O | 35,000 | W4S25 | H | 3,852 |
+| W6S26 (stronghold) | H | 70,000 | W5S26 | K | 70,000 |
+| W4S26 | H | 35,000 | | | |
+
+### Still open
+
+1. How much CPU we have to spare. It decides whether credits per CPU is the right measure yet.
+2. Whether O can be sold: its only bid on 1 January was 0.06, so it needs posted offers, not built.
+3. Whether a level 6 room beats the mineral's keeper, and what that guard costs.
+4. `rank:rooms` and `scoreMineMineral` (a default worth of 1.5) do not see any of this.
+
 ## What is uncertain
 
 - **Prices.** Daily averages mix near-free dumps with dear sales. O averages about 300 with
