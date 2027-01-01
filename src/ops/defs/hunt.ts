@@ -287,7 +287,8 @@ export function runHunting(
         const close = prey && away(prey) <= 4 ? prey : undefined;
         const lair = close ? undefined : lairToHunt(den, creep, profile, activeLairs);
         const next = close ?? (lair && keeperOf(den, lair)) ?? lair;
-        const gap = close && !engaged && !fit ? 4 : 1;
+        const avoidNext = Boolean(next && !engaged && !fit && den.keepers.includes(next as Creep));
+        const gap = avoidNext ? (close ? 4 : 5) : 1;
         if (next) {
           const targetKeeper = (fit || engaged) && den.keepers.includes(next as Creep) ? (next as Creep) : undefined;
           const avoid = den.keepers.filter(k => k !== targetKeeper);
