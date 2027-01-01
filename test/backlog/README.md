@@ -6,19 +6,20 @@
 
 Goals in older sections are proposals, not agreed acceptance criteria. All single-draw runs carry variance; use multi-draw boards or atomic gyms before committing to long races.
 
-## Current State (`HEAD` `78e3134`, 2026-12-31)
+## Current State (`HEAD` `fe0c082`, 2026-12-31)
 
-- **Health & verification:** `build:ops` ok (`527.6kb`), `lint` **`0` errors, `0` warnings**, `test:fast` **`2263/2263`**, **`gym:links --boost` `3/3`**, **`ops-hunt` `7/7`**, **`ops-boost-centre` `3/3`**, **`ops-sk-mineral` `2/2`**, **`ops-rcl6-sk-sustain` `1/1`**, **`ops-nomarket-share-atomic` `3/3`**, **`ops-raw-share-t2t3` `1/1`**, **`ops-rcl6-uh-raw-priority` `1/1`**, **`ops-boost-share-consolidate` `1/1`**, **`ops-sites-protect-lab-posts` `1/1`**, **`ops-hunt-boost-outshare` `1/1`**, **`ops-sk-mineral-nomkt-lab` `2/2`**.
-- **Checkpoints (`EVAL-POST-SITES-AND-OUTSHARE` `#286`, `EVAL-V2-CPU-DBBB263` `#293`, `EVAL-KEEPER-LINKS-BFC1DBA` `#306`, `EVAL-3X3SK-NOMKT-A992F8B` `#315`, `EVAL-BOARD-GCL-A992F8B` `#323`, `EVAL-RACE-SPRINT-A373484` `#247`, all `0` errors):**
+- **Health & verification:** `build:ops` ok (`528.7kb`), `lint` **`0` errors, `0` warnings**, `test:fast` **`2270/2270`**, **`129/129` swept `test/world/` passing across 38 suites (`#355` 28/28 + `#369` 30/30 + `#378` 51/51 + `#383` 20/20)** + `ops-react-10` **`11/11`** + `ops-hunter-heal-lo-only` **`1/1`**, **`gym:links --boost` `3/3`**.
+- **Checkpoints (`EVAL-FULL-840AE0F` `#387`, `EVAL-V2-CPU-777F9A8` `#365`, `EVAL-AE0DE88-L6-AND-KEEPER` `#357`, `EVAL-RACE-SPRINT-78E3134` `#344`, `EVAL-BOARD-GCL-A992F8B` `#323`, `EVAL-KEEPER-LINKS-BFC1DBA` `#306`, all `0` errors):**
   - `board:v2` (`9` draws, `Err=0`): exact bit-for-bit highs **`R5 32.35` / `R6 37.13` / `R7 53.32`**.
   - `board:gcl` (`9` draws, `332.2s [-27.3%]`, `Err=0, Pong=0`): exact parity **`open 18.47 / rcl8 33.33 / multi 11.06`**.
   - `race:sprint` (`3` draws, `24` stage runs, `Err=0`): **`1205k / 1206k / 1203k` est.** (`6–9k` faster than `106ea3a` `1212k` champ).
-  - `gym-cpu.js` (`5x5-cpu`, exact hashes `7955094359/b748b54291`, `iCPU=71.53`): `other 24.7%` (`31.984 ms/t [-42.0%]` unloaded low `#197`).
+  - `gym-cpu.js` (`5x5-cpu`, exact hashes `7955094359/b748b54291`, `iCPU=71.53`): `other 23.9%` (`31.984 ms/t [-42.0%]` unloaded low `#197`).
   - `gym-keeper.js --boost` (`#306`, `lost=0.0` all 13): `RCL8 near 51.5 (+36.7)`, `RCL7 near 34.4`, `RCL7 far 29.5`, `W6S25 32.2`, **`W6S25+ctr 40.4 (+23.9)` (NEW HIGH!)**, `RCL8-W6S26 46.8`.
-  - `gym-keeper.js --boost --market` (`#286`, `lost=0.0` all 13): **NEW ALL-TIME `RCL8 near 103.7 (+87.9, X=17.70/19.68/15.84)`**, **`RCL7 far 47.8`**, **`W6S26 52.4`**, **`RCL7 mOnly 30.3`**, `RCL7 near 55.8`, `W6S25 33.4`, `W6S25+ctr 27.3`, `RCL8-W6S26 75.9`.
+  - `gym-keeper.js --boost --market` (`#387`, exact match vs `#286`/`#357`, `lost=0.0` all 13): **NEW ALL-TIME `RCL8 near 103.7 (+87.9, X=17.70/19.68/15.84)`**, **`RCL7 far 47.8`**, **`W6S26 52.4`**, **`RCL7 mOnly 30.3`**, `RCL7 near 55.8`, `W6S25 33.4`, `W6S25+ctr 27.3`, `RCL8-W6S26 75.9`.
   - `gym-3x3-sk.js --seeded --until 3000 --no-skip` (**all 4 market modes `1, none, cheap, sell` verified clean at L6/L7/L8!**):
-    - `--market 1`: **L6 `107.9k SK e + 5.2k min` (`4.19M`!)** | **L7 `78.5k home + 294.6k SK e + 30.1k min (W0N2 X=9,640!)`** | **L8 `133.1k home + 313.0k SK e + 100.5k min, boosts=39, XGH2O:200 (4× on 43587ea!), orders=11/0, cr=350.3k`**.
-    - `--market none`: **L6 `70.2k–75.1k SK e (8.0×!), UH2O:1`** | **L7 `285.3k SK e + 6,600 X (5,600 landed), boosts=19`** | **L8 `308.8k SK e + 8,920 X (5,600 landed), boosts=30, W0N1/W0N0 dug=0`**.
+    - `--market 1` (`#387` `840ae0f` / `#379` `6de1d6c`): **L6 `92.1k SK e + 4.0k min, XGH2O:100 T3` (`#273`: `107.9k`)** | **L7 `19.99M` tot, `295.5k SK e + 32.3k min`, `1.56M cr (min=100k)`, `boosts=24`, `kp=0/0/0`** | **L8 `3000t`: `50.89M cr (+3.01M on 4df8020!), LHO2=0, XLHO2=0, cr=3.41M (min=100k), boosts=38, SK=311.4k+101.6k`** | **L8 `4000t` (`#372` `906574f`): `69.91M cr`, `6.42M cr (12.6×!)`, `18/0` orders, `63` boosts, `SK=426.1k+139.2k`**.
+    - `--market none` (`#387` `840ae0f`): **L6 `88.2k SK e (9.4×!, dug=0/0/0, UH2O:1)`** | **L7 `288.3k SK e + 8.3k X, FIRST T3 XGH2O:60+XKH2O:90, boosts=27`** | **L8 `313.0k SK e + 11.1k X, FIRST T3 XGH2O:10, boosts=33`**.
+    - `--market cheap` / `sell` (`#382` `10d5428`): **L8 `cheap`: `cr=51.6k (min=5.4k), orders=3/3, boosts=55`** | **L8 `sell`: `cr=2.38M (+78%!), boosts=37 (+42%!), orders=30/0, 46.16M tot`**.
   - `gym-links --boost` (`41.1s`): `3/3` PASS (`boost-upgrade-gh 1.408`, `boost-upgrade-stock 1.500`, `boost-haul-mine KH 57, ZO 10, UO 6, arrived 8.6/t, 7700e [0.45 e/landed]`).
 - **Live reminder:** `Memory.opsVariance` `crew` rows emit `[CREW]` shortfall lines in status output (`3d7879a`). Ready-made boost compounds have negligible live market liquidity (`docs/MARKET.md:54-56`); synthesis must run from raw minerals.
 
