@@ -3521,6 +3521,10 @@ function homeOf(c: Creep, name: string, ctx: HomeContext): string {
   if (miner) return save(pick(miner));
   const site = job.startsWith("build:") ? HOME_BUILD_RE.exec(job)?.[1] : undefined;
   if (site && hubRoomSet.has(site)) return save(pick(site));
+  if (job.startsWith("scout:")) {
+    const scoutHome = job.slice(6);
+    if (hubRoomSet.has(scoutHome)) return save(pick(scoutHome));
+  }
   const hunter = job.startsWith("hunt:") && hunts[job.slice(5)]?.home;
   if (hunter) return save(pick(hunter));
   if (job.startsWith("reserve:")) {

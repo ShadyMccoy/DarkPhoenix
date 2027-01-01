@@ -750,6 +750,115 @@ describe("opt-nodegraph-cpu", () => {
       );
     });
 
+    it("keeps a scout owned by its job hub room even when passing through another hub without matching opRoom", () => {
+      const mkRoom = (name: string, spId: string, srcId: string, ctrlId: string, my = true): any => {
+        const sp: any = {
+          id: spId,
+          name: `Sp_${spId}`,
+          structureType: "spawn",
+          pos: pos(25, 20, name),
+          store: mkStore(300, 0)
+        };
+        const src: any = { id: srcId, pos: pos(25, 30, name), energyCapacity: 3000 };
+        const ctrl: any = {
+          id: ctrlId,
+          my,
+          level: my ? 4 : 0,
+          progress: 0,
+          progressTotal: 405000,
+          pos: pos(25, 10, name)
+        };
+        const all = my ? [sp] : [];
+        return {
+          name,
+          controller: ctrl,
+          energyAvailable: 300,
+          energyCapacityAvailable: 300,
+          find(type: number) {
+            if (type === C.FIND_MY_SPAWNS) return my ? [sp] : [];
+            if (type === C.FIND_MY_STRUCTURES || type === C.FIND_STRUCTURES) return all;
+            if (type === C.FIND_SOURCES) return [src];
+            return [];
+          }
+        };
+      };
+
+      const rA = mkRoom("E80S80", "sp_80a", "src_80a", "ctrl_80a", true);
+      const rB = mkRoom("E81S80", "sp_81b", "src_81b", "ctrl_81b", true);
+      const rFar = mkRoom("E82S80", "sp_82f", "src_82f", "ctrl_82f", true);
+      const rooms: Record<string, any> = { E80S80: rA, E81S80: rB, E82S80: rFar };
+      const exits: Record<string, Record<string, string>> = {
+        E80S80: { "3": "E81S80" },
+        E81S80: { "7": "E80S80" },
+        E82S80: {}
+      };
+      const openTerrain = { get: () => 0 };
+      const wallBorderTerrain = {
+        get: (x: number, y: number) => (x === 0 || x === 49 || y === 0 || y === 49 ? 1 : 0)
+      };
+      const cScout: any = {
+        name: "scout_b",
+        room: rA,
+        spawning: false,
+        memory: { job: "scout:E81S80", opRoom: "E80S80" }
+      };
+      const cScoutNoOpRoom: any = {
+        name: "scout_b_bare",
+        room: rA,
+        spawning: false,
+        memory: { job: "scout:E81S80" }
+      };
+      const cScoutCut: any = {
+        name: "scout_cut",
+        room: rA,
+        spawning: false,
+        memory: { job: "scout:E82S80" }
+      };
+      (global as any).Game = {
+        time: 600,
+        rooms,
+        creeps: {
+          scout_b: cScout,
+          scout_b_bare: cScoutNoOpRoom,
+          scout_cut: cScoutCut
+        },
+        spawns: {
+          Sp_sp_80a: { owner: { username: "me" } },
+          Sp_sp_81b: { owner: { username: "me" } },
+          Sp_sp_82f: { owner: { username: "me" } }
+        },
+        gcl: { level: 8 },
+        cpu: { bucket: 10000, getUsed: () => 0 },
+        map: {
+          describeExits: (rn: string) => exits[rn] ?? {},
+          getRoomStatus: () => ({ status: "normal" }),
+          getRoomTerrain: (rn: string) => (rn === "E82S80" ? wallBorderTerrain : openTerrain)
+        }
+      };
+
+      const gA = buildNodeGraph(rA);
+      const gB = buildNodeGraph(rB);
+      assert.include(
+        gB.rooms.E81S80.creeps.map((c: any) => c.name),
+        "scout_b",
+        "scout:<hub> must stay with its job hub room even with stale opRoom"
+      );
+      assert.include(
+        gB.rooms.E81S80.creeps.map((c: any) => c.name),
+        "scout_b_bare",
+        "scout:<hub> must stay with its job hub room when opRoom is unset"
+      );
+      assert.notInclude(
+        gA.rooms.E80S80.creeps.map((c: any) => c.name),
+        "scout_b"
+      );
+      assert.include(
+        gA.rooms.E80S80.creeps.map((c: any) => c.name),
+        "scout_cut",
+        "disconnected scout hub keeps creep in its current room (SPLIT-1)"
+      );
+    });
+
     it("invalidates homeOf and homeConnCache across ticks when a portal closes while hasDoors() remains true", () => {
       const spA: any = {
         id: "sp_84a",
