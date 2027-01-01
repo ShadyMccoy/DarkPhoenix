@@ -84,7 +84,7 @@ import {
   WorldNode
 } from "./types";
 import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
-import type { Gate, ObservedNode, ObservedRoom, Portal, Raid } from "./ambient";
+import type { Gate, ObservedNode, ObservedRoom, Portal, Raid, StoredObservedNode } from "./ambient";
 import { KEEPER_REACH, setPerils } from "./perils";
 import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
@@ -1502,7 +1502,7 @@ function wallToBreak(scan: RoomScan, terrain: RoomTerrain, id: string, walls: St
 }
 
 function applySeal(
-  node: ObservedNode,
+  node: StoredObservedNode,
   scan: RoomScan,
   terrain: RoomTerrain,
   id: string,
@@ -1559,10 +1559,253 @@ export const holderIn = (ctrl: StructureController, me: string | undefined): "us
   const isForeign = me !== undefined && reservation && reservation.ticksToEnd > 0 && reservation.username !== me;
   return ctrl.owner || (isForeign && !isInvaderReserved(ctrl)) ? "them" : undefined;
 };
-export const lastHolder = (o: ObservedNode): "us" | "them" | undefined =>
+export const lastHolder = (o: StoredObservedNode): "us" | "them" | undefined =>
   o.owned ? "us" : o.taken && !o.invaders ? "them" : undefined;
 
-function mendRecords(worldCache: Record<string, ObservedNode>): void {
+const LOOK_AGAIN = 5000;
+const SCOUT_PATIENCE = 500;
+const TRY_AGAIN = 2000;
+const HASH_MOD = 4294967296;
+
+export const OPS_FOES_TTL = 100000;
+export const FOE_AT_TTL = 700000;
+export const COLD_ROOM_TTL = 100000;
+const PRUNE_EVERY = 200;
+const OWNER_SIG_HASH_MIN = 16;
+
+export const round2 = (x: number): number => Math.round(x * 100) / 100;
+export const round3 = (x: number): number => Math.round(x * 1000) / 1000;
+
+function hash32(input: string, seed: number, mult: number): number {
+  let h = seed;
+  for (let i = 0; i < input.length; i++) {
+    h = (h * mult + input.charCodeAt(i)) % HASH_MOD;
+  }
+  return h;
+}
+
+export function compactOwnerSig(sig: string): string {
+  if (sig.length <= OWNER_SIG_HASH_MIN) return sig;
+  const h1 = hash32(sig, 5381, 33).toString(36).padStart(7, "0");
+  const h2 = hash32(sig, 2166136261, 131).toString(36).padStart(7, "0");
+  return `h:${h1}${h2}`;
+}
+
+export function ownerSigMatches(stored: string, sig: string): boolean {
+  return stored === sig || stored === compactOwnerSig(sig);
+}
+
+function hydrateWorld(worldCache: Record<string, StoredObservedNode>): {
+  known: ObservedNode[];
+  sources: ObservedNode[];
+  ctrlByRoom: Map<string, string>;
+} {
+  const ctrlByRoom = new Map<string, string>();
+  for (const id in worldCache) {
+    const o = worldCache[id];
+    if (o.kind === "controller") ctrlByRoom.set(o.room, o.id ?? id);
+  }
+  const known: ObservedNode[] = [];
+  const sources: ObservedNode[] = [];
+  for (const id in worldCache) {
+    const o = worldCache[id];
+    const hydratedId = o.id ?? id;
+    const controllerNodeId = o.kind === "source" ? o.controllerNodeId ?? ctrlByRoom.get(o.room) : o.controllerNodeId;
+    const node: ObservedNode =
+      o.id === hydratedId && (o.kind !== "source" || o.controllerNodeId === controllerNodeId)
+        ? (o as ObservedNode)
+        : {
+            ...o,
+            id: hydratedId,
+            ...(controllerNodeId !== undefined ? { controllerNodeId } : {})
+          };
+    known.push(node);
+    if (node.kind === "source") sources.push(node);
+  }
+  return { known, sources, ctrlByRoom };
+}
+
+function planRooms(worldCache: Record<string, StoredObservedNode> | undefined): Set<string> {
+  const out = new Set<string>();
+  const plans = Memory.opsPlans;
+  if (!plans) return out;
+  for (const home in plans) {
+    out.add(home);
+    const ops = plans[home]?.ops;
+    if (!ops) continue;
+    for (const op of ops) {
+      const inputs = (op as { inputs?: Record<string, unknown> }).inputs;
+      if (!inputs) continue;
+      if (typeof inputs.room === "string") out.add(inputs.room);
+      if (worldCache) {
+        if (typeof inputs.sourceNodeId === "string") {
+          const r = worldCache[inputs.sourceNodeId]?.room;
+          if (r) out.add(r);
+        }
+        if (typeof inputs.controllerNodeId === "string") {
+          const r = worldCache[inputs.controllerNodeId]?.room;
+          if (r) out.add(r);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function pruneWorldMemory(tick = Game.time): void {
+  if (typeof Memory === "undefined") return;
+  const foes = Memory.opsFoes;
+  if (foes) {
+    let remaining = 0;
+    for (const player in foes) {
+      const at = foes[player];
+      if (typeof at === "number" && tick - at >= OPS_FOES_TTL) delete foes[player];
+      else remaining++;
+    }
+    if (remaining === 0) delete Memory.opsFoes;
+  }
+
+  const creeps = typeof Game !== "undefined" ? Game.creeps : undefined;
+  const liveRooms = typeof Game !== "undefined" ? Game.rooms : undefined;
+  const facts = Memory.opsRooms;
+  if (facts) {
+    for (const room in facts) {
+      const info = facts[room];
+      if (!info || typeof info !== "object") {
+        delete facts[room];
+        continue;
+      }
+      if (info.raid && info.raid.until <= tick) delete info.raid;
+      if (
+        info.closedUntil !== undefined &&
+        info.closedUntil <= tick &&
+        ((info.seen !== undefined && info.seen >= info.closedUntil) || info.closedUntil <= tick - LOOK_AGAIN)
+      ) {
+        delete info.closedUntil;
+      }
+      if (info.scout !== undefined) {
+        const live = creeps?.[info.scout];
+        if (!live || live.memory?.look !== room || (info.tried !== undefined && tick - info.tried >= SCOUT_PATIENCE)) {
+          delete info.scout;
+        }
+      }
+      if (info.tried !== undefined && !room.includes(":") && tick - info.tried >= TRY_AGAIN) {
+        delete info.tried;
+      }
+      if (info.portals) {
+        const kept = info.portals.filter(p => p.closes === undefined || p.closes > tick);
+        if (kept.length === 0) delete info.portals;
+        else if (kept.length < info.portals.length) info.portals = kept;
+      }
+      if (info.foeAt !== undefined && tick - info.foeAt >= FOE_AT_TTL) {
+        delete info.foeAt;
+      }
+      if (Object.keys(info).length === 0) delete facts[room];
+    }
+  }
+
+  const worldCache = Memory.opsWorld;
+  const ctrlByRoom = new Map<string, string>();
+  if (worldCache) {
+    for (const key in worldCache) {
+      const o = worldCache[key];
+      if (o.kind === "controller") ctrlByRoom.set(o.room, o.id ?? key);
+    }
+    for (const key in worldCache) {
+      const o = worldCache[key];
+      if (o.id === key) delete o.id;
+      if (o.kind === "source" && o.controllerNodeId !== undefined && o.controllerNodeId === ctrlByRoom.get(o.room)) {
+        delete o.controllerNodeId;
+      }
+      if (o.reservedUntil !== undefined && o.reservedUntil <= tick) delete o.reservedUntil;
+      if (
+        o.takenUntil !== undefined &&
+        o.takenUntil <= tick - LOOK_AGAIN &&
+        (facts?.[o.room]?.closedUntil ?? 0) <= tick
+      ) {
+        delete o.takenUntil;
+        if (o.invaders) {
+          delete o.invaders;
+          if (o.taken) delete o.taken;
+        }
+      }
+    }
+  }
+
+  const coldRooms = new Set<string>();
+  if (facts) {
+    const protectedRooms = planRooms(worldCache);
+    if (liveRooms) {
+      for (const room in liveRooms) protectedRooms.add(room);
+    }
+    if (worldCache) {
+      for (const key in worldCache) {
+        const o = worldCache[key];
+        if (o.kind === "controller" && (o.owned || o.taken)) protectedRooms.add(o.room);
+      }
+    }
+    for (const room in facts) {
+      const info = facts[room];
+      if (
+        info.guards ||
+        info.gates ||
+        (info.portals && info.portals.length > 0) ||
+        (info.closedUntil !== undefined && info.closedUntil > tick) ||
+        (info.raid && info.raid.until > tick) ||
+        info.foeAt !== undefined ||
+        info.core ||
+        info.hoards ||
+        info.scout !== undefined ||
+        info.wentOn !== undefined
+      ) {
+        protectedRooms.add(room);
+      } else if (info.seen !== undefined && tick - info.seen >= COLD_ROOM_TTL && !protectedRooms.has(room)) {
+        coldRooms.add(room);
+      }
+    }
+  }
+
+  if (coldRooms.size > 0) {
+    if (facts) {
+      for (const room of coldRooms) delete facts[room];
+    }
+    if (worldCache) {
+      for (const key in worldCache) {
+        if (coldRooms.has(worldCache[key].room)) delete worldCache[key];
+      }
+    }
+  }
+
+  const ranks = Memory.roomRanks;
+  if (ranks) {
+    const ctrlRooms = new Set<string>();
+    if (worldCache) {
+      for (const key in worldCache) {
+        const o = worldCache[key];
+        if (o.kind === "controller") ctrlRooms.add(o.room);
+      }
+    }
+    if (liveRooms) {
+      for (const room in liveRooms) ctrlRooms.add(room);
+    }
+    for (const room in ranks) {
+      if (coldRooms.has(room) || !ctrlRooms.has(room)) {
+        delete ranks[room];
+        continue;
+      }
+      const entry = ranks[room];
+      if (typeof entry.alone === "number") entry.alone = round2(entry.alone);
+      if (typeof entry.added === "number") entry.added = round2(entry.added);
+      if (typeof entry.mean === "number") entry.mean = round3(entry.mean);
+      if (typeof entry.ownerSig === "string") entry.ownerSig = compactOwnerSig(entry.ownerSig);
+    }
+  }
+}
+
+let lastPruneMem: Memory | undefined;
+let lastPruneTick = -1;
+
+function mendRecords(worldCache: Record<string, StoredObservedNode>): void {
   let facts: ReturnType<typeof roomFacts> | undefined;
   for (const id in worldCache) {
     const o = worldCache[id];
@@ -1608,8 +1851,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
       const reservedUntil = res && res.username === me ? Game.time + res.ticksToEnd : undefined;
       const takenUntil = res && res.username !== me ? Game.time + res.ticksToEnd : undefined;
       const spots = worldCache[ctrlId]?.spots ?? (terrain ? countSpots(terrain, ctrl.pos.x, ctrl.pos.y) : 0);
-      const ctrlObs: ObservedNode = {
-        id: ctrlId,
+      const ctrlObs: StoredObservedNode = {
         kind: "controller",
         room: rName,
         x: ctrl.pos.x,
@@ -1637,14 +1879,12 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     for (const src of scan.sources) {
       const srcId = `src:${src.id}`;
       const existingSrc = worldCache[srcId];
-      const srcObs: ObservedNode = {
-        id: srcId,
+      const srcObs: StoredObservedNode = {
         kind: "source",
         room: rName,
         x: src.pos.x,
         y: src.pos.y,
         spots: existingSrc?.spots ?? 0,
-        controllerNodeId: ctrlId,
         energyCapacity: src.energyCapacity
       };
       if (terrain) {
@@ -1658,6 +1898,11 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   }
 
   mendRecords(worldCache);
+  if (lastPruneMem !== Memory || Game.time < lastPruneTick || Game.time - lastPruneTick >= PRUNE_EVERY) {
+    lastPruneMem = Memory;
+    lastPruneTick = Game.time;
+    pruneWorldMemory(Game.time);
+  }
   freshTick(tilesFor(Game.cpu?.bucket));
   if (unsettled.size > 0) {
     for (const name of unsettled) {
@@ -1665,13 +1910,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     }
   }
   const atOnce = !hasAnyKey(Memory.opsPlans);
-  const known: ObservedNode[] = [];
-  const sources: ObservedNode[] = [];
-  for (const id in worldCache) {
-    const o = worldCache[id];
-    known.push(o);
-    if (o.kind === "source") sources.push(o);
-  }
+  const { known, sources } = hydrateWorld(worldCache);
   const { hunts, pending } = readHunts(sources, hubs, atOnce, rooms);
   const held = heldRooms(hunts, hubs);
   shutRooms(hunts, held);
@@ -1824,15 +2063,10 @@ const CLAIM_RANGE = 3;
 const ASIDE = 0.2;
 /** Free rooms worth telling another shard about. */
 const LANDS_TOLD = 5;
-/** How old a look may get. */
-const LOOK_AGAIN = 5000;
 /** Less than this in a whole room ends the scavenging there. */
 const LEAST_SPOILS = 200;
 /** Rooms from home a hunter may be sent. */
 const HUNT_REACH = 2;
-/** How long a scout may take to a room before it is given up, and until the next one tries. */
-const SCOUT_PATIENCE = 500;
-const TRY_AGAIN = 2000;
 
 /** How near its lair a keeper looks for the source it will guard. */
 const LAIR_REACH = 5;
@@ -2642,7 +2876,7 @@ function sponsoredByPlans(cache: TickWorldCache): Set<string> {
   }
   const ctrlRoom = new Map<string, string>();
   const srcRoom = new Map<string, string>();
-  for (const o of Object.values(cache.worldCache)) {
+  for (const o of cache.known) {
     if (o.kind === "controller") ctrlRoom.set(o.id, o.room);
     else if (o.kind === "source") srcRoom.set(o.id, o.room);
   }
@@ -3099,7 +3333,7 @@ function plannedClaims(controllers: ObservedNode[], openSlots: number): Claims {
 }
 
 function readRealm(
-  worldCache: Record<string, ObservedNode>,
+  worldCache: Record<string, StoredObservedNode>,
   rooms: Map<string, RoomScan>,
   hubs: Place[],
   hunts: Realm["hunts"],
@@ -3192,7 +3426,7 @@ function readRealm(
       const freshRank = (room: string): number | undefined => {
         const entry = Memory.roomRanks?.[room];
         if (!entry) return undefined;
-        return entry.ownerSig === rankOwnerSig(room, owners) ? entry.mean : undefined;
+        return ownerSigMatches(entry.ownerSig, rankOwnerSig(room, owners)) ? entry.mean : undefined;
       };
       const ownedStanding: Land[] = hubs.map(h => {
         const ctrl = rooms.get(h.room)?.controller;
@@ -3412,7 +3646,7 @@ interface HomeCacheEntry {
 
 const homeCache = new Map<string, HomeCacheEntry>();
 const homeConnCache = new Map<string, Map<string, boolean>>();
-let homeCacheWorld: Record<string, ObservedNode> | null = null;
+let homeCacheWorld: Record<string, StoredObservedNode> | null = null;
 let homeConnLimit = "";
 let homeCacheTick = -1;
 
@@ -3442,7 +3676,7 @@ function buildRealmStamp(
 function makeHomeContext(
   { hubs, miningRoomOf, hunts }: Realm,
   known: ObservedNode[],
-  worldCache: Record<string, ObservedNode>,
+  worldCache: Record<string, StoredObservedNode>,
   owned: Room[]
 ): HomeContext {
   const limit = limitKey();
@@ -4398,7 +4632,7 @@ export function readBase(): {
 
 /** The free rooms a claimer could reach from `gate`, by the rule colonies are chosen by. */
 function landsFrom(gate: Place): { ctrl: ObservedNode; sources: number; walk: number }[] {
-  const known = Object.values(Memory.opsWorld ?? {});
+  const { known } = hydrateWorld(Memory.opsWorld ?? {});
   const reachable = known
     .filter(o => o.kind === "controller" && canClaim(o) && !o.sealed)
     .map(ctrl => ({
