@@ -290,15 +290,14 @@ energy a tick at the market price. The core's energy is 360 a tick.
   list price. `trade.ts` already enforces this for order matching (`energyBidNet`, `offerCost`,
   `takeBidNet`), and `planMineralFor` / `skMineralPays` now use `effectiveWorth` (max of best standing bid
   net of `shipShare(range)` and historical `usual * credit - shipShare(30)`, clamped >= 0).
-- It takes keeper minerals in list order, not best first, and stops a mineral at 50,000 in stock.
+- It takes keeper minerals in descending effective worth order (with `labChoice.inUse` included), and stops a mineral at 50,000 in stock.
 
 ### Still open
 
 1. How much CPU we have to spare. It decides whether credits per CPU is the right measure yet.
 2. Whether O can be sold: its only bid on 1 January was 0.06, so it depends on our posted offers being taken.
 3. Whether a level 6 room beats the mineral's keeper, and what that guard costs.
-4. Whether digging the best mineral first (sorted by effective net value) earns more in a gym. `MIN-NET` in
-   `test/backlog/README.md` (shipping subtraction is now live via `effectiveWorth`).
+4. Whether `effectiveWorth` + descending effective-worth ordering earns more in `gym:keeper --boost --market` (`MIN-NET` in `test/backlog/README.md`).
 5. `rank:rooms` leaves these minerals out.
 
 ## What is uncertain

@@ -4594,7 +4594,12 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     if (last) pushHauler(last, flow("mineral", node.id, buffered / CREEP_LIFE), 0);
   };
   if (graph.mineralNode) planMineralFor(graph.mineralNode, false);
-  for (const remote of graph.remoteMinerals ?? []) planMineralFor(remote, true);
+  const remoteMineralWorth = (node: WorldNode): number => {
+    const type = node.mineral?.mineralType;
+    return type ? Math.max(labChoice?.inUse[type] ?? 0, effectiveWorth(type, market)) : 0;
+  };
+  const orderedRemotes = (graph.remoteMinerals ?? []).slice().sort((a, b) => remoteMineralWorth(b) - remoteMineralWorth(a));
+  for (const remote of orderedRemotes) planMineralFor(remote, true);
 
   const termPrimeFuel = bankSpare(graph) - bankReserve(graph) >= TERM_PRIME_MIN_BANK ? TERM_PRIME_FUEL : 0;
   const planMinHaul = (): void => {
