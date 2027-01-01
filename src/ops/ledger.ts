@@ -519,6 +519,58 @@ function leftFor(ledger: RoomLedger, rows: LedgerRow[], r: LedgerRow, good: Good
   return Math.max(0, reached - ahead + drawnDown);
 }
 
+const LINK_KEEP = 0.97;
+
+function drawnOtherAt(rows: LedgerRow[], place: string, skip: Set<LedgerRow>): number {
+  let sum = 0;
+  for (const s of rows) {
+    if (skip.has(s) || s.from !== place || (s.fromGood ?? "energy") !== "energy") continue;
+    sum += s.kind === "spawn" ? s.spentEnergy : drawn(s, "energy", place);
+  }
+  return sum;
+}
+
+function tellerCap(ledger: RoomLedger, rows: LedgerRow[], teller: LedgerRow, place: string): number | undefined {
+  const k = key("energy", place);
+  let hasLink = false;
+  let inGave = 0;
+  let grossOut = 0;
+  const outLinks = new Set<LedgerRow>();
+  for (const s of rows) {
+    if (s.kind !== "link") continue;
+    if (s.from !== place && (s.promised[k] ?? 0) > 0) {
+      hasLink = true;
+      inGave += s.gave[k] ?? 0;
+    } else if (s.from === place && (s.fromGood ?? "energy") === "energy") {
+      let outPromised = 0;
+      for (const ok of Object.keys(s.promised)) {
+        const [g, at] = ok.split("@") as [Good, string];
+        if (g === "energy" && at !== place) outPromised += s.promised[ok] ?? 0;
+      }
+      if (outPromised <= 0) continue;
+      hasLink = true;
+      outLinks.add(s);
+      grossOut += outPromised / LINK_KEEP;
+    }
+  }
+  if (!hasLink) return undefined;
+  let outCap = grossOut;
+  if (grossOut > 0) {
+    const upstream = rows.filter(
+      s => !(s.from === place && (s.fromGood ?? "energy") === "energy") && (s.promised[k] ?? 0) > 0
+    );
+    if (upstream.length > 0) {
+      const reached = upstream.reduce((n, s) => n + (s.gave[k] ?? 0), 0);
+      const skip = new Set<LedgerRow>(outLinks);
+      skip.add(teller);
+      const other = drawnOtherAt(rows, place, skip);
+      const drawnDown = stockOf(ledger.stockFrom, "energy", place) - stockOf(ledger.stockTo, "energy", place);
+      outCap = Math.min(grossOut, Math.max(0, reached - other + drawnDown));
+    }
+  }
+  return inGave + outCap;
+}
+
 export function reconcile(ledger: RoomLedger): Variance[] {
   const t = Math.max(1, ledger.ticks);
   const all = Object.values(ledger.rows);
@@ -534,10 +586,18 @@ export function reconcile(ledger: RoomLedger): Variance[] {
     });
     const fedAt = r.kind === "spawn" ? undefined : r.from;
     const fedGood: Good = r.fromGood ?? "energy";
-    const left =
-      fedAt && lines[0] && !(lines[0].good === fedGood && lines[0].at === fedAt)
-        ? leftFor(ledger, all, r, fedGood, fedAt)
-        : undefined;
+    const isSelfEnergyHaul =
+      r.kind === "haul" &&
+      fedAt !== undefined &&
+      fedGood === "energy" &&
+      lines[0] !== undefined &&
+      lines[0].good === "energy" &&
+      lines[0].at === fedAt;
+    const left = isSelfEnergyHaul
+      ? tellerCap(ledger, all, r, fedAt)
+      : fedAt && lines[0] && !(lines[0].good === fedGood && lines[0].at === fedAt)
+      ? leftFor(ledger, all, r, fedGood, fedAt)
+      : undefined;
     if (left !== undefined) lines[0] = { ...lines[0], planned: Math.min(lines[0].planned, left / t) };
     const [head, ...also] = lines;
     const { planned, actual } = head;

@@ -1,6 +1,6 @@
 import { MEND_EVERY, Worn, mendWithTower, towerMend, towerReach } from "../upkeep";
 import { Report, amount, flow } from "../flow";
-import { boostOf, nowCpu, range } from "./shared";
+import { boostOf, INTENT_CPU, nowCpu, range } from "./shared";
 import type { StructureOpType } from "../contract";
 
 export function towerPower(dist: number): number {
@@ -159,15 +159,19 @@ export const towerOp: StructureOpType<"tower"> = {
   actor: "structure",
   traits: { domain: "defense" },
   id: i => `tower:${i.room}`,
-  score: i => ({
-    gives: [
-      flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0),
-      flow("upkeep", i.room, i.raided ? 0 : Math.min(i.decay, towerMend(0) / MEND_EVERY) / REPAIR_POWER)
-    ],
-    takes: [],
-    energyEt: 0,
-    spawnPartsEt: 0,
-    cpuPerBody: 0.2 * i.count
-  }),
+  score: i => {
+    const mendMax = towerMend(0);
+    const mendHits = i.raided ? 0 : Math.min(i.decay, mendMax / MEND_EVERY);
+    return {
+      gives: [
+        flow("damage", i.room, i.raided ? i.count * towerPower(50) : 0),
+        flow("upkeep", i.room, mendHits / REPAIR_POWER)
+      ],
+      takes: [],
+      energyEt: 0,
+      spawnPartsEt: 0,
+      cpuPerBody: i.raided ? INTENT_CPU * i.count : (INTENT_CPU * mendHits) / mendMax
+    };
+  },
   run: ({ graph }, i) => runTowers(i.room, graph.towers, graph.hostiles[i.room] ?? [], graph.towerCare?.worn)
 };
