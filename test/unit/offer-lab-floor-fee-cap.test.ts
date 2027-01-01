@@ -282,16 +282,31 @@ describe("offer lab keep floor and upfront 5% fee cap (OFFER-LAB-FLOOR-AND-FEE-C
     const offerX = plan.ops.find((o): o is OpOf<"offer"> => o.kind === "offer" && o.inputs.resource === "X");
     assert.isOk(offerX, `expected offer:X at X=23192, got ${plan.ops.filter(o => o.kind === "offer").map(o => o.id)}`);
     assert.equal(offerX!.inputs.amount, 5000);
+    assert.equal(offerX!.inputs.price, 1095.999);
   });
 
   it("caps offer:X tranche to what credits can pay for the 5% upfront fee instead of silently skipping", () => {
-    const plan = planWith({ X: 23192, GH2O: 5000 }, 1_000_000);
+    const plan = planWith({ X: 23192, GH2O: 5000 }, 200_000);
     const offerX = plan.ops.find((o): o is OpOf<"offer"> => o.kind === "offer" && o.inputs.resource === "X");
-    assert.isOk(offerX, "expected affordable offer:X tranche at credits=1M");
-    const expectedCap = Math.floor(1_000_000 / (offerX!.inputs.price * 0.05));
-    assert.isAtLeast(offerX!.inputs.amount, 100);
+    assert.isOk(offerX, "expected affordable offer:X tranche at credits=200k");
+    assert.equal(offerX!.inputs.price, 1095.999);
+    const expectedCap = Math.floor(200_000 / (1095.999 * 0.05));
     assert.equal(offerX!.inputs.amount, expectedCap);
-    assert.isBelow(offerX!.inputs.amount, 5000);
+    assert.equal(expectedCap, 3649);
+  });
+
+  it("never inflates offer:U price above 2x market usual from high lab inUse", () => {
+    const plan = planWith({ U: 15000, L: 15000, H: 15000, O: 15000, Z: 15000, K: 15000 }, 1_000_000);
+    const offerU = plan.ops.find((o): o is OpOf<"offer"> => o.kind === "offer" && o.inputs.resource === "U");
+    if (offerU) {
+      assert.isAtMost(offerU.inputs.price, 59 * 2, `offer:U price inflated: ${offerU.inputs.price}`);
+    }
+    for (const op of plan.ops) {
+      if (op.kind !== "offer" || op.inputs.resource === "energy") continue;
+      const usual: Record<string, number> = { H: 417.5, K: 73, U: 59, L: 242, Z: 2.45, O: 263, X: 898 };
+      const u = usual[op.inputs.resource];
+      if (u) assert.isAtMost(op.inputs.price, u * 2.5, `offer:${op.inputs.resource} inflated: ${op.inputs.price}`);
+    }
   });
 
   it("still holds active-lab X when stock <= 5000 and raw boost crumbs when stock <= 1000", () => {
