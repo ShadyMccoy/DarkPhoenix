@@ -105,8 +105,15 @@ function haulCost(ops: Op[], match: (leg: { from: string; to: string }) => boole
   return sum;
 }
 
+function labPostSet(graph: NodeGraph): Set<number> {
+  const out = new Set<number>();
+  for (const p of graph.labNode?.posts ?? []) out.add(tile(p));
+  return out;
+}
+
 const extensions: Strategy = ({ graph, placement, ops }) => {
-  const spot = placement.extensions.find(s => !graph.occupiedPositions.has(tile(s)));
+  const posts = labPostSet(graph);
+  const spot = placement.extensions.find(s => !graph.occupiedPositions.has(tile(s)) && !posts.has(tile(s)));
   if (!spot) return [];
   const income = ops.reduce(
     (sum, op) => (op.kind === "mine" || op.kind === "work" ? sum + rateOf(op.score, "energy") : sum),
@@ -829,7 +836,8 @@ const towers: Strategy = ({ graph, placement, ops }) => {
   const raidedNow = Boolean(graph.raids?.[graph.roomName]);
   const growing = (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES.extension[rcl] ?? 0);
   if ((growing || standing >= 2) && !raidedNow) return [];
-  const spot = placement.towers.find(s => !graph.occupiedPositions.has(tile(s)));
+  const posts = labPostSet(graph);
+  const spot = placement.towers.find(s => !graph.occupiedPositions.has(tile(s)) && !posts.has(tile(s)));
   if (!spot) return [];
   const income = ops.reduce(
     (sum, op) => (op.kind === "mine" || op.kind === "work" ? sum + rateOf(op.score, "energy") : sum),
@@ -1291,7 +1299,8 @@ export function spawnGainEt(graph: NodeGraph, ops: Op[], budget = 0): number {
 
 const spawns: Strategy = ({ graph, placement, ops, budget }) => {
   if (!graph.spawnNode) return [];
-  const spot = (placement.spawns ?? []).find(s => !graph.occupiedPositions.has(tile(s)));
+  const posts = labPostSet(graph);
+  const spot = (placement.spawns ?? []).find(s => !graph.occupiedPositions.has(tile(s)) && !posts.has(tile(s)));
   if (!spot) return [];
   const gainEt = spawnGainEt(graph, ops, budget);
   return gainEt > 0 ? [{ ...spot, gainEt, why: "spawns saturated" }] : [];
