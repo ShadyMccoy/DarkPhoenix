@@ -42,7 +42,7 @@ const DEFAULTS = {
   maxSimTicks: 200000,
   settle: 2000,
   longestSettle: 10000,
-  settleTrade: 15000,
+  settleTrade: 5000,
   measure: 3000,
   skip: true,
   market: "1",
