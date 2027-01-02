@@ -62,9 +62,10 @@ Goals in `test/backlog/` are proposals until agreed with the owner (`CLAUDE.md`)
 |---:|---|:---:|:---:|---|---|---|
 | 6 | **`KEEPER-LIVE`** | **Low** | **Low** | Watch first live hunts on `shard0`: compare ledger `planned` vs `actual` for `hunt`, `mine`, and `haul` ops. | Live status / `docs/` | Live ledger inspection |
 | 7 | **`MEM-SHARD3-LEGACY`** | **Low** | **Trivial** | One-time console cleanup `delete Memory.rooms` on `shard3` (`2,645 B`, 6 orphaned legacy `routines`/`sourceMines`/`HarvestPositions` entries unused by `src/ops/`). | Live `shard3` console | Verify `Memory.rooms === undefined` on `shard3` |
-| 8 | **`B05-OPENING-EXT`** | **Low** | **Low–Med** | `test/backlog/opening.test.ts` `B05` regressed: first extension promised `406t`, not standing at `812t` (`B06` & `B08` still green). Check whether opening builder starvation or `promised` calculation drifted. | `src/ops/planner.ts`, `test/backlog/opening.test.ts` | `test:backlog -- -g "opening"`, `ops-opening*` |
-| 9 | **`MINERAL-BOOTSTRAP`** | **Low** | **Low–Med** | `test/backlog/ops-mineral-bootstrap.test.ts` fails: lone RCL6 under `market=1` places 100k `terminal` (`6650/100000` at t3000) before `extractor`/`labs`, so 0 mineral is dug in 3,000t. Decide whether build order or 3,000t window should change. | `src/ops/sites.ts`, `test/backlog/ops-mineral-bootstrap.test.ts` | `test:backlog -- -g "cold mineral"` |
+| 8 | ~~`B05-OPENING-EXT`~~ | — | — | **Merged (`3d957d5`, 2027-01-02):** `hasPendingExt` in `buildingSites` + `spawnResidualEt` on spawn-supplied builds; **`B05` `941t -> 489t`**, `opening.test.ts` **`3/3`**, `ops-opening-*` `11/11`, `test:fast` `2480/2480`. | `src/ops/planner.ts`, `test/unit/b05-opening-ext.test.ts` | Done |
+| 9 | **`MINERAL-BOOTSTRAP`** | **Low** | **Low–Med** | **Diagnosed (2027-01-02, owner-gated):** no pricing bug in `sites.ts` — `isGrown(graph)` gates extractors (`PROBE-RCL6-EXTRACTOR`), and `255k` (`100k` term + `5k` ext + `150k` 3 labs) exceeds the `3,000t` lone-RCL6 window (gross ceiling `110k`, floor `>=10,250t`). See Owner-Gated Decisions. | `src/ops/sites.ts`, `test/backlog/ops-mineral-bootstrap.test.ts` | Owner decision |
 | 10 | **`OPS-ORPHANS-MINE-TTL`** | **Low** | **Low** | Pre-existing red world test in `test/world/ops-orphans.test.ts` (identical on `7005ffa`, surfaced 2027-01-02): `worst=141` `mine_11627_Spawn1`, `182` orphan creep-ticks (`W0N0` source `...02` dropped on cold tick-1 replan `g=13002`, `5W1M` `ttl=141` cannot walk home to recycle). | `src/ops/{planner,main}.ts`, `test/world/ops-orphans.test.ts` | `ops-orphans`, `gym:orphans` |
+| 11 | **`BUILD-LAB-TAIL-SUPPLY`** | **Low–Med** | **Low–Med** | Pre-existing red world test in `test/world/ops-build-upgrade-sink.test.ts:384` (reproduced on `master` `50f73e0`, 2027-01-02): `tail of RCL6 lab #1 with storage dropped build supply to 2.0 e/t despite more labs queued` (`expected 40, actual 2`). | `src/ops/planner.ts`, `test/world/ops-build-upgrade-sink.test.ts` | `ops-build-upgrade-sink` |
 
 
 ---
@@ -97,10 +98,10 @@ After auditing all 17 files on `ba55c12` (7 promoted to `test/unit/` & `test/wor
 
 | File | Pass / Fail | Status & Linked Item |
 |---|---:|---|
-| `expand.test.ts` | `7 / 5` | Red on `boot-high-r8`, `boot-multi-3x8`, `plus1-*` — directly tracks **`DARK-POOL-SPAWN`** multi-donor lending. |
+| `expand.test.ts` | `7 / 5` | Red on `boot-high-r8`, `boot-multi-3x8`, `plus1-*` — directly tracks **`DARK-POOL-SPAWN`** multi-donor lending (single-sponsor lock confirmed `2027-01-02`). |
 | `feed.test.ts` | `2 / 3` | Aspirational targets (`feed-preterm` RCL4, `term-build`, `term-3to1 > 75`); active guards live in `test/world/ops-feed.test.ts` & `ops-terminal-use.test.ts`. Reference for **`DARK-POOL-HAUL`**. |
-| `opening.test.ts` | `2 / 1` | `B05` red (`812t` vs promised `406t`, tracked as **`B05-OPENING-EXT`**); `B06`/`B08` pass. |
-| `ops-mineral-bootstrap.test.ts` | `0 / 1` | Red (`terminal` built before `extractor` in 3,000t; tracked as **`MINERAL-BOOTSTRAP`**). |
+| `opening.test.ts` | `3 / 0` | **All green (`3d957d5`):** `B05` fixed (`941t -> 489t`), `B06`/`B08` pass (candidate to promote to `test/world/`). |
+| `ops-mineral-bootstrap.test.ts` | `0 / 1` | Red (`terminal` built before `extractor` in 3,000t; owner-gated **`MINERAL-BOOTSTRAP`**). |
 | `spawn-queue.test.ts` | `0 / 1` | **`Q01`** only — intentionally kept red (owner call). |
 | `stock.test.ts` | `0 / 1` | **`K01`** only (`64.0%` vs `80%`, above 1-spawn ~70% ceiling) — owner-gated; guarded at `>= 62%` in `test/world/ops-stock.test.ts`. |
 | `ops-3x3-backlog.test.ts` (`claims.ts`, `windows.ts`) | `35 / 22` | Historical Dec-24 3x3 window suite (`O`/`S`/`L` stretches). |
@@ -110,6 +111,7 @@ After auditing all 17 files on `ba55c12` (7 promoted to `test/unit/` & `test/wor
 ## Owner-Gated, Backburner & Do-Not-Chase
 
 ### Owner-Gated Decisions (Undecided)
+- **`MINERAL-BOOTSTRAP` (`test/backlog/ops-mineral-bootstrap.test.ts`):** `isGrown(graph)` gates extractors (`PROBE-RCL6-EXTRACTOR`), and `255k` build cost cannot finish in `3,000t` on a lone RCL6 room (ceiling `110k`). Re-scope test to RCL7+ / progress-jump / `>=20k` window, or relax `isGrown`?
 - **`RES-6C-RCL8-GATE`:** unlock `6C6M` reservers at RCL 7 vs RCL 8 (`src/ops/planner.ts`).
 - **`K01` (`test/backlog/stock.test.ts`):** lower/close 80% RCL 4 300k drain bar (exceeds 1-spawn ~70% physical ceiling; currently `64.0%`, guarded at `>= 62%` in `test/world/ops-stock.test.ts`).
 - **`Q01` (`test/backlog/spawn-queue.test.ts`):** intentionally kept red — waiting for a dear builder beats skipping it (`L01 33.8 -> 14.2`). Close/delete test?
