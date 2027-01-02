@@ -2001,6 +2001,36 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
  * Any other source goes to the owned spawn with the cheapest walk to it (through room exits).
  * A source no owned spawn can walk to, or in a room another player holds, has no owner. Ties go to the lower room name. Every room reads
  * the same owned spawns and sources, so every room's graph reaches the same answer. */
+function declinedByRoom(): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const [room, plan] of Object.entries(getOpsPlans())) {
+    if (plan.declinedSources && plan.declinedSources.length > 0) {
+      out.set(room, new Set(plan.declinedSources));
+    }
+  }
+  return out;
+}
+
+function activeMinersBySource(): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const [room, { ops }] of Object.entries(getOpsPlans())) {
+    for (const op of ops) {
+      if (op.retiring) continue;
+      const id =
+        op.kind === "mine" || op.kind === "work"
+          ? op.inputs.sourceNodeId
+          : op.kind === "breach"
+          ? op.inputs.nodeId
+          : undefined;
+      if (!id) continue;
+      let rooms = out.get(id);
+      if (!rooms) out.set(id, (rooms = new Set()));
+      rooms.add(room);
+    }
+  }
+  return out;
+}
+
 function miningOwners(
   sources: ObservedNode[],
   spawnsAt: Place[],
@@ -2009,6 +2039,8 @@ function miningOwners(
 ): { owners: Record<string, string>; pending: boolean } {
   const owners: Record<string, string> = {};
   let planned: Record<string, string> | undefined;
+  let declined: Map<string, Set<string>> | undefined;
+  let activeBySrc: Map<string, Set<string>> | undefined;
   for (const src of sources) {
     const own = spawnsAt.find(s => s.room === src.room);
     if (own) {
@@ -2016,7 +2048,9 @@ function miningOwners(
       continue;
     }
     if (offLimits(src)) continue;
-    const answer = nearestTo(src, spawnsAt, atOnce);
+    declined = declined ?? declinedByRoom();
+    activeBySrc = activeBySrc ?? activeMinersBySource();
+    const answer = nearestTo(src, spawnsAt, atOnce, declined, activeBySrc.get(src.id));
     const owner = answer === undefined ? (planned = planned ?? plannedMiners())[src.id] : answer;
     if (owner) owners[src.id] = owner;
   }
@@ -2024,23 +2058,37 @@ function miningOwners(
 }
 
 /** The room with the cheapest walk to a source, null when there is none, undefined when that is not known yet. */
-function nearestTo(src: ObservedNode, spawnsAt: Place[], atOnce: boolean): string | null | undefined {
+function nearestTo(
+  src: ObservedNode,
+  spawnsAt: Place[],
+  atOnce: boolean,
+  declined: Map<string, Set<string>>,
+  active?: Set<string>
+): string | null | undefined {
   const range = reachOf(src.kind);
   const doors = hasDoors();
   const inReach = spawnsAt
     .filter(s => doors || roomsApart(s.room, src.room) <= FAR_ROOMS_APART)
     .map(s => ({ s, least: leastWalk(s, src, range) }))
-    .sort((a, b) => a.least - b.least);
-  let best: { room: string; d: number } | null = null;
+    .sort((a, b) => a.least - b.least || (a.s.room < b.s.room ? -1 : a.s.room > b.s.room ? 1 : 0));
+  const better = (cur: { room: string; d: number } | null, room: string, d: number): boolean =>
+    !cur || d < cur.d || (d === cur.d && room < cur.room);
+  let bestActive: { room: string; d: number } | null = null;
+  let bestOpen: { room: string; d: number } | null = null;
+  let bestAny: { room: string; d: number } | null = null;
+  const hasActive = Boolean(active && active.size > 0);
   for (const { s, least } of inReach) {
-    if (best && least > best.d) break;
+    if (bestActive && least > bestActive.d) break;
+    if (!hasActive && bestOpen && least > bestOpen.d) break;
     const answer = askPath(s, src, range, atOnce);
     if (!answer) return undefined;
     if (!answer.walk) continue;
     const d = answer.walk.dist;
-    if (!best || d < best.d || (d === best.d && s.room < best.room)) best = { room: s.room, d };
+    if (better(bestAny, s.room, d)) bestAny = { room: s.room, d };
+    if (active?.has(s.room) && better(bestActive, s.room, d)) bestActive = { room: s.room, d };
+    if (!declined.get(s.room)?.has(src.id) && better(bestOpen, s.room, d)) bestOpen = { room: s.room, d };
   }
-  return best && best.room;
+  return (bestActive ?? bestOpen ?? bestAny)?.room ?? null;
 }
 
 /** By the plans that stand, which room mines each source. */

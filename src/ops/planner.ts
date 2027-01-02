@@ -2709,6 +2709,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
   /** What the remotes give for their share of the spawn: a nearer one may take it from a farther one. */
   const remoteChains: { walk: number; spawn: number; netEt: number }[] = [];
   let turnedAwayWorth = 0;
+  const declined = new Set<string>();
   const noteTurnedAway = (netEt: number, spawnPartsEt: number): void => {
     if (netEt > 0 && spawnPartsEt > 0) {
       const worth = netEt / (spawnPartsEt * SPAWN_TICKS_PER_PART);
@@ -2761,6 +2762,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const maxSpawnLeft = Math.max(0, admitSpawnCap - spawnUsed - reservedUpSpawn() - resExtraSpawn);
     if (maxSpawnLeft <= 0.005) {
       if (sIdx > 0) measureTurnedAway(src, walkSteps, sourceRate, huntShare, resExtraSpawn, resPlan, srcCtrl);
+      if (src.room !== roomName) declined.add(src.id);
       continue;
     }
 
@@ -2912,6 +2914,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           chain.leg.outputEt - chain.totalBodyCost - huntShare - lossEt - claimEt,
           chain.totalSpawn + resExtraSpawn + extraUpSpawn
         );
+        if (src.room !== roomName) declined.add(src.id);
         continue;
       }
 
@@ -3105,6 +3108,15 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
 
     if (!chosen && sIdx > 0) {
       measureTurnedAway(src, walkSteps, sourceRate, huntShare, resExtraSpawn, resPlan, srcCtrl);
+    }
+    if (!chosen && src.room !== roomName && maxSpawnLeft < admitSpawnCap) {
+      const probe = evalSourceChain(src, spawnNode, walkSteps, admitSpawnCap, true, sourceRate);
+      if (
+        probe &&
+        probe.leg.outputEt - probe.totalBodyCost - claimEt > Math.max(huntShare, probe.leg.outputEt * REMOTE_LOSS)
+      ) {
+        declined.add(src.id);
+      }
     }
 
     if (src.sealed) continue;
@@ -5741,6 +5753,8 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
 
   const expectedCpuPerTick = ops.reduce((s, o) => s + o.score.cpuPerBody * o.target, 0);
 
+  const declinedSources = declined.size > 0 ? [...declined].sort() : undefined;
+
   return {
     tick: graph.tick,
     room: roomName,
@@ -5751,7 +5765,8 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     expectedCpEt,
     expectedMinedEt: totalMinedEt,
     expectedSpawnLoad: spawnUsed,
-    expectedCpuPerTick
+    expectedCpuPerTick,
+    ...(declinedSources ? { declinedSources } : {})
   };
 }
 
