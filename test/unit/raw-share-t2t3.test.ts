@@ -107,7 +107,7 @@ describe("raw mineral sharing for T2/T3 bid and react rooms (RAW-SHARE-T2T3)", (
     const buyerState = buildRoomMineralState(buyer.home);
     assert.isAtLeast(buyerState.needs.X, 1000, "active-lab raw bid must request a full BATCH (1000)");
     const hoarderState = buildRoomMineralState(hoarder.home);
-    assert.isAtMost(hoarderState.ownReserve.X, 1000, "tiny bid on hoarder must not lock all 17,932 X");
+    assert.isAtMost(hoarderState.ownReserve.X ?? 0, 1000, "tiny bid on hoarder must not lock all 17,932 X");
 
     const sends = runMineralSharing([hoarder.home, buyer.home]);
     const xSend = sends.find((s: any) => s.fromRoom === "W1N2" && s.toRoom === "W2N2" && s.resource === "X");
