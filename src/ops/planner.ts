@@ -6162,25 +6162,38 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     if (op.target < 1 || !(dist > 0) || !(need > 0)) return false;
     const jc = jobCreeps(op.id);
     let liveCount = 0;
-    let hasSmaller = false;
+    let hasOther = false;
     let liveCarry = 0;
     const opCarry = op.body.carry;
     const isHaul = op.kind === "haul";
     for (const c of jc) {
       const spawning = c.spawning;
       if (!spawning && (c.ticksToLive ?? 0) <= lead) continue;
-      liveCount++;
+      let parts: number;
+      let move: number;
       if (spawning) {
-        liveCarry += opCarry;
+        let cParts = 0;
+        let mParts = 0;
+        const body = c.body;
+        if (body) {
+          for (const part of body) {
+            if (part.type === CARRY) cParts++;
+            else if (part.type === MOVE) mParts++;
+          }
+        }
+        parts = cParts || opCarry;
+        move = cParts > 0 ? mParts : op.body.move;
       } else {
-        const parts = c.getActiveBodyparts(CARRY);
-        if (parts < opCarry) hasSmaller = true;
-        const move = c.getActiveBodyparts(MOVE);
-        const pace = isHaul && move > 0 && parts > move ? Math.ceil(parts / move) : 1;
-        liveCarry += (parts * 2) / (pace + 1);
+        parts = c.getActiveBodyparts(CARRY);
+        move = c.getActiveBodyparts(MOVE);
       }
+      if (parts <= 0 || move <= 0) continue;
+      liveCount++;
+      if (parts !== opCarry) hasOther = true;
+      const pace = isHaul && parts > move ? Math.ceil(parts / move) : 1;
+      liveCarry += (parts * 2) / (pace + 1);
     }
-    if (!hasSmaller || (op.target === 1 && liveCount < 2)) return false;
+    if (!hasOther || (op.target === 1 && liveCount < 2)) return false;
     liveCarry += (hired?.get(op.id) ?? 0) * opCarry;
     return liveCarry > 0 && haulRate(liveCarry, dist) >= need - 1e-6;
   };
