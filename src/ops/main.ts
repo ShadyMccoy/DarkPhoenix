@@ -627,6 +627,7 @@ function prepareHomeRun(
         c.memory.lendTo !== roomName ||
         c.memory.lendKind === "build" ||
         !c.memory.lendBoosted ||
+        !hasBoostedWork(c) ||
         c.room.name !== roomName
       ) {
         continue;
@@ -643,6 +644,7 @@ function prepareHomeRun(
         c.memory.lendTo !== roomName ||
         c.memory.lendKind === "build" ||
         !c.memory.lendBoosted ||
+        !hasBoostedWork(c) ||
         c.room.name !== roomName
       ) {
         continue;
