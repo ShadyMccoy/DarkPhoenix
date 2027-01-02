@@ -62,15 +62,17 @@ function makeCreep(opts: {
   room: string;
   x: number;
   y: number;
+  workCount?: number;
   workBoost?: string;
   memory: Record<string, any>;
   onUpgrade?: () => void;
 }): any {
-  const body = [
-    { type: C.WORK, hits: 100, ...(opts.workBoost ? { boost: opts.workBoost } : {}) },
-    { type: C.CARRY, hits: 100 },
-    { type: C.MOVE, hits: 100 }
-  ];
+  const workParts = Array.from({ length: opts.workCount ?? 1 }, () => ({
+    type: C.WORK,
+    hits: 100,
+    ...(opts.workBoost ? { boost: opts.workBoost } : {})
+  }));
+  const body = [...workParts, { type: C.CARRY, hits: 100 }, { type: C.MOVE, hits: 100 }];
   const pos: any = {
     x: opts.x,
     y: opts.y,
@@ -282,4 +284,279 @@ describe("ops-dark-pool-defer: deferLocalUpgraders requires actual WORK boost", 
       assert.equal(upgraded, 0, "GH-boosted lent creep must defer local upgrader when ctrl buffer < 1500");
     });
   }
+});
+
+describe("ops-dark-pool-spawn-gate: idle-queue spawnBusyOrBacklogged and unboosted upgrade work >= 4", () => {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  const setGlobal = (k: string, v: any): void => {
+    if (!saved.has(k)) saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  };
+
+  beforeEach(() => {
+    for (const [k, v] of Object.entries(GLOBALS)) setGlobal(k, v);
+    setGlobal("RawMemory", { get: () => "{}" });
+    setGlobal("Memory", { opsRooms: {}, opsWorld: {}, creeps: {}, opsCredits: { treasury: 0, accounts: {} } });
+  });
+
+  afterEach(() => {
+    for (const [k, d] of saved) {
+      if (d) Object.defineProperty(globalThis, k, d);
+      else delete (globalThis as any)[k];
+    }
+    saved.clear();
+  });
+
+  function makeDonorHome(spawnCalls: any[], energyCap = 12900, storageEnergy = 250000): any {
+    const roomName = "W1N1";
+    const storage: any = {
+      id: "stor:W1N1",
+      structureType: C.STRUCTURE_STORAGE,
+      pos: { x: 25, y: 23, roomName },
+      store: makeStore({ energy: storageEnergy }, 1000000)
+    };
+    const spawn: any = {
+      id: "sp:W1N1",
+      name: "SpawnD",
+      spawning: null,
+      spawnCreep: (body: any, name: string, opts: any) => {
+        spawnCalls.push({ body, name, opts });
+        return C.OK;
+      }
+    };
+    const spawnNode: WorldNode = {
+      id: "spawn:W1N1",
+      kind: "spawn",
+      room: roomName,
+      x: 25,
+      y: 25,
+      spots: 8,
+      edges: {},
+      bufferedEnergy: storageEnergy,
+      spawns: [spawn],
+      stores: [storage]
+    };
+    const graph: NodeGraph = {
+      tick: 800,
+      roomName,
+      nodes: { [spawnNode.id]: spawnNode },
+      sourceNodes: [],
+      relayNodes: [],
+      openSites: [],
+      raids: {},
+      spawnNode,
+      controllerNode: null,
+      terminalNode: null,
+      labNode: null,
+      rooms: {
+        [roomName]: {
+          rcl: energyCap >= 12900 ? 8 : 5,
+          rclProgress: 0,
+          rclProgressTotal: 100000,
+          energyAvailable: energyCap,
+          energyCapacityAvailable: energyCap,
+          creeps: []
+        }
+      }
+    } as any;
+    const room = {
+      name: roomName,
+      controller: { my: true, level: energyCap >= 12900 ? 8 : 5 },
+      storage,
+      energyAvailable: energyCap,
+      energyCapacityAvailable: energyCap
+    };
+    return {
+      room,
+      graph,
+      plan: { room: roomName, tick: 800, ops: [], expectedCpEt: 0 } as any,
+      idle: [],
+      placement: null
+    };
+  }
+
+  function makeRecipient(opts: { spawning: boolean; storageEnergy: number; upgradeFlowEt: number; usedSpawnEt: number }): any {
+    const roomName = "W1N2";
+    const stores =
+      opts.storageEnergy > 0
+        ? [
+            {
+              id: "stor:W1N2",
+              structureType: C.STRUCTURE_STORAGE,
+              pos: { x: 25, y: 23, roomName },
+              store: makeStore({ energy: opts.storageEnergy }, 1000000)
+            }
+          ]
+        : [];
+    const spawnNode: WorldNode = {
+      id: "spawn:W1N2",
+      kind: "spawn",
+      room: roomName,
+      x: 25,
+      y: 25,
+      spots: 8,
+      edges: {},
+      bufferedEnergy: opts.storageEnergy > 0 ? opts.storageEnergy : 5000,
+      spawns: [{ id: "sp:W1N2", name: "SpawnR", spawning: opts.spawning ? { name: "routine" } : null } as any],
+      stores: stores as any
+    };
+    const ctrlNode: WorldNode = {
+      id: "ctrl:W1N2",
+      kind: "controller",
+      room: roomName,
+      x: 25,
+      y: 10,
+      spots: 3,
+      edges: {},
+      bufferedEnergy: 1000,
+      controller: { id: "ctrlobj:W1N2", level: 5, my: true, pos: { x: 25, y: 10, roomName } } as any
+    };
+    const ops: any[] = [
+      {
+        id: "upgrade:ctrl:W1N2",
+        kind: "upgrade",
+        room: roomName,
+        target: 1,
+        priority: 50,
+        replaceLead: 0,
+        body: { work: 3, carry: 1, move: 1 },
+        inputs: {
+          spawnNodeId: spawnNode.id,
+          controllerNodeId: ctrlNode.id,
+          supply: { good: "energy", at: ctrlNode.id, rate: opts.upgradeFlowEt },
+          crew: { good: "crew", at: ctrlNode.id, rate: 1, body: { work: 3, carry: 1, move: 1 }, walk: 15, arrivalTtl: 1470 },
+          dist: 15,
+          eachCap: 15
+        },
+        score: { gives: [], takes: [], energyEt: 0, spawnPartsEt: 0, cpuPerBody: 0.2 }
+      }
+    ];
+    if (opts.usedSpawnEt > 0) {
+      ops.push({
+        id: "spawn:upgrade:ctrl:W1N2",
+        kind: "spawn",
+        room: roomName,
+        target: 1,
+        priority: 50,
+        replaceLead: 0,
+        body: { work: 3, carry: 1, move: 1 },
+        inputs: { forId: "upgrade:ctrl:W1N2", spawnNodeId: spawnNode.id, body: { work: 3, carry: 1, move: 1 }, count: 1, walk: 15 },
+        score: { gives: [], takes: [], energyEt: 0, spawnPartsEt: opts.usedSpawnEt, cpuPerBody: 0 }
+      });
+    }
+    const localUp = makeCreep({
+      name: "local_up_W1N2",
+      room: roomName,
+      x: 25,
+      y: 11,
+      workCount: 3,
+      memory: { job: "upgrade:ctrl:W1N2", opRoom: roomName }
+    });
+    const graph: NodeGraph = {
+      tick: 800,
+      roomName,
+      nodes: { [spawnNode.id]: spawnNode, [ctrlNode.id]: ctrlNode },
+      sourceNodes: [],
+      relayNodes: [],
+      openSites: [],
+      raids: {},
+      spawnNode,
+      controllerNode: ctrlNode,
+      terminalNode: null,
+      labNode: null,
+      rooms: {
+        [roomName]: {
+          rcl: 5,
+          rclProgress: 0,
+          rclProgressTotal: 100000,
+          energyAvailable: 1800,
+          energyCapacityAvailable: 1800,
+          creeps: [localUp]
+        }
+      }
+    } as any;
+    const room = {
+      name: roomName,
+      controller: ctrlNode.controller,
+      energyAvailable: 1800,
+      energyCapacityAvailable: 1800,
+      find: () => [],
+      lookForAt: () => []
+    };
+    return {
+      room,
+      graph,
+      plan: { room: roomName, tick: 800, ops, expectedCpEt: 0 } as any,
+      idle: [],
+      placement: null
+    };
+  }
+
+  it("does NOT mark a 1-spawn room spawnBottlenecked while spawning with empty queue and rawBankFlow <= 20", () => {
+    const main = loadMain();
+    const spawnCalls: any[] = [];
+    const donor = makeDonorHome(spawnCalls);
+    const recipient = makeRecipient({ spawning: true, storageEnergy: 0, upgradeFlowEt: 15, usedSpawnEt: 0.1 });
+    setGlobal("Game", {
+      time: 800,
+      cpu: { getUsed: () => 0 },
+      rooms: { W1N1: donor.room, W1N2: recipient.room },
+      creeps: {},
+      map: { getRoomLinearDistance: () => 1 }
+    });
+    const orders = main.runBoostLends([donor, recipient], []);
+    assert.deepEqual(orders, [], "routine spawning with empty queue and low bankFlow must not emit unboosted lend");
+    assert.lengthOf(spawnCalls, 0);
+  });
+
+  it("skips spawning unboosted upgrade orders with body.work < 4 while keeping unboosted build orders untouched", () => {
+    const main = loadMain();
+    const upCalls: any[] = [];
+    const donorUp = makeDonorHome(upCalls);
+    const recipientSmallUp = makeRecipient({ spawning: true, storageEnergy: 0, upgradeFlowEt: 3, usedSpawnEt: 0.3 });
+    setGlobal("Game", {
+      time: 801,
+      cpu: { getUsed: () => 0 },
+      rooms: { W1N1: donorUp.room, W1N2: recipientSmallUp.room },
+      creeps: {},
+      map: { getRoomLinearDistance: () => 1 }
+    });
+    const upOrders = main.runBoostLends([donorUp, recipientSmallUp], []);
+    assert.isAtLeast(upOrders.length, 1);
+    assert.isBelow(upOrders[0].body.work, 4);
+    assert.lengthOf(upCalls, 0, "unboosted upgrade order with body.work < 4 must not spawn");
+
+    const buildCalls: any[] = [];
+    const donorBuild = makeDonorHome(buildCalls, 300, 250000);
+    const spawnlessSite = {
+      id: "site:sp1",
+      structureType: C.STRUCTURE_SPAWN,
+      progress: 0,
+      progressTotal: 15000,
+      pos: { x: 25, y: 25, roomName: "W1N2" }
+    };
+    const spawnlessRoom: any = {
+      name: "W1N2",
+      controller: { my: true, level: 1 },
+      energyAvailable: 0,
+      energyCapacityAvailable: 300,
+      find: (type: FindConstant) => {
+        if (type === C.FIND_MY_CONSTRUCTION_SITES) return [spawnlessSite];
+        if (type === C.FIND_SOURCES) return [{ id: "s1", pos: { x: 20, y: 25, roomName: "W1N2" }, energy: 3000 }];
+        return [];
+      }
+    };
+    setGlobal("Game", {
+      time: 802,
+      cpu: { getUsed: () => 0 },
+      rooms: { W1N1: donorBuild.room, W1N2: spawnlessRoom },
+      creeps: {},
+      map: { getRoomLinearDistance: () => 1 }
+    });
+    const buildOrders = main.runBoostLends([donorBuild], [], [spawnlessRoom]);
+    assert.isAtLeast(buildOrders.length, 1);
+    assert.equal(buildOrders[0].kind, "build");
+    assert.isBelow(buildOrders[0].body.work, 4);
+    assert.isAtLeast(buildCalls.length, 1, "unboosted build orders with body.work < 4 must remain untouched");
+  });
 });
