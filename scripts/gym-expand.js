@@ -117,6 +117,7 @@ function main() {
           { header: "iCPU", width: 5, value: r => r.intentCpuPerTick.toFixed(2) },
           { header: "clm#", width: 4, value: r => r.claimerSpawns },
           { header: "res#", width: 4, value: r => r.reserverSpawns },
+          { header: "lend", width: 4, value: r => r.lentCreeps || 0 },
           { header: "wall", width: 5, value: r => r.wallMsPerTick.toFixed(1) },
           { header: "err", width: 3, value: r => r.errors }
         ],

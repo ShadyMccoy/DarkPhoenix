@@ -27,10 +27,25 @@ const {
   colonyWeightedSensitivity
 } = require("./profit");
 
+const { lair, keeperSource } = require("./keeperGym");
+
 const EXTENSION_COUNTS = { 1: 0, 2: 5, 3: 10, 4: 20, 5: 30, 6: 40, 7: 50, 8: 60 };
 const EXTENSION_SIZE = { 7: 100, 8: 200 };
 const SPAWN_COUNTS = { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 2, 8: 3 };
 const TOWER_COUNTS = { 1: 0, 2: 0, 3: 1, 4: 1, 5: 2, 6: 2, 7: 3, 8: 6 };
+const LAB_OFFSETS_6 = [
+  [1, 0],
+  [2, 0],
+  [1, 2],
+  [0, 0],
+  [0, 1],
+  [0, 2]
+];
+
+function staggeredLairs(objects) {
+  let due = 1 - C.ENERGY_REGEN_TIME / 4;
+  return objects.map(o => (o.type === "keeperLair" ? { ...o, nextSpawnTime: (due += C.ENERGY_REGEN_TIME / 4) } : o));
+}
 
 function parseRoomCoord(name) {
   const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
@@ -154,7 +169,14 @@ function makeOwnedRoomObjects(roomName, cfg = {}) {
     objects.push({ type: "storage", x: 26, y: 26, energy: cfg.storageEnergy || 0 });
   }
   if (cfg.terminal || cfg.terminalEnergy !== undefined) {
-    objects.push({ type: "terminal", x: 24, y: 26, energy: cfg.terminalEnergy || 0, store: cfg.terminalStore || {} });
+    const [tx, ty] = cfg.terminalPos || (cfg.labs ? [31, 26] : [24, 26]);
+    objects.push({ type: "terminal", x: tx, y: ty, energy: cfg.terminalEnergy || 0, store: cfg.terminalStore || {} });
+  }
+  if (cfg.labs) {
+    const labCount = typeof cfg.labs === "number" ? cfg.labs : 3;
+    for (const [dx, dy] of LAB_OFFSETS_6.slice(0, labCount)) {
+      objects.push({ type: "lab", x: 29 + dx, y: 24 + dy });
+    }
   }
   if (cfg.links !== false && rcl >= 5) {
     objects.push({ type: "link", x: 25, y: 23, energy: 0 });
@@ -389,6 +411,61 @@ const EXPAND_CASES = [
     motherRooms: ["W1N1", "W0N1"],
     desc: "2x RCL8 + weak 1-src W2N0 at GCL 3: shed W2N0 & coordinate 2x8 pump",
     setup: sim => add3x3PlusOneWorld(sim, { rcl8Rooms: ["W1N1", "W0N1"], extraOwned: { W2N0: { rcl: 1 } } })
+  },
+  {
+    id: "lend-unboosted-r4",
+    suite: "expand",
+    ticks: 1000,
+    gclLevel: 2,
+    targetRoom: "W1N2",
+    motherRooms: ["W1N1"],
+    desc: "RCL8 (3sp, 200k, no labs/term) beside spawn-capped 1sp RCL4 (200k)",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2"];
+      sim.addRoom("W1N1", makeClusterTerrain("W1N1", rooms), makeOwnedRoomObjects("W1N1", { rcl: 8, storageEnergy: 200000 }));
+      sim.addRoom("W1N2", makeClusterTerrain("W1N2", rooms), makeOwnedRoomObjects("W1N2", { rcl: 4, storageEnergy: 200000 }));
+    }
+  },
+  {
+    id: "lend-sk-hunter-r6",
+    suite: "expand",
+    ticks: 600,
+    gclLevel: 2,
+    targetRoom: "W1N2",
+    motherRooms: ["W1N1"],
+    skRoom: "W1N3",
+    desc: "RCL8 (3sp, 6 labs, UH/LO) beside 1sp RCL6 (no labs) bordering W1N3 SK",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2", "W1N3"];
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", {
+          rcl: 8,
+          storageEnergy: 200000,
+          terminal: true,
+          terminalEnergy: 20000,
+          terminalStore: { UH: 3000, LO: 3000 },
+          labs: 6
+        })
+      );
+      sim.addRoom("W1N2", makeClusterTerrain("W1N2", rooms), makeOwnedRoomObjects("W1N2", { rcl: 6, storageEnergy: 100000 }));
+      sim.addRoom(
+        "W1N3",
+        makeClusterTerrain("W1N3", rooms),
+        staggeredLairs([
+          keeperSource(10, 12),
+          lair(13, 9),
+          keeperSource(38, 25),
+          lair(35, 28),
+          keeperSource(12, 38),
+          lair(15, 35),
+          { type: "mineral", x: 25, y: 25, mineralType: "X" },
+          { type: "extractor", x: 25, y: 25 },
+          lair(28, 22)
+        ])
+      );
+    }
   }
 ];
 
@@ -717,6 +794,35 @@ const FEED_CASES = [
         })
       );
     }
+  },
+  {
+    id: "haul-vs-term-d2",
+    suite: "feed",
+    ticks: 1000,
+    gclLevel: 2,
+    targetRoom: "W1N3",
+    motherRooms: ["W1N1"],
+    desc: "RCL6 (180k/50k, term) at d=2 from climbing RCL6 (85%, 5k/0, term): shipShare(2) vs haul",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2", "W1N3"];
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", { rcl: 6, storageEnergy: 180000, terminal: true, terminalEnergy: 50000 })
+      );
+      sim.addRoom("W1N2", makeClusterTerrain("W1N2", rooms), makeUnownedRoomObjects({ sources: [] }));
+      sim.addRoom(
+        "W1N3",
+        makeClusterTerrain("W1N3", rooms),
+        makeOwnedRoomObjects("W1N3", {
+          rcl: 6,
+          progress: Math.round(C.CONTROLLER_LEVELS[6] * 0.85),
+          storageEnergy: 5000,
+          terminal: true,
+          terminalEnergy: 0
+        })
+      );
+    }
   }
 ];
 
@@ -806,24 +912,75 @@ function runClusterCase(
   let tTargetLevelUp = null;
   let claimerSpawns = 0;
   let reserverSpawns = 0;
+  let huntersSpawned = 0;
+  let skKills = 0;
+  let donorSpawnBusySum = 0;
+  let donorSpawnTicks = 0;
+  let targetSpawnBusySum = 0;
+  let targetSpawnTicks = 0;
+  const skRoom = caseSpec.skRoom || null;
+  const donorSet = new Set(donorRooms);
   const seenSpawned = new Set();
+  const lentIds = new Set();
+  const lentBoostedIds = new Set();
+  const lentHunterIds = new Set();
 
   const t0 = Date.now();
   let wallMsTotal = 0;
 
   for (let i = 1; i <= runTicks; i++) {
+    const keepersBefore = skRoom
+      ? Object.values(sim.roomObjects)
+          .filter(o => o && o.room === skRoom && o.type === "creep" && o.user === "3")
+          .map(o => o._id)
+      : null;
     const res = sim.tick();
     wallMsTotal += (res && res.wallMs) || 0;
+    if (keepersBefore) {
+      for (const kid of keepersBefore) {
+        if (!sim.roomObjects[kid]) skKills += 1;
+      }
+    }
 
+    let dBusy = 0;
+    let dTotal = 0;
+    let tBusy = 0;
+    let tTotal = 0;
     for (const id in sim.roomObjects) {
       const o = sim.roomObjects[id];
       if (!o) continue;
-      if (o.type === "creep" && o.spawning && !seenSpawned.has(o._id)) {
-        seenSpawned.add(o._id);
-        if (Array.isArray(o.body) && o.body.some(p => p.type === "claim")) {
-          const job = ((sim.memoryData.creeps || {})[o.name] || {}).job || "";
-          if (job.startsWith("reserve:")) reserverSpawns += 1;
-          else claimerSpawns += 1;
+      if (o.type === "spawn") {
+        if (donorSet.has(o.room)) {
+          dTotal += 1;
+          if (o.spawning) dBusy += 1;
+        }
+        if (activeTarget && o.room === activeTarget) {
+          tTotal += 1;
+          if (o.spawning) tBusy += 1;
+        }
+      }
+      if (o.type === "creep") {
+        const mem = (sim.memoryData.creeps || {})[o.name] || {};
+        const job = mem.job || "";
+        if (mem.lendTo) {
+          lentIds.add(o._id);
+          const hasBoost = Array.isArray(o.body) && o.body.some(p => Boolean(p.boost));
+          if (mem.lendCompound || hasBoost) lentBoostedIds.add(o._id);
+          if (
+            mem.lendKind === "hunt" ||
+            job.startsWith("hunt:") ||
+            (Array.isArray(o.body) && o.body.some(p => p.type === "attack" || p.type === "heal"))
+          ) {
+            lentHunterIds.add(o._id);
+          }
+        }
+        if (o.spawning && !seenSpawned.has(o._id)) {
+          seenSpawned.add(o._id);
+          if (job.startsWith("hunt:")) huntersSpawned += 1;
+          if (Array.isArray(o.body) && o.body.some(p => p.type === "claim")) {
+            if (job.startsWith("reserve:")) reserverSpawns += 1;
+            else claimerSpawns += 1;
+          }
         }
       }
       if (tUnclaimed === null && o.type === "controller" && ownedStartSet.has(o.room) && o.user !== "bot") {
@@ -849,6 +1006,14 @@ function runClusterCase(
         if (tSpawnBuilt === null && o.type === "spawn") tSpawnBuilt = i;
         if (tChildOwnCreep === null && o.type === "spawn" && o.spawning) tChildOwnCreep = i;
       }
+    }
+    if (dTotal > 0) {
+      donorSpawnBusySum += dBusy / dTotal;
+      donorSpawnTicks += 1;
+    }
+    if (tTotal > 0) {
+      targetSpawnBusySum += tBusy / tTotal;
+      targetSpawnTicks += 1;
     }
   }
 
@@ -909,11 +1074,17 @@ function runClusterCase(
   if (!activeTarget && newlyClaimedRooms.length > 0) activeTarget = newlyClaimedRooms[0];
 
   const targetAudit = activeTarget ? sim.getEnergyAudit(activeTarget) : {};
+  const skAudit = skRoom ? sim.getEnergyAudit(skRoom) : {};
   const targetMeta = activeTarget ? ownedEnd.find(r => r.room === activeTarget) || null : null;
+  const targetCtrlEnd = activeTarget
+    ? Object.values(sim.roomObjects).find(o => o && o.room === activeTarget && o.type === "controller")
+    : null;
   const targetSources = activeTarget
     ? Object.values(sim.roomObjects).filter(o => o && o.room === activeTarget && o.type === "source").length
     : 0;
   const denom = Math.max(1, runTicks);
+  const lentCreeps = lentIds.size;
+  const lentBoosted = lentBoostedIds.size;
 
   return {
     id: caseSpec.id,
@@ -969,12 +1140,23 @@ function runClusterCase(
     tChildOwnCreep,
     targetRclStart,
     targetRclEnd: targetMeta ? targetMeta.level : 0,
+    targetRclProgEnd: targetCtrlEnd ? targetCtrlEnd.progress || 0 : 0,
     targetSpawnsEnd: targetMeta ? targetMeta.spawns : 0,
     targetHasTerminal: targetMeta ? targetMeta.hasTerminal : false,
     targetHarvestEt: Number(((targetAudit.harvested || 0) / denom).toFixed(2)),
     targetBuilt: Math.round(targetAudit.built || 0),
     targetUpgraded: Math.round(targetAudit.upgraded || 0),
     targetUpPerTick: Number(((targetAudit.upgraded || 0) / denom).toFixed(2)),
+    donorSpawnBusyPct: donorSpawnTicks > 0 ? Number(((100 * donorSpawnBusySum) / donorSpawnTicks).toFixed(1)) : null,
+    targetSpawnBusyPct: targetSpawnTicks > 0 ? Number(((100 * targetSpawnBusySum) / targetSpawnTicks).toFixed(1)) : null,
+    lentCreeps,
+    lentUnboosted: lentCreeps - lentBoosted,
+    lentBoosted,
+    lentHunters: lentHunterIds.size,
+    huntersSpawned,
+    skRoom,
+    skKills,
+    skHarvestEt: Number(((skAudit.harvested || 0) / denom).toFixed(2)),
     claimerSpawns,
     reserverSpawns,
     terminalSends,
