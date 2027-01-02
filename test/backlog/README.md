@@ -8,20 +8,21 @@ Goals in `test/backlog/` are proposals until agreed with the owner (`CLAUDE.md`)
 
 ---
 
-## Current State (2027-01-01, post-`ba55c12`)
+## Current State (2027-01-01, post-sync `07638c4` + `a422196`)
 
-- **Health & verification:** `build:ops` ok (`565.2kb`), `test:fast` **`2447/2447`** (after promoting `kh-spawn-price` + `Q02–Q05`), `lint` `0` errors / `1` warning (`src/ops/defs/tower.ts:3` `sort-imports`), `test/backlog/` trimmed from `17` → `7` failing/aspirational files (7 promoted to `test/unit/` & `test/world/`, 3 duplicates pruned).
-- **Recent Jan 1 batch landed (awaiting post-batch checkpoint `POST-BATCH-EVAL-W0N1`):**
+- **Health & verification:** `build:ops` ok, `test:fast` **`2456/2456`** (after promoting `kh-spawn-price` + `Q02–Q05` and adding `term-nopong` + `subtle-aid-drip` tests), `lint` **`0` errors / `0` warnings** (`src/ops/defs/tower.ts:3` fixed in `7c4e351`), promoted world suite **`17/17`**, `test/backlog/` trimmed from `17` → `7` failing/aspirational files (7 promoted to `test/unit/` & `test/world/`, 3 duplicates pruned).
+- **Recent Jan 1 batch landed & evaluated (`EVAL-FINAL-SWARM-C784961` `88a795a`, plus post-eval merges):**
   - **Memory & diagnostics:** `MEM-EPHEMERAL-HEAP` (`b59f06e`, `-80.7%` to `-91.9%` snapshot `Memory`), `EPHEMERAL-READERS` (`b35619b`, 43 test/script readers updated), `MEM-CREEP-HEAP` (`1be808d`, `-56.1%` creep JSON), `MEM-WORLD-PRUNE` (`9d7bc40`, `-52.0%` world/room/rank JSON), `VARIANCE-DIAG-FIX` (`e240e95` + `1be808d`).
-  - **Economy & spawning:** `DARK-POOL-CREDITS` Phases 1–2 (`e138a98` + `053494c` + `c784961`: `Memory.opsCredits`, `treasury === 0`, `energyWelfareOk`, `rawTransferCap`, `roomBudget`, `allowOnlyBoostSend`, `settlePriceAt` clamp), `RESERVE-OVER-SPAWN` (`bf7f939` + `e353182`), `MINER-REPLACE-LEAD` (`0d0e997`), `REMOTE-DIST-ROAD` (`7c4e351`), `ROADHAUL-MULTI-SPAWN` (`81b8934`).
-  - **Prior verified checkpoints (`bcab6e5` mid-batch / `840ae0f` full eval, `0` errors):**
-    - `gym-cpu` (`5x5-cpu`, exact hashes): **`28.241 ms/t`** (`-11.7%` vs `31.984`, `-48.7%` vs `55.10` baseline).
-    - `board:v2` (`9` draws, `840ae0f`): `R5 32.35` / `R6 37.13` / `R7 53.32`.
-    - `board:gcl` (`9` draws, `a992f8b`): `open 18.47 / rcl8 33.33 / multi 11.06`.
-    - `race:sprint` (`3` draws, `78e3134`): `1205k / 1206k / 1203k` est. (`106ea3a` champion `1,211,657`).
-    - `gym:keeper --boost --market` (`bcab6e5`, `lost=0.0` all 13): `RCL8 near 103.7`, `RCL7 far 47.8`, `W6S26 52.4`.
-    - `gym:3x3-sk --seeded --until 3000 --no-skip` (`bcab6e5` / `c784961`): L6 `mkt=1` `cr 276.6k, orders 11/0, XGH2O:135` (`W0N1 20.4k/kp=4` flagged for watch); L7 `mkt=1` `SK 296.3k+32.4k`; L8 `mkt=1` `boosts 50, cr 4.09M`; L8 `none` `SK e 316.1k, XGH2O:710`.
-- **Live reminder:** `Memory.opsVariance` `crew` rows emit `[CREW]` shortfall lines in status output (`3d7879a`). Ready-made boost compounds have negligible live market liquidity (`docs/MARKET.md:54-56`); synthesis must run from raw minerals. Live `shard0` still needs an owner-requested push (`npm run push-live`) to pick up the Jan 1 Memory/Dark-Pool batch.
+  - **Economy, spawning & subtle aid:** `DARK-POOL-CREDITS` Phases 1–2 (`e138a98` + `053494c` + `c784961`), `TERM-NOPONG-FIX` (`58c883f`, `smoothEnergyWorth` stops `200k` cliff sends `5->0`), `FEED-GYMS-RCL56` (`a6bae01`, 6 pre-terminal subtle-aid cases + land-haul telemetry), `SUBTLE-AID-DRIP` (`a422196`, general surplus-drip aid for poorer climbing neighbors + `:5314` peer-guard parity; `ops-feed`+`ops-feed-rcl56` `10/10`), `RESERVE-OVER-SPAWN` (`bf7f939` + `e353182`), `MINER-REPLACE-LEAD` (`0d0e997`), `REMOTE-DIST-ROAD` (`7c4e351`), `ROADHAUL-MULTI-SPAWN` (`81b8934`).
+  - **Latest verified checkpoint (`88a795a`, 12/12 runs, `0` errors; `808853e` confirmed bit-for-bit on `board:v2` R5 & `board:gcl` `rcl8-expand`):**
+    - `gym:links --boost`: `3/3` (`1.410 / 1.254 / 18,203 cr`).
+    - `gym:keeper --boost --market`: `lost=0.0` all 13 (**3 new highs:** `RCL8 near 104.2`, `RCL7 near 58.3`, `RCL8-W6S26 78.2`).
+    - `race:sprint` (`3` draws): **`1202k / 1204k / 1203k` est. (new all-time record, `-8..10k` vs `106ea3a`)**.
+    - `gym:cpu` (`5x5-cpu`): **`27.535 ms/t`** (`-13.9%` vs `31.984`, **`-50.0%` vs `55.10`**), `Memory 380,203 -> 71,243 B (-80.9%)`.
+    - `board:v2` (`9` draws): **`R5 31.17`** (`0d0e997` + `e353182` idle-spawn reserve banking `#103`) / **`R6 38.22 (+1.09 new high)`** / `R7 53.54`.
+    - `board:gcl` (`9` draws): **`open 19.64 (+1.17 new high)`** / `rcl8 27.42 ±6.24` (`GCL/t 39.14`; `81b8934` + `b59f06e` bank->built+GCL compressed `minCr` `#103`) / **`multi 11.33 (+0.27 new high)`**.
+    - `gym:3x3-sk --seeded --until 3000 --no-skip`: L6 `mkt=1` `tot 3.44M, cr 276.6k, sends 110 (-73.6%), bounces<=2t=0, treasury=0, orders 11/0` (`W0N1 20.4k/kp=4`, `buy:U:60.0x244` unfilled 800t `#101`); L7 `mkt=1` **`tot 20.39M, cr 1.71M (new high), orders 19/1`**; L8 `mkt=1` `45.19M, cr 3.58M, SK 312.3k+94.5k (X 36.04k new high), boosts 40`; L8 `none` `boosts 29, XGH2O:1`; L8 `cheap` `cr 50.8k, boosts 55`; L8 `sell` `44.88M, boosts 46, orders 33/0` (`cr/stock` split benign `tot Δ = +$195` `#101`).
+- **Live reminder:** `Memory.opsVariance` `crew` rows emit `[CREW]` shortfall lines in status output (`3d7879a`). Ready-made boost compounds have negligible live market liquidity (`docs/MARKET.md:54-56`); synthesis must run from raw minerals. Live `shard0` still needs an owner-requested push (`npm run push-live`) to pick up the Jan 1 Memory/Dark-Pool/subtle-aid batch.
 
 ---
 
@@ -29,12 +30,12 @@ Goals in `test/backlog/` are proposals until agreed with the owner (`CLAUDE.md`)
 
 **Methodology (`CLAUDE.md` & `docs/SWARM.md`):** Match each change to the **smallest, fastest gym that directly tests its mechanism**. Do **not** use long-running sims (`race:rcl8`, `audit:gcl`, `audit:v2`, or multi-minute boards) to score or gate individual changes. Long sims are periodic trend checkpoints over batches of changes.
 
-**Current wave order:** clear **P1 hygiene** (`OPS-LEFTOVER-JOB-LATER` and `POST-BATCH-EVAL-W0N1`) first, then build the **Dark Pool lending wave** (`DARK-POOL-SPAWN` → `DARK-POOL-HAUL`) and verify live `shard0` room-load balance.
+**Current wave order:** clear **P1 hygiene** (`OPS-LEFTOVER-JOB-LATER` and `BUY-U-STALL-L6`), then build the **Dark Pool lending wave** (`DARK-POOL-SPAWN` → `DARK-POOL-HAUL`, extending `SUBTLE-AID-DRIP` `a422196` into unified credit clearing) and verify live `shard0` room-load balance.
 
 **Hill-climbing gym strategy (owner 2027-01-01):**
-- **Primary inner-loop hill-climb gyms (Dark Pool lending wave):** `npm run gym:expand` (`boot-high-r8`, `boot-multi-3x8`, `plus1-2x8-3x3`, `plus1-3x8-3x3`, `plus1-shed-2x8-3x3`) + `npm run gym:feed` (`term-3to1`, `feed-preterm`). Add 2–3 targeted cases (`lend-unboosted-r4`, `lend-sk-hunter-r6`, `haul-vs-term-d2`) in `test/sim/links.js` or `test/sim/expandGyms.js` alongside `DARK-POOL-SPAWN` / `DARK-POOL-HAUL`.
+- **Primary inner-loop hill-climb gyms (Dark Pool lending wave):** `npm run gym:expand` (`boot-high-r8`, `boot-multi-3x8`, `plus1-2x8-3x3`, `plus1-3x8-3x3`, `plus1-shed-2x8-3x3`) + `npm run gym:feed` (`13` cases incl. `term-3to1`, `feed-preterm`, `rcl5-aid-by-r7/r6/r5`, `rcl4-aid-by-r6`, `rcl5-nopong`, `rcl5-2hop-r8`). Add 2–3 targeted cases (`lend-unboosted-r4`, `lend-sk-hunter-r6`, `haul-vs-term-d2`) in `test/sim/links.js` or `test/sim/expandGyms.js` alongside `DARK-POOL-SPAWN` / `DARK-POOL-HAUL`.
 - **Primary integrated empire scorecard:** `npm run gym:3x3-sk` (`--seeded --until 3000 --no-skip` across `L6`/`L7`/`L8` under `--market 1` & `none`, plus unseeded `L5 -> L8` pacing) to verify Dark Pool clearing, SK extraction, lab synthesis, and market orders compound together.
-- **Regression guards / periodic checkpoints (not primary hill-climb targets):** `board:v2` (single-room RCL 5–8 near ceiling), `gym:cpu` (`-48.7%`, JS micro-opts at diminishing returns), `gym:keeper` (`lost = 0.0` all 13), and `race:sprint` / `race:rcl8` (step up to `--world 3x3 --market 1` for macro trend checks after the lending wave lands).
+- **Regression guards / periodic checkpoints (not primary hill-climb targets):** `board:v2` (single-room RCL 5–8 near ceiling), `gym:cpu` (`-50.0%`, JS micro-opts at diminishing returns), `gym:keeper` (`lost = 0.0` all 13), and `race:sprint` / `race:rcl8` (step up to `--world 3x3 --market 1` for macro trend checks after the lending wave lands).
 
 ---
 
@@ -45,14 +46,14 @@ Goals in `test/backlog/` are proposals until agreed with the owner (`CLAUDE.md`)
 | Rank | Id | Impact | Effort | Focus & Evidence | Surface | Per-Change Verification |
 |---:|---|:---:|:---:|---|---|---|
 | 1 | **`OPS-LEFTOVER-JOB-LATER`** | **High** | **Low–Med** | Pre-existing red world test in `test/world/ops-leftover.test.ts` #2 (`job-later`): fails with `builders hired all the same: expected 0, actual 1` (reproduced on `ba55c12`; surfaced in `b35619b`). A leftover builder working at home should take a newly opened job next door without the spawn hiring a duplicate builder. | `src/ops/{main,planner}.ts`, `test/world/ops-leftover.test.ts` | `ops-leftover`, `gym:orphans` |
-| 2 | **`POST-BATCH-EVAL-W0N1`** | **Med–High** | **Low** | Run post-Jan-1 periodic checkpoint (`board:v2`, `board:gcl`, `gym:3x3-sk`, `gym:cpu`) after `MEM-EPHEMERAL-HEAP` + `DARK-POOL-CREDITS` Ph 2 (`c784961`), refresh `Current State`, and diagnose `W0N1` L6 `mkt=1` SK drop (`38.16k/kp=2` on `053494c` → `20.4k/kp=4` on `c784961`). | `src/ops/{darkPool,main,nodes}.ts` (if bug confirmed) | `gym:3x3-sk`, `board:v2`, `board:gcl`, `gym:cpu` |
+| 2 | **`BUY-U-STALL-L6`** | **Med** | **Low** | Follow-up from `DIAG-MARKET-FLAGS` (`#101`): in L6 `mkt=1` `3000t`, `W1N1`'s `buy:U:60.0x244` sat unfilled for `800t` (`t=2200..3000`), leaving `termMin.UH=310..340` just short of a hunter dose and stalling `W0N1` at `20.4k/kp=4` (`W1N1` was NOT credit-starved: `bal +30.9k..+55.2k`, `cr 185k..317k`). Inspect exact millicredit `order.price` / `active` against `test/sim/market.js:20,102` (`U: { bid: 60, ask: 58 }`, strict `x.price > r.bid * scale * 1000`). | `src/ops/{trade,defs/bid}.ts`, `test/sim/market.js` | `gym:3x3-sk --seeded --level 6 --market 1`, `test:fast` |
 
 ### P2 — Next Feature Wave (Dark Pool & Empire Load Balancing)
 
 | Rank | Id | Impact | Effort | Focus & Evidence | Surface | Per-Change Verification |
 |---:|---|:---:|:---:|---|---|---|
 | 3 | **`DARK-POOL-SPAWN`** | **Med–High** | **Med** | Open `opsCredits` accounts for all owned RCL 1–8 rooms (`externalBudgets = 0` without terminal) and price atomic donor `spawnCreep` (+ optional lab boost) using $V_S(\text{spawn})$, unifying `boostLend.ts` with unboosted multi-donor creep lending to spawn/extension-capped RCL 1–6 rooms while deducting in-flight lent work from recipient `uses` and gating `WORK` demand on funded flow + controller spots. Primary hill-climb target: 5 red multi-donor cases in `gym:expand` / `test/backlog/expand.test.ts` (`boot-high-r8`, `boot-multi-3x8`, `plus1-*`) + new targeted cases (`lend-unboosted-r4`, `lend-sk-hunter-r6`). | `src/ops/{darkPool,boostLend,main}.ts`, `test/sim/{links,expandGyms}.js` | `gym:expand`, `gym:links`, `gym:3x3-sk`, `dark-pool*`, `ops-boost-lend` |
-| 4 | **`DARK-POOL-HAUL`** | **Med** | **Med** | Price overland `bank -> bank` energy hauling as a flow (`e/t`) transport channel alongside `terminal.send` using `haulLoss` (`scoreHaul`/`scoreRoadHaul`) + $V_S(\text{spawn})$, keeping `targetFloat` (3k–6k) and `inflowEt` as hard `maxPhys` caps (`rotEt <= 6` on RCL 1–3) and keeping `planRoom` local via post-pass contracts. Add targeted `haul-vs-term-d2` gym case alongside `gym:feed` (`feed-preterm`, `term-3to1`). | `src/ops/{darkPool,planner,main}.ts`, `test/sim/{links,expandGyms}.js` | `gym:feed`, `gym:links`, `gym:3x3-sk`, `dark-pool*`, `ops-feed` |
+| 4 | **`DARK-POOL-HAUL`** | **Med** | **Med** | Price overland `bank -> bank` energy hauling as a flow (`e/t`) transport channel alongside `terminal.send` using `haulLoss` (`scoreHaul`/`scoreRoadHaul`) + $V_S(\text{spawn})$, unifying the pre-terminal surplus drip shipped in `SUBTLE-AID-DRIP` (`a422196`) while keeping `targetFloat` (3k–6k) and `inflowEt` as hard `maxPhys` caps (`rotEt <= 6` on RCL 1–3) and keeping `planRoom` local via post-pass contracts. Add targeted `haul-vs-term-d2` gym case alongside `gym:feed` (`13` cases). | `src/ops/{darkPool,planner,main}.ts`, `test/sim/{links,expandGyms}.js` | `gym:feed`, `gym:links`, `gym:3x3-sk`, `dark-pool*`, `ops-feed`, `ops-feed-rcl56` |
 | 5 | **`SHARD0-ROOM-BALANCE`** | **Med** | **Low–Med** | From live `shard0` tick `80106513` audit (`docs/BACKLOG_ARCHIVE.md`): 6 busy rooms (`W3S36`, `W1S32`, `W6S23`, `W7S33`, `E1S24`, `W7S34`) carry `79%` of crew shortfalls (`36.7/46.5`) while 9 single-source rooms sit at `2.1–4.5%` spawn load (`0` remotes, `7.2–9.8 cp/t`). Measure how much `DARK-POOL-SPAWN` absorbs vs. remote-assignment rebalancing, and re-verify live `Memory` shrink (`1.44 MB` → `<190 KB`) after the next owner-requested live push. | `src/ops/{nodes,colonies,darkPool}.ts` | Live snapshot audit + targeted world test |
 
 ### P3 — Low–Medium Impact / Hygiene & Live Follow-Through
@@ -63,7 +64,7 @@ Goals in `test/backlog/` are proposals until agreed with the owner (`CLAUDE.md`)
 | 7 | **`MEM-SHARD3-LEGACY`** | **Low** | **Trivial** | One-time console cleanup `delete Memory.rooms` on `shard3` (`2,645 B`, 6 orphaned legacy `routines`/`sourceMines`/`HarvestPositions` entries unused by `src/ops/`). | Live `shard3` console | Verify `Memory.rooms === undefined` on `shard3` |
 | 8 | **`B05-OPENING-EXT`** | **Low** | **Low–Med** | `test/backlog/opening.test.ts` `B05` regressed: first extension promised `406t`, not standing at `812t` (`B06` & `B08` still green). Check whether opening builder starvation or `promised` calculation drifted. | `src/ops/planner.ts`, `test/backlog/opening.test.ts` | `test:backlog -- -g "opening"`, `ops-opening*` |
 | 9 | **`MINERAL-BOOTSTRAP`** | **Low** | **Low–Med** | `test/backlog/ops-mineral-bootstrap.test.ts` fails: lone RCL6 under `market=1` places 100k `terminal` (`6650/100000` at t3000) before `extractor`/`labs`, so 0 mineral is dug in 3,000t. Decide whether build order or 3,000t window should change. | `src/ops/sites.ts`, `test/backlog/ops-mineral-bootstrap.test.ts` | `test:backlog -- -g "cold mineral"` |
-| 10 | **`LINT-TOWER-IMPORTS`** | **Low** | **Trivial** | Sort imports in `src/ops/defs/tower.ts:3` (`1` eslint `sort-imports` warning). | `src/ops/defs/tower.ts` | `npm run lint` (`0` errors, `0` warnings) |
+
 
 ---
 
