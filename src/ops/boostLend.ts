@@ -21,8 +21,8 @@ import {
   partCount,
   walkPace
 } from "../primitives";
-import { Market } from "./worth";
 import { BoostDose, boostNetGainEt } from "./trade";
+import { Market } from "./worth";
 import { roomLinearDistance } from "./boostShare";
 
 export type BoostLendKind = "upgrade" | "build";

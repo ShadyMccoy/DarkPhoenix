@@ -1,14 +1,3 @@
-import { CREEP_LIFE, SPAWN_TICKS_PER_PART, buildRate } from "../primitives";
-import {
-  BoostProfile,
-  BuildBoost,
-  UpgradeBoost,
-  boostMult,
-  boostedBuildRate,
-  builderBodyFor,
-  hunterBody,
-  upgraderBody
-} from "../sizing";
 import {
   BUILD_BOOSTS,
   DEFAULT_BUILD_SUPPLY_DIST,
@@ -32,9 +21,20 @@ import {
   plainBuilderPartsForWork,
   siteLendPriority
 } from "./boostLend";
+import { BoostDose, compoundFallbackCost, creditRate, energyBidNet, nextWorth, takeBidNet } from "./trade";
+import {
+  BoostProfile,
+  BuildBoost,
+  UpgradeBoost,
+  boostMult,
+  boostedBuildRate,
+  builderBodyFor,
+  hunterBody,
+  upgraderBody
+} from "../sizing";
+import { CREEP_LIFE, SPAWN_TICKS_PER_PART, buildRate } from "../primitives";
 import { DEFAULT_ENERGY_RESERVE, maxMineralSendable, mineralSendCost, roomLinearDistance } from "./boostShare";
 import { MIN_LOT, Market, Use, creditWorth, fullLot, holdWorth, shipShare, usualWorth } from "./worth";
-import { BoostDose, compoundFallbackCost, creditRate, energyBidNet, nextWorth, takeBidNet } from "./trade";
 
 export const DEFAULT_CREDIT_TARGET = 100000;
 export const DEFAULT_DEBT_TILT = 0.25;
