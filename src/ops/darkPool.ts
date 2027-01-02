@@ -1,6 +1,40 @@
+import { CREEP_LIFE, SPAWN_TICKS_PER_PART, buildRate } from "../primitives";
+import {
+  BoostProfile,
+  BuildBoost,
+  UpgradeBoost,
+  boostMult,
+  boostedBuildRate,
+  builderBodyFor,
+  hunterBody,
+  upgraderBody
+} from "../sizing";
+import {
+  BUILD_BOOSTS,
+  DEFAULT_BUILD_SUPPLY_DIST,
+  DEFAULT_MAX_CREEPS_PER_ORDER,
+  DEFAULT_MAX_LEND_DIST,
+  DEFAULT_MAX_WORK_PER_CREEP,
+  DEFAULT_TILES_PER_ROOM,
+  LendBodyShape,
+  UPGRADE_BOOSTS,
+  defaultEnergyCapForRcl,
+  donorCompoundReserve,
+  labBoostEnergyPerPart,
+  labBoostMineralPerPart,
+  lendActiveLife,
+  lendBoostDoses,
+  lendCreepCost,
+  lendPartCount,
+  plainBodyCostForWork,
+  plainBodyPartsForWork,
+  plainBuilderCostForWork,
+  plainBuilderPartsForWork,
+  siteLendPriority
+} from "./boostLend";
 import { DEFAULT_ENERGY_RESERVE, maxMineralSendable, mineralSendCost, roomLinearDistance } from "./boostShare";
 import { MIN_LOT, Market, Use, creditWorth, fullLot, holdWorth, shipShare, usualWorth } from "./worth";
-import { compoundFallbackCost, creditRate, energyBidNet, nextWorth, takeBidNet } from "./trade";
+import { BoostDose, compoundFallbackCost, creditRate, energyBidNet, nextWorth, takeBidNet } from "./trade";
 
 export const DEFAULT_CREDIT_TARGET = 100000;
 export const DEFAULT_DEBT_TILT = 0.25;
@@ -13,7 +47,18 @@ export const DEFAULT_GROWTH_DRIP_WEIGHT = 1;
 export const DEFAULT_FOCUS_DRIP_WEIGHT = 3;
 
 const GAIN_EPS = 1e-6;
+const FLOAT_EPS = 1e-12;
+const DEFAULT_MIN_SPAWN_FLOW_ET = 1;
+const DEFAULT_BUILD_POWER = 5;
 const EMPTY_USES: Use[] = [];
+const DEFAULT_HUNTER_BOOST_PROFILES: readonly BoostProfile[] = [
+  { attack: "XUH2O" },
+  { attack: "UH2O" },
+  { attack: "UH" },
+  { attack: "XUH2O", heal: "XLHO2" },
+  { attack: "UH2O", heal: "LHO2" },
+  { attack: "UH", heal: "LO" }
+];
 
 export interface RoomCreditAccount {
   balance: number;
@@ -821,10 +866,14 @@ export function planDarkPool(rooms: readonly RoomDarkState[], options: PlanDarkP
     };
   });
 
+  const hasActiveTerminal = (w: WorkingRoom): boolean => w.state.rcl >= 6 && w.state.hasTerminal !== false;
+
   const resourceSet = new Set<ResourceConstant>();
   for (const w of working) {
-    for (const k of Object.keys(w.termStore)) {
-      if (w.termStore[k] >= minLot) resourceSet.add((isEnergyResource(k) ? eKey : k) as ResourceConstant);
+    if (hasActiveTerminal(w)) {
+      for (const k of Object.keys(w.termStore)) {
+        if (w.termStore[k] >= minLot) resourceSet.add((isEnergyResource(k) ? eKey : k) as ResourceConstant);
+      }
     }
     if (w.state.uses) {
       for (const k of Object.keys(w.state.uses)) {
@@ -838,17 +887,13 @@ export function planDarkPool(rooms: readonly RoomDarkState[], options: PlanDarkP
   const sends: DarkPoolSend[] = [];
 
   const canSend = (w: WorkingRoom): boolean =>
-    w.state.hasTerminal !== false &&
+    hasActiveTerminal(w) &&
     w.state.allowSend !== false &&
     (w.state.terminalCooldown ?? 0) <= 0 &&
     !usedSenders.has(w.state.room);
 
   const canReceive = (w: WorkingRoom): boolean =>
-    w.state.rcl >= 6 &&
-    w.state.hasTerminal !== false &&
-    w.state.allowReceive !== false &&
-    w.termFree >= minLot &&
-    w.availCredits > 0;
+    hasActiveTerminal(w) && w.state.allowReceive !== false && w.termFree >= minLot && w.availCredits > 0;
 
   if (working.length >= 2 && resources.length > 0) {
     for (;;) {
@@ -925,11 +970,11 @@ export function planDarkPool(rooms: readonly RoomDarkState[], options: PlanDarkP
   for (const w of working) {
     accounts[w.state.room] = w.account;
     residualUses[w.state.room] = computeResidualUses(w);
-    totalHeadroom += w.availCredits;
+    if (hasActiveTerminal(w)) totalHeadroom += w.availCredits;
   }
   const scale = totalHeadroom > liquidCredits && totalHeadroom > 0 ? liquidCredits / totalHeadroom : 1;
   for (const w of working) {
-    externalBudgets[w.state.room] = w.availCredits * scale;
+    externalBudgets[w.state.room] = hasActiveTerminal(w) ? w.availCredits * scale : 0;
   }
 
   return { sends, accounts, residualUses, externalBudgets };
@@ -979,7 +1024,7 @@ export function defaultRoomCreditPolicy(
   hasClimbingRooms: boolean,
   isDonor = false
 ): OpsCreditAccountConfig {
-  if ((rcl >= 8 || isDonor) && hasClimbingRooms) {
+  if (rcl >= 6 && (rcl >= 8 || isDonor) && hasClimbingRooms) {
     return {
       floor: DEFAULT_DONOR_RESERVE_FLOOR,
       target: DEFAULT_CREDIT_TARGET,
@@ -1067,6 +1112,985 @@ export function applyDarkPoolSend(
       ...ledger.accounts,
       [send.fromRoom]: { ...fromPrev, balance: fromPrev.balance + send.creditAmount },
       [send.toRoom]: { ...toPrev, balance: toPrev.balance - send.creditAmount }
+    }
+  };
+}
+
+export type SpawnLendKind = "upgrade" | "build" | "hunter" | "generic";
+
+export interface SpawnLendRoomState {
+  room: string;
+  rcl: number;
+  terminalNodeId?: string;
+  terminalStore?: Partial<Record<ResourceConstant, number>>;
+  storageStore?: Partial<Record<ResourceConstant, number>>;
+  stock?: Partial<Record<ResourceConstant, number>>;
+  hasTerminal?: boolean;
+  hasLabs?: boolean;
+  labCount?: number;
+  energyCapacity?: number;
+  energyAvailable?: number;
+  energyReserve?: number;
+  spawnSparePartsEt?: number;
+  spawnTickWorth?: number;
+  ownUpgradeWork?: number;
+  ownBuildWork?: number;
+  upgradeFlowEt?: number;
+  buildEnergyEt?: number;
+  buildSupplyDist?: number;
+  buildSiteWalk?: number;
+  ctrlWalk?: number;
+  ctrlSpots?: number;
+  allowDonate?: boolean;
+  allowReceive?: boolean;
+  uses?: Partial<Record<ResourceConstant, Use[]>>;
+  ownReserve?: Partial<Record<ResourceConstant, number>>;
+  market?: Market;
+  committedCredits?: number;
+  account: RoomCreditAccount;
+}
+
+export interface UpgradeSpawnDemand {
+  kind: "upgrade";
+  recipientRoom: string;
+  workNeeded?: number;
+  existingLentWork?: number;
+  existingLentCreeps?: number;
+  upgradeFlowEt?: number;
+  ctrlSpots?: number;
+  ctrlWalk?: number;
+  worthPerWorkEt?: number;
+  maxWorkPerCreep?: number;
+  maxCreepsPerOrder?: number;
+  maxCreeps?: number;
+  allowUnboosted?: boolean;
+  boosts?: readonly UpgradeBoost[];
+}
+
+export interface BuildSpawnDemand {
+  kind: "build";
+  recipientRoom: string;
+  remainingProgress: number;
+  structureType?: StructureConstant;
+  buildEnergyEt?: number;
+  buildSupplyDist?: number;
+  buildSiteWalk?: number;
+  existingLentBuildWork?: number;
+  existingLentBuildEnergyEt?: number;
+  maxBuildWork?: number;
+  worthPerWorkEt?: number;
+  maxCreepsPerOrder?: number;
+  maxCreeps?: number;
+  allowUnboosted?: boolean;
+  boosts?: readonly BuildBoost[];
+}
+
+export interface HunterSpawnDemand {
+  kind: "hunter";
+  recipientRoom: string;
+  lairs: number;
+  lap: number;
+  countNeeded?: number;
+  existingLentCount?: number;
+  worthEt: number;
+  siteWalk?: number;
+  allowUnboosted?: boolean;
+  boostProfiles?: readonly BoostProfile[];
+  maxCreepsPerOrder?: number;
+}
+
+export interface GenericSpawnDemand {
+  kind: "generic";
+  recipientRoom: string;
+  role: string;
+  body: LendBodyShape;
+  countNeeded: number;
+  existingLentCount?: number;
+  boost?: BoostProfile;
+  worthPerCreep: number;
+  siteWalk?: number;
+  maxCreepsPerOrder?: number;
+}
+
+export type SpawnLendDemand = UpgradeSpawnDemand | BuildSpawnDemand | HunterSpawnDemand | GenericSpawnDemand;
+
+export interface SpawnAskInput {
+  body: LendBodyShape;
+  boost?: BoostProfile;
+  energyWorth: number;
+  spawnTickWorth: number;
+  creditValue: number;
+  mineralWorth?: Partial<Record<string, number>>;
+}
+
+export interface SpawnAskBreakdown {
+  bodyEnergy: number;
+  labEnergy: number;
+  mineralEnergy: number;
+  spawnTicks: number;
+  spawnEnergy: number;
+  energyWorth: number;
+  spawnTickWorth: number;
+  doses: BoostDose[];
+  askEnergy: number;
+  askCredits: number;
+}
+
+export interface DarkPoolSpawnOrder {
+  kind: SpawnLendKind;
+  role?: string;
+  donorRoom: string;
+  recipientRoom: string;
+  body: LendBodyShape;
+  boost?: BoostProfile;
+  compound?: ResourceConstant;
+  doses: BoostDose[];
+  count: number;
+  range: number;
+  walk: number;
+  activeLife: number;
+  bodyEnergyCost: number;
+  labEnergyCost: number;
+  mineralCost: number;
+  energyCost: number;
+  spawnTicks: number;
+  spawnPartsEt: number;
+  spawnTickWorth: number;
+  askEnergy: number;
+  bidEnergy: number;
+  askCredits: number;
+  bidCredits: number;
+  unitPrice: number;
+  creditAmount: number;
+  surplusCredits: number;
+}
+
+export interface PlanDarkPoolSpawnsOptions {
+  maxRoomDist?: number;
+  tilesPerRoom?: number;
+  minRecipientFlowEt?: number;
+  minBuildEnergyEt?: number;
+  defaultEnergyReserve?: number;
+  maxWorkPerCreep?: number;
+  maxCreepsPerOrder?: number;
+  soldAt?: number;
+  boughtAt?: number;
+  debtTilt?: number;
+  market?: Market;
+  mineralCosts?: Partial<Record<string, number>>;
+  distance?: (fromRoom: string, toRoom: string) => number;
+  walkTiles?: (fromRoom: string, toRoom: string, range: number) => number;
+}
+
+export interface DarkPoolSpawnResult {
+  orders: DarkPoolSpawnOrder[];
+  accounts: Record<string, RoomCreditAccount>;
+  residualDemands: SpawnLendDemand[];
+}
+
+interface SpawnWorkingRoom {
+  state: SpawnLendRoomState;
+  account: RoomCreditAccount;
+  energyCapacity: number;
+  energyLeft: number;
+  energyReserve: number;
+  spawnLeft: number;
+  stockLeft: Record<string, number>;
+  creditValue: number;
+  availCredits: number;
+}
+
+interface DemandTracker {
+  demand: SpawnLendDemand;
+  recipient: SpawnWorkingRoom;
+  remainingFlowEt: number;
+  remainingWork: number;
+  remainingSpots: number;
+  remainingMaxCreeps: number;
+  remainingProgress: number;
+  remainingBuildWork: number;
+  remainingCount: number;
+  supplyDist: number;
+  priority: number;
+}
+
+interface SpawnCandidate {
+  donor: SpawnWorkingRoom;
+  tracker: DemandTracker;
+  order: DarkPoolSpawnOrder;
+  priority: number;
+}
+
+function readNonNegNumber(v: number | undefined): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+function buildPowerValue(): number {
+  return typeof BUILD_POWER === "number" ? BUILD_POWER : DEFAULT_BUILD_POWER;
+}
+
+function firstBoostMineral(doses: readonly BoostDose[]): ResourceConstant | undefined {
+  return doses.length > 0 ? (doses[0].mineral as ResourceConstant) : undefined;
+}
+
+export function spawnAskBreakdown(input: SpawnAskInput): SpawnAskBreakdown {
+  const perPartMineral = labBoostMineralPerPart();
+  const perPartEnergy = labBoostEnergyPerPart();
+  const bodyEnergy = lendCreepCost(input.body);
+  const parts = lendPartCount(input.body);
+  const spawnTicks = parts * SPAWN_TICKS_PER_PART;
+  const energyWorth = Math.max(0, input.energyWorth);
+  const spawnTickWorth = Math.max(0, input.spawnTickWorth);
+  const doses = lendBoostDoses(input.body, input.boost);
+  let totalBoostParts = 0;
+  let mineralEnergy = 0;
+  for (const dose of doses) {
+    totalBoostParts += dose.parts;
+    const qm = dose.parts * perPartMineral;
+    const vm = Math.max(0, input.mineralWorth?.[dose.mineral] ?? 0);
+    mineralEnergy += qm * vm;
+  }
+  const labEnergy = totalBoostParts * perPartEnergy;
+  const spawnEnergy = spawnTicks * spawnTickWorth;
+  const askEnergy = bodyEnergy * energyWorth + spawnEnergy + mineralEnergy + labEnergy * energyWorth;
+  const askCredits = input.creditValue > 0 ? askEnergy / input.creditValue : Infinity;
+  return {
+    bodyEnergy,
+    labEnergy,
+    mineralEnergy,
+    spawnTicks,
+    spawnEnergy,
+    energyWorth,
+    spawnTickWorth,
+    doses,
+    askEnergy,
+    askCredits
+  };
+}
+
+function roomEnergyWorthFromUses(
+  uses: Partial<Record<ResourceConstant, Use[]>> | undefined,
+  energySlot: number
+): number {
+  const eKey = energyResourceKey();
+  const list = uses?.[eKey] ?? uses?.["energy" as ResourceConstant];
+  if (list === undefined) return 1;
+  return nextWorth(list, Math.max(0, energySlot));
+}
+
+function donorMineralWorth(
+  donor: SpawnWorkingRoom,
+  mineral: string,
+  amount: number,
+  mineralCosts: Partial<Record<string, number>> | undefined,
+  sharedMarket: Market | undefined
+): number {
+  const rSlot = Math.max(0, (donor.stockLeft[mineral] ?? 0) - amount);
+  const list = donor.state.uses?.[mineral as ResourceConstant] ?? EMPTY_USES;
+  const useWorth = list.length > 0 ? nextWorth(list, rSlot) : 0;
+  const baseWorth =
+    mineralCosts && mineralCosts[mineral] !== undefined
+      ? Math.max(0, mineralCosts[mineral] as number)
+      : baseResourceWorth(mineral, donor.state.market ?? sharedMarket);
+  return Math.max(useWorth, baseWorth);
+}
+
+function buildSpawnStock(state: SpawnLendRoomState, eKey: ResourceConstant): Record<string, number> {
+  const stock: Record<string, number> = {};
+  const addStore = (src: Partial<Record<ResourceConstant, number>> | undefined): void => {
+    if (!src) return;
+    for (const k of Object.keys(src)) {
+      const v = readStock(src, k);
+      if (v > 0) {
+        const key = isEnergyResource(k) ? eKey : k;
+        stock[key] = (stock[key] ?? 0) + v;
+      }
+    }
+  };
+  addStore(state.terminalStore);
+  addStore(state.storageStore);
+  if (state.stock) {
+    for (const k of Object.keys(state.stock)) {
+      const key = isEnergyResource(k) ? eKey : k;
+      if (stock[key] === undefined) {
+        const v = readStock(state.stock, k);
+        if (v > 0) stock[key] = v;
+      }
+    }
+  }
+  return stock;
+}
+
+function isBetterSpawnCandidate(next: SpawnCandidate, best: SpawnCandidate | null): boolean {
+  if (!best) return true;
+  const diff = next.order.surplusCredits - best.order.surplusCredits;
+  if (Math.abs(diff) > GAIN_EPS) return diff > 0;
+  if (next.priority !== best.priority) return next.priority > best.priority;
+  if (next.order.range !== best.order.range) return next.order.range < best.order.range;
+  if (next.order.recipientRoom !== best.order.recipientRoom) {
+    return next.order.recipientRoom < best.order.recipientRoom;
+  }
+  if (next.order.donorRoom !== best.order.donorRoom) {
+    return next.order.donorRoom < best.order.donorRoom;
+  }
+  const nc = next.order.compound ?? next.order.role ?? "";
+  const bc = best.order.compound ?? best.order.role ?? "";
+  return nc < bc;
+}
+
+function donorCanBoost(donor: SpawnWorkingRoom): boolean {
+  return donor.state.hasLabs === true && (donor.state.labCount === undefined || donor.state.labCount >= 3);
+}
+
+function buildDemandTracker(demand: SpawnLendDemand, recipient: SpawnWorkingRoom): DemandTracker {
+  if (demand.kind === "upgrade") {
+    const flowEt = readNonNegNumber(demand.upgradeFlowEt ?? recipient.state.upgradeFlowEt);
+    const existingWork = Math.floor(readNonNegNumber(demand.existingLentWork));
+    const existingCreeps = Math.floor(readNonNegNumber(demand.existingLentCreeps));
+    const spots = demand.ctrlSpots;
+    return {
+      demand,
+      recipient,
+      remainingFlowEt: Math.max(0, flowEt - existingWork),
+      remainingWork:
+        demand.workNeeded !== undefined
+          ? Math.max(0, Math.floor(readNonNegNumber(demand.workNeeded)) - existingWork)
+          : Infinity,
+      remainingSpots:
+        spots !== undefined ? Math.max(0, Math.floor(readNonNegNumber(spots)) - existingCreeps) : Infinity,
+      remainingMaxCreeps:
+        demand.maxCreeps !== undefined ? Math.max(0, Math.floor(readNonNegNumber(demand.maxCreeps))) : Infinity,
+      remainingProgress: 0,
+      remainingBuildWork: Infinity,
+      remainingCount: Infinity,
+      supplyDist: 0,
+      priority: 0
+    };
+  }
+  if (demand.kind === "build") {
+    const rawEnergy = readNonNegNumber(demand.buildEnergyEt ?? recipient.state.buildEnergyEt);
+    const existingWork = Math.floor(readNonNegNumber(demand.existingLentBuildWork));
+    const existingFlow =
+      demand.existingLentBuildEnergyEt !== undefined
+        ? readNonNegNumber(demand.existingLentBuildEnergyEt)
+        : existingWork * buildPowerValue();
+    return {
+      demand,
+      recipient,
+      remainingFlowEt: Math.max(0, rawEnergy - existingFlow),
+      remainingWork: Infinity,
+      remainingSpots: Infinity,
+      remainingMaxCreeps:
+        demand.maxCreeps !== undefined ? Math.max(0, Math.floor(readNonNegNumber(demand.maxCreeps))) : Infinity,
+      remainingProgress: readNonNegNumber(demand.remainingProgress),
+      remainingBuildWork:
+        demand.maxBuildWork !== undefined
+          ? Math.max(0, Math.floor(readNonNegNumber(demand.maxBuildWork)) - existingWork)
+          : Infinity,
+      remainingCount: Infinity,
+      supplyDist:
+        readNonNegNumber(demand.buildSupplyDist ?? recipient.state.buildSupplyDist) || DEFAULT_BUILD_SUPPLY_DIST,
+      priority: siteLendPriority(demand.structureType)
+    };
+  }
+  const needed = Math.floor(readNonNegNumber(demand.kind === "hunter" ? demand.countNeeded ?? 1 : demand.countNeeded));
+  const existing = Math.floor(readNonNegNumber(demand.existingLentCount));
+  return {
+    demand,
+    recipient,
+    remainingFlowEt: 0,
+    remainingWork: 0,
+    remainingSpots: Infinity,
+    remainingMaxCreeps: Infinity,
+    remainingProgress: 0,
+    remainingBuildWork: Infinity,
+    remainingCount: Math.max(0, needed - existing),
+    supplyDist: 0,
+    priority: 0
+  };
+}
+
+function toResidualDemand(tracker: DemandTracker): SpawnLendDemand | null {
+  const d = tracker.demand;
+  if (d.kind === "upgrade") {
+    if (
+      tracker.remainingFlowEt <= 0 ||
+      tracker.remainingWork <= 0 ||
+      tracker.remainingSpots <= 0 ||
+      tracker.remainingMaxCreeps <= 0
+    ) {
+      return null;
+    }
+    return {
+      ...d,
+      upgradeFlowEt: tracker.remainingFlowEt,
+      ...(Number.isFinite(tracker.remainingWork) ? { workNeeded: tracker.remainingWork } : {}),
+      ...(Number.isFinite(tracker.remainingSpots) ? { ctrlSpots: tracker.remainingSpots } : {}),
+      ...(Number.isFinite(tracker.remainingMaxCreeps) ? { maxCreeps: tracker.remainingMaxCreeps } : {}),
+      existingLentWork: 0,
+      existingLentCreeps: 0
+    };
+  }
+  if (d.kind === "build") {
+    if (
+      tracker.remainingProgress <= 0 ||
+      tracker.remainingFlowEt <= 0 ||
+      tracker.remainingBuildWork <= 0 ||
+      tracker.remainingMaxCreeps <= 0
+    ) {
+      return null;
+    }
+    return {
+      ...d,
+      remainingProgress: tracker.remainingProgress,
+      buildEnergyEt: tracker.remainingFlowEt,
+      ...(Number.isFinite(tracker.remainingBuildWork) ? { maxBuildWork: tracker.remainingBuildWork } : {}),
+      ...(Number.isFinite(tracker.remainingMaxCreeps) ? { maxCreeps: tracker.remainingMaxCreeps } : {}),
+      existingLentBuildWork: 0,
+      existingLentBuildEnergyEt: 0
+    };
+  }
+  if (tracker.remainingCount <= 0) return null;
+  return {
+    ...d,
+    countNeeded: tracker.remainingCount,
+    existingLentCount: 0
+  };
+}
+
+function finalizeSpawnCandidate(params: {
+  donor: SpawnWorkingRoom;
+  tracker: DemandTracker;
+  kind: SpawnLendKind;
+  role?: string;
+  body: LendBodyShape;
+  boost?: BoostProfile;
+  range: number;
+  walk: number;
+  activeLife: number;
+  bidEnergyPerCreep: number;
+  maxCount: number;
+  mineralCosts?: Partial<Record<string, number>>;
+  sharedMarket?: Market;
+}): SpawnCandidate | null {
+  const { donor, tracker, body, boost, maxCount } = params;
+  if (maxCount < 1) return null;
+  const recipient = tracker.recipient;
+  if (recipient.availCredits <= 0) return null;
+  const perPartMineral = labBoostMineralPerPart();
+  const perPartEnergy = labBoostEnergyPerPart();
+  const doses = lendBoostDoses(body, boost);
+  if (doses.length > 0 && !donorCanBoost(donor)) return null;
+
+  let maxByStock = Infinity;
+  let totalBoostParts = 0;
+  let totalDoseMineral = 0;
+  for (const dose of doses) {
+    const reserve = donorCompoundReserve(
+      donor.state,
+      dose.mineral,
+      perPartMineral,
+      params.kind === "upgrade" || params.kind === "build" ? params.kind : undefined
+    );
+    const surplus = (donor.stockLeft[dose.mineral] ?? 0) - reserve;
+    const perCreepDose = dose.parts * perPartMineral;
+    if (perCreepDose <= 0) continue;
+    const fit = Math.floor(Math.max(0, surplus) / perCreepDose);
+    if (fit < maxByStock) maxByStock = fit;
+    totalBoostParts += dose.parts;
+    totalDoseMineral += perCreepDose;
+  }
+  if (maxByStock < 1) return null;
+
+  const parts = lendPartCount(body);
+  const bodyEnergy = lendCreepCost(body);
+  const labEnergy = totalBoostParts * perPartEnergy;
+  const totalEnergyPerCreep = bodyEnergy + labEnergy;
+  const usableEnergy = Math.max(0, donor.energyLeft - donor.energyReserve);
+  const maxByEnergy = totalEnergyPerCreep > 0 ? Math.floor(usableEnergy / totalEnergyPerCreep) : Infinity;
+  const spawnPerCreep = parts / CREEP_LIFE;
+  const maxBySpawn = spawnPerCreep > 0 ? Math.floor((donor.spawnLeft + FLOAT_EPS) / spawnPerCreep) : Infinity;
+  let count = Math.min(maxCount, maxByStock, maxByEnergy, maxBySpawn);
+  if (count < 1) return null;
+
+  const bidPerCreep = recipient.creditValue > 0 ? params.bidEnergyPerCreep / recipient.creditValue : Infinity;
+  const computeAsk = (qty: number): SpawnAskBreakdown => {
+    const mineralWorth: Record<string, number> = {};
+    for (const dose of doses) {
+      const perCreepDose = dose.parts * perPartMineral;
+      if (perCreepDose <= 0) continue;
+      mineralWorth[dose.mineral] = donorMineralWorth(
+        donor,
+        dose.mineral,
+        qty * perCreepDose,
+        params.mineralCosts,
+        params.sharedMarket
+      );
+    }
+    const vDonorEnergy = roomEnergyWorthFromUses(
+      donor.state.uses,
+      Math.max(0, donor.energyLeft - qty * totalEnergyPerCreep)
+    );
+    return spawnAskBreakdown({
+      body,
+      boost,
+      energyWorth: vDonorEnergy,
+      spawnTickWorth: donor.state.spawnTickWorth ?? 0,
+      creditValue: donor.creditValue,
+      mineralWorth
+    });
+  };
+
+  let ask = computeAsk(count);
+  if (ask.askCredits > 0) {
+    const cappedCount = Math.min(count, Math.floor(recipient.availCredits / ask.askCredits));
+    if (cappedCount < count) {
+      count = cappedCount;
+      if (count < 1) return null;
+      ask = computeAsk(count);
+    }
+  }
+  while (count >= 1) {
+    if (
+      params.bidEnergyPerCreep > ask.askEnergy + GAIN_EPS &&
+      Math.min(bidPerCreep, recipient.availCredits / count) > ask.askCredits + GAIN_EPS
+    ) {
+      break;
+    }
+    count--;
+    if (count >= 1) ask = computeAsk(count);
+  }
+  if (count < 1) return null;
+
+  const askPerCreep = ask.askCredits;
+
+  const cappedBidPerCreep = Math.min(bidPerCreep, recipient.availCredits / count);
+  const unitPrice = 0.5 * (cappedBidPerCreep + askPerCreep);
+  const creditAmount = count * unitPrice;
+  const surplusCredits = count * (cappedBidPerCreep - askPerCreep);
+
+  return {
+    donor,
+    tracker,
+    priority: tracker.priority,
+    order: {
+      kind: params.kind,
+      ...(params.role ? { role: params.role } : {}),
+      donorRoom: donor.state.room,
+      recipientRoom: recipient.state.room,
+      body,
+      ...(boost ? { boost } : {}),
+      ...(doses.length > 0 ? { compound: firstBoostMineral(doses) } : {}),
+      doses,
+      count,
+      range: params.range,
+      walk: params.walk,
+      activeLife: params.activeLife,
+      bodyEnergyCost: count * bodyEnergy,
+      labEnergyCost: count * labEnergy,
+      mineralCost: count * totalDoseMineral,
+      energyCost: count * totalEnergyPerCreep,
+      spawnTicks: count * ask.spawnTicks,
+      spawnPartsEt: count * spawnPerCreep,
+      spawnTickWorth: ask.spawnTickWorth,
+      askEnergy: count * ask.askEnergy,
+      bidEnergy: count * params.bidEnergyPerCreep,
+      askCredits: count * askPerCreep,
+      bidCredits: count * bidPerCreep,
+      unitPrice,
+      creditAmount,
+      surplusCredits
+    }
+  };
+}
+
+export function planDarkPoolSpawns(
+  rooms: readonly SpawnLendRoomState[],
+  demands: readonly SpawnLendDemand[],
+  options: PlanDarkPoolSpawnsOptions = {}
+): DarkPoolSpawnResult {
+  const maxRoomDist = options.maxRoomDist ?? DEFAULT_MAX_LEND_DIST;
+  const tilesPerRoom = options.tilesPerRoom ?? DEFAULT_TILES_PER_ROOM;
+  const minRecipientFlowEt = options.minRecipientFlowEt ?? DEFAULT_MIN_SPAWN_FLOW_ET;
+  const minBuildEnergyEt = options.minBuildEnergyEt ?? DEFAULT_MIN_SPAWN_FLOW_ET;
+  const defaultEnergyReserve = options.defaultEnergyReserve ?? DEFAULT_ENERGY_RESERVE;
+  const defaultMaxWork = options.maxWorkPerCreep ?? DEFAULT_MAX_WORK_PER_CREEP;
+  const defaultMaxOrder = options.maxCreepsPerOrder ?? DEFAULT_MAX_CREEPS_PER_ORDER;
+  const debtTilt = options.debtTilt ?? DEFAULT_DEBT_TILT;
+  const distance = options.distance ?? roomLinearDistance;
+  const { soldAt, boughtAt } = resolveEnergyRates(options);
+  const perPartMineral = labBoostMineralPerPart();
+  const perPartEnergy = labBoostEnergyPerPart();
+  const eKey = energyResourceKey();
+
+  const working: SpawnWorkingRoom[] = rooms.map(state => {
+    const account: RoomCreditAccount = { ...state.account };
+    const stockLeft = buildSpawnStock(state, eKey);
+    const energyLeft = state.energyAvailable !== undefined ? Math.max(0, state.energyAvailable) : stockLeft[eKey] ?? 0;
+    const energyReserve = Math.max(
+      readStock(state.ownReserve, eKey),
+      readStock(state.ownReserve, "energy"),
+      Math.max(0, state.energyReserve ?? defaultEnergyReserve)
+    );
+    return {
+      state,
+      account,
+      energyCapacity:
+        state.energyCapacity !== undefined ? readNonNegNumber(state.energyCapacity) : defaultEnergyCapForRcl(state.rcl),
+      energyLeft,
+      energyReserve,
+      spawnLeft: readNonNegNumber(state.spawnSparePartsEt),
+      stockLeft,
+      creditValue: roomCreditRate(account, soldAt, boughtAt, debtTilt),
+      availCredits: roomAvailableCredits(account, state.committedCredits)
+    };
+  });
+
+  const roomByName = new Map<string, SpawnWorkingRoom>();
+  for (const w of working) roomByName.set(w.state.room, w);
+
+  const trackers: DemandTracker[] = [];
+  for (const demand of demands) {
+    const recipient = roomByName.get(demand.recipientRoom);
+    if (!recipient || recipient.state.allowReceive === false) continue;
+    trackers.push(buildDemandTracker(demand, recipient));
+  }
+
+  const orders: DarkPoolSpawnOrder[] = [];
+  if (working.length >= 2 && trackers.length > 0 && maxRoomDist > 0) {
+    for (;;) {
+      let best: SpawnCandidate | null = null;
+      let bestMeta: { effWork?: number; energyRate?: number; progressRate?: number; activeLife: number } | null = null;
+
+      for (const tracker of trackers) {
+        const recipient = tracker.recipient;
+        if (recipient.availCredits <= 0) continue;
+        const d = tracker.demand;
+
+        for (const donor of working) {
+          if (donor.state.room === recipient.state.room) continue;
+          if (donor.state.allowDonate === false || donor.spawnLeft <= 0) continue;
+          const range = distance(donor.state.room, recipient.state.room);
+          if (!Number.isFinite(range) || range <= 0 || range > maxRoomDist) continue;
+
+          const extraWalk =
+            d.kind === "upgrade"
+              ? readNonNegNumber(d.ctrlWalk ?? recipient.state.ctrlWalk)
+              : d.kind === "build"
+              ? readNonNegNumber(d.buildSiteWalk ?? recipient.state.buildSiteWalk)
+              : readNonNegNumber(d.siteWalk);
+          const walk = options.walkTiles
+            ? options.walkTiles(donor.state.room, recipient.state.room, range)
+            : range * tilesPerRoom + extraWalk;
+          if (!Number.isFinite(walk) || walk < 0) continue;
+
+          const usableEnergy = Math.max(0, donor.energyLeft - donor.energyReserve);
+          const vRecvEnergy = roomEnergyWorthFromUses(recipient.state.uses, recipient.energyLeft);
+          const vRecvSpawn = Math.max(0, recipient.state.spawnTickWorth ?? 0);
+
+          if (d.kind === "upgrade") {
+            if (
+              tracker.remainingFlowEt < minRecipientFlowEt ||
+              tracker.remainingWork <= 0 ||
+              tracker.remainingSpots <= 0 ||
+              tracker.remainingMaxCreeps <= 0
+            ) {
+              continue;
+            }
+            const maxOrder = Math.max(0, Math.floor(d.maxCreepsPerOrder ?? defaultMaxOrder));
+            const maxWorkCreep = Math.max(0, Math.floor(d.maxWorkPerCreep ?? defaultMaxWork));
+            if (maxOrder <= 0 || maxWorkCreep <= 0) continue;
+            const profiles: (BoostProfile | undefined)[] = [];
+            if (d.allowUnboosted !== false) profiles.push(undefined);
+            if (donorCanBoost(donor)) {
+              for (const compound of d.boosts ?? UPGRADE_BOOSTS) profiles.push({ upgrade: compound });
+            }
+            for (const boost of profiles) {
+              const compound = boost?.upgrade;
+              const mult = compound ? boostMult("upgrade", compound) : 1;
+              const maxWorkByFlow = Math.floor((tracker.remainingFlowEt + FLOAT_EPS) / mult);
+              let maxWork = Math.min(maxWorkCreep, tracker.remainingWork, maxWorkByFlow);
+              if (compound) {
+                const reserve = donorCompoundReserve(donor.state, compound, perPartMineral, "upgrade");
+                const surplus = (donor.stockLeft[compound] ?? 0) - reserve;
+                const maxByStock = Math.floor(Math.max(0, surplus) / perPartMineral);
+                const maxByLabE = Math.floor(usableEnergy / perPartEnergy);
+                maxWork = Math.min(maxWork, maxByStock, maxByLabE);
+              }
+              if (maxWork <= 0) continue;
+              const body = upgraderBody(donor.energyCapacity, maxWork, walk, boost);
+              if (!body || body.work <= 0) continue;
+              const activeLife = lendActiveLife(body, walk);
+              if (activeLife <= 0) continue;
+              const effWork = compound ? Math.floor(body.work * mult + GAIN_EPS) : body.work;
+              if (effWork <= 0) continue;
+              const maxByFlow = Math.floor((tracker.remainingFlowEt + FLOAT_EPS) / effWork);
+              const maxByWork = Number.isFinite(tracker.remainingWork)
+                ? Math.floor(tracker.remainingWork / body.work)
+                : Infinity;
+              const maxCount = Math.min(
+                maxOrder,
+                maxByFlow,
+                maxByWork,
+                tracker.remainingSpots,
+                tracker.remainingMaxCreeps
+              );
+              const bidEnergyPerCreep =
+                d.worthPerWorkEt !== undefined
+                  ? effWork * activeLife * Math.max(0, d.worthPerWorkEt)
+                  : (plainBodyCostForWork(recipient.energyCapacity, body.work) * vRecvEnergy +
+                      plainBodyPartsForWork(recipient.energyCapacity, body.work) * SPAWN_TICKS_PER_PART * vRecvSpawn) *
+                      (activeLife / CREEP_LIFE) +
+                    Math.max(0, effWork - body.work) * activeLife;
+              const cand = finalizeSpawnCandidate({
+                donor,
+                tracker,
+                kind: "upgrade",
+                body,
+                boost,
+                range,
+                walk,
+                activeLife,
+                bidEnergyPerCreep,
+                maxCount,
+                mineralCosts: options.mineralCosts,
+                sharedMarket: options.market
+              });
+              if (cand && isBetterSpawnCandidate(cand, best)) {
+                best = cand;
+                bestMeta = { effWork, activeLife };
+              }
+            }
+          } else if (d.kind === "build") {
+            if (
+              tracker.remainingProgress <= 0 ||
+              tracker.remainingFlowEt < minBuildEnergyEt ||
+              tracker.remainingBuildWork <= 0 ||
+              tracker.remainingMaxCreeps <= 0
+            ) {
+              continue;
+            }
+            const maxOrder = Math.max(0, Math.floor(d.maxCreepsPerOrder ?? defaultMaxOrder));
+            if (maxOrder <= 0) continue;
+            const profiles: (BoostProfile | undefined)[] = [];
+            if (d.allowUnboosted !== false) profiles.push(undefined);
+            if (donorCanBoost(donor)) {
+              for (const compound of d.boosts ?? BUILD_BOOSTS) profiles.push({ build: compound });
+            }
+            for (const boost of profiles) {
+              const body = builderBodyFor(
+                donor.energyCapacity,
+                tracker.supplyDist,
+                tracker.remainingFlowEt,
+                walk,
+                boost
+              );
+              if (!body || body.work <= 0 || body.work > tracker.remainingBuildWork) continue;
+              const activeLife = lendActiveLife(body, walk);
+              if (activeLife <= 0) continue;
+              const energyRate = buildRate(body, tracker.supplyDist);
+              const progressRate = boost ? boostedBuildRate(body, tracker.supplyDist, boost) : energyRate;
+              if (energyRate <= 0 || progressRate <= 0) continue;
+              let maxByFlow = Math.floor((tracker.remainingFlowEt + FLOAT_EPS) / energyRate);
+              if (maxByFlow === 0 && energyRate <= tracker.remainingFlowEt * (CREEP_LIFE / activeLife) + 0.05) {
+                maxByFlow = 1;
+              }
+              const maxByProgress = Math.max(1, Math.ceil(tracker.remainingProgress / (progressRate * activeLife)));
+              const maxByBuildWork = Number.isFinite(tracker.remainingBuildWork)
+                ? Math.floor(tracker.remainingBuildWork / body.work)
+                : Infinity;
+              const maxCount = Math.min(maxOrder, maxByFlow, maxByProgress, maxByBuildWork, tracker.remainingMaxCreeps);
+              const workShare = Math.min(1, tracker.remainingProgress / (progressRate * activeLife));
+              const extraBuildPerTick = Math.max(0, progressRate - energyRate);
+              const bidEnergyPerCreep =
+                d.worthPerWorkEt !== undefined
+                  ? Math.min(tracker.remainingProgress, progressRate * activeLife) * Math.max(0, d.worthPerWorkEt)
+                  : (plainBuilderCostForWork(
+                      recipient.energyCapacity,
+                      tracker.supplyDist,
+                      tracker.remainingFlowEt,
+                      body.work
+                    ) *
+                      vRecvEnergy +
+                      plainBuilderPartsForWork(
+                        recipient.energyCapacity,
+                        tracker.supplyDist,
+                        tracker.remainingFlowEt,
+                        body.work
+                      ) *
+                        SPAWN_TICKS_PER_PART *
+                        vRecvSpawn) *
+                      (activeLife / CREEP_LIFE) *
+                      workShare +
+                    extraBuildPerTick * activeLife * workShare;
+              const cand = finalizeSpawnCandidate({
+                donor,
+                tracker,
+                kind: "build",
+                body,
+                boost,
+                range,
+                walk,
+                activeLife,
+                bidEnergyPerCreep,
+                maxCount,
+                mineralCosts: options.mineralCosts,
+                sharedMarket: options.market
+              });
+              if (cand && isBetterSpawnCandidate(cand, best)) {
+                best = cand;
+                bestMeta = { energyRate, progressRate, activeLife };
+              }
+            }
+          } else if (d.kind === "hunter") {
+            if (tracker.remainingCount <= 0 || d.lairs <= 0) continue;
+            const maxOrder = Math.max(0, Math.floor(d.maxCreepsPerOrder ?? defaultMaxOrder));
+            if (maxOrder <= 0) continue;
+            const profiles: (BoostProfile | undefined)[] = [];
+            if (d.allowUnboosted !== false) profiles.push(undefined);
+            if (donorCanBoost(donor)) {
+              for (const profile of d.boostProfiles ?? DEFAULT_HUNTER_BOOST_PROFILES) profiles.push(profile);
+            }
+            for (const boost of profiles) {
+              const body = hunterBody(donor.energyCapacity, d.lairs, d.lap, boost);
+              if (!body) continue;
+              const activeLife = lendActiveLife(body, walk);
+              if (activeLife <= 0) continue;
+              const bidEnergyPerCreep = Math.max(0, d.worthEt) * activeLife;
+              const maxCount = Math.min(maxOrder, tracker.remainingCount);
+              const cand = finalizeSpawnCandidate({
+                donor,
+                tracker,
+                kind: "hunter",
+                body,
+                boost,
+                range,
+                walk,
+                activeLife,
+                bidEnergyPerCreep,
+                maxCount,
+                mineralCosts: options.mineralCosts,
+                sharedMarket: options.market
+              });
+              if (cand && isBetterSpawnCandidate(cand, best)) {
+                best = cand;
+                bestMeta = { activeLife };
+              }
+            }
+          } else {
+            if (tracker.remainingCount <= 0) continue;
+            const maxOrder = Math.max(0, Math.floor(d.maxCreepsPerOrder ?? defaultMaxOrder));
+            if (maxOrder <= 0) continue;
+            if (lendPartCount(d.body) <= 0 || lendCreepCost(d.body) > donor.energyCapacity) continue;
+            const activeLife = lendActiveLife(d.body, walk);
+            if (activeLife <= 0) continue;
+            const bidEnergyPerCreep = Math.max(0, d.worthPerCreep) * (activeLife / CREEP_LIFE);
+            const maxCount = Math.min(maxOrder, tracker.remainingCount);
+            const cand = finalizeSpawnCandidate({
+              donor,
+              tracker,
+              kind: "generic",
+              role: d.role,
+              body: d.body,
+              boost: d.boost,
+              range,
+              walk,
+              activeLife,
+              bidEnergyPerCreep,
+              maxCount,
+              mineralCosts: options.mineralCosts,
+              sharedMarket: options.market
+            });
+            if (cand && isBetterSpawnCandidate(cand, best)) {
+              best = cand;
+              bestMeta = { activeLife };
+            }
+          }
+        }
+      }
+
+      if (!best || !bestMeta) break;
+      const { donor: winDonor, tracker: winTracker, order } = best;
+      const winRecipient = winTracker.recipient;
+
+      winDonor.spawnLeft = Math.max(0, winDonor.spawnLeft - order.spawnPartsEt);
+      winDonor.energyLeft = Math.max(0, winDonor.energyLeft - order.energyCost);
+      for (const dose of order.doses) {
+        winDonor.stockLeft[dose.mineral] = Math.max(
+          0,
+          (winDonor.stockLeft[dose.mineral] ?? 0) - order.count * dose.parts * perPartMineral
+        );
+      }
+
+      winDonor.account.balance += order.creditAmount;
+      winRecipient.account.balance -= order.creditAmount;
+      winDonor.creditValue = roomCreditRate(winDonor.account, soldAt, boughtAt, debtTilt);
+      winDonor.availCredits = roomAvailableCredits(winDonor.account, winDonor.state.committedCredits);
+      winRecipient.creditValue = roomCreditRate(winRecipient.account, soldAt, boughtAt, debtTilt);
+      winRecipient.availCredits = roomAvailableCredits(winRecipient.account, winRecipient.state.committedCredits);
+
+      if (winTracker.demand.kind === "upgrade") {
+        winTracker.remainingFlowEt = Math.max(
+          0,
+          winTracker.remainingFlowEt - order.count * (bestMeta.effWork ?? order.body.work)
+        );
+        if (Number.isFinite(winTracker.remainingWork)) {
+          winTracker.remainingWork = Math.max(0, winTracker.remainingWork - order.count * order.body.work);
+        }
+        if (Number.isFinite(winTracker.remainingSpots)) {
+          winTracker.remainingSpots = Math.max(0, winTracker.remainingSpots - order.count);
+        }
+        if (Number.isFinite(winTracker.remainingMaxCreeps)) {
+          winTracker.remainingMaxCreeps = Math.max(0, winTracker.remainingMaxCreeps - order.count);
+        }
+      } else if (winTracker.demand.kind === "build") {
+        winTracker.remainingFlowEt = Math.max(0, winTracker.remainingFlowEt - order.count * (bestMeta.energyRate ?? 0));
+        winTracker.remainingProgress = Math.max(
+          0,
+          winTracker.remainingProgress - order.count * (bestMeta.progressRate ?? 0) * bestMeta.activeLife
+        );
+        if (Number.isFinite(winTracker.remainingBuildWork)) {
+          winTracker.remainingBuildWork = Math.max(0, winTracker.remainingBuildWork - order.count * order.body.work);
+        }
+        if (Number.isFinite(winTracker.remainingMaxCreeps)) {
+          winTracker.remainingMaxCreeps = Math.max(0, winTracker.remainingMaxCreeps - order.count);
+        }
+      } else {
+        winTracker.remainingCount = Math.max(0, winTracker.remainingCount - order.count);
+      }
+
+      orders.push(order);
+    }
+  }
+
+  const accounts: Record<string, RoomCreditAccount> = {};
+  for (const w of working) accounts[w.state.room] = w.account;
+
+  const residualDemands: SpawnLendDemand[] = [];
+  for (const tracker of trackers) {
+    const rem = toResidualDemand(tracker);
+    if (rem) residualDemands.push(rem);
+  }
+
+  return { orders, accounts, residualDemands };
+}
+
+export function applyDarkPoolSpawn(
+  ledger: OpsCreditMemory,
+  order: Pick<DarkPoolSpawnOrder, "donorRoom" | "recipientRoom" | "creditAmount">
+): OpsCreditMemory {
+  if (order.donorRoom === order.recipientRoom || !Number.isFinite(order.creditAmount) || order.creditAmount === 0) {
+    return ledger;
+  }
+  const donorPrev = ledger.accounts[order.donorRoom] ?? { balance: 0 };
+  const recipientPrev = ledger.accounts[order.recipientRoom] ?? { balance: 0 };
+  return {
+    treasury: ledger.treasury,
+    settledTick: ledger.settledTick,
+    accounts: {
+      ...ledger.accounts,
+      [order.donorRoom]: { ...donorPrev, balance: donorPrev.balance + order.creditAmount },
+      [order.recipientRoom]: { ...recipientPrev, balance: recipientPrev.balance - order.creditAmount }
     }
   };
 }
