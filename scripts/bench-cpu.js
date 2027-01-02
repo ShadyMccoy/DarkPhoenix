@@ -67,6 +67,8 @@ function parseArgs(argv) {
       opts.json = true;
     } else if (arg === "--no-fog") {
       opts.fog = false;
+    } else if (arg === "--budget") {
+      opts.budget = true;
     } else if (arg === "--cpu-limit") {
       opts.cpuLimit = Number(argv[++i]);
     } else if (arg === "--bucket") {
@@ -333,6 +335,10 @@ function formatSummary(report) {
       lines.push(`${msPerTick.toFixed(2).padStart(8)}  ${name}`);
     }
   }
+  if (report.opCpuBudgetText) {
+    lines.push("");
+    lines.push(report.opCpuBudgetText);
+  }
   return lines.join("\n");
 }
 
@@ -390,7 +396,8 @@ async function runFixture(fixture, botCode, opts) {
     botCode: botCode + timedSuffix,
     fog: opts.fog,
     cpuLimit: opts.cpuLimit,
-    bucket: opts.bucket
+    bucket: opts.bucket,
+    deterministicCpu: !opts.budget
   });
 
   const baseNs = process.hrtime.bigint();
@@ -413,8 +420,12 @@ async function runFixture(fixture, botCode, opts) {
   }
 
   const samples = [];
+  const budgetSamples = [];
   const totalRun = opts.warmup + opts.ticks;
   for (let t = 0; t < totalRun; t++) {
+    if (opts.budget && t === opts.warmup && sim.globals?.opsLedger) {
+      for (const room of Object.keys(sim.globals.opsLedger)) delete sim.globals.opsLedger[room];
+    }
     for (const [at, room, on] of opts.shuts) {
       if (Number(at) !== t) continue;
       const rooms = sim.memoryData.opsRooms;
@@ -428,6 +439,10 @@ async function runFixture(fixture, botCode, opts) {
     if (t < opts.warmup) {
       if (tracker) tracker.take();
       continue;
+    }
+    if (opts.budget && sim.globals?.opsLastCpuSample) {
+      const s = sim.globals.opsLastCpuSample();
+      if (s) budgetSamples.push({ ...s });
     }
     if (tracker) {
       const sample = tracker.take();
@@ -446,12 +461,27 @@ async function runFixture(fixture, botCode, opts) {
     session.disconnect();
   }
 
+  let budgetReport = null;
+  if (opts.budget) {
+    require("../test/register-esbuild");
+    const { formatOpCpuBudgetReport, summarizeOpCpuBudget, varianceSnapshot } = require("../src/ops/cpu");
+    const snapVar = varianceSnapshot(sim.globals?.opsVariance, sim.globals?.opsLedger);
+    const opsCpu = sim.memoryData?.opsCpu || {};
+    const summary = summarizeOpCpuBudget(snapVar, budgetSamples, {
+      limit: opts.cpuLimit,
+      resets: opsCpu.resets || 0,
+      skippedTicks: opsCpu.skippedTicks || 0,
+      errors: (opsCpu.errors || []).length
+    });
+    budgetReport = { summary, text: formatOpCpuBudgetReport(summary) };
+  }
+
   const creeps = Object.values(sim.roomObjects)
     .filter(o => o.type === "creep" && o.user === "bot")
     .map(o => [o.name, o.room, o.x, o.y, o.store.energy])
     .sort();
 
-  return summarize(
+  const out = summarize(
     {
       fixture,
       bundle: opts.bundle ? path.relative(ROOT, opts.bundle) || opts.bundle : "src/ops/main.ts (esbuild instrumented)",
@@ -467,6 +497,11 @@ async function runFixture(fixture, botCode, opts) {
     },
     samples
   );
+  if (budgetReport) {
+    out.opCpuBudget = budgetReport.summary;
+    out.opCpuBudgetText = budgetReport.text;
+  }
+  return out;
 }
 
 async function main() {

@@ -251,4 +251,96 @@ describe("ops scout", function () {
       "never claimed"
     );
   });
+
+  it("a scout from W8S26 reaches W10S26 through guarded W6S25 without getting stuck on the western wall", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const { lair, keeperSource } = require("../sim/keeperGym");
+    const load = (room: string): { terrain: string[]; objects: any[] } =>
+      JSON.parse(fs.readFileSync(path.resolve(__dirname, "../fixtures/real-rooms", `shard0-${room}.json`), "utf8"));
+    const corridor = (sides: { n?: [number, number]; e?: [number, number]; s?: [number, number]; w?: [number, number] }): string[] =>
+      Array.from({ length: 50 }, (_, y) =>
+        Array.from({ length: 50 }, (_, x) => {
+          if (y === 0) return sides.n && x >= sides.n[0] && x <= sides.n[1] ? "." : "#";
+          if (y === 49) return sides.s && x >= sides.s[0] && x <= sides.s[1] ? "." : "#";
+          if (x === 0) return sides.w && y >= sides.w[0] && y <= sides.w[1] ? "." : "#";
+          if (x === 49) return sides.e && y >= sides.e[0] && y <= sides.e[1] ? "." : "#";
+          return ".";
+        }).join("")
+      );
+    const sim = new FastSim({ botFile: bot.file, logConsole: false, fog: true });
+    const w8s26 = load("W8S26");
+    const w8s25 = load("W8S25");
+    const w7s25 = load("W7S25");
+    const w6s25 = load("W6S25");
+    const w7s25NoSouth = w7s25.terrain.map((r, y) => (y === 49 ? "#".repeat(50) : r));
+    const w6s25NoSouth = w6s25.terrain.map((r, y) => (y === 49 ? "#".repeat(50) : r));
+    const w6Guards = w6s25.objects
+      .filter(o => o.type === "keeperLair" || o.type === "source" || o.type === "mineral")
+      .map(o => ({ x: o.x, y: o.y }));
+    const place = ({ attributes, ...o }: any): any => ({ ...o, ...attributes });
+
+    sim.addRoom("W8S26", w8s26.terrain, [
+      ...w8s26.objects.map(place),
+      { type: "creep", name: "scout_w8s26", body: [{ type: "move", hits: 100 }], x: 25, y: 28 }
+    ]);
+    sim.addRoom("W8S25", w8s25.terrain, w8s25.objects.map(place));
+    sim.addRoom("W7S25", w7s25NoSouth, [
+      ...w7s25.objects.map(o => {
+        const p = place(o);
+        return p.type === "controller" ? { ...p, owned: true, level: 4, progress: 0 } : p;
+      }),
+      { type: "spawn", name: "Spawn1", x: 13, y: 34, energy: 300 }
+    ]);
+    sim.addRoom(
+      "W6S25",
+      w6s25NoSouth,
+      w6s25.objects.map(o => {
+        const p = place(o);
+        if (p.type === "keeperLair") return lair(p.x, p.y);
+        if (p.type === "source") return keeperSource(p.x, p.y);
+        return p;
+      })
+    );
+    sim.addRoom("W6S24", corridor({ s: [3, 5], w: [20, 30] }), []);
+    sim.addRoom("W7S24", corridor({ e: [20, 30], w: [20, 30] }), []);
+    sim.addRoom("W8S24", corridor({ e: [20, 30], w: [20, 30] }), []);
+    sim.addRoom("W9S24", corridor({ e: [20, 30], w: [20, 30] }), []);
+    sim.addRoom("W10S24", corridor({ e: [20, 30], s: [20, 30] }), []);
+    sim.addRoom("W10S25", corridor({ n: [20, 30], s: [20, 30] }), []);
+    sim.addRoom("W10S26", corridor({ n: [20, 30] }), wild("target10"));
+
+    sim.memoryData.creeps = {
+      scout_w8s26: { job: "scout:W7S25", opRoom: "W7S25", look: "W10S26" }
+    };
+    sim.memoryData.opsRooms = {
+      W8S26: { seen: 1 },
+      W8S25: { seen: 1 },
+      W7S25: { seen: 1 },
+      W6S25: { seen: 1, guards: w6Guards },
+      W6S24: { seen: 1 },
+      W7S24: { seen: 1 },
+      W8S24: { seen: 1 },
+      W9S24: { seen: 1 },
+      W10S24: { seen: 1 },
+      W10S25: { seen: 1 }
+    };
+
+    let stuckTicks = 0;
+    const hitScouts = new Set<string>();
+    const done = runUntil(sim, 700, () => {
+      stock(sim);
+      for (const c of crew(sim, "scout")) {
+        if (c.hits < c.hitsMax) hitScouts.add(c.name);
+        if (c.room === "W8S26" && c.x <= 2) {
+          stuckTicks++;
+        }
+      }
+      return (sim.memoryData.opsRooms?.W10S26?.seen ?? 0) > 0;
+    });
+    assert.equal(stuckTicks, 0, `scout pinned on western wall of W8S26 for ${stuckTicks} ticks`);
+    assert.isTrue(done, `never saw W10S26; opsRooms=${JSON.stringify(Object.keys(sim.memoryData.opsRooms ?? {}))}`);
+    assert.deepEqual([...hitScouts], [], "scout took keeper hits");
+    assert.deepEqual(LOOP_ERRORS(sim), []);
+  });
 });

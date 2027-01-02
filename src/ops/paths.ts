@@ -155,6 +155,15 @@ export function eachGuardedTile(room: string, visit: (x: number, y: number) => v
   }
 }
 
+export function isGuardedTile(room: string, x: number, y: number): boolean {
+  const spots = guardedRooms.get(room);
+  if (!spots) return false;
+  for (const g of spots) {
+    if (Math.abs(g.x - x) <= GUARD_RANGE && Math.abs(g.y - y) <= GUARD_RANGE) return true;
+  }
+  return false;
+}
+
 /** No walk from `a` to within `range` of `b` is shorter. Stepping over a border costs nothing. */
 export function leastWalk(a: Place, b: Place, range: number): number {
   if (hasDoors()) return 0;
@@ -650,4 +659,25 @@ export function walkPath(
 export function walkTiles(terrainOf: TerrainOf, from: Place, to: Place, range: number): Place[] | null {
   if (!roomsConnect(terrainOf, from.room, to.room)) return null;
   return new Flood(terrainOf, from).tiles(to, range);
+}
+
+let engineMapEpoch = 0;
+let lastEngineTick = -1;
+let lastEngineShard = "";
+let lastEngineMap: unknown = null;
+
+export function mapCacheToken(): unknown {
+  if (typeof Game === "undefined" || !Game.map) return null;
+  const curMap = Game.map;
+  const isEngineRuntime = typeof RawMemory !== "undefined" && typeof RawMemory.get === "function";
+  if (!isEngineRuntime) return curMap;
+  const shard = Game.shard?.name ?? "";
+  const tick = typeof Game.time === "number" ? Game.time : 0;
+  if (shard !== lastEngineShard || tick < lastEngineTick || (tick === lastEngineTick && curMap !== lastEngineMap)) {
+    engineMapEpoch++;
+    lastEngineShard = shard;
+  }
+  lastEngineTick = tick;
+  lastEngineMap = curMap;
+  return `engine:${shard}:${engineMapEpoch}`;
 }

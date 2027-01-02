@@ -13,7 +13,7 @@ import {
 import { Market, creditWorth, shipShare } from "./worth";
 import type { Op, RoadTile, Site } from "./contract";
 import { RelayCandidateLeg, RoomPlacement, computeBestRelaySpot, planSpawnSpot } from "./placement";
-import { TerrainOf, isClosed, isGuarded, limitKey, walkTiles } from "./paths";
+import { TerrainOf, isClosed, isGuarded, limitKey, mapCacheToken, walkTiles } from "./paths";
 import { haulerBodyFor, haulerFleetFor, labTenderBody, mineralMinerBody, upgraderBody } from "../sizing";
 import { scoreHaul, scoreReact, scoreSpawn, scoreUpgrade } from "./ops";
 import type { Goods } from "./labs";
@@ -299,8 +299,9 @@ function multiHopEntryTile(
   from: NodeGraph["nodes"][string],
   dest: NodeGraph["nodes"][string]
 ): { x: number; y: number } | null {
-  if (Game.map !== multiHopEntryCacheMap || limitKey() !== multiHopEntryCacheClosed) {
-    multiHopEntryCacheMap = Game.map;
+  const curMap = mapCacheToken();
+  if (curMap !== multiHopEntryCacheMap || limitKey() !== multiHopEntryCacheClosed) {
+    multiHopEntryCacheMap = curMap;
     multiHopEntryCacheClosed = limitKey();
     multiHopEntryCache.clear();
   }

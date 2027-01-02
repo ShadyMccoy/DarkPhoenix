@@ -701,6 +701,77 @@ function findCarryMiner(creep: Creep, fromNode: WorldNode): Creep | undefined {
   return undefined;
 }
 
+let linkHandoffTick = -1;
+const linkHandoffReserved = new Map<string, number>();
+const linkHandoffDonors = new Set<string>();
+
+function syncLinkHandoffTick(): void {
+  if (typeof Game === "undefined" || Game.time === undefined) return;
+  if (linkHandoffTick !== Game.time) {
+    linkHandoffTick = Game.time;
+    linkHandoffReserved.clear();
+    linkHandoffDonors.clear();
+  }
+}
+
+function tryLinkPeerHandoff(
+  creep: Creep,
+  toNode: WorldNode,
+  link: StructureLink,
+  carried: number,
+  ttl: number
+): boolean {
+  syncLinkHandoffTick();
+  if (linkHandoffReserved.has(creep.id) || linkHandoffDonors.has(creep.id)) return false;
+  const selfFree = hsFree();
+  const toSuffix = `->${toNode.id}`;
+  const { x, y } = creep.pos;
+  const entries = creep.room.lookForAtArea(
+    LOOK_CREEPS,
+    Math.max(0, y - 1),
+    Math.max(0, x - 1),
+    Math.min(49, y + 1),
+    Math.min(49, x + 1),
+    true
+  );
+  let best: Creep | undefined;
+  let bestCarried = -1;
+  let bestTtl = -1;
+  for (const e of entries) {
+    const peer = e.creep;
+    if (peer.id === creep.id || !peer.my || peer.spawning) continue;
+    if (linkHandoffDonors.has(peer.id)) continue;
+    const job = peer.memory.job;
+    if (typeof job !== "string" || !peer.memory.d) continue;
+    if ((!job.startsWith("haul:") && !job.startsWith("roadHaul:")) || !job.endsWith(toSuffix)) continue;
+    if (!near(peer, link)) continue;
+    const peerCarried = peer.store[RESOURCE_ENERGY];
+    if (peerCarried <= 0) continue;
+    const peerTtl = peer.ticksToLive ?? CREEP_LIFE_TIME;
+    if (peerTtl <= 1 && ttl > 1) continue;
+    const reserved = linkHandoffReserved.get(peer.id) ?? 0;
+    const peerAvail = peer.store.getFreeCapacity(RESOURCE_ENERGY) - reserved;
+    if (peerAvail < carried) continue;
+    const peerHigher =
+      peerCarried > carried ||
+      (peerCarried === carried && (peerTtl > ttl || (peerTtl === ttl && peer.name > creep.name)));
+    if (!peerHigher && selfFree >= peerCarried) continue;
+    if (
+      !best ||
+      peerCarried > bestCarried ||
+      (peerCarried === bestCarried && (peerTtl > bestTtl || (peerTtl === bestTtl && peer.name > best.name)))
+    ) {
+      best = peer;
+      bestCarried = peerCarried;
+      bestTtl = peerTtl;
+    }
+  }
+  if (!best || creep.transfer(best, RESOURCE_ENERGY) !== OK) return false;
+  linkHandoffDonors.add(creep.id);
+  linkHandoffReserved.set(best.id, (linkHandoffReserved.get(best.id) ?? 0) + carried);
+  return true;
+}
+
 function hsMoveToDelivery(expectedEnergy: number, skipRefills = false): void {
   const creep = HS.creep;
   const toNode = HS.toNode;
@@ -1040,6 +1111,9 @@ export function runHauling(
     }
     output = moveOrTransfer(creep, depositLink, carried, hsMoveOpts(8), "check");
     if (output > 0 && carried - output === 0) hsFinishDeliveryReturn();
+    else if (output === 0 && carried > 0 && near(creep, depositLink) && HS.linkFreeVal <= 0) {
+      if (tryLinkPeerHandoff(creep, toNode, depositLink, carried, ttl)) hsFinishDeliveryReturn();
+    }
     return haulDone(fromId, toId, output, refilled, c0, deliveredTtl);
   }
 

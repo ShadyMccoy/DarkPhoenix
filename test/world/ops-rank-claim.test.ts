@@ -18,7 +18,7 @@ function setupWorld(botFile: string, roomRanks?: Record<string, { alone: number;
   sim.addRoom(
     "W0N1",
     makeClusterTerrain("W0N1", rooms),
-    makeUnownedRoomObjects({ sources: [[14, 22], [36, 34]], controller: [6, 10] })
+    makeUnownedRoomObjects({ sources: [[14, 22], [36, 34]], controller: [40, 10] })
   );
   if (roomRanks) sim.memoryData.roomRanks = roomRanks;
   return sim;
