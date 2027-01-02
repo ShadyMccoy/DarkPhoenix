@@ -2717,9 +2717,10 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const wSpawn = wBody ? scoreSpawn(wBody, walkSteps) : null;
     const wScore = wBody && wSpawn ? scoreWork(wBody, dist, wSpawn.arrivalTtl ?? 0) : null;
     const lossEt = chosen && src.room !== roomName ? chosen.chain.leg.outputEt * REMOTE_LOSS : 0;
+    const claimEt = resPlan && srcCtrl ? resPlan.score.consumes.energyEt / (sourcesByCtrl.get(srcCtrl.id) ?? 1) : 0;
     const specializedWins =
       chosen !== null &&
-      chosen.chain.leg.outputEt - chosen.chain.totalBodyCost > Math.max(huntShare, lossEt) &&
+      chosen.chain.leg.outputEt - chosen.chain.totalBodyCost - claimEt > Math.max(huntShare, lossEt) &&
       (!wScore ||
         (chosen.chain.leg.outputEt - chosen.chain.totalBodyCost) / Math.max(chosen.chain.totalSpawn, 0.01) >=
           wScore.value / Math.max(wScore.consumes.spawnPartsEt, 0.01));
@@ -2736,7 +2737,6 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         dest.id === spawnNode.id && spawnDeliveredEt > totalBodyEnergyEt ? Math.min(upFlowEt, afterBodyNeedEt) : 0;
       const extraUpSpawn = upFlowEt * upSpawnPerEt + bridgeFlowEt * bridgeSpawnPerEt;
       if (sIdx > 0 && spawnUsed + reservedUpSpawn() + resExtraSpawn + chain.totalSpawn + extraUpSpawn > admitSpawnCap) {
-        const claimEt = resPlan && srcCtrl ? resPlan.score.consumes.energyEt / (sourcesByCtrl.get(srcCtrl.id) ?? 1) : 0;
         noteTurnedAway(
           chain.leg.outputEt - chain.totalBodyCost - huntShare - lossEt - claimEt,
           chain.totalSpawn + resExtraSpawn + extraUpSpawn
@@ -2764,7 +2764,6 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
               move: Math.max(chain.mineBody.move, fullBody.move)
             }
           : chain.mineBody;
-        const claimEt = resPlan ? resPlan.score.consumes.energyEt / (sourcesByCtrl.get(resPlan.ctrl.id) ?? 1) : 0;
         const breach = planBreach(graph, spawnNode, src, src.wall, {
           atLeast,
           walk: walkSteps,
@@ -2920,7 +2919,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       }
 
       if (src.room !== roomName) {
-        const landsEt = chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost;
+        const landsEt = chain.leg.outputEt * (1 - REMOTE_LOSS) - chain.totalBodyCost - claimEt;
         remoteChains.push({ walk: walkSteps, spawn: chain.totalSpawn + extraUpSpawn, netEt: Math.max(0, landsEt) });
       }
       spawnUsed += chain.totalSpawn;
@@ -6928,12 +6927,30 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   const keystone = (op: Op): number =>
     op.kind === "hunt" ? 2 : op.kind === "mine" && op.inputs.sourceRate > SOURCE_RATE ? 1 : 0;
 
+  const missingBridge =
+    (graph.spawnNode?.bufferedEnergy ?? 0) > 0
+      ? incomplete.find(
+          x =>
+            isCtrlHaul(x.op) &&
+            x.have === 0 &&
+            !idleBridge(x) &&
+            (graph.spawnNode?.bufferedEnergy ?? 0) >= x.op.body.carry * CARRY_CAP
+        )
+      : undefined;
+  const onlyExtraHaulReplacements =
+    missingBridge !== undefined &&
+    unhauled.length > 0 &&
+    unhauled.every(x => isHaulLike(x.op) && !isCtrlHaul(x.op) && x.have >= 1 && x.op.inputs.supply.at !== spawnId);
+
   let rule = "expand";
   let pickList = incomplete;
   if (primaryIncomplete.length > 0) {
     // 1. Saturate src0 -> spawn completely first (snowball engine!).
     rule = "first-source-chain";
     pickList = primaryIncomplete.sort(pairedOrder);
+  } else if (onlyExtraHaulReplacements && missingBridge) {
+    rule = "bridge-before-extra-haul";
+    pickList = [missingBridge, ...unhauled.sort((a, b) => keystone(b.op) - keystone(a.op) || pairedOrder(a, b))];
   } else if (unhauled.length > 0) {
     rule = "keep-producers-alive";
     pickList = unhauled.sort((a, b) => keystone(b.op) - keystone(a.op) || pairedOrder(a, b));
