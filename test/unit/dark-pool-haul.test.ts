@@ -4,15 +4,24 @@ import {
   DEFAULT_CREDIT_TARGET,
   DEFAULT_DEBT_TILT,
   DEFAULT_DONOR_RESERVE_FLOOR,
+  DEFAULT_MIN_TERM_ENERGY_BATCH,
   DEFAULT_OVERDRAFT_FLOOR,
+  DEFAULT_PILE_FLOAT,
   EnergyHaulDemand,
   HaulRoomState,
+  RoomDarkState,
   applyDarkPoolHaul,
+  banklessTargetFloat,
+  buildSpawnlessHaulTarget,
   defaultRoomCreditPolicy,
   haulAskBreakdown,
+  isTerminalFullForEnergy,
+  planDarkPool,
   planDarkPoolHauls,
+  resolveTerminalEnergyBatch,
   roomCreditRate,
-  settleCreditLedger
+  settleCreditLedger,
+  shouldSendTerminalEnergyBatch
 } from "../../src/ops/darkPool";
 import { scoreHaul } from "../../src/ops/defs/haul";
 import { scoreRoadHaul } from "../../src/ops/defs/roadHaul";
@@ -676,6 +685,274 @@ describe("dark-pool-haul: pure overland hauling pricing and channel selection", 
         { soldAt: 85, boughtAt: 140 }
       );
       assert.isEmpty(noSendRes.orders);
+    });
+  });
+
+  describe("terminal energy batching and full-terminal fallback", () => {
+    it("batches haul-vs-term-d2 low-flow sends to fullLot(minBatch) instead of 99 tiny 158e sends while keeping term-3to1 fast", () => {
+      assert.equal(DEFAULT_MIN_TERM_ENERGY_BATCH, 1000);
+
+      const d2Batch = resolveTerminalEnergyBatch({
+        flowEt: 15.8,
+        range: 2,
+        maxSendable: 45000,
+        terminalFree: 300000,
+        haveEnergy: 50000,
+        terminalCooldown: 10,
+        minBatch: DEFAULT_MIN_TERM_ENERGY_BATCH
+      });
+      assert.isNotNull(d2Batch);
+      assert.equal(d2Batch!.amount, 1007);
+      assert.equal(d2Batch!.cost, 65);
+      assert.equal(d2Batch!.cadenceTicks, 64);
+      assert.isTrue(d2Batch!.batched);
+
+      let sends = 0;
+      let sentEnergy = 0;
+      let lastSend = -Infinity;
+      for (let t = 0; t < 1000; t++) {
+        if (shouldSendTerminalEnergyBatch(t - lastSend, d2Batch!, 50000, 300000, 0)) {
+          sends++;
+          sentEnergy += d2Batch!.amount;
+          lastSend = t;
+        }
+      }
+      assert.equal(sends, 16);
+      assert.isAtMost(sends, 20);
+      assert.isAtLeast(sentEnergy, 15000);
+
+      const fastBatch = resolveTerminalEnergyBatch({
+        flowEt: 120,
+        range: 2,
+        maxSendable: 45000,
+        terminalFree: 300000,
+        haveEnergy: 50000,
+        terminalCooldown: 10,
+        minBatch: DEFAULT_MIN_TERM_ENERGY_BATCH
+      });
+      assert.isNotNull(fastBatch);
+      assert.isAtLeast(fastBatch!.amount, 1200);
+      assert.equal(fastBatch!.cadenceTicks, 10);
+      assert.isFalse(fastBatch!.batched);
+
+      const waiting = resolveTerminalEnergyBatch({
+        flowEt: 15.8,
+        range: 2,
+        maxSendable: 45000,
+        terminalFree: 300000,
+        haveEnergy: 500,
+        terminalCooldown: 10,
+        minBatch: DEFAULT_MIN_TERM_ENERGY_BATCH
+      });
+      assert.isNull(waiting);
+
+      assert.isFalse(shouldSendTerminalEnergyBatch(64, d2Batch!, 1000, 300000, 0));
+      assert.isFalse(shouldSendTerminalEnergyBatch(64, d2Batch!, 50000, 300000, 3));
+      assert.isFalse(shouldSendTerminalEnergyBatch(63, d2Batch!, 50000, 300000, 0));
+      assert.isFalse(shouldSendTerminalEnergyBatch(64, d2Batch!, 50000, 1006, 0));
+      assert.isTrue(shouldSendTerminalEnergyBatch(64, d2Batch!, 50000, 1007, 0));
+    });
+
+    it("detects full or sub-batch terminals and falls back cleanly to overland haul in planDarkPoolHauls", () => {
+      assert.isTrue(isTerminalFullForEnergy(0));
+      assert.isTrue(isTerminalFullForEnergy(DEFAULT_MIN_TERM_ENERGY_BATCH - 1));
+      assert.isFalse(isTerminalFullForEnergy(DEFAULT_MIN_TERM_ENERGY_BATCH));
+      assert.isFalse(isTerminalFullForEnergy(undefined));
+      assert.isFalse(isTerminalFullForEnergy(Infinity));
+      assert.isTrue(isTerminalFullForEnergy(250, 500));
+
+      const donor = makeHaulRoom("W1N1");
+      const openRecv = makeRecipient("W1N3");
+      const batchedRes = planDarkPoolHauls([donor, openRecv], [{ recipientRoom: "W1N3", flowEt: 15.8 }], {
+        soldAt: 85,
+        boughtAt: 140,
+        terminalCooldown: 10,
+        minTermEnergyBatch: DEFAULT_MIN_TERM_ENERGY_BATCH
+      });
+      assert.lengthOf(batchedRes.orders, 1);
+      assert.equal(batchedRes.orders[0].channel, "terminal");
+      assert.equal(batchedRes.orders[0].lotAmount, 1007);
+      assert.equal(batchedRes.orders[0].sendEveryTicks, 64);
+      assert.closeTo(batchedRes.orders[0].flowEt, 15.8, 1e-9);
+
+      const fullRecv = makeRecipient("W1N3", { terminalFree: 0, terminalStore: { H: 300000 } as any });
+      const fullRes = planDarkPoolHauls([donor, fullRecv], [{ recipientRoom: "W1N3", flowEt: 10 }], {
+        soldAt: 85,
+        boughtAt: 140,
+        minTermEnergyBatch: DEFAULT_MIN_TERM_ENERGY_BATCH
+      });
+      assert.lengthOf(fullRes.orders, 1);
+      assert.equal(fullRes.orders[0].channel, "haul");
+      assert.closeTo(fullRes.orders[0].flowEt, 10, 1e-9);
+
+      const partialRecv = makeRecipient("W1N3", { terminalFree: 500 });
+      const partialRes = planDarkPoolHauls([donor, partialRecv], [{ recipientRoom: "W1N3", flowEt: 10 }], {
+        soldAt: 85,
+        boughtAt: 140,
+        minTermEnergyBatch: DEFAULT_MIN_TERM_ENERGY_BATCH
+      });
+      assert.lengthOf(partialRes.orders, 1);
+      assert.equal(partialRes.orders[0].channel, "haul");
+      assert.closeTo(partialRes.orders[0].flowEt, 10, 1e-9);
+
+      const dryTermDonor = makeHaulRoom("W1N1", {
+        terminalStore: { energy: 1500 },
+        storageStore: { energy: 180000 },
+        energyReserve: 1000
+      });
+      const dryTermRes = planDarkPoolHauls([dryTermDonor, openRecv], [{ recipientRoom: "W1N3", flowEt: 10 }], {
+        soldAt: 85,
+        boughtAt: 140,
+        minTermEnergyBatch: DEFAULT_MIN_TERM_ENERGY_BATCH
+      });
+      assert.lengthOf(dryTermRes.orders, 1);
+      assert.equal(dryTermRes.orders[0].channel, "haul");
+
+      const curve = [
+        { worth: 1.0, amount: 200000 },
+        { worth: 0.4, amount: 400000 }
+      ];
+      const peerA = makeHaulRoom("W1N1", {
+        storageStore: { energy: 200000 },
+        terminalStore: { energy: 50000 },
+        uses: { energy: curve }
+      });
+      const peerB = makeHaulRoom("W1N2", {
+        storageStore: { energy: 215000 },
+        terminalStore: { energy: 50000 },
+        uses: { energy: curve },
+        account: { balance: 0, floor: DEFAULT_OVERDRAFT_FLOOR, target: DEFAULT_CREDIT_TARGET }
+      });
+      const nopong = planDarkPoolHauls(
+        [peerA, peerB],
+        [
+          { recipientRoom: "W1N2", flowEt: 15 },
+          { recipientRoom: "W1N1", flowEt: 15 }
+        ],
+        { soldAt: 85, boughtAt: 140, minTermEnergyBatch: DEFAULT_MIN_TERM_ENERGY_BATCH }
+      );
+      assert.isEmpty(nopong.orders);
+    });
+
+    it("enforces optional minEnergyBatch in planDarkPool for energy without blocking mineral minLot sends", () => {
+      const donor: RoomDarkState = {
+        room: "W1N1",
+        rcl: 8,
+        terminalNodeId: "term:W1N1",
+        terminalStore: { energy: 50000, H: 1000 } as any,
+        storageStore: { energy: 200000 },
+        terminalFree: 100000,
+        energyReserve: 1000,
+        uses: { energy: [{ worth: 0.4, amount: 1_000_000 }] },
+        account: { balance: 0, floor: DEFAULT_DONOR_RESERVE_FLOOR, target: DEFAULT_CREDIT_TARGET, dripWeight: 0 }
+      };
+      const recvSmallFree: RoomDarkState = {
+        room: "W1N3",
+        rcl: 6,
+        terminalNodeId: "term:W1N3",
+        terminalStore: { energy: 0 },
+        storageStore: { energy: 5000 },
+        terminalFree: 500,
+        uses: { energy: [{ worth: 1.2, amount: 100_000 }], H: [{ worth: 3, amount: 200 }] } as any,
+        account: { balance: 0, floor: DEFAULT_OVERDRAFT_FLOOR, target: DEFAULT_CREDIT_TARGET, dripWeight: 1 }
+      };
+
+      const res = planDarkPool([donor, recvSmallFree], {
+        soldAt: 85,
+        boughtAt: 140,
+        minEnergyBatch: DEFAULT_MIN_TERM_ENERGY_BATCH
+      });
+      assert.isUndefined(res.sends.find(s => s.resource === "energy"));
+      const hSend = res.sends.find(s => s.resource === "H");
+      assert.isDefined(hSend);
+      assert.equal(hSend!.amount, 200);
+    });
+  });
+
+  describe("spawnless colony overland energy hauling", () => {
+    it("scales banklessTargetFloat with distance like planner.ts and clamps to DEFAULT_PILE_FLOAT", () => {
+      assert.equal(banklessTargetFloat(1, 0), 3000);
+      assert.equal(banklessTargetFloat(1, 50), 3000);
+      assert.equal(banklessTargetFloat(2, 100), 6000);
+      assert.equal(banklessTargetFloat(2, 200), DEFAULT_PILE_FLOAT);
+      assert.equal(banklessTargetFloat(3, 50), 6000);
+      assert.equal(banklessTargetFloat(3, 100), DEFAULT_PILE_FLOAT);
+
+      const donor = makeHaulRoom("W1N1", { exportFlowEt: 200, spawnSparePartsEt: 2 });
+      const recvD100 = makeRecipient("W1N3", {
+        rcl: 2,
+        hasBank: false,
+        hasTerminal: false,
+        storageStore: undefined,
+        terminalStore: undefined,
+        bufferedEnergy: 0
+      });
+      const resD100 = planDarkPoolHauls([donor, recvD100], [{ recipientRoom: "W1N3", flowEt: 80 }], {
+        soldAt: 85,
+        boughtAt: 140,
+        routes: [{ fromRoom: "W1N1", toRoom: "W1N3", dist: 100, haulLoss: 0.28, partsPerEnergy: 0.005 }]
+      });
+      assert.lengthOf(resD100.orders, 1);
+      assert.closeTo(resD100.orders[0].flowEt, 30, 1e-9);
+
+      const resD200 = planDarkPoolHauls([donor, recvD100], [{ recipientRoom: "W1N3", flowEt: 80 }], {
+        soldAt: 85,
+        boughtAt: 140,
+        routes: [{ fromRoom: "W1N1", toRoom: "W1N3", dist: 200, haulLoss: 0.28, partsPerEnergy: 0.005 }]
+      });
+      assert.lengthOf(resD200.orders, 1);
+      assert.closeTo(resD200.orders[0].flowEt, 25, 1e-9);
+    });
+
+    it("builds spawnless haul target and coordinates boot-multi-3x8 donors inside maxInflowEt and targetFloat caps", () => {
+      const done = buildSpawnlessHaulTarget({
+        room: "W1N2",
+        rcl: 1,
+        account: { balance: 0, floor: DEFAULT_OVERDRAFT_FLOOR, target: DEFAULT_CREDIT_TARGET },
+        buildEnergyEt: 20,
+        remainingBuildProgress: 0
+      });
+      assert.isNull(done);
+
+      const target = buildSpawnlessHaulTarget({
+        room: "W1N2",
+        rcl: 1,
+        account: { balance: 0, floor: DEFAULT_OVERDRAFT_FLOOR, target: DEFAULT_CREDIT_TARGET },
+        buildEnergyEt: 25,
+        remainingBuildProgress: 15000,
+        bufferedEnergy: 500,
+        existingInflowEt: 5,
+        dist: 50
+      });
+      assert.isNotNull(target);
+      assert.isFalse(target!.state.hasBank);
+      assert.isFalse(target!.state.hasTerminal);
+      assert.isFalse(target!.demand.allowTerminal);
+      assert.isTrue(target!.demand.allowHaul);
+      assert.equal(target!.demand.targetFloat, 3000);
+      assert.equal(target!.demand.maxInflowEt, 25);
+
+      const donors = [
+        makeHaulRoom("W1N1", { rcl: 8, exportFlowEt: 10, spawnSparePartsEt: 0.5 }),
+        makeHaulRoom("W0N1", { rcl: 8, exportFlowEt: 10, spawnSparePartsEt: 0.5 }),
+        makeHaulRoom("W2N2", { rcl: 8, exportFlowEt: 15, spawnSparePartsEt: 0.5 })
+      ];
+      const res = planDarkPoolHauls([...donors, target!.state], [target!.demand], {
+        soldAt: 85,
+        boughtAt: 140,
+        routes: [
+          { fromRoom: "W1N1", toRoom: "W1N2", dist: 50, haulLoss: 0.14, partsPerEnergy: 0.002 },
+          { fromRoom: "W0N1", toRoom: "W1N2", dist: 50, haulLoss: 0.15, partsPerEnergy: 0.002 },
+          { fromRoom: "W2N2", toRoom: "W1N2", dist: 50, haulLoss: 0.16, partsPerEnergy: 0.002 }
+        ]
+      });
+      assert.isTrue(res.orders.every(o => o.channel === "haul"));
+      assert.isAtLeast(res.orders.length, 2);
+      const addedFlow = res.orders.reduce((s, o) => s + o.flowEt, 0);
+      assert.closeTo(addedFlow, 20, 1e-9);
+      assert.isAtMost(5 + addedFlow, target!.demand.maxInflowEt! + 1e-9);
+      assert.isAtMost(500 + (5 + addedFlow) * 100, target!.demand.targetFloat! + 1e-9);
+      assert.closeTo(sumBalances(res.accounts), 0, 1e-6);
     });
   });
 });
