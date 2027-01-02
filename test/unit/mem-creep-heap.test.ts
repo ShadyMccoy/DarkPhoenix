@@ -458,7 +458,7 @@ describe("MEM-CREEP-HEAP and fill idle accounting", () => {
       (global as any).Creep = function Creep() {};
       const mainPath = require.resolve("../../src/ops/main");
       delete require.cache[mainPath];
-      let { runHomes } = require("../../src/ops/main");
+      let { runHomes, lastOpTick } = require("../../src/ops/main");
 
       const storage: any = {
         id: "st1",
@@ -618,13 +618,19 @@ describe("MEM-CREEP-HEAP and fill idle accounting", () => {
       assert.isAtLeast(fillRow.idleTicks, 1, `parked full-spawn filler must accrue idleTicks, got ${fillRow.idleTicks}`);
       assert.equal(haulRow.jamTicks, 1, `stuck loaded hauler must still accrue jamTicks via heap, got ${haulRow.jamTicks}`);
 
+      assert.equal(lastOpTick("f1"), 1001);
+      assert.equal(lastOpTick("h1"), 1001);
+
       delete require.cache[mainPath];
-      ({ runHomes } = require("../../src/ops/main"));
+      ({ runHomes, lastOpTick } = require("../../src/ops/main"));
+      assert.isUndefined(lastOpTick("h1"), "global reset should clear lastOpTick");
       (global as any).Game.time = 1002;
       runHomes([home], []);
+      assert.equal(lastOpTick("h1"), 1002);
       assert.equal(haulRow.jamTicks, 1, "first tick after global reset should not falsely count jamTick without prior heap pos");
       (global as any).Game.time = 1003;
       runHomes([home], []);
+      assert.equal(lastOpTick("h1"), 1003);
       assert.equal(haulRow.jamTicks, 2, "second tick after global reset should resume jamTick tracking via heap");
       assert.isUndefined(haulMem.lp);
       assert.isUndefined(haulMem.lr);

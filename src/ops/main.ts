@@ -193,7 +193,15 @@ function mineralStockKey(id: string): string {
 const runAtWork: Creep[] = [];
 
 const bodyShapeCache = new Map<string, { id: string; hitsMax: number; shape: OpsBodyShape }>();
-const lastPosCache = new Map<string, { lp: number; lr: string; id?: string }>();
+const lastPosCache = new Map<string, { lp: number; lr: string; id?: string; tick: number }>();
+
+export function lastOpTick(name: string): number | undefined {
+  return lastPosCache.get(name)?.tick;
+}
+
+if (typeof global !== "undefined") {
+  (global as { lastOpTick?: (name: string) => number | undefined }).lastOpTick = lastOpTick;
+}
 
 function activeBodyShape(c: Creep): OpsBodyShape {
   const id = c.id;
@@ -747,8 +755,9 @@ function dispatchCreepOp(c: Creep, ownHome: PreparedHome | undefined, worldOps: 
     prevPos.lp = posKey;
     prevPos.lr = curRoom;
     prevPos.id = c.id;
+    prevPos.tick = Game.time;
   } else {
-    lastPosCache.set(c.name, { lp: posKey, lr: curRoom, id: c.id });
+    lastPosCache.set(c.name, { lp: posKey, lr: curRoom, id: c.id, tick: Game.time });
   }
   if (mem.lp !== undefined) delete mem.lp;
   if (mem.lr !== undefined) delete mem.lr;
