@@ -154,6 +154,7 @@ import { deferWake, shouldWakeAtOnce, wakes } from "./waking";
 import { spareCpu, tickRoomRanks } from "./roomRank";
 import { BATCH } from "./chemistry";
 import type { BoostDose } from "./trade";
+import { NEWS_EVERY } from "./shards";
 import { Tile } from "./sacs";
 import { givenUpOn } from "./defs/recycle";
 import { inPeril } from "./perils";
@@ -3060,15 +3061,48 @@ if (typeof global !== "undefined") {
   };
 }
 
+let roomlessBootCleaned = false;
+let hadRoomlessCreeps = false;
+
 const tick = (): void => {
   const cEntry = cpuUsedNow();
   tickLoopErrors.length = 0;
   contain("empire", () => {
+    const cpu = Game.cpu;
+    const bucket = typeof cpu?.bucket === "number" ? cpu.bucket : Infinity;
+    const limit = typeof cpu?.limit === "number" ? cpu.limit : Infinity;
+    const tickLimit = typeof cpu?.tickLimit === "number" ? cpu.tickLimit : undefined;
+    if (
+      bucket > 0 &&
+      tickLimit !== undefined &&
+      limit > 0 &&
+      ((bucket < 100 && tickLimit < 400) ||
+        (limit <= 10 && bucket < 300 && tickLimit < 400 && Game.time % NEWS_EVERY !== 0))
+    ) {
+      return;
+    }
+
+    const gameRooms = Game.rooms;
+    let hasVisibleRoom = false;
+    for (const _ in gameRooms) {
+      hasVisibleRoom = true;
+      break;
+    }
+    const gameCreeps = Game.creeps;
+    let hasLiveCreep = false;
+    for (const _ in gameCreeps) {
+      hasLiveCreep = true;
+      break;
+    }
+    if (hasLiveCreep) hadRoomlessCreeps = true;
+    if (!hasVisibleRoom && !hasLiveCreep && roomlessBootCleaned && !hadRoomlessCreeps && Game.time % NEWS_EVERY !== 0) {
+      return;
+    }
+
     beginTraffic();
 
     const lentCreeps: Creep[] = [];
     const unboostedLentRooms = new Set<string>();
-    const gameCreeps = Game.creeps;
     let liveCreepCount = 0;
     for (const name in gameCreeps) {
       liveCreepCount++;
@@ -3106,16 +3140,12 @@ const tick = (): void => {
     clearLegacyEphemeralMemory();
     const previousLastTick = Memory.lastTick;
     Memory.lastTick = Game.time;
-    forgetLostRooms();
     const plans = getOpsPlans();
     const homes: PlannedRoom[] = [];
     const spawnless: Room[] = [];
     const spawnHomes: Room[] = [];
 
     const owned: Room[] = [];
-    const gameRooms = Game.rooms;
-    const empireLabPartners = collectEmpireLabPartners(gameRooms);
-
     for (const roomName in gameRooms) {
       const room = gameRooms[roomName];
       if (!room.controller || !room.controller.my) continue;
@@ -3126,6 +3156,18 @@ const tick = (): void => {
         spawnHomes.push(room);
       }
     }
+
+    if (owned.length === 0) {
+      roomlessBootCleaned = true;
+      if (liveCreepCount === 0) hadRoomlessCreeps = false;
+      if (limit <= 10 && Memory.roomRanks) delete Memory.roomRanks;
+    }
+
+    const hasCreditMemory = (Memory as unknown as CreditMemoryHost).opsCredits !== undefined;
+    if (owned.length > 0 || hasCreditMemory || Memory.opsSpawn !== undefined || Object.keys(plans).length > 0) {
+      forgetLostRooms();
+    }
+    const empireLabPartners = owned.length > 0 ? collectEmpireLabPartners(gameRooms) : undefined;
 
     const homeTiming: HomePhaseTiming = { nodes: 0, placement: 0, plan: 0, replans: 0 };
     for (const room of spawnHomes) {
@@ -3141,11 +3183,17 @@ const tick = (): void => {
 
     let empireCpu = 0;
     const cEmp0 = cpuUsedNow();
-    contain("safeMode", () => maybeActivateSafeMode(owned));
-    for (const room of owned) contain(room.name, () => clearForeign(room));
-    contain("observer", () => runObservers(homes));
-    contain("adoption", () => adoptIdle(homes));
-    contain("creditLedger", () => settleEmpireCredits(owned, homes));
+    if (owned.length > 0) {
+      contain("safeMode", () => maybeActivateSafeMode(owned));
+      for (const room of owned) contain(room.name, () => clearForeign(room));
+    }
+    if (homes.length > 0) {
+      contain("observer", () => runObservers(homes));
+      contain("adoption", () => adoptIdle(homes));
+    }
+    if (owned.length > 0 || hasCreditMemory) {
+      contain("creditLedger", () => settleEmpireCredits(owned, homes));
+    }
     if (homes.length >= 2) contain("mineralShare", () => runMineralSharing(homes));
     else {
       setDarkPoolExternalBudgets({});
@@ -3161,7 +3209,7 @@ const tick = (): void => {
     empireCpu += Math.max(0, cpuUsedNow() - cEmp0);
 
     const cOps0 = cpuUsedNow();
-    runHomes(homes, lentCreeps);
+    if (homes.length > 0 || lentCreeps.length > 0 || liveCreepCount > 0) runHomes(homes, lentCreeps);
     const opsPhaseCpu = Math.max(0, cpuUsedNow() - cOps0);
 
     const cEmp1 = cpuUsedNow();
@@ -3175,17 +3223,19 @@ const tick = (): void => {
       }
     }
 
-    runOutposts();
+    runOutposts(owned);
     empireCpu += Math.max(0, cpuUsedNow() - cEmp1);
 
     const cTrf0 = cpuUsedNow();
-    resolveTraffic();
+    if (liveCreepCount > 0) resolveTraffic();
     const trafficCpu = Math.max(0, cpuUsedNow() - cTrf0);
 
     const cEmp2 = cpuUsedNow();
     const wantedSegments: number[] = [];
-    contain("marketLog", () => tickMarketLog(homes, wantedSegments));
-    if (typeof Game.cpu?.getUsed === "function") contain("roomRank", () => tickRoomRanks(spareCpu(Game.cpu)));
+    if (homes.length > 0) contain("marketLog", () => tickMarketLog(homes, wantedSegments));
+    if (owned.length > 0 && typeof Game.cpu?.getUsed === "function") {
+      contain("roomRank", () => tickRoomRanks(spareCpu(Game.cpu)));
+    }
     empireCpu += Math.max(0, cpuUsedNow() - cEmp2);
 
     const sample: CpuTickSample = {
@@ -3206,6 +3256,9 @@ const tick = (): void => {
       replans: homeTiming.replans
     };
     lastTickCpuSample = sample;
+    if (owned.length === 0 && limit <= 10 && tickLoopErrors.length === 0 && Game.time % RECONCILE_WINDOW !== 0) {
+      return;
+    }
     const { needsSegmentActive, closedSummary } = recordCpuTelemetryTick({
       tick: Game.time,
       previousLastTick,
@@ -3216,7 +3269,7 @@ const tick = (): void => {
       rawMemory: typeof RawMemory !== "undefined" ? RawMemory : undefined,
       windowSize: RECONCILE_WINDOW,
       loopErrors: tickLoopErrors,
-      emitConsole: true
+      emitConsole: owned.length > 0 || limit > 10
     });
     if (closedSummary) lastClosedCpuBudget = closedSummary;
     if (

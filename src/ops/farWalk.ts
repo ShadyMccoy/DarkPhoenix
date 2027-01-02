@@ -7,7 +7,7 @@ import {
   doorsOf,
   eachGuardedTile,
   hasDoors,
-  leastWalk,
+  leastPortalWalk,
   limitKey,
   roomAt,
   roomXY,
@@ -224,7 +224,7 @@ class FarWalk {
     private readonly range: number,
     private readonly maxDist: number
   ) {
-    this.within = !hasDoors() && leastWalk(from, to, range) > maxDist ? null : farRoomSet(from.room, to.room);
+    this.within = leastPortalWalk(from, to, range) > maxDist ? null : farRoomSet(from.room, to.room);
     const start = this.within ? this.load(from.room) : -1;
     if (start >= 0) this.push(start, from.x, from.y, 0, 0, { room: from.room });
   }

@@ -56,17 +56,20 @@ import {
   TerrainOf,
   Walk,
   doorKey,
+  doorsNear,
   eachGuardedTile,
   hasDoors,
   inKeeperCentre,
   inKeeperRing,
   isClosed,
   isGuarded,
+  leastPortalWalk,
   leastWalk,
   limitChanges,
   limitKey,
   limitRooms,
   mapCacheToken,
+  mayTradeConnect,
   roomAt,
   roomXY,
   roomsApart,
@@ -174,9 +177,10 @@ interface TickWorldCache {
   minedBy: Map<string, string[]>;
   cores: [string, NonNullable<ObservedRoom["core"]>][];
   expired: ReadonlySet<string>;
-  deskStamp?: string;
   buyingRooms?: number;
   sentIndex?: SentIndex;
+  ownedRoomNames?: Set<string>;
+  watchedToSee?: string[];
   goals: Map<string, Place>;
   hoardsByLookout?: Map<string, string[]>;
 }
@@ -274,8 +278,8 @@ class FloodSet {
   }
 
   public connects(over: TerrainOf, a: string, b: string, tamed: string[] = []): boolean {
-    if (a === b && !hasDoors()) return Boolean(over(a));
-    if (!hasDoors() && roomsApart(a, b) > FAR_ROOMS_APART) return false;
+    if (a === b && !doorsNear(a)) return Boolean(over(a));
+    if (!mayTradeConnect(a, b)) return false;
     const key = `${a}>${b}|${tamed.join()}`;
     let known = this.connected.get(key);
     if (known === undefined) this.connected.set(key, (known = roomsConnect(over, a, b)));
@@ -305,7 +309,7 @@ const tradePast = (a: Place, b: Place): string => waysThrough(a.room, b.room).jo
 
 /** The walk of a load. */
 function askPath(from: Place, to: Place, range: number, atOnce: boolean, kept = paths): Answer<Route> | undefined {
-  if (!hasDoors() && roomsApart(from.room, to.room) > FAR_ROOMS_APART) return NOWHERE;
+  if (!mayTradeConnect(from.room, to.room)) return NOWHERE;
   const past = tradePast(from, to);
   return kept.ask({ from, to, range }, past, atOnce, patient => {
     const flood = floodFrom(from, to);
@@ -436,8 +440,9 @@ function askLeg(leg: Leg, atOnce: boolean): boolean {
     return routeAns.fresh;
   }
   const range = reachOf(b.kind);
+  const localNoDoors = !doorsNear(a.room) && !doorsNear(b.room);
   const back =
-    a.room !== b.room && !hasDoors() && !isControl(a) && !isControl(b)
+    a.room !== b.room && localNoDoors && !isControl(a) && !isControl(b)
       ? onTrail
         ? trails.know(trailTrip(b, a, range, CREEP_LIFE_TIME - 1), "")
         : paths.know({ from: b, to: a, range }, tradePast(a, b))
@@ -460,6 +465,8 @@ function askLeg(leg: Leg, atOnce: boolean): boolean {
 /** What a home's graph joins. It stands until a place, a mining right or a way in or out changes. */
 interface Wiring {
   stamp: string;
+  walkStamp: string;
+  tradeSince: number;
   joints: Joints;
   legs: Leg[];
   /** Those not up to date yet. */
@@ -498,14 +505,16 @@ function legsOf(joints: Joints): Leg[] {
     legs.push({ ...newLeg(a, b, a === spawn ? trailRoomOf(b, joints) : settling), minor });
   };
   const doors = hasDoors();
+  const homeDoors = doors && doorsNear(home);
   for (const n of stops) {
     const spawnOnly =
       n.room !== home &&
       (["controller", "bank", "terminal", "spawn"].includes(n.kind) || (n.kind === "source" && !isMined(n.id)));
     if (spawnOnly) {
       if (spawn) {
+        const pairDoors = homeDoors || (doors && doorsNear(n.room));
         connect(spawn, n, n.kind === "source");
-        if (doors || n.kind !== "controller") connect(n, spawn, n.kind === "source");
+        if (pairDoors || n.kind !== "controller") connect(n, spawn, n.kind === "source");
       }
     } else {
       for (const t of hubs) {
@@ -533,7 +542,9 @@ function joinedBy(legs: Leg[], { stops, spawn, controller }: Joints): Set<string
   for (const { a, b, edge } of legs) {
     if (!edge) continue;
     if (b === spawn) ways.add(a.id);
-    else if (a === spawn && b.kind === "controller" && !doors) ways.add(b.id);
+    else if (a === spawn && b.kind === "controller" && !(doors && (doorsNear(a.room) || doorsNear(b.room)))) {
+      ways.add(b.id);
+    }
   }
   const stays = (n: Stop): boolean => n === spawn || n === controller || n.kind === "terminal";
   return new Set(stops.filter(n => stays(n) || ways.has(n.id)).map(n => n.id));
@@ -554,10 +565,34 @@ function byStart(legs: Leg[]): Leg[] {
   return out;
 }
 
+function tradeChangesTouchHome(
+  since: number,
+  home: string,
+  settling: string | undefined,
+  claimed: ReadonlySet<string>
+): boolean {
+  if (since >= tradeChanges.length) return false;
+  const nearPortal = doorsNear(home);
+  for (let i = since; i < tradeChanges.length; i++) {
+    const ch = tradeChanges[i];
+    if (ch.all || nearPortal) return true;
+    for (const r of ch.shut) {
+      if (r === settling || claimed.has(r) || roomsApart(home, r) <= MAX_ROOMS_APART + DETOUR) return true;
+    }
+    for (const r of ch.opened) {
+      if (r === settling || claimed.has(r) || roomsApart(home, r) <= MAX_ROOMS_APART + DETOUR) return true;
+    }
+  }
+  return false;
+}
+
 function wire(
   stamp: string,
+  walkStamp: string,
   readJoints: () => Joints,
   home: string,
+  settling: string | undefined,
+  claimed: ReadonlySet<string>,
   atOnce: boolean,
   askRoad: (leg: Leg) => boolean
 ): Wiring {
@@ -565,8 +600,28 @@ function wire(
   if (wiring?.stamp !== stamp) {
     const joints = readJoints();
     const legs = legsOf(joints);
-    wiring = { stamp, joints, legs, open: byStart(legs), joined: new Set(), sides: {} };
+    wiring = {
+      stamp,
+      walkStamp,
+      tradeSince: tradeChanges.length,
+      joints,
+      legs,
+      open: byStart(legs),
+      joined: new Set(),
+      sides: {}
+    };
     wirings.set(home, wiring);
+  } else {
+    const touched = tradeChangesTouchHome(wiring.tradeSince, home, settling, claimed);
+    wiring.tradeSince = tradeChanges.length;
+    if (touched || wiring.walkStamp !== walkStamp) {
+      wiring.walkStamp = walkStamp;
+      for (const leg of wiring.legs) {
+        if (leg.paved && leg.a.room !== leg.b.room) leg.paved = { ...leg.paved, way: "old" };
+      }
+      wiring.sides = {};
+      wiring.open = byStart(wiring.legs);
+    }
   }
   if (wiring.open.length > 0) {
     wiring.open = wiring.open.filter(leg => !askLeg(leg, atOnce) || !askRoad(leg));
@@ -1966,7 +2021,16 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   const plannedCount = Object.keys(getOpsPlans()).length;
   const coldEmpire = hubs.length > WAKE_A_TICK || Object.keys(worldCache).length > 80;
   const coldRestart = coldEmpire && plannedCount < hubs.length;
-  freshTick(tilesFor(Game.cpu?.bucket, Game.cpu?.limit, coldRestart));
+  const cpu = typeof Game !== "undefined" ? Game.cpu : undefined;
+  const maxMeasureCpu =
+    typeof cpu?.tickLimit === "number" && typeof cpu.limit === "number" && cpu.limit > 0
+      ? cpu.limit <= 10
+        ? (cpu.bucket ?? 0) < 5000
+          ? Math.max(1.5, cpu.limit * 0.7)
+          : Math.min(25, cpu.tickLimit * 0.5)
+        : Math.max(20, Math.min(cpu.tickLimit * 0.72, cpu.tickLimit - 90))
+      : Infinity;
+  freshTick(tilesFor(cpu?.bucket, cpu?.limit, coldRestart), maxMeasureCpu);
   if (unsettled.size > 0) {
     for (const name of unsettled) {
       if (!Game.rooms[name]?.controller?.my) unsettled.delete(name);
@@ -1974,8 +2038,9 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   }
   const atOnce = plannedCount === 0 && !coldEmpire;
   const { known, sources } = hydrateWorld(worldCache);
-  const { hunts, pending } = readHunts(sources, hubs, atOnce, rooms);
-  const held = heldRooms(hunts, hubs);
+  const { hunts, pending } =
+    hubs.length > 0 ? readHunts(sources, hubs, atOnce, rooms) : { hunts: {} as Realm["hunts"], pending: false };
+  const held = hubs.length > 0 ? heldRooms(hunts, hubs) : new Set<string>();
   shutRooms(hunts, held);
   setPerils(readPerils(held, rooms));
 
@@ -2014,18 +2079,22 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   );
   realm.pending = realm.pending || pending;
   const minedBy = new Map<string, string[]>();
-  for (const h of hubs) minedBy.set(h.room, []);
-  for (const s of sources) {
-    minedBy.get(realm.miningRoomOf[s.id])?.push(s.id);
+  if (hubs.length > 0) {
+    for (const h of hubs) minedBy.set(h.room, []);
+    for (const s of sources) {
+      minedBy.get(realm.miningRoomOf[s.id])?.push(s.id);
+    }
   }
   const creepsByHome = new Map<string, Creep[]>();
-  const homeCtx = makeHomeContext(realm, known, worldCache, owned);
-  for (let i = 0; i < creepNames.length; i++) {
-    const c = allCreeps[i];
-    const home = homeOf(c, creepNames[i], homeCtx);
-    const crew = creepsByHome.get(home);
-    if (crew) crew.push(c);
-    else creepsByHome.set(home, [c]);
+  if (creepNames.length > 0 && (owned.length > 0 || hubs.length > 0)) {
+    const homeCtx = makeHomeContext(realm, known, worldCache, owned);
+    for (let i = 0; i < creepNames.length; i++) {
+      const c = allCreeps[i];
+      const home = homeOf(c, creepNames[i], homeCtx);
+      const crew = creepsByHome.get(home);
+      if (crew) crew.push(c);
+      else creepsByHome.set(home, [c]);
+    }
   }
   pruneHomeCache(creepNames);
 
@@ -2128,10 +2197,9 @@ function nearestTo(
   active?: Set<string>
 ): string | null | undefined {
   const range = reachOf(src.kind);
-  const doors = hasDoors();
   const inReach = spawnsAt
-    .filter(s => doors || roomsApart(s.room, src.room) <= FAR_ROOMS_APART)
-    .map(s => ({ s, least: leastWalk(s, src, range) }))
+    .filter(s => mayTradeConnect(s.room, src.room))
+    .map(s => ({ s, least: leastPortalWalk(s, src, range) }))
     .sort((a, b) => a.least - b.least || (a.s.room < b.s.room ? -1 : a.s.room > b.s.room ? 1 : 0));
   const better = (cur: { room: string; d: number } | null, room: string, d: number): boolean =>
     !cur || d < cur.d || (d === cur.d && room < cur.room);
@@ -2192,7 +2260,9 @@ const huntWalks: Kept<Hunt | null> = new Map();
 
 /** The rooms of `shut` that a walk from there could meet. */
 const shutNear = (from: Place, shut: string[]): string =>
-  `${shut.filter(r => hasDoors() || roomsApart(from.room, r) <= MAX_ROOMS_APART + DETOUR).join()}|${doorKey()}`;
+  `${shut.filter(r => doorsNear(from.room) || roomsApart(from.room, r) <= MAX_ROOMS_APART + DETOUR).join()}|${
+    doorsNear(from.room) ? doorKey() : ""
+  }`;
 
 /** Walks to and round `sources` in a keeper room, past the `shut` rooms. Null when there is no way. */
 export const huntWalk = (from: Place, room: string, sources: ObservedNode[], shut: string[]): Hunt | null =>
@@ -3757,6 +3827,23 @@ function readRealm(
   blocked: Set<string>,
   allCreeps: Creep[]
 ): Realm {
+  if (hubs.length === 0) {
+    return {
+      hubs,
+      miningRoomOf: {},
+      lookoutOf: {},
+      watchedBy: {},
+      colonies: {},
+      sheds: {},
+      leaving: undefined,
+      claimMine: {},
+      coreClear: {},
+      heldRemotes: {},
+      voyages: {},
+      hunts,
+      pending: false
+    };
+  }
   const sourceCountByCtrl = new Map<string, number>();
   for (const s of sources) {
     const cid = s.controllerNodeId;
@@ -4870,23 +4957,6 @@ function buyingRoomsOf(cache: TickWorldCache): number {
   return cache.buyingRooms;
 }
 
-function deskStampOf(cache: TickWorldCache): string {
-  if (cache.deskStamp === undefined) {
-    const owned = cache.owned;
-    let out = "";
-    let count = 0;
-    for (let i = 0; i < owned.length; i++) {
-      const p = placesOf(cache, owned[i]);
-      if (p.terminalNode && p.labNode) count++;
-      const a = placeStamp(p.bankNode ?? p.spawnNode);
-      const b = placeStamp(p.terminalNode);
-      out = i === 0 ? `${a},${b}` : `${out},${a},${b}`;
-    }
-    cache.deskStamp = out;
-    cache.buyingRooms = count;
-  }
-  return cache.deskStamp;
-}
 /** The one graph: every place we own or know of, once. Each room's graph is a view of it. */
 export function worldNodes(): Record<string, WorldNode> {
   const world: Record<string, WorldNode> = {};
@@ -4941,11 +5011,12 @@ export interface Outpost {
 /** A gate further off leaves a scout too little life for the shard behind it. */
 const GATE_DETOUR = 300;
 
-export function readOutposts(): Outpost[] {
+export function readOutposts(onlyGates?: ReadonlySet<string>): Outpost[] {
   worldNow();
   const rooms = roomFacts();
   const out: Outpost[] = [];
   for (const room of Object.keys(rooms)) {
+    if (onlyGates && !onlyGates.has(room)) continue;
     const first = rooms[room].gates?.[0];
     if (!first) continue;
     const gate = { room, x: first.x, y: first.y };
@@ -5017,6 +5088,7 @@ export function readBase(): {
   rooms: number;
 } | null {
   const cache = worldNow();
+  if (cache.owned.length === 0) return null;
   const { controllers, sources } = sharedOf(cache);
   const { hubs } = cache.realm;
   const mine = controllers.filter(c => c.controller?.my);
@@ -5189,28 +5261,63 @@ const hasSpareSweepCpu = (): boolean => {
   return true;
 };
 
+let statusCacheToken: unknown = null;
+let statusCacheEpoch = -1;
+const normalStatusCache = new Map<string, boolean>();
+
 const isNormalSweepRoom = (room: string): boolean => {
   if (typeof Game.map?.getRoomStatus !== "function") return true;
-  return Game.map.getRoomStatus(room)?.status === "normal";
+  const token = mapCacheToken();
+  const epoch = Math.floor((typeof Game.time === "number" ? Game.time : 0) / 100);
+  if (token !== statusCacheToken || epoch !== statusCacheEpoch) {
+    statusCacheToken = token;
+    statusCacheEpoch = epoch;
+    normalStatusCache.clear();
+  }
+  let ok = normalStatusCache.get(room);
+  if (ok === undefined) {
+    ok = Game.map.getRoomStatus(room)?.status === "normal";
+    normalStatusCache.set(room, ok);
+  }
+  return ok;
 };
+
+function ownedRoomNamesOf(cache: TickWorldCache): Set<string> {
+  if (!cache.ownedRoomNames) {
+    const s = new Set<string>();
+    for (const r of cache.owned) s.add(r.name);
+    cache.ownedRoomNames = s;
+  }
+  return cache.ownedRoomNames;
+}
+
+function watchedToSeeOf(cache: TickWorldCache): string[] {
+  if (!cache.watchedToSee) {
+    const out: string[] = [];
+    const owners = Object.keys(cache.realm.watchedBy).sort();
+    for (const owner of owners) {
+      for (const target of cache.realm.watchedBy[owner]) {
+        if (target !== owner && needsLook(target, cache.expired)) out.push(target);
+      }
+    }
+    cache.watchedToSee = out;
+  }
+  return cache.watchedToSee;
+}
 
 function idleSweepTargets(
   origin: string,
   range: number,
-  worldCache: NonNullable<Memory["opsWorld"]>,
+  ownedRooms: ReadonlySet<string>,
   observerCount: number
 ): string[] {
   const maxTargets = Math.max(8, observerCount + 4);
   const facts = roomFacts();
   const now = Game.time;
-  const ownedRooms = new Set<string>([origin]);
-  for (const entry of Object.values(worldCache)) {
-    if (entry.kind === "controller" && entry.owned) ownedRooms.add(entry.room);
-  }
   const eligible: { room: string; seenTier: number; seenAt: number; highway: number; dist: number }[] = [];
   let bestCount = 0;
   for (const c of sweepCandidatesFor(origin, range)) {
-    if (Game.rooms[c.room] || ownedRooms.has(c.room)) continue;
+    if (c.room === origin || Game.rooms[c.room] || ownedRooms.has(c.room)) continue;
     const rawSeen = facts[c.room]?.seen;
     const seenAt = typeof rawSeen === "number" && Number.isFinite(rawSeen) ? rawSeen : undefined;
     if (seenAt !== undefined && now - seenAt < OBSERVER_SWEEP_STALE) continue;
@@ -5372,9 +5479,34 @@ export function buildNodeGraph(room: Room): NodeGraph {
       if (places.terminalNode && theirTerm) foreign.push({ node: theirTerm, room: other.name, isDesk: true });
     }
   }
+  const hasSpawn = Boolean(places.spawnNode);
+  const roomReachMemo = new Map<string, boolean>();
+  const canReachRoom = (r: string): boolean => {
+    if (r === room.name || !hasSpawn || r === settling || claimed.has(r)) return true;
+    let ok = roomReachMemo.get(r);
+    if (ok === undefined) {
+      ok = mayTradeConnect(room.name, r) || mayTradeConnect(r, room.name);
+      roomReachMemo.set(r, ok);
+    }
+    return ok;
+  };
+  let minedCtrlIds: Set<string> | undefined;
+  if (mined.length > 0) {
+    for (const m of mined) {
+      const cid = shared.governors.get(m);
+      if (cid) (minedCtrlIds ??= new Set<string>()).add(cid);
+    }
+  }
+  const controllersInView: WorldNode[] = [];
+  for (const c of shared.controllers) {
+    if (canReachRoom(c.room) || Boolean(minedCtrlIds?.has(c.id))) controllersInView.push(c);
+  }
   const sourcesInView: WorldNode[] = [];
   for (const s of shared.sources) {
-    if (!(denRooms.has(s.room) || inKeeperCentre(s.room)) || minedIds.has(s.id)) sourcesInView.push(s);
+    const isMinedHere = minedIds.has(s.id);
+    if ((!(denRooms.has(s.room) || inKeeperCentre(s.room)) || isMinedHere) && (isMinedHere || canReachRoom(s.room))) {
+      sourcesInView.push(s);
+    }
   }
   const remoteMineralNodes: WorldNode[] = [];
   for (const name in realm.hunts) {
@@ -5416,31 +5548,47 @@ export function buildNodeGraph(room: Room): NodeGraph {
   }
   const inView: WorldNode[] = [];
   if (places.spawnNode) inView.push(places.spawnNode);
-  for (const c of shared.controllers) inView.push(c);
+  for (const c of controllersInView) inView.push(c);
   for (const s of sourcesInView) inView.push(s);
   for (let i = 1; i < ownPlaces.length; i++) {
     const n = ownPlaces[i];
     if (n !== null) inView.push(n);
   }
   for (const m of remoteMineralNodes) inView.push(m);
-  for (const f of foreign) inView.push(f.node);
-  const stampParts: (string | number | null | undefined)[] = [
-    shared.version,
-    tradeChanges.length,
+  for (const f of foreign) {
+    if (canReachRoom(f.room)) inView.push(f.node);
+  }
+  const shardHasDoors = hasDoors();
+  let anyLocalDoors = shardHasDoors && doorsNear(room.name);
+  let hasCentreInView = inKeeperCentre(room.name);
+  for (const item of inView) {
+    const r = item.room;
+    if (shardHasDoors && !anyLocalDoors && doorsNear(r)) anyLocalDoors = true;
+    if (!hasCentreInView && inKeeperCentre(r)) hasCentreInView = true;
+  }
+  const stampParts: (string | number | null | undefined)[] = [anyLocalDoors ? 1 : 0, settling];
+  for (const rn of claimed) stampParts.push(rn);
+  stampParts.push("|");
+  for (const m of mined) stampParts.push(m);
+  stampParts.push("|", ctrlNodeId);
+  for (const n of inView) {
+    stampParts.push(n.kind === "source" ? `${placeStamp(n)}>${n.controllerNodeId ?? ""}` : placeStamp(n));
+  }
+  const stamp = stampParts.join();
+  const walkStampParts: (string | number | null | undefined)[] = [
+    anyLocalDoors ? doorKey() : "",
     claimed.size > 0 || settling
       ? `${limitChanges.length}:${activeRaidStamp()}:${Math.floor(Game.time / LOOK_AGAIN)}`
-      : "",
-    settling
+      : ""
   ];
-  for (const rn of claimed) stampParts.push(rn);
-  for (const m of mined) stampParts.push(m);
-  for (const rn of denRooms) stampParts.push(rn);
-  for (const rn of heldDens) stampParts.push(rn);
-  stampParts.push(ctrlNodeId);
-  for (const p of ownPlaces) stampParts.push(placeStamp(p));
-  for (const m of remoteMineralNodes) stampParts.push(placeStamp(m));
-  stampParts.push(foreign.length > 0 ? deskStampOf(cache) : "");
-  const stamp = stampParts.join();
+  for (const rn of denRooms) {
+    if (canReachRoom(rn)) walkStampParts.push(rn);
+  }
+  walkStampParts.push("|");
+  for (const rn of heldDens) {
+    if (hasCentreInView || canReachRoom(rn)) walkStampParts.push(rn);
+  }
+  const walkStamp = walkStampParts.join();
   let inViewById: Map<string, WorldNode> | undefined;
   const nodeOf = (id: string): WorldNode | undefined => {
     if (!inViewById) {
@@ -5452,6 +5600,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   };
   const { legs, joined, sides } = wire(
     stamp,
+    walkStamp,
     () => {
       const len = inView.length;
       const stops = new Array<Stop>(len);
@@ -5474,6 +5623,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
       };
     },
     room.name,
+    settling,
+    claimed,
     atOnce,
     leg => {
       if (leg.minor || !hasRoads(leg, cache.rooms)) return true;
@@ -5498,7 +5649,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const sentIndex = spawnNode || foreign.length > 0 ? getSentIndex(cache, room.name) : undefined;
   if (spawnNode) spawnNode.inflowEt = sentTo(cache, room.name, room.name, sentIndex).staffedEt;
   const hub = primarySpawn?.pos ?? null;
-  const controllerNodes = viewsOf(shared.controllers);
+  const controllerNodes = viewsOf(controllersInView);
   const controllerNode = ownController ? nodes[ownController.id] ?? null : null;
   if (controllerNode) {
     const here = { x: controllerNode.x, y: controllerNode.y, roomName: room.name };
@@ -5515,7 +5666,8 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const banks: WorldNode[] = [];
   const terminalTargets: WorldNode[] = [];
   for (const { node, room: other, isDesk } of foreign) {
-    if (!joined.has(node.id) || other === realm.leaving) continue;
+    if (other === realm.leaving) continue;
+    if (!isDesk && !joined.has(node.id)) continue;
     const { plannedEt: inflowEt } = sentTo(cache, other, room.name, sentIndex);
     (isDesk ? terminalTargets : banks).push(Object.assign(viewOf(node), { inflowEt }));
   }
@@ -5782,15 +5934,10 @@ export function buildNodeGraph(room: Room): NodeGraph {
         targets.push(target);
       };
       for (const target of rawUnseen) addIfReachable(target);
-      for (const owner of Object.keys(realm.watchedBy).sort()) {
-        if (owner === room.name) continue;
-        for (const target of roomsToSee(room.name, realm.watchedBy[owner], cache.expired, false)) {
-          addIfReachable(target);
-        }
-      }
+      for (const target of watchedToSeeOf(cache)) addIfReachable(target);
       observeTargets =
         targets.length === 0 && hasSpareSweepCpu()
-          ? idleSweepTargets(room.name, range, cache.worldCache, observerRooms.length)
+          ? idleSweepTargets(room.name, range, ownedRoomNamesOf(cache), observerRooms.length)
           : targets;
     }
   }

@@ -254,16 +254,23 @@ function crewHere(): Creep[] {
   return creeps.filter(c => !c.memory.job && isScout(c) && !hasReachableHub(c.room.name));
 }
 
-export function runOutposts(): void {
+export function runOutposts(owned?: readonly Room[]): void {
   const unclaimed = new Set<string>();
-  for (const ctrl of lostRooms()) {
-    if (runUnclaim(ctrl) && ctrl.room?.name) unclaimed.add(ctrl.room.name);
+  if (owned === undefined || owned.length > 0) {
+    for (const ctrl of lostRooms()) {
+      if (runUnclaim(ctrl) && ctrl.room?.name) unclaimed.add(ctrl.room.name);
+    }
   }
   const tells = Game.time % NEWS_EVERY === 0;
   const crew = crewHere();
   if (crew.length === 0 && !tells) return;
-  const outposts = readOutposts();
-  const base = readBase();
+  let onlyGates: Set<string> | undefined;
+  if (!tells) {
+    onlyGates = new Set<string>();
+    for (const c of crew) onlyGates.add(c.memory.opRoom ?? c.room.name);
+  }
+  const outposts = readOutposts(onlyGates);
+  const base = owned !== undefined && owned.length === 0 ? null : readBase();
   const targets = base ? rebuildTargets(base, unclaimed) : new Map<string, Settling>();
   if (base && !base.standing) {
     for (const target of targets.values()) {

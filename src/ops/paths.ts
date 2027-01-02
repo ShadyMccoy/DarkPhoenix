@@ -104,10 +104,37 @@ export const limitChanges: Change[] = [];
 let closedRooms = new Set<string>();
 let guardedRooms = new Map<string, Spot[]>();
 let doorsIn = new Map<string, Door[]>();
+let openDoors: Door[] = [];
+let portalReachLandings: string[][] = [];
+const nearDoorsCache = new Map<string, boolean>();
+const mayTradeCache = new Map<string, boolean>();
 let doorStamp = "";
 let limitStamp = "";
 
 export const doorsOf = (room: string): Door[] => doorsIn.get(room) ?? [];
+
+function rebuildPortalReach(): void {
+  nearDoorsCache.clear();
+  mayTradeCache.clear();
+  const len = openDoors.length;
+  portalReachLandings = new Array<string[]>(len);
+  for (let i = 0; i < len; i++) {
+    const startLanding = openDoors[i].to.room;
+    const seen = new Set<string>([startLanding]);
+    const queue = [startLanding];
+    for (const cur of queue) {
+      for (let j = 0; j < len; j++) {
+        const nextDoor = openDoors[j];
+        const beyond = nextDoor.to.room;
+        if (!seen.has(beyond) && roomsApart(cur, nextDoor.room) <= MAX_ROOMS_APART) {
+          seen.add(beyond);
+          queue.push(beyond);
+        }
+      }
+    }
+    portalReachLandings[i] = queue;
+  }
+}
 
 /** Rooms no creep may enter, the spots keepers hold in rooms a creep may cross, and the portals that are open.
  * Returns whether anything changed. */
@@ -133,9 +160,14 @@ export function limitRooms(closed: string[], guards: Record<string, Spot[]>, doo
   closedRooms = now;
   guardedRooms = new Map(Object.entries(guards));
   doorsIn = new Map();
+  openDoors = [];
   for (const d of doors) {
-    if (!closedRooms.has(d.room) && !closedRooms.has(d.to.room)) doorsIn.set(d.room, [...doorsOf(d.room), d]);
+    if (!closedRooms.has(d.room) && !closedRooms.has(d.to.room)) {
+      doorsIn.set(d.room, [...doorsOf(d.room), d]);
+      openDoors.push(d);
+    }
   }
+  rebuildPortalReach();
   return true;
 }
 
@@ -145,6 +177,46 @@ export const limitKey = (): string => limitStamp;
 /** Changes when a portal opens or closes. */
 export const doorKey = (): string => doorStamp;
 export const hasDoors = (): boolean => doorsIn.size > 0;
+
+/** Whether a Flood sheet centered at `room` can load any open portal. */
+export function doorsNear(room: string): boolean {
+  if (openDoors.length === 0) return false;
+  let cached = nearDoorsCache.get(room);
+  if (cached === undefined) {
+    cached = false;
+    for (const doorRoom of doorsIn.keys()) {
+      if (roomsApart(room, doorRoom) <= MAX_ROOMS_APART + DETOUR) {
+        cached = true;
+        break;
+      }
+    }
+    nearDoorsCache.set(room, cached);
+  }
+  return cached;
+}
+
+/** Upper bound on whether trade (`Flood` / `roomsConnect`) can walk from `fromRoom` to `toRoom`. */
+export function mayTradeConnect(fromRoom: string, toRoom: string): boolean {
+  if (roomsApart(fromRoom, toRoom) <= MAX_ROOMS_APART) return true;
+  if (openDoors.length === 0) return false;
+  const key = `${fromRoom}>${toRoom}`;
+  let cached = mayTradeCache.get(key);
+  if (cached === undefined) {
+    cached = false;
+    for (let i = 0; i < openDoors.length && !cached; i++) {
+      if (roomsApart(fromRoom, openDoors[i].room) > MAX_ROOMS_APART) continue;
+      const landings = portalReachLandings[i];
+      for (const landing of landings) {
+        if (roomsApart(landing, toRoom) <= MAX_ROOMS_APART) {
+          cached = true;
+          break;
+        }
+      }
+    }
+    mayTradeCache.set(key, cached);
+  }
+  return cached;
+}
 
 /** Every tile of a room within its keepers' reach. */
 export function eachGuardedTile(room: string, visit: (x: number, y: number) => void): void {
@@ -164,13 +236,32 @@ export function isGuardedTile(room: string, x: number, y: number): boolean {
   return false;
 }
 
-/** No walk from `a` to within `range` of `b` is shorter. Stepping over a border costs nothing. */
-export function leastWalk(a: Place, b: Place, range: number): number {
-  if (hasDoors()) return 0;
+function directLeastWalk(a: Place, b: Place, range: number): number {
   const p = roomXY(a.room);
   const q = roomXY(b.room);
   const along = (rooms: number, tiles: number): number => Math.abs(rooms * 50 + tiles) - Math.abs(rooms);
   return Math.max(0, Math.max(along(p.rx - q.rx, a.x - b.x), along(p.ry - q.ry, a.y - b.y)) - range);
+}
+
+/** No walk from `a` to within `range` of `b` is shorter. Stepping over a border costs nothing. */
+export function leastWalk(a: Place, b: Place, range: number): number {
+  if (hasDoors()) return 0;
+  return directLeastWalk(a, b, range);
+}
+
+/** Admissible lower bound on any walk from `a` to within `range` of `b`, overland or through any open portals. */
+export function leastPortalWalk(a: Place, b: Place, range: number): number {
+  const direct = directLeastWalk(a, b, range);
+  if (openDoors.length === 0 || direct === 0) return direct;
+  let toDoor = direct;
+  let fromDoor = direct;
+  for (const d of openDoors) {
+    const enter = directLeastWalk(a, d, 0);
+    if (enter < toDoor) toDoor = enter;
+    const leave = directLeastWalk(d.to, b, range);
+    if (leave < fromDoor) fromDoor = leave;
+  }
+  return Math.min(direct, toDoor + fromDoor);
 }
 
 export const roomAt = (rx: number, ry: number): string =>
@@ -319,7 +410,9 @@ export class Flood {
 
   private walkTo(to: Place, range: number, patient: boolean): number {
     let goals = this.copiesOf(to);
-    if (goals.length === 0 && !hasDoors()) return -1;
+    if (goals.length === 0 && (!hasDoors() || (this.sheets.length === 1 && !doorsNear(this.sheets[0].middle)))) {
+      return -1;
+    }
     let best = -1;
     for (const goal of goals) {
       const goalX = goal % SIDE;

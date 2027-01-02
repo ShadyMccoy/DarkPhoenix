@@ -17,15 +17,22 @@ export const tilesFor = (bucket = Infinity, limit = Infinity, coldRestart = fals
 
 let share = TILES_A_TICK;
 let left = share;
+let cpuCeiling = Infinity;
 
 /** Call once a tick, before anything is measured. */
-export const freshTick = (tiles = TILES_A_TICK): void => {
+export const freshTick = (tiles = TILES_A_TICK, maxCpu = Infinity): void => {
   left = share = tiles;
+  cpuCeiling = maxCpu;
 };
 export const spend = (tiles: number): void => {
   left -= tiles;
 };
-export const isSpent = (): boolean => left <= 0;
+export const isSpent = (): boolean =>
+  left <= 0 ||
+  (cpuCeiling < Infinity &&
+    typeof Game !== "undefined" &&
+    typeof Game.cpu?.getUsed === "function" &&
+    Game.cpu.getUsed() >= cpuCeiling);
 
 export interface Measured<T> {
   /** What was shut and held then. */

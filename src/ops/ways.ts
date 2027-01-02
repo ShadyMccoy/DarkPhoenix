@@ -1,5 +1,5 @@
 /** Which rooms opened and shut, change by change, and the walks that stand until such a change can touch them. */
-import { Change, DETOUR, MAX_ROOMS_APART, Place, Route, hasDoors, leastWalk, roomsApart } from "./paths";
+import { Change, DETOUR, MAX_ROOMS_APART, Place, Route, doorsNear, leastPortalWalk, roomsApart } from "./paths";
 import { isSpent } from "./measured";
 
 export interface Trip {
@@ -15,11 +15,11 @@ const tripKey = ({ from, to, range, maxDist }: Trip): string =>
 /** No walk of the trip through `room` is shorter. */
 const leastThrough = (room: string, { from, to, range }: Trip): number => {
   const middle = { room, x: 25, y: 25 };
-  return leastWalk(from, middle, 25) + leastWalk(middle, to, 25 + range);
+  return leastPortalWalk(from, middle, 25) + leastPortalWalk(middle, to, 25 + range);
 };
 
 const isNear = (room: string, { from, to }: Trip): boolean =>
-  hasDoors() ||
+  doorsNear(from.room) ||
   roomsApart(from.room, to.room) > MAX_ROOMS_APART ||
   roomsApart(from.room, room) <= MAX_ROOMS_APART + DETOUR;
 

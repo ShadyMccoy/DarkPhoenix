@@ -2,7 +2,7 @@
 import { assert } from "chai";
 import { nextExitsToward } from "../../src/ops/defs/move";
 import { buildNodeGraph } from "../../src/ops/nodes";
-import { limitRooms, mapCacheToken } from "../../src/ops/paths";
+import { Flood, limitRooms, mapCacheToken } from "../../src/ops/paths";
 import { WAKE_A_TICK, allAsleep, shouldWakeAtOnce, wakes } from "../../src/ops/waking";
 import { resetEphemeralMemory } from "../../src/ops/ambient";
 import {
@@ -371,5 +371,313 @@ describe("live CPU resilience: per-tick Game.map identity, cold-reset governors,
     assert.equal(mem.opsCpu.resets, 1);
     assert.equal(mem.opsCpu.errors.length, 1);
     assert.isAbove((rawMemory.segments[CPU_LOG_SEGMENT] ?? "").length, 10);
+  });
+
+  it("prunes unreachable stops, keeps reverse symmetry away from distant portals, and localizes wiring invalidation", () => {
+    const mkHubRoom = (name: string) => {
+      const base = makeMockRoom(name, true);
+      const pos = (x: number, y: number) => ({ x, y, roomName: name });
+      const mkStore = (energy: number) => ({
+        energy,
+        [constants.RESOURCE_ENERGY]: energy,
+        getUsedCapacity: () => energy,
+        getFreeCapacity: () => 200000
+      });
+      const storage = {
+        id: `st_${name}`,
+        structureType: "storage",
+        pos: pos(24, 25),
+        store: mkStore(100000),
+        my: true,
+        isActive: () => true
+      };
+      const terminal = {
+        id: `tm_${name}`,
+        structureType: "terminal",
+        pos: pos(23, 25),
+        store: mkStore(20000),
+        my: true,
+        isActive: () => true
+      };
+      const spawns = base.find(constants.FIND_MY_SPAWNS);
+      const myStructs = [...spawns, storage, terminal];
+      return {
+        ...base,
+        storage,
+        terminal,
+        find: (t: number) => {
+          if (t === constants.FIND_MY_STRUCTURES || t === constants.FIND_STRUCTURES) return myStructs;
+          return base.find(t);
+        }
+      };
+    };
+
+    const rooms: Record<string, any> = {
+      E1S1: mkHubRoom("E1S1"),
+      E2S1: mkHubRoom("E2S1"),
+      E31S31: mkHubRoom("E31S31")
+    };
+
+    const opsWorld: Record<string, any> = {};
+    for (let i = 0; i < 120; i++) {
+      const rn = `E${40 + (i % 10)}S${1 + Math.floor(i / 10)}`;
+      const cid = `ctrl:c_far_${i}`;
+      opsWorld[cid] = { kind: "controller", room: rn, x: 25, y: 10, spots: 4 };
+      opsWorld[`src:s_far_${i}`] = {
+        kind: "source",
+        room: rn,
+        x: 15,
+        y: 25,
+        spots: 3,
+        controllerNodeId: cid
+      };
+    }
+
+    // Distant intra-shard portal at E15S15 -> E25S25 (so hasDoors() is true globally, as on live shard0).
+    g.Memory = {
+      opsRooms: {
+        E15S15: {
+          seen: 900,
+          portals: [{ x: 25, y: 25, to: { room: "E25S25", x: 25, y: 25 } }]
+        }
+      },
+      opsWorld
+    };
+
+    const terrain = makePlainTerrain();
+    const installTick = (tick: number) => {
+      g.Game = {
+        time: tick,
+        shard: { name: "shard0" },
+        cpu: { limit: 288, tickLimit: 500, bucket: 8500, getUsed: () => 5 },
+        gcl: { level: 10 },
+        rooms,
+        creeps: {},
+        spawns: {
+          Spawn_E1S1: rooms.E1S1.find(constants.FIND_MY_SPAWNS)[0],
+          Spawn_E2S1: rooms.E2S1.find(constants.FIND_MY_SPAWNS)[0],
+          Spawn_E31S31: rooms.E31S31.find(constants.FIND_MY_SPAWNS)[0]
+        },
+        market: { orders: {}, getAllOrders: () => [], getHistory: () => [] },
+        map: {
+          getRoomTerrain: () => terrain,
+          describeExits: (r: string) =>
+            r === "E1S1" ? { [constants.FIND_EXIT_RIGHT]: "E2S1" } : r === "E2S1" ? { [constants.FIND_EXIT_LEFT]: "E1S1" } : {},
+          getRoomStatus: () => ({ status: "normal" }),
+          getRoomLinearDistance: () => 10,
+          findRoute: () => []
+        }
+      };
+    };
+
+    const spyWalks = (fn: () => void) => {
+      const calls: { from: string; to: string; range: number }[] = [];
+      const orig = Flood.prototype.walk;
+      Flood.prototype.walk = function (this: any, to: any, range: number, patient = false) {
+        calls.push({ from: this.sheets[0].middle, to: to.room, range });
+        return orig.call(this, to, range, patient);
+      };
+      try {
+        fn();
+      } finally {
+        Flood.prototype.walk = orig;
+      }
+      return calls;
+    };
+
+    installTick(1000);
+    let g1!: ReturnType<typeof buildNodeGraph>;
+    const tick1Calls = spyWalks(() => {
+      g1 = buildNodeGraph(rooms.E1S1);
+    });
+
+    // 1. Far terminal E31S31 remains in terminalTargets even though it is 30 rooms away.
+    assert.isOk(
+      (g1.terminalTargets ?? []).find(t => t.room === "E31S31"),
+      "distant owned terminal must stay in terminalTargets"
+    );
+    // 2. Adjacent E2S1 bank connects cleanly with symmetric edges, WITHOUT reverse E2S1 -> E1S1 Flood walks!
+    const e2Bank = (g1.banks ?? []).find(b => b.room === "E2S1");
+    assert.isOk(e2Bank);
+    assert.isOk(g1.spawnNode?.edges[e2Bank!.id]);
+    assert.isOk(e2Bank!.edges[g1.spawnNode!.id]);
+    const reverseFromE2 = tick1Calls.filter(c => c.from === "E2S1" && c.to === "E1S1" && c.range === 1);
+    assert.isEmpty(
+      reverseFromE2,
+      "distant portals at E15S15 must not disable reverse range===1 symmetry between E1S1 and E2S1"
+    );
+    // 3. Unreachable E40+ and E31S31 stops are pruned before Flood.walk.
+    const farFloods = tick1Calls.filter(c => c.to.startsWith("E4") || c.to === "E31S31" || c.from.startsWith("E4"));
+    assert.isEmpty(farFloods, "must not flood to or from unreachable distant rooms");
+
+    // 4. Discovering a new distant room AND shutting a distant room on tick 1001 must NOT rewire or re-flood E1S1!
+    g.Memory.opsWorld["ctrl:c_brand_new"] = { kind: "controller", room: "E49S49", x: 25, y: 10, spots: 4 };
+    g.Memory.opsWorld["src:s_brand_new"] = {
+      kind: "source",
+      room: "E49S49",
+      x: 15,
+      y: 25,
+      spots: 3,
+      controllerNodeId: "ctrl:c_brand_new"
+    };
+    g.Memory.opsRooms.E48S48 = { seen: 1000, guards: [{ x: 25, y: 25 }] };
+    installTick(1001);
+    const tick2Calls = spyWalks(() => {
+      buildNodeGraph(rooms.E1S1);
+    });
+    assert.isEmpty(
+      tick2Calls,
+      `distant room discovery/shutting must not invalidate E1S1 wiring or walks, got ${JSON.stringify(tick2Calls)}`
+    );
+  });
+
+  it("still connects distant stops through an active portal within reach of home", () => {
+    const rooms: Record<string, any> = {
+      E1S1: makeMockRoom("E1S1", true),
+      E31S31: makeMockRoom("E31S31", false)
+    };
+    g.Memory = {
+      opsRooms: {
+        E2S1: {
+          seen: 500,
+          portals: [{ x: 25, y: 25, to: { room: "E30S31", x: 25, y: 25 } }]
+        },
+        E30S31: {
+          seen: 500,
+          portals: [{ x: 25, y: 25, to: { room: "E2S1", x: 25, y: 25 } }]
+        }
+      },
+      opsWorld: {}
+    };
+    const terrain = makePlainTerrain();
+    const exits: Record<string, Record<number, string>> = {
+      E1S1: { [constants.FIND_EXIT_RIGHT]: "E2S1" },
+      E2S1: { [constants.FIND_EXIT_LEFT]: "E1S1" },
+      E30S31: { [constants.FIND_EXIT_RIGHT]: "E31S31" },
+      E31S31: { [constants.FIND_EXIT_LEFT]: "E30S31" }
+    };
+    g.Game = {
+      time: 600,
+      shard: { name: "shard0" },
+      cpu: { limit: 288, tickLimit: 500, bucket: 9000, getUsed: () => 1 },
+      gcl: { level: 5 },
+      rooms,
+      creeps: {},
+      spawns: { Spawn_E1S1: rooms.E1S1.find(constants.FIND_MY_SPAWNS)[0] },
+      market: { orders: {}, getAllOrders: () => [], getHistory: () => [] },
+      map: {
+        getRoomTerrain: () => terrain,
+        describeExits: (r: string) => exits[r] ?? {},
+        getRoomStatus: () => ({ status: "normal" }),
+        getRoomLinearDistance: () => 30,
+        findRoute: () => []
+      }
+    };
+
+    const graph = buildNodeGraph(rooms.E1S1);
+    const bridgedSource = graph.sourceNodes.find(s => s.room === "E31S31");
+    assert.isOk(bridgedSource, "source reachable through E1S1 <-> E2S1 portal <-> E30S31 <-> E31S31 must connect");
+    assert.isOk(graph.spawnNode?.edges[bridgedSource!.id]);
+    assert.isOk(bridgedSource!.edges[graph.spawnNode!.id]);
+  });
+
+  it("skips Memory stringify and room ranking on idle roomless scout shards and recovers starved buckets", () => {
+    g.Creep = { prototype: { move: () => 0 } };
+    const { loop } = require("../../src/ops/main");
+
+    let savedText = JSON.stringify({
+      opsRooms: {
+        E10S10: { seen: 100, gates: [{ x: 25, y: 25, to: { shard: "shard0", room: "E10S10" } }] }
+      },
+      opsWorld: {
+        "ctrl:c1": { kind: "controller", room: "E11S10", x: 25, y: 10, spots: 4 },
+        "src:s1": { kind: "source", room: "E11S10", x: 15, y: 25, spots: 3, controllerNodeId: "ctrl:c1" }
+      }
+    });
+    let parses = 0;
+    let stringifies = 0;
+
+    const runEngineTick = (
+      time: number,
+      opts: { bucket: number; tickLimit: number; creeps?: Record<string, any> }
+    ) => {
+      const raw: any = {
+        segments: {},
+        get: () => savedText,
+        set: (txt: string) => {
+          delete raw._parsed;
+          savedText = txt;
+        },
+        setActiveSegments: () => undefined
+      };
+      g.RawMemory = raw;
+      Object.defineProperty(g, "Memory", {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          parses++;
+          raw._parsed = JSON.parse(savedText);
+          Object.defineProperty(g, "Memory", { configurable: true, enumerable: true, value: raw._parsed });
+          return raw._parsed;
+        }
+      });
+      g.Game = {
+        time,
+        shard: { name: "shard1" },
+        cpu: { limit: 3, tickLimit: opts.tickLimit, bucket: opts.bucket, getUsed: () => 0.2 },
+        gcl: { level: 10 },
+        rooms: {},
+        spawns: {},
+        creeps: opts.creeps ?? {},
+        market: { orders: {}, getAllOrders: () => [], getHistory: () => [] },
+        map: {
+          getRoomTerrain: () => makePlainTerrain(),
+          describeExits: () => ({}),
+          getRoomStatus: () => ({ status: "normal" }),
+          getRoomLinearDistance: () => 1,
+          findRoute: () => []
+        }
+      };
+      loop();
+      if (raw._parsed) {
+        stringifies++;
+        savedText = JSON.stringify(raw._parsed);
+      }
+    };
+
+    // Tick 101 may perform initial boot check; subsequent idle non-NEWS_EVERY ticks 102..109 must neither parse nor stringify Memory!
+    runEngineTick(101, { bucket: 9500, tickLimit: 500 });
+    const parsesAfterBoot = parses;
+    const stringifiesAfterBoot = stringifies;
+    for (let t = 102; t <= 109; t++) {
+      runEngineTick(t, { bucket: 9500, tickLimit: 500 });
+    }
+    assert.equal(parses, parsesAfterBoot, "idle roomless shard ticks must not re-parse Memory");
+    assert.equal(stringifies, stringifiesAfterBoot, "idle roomless shard ticks must not dirty/stringify Memory");
+    const parsedMem = JSON.parse(savedText);
+    assert.isUndefined(parsedMem.roomRanks, "roomless SCOUT_CPU=3 shard must not populate Memory.roomRanks");
+
+    // Starved live bucket (limit=3, bucket=30 -> tickLimit=33 < 100) must bail out without touching Memory even with a scout creep.
+    const scoutCreep = {
+      id: "c_scout",
+      name: "scout1",
+      my: true,
+      spawning: false,
+      hits: 100,
+      hitsMax: 100,
+      body: [{ type: constants.MOVE, hits: 100 }],
+      pos: { x: 25, y: 25, roomName: "E10S10" },
+      room: { name: "E10S10" },
+      memory: {},
+      getActiveBodyparts: (t: string) => (t === constants.MOVE ? 1 : 0),
+      moveTo: () => 0
+    };
+    const stringifiesBeforeStarved = stringifies;
+    runEngineTick(111, { bucket: 30, tickLimit: 33, creeps: { scout1: scoutCreep } });
+    assert.equal(
+      stringifies,
+      stringifiesBeforeStarved,
+      "starved low-bucket tick must bail out before touching Memory so bucket can recover"
+    );
   });
 });
