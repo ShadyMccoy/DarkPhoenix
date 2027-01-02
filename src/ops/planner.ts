@@ -6502,7 +6502,6 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     staffOf,
     idleReservation,
     reserveRemTicks,
-    reserveLiveClaims,
     reserveNetGain,
     isCushionedReserve,
     crewOf,
@@ -6614,7 +6613,6 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
     staffOf,
     idleReservation,
     reserveRemTicks,
-    reserveLiveClaims,
     reserveNetGain,
     isCushionedReserve,
     crewOf,
@@ -7220,17 +7218,15 @@ function computePickSpawn(graph: NodeGraph, plan: OpPlan, hired?: Map<string, nu
   if (!waitingForEnergy && energyAvailable >= energyCapacityAvailable) {
     const earlyResCap = graph.rooms[graph.roomName]?.rcl === 7 ? RESERVE_EARLY_RCL7_CAP : RESERVE_CAP;
     const earlyResCandidates = plan.ops
-      .filter(op => {
-        if (op.kind !== "reserve" || op.retiring || idleReservation(op)) return false;
-        const spots = graph.nodes[op.inputs.controllerNodeId]?.spots ?? 1;
-        const liveCrew = crewOf(op.id);
-        if (liveCrew >= spots) return false;
-        const bodyClaim = op.body.claim ?? 0;
-        if (bodyClaim > 1 ? liveCrew > 0 : reserveLiveClaims(op) >= 2) return false;
-        return (
-          reserveRemTicks(op) + reserveNetGain(op) <= earlyResCap && opsBodyCost(op.body) <= energyAvailable - reserve
-        );
-      })
+      .filter(
+        op =>
+          op.kind === "reserve" &&
+          !op.retiring &&
+          !idleReservation(op) &&
+          crewOf(op.id) < (graph.nodes[op.inputs.controllerNodeId]?.spots ?? 1) &&
+          reserveRemTicks(op) + reserveNetGain(op) <= earlyResCap &&
+          opsBodyCost(op.body) <= energyAvailable - reserve
+      )
       .sort((a, b) => reserveRemTicks(a) - reserveRemTicks(b) || b.priority - a.priority);
     for (const op of earlyResCandidates) {
       const blocker = imminentVital(op);

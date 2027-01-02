@@ -139,100 +139,150 @@ function ask(
   return pickSpawn(graph, { ops: [m0, h0, fill, m1, h1, up, resOp] } as any, opts.hired);
 }
 
-describe("RESERVE-OVER-SPAWN: prevent parallel reserve-early bursts on long-walk remotes", () => {
-  it("E1S26 repro: never spawns a 2nd or 3rd 2C2M while the 1st is spawning or walking in E1S27 (target=0)", () => {
+describe("RESERVE-OVER-SPAWN: exact earlyResCap enforcement with spawning CLAIM parts", () => {
+  it("E1S26 walk=145: spawning 2C2M (activeClaim=0) blocks duplicate past 5000t, while low remTicks allows parallel banking up to spots", () => {
     const res = reserveOp(0, RES_2C, 145);
 
     const first = ask(res, [], { remTicks: 2200, spots: 3 });
     assert.equal(first?.op?.id, res.id);
     assert.equal(first?.rule, "reserve-early");
 
-    const spawning = ask(res, [creep(res.id, RES_2C, { spawning: true, room: HOME, activeClaim: 0 })], {
+    const spawningOk = ask(res, [creep(res.id, RES_2C, { spawning: true, room: HOME, activeClaim: 0 })], {
       remTicks: 2200,
       spots: 3
     });
-    assert.isNull(spawning?.op ?? null, "must not spawn a 2nd 2C2M while the 1st is still spawning");
+    assert.equal(spawningOk?.op?.id, res.id);
+    assert.equal(spawningOk?.rule, "reserve-early");
 
-    const walking1 = ask(res, [creep(res.id, RES_2C, { room: TRANSIT, ttl: 571, arrived: false })], {
-      remTicks: 2171,
+    const spawningAtCap = ask(res, [creep(res.id, RES_2C, { spawning: true, room: HOME, activeClaim: 0 })], {
+      remTicks: 3635,
       spots: 3
     });
-    assert.isNull(walking1?.op ?? null, "must not spawn a 2nd 2C2M while the 1st is walking in transit");
+    assert.equal(spawningAtCap?.op?.id, res.id);
+    assert.equal(spawningAtCap?.rule, "reserve-early");
 
-    const walking2 = ask(
+    const spawningOverCap = ask(res, [creep(res.id, RES_2C, { spawning: true, room: HOME, activeClaim: 0 })], {
+      remTicks: 3636,
+      spots: 3
+    });
+    assert.isNull(spawningOverCap?.op ?? null, "spawning 2C2M CLAIM parts must block pushing past 5000t");
+
+    const emptyBodySpawning = creep(res.id, RES_2C, { spawning: true, room: HOME, activeClaim: 0 });
+    emptyBodySpawning.body = [];
+    const fallbackOverCap = ask(res, [emptyBodySpawning], { remTicks: 3636, spots: 3 });
+    assert.isNull(fallbackOverCap?.op ?? null, "empty spawning body must fall back to op.body.claim");
+
+    const thirdOk = ask(
       res,
       [
         creep(res.id, RES_2C, { room: TRANSIT, ttl: 553, arrived: false }),
         creep(res.id, RES_2C, { room: TRANSIT, ttl: 582, arrived: false })
       ],
-      { remTicks: 2153, spots: 3 }
+      { remTicks: 2200, spots: 3 }
     );
-    assert.isNull(walking2?.op ?? null, "must not spawn a 3rd 2C2M while 2 are walking in transit");
+    assert.equal(thirdOk?.op?.id, res.id);
+    assert.equal(thirdOk?.rule, "reserve-early");
+
+    const thirdOverCap = ask(
+      res,
+      [
+        creep(res.id, RES_2C, { room: TRANSIT, ttl: 553, arrived: false }),
+        creep(res.id, RES_2C, { room: TRANSIT, ttl: 582, arrived: false })
+      ],
+      { remTicks: 2726, spots: 3 }
+    );
+    assert.isNull(thirdOverCap?.op ?? null, "3rd 2C2M must be blocked when remTicks + netGain > 5000");
+
+    const fourthBlockedBySpots = ask(
+      res,
+      [
+        creep(res.id, RES_2C, { room: TRANSIT, ttl: 550, arrived: false }),
+        creep(res.id, RES_2C, { room: TRANSIT, ttl: 560, arrived: false }),
+        creep(res.id, RES_2C, { room: TRANSIT, ttl: 570, arrived: false })
+      ],
+      { remTicks: 1000, spots: 3 }
+    );
+    assert.isNull(fourthBlockedBySpots?.op ?? null, "must not exceed controller spots");
   });
 
-  it("W7S33 repro: never double-spawns 2C2M 62t apart while the 1st is alive (target=0 or target=1)", () => {
+  it("walk=60: allows parallel 2C2M when low and blocks duplicate past 5000t (target=0 and target=1)", () => {
     for (const { target, remTicks } of [
       { target: 0, remTicks: 2000 },
       { target: 1, remTicks: 1000 }
     ]) {
       const res = reserveOp(target, RES_2C, 60);
-      const second = ask(res, [creep(res.id, RES_2C, { room: TRANSIT, ttl: 538, arrived: false })], {
+      const allowed = ask(res, [creep(res.id, RES_2C, { room: TRANSIT, ttl: 538, arrived: false })], {
         remTicks,
         spots: 3
       });
-      assert.isNull(second?.op ?? null, `target=${target}: must not double-spawn 2C2M 62t after the 1st`);
+      assert.equal(allowed?.op?.id, res.id, `target=${target}: low remTicks should allow banking`);
+      assert.equal(allowed?.rule, "reserve-early");
+
+      const blocked = ask(res, [creep(res.id, RES_2C, { room: TRANSIT, ttl: 538, arrived: false })], {
+        remTicks: 3381,
+        spots: 3
+      });
+      assert.isNull(blocked?.op ?? null, `target=${target}: must block 2C2M pair past 5000t`);
     }
   });
 
-  it("never stacks a 2nd 6C6M reserver at RCL8 on long walks", () => {
+  it("RCL8 6C6M walk=200: spawning 6C6M blocks a 2nd past 5000t and allows at the exact cap", () => {
     const res = reserveOp(0, RES_6C, 200);
-    const second = ask(res, [creep(res.id, RES_6C, { room: TRANSIT, ttl: 580, arrived: false })], {
-      remTicks: 500,
+    const spawning = () => creep(res.id, RES_6C, { spawning: true, room: HOME, activeClaim: 0 });
+
+    const atCap = ask(res, [spawning()], {
+      remTicks: 600,
       spots: 3,
       capacity: 12900,
       rcl: 8
     });
-    assert.isNull(second?.op ?? null, "must not spawn a 2nd 6C6M while the 1st is in transit");
-  });
+    assert.equal(atCap?.op?.id, res.id);
+    assert.equal(atCap?.rule, "reserve-early");
 
-  it("never spawns a 2C2M in reserve-early while a 1C1M is already live on the same controller", () => {
-    const res = reserveOp(0, RES_2C, 40);
-    const overlap = ask(res, [creep(res.id, RES_1C, { room: TRANSIT, ttl: 500, arrived: false })], {
-      remTicks: 2000,
-      spots: 3
-    });
-    assert.isNull(overlap?.op ?? null, "must not overlap 2C2M on top of an existing live 1C1M");
-  });
-
-  it("allows 1C1M to pair to 2 total on multi-seat controllers, and caps at 2", () => {
-    const res = reserveOp(0, RES_1C, 40);
-    const pair = ask(res, [creep(res.id, RES_1C, { room: TRANSIT, ttl: 500, arrived: false })], {
-      remTicks: 2000,
+    const overCap = ask(res, [spawning()], {
+      remTicks: 601,
       spots: 3,
-      capacity: 800,
-      rcl: 3
+      capacity: 12900,
+      rcl: 8
     });
-    assert.equal(pair?.op?.id, res.id);
-    assert.equal(pair?.rule, "reserve-early");
-
-    const third = ask(
-      res,
-      [
-        creep(res.id, RES_1C, { room: TRANSIT, ttl: 500, arrived: false }),
-        creep(res.id, RES_1C, { room: TRANSIT, ttl: 540, arrived: false })
-      ],
-      { remTicks: 2000, spots: 3, capacity: 800, rcl: 3 }
-    );
-    assert.isNull(third?.op ?? null, "must cap 1C1M reserve-early teams at 2 bodies");
+    assert.isNull(overCap?.op ?? null, "spawning 6C6M must block a 2nd past 5000t");
   });
 
-  it("respects same-tick hired map so multi-spawn rooms cannot order 2x 2C2M in one tick", () => {
+  it("counts CLAIM parts on a spawning 1C1M when considering a 2C2M", () => {
+    const res = reserveOp(0, RES_2C, 40);
+    const spawning1C = () => creep(res.id, RES_1C, { spawning: true, room: HOME, activeClaim: 0 });
+
+    const allowed = ask(res, [spawning1C()], { remTicks: 3700, spots: 2 });
+    assert.equal(allowed?.op?.id, res.id);
+    assert.equal(allowed?.rule, "reserve-early");
+
+    const blocked = ask(res, [spawning1C()], { remTicks: 3900, spots: 2 });
+    assert.isNull(blocked?.op ?? null, "spawning 1C1M + 2C2M must be blocked at 3900t (3900 + 1120 > 5000)");
+  });
+
+  it("respects same-tick hired map for both earlyResCap and spots", () => {
     const res = reserveOp(0, RES_2C, 145);
-    const pick = ask(res, [], {
+
+    const lowHired = ask(res, [], {
       remTicks: 2200,
       spots: 3,
       hired: new Map([[res.id, 1]])
     });
-    assert.isNull(pick?.op ?? null, "must not order a 2nd 2C2M on the same tick via reserve-early");
+    assert.equal(lowHired?.op?.id, res.id);
+    assert.equal(lowHired?.rule, "reserve-early");
+
+    const overCapHired = ask(res, [], {
+      remTicks: 3636,
+      spots: 3,
+      hired: new Map([[res.id, 1]])
+    });
+    assert.isNull(overCapHired?.op ?? null, "same-tick hired 2C2M must count toward 5000t cap");
+
+    const spotsFullHired = ask(res, [], {
+      remTicks: 2000,
+      spots: 2,
+      hired: new Map([[res.id, 2]])
+    });
+    assert.isNull(spotsFullHired?.op ?? null, "same-tick hired map must respect controller spots");
   });
 });

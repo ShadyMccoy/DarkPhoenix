@@ -64,44 +64,81 @@ function setupLongWalkWorld(botFile: string, endTime: number) {
   return sim;
 }
 
-describe("ops reserve-over-spawn: long-walk remote reserve never bursts parallel 2C2M", function () {
+function runReserveWindow(sim: any, ticks: number) {
+  const seen = new Set<string>();
+  const spawnTicks: number[] = [];
+  let maxConcurrent = 0;
+  let maxRemTicks = 0;
+
+  runFor(sim, ticks, () => {
+    for (const o of objects(sim)) {
+      if (o.type === "spawn") o.store.energy = 300;
+      if (o.type === "extension") o.store.energy = 50;
+    }
+    const sp = objects(sim).find(o => o.type === "spawn" && o.spawning);
+    if (sp && !seen.has(sp.spawning.name)) {
+      seen.add(sp.spawning.name);
+      const job = sim.memoryData.creeps?.[sp.spawning.name]?.job ?? "";
+      if (job === "reserve:ctrl:remCtrl") spawnTicks.push(sim.gameTime);
+    }
+    const liveReserv = objects(sim).filter(
+      o => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job === "reserve:ctrl:remCtrl"
+    );
+    if (liveReserv.length > maxConcurrent) maxConcurrent = liveReserv.length;
+    const ctrl = objects(sim).find(o => o._id === "remCtrl");
+    if (ctrl?.reservation?.endTime) {
+      const rem = ctrl.reservation.endTime - sim.gameTime;
+      if (rem > maxRemTicks) maxRemTicks = rem;
+    }
+  });
+
+  return { spawnTicks, maxConcurrent, maxRemTicks };
+}
+
+describe("ops reserve-over-spawn: exact earlyResCap with parallel banking when low", function () {
   this.timeout(120000);
   const bot = opsBot("ops-reserve-over-spawn");
 
-  it("spawns at most one 2C2M reserver in transit across E1S26->E1S27->E1S28 (target=0)", () => {
-    const sim = setupLongWalkWorld(bot.file, 2200);
-    const seen = new Set<string>();
-    const spawnTicks: number[] = [];
-    let maxConcurrent = 0;
-
-    runFor(sim, 700, () => {
-      for (const o of objects(sim)) {
-        if (o.type === "spawn") o.store.energy = 300;
-        if (o.type === "extension") o.store.energy = 50;
-      }
-      const sp = objects(sim).find(o => o.type === "spawn" && o.spawning);
-      if (sp && !seen.has(sp.spawning.name)) {
-        seen.add(sp.spawning.name);
-        const job = sim.memoryData.creeps?.[sp.spawning.name]?.job ?? "";
-        if (job === "reserve:ctrl:remCtrl") spawnTicks.push(sim.gameTime);
-      }
-      const liveReserv = objects(sim).filter(
-        o => o.type === "creep" && sim.memoryData.creeps?.[o.name]?.job === "reserve:ctrl:remCtrl"
-      );
-      if (liveReserv.length > maxConcurrent) maxConcurrent = liveReserv.length;
-    });
+  it("blocks a duplicate 2C2M when near 5000t cap because spawning CLAIM parts are counted", () => {
+    const sim = setupLongWalkWorld(bot.file, 4700);
+    const { spawnTicks, maxConcurrent, maxRemTicks } = runReserveWindow(sim, 800);
 
     assert.deepEqual(sim.errors, []);
     assert.isAtLeast(spawnTicks.length, 1, "expected at least 1 reserver to spawn during test window");
     assert.isAtMost(
       maxConcurrent,
       1,
-      `expected at most 1 live 2C2M reserver on long walk, saw ${maxConcurrent} (spawn ticks: ${spawnTicks.join(", ")})`
+      `expected at most 1 live 2C2M reserver near 5000t cap, saw ${maxConcurrent} (spawn ticks: ${spawnTicks.join(
+        ", "
+      )})`
     );
     assert.isAtMost(
       spawnTicks.length,
       1,
-      `expected at most 1 2C2M reserver spawned within 700t, got ${spawnTicks.length} at ticks ${spawnTicks.join(", ")}`
+      `expected at most 1 2C2M reserver spawned near 5000t cap, got ${spawnTicks.length} at ticks ${spawnTicks.join(
+        ", "
+      )}`
     );
+    assert.isAtMost(maxRemTicks, 5000, `reservation must not overshoot 5000t cap, saw ${maxRemTicks}`);
+  });
+
+  it("allows parallel 2C2M banking when remTicks is low and spawn is idle", () => {
+    const sim = setupLongWalkWorld(bot.file, 2200);
+    const { spawnTicks, maxConcurrent, maxRemTicks } = runReserveWindow(sim, 700);
+
+    assert.deepEqual(sim.errors, []);
+    assert.isAtLeast(
+      spawnTicks.length,
+      2,
+      `expected parallel 2C2M banking when remTicks is low, got ${spawnTicks.length} spawns at ticks ${spawnTicks.join(
+        ", "
+      )}`
+    );
+    assert.isAtLeast(
+      maxConcurrent,
+      2,
+      `expected at least 2 concurrent 2C2M reservers when remTicks is low, saw ${maxConcurrent}`
+    );
+    assert.isAtMost(maxRemTicks, 5000, `reservation must not overshoot 5000t cap, saw ${maxRemTicks}`);
   });
 });
