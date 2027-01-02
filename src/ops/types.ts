@@ -315,4 +315,5 @@ export interface OpPlan {
   expectedSpawnLoad: number;
   expectedCpuPerTick: number;
   energyCap?: number;
+  declinedSources?: string[];
 }
