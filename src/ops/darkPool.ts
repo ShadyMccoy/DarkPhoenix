@@ -55,6 +55,7 @@ export const DEFAULT_BANKLESS_FLOAT_LOW = 3000;
 export const DEFAULT_BANKLESS_FLOAT_HIGH = 6000;
 export const DEFAULT_PILE_FLOAT = 10000;
 export const DEFAULT_TERMINAL_COOLDOWN = 10;
+export const DEFAULT_MIN_TERM_ENERGY_BATCH = 1000;
 
 const GAIN_EPS = 1e-6;
 const FLOAT_EPS = 1e-12;
@@ -128,6 +129,7 @@ export interface DarkPoolSend {
 
 export interface PlanDarkPoolOptions {
   minLot?: number;
+  minEnergyBatch?: number;
   defaultEnergyReserve?: number;
   defaultMaxFuel?: number;
   soldAt?: number;
@@ -620,6 +622,7 @@ function evaluatePair(
   resource: ResourceConstant,
   options: {
     minLot: number;
+    minEnergyBatch: number;
     defaultEnergyReserve: number;
     defaultMaxFuel: number;
     empireCredit: number;
@@ -676,7 +679,8 @@ function evaluatePair(
       costFn
     );
   }
-  if (maxPhys < minLot) return null;
+  const effectiveMinLot = isEnergy ? Math.max(minLot, options.minEnergyBatch) : minLot;
+  if (maxPhys < effectiveMinLot) return null;
 
   const unitShip =
     range <= 0
@@ -746,9 +750,9 @@ function evaluatePair(
 
   const clearsAt = (k: number): boolean => energyWelfareOk(k) && marginalBid(k) > marginalAsk(k) + GAIN_EPS;
 
-  if (!clearsAt(minLot)) return null;
+  if (!clearsAt(effectiveMinLot)) return null;
 
-  let lo = minLot;
+  let lo = effectiveMinLot;
   let hi = maxPhys;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
@@ -846,6 +850,7 @@ function computeResidualUses(w: WorkingRoom): Partial<Record<ResourceConstant, U
  */
 export function planDarkPool(rooms: readonly RoomDarkState[], options: PlanDarkPoolOptions = {}): DarkPoolResult {
   const minLot = options.minLot ?? MIN_LOT;
+  const minEnergyBatch = Math.max(minLot, Math.floor(options.minEnergyBatch ?? minLot));
   const defaultEnergyReserve = options.defaultEnergyReserve ?? DEFAULT_ENERGY_RESERVE;
   const defaultMaxFuel = options.defaultMaxFuel ?? Infinity;
   const debtTilt = options.debtTilt ?? DEFAULT_DEBT_TILT;
@@ -923,6 +928,7 @@ export function planDarkPool(rooms: readonly RoomDarkState[], options: PlanDarkP
             }
             const cand = evaluatePair(candSender, candReceiver, candResource, {
               minLot,
+              minEnergyBatch,
               defaultEnergyReserve,
               defaultMaxFuel,
               empireCredit,
@@ -2198,6 +2204,7 @@ export interface DarkPoolHaulOrder {
   count?: number;
   lotAmount?: number;
   fuelCost?: number;
+  sendEveryTicks?: number;
   spawnPartsEt: number;
   spawnTickWorth: number;
   askEnergy: number;
@@ -2211,6 +2218,7 @@ export interface DarkPoolHaulOrder {
 
 export interface PlanDarkPoolHaulsOptions {
   minLot?: number;
+  minTermEnergyBatch?: number;
   minFlowEt?: number;
   maxHaulRoomDist?: number;
   tilesPerRoom?: number;
@@ -2226,6 +2234,50 @@ export interface PlanDarkPoolHaulsOptions {
   distance?: (fromRoom: string, toRoom: string) => number;
   distFn?: (fromRoom: string, toRoom: string, range: number) => number;
   costFn?: (amount: number, fromRoom: string, toRoom: string, range: number) => number;
+}
+
+export interface TerminalEnergyBatchInput {
+  flowEt: number;
+  range: number;
+  maxSendable: number;
+  terminalFree: number;
+  haveEnergy?: number;
+  terminalCooldown?: number;
+  minBatch?: number;
+  minLot?: number;
+  useFullLot?: boolean;
+  costFn?: (amount: number, fromRoom: string, toRoom: string, range: number) => number;
+  fromRoom?: string;
+  toRoom?: string;
+}
+
+export interface TerminalEnergyBatch {
+  amount: number;
+  cost: number;
+  cadenceTicks: number;
+  batched: boolean;
+}
+
+export interface SpawnlessHaulInput {
+  room: string;
+  rcl: number;
+  account: RoomCreditAccount;
+  buildEnergyEt: number;
+  upgradeEnergyEt?: number;
+  remainingBuildProgress?: number;
+  bufferedEnergy?: number;
+  existingInflowEt?: number;
+  maxInflowEt?: number;
+  targetFloat?: number;
+  dist?: number;
+  worthPerEnergy?: number;
+  uses?: Partial<Record<ResourceConstant, Use[]>>;
+  committedCredits?: number;
+}
+
+export interface SpawnlessHaulTarget {
+  state: HaulRoomState;
+  demand: EnergyHaulDemand;
 }
 
 export interface DarkPoolHaulResult {
@@ -2265,8 +2317,9 @@ interface HaulDemandTracker {
   allocatedInflowEt: number;
   remainingDemandEt: number;
   maxInflowEt: number;
-  effectiveTargetFloat: number;
-  remainingFloat: number;
+  explicitTargetFloat: number;
+  buffered: number;
+  committedFloat: number;
 }
 
 interface HaulCandidate {
@@ -2296,18 +2349,128 @@ function energyUsesForRoom(uses: Partial<Record<ResourceConstant, Use[]>> | unde
   return uses[eKey] ?? uses["energy" as ResourceConstant] ?? EMPTY_USES;
 }
 
-function resolveDefaultTargetFloat(state: HaulRoomState): number {
-  if (state.hasBank === false) {
-    return state.rcl <= 2 ? DEFAULT_BANKLESS_FLOAT_LOW : DEFAULT_BANKLESS_FLOAT_HIGH;
-  }
-  return Infinity;
+export function banklessTargetFloat(rcl: number, dist: number, pileFloat = DEFAULT_PILE_FLOAT): number {
+  const base = rcl <= 2 ? DEFAULT_BANKLESS_FLOAT_LOW : DEFAULT_BANKLESS_FLOAT_HIGH;
+  const rate = rcl <= 2 ? 30 : 60;
+  const d = Number.isFinite(dist) && dist > 0 ? dist : 0;
+  return Math.min(Math.max(0, pileFloat), Math.max(base, 2 * d * rate));
 }
 
-function resolveEffectiveTargetFloat(demand: EnergyHaulDemand, recipient: HaulRoomState): number {
+export function isTerminalFullForEnergy(
+  terminalFree: number | undefined,
+  minBatch = DEFAULT_MIN_TERM_ENERGY_BATCH
+): boolean {
+  if (terminalFree === undefined || !Number.isFinite(terminalFree)) return false;
+  return Math.max(0, Math.floor(terminalFree)) < Math.max(1, Math.floor(minBatch));
+}
+
+export function resolveTerminalEnergyBatch(input: TerminalEnergyBatchInput): TerminalEnergyBatch | null {
+  const flowEt = readNonNegNumber(input.flowEt);
+  const minLot = Math.max(1, Math.floor(input.minLot ?? MIN_LOT));
+  const minBatch = Math.max(minLot, Math.floor(input.minBatch ?? DEFAULT_MIN_TERM_ENERGY_BATCH));
+  const maxSendable = Math.max(0, Math.floor(input.maxSendable));
+  if (flowEt <= 0 || maxSendable < minBatch || isTerminalFullForEnergy(input.terminalFree, minBatch)) return null;
+  const terminalFree = Math.max(0, Math.floor(input.terminalFree));
+  const cooldown = Math.max(1, Math.floor(input.terminalCooldown ?? DEFAULT_TERMINAL_COOLDOWN));
+  const range = Number.isFinite(input.range) && input.range > 0 ? input.range : 0;
+  const rawDesired = Math.floor(flowEt * cooldown);
+  const baseAmount = Math.min(maxSendable, terminalFree, Math.max(minBatch, rawDesired));
+  if (baseAmount < minBatch) return null;
+  const costAt = (q: number): number =>
+    input.costFn && input.fromRoom !== undefined && input.toRoom !== undefined
+      ? input.costFn(q, input.fromRoom, input.toRoom, range)
+      : range > 0
+      ? Math.ceil(q * shipShare(range))
+      : 0;
+  let amount = baseAmount;
+  let cost = costAt(amount);
+  if (input.useFullLot !== false && range > 0) {
+    const full = Math.min(fullLot(baseAmount, range), maxSendable, terminalFree);
+    if (full > amount) {
+      const fullCost = costAt(full);
+      if (input.haveEnergy === undefined || input.haveEnergy >= full + fullCost) {
+        amount = full;
+        cost = fullCost;
+      }
+    }
+  }
+  if (input.haveEnergy !== undefined && input.haveEnergy < amount + cost) return null;
+  const batched = baseAmount > rawDesired;
+  const cadenceTicks = batched ? Math.max(cooldown, Math.ceil(amount / flowEt)) : cooldown;
+  return {
+    amount,
+    cost,
+    cadenceTicks,
+    batched
+  };
+}
+
+export function shouldSendTerminalEnergyBatch(
+  elapsedTicks: number,
+  batch: Pick<TerminalEnergyBatch, "amount" | "cost" | "cadenceTicks">,
+  haveEnergy: number,
+  terminalFree: number | undefined,
+  terminalCooldown = 0
+): boolean {
+  if (terminalCooldown > 0) return false;
+  if (isTerminalFullForEnergy(terminalFree, batch.amount)) return false;
+  if (haveEnergy < batch.amount + batch.cost) return false;
+  return elapsedTicks >= batch.cadenceTicks;
+}
+
+export function buildSpawnlessHaulTarget(input: SpawnlessHaulInput): SpawnlessHaulTarget | null {
+  const buildEt = readNonNegNumber(input.buildEnergyEt);
+  const upgradeEt = readNonNegNumber(input.upgradeEnergyEt);
+  const hasBuildRemaining =
+    input.remainingBuildProgress === undefined || readNonNegNumber(input.remainingBuildProgress) > 0;
+  const demandFlowEt = (hasBuildRemaining ? buildEt : 0) + upgradeEt;
+  if (demandFlowEt <= 0) return null;
+  const bufferedEnergy = readNonNegNumber(input.bufferedEnergy);
+  const existingInflowEt = readNonNegNumber(input.existingInflowEt);
+  const maxInflowEt = input.maxInflowEt !== undefined ? Math.max(0, input.maxInflowEt) : demandFlowEt;
+  const explicitTargetFloat = input.targetFloat !== undefined ? Math.max(0, input.targetFloat) : undefined;
+  const computedTargetFloat =
+    explicitTargetFloat !== undefined
+      ? explicitTargetFloat
+      : input.dist !== undefined
+      ? banklessTargetFloat(input.rcl, input.dist)
+      : undefined;
+  const worthPerEnergy = input.worthPerEnergy !== undefined ? Math.max(0, input.worthPerEnergy) : 1.4;
+  const state: HaulRoomState = {
+    room: input.room,
+    rcl: input.rcl,
+    hasBank: false,
+    hasTerminal: false,
+    bufferedEnergy,
+    inflowEt: existingInflowEt,
+    maxInflowEt,
+    ...(computedTargetFloat !== undefined ? { targetFloat: computedTargetFloat } : {}),
+    allowSend: false,
+    allowHaul: false,
+    allowReceive: true,
+    uses: input.uses ?? { [energyResourceKey()]: [{ worth: worthPerEnergy, amount: DEFAULT_PILE_FLOAT }] },
+    ...(input.committedCredits !== undefined ? { committedCredits: input.committedCredits } : {}),
+    account: { ...input.account }
+  };
+  const demand: EnergyHaulDemand = {
+    recipientRoom: input.room,
+    flowEt: demandFlowEt,
+    existingInflowEt,
+    maxInflowEt,
+    ...(computedTargetFloat !== undefined ? { targetFloat: computedTargetFloat } : {}),
+    bufferedEnergy,
+    worthPerEnergy,
+    ...(input.dist !== undefined ? { dist: input.dist } : {}),
+    allowTerminal: false,
+    allowHaul: true
+  };
+  return { state, demand };
+}
+
+function resolveExplicitTargetFloat(demand: EnergyHaulDemand, recipient: HaulRoomState): number {
   const fromDemand = demand.targetFloat !== undefined ? Math.max(0, demand.targetFloat) : Infinity;
   const fromRoom = recipient.targetFloat !== undefined ? Math.max(0, recipient.targetFloat) : Infinity;
-  const explicit = Math.min(fromDemand, fromRoom);
-  return Number.isFinite(explicit) ? explicit : resolveDefaultTargetFloat(recipient);
+  return Math.min(fromDemand, fromRoom);
 }
 
 function buildHaulEnergyState(
@@ -2472,6 +2635,8 @@ export function planDarkPoolHauls(
   options: PlanDarkPoolHaulsOptions = {}
 ): DarkPoolHaulResult {
   const minLot = options.minLot ?? MIN_LOT;
+  const hasExplicitTermBatch = options.minTermEnergyBatch !== undefined;
+  const minTermBatch = Math.max(minLot, Math.floor(options.minTermEnergyBatch ?? minLot));
   const minFlowEt = Math.max(GAIN_EPS, options.minFlowEt ?? DEFAULT_MIN_HAUL_FLOW_ET);
   const maxHaulRoomDist = options.maxHaulRoomDist ?? DEFAULT_MAX_LEND_DIST;
   const tilesPerRoom = options.tilesPerRoom ?? DEFAULT_TILES_PER_ROOM;
@@ -2532,7 +2697,7 @@ export function planDarkPoolHauls(
       demand.existingInflowEt !== undefined ? demand.existingInflowEt : recipient.state.inflowEt
     );
     const remainingDemandEt = Math.max(0, readNonNegNumber(demand.flowEt) - initialExistingInflowEt);
-    const effectiveTargetFloat = resolveEffectiveTargetFloat(demand, recipient.state);
+    const explicitTargetFloat = resolveExplicitTargetFloat(demand, recipient.state);
     const buffered = readNonNegNumber(
       demand.bufferedEnergy !== undefined
         ? demand.bufferedEnergy
@@ -2551,8 +2716,9 @@ export function planDarkPoolHauls(
       allocatedInflowEt: initialExistingInflowEt,
       remainingDemandEt,
       maxInflowEt,
-      effectiveTargetFloat,
-      remainingFloat: Number.isFinite(effectiveTargetFloat) ? Math.max(0, effectiveTargetFloat - buffered) : Infinity
+      explicitTargetFloat,
+      buffered,
+      committedFloat: 0
     });
   }
 
@@ -2617,8 +2783,16 @@ export function planDarkPoolHauls(
               ? options.distFn(donor.state.room, recipient.state.room, range)
               : range * tilesPerRoom;
 
-          const floatCapEt = Number.isFinite(tracker.remainingFloat)
-            ? Math.max(0, tracker.remainingFloat / (2 * Math.max(1, dist)) - tracker.initialExistingInflowEt)
+          const effTargetFloat = Number.isFinite(tracker.explicitTargetFloat)
+            ? tracker.explicitTargetFloat
+            : recipient.state.hasBank === false
+            ? banklessTargetFloat(recipient.state.rcl, dist)
+            : Infinity;
+          const remainingFloat = Number.isFinite(effTargetFloat)
+            ? Math.max(0, effTargetFloat - tracker.buffered - tracker.committedFloat)
+            : Infinity;
+          const floatCapEt = Number.isFinite(remainingFloat)
+            ? Math.max(0, remainingFloat / (2 * Math.max(1, dist)) - tracker.initialExistingInflowEt)
             : Infinity;
           const capDemandEt = Math.min(tracker.remainingDemandEt, inflowHeadroomEt, floatCapEt);
           if (capDemandEt < minFlowEt) continue;
@@ -2631,7 +2805,7 @@ export function planDarkPoolHauls(
             hasActiveHaulTerminal(recipient.state) &&
             (donor.state.terminalCooldown ?? 0) <= 0 &&
             !usedTerminalSenders.has(donor.state.room) &&
-            recipient.termFree >= minLot;
+            !isTerminalFullForEnergy(recipient.termFree, minTermBatch);
 
           if (termEligible) {
             const termLoss = useDefaultCost
@@ -2651,20 +2825,49 @@ export function planDarkPoolHauls(
               range,
               costFn
             );
-            if (maxLot >= minLot) {
+            if (maxLot >= minTermBatch) {
               const maxByExport = donor.exportLeft / (1 + termLoss);
               const maxByTermFree = maxLot / terminalCooldown;
               let flowEt = Math.min(capDemandEt, maxByExport, maxByTermFree);
               if (flowEt >= minFlowEt) {
-                let lotAmount = Math.min(maxLot, Math.floor(flowEt * terminalCooldown));
-                if (lotAmount >= minLot) {
-                  if (useDefaultCost && lotAmount * termLoss > 0) {
-                    const rounded = Math.min(fullLot(lotAmount, range), maxLot);
-                    if (rounded > lotAmount && rounded / terminalCooldown <= Math.min(capDemandEt, maxByExport)) {
-                      lotAmount = rounded;
-                    }
+                let lotAmount = 0;
+                let fuelCost = 0;
+                let sendEveryTicks = terminalCooldown;
+                let haveLot = false;
+                if (hasExplicitTermBatch) {
+                  const batch = resolveTerminalEnergyBatch({
+                    flowEt,
+                    range,
+                    maxSendable: maxLot,
+                    terminalFree: recipient.termFree,
+                    terminalCooldown,
+                    minBatch: minTermBatch,
+                    minLot,
+                    useFullLot: useDefaultCost,
+                    costFn,
+                    fromRoom: donor.state.room,
+                    toRoom: recipient.state.room
+                  });
+                  if (batch) {
+                    lotAmount = batch.amount;
+                    fuelCost = batch.cost;
+                    sendEveryTicks = batch.cadenceTicks;
+                    haveLot = true;
                   }
-                  const fuelCost = costFn(lotAmount, donor.state.room, recipient.state.room, range);
+                } else {
+                  lotAmount = Math.min(maxLot, Math.floor(flowEt * terminalCooldown));
+                  if (lotAmount >= minLot) {
+                    if (useDefaultCost && lotAmount * termLoss > 0) {
+                      const rounded = Math.min(fullLot(lotAmount, range), maxLot);
+                      if (rounded > lotAmount && rounded / terminalCooldown <= Math.min(capDemandEt, maxByExport)) {
+                        lotAmount = rounded;
+                      }
+                    }
+                    fuelCost = costFn(lotAmount, donor.state.room, recipient.state.room, range);
+                    haveLot = true;
+                  }
+                }
+                if (haveLot) {
                   const donorDrawEt = flowEt * (1 + termLoss);
                   const { vDonor, vRecv } = evaluateChannelEnergy(donor, recipient, d, lotAmount + fuelCost, lotAmount);
                   const ask = haulAskBreakdown({
@@ -2679,9 +2882,40 @@ export function planDarkPoolHauls(
                     if (settlementTicks > 0 && ask.askCredits > 0) {
                       flowEt = Math.min(flowEt, recipient.availCredits / (ask.askCredits * settlementTicks));
                     }
-                    lotAmount = Math.min(lotAmount, Math.floor(flowEt * terminalCooldown));
-                    if (flowEt >= minFlowEt && lotAmount >= minLot) {
-                      const settledFuel = costFn(lotAmount, donor.state.room, recipient.state.room, range);
+                    let settledLot = 0;
+                    let settledFuel = 0;
+                    let settledEvery = sendEveryTicks;
+                    let haveSettled = false;
+                    if (flowEt >= minFlowEt) {
+                      if (hasExplicitTermBatch) {
+                        const settledBatch = resolveTerminalEnergyBatch({
+                          flowEt,
+                          range,
+                          maxSendable: maxLot,
+                          terminalFree: recipient.termFree,
+                          terminalCooldown,
+                          minBatch: minTermBatch,
+                          minLot,
+                          useFullLot: useDefaultCost,
+                          costFn,
+                          fromRoom: donor.state.room,
+                          toRoom: recipient.state.room
+                        });
+                        if (settledBatch) {
+                          settledLot = settledBatch.amount;
+                          settledFuel = settledBatch.cost;
+                          settledEvery = settledBatch.cadenceTicks;
+                          haveSettled = true;
+                        }
+                      } else {
+                        settledLot = Math.min(lotAmount, Math.floor(flowEt * terminalCooldown));
+                        if (settledLot >= minLot) {
+                          settledFuel = costFn(settledLot, donor.state.room, recipient.state.room, range);
+                          haveSettled = true;
+                        }
+                      }
+                    }
+                    if (haveSettled) {
                       const cappedBid =
                         settlementTicks > 0
                           ? Math.min(bidCredits, recipient.availCredits / (flowEt * settlementTicks))
@@ -2702,8 +2936,9 @@ export function planDarkPoolHauls(
                             partsPerEnergy: 0,
                             donorDrawEt: Math.min(donorDrawEt, flowEt * (1 + termLoss)),
                             range,
-                            lotAmount,
+                            lotAmount: settledLot,
                             fuelCost: settledFuel,
+                            sendEveryTicks: settledEvery,
                             spawnPartsEt: 0,
                             spawnTickWorth: 0,
                             askEnergy: ask.askEnergy,
@@ -2847,8 +3082,8 @@ export function planDarkPoolHauls(
 
       winTracker.remainingDemandEt = Math.max(0, winTracker.remainingDemandEt - order.flowEt);
       winTracker.allocatedInflowEt += order.flowEt;
-      if (Number.isFinite(winTracker.remainingFloat) && order.dist !== undefined) {
-        winTracker.remainingFloat = Math.max(0, winTracker.remainingFloat - order.flowEt * 2 * Math.max(1, order.dist));
+      if (order.dist !== undefined) {
+        winTracker.committedFloat += order.flowEt * 2 * Math.max(1, order.dist);
       }
 
       orders.push(order);
@@ -2873,14 +3108,15 @@ export function planDarkPoolHauls(
       ? Math.max(0, tracker.maxInflowEt - tracker.allocatedInflowEt)
       : Infinity;
     if (inflowHeadroom < minFlowEt) continue;
+    const hasFloatCap = Number.isFinite(tracker.explicitTargetFloat) || tracker.recipient.state.hasBank === false;
     residualDemands.push({
       ...tracker.demand,
       flowEt: tracker.remainingDemandEt,
       existingInflowEt: tracker.allocatedInflowEt,
-      ...(Number.isFinite(tracker.effectiveTargetFloat)
+      ...(hasFloatCap
         ? {
-            targetFloat: tracker.effectiveTargetFloat,
-            bufferedEnergy: Math.max(0, tracker.effectiveTargetFloat - tracker.remainingFloat)
+            ...(Number.isFinite(tracker.explicitTargetFloat) ? { targetFloat: tracker.explicitTargetFloat } : {}),
+            bufferedEnergy: tracker.buffered + tracker.committedFloat
           }
         : {})
     });
