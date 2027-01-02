@@ -8,11 +8,13 @@
  */
 "use strict";
 
+const C = require("@screeps/common/lib/constants");
 const { FastSim } = require("./fastSim");
 const { ROOM_SPECS, makeGrid } = require("./world3x3v2");
 const {
   DEFAULT_CPU_PRICE,
   DEFAULT_RCL8_CP_WEIGHT,
+  bankEnergyOf,
   ownedRoomsOf,
   colonyBankEnergyOf,
   colonyNonEnergyStockOf,
@@ -28,6 +30,7 @@ const {
 const EXTENSION_COUNTS = { 1: 0, 2: 5, 3: 10, 4: 20, 5: 30, 6: 40, 7: 50, 8: 60 };
 const EXTENSION_SIZE = { 7: 100, 8: 200 };
 const SPAWN_COUNTS = { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 2, 8: 3 };
+const TOWER_COUNTS = { 1: 0, 2: 0, 3: 1, 4: 1, 5: 2, 6: 2, 7: 3, 8: 6 };
 
 function parseRoomCoord(name) {
   const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
@@ -159,6 +162,12 @@ function makeOwnedRoomObjects(roomName, cfg = {}) {
   }
   if (cfg.ctrlContainer !== false && rcl >= 3) {
     objects.push({ type: "container", x: 25, y: 12, energy: cfg.ctrlContainerEnergy || 0 });
+  }
+  if (cfg.towers) {
+    const tCount = typeof cfg.towers === "number" ? cfg.towers : TOWER_COUNTS[rcl] || 0;
+    for (let i = 0; i < tCount; i++) {
+      objects.push({ type: "tower", x: 45, y: 4 + 2 * i, energy: 1000 });
+    }
   }
   if (cfg.mineral) {
     objects.push({ type: "mineral", ...cfg.mineral });
@@ -544,6 +553,170 @@ const FEED_CASES = [
       sim.addRoom("W2N1", makeClusterTerrain("W2N1", rooms), makeUnownedRoomObjects({ sources: [[10, 25], [40, 25]] }));
       sim.addRoom("W2N2", makeClusterTerrain("W2N2", rooms), makeUnownedRoomObjects({ sources: [[25, 35]] }));
     }
+  },
+  {
+    id: "rcl5-aid-by-r7",
+    suite: "feed",
+    ticks: 2000,
+    gclLevel: 2,
+    targetRoom: "W1N2",
+    motherRooms: ["W1N1"],
+    desc: "Adjacent RCL7 (250k, no terminal) aids near-RCL6 1-src RCL5 (85%, 5k)",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2"];
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", { rcl: 7, storageEnergy: 250000, towers: true })
+      );
+      sim.addRoom(
+        "W1N2",
+        makeClusterTerrain("W1N2", rooms),
+        makeOwnedRoomObjects("W1N2", {
+          rcl: 5,
+          progress: Math.round(C.CONTROLLER_LEVELS[5] * 0.85),
+          storageEnergy: 5000,
+          sources: [[14, 21]],
+          towers: true
+        })
+      );
+    }
+  },
+  {
+    id: "rcl5-aid-by-r6",
+    suite: "feed",
+    ticks: 2000,
+    gclLevel: 2,
+    targetRoom: "W1N2",
+    motherRooms: ["W1N1"],
+    desc: "Adjacent RCL6 (180k, no terminal) aids near-RCL6 1-src RCL5 (85%, 5k)",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2"];
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", { rcl: 6, storageEnergy: 180000, towers: true })
+      );
+      sim.addRoom(
+        "W1N2",
+        makeClusterTerrain("W1N2", rooms),
+        makeOwnedRoomObjects("W1N2", {
+          rcl: 5,
+          progress: Math.round(C.CONTROLLER_LEVELS[5] * 0.85),
+          storageEnergy: 5000,
+          sources: [[14, 21]],
+          towers: true
+        })
+      );
+    }
+  },
+  {
+    id: "rcl5-aid-by-r5",
+    suite: "feed",
+    ticks: 2000,
+    gclLevel: 2,
+    targetRoom: "W1N2",
+    motherRooms: ["W1N1"],
+    desc: "Rich 2-src RCL5 (150k) aids poor near-RCL6 1-src RCL5 (85%, 5k)",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2"];
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", { rcl: 5, storageEnergy: 150000, towers: true })
+      );
+      sim.addRoom(
+        "W1N2",
+        makeClusterTerrain("W1N2", rooms),
+        makeOwnedRoomObjects("W1N2", {
+          rcl: 5,
+          progress: Math.round(C.CONTROLLER_LEVELS[5] * 0.85),
+          storageEnergy: 5000,
+          sources: [[14, 21]],
+          towers: true
+        })
+      );
+    }
+  },
+  {
+    id: "rcl4-aid-by-r6",
+    suite: "feed",
+    ticks: 2000,
+    gclLevel: 2,
+    targetRoom: "W1N2",
+    motherRooms: ["W1N1"],
+    desc: "Adjacent RCL6 (180k, no terminal) aids near-RCL5 1-src RCL4 (85%, 5k)",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2"];
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", { rcl: 6, storageEnergy: 180000, towers: true })
+      );
+      sim.addRoom(
+        "W1N2",
+        makeClusterTerrain("W1N2", rooms),
+        makeOwnedRoomObjects("W1N2", {
+          rcl: 4,
+          progress: Math.round(C.CONTROLLER_LEVELS[4] * 0.85),
+          storageEnergy: 5000,
+          sources: [[14, 21]],
+          towers: true
+        })
+      );
+    }
+  },
+  {
+    id: "rcl5-nopong",
+    suite: "feed",
+    ticks: 1500,
+    gclLevel: 2,
+    targetRoom: "W1N2",
+    motherRooms: ["W1N1", "W1N2"],
+    desc: "Near-equal 2-src RCL5 pair (60k vs 70k, both 20%) sends zero energy",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2"];
+      const progress = Math.round(C.CONTROLLER_LEVELS[5] * 0.2);
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", { rcl: 5, progress, storageEnergy: 60000, towers: true })
+      );
+      sim.addRoom(
+        "W1N2",
+        makeClusterTerrain("W1N2", rooms),
+        makeOwnedRoomObjects("W1N2", { rcl: 5, progress, storageEnergy: 70000, towers: true })
+      );
+    }
+  },
+  {
+    id: "rcl5-2hop-r8",
+    suite: "feed",
+    ticks: 2000,
+    gclLevel: 2,
+    targetRoom: "W1N3",
+    motherRooms: ["W1N1"],
+    desc: "RCL8 (350k, no terminal) 2 hops away aids near-RCL6 1-src RCL5 (85%, 5k)",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2", "W1N3"];
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", { rcl: 8, storageEnergy: 350000, towers: true })
+      );
+      sim.addRoom("W1N2", makeClusterTerrain("W1N2", rooms), makeUnownedRoomObjects({ sources: [] }));
+      sim.addRoom(
+        "W1N3",
+        makeClusterTerrain("W1N3", rooms),
+        makeOwnedRoomObjects("W1N3", {
+          rcl: 5,
+          progress: Math.round(C.CONTROLLER_LEVELS[5] * 0.85),
+          storageEnergy: 5000,
+          sources: [[14, 21]],
+          towers: true
+        })
+      );
+    }
   }
 ];
 
@@ -576,6 +749,14 @@ function runClusterCase(
   const gclStart = (sim.users.bot && sim.users.bot.gcl) || 0;
   const bankStart = colonyBankEnergyOf(sim.roomObjects);
   const stockStart = colonyNonEnergyStockOf(sim.roomObjects);
+  const donorRooms = (caseSpec.motherRooms || []).filter(r => r !== activeTarget);
+  const donorBankStart =
+    donorRooms.length > 0 ? donorRooms.reduce((s, r) => s + bankEnergyOf(sim.roomObjects, r), 0) : null;
+  const targetBankStart = activeTarget ? bankEnergyOf(sim.roomObjects, activeTarget) : null;
+  const targetCtrlStart = activeTarget
+    ? Object.values(sim.roomObjects).find(o => o && o.room === activeTarget && o.type === "controller")
+    : null;
+  const targetRclStart = targetCtrlStart ? targetCtrlStart.level || 0 : 0;
 
   const terminalFlows = {};
   const seenPairs = new Set();
@@ -595,11 +776,34 @@ function runClusterCase(
     seenPairs.add(fwd);
   };
 
+  const haulFlows = {};
+  const seenHaulPairs = new Set();
+  let reverseHaul = 0;
+  let haulDrops = 0;
+  let haulSentEnergy = 0;
+  const landHaulRe = /^haul:spawn:([WE]\d+[NS]\d+)->(?:bank|spawn):([WE]\d+[NS]\d+)$/;
+
+  sim.onCreepAction = (creep, action, delta) => {
+    if ((action !== "transfer" && action !== "drop") || !(delta < 0)) return;
+    const job = ((sim.memoryData.creeps || {})[creep.name] || {}).job || "";
+    const m = landHaulRe.exec(job);
+    if (!m || m[1] === m[2] || creep.room !== m[2]) return;
+    const delivered = -delta;
+    haulDrops += 1;
+    haulSentEnergy += delivered;
+    const fwd = `${m[1]}->${m[2]}`;
+    const rev = `${m[2]}->${m[1]}`;
+    haulFlows[fwd] = (haulFlows[fwd] || 0) + delivered;
+    if (seenHaulPairs.has(rev)) reverseHaul += 1;
+    seenHaulPairs.add(fwd);
+  };
+
   let tClaimed = null;
   let tUnclaimed = null;
   let tSpawnSite = null;
   let tSpawnBuilt = null;
   let tChildOwnCreep = null;
+  let tTargetLevelUp = null;
   let claimerSpawns = 0;
   let reserverSpawns = 0;
   const seenSpawned = new Set();
@@ -630,6 +834,15 @@ function runClusterCase(
       }
       if (activeTarget && o.room === activeTarget) {
         if (tClaimed === null && o.type === "controller" && o.user === "bot") tClaimed = i;
+        if (
+          tTargetLevelUp === null &&
+          targetRclStart >= 1 &&
+          o.type === "controller" &&
+          o.user === "bot" &&
+          (o.level || 0) > targetRclStart
+        ) {
+          tTargetLevelUp = i;
+        }
         if (tSpawnSite === null && ((o.type === "constructionSite" && o.structureType === "spawn") || o.type === "spawn")) {
           tSpawnSite = i;
         }
@@ -647,6 +860,9 @@ function runClusterCase(
   const stockEnd = colonyNonEnergyStockOf(sim.roomObjects);
   const mineralCredit = resourceCredit(stockStart, stockEnd);
   const bankDelta = bankEnd - bankStart;
+  const donorBankEnd =
+    donorRooms.length > 0 ? donorRooms.reduce((s, r) => s + bankEnergyOf(sim.roomObjects, r), 0) : null;
+  const targetBankEnd = activeTarget ? bankEnergyOf(sim.roomObjects, activeTarget) : null;
 
   let harvested = 0;
   let built = 0;
@@ -729,6 +945,11 @@ function runClusterCase(
     bankStart,
     bankEnd,
     bufDelta: bankEnd - bankStart,
+    donorRooms,
+    donorBankStart,
+    donorBankEnd,
+    targetBankStart,
+    targetBankEnd,
     ownedRoomsStart: ownedStartNames,
     ownedRoomsEnd: ownedEnd.length,
     ownedRoomNamesEnd,
@@ -742,15 +963,18 @@ function runClusterCase(
     targetSources,
     claimed: Boolean(targetMeta),
     tClaimed,
+    tTargetLevelUp,
     tSpawnSite,
     tSpawnBuilt,
     tChildOwnCreep,
+    targetRclStart,
     targetRclEnd: targetMeta ? targetMeta.level : 0,
     targetSpawnsEnd: targetMeta ? targetMeta.spawns : 0,
     targetHasTerminal: targetMeta ? targetMeta.hasTerminal : false,
     targetHarvestEt: Number(((targetAudit.harvested || 0) / denom).toFixed(2)),
     targetBuilt: Math.round(targetAudit.built || 0),
     targetUpgraded: Math.round(targetAudit.upgraded || 0),
+    targetUpPerTick: Number(((targetAudit.upgraded || 0) / denom).toFixed(2)),
     claimerSpawns,
     reserverSpawns,
     terminalSends,
@@ -758,6 +982,10 @@ function runClusterCase(
     terminalTax,
     reverseSends,
     terminalFlows,
+    haulDrops,
+    haulSentEnergy,
+    reverseHaul,
+    haulFlows,
     errors: sim.errors.length
   };
 }
