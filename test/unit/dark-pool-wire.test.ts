@@ -280,6 +280,19 @@ describe("dark-pool-wire: runtime ledger, settlement, atomic execution, and trad
     assert.equal(afterSend.accounts.W1N2.balance, repeat.accounts.W1N2.balance - 50_000);
   });
 
+  it("keeps treasury non-negative in settleCreditLedger after unattributed order-creation fees without sweeps", () => {
+    const rooms = ["W1N1", "W1N2"];
+    const policies = {
+      W1N1: defaultRoomCreditPolicy(6, false, true),
+      W1N2: defaultRoomCreditPolicy(6, false, true)
+    };
+    const t10 = settleCreditLedger(undefined, { credits: 100_000 }, rooms, 10, policies);
+    assert.equal(t10.treasury, 0);
+    const t11 = settleCreditLedger(t10, { credits: 100_000 - 8_873 }, rooms, 11, policies);
+    assert.equal(t11.treasury, 0, "unattributed fee must not leave treasury negative");
+    assert.closeTo(t11.treasury + sumBalances(t11), 91_127, 1e-6);
+  });
+
   it("executes dark-pool sends in runMineralSharing, keeps Memory.opsCredits conserved, and ignores failed sends", () => {
     const donor = makeHome("W0N0", {
       rcl: 8,

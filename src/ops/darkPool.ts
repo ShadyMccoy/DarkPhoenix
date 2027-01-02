@@ -212,6 +212,31 @@ export function stepTreasury(ledger: EmpireCreditLedger, maxDrip = Infinity): Em
     accounts[room] = acc;
   }
 
+  if (treasury < 0 && names.length > 0) {
+    let deficit = -treasury;
+    const positiveHeadroom = names.filter(r => roomCreditHeadroom(accounts[r]) > GAIN_EPS);
+    let totalHeadroom = 0;
+    for (const r of positiveHeadroom) totalHeadroom += roomCreditHeadroom(accounts[r]);
+    if (totalHeadroom > 0) {
+      const drawn = Math.min(deficit, totalHeadroom);
+      for (const r of positiveHeadroom) {
+        accounts[r].balance -= drawn * (roomCreditHeadroom(accounts[r]) / totalHeadroom);
+      }
+      deficit = Math.max(0, deficit - drawn);
+    }
+    if (deficit > GAIN_EPS) {
+      const weighted = names.filter(r => (accounts[r].dripWeight ?? 0) > 0);
+      const payers = weighted.length > 0 ? weighted : names;
+      let totalWeight = 0;
+      for (const r of payers) totalWeight += weighted.length > 0 ? accounts[r].dripWeight ?? 0 : 1;
+      for (const r of payers) {
+        const w = weighted.length > 0 ? accounts[r].dripWeight ?? 0 : 1;
+        accounts[r].balance -= deficit * (w / totalWeight);
+      }
+    }
+    treasury = 0;
+  }
+
   let pool = Math.max(0, Math.min(treasury, Math.max(0, maxDrip)));
   if (pool <= 0) return { treasury, accounts };
 
@@ -468,6 +493,36 @@ function sumBuyerBidCredits(
   return sum;
 }
 
+const RAW_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
+
+function totalUseAmount(uses: Use[]): number {
+  let sum = 0;
+  for (const u of uses) {
+    if (u.amount > 0 && u.worth > 0) sum += u.amount;
+  }
+  return sum;
+}
+
+function rawTransferCap(
+  sender: WorkingRoom,
+  receiver: WorkingRoom,
+  resource: ResourceConstant,
+  senderUses: Use[],
+  receiverUses: Use[]
+): number {
+  if (!RAW_MINERALS.has(resource)) return Infinity;
+  const senderTotal = roomTotalStock(sender, resource);
+  const receiverTotal = roomTotalStock(receiver, resource);
+  const senderReserve = ownReserveFor(sender, resource);
+  if (senderUses.length === 0 && senderReserve <= 0 && senderTotal > totalUseAmount(receiverUses)) {
+    return Infinity;
+  }
+  if (receiverTotal <= 0 && senderUses.length > 0) {
+    return Infinity;
+  }
+  return Math.max(0, Math.floor((senderTotal - receiverTotal) / 2));
+}
+
 function evaluatePair(
   sender: WorkingRoom,
   receiver: WorkingRoom,
@@ -498,6 +553,7 @@ function evaluatePair(
   const energyReserve = Math.max(0, sender.state.energyReserve ?? defaultEnergyReserve);
   const maxFuel = Math.max(0, sender.state.maxFuelPerSend ?? defaultMaxFuel);
   const isEnergy = isEnergyResource(resource);
+  const senderUses = usesFor(sender, resource);
 
   let maxPhys: number;
   if (isEnergy) {
@@ -518,9 +574,10 @@ function evaluatePair(
     if (inTerm < minLot) return null;
     const ownKeep = Math.max(0, ownReserveFor(sender, resource) - (sender.storStore[resource] ?? 0));
     const availTerm = Math.max(0, inTerm - ownKeep);
+    const rawCap = rawTransferCap(sender, receiver, resource, senderUses, receiverUses);
     const fuelBudget = Math.max(0, Math.min(senderTermEnergy - energyReserve, maxFuel));
     maxPhys = maxMineralSendable(
-      Math.min(availTerm, receiver.termFree),
+      Math.min(availTerm, receiver.termFree, rawCap),
       fuelBudget,
       sender.state.room,
       receiver.state.room,
@@ -539,13 +596,28 @@ function evaluatePair(
 
   const buyCeiling = externalBuyCeiling(receiver, resource, options.sharedMarket, liquidCredits, minLot);
   const sellFloor = externalSellFloor(sender, resource, unitShip, options.sharedMarket, minLot);
-  const senderUses = usesFor(sender, resource);
   const senderStock0 = roomTotalStock(sender, isEnergy ? eKey : resource);
   const senderEnergy0 = roomTotalStock(sender, eKey);
   const receiverStock0 = roomTotalStock(receiver, isEnergy ? eKey : resource);
   const sMarket = sender.state.market ?? options.sharedMarket;
   const baseWorth = isEnergy ? 1 : options.mineralCosts?.[resource] ?? baseResourceWorth(resource, sMarket);
   const holdDenom = Math.max(sender.creditValue, empireCredit);
+
+  const energyWelfareOk = (k: number): boolean => {
+    const recvWorth = nextWorth(receiverUses, receiverStock0 + k - 1);
+    if (recvWorth <= 0) return false;
+    if (isEnergy) {
+      const eDrawn = Math.ceil(k * (1 + unitShip));
+      const eWorthEnergy = roomEnergyWorthAt(sender, Math.max(0, senderEnergy0 - eDrawn));
+      return recvWorth > (1 + unitShip) * eWorthEnergy + GAIN_EPS;
+    }
+    const rSlot = Math.max(0, senderStock0 - k);
+    const senderUseWorth = nextWorth(senderUses, rSlot);
+    if (senderUseWorth <= 0) return true;
+    const fuelDrawn = unitShip > 0 ? Math.max(1, Math.ceil(k * unitShip)) : 0;
+    const eWorth = roomEnergyWorthAt(sender, Math.max(0, senderEnergy0 - fuelDrawn));
+    return recvWorth > senderUseWorth + unitShip * eWorth + GAIN_EPS;
+  };
 
   const marginalBid = (k: number): number => {
     const w = nextWorth(receiverUses, receiverStock0 + k - 1);
@@ -569,13 +641,15 @@ function evaluatePair(
     return Math.max(Math.max(useCredits, holdCredits) + fuelCredits, sellFloor);
   };
 
-  if (marginalBid(minLot) <= marginalAsk(minLot) + GAIN_EPS) return null;
+  const clearsAt = (k: number): boolean => energyWelfareOk(k) && marginalBid(k) > marginalAsk(k) + GAIN_EPS;
+
+  if (!clearsAt(minLot)) return null;
 
   let lo = minLot;
   let hi = maxPhys;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (marginalBid(mid) > marginalAsk(mid) + GAIN_EPS) lo = mid;
+    if (clearsAt(mid)) lo = mid;
     else hi = mid - 1;
   }
   const qEquil = lo;
