@@ -21,20 +21,26 @@ import {
   plainBuilderPartsForWork,
   siteLendPriority
 } from "./boostLend";
-import { BoostDose, compoundFallbackCost, creditRate, energyBidNet, nextWorth, takeBidNet } from "./trade";
 import {
+  BodyShape,
   BoostProfile,
   BuildBoost,
   UpgradeBoost,
   boostMult,
   boostedBuildRate,
   builderBodyFor,
+  haulerBodyFor,
+  haulerFleetFor,
   hunterBody,
   upgraderBody
 } from "../sizing";
+import { BoostDose, compoundFallbackCost, creditRate, energyBidNet, nextWorth, takeBidNet } from "./trade";
 import { CREEP_LIFE, SPAWN_TICKS_PER_PART, buildRate } from "../primitives";
 import { DEFAULT_ENERGY_RESERVE, maxMineralSendable, mineralSendCost, roomLinearDistance } from "./boostShare";
 import { MIN_LOT, Market, Use, creditWorth, fullLot, holdWorth, shipShare, usualWorth } from "./worth";
+import { scoreHaul } from "./defs/haul";
+import { scoreRoadHaul } from "./defs/roadHaul";
+import { scoreSpawn } from "./defs/shared";
 
 export const DEFAULT_CREDIT_TARGET = 100000;
 export const DEFAULT_DEBT_TILT = 0.25;
@@ -45,10 +51,15 @@ export const DEFAULT_DONOR_RESERVE_FLOOR = 500000;
 export const DEFAULT_DONOR_CEILING = 500000;
 export const DEFAULT_GROWTH_DRIP_WEIGHT = 1;
 export const DEFAULT_FOCUS_DRIP_WEIGHT = 3;
+export const DEFAULT_BANKLESS_FLOAT_LOW = 3000;
+export const DEFAULT_BANKLESS_FLOAT_HIGH = 6000;
+export const DEFAULT_PILE_FLOAT = 10000;
+export const DEFAULT_TERMINAL_COOLDOWN = 10;
 
 const GAIN_EPS = 1e-6;
 const FLOAT_EPS = 1e-12;
 const DEFAULT_MIN_SPAWN_FLOW_ET = 1;
+const DEFAULT_MIN_HAUL_FLOW_ET = 1;
 const DEFAULT_BUILD_POWER = 5;
 const EMPTY_USES: Use[] = [];
 const DEFAULT_HUNTER_BOOST_PROFILES: readonly BoostProfile[] = [
@@ -2091,6 +2102,805 @@ export function applyDarkPoolSpawn(
       ...ledger.accounts,
       [order.donorRoom]: { ...donorPrev, balance: donorPrev.balance + order.creditAmount },
       [order.recipientRoom]: { ...recipientPrev, balance: recipientPrev.balance - order.creditAmount }
+    }
+  };
+}
+
+export type EnergyTransportChannel = "terminal" | "haul";
+
+export interface HaulRouteSpec {
+  fromRoom: string;
+  toRoom: string;
+  dist: number;
+  roaded?: boolean;
+  tileCount?: number;
+  swampTiles?: number;
+  haulLoss?: number;
+  partsPerEnergy?: number;
+}
+
+export interface HaulAskInput {
+  haulLoss: number;
+  partsPerEnergy?: number;
+  energyWorth: number;
+  spawnTickWorth: number;
+  creditValue: number;
+}
+
+export interface HaulAskBreakdown {
+  haulLoss: number;
+  partsPerEnergy: number;
+  energyWorth: number;
+  spawnTickWorth: number;
+  transportEnergy: number;
+  spawnEnergy: number;
+  askEnergy: number;
+  askCredits: number;
+}
+
+export interface HaulRoomState {
+  room: string;
+  rcl: number;
+  bankNodeId?: string;
+  terminalNodeId?: string;
+  hasBank?: boolean;
+  hasTerminal?: boolean;
+  terminalCooldown?: number;
+  terminalFree?: number;
+  terminalStore?: Partial<Record<ResourceConstant, number>>;
+  storageStore?: Partial<Record<ResourceConstant, number>>;
+  stock?: Partial<Record<ResourceConstant, number>>;
+  energyCapacity?: number;
+  energyAvailable?: number;
+  bufferedEnergy?: number;
+  energyReserve?: number;
+  exportFlowEt?: number;
+  spawnSparePartsEt?: number;
+  spawnTickWorth?: number;
+  inflowEt?: number;
+  maxInflowEt?: number;
+  targetFloat?: number;
+  allowSend?: boolean;
+  allowHaul?: boolean;
+  allowReceive?: boolean;
+  uses?: Partial<Record<ResourceConstant, Use[]>>;
+  ownReserve?: Partial<Record<ResourceConstant, number>>;
+  market?: Market;
+  committedCredits?: number;
+  account: RoomCreditAccount;
+}
+
+export interface EnergyHaulDemand {
+  recipientRoom: string;
+  flowEt: number;
+  existingInflowEt?: number;
+  maxInflowEt?: number;
+  targetFloat?: number;
+  bufferedEnergy?: number;
+  worthPerEnergy?: number;
+  dist?: number;
+  allowTerminal?: boolean;
+  allowHaul?: boolean;
+}
+
+export interface DarkPoolHaulOrder {
+  channel: EnergyTransportChannel;
+  donorRoom: string;
+  recipientRoom: string;
+  flowEt: number;
+  haulLoss: number;
+  partsPerEnergy: number;
+  donorDrawEt: number;
+  range: number;
+  dist?: number;
+  body?: BodyShape;
+  count?: number;
+  lotAmount?: number;
+  fuelCost?: number;
+  spawnPartsEt: number;
+  spawnTickWorth: number;
+  askEnergy: number;
+  bidEnergy: number;
+  askCredits: number;
+  bidCredits: number;
+  unitPrice: number;
+  creditRateEt: number;
+  surplusCredits: number;
+}
+
+export interface PlanDarkPoolHaulsOptions {
+  minLot?: number;
+  minFlowEt?: number;
+  maxHaulRoomDist?: number;
+  tilesPerRoom?: number;
+  terminalCooldown?: number;
+  defaultEnergyReserve?: number;
+  defaultMaxFuel?: number;
+  settlementTicks?: number;
+  soldAt?: number;
+  boughtAt?: number;
+  debtTilt?: number;
+  market?: Market;
+  routes?: readonly HaulRouteSpec[];
+  distance?: (fromRoom: string, toRoom: string) => number;
+  distFn?: (fromRoom: string, toRoom: string, range: number) => number;
+  costFn?: (amount: number, fromRoom: string, toRoom: string, range: number) => number;
+}
+
+export interface DarkPoolHaulResult {
+  orders: DarkPoolHaulOrder[];
+  accounts: Record<string, RoomCreditAccount>;
+  residualDemands: EnergyHaulDemand[];
+  residualDonorExportEt: Record<string, number>;
+  residualDonorSpawnPartsEt: Record<string, number>;
+}
+
+export type DarkPoolHaulSettlement =
+  | { donorRoom: string; recipientRoom: string; creditAmount: number }
+  | { donorRoom: string; recipientRoom: string; amount: number; unitPrice: number };
+
+interface HaulWorkingRoom {
+  state: HaulRoomState;
+  account: RoomCreditAccount;
+  energyCapacity: number;
+  energyStock: number;
+  termEnergyLeft: number;
+  storEnergyLeft: number;
+  hasSeparateTermStore: boolean;
+  termFree: number;
+  energyReserve: number;
+  ownEnergyReserve: number;
+  exportLeft: number;
+  spawnLeft: number;
+  normEnergyUses: Use[];
+  creditValue: number;
+  availCredits: number;
+}
+
+interface HaulDemandTracker {
+  demand: EnergyHaulDemand;
+  recipient: HaulWorkingRoom;
+  initialExistingInflowEt: number;
+  allocatedInflowEt: number;
+  remainingDemandEt: number;
+  maxInflowEt: number;
+  effectiveTargetFloat: number;
+  remainingFloat: number;
+}
+
+interface HaulCandidate {
+  donor: HaulWorkingRoom;
+  tracker: HaulDemandTracker;
+  order: DarkPoolHaulOrder;
+  unitSurplusEnergy: number;
+}
+
+function hasActiveHaulTerminal(state: Pick<HaulRoomState, "rcl" | "hasTerminal">): boolean {
+  return state.rcl >= 6 && state.hasTerminal !== false;
+}
+
+function readEnergyFromMap(src: Partial<Record<ResourceConstant, number>> | undefined, eKey: ResourceConstant): number {
+  if (!src) return 0;
+  if (src[eKey] !== undefined) return readStock(src, eKey);
+  return readStock(src, "energy");
+}
+
+function hasEnergyKey(src: Partial<Record<ResourceConstant, number>> | undefined, eKey: ResourceConstant): boolean {
+  return src !== undefined && (src[eKey] !== undefined || src["energy" as ResourceConstant] !== undefined);
+}
+
+function energyUsesForRoom(uses: Partial<Record<ResourceConstant, Use[]>> | undefined): Use[] {
+  if (!uses) return EMPTY_USES;
+  const eKey = energyResourceKey();
+  return uses[eKey] ?? uses["energy" as ResourceConstant] ?? EMPTY_USES;
+}
+
+function resolveDefaultTargetFloat(state: HaulRoomState): number {
+  if (state.hasBank === false) {
+    return state.rcl <= 2 ? DEFAULT_BANKLESS_FLOAT_LOW : DEFAULT_BANKLESS_FLOAT_HIGH;
+  }
+  return Infinity;
+}
+
+function resolveEffectiveTargetFloat(demand: EnergyHaulDemand, recipient: HaulRoomState): number {
+  const fromDemand = demand.targetFloat !== undefined ? Math.max(0, demand.targetFloat) : Infinity;
+  const fromRoom = recipient.targetFloat !== undefined ? Math.max(0, recipient.targetFloat) : Infinity;
+  const explicit = Math.min(fromDemand, fromRoom);
+  return Number.isFinite(explicit) ? explicit : resolveDefaultTargetFloat(recipient);
+}
+
+function buildHaulEnergyState(
+  state: HaulRoomState,
+  eKey: ResourceConstant
+): { energyStock: number; termEnergyLeft: number; storEnergyLeft: number; hasSeparateTermStore: boolean } {
+  const hasSeparateTermStore = state.terminalStore !== undefined;
+  const hasTerm = hasEnergyKey(state.terminalStore, eKey);
+  const hasStor = hasEnergyKey(state.storageStore, eKey);
+  const termEnergyLeft = readEnergyFromMap(state.terminalStore, eKey);
+  const storEnergyLeft = readEnergyFromMap(state.storageStore, eKey);
+  let energyStock = termEnergyLeft + storEnergyLeft;
+  if (!hasTerm && !hasStor) {
+    if (hasEnergyKey(state.stock, eKey)) energyStock = readEnergyFromMap(state.stock, eKey);
+    else if (state.bufferedEnergy !== undefined) energyStock = readNonNegNumber(state.bufferedEnergy);
+    else if (state.energyAvailable !== undefined) energyStock = readNonNegNumber(state.energyAvailable);
+  }
+  return { energyStock, termEnergyLeft, storEnergyLeft, hasSeparateTermStore };
+}
+
+function scoreHaulChannelTerms(
+  flowEt: number,
+  dist: number,
+  energyCapacity: number,
+  spawnLeft: number,
+  exportLeft: number,
+  route: HaulRouteSpec | undefined,
+  minFlowEt: number
+): {
+  flowEt: number;
+  haulLoss: number;
+  partsPerEnergy: number;
+  donorDrawEt: number;
+  spawnPartsEt: number;
+  body?: BodyShape;
+  count?: number;
+} | null {
+  if (flowEt < minFlowEt || !Number.isFinite(dist) || dist <= 0 || exportLeft <= 0) return null;
+  if (route?.haulLoss !== undefined) {
+    const explicitLoss = Math.max(0, route.haulLoss);
+    const explicitPartsPerE = Math.max(0, route.partsPerEnergy ?? 0);
+    const maxByExport = exportLeft / (1 + explicitLoss);
+    const maxByExplicitSpawn = explicitPartsPerE > 0 ? spawnLeft / explicitPartsPerE : Infinity;
+    const explicitFlow = Math.min(flowEt, maxByExport, maxByExplicitSpawn);
+    if (explicitFlow < minFlowEt) return null;
+    return {
+      flowEt: explicitFlow,
+      haulLoss: explicitLoss,
+      partsPerEnergy: explicitPartsPerE,
+      donorDrawEt: explicitFlow * (1 + explicitLoss),
+      spawnPartsEt: explicitFlow * explicitPartsPerE
+    };
+  }
+  if (spawnLeft <= 0 || energyCapacity <= 0) return null;
+  const roaded = route?.roaded === true;
+  const tileCount = route?.tileCount !== undefined ? Math.max(0, route.tileCount) : Math.max(0, dist);
+  const swampTiles = route?.swampTiles !== undefined ? Math.max(0, route.swampTiles) : 0;
+  const scoreOne = (b: BodyShape, targetFlow: number, n: number) => {
+    const hire = scoreSpawn(b, dist);
+    const ttl = hire.arrivalTtl ?? 0;
+    const perHaulerFlow = targetFlow / Math.max(1, n);
+    return roaded
+      ? scoreRoadHaul(b, dist, ttl, perHaulerFlow, true, tileCount, swampTiles, Math.max(1, n))
+      : scoreHaul(b, dist, ttl, perHaulerFlow);
+  };
+  const quoteBody = haulerBodyFor(flowEt, dist, energyCapacity, roaded);
+  if (!quoteBody) return null;
+  const quoteScore = scoreOne(quoteBody, flowEt, 1);
+  if (!quoteScore.ok || quoteScore.outputEt <= 0) return null;
+  const roughLoss = quoteScore.consumes.energyEt / quoteScore.outputEt;
+  const sizedFlow = Math.min(flowEt, exportLeft / (1 + roughLoss));
+  if (sizedFlow < minFlowEt) return null;
+  const fleet = haulerFleetFor(sizedFlow, dist, energyCapacity, roaded);
+  const body = fleet?.body ?? quoteBody;
+  const wantCount = fleet?.count ?? Math.max(1, Math.ceil(sizedFlow / quoteScore.outputEt));
+  let each = scoreOne(body, sizedFlow, wantCount);
+  if (!each.ok || each.outputEt <= 0 || each.consumes.spawnPartsEt <= 0) return null;
+  const maxBySpawn = Math.floor((spawnLeft + FLOAT_EPS) / each.consumes.spawnPartsEt);
+  const count = Math.min(wantCount, maxBySpawn);
+  if (count < 1) return null;
+  let settledFlow = Math.min(sizedFlow, count * each.outputEt);
+  if (settledFlow < minFlowEt) return null;
+  each = scoreOne(body, settledFlow, count);
+  if (!each.ok || each.outputEt <= 0) return null;
+  const bodyCostEt = count * each.consumes.energyEt;
+  if (settledFlow + bodyCostEt > exportLeft + FLOAT_EPS) {
+    settledFlow = Math.min(settledFlow, Math.max(0, exportLeft - bodyCostEt));
+    if (settledFlow < minFlowEt) return null;
+    each = scoreOne(body, settledFlow, count);
+    if (!each.ok || each.outputEt <= 0) return null;
+  }
+  const actualBodyCostEt = count * each.consumes.energyEt;
+  const totalSpawnPartsEt = count * each.consumes.spawnPartsEt;
+  if (settledFlow + actualBodyCostEt > exportLeft + FLOAT_EPS || totalSpawnPartsEt > spawnLeft + FLOAT_EPS) {
+    return null;
+  }
+  const haulLoss = each.consumes.energyEt / each.outputEt;
+  const partsPerEnergy = each.consumes.spawnPartsEt / each.outputEt;
+  return {
+    flowEt: settledFlow,
+    haulLoss,
+    partsPerEnergy,
+    donorDrawEt: settledFlow + actualBodyCostEt,
+    spawnPartsEt: totalSpawnPartsEt,
+    body,
+    count
+  };
+}
+
+function pickCheaperHaulCandidate(current: HaulCandidate | null, next: HaulCandidate): HaulCandidate {
+  if (!current) return next;
+  if (Math.abs(next.order.askCredits - current.order.askCredits) > GAIN_EPS) {
+    return next.order.askCredits < current.order.askCredits ? next : current;
+  }
+  if (Math.abs(next.order.askEnergy - current.order.askEnergy) > GAIN_EPS) {
+    return next.order.askEnergy < current.order.askEnergy ? next : current;
+  }
+  if (next.order.channel === "terminal" && current.order.channel !== "terminal") return next;
+  return current;
+}
+
+function isBetterHaulCandidate(next: HaulCandidate, best: HaulCandidate | null): boolean {
+  if (!best) return true;
+  if (Math.abs(next.unitSurplusEnergy - best.unitSurplusEnergy) > GAIN_EPS) {
+    return next.unitSurplusEnergy > best.unitSurplusEnergy;
+  }
+  if (Math.abs(next.order.surplusCredits - best.order.surplusCredits) > GAIN_EPS) {
+    return next.order.surplusCredits > best.order.surplusCredits;
+  }
+  if (next.order.channel !== best.order.channel) return next.order.channel === "terminal";
+  if (next.order.range !== best.order.range) return next.order.range < best.order.range;
+  if (next.order.recipientRoom !== best.order.recipientRoom) {
+    return next.order.recipientRoom < best.order.recipientRoom;
+  }
+  return next.order.donorRoom < best.order.donorRoom;
+}
+
+export function haulAskBreakdown(input: HaulAskInput): HaulAskBreakdown {
+  const haulLoss = Math.max(0, input.haulLoss);
+  const partsPerEnergy = Math.max(0, input.partsPerEnergy ?? 0);
+  const energyWorth = Math.max(0, input.energyWorth);
+  const spawnTickWorth = Math.max(0, input.spawnTickWorth);
+  const transportEnergy = (1 + haulLoss) * energyWorth;
+  const spawnEnergy = partsPerEnergy * spawnTickWorth;
+  const askEnergy = transportEnergy + spawnEnergy;
+  const askCredits = input.creditValue > 0 ? askEnergy / input.creditValue : Infinity;
+  return {
+    haulLoss,
+    partsPerEnergy,
+    energyWorth,
+    spawnTickWorth,
+    transportEnergy,
+    spawnEnergy,
+    askEnergy,
+    askCredits
+  };
+}
+
+export function planDarkPoolHauls(
+  rooms: readonly HaulRoomState[],
+  demands: readonly EnergyHaulDemand[],
+  options: PlanDarkPoolHaulsOptions = {}
+): DarkPoolHaulResult {
+  const minLot = options.minLot ?? MIN_LOT;
+  const minFlowEt = Math.max(GAIN_EPS, options.minFlowEt ?? DEFAULT_MIN_HAUL_FLOW_ET);
+  const maxHaulRoomDist = options.maxHaulRoomDist ?? DEFAULT_MAX_LEND_DIST;
+  const tilesPerRoom = options.tilesPerRoom ?? DEFAULT_TILES_PER_ROOM;
+  const terminalCooldown = Math.max(1, options.terminalCooldown ?? DEFAULT_TERMINAL_COOLDOWN);
+  const defaultEnergyReserve = options.defaultEnergyReserve ?? DEFAULT_ENERGY_RESERVE;
+  const defaultMaxFuel = options.defaultMaxFuel ?? Infinity;
+  const settlementTicks =
+    options.settlementTicks !== undefined && Number.isFinite(options.settlementTicks)
+      ? Math.max(0, options.settlementTicks)
+      : 1;
+  const debtTilt = options.debtTilt ?? DEFAULT_DEBT_TILT;
+  const distance = options.distance ?? roomLinearDistance;
+  const useDefaultCost = options.costFn === undefined;
+  const costFn = options.costFn ?? defaultCost;
+  const { soldAt, boughtAt } = resolveEnergyRates(options);
+  const eKey = energyResourceKey();
+
+  const routeMap = new Map<string, HaulRouteSpec>();
+  if (options.routes) {
+    for (const r of options.routes) {
+      routeMap.set(`${r.fromRoom}->${r.toRoom}`, r);
+    }
+  }
+
+  const working: HaulWorkingRoom[] = rooms.map(state => {
+    const account: RoomCreditAccount = { ...state.account };
+    const { energyStock, termEnergyLeft, storEnergyLeft, hasSeparateTermStore } = buildHaulEnergyState(state, eKey);
+    const ownEnergyReserve = Math.max(readStock(state.ownReserve, eKey), readStock(state.ownReserve, "energy"));
+    const energyReserve = Math.max(ownEnergyReserve, Math.max(0, state.energyReserve ?? defaultEnergyReserve));
+    return {
+      state,
+      account,
+      energyCapacity:
+        state.energyCapacity !== undefined ? readNonNegNumber(state.energyCapacity) : defaultEnergyCapForRcl(state.rcl),
+      energyStock,
+      termEnergyLeft,
+      storEnergyLeft,
+      hasSeparateTermStore,
+      termFree: state.terminalFree === undefined ? Infinity : Math.max(0, Math.floor(state.terminalFree)),
+      energyReserve,
+      ownEnergyReserve,
+      exportLeft: state.exportFlowEt !== undefined ? readNonNegNumber(state.exportFlowEt) : Infinity,
+      spawnLeft: readNonNegNumber(state.spawnSparePartsEt),
+      normEnergyUses: normalizeUses(energyUsesForRoom(state.uses)),
+      creditValue: roomCreditRate(account, soldAt, boughtAt, debtTilt),
+      availCredits: roomAvailableCredits(account, state.committedCredits)
+    };
+  });
+
+  const roomByName = new Map<string, HaulWorkingRoom>();
+  for (const w of working) roomByName.set(w.state.room, w);
+
+  const trackers: HaulDemandTracker[] = [];
+  for (const demand of demands) {
+    const recipient = roomByName.get(demand.recipientRoom);
+    if (!recipient || recipient.state.allowReceive === false) continue;
+    const initialExistingInflowEt = readNonNegNumber(
+      demand.existingInflowEt !== undefined ? demand.existingInflowEt : recipient.state.inflowEt
+    );
+    const remainingDemandEt = Math.max(0, readNonNegNumber(demand.flowEt) - initialExistingInflowEt);
+    const effectiveTargetFloat = resolveEffectiveTargetFloat(demand, recipient.state);
+    const buffered = readNonNegNumber(
+      demand.bufferedEnergy !== undefined
+        ? demand.bufferedEnergy
+        : recipient.state.bufferedEnergy !== undefined
+        ? recipient.state.bufferedEnergy
+        : recipient.energyStock
+    );
+    const maxInflowEt = Math.min(
+      demand.maxInflowEt !== undefined ? Math.max(0, demand.maxInflowEt) : Infinity,
+      recipient.state.maxInflowEt !== undefined ? Math.max(0, recipient.state.maxInflowEt) : Infinity
+    );
+    trackers.push({
+      demand,
+      recipient,
+      initialExistingInflowEt,
+      allocatedInflowEt: initialExistingInflowEt,
+      remainingDemandEt,
+      maxInflowEt,
+      effectiveTargetFloat,
+      remainingFloat: Number.isFinite(effectiveTargetFloat) ? Math.max(0, effectiveTargetFloat - buffered) : Infinity
+    });
+  }
+
+  const usedTerminalSenders = new Set<string>();
+  const orders: DarkPoolHaulOrder[] = [];
+
+  const evaluateChannelEnergy = (
+    donor: HaulWorkingRoom,
+    recipient: HaulWorkingRoom,
+    demand: EnergyHaulDemand,
+    donorDraw: number,
+    recvAdd: number
+  ): { vDonor: number; vRecv: number } => {
+    const useSmooth = sameUseCurve(donor.normEnergyUses, recipient.normEnergyUses);
+    const donorUses = energyUsesForRoom(donor.state.uses);
+    const recvUses = energyUsesForRoom(recipient.state.uses);
+    const donorSlot = Math.max(0, donor.energyStock - Math.ceil(donorDraw));
+    const recvSlot = recipient.energyStock + Math.floor(recvAdd);
+    const vDonor = useSmooth
+      ? smoothEnergyWorth(donor.normEnergyUses, donorSlot)
+      : donorUses.length > 0 || donor.state.uses !== undefined
+      ? nextWorth(donorUses, donorSlot)
+      : 1;
+    const vRecv =
+      demand.worthPerEnergy !== undefined
+        ? Math.max(0, demand.worthPerEnergy)
+        : useSmooth
+        ? smoothEnergyWorth(recipient.normEnergyUses, recvSlot)
+        : recvUses.length > 0 || recipient.state.uses !== undefined
+        ? nextWorth(recvUses, recvSlot)
+        : 1;
+    return { vDonor, vRecv };
+  };
+
+  if (working.length >= 2 && trackers.length > 0) {
+    for (;;) {
+      let best: HaulCandidate | null = null;
+
+      for (const tracker of trackers) {
+        const recipient = tracker.recipient;
+        if (recipient.availCredits <= 0 || tracker.remainingDemandEt < minFlowEt) continue;
+        const d = tracker.demand;
+        const inflowHeadroomEt = Number.isFinite(tracker.maxInflowEt)
+          ? Math.max(0, tracker.maxInflowEt - tracker.allocatedInflowEt)
+          : Infinity;
+        if (inflowHeadroomEt < minFlowEt) continue;
+
+        for (const donor of working) {
+          if (donor.state.room === recipient.state.room || donor.state.allowSend === false) continue;
+          const usableTotal = Math.max(0, donor.energyStock - donor.energyReserve);
+          if (usableTotal <= 0 || donor.exportLeft < minFlowEt) continue;
+
+          const range = distance(donor.state.room, recipient.state.room);
+          if (!Number.isFinite(range) || range <= 0) continue;
+          const route = routeMap.get(`${donor.state.room}->${recipient.state.room}`);
+          const dist =
+            route?.dist !== undefined
+              ? route.dist
+              : d.dist !== undefined
+              ? d.dist
+              : options.distFn
+              ? options.distFn(donor.state.room, recipient.state.room, range)
+              : range * tilesPerRoom;
+
+          const floatCapEt = Number.isFinite(tracker.remainingFloat)
+            ? Math.max(0, tracker.remainingFloat / (2 * Math.max(1, dist)) - tracker.initialExistingInflowEt)
+            : Infinity;
+          const capDemandEt = Math.min(tracker.remainingDemandEt, inflowHeadroomEt, floatCapEt);
+          if (capDemandEt < minFlowEt) continue;
+
+          let bestPairCand: HaulCandidate | null = null;
+
+          const termEligible =
+            d.allowTerminal !== false &&
+            hasActiveHaulTerminal(donor.state) &&
+            hasActiveHaulTerminal(recipient.state) &&
+            (donor.state.terminalCooldown ?? 0) <= 0 &&
+            !usedTerminalSenders.has(donor.state.room) &&
+            recipient.termFree >= minLot;
+
+          if (termEligible) {
+            const termLoss = useDefaultCost
+              ? shipShare(range)
+              : costFn(10000, donor.state.room, recipient.state.room, range) / 10000;
+            const ownKeep = Math.max(0, donor.ownEnergyReserve - donor.storEnergyLeft);
+            const keepInTerm = Math.max(donor.energyReserve, ownKeep);
+            const usableTermEnergy = donor.hasSeparateTermStore
+              ? Math.max(0, donor.termEnergyLeft - keepInTerm)
+              : usableTotal;
+            const maxLot = maxEnergySendable(
+              usableTermEnergy,
+              defaultMaxFuel,
+              recipient.termFree,
+              donor.state.room,
+              recipient.state.room,
+              range,
+              costFn
+            );
+            if (maxLot >= minLot) {
+              const maxByExport = donor.exportLeft / (1 + termLoss);
+              const maxByTermFree = maxLot / terminalCooldown;
+              let flowEt = Math.min(capDemandEt, maxByExport, maxByTermFree);
+              if (flowEt >= minFlowEt) {
+                let lotAmount = Math.min(maxLot, Math.floor(flowEt * terminalCooldown));
+                if (lotAmount >= minLot) {
+                  if (useDefaultCost && lotAmount * termLoss > 0) {
+                    const rounded = Math.min(fullLot(lotAmount, range), maxLot);
+                    if (rounded > lotAmount && rounded / terminalCooldown <= Math.min(capDemandEt, maxByExport)) {
+                      lotAmount = rounded;
+                    }
+                  }
+                  const fuelCost = costFn(lotAmount, donor.state.room, recipient.state.room, range);
+                  const donorDrawEt = flowEt * (1 + termLoss);
+                  const { vDonor, vRecv } = evaluateChannelEnergy(donor, recipient, d, lotAmount + fuelCost, lotAmount);
+                  const ask = haulAskBreakdown({
+                    haulLoss: termLoss,
+                    partsPerEnergy: 0,
+                    energyWorth: vDonor,
+                    spawnTickWorth: 0,
+                    creditValue: donor.creditValue
+                  });
+                  const bidCredits = recipient.creditValue > 0 ? vRecv / recipient.creditValue : Infinity;
+                  if (vRecv > ask.askEnergy + GAIN_EPS && bidCredits > ask.askCredits + GAIN_EPS) {
+                    if (settlementTicks > 0 && ask.askCredits > 0) {
+                      flowEt = Math.min(flowEt, recipient.availCredits / (ask.askCredits * settlementTicks));
+                    }
+                    lotAmount = Math.min(lotAmount, Math.floor(flowEt * terminalCooldown));
+                    if (flowEt >= minFlowEt && lotAmount >= minLot) {
+                      const settledFuel = costFn(lotAmount, donor.state.room, recipient.state.room, range);
+                      const cappedBid =
+                        settlementTicks > 0
+                          ? Math.min(bidCredits, recipient.availCredits / (flowEt * settlementTicks))
+                          : bidCredits;
+                      if (cappedBid > ask.askCredits + GAIN_EPS) {
+                        const unitPrice = 0.5 * (cappedBid + ask.askCredits);
+                        const creditRateEt = flowEt * unitPrice;
+                        bestPairCand = pickCheaperHaulCandidate(bestPairCand, {
+                          donor,
+                          tracker,
+                          unitSurplusEnergy: vRecv - ask.askEnergy,
+                          order: {
+                            channel: "terminal",
+                            donorRoom: donor.state.room,
+                            recipientRoom: recipient.state.room,
+                            flowEt,
+                            haulLoss: termLoss,
+                            partsPerEnergy: 0,
+                            donorDrawEt: Math.min(donorDrawEt, flowEt * (1 + termLoss)),
+                            range,
+                            lotAmount,
+                            fuelCost: settledFuel,
+                            spawnPartsEt: 0,
+                            spawnTickWorth: 0,
+                            askEnergy: ask.askEnergy,
+                            bidEnergy: vRecv,
+                            askCredits: ask.askCredits,
+                            bidCredits: cappedBid,
+                            unitPrice,
+                            creditRateEt,
+                            surplusCredits: flowEt * (cappedBid - ask.askCredits)
+                          }
+                        });
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          const haulRangeOk = route !== undefined || d.dist !== undefined || range <= maxHaulRoomDist;
+          const haulEligible = d.allowHaul !== false && donor.state.allowHaul !== false && haulRangeOk;
+          if (haulEligible) {
+            const haulCap = Math.min(capDemandEt, usableTotal);
+            const terms = scoreHaulChannelTerms(
+              haulCap,
+              dist,
+              donor.energyCapacity,
+              donor.spawnLeft,
+              Math.min(donor.exportLeft, usableTotal),
+              route,
+              minFlowEt
+            );
+            if (terms) {
+              const { vDonor, vRecv } = evaluateChannelEnergy(
+                donor,
+                recipient,
+                d,
+                terms.donorDrawEt * Math.max(1, settlementTicks),
+                terms.flowEt * Math.max(1, settlementTicks)
+              );
+              const spawnTickWorth = Math.max(0, donor.state.spawnTickWorth ?? 0);
+              const ask = haulAskBreakdown({
+                haulLoss: terms.haulLoss,
+                partsPerEnergy: terms.partsPerEnergy,
+                energyWorth: vDonor,
+                spawnTickWorth,
+                creditValue: donor.creditValue
+              });
+              const bidCredits = recipient.creditValue > 0 ? vRecv / recipient.creditValue : Infinity;
+              if (vRecv > ask.askEnergy + GAIN_EPS && bidCredits > ask.askCredits + GAIN_EPS) {
+                let flowEt = terms.flowEt;
+                if (settlementTicks > 0 && ask.askCredits > 0) {
+                  flowEt = Math.min(flowEt, recipient.availCredits / (ask.askCredits * settlementTicks));
+                }
+                if (flowEt >= minFlowEt) {
+                  const ratio = terms.flowEt > 0 ? flowEt / terms.flowEt : 0;
+                  const donorDrawEt = terms.donorDrawEt * ratio;
+                  const spawnPartsEt = terms.spawnPartsEt * ratio;
+                  const cappedBid =
+                    settlementTicks > 0
+                      ? Math.min(bidCredits, recipient.availCredits / (flowEt * settlementTicks))
+                      : bidCredits;
+                  if (cappedBid > ask.askCredits + GAIN_EPS) {
+                    const unitPrice = 0.5 * (cappedBid + ask.askCredits);
+                    const creditRateEt = flowEt * unitPrice;
+                    bestPairCand = pickCheaperHaulCandidate(bestPairCand, {
+                      donor,
+                      tracker,
+                      unitSurplusEnergy: vRecv - ask.askEnergy,
+                      order: {
+                        channel: "haul",
+                        donorRoom: donor.state.room,
+                        recipientRoom: recipient.state.room,
+                        flowEt,
+                        haulLoss: terms.haulLoss,
+                        partsPerEnergy: terms.partsPerEnergy,
+                        donorDrawEt,
+                        range,
+                        dist,
+                        ...(terms.body ? { body: terms.body } : {}),
+                        ...(terms.count !== undefined ? { count: terms.count } : {}),
+                        spawnPartsEt,
+                        spawnTickWorth,
+                        askEnergy: ask.askEnergy,
+                        bidEnergy: vRecv,
+                        askCredits: ask.askCredits,
+                        bidCredits: cappedBid,
+                        unitPrice,
+                        creditRateEt,
+                        surplusCredits: flowEt * (cappedBid - ask.askCredits)
+                      }
+                    });
+                  }
+                }
+              }
+            }
+          }
+
+          if (bestPairCand && isBetterHaulCandidate(bestPairCand, best)) {
+            best = bestPairCand;
+          }
+        }
+      }
+
+      if (!best) break;
+      const { donor: winDonor, tracker: winTracker, order } = best;
+      const winRecipient = winTracker.recipient;
+
+      if (order.channel === "terminal") {
+        usedTerminalSenders.add(winDonor.state.room);
+        const lot = order.lotAmount ?? 0;
+        const fuel = order.fuelCost ?? 0;
+        if (winDonor.hasSeparateTermStore) {
+          winDonor.termEnergyLeft = Math.max(0, winDonor.termEnergyLeft - lot - fuel);
+        }
+        winDonor.energyStock = Math.max(0, winDonor.energyStock - lot - fuel);
+        winRecipient.energyStock += lot;
+        if (Number.isFinite(winRecipient.termFree)) {
+          winRecipient.termFree = Math.max(0, winRecipient.termFree - lot);
+        }
+      } else {
+        winDonor.spawnLeft = Math.max(0, winDonor.spawnLeft - order.spawnPartsEt);
+        const energyDelta = order.donorDrawEt * settlementTicks;
+        winDonor.energyStock = Math.max(0, winDonor.energyStock - energyDelta);
+        winRecipient.energyStock += order.flowEt * settlementTicks;
+      }
+
+      if (Number.isFinite(winDonor.exportLeft)) {
+        winDonor.exportLeft = Math.max(0, winDonor.exportLeft - order.donorDrawEt);
+      }
+
+      const settledCredits = order.creditRateEt * settlementTicks;
+      if (settledCredits > 0) {
+        winDonor.account.balance += settledCredits;
+        winRecipient.account.balance -= settledCredits;
+        winDonor.creditValue = roomCreditRate(winDonor.account, soldAt, boughtAt, debtTilt);
+        winDonor.availCredits = roomAvailableCredits(winDonor.account, winDonor.state.committedCredits);
+        winRecipient.creditValue = roomCreditRate(winRecipient.account, soldAt, boughtAt, debtTilt);
+        winRecipient.availCredits = roomAvailableCredits(winRecipient.account, winRecipient.state.committedCredits);
+      }
+
+      winTracker.remainingDemandEt = Math.max(0, winTracker.remainingDemandEt - order.flowEt);
+      winTracker.allocatedInflowEt += order.flowEt;
+      if (Number.isFinite(winTracker.remainingFloat) && order.dist !== undefined) {
+        winTracker.remainingFloat = Math.max(0, winTracker.remainingFloat - order.flowEt * 2 * Math.max(1, order.dist));
+      }
+
+      orders.push(order);
+    }
+  }
+
+  const accounts: Record<string, RoomCreditAccount> = {};
+  const residualDonorExportEt: Record<string, number> = {};
+  const residualDonorSpawnPartsEt: Record<string, number> = {};
+  for (const w of working) {
+    accounts[w.state.room] = w.account;
+    residualDonorExportEt[w.state.room] = Number.isFinite(w.exportLeft)
+      ? w.exportLeft
+      : Math.max(0, w.energyStock - w.energyReserve);
+    residualDonorSpawnPartsEt[w.state.room] = w.spawnLeft;
+  }
+
+  const residualDemands: EnergyHaulDemand[] = [];
+  for (const tracker of trackers) {
+    if (tracker.remainingDemandEt < minFlowEt) continue;
+    const inflowHeadroom = Number.isFinite(tracker.maxInflowEt)
+      ? Math.max(0, tracker.maxInflowEt - tracker.allocatedInflowEt)
+      : Infinity;
+    if (inflowHeadroom < minFlowEt) continue;
+    residualDemands.push({
+      ...tracker.demand,
+      flowEt: tracker.remainingDemandEt,
+      existingInflowEt: tracker.allocatedInflowEt,
+      ...(Number.isFinite(tracker.effectiveTargetFloat)
+        ? {
+            targetFloat: tracker.effectiveTargetFloat,
+            bufferedEnergy: Math.max(0, tracker.effectiveTargetFloat - tracker.remainingFloat)
+          }
+        : {})
+    });
+  }
+
+  return { orders, accounts, residualDemands, residualDonorExportEt, residualDonorSpawnPartsEt };
+}
+
+export function applyDarkPoolHaul(ledger: OpsCreditMemory, haul: DarkPoolHaulSettlement): OpsCreditMemory {
+  if (haul.donorRoom === haul.recipientRoom) return ledger;
+  const creditAmount = "creditAmount" in haul ? haul.creditAmount : haul.amount * haul.unitPrice;
+  if (!Number.isFinite(creditAmount) || creditAmount <= 0) return ledger;
+  const donorPrev = ledger.accounts[haul.donorRoom] ?? { balance: 0 };
+  const recipientPrev = ledger.accounts[haul.recipientRoom] ?? { balance: 0 };
+  return {
+    treasury: ledger.treasury,
+    settledTick: ledger.settledTick,
+    accounts: {
+      ...ledger.accounts,
+      [haul.donorRoom]: { ...donorPrev, balance: donorPrev.balance + creditAmount },
+      [haul.recipientRoom]: { ...recipientPrev, balance: recipientPrev.balance - creditAmount }
     }
   };
 }
