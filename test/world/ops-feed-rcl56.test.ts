@@ -26,8 +26,7 @@ describe("ops feed rcl5->6: nearby surplus aid and anti-ping-pong", function () 
     assert.isAbove(r.targetUpPerTick, 25, "1-src RCL5 climbs far above solo ~2.6 CP/t baseline");
   });
 
-  // Red-signal bars on 968ad61 (all currently deliver hSent=0; unskip as src/ aid lands):
-  it.skip("rcl5-aid-by-r7: adjacent RCL7 subtly aids near-RCL6 1-src RCL5 without starving", () => {
+  it("rcl5-aid-by-r7: adjacent RCL7 subtly aids near-RCL6 1-src RCL5 without starving", () => {
     const r = runClusterCase(findCase("rcl5-aid-by-r7"), { botFile: bot.file });
     assert.equal(r.errors, 0, "no bot errors");
     assert.isAbove(r.haulSentEnergy, 5000, "RCL7 sends subtle surplus before terminals exist");
@@ -36,7 +35,7 @@ describe("ops feed rcl5->6: nearby surplus aid and anti-ping-pong", function () 
     assert.isAbove(r.donorBankEnd, 30000, "donor keeps healthy working reserve");
   });
 
-  it.skip("rcl5-aid-by-r6: adjacent RCL6 subtly aids near-RCL6 1-src RCL5 without starving", () => {
+  it("rcl5-aid-by-r6: adjacent RCL6 subtly aids near-RCL6 1-src RCL5 without starving", () => {
     const r = runClusterCase(findCase("rcl5-aid-by-r6"), { botFile: bot.file });
     assert.equal(r.errors, 0, "no bot errors");
     assert.isAbove(r.haulSentEnergy, 5000, "RCL6 sends subtle surplus to climbing neighbor");
@@ -45,7 +44,7 @@ describe("ops feed rcl5->6: nearby surplus aid and anti-ping-pong", function () 
     assert.isAbove(r.donorBankEnd, 25000, "donor keeps healthy working reserve");
   });
 
-  it.skip("rcl5-aid-by-r5: rich 2-src RCL5 subtly aids poor near-RCL6 1-src RCL5 without starving", () => {
+  it("rcl5-aid-by-r5: rich 2-src RCL5 subtly aids poor near-RCL6 1-src RCL5 without starving", () => {
     const r = runClusterCase(findCase("rcl5-aid-by-r5"), { botFile: bot.file });
     assert.equal(r.errors, 0, "no bot errors");
     assert.isAbove(r.haulSentEnergy, 5000, "rich RCL5 sends subtle surplus to poor peer");
@@ -54,7 +53,7 @@ describe("ops feed rcl5->6: nearby surplus aid and anti-ping-pong", function () 
     assert.isAbove(r.donorBankEnd, 20000, "donor keeps healthy working reserve");
   });
 
-  it.skip("rcl4-aid-by-r6: adjacent RCL6 subtly aids near-RCL5 1-src RCL4 without starving", () => {
+  it("rcl4-aid-by-r6: adjacent RCL6 subtly aids near-RCL5 1-src RCL4 without starving", () => {
     const r = runClusterCase(findCase("rcl4-aid-by-r6"), { botFile: bot.file });
     assert.equal(r.errors, 0, "no bot errors");
     assert.isAbove(r.haulSentEnergy, 5000, "RCL6 sends subtle surplus to near-RCL5 neighbor");
