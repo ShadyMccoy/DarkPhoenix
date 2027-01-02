@@ -4683,7 +4683,9 @@ export function newsOf({ gate, unseen, beyond }: Outpost): News {
         spots: ours.sources.map(s => s.spots)
       }
     : undefined;
-  if (base?.standing) return { room: gate.room, unseen: 0, to, lands: [], base };
+  if (base?.standing) {
+    return { room: gate.room, unseen: hasReachableHub(gate.room) ? 0 : unseen.length, to, lands: [], base };
+  }
   const lands = landsFrom(gate).slice(0, LANDS_TOLD);
   return {
     room: gate.room,

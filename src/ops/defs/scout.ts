@@ -50,10 +50,10 @@ export function runScout(homeId: string, unseen: string[], creep: Creep): Report
     return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };
   }
   if (!memory.look || !unseen.includes(memory.look)) {
-    const hops = (to: string): number => hopsBetween(creep.room.name, gateTo(to)?.room ?? to);
+    const hops = (to: string): number => hopsBetween(creep.room.name, gateTo(to, creep.room.name)?.room ?? to);
     memory.look = unseen.length > 0 ? unseen.reduce((best, r) => (hops(r) < hops(best) ? r : best)) : undefined;
   }
-  const gate = memory.look && gateTo(memory.look);
+  const gate = memory.look && gateTo(memory.look, creep.room.name);
   if (gate) {
     moveToward(creep, gate, 0);
     return { gave: [amount("sight", homeId, seen)], cpu: nowCpu() - c0 };

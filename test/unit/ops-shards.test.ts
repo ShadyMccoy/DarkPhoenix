@@ -384,11 +384,28 @@ describe("ops/shards", () => {
       assert.isTrue(worthLooking(makeGate(home, "W9N9")));
     });
 
-    it("to rooms already seen, scouts only go further out: not home, not sideways", () => {
+    it("a known room with unseen neighbors is worth it on any shard, also back home or sideways", () => {
+      const fromMiddle = look("middle");
+      const home = Memory.opsRooms!.E1N1.gates![0].to.shard;
+      const side = Memory.opsRooms!.E1N1.gates![1].to.shard;
+      const remote: Record<string, string> = {
+        [home]: JSON.stringify([makeNews("E1N1", 0, 3), told("W20S30", [Game.shard.name], 2)]),
+        [side]: JSON.stringify([told("E1N1", [home, Game.shard.name], 1)])
+      };
+      setGlobal("InterShardMemory", {
+        getRemote: (s: string) => (remote[s] !== undefined ? remote[s] : "[]"),
+        setLocal: () => undefined
+      });
+      Game.time += 50;
+      assert.isFalse(worthLooking(makeGate(home, "E1N1")));
+      assert.isTrue(worthLooking(makeGate(home, "W20S30")));
+      assert.isTrue(fromMiddle("side"));
+    });
+
+    it("to rooms already swept, scouts only go further out: not home, not back from last", () => {
       const fromMiddle = look("middle");
       assert.isTrue(fromMiddle("last"));
       assert.isFalse(fromMiddle("home"));
-      assert.isFalse(fromMiddle("side"));
       assert.isFalse(look("last")("middle"));
     });
 

@@ -5,6 +5,7 @@
  */
 import type { Gate } from "./ambient";
 import type { Trade } from "./types";
+import { hopsBetween } from "./rooms";
 
 /** Ticks between two readings, and two writings, of the news. */
 export const NEWS_EVERY = 50;
@@ -47,14 +48,22 @@ export interface News {
 /** The far side of a gate, named like a room. */
 export const addressOf = ({ to }: Gate): string => `${to.shard}${ADDRESS}${to.room}`;
 
-/** The gate to an address, and the room it is in. */
-export function gateTo(address: string): (Gate & { room: string }) | undefined {
+/** The gate to an address, and the room it is in. When `from` is given, picks the nearest room with one. */
+export function gateTo(address: string, from?: string): (Gate & { room: string }) | undefined {
   if (!address.includes(ADDRESS)) return undefined;
+  let best: (Gate & { room: string }) | undefined;
+  let bestHops = Infinity;
   for (const [room, { gates = [] }] of Object.entries(Memory.opsRooms ?? {})) {
     const gate = gates.find(g => addressOf(g) === address);
-    if (gate) return { ...gate, room };
+    if (!gate) continue;
+    if (!from) return { ...gate, room };
+    const hops = hopsBetween(from, room);
+    if (hops < bestHops) {
+      bestHops = hops;
+      best = { ...gate, room };
+    }
   }
-  return undefined;
+  return best;
 }
 
 export const crossId = (trade: Trade, to: string): string => `cross:${trade}:${to}`;
@@ -125,16 +134,17 @@ function shardsOut(): Record<string, number> {
   return out;
 }
 
-/** Whether a scout is of use beyond, on a shard that runs our code. A room not seen yet is, on any shard. One that is
- * seen is only for what lies behind it, and only further out, or scouts would go back and forth. */
+/** Whether a scout is of use beyond, on a shard that runs our code. A room not seen yet or with unseen rooms around
+ * it is worth it on any shard. One already swept is only for what lies behind it, and only further out, or scouts
+ * would go back and forth. */
 export function worthLooking({ to }: Gate): boolean {
   if (!liveShards().includes(to.shard)) return false;
   const news = newsFrom(to.shard);
   const there = news.find(n => n.room === to.room);
-  if (news.length > 0 && !there) return true;
+  if (news.length > 0 && (!there || there.unseen !== 0)) return true;
   const out = shardsOut();
   if (!(out[to.shard] > out[Game.shard.name])) return false;
-  return !there || there.unseen !== 0 || (there.beyond ?? 0) > 0;
+  return !there || (there.beyond ?? 0) > 0;
 }
 
 /** Our rooms on another shard, as last told. */

@@ -100,6 +100,21 @@ describe("ops scouts through one shard to the next", function () {
     assert.deepEqual(errors(), []);
   });
 
+  it("a portal back to an already-seen room on the home shard is still taken while rooms behind it are unseen", () => {
+    const { home, middle, run, errors } = chain(bot.file, { ...SCOUTED });
+    const FAR = "W20S30";
+    middle.addRoomObjects(GATE, [gate("shard0", 40, FAR)]);
+    home.addRoom(FAR, OPEN, [gate("shard1", 10)]);
+    home.addRoom("W21S30", OPEN);
+    home.addRoom("W21S31", OPEN, wild("far", 2));
+    home.memoryData.opsRooms = {
+      [FAR]: { seen: 1, gates: [{ x: 10, y: 10, to: { shard: "shard1", room: GATE } }] }
+    };
+    const seen = (room: string): boolean => home.memoryData.opsRooms?.[room]?.seen !== undefined;
+    assert.isTrue(run(12000, () => seen("W21S31")), "never looped back through already-seen room");
+    assert.deepEqual(errors(), []);
+  });
+
   it("the nearer shard is looked at first", () => {
     const { run, news, reached } = chain(bot.file, { ...SCOUTED });
     assert.isTrue(run(8000, () => reached("shard2")), "never went on");
