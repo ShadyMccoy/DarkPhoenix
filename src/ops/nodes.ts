@@ -1571,6 +1571,17 @@ const heldRooms = (hunts: Record<string, unknown>, hubs: Place[]): Set<string> =
       if (op.kind === "hunt" && hunts[op.inputs.room]) out.add(op.inputs.room);
     }
   }
+  if (typeof Game !== "undefined" && Game.creeps) {
+    for (const name in Game.creeps) {
+      const c = Game.creeps[name];
+      if (c.spawning || (c.ticksToLive ?? 0) <= 0) continue;
+      if (c.memory.lendKind !== "hunter" || !c.memory.lendBoosted) continue;
+      const job = c.memory.job;
+      if (!job || !job.startsWith("hunt:")) continue;
+      const skRoom = job.slice(5);
+      if (hunts[skRoom]) out.add(skRoom);
+    }
+  }
   return out;
 };
 
@@ -2175,6 +2186,7 @@ interface Hunt {
   lap: number;
   /** Ticks to walk from each source to each other, by their ids. */
   hops: Record<string, Record<string, number>>;
+  hunterDonor?: string;
 }
 const huntWalks: Kept<Hunt | null> = new Map();
 
@@ -2281,6 +2293,48 @@ function hasLiveBoostedHunter(roomName: string, skRoom: string): boolean {
   return false;
 }
 
+function hunterDonorFor(
+  hub: Place,
+  skRoom: string,
+  huntLairs: number,
+  hubs: Place[],
+  scans?: Map<string, RoomScan>
+): string | null {
+  const hubRoom = typeof Game !== "undefined" ? Game.rooms?.[hub.room] : undefined;
+  if (!hubRoom || (hubRoom.controller?.level ?? 0) < 6) return null;
+  if (typeof Game !== "undefined" && Game.creeps) {
+    const job = `hunt:${skRoom}`;
+    for (const name in Game.creeps) {
+      const c = Game.creeps[name];
+      if (!c.spawning && (c.ticksToLive ?? 0) <= 0) continue;
+      if (c.memory.lendKind === "hunter" && c.memory.lendTo === hub.room && c.memory.job === job && c.memory.lendFrom) {
+        return c.memory.lendFrom;
+      }
+    }
+  }
+  const hubDist = roomsApart(hub.room, skRoom);
+  let bestDonor: string | null = null;
+  let bestDist = Infinity;
+  let bestCap = -1;
+  for (const donor of hubs) {
+    if (donor.room === hub.room) continue;
+    const donorToHub = roomsApart(donor.room, hub.room);
+    if (donorToHub > HUNT_REACH) continue;
+    if (roomsApart(donor.room, skRoom) <= hubDist) continue;
+    if (!hubHunterBody(donor.room, huntLairs, 0, scans, skRoom)) continue;
+    const cap = Game.rooms?.[donor.room]?.energyCapacityAvailable ?? 0;
+    if (
+      donorToHub < bestDist ||
+      (donorToHub === bestDist && (cap > bestCap || (cap === bestCap && donor.room < (bestDonor ?? ""))))
+    ) {
+      bestDonor = donor.room;
+      bestDist = donorToHub;
+      bestCap = cap;
+    }
+  }
+  return bestDonor;
+}
+
 function hubHunterBody(roomName: string, sources: number, lap: number, scans?: Map<string, RoomScan>, skRoom?: string) {
   const room = typeof Game !== "undefined" ? Game.rooms?.[roomName] : undefined;
   if (!room || room.energyCapacityAvailable <= 0) return null;
@@ -2380,6 +2434,15 @@ function readHunts(
       if (op.kind === "hunt") hunted.add(op.inputs.room);
     }
   }
+  if (typeof Game !== "undefined" && Game.creeps) {
+    for (const name in Game.creeps) {
+      const c = Game.creeps[name];
+      if (c.spawning || (c.ticksToLive ?? 0) <= 0) continue;
+      if (c.memory.lendKind !== "hunter" || !c.memory.lendBoosted) continue;
+      const job = c.memory.job;
+      if (job && job.startsWith("hunt:")) hunted.add(job.slice(5));
+    }
+  }
   const { nearest, pending } = nearestHunts(sources, hubs, shut, room => atOnce || hunted.has(room), scans);
   const hunts = pending
     ? undefined
@@ -2426,12 +2489,14 @@ function nearestHunts(
       h =>
         roomManhattan(h.room, room) === 1 &&
         (Boolean(hubHunterBody(h.room, huntLairs, 0, scans, room)) ||
+          Boolean(hunterDonorFor(h, room, huntLairs, hubs, scans)) ||
           huntBoostNeeds(h.room, scans).some(n => n.room === room))
     );
     const adjacentLabClaim = inReach.some(
       h =>
         roomsApart(h.room, room) === 1 &&
         (Boolean(hubHunterBody(h.room, huntLairs, 0, scans, room)) ||
+          Boolean(hunterDonorFor(h, room, huntLairs, hubs, scans)) ||
           huntBoostNeeds(h.room, scans).some(n => n.room === room))
     );
     for (const hub of inReach) {
@@ -2439,10 +2504,14 @@ function nearestHunts(
       const manhattan = roomManhattan(hub.room, room);
       if (dist > 1 && adjacentLabClaim) continue;
       if (manhattan > 1 && orthoLabClaim) continue;
-      if (!hubHunterBody(hub.room, huntLairs, 0, scans, room)) continue;
+      const ownHunter = Boolean(hubHunterBody(hub.room, huntLairs, 0, scans, room));
+      const donor = ownHunter ? null : hunterDonorFor(hub, room, huntLairs, hubs, scans);
+      if (!ownHunter && !donor) continue;
       const hunt = askHunt(hub, room, targets, shut, atOnce(room));
       if (hunt === undefined) pending = true;
-      else if (hunt && (!nearest[room] || hunt.walk < nearest[room].walk)) nearest[room] = { ...hunt, home: hub.room };
+      else if (hunt && (!nearest[room] || hunt.walk < nearest[room].walk)) {
+        nearest[room] = { ...hunt, home: hub.room, ...(donor ? { hunterDonor: donor } : {}) };
+      }
     }
   }
   return { nearest, pending };
@@ -2587,7 +2656,7 @@ function rankKeeperRooms(
     const dists = measureKeeperDists(hub, room, here, sources, shut, rooms, atOnce);
     if (!dists) return undefined;
     const rawOwnEt = dists.own.reduce((sum, d) => (Number.isFinite(d) ? sum + richSourceNetEt(d, true) : sum), 0);
-    const body = hubHunterBody(hunt.home, here.length, hunt.lap, scans);
+    const body = hubHunterBody(hunt.hunterDonor ?? hunt.home, here.length, hunt.lap, scans);
     const hunterEt = body ? (body.move * 50 + body.attack * 80 + body.heal * 250) / CREEP_LIFE : 0;
     const ownEt = Math.max(0, rawOwnEt - hunterEt);
     const blockedCentres = otherReachable.get(hunt.home);
@@ -2768,7 +2837,7 @@ function mineralLapOf(room: string, stops: Place[]): number | undefined {
   return lap;
 }
 
-function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomScan | undefined): Den {
+function denOf({ walk, lap, hops, hunterDonor }: Hunt, sources: ObservedNode[], scan: RoomScan | undefined): Den {
   const guarded = (lair: Structure): ObservedNode | undefined =>
     sources.find(s => Math.max(Math.abs(s.x - lair.pos.x), Math.abs(s.y - lair.pos.y)) <= LAIR_REACH);
   const allLairs = (scan?.allStructures ?? []).filter(
@@ -2804,7 +2873,8 @@ function denOf({ walk, lap, hops }: Hunt, sources: ObservedNode[], scan: RoomSca
     lairs,
     ...(mineralLairs.length > 0 ? { mineralLairs } : {}),
     ...(mineralLap !== undefined ? { mineralLap } : {}),
-    keepers
+    keepers,
+    ...(hunterDonor ? { hunterDonor } : {})
   };
 }
 
@@ -4075,6 +4145,16 @@ function homeOf(c: Creep, name: string, ctx: HomeContext): string {
   const job = c.memory.job ?? "";
   const { opRoom } = c.memory;
   const roomName = c.room.name;
+  if (
+    c.memory.lendKind === "hunter" &&
+    !c.memory.lendBoosted &&
+    c.memory.lendFrom &&
+    ctx.hubRoomSet.has(c.memory.lendFrom)
+  ) {
+    return roomName !== c.memory.lendFrom && !cachedTrailConnects(roomName, c.memory.lendFrom)
+      ? roomName
+      : c.memory.lendFrom;
+  }
   const cached = homeCache.get(name);
   if (
     cached &&

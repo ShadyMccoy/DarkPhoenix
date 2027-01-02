@@ -168,6 +168,7 @@ export interface Den {
   mineralLairs?: StructureKeeperLair[];
   mineralLap?: number;
   keepers: Creep[];
+  hunterDonor?: string;
 }
 
 /** Energy in a room nobody of ours mines, free to take. */

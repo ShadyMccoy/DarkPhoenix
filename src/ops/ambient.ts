@@ -135,8 +135,9 @@ declare global {
     recycle?: boolean;
     lendTo?: string;
     lendFrom?: string;
-    lendKind?: "upgrade" | "build";
+    lendKind?: "upgrade" | "build" | "hunter";
     lendCompound?: ResourceConstant;
+    lendCompounds?: ResourceConstant[];
     lendBoosted?: boolean;
     spawnedAt?: number;
     arrived?: boolean;
