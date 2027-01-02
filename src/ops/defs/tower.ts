@@ -1,6 +1,6 @@
 import { MEND_EVERY, Worn, mendWithTower, towerMend, towerReach } from "../upkeep";
 import { Report, amount, flow } from "../flow";
-import { boostOf, INTENT_CPU, nowCpu, range } from "./shared";
+import { INTENT_CPU, boostOf, nowCpu, range } from "./shared";
 import type { StructureOpType } from "../contract";
 
 export function towerPower(dist: number): number {

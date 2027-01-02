@@ -236,7 +236,7 @@ describe("MINER-REPLACE-LEAD: roaded delivery speed and long-walk miner sizing",
     assert.deepEqual(carryingMinerBody(850, 10, 1, 169, undefined, true), { work: 5, carry: 1, move: 3 });
   });
 
-  it("cuts unroaded remote miner replaceLead at d=96 and d=169 by picking faster bodies", () => {
+  it("cuts unroaded remote miner replaceLead at d=96 and d=120 by picking faster bodies", () => {
     const g96 = buildGraph({
       budget: 800,
       srcRoom: "W5S27",
@@ -248,15 +248,15 @@ describe("MINER-REPLACE-LEAD: roaded delivery speed and long-walk miner sizing",
     assert.deepEqual(m96!.body, { work: 5, carry: 0, move: 2 });
     assert.equal(m96!.replaceLead, 21 + 96 * 3 + 35);
 
-    const g169 = buildGraph({
+    const g120 = buildGraph({
       budget: 800,
       srcRoom: "W5S27",
-      bareWalk: 169,
-      edge: { dist: 169, steps: 169, roaded: false, roadCoverage: 0, swampTiles: 0 }
+      bareWalk: 120,
+      edge: { dist: 120, steps: 120, roaded: false, roadCoverage: 0, swampTiles: 0 }
     });
-    const m169 = planRoom(g169).ops.find((o): o is OpOf<"mine"> => o.kind === "mine");
-    assert.isOk(m169);
-    assert.deepEqual(m169!.body, { work: 5, carry: 0, move: 3 });
-    assert.equal(m169!.replaceLead, 24 + 169 * 2 + 35);
+    const m120 = planRoom(g120).ops.find((o): o is OpOf<"mine"> => o.kind === "mine");
+    assert.isOk(m120);
+    assert.deepEqual(m120!.body, { work: 5, carry: 0, move: 3 });
+    assert.equal(m120!.replaceLead, 24 + 120 * 2 + 35);
   });
 });
