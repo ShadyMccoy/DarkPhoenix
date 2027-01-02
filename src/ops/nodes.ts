@@ -83,6 +83,7 @@ import {
   Voyage,
   WorldNode
 } from "./types";
+import { CreditMemoryHost, getDarkPoolExternalBudgets, readCreditLedger } from "./darkPool";
 import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
 import { Gate, ObservedNode, ObservedRoom, Portal, Raid, StoredObservedNode, getOpsPlans } from "./ambient";
 import { KEEPER_REACH, setPerils } from "./perils";
@@ -3821,7 +3822,7 @@ export function marketHistory(): Required<Pick<Market, "usual" | "traded">> {
   return { usual: resource => middleDay(resource).price, traded: resource => middleDay(resource).volume };
 }
 
-function marketFor(home: string, buyingRooms = 1): Market & { buyingRooms: number } {
+function marketFor(home: string, buyingRooms = 1): Market & { buyingRooms: number; roomBudget?: number } {
   const books = new Map<string, Bid[]>();
   const book = (type: ORDER_BUY | ORDER_SELL, resource: string): Bid[] => {
     const key = `${type}:${resource}`;
@@ -3848,8 +3849,16 @@ function marketFor(home: string, buyingRooms = 1): Market & { buyingRooms: numbe
     books.set(key, open);
     return open;
   };
+  const history = marketHistory();
+  const rawBudget =
+    typeof Memory !== "undefined" && readCreditLedger(Memory as unknown as CreditMemoryHost)?.accounts[home]
+      ? getDarkPoolExternalBudgets()[home]
+      : undefined;
+  const eUsual = typeof rawBudget === "number" && Number.isFinite(rawBudget) ? history.usual("energy") : null;
+  const roomBudget = eUsual !== null && eUsual > 0 ? rawBudget : undefined;
   return {
     buyingRooms: Math.max(1, buyingRooms),
+    ...(roomBudget !== undefined ? { roomBudget } : {}),
     get credits() {
       return Game.market.credits;
     },
@@ -3871,7 +3880,7 @@ function marketFor(home: string, buyingRooms = 1): Market & { buyingRooms: numbe
       }
       return out;
     },
-    ...marketHistory(),
+    ...history,
     bids: resource => book(ORDER_BUY, resource),
     asks: resource => book(ORDER_SELL, resource)
   };
