@@ -62,7 +62,8 @@ for (let t = FROM; t < TO; t++) {
   sim.tick();
   const tick = sim.gameTime - 1;
 
-  const plan = sim.memoryData.opsPlans && sim.memoryData.opsPlans[HOME];
+  const plans = sim.globals?.opsPlans ?? sim.memoryData?.opsPlans;
+  const plan = plans && plans[HOME];
   const fillOp = plan && plan.ops.find(o => o.kind === "fill");
   const e = avail(), cap = capacity();
   const spentThisTick = sim.getEnergyAudit(HOME).spawnedTotal;

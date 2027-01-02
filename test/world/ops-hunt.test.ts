@@ -31,7 +31,7 @@ describe("ops hunt: a source keeper room is held and mined", function () {
     const windows: { planned: number; actual: number }[] = [];
     runFor(sim, 1700, () => {
       if (sim.gameTime < 700 || sim.gameTime % 100 !== 0) return;
-      const v = (sim.memoryData.opsVariance?.[HOME] ?? []).find((o: any) => o.id === `hunt:${KEEPER_ROOM}`);
+      const v = (sim.globals.opsVariance?.[HOME] ?? []).find((o: any) => o.id === `hunt:${KEEPER_ROOM}`);
       if (v) windows.push(v);
     });
     const sum = (key: "planned" | "actual"): number => windows.reduce((n, w) => n + w[key], 0);

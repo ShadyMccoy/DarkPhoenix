@@ -110,7 +110,7 @@ describe("gym 2: labs in a working room", function () {
       assert.equal(sim.errors.length, 0, sim.errors[0]);
       assert.isAbove(watch.busy(), 0.95);
       assert.isAbove(watch.ticks(), 2000 * labs, "started late");
-      const row = sim.memoryData.opsVariance[ROOM].find((v: any) => v.kind === "react");
+      const row = sim.globals.opsVariance[ROOM].find((v: any) => v.kind === "react");
       assert.closeTo(row.ratio, 1, 0.05);
       const made = total(sim, "OH");
       assert.closeTo(20000 - total(sim, "O"), made, 100);

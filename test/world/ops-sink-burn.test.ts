@@ -142,7 +142,7 @@ describe("ops sink burn", function () {
     let last: unknown;
     runFor(sim, 1200, () => {
       holdOneUpgrader(sim);
-      const lines = sim.memoryData.opsVariance?.[ROOM];
+      const lines = sim.globals.opsVariance?.[ROOM];
       if (!lines || lines === last || JSON.stringify(lines) === JSON.stringify(last)) return;
       last = lines;
       const into = lines.filter((v: any) => /haul|roadHaul/.test(v.kind) && v.id.includes("->ctrl:"));

@@ -61,7 +61,7 @@ function live(botFile: string, bank: number, minerals: boolean, start: number) {
     if (energy < desk) shipped += desk - energy;
     desk = energy;
     if (tick % LEDGER_WINDOW !== LEDGER_WINDOW - 1) return;
-    for (const v of sim.memoryData.opsVariance?.[ROOM] ?? []) {
+    for (const v of sim.globals.opsVariance?.[ROOM] ?? []) {
       promised[v.kind] = (promised[v.kind] ?? 0) + v.planned;
       given[v.kind] = (given[v.kind] ?? 0) + v.actual;
     }

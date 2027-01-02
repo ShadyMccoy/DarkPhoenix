@@ -37,12 +37,15 @@ function run(botFile, objects) {
   let start;
   for (let tick = 0; tick < TICKS; tick++) {
     sim.tick();
-    const now = sim.memoryData.opsLedger?.W0N0?.start;
+    const ledgers = sim.globals?.opsLedger ?? sim.memoryData?.opsLedger;
+    const now = ledgers?.W0N0?.start;
     if (start !== undefined && now !== start) {
+      const plans = sim.globals?.opsPlans ?? sim.memoryData?.opsPlans;
+      const variances = sim.globals?.opsVariance ?? sim.memoryData?.opsVariance;
       windows.push({
         end: now,
-        chains: sim.memoryData.opsPlans.W0N0.chains,
-        ops: sim.memoryData.opsVariance.W0N0
+        chains: plans.W0N0.chains,
+        ops: variances.W0N0
       });
     }
     start = now;

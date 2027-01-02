@@ -280,7 +280,7 @@ describe("ops boost centre gym: multi-role boosting on keeper and centre worlds"
       const stor = objects(sim).find(o => o.room === HOME && o.type === "storage");
       if (stor?.store) stor.store.energy = Math.max(stor.store.energy || 0, 120000);
 
-      const ops = sim.memoryData.opsPlans?.[HOME]?.ops ?? [];
+      const ops = sim.globals.opsPlans?.[HOME]?.ops ?? [];
       const jobBoosts = new Map<string, string[]>();
       for (const op of ops) {
         const ms = wantedMinerals(op);

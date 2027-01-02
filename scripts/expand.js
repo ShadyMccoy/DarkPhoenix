@@ -50,7 +50,7 @@ for (let t = 1; t <= TICKS; t++) {
       jobs[key] = (jobs[key] || 0) + 1;
     }
     console.log(`-- t${t}`, JSON.stringify(jobs));
-    for (const p of Object.values(sim.memoryData.opsPlans || {})) console.log(`   ${p.room}: ${p.chains.join(" ; ")}`);
+    for (const p of Object.values(sim.globals?.opsPlans ?? sim.memoryData?.opsPlans ?? {})) console.log(`   ${p.room}: ${p.chains.join(" ; ")}`);
     for (const [r, s] of Object.entries(sim.memoryData.opsSpawn || {})) console.log(`   ${r} spawn: ${s.rule} ${s.order} ready=${s.ready} ${s.energy}/${s.capacity}`);
   }
   if (t % WINDOW === 0) {

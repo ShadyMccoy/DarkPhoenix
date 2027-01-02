@@ -228,7 +228,7 @@ function runMs1Probe() {
       creeps: Object.fromEntries([0, 1, 2, 3].map(k => [`m${i}_${k}`, { job: `mine:src:s${i}_${k}`, arrived: true }]))
     }),
     summarize: (c, _i, base, _rs, sim) => {
-      const p = summarizePlan((sim.memoryData.opsPlans || {})[base.room]);
+      const p = summarizePlan((sim.globals?.opsPlans ?? sim.memoryData?.opsPlans ?? {})[base.room]);
       return { avail: c.avail, bill: c.nDue * 550, plan: p };
     }
   });
@@ -264,7 +264,7 @@ function runMs2Probe() {
     buildRoom: buildDynamicRoom,
     initMemory: seededMemory,
     summarize: (_c, _i, base, _rs, sim) => {
-      const p = summarizePlan((sim.memoryData.opsPlans || {})[base.room]);
+      const p = summarizePlan((sim.globals?.opsPlans ?? sim.memoryData?.opsPlans ?? {})[base.room]);
       return { plan: p };
     }
   });
@@ -346,7 +346,7 @@ function runDynamicSuite(label, cases, ticks, oracleFill) {
         const ex = state[i].extra;
         if (!busy[i] && cap[i] > 0 && avail[i] < cap[i]) ex.idleLow = (ex.idleLow || 0) + 1;
         ex.storEnd = stor[i];
-        const p = (sim.memoryData.opsPlans || {})[`W${i}N0`];
+        const p = (sim.globals?.opsPlans ?? sim.memoryData?.opsPlans ?? {})[`W${i}N0`];
         if (!p || p.tick === lastPT[i]) continue;
         lastPT[i] = p.tick;
         const sp = summarizePlan(p);

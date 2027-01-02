@@ -64,7 +64,7 @@ describe("ops cover through turnover", function () {
       creeps().filter(c => !c.spawning && jobOf(c) === job && sim.memoryData.creeps[c.name].arrived).length +
       [...recycled.values()].filter(r => r.job === job).length;
     const cell = (job: string, side: "promised" | "gave") => (): number => {
-      const r = sim.memoryData.opsLedger?.[ROOM]?.rows?.[`spawn:${job}`];
+      const r = sim.globals.opsLedger?.[ROOM]?.rows?.[`spawn:${job}`];
       return r ? Object.values<number>(r[side]).reduce((s, n) => s + n, 0) : 0;
     };
     interface Post {

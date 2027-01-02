@@ -460,7 +460,7 @@ async function runFixture(fixture, botCode, opts) {
       fog: opts.fog,
       cpuLimit: opts.cpuLimit,
       bucket: opts.bucket,
-      plansHash: hash(sim.memoryData.opsPlans),
+      plansHash: hash(sim.globals?.opsPlans ?? sim.memoryData?.opsPlans),
       creepsHash: hash(creeps),
       errors: sim.errors.length,
       profile

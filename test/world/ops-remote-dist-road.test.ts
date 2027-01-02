@@ -118,7 +118,7 @@ describe("ops remote distance and bridge starvation (REMOTE-DIST-ROAD)", functio
     runUntil(sim, 40, () => Boolean(plan(sim, HOME)?.ops?.length));
     const p = plan(sim, HOME);
     assert.equal(sim.errors.length, 0, sim.errors[0]);
-    assert.isOk(p, `expected plan for home room (opsPlans=${Object.keys(sim.memoryData.opsPlans ?? {})}, opsWorld=${JSON.stringify(Object.keys(sim.memoryData.opsWorld ?? {}))})`);
+    assert.isOk(p, `expected plan for home room (opsPlans=${Object.keys(sim.globals.opsPlans ?? {})}, opsWorld=${JSON.stringify(Object.keys(sim.memoryData.opsWorld ?? {}))})`);
     const remoteMines = (p.ops ?? []).filter((o: any) => o.kind === "mine" && o.inputs?.sourceNodeId === "src:r0");
     assert.equal(remoteMines.length, 0, `expected d>150 single-source reserved remote rejected, got ${p.chains?.join(" ; ")}`);
   });

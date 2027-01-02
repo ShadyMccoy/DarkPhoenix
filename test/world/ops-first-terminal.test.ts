@@ -307,7 +307,7 @@ function runScenario(botFile: string, label: string, creditsStart: number, ticks
       if (o.resourceType === "GH") ghOffersPosted++;
     }
 
-    const bidChains: string[] = (sim.memoryData.opsPlans?.[ROOM]?.chains || []).filter((c: string) =>
+    const bidChains: string[] = (sim.globals.opsPlans?.[ROOM]?.chains || []).filter((c: string) =>
       c.startsWith("bid:")
     );
     const targets = [...new Set(bidChains.map(c => c.match(/for (\S+)/)?.[1]).filter(Boolean))].join(",");

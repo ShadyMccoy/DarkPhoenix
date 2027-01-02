@@ -121,7 +121,7 @@ describe("ops store-to-store haul distance sizing", function () {
       });
       assert.isTrue(ready, `never spawned both ${c.kind} and 5W miner`);
 
-      const plan = sim.memoryData.opsPlans?.[ROOM];
+      const plan = sim.globals.opsPlans?.[ROOM];
       const op = (plan?.ops ?? []).find(
         (o: any) => o.kind === c.kind && new RegExp(`^${c.kind}:src:.*->spawn:`).test(o.id)
       );
@@ -176,7 +176,7 @@ describe("ops store-to-store haul distance sizing", function () {
     });
     assert.isTrue(hired, "never spawned bare source hauler");
 
-    const plan = sim.memoryData.opsPlans?.[ROOM];
+    const plan = sim.globals.opsPlans?.[ROOM];
     const op = (plan?.ops ?? []).find((o: any) => o.kind === "haul" && /^haul:src:.*->spawn:/.test(o.id));
     assert.isOk(op, "missing planned bare haul op");
     assert.equal(op.inputs.dist, 15, "bare unroaded source effDist must stay 15");

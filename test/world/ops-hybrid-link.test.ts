@@ -67,7 +67,7 @@ describe("ops hybrid link: a long controller wire plus a supplemental bridge hau
         else if (now > w.prevCtrl) w.deposits++;
         if (now >= LINK_CAPACITY) w.full++;
         w.prevCtrl = now;
-        const ops: any[] = sim.memoryData.opsPlans?.[rn]?.ops ?? [];
+        const ops: any[] = sim.globals.opsPlans?.[rn]?.ops ?? [];
         const ids = new Set(ops.map(o => o.id));
         const bridge = ops.filter(o => /^spawn:/.test(o.inputs?.supply?.at ?? "") && /^ctrl/.test(o.inputs?.toNodeId ?? ""));
         const link = bridge.find(o => o.kind === "link");

@@ -30,9 +30,11 @@ interface SimAudit {
 
 interface FastSimInstance {
   roomObjects: Record<string, SimObj | undefined>;
+  globals: {
+    opsPlans?: Record<string, OpPlan | undefined>;
+  };
   memoryData: {
     creeps?: Record<string, { job?: string } | undefined>;
-    opsPlans?: Record<string, OpPlan | undefined>;
   };
   errors: string[];
   addRoomObjects(room: string, objects: Record<string, unknown>[]): SimObj[];
@@ -119,7 +121,7 @@ export function measureFixture(botFile: string, fixture: string, settle: number,
           }
         }
       }
-      opsCount += sim.memoryData.opsPlans?.[HOME]?.ops.length ?? 0;
+      opsCount += sim.globals.opsPlans?.[HOME]?.ops.length ?? 0;
     }
   }
 
@@ -158,7 +160,7 @@ describe("ops spawn headroom (W6-18): RCL5 and RCL8", function () {
     const planned = new Map<number, number>();
     for (let t = 0; t < 600; t++) {
       sim.tick();
-      const plan = sim.memoryData.opsPlans?.[HOME];
+      const plan = sim.globals.opsPlans?.[HOME];
       const upgrade = plan?.ops.find(o => o.kind === "upgrade");
       if (plan) planned.set(plan.tick, upgrade ? upgrade.score.gives[0].rate : 0);
     }

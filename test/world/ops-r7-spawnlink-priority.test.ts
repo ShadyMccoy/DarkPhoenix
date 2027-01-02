@@ -26,7 +26,7 @@ describe("ops R7-STATES v2 spawnLink vs competing relay priority", function () {
     probeFile = path.join(tmpDir, "probe.js");
     const root = path.resolve(__dirname, "../..");
     const code = `
-      import ${JSON.stringify(path.join(root, "src/ops/ambient"))};
+      import { getOpsPlans } from ${JSON.stringify(path.join(root, "src/ops/ambient"))};
       import { buildNodeGraph } from ${JSON.stringify(path.join(root, "src/ops/nodes"))};
       import { computeRoomPlacement } from ${JSON.stringify(path.join(root, "src/ops/placement"))};
       import { planRoom } from ${JSON.stringify(path.join(root, "src/ops/planner"))};
@@ -37,7 +37,7 @@ describe("ops R7-STATES v2 spawnLink vs competing relay priority", function () {
         if (!room?.controller?.my) return;
         const graph = buildNodeGraph(room);
         const placement = computeRoomPlacement(graph);
-        const plan = planRoom(graph, Memory.opsPlans?.W1N1);
+        const plan = planRoom(graph, getOpsPlans().W1N1);
         const noBrOps = plan.ops.filter(o => !((o.kind === "haul" || o.kind === "roadHaul") && o.priority === 200));
         const links = offeredSites({ graph, placement, ops: noBrOps, budget: room.energyCapacityAvailable })
           .filter(s => s.structureType === STRUCTURE_LINK)

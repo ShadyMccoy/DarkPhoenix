@@ -29,7 +29,7 @@ function runOne(bot, from, ticks) {
   const sites = {};
   for (let i = 0; i < ticks; i++) {
     sim.tick();
-    const plan = sim.memoryData.opsPlans[HOME];
+    const plan = (sim.globals?.opsPlans ?? sim.memoryData?.opsPlans)?.[HOME];
     const op = plan && plan.ops.find(o => o.kind === "build");
     const key = op ? `${op.inputs.site.structureType} from ${op.inputs.supply.at.split(":")[0]}` : "none";
     sites[key] = (sites[key] || 0) + 1;
