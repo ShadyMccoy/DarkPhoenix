@@ -209,7 +209,22 @@ Each spawn produces **1 body part every 3 ticks** (`0.333 parts/t`). Room spawn 
 
 ---
 
-## 9. Open Chapters (To Add As We Derive Them)
+## 9. Lean Flow & Inventory (Why Buffers Often Hurt)
+
+Watching creeps pause at an empty storage feels broken, so the natural reflex is to add a larger reserve. In a flow-driven economy, **low inventory (the Toyota way) is usually faster**—and exposes the real bottleneck instead of hiding it:
+
+- **Opportunity cost of idle stock:** energy held in a buffer is energy not compounding into RCL, extensions, spawns, or terminal throughput. Over a short horizon, simply filling an extra buffer of size `B` costs `B / T` e/t in delayed output.
+- **Noisy hiring signals:** when a planner turns stored energy into spending flow (e.g., `(stored - float) / CREEP_LIFE`), a buffer that fills and drains creates sawtooth spikes that over-hire consumers (upgraders, haulers) right before it empties again.
+- **Empty bins reveal sizing and cadence seams:** a creep waiting at an empty bank is usually a **flow, phase, or sizing** mismatch—not proof that the buffer is too small. Padding the bin masks the mismatch without fixing why inflow and draw drifted out of sync.
+- **Separate buildup from steady state when testing:** a reserve paid for inside a short measurement window from an empty start penalizes raw `cp/t` with the one-time fill cost. Compare **bank-adjusted throughput** (`cp/t + Δbank / T`) and pre-seeded steady states, and measure actual empty-bank waits rather than eye-balling idle ticks.
+
+**Where buffers *do* earn their keep:**
+- **Discrete batch sizes:** terminal send lots, link shot thresholds, and boost/reaction batches where physics requires a minimum lump.
+- **Hard spawn-refill protection:** keeping just enough energy on hand for the active spawn/extension refill gap (so a birth doesn't stall on haul latency) without throttling downstream flow.
+
+---
+
+## 10. Open Chapters (To Add As We Derive Them)
 
 - **Inter-shard & portal economics.**
 - **Siege / safe-mode defense ROI** (peacetime vs. wartime framing in [WAR_ECONOMY.md](WAR_ECONOMY.md)).
