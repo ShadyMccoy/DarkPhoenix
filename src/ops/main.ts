@@ -76,7 +76,14 @@ import { MarketLogRoomSummary, recordMarketLog } from "./marketLog";
 import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp, typeOf } from "./kinds";
-import { beginTraffic, installTraffic, resolveTraffic, stepOffBusyTile } from "./traffic";
+import {
+  beginTraffic,
+  clearMoveCache,
+  installTraffic,
+  resolveTraffic,
+  stashMoveMemory,
+  stepOffBusyTile
+} from "./traffic";
 import {
   birthDirections,
   opsBodyCost,
@@ -186,6 +193,7 @@ function mineralStockKey(id: string): string {
 const runAtWork: Creep[] = [];
 
 const bodyShapeCache = new Map<string, { id: string; hitsMax: number; shape: OpsBodyShape }>();
+const lastPosCache = new Map<string, { lp: number; lr: string; id?: string }>();
 
 function activeBodyShape(c: Creep): OpsBodyShape {
   const id = c.id;
@@ -729,10 +737,24 @@ function dispatchCreepOp(c: Creep, ownHome: PreparedHome | undefined, worldOps: 
   const pos = c.pos;
   const curRoom = c.room.name;
   const posKey = pos.x * 50 + pos.y;
-  const sameTile = mem.lr === curRoom && mem.lp === posKey;
-  mem.lp = posKey;
-  mem.lr = curRoom;
-  if (sameTile && kind !== "react" && !hasPositiveAmount(res.gave)) {
+  const prevPos = lastPosCache.get(c.name);
+  const sameTile =
+    prevPos !== undefined &&
+    (prevPos.id === undefined || c.id === undefined || prevPos.id === c.id) &&
+    prevPos.lr === curRoom &&
+    prevPos.lp === posKey;
+  if (prevPos) {
+    prevPos.lp = posKey;
+    prevPos.lr = curRoom;
+    prevPos.id = c.id;
+  } else {
+    lastPosCache.set(c.name, { lp: posKey, lr: curRoom, id: c.id });
+  }
+  if (mem.lp !== undefined) delete mem.lp;
+  if (mem.lr !== undefined) delete mem.lr;
+  // eslint-disable-next-line no-underscore-dangle
+  if (mem._move !== undefined) stashMoveMemory(c.name, mem);
+  if (sameTile && kind !== "react" && !res.idle && !hasPositiveAmount(res.gave)) {
     const isHaul = kind === "haul" || kind === "roadHaul";
     const isMobile = isHaul || kind === "work" || kind === "reserve" || kind === "fill" || kind === "haulMineral";
     if (c.getActiveBodyparts(MOVE) === 0) res.idle = true;
@@ -2441,6 +2463,10 @@ const tick = (): void => {
     for (const name in gameCreeps) {
       const c = gameCreeps[name];
       const mem = c.memory;
+      if (mem.lp !== undefined) delete mem.lp;
+      if (mem.lr !== undefined) delete mem.lr;
+      // eslint-disable-next-line no-underscore-dangle
+      if (mem._move !== undefined) stashMoveMemory(name, mem);
       const goal = mem.moveGoal as { x: number; y: number } | undefined;
       if (goal && c.room.name === mem.goalRoom) {
         c.moveTo(goal.x, goal.y, { reusePath: 5 });
@@ -2460,6 +2486,8 @@ const tick = (): void => {
         if (!gameCreeps[name]) {
           delete memCreeps[name];
           bodyShapeCache.delete(name);
+          lastPosCache.delete(name);
+          clearMoveCache(name);
         }
       }
     }

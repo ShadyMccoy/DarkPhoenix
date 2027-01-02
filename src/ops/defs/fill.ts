@@ -366,12 +366,16 @@ function fillerSupply(hub: WorldNode, creep: Creep) {
   return { pile, store, at };
 }
 
-function energyReport(hubId: string, output: number, c0: number, deliveredTtl?: number): Report<"energy"> {
-  return {
-    gave: [amount("energy", hubId, output)],
-    cpu: nowCpu() - c0,
-    deliveredTtl
-  };
+function energyReport(
+  hubId: string,
+  output: number,
+  c0: number,
+  deliveredTtl?: number,
+  idle?: boolean
+): Report<"energy"> {
+  return idle
+    ? { gave: [amount("energy", hubId, output)], cpu: nowCpu() - c0, deliveredTtl, idle: true }
+    : { gave: [amount("energy", hubId, output)], cpu: nowCpu() - c0, deliveredTtl };
 }
 
 function waitForBankTile(
@@ -650,7 +654,7 @@ export function runFilling(
         expected >= cap || expected >= need || (depleted && (expected >= minLoad || (urgentSpawn && expected >= 50)));
       if (willDepart) walkToRefill(creep, hub, sacs, blocked, needy, slot, peers);
     }
-    return energyReport(hub.id, output, c0, deliveredTtl);
+    return energyReport(hub.id, output, c0, deliveredTtl, needy.length === 0 && atBank);
   }
 
   const adjacent = findAdjacentRefill(creep, needy);
@@ -669,7 +673,7 @@ export function runFilling(
     }
   }
 
-  // Transfer and move share a tick: step on as soon as nothing else is in reach.
+  let parkedIdle = false;
   if (left === 0) goHomeToBank(creep, hub, sacs, blocked, at, atBank, cap, pile, store, needy.length, peers);
   else if (rest.length === 0) {
     creep.memory.toSpawn = false;
@@ -710,9 +714,13 @@ export function runFilling(
           moved = true;
         }
       }
-      if (!moved) stepOffExit(creep, hub, { reusePath: 4 });
+      if (!moved) {
+        stepOffExit(creep, hub, { reusePath: 4 });
+        parkedIdle = true;
+      }
     } else {
       stepOffExit(creep, hub, { reusePath: 4 });
+      parkedIdle = true;
     }
   } else if (flushDepositAfterTransfer && !near(creep, flushDepositAfterTransfer)) {
     creep.memory.toSpawn = false;
@@ -724,7 +732,7 @@ export function runFilling(
   } else if (!findAdjacentRefill(creep, rest)) {
     walkToRefill(creep, hub, sacs, blocked, rest, slot, peers);
   }
-  return energyReport(hub.id, output, c0, deliveredTtl);
+  return energyReport(hub.id, output, c0, deliveredTtl, rest.length === 0 && output === 0 && parkedIdle);
 }
 
 let cachedFillTick = -1;

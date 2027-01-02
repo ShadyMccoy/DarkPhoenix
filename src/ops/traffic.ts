@@ -20,7 +20,37 @@
 
 import { GUARDED_COST, eachGuardedTile, hasDoors, isClosed, isGuarded } from "./paths";
 import { inPeril, perilIn } from "./perils";
+import { cachedMoveTo } from "./defs/move";
 import { doorToward } from "./rooms";
+
+const MOVE_PATH_CACHE_PRUNE_LIMIT = 512;
+const movePathCache = new Map<string, unknown>();
+let inCachedMoveTo = false;
+
+export function clearMoveCache(name: string): void {
+  movePathCache.delete(name);
+}
+
+export function stashMoveMemory(name: string, mem: CreepMemory): void {
+  // eslint-disable-next-line no-underscore-dangle
+  const raw = mem._move;
+  if (raw !== undefined) {
+    if (!movePathCache.has(name)) movePathCache.set(name, raw);
+    // eslint-disable-next-line no-underscore-dangle
+    delete mem._move;
+  }
+}
+
+function flushMoveMemory(creep: Creep, clear = false): void {
+  const mem = creep.memory;
+  if (!mem) return;
+  // eslint-disable-next-line no-underscore-dangle
+  const raw = mem._move;
+  if (clear || raw === undefined) movePathCache.delete(creep.name);
+  else movePathCache.set(creep.name, raw);
+  // eslint-disable-next-line no-underscore-dangle
+  if (raw !== undefined) delete mem._move;
+}
 
 /** Path cost of a tile with a creep on it (plain is 2, swamp 10). */
 const CREEP_COST = 4;
@@ -528,6 +558,8 @@ function shut(): CostMatrix {
 
 export function installTraffic(): void {
   resetCaches(-1);
+  movePathCache.clear();
+  inCachedMoveTo = false;
   hasHeldUp = false;
   const proto = Creep.prototype as unknown as {
     move: MoveFn;
@@ -537,6 +569,7 @@ export function installTraffic(): void {
   proto.move = function (this: Creep, target: DirectionConstant | Creep): ScreepsReturnCode {
     if (typeof target === "number" && walksIntoPeril(this, target)) return OK;
     if (typeof target === "number" && walksIntoBirth(this, target)) {
+      movePathCache.delete(this.name);
       if (this.memory) {
         // eslint-disable-next-line no-underscore-dangle
         delete this.memory._move;
@@ -562,33 +595,18 @@ export function installTraffic(): void {
   }
 
   const moveTo = proto.moveTo;
-  proto.moveTo = function (
-    this: Creep,
+  const runNativeMoveTo = (
+    creep: Creep,
     a: number | RoomPosition | { pos: RoomPosition },
-    b?: number | MoveToOpts,
-    c?: MoveToOpts
-  ): ScreepsReturnCode {
-    const pos = this.pos;
-    const hereRoom = pos.roomName;
-    const byXY = typeof a === "number";
-    const target = byXY ? pos : (a as RoomPosition | { pos: RoomPosition });
-    const targetPos = byXY ? pos : "pos" in target ? target.pos : target;
-    const targetRoom = targetPos.roomName;
-    const door =
-      hereRoom === targetRoom || !hasDoors()
-        ? undefined
-        : doorToward({ room: hereRoom, x: pos.x, y: pos.y }, targetRoom);
-    const goal = door ? new RoomPosition(door.x, door.y, door.room) : target;
-    const goalPos = door ? (goal as RoomPosition) : targetPos;
-    const goalRoom = goalPos.roomName;
-    const rawOpts = (byXY ? c : b) as MoveToOpts | undefined;
-    const opts: MoveToOpts = rawOpts ? Object.assign({}, rawOpts) : {};
-    if (door) {
-      opts.range = 0;
-      opts.maxRooms = undefined;
-    } else if (goalRoom === hereRoom && opts.maxRooms === undefined) {
-      opts.maxRooms = 1;
-    }
+    b: number | MoveToOpts | undefined,
+    byXY: boolean,
+    goal: RoomPosition | { pos: RoomPosition },
+    goalPos: RoomPosition,
+    goalRoom: string,
+    hereRoom: string,
+    pos: RoomPosition,
+    opts: MoveToOpts
+  ): ScreepsReturnCode => {
     opts.ignoreCreeps = true;
     opts.costCallback = (roomName: string, matrix: CostMatrix) => {
       syncTick();
@@ -609,7 +627,7 @@ export function installTraffic(): void {
         });
       }
       if (room) {
-        const wait = hasHeldUp ? stuck.get(this.name) : undefined;
+        const wait = hasHeldUp ? stuck.get(creep.name) : undefined;
         const off =
           wait && wait.ticks >= HELD_UP_TICKS && wait.room === roomName && wait.x === pos.x && wait.y === pos.y
             ? DIRECTIONS[wait.dir]
@@ -621,7 +639,7 @@ export function installTraffic(): void {
         const ys = stamp.ys;
         const costs = stamp.costs;
         const ids = stamp.ids;
-        const myId = this.id;
+        const myId = creep.id;
         const n = xs.length;
         if (bx === -1) {
           for (let i = 0; i < n; i++) {
@@ -645,7 +663,7 @@ export function installTraffic(): void {
             matrix.set(birthXs[i], birthYs[i], 255);
           }
         }
-        if (!tender(this)) {
+        if (!tender(creep)) {
           const posts = labPosts.get(roomName);
           if (posts) {
             for (const p of posts) {
@@ -654,7 +672,7 @@ export function installTraffic(): void {
             }
           }
         }
-        if (!hunter(this)) {
+        if (!hunter(creep)) {
           const tiles = perilIn(roomName)?.tiles;
           if (tiles) {
             for (const tile of tiles) {
@@ -718,7 +736,7 @@ export function installTraffic(): void {
       }
       return matrix;
     };
-    const rc = byXY ? moveTo.call(this, a, b, opts) : moveTo.call(this, goal, opts);
+    const rc = byXY ? moveTo.call(creep, a, b, opts) : moveTo.call(creep, goal, opts);
     if (rc !== ERR_NO_PATH || goalRoom !== hereRoom || opts.maxRooms === 1 || !onBorder(pos)) return rc;
     const end = byXY
       ? new RoomPosition(a as number, b as number, hereRoom)
@@ -726,15 +744,91 @@ export function installTraffic(): void {
     const inside = Object.assign({}, opts, { maxRooms: 1 });
     const last = pos.findPathTo(end, inside).pop();
     if (!last || Math.max(Math.abs(last.x - end.x), Math.abs(last.y - end.y)) > (opts.range ?? 0)) return rc;
+    if (creep.memory) {
+      // eslint-disable-next-line no-underscore-dangle
+      delete creep.memory._move;
+    }
+    return moveTo.call(creep, end, inside);
+  };
+  proto.moveTo = function (
+    this: Creep,
+    a: number | RoomPosition | { pos: RoomPosition },
+    b?: number | MoveToOpts,
+    c?: MoveToOpts
+  ): ScreepsReturnCode {
+    const pos = this.pos;
+    const hereRoom = pos.roomName;
+    const byXY = typeof a === "number";
+    const target = byXY ? pos : (a as RoomPosition | { pos: RoomPosition });
+    const targetPos = byXY ? pos : "pos" in target ? target.pos : target;
+    const targetRoom = targetPos.roomName;
+    const door =
+      hereRoom === targetRoom || !hasDoors()
+        ? undefined
+        : doorToward({ room: hereRoom, x: pos.x, y: pos.y }, targetRoom);
+    const goal = door ? new RoomPosition(door.x, door.y, door.room) : target;
+    const goalPos = door ? (goal as RoomPosition) : targetPos;
+    const goalRoom = goalPos.roomName;
+    const rawOpts = (byXY ? c : b) as MoveToOpts | undefined;
+    const opts: MoveToOpts = rawOpts ? Object.assign({}, rawOpts) : {};
+    if (door) {
+      opts.range = 0;
+      opts.maxRooms = undefined;
+    } else if (goalRoom === hereRoom && opts.maxRooms === undefined) {
+      opts.maxRooms = 1;
+    }
+    if (inCachedMoveTo) {
+      return runNativeMoveTo(this, a, b, byXY, goal, goalPos, goalRoom, hereRoom, pos, opts);
+    }
+    const mem = this.memory;
+    const destX = byXY ? (a as number) : goalPos.x;
+    const destY = byXY ? (b as number) : goalPos.y;
+    const arrived =
+      goalRoom === hereRoom && Math.max(Math.abs(pos.x - destX), Math.abs(pos.y - destY)) <= (opts.range ?? 0);
     // eslint-disable-next-line no-underscore-dangle
-    delete this.memory._move;
-    return moveTo.call(this, end, inside);
+    const cached = mem ? movePathCache.get(this.name) ?? mem._move : undefined;
+    if (mem) {
+      // eslint-disable-next-line no-underscore-dangle
+      if (cached !== undefined) mem._move = cached;
+      // eslint-disable-next-line no-underscore-dangle
+      else if (mem._move !== undefined) delete mem._move;
+    }
+    let clearCache = false;
+    try {
+      let rc: ScreepsReturnCode;
+      if (
+        mem &&
+        !byXY &&
+        cached !== undefined &&
+        !opts.visualizePathStyle &&
+        (opts.reusePath === undefined || opts.reusePath > 0)
+      ) {
+        inCachedMoveTo = true;
+        try {
+          rc = cachedMoveTo(this, goalPos, opts);
+        } finally {
+          inCachedMoveTo = false;
+        }
+      } else {
+        rc = runNativeMoveTo(this, a, b, byXY, goal, goalPos, goalRoom, hereRoom, pos, opts);
+      }
+      clearCache = rc === ERR_NO_PATH || (rc === OK && arrived);
+      return rc;
+    } finally {
+      flushMoveMemory(this, clearCache);
+    }
   };
 }
 
 /** Call before any creep acts. */
 export function beginTraffic(): void {
   resetCaches(typeof Game !== "undefined" && typeof Game.time === "number" ? Game.time : -1);
+  if (movePathCache.size > MOVE_PATH_CACHE_PRUNE_LIMIT && typeof Game !== "undefined" && Game.creeps) {
+    const gameCreeps = Game.creeps;
+    for (const name of movePathCache.keys()) {
+      if (!gameCreeps[name]) movePathCache.delete(name);
+    }
+  }
   hasHeldUp = false;
   const still = new Map<string, { room: string; x: number; y: number; ticks: number; dir: DirectionConstant }>();
   for (const [name, dir] of intents.entries()) {
