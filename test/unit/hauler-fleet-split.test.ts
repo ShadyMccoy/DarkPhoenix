@@ -11,10 +11,10 @@ describe("balanced multi-hauler fleet splitting", function () {
     const botFile = path.resolve(__dirname, "../../dist/ops-main.js");
     const sim = FastSim.loadSnapshot(snap, { botFile, logConsole: false, audit: false });
     // Force a fresh replan on the first tick
-    if (sim.memoryData?.opsPlans?.W1N1) sim.memoryData.opsPlans.W1N1.tick = 0;
+    if (sim.globals?.opsPlans?.W1N1) sim.globals.opsPlans.W1N1.tick = 0;
     sim.tick();
 
-    const plan = sim.memoryData?.opsPlans?.W1N1;
+    const plan = sim.globals?.opsPlans?.W1N1;
     assert.isDefined(plan, "W1N1 plan must exist");
     const multiHauls = plan.ops.filter(
       (op: { kind: string; target?: number; inputs?: { dist?: number } }) =>
@@ -44,9 +44,9 @@ describe("balanced multi-hauler fleet splitting", function () {
     ] as const) {
       const snap = path.resolve(__dirname, `../fixtures/3x3v2-rcl${rung}-ss.json`);
       const sim = FastSim.loadSnapshot(snap, { botFile, logConsole: false, audit: false });
-      if (sim.memoryData?.opsPlans?.W1N1) sim.memoryData.opsPlans.W1N1.tick = 0;
+      if (sim.globals?.opsPlans?.W1N1) sim.globals.opsPlans.W1N1.tick = 0;
       for (let i = 0; i < ticks; i++) sim.tick();
-      const plan = sim.memoryData?.opsPlans?.W1N1;
+      const plan = sim.globals?.opsPlans?.W1N1;
       assert.isDefined(plan, `RCL${rung} plan must exist`);
       const workOps = plan.ops.filter((op: { kind: string }) => op.kind === "work");
       assert.equal(workOps.length, 0, `RCL${rung} must not spawn remote workmen: ${workOps.map((o: { id: string }) => o.id)}`);

@@ -58,11 +58,13 @@ const isLive = modules => {
   return Object.keys(modules).every(name => plain(live[name]) === plain(modules[name]));
 };
 
-/** The last tick each room's ledger booked. */
+/** The last tick recorded in Memory (or legacy ledger max tick during rollout). */
 function lastTicks() {
   const { data } = call("user/memory?shard=" + SHARD);
   const text = data && data.startsWith("gz:") ? zlib.gunzipSync(Buffer.from(data.slice(3), "base64")).toString() : data;
-  const ledgers = (text && JSON.parse(text).opsLedger) || {};
+  const mem = (text && JSON.parse(text)) || {};
+  if (typeof mem.lastTick === "number") return { shard: mem.lastTick };
+  const ledgers = mem.opsLedger || {};
   return Object.fromEntries(Object.entries(ledgers).map(([room, l]) => [room, l.start + l.ticks]));
 }
 

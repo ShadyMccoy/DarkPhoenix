@@ -214,9 +214,11 @@ function installWorld(opts: {
   Object.assign(global as any, globals);
   (global as any).Memory = {
     opsRooms: opts.opsRooms ?? {},
-    opsWorld: opts.opsWorld ?? {},
-    opsPlans: opts.opsPlans ?? {}
+    opsWorld: opts.opsWorld ?? {}
   };
+  const { getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+  resetEphemeralMemory();
+  Object.assign(getOpsPlans(), opts.opsPlans ?? {});
   (global as any).Game = {
     time: opts.time ?? 1000,
     cpu: { bucket: 10000 },

@@ -1077,7 +1077,9 @@ describe("opt-nodegraph-cpu", () => {
         h67_b: { name: "h67_b", room: r3, spawning: false, memory: { job: "haul_67_66", opRoom: "W67N65" } }
       };
 
-      (global as any).Memory.opsPlans = {
+      const { getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+      resetEphemeralMemory();
+      Object.assign(getOpsPlans(), {
         W65N65: {
           ops: [
             { id: "send_65_66", kind: "send", target: 1, inputs: { toRoom: "W66N65" }, score: { gives: [{ rate: 5 }] } },
@@ -1109,7 +1111,7 @@ describe("opt-nodegraph-cpu", () => {
             }
           ]
         }
-      };
+      });
 
       (global as any).Game = {
         time: 700,
@@ -1140,7 +1142,7 @@ describe("opt-nodegraph-cpu", () => {
       g1.spawnNode!.edges["probe"] = { dist: 1, cost: 1, roundTrip: 2, kind: "direct" } as any;
       assert.isUndefined(g2.spawnNode!.edges["probe"]);
 
-      (global as any).Memory.opsPlans.W65N65 = {
+      getOpsPlans().W65N65 = {
         ops: [
           { id: "send_65_66_v2", kind: "send", target: 1, inputs: { toRoom: "W66N65" }, score: { gives: [{ rate: 12 }] } }
         ]

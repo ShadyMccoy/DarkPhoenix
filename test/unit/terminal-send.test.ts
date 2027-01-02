@@ -212,20 +212,19 @@ describe("TERMINAL-USE infrastructure (send op, terminalTargets, sentTo, termina
           Math.max(Math.abs(Number(a[1]) - Number(b[1])), Math.abs(Number(a[3]) - Number(b[3])))
       }
     };
-    (global as any).Memory = {
-      opsPlans: {
-        W2N7: {
-          ops: [
-            {
-              kind: "send",
-              id: "send:W5N7",
-              target: 1,
-              inputs: { terminalNodeId: "terminal:term_W2N7", toRoom: "W5N7", amount: 500, cost: 50, range: 3 },
-              score: { gives: [{ good: "energy", at: "W5N7", rate: 50 }] }
-            }
-          ]
+    (global as any).Memory = {};
+    const { getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+    resetEphemeralMemory();
+    getOpsPlans().W2N7 = {
+      ops: [
+        {
+          kind: "send",
+          id: "send:W5N7",
+          target: 1,
+          inputs: { terminalNodeId: "terminal:term_W2N7", toRoom: "W5N7", amount: 500, cost: 50, range: 3 },
+          score: { gives: [{ good: "energy", at: "W5N7", rate: 50 }] }
         }
-      }
+      ]
     };
     const graph = buildNodeGraph(w1.room) as any;
     assert.isEmpty(graph.banks ?? [], "disconnected rooms should remain cut off from land-walk banks");

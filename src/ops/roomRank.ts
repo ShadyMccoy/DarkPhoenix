@@ -1,6 +1,6 @@
 import { Far, RemoteMineralSpec, plan } from "./imagine";
 import { Flood, Place, TerrainOf, inKeeperCentre, limitRooms, roomsApart, roomsConnect } from "./paths";
-import { ObservedNode, RoomRankEntry } from "./ambient";
+import { ObservedNode, RoomRankEntry, getOpsPlans } from "./ambient";
 import {
   compactOwnerSig,
   holderIn,
@@ -400,7 +400,7 @@ export function tickRoomRanks(budgetMs: number, maxRooms = 1): number {
   const stale = staleRooms(world);
   if (stale.length === 0) return done;
   const ours = Object.keys(world).filter(n => world[n].owner === "us");
-  const caught = catches(Memory.opsPlans ?? {}, ours);
+  const caught = catches(getOpsPlans(), ours);
   for (const { room, sig } of stale) {
     if (done >= maxRooms || !goOn({ room, sig, steps: rankOne(world, room, caught, openTerrainOf) })) break;
   }

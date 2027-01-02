@@ -66,7 +66,12 @@ async function main() {
   const me = get("auth/me");
   const first = readMemory();
   const known = Object.keys(first.opsRooms).filter(coordinates);
-  const planned = Math.max(...Object.values(first.opsPlans).map(p => p.tick));
+  const planTicks = first.opsPlans ? Object.values(first.opsPlans).map(p => p.tick) : [];
+  const planned = planTicks.length
+    ? Math.max(...planTicks)
+    : first.lastTick !== undefined
+    ? first.lastTick
+    : Math.max(0, ...known.map(r => first.opsRooms[r].seen || 0));
   const inSight = new Set(known.filter(r => first.opsRooms[r].seen >= planned - IN_SIGHT));
   for (const { lr } of Object.values(first.creeps)) if (coordinates(lr || "")) inSight.add(lr);
   const objectsOf = room => `game/room-objects?room=${room}&shard=${shard}`;

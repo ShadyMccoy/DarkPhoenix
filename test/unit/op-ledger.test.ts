@@ -931,7 +931,9 @@ describe("op-ledger", () => {
           terrains[rm] = new Array(2500).fill(0);
         }
         let cpuNow = 10;
-        const memory: Record<string, unknown> = { opsWorld, opsRooms, opsPlans: {}, creeps: {} };
+        const { getOpsLedgers, getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+        resetEphemeralMemory();
+        const memory: Record<string, unknown> = { opsWorld, opsRooms, creeps: {} };
         g.Memory = memory;
         g.Creep = { prototype: { move: () => 0 } };
         g.RoomPosition = function (x: number, y: number, roomName: string) {
@@ -1014,10 +1016,9 @@ describe("op-ledger", () => {
         };
 
         return {
-          memory: memory as {
-            opsPlans: Record<string, unknown>;
-            opsLedger?: Record<string, RoomLedger>;
-          },
+          memory,
+          opsPlans: getOpsPlans() as Record<string, unknown>,
+          getOpsLedgers: () => getOpsLedgers() as Record<string, RoomLedger>,
           mkPos,
           addCreep,
           bumpCpu: (delta: number) => {
@@ -1090,7 +1091,7 @@ describe("op-ledger", () => {
           },
           { priority: 90, replaceLead: 0 }
         );
-        harness.memory.opsPlans.W7S25 = {
+        harness.opsPlans.W7S25 = {
           room: "W7S25",
           tick: 500,
           ops: [hunt, haulPeril, haulRetreat],
@@ -1118,7 +1119,7 @@ describe("op-ledger", () => {
         const { loop } = require("../../src/ops/main");
         loop();
 
-        const ledger = harness.memory.opsLedger?.W7S25;
+        const ledger = harness.getOpsLedgers().W7S25;
         assert.isDefined(ledger);
         const perilRow = ledger!.rows[haulPeril.id];
         const retreatRow = ledger!.rows[haulRetreat.id];
@@ -1193,7 +1194,7 @@ describe("op-ledger", () => {
           },
           { priority: 75, replaceLead: 0 }
         );
-        harness.memory.opsPlans.W7S25 = {
+        harness.opsPlans.W7S25 = {
           room: "W7S25",
           tick: 500,
           ops: [haul, roadHaul, haulMin, haulMinUnseen],
@@ -1239,7 +1240,7 @@ describe("op-ledger", () => {
         const { loop } = require("../../src/ops/main");
         loop();
 
-        const stock = harness.memory.opsLedger?.W7S25?.stockTo;
+        const stock = harness.getOpsLedgers().W7S25?.stockTo;
         assert.isDefined(stock);
         assert.equal(stock!["energy@src:W7S25_0"], 300);
         assert.equal(stock!["energy@src:unseen"], 250);

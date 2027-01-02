@@ -580,7 +580,9 @@ describe("MEM-CREEP-HEAP and fill idle accounting", () => {
         { priority: 2, replaceLead: 20 }
       );
 
-      (global as any).Memory = { creeps: { f1: fillMem, h1: haulMem }, opsLedger: {} };
+      const { getOpsLedgers, resetEphemeralMemory } = require("../../src/ops/ambient");
+      resetEphemeralMemory();
+      (global as any).Memory = { creeps: { f1: fillMem, h1: haulMem } };
       (global as any).Game = {
         time: 1000,
         gcl: { level: 1, progress: 0, progressTotal: 1000000 },
@@ -610,8 +612,8 @@ describe("MEM-CREEP-HEAP and fill idle accounting", () => {
 
       (global as any).Game.time = 1001;
       runHomes([home], []);
-      const fillRow = (global as any).Memory.opsLedger?.W0N0?.rows?.[fillOp.id];
-      const haulRow = (global as any).Memory.opsLedger?.W0N0?.rows?.[haulOp.id];
+      const fillRow = getOpsLedgers().W0N0?.rows?.[fillOp.id];
+      const haulRow = getOpsLedgers().W0N0?.rows?.[haulOp.id];
       assert.exists(fillRow);
       assert.exists(haulRow);
       assert.equal(fillRow.jamTicks, 0, `parked full-spawn filler must not accrue jamTicks, got ${fillRow.jamTicks}`);

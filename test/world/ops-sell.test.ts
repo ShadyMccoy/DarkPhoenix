@@ -161,7 +161,7 @@ describe("gym 3: selling minerals", function () {
     const sim = world(bot.file, { desk: { Z: 4000, energy: 5000 } });
     buy(sim, 7.5, "W3N0");
     runFor(sim, 100);
-    const row = sim.memoryData.opsVariance?.[ROOM]?.find((v: any) => v.kind === "sell");
+    const row = sim.globals.opsVariance?.[ROOM]?.find((v: any) => v.kind === "sell");
     assert.isDefined(row, "no sale in the ledger");
     assert.closeTo(row.ratio, 1, 0.1);
     assert.isDefined(plan(sim, ROOM));
