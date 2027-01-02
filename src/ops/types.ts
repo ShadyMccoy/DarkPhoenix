@@ -116,8 +116,17 @@ export interface WorldNode {
   posts?: { x: number; y: number }[];
   /** Energy a tick from other rooms: on the own spawn what living crews bring, on a neighbour's bank what third rooms plan. */
   inflowEt?: number;
+  /** High-value energy sink at a foreign bank/terminal (in CP/energy and max e/t). */
+  energyDemand?: EnergyDemand;
   /** Spawn node only: steps from each spawn, by name, to each node it can hire for. */
   walks?: Record<string, Record<string, number>>;
+}
+
+export interface EnergyDemand {
+  /** Marginal control points per energy delivered to this node. */
+  valuePerEnergy: number;
+  /** Maximum energy/tick this high-value sink can absorb. */
+  capEt: number;
 }
 
 /** The facts of one owned room that the plan reads. */

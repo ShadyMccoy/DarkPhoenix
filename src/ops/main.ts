@@ -43,6 +43,7 @@ import {
   getDarkPoolResidualUses,
   planDarkPool,
   planDarkPoolSpawns,
+  rankDripScale,
   readCreditLedger,
   resetDarkPoolRawBuyers,
   setDarkPoolExternalBudgets,
@@ -1791,16 +1792,31 @@ function defaultNeedWorth(resource: ResourceConstant): number {
 function buildCreditPolicies(
   ownedRooms: readonly { room: string; rcl: number; hasTerminal?: boolean }[],
   focus: string | undefined,
-  credits = 0
+  credits = 0,
+  ranks: Record<string, { mean: number }> | undefined = typeof Memory !== "undefined" ? Memory.roomRanks : undefined
 ): Record<string, OpsCreditAccountConfig> {
-  const climbingTerminalCount = ownedRooms.filter(r => r.rcl >= 6 && r.rcl < 8 && r.hasTerminal !== false).length;
-  const hasClimbing = ownedRooms.some(r => r.rcl < 8);
+  const climbing = ownedRooms.filter(r => r.rcl < 8);
+  const climbingTerminalCount = climbing.filter(r => r.rcl >= 6 && r.hasTerminal !== false).length;
+  const hasClimbing = climbing.length > 0;
   const climbingCeiling =
     climbingTerminalCount > 1 ? Math.ceil(Math.max(0, credits) / climbingTerminalCount) : undefined;
+  let rankSum = 0;
+  let rankCount = 0;
+  if (ranks) {
+    for (const r of climbing) {
+      const score = ranks[r.room]?.mean;
+      if (score !== undefined && score > 0) {
+        rankSum += score;
+        rankCount++;
+      }
+    }
+  }
+  const avgRank = rankCount > 0 ? rankSum / rankCount : undefined;
   const policies: Record<string, OpsCreditAccountConfig> = {};
   for (const { room, rcl, hasTerminal } of ownedRooms) {
     const isFocus = focus === room;
-    const base = defaultRoomCreditPolicy(rcl, isFocus, hasClimbing);
+    const rankScale = rcl < 8 ? rankDripScale(ranks?.[room]?.mean, avgRank) : 1;
+    const base = defaultRoomCreditPolicy(rcl, isFocus, hasClimbing, false, rankScale);
     if (rcl >= 6 && rcl < 8 && hasTerminal !== false && !isFocus && climbingCeiling !== undefined) {
       base.ceiling = climbingCeiling;
     }

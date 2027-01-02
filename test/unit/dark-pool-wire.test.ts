@@ -240,15 +240,18 @@ describe("dark-pool-wire: runtime ledger, settlement, atomic execution, and trad
     assert.equal(policies.W1N3.floor, DEFAULT_OVERDRAFT_FLOOR);
     assert.equal(policies.W1N3.dripWeight, DEFAULT_GROWTH_DRIP_WEIGHT);
 
+    const totalW = DEFAULT_FOCUS_DRIP_WEIGHT + DEFAULT_GROWTH_DRIP_WEIGHT;
+    const focusShare = DEFAULT_FOCUS_DRIP_WEIGHT / totalW;
+    const growthShare = DEFAULT_GROWTH_DRIP_WEIGHT / totalW;
     let ledger = settleCreditLedger(undefined, { credits: 1_000_000 }, rooms, 10, policies);
     writeCreditLedger(host, ledger);
     assert.closeTo(readCreditLedger(host)!.treasury + sumBalances(ledger), 1_000_000, 1e-6);
-    assert.closeTo(ledger.accounts.W1N2.balance, 750_000, 1e-6);
-    assert.closeTo(ledger.accounts.W1N3.balance, 250_000, 1e-6);
+    assert.closeTo(ledger.accounts.W1N2.balance, 1_000_000 * focusShare, 1e-6);
+    assert.closeTo(ledger.accounts.W1N3.balance, 1_000_000 * growthShare, 1e-6);
     assert.equal(ledger.accounts.W1N1.balance, 0);
 
-    // Tick 11: W1N1 sells 600k externally (exceeds 500k ceiling -> 100k sweeps to treasury and drips 3:1 to W1N2/W1N3).
-    // W1N3 buys 40k externally. An unattributed 10k order-creation fee also hits Game.market.credits.
+    // Tick 11: W1N1 sells 600k externally (exceeds 500k ceiling -> 100k sweeps to treasury; 10k unattributed fee leaves 90k to drip).
+    // W1N3 buys 40k externally.
     const gameCreditsT11 = 1_000_000 + 600_000 - 40_000 - 10_000;
     const marketT11 = {
       credits: gameCreditsT11,
@@ -263,8 +266,8 @@ describe("dark-pool-wire: runtime ledger, settlement, atomic execution, and trad
     ledger = settleCreditLedger(readCreditLedger(host), marketT11, rooms, 11, policies);
     assert.closeTo(ledger.treasury + sumBalances(ledger), gameCreditsT11, 1e-6);
     assert.equal(ledger.accounts.W1N1.balance, DEFAULT_DONOR_CEILING);
-    assert.closeTo(ledger.accounts.W1N2.balance, 750_000 + 67_500, 1e-6);
-    assert.closeTo(ledger.accounts.W1N3.balance, 250_000 - 40_000 + 22_500, 1e-6);
+    assert.closeTo(ledger.accounts.W1N2.balance, 1_000_000 * focusShare + 90_000 * focusShare, 1e-6);
+    assert.closeTo(ledger.accounts.W1N3.balance, 1_000_000 * growthShare - 40_000 + 90_000 * growthShare, 1e-6);
 
     // Calling again on the same tick 11 must be idempotent (no double-booking of tick 10 transactions).
     const repeat = settleCreditLedger(ledger, marketT11, rooms, 11, policies);

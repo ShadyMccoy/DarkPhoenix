@@ -50,7 +50,7 @@ export const DEFAULT_OVERDRAFT_FLOOR = -500000;
 export const DEFAULT_DONOR_RESERVE_FLOOR = 500000;
 export const DEFAULT_DONOR_CEILING = 500000;
 export const DEFAULT_GROWTH_DRIP_WEIGHT = 1;
-export const DEFAULT_FOCUS_DRIP_WEIGHT = 3;
+export const DEFAULT_FOCUS_DRIP_WEIGHT = 5;
 export const DEFAULT_BANKLESS_FLOAT_LOW = 3000;
 export const DEFAULT_BANKLESS_FLOAT_HIGH = 6000;
 export const DEFAULT_PILE_FLOAT = 10000;
@@ -1036,11 +1036,20 @@ export function writeCreditLedger(memory: CreditMemoryHost, ledger: OpsCreditMem
   memory.opsCredits = ledger;
 }
 
+export const MIN_RANK_DRIP_SCALE = 0.5;
+export const MAX_RANK_DRIP_SCALE = 2;
+
+export function rankDripScale(rank: number | undefined, avgRank: number | undefined): number {
+  if (rank === undefined || avgRank === undefined || !(rank > 0) || !(avgRank > 0)) return 1;
+  return Math.max(MIN_RANK_DRIP_SCALE, Math.min(MAX_RANK_DRIP_SCALE, rank / avgRank));
+}
+
 export function defaultRoomCreditPolicy(
   rcl: number,
   isFocus: boolean,
   hasClimbingRooms: boolean,
-  isDonor = false
+  isDonor = false,
+  rankScale = 1
 ): OpsCreditAccountConfig {
   if (rcl >= 6 && (rcl >= 8 || isDonor) && hasClimbingRooms) {
     return {
@@ -1050,6 +1059,7 @@ export function defaultRoomCreditPolicy(
       dripWeight: 0
     };
   }
+  const safeScale = rankScale > 0 && Number.isFinite(rankScale) ? rankScale : 1;
   if (rcl >= 8) {
     return {
       floor: DEFAULT_OVERDRAFT_FLOOR,
@@ -1061,7 +1071,7 @@ export function defaultRoomCreditPolicy(
   return {
     floor: DEFAULT_OVERDRAFT_FLOOR,
     target: DEFAULT_CREDIT_TARGET,
-    dripWeight: isFocus ? DEFAULT_FOCUS_DRIP_WEIGHT : DEFAULT_GROWTH_DRIP_WEIGHT
+    dripWeight: (isFocus ? DEFAULT_FOCUS_DRIP_WEIGHT : DEFAULT_GROWTH_DRIP_WEIGHT) * safeScale
   };
 }
 

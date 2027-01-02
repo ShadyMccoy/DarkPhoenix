@@ -5191,6 +5191,79 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
   }
   if (dripReserveEt > 0) spawnResidualEt = Math.max(0, spawnResidualEt - dripReserveEt);
 
+  const demandAidByRoom = new Map<string, number>();
+  const demandAidCostByRoom = new Map<string, number>();
+  const demandAidNetByRoom = new Map<string, number>();
+  let demandAidTotalEt = 0;
+  if (!downgrading && !yieldToClimbing && rcl < 8 && spawnResidualEt > 1) {
+    const uSpawnLocal = uBody ? scoreSpawn(uBody, ctrlWalk) : null;
+    const singleLocal = uBody && uSpawnLocal ? scoreUpgrade(uBody, 0, uSpawnLocal.arrivalTtl ?? 0, 100) : null;
+    const baseUpgradeVal =
+      singleLocal?.ok && singleLocal.consumes.energyEt > 0
+        ? singleLocal.cpEt / singleLocal.consumes.energyEt
+        : 0.91;
+    const labMineral = labNode?.labPlan?.boostMineral;
+    const boostWork = BOOSTS.work as Record<string, { upgradeController?: number }>;
+    const labMult = ownLabs && labMineral ? boostWork[labMineral]?.upgradeController ?? 1 : 1;
+    const myUpgradeValueEt = baseUpgradeVal * labMult;
+    const bestByRoom = new Map<
+      string,
+      { room: string; capEt: number; inflowEt: number; loss: number; netScore: number }
+    >();
+    const offerDemand = (
+      r: string,
+      demand: { valuePerEnergy: number; capEt: number } | undefined,
+      inflowEt: number | undefined,
+      loss: number
+    ): void => {
+      if (!demand || r === roomName) return;
+      const roomNeed = Math.max(0, demand.capEt - (inflowEt ?? 0));
+      if (roomNeed < 1) return;
+      if (!(loss >= 0 && loss < 1)) return;
+      const netScore = demand.valuePerEnergy / (1 + loss) - myUpgradeValueEt;
+      if (netScore <= 1e-6) return;
+      const prev = bestByRoom.get(r);
+      if (!prev || netScore > prev.netScore + 1e-9 || (Math.abs(netScore - prev.netScore) <= 1e-9 && loss < prev.loss)) {
+        bestByRoom.set(r, { room: r, capEt: roomNeed, inflowEt: inflowEt ?? 0, loss, netScore });
+      }
+    };
+    if (terminalNode?.terminal) {
+      for (const t of graph.terminalTargets ?? []) {
+        const range =
+          typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
+            ? Game.map.getRoomLinearDistance(roomName, t.room)
+            : 1;
+        offerDemand(t.room, t.energyDemand, t.inflowEt, shipShare(range));
+      }
+    }
+    for (const b of graph.banks ?? []) {
+      if (!b.energyDemand) continue;
+      const dist = spawnNode.edges[b.id]?.dist;
+      if (dist === undefined) continue;
+      const wantProbe = Math.min(Math.max(1, b.energyDemand.capEt - (b.inflowEt ?? 0)), Math.max(1, spawnResidualEt - 1));
+      const qBody = haulerBodyFor(wantProbe, dist, budget);
+      if (!qBody) continue;
+      const qHire = scoreSpawn(qBody, dist);
+      const qEach = scoreHaul(qBody, dist, qHire.arrivalTtl ?? 0, wantProbe);
+      if (!qEach.ok || qEach.outputEt <= 0) continue;
+      offerDemand(b.room, b.energyDemand, b.inflowEt, qEach.consumes.energyEt / qEach.outputEt);
+    }
+    const rankedDemand = Array.from(bestByRoom.values()).sort(
+      (a, b) => b.netScore - a.netScore || a.loss - b.loss || (a.room < b.room ? -1 : a.room > b.room ? 1 : 0)
+    );
+    for (const cand of rankedDemand) {
+      const avail = Math.max(0, spawnResidualEt - 1);
+      const sendEt = Math.min(cand.capEt, avail / (1 + cand.loss));
+      if (sendEt < 1) continue;
+      const costEt = sendEt * (1 + cand.loss);
+      demandAidByRoom.set(cand.room, sendEt);
+      demandAidCostByRoom.set(cand.room, costEt);
+      demandAidNetByRoom.set(cand.room, cand.netScore);
+      demandAidTotalEt += costEt;
+      spawnResidualEt = Math.max(0, spawnResidualEt - costEt);
+    }
+  }
+
   if (buildFirst) {
     planBuild();
     planUpgrade();
@@ -5331,9 +5404,16 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     );
     const drawEt = (sinksEt: number): number => Math.max(0, totalBodyEnergyEt + sinksEt - spawnDeliveredEt);
     const liveSurplusEt = yieldToClimbing ? Math.max(0, spawnDeliveredEt - totalBodyEnergyEt - workEt) : 0;
-    let liveLeft = liveSurplusEt;
+    const liveAidEt =
+      !yieldToClimbing && demandAidTotalEt > 0
+        ? Math.min(demandAidTotalEt, Math.max(0, spawnDeliveredEt - totalBodyEnergyEt - expectedCpEt - workEt))
+        : 0;
+    let liveLeft = liveSurplusEt + liveAidEt;
     let idle =
-      bankedEt + (yieldToClimbing ? spawnDeliveredEt - totalBodyEnergyEt - workEt : -drawEt(expectedCpEt + workEt));
+      bankedEt +
+      (yieldToClimbing
+        ? spawnDeliveredEt - totalBodyEnergyEt - workEt
+        : liveAidEt - drawEt(expectedCpEt + workEt));
     const burnEt = drawEt(Math.min(rclUpgradeCap, expectedCpEt + workEt));
     const desk = terminalNode?.terminal;
     const termDist = terminalNode
@@ -5377,7 +5457,8 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         dripStays !== undefined
           ? Math.min(dripReserveEt, stockFlow(bankSpare(graph), keepStock(burnEt, loss, dripStays)))
           : 0;
-      return Math.min(idle, liveLeft + Math.max(fullStock, dripStock));
+      const demandCap = demandAidCostByRoom.get(toRoom) ?? 0;
+      return Math.min(idle, liveLeft + Math.max(fullStock, dripStock, demandCap));
     };
     if (terminalNode && desk) {
       const haveEnergy = desk.store[RESOURCE_ENERGY] ?? 0;
@@ -5386,15 +5467,19 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         .map(target => {
           const theirs = levelOf(target.room);
           if (rcl === 8 && theirs >= 8) {
-            return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0 };
+            return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0, demandNet: 0 };
           }
+          const demandAid = demandAidByRoom.get(target.room) ?? 0;
           const theirBank = (graph.banks ?? []).find(b => b.room === target.room);
           const theirStored = storedOf(target.room, theirBank) + target.bufferedEnergy;
-          if (!yieldToClimbing && theirs === rcl && myStored < theirStored + 5000) {
-            return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0 };
+          if (!yieldToClimbing && demandAid <= 0 && (theirs > rcl || (theirs === rcl && myStored < theirStored + 5000))) {
+            return { target, theirBank: undefined, mostEt: 0, range: 0, loss: 1, effEt: 0, demandNet: 0 };
           }
           const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
-          const wantEt = Math.max(stockFlow(wanted, theirStored), pooling ? FOCUS_WANT_ET : 0);
+          const wantEt =
+            demandAid > 0
+              ? demandAid + (target.inflowEt ?? 0)
+              : Math.max(stockFlow(wanted, theirStored), pooling ? FOCUS_WANT_ET : 0);
           const range =
             typeof Game !== "undefined" && Game.map?.getRoomLinearDistance
               ? Game.map.getRoomLinearDistance(roomName, target.room)
@@ -5406,10 +5491,18 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           const mostEt = Math.min(Math.max(0, idle - loaderEt) / (1 + loss), needEt);
           const sendCap = Math.max(0, cap - loaderEt) / (1 + loss);
           const effEt = Math.min(mostEt, sendCap);
-          return { target, theirBank, mostEt, range, loss, effEt };
+          return {
+            target,
+            theirBank,
+            mostEt,
+            range,
+            loss,
+            effEt,
+            demandNet: demandAidNetByRoom.get(target.room) ?? 0
+          };
         })
         .filter(c => c.mostEt >= 1)
-        .sort((a, b) => b.effEt - a.effEt || a.loss - b.loss);
+        .sort((a, b) => b.demandNet - a.demandNet || b.effEt - a.effEt || a.loss - b.loss);
 
       for (const { target, theirBank, mostEt, range, loss } of ranked) {
         const landDist = theirBank ? spawnNode.edges[theirBank.id]?.dist : undefined;
@@ -5453,7 +5546,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       }
 
       const termFree = desk.store.getFreeCapacity?.(RESOURCE_ENERGY) ?? 0;
-      if (sendingTerm && termDist !== undefined && termFree >= MIN_LOT && (liveSurplusEt > 0 || bankSpare(graph) > 0)) {
+      if (sendingTerm && termDist !== undefined && termFree >= MIN_LOT && (liveSurplusEt > 0 || liveAidEt > 0 || bankSpare(graph) > 0)) {
         const termLoadId = `haul:${spawnNode.id}->${terminalNode.id}`;
         const wasLoadingTerm = prior?.ops.some(o => o.id === termLoadId && !o.retiring) ?? false;
         const targetBuffer = Math.min(
@@ -5584,14 +5677,20 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
       }
     }
 
-    for (const bank of graph.banks ?? []) {
+    const rankedBanks = [...(graph.banks ?? [])].sort(
+      (a, b) =>
+        (demandAidNetByRoom.get(b.room) ?? 0) - (demandAidNetByRoom.get(a.room) ?? 0) ||
+        (a.room < b.room ? -1 : a.room > b.room ? 1 : 0)
+    );
+    for (const bank of rankedBanks) {
       if (sentByTerm.has(bank.room)) continue;
       const theirs = levelOf(bank.room);
       if (rcl === 8 && theirs >= 8) continue;
       if (pooling && bank !== focusBank) continue;
+      const demandAid = demandAidByRoom.get(bank.room) ?? 0;
       const theirTermEnergy = (graph.terminalTargets ?? []).find(t => t.room === bank.room)?.bufferedEnergy ?? 0;
       const theirStored = bank.bufferedEnergy + theirTermEnergy;
-      if (!yieldToClimbing && theirs === rcl && myStored < theirStored + 5000) continue;
+      if (!yieldToClimbing && demandAid <= 0 && (theirs > rcl || (theirs === rcl && myStored < theirStored + 5000))) continue;
       const wanted = Math.min(SEND_STOCK, upgradeCap(theirs) * CREEP_LIFE_TIME);
       const dist = spawnNode.edges[bank.id]?.dist;
       if (dist === undefined) continue;
@@ -5599,10 +5698,13 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         theirs <= 2
           ? Math.min(PILE_FLOAT, Math.max(3000, 2 * dist * 30))
           : Math.min(PILE_FLOAT, Math.max(6000, 2 * dist * 60));
-      const wantEt = Math.min(
-        stockFlow(wanted, theirStored),
-        bank.kind === "bank" ? Infinity : Math.max(0, targetFloat - bank.bufferedEnergy) / (2 * dist)
-      );
+      const wantEt =
+        demandAid > 0
+          ? demandAid + (bank.inflowEt ?? 0)
+          : Math.min(
+              stockFlow(wanted, theirStored),
+              bank.kind === "bank" ? Infinity : Math.max(0, targetFloat - bank.bufferedEnergy) / (2 * dist)
+            );
       const needEt = wantEt - (bank.inflowEt ?? 0);
       const mostEt = Math.min(idle, needEt);
       if (mostEt < 1) continue;

@@ -332,7 +332,7 @@ function multiHopEntryTile(
   return null;
 }
 
-function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
+export function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
   const home = Game.rooms[graph.roomName];
   const legs: RelayCandidateLeg[] = [];
   if (!home) return legs;
@@ -341,26 +341,56 @@ function relayLegs(graph: NodeGraph, ops: Op[]): RelayCandidateLeg[] {
     if (op.kind !== "haul" && op.kind !== "roadHaul") continue;
     const from = graph.nodes[op.inputs.supply.at];
     const dest = graph.nodes[op.inputs.toNodeId];
-    if (!from || from.room === graph.roomName || !dest?.link) continue;
-    if (dest !== graph.controllerNode && (dest !== graph.spawnNode || (graph.controllerNode?.link && rcl < 8))) {
+    if (!from || !dest) continue;
+
+    // Inbound: foreign source -> local node with link.
+    if (from.room !== graph.roomName && dest.link) {
+      if (dest !== graph.controllerNode && (dest !== graph.spawnNode || (graph.controllerNode?.link && rcl < 8))) {
+        continue;
+      }
+      const dir = doorToward({ ...dest, room: home.name }, from.room) ? ERR_NO_PATH : home.findExitTo(from.room);
+      const entry =
+        dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
+          ? multiHopEntryTile(home, graph.roomName, from, dest)
+          : findClosestExitTile(home, dir, dest.x, dest.y);
+      if (!entry) continue;
+      legs.push({
+        entryX: entry.x,
+        entryY: entry.y,
+        destId: dest.id,
+        destX: dest.x,
+        destY: dest.y,
+        destLinkX: dest.link.pos.x,
+        destLinkY: dest.link.pos.y,
+        flowEt: rateOf(op.score, "energy")
+      });
       continue;
     }
-    const dir = doorToward({ ...dest, room: home.name }, from.room) ? ERR_NO_PATH : home.findExitTo(from.room);
-    const entry =
-      dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
-        ? multiHopEntryTile(home, graph.roomName, from, dest)
-        : findClosestExitTile(home, dir, dest.x, dest.y);
-    if (!entry) continue;
-    legs.push({
-      entryX: entry.x,
-      entryY: entry.y,
-      destId: dest.id,
-      destX: dest.x,
-      destY: dest.y,
-      destLinkX: dest.link.pos.x,
-      destLinkY: dest.link.pos.y,
-      flowEt: rateOf(op.score, "energy")
-    });
+
+    // Outbound: local spawnNode with link -> foreign bank/spawn (vassal feeding a hub).
+    if (
+      from === graph.spawnNode &&
+      from.link &&
+      dest.room !== graph.roomName &&
+      (dest.kind === "bank" || dest.kind === "spawn")
+    ) {
+      const dir = doorToward({ ...from, room: home.name }, dest.room) ? ERR_NO_PATH : home.findExitTo(dest.room);
+      const exit =
+        dir === ERR_NO_PATH || dir === ERR_INVALID_ARGS
+          ? multiHopEntryTile(home, graph.roomName, dest, from)
+          : findClosestExitTile(home, dir, from.x, from.y);
+      if (!exit) continue;
+      legs.push({
+        entryX: exit.x,
+        entryY: exit.y,
+        destId: from.id,
+        destX: from.x,
+        destY: from.y,
+        destLinkX: from.link.pos.x,
+        destLinkY: from.link.pos.y,
+        flowEt: rateOf(op.score, "energy")
+      });
+    }
   }
   return legs;
 }
