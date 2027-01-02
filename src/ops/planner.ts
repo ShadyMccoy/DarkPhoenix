@@ -539,16 +539,64 @@ export function bodyShare(c: Creep, op: Op): number {
   return least;
 }
 
-function jobDesignStaff(jc: Creep[], op: Op, replaceLead: number): number {
+const STAFF_FULL_SHARE = 0.75;
+
+function jobDesignStaff(jc: Creep[], op: Op, replaceLead: number, pooledSlack = 0): number {
   let whole = 0;
   let pooled = 0;
   for (const c of jc) {
     if (!isAlive(c, replaceLead)) continue;
     const share = c.spawning ? 1 : bodyShare(c, op);
-    if (share >= 0.75) whole++;
+    if (share >= STAFF_FULL_SHARE) whole++;
+    else pooled += share;
+  }
+  return whole + Math.floor(pooled + pooledSlack + 1e-9);
+}
+
+function isSmallBuildOp(openSites: NodeGraph["openSites"], op: OpOf<"build">): boolean {
+  const site = op.inputs.site;
+  if (!site) return false;
+  if (site.structureType === STRUCTURE_ROAD) return true;
+  let open: ConstructionSite | undefined;
+  if (openSites) {
+    for (const s of openSites) {
+      if (
+        s.pos.roomName === site.room &&
+        s.pos.x === site.x &&
+        s.pos.y === site.y &&
+        s.structureType === site.structureType
+      ) {
+        open = s;
+        break;
+      }
+    }
+  }
+  return (open ? open.progressTotal - open.progress : site.cost ?? Infinity) <= 300;
+}
+
+function smallBuildStaffCount(jc: Creep[], op: OpOf<"build">, lead: number): number {
+  let whole = 0;
+  let pooled = 0;
+  for (const c of jc) {
+    if (!isAlive(c, lead)) continue;
+    const work = c.getActiveBodyparts(WORK);
+    const carry = c.getActiveBodyparts(CARRY);
+    const move = c.getActiveBodyparts(MOVE);
+    const share = c.spawning
+      ? 1
+      : work >= op.body.work && carry > 0 && move >= Math.ceil((work + carry) / 2)
+      ? 1
+      : bodyShare(c, op);
+    if (share >= STAFF_FULL_SHARE) whole++;
     else pooled += share;
   }
   return whole + Math.floor(pooled + 1e-9);
+}
+
+function buildDesignStaff(openSites: NodeGraph["openSites"], jc: Creep[], op: OpOf<"build">, lead: number): number {
+  return isSmallBuildOp(openSites, op)
+    ? smallBuildStaffCount(jc, op, lead)
+    : jobDesignStaff(jc, op, lead, 1 - STAFF_FULL_SHARE);
 }
 
 /** Each hire counts as one, an adopted creep by what its body can do. */
@@ -1229,17 +1277,25 @@ export function assignCreeps(graph: NodeGraph, plan: OpPlan, idle: Creep[] = [])
   }
 
   // Borrow surviving builder-shaped creeps back from upgrading when a site opens.
-  const build = plan.ops.find(
-    op => op.kind === "build" && op.inputs.site.room !== graph.colony?.room && haveOf(op.id) < op.target
-  );
+  let build: OpOf<"build"> | undefined;
+  let buildAssigned: Creep[] = [];
+  for (const op of plan.ops) {
+    if (op.kind !== "build" || op.inputs.site.room === graph.colony?.room) continue;
+    const assigned = creeps.filter(c => jobOf(c) === op.id);
+    if (buildDesignStaff(graph.openSites, assigned, op, op.replaceLead) < op.target) {
+      build = op;
+      buildAssigned = assigned;
+      break;
+    }
+  }
   if (build) {
-    let have = haveOf(build.id);
+    const minTtl = Math.max(60, build.replaceLead);
     for (const c of creeps) {
-      if (have >= build.target) break;
+      if (buildDesignStaff(graph.openSites, buildAssigned, build, build.replaceLead) >= build.target) break;
       if (c.spawning || c.memory.lendTo || !jobOf(c)?.startsWith("upgrade:")) continue;
-      if (builderShaped(c) && (c.ticksToLive ?? 0) > 60 && canReachOp(graph, build, c)) {
+      if (builderShaped(c) && (c.ticksToLive ?? 0) > minTtl && canReachOp(graph, build, c)) {
         moves.set(c, build.id);
-        have++;
+        buildAssigned.push(c);
       }
     }
   }
@@ -6287,45 +6343,7 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
     liveCarry += (hired?.get(op.id) ?? 0) * opCarry;
     return liveCarry > 0 && haulRate(liveCarry, dist) >= need - 1e-6;
   };
-  const isSmallBuild = (op: OpOf<"build">): boolean => {
-    const site = op.inputs.site;
-    if (!site) return false;
-    if (site.structureType === STRUCTURE_ROAD) return true;
-    const openSites = graph.openSites;
-    let open: ConstructionSite | undefined;
-    if (openSites) {
-      for (const s of openSites) {
-        if (
-          s.pos.roomName === site.room &&
-          s.pos.x === site.x &&
-          s.pos.y === site.y &&
-          s.structureType === site.structureType
-        ) {
-          open = s;
-          break;
-        }
-      }
-    }
-    return (open ? open.progressTotal - open.progress : site.cost ?? Infinity) <= 300;
-  };
-  const smallBuildStaff = (jc: Creep[], op: OpOf<"build">, lead: number): number => {
-    let whole = 0;
-    let pooled = 0;
-    for (const c of jc) {
-      if (!isAlive(c, lead)) continue;
-      const work = c.getActiveBodyparts(WORK);
-      const carry = c.getActiveBodyparts(CARRY);
-      const move = c.getActiveBodyparts(MOVE);
-      const share = c.spawning
-        ? 1
-        : work >= op.body.work && carry > 0 && move >= Math.ceil((work + carry) / 2)
-        ? 1
-        : bodyShare(c, op);
-      if (share >= 0.75) whole++;
-      else pooled += share;
-    }
-    return whole + Math.floor(pooled + 1e-9);
-  };
+  const isSmallBuild = (op: OpOf<"build">): boolean => isSmallBuildOp(graph.openSites, op);
   const mineJobStaff = (jc: Creep[], op: OpOf<"mine">, lead: number): number => {
     const body = op.body;
     const bWork = body.work;
@@ -6372,9 +6390,9 @@ function headcount(graph: NodeGraph, plan: OpPlan, hired?: Map<string, number>) 
       ? mineJobStaff(jc, op, lead)
       : isHaulLike(op) && haulSaturated(op, lead)
       ? op.target
-      : (op.kind === "build" && isSmallBuild(op)
-          ? smallBuildStaff(jc, op, lead)
-          : op.kind === "fill" || op.kind === "build" || isHaulLike(op)
+      : (op.kind === "build"
+          ? buildDesignStaff(graph.openSites, jc, op, lead)
+          : op.kind === "fill" || isHaulLike(op)
           ? jobDesignStaff(jc, op, lead)
           : mixedStaff(jc, op, lead)) + (hired?.get(op.id) ?? 0);
   };
