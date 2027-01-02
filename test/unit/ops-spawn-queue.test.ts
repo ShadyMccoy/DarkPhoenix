@@ -272,3 +272,68 @@ describe("ops spawn queue when the upgrader design grows", () => {
     assert.equal(askGrownDesign([OLD, OLD, OLD]), "upgrade:ctrl");
   });
 });
+
+describe("ops spawn queue: reserve, scaled designs, and empty bridge (Q02-Q05)", () => {
+  type QueueBody = { work: number; carry: number; move: number; claim?: number };
+  const qCreep = (job: string, body: QueueBody, energy = 0): any => ({
+    memory: { job },
+    spawning: false,
+    ticksToLive: 1400,
+    room: { name: "W0N0" },
+    store: { energy, getUsedCapacity: () => energy },
+    getActiveBodyparts: (part: string) => (body as any)[part] || 0
+  });
+  const qAsk = (ops: any[], creeps: any[], energy: number, capacity: number) =>
+    pickSpawn(
+      {
+        roomName: "W0N0",
+        rooms: { W0N0: { creeps, energyAvailable: energy, energyCapacityAvailable: capacity } },
+        relayNodes: [],
+        sourceNodes: [],
+        nodes: { src: { kind: "source", room: "W0N0" } },
+        spawnNode: { id: "spawn" },
+        controllerNode: { id: "ctrl" }
+      } as any,
+      { ops } as any
+    )!;
+  const qHaul = (to: string, from: string, body: QueueBody, rate: number, extra: any = {}): any =>
+    op(`haul:${from}->${to}`, body as any, {
+      inputs: { supply: { at: from }, toNodeId: to },
+      score: { gives: [{ good: "energy", at: to, rate }] },
+      ...extra
+    });
+  const qUpgrader: QueueBody = { work: 3, carry: 1, move: 1 };
+  const qControlGives = { gives: [{ good: "control", at: "ctrl", rate: 12 }] };
+
+  it("Q02 saving up for a reserver does not stop an affordable upgrader", () => {
+    const reserve = op("reserve:far", { work: 0, carry: 0, move: 1, claim: 1 } as any);
+    const upgrade = op("upgrade:ctrl", qUpgrader as any, { score: qControlGives });
+    const pick = qAsk([reserve, upgrade], [], 500, 800);
+    assert.equal(pick.ready && pick.op?.id, "upgrade:ctrl");
+  });
+
+  it("Q03 two half-size haulers count as one, not none, when the design grows", () => {
+    const big = { work: 0, carry: 8, move: 4 };
+    const small = { work: 0, carry: 4, move: 2 };
+    const feed = qHaul("spawn", "src", big, 10, { target: 2, priority: 390 });
+    const pick = qAsk([feed], [qCreep(feed.id, small), qCreep(feed.id, small)], 800, 800);
+    assert.equal(pick.queue[0].have, 1);
+  });
+
+  it("Q04 two half-size miners count as one, not none, when the design grows", () => {
+    const big = { work: 4, carry: 0, move: 2 };
+    const small = { work: 2, carry: 0, move: 1 };
+    const mine = op("mine:src", big, { target: 2, priority: 490, inputs: { sourceRate: 10 } });
+    const pick = qAsk([mine], [qCreep("mine:src", small), qCreep("mine:src", small)], 800, 800);
+    assert.equal(pick.queue[0].have, 1);
+  });
+
+  it("Q05 no second bridge hauler while the first stands empty", () => {
+    const carrier = { work: 0, carry: 4, move: 2 };
+    const feed = qHaul("spawn", "src", carrier, 20, { priority: 390 });
+    const bridge = qHaul("ctrl", "spawn", carrier, 20, { target: 3, priority: 200 });
+    const pick = qAsk([feed, bridge], [qCreep(feed.id, carrier), qCreep(bridge.id, carrier)], 800, 800);
+    assert.notEqual(pick.ready && pick.op?.id, bridge.id);
+  });
+});
+
