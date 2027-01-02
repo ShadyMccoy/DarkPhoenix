@@ -2748,7 +2748,19 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
         ? SOURCE_RATE
         : src.sourceCapEt ?? SOURCE_RATE;
     const hunt = hunts.get(src.room);
-    if (graph.dens?.[src.room] && !hunt) continue;
+    const lentHunt = Boolean(
+      graph.dens?.[src.room]?.hunterDonor &&
+        (graph.rooms[roomName]?.creeps ?? []).some(
+          c =>
+            !c.spawning &&
+            (c.ticksToLive ?? 0) > 0 &&
+            c.memory.lendKind === "hunter" &&
+            c.memory.lendTo === roomName &&
+            c.memory.lendBoosted === true &&
+            c.memory.job === `hunt:${src.room}`
+        )
+    );
+    if (graph.dens?.[src.room] && !hunt && !lentHunt) continue;
     const huntShare = hunt ? hunt[0].score.energyEt / Math.max(1, hunt[1].inputs.lairs) : 0;
     const resExtraSpawn =
       (resPlan && srcCtrl && !reserveEmitted.has(srcCtrl.id) ? resPlan.score.consumes.spawnPartsEt : 0) +
@@ -4444,19 +4456,20 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     }
     if (candidates.length === 0) {
       for (const creep of graph.rooms[roomName].creeps) {
-        const { lendFrom, lendTo, lendBoosted, lendCompound } = creep.memory;
-        if (lendFrom !== roomName || !lendTo || lendBoosted || !lendCompound) continue;
-        const part = boostPartTypeOf(lendCompound);
-        if (!part || (!creep.spawning && (creep.ticksToLive ?? 0) <= BOOST_MIN_TTL)) continue;
-        const lentParts = unboostedPartsOf(creep, part);
-        if (lentParts <= 0) continue;
-        if ((labState.owned[lendCompound] ?? 0) - inWork(lendCompound) < BOOST_MINERAL_PER_PART * lentParts) continue;
-        if (totalEnergy < BOOST_ENERGY_PER_PART * lentParts) continue;
+        const { lendFrom, lendTo, lendBoosted, lendCompound, lendCompounds } = creep.memory;
+        if (lendFrom !== roomName || !lendTo || lendBoosted) continue;
+        const compounds = lendCompounds?.length ? lendCompounds : lendCompound ? [lendCompound] : [];
+        if (compounds.length === 0) continue;
+        if (!creep.spawning && (creep.ticksToLive ?? 0) <= BOOST_MIN_TTL) continue;
+        const next = nextBoostForCreep(creep, compounds);
+        if (!next) continue;
+        if ((labState.owned[next.mineral] ?? 0) - inWork(next.mineral) < BOOST_MINERAL_PER_PART * next.parts) continue;
+        if (totalEnergy < BOOST_ENERGY_PER_PART * next.parts) continue;
         candidates.push({
           creep,
-          job: { id: creep.memory.job ?? `lend:${lendTo}`, minerals: [lendCompound], priority: -1 },
-          mineral: lendCompound,
-          parts: lentParts
+          job: { id: creep.memory.job ?? `lend:${lendTo}`, minerals: compounds, priority: -1 },
+          mineral: next.mineral,
+          parts: next.parts
         });
       }
     }
@@ -6286,6 +6299,7 @@ function planHunts(
     return false;
   };
   for (const [room, den] of Object.entries(graph.dens ?? {})) {
+    if (den.hunterDonor) continue;
     const base = pickHunter(room, den.sources, den.lap, den.walk);
     let chosen = base;
     let lairs = den.sources;

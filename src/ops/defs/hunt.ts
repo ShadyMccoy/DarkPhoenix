@@ -214,7 +214,7 @@ export function runHunting(
   if (roomRaided(room)) {
     if (wounded) creep.heal(creep);
     creep.memory.arrived = false;
-    const homeRoom = creep.memory.opRoom;
+    const homeRoom = creep.memory.lendTo ?? creep.memory.opRoom;
     const spawn = homeRoom && homeRoom !== room ? Game.rooms[homeRoom]?.find(FIND_MY_SPAWNS)[0] : undefined;
     const retreat =
       homeRoom && homeRoom !== room

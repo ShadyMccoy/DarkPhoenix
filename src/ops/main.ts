@@ -14,6 +14,7 @@ import {
   CREEP_LIFE,
   FIGHT_PART_COST,
   HARVEST_POWER,
+  KEEPER_SOURCE_RATE,
   PART_COST,
   SOURCE_RATE,
   SPAWN_RATE,
@@ -22,19 +23,10 @@ import {
 } from "../primitives";
 import type { BuildBoost, UpgradeBoost } from "../sizing";
 import {
-  CPU_LOG_SEGMENT,
-  CpuLoopError,
-  CpuTickSample,
-  OpCpuBudgetSummary,
-  getRecentCpuSamples,
-  recordCpuTelemetryTick,
-  summarizeOpCpuBudget,
-  varianceSnapshot
-} from "./cpu";
-import {
   BuildSpawnDemand,
   CreditMemoryHost,
   DarkPoolSpawnOrder,
+  HunterSpawnDemand,
   OpsCreditAccountConfig,
   OpsCreditMemory,
   RawBuyerCandidate,
@@ -60,9 +52,22 @@ import {
   writeCreditLedger
 } from "./darkPool";
 import {
+  CPU_LOG_SEGMENT,
+  CpuLoopError,
+  CpuTickSample,
+  OpCpuBudgetSummary,
+  getRecentCpuSamples,
+  recordCpuTelemetryTick,
+  summarizeOpCpuBudget,
+  varianceSnapshot
+} from "./cpu";
+import {
   DEFAULT_BUILD_ENERGY_ET,
   DEFAULT_MIN_MAJOR_SITE_PROGRESS,
+  ATTACK_BOOSTS as LEND_ATTACK_BOOSTS,
   BUILD_BOOSTS as LEND_BUILD_BOOSTS,
+  HEAL_BOOSTS as LEND_HEAL_BOOSTS,
+  MOVE_BOOSTS as LEND_MOVE_BOOSTS,
   UPGRADE_BOOSTS as LEND_UPGRADE_BOOSTS,
   siteLendPriority
 } from "./boostLend";
@@ -148,12 +153,14 @@ import { computeRoomPlacement, planSpawnSpot } from "./placement";
 import { deferWake, shouldWakeAtOnce, wakes } from "./waking";
 import { spareCpu, tickRoomRanks } from "./roomRank";
 import { BATCH } from "./chemistry";
+import type { BoostDose } from "./trade";
 import { Tile } from "./sacs";
 import { givenUpOn } from "./defs/recycle";
 import { inPeril } from "./perils";
 import { keepMemory } from "./keptMemory";
 import { moveToward } from "./defs/move";
 import { opsBodyList } from "./defs/spawn";
+import { runHunting } from "./defs/hunt";
 import { runOutposts } from "./outposts";
 import { runSending } from "./defs/send";
 import { storageOf } from "./defs/shared";
@@ -512,10 +519,35 @@ function planHome(
         } else {
           for (const creep of roomCreeps) {
             const cm = creep.memory;
-            if (cm.lendFrom === roomName && cm.lendTo && !cm.lendBoosted && Boolean(cm.lendCompound)) {
+            if (cm.lendFrom === roomName && cm.lendTo && !cm.lendBoosted && lentCompoundsOf(cm).length > 0) {
               needsReplan = true;
               break;
             }
+          }
+        }
+      } else if (
+        !needsReplan &&
+        hasActiveReact &&
+        (unboostedLentRooms === undefined || unboostedLentRooms.has(roomName))
+      ) {
+        const reactOp = ops.find((o): o is OpOf<"react"> => o.kind === "react" && !o.retiring);
+        const reqBoost = reactOp?.inputs.boost;
+        if (reqBoost?.creepId && reqBoost.mineral) {
+          const target = roomCreeps.find(c => c.id === reqBoost.creepId);
+          const part = target ? boostPartType(reqBoost.mineral) : null;
+          if (
+            target &&
+            part &&
+            target.memory.lendFrom === roomName &&
+            target.memory.lendTo &&
+            !target.memory.lendBoosted &&
+            unboostedParts(target, part) === 0 &&
+            lentCompoundsOf(target.memory).some(m => {
+              const mp = boostPartType(m);
+              return Boolean(mp && unboostedParts(target, mp) > 0);
+            })
+          ) {
+            needsReplan = true;
           }
         }
       }
@@ -665,6 +697,7 @@ function prepareHomeRun(
         c.spawning ||
         c.memory.lendTo !== roomName ||
         c.memory.lendKind === "build" ||
+        c.memory.lendKind === "hunter" ||
         !c.memory.lendBoosted ||
         !hasBoostedWork(c) ||
         c.room.name !== roomName
@@ -682,6 +715,7 @@ function prepareHomeRun(
         c.spawning ||
         c.memory.lendTo !== roomName ||
         c.memory.lendKind === "build" ||
+        c.memory.lendKind === "hunter" ||
         !c.memory.lendBoosted ||
         !hasBoostedWork(c) ||
         c.room.name !== roomName
@@ -2098,11 +2132,16 @@ function lentCreepWork(c: Creep): number {
     : c.body?.filter(p => p.type === WORK && p.hits > 0).length ?? 0;
 }
 
+function lentCompoundsOf(mem: CreepMemory): ResourceConstant[] {
+  if (mem.lendCompounds?.length) return mem.lendCompounds;
+  return mem.lendCompound ? [mem.lendCompound] : [];
+}
+
 export function countExistingLentWork(creeps: Iterable<Creep> = Object.values(Game.creeps)): Map<string, number> {
   const counts = new Map<string, number>();
   for (const c of creeps) {
     const dest = c.memory.lendTo;
-    if (!dest || c.memory.lendKind === "build") continue;
+    if (!dest || c.memory.lendKind === "build" || c.memory.lendKind === "hunter") continue;
     const work = lentCreepWork(c);
     if (work > 0) counts.set(dest, (counts.get(dest) ?? 0) + work);
   }
@@ -2279,6 +2318,17 @@ export function runBoostedLentCreeps(homes: readonly PlannedRoom[], lentCreeps?:
     }
     const recipientHome = homeByRoom.get(recipientRoom);
     const ctrlNode = recipientHome?.graph.controllerNode;
+    if (c.memory.lendKind === "hunter") {
+      const skRoom = c.memory.job?.startsWith("hunt:") ? c.memory.job.slice(5) : undefined;
+      if (!skRoom) {
+        delete c.memory.lendTo;
+        c.memory.recycle = true;
+        continue;
+      }
+      const den = recipientHome?.graph.dens?.[skRoom];
+      runHunting(skRoom, den, c, undefined, den?.sources ?? 0);
+      continue;
+    }
     if (c.memory.lendKind === "build") {
       const sites = recipientSites(recipientHome, destRoom, recipientRoom);
       const site = pickAnyBuildSite(sites, c);
@@ -2339,14 +2389,17 @@ function stepUnboostedLentCreeps(homeByRoom: Map<string, PlannedRoom>, lentCreep
   const creeps = lentCreeps ?? Object.values(Game.creeps);
   for (const c of creeps) {
     if (c.spawning || !c.memory.lendTo || c.memory.lendBoosted) continue;
-    const compound = c.memory.lendCompound;
-    if (!compound) {
+    const compounds = lentCompoundsOf(c.memory);
+    if (compounds.length === 0) {
       c.memory.lendBoosted = true;
       continue;
     }
-    const part = boostPartType(compound);
-    const unboosted = part ? unboostedParts(c, part) : 0;
-    if (unboosted <= 0 || (c.ticksToLive ?? 0) <= boostMinTtl(compound)) {
+    const pending = compounds.filter(comp => {
+      const part = boostPartType(comp);
+      const left = part ? unboostedParts(c, part) : 0;
+      return left > 0 && (c.ticksToLive ?? 0) > boostMinTtl(comp);
+    });
+    if (pending.length === 0) {
       c.memory.lendBoosted = true;
       continue;
     }
@@ -2357,8 +2410,11 @@ function stepUnboostedLentCreeps(homeByRoom: Map<string, PlannedRoom>, lentCreep
       c.memory.lendBoosted = true;
       continue;
     }
-    const inLabs = labs.reduce((sum, l) => sum + (l.mineralType === compound ? l.store[compound] ?? 0 : 0), 0);
-    const inTerm = labNode.terminal?.store[compound] ?? 0;
+    const nextCompound = pending[0];
+    const nextPart = boostPartType(nextCompound);
+    const unboosted = nextPart ? unboostedParts(c, nextPart) : 0;
+    const inLabs = labs.reduce((sum, l) => sum + (l.mineralType === nextCompound ? l.store[nextCompound] ?? 0 : 0), 0);
+    const inTerm = labNode.terminal?.store[nextCompound] ?? 0;
     const energyInLabs = labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
     const energyInTerm = labNode.terminal?.store[RESOURCE_ENERGY] ?? 0;
     const donorStorage = donor.graph.spawnNode ? storageOf(donor.graph.spawnNode) : undefined;
@@ -2371,7 +2427,7 @@ function stepUnboostedLentCreeps(homeByRoom: Map<string, PlannedRoom>, lentCreep
       c.memory.lendBoosted = true;
       continue;
     }
-    const stepped = stepBoost(c, { mineral: compound, labNode }, labs, labNode.posts);
+    const stepped = stepBoost(c, { minerals: pending, labNode }, labs, labNode.posts);
     if (!stepped && !waitsAtLab(c, labNode)) moveToward(c, labNode, 3);
   }
 }
@@ -2398,11 +2454,24 @@ function countBodyParts(c: Creep): { work: number; carry: number; move: number }
   return { work, carry, move };
 }
 
-function isLocalPickBlocking(graph: NodeGraph, plan: OpPlan): boolean {
+function isLocalPickBlocking(graph: NodeGraph, plan: OpPlan, maxBypassPriority = -Infinity): boolean {
   const localPick = pickSpawn(graph, plan);
   if (!localPick) return false;
-  if (localPick.op && localPick.op.kind !== "react") return true;
-  return !localPick.ready && localPick.queue.some(q => !q.id.startsWith("react:"));
+  if (localPick.op && localPick.op.kind !== "react") {
+    return localPick.op.priority > maxBypassPriority;
+  }
+  if (!localPick.ready && localPick.queue.some(q => !q.id.startsWith("react:"))) {
+    if (maxBypassPriority > -Infinity) {
+      const byId = new Map(plan.ops.map(o => [o.id, o.priority]));
+      return localPick.queue.some(q => {
+        if (q.id.startsWith("react:")) return false;
+        const prio = byId.get(q.id);
+        return prio === undefined || prio > maxBypassPriority;
+      });
+    }
+    return true;
+  }
+  return false;
 }
 
 function countCtrlUpgradeSpots(graph: NodeGraph, ctrlNode: WorldNode | null | undefined): number {
@@ -2438,6 +2507,11 @@ function countCtrlUpgradeSpots(graph: NodeGraph, ctrlNode: WorldNode | null | un
   return Math.max(0, spots);
 }
 
+interface HunterLendTarget {
+  skRoom: string;
+  donorRoom: string;
+}
+
 function buildSpawnLendRoomAndDemands(
   home: PlannedRoom,
   creeps: readonly Creep[],
@@ -2446,7 +2520,7 @@ function buildSpawnLendRoomAndDemands(
   ledger: OpsCreditMemory | undefined,
   focus: string | undefined,
   hasClimbing: boolean
-): { state: SpawnLendRoomState; demands: SpawnLendDemand[] } {
+): { state: SpawnLendRoomState; demands: SpawnLendDemand[]; hunterTargets: HunterLendTarget[] } {
   const { graph, plan, room } = home;
   const roomName = room.name;
   const rcl = graph.rooms[roomName]?.rcl ?? room.controller?.level ?? 0;
@@ -2503,6 +2577,10 @@ function buildSpawnLendRoomAndDemands(
     if (held > 0) stock[compound] = held;
     const reserved = Math.max(mineralState?.ownReserve?.[compound] ?? 0, buildReserveMin);
     if (reserved > 0) ownReserve[compound] = reserved;
+  }
+  for (const compound of [...LEND_ATTACK_BOOSTS, ...LEND_HEAL_BOOSTS, ...LEND_MOVE_BOOSTS]) {
+    const held = (term?.store[compound] ?? 0) + (labStore[compound] ?? 0);
+    if (held > 0) stock[compound] = held;
   }
   const storage = graph.spawnNode ? storageOf(graph.spawnNode) : undefined;
   let labEnergy = 0;
@@ -2561,6 +2639,42 @@ function buildSpawnLendRoomAndDemands(
     ...defaultRoomCreditPolicy(rcl, focus === roomName, hasClimbing, isDonor)
   };
   const ctrlSpots = Math.max(0, countCtrlUpgradeSpots(graph, graph.controllerNode) - localUpgraderCount);
+  const hunterDemands: HunterSpawnDemand[] = [];
+  const hunterTargets: HunterLendTarget[] = [];
+  if (graph.dens) {
+    for (const [skRoom, den] of Object.entries(graph.dens)) {
+      if (!den.hunterDonor || den.sources <= 0 || graph.raids?.[skRoom]) continue;
+      const job = `hunt:${skRoom}`;
+      let existingLentCount = 0;
+      for (const c of creeps) {
+        if (
+          c.memory.lendKind === "hunter" &&
+          c.memory.lendTo === roomName &&
+          c.memory.job === job &&
+          (c.spawning || (c.ticksToLive ?? 0) > den.walk + 60)
+        ) {
+          existingLentCount++;
+        }
+      }
+      if (existingLentCount >= 1) continue;
+      hunterDemands.push({
+        kind: "hunter",
+        recipientRoom: roomName,
+        lairs: den.sources,
+        lap: den.lap,
+        countNeeded: 1,
+        existingLentCount,
+        worthEt: den.sources * KEEPER_SOURCE_RATE,
+        siteWalk: den.walk,
+        allowUnboosted: true,
+        maxCreepsPerOrder: 1
+      });
+      hunterTargets.push({ skRoom, donorRoom: den.hunterDonor });
+    }
+  }
+  const needsLentHunter = Boolean(
+    graph.dens && Object.values(graph.dens).some(d => Boolean(d.hunterDonor) && d.sources > 0)
+  );
   const state: SpawnLendRoomState = {
     room: roomName,
     rcl,
@@ -2581,10 +2695,10 @@ function buildSpawnLendRoomAndDemands(
     energyReserve: DEFAULT_ENERGY_RESERVE,
     uses: { [RESOURCE_ENERGY]: energyUseCurve(rcl) },
     allowDonate: !leavesHome(graph),
-    allowReceive: isClimbingRecipient,
+    allowReceive: isClimbingRecipient || needsLentHunter,
     account
   };
-  const demands: SpawnLendDemand[] = [];
+  const demands: SpawnLendDemand[] = [...hunterDemands];
   if (isClimbingRecipient) {
     if (majorSite) {
       const allowUnboosted = energyCapacity < 2300 || spawnSparePartsEt < SPAWN_BOTTLENECK_SPARE_ET;
@@ -2603,7 +2717,9 @@ function buildSpawnLendRoomAndDemands(
     if (upgradeFlowEt > 0 && ctrlSpots > 0) {
       let existingLentUpgraders = 0;
       for (const c of creeps) {
-        if (c.memory.lendTo === roomName && c.memory.lendKind !== "build") existingLentUpgraders++;
+        if (c.memory.lendTo === roomName && c.memory.lendKind !== "build" && c.memory.lendKind !== "hunter") {
+          existingLentUpgraders++;
+        }
       }
       const upgradeDemand: UpgradeSpawnDemand = {
         kind: "upgrade",
@@ -2617,7 +2733,7 @@ function buildSpawnLendRoomAndDemands(
       demands.push(upgradeDemand);
     }
   }
-  return { state, demands };
+  return { state, demands, hunterTargets };
 }
 
 function buildSpawnlessRoomAndDemand(
@@ -2721,6 +2837,7 @@ export function runBoostLends(
   const existingBuildWork = countExistingLentBuildWork(creeps);
   const roomStates: SpawnLendRoomState[] = [];
   const demands: SpawnLendDemand[] = [];
+  const hunterTargetsByRecipient = new Map<string, HunterLendTarget[]>();
   for (const home of homes) {
     const built = buildSpawnLendRoomAndDemands(
       home,
@@ -2733,6 +2850,7 @@ export function runBoostLends(
     );
     roomStates.push(built.state);
     for (const d of built.demands) demands.push(d);
+    if (built.hunterTargets.length > 0) hunterTargetsByRecipient.set(built.state.room, built.hunterTargets);
   }
   const seenRooms = new Set<string>(roomStates.map(s => s.room));
   for (const room of spawnless) {
@@ -2756,73 +2874,103 @@ export function runBoostLends(
         : roomLinearDistance(from, to),
     ...(hasMarket ? { market: sampleMarket } : {})
   });
-  const donorLabReady = (donor: PlannedRoom, compound: ResourceConstant, work: number): boolean => {
+  const donorLabReady = (donor: PlannedRoom, doses: readonly BoostDose[]): boolean => {
     const labNode = donor.graph.labNode;
-    if (!labNode?.labs?.length) return false;
-    const readyLab = labNode.labs.some(
-      l =>
-        l.mineralType === compound &&
-        (l.store[compound] ?? 0) >= LAB_BOOST_MINERAL * work &&
-        (l.store[RESOURCE_ENERGY] ?? 0) >= LAB_BOOST_ENERGY * work
+    if (!labNode?.labs?.length || doses.length === 0) return false;
+    const hasTender = donor.graph.rooms[donor.room.name].creeps.some(
+      c => !c.spawning && c.memory.job === `react:${labNode.id}`
     );
-    if (readyLab) return true;
-    if (donor.graph.rooms[donor.room.name].creeps.some(c => !c.spawning && c.memory.job === `react:${labNode.id}`)) {
-      return true;
-    }
-    if (labNode.labs.length >= 3 && !donor.plan.ops.some(o => o.kind === "react" && !o.retiring)) {
-      const term = labNode.terminal;
-      const inLabs = labNode.labs.reduce(
-        (sum, l) => sum + (l.mineralType === compound ? l.store[compound] ?? 0 : 0),
-        0
+    const canStartReact = labNode.labs.length >= 3 && !donor.plan.ops.some(o => o.kind === "react" && !o.retiring);
+    const term = labNode.terminal;
+    const donorStorage = donor.graph.spawnNode ? storageOf(donor.graph.spawnNode) : undefined;
+    const energyInLabs = labNode.labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
+    const energyInTerm = term?.store[RESOURCE_ENERGY] ?? 0;
+    const energyInStorage = donorStorage?.store[RESOURCE_ENERGY] ?? 0;
+    const totalEnergy = energyInLabs + energyInTerm + energyInStorage;
+    let totalEnergyNeed = 0;
+    let checkedDose = false;
+    for (const dose of doses) {
+      const compound = dose.mineral as ResourceConstant;
+      const parts = dose.parts;
+      if (parts <= 0) continue;
+      checkedDose = true;
+      totalEnergyNeed += LAB_BOOST_ENERGY * parts;
+      const readyLab = labNode.labs.some(
+        l =>
+          l.mineralType === compound &&
+          (l.store[compound] ?? 0) >= LAB_BOOST_MINERAL * parts &&
+          (l.store[RESOURCE_ENERGY] ?? 0) >= LAB_BOOST_ENERGY * parts
       );
-      const inTerm = term?.store[compound] ?? 0;
-      const energyInLabs = labNode.labs.reduce((sum, l) => sum + (l.store[RESOURCE_ENERGY] ?? 0), 0);
-      const energyInTerm = term?.store[RESOURCE_ENERGY] ?? 0;
-      const donorStorage = donor.graph.spawnNode ? storageOf(donor.graph.spawnNode) : undefined;
-      const energyInStorage = donorStorage?.store[RESOURCE_ENERGY] ?? 0;
-      return (
-        inLabs + inTerm >= LAB_BOOST_MINERAL * work &&
-        energyInLabs + energyInTerm + energyInStorage >= LAB_BOOST_ENERGY * work
-      );
+      if (readyLab) continue;
+      if (hasTender && doses.length === 1) continue;
+      if (hasTender || canStartReact) {
+        const inLabs = labNode.labs.reduce(
+          (sum, l) => sum + (l.mineralType === compound ? l.store[compound] ?? 0 : 0),
+          0
+        );
+        const inTerm = term?.store[compound] ?? 0;
+        if (inLabs + inTerm >= LAB_BOOST_MINERAL * parts) continue;
+      }
+      return false;
     }
-    return false;
+    if (!checkedDose) return false;
+    if (hasTender && doses.length === 1) return true;
+    return totalEnergy >= totalEnergyNeed;
   };
   const usedBoostDonors = new Set<string>();
   const usedSpawns = new Set<string>();
   let ledgerDirty = false;
   for (const order of result.orders) {
-    const kind = order.kind === "build" ? "build" : "upgrade";
+    const kind = order.kind === "build" ? "build" : order.kind === "hunter" ? "hunter" : "upgrade";
     const isBoosted = order.doses.length > 0;
     const donor = homeByRoom.get(order.donorRoom);
     if (!donor || leavesHome(donor.graph)) continue;
-    if (isLocalPickBlocking(donor.graph, donor.plan)) continue;
+    if (isLocalPickBlocking(donor.graph, donor.plan, kind === "hunter" ? 70 : -Infinity)) continue;
     if (kind === "upgrade" && order.body.work < 4) continue;
+    let hunterTarget: HunterLendTarget | undefined;
+    if (kind === "hunter") {
+      const list = hunterTargetsByRecipient.get(order.recipientRoom);
+      if (!list || list.length === 0) continue;
+      const matchIdx = list.findIndex(t => t.donorRoom === order.donorRoom);
+      hunterTarget = list.splice(matchIdx >= 0 ? matchIdx : 0, 1)[0];
+    }
     if (isBoosted) {
-      if (order.body.work < 4 || usedBoostDonors.has(order.donorRoom) || !order.compound) continue;
+      if (kind !== "hunter" && order.body.work < 4) continue;
+      if (usedBoostDonors.has(order.donorRoom) || !order.compound) continue;
       if (creeps.some(c => c.memory.lendFrom === order.donorRoom && c.memory.lendTo && !c.memory.lendBoosted)) continue;
-      if (!donorLabReady(donor, order.compound, order.body.work)) continue;
+      if (!donorLabReady(donor, order.doses)) continue;
     }
     const idleSpawns = (donor.graph.spawnNode?.spawns ?? []).filter(
       s => !s.spawning && !usedSpawns.has(s.name || s.id)
     );
     if (idleSpawns.length === 0) continue;
     const cost = bodyCost(order.body);
-    const spawnLimit = isBoosted ? 1 : Math.min(order.count, idleSpawns.length);
+    const spawnLimit = isBoosted || kind === "hunter" ? 1 : Math.min(order.count, idleSpawns.length);
+    const compounds = order.doses.map(d => d.mineral as ResourceConstant);
     for (let i = 0; i < spawnLimit; i++) {
       const availEnergy = Math.min(donor.room.energyAvailable, donor.graph.rooms[donor.room.name].energyAvailable);
       if (availEnergy < cost) break;
       const spawn = idleSpawns[i];
       const name =
-        kind === "build"
+        kind === "hunter"
+          ? `lendh_${hunterTarget!.skRoom}_${Game.time}_${spawn.name}`
+          : kind === "build"
           ? `lendb_${order.recipientRoom}_${Game.time}_${spawn.name}`
           : `lend_${order.recipientRoom}_${Game.time}_${spawn.name}`;
       const memory = {
-        job: kind === "build" ? `lendBuild:${order.recipientRoom}` : `lend:${order.recipientRoom}`,
+        job:
+          kind === "hunter"
+            ? `hunt:${hunterTarget!.skRoom}`
+            : kind === "build"
+            ? `lendBuild:${order.recipientRoom}`
+            : `lend:${order.recipientRoom}`,
         opRoom: order.donorRoom,
         lendFrom: order.donorRoom,
         lendTo: order.recipientRoom,
         ...(kind === "build" ? { lendKind: "build" as const } : {}),
+        ...(kind === "hunter" ? { lendKind: "hunter" as const } : {}),
         ...(isBoosted && order.compound ? { lendCompound: order.compound } : {}),
+        ...(isBoosted && (compounds.length > 1 || kind === "hunter") ? { lendCompounds: compounds } : {}),
         lendBoosted: !isBoosted,
         spawnedAt: Game.time,
         arrived: false
@@ -2936,7 +3084,7 @@ const tick = (): void => {
       }
       if (mem.lendTo) {
         lentCreeps.push(c);
-        if (!mem.lendBoosted && mem.lendFrom && mem.lendCompound) {
+        if (!mem.lendBoosted && mem.lendFrom && lentCompoundsOf(mem).length > 0) {
           unboostedLentRooms.add(mem.lendFrom);
         }
       }
