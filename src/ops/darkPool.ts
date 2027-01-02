@@ -42,6 +42,7 @@ export interface RoomDarkState {
   terminalCooldown?: number;
   hasTerminal?: boolean;
   allowSend?: boolean;
+  allowOnlyBoostSend?: boolean;
   allowReceive?: boolean;
   energyReserve?: number;
   maxFuelPerSend?: number;
@@ -655,17 +656,24 @@ function evaluatePair(
   const qEquil = lo;
 
   const midPriceAt = (qty: number): number => 0.5 * (marginalBid(qty) + marginalAsk(qty));
+  const recvMkt = receiver.state.market ?? options.sharedMarket;
+  const usualCap = !isEnergy && RAW_MINERALS.has(resource) && recvMkt ? recvMkt.usual(resource) : null;
+  const settlePriceAt = (qty: number): number => {
+    const rawMid = midPriceAt(qty);
+    if (usualCap === null || usualCap <= 0) return rawMid;
+    return Math.min(rawMid, Math.max(marginalAsk(qty), usualCap));
+  };
   let q = qEquil;
 
   if (options.useDefaultCost && range > 0) {
     const rounded = Math.min(fullLot(q, range), qEquil, maxPhys);
-    if (rounded > q && rounded * midPriceAt(rounded) <= receiver.availCredits + GAIN_EPS) {
+    if (rounded > q && rounded * settlePriceAt(rounded) <= receiver.availCredits + GAIN_EPS) {
       q = rounded;
     }
   }
 
   const fuelCost = costFn(q, sender.state.room, receiver.state.room, range);
-  const unitPrice = midPriceAt(q);
+  const unitPrice = settlePriceAt(q);
   const creditAmount = q * unitPrice;
   const totalBid = sumBuyerBidCredits(
     receiverUses,
@@ -805,6 +813,12 @@ export function planDarkPool(rooms: readonly RoomDarkState[], options: PlanDarkP
         for (const candReceiver of working) {
           if (candSender.state.room === candReceiver.state.room || !canReceive(candReceiver)) continue;
           for (const candResource of resources) {
+            if (
+              candSender.state.allowOnlyBoostSend &&
+              (isEnergyResource(candResource) || RAW_MINERALS.has(candResource))
+            ) {
+              continue;
+            }
             const cand = evaluatePair(candSender, candReceiver, candResource, {
               minLot,
               defaultEnergyReserve,
@@ -1010,4 +1024,23 @@ export function applyDarkPoolSend(
       [send.toRoom]: { ...toPrev, balance: toPrev.balance - send.creditAmount }
     }
   };
+}
+
+let darkPoolExternalBudgets: Record<string, number> = {};
+let darkPoolResidualUses: Record<string, Partial<Record<ResourceConstant, Use[]>>> = {};
+
+export function setDarkPoolExternalBudgets(budgets: Record<string, number>): void {
+  darkPoolExternalBudgets = budgets;
+}
+
+export function getDarkPoolExternalBudgets(): Readonly<Record<string, number>> {
+  return darkPoolExternalBudgets;
+}
+
+export function setDarkPoolResidualUses(uses: Record<string, Partial<Record<ResourceConstant, Use[]>>>): void {
+  darkPoolResidualUses = uses;
+}
+
+export function getDarkPoolResidualUses(): Readonly<Record<string, Partial<Record<ResourceConstant, Use[]>>>> {
+  return darkPoolResidualUses;
 }

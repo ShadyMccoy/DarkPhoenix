@@ -37,8 +37,12 @@ import {
   RoomDarkState,
   applyDarkPoolSend,
   defaultRoomCreditPolicy,
+  getDarkPoolExternalBudgets,
+  getDarkPoolResidualUses,
   planDarkPool,
   readCreditLedger,
+  setDarkPoolExternalBudgets,
+  setDarkPoolResidualUses,
   settleCreditLedger,
   writeCreditLedger
 } from "./darkPool";
@@ -1060,6 +1064,22 @@ function forgetLostRooms(): void {
   forgetInRecord(Memory.opsSpawn, gameRooms);
   const credits = readCreditLedger(Memory as unknown as CreditMemoryHost);
   if (credits) forgetInRecord(credits.accounts, gameRooms);
+  const budgets = getDarkPoolExternalBudgets();
+  const nextBudgets: Record<string, number> = {};
+  let prunedBudgets = false;
+  for (const room in budgets) {
+    if (gameRooms[room]?.controller?.my) nextBudgets[room] = budgets[room];
+    else prunedBudgets = true;
+  }
+  if (prunedBudgets) setDarkPoolExternalBudgets(nextBudgets);
+  const residuals = getDarkPoolResidualUses();
+  const nextResiduals: Record<string, Partial<Record<ResourceConstant, Use[]>>> = {};
+  let prunedResiduals = false;
+  for (const room in residuals) {
+    if (gameRooms[room]?.controller?.my) nextResiduals[room] = residuals[room];
+    else prunedResiduals = true;
+  }
+  if (prunedResiduals) setDarkPoolResidualUses(nextResiduals);
 }
 
 export function runObservers(homes: Home[]): void {
@@ -1274,7 +1294,8 @@ function addMissingRawReactantNeeds(
   labStore: Partial<Record<ResourceConstant, number>>,
   addNeed: (resource: ResourceConstant, amt: number, worth?: number) => void,
   otherTerminalStock?: Partial<Record<ResourceConstant, number>>,
-  compoundWorth?: number
+  compoundWorth?: number,
+  addReserve?: (resource: ResourceConstant, amt: number) => void
 ): void {
   const missingCompound = Math.max(0, Math.ceil(target - (combinedStock[compound] ?? 0)));
   if (missingCompound <= 0) return;
@@ -1287,6 +1308,9 @@ function addMissingRawReactantNeeds(
   const haveLeft = combinedStock[left] ?? 0;
   const haveRight = combinedStock[right] ?? 0;
   if (haveLeft >= needLeft && haveRight < needRight) {
+    if (addReserve && otherTerminalStock && (otherTerminalStock[right as ResourceConstant] ?? 0) >= MIN_LOT) {
+      addReserve(left as ResourceConstant, Math.max(0, needLeft - (labStore[left as ResourceConstant] ?? 0)));
+    }
     addNeed(
       right as ResourceConstant,
       Math.max(0, needRight - (labStore[right as ResourceConstant] ?? 0)),
@@ -1295,6 +1319,9 @@ function addMissingRawReactantNeeds(
     if (!otherTerminalStock || (otherTerminalStock[right as ResourceConstant] ?? 0) >= MIN_LOT) return;
   }
   if (haveRight >= needRight && haveLeft < needLeft) {
+    if (addReserve && otherTerminalStock && (otherTerminalStock[left as ResourceConstant] ?? 0) >= MIN_LOT) {
+      addReserve(right as ResourceConstant, Math.max(0, needRight - (labStore[right as ResourceConstant] ?? 0)));
+    }
     addNeed(left as ResourceConstant, Math.max(0, needLeft - (labStore[left as ResourceConstant] ?? 0)), compoundWorth);
     if (!otherTerminalStock || (otherTerminalStock[left as ResourceConstant] ?? 0) >= MIN_LOT) return;
   }
@@ -1310,6 +1337,14 @@ function addMissingRawReactantNeeds(
       rawMissing.push([res as ResourceConstant, amt]);
     }
   }
+  if (addReserve && (rawMissing.length === 0 || haveSomeRaw)) {
+    for (const [res, amt] of Object.entries(recipe)) {
+      if (!RAW_BOOST_MINERALS.has(res) || amt <= 0) continue;
+      if ((combinedStock[res] ?? 0) >= amt) {
+        addReserve(res as ResourceConstant, Math.max(0, amt - (labStore[res as ResourceConstant] ?? 0)));
+      }
+    }
+  }
   if (!haveSomeRaw || rawMissing.length === 0) return;
   const perRawWorth = compoundWorth !== undefined ? compoundWorth / rawMissing.length : undefined;
   for (const [res, amt] of rawMissing) {
@@ -1322,7 +1357,7 @@ export function buildRoomMineralState(
   includeAllowSend = true,
   otherTerminalStock?: Partial<Record<ResourceConstant, number>>,
   market?: Pick<Market, "usual" | "bids">
-): RoomMineralState | null {
+): (RoomMineralState & { allowOnlyBoostSend?: boolean }) | null {
   const termNode = graph.terminalNode;
   const desk = termNode?.terminal;
   if (!termNode || !desk) return null;
@@ -1358,16 +1393,21 @@ export function buildRoomMineralState(
 
   let energyReserve = DEFAULT_ENERGY_RESERVE;
   let hasExecutableTermOp = false;
+  let hasExecutableEnergySend = false;
   const hasActiveLabs = (graph.labNode?.labs?.length ?? 0) >= 3;
   const boostMin = Math.max(300, LAB_BOOST_MINERAL);
   const givesAway = Boolean(graph.focus) && graph.focus !== roomName && !hasActiveLabs;
 
   for (const op of plan.ops) {
     if (op.kind === "send") {
-      if (!givesAway && (op.inputs.resource ?? RESOURCE_ENERGY) === RESOURCE_ENERGY && op.inputs.amount > 0) {
+      const isEnergySend = (op.inputs.resource ?? RESOURCE_ENERGY) === RESOURCE_ENERGY;
+      if (!givesAway && isEnergySend && op.inputs.amount > 0) {
         energyReserve += op.inputs.amount + op.inputs.cost;
       }
-      if (includeAllowSend && !hasExecutableTermOp && canExecuteSend(desk, op)) hasExecutableTermOp = true;
+      if (includeAllowSend && canExecuteSend(desk, op)) {
+        if (isEnergySend && !givesAway) hasExecutableEnergySend = true;
+        else if (!hasExecutableTermOp) hasExecutableTermOp = true;
+      }
     } else if (op.kind === "sell") {
       if (includeAllowSend && !hasExecutableTermOp && canExecuteSell(desk, op)) hasExecutableTermOp = true;
     } else if (op.kind === "buy") {
@@ -1474,7 +1514,8 @@ export function buildRoomMineralState(
           labStore,
           addNeed,
           otherTerminalStock,
-          boostSendWorth(RESOURCE_GHODIUM_HYDRIDE)
+          boostSendWorth(RESOURCE_GHODIUM_HYDRIDE),
+          addReserve
         );
       }
     }
@@ -1510,8 +1551,10 @@ export function buildRoomMineralState(
         if (haveUh < oneDose) {
           const shortOne = Math.max(MIN_LOT, Math.ceil(oneDose - haveUh));
           for (const raw of ["U", "H"] as ResourceConstant[]) {
+            const rawReserve = Math.max(0, shortOne - (labStore[raw] ?? 0));
+            if (rawReserve > 0) addReserve(raw, rawReserve);
             if ((combinedStock[raw] ?? 0) < shortOne) {
-              addNeed(raw, Math.max(0, shortOne - (labStore[raw] ?? 0)), uhHuntWorth);
+              addNeed(raw, rawReserve, uhHuntWorth);
               urgentResources[raw] = true;
               hasUrgentResources = true;
             }
@@ -1525,7 +1568,8 @@ export function buildRoomMineralState(
             labStore,
             addNeed,
             otherTerminalStock,
-            uhHuntWorth
+            uhHuntWorth,
+            addReserve
           );
         }
       }
@@ -1566,6 +1610,7 @@ export function buildRoomMineralState(
     ownReserve,
     energyReserve,
     allowSend: (desk.cooldown ?? 0) <= 0 && energy > DEFAULT_ENERGY_RESERVE && (givesAway || !hasExecutableTermOp),
+    ...(hasExecutableEnergySend ? { allowOnlyBoostSend: true } : {}),
     ...(hasNeedWorth ? { needWorth } : {}),
     ...(hasUrgentResources ? { urgentResources } : {})
   };
@@ -1573,16 +1618,7 @@ export function buildRoomMineralState(
 
 const ATTACK_BOOST_SET = new Set<string>(["UH", "UH2O", "XUH2O"]);
 
-let lastExternalBudgets: Record<string, number> = {};
-let lastResidualUses: Record<string, Partial<Record<ResourceConstant, Use[]>>> = {};
-
-export function getDarkPoolExternalBudgets(): Readonly<Record<string, number>> {
-  return lastExternalBudgets;
-}
-
-export function getDarkPoolResidualUses(): Readonly<Record<string, Partial<Record<ResourceConstant, Use[]>>>> {
-  return lastResidualUses;
-}
+export { getDarkPoolExternalBudgets, getDarkPoolResidualUses, setDarkPoolExternalBudgets, setDarkPoolResidualUses };
 
 function strandedSubDoseSenders(states: readonly RoomMineralState[]): Map<string, Set<string>> {
   const byRes = new Map<string, { room: string; have: number; oneDose: number }[]>();
@@ -1664,12 +1700,20 @@ function defaultNeedWorth(resource: ResourceConstant): number {
 
 function buildCreditPolicies(
   terminalRooms: readonly { room: string; rcl: number }[],
-  focus: string | undefined
+  focus: string | undefined,
+  credits = 0
 ): Record<string, OpsCreditAccountConfig> {
-  const hasClimbing = terminalRooms.some(r => r.rcl < 8);
+  const climbingCount = terminalRooms.filter(r => r.rcl < 8).length;
+  const hasClimbing = climbingCount > 0;
+  const climbingCeiling = climbingCount > 1 ? Math.ceil(Math.max(0, credits) / climbingCount) : undefined;
   const policies: Record<string, OpsCreditAccountConfig> = {};
   for (const { room, rcl } of terminalRooms) {
-    policies[room] = defaultRoomCreditPolicy(rcl, focus === room, hasClimbing);
+    const isFocus = focus === room;
+    const base = defaultRoomCreditPolicy(rcl, isFocus, hasClimbing);
+    if (rcl < 8 && !isFocus && climbingCeiling !== undefined) {
+      base.ceiling = climbingCeiling;
+    }
+    policies[room] = base;
   }
   return policies;
 }
@@ -1685,8 +1729,8 @@ export function settleEmpireCredits(
     terminalRooms.push({ room: room.name, rcl: room.controller?.level ?? 0 });
   }
   const focus = homes?.find(h => h.graph.focus)?.graph.focus;
-  const policies = buildCreditPolicies(terminalRooms, focus);
   const market = Game.market;
+  const policies = buildCreditPolicies(terminalRooms, focus, market?.credits ?? 0);
   const host = Memory as unknown as CreditMemoryHost;
   const ledger = settleCreditLedger(
     readCreditLedger(host),
@@ -1720,9 +1764,9 @@ function settleForSharing(states: readonly RoomMineralState[], homes: readonly P
     seen.add(s.room);
     terminalRooms.push({ room: s.room, rcl: s.rcl });
   }
-  const policies = buildCreditPolicies(terminalRooms, focus);
   const gameTick = typeof Game !== "undefined" ? Game.time : 0;
   const market = typeof Game !== "undefined" ? Game.market : undefined;
+  const policies = buildCreditPolicies(terminalRooms, focus, market?.credits ?? 0);
   const existing = typeof Memory !== "undefined" ? readCreditLedger(Memory as unknown as CreditMemoryHost) : undefined;
   const ledger = settleCreditLedger(
     existing,
@@ -1762,7 +1806,7 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
       }
     }
   }
-  const states: RoomMineralState[] = [];
+  const states: (RoomMineralState & { allowOnlyBoostSend?: boolean })[] = [];
   const homeByRoom = new Map<string, PlannedRoom>();
   for (const home of homes) {
     const own = homeTermStock.get(home.graph.roomName);
@@ -1834,6 +1878,7 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
       terminalCooldown: s.terminalCooldown,
       hasTerminal: s.hasTerminal,
       allowSend: s.allowSend,
+      ...(s.allowOnlyBoostSend ? { allowOnlyBoostSend: true } : {}),
       allowReceive: true,
       energyReserve: s.energyReserve,
       maxFuelPerSend: s.maxFuelPerSend,
@@ -1859,8 +1904,8 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
         : mineralSendCost(amount, range)
   });
 
-  lastExternalBudgets = result.externalBudgets;
-  lastResidualUses = result.residualUses;
+  setDarkPoolExternalBudgets(result.externalBudgets);
+  setDarkPoolResidualUses(result.residualUses);
 
   const stateByRoom = new Map<string, RoomMineralState>();
   for (const s of states) stateByRoom.set(s.room, s);
@@ -2536,6 +2581,10 @@ const tick = (): void => {
     contain("adoption", () => adoptIdle(homes));
     contain("creditLedger", () => settleEmpireCredits(owned, homes));
     if (homes.length >= 2) contain("mineralShare", () => runMineralSharing(homes));
+    else {
+      setDarkPoolExternalBudgets({});
+      setDarkPoolResidualUses({});
+    }
     if (lentCreeps.length > 0) contain("boostLendCreeps", () => runBoostedLentCreeps(homes, lentCreeps));
     for (const home of homes) {
       contain(home.room.name, () => {
