@@ -2453,9 +2453,12 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
   const justFinishedExt =
     Boolean(priorSite && priorSite.room === roomName && graph.obstaclePositions.has(priorSite.x * 50 + priorSite.y)) &&
     (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0);
+  const hasPendingExt =
+    !storage && rcl >= 2 && (graph.built.extension ?? 0) < (CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION]?.[rcl] ?? 0);
   const buildingSites =
     graph.openSites.length > 0 ||
     justFinishedExt ||
+    hasPendingExt ||
     (priorSiteBuilt && !storage && priorSite?.structureType !== STRUCTURE_ROAD);
   const r6HeavySite =
     justFinishedExt ||
@@ -3310,7 +3313,7 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     const distToSpawn = workLeft(graph, site, spawnNode).dist;
     const distToCtrl = workLeft(graph, site, ctrlNode).dist;
     const useCtrlSupply = distToCtrl < distToSpawn && (ctrlNode.bufferedEnergy >= 100 || directCtrlEt > 5);
-    const feeds = [feedFrom(site, useCtrlSupply ? ctrlNode : spawnNode, residualEt)];
+    const feeds = [feedFrom(site, useCtrlSupply ? ctrlNode : spawnNode, useCtrlSupply ? residualEt : spawnResidualEt)];
     for (const src of site.room === roomName ? graph.sourceNodes : []) {
       const tap = src.room === roomName ? tapOf(src.id) : undefined;
       if (!tap || countOpStaff(creeps, `mine:${src.id}`, 0) === 0) continue;
@@ -3345,8 +3348,9 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
 
       if (site) {
         const fed = buildSupply(site, residualEnergyEt);
-        const queued = fed && fed.from.kind !== "source" ? nextInLine(site, fed.energy, residualEnergyEt) : 0;
-        const supply = queued > 0 ? feedFrom(site, fed!.from, residualEnergyEt, undefined, undefined, queued) : fed;
+        const fromRes = fed && fed.from === spawnNode ? spawnResidualEt : residualEnergyEt;
+        const queued = fed && fed.from.kind !== "source" ? nextInLine(site, fed.energy, fromRes) : 0;
+        const supply = queued > 0 ? feedFrom(site, fed!.from, fromRes, undefined, undefined, queued) : fed;
         if (supply) {
           const { from: buildFromNode, tap, dist: siteDist, walk, energy: remProg, availEt } = supply;
           const { needEt, body: bBody, spawn: bSpawn, score: bScore } = supply;
@@ -3361,7 +3365,9 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
           // A route shrinks as it is paved; the crew hired for the whole of it sees it through.
           const hired = site.tiles ? alive.reduce((sum, c) => sum + rateFor(c, Infinity), 0) : 0;
           const covered = hired > 0 && hired >= needEt * CREW_COVERS;
-          const buildEnergyEt = covered ? Math.min(residualEnergyEt, availEt, hired) : needEt;
+          const buildEnergyEt = covered
+            ? Math.min(buildFromNode === spawnNode ? spawnResidualEt : residualEnergyEt, availEt, hired)
+            : needEt;
           const buildDrawCap =
             buildFromNode.kind === "source"
               ? 0
