@@ -4,23 +4,42 @@ import { perilIn } from "../perils";
 
 const routeCacheBlock = new Map<string, Map<string, ExitConstant[]>>();
 const routeCacheAllow = new Map<string, Map<string, ExitConstant[]>>();
+const STATUS_CACHE_EPOCH = 5000;
 let routedLimitKey = "";
 let routedRaidStamp = "";
+let routedMap: unknown = null;
+let routedEpoch = -1;
 let routedInit = false;
 let raidTick = -1;
+let raidMemory: unknown = null;
 let raidStamp = "";
 let activeRaids = new Set<string>();
+let terrainMapRef: unknown = null;
 const exitCache = new WeakMap<Room, { tick: number; exits: Map<ExitConstant, RoomPosition[]> }>();
 const liveRaidCache = new WeakMap<Room, { tick: number; foes: unknown; raided: boolean }>();
 const midExitCache = new Map<string, Int16Array>();
 const midQueryCache = new Map<string, Int16Array | null>();
+const terrainExitCache = new Map<string, (RoomPosition[] | undefined)[]>();
+let terrainExitCount = 0;
 let lastExitTotal = 0;
 let lastExitThere = 0;
 
+function syncTerrainCaches(): void {
+  const curMap = typeof Game !== "undefined" ? Game.map : null;
+  if (terrainMapRef !== curMap) {
+    terrainMapRef = curMap;
+    terrainExitCache.clear();
+    terrainExitCount = 0;
+    midExitCache.clear();
+    midQueryCache.clear();
+  }
+}
+
 function raidsNow(tick = Game.time): Set<string> {
-  if (raidTick === tick) return activeRaids;
-  raidTick = tick;
   const rooms = typeof Memory !== "undefined" ? Memory.opsRooms : undefined;
+  if (raidTick === tick && raidMemory === rooms) return activeRaids;
+  raidTick = tick;
+  raidMemory = rooms;
   const next = new Set<string>();
   if (rooms) {
     for (const name in rooms) {
@@ -31,6 +50,11 @@ function raidsNow(tick = Game.time): Set<string> {
   activeRaids = next;
   raidStamp = next.size > 0 ? [...next].sort().join(",") : "";
   return activeRaids;
+}
+
+export function activeRaidStamp(): string {
+  raidsNow();
+  return raidStamp;
 }
 
 function isRaider(c: Creep, foes: Record<string, unknown> | undefined): boolean {
@@ -82,12 +106,9 @@ export function roomRaided(room: string): boolean {
   return (raidTick === tick ? activeRaids : raidsNow(tick)).has(room) || liveRaidIn(room, tick);
 }
 
-const terrainExitCache = new Map<string, (RoomPosition[] | undefined)[]>();
-let terrainExitCount = 0;
-
-function roomExits(room: Room, exitDir: ExitConstant): RoomPosition[] {
+function roomExitsByName(roomName: string, exitDir: ExitConstant, room?: Room): RoomPosition[] {
+  syncTerrainCaches();
   if (typeof Game.map?.getRoomTerrain === "function") {
-    const roomName = room.name;
     let byDir = terrainExitCache.get(roomName);
     if (byDir !== undefined) {
       const cached = byDir[exitDir];
@@ -104,7 +125,7 @@ function roomExits(room: Room, exitDir: ExitConstant): RoomPosition[] {
       for (let i = 0; i < 50; i++) {
         const x = exitDir === FIND_EXIT_LEFT ? 0 : exitDir === FIND_EXIT_RIGHT ? 49 : i;
         const y = exitDir === FIND_EXIT_TOP ? 0 : exitDir === FIND_EXIT_BOTTOM ? 49 : i;
-        if (terrain.get(x, y) % 2 !== TERRAIN_MASK_WALL) out.push(new RoomPosition(x, y, roomName));
+        if (terrain.get(x, y) % 2 !== TERRAIN_MASK_WALL) out.push(cachedPos(x, y, roomName));
       }
       if (terrainExitCount >= 512) {
         terrainExitCache.clear();
@@ -120,18 +141,20 @@ function roomExits(room: Room, exitDir: ExitConstant): RoomPosition[] {
       return out;
     }
   }
+  const liveRoom = room ?? Game.rooms?.[roomName];
+  if (!liveRoom) return [];
   const tick = Game.time;
-  let entry = exitCache.get(room);
+  let entry = exitCache.get(liveRoom);
   if (!entry) {
     entry = { tick, exits: new Map() };
-    exitCache.set(room, entry);
+    exitCache.set(liveRoom, entry);
   } else if (entry.tick !== tick) {
     entry.tick = tick;
     entry.exits.clear();
   }
   let exits = entry.exits.get(exitDir);
   if (exits === undefined) {
-    exits = room.find(exitDir);
+    exits = liveRoom.find(exitDir);
     entry.exits.set(exitDir, exits);
   }
   return exits;
@@ -440,10 +463,22 @@ function roomManhattan(a: string, b: string): number {
 export function nextExitsToward(fromRoom: string, toRoom: string, allowRaids = false): ExitConstant[] {
   raidsNow();
   const lk = limitKey();
-  if (!routedInit || routedLimitKey !== lk || routedRaidStamp !== raidStamp) {
+  const curMap = typeof Game !== "undefined" ? Game.map : null;
+  const epoch = Math.floor(
+    (typeof Game !== "undefined" && typeof Game.time === "number" ? Game.time : 0) / STATUS_CACHE_EPOCH
+  );
+  if (
+    !routedInit ||
+    routedLimitKey !== lk ||
+    routedRaidStamp !== raidStamp ||
+    routedMap !== curMap ||
+    routedEpoch !== epoch
+  ) {
     routedInit = true;
     routedLimitKey = lk;
     routedRaidStamp = raidStamp;
+    routedMap = curMap;
+    routedEpoch = epoch;
     routeCacheBlock.clear();
     routeCacheAllow.clear();
   }
@@ -456,9 +491,17 @@ export function nextExitsToward(fromRoom: string, toRoom: string, allowRaids = f
     inner = new Map<string, ExitConstant[]>();
     cache.set(fromRoom, inner);
   }
+  const homeStatus =
+    typeof Game.map?.getRoomStatus === "function" ? Game.map.getRoomStatus(fromRoom)?.status : undefined;
+  if (homeStatus !== undefined && Game.map.getRoomStatus(toRoom)?.status !== homeStatus) {
+    const empty: ExitConstant[] = [];
+    inner.set(toRoom, empty);
+    return empty;
+  }
   const raids = allowRaids ? undefined : activeRaids;
   const barred = (name: string): boolean =>
-    (isClosed(name) || isGuarded(name) || Boolean(raids?.has(name))) && name !== toRoom;
+    (homeStatus !== undefined && Game.map.getRoomStatus(name)?.status !== homeStatus) ||
+    ((isClosed(name) || isGuarded(name) || Boolean(raids?.has(name))) && name !== toRoom);
   const routeCallback = (name: string): number => (barred(name) ? Infinity : 1);
   const route = Game.map.findRoute(fromRoom, toRoom, { routeCallback });
   if (!Array.isArray(route) || route.length === 0) {
@@ -523,6 +566,7 @@ function midExitDistances(
   targetY: number
 ): Int16Array | null {
   if (typeof Game.map.describeExits !== "function" || typeof Game.map.getRoomTerrain !== "function") return null;
+  syncTerrainCaches();
   const qKey = `${fromRoom}:${exitDir}:${targetRoom}:${targetX},${targetY}`;
   const qCached = midQueryCache.get(qKey);
   if (qCached !== undefined) return qCached;
@@ -629,8 +673,9 @@ function midExitDistances(
   return storeQuery(out);
 }
 
-function bestExitCandidate(
-  room: Room,
+function bestExitCandidateByName(
+  roomName: string,
+  room: Room | undefined,
   cx: number,
   cy: number,
   exitDir: ExitConstant,
@@ -638,7 +683,7 @@ function bestExitCandidate(
   destY: number,
   midDist?: Int16Array | null
 ): RoomPosition | null {
-  const exits = roomExits(room, exitDir);
+  const exits = roomExitsByName(roomName, exitDir, room);
   const len = exits.length;
   if (len === 0) return null;
   const adjX = exitDir === FIND_EXIT_LEFT ? 0 : exitDir === FIND_EXIT_RIGHT ? 49 : -1;
@@ -679,6 +724,68 @@ function bestExitCandidate(
   lastExitTotal = bestTotal;
   lastExitThere = bestThere;
   return best;
+}
+
+function bestExitCandidate(
+  room: Room,
+  cx: number,
+  cy: number,
+  exitDir: ExitConstant,
+  destX: number,
+  destY: number,
+  midDist?: Int16Array | null
+): RoomPosition | null {
+  return bestExitCandidateByName(room.name, room, cx, cy, exitDir, destX, destY, midDist);
+}
+
+export function orderedExitTargets(
+  roomName: string,
+  cx: number,
+  cy: number,
+  targetRoom: string,
+  targetX: number,
+  targetY: number,
+  exitDirs: ExitConstant[]
+): { dir: ExitConstant; x: number; y: number }[] {
+  const dirCount = exitDirs.length;
+  if (dirCount === 0) return [];
+  const from = roomXY(roomName);
+  const to = roomXY(targetRoom);
+  const destX = (to.rx - from.rx) * 50 + targetX;
+  const destY = (to.ry - from.ry) * 50 + targetY;
+  const twoHop = Math.abs(to.rx - from.rx) + Math.abs(to.ry - from.ry) === 2;
+  const liveRoom = typeof Game !== "undefined" ? Game.rooms?.[roomName] : undefined;
+  if (dirCount === 1) {
+    const dir = exitDirs[0];
+    const cand = bestExitCandidateByName(
+      roomName,
+      liveRoom,
+      cx,
+      cy,
+      dir,
+      destX,
+      destY,
+      twoHop ? midExitDistances(roomName, dir, targetRoom, targetX, targetY) : null
+    );
+    return cand ? [{ dir, x: cand.x, y: cand.y }] : [];
+  }
+  const candidates: { dir: ExitConstant; x: number; y: number; total: number; there: number }[] = [];
+  for (let i = 0; i < dirCount; i++) {
+    const dir = exitDirs[i];
+    const cand = bestExitCandidateByName(
+      roomName,
+      liveRoom,
+      cx,
+      cy,
+      dir,
+      destX,
+      destY,
+      twoHop ? midExitDistances(roomName, dir, targetRoom, targetX, targetY) : null
+    );
+    if (cand) candidates.push({ dir, x: cand.x, y: cand.y, total: lastExitTotal, there: lastExitThere });
+  }
+  candidates.sort((a, b) => a.total - b.total || a.there - b.there);
+  return candidates.map(({ dir, x, y }) => ({ dir, x, y }));
 }
 
 function exitCodeXY(x: number, y: number): ExitConstant | 0 {

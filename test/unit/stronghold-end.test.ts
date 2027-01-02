@@ -2,54 +2,9 @@
 import { assert } from "chai";
 import { buildNodeGraph } from "../../src/ops/nodes";
 
-const globals: Record<string, any> = {
-  FIND_SOURCES: 105,
-  FIND_MY_SPAWNS: 112,
-  FIND_MY_STRUCTURES: 108,
-  FIND_STRUCTURES: 107,
-  FIND_DROPPED_RESOURCES: 106,
-  FIND_MY_CONSTRUCTION_SITES: 114,
-  FIND_HOSTILE_CREEPS: 103,
-  FIND_MINERALS: 109,
-  FIND_MY_CREEPS: 102,
-  FIND_TOMBSTONES: 121,
-  FIND_EXIT_LEFT: 7,
-  FIND_EXIT_RIGHT: 3,
-  FIND_EXIT_TOP: 1,
-  FIND_EXIT_BOTTOM: 5,
-  ERR_NO_PATH: -2,
-  ERR_INVALID_ARGS: -10,
-  RESOURCE_ENERGY: "energy",
-  STRUCTURE_SPAWN: "spawn",
-  STRUCTURE_EXTENSION: "extension",
-  STRUCTURE_CONTAINER: "container",
-  STRUCTURE_STORAGE: "storage",
-  STRUCTURE_LINK: "link",
-  STRUCTURE_ROAD: "road",
-  STRUCTURE_RAMPART: "rampart",
-  STRUCTURE_LAB: "lab",
-  STRUCTURE_TERMINAL: "terminal",
-  STRUCTURE_TOWER: "tower",
-  STRUCTURE_KEEPER_LAIR: "keeperLair",
-  STRUCTURE_PORTAL: "portal",
-  STRUCTURE_INVADER_CORE: "invaderCore",
-  STRUCTURE_WALL: "constructedWall",
-  EFFECT_INVULNERABILITY: 1001,
-  EFFECT_COLLAPSE_TIMER: 1002,
-  TERRAIN_MASK_WALL: 1,
-  TERRAIN_MASK_SWAMP: 2,
-  CREEP_LIFE_TIME: 1500,
-  CREEP_CLAIM_LIFE_TIME: 600,
-  TOWER_CAPACITY: 1000,
-  ATTACK: "attack",
-  RANGED_ATTACK: "ranged_attack",
-  HEAL: "heal",
-  RANGED_ATTACK_POWER: 10,
-  HEAL_POWER: 12,
-  TOUGH: "tough"
-};
+const constants = require("@screeps/common/lib/constants");
+const globals: Record<string, any> = { ...constants };
 
-const CLOSED_FOR_GOOD = 1e9;
 const CLOSED_BY_PLAYER = 20000;
 
 function mkRoom(
@@ -245,24 +200,26 @@ describe("STRONGHOLD-END", () => {
     assert.notInclude(buildNodeGraph(home).unseen, SH);
   });
 
-  it("falls back to CLOSED_FOR_GOOD when a stronghold has no positive EFFECT_COLLAPSE_TIMER", () => {
-    const HOME = "W21N23";
-    const cases: { name: string; exit: number; back: number; effects?: any[] }[] = [
-      { name: "W22N23", exit: globals.FIND_EXIT_LEFT, back: globals.FIND_EXIT_RIGHT },
+  it("caps closure to CLOSED_BY_PLAYER and re-scouts when a stronghold has no positive EFFECT_COLLAPSE_TIMER", () => {
+    const cases: { home: string; name: string; exit: number; back: number; effects?: any[] }[] = [
+      { home: "W21N23", name: "W22N23", exit: globals.FIND_EXIT_LEFT, back: globals.FIND_EXIT_RIGHT },
       {
-        name: "W20N23",
+        home: "W25N23",
+        name: "W24N23",
         exit: globals.FIND_EXIT_RIGHT,
         back: globals.FIND_EXIT_LEFT,
         effects: [{ effect: globals.EFFECT_INVULNERABILITY, ticksRemaining: 500 }]
       },
       {
-        name: "W21N24",
+        home: "W29N23",
+        name: "W29N24",
         exit: globals.FIND_EXIT_TOP,
         back: globals.FIND_EXIT_BOTTOM,
         effects: [{ effect: globals.EFFECT_COLLAPSE_TIMER, ticksRemaining: 0 }]
       },
       {
-        name: "W21N22",
+        home: "W33N23",
+        name: "W33N22",
         exit: globals.FIND_EXIT_BOTTOM,
         back: globals.FIND_EXIT_TOP,
         effects: [{ effect: globals.EFFECT_COLLAPSE_TIMER }]
@@ -270,11 +227,11 @@ describe("STRONGHOLD-END", () => {
     ];
     for (const c of cases) {
       const neighbors = {
-        [HOME]: { [c.exit]: c.name },
-        [c.name]: { [c.back]: HOME }
+        [c.home]: { [c.exit]: c.name },
+        [c.name]: { [c.back]: c.home }
       };
       const memory: Record<string, any> = {};
-      const home = homeOf(HOME);
+      const home = homeOf(c.home);
       const shRoom = mkRoom(c.name, {
         ctrl: { id: `ctrl_${c.name}`, x: 25, y: 10, my: false, owner: "Invader" },
         structures: [
@@ -286,12 +243,18 @@ describe("STRONGHOLD-END", () => {
           }
         ]
       });
-      setupGame(500, { [HOME]: home, [c.name]: shRoom }, neighbors, memory);
+      setupGame(500, { [c.home]: home, [c.name]: shRoom }, neighbors, memory);
       buildNodeGraph(home);
-      assert.equal(memory.opsRooms?.[c.name]?.closedUntil, 500 + CLOSED_FOR_GOOD, c.name);
+      assert.equal(memory.opsRooms?.[c.name]?.closedUntil, 500 + CLOSED_BY_PLAYER, c.name);
 
-      setupGame(6000, { [HOME]: home }, neighbors, memory);
+      setupGame(6000, { [c.home]: home }, neighbors, memory);
       assert.notInclude(buildNodeGraph(home).unseen, c.name, c.name);
+
+      setupGame(500 + CLOSED_BY_PLAYER - 1, { [c.home]: home }, neighbors, memory);
+      assert.notInclude(buildNodeGraph(home).unseen, c.name, c.name);
+
+      setupGame(500 + CLOSED_BY_PLAYER, { [c.home]: home }, neighbors, memory);
+      assert.include(buildNodeGraph(home).unseen, c.name, c.name);
     }
   });
 

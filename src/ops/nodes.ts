@@ -49,11 +49,14 @@ import {
   DETOUR,
   Door,
   Flood,
+  GUARDED_COST,
   MAX_ROOMS_APART,
   Place,
   Route,
   TerrainOf,
+  Walk,
   doorKey,
+  eachGuardedTile,
   hasDoors,
   inKeeperCentre,
   inKeeperRing,
@@ -63,6 +66,7 @@ import {
   limitChanges,
   limitKey,
   limitRooms,
+  roomAt,
   roomXY,
   roomsApart,
   roomsConnect,
@@ -87,16 +91,16 @@ import { CreditMemoryHost, getDarkPoolExternalBudgets, readCreditLedger } from "
 import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
 import { Gate, ObservedNode, ObservedRoom, Portal, Raid, StoredObservedNode, getOpsPlans } from "./ambient";
 import { KEEPER_REACH, setPerils } from "./perils";
-import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
+import { Kept, freshTick, isSpent, measured, spend, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
+import { activeRaidStamp, nextExitsToward, orderedExitTargets, roomRaided, wayRaided } from "./defs/move";
 import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { claimOpensIn, hunterBody } from "../sizing";
-import { exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
+import { doorToward, exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
 import { hoardNow, openStores, readHoards } from "./hoards";
 import { findPosts } from "./labs";
 import { keepForTender } from "./traffic";
 import { nearer } from "./stock";
-import { wayRaided } from "./defs/move";
 
 interface RoomScan {
   room: Room;
@@ -135,6 +139,7 @@ interface RoomScan {
   obsSig: string;
   rampartPositions?: Set<number>;
   walls?: Structure[];
+  outside?: Set<number>;
   stronghold?: StructureInvaderCore;
   core?: Structure;
   lairs?: Structure[];
@@ -388,25 +393,46 @@ interface Leg {
   paved?: Paved;
 }
 
+const CLAIM_RANGE = 1;
+const isControl = ({ id }: Stop): boolean => id.startsWith("ctrl:");
+
 function newLeg(a: Stop, b: Stop, trailRoom: string | undefined): Leg {
   const same = a.id === b.id;
-  const least = same ? 0 : leastWalk(a, b, reachOf(b.kind));
+  const onTrail = trailRoom !== undefined && (a.room === trailRoom || b.room === trailRoom);
+  const range = onTrail && a.room !== b.room && isControl(b) ? CLAIM_RANGE : reachOf(b.kind);
+  const least = same ? 0 : leastWalk(a, b, range);
   return {
     a,
     b,
-    onTrail: trailRoom !== undefined && (a.room === trailRoom || b.room === trailRoom),
+    onTrail,
     edge: { to: b.id, dist: least, steps: least },
     guessed: !same
   };
 }
 
-const isControl = ({ id }: Stop): boolean => id.startsWith("ctrl:");
+function allowWallTileOf(id: string): number {
+  if (!id.startsWith("ctrl:")) return -1;
+  const w = typeof Memory !== "undefined" ? Memory.opsWorld?.[id]?.wall : undefined;
+  return w ? w.x * 50 + w.y : -1;
+}
 
 /** Brings a leg up to date while the tick's share of tiles lasts, and gives whether it is. */
 function askLeg(leg: Leg, atOnce: boolean): boolean {
   const { a, b, onTrail } = leg;
   if (a.id === b.id) return true;
   if (!atOnce && !leg.guessed && isSpent()) return false;
+  if (onTrail && a.room !== b.room) {
+    const toCtrl = isControl(b);
+    const trailRange = toCtrl ? CLAIM_RANGE : reachOf(b.kind);
+    const maxTicks = toCtrl ? CREEP_CLAIM_LIFE_TIME - 2 : CREEP_LIFE_TIME - 1;
+    const routeAns = askClaimRoute(a, b, trailRange, maxTicks, toCtrl ? allowWallTileOf(b.id) : -1, atOnce);
+    if (!routeAns) return false;
+    if (leg.guessed || routeAns.walk?.dist !== leg.edge?.dist || routeAns.walk?.steps !== leg.edge?.steps) {
+      leg.edge = routeAns.walk && { to: b.id, dist: routeAns.walk.dist, steps: routeAns.walk.steps };
+    }
+    leg.guessed = false;
+    return routeAns.fresh;
+  }
   const range = reachOf(b.kind);
   const back =
     a.room !== b.room && !hasDoors() && !isControl(a) && !isControl(b)
@@ -1487,11 +1513,20 @@ function walkableFromOutside(scan: RoomScan, terrain: RoomTerrain): Set<number> 
 /** The wall chosen at each sealed source and controller. It stands until something is built or falls in the room. */
 const chosenWalls = new Map<string, { sig: string; id?: string }>();
 
+function outsideOf(scan: RoomScan, terrain: RoomTerrain): Set<number> {
+  let outside = scan.outside;
+  if (!outside) {
+    outside = walkableFromOutside(scan, terrain);
+    scan.outside = outside;
+  }
+  return outside;
+}
+
 function wallToBreak(scan: RoomScan, terrain: RoomTerrain, id: string, walls: Structure[]): Structure | undefined {
   const sig = getRoomObstacles(scan).obsSig;
   let choice = chosenWalls.get(id);
   if (choice?.sig !== sig) {
-    const outside = walkableFromOutside(scan, terrain);
+    const outside = outsideOf(scan, terrain);
     // The walls of a novice area have no hits and cannot be broken.
     const [weakest] = walls
       .filter(w => w.hits > 0 && NEIGHBOURS.some(([dx, dy]) => outside.has((w.pos.x + dx) * 50 + w.pos.y + dy)))
@@ -1515,6 +1550,11 @@ function applySeal(
     const wall = wallToBreak(scan, terrain, id, walls);
     node.sealed = true;
     if (wall) node.wall = { x: wall.pos.x, y: wall.pos.y, hits: wall.hits };
+  } else if (!scan.controller?.my && scan.walls && scan.walls.length > 0 && ground > 0) {
+    const outside = outsideOf(scan, terrain);
+    if (!NEIGHBOURS.some(([dx, dy]) => outside.has((at.x + dx) * 50 + at.y + dy))) {
+      node.sealed = true;
+    }
   }
   return walls.length;
 }
@@ -1532,6 +1572,15 @@ const heldRooms = (hunts: Record<string, unknown>, hubs: Place[]): Set<string> =
   return out;
 };
 
+const CLOSED_BY_PLAYER = 20000;
+
+function closedUntilOf(info: ObservedRoom | undefined, tick = Game.time): number | undefined {
+  const raw = info?.closedUntil;
+  if (raw === undefined) return undefined;
+  const cap = (info?.seen ?? tick) + CLOSED_BY_PLAYER;
+  return raw > cap ? cap : raw;
+}
+
 const expiredClaims = (known: ObservedNode[]): ReadonlySet<string> => {
   let out: Set<string> | undefined;
   let facts: ReturnType<typeof roomFacts> | undefined;
@@ -1539,7 +1588,7 @@ const expiredClaims = (known: ObservedNode[]): ReadonlySet<string> => {
   for (const o of known) {
     if (o.kind !== "controller" || !o.taken || o.owned || o.takenUntil === undefined || now < o.takenUntil) continue;
     if (!facts) facts = roomFacts();
-    if ((facts[o.room]?.closedUntil ?? 0) <= now) {
+    if ((closedUntilOf(facts[o.room], now) ?? 0) <= now) {
       if (out) out.add(o.room);
       else out = new Set<string>([o.room]);
     }
@@ -1677,12 +1726,12 @@ export function pruneWorldMemory(tick = Game.time): void {
         continue;
       }
       if (info.raid && info.raid.until <= tick) delete info.raid;
-      if (
-        info.closedUntil !== undefined &&
-        info.closedUntil <= tick &&
-        ((info.seen !== undefined && info.seen >= info.closedUntil) || info.closedUntil <= tick - LOOK_AGAIN)
-      ) {
-        delete info.closedUntil;
+      if (info.closedUntil !== undefined) {
+        const capped = closedUntilOf(info, tick)!;
+        if (info.closedUntil !== capped) info.closedUntil = capped;
+        if (capped <= tick && ((info.seen !== undefined && info.seen >= capped) || capped <= tick - LOOK_AGAIN)) {
+          delete info.closedUntil;
+        }
       }
       if (info.scout !== undefined) {
         const live = creeps?.[info.scout];
@@ -1722,7 +1771,7 @@ export function pruneWorldMemory(tick = Game.time): void {
       if (
         o.takenUntil !== undefined &&
         o.takenUntil <= tick - LOOK_AGAIN &&
-        (facts?.[o.room]?.closedUntil ?? 0) <= tick
+        (closedUntilOf(facts?.[o.room], tick) ?? 0) <= tick
       ) {
         delete o.takenUntil;
         if (o.invaders) {
@@ -1751,7 +1800,7 @@ export function pruneWorldMemory(tick = Game.time): void {
         info.guards ||
         info.gates ||
         (info.portals && info.portals.length > 0) ||
-        (info.closedUntil !== undefined && info.closedUntil > tick) ||
+        (closedUntilOf(info, tick) ?? 0) > tick ||
         (info.raid && info.raid.until > tick) ||
         info.foeAt !== undefined ||
         info.core ||
@@ -1827,8 +1876,11 @@ function hasAnyKey(obj: Record<string, unknown> | undefined): boolean {
   return false;
 }
 
+let activeRoomScans: Map<string, RoomScan> | undefined;
+
 function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldCache {
   const rooms = new Map<string, RoomScan>();
+  activeRoomScans = rooms;
   const hostiles: Record<string, Creep[]> = {};
   const hubs: Place[] = [];
   const owned: Room[] = [];
@@ -1970,7 +2022,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
   const cores: [string, NonNullable<ObservedRoom["core"]>][] = [];
   for (const name of Object.keys(facts)) {
     const info = facts[name];
-    if (info.core && (info.closedUntil ?? 0) <= Game.time) cores.push([name, info.core]);
+    if (info.core && (closedUntilOf(info) ?? 0) <= Game.time) cores.push([name, info.core]);
   }
 
   return {
@@ -2056,10 +2108,6 @@ function plannedMiners(): Record<string, string> {
 }
 
 const KEEPER = "Source Keeper";
-/** Strongholds stay; another player's room may be given up. */
-const CLOSED_FOR_GOOD = 1e9;
-const CLOSED_BY_PLAYER = 20000;
-const CLAIM_RANGE = 3;
 /** The part of a tick's tiles for claims, and for scouts: the homes come first. */
 const ASIDE = 0.2;
 /** Free rooms worth telling another shard about. */
@@ -2130,7 +2178,7 @@ function measureHunt(from: Place, room: string, sources: ObservedNode[], shut: s
 
 const closedNow = (): string[] => {
   const rooms = roomFacts();
-  return Object.keys(rooms).filter(r => (rooms[r].closedUntil ?? 0) > Game.time);
+  return Object.keys(rooms).filter(r => (closedUntilOf(rooms[r]) ?? 0) > Game.time);
 };
 
 /** Rooms a hunter does not cross on its way to another. */
@@ -2241,7 +2289,7 @@ export function huntBoostNeeds(roomName: string, scans?: Map<string, RoomScan>):
   );
   const out: HuntBoostNeed[] = [];
   for (const skRoom of Object.keys(rooms)) {
-    if (!rooms[skRoom].guards || (rooms[skRoom].closedUntil ?? 0) > Game.time) continue;
+    if (!rooms[skRoom].guards || (closedUntilOf(rooms[skRoom]) ?? 0) > Game.time) continue;
     const dist = roomsApart(roomName, skRoom);
     if (dist > HUNT_REACH) continue;
     const manhattan = roomManhattan(roomName, skRoom);
@@ -2307,7 +2355,7 @@ function nearestHunts(
   let pending = false;
   const rooms = roomFacts();
   for (const room of Object.keys(rooms)) {
-    if (!rooms[room].guards || (rooms[room].closedUntil ?? 0) > Game.time) continue;
+    if (!rooms[room].guards || (closedUntilOf(rooms[room]) ?? 0) > Game.time) continue;
     const inReach = hubs.filter(hub => roomsApart(hub.room, room) <= HUNT_REACH);
     if (inReach.length === 0) continue;
     const here = sources.filter(s => s.room === room);
@@ -2373,7 +2421,7 @@ const sectorCentre = (room: string): string | undefined => {
 };
 
 const isCentreOpen = (room: string, rooms: Record<string, ObservedRoom>): boolean =>
-  (rooms[room]?.closedUntil ?? 0) <= Game.time;
+  (closedUntilOf(rooms[room]) ?? 0) <= Game.time;
 
 export interface KeeperScore {
   room: string;
@@ -2780,7 +2828,9 @@ const canWearDown = (
   liveCtrl: StructureController | undefined | null,
   me: string | undefined
 ): boolean => {
-  const { core, closedUntil = 0 } = roomFacts()[o.room] ?? {};
+  const info = roomFacts()[o.room];
+  const core = info?.core;
+  const closedUntil = closedUntilOf(info) ?? 0;
   const held = (o.takenUntil ?? 0) - Game.time;
   return (
     Boolean(o.taken && o.invaders) &&
@@ -2798,7 +2848,9 @@ const canClearHeldCore = (
   liveCtrl: StructureController | undefined | null,
   me: string | undefined
 ): boolean => {
-  const { core, closedUntil = 0 } = roomFacts()[o.room] ?? {};
+  const info = roomFacts()[o.room];
+  const core = info?.core;
+  const closedUntil = closedUntilOf(info) ?? 0;
   const held = o.takenUntil !== undefined ? o.takenUntil - Game.time : undefined;
   if (!core || closedUntil > Game.time || o.sealed || isGuarded(o.room)) return false;
   if (o.taken && !o.invaders) return false;
@@ -3050,11 +3102,11 @@ function lookAt({
 }: RoomScan): void {
   const rooms = roomFacts();
   const collapse = stronghold?.effects?.find(e => e.effect === EFFECT_COLLAPSE_TIMER)?.ticksRemaining;
-  const heldUntil =
-    stronghold !== undefined
-      ? Game.time +
-        (typeof collapse === "number" && Number.isFinite(collapse) && collapse > 0 ? collapse : CLOSED_FOR_GOOD)
-      : undefined;
+  const heldFor =
+    typeof collapse === "number" && Number.isFinite(collapse) && collapse > 0
+      ? Math.min(collapse, CLOSED_BY_PLAYER)
+      : CLOSED_BY_PLAYER;
+  const heldUntil = stronghold !== undefined ? Game.time + heldFor : undefined;
   const guarded = lairs && lairs.length > 0 ? [...lairs, ...sources, ...minerals] : undefined;
   const min = minerals[0];
   const mineral = min ? { x: min.pos.x, y: min.pos.y, type: min.mineralType, density: min.density } : undefined;
@@ -3138,7 +3190,8 @@ function scoutReach(home: Place): Record<string, number> {
     }
     return reach;
   };
-  return measured(reaches, `${home.room}:${home.x},${home.y}`, limitKey(), measure)?.value ?? { [home.room]: 0 };
+  const stamp = `${limitKey()}|${Math.floor(Game.time / LOOK_AGAIN)}`;
+  return measured(reaches, `${home.room}:${home.x},${home.y}`, stamp, measure)?.value ?? { [home.room]: 0 };
 }
 
 let lookouts: { reaches: Record<string, number>[]; of: Record<string, string>; by: Record<string, string[]> } = {
@@ -3171,7 +3224,9 @@ function lookoutsOf(hubs: Place[]): typeof lookouts {
 
 function needsLook(name: string, expired: ReadonlySet<string>): boolean {
   if (Game.rooms[name] || isClosed(name)) return false;
-  const { seen, scout, tried, closedUntil } = roomFacts()[name] ?? {};
+  const info = roomFacts()[name];
+  const { seen, scout, tried } = info ?? {};
+  const closedUntil = closedUntilOf(info);
   const reopened = closedUntil !== undefined && seen !== undefined && seen < closedUntil && Game.time >= closedUntil;
   if (!expired.has(name) && !reopened && seen !== undefined && Game.time - seen < LOOK_AGAIN) return false;
   if (tried === undefined || Game.time - tried >= TRY_AGAIN) return true;
@@ -3268,7 +3323,7 @@ function readVoyages(
           const trail = claimTrail(hub, { room, x: gate.x, y: gate.y }, 1, atOnce);
           if (trail === undefined) pending = true;
           const walk = (trail ?? Infinity) + goal.walk;
-          if (walk >= CREEP_CLAIM_LIFE_TIME || (best && best.voyage.walk <= walk)) continue;
+          if (walk >= CREEP_CLAIM_LIFE_TIME - 1 || (best && best.voyage.walk <= walk)) continue;
           best = { home: hub.room, voyage: { to, trade, walk, spots: there.base?.spots ?? [], gone: [] } };
         }
       }
@@ -3278,9 +3333,248 @@ function readVoyages(
   return { voyages, pending };
 }
 
+const claimRoutes: Kept<Route | null> = new Map();
+let claimRouteMapRef: unknown = null;
+const localDist = new Uint16Array(2500);
+const localSteps = new Uint16Array(2500);
+const localGuarded = new Uint8Array(2500);
+
+function localRoomWalk(
+  roomName: string,
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  range: number,
+  allowTile: number,
+  maxTicks: number,
+  patient: boolean
+): Walk | null | undefined {
+  if (Math.max(Math.abs(sx - tx), Math.abs(sy - ty)) <= range) return { dist: 0, steps: 0 };
+  if (Math.max(0, Math.max(Math.abs(sx - tx), Math.abs(sy - ty)) - range) > maxTicks) return null;
+  const terrain = openTerrainOf(roomName);
+  if (!terrain) return null;
+  const scan = activeRoomScans?.get(roomName);
+  const obstacles = scan?.obstaclePositions;
+  const roads = scan?.roadPositions;
+  const guarded = isGuarded(roomName);
+  if (guarded) {
+    localGuarded.fill(0);
+    eachGuardedTile(roomName, (gx, gy) => {
+      localGuarded[gy * 50 + gx] = 1;
+    });
+  }
+  localDist.fill(0xffff);
+  const startIdx = sy * 50 + sx;
+  localDist[startIdx] = 0;
+  localSteps[startIdx] = 0;
+  const buckets: number[][] = [[startIdx]];
+  let settled = 0;
+  for (let d = 0; d < buckets.length && d <= maxTicks; d++) {
+    const bucket = buckets[d];
+    if (!bucket) continue;
+    for (const idx of bucket) {
+      if (localDist[idx] !== d) continue;
+      settled++;
+      if (settled % 256 === 0) {
+        spend(256);
+        if (patient && isSpent()) return undefined;
+      }
+      const x = idx % 50;
+      const y = (idx - x) / 50;
+      if (Math.max(Math.abs(x - tx), Math.abs(y - ty)) <= range) {
+        spend(settled % 256);
+        return { dist: d, steps: localSteps[idx] };
+      }
+      const nextStep = localSteps[idx] + 1;
+      for (let k = 0; k < 8; k++) {
+        const [dx, dy] = NEIGHBOURS[k];
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+        const inGoal = Math.max(Math.abs(nx - tx), Math.abs(ny - ty)) <= range;
+        if (!inGoal && (nx === 0 || nx === 49 || ny === 0 || ny === 49)) continue;
+        const mask = terrain(nx, ny);
+        if (mask % 2 === TERRAIN_MASK_WALL) continue;
+        const packed = nx * 50 + ny;
+        if (obstacles && packed !== allowTile && obstacles.has(packed)) continue;
+        const stepCost =
+          guarded && localGuarded[ny * 50 + nx]
+            ? GUARDED_COST
+            : mask === TERRAIN_MASK_SWAMP && !roads?.has(packed)
+            ? 5
+            : 1;
+        const nd = d + stepCost;
+        const nIdx = ny * 50 + nx;
+        if (nd >= localDist[nIdx]) continue;
+        const rem = inGoal ? 0 : Math.max(Math.abs(nx - tx), Math.abs(ny - ty)) - range;
+        if (nd + rem > maxTicks) continue;
+        localDist[nIdx] = nd;
+        localSteps[nIdx] = nextStep;
+        const nb = buckets[nd];
+        if (nb) nb.push(nIdx);
+        else buckets[nd] = [nIdx];
+      }
+    }
+  }
+  spend(settled % 256);
+  return null;
+}
+
+function traceNextExitsWalk(
+  from: Place,
+  to: Place,
+  range: number,
+  allowTile: number,
+  maxTicks: number,
+  statusOk: (room: string) => boolean,
+  patient: boolean
+): Route | null | undefined {
+  let curRoom = from.room;
+  let cx = from.x;
+  let cy = from.y;
+  let dist = 0;
+  let steps = 0;
+  const via = [from.room];
+  const visited = new Set<string>();
+  while (curRoom !== to.room) {
+    if (dist + leastWalk({ room: curRoom, x: cx, y: cy }, to, range) > maxTicks) return null;
+    const stateKey = `${curRoom}:${cx},${cy}`;
+    if (visited.has(stateKey)) return null;
+    visited.add(stateKey);
+    const dirs = isGuarded(curRoom) ? [] : nextExitsToward(curRoom, to.room, false);
+    if (dirs.length === 0) return null;
+    const cands = orderedExitTargets(curRoom, cx, cy, to.room, to.x, to.y, dirs);
+    const exitsMap = typeof Game.map.describeExits === "function" ? Game.map.describeExits(curRoom) : null;
+    let advanced = false;
+    for (const cand of cands) {
+      const hop = localRoomWalk(curRoom, cx, cy, cand.x, cand.y, 0, -1, maxTicks - dist, patient);
+      if (hop === undefined) return undefined;
+      if (hop === null) continue;
+      const { rx, ry } = roomXY(curRoom);
+      const dx = cand.x === 0 ? -1 : cand.x === 49 ? 1 : 0;
+      const dy = cand.y === 0 ? -1 : cand.y === 49 ? 1 : 0;
+      const nextRoom = exitsMap?.[cand.dir as unknown as ExitKey] ?? roomAt(rx + dx, ry + dy);
+      if (!nextRoom || isClosed(nextRoom) || !statusOk(nextRoom)) return null;
+      const nx = cand.x === 0 ? 49 : cand.x === 49 ? 0 : cand.x;
+      const ny = cand.y === 0 ? 49 : cand.y === 49 ? 0 : cand.y;
+      const nt = openTerrainOf(nextRoom);
+      if (!nt || nt(nx, ny) % 2 === TERRAIN_MASK_WALL) return null;
+      if (activeRoomScans?.get(nextRoom)?.obstaclePositions.has(nx * 50 + ny)) return null;
+      dist += hop.dist;
+      steps += hop.steps;
+      curRoom = nextRoom;
+      cx = nx;
+      cy = ny;
+      if (!via.includes(nextRoom)) via.push(nextRoom);
+      advanced = true;
+      break;
+    }
+    if (!advanced) return null;
+  }
+  const last = localRoomWalk(to.room, cx, cy, to.x, to.y, range, allowTile, maxTicks - dist, patient);
+  if (last === undefined) return undefined;
+  if (last === null) return null;
+  return { dist: dist + last.dist, steps: steps + last.steps, via };
+}
+
+function measureClaimRoute(
+  from: Place,
+  to: Place,
+  range: number,
+  maxTicks: number,
+  allowTile: number,
+  patient: boolean
+): Route | null | undefined {
+  if (from.room === to.room) {
+    const walk = localRoomWalk(from.room, from.x, from.y, to.x, to.y, range, allowTile, maxTicks, patient);
+    if (walk === undefined) return undefined;
+    return walk ? { ...walk, via: [from.room] } : null;
+  }
+  const homeStatus =
+    typeof Game.map?.getRoomStatus === "function" ? Game.map.getRoomStatus(from.room)?.status : undefined;
+  const statusOk = (room: string): boolean =>
+    homeStatus === undefined || Game.map.getRoomStatus(room)?.status === homeStatus;
+  if (isClosed(to.room) || !statusOk(to.room)) return null;
+  if (roomRaided(to.room) || wayRaided(from.room, to.room)) return null;
+  if (hasDoors() && doorToward(from, to.room)) {
+    const doorAns = askTrail(from, to, range, maxTicks, !patient);
+    if (!doorAns) return undefined;
+    if (!doorAns.walk || doorAns.walk.dist > maxTicks || doorAns.walk.via.some(r => !statusOk(r))) return null;
+    return doorAns.walk;
+  }
+  const rawRoute = typeof Game.map?.findRoute === "function" ? Game.map.findRoute(from.room, to.room) : undefined;
+  if (rawRoute === ERR_NO_PATH) return null;
+  if (Array.isArray(rawRoute) && rawRoute.length > 0) {
+    const firstDirs = isGuarded(from.room) ? [] : nextExitsToward(from.room, to.room, false);
+    if (firstDirs.length > 0) {
+      return traceNextExitsWalk(from, to, range, allowTile, maxTicks, statusOk, patient);
+    }
+    const pocketAns = askTrail(from, to, range, maxTicks, !patient);
+    if (!pocketAns) return undefined;
+    if (
+      !pocketAns.walk ||
+      pocketAns.walk.dist > maxTicks ||
+      pocketAns.walk.via.length > 16 ||
+      pocketAns.walk.via.some(r => !statusOk(r))
+    ) {
+      return null;
+    }
+    return pocketAns.walk;
+  }
+  const openOnly: TerrainOf = name =>
+    isClosed(name) || !statusOk(name) || (name !== to.room && (isGuarded(name) || roomRaided(name)))
+      ? undefined
+      : openTerrainOf(name);
+  if (roomsApart(from.room, to.room) <= MAX_ROOMS_APART && roomsConnect(openOnly, from.room, to.room)) {
+    const route = new Flood(openOnly, from).route(to, range, patient);
+    if (route === undefined) return undefined;
+    return route && route.dist <= maxTicks ? route : null;
+  }
+  const ans = askTrail(from, to, range, maxTicks, !patient);
+  if (!ans) return undefined;
+  if (
+    !ans.walk ||
+    ans.walk.dist > maxTicks ||
+    ans.walk.via.some(r => !statusOk(r) || (r !== to.room && roomRaided(r)))
+  ) {
+    return null;
+  }
+  return ans.walk;
+}
+
+function askClaimRoute(
+  from: Place,
+  to: Place,
+  range: number,
+  maxTicks: number,
+  allowTile: number,
+  atOnce: boolean
+): Answer<Route> | undefined {
+  const curMap = typeof Game !== "undefined" ? Game.map : null;
+  if (claimRouteMapRef !== curMap) {
+    claimRouteMapRef = curMap;
+    claimRoutes.clear();
+  } else if (claimRoutes.size > 4096) {
+    claimRoutes.clear();
+  }
+  const fromObs = activeRoomScans?.get(from.room)?.obsSig ?? "";
+  const toObs = activeRoomScans?.get(to.room)?.obsSig ?? "";
+  const stamp = `${limitKey()}|${activeRaidStamp()}|${Math.floor(Game.time / LOOK_AGAIN)}|${fromObs}|${toObs}`;
+  const key = `${from.room}:${from.x},${from.y}>${to.room}:${to.x},${to.y}:${range}:${maxTicks}:${allowTile}`;
+  const m = measured(
+    claimRoutes,
+    key,
+    stamp,
+    patient => measureClaimRoute(from, to, range, maxTicks, allowTile, patient),
+    atOnce
+  );
+  return m && { walk: m.value, fresh: m.past === stamp };
+}
+
 /** Steps for a claimer, who may cross keeper rooms: Infinity when no trail reaches it, undefined when that is not known yet. */
-function claimTrail(from: Place, to: Place, range: number, atOnce: boolean): number | undefined {
-  const answer = askTrail(from, to, range, CREEP_CLAIM_LIFE_TIME - 1, atOnce);
+function claimTrail(from: Place, to: Place, range: number, atOnce: boolean, allowTile = -1): number | undefined {
+  const answer = askClaimRoute(from, to, range, CREEP_CLAIM_LIFE_TIME - 2, allowTile, atOnce);
   return answer && (answer.walk?.dist ?? Infinity);
 }
 
@@ -3381,9 +3675,11 @@ function readRealm(
     leastWalk(hubOf.get(home)!, worldCache[land.controllerNodeId], CLAIM_RANGE);
   const budgetOf = new Map(homes.map(h => [h.room, h.budget]));
   const walk = (home: string, land: Land): number | null | undefined => {
-    const steps = claimTrail(hubOf.get(home)!, worldCache[land.controllerNodeId], CLAIM_RANGE, atOnce);
+    const ctrlObs = worldCache[land.controllerNodeId];
+    const { wall } = ctrlObs;
+    const steps = claimTrail(hubOf.get(home)!, ctrlObs, CLAIM_RANGE, atOnce, wall ? wall.x * 50 + wall.y : -1);
     if (steps === undefined) return undefined;
-    if (steps >= CREEP_CLAIM_LIFE_TIME) return null;
+    if (steps >= CREEP_CLAIM_LIFE_TIME - 1) return null;
     if (
       !land.owned &&
       hasDoors() &&
@@ -3393,7 +3689,6 @@ function readRealm(
     ) {
       return null;
     }
-    const { wall } = worldCache[land.controllerNodeId];
     if (land.owned || !wall) return steps;
     // The claimer sets out when the wall is down.
     const opensIn = claimOpensIn(budgetOf.get(home) ?? 0, land.sources, wall.hits, steps);
@@ -3473,7 +3768,7 @@ function readRealm(
       for (const o of known) {
         if (o.kind !== "controller" || hubOf.has(o.room)) continue;
         const info = facts[o.room];
-        if ((info?.closedUntil ?? 0) > Game.time) continue;
+        if ((closedUntilOf(info) ?? 0) > Game.time) continue;
         const liveCtrl = rooms.get(o.room)?.controller;
         const hasCore = Boolean(info?.core);
         const held =
@@ -4647,10 +4942,10 @@ function landsFrom(gate: Place): { ctrl: ObservedNode; sources: number; walk: nu
     .map(ctrl => ({
       ctrl,
       sources: known.filter(s => s.kind === "source" && s.controllerNodeId === ctrl.id).length,
-      walk: claimTrail(gate, ctrl, CLAIM_RANGE, false) ?? Infinity,
+      walk: claimTrail(gate, ctrl, CLAIM_RANGE, false, ctrl.wall ? ctrl.wall.x * 50 + ctrl.wall.y : -1) ?? Infinity,
       rank: Memory.roomRanks?.[ctrl.room]?.mean
     }))
-    .filter(l => l.walk < CREEP_CLAIM_LIFE_TIME);
+    .filter(l => l.walk < CREEP_CLAIM_LIFE_TIME - 1);
   const useRank = reachable.every(hasRank);
   return reachable
     .map(l => ({
@@ -5005,7 +5300,9 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const stampParts: (string | number | null | undefined)[] = [
     shared.version,
     tradeChanges.length,
-    claimed.size > 0 || settling ? limitChanges.length : "",
+    claimed.size > 0 || settling
+      ? `${limitChanges.length}:${activeRaidStamp()}:${Math.floor(Game.time / LOOK_AGAIN)}`
+      : "",
     settling
   ];
   for (const rn of claimed) stampParts.push(rn);
