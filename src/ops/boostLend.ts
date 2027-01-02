@@ -1,14 +1,39 @@
-import { BuildBoost, UpgradeBoost, boostMult, boostedBuildRate, builderBodyFor, upgraderBody } from "../sizing";
-import { CREEP_LIFE, PART_COST, WorkmanShape, bodyCost, buildRate, partCount, walkPace } from "../primitives";
+import {
+  AttackBoost,
+  BoostProfile,
+  BuildBoost,
+  HealBoost,
+  MoveBoost,
+  UpgradeBoost,
+  boostMult,
+  boostedBuildRate,
+  builderBodyFor,
+  upgraderBody
+} from "../sizing";
+import {
+  CLAIM_PART_COST,
+  CREEP_LIFE,
+  FIGHT_PART_COST,
+  PART_COST,
+  WorkmanShape,
+  bodyCost,
+  buildRate,
+  partCount,
+  walkPace
+} from "../primitives";
 import { Market } from "./worth";
-import { boostNetGainEt } from "./trade";
+import { BoostDose, boostNetGainEt } from "./trade";
 import { roomLinearDistance } from "./boostShare";
 
 export type BoostLendKind = "upgrade" | "build";
 export type LendCompound = UpgradeBoost | BuildBoost;
+export type LendBodyShape = WorkmanShape & { attack?: number; heal?: number; claim?: number };
 
 export const UPGRADE_BOOSTS: readonly UpgradeBoost[] = ["XGH2O", "GH2O", "GH"];
 export const BUILD_BOOSTS: readonly BuildBoost[] = ["XLH2O", "LH2O", "LH"];
+export const ATTACK_BOOSTS: readonly AttackBoost[] = ["XUH2O", "UH2O", "UH"];
+export const HEAL_BOOSTS: readonly HealBoost[] = ["XLHO2", "LHO2", "LO"];
+export const MOVE_BOOSTS: readonly MoveBoost[] = ["XZHO2", "ZHO2", "ZO"];
 export const DEFAULT_MAX_LEND_DIST = 2;
 export const DEFAULT_MIN_DONOR_RCL = 6;
 export const DEFAULT_MIN_DONOR_ENERGY_CAP = 2300;
@@ -138,15 +163,15 @@ function readNonNegFloor(value: number | undefined): number {
   return Math.floor(readNonNeg(value));
 }
 
-function mineralPerPart(): number {
+export function labBoostMineralPerPart(): number {
   return typeof LAB_BOOST_MINERAL === "number" ? LAB_BOOST_MINERAL : DEFAULT_MINERAL_PER_PART;
 }
 
-function energyPerPart(): number {
+export function labBoostEnergyPerPart(): number {
   return typeof LAB_BOOST_ENERGY === "number" ? LAB_BOOST_ENERGY : DEFAULT_ENERGY_PER_PART;
 }
 
-function defaultEnergyCapForRcl(rcl: number): number {
+export function defaultEnergyCapForRcl(rcl: number): number {
   if (rcl >= 8) return 12900;
   if (rcl >= 7) return 5600;
   if (rcl >= 6) return 2300;
@@ -157,6 +182,37 @@ function defaultEnergyCapForRcl(rcl: number): number {
   return 300;
 }
 
+export function lendCreepCost(body: LendBodyShape): number {
+  return (
+    bodyCost(body) +
+    (body.attack ?? 0) * FIGHT_PART_COST.attack +
+    (body.heal ?? 0) * FIGHT_PART_COST.heal +
+    (body.claim ?? 0) * CLAIM_PART_COST
+  );
+}
+
+export function lendPartCount(body: LendBodyShape): number {
+  return partCount(body) + (body.attack ?? 0) + (body.heal ?? 0) + (body.claim ?? 0);
+}
+
+export function lendActiveLife(body: LendBodyShape, walk: number): number {
+  return CREEP_LIFE - walk * walkPace(body);
+}
+
+export function lendBoostDoses(body: LendBodyShape, boost?: BoostProfile): BoostDose[] {
+  if (!boost) return [];
+  const doses: BoostDose[] = [];
+  const add = (mineral: string | undefined, parts: number | undefined): void => {
+    if (mineral && parts && parts > 0) doses.push({ mineral, parts });
+  };
+  add(boost.upgrade ?? boost.build ?? boost.harvest, body.work);
+  add(boost.carry, body.carry);
+  add(boost.move, body.move);
+  add(boost.attack, body.attack);
+  add(boost.heal, body.heal);
+  return doses;
+}
+
 export function siteLendPriority(type?: StructureConstant): number {
   if (type === "spawn") return 4;
   if (type === "storage") return 3;
@@ -165,34 +221,53 @@ export function siteLendPriority(type?: StructureConstant): number {
   return 0;
 }
 
-function donorReserve(room: LendRoomState, compound: UpgradeBoost, perPart: number): number {
+export function donorCompoundReserve(
+  room: { ownReserve?: Partial<Record<string, number>>; ownUpgradeWork?: number; ownBuildWork?: number },
+  compound: string,
+  perPart: number,
+  kind?: BoostLendKind
+): number {
   const explicit = room.ownReserve?.[compound];
   if (typeof explicit === "number" && Number.isFinite(explicit) && explicit >= 0) {
     return Math.ceil(explicit);
   }
-  const ownWork = readNonNeg(room.ownUpgradeWork);
+  const ownWork =
+    kind === "build" ? readNonNeg(room.ownBuildWork) : kind === "upgrade" ? readNonNeg(room.ownUpgradeWork) : 0;
   return ownWork > 0 ? Math.ceil(ownWork * perPart) : 0;
 }
 
-function donorBuildReserve(room: LendRoomState, compound: BuildBoost, perPart: number): number {
-  const explicit = room.ownReserve?.[compound];
-  if (typeof explicit === "number" && Number.isFinite(explicit) && explicit >= 0) {
-    return Math.ceil(explicit);
-  }
-  const ownWork = readNonNeg(room.ownBuildWork);
-  return ownWork > 0 ? Math.ceil(ownWork * perPart) : 0;
-}
-
-function plainBodyCostForWork(recipientCap: number, work: number): number {
+export function plainBodyCostForWork(recipientCap: number, work: number): number {
   const local = upgraderBody(recipientCap, work, 0);
   if (local && local.work > 0) return work * (bodyCost(local) / local.work);
   return work * PART_COST.work + PART_COST.carry + PART_COST.move;
 }
 
-function plainBuilderCostForWork(recipientCap: number, supplyDist: number, energyEt: number, work: number): number {
+export function plainBodyPartsForWork(recipientCap: number, work: number): number {
+  const local = upgraderBody(recipientCap, work, 0);
+  if (local && local.work > 0) return work * (partCount(local) / local.work);
+  return work + 2;
+}
+
+export function plainBuilderCostForWork(
+  recipientCap: number,
+  supplyDist: number,
+  energyEt: number,
+  work: number
+): number {
   const local = builderBodyFor(recipientCap, supplyDist, energyEt, 0);
   if (local && local.work > 0) return work * (bodyCost(local) / local.work);
   return work * PART_COST.work + PART_COST.carry + PART_COST.move;
+}
+
+export function plainBuilderPartsForWork(
+  recipientCap: number,
+  supplyDist: number,
+  energyEt: number,
+  work: number
+): number {
+  const local = builderBodyFor(recipientCap, supplyDist, energyEt, 0);
+  if (local && local.work > 0) return work * (partCount(local) / local.work);
+  return work + 2;
 }
 
 function compareStrings(a: string, b: string): number {
@@ -326,8 +401,8 @@ export function planBoostLends(rooms: readonly LendRoomState[], options: PlanBoo
   const maxWorkPerCreep = options.maxWorkPerCreep ?? DEFAULT_MAX_WORK_PER_CREEP;
   const maxCreepsPerOrder = options.maxCreepsPerOrder ?? DEFAULT_MAX_CREEPS_PER_ORDER;
   const distance = options.distance ?? roomLinearDistance;
-  const perPartMineral = mineralPerPart();
-  const perPartEnergy = energyPerPart();
+  const perPartMineral = labBoostMineralPerPart();
+  const perPartEnergy = labBoostEnergyPerPart();
   const minRemainingWork = Math.min(2, minRecipientFlowEt);
 
   const donors = buildDonorTrackers(rooms, minDonorRcl, minDonorEnergyCap);
@@ -366,7 +441,7 @@ export function planBoostLends(rooms: readonly LendRoomState[], options: PlanBoo
 
         for (let tier = 0; tier < UPGRADE_BOOSTS.length; tier++) {
           const compound = UPGRADE_BOOSTS[tier];
-          const reserve = donorReserve(donor.room, compound, perPartMineral);
+          const reserve = donorCompoundReserve(donor.room, compound, perPartMineral, "upgrade");
           const surplus = donor.stockLeft[compound] - reserve;
           if (surplus <= 0) continue;
           const maxWorkByStock = Math.floor(surplus / perPartMineral);
@@ -376,12 +451,12 @@ export function planBoostLends(rooms: readonly LendRoomState[], options: PlanBoo
           const body = upgraderBody(donor.energyCapacity, maxWork, walk, { upgrade: compound });
           if (!body || body.work <= 0) continue;
 
-          const activeLife = CREEP_LIFE - walk * walkPace(body);
+          const activeLife = lendActiveLife(body, walk);
           if (activeLife <= 0) continue;
 
           const dosePerCreep = body.work * perPartMineral;
           const energyPerCreep = body.work * perPartEnergy;
-          const spawnPerCreep = partCount(body) / CREEP_LIFE;
+          const spawnPerCreep = lendPartCount(body) / CREEP_LIFE;
 
           const maxByNeed = Math.max(1, Math.floor(recipient.remainingWork / body.work));
           const maxByStock = Math.floor(surplus / dosePerCreep);
@@ -464,8 +539,8 @@ export function planBuildLends(rooms: readonly LendRoomState[], options: PlanBoo
   const tilesPerRoom = options.tilesPerRoom ?? DEFAULT_TILES_PER_ROOM;
   const maxCreepsPerOrder = options.maxCreepsPerOrder ?? DEFAULT_MAX_CREEPS_PER_ORDER;
   const distance = options.distance ?? roomLinearDistance;
-  const perPartMineral = mineralPerPart();
-  const perPartEnergy = energyPerPart();
+  const perPartMineral = labBoostMineralPerPart();
+  const perPartEnergy = labBoostEnergyPerPart();
 
   const donors = buildDonorTrackers(rooms, minDonorRcl, minDonorEnergyCap);
   const recipients = buildBuildRecipientTrackers(rooms, minMajorSiteProgress);
@@ -495,7 +570,7 @@ export function planBuildLends(rooms: readonly LendRoomState[], options: PlanBoo
 
         for (let tier = 0; tier < BUILD_BOOSTS.length; tier++) {
           const compound = BUILD_BOOSTS[tier];
-          const reserve = donorBuildReserve(donor.room, compound, perPartMineral);
+          const reserve = donorCompoundReserve(donor.room, compound, perPartMineral, "build");
           const surplus = donor.stockLeft[compound] - reserve;
           if (surplus <= 0) continue;
 
@@ -504,12 +579,12 @@ export function planBuildLends(rooms: readonly LendRoomState[], options: PlanBoo
           });
           if (!body || body.work <= 0 || body.work > recipient.remainingBuildWork) continue;
 
-          const activeLife = CREEP_LIFE - walk * walkPace(body);
+          const activeLife = lendActiveLife(body, walk);
           if (activeLife <= 0) continue;
 
           const dosePerCreep = body.work * perPartMineral;
           const energyPerCreep = body.work * perPartEnergy;
-          const spawnPerCreep = partCount(body) / CREEP_LIFE;
+          const spawnPerCreep = lendPartCount(body) / CREEP_LIFE;
 
           const maxByNeed = recipient.singleCreepCap
             ? 1
