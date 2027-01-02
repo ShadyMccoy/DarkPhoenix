@@ -141,10 +141,13 @@ describe("dark-pool-spawn: sub-RCL6 credit accounts and pure donor spawn lending
       assert.closeTo(zeroLedger.treasury + sumBalances(zeroLedger.accounts), 0, 1e-6);
 
       const posLedger = settleCreditLedger(undefined, { credits: 400_000 }, rooms, 2, policies);
+      const totalDripWeight = DEFAULT_FOCUS_DRIP_WEIGHT + DEFAULT_GROWTH_DRIP_WEIGHT;
+      const expectedFocus = (400_000 * DEFAULT_FOCUS_DRIP_WEIGHT) / totalDripWeight;
+      const expectedGrowth = (400_000 * DEFAULT_GROWTH_DRIP_WEIGHT) / totalDripWeight;
       assert.closeTo(posLedger.treasury + sumBalances(posLedger.accounts), 400_000, 1e-6);
       assert.equal(posLedger.accounts.W0N0.balance, 0);
-      assert.closeTo(posLedger.accounts.W1N0.balance, 300_000, 1e-6);
-      assert.closeTo(posLedger.accounts.W2N0.balance, 100_000, 1e-6);
+      assert.closeTo(posLedger.accounts.W1N0.balance, expectedFocus, 1e-6);
+      assert.closeTo(posLedger.accounts.W2N0.balance, expectedGrowth, 1e-6);
 
       const afterSpawn = applyDarkPoolSpawn(posLedger, {
         donorRoom: "W0N0",
@@ -153,7 +156,7 @@ describe("dark-pool-spawn: sub-RCL6 credit accounts and pure donor spawn lending
       });
       assert.closeTo(afterSpawn.treasury + sumBalances(afterSpawn.accounts), 400_000, 1e-6);
       assert.equal(afterSpawn.accounts.W0N0.balance, 123_456);
-      assert.closeTo(afterSpawn.accounts.W1N0.balance, 176_544, 1e-6);
+      assert.closeTo(afterSpawn.accounts.W1N0.balance, expectedFocus - 123_456, 1e-6);
     });
 
     it("never picks sub-RCL 6 or terminal-less rooms as terminal senders or receivers", () => {

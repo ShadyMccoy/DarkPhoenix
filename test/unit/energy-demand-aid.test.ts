@@ -1,7 +1,7 @@
 import { assert } from "chai";
 import { planRoom } from "../../src/ops/planner";
-import { milestoneComplete, roomEnergyDemand } from "../../src/ops/energyDemand";
-import { foreignEnergyDemand, pickPreRcl6Hub } from "../../src/ops/nodes";
+import { milestoneComplete, roomEnergyDemand, roomOwnEnergyValue } from "../../src/ops/energyDemand";
+import { foreignEnergyDemand } from "../../src/ops/nodes";
 import {
   DEFAULT_GROWTH_DRIP_WEIGHT,
   MAX_RANK_DRIP_SCALE,
@@ -484,45 +484,110 @@ describe("energy-demand-aid: marginal-value pooling from node/op scoring", () =>
     assert.isUndefined(r7Done, "once 2nd spawn + 6 labs stand and room is saturated, demand stops");
   });
 
-  it("pickPreRcl6Hub picks the most central/highest-ranked RCL 5 room and drops once a hub finishes RCL 6 terminal+labs", () => {
-    const mk = (name: string, rcl: number, progress: number, terminal = false, labs = 0) =>
+  it("evaluates milestone proximity across any RCL (3->4, 4->5, 5->6, 6->7) with zero ping-pong on equal peers", () => {
+    const mk = (
+      name: string,
+      rcl: number,
+      progFrac: number,
+      storedEnergy = 10000,
+      sites: { structureType: StructureConstant; rem: number }[] = []
+    ) =>
       ({
         name,
-        controller: { my: true, level: rcl, progress },
-        terminal: terminal ? { my: true } : undefined,
+        controller: {
+          my: true,
+          level: rcl,
+          progress: Math.round((C.CONTROLLER_LEVELS[rcl] ?? 0) * progFrac),
+          progressTotal: C.CONTROLLER_LEVELS[rcl] ?? 0
+        },
+        storage: storedEnergy > 0 ? { my: true, store: { energy: storedEnergy } } : undefined,
+        terminal: undefined,
         find: (kind: FindConstant) => {
-          if (kind === FIND_MY_STRUCTURES) return Array.from({ length: labs }, () => ({ structureType: STRUCTURE_LAB }));
+          if (kind === FIND_MY_STRUCTURES) return [];
           if (kind === FIND_MY_SPAWNS) return [{}];
-          if (kind === FIND_MY_CONSTRUCTION_SITES) return [];
+          if (kind === FIND_MY_CONSTRUCTION_SITES) {
+            return sites.map(s => ({ structureType: s.structureType, progress: 0, progressTotal: s.rem }));
+          }
           if (kind === FIND_SOURCES) return [{}, {}];
           return [];
         }
       }) as unknown as Room;
 
-    const allR5: Record<string, Room> = {
-      W2N2: mk("W2N2", 5, 600000),
-      W2N1: mk("W2N1", 5, 500000),
-      W2N0: mk("W2N0", 5, 500000),
-      W1N2: mk("W1N2", 5, 500000),
-      W1N1: mk("W1N1", 5, 450000),
-      W1N0: mk("W1N0", 5, 500000)
+    // Works across RCL 3->4 (storage), 4->5 (links), 5->6 (terminal+labs), and 6->7 (2nd spawn):
+    // a room close to its unlock values energy higher than a room early in the same RCL.
+    for (const rcl of [3, 4, 5, 6]) {
+      const early = foreignEnergyDemand(mk("W1N1", rcl, 0.15, 20000), { expectedMinedEt: 14 });
+      const near = foreignEnergyDemand(mk("W1N2", rcl, 0.9, 10000), { expectedMinedEt: 14 });
+      assert.isOk(early, `RCL ${rcl} early should expose positive demand`);
+      assert.isOk(near, `RCL ${rcl} near unlock should expose positive demand`);
+      assert.isAbove(
+        near!.valuePerEnergy,
+        early!.valuePerEnergy,
+        `RCL ${rcl}->${rcl + 1}: 90% progress must value energy higher than 15% progress`
+      );
+    }
+
+    // Central room with more climbing neighbors within range 2 scores higher for RCL 6 unlock than isolated edge room.
+    const cluster: Record<string, Room> = {
+      W2N2: mk("W2N2", 5, 0.8),
+      W2N1: mk("W2N1", 5, 0.8),
+      W2N0: mk("W2N0", 5, 0.8),
+      W1N2: mk("W1N2", 5, 0.8),
+      W1N1: mk("W1N1", 5, 0.8),
+      W1N0: mk("W1N0", 5, 0.8),
+      W5N5: mk("W5N5", 5, 0.8)
     };
-    const picked = pickPreRcl6Hub(allR5, {
-      W1N1: { mean: 40 },
-      W2N1: { mean: 30 },
-      W1N2: { mean: 30 }
+    const centralDemand = foreignEnergyDemand(cluster.W1N1, { expectedMinedEt: 18 }, undefined, cluster);
+    const isolatedDemand = foreignEnergyDemand(cluster.W5N5, { expectedMinedEt: 18 }, undefined, cluster);
+    assert.isAbove(centralDemand!.valuePerEnergy, isolatedDemand!.valuePerEnergy);
+
+    // Symmetric anti-ping-pong: two equal RCL 5 peers at 20% progress (rcl5-nopong) send ZERO energy in either direction.
+    const peerDemand = roomEnergyDemand({
+      rcl: 5,
+      labs: 0,
+      hasTerminal: false,
+      hasStorage: true,
+      rclProgress: Math.round(C.CONTROLLER_LEVELS[5] * 0.2),
+      rclProgressTotal: C.CONTROLLER_LEVELS[5],
+      storedEnergy: 60000,
+      climbingNeighbors: 1,
+      ownEnergyEt: 20
     });
-    assert.strictEqual(picked, "W1N1", "highest-ranked central room with max neighbors within range 2 wins");
+    const peerGraph = makeRcl5SenderGraph({ bankDist: 20, energyDemand: peerDemand });
+    peerGraph.rooms.W2N1.rcl = 5;
+    peerGraph.rooms.W1N1.rclProgress = Math.round(C.CONTROLLER_LEVELS[5] * 0.2);
+    peerGraph.spawnNode!.bufferedEnergy = 60000;
+    const peerPlan = planRoom(peerGraph);
+    assert.lengthOf(
+      peerPlan.ops.filter(o => o.kind === "haul" && o.inputs.toNodeId === "bank:W2N1"),
+      0,
+      "equal peers must not haul energy to each other across transport loss"
+    );
 
-    // Once W1N1 levels to 6 without terminal/labs, it stays locked as the hub until built.
-    const buildingHub = { ...allR5, W1N1: mk("W1N1", 6, 0, false, 1) };
-    assert.strictEqual(pickPreRcl6Hub(buildingHub), "W1N1");
-    const hubDemand = foreignEnergyDemand(buildingHub.W1N1, { expectedMinedEt: 20 }, undefined, "W1N1");
-    assert.isOk(hubDemand);
-    assert.isAbove(hubDemand!.valuePerEnergy, 1.1);
+    // A room already receiving inflow never turns around and exports demandAid (strict zero reverse-pong).
+    const recvGraph = makeRcl5SenderGraph({
+      bankDist: 20,
+      energyDemand: { valuePerEnergy: 1.4, capEt: 10 }
+    });
+    recvGraph.spawnNode!.inflowEt = 4;
+    const recvPlan = planRoom(recvGraph);
+    assert.lengthOf(
+      recvPlan.ops.filter(o => o.kind === "haul" && o.inputs.toNodeId === "bank:W2N1"),
+      0,
+      "room receiving external inflow must never export demandAid"
+    );
 
-    // Once W1N1 finishes terminal + 3 labs, pre-RCL6 hub selection turns off cleanly.
-    const readyHub = { ...allR5, W1N1: mk("W1N1", 6, 0, true, 3) };
-    assert.isUndefined(pickPreRcl6Hub(readyHub));
+    // roomOwnEnergyValue matches roomEnergyDemand symmetry when unboosted.
+    const ownVal = roomOwnEnergyValue({
+      rcl: 5,
+      labs: 0,
+      hasTerminal: false,
+      rclProgress: Math.round(C.CONTROLLER_LEVELS[5] * 0.2),
+      rclProgressTotal: C.CONTROLLER_LEVELS[5],
+      storedEnergy: 60000,
+      climbingNeighbors: 1,
+      ownEnergyEt: 20
+    });
+    assert.closeTo(ownVal, peerDemand.valuePerEnergy, 1e-9);
   });
 });

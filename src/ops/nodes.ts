@@ -77,7 +77,6 @@ import {
   roomsConnect,
   tripBetween
 } from "./paths";
-import { roomEnergyDemand } from "./energyDemand";
 import {
   ClaimTarget,
   Colony,
@@ -109,6 +108,7 @@ import { WAKE_A_TICK } from "./waking";
 import { findPosts } from "./labs";
 import { keepForTender } from "./traffic";
 import { nearer } from "./stock";
+import { roomEnergyDemand } from "./energyDemand";
 
 interface RoomScan {
   room: Room;
@@ -5421,107 +5421,76 @@ function readSpoils(cache: TickWorldCache, home: Place): Record<string, Spoils> 
 
 const HUB_LEND_RANGE = 2;
 
-export function pickPreRcl6Hub(
-  rooms: Record<string, Room | undefined>,
-  ranks?: Record<string, { mean: number }>
-): string | undefined {
-  const owned: { name: string; rcl: number; progress: number; hasTerminal: boolean; labs: number; rank: number }[] = [];
-  for (const name of Object.keys(rooms)) {
-    const r = rooms[name];
-    if (!r || !r.controller?.my) continue;
-    const rcl = r.controller.level ?? 0;
-    const hasTerminal = Boolean(r.terminal?.my);
-    const labs =
-      typeof r.find === "function"
-        ? r.find(FIND_MY_STRUCTURES, { filter: s => s.structureType === STRUCTURE_LAB }).length
-        : 0;
-    if (rcl >= 6 && hasTerminal && labs >= 3) return undefined;
-    owned.push({
-      name,
-      rcl,
-      progress: r.controller.progress ?? 0,
-      hasTerminal,
-      labs,
-      rank: ranks?.[name]?.mean ?? 0
-    });
+function countClimbingNeighbors(roomName: string, rooms?: Record<string, Room | undefined>): number {
+  if (!roomName || !rooms) return 0;
+  let count = 0;
+  for (const other of Object.keys(rooms)) {
+    if (other === roomName) continue;
+    const r = rooms[other];
+    const rcl = r?.controller?.my ? r.controller.level ?? 0 : 0;
+    if (rcl >= 1 && rcl < 8 && roomsApart(roomName, other) <= HUB_LEND_RANGE) count++;
   }
-  const candidates = owned.filter(r => r.rcl === 5 || (r.rcl === 6 && (!r.hasTerminal || r.labs < 3)));
-  if (candidates.length === 0) return undefined;
-  let best: { name: string; neighbors: number; rank: number; rcl: number; progress: number } | undefined;
-  for (const c of candidates) {
-    const neighbors = owned.filter(
-      o => o.name !== c.name && o.rcl < 8 && roomsApart(c.name, o.name) <= HUB_LEND_RANGE
-    ).length;
-    if (neighbors === 0) continue;
-    const entry = { name: c.name, neighbors, rank: c.rank, rcl: c.rcl, progress: c.progress };
-    if (
-      !best ||
-      entry.neighbors > best.neighbors ||
-      (entry.neighbors === best.neighbors && entry.rank > best.rank) ||
-      (entry.neighbors === best.neighbors && entry.rank === best.rank && entry.rcl > best.rcl) ||
-      (entry.neighbors === best.neighbors &&
-        entry.rank === best.rank &&
-        entry.rcl === best.rcl &&
-        entry.progress > best.progress) ||
-      (entry.neighbors === best.neighbors &&
-        entry.rank === best.rank &&
-        entry.rcl === best.rcl &&
-        entry.progress === best.progress &&
-        entry.name < best.name)
-    ) {
-      best = entry;
-    }
-  }
-  return best?.name;
+  return count;
 }
 
 export function foreignEnergyDemand(
   otherRoom: Room | undefined,
   otherPlan: Pick<OpPlan, "expectedMinedEt"> | undefined,
   market?: Market,
-  preRcl6Hub?: string
+  allRooms?: Record<string, Room | undefined>
 ): EnergyDemand | undefined {
   if (!otherRoom || !otherRoom.controller?.my) return undefined;
   const rcl = otherRoom.controller.level ?? 0;
-  if (rcl < 5 || rcl >= 8) return undefined;
+  if (rcl < 1 || rcl >= 8) return undefined;
   const hasTerminal = Boolean(otherRoom.terminal?.my);
+  const hasStorage = Boolean(otherRoom.storage?.my);
+  const storedEnergy =
+    (otherRoom.storage?.store?.[RESOURCE_ENERGY] ?? 0) + (otherRoom.terminal?.store?.[RESOURCE_ENERGY] ?? 0);
   const hasFind = typeof otherRoom.find === "function";
-  const labs = hasFind
-    ? otherRoom.find(FIND_MY_STRUCTURES, { filter: s => s.structureType === STRUCTURE_LAB }).length
-    : 0;
-  const spawns = hasFind
-    ? otherRoom.find(FIND_MY_SPAWNS).length
-    : 1;
-  const isPreRcl6Hub = preRcl6Hub !== undefined && otherRoom.name === preRcl6Hub && (rcl === 5 || (rcl === 6 && (!hasTerminal || labs < 3)));
+  const myStructs = hasFind ? otherRoom.find(FIND_MY_STRUCTURES) : [];
+  let labs = 0;
+  let links = 0;
+  for (const s of myStructs) {
+    if (s.structureType === STRUCTURE_LAB) labs++;
+    else if (s.structureType === STRUCTURE_LINK) links++;
+  }
+  const spawns = hasFind ? otherRoom.find(FIND_MY_SPAWNS).length : 1;
   const milestoneSites = hasFind
     ? otherRoom.find(FIND_MY_CONSTRUCTION_SITES, {
         filter: s =>
           s.structureType === STRUCTURE_TERMINAL ||
           s.structureType === STRUCTURE_LAB ||
-          s.structureType === STRUCTURE_SPAWN
+          s.structureType === STRUCTURE_SPAWN ||
+          s.structureType === STRUCTURE_STORAGE ||
+          s.structureType === STRUCTURE_LINK ||
+          s.structureType === STRUCTURE_TOWER
       })
     : [];
   const openMilestoneBuildProgress = milestoneSites.reduce(
     (sum, s) => sum + Math.max(0, (s.progressTotal ?? 0) - (s.progress ?? 0)),
     0
   );
-  const pendingMilestoneBuild =
-    openMilestoneBuildProgress > 0 && ((rcl === 6 && (!hasTerminal || labs < 3)) || (rcl === 7 && (spawns < 2 || labs < 6)));
-  if (!isPreRcl6Hub && !pendingMilestoneBuild && (rcl < 6 || !hasTerminal || labs < 3)) return undefined;
   const ownEnergyEt = otherPlan
     ? otherPlan.expectedMinedEt
     : hasFind
     ? otherRoom.find(FIND_SOURCES).length * SOURCE_RATE
     : 0;
-  const milestoneTargetRcl: 6 | 7 | undefined =
-    isPreRcl6Hub || (pendingMilestoneBuild && rcl === 6) ? 6 : pendingMilestoneBuild && rcl === 7 ? 7 : undefined;
+  const climbingNeighbors = countClimbingNeighbors(
+    otherRoom.name,
+    allRooms ?? (typeof Game !== "undefined" ? Game.rooms : undefined)
+  );
   const demand = roomEnergyDemand({
     rcl,
     labs,
+    links,
+    hasStorage,
     hasTerminal,
     spawns,
+    rclProgress: otherRoom.controller.progress,
+    rclProgressTotal: otherRoom.controller.progressTotal,
+    storedEnergy,
     openMilestoneBuildProgress,
-    ...(milestoneTargetRcl ? { milestoneTargetRcl } : {}),
+    climbingNeighbors,
     ownEnergyEt,
     market
   });
@@ -5780,10 +5749,6 @@ export function buildNodeGraph(room: Room): NodeGraph {
   const allPlans = foreign.length > 0 ? getOpsPlans() : {};
   const demandMarket = foreign.length > 0 ? marketHistory() : undefined;
   const hasDemandMarket = demandMarket !== undefined && creditWorth(demandMarket) !== null;
-  const preRcl6Hub =
-    foreign.length > 0 && typeof Game !== "undefined" && Game.rooms
-      ? pickPreRcl6Hub(Game.rooms, typeof Memory !== "undefined" ? Memory.roomRanks : undefined)
-      : undefined;
   for (const { node, room: other, isDesk } of foreign) {
     if (other === realm.leaving) continue;
     if (!isDesk && !joined.has(node.id)) continue;
@@ -5793,7 +5758,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       otherRoom,
       allPlans[other],
       hasDemandMarket ? { usual: demandMarket!.usual, bids: () => [] } : undefined,
-      preRcl6Hub
+      typeof Game !== "undefined" ? Game.rooms : undefined
     );
     (isDesk ? terminalTargets : banks).push(
       Object.assign(viewOf(node), { inflowEt, ...(energyDemand ? { energyDemand } : {}) })
