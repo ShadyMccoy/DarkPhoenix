@@ -51,16 +51,17 @@ function unclaim(sim: any): void {
   sim._syncUserRooms();
 }
 
-/** Longest run of ticks each creep went without an op: `memory.lp` is stamped on every creep an op runs. */
+/** Longest run of ticks each creep went without an op: `lastOpTick` tracks the last tick an op ran in heap. */
 function longestIdle(sim: any): Record<string, number> {
   const now: Record<string, number> = {};
   const longest: Record<string, number> = {};
   runFor(sim, PATIENCE + 10, () => {
+    const ranTick = sim.gameTime - 1;
+    const lastOpTick = typeof sim.globals.lastOpTick === "function" ? sim.globals.lastOpTick : undefined;
     for (const { name } of creepsOf(sim)) {
-      const memory = sim.memoryData.creeps[name];
-      now[name] = memory.lp === undefined ? (now[name] ?? 0) + 1 : 0;
+      const ran = lastOpTick !== undefined && lastOpTick(name) === ranTick;
+      now[name] = ran ? 0 : (now[name] ?? 0) + 1;
       longest[name] = Math.max(longest[name] ?? 0, now[name]);
-      delete memory.lp;
     }
   });
   return longest;

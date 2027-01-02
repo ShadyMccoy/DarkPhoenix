@@ -192,9 +192,10 @@ function run(spec, botFile, changed, ticks) {
   let stamped = 0;
   let lifeTicks = 0;
   for (let t = 0; t < ticks; t++) {
-    for (const m of Object.values(sim.memoryData.creeps || {})) delete m.lp;
     if (later) later(t);
     step();
+    const ranTick = sim.gameTime - 1;
+    const lastOpTick = typeof sim.globals.lastOpTick === "function" ? sim.globals.lastOpTick : undefined;
     for (const c of objects(sim)) {
       if (c.type !== "creep") continue;
       if (!before.has(c.name) && spec.job.test(memoryOf(sim, c).job || "")) crewHired.add(c.name);
@@ -202,7 +203,7 @@ function run(spec, botFile, changed, ticks) {
       if (c.spawning) continue;
       const mine = tally[c.name] || (tally[c.name] = { abandoned: 0, held: 0, streak: 0, longest: 0 });
       lifeTicks++;
-      const ran = memoryOf(sim, c).lp !== undefined;
+      const ran = lastOpTick !== undefined && lastOpTick(c.name) === ranTick;
       if (ran) stamped++;
       if (ran || orders[c._id]) {
         mine.streak = 0;
