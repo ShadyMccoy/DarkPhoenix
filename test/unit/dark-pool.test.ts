@@ -337,4 +337,148 @@ describe("darkPool: internal dark pool and per-room credit accounts", () => {
     assert.closeTo(res.externalBudgets.W1N3, 30_000, 1e-6, "1/5 of liquid credits go to modest room");
     assert.closeTo(res.externalBudgets.W1N1 + res.externalBudgets.W1N2 + res.externalBudgets.W1N3, 150_000, 1e-6);
   });
+
+  it("refuses credit-rate arbitrage ping-pong when two rooms value a resource equally in energy", () => {
+    const poorSeller = makeRoom(
+      "W2N1",
+      { L: 230 },
+      {
+        rcl: 6,
+        uses: { L: [{ worth: 12, amount: 230 }] },
+        account: { balance: -490_000, floor: -500_000, target: 100_000 }
+      }
+    );
+    const richBuyer = makeRoom(
+      "W1N1",
+      { L: 0 },
+      {
+        rcl: 6,
+        uses: { L: [{ worth: 12, amount: 230 }] },
+        account: { balance: 200_000, floor: -500_000, target: 100_000 }
+      }
+    );
+
+    const res = planDarkPool([poorSeller, richBuyer], { soldAt: 85, boughtAt: 140 });
+    assert.isEmpty(res.sends, "must not burn shipping energy swapping equal-worth L solely for creditRate spread");
+  });
+
+  it("converges without bouncing raw minerals (L 230, H 145/135, U 291/352, L 649/580) when room uses flip across stock thresholds", () => {
+    // Reproduces t2250/t2251 W2N1 <-> W1N1 L 230 bounce when sender/receiver uses flip at 0 vs 230.
+    const lAcct = { balance: 100_000, floor: -500_000, target: 100_000 };
+    const lTick1 = planDarkPool(
+      [
+        makeRoom("W2N1", { L: 230 }, { rcl: 6, uses: {}, account: lAcct }),
+        makeRoom("W1N1", { L: 0 }, { rcl: 6, uses: { L: [{ worth: 4.87, amount: 230 }] }, account: lAcct })
+      ],
+      { soldAt: 88, boughtAt: 148 }
+    );
+    assert.lengthOf(lTick1.sends, 1);
+    const lAmt1 = lTick1.sends[0].amount;
+    const lTick2 = planDarkPool(
+      [
+        makeRoom("W2N1", { L: 230 - lAmt1 }, { rcl: 6, uses: { L: [{ worth: 4.87, amount: 230 }] }, account: lTick1.accounts.W2N1 }),
+        makeRoom("W1N1", { L: lAmt1 }, { rcl: 6, uses: {}, account: lTick1.accounts.W1N1 })
+      ],
+      { soldAt: 88, boughtAt: 148 }
+    );
+    assert.isEmpty(lTick2.sends, `must not bounce L back on next tick (tick1 sent ${lAmt1})`);
+
+    // Reproduces t2376/t2377 W2N0 <-> W1N1 H 145/135 bounce.
+    const hTick1 = planDarkPool(
+      [
+        makeRoom("W2N0", { H: 145 }, { rcl: 6, uses: {}, account: lAcct }),
+        makeRoom("W1N1", { H: 0 }, { rcl: 6, uses: { H: [{ worth: 95, amount: 145 }] }, account: lAcct })
+      ],
+      { soldAt: 88, boughtAt: 148 }
+    );
+    if (hTick1.sends.length > 0) {
+      const hAmt1 = hTick1.sends[0].amount;
+      const hTick2 = planDarkPool(
+        [
+          makeRoom("W2N0", { H: 145 - hAmt1 }, { rcl: 6, uses: { H: [{ worth: 95, amount: 145 }] }, account: hTick1.accounts.W2N0 }),
+          makeRoom("W1N1", { H: hAmt1 }, { rcl: 6, uses: {}, account: hTick1.accounts.W1N1 })
+        ],
+        { soldAt: 88, boughtAt: 148 }
+      );
+      assert.isEmpty(hTick2.sends, `must not bounce H back on next tick (tick1 sent ${hAmt1})`);
+    }
+
+    // Reproduces t81/t82 W1N2 <-> W1N1 U 291/352 bounce when stock crosses threshold.
+    const uTick1 = planDarkPool(
+      [
+        makeRoom("W1N2", { U: 1000 }, { rcl: 6, uses: { U: [{ worth: 4.87, amount: 1560 }] }, account: { balance: -455_429, floor: -500_000, target: 100_000 } }),
+        makeRoom("W1N1", { U: 740 }, { rcl: 6, uses: { U: [{ worth: 24.67, amount: 1560 }] }, account: { balance: -288_801, floor: -500_000, target: 100_000 } })
+      ],
+      { soldAt: 88, boughtAt: 148 }
+    );
+    assert.lengthOf(uTick1.sends, 1);
+    const uAmt1 = uTick1.sends[0].amount;
+    assert.isAtMost(uAmt1, 130, "must equalize U stock instead of overshooting past midpoint");
+    const uTick2 = planDarkPool(
+      [
+        makeRoom("W1N2", { U: 1000 - uAmt1 }, { rcl: 6, uses: { U: [{ worth: 24.67, amount: 1560 }] }, account: uTick1.accounts.W1N2 }),
+        makeRoom("W1N1", { U: 740 + uAmt1 }, { rcl: 6, uses: { U: [{ worth: 4.87, amount: 1560 }] }, account: uTick1.accounts.W1N1 })
+      ],
+      { soldAt: 88, boughtAt: 148 }
+    );
+    assert.isEmpty(uTick2.sends, "must not bounce U back on the next tick");
+
+    // Reproduces t106/t111/t116 W2N0 <-> W2N2 L 649/580 bounce.
+    const wTick1 = planDarkPool(
+      [
+        makeRoom("W2N0", { L: 1149 }, { rcl: 6, uses: {}, account: { balance: 883_788, floor: -500_000, target: 100_000 } }),
+        makeRoom("W2N2", { L: 431 }, { rcl: 6, uses: { L: [{ worth: 4.87, amount: 1080 }] }, account: { balance: 324_117, floor: -500_000, target: 100_000 } })
+      ],
+      { soldAt: 88, boughtAt: 148 }
+    );
+    assert.lengthOf(wTick1.sends, 1);
+    const wAmt1 = wTick1.sends[0].amount;
+    const wTick2 = planDarkPool(
+      [
+        makeRoom("W2N0", { L: 1149 - wAmt1 }, { rcl: 6, uses: { L: [{ worth: 4.87, amount: 1080 }] }, account: wTick1.accounts.W2N0 }),
+        makeRoom("W2N2", { L: 431 + wAmt1 }, { rcl: 6, uses: {}, account: wTick1.accounts.W2N2 })
+      ],
+      { soldAt: 88, boughtAt: 148 }
+    );
+    if (wTick2.sends.length > 0) {
+      const wAmt2 = wTick2.sends[0].amount;
+      const wTick3 = planDarkPool(
+        [
+          makeRoom("W2N0", { L: 1149 - wAmt1 + wAmt2 }, { rcl: 6, uses: {}, account: wTick2.accounts.W2N0 }),
+          makeRoom("W2N2", { L: 431 + wAmt1 - wAmt2 }, { rcl: 6, uses: { L: [{ worth: 4.87, amount: 1080 }] }, account: wTick2.accounts.W2N2 })
+        ],
+        { soldAt: 88, boughtAt: 148 }
+      );
+      assert.isEmpty(wTick3.sends, "L must converge without cycling back and forth");
+    }
+  });
+
+  it("keeps treasury non-negative when unattributed order fees reduce Game.market.credits below sum(balances)", () => {
+    const ledger: EmpireCreditLedger = {
+      treasury: -8873,
+      accounts: {
+        W1N0: { balance: 20_000, floor: -500_000, target: 100_000, dripWeight: 1 },
+        W1N1: { balance: -499_000, floor: -500_000, target: 100_000, dripWeight: 1 },
+        W1N2: { balance: 500_000, floor: -500_000, target: 100_000, dripWeight: 1 }
+      }
+    };
+    const beforeTotal = ledger.treasury + sumAccountBalances(ledger.accounts);
+    const next = stepTreasury(ledger);
+    assert.isAtLeast(next.treasury, 0, "treasury must not stay negative");
+    assert.equal(next.treasury, 0);
+    assert.closeTo(next.treasury + sumAccountBalances(next.accounts), beforeTotal, 1e-6);
+    assert.isAtLeast(next.accounts.W1N1.balance, -500_000, "room with tiny headroom stays above floor while peers absorb fee");
+
+    const allBelowFloor: EmpireCreditLedger = {
+      treasury: -4000,
+      accounts: {
+        W1N0: { balance: -510_000, floor: -500_000, target: 100_000, dripWeight: 1 },
+        W1N1: { balance: -520_000, floor: -500_000, target: 100_000, dripWeight: 1 }
+      }
+    };
+    const totalBelow = allBelowFloor.treasury + sumAccountBalances(allBelowFloor.accounts);
+    const settledBelow = stepTreasury(allBelowFloor);
+    assert.equal(settledBelow.treasury, 0, "treasury stays non-negative even when all rooms are below floor");
+    assert.closeTo(settledBelow.treasury + sumAccountBalances(settledBelow.accounts), totalBelow, 1e-6);
+  });
 });
