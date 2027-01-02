@@ -315,6 +315,7 @@ describe("ops build/upgrade sink stability (EB-3)", function () {
     storageStore?: Record<string, number>;
     terminal?: boolean;
     market?: boolean;
+    ohBid?: boolean;
     towers?: number;
     sourceContainers?: boolean;
   }) {
@@ -324,6 +325,7 @@ describe("ops build/upgrade sink stability (EB-3)", function () {
       storageStore,
       terminal = false,
       market = false,
+      ohBid = false,
       towers = 0,
       sourceContainers = false
     } = opts;
@@ -377,6 +379,9 @@ describe("ops build/upgrade sink stability (EB-3)", function () {
       for (const [r, p] of Object.entries({ energy: 1, O: 1, H: 1, OH: 40 })) {
         sim.setHistory(r, Array(14).fill(p));
       }
+      if (ohBid) {
+        sim.addOrder({ type: "buy", resourceType: "OH", price: 40, amount: 5000, roomName: "W1N1" });
+      }
     }
     sim.memoryData.creeps = jobs;
     return sim;
@@ -420,11 +425,12 @@ describe("ops build/upgrade sink stability (EB-3)", function () {
 
   it("does not collapse build supply at the tail of an RCL6 lab with storage while more labs wait", () => {
     const sim = makeRcl6Colony({
-      site: { x: 29, y: 23, structureType: "lab", progress: 49900, progressTotal: 50000 },
+      site: { x: 26, y: 24, structureType: "lab", progress: 49900, progressTotal: 50000 },
       storageEnergy: 100000,
       storageStore: { O: 3000, H: 3000 },
       terminal: true,
       market: true,
+      ohBid: true,
       towers: 2,
       sourceContainers: true
     });

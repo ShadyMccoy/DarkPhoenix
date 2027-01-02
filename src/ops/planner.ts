@@ -3259,12 +3259,14 @@ function planRoomPass(graph: NodeGraph, prior: OpPlan | undefined, spawnTickWort
     if (storage && !isBatchBuild(standing.structureType)) return 0;
     const at = standing.pos.x * 50 + standing.pos.y;
     const container = standing.structureType === STRUCTURE_CONTAINER;
+    const lab = standing.structureType === STRUCTURE_LAB && standing.pos.roomName === roomName;
     const afterStanding: NodeGraph = {
       ...graph,
       openSites: graph.openSites.filter(s => s.id !== standing.id),
       built: { ...graph.built, [standing.structureType]: (graph.built[standing.structureType] ?? 0) + 1 },
       occupiedPositions: new Set([...graph.occupiedPositions, at]),
-      containerPositions: container ? new Set([...graph.containerPositions, at]) : graph.containerPositions
+      containerPositions: container ? new Set([...graph.containerPositions, at]) : graph.containerPositions,
+      labPositions: lab ? [...(graph.labPositions ?? []), { x: standing.pos.x, y: standing.pos.y }] : graph.labPositions
     };
     const next = bestSite({ graph: afterStanding, placement: computeRoomPlacement(graph), ops, budget });
     if (!next || next.structureType === STRUCTURE_ROAD) return 0;
