@@ -108,10 +108,25 @@ function main() {
           { header: "Wtd/t", width: 6, value: r => r.weightedGclPerTick.toFixed(1) },
           { header: "WNet/t", width: 6, value: r => r.netWeightedGclPerTick.toFixed(1) },
           { header: "iCPU", width: 5, value: r => r.intentCpuPerTick.toFixed(2) },
-          { header: "tSent", width: 7, value: r => (r.terminalSentEnergy ? `${Math.round(r.terminalSentEnergy / 1000)}k` : "0") },
-          { header: "pong", width: 4, value: r => r.reverseSends },
+          {
+            header: "tSent",
+            width: 6,
+            value: r =>
+              r.terminalSentEnergy >= 1000
+                ? `${Math.round(r.terminalSentEnergy / 1000)}k`
+                : String(r.terminalSentEnergy || 0)
+          },
+          {
+            header: "hSent",
+            width: 6,
+            value: r =>
+              r.haulSentEnergy >= 1000 ? `${Math.round(r.haulSentEnergy / 1000)}k` : String(r.haulSentEnergy || 0)
+          },
+          { header: "pong", width: 4, value: r => (r.reverseSends || 0) + (r.reverseHaul || 0) },
+          { header: "tLvl", width: 4, value: r => (r.tTargetLevelUp != null ? r.tTargetLevelUp : "-") },
+          { header: "tRcl", width: 4, value: r => (r.targetRclEnd ? `R${r.targetRclEnd}` : "-") },
           { header: "terms", width: 5, value: r => r.terminalsEnd },
-          { header: "wall", width: 5, value: r => r.wallMsPerTick.toFixed(1) },
+          { header: "wall", width: 4, value: r => r.wallMsPerTick.toFixed(1) },
           { header: "err", width: 3, value: r => r.errors }
         ],
         rows
