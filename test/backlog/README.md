@@ -46,7 +46,7 @@ Goals in `test/backlog/` are proposals until agreed with the owner (`CLAUDE.md`)
 | Rank | Id | Impact | Effort | Focus & Evidence | Surface | Per-Change Verification |
 |---:|---|:---:|:---:|---|---|---|
 | 1 | ~~`OPS-LEFTOVER-JOB-LATER`~~ | — | — | **Merged (`1f2ff35`, 2027-01-02):** unified `buildDesignStaff` with pooled `0.25` slack for non-small builds + borrow TTL guard; `ops-leftover` `3/3`, `gym:orphans` `6/6`, `test:fast` `2462/2462`. | `src/ops/planner.ts`, `test/unit/ops-leftover-staff.test.ts` | Done |
-| 2 | **`BUY-U-STALL-L6`** | **Med** | **Low–Med** | **Ph 1 merged (`4abea33`); Ph 2 in flight (`feat/buy-u-empire-ph2`, `src/ops/main.ts` only):** drop `bid` `ownReserve`, protect unsatisfied `skNeed` attack boosts (keeping `strandedSubDoseSenders` 1-way pooling), wire `electRawMineralBuyers` + displaced order cancel + `termOps` raw-buyer gate. | `src/ops/main.ts`, `test/unit/buy-u-empire.test.ts` | `gym:3x3-sk --seeded --level 6 --market 1`, `test:fast` |
+| 2 | ~~`BUY-U-STALL-L6`~~ | — | — | **Merged (`4abea33` + `d3c9706`, 2027-01-02):** sub-lot `rawTransferCap` + `electRawMineralBuyers` (`1.2x` hysteresis) + dropped raw `bid` `ownReserve` + protected unsatisfied SK attack boosts + `termOps` raw-buyer gate; `test:fast` **`2541/2541`**, world **`25/25`**; L6 `mkt=1 --credits 100000`: **`W0N1 38,940 / 2,120 H / kp=2`**, **`UH:6`**, **`cr 651,785`**, `1` live `buy:U`, `err=0`. | `src/ops/{darkPool,main}.ts`, `test/unit/buy-u-empire.test.ts` | Done |
 
 ### P2 — Next Feature Wave (Dark Pool & Empire Load Balancing)
 
