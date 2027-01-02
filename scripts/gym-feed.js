@@ -34,6 +34,16 @@ function runParallel(cases, { botPath, ticks, cpuPrice, rcl8CpWeight }) {
   return Promise.all(Array.from({ length: concurrency }, worker)).then(() => cases.map(c => results.get(c.id)));
 }
 
+function fmtEnergy(n) {
+  const v = n || 0;
+  return v >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v));
+}
+
+function fmtAvgEnergy(n) {
+  const v = n || 0;
+  return v >= 100000 ? `${Math.round(v / 1000)}k` : String(Math.round(v));
+}
+
 function main() {
   const args = process.argv.slice(2);
   let botArg = null;
@@ -101,27 +111,17 @@ function main() {
       printTable(
         `gym:feed (${rows.length} cases, ${wallSec}s wall, P_cpu=${cpuPrice}, w_RCL8=${rcl8CpWeight})`,
         [
-          { header: "case", width: 15, value: r => r.id },
+          { header: "case", width: 18, value: r => r.id },
           { header: "ticks", width: 5, value: r => r.ticks },
           { header: "R<8/t", width: 6, value: r => r.rclCpPerTick.toFixed(1) },
           { header: "GCL/t", width: 6, value: r => r.gclPerTick.toFixed(1) },
           { header: "Wtd/t", width: 6, value: r => r.weightedGclPerTick.toFixed(1) },
           { header: "WNet/t", width: 6, value: r => r.netWeightedGclPerTick.toFixed(1) },
           { header: "iCPU", width: 5, value: r => r.intentCpuPerTick.toFixed(2) },
-          {
-            header: "tSent",
-            width: 6,
-            value: r =>
-              r.terminalSentEnergy >= 1000
-                ? `${Math.round(r.terminalSentEnergy / 1000)}k`
-                : String(r.terminalSentEnergy || 0)
-          },
-          {
-            header: "hSent",
-            width: 6,
-            value: r =>
-              r.haulSentEnergy >= 1000 ? `${Math.round(r.haulSentEnergy / 1000)}k` : String(r.haulSentEnergy || 0)
-          },
+          { header: "tSent", width: 6, value: r => fmtEnergy(r.terminalSentEnergy) },
+          { header: "tSends", width: 6, value: r => r.terminalSends || 0 },
+          { header: "tAvg", width: 5, value: r => fmtAvgEnergy(r.terminalAvgEnergySend) },
+          { header: "hSent", width: 6, value: r => fmtEnergy(r.haulSentEnergy) },
           { header: "pong", width: 4, value: r => (r.reverseSends || 0) + (r.reverseHaul || 0) },
           { header: "tLvl", width: 4, value: r => (r.tTargetLevelUp != null ? r.tTargetLevelUp : "-") },
           { header: "tRcl", width: 4, value: r => (r.targetRclEnd ? `R${r.targetRclEnd}` : "-") },

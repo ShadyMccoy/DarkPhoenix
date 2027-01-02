@@ -8,7 +8,7 @@
 
 const path = require("path");
 const { execFile } = require("child_process");
-const { EXPAND_CASES, findCase, runClusterCase } = require("../test/sim/expandGyms");
+const { EXPAND_CASES, ALL_CASES, findCase, runClusterCase } = require("../test/sim/expandGyms");
 const { DEFAULT_CPU_PRICE, DEFAULT_RCL8_CP_WEIGHT } = require("../test/sim/profit");
 const { printTable } = require("../test/sim/gymStrip");
 
@@ -36,6 +36,16 @@ function runParallel(cases, { botPath, ticks, cpuPrice, rcl8CpWeight }) {
 
 function fmtTick(t) {
   return t === null || t === undefined ? "—" : `${t}t`;
+}
+
+function fmtEnergy(n) {
+  const v = n || 0;
+  return v >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v));
+}
+
+function fmtAvgEnergy(n) {
+  const v = n || 0;
+  return v >= 100000 ? `${Math.round(v / 1000)}k` : String(Math.round(v));
 }
 
 function main() {
@@ -88,7 +98,13 @@ function main() {
   }
 
   require("./stale-bundle")(botPath);
-  const selected = caseFilter ? EXPAND_CASES.filter(c => c.id === caseFilter || c.id.includes(caseFilter)) : EXPAND_CASES;
+  const expandMatches = caseFilter
+    ? EXPAND_CASES.filter(c => c.id === caseFilter || c.id.includes(caseFilter))
+    : EXPAND_CASES;
+  const selected =
+    caseFilter && !expandMatches.length
+      ? ALL_CASES.filter(c => c.id === caseFilter || c.id.includes(caseFilter))
+      : expandMatches;
   if (!selected.length) {
     console.error(`No expand gym cases matched "${caseFilter}". Available: ${EXPAND_CASES.map(c => c.id).join(", ")}`);
     process.exit(1);
@@ -118,6 +134,10 @@ function main() {
           { header: "clm#", width: 4, value: r => r.claimerSpawns },
           { header: "res#", width: 4, value: r => r.reserverSpawns },
           { header: "lend", width: 4, value: r => r.lentCreeps || 0 },
+          { header: "tSent", width: 6, value: r => fmtEnergy(r.terminalSentEnergy) },
+          { header: "tSends", width: 6, value: r => r.terminalSends || 0 },
+          { header: "tAvg", width: 5, value: r => fmtAvgEnergy(r.terminalAvgEnergySend) },
+          { header: "hSent", width: 6, value: r => fmtEnergy(r.haulSentEnergy) },
           { header: "wall", width: 5, value: r => r.wallMsPerTick.toFixed(1) },
           { header: "err", width: 3, value: r => r.errors }
         ],

@@ -823,6 +823,36 @@ const FEED_CASES = [
         })
       );
     }
+  },
+  {
+    id: "haul-full-term-d2",
+    suite: "feed",
+    ticks: 1000,
+    gclLevel: 2,
+    targetRoom: "W1N3",
+    motherRooms: ["W1N1"],
+    desc: "RCL6 (180k/50k, term) at d=2 from climbing RCL6 (85%, 5k, full term H:300k): haul fallback",
+    setup: sim => {
+      const rooms = ["W1N1", "W1N2", "W1N3"];
+      sim.addRoom(
+        "W1N1",
+        makeClusterTerrain("W1N1", rooms),
+        makeOwnedRoomObjects("W1N1", { rcl: 6, storageEnergy: 180000, terminal: true, terminalEnergy: 50000 })
+      );
+      sim.addRoom("W1N2", makeClusterTerrain("W1N2", rooms), makeUnownedRoomObjects({ sources: [] }));
+      sim.addRoom(
+        "W1N3",
+        makeClusterTerrain("W1N3", rooms),
+        makeOwnedRoomObjects("W1N3", {
+          rcl: 6,
+          progress: Math.round(C.CONTROLLER_LEVELS[6] * 0.85),
+          storageEnergy: 5000,
+          terminal: true,
+          terminalEnergy: 0,
+          terminalStore: { H: C.TERMINAL_CAPACITY }
+        })
+      );
+    }
   }
 ];
 
@@ -868,13 +898,17 @@ function runClusterCase(
   const seenPairs = new Set();
   let reverseSends = 0;
   let terminalSends = 0;
+  let terminalEnergySends = 0;
   let terminalSentEnergy = 0;
   let terminalTax = 0;
 
   sim.onTerminalSend = ev => {
     terminalSends += 1;
     terminalTax += ev.cost || 0;
-    if (ev.resourceType === "energy") terminalSentEnergy += ev.amount || 0;
+    if (ev.resourceType === "energy") {
+      terminalEnergySends += 1;
+      terminalSentEnergy += ev.amount || 0;
+    }
     const fwd = `${ev.from}->${ev.to}`;
     const rev = `${ev.to}->${ev.from}`;
     terminalFlows[fwd] = (terminalFlows[fwd] || 0) + (ev.amount || 0);
@@ -1160,7 +1194,9 @@ function runClusterCase(
     claimerSpawns,
     reserverSpawns,
     terminalSends,
+    terminalEnergySends,
     terminalSentEnergy,
+    terminalAvgEnergySend: terminalEnergySends > 0 ? Math.round(terminalSentEnergy / terminalEnergySends) : 0,
     terminalTax,
     reverseSends,
     terminalFlows,
