@@ -70,7 +70,8 @@ console.log(`tick  store    piles  | spawning | plan ops (kind:target/live)     
 for (let i = 0; i < PAD * 2; i++) {
   sim.tick();
   const t = sim.gameTime - 1;
-  const plan = sim.memoryData.opsPlans && sim.memoryData.opsPlans[HOME];
+  const plans = sim.globals?.opsPlans ?? sim.memoryData?.opsPlans;
+  const plan = plans && plans[HOME];
   const sp = spawnOf();
   const st = store();
   const piles = homeObjs().filter(o => o.type === "energy").reduce((s, p) => s + (p.energy || 0), 0);

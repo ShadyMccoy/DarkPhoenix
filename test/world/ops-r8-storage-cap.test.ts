@@ -100,7 +100,7 @@ describe("ops RCL8 storage cap idle (R8-STORAGE-CAP-IDLE)", function () {
         )
       ]);
 
-      // Seed one tick to populate Memory.opsPlans and real graph node ids.
+      // Seed one tick to populate global.opsPlans and real graph node ids.
       sim.tick();
       const s1ObjInit = Object.values<any>(sim.roomObjects).find(o => o && o.type === "source" && o.x === 10 && o.y === 25);
       const s2ObjInit = Object.values<any>(sim.roomObjects).find(o => o && o.type === "source" && o.x === 38 && o.y === 25);
@@ -152,8 +152,7 @@ describe("ops RCL8 storage cap idle (R8-STORAGE-CAP-IDLE)", function () {
       addCreep("actUp", 23, 13, ["work", "work", "work", "work", "work", "carry", "carry", "move"], activeUpId, 100);
 
       // Keep plan fixed for a short window with explicit retiring vs active ops.
-      sim.memoryData.opsPlans = sim.memoryData.opsPlans ?? {};
-      sim.memoryData.opsPlans[ROOM] = {
+      sim.globals.opsPlans[ROOM] = {
         tick: sim.gameTime,
         expectedCpEt: 5,
         ops: [

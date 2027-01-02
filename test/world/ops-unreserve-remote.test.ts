@@ -119,7 +119,7 @@ describe("ops unreserve remote", function () {
     const sim = heldRemote(bot.file, 5);
     const sent = runUntil(sim, 300, () => {
       stock(sim);
-      const plan = sim.memoryData.opsPlans?.[HOME];
+      const plan = sim.globals.opsPlans?.[HOME];
       return claimersIn(sim).length > 0 || (plan?.ops ?? []).some((o: any) => o.id === `reserve:${CTRL}`);
     });
     assert.isFalse(sent, "planned a claimer at 550 energy");
@@ -150,7 +150,7 @@ describe("ops unreserve remote", function () {
       { type: "controller", _id: "actrl", x: 25, y: 25 },
       { type: "source", _id: "aa", x: 5, y: 20 }
     ]);
-    const chains = (): string[] => sim.memoryData.opsPlans?.[HOME]?.chains ?? [];
+    const chains = (): string[] => sim.globals.opsPlans?.[HOME]?.chains ?? [];
     let full = 0;
     let near = 0;
     runUntil(sim, 900, () => {

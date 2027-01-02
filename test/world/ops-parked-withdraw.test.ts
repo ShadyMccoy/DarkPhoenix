@@ -306,7 +306,7 @@ describe("ops parked withdraw guard", function () {
     };
 
     sim.tick();
-    sim.memoryData.opsPlans[ROOM].ops = sim.memoryData.opsPlans[ROOM].ops.filter(
+    sim.globals.opsPlans[ROOM].ops = sim.globals.opsPlans[ROOM].ops.filter(
       (o: { id: string }) => !o.id.includes("upgrade:")
     );
     const upStart = findCreep(sim, "up0");

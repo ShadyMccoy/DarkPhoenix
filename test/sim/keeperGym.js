@@ -164,7 +164,7 @@ const rateOf = flows => flows.reduce((sum, f) => sum + f.rate, 0);
 
 /** What the plan's ops promise to land beside the keeper room's own sources and mineral. */
 function promisedAt(sim, ids) {
-  const plan = (sim.memoryData.opsPlans || {})[HOME];
+  const plan = (sim.globals.opsPlans || {})[HOME];
   const flows = (plan ? plan.ops : []).flatMap(op => op.score.gives).filter(f => f.good !== "crew");
   return rateOf(flows.filter(f => ids.some(id => String(f.at).endsWith(`:${id}`))));
 }

@@ -20,7 +20,7 @@ const RATES = { mined: "harvested", built: "built", bodies: "spawnedTotal", rot:
 /** Energy a tick that other rooms plan to haul to `room`. */
 function plannedInto(sim, room) {
   const ends = [`bank:${room}`, `spawn:${room}`];
-  return Object.entries(sim.memoryData.opsPlans || {})
+  return Object.entries(sim.globals?.opsPlans ?? sim.memoryData?.opsPlans ?? {})
     .filter(([from]) => from !== room)
     .flatMap(([, plan]) => plan.ops)
     .filter(op => op.kind === "haul" && !op.retiring && ends.includes(op.inputs.toNodeId))

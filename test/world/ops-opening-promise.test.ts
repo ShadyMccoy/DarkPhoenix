@@ -17,7 +17,7 @@ function booked(sim: any, ticks: number): Record<string, { planned: number; actu
   let last: unknown;
   for (let i = 0; i < ticks; i++) {
     sim.tick();
-    const windows = sim.memoryData.opsVariance?.[ROOM];
+    const windows = sim.globals.opsVariance?.[ROOM];
     if (!windows || windows === last) continue;
     last = windows;
     for (const v of windows) {
@@ -79,9 +79,9 @@ describe("ops opening promises", function () {
     const sums: Record<string, { planned: number; actual: number }> = {};
     for (let i = 0; i < 1500; i++) {
       sim.tick();
-      const op = sim.memoryData.opsPlans?.W1N1?.ops.find((o: any) => o.id === "mine:src:r1");
+      const op = sim.globals.opsPlans?.W1N1?.ops.find((o: any) => o.id === "mine:src:r1");
       if (op) peak = Math.max(peak, op.score.gives[0].rate);
-      const windows = sim.memoryData.opsVariance?.W1N1;
+      const windows = sim.globals.opsVariance?.W1N1;
       if (!windows || windows === last) continue;
       last = windows;
       for (const v of windows) {
@@ -114,7 +114,7 @@ describe("ops opening promises", function () {
       { type: "spawn", name: "Spawn1", x: 25, y: 25, energy: 300 }
     ]);
     const mined = booked(sim, 1500)["mine:src:s2 energy"];
-    const op = sim.memoryData.opsPlans[ROOM].ops.find((o: any) => o.id === "mine:src:s2");
+    const op = sim.globals.opsPlans[ROOM].ops.find((o: any) => o.id === "mine:src:s2");
     assert.equal(op.target, 1, "more miners than the source has tiles");
     assert.isAtLeast(share(mined), 0.95, `promised ${mined?.planned.toFixed(1)}, mined ${mined?.actual.toFixed(1)}`);
     assert.equal(sim.errors.length, 0, sim.errors[0]);

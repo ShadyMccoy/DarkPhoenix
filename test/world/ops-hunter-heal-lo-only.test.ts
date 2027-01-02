@@ -31,7 +31,7 @@ describe("gym: 4-lair hunterHeal stays on T1 LO without synthesizing or applying
 
     for (let t = 1; t <= 1600; t++) {
       sim.tick();
-      const react = (((sim.memoryData.opsPlans || {})[HOME] || {}).ops || []).find((o: any) => o.kind === "react");
+      const react = (((sim.globals.opsPlans || {})[HOME] || {}).ops || []).find((o: any) => o.kind === "react");
       const goal = react?.inputs?.goal?.target;
       if (goal === "LHO2" || goal === "XLHO2") forbiddenGoals.add(goal);
 

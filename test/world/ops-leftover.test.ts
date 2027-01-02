@@ -42,7 +42,7 @@ describe("ops leftovers: a creep no open job wants joins the least crowded one",
     const last: Record<string, string> = {};
     for (let t = 0; t < 300; t++) {
       step();
-      const planned = new Set<string>(sim.memoryData.opsPlans.W2N1.ops.map((o: any) => o.id));
+      const planned = new Set<string>(sim.globals.opsPlans.W2N1.ops.map((o: any) => o.id));
       for (const name of names) {
         if (t > 5 && last[name] !== jobOf(name))
           assert.isFalse(planned.has(last[name]), `${name} left ${last[name]} for ${jobOf(name)} at +${t}`);

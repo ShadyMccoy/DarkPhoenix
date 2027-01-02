@@ -106,7 +106,7 @@ describe("gym 2: 10 labs (RCL8) in a working room", function () {
     const watch = labWatch(sim);
     runFor(sim, 3000, watch.look);
     if (process.env.SHOW) {
-      const row = sim.memoryData.opsVariance[ROOM]?.find((v: any) => v.kind === "react");
+      const row = sim.globals.opsVariance[ROOM]?.find((v: any) => v.kind === "react");
       console.log("10-lab OH:", {
         busy: watch.busy(),
         ticks: watch.ticks(),
@@ -118,7 +118,7 @@ describe("gym 2: 10 labs (RCL8) in a working room", function () {
     assert.equal(sim.errors.length, 0, sim.errors[0]);
     assert.isAbove(watch.busy(), 0.95);
     assert.isAbove(watch.ticks(), 2000 * 10, "started late");
-    const row = sim.memoryData.opsVariance[ROOM].find((v: any) => v.kind === "react");
+    const row = sim.globals.opsVariance[ROOM].find((v: any) => v.kind === "react");
     assert.closeTo(row.ratio, 1, 0.05);
     const made = total(sim, "OH");
     assert.closeTo(20000 - total(sim, "O"), made, 100);

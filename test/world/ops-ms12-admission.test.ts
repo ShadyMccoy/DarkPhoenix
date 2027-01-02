@@ -156,7 +156,7 @@ describe("ops planner admission, multi-filler priority, and non-post core", func
         (o as any).ageTime = sim.gameTime + 1400;
       }
     }
-    delete sim.memoryData.opsPlans;
+    delete sim.globals.opsPlans[ROOM];
     sim.tick();
 
     const toCtrlWithBank = directCtrlHauls(plan(sim, ROOM));

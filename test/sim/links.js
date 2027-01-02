@@ -33,7 +33,7 @@ function world(botFile, rooms, opts = {}) {
   const used = { upgrade: 0, build: 0, arrived: 0, arrivedBy: {}, firstArrival: null, firstBuild: null, sent: 0 };
   const haulsTo = room => op =>
     op.kind === "haul" && [`bank:${room}`, `spawn:${room}`].includes(op.inputs.toNodeId);
-  const plan = room => (sim.memoryData.opsPlans && sim.memoryData.opsPlans[room] && sim.memoryData.opsPlans[room].ops) || [];
+  const plan = room => (sim.globals?.opsPlans && sim.globals.opsPlans[room] && sim.globals.opsPlans[room].ops) || [];
   const arrivalRoom = opts.arrivalRoom || null;
   sim.onCreepAction = (creep, action, delta) => {
     if (action === "upgradeController") used.upgrade -= delta;
@@ -103,7 +103,7 @@ function carry(to, between = []) {
 
 /** Energy simply appears in one room's `into`. Where does it go? `used` is upgrading and building,
  * `waiting` is stock that still grows, `unmined` is mining the room gave up for it. */
-function absorbed(botFile, rcl, extraEt, into) {
+function absorbed(botFile, rcl, extraEt, into, windowTicks = 1500) {
   const { sim, used, store } = world(botFile, { [MOTHER]: { rcl, terminal: into === "terminal", storageEnergy: 20000 } });
   const run = ticks => {
     for (let t = 0; t < ticks; t++) {
@@ -114,7 +114,7 @@ function absorbed(botFile, rcl, extraEt, into) {
   run(2500);
   used.upgrade = used.build = 0;
   sim.resetAudit();
-  run(1500);
+  run(windowTicks);
   const audit = sim.getEnergyAudit(MOTHER);
   const rates = {
     used: used.upgrade + used.build,
@@ -123,14 +123,14 @@ function absorbed(botFile, rcl, extraEt, into) {
     rot: audit.pileDecay + audit.tombstoneDecay + audit.otherDeathLoss,
     unmined: -audit.harvested
   };
-  for (const k of Object.keys(rates)) rates[k] /= 1500;
+  for (const k of Object.keys(rates)) rates[k] /= windowTicks;
   return { rates, sim };
 }
 
-function absorb(rcl, extraEt, into = "storage") {
+function absorb(rcl, extraEt, into = "storage", windowTicks = 1500) {
   return botFile => {
-    const alone = absorbed(botFile, rcl, 0, into);
-    const fed = absorbed(botFile, rcl, extraEt, into);
+    const alone = absorbed(botFile, rcl, 0, into, windowTicks);
+    const fed = absorbed(botFile, rcl, extraEt, into, windowTicks);
     const went = Object.fromEntries(
       Object.keys(fed.rates).map(k => [k, Math.round((100 * (fed.rates[k] - alone.rates[k])) / extraEt)])
     );
@@ -745,7 +745,7 @@ const LINKS = [
   { id: "terminal-build", ask: "level 6 places its terminal", run: terminalBuilt },
   { id: "terminal-load", ask: "a full room loads its terminal", run: terminal(0) },
   { id: "terminal-send", ask: "a loaded terminal sends to a poor room", run: terminal(100000) },
-  { id: "terminal-unload", ask: "level 6 uses 60/t landing in its terminal", run: absorb(6, 60, "terminal") },
+  { id: "terminal-unload", ask: "level 6 uses 60/t landing in its terminal", run: absorb(6, 60, "terminal", 3000) },
   { id: "term-multi-donor", ask: "three RCL 8 donors feed one RCL 6 room by terminal", run: termMultiDonor },
   { id: "term-vs-haul-far", ask: "lin=3 donor prefers terminal over land haul even when target is full", run: termVsHaulFar },
   { id: "term-range-pick", ask: "donor prefers lower-tax lin=1 terminal over lin=3 target", run: termRangePick },

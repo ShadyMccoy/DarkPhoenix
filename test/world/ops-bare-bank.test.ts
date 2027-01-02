@@ -372,7 +372,7 @@ describe("ops bare-bank builder raid, scrap-load filler, and wait classification
 
     for (let t = 0; t < 20; t++) sim.tick();
 
-    const row = sim.memoryData.opsLedger?.[ROOM]?.rows?.[`fill:spawn:${ROOM}`];
+    const row = sim.globals.opsLedger?.[ROOM]?.rows?.[`fill:spawn:${ROOM}`];
     assert.equal(sim.errors.length, 0, sim.errors[0]);
     assert.exists(row, "no ledger row recorded for fill op");
     assert.equal(row.jamTicks, 0, `empty-bank fill ticks were classified as jam (jam=${row.jamTicks}, wait=${row.waitTicks})`);

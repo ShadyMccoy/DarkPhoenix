@@ -49,7 +49,7 @@ describe("ops: many owned rooms", function () {
     const builtFrom = new Set<string>();
     runFor(sim, 700, () => {
       for (const room of [WEST, EAST]) {
-        for (const op of sim.memoryData.opsPlans?.[room]?.ops ?? []) {
+        for (const op of sim.globals.opsPlans?.[room]?.ops ?? []) {
           if (op.kind === "build" && op.inputs.site.room === EAST) builtFrom.add(room);
         }
       }
@@ -167,8 +167,8 @@ describe("ops: many owned rooms", function () {
   };
 
   for (const [when, spoil] of [
-    ["plans", (sim: any, room: string) => [sim.memoryData.opsPlans[room], "tick"]],
-    ["works", (sim: any, room: string) => [sim.memoryData.opsLedger, room]]
+    ["plans", (sim: any, room: string) => [sim.globals.opsPlans[room], "tick"]],
+    ["works", (sim: any, room: string) => [sim.globals.opsLedger, room]]
   ] as [string, (sim: any, room: string) => [any, string]][]) {
     it(`a room that throws while it ${when} stops nobody else, and says which room it was`, () => {
       const rooms = ["W0N1", "W2N1", "W4N1"];
@@ -182,7 +182,7 @@ describe("ops: many owned rooms", function () {
       }
       runFor(sim, 100);
       const booked = (room: string): number => {
-        const { start, ticks } = sim.memoryData.opsLedger[room];
+        const { start, ticks } = sim.globals.opsLedger[room];
         return start + ticks;
       };
       for (const bad of rooms) {

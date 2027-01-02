@@ -69,7 +69,7 @@ const servesAway = (sim, creep) => {
 
 /** What the plans say the source gives per tick. */
 const promisedBy = sim =>
-  Object.values(sim.memoryData.opsPlans || {})
+  Object.values(sim.globals.opsPlans || {})
     .flatMap(plan => plan.ops || [])
     .filter(op => op.id === `mine:src:${SOURCE}`)
     .reduce((sum, op) => sum + op.score.gives[0].rate, 0);

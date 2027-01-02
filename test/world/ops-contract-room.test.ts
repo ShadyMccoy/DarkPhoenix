@@ -49,7 +49,7 @@ describe("ops contract in a room", function () {
     let lastPlanTick = -1;
     for (let i = 0; i < 3000; i++) {
       sim.tick();
-      const plan = sim.memoryData.opsPlans?.W0N0;
+      const plan = sim.globals.opsPlans?.W0N0;
       if (!plan || plan.tick === lastPlanTick) continue;
       lastPlanTick = plan.tick;
       for (const op of (plan.ops ?? []) as OpOf<"mine">[]) {
@@ -63,6 +63,6 @@ describe("ops contract in a room", function () {
     const built = (Object.values(sim.roomObjects) as { type: string }[]).filter(o => o.type === "extension");
     assert.isAbove(built.length, 0, "the build op never placed and raised a site");
     assert.includeMembers([...kinds], ["spawn", "mine", "haul", "upgrade", "build"]);
-    assert.isAbove(Object.keys(sim.memoryData.opsVariance?.W0N0 ?? {}).length, 0, "nothing reconciled");
+    assert.isAbove(Object.keys(sim.globals.opsVariance?.W0N0 ?? {}).length, 0, "nothing reconciled");
   });
 });

@@ -207,11 +207,11 @@ describe("ops roadHaul corridor paving and road hugging", function () {
 
     const promoted = runUntil(sim, 30, () => {
       keepFed(sim);
-      const ops = sim.memoryData.opsPlans?.[ROOM]?.ops ?? [];
+      const ops = sim.globals.opsPlans?.[ROOM]?.ops ?? [];
       return ops.some((op: any) => op.kind === "roadHaul" && /^roadHaul:src:.*->spawn:/.test(op.id));
     });
 
-    const haulOps = (sim.memoryData.opsPlans?.[ROOM]?.ops ?? [])
+    const haulOps = (sim.globals.opsPlans?.[ROOM]?.ops ?? [])
       .filter((op: any) => op.kind === "haul" || op.kind === "roadHaul")
       .map((op: any) => op.id);
     assert.isTrue(promoted, `expected roadHaul promotion along detoured storage corridor; got [${haulOps.join(", ")}]`);

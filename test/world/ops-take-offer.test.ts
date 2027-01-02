@@ -89,7 +89,7 @@ describe("gym: accepting cheap sell offers for raw boost ingredients", function 
       find(sim, "storage")!.store.energy = 6000;
       boughtO = 50000 - oAsk.remainingAmount;
       bookedBuy =
-        bookedBuy || Boolean(sim.memoryData.opsVariance?.[ROOM]?.some((v: any) => v.kind === "buy" && v.actual > 0));
+        bookedBuy || Boolean(sim.globals.opsVariance?.[ROOM]?.some((v: any) => v.kind === "buy" && v.actual > 0));
       for (const o of objects(sim)) {
         for (const p of (o.body ?? []) as any[]) if (p.boost) worn.add(p.boost);
       }
@@ -116,7 +116,7 @@ describe("gym: accepting cheap sell offers for raw boost ingredients", function 
     let bookedBuy = false;
     runFor(sim, 150, () => {
       bookedBuy =
-        bookedBuy || Boolean(sim.memoryData.opsVariance?.[ROOM]?.some((v: any) => v.kind === "buy" && v.actual > 0));
+        bookedBuy || Boolean(sim.globals.opsVariance?.[ROOM]?.some((v: any) => v.kind === "buy" && v.actual > 0));
     });
     assert.equal(oAsk.remainingAmount, 50000, "expensive ask above V must not be accepted");
     assert.isFalse(bookedBuy, "no buy op should execute for an ask above V");
@@ -137,7 +137,7 @@ describe("gym: accepting cheap sell offers for raw boost ingredients", function 
     let bookedBuy = false;
     runFor(sim, 150, () => {
       bookedBuy =
-        bookedBuy || Boolean(sim.memoryData.opsVariance?.[ROOM]?.some((v: any) => v.kind === "buy" && v.actual > 0));
+        bookedBuy || Boolean(sim.globals.opsVariance?.[ROOM]?.some((v: any) => v.kind === "buy" && v.actual > 0));
     });
     assert.equal(oAsk.remainingAmount, 50000, "must not spend beyond BID_SHARE credit cap");
     assert.isFalse(bookedBuy, "no buy op should execute beyond BID_SHARE");

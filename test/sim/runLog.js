@@ -72,8 +72,8 @@ function openRunLog(sim, home) {
       else if (C.CONSTRUCTION_COST[o.type]) buildings[o.type] = (buildings[o.type] || 0) + 1;
     }
     const ops = {};
-    const variances = sim.memoryData.opsVariance?.[home];
-    const start = sim.memoryData.opsLedger?.[home]?.start;
+    const variances = sim.globals.opsVariance?.[home];
+    const start = sim.globals.opsLedger?.[home]?.start;
     if (start !== ledgerStart && ledgerStart !== undefined) {
       for (const v of variances || []) {
         const { id, ...line } = v;

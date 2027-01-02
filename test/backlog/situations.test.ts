@@ -31,7 +31,7 @@ describe("backlog: situations", function () {
     const sim = load(7601);
     sim.run(600);
     const rcl = sim.roomSummary(HOME).rcl;
-    for (const op of sim.memoryData.opsPlans[HOME].ops.filter((o: any) => o.kind === "build")) {
+    for (const op of sim.globals.opsPlans[HOME].ops.filter((o: any) => o.kind === "build")) {
       const { structureType, room } = op.inputs.site;
       const standing = things(sim).filter(o => o.room === room && o.type === structureType).length;
       assert.isBelow(standing, C.CONTROLLER_STRUCTURES[structureType][rcl], `plans another ${structureType}`);

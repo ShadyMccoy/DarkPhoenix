@@ -29,7 +29,7 @@ describe("ops leaving room (LEAVING-ROOM)", function () {
     }
     const seen = { sites: 0, fed: false, fedWeak: false };
     const sends = (from: string, to: string): boolean =>
-      (sim.memoryData.opsPlans?.[from]?.ops ?? []).some(
+      (sim.globals.opsPlans?.[from]?.ops ?? []).some(
         (op: any) => op.kind === "haul" && op.inputs.toNodeId === `bank:${to}`
       );
     runFor(sim, TICKS, () => {

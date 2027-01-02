@@ -78,7 +78,7 @@ describe("ops roadHaul container drain", function () {
 
     assert.isTrue(ready, "never spawned both roadHaul and 5W miner at source");
 
-    const plan = sim.memoryData.opsPlans?.[ROOM];
+    const plan = sim.globals.opsPlans?.[ROOM];
     const rhOp = (plan?.ops ?? []).find((op: any) => op.kind === "roadHaul" && /^roadHaul:src:.*->spawn:/.test(op.id));
     assert.isOk(rhOp, "missing planned roadHaul:src->spawn op");
     assert.equal(rhOp.inputs.dist, 15, "expected edge.dist === 14 (effDist === 15)");

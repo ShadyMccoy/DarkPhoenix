@@ -45,7 +45,8 @@ for (let t = 0; t < ticks; t++) {
   const r = sim.tick();
   wall.push(r.wallMs);
   const M = sim.memoryData;
-  const plan = M.opsPlans && M.opsPlans.W1N1;
+  const plans = sim.globals?.opsPlans ?? M.opsPlans;
+  const plan = plans && plans.W1N1;
   if (!plan) continue;
   const ids = new Set(plan.ops.map(o => o.id));
   const alive = {};

@@ -4,7 +4,7 @@ import { opsBot, runFor } from "../sim/opsWorld";
 const { FastSim } = require("../sim/fastSim");
 
 function repairBodyOf(sim: any, room: string): { work: number; carry: number; move: number } | null {
-  const plan = sim.memoryData.opsPlans?.[room];
+  const plan = sim.globals.opsPlans?.[room];
   const rep = (plan?.ops ?? []).find((o: any) => o.kind === "repair");
   return rep?.inputs?.crew?.body ?? null;
 }

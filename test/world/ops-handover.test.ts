@@ -71,7 +71,7 @@ describe("ops handover: the crew goes with the job", function () {
 
     sim.addRoomObjects("W1N1", [{ type: "spawn", name: "Near", x: 25, y: 25, energy: 300 }]);
     for (let t = 0; t < 150; t++) tick(sim);
-    const mines = sim.memoryData.opsPlans.W1N1.ops.some((o: any) => o.id === "mine:src:W0N1a");
+    const mines = sim.globals.opsPlans.W1N1.ops.some((o: any) => o.id === "mine:src:W0N1a");
     assert.isTrue(mines, "the near room did not take the remote over");
     assert.deepEqual(
       reservers().map(c => c.name),
