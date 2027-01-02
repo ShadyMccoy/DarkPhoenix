@@ -37,6 +37,8 @@ const HEAVY_FILES = new Set([
   "ops-keeper-worth-w6s26.test.ts",
   "ops-centre-mining.test.ts",
   "ops-centre-worth.test.ts",
+  "ops-invaders.test.ts",
+  "ops-situations.test.ts",
 ]);
 
 const WEIGHTS = {
@@ -51,6 +53,7 @@ const WEIGHTS = {
   "ops-keeper-worth-w6s26": 370,
   "ops-centre-mining": 200,
   "ops-centre-worth": 542,
+  "ops-invaders": 82,
   "ops-sell": 40,
   "ops-spawn-throughput": 132,
   "ops-spawn-headroom-rcl6": 123,
@@ -59,6 +62,7 @@ const WEIGHTS = {
   "ops-stock": 81,
   "ops-rcl78-routing": 75,
   "ops-spawn-headroom": 66,
+  "ops-situations": 46,
   "ops-lab-site": 38,
   "ops-filler": 30,
   "ops-job-lock": 29,
@@ -73,6 +77,7 @@ const WEIGHTS = {
   "ops-filler-throughput": 21,
   "ops-opening-spots": 20,
   "ops-opening-jam": 19,
+  "ops-plan-balance": 19,
   "ops-build-spawn-share": 17,
   "ops-relay-drain": 17,
   "ops-contract-room": 13,
