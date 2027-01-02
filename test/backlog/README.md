@@ -92,15 +92,15 @@ Goals in `test/backlog/` are proposals until agreed with the owner (`CLAUDE.md`)
 
 ---
 
-## Remaining `test/backlog/` Suites (`7` files)
+## Remaining `test/backlog/` Suites (`6` files)
 
-After auditing all 17 files on `ba55c12` (7 promoted to `test/unit/` & `test/world/`, `Q02–Q05` promoted to `test/unit/ops-spawn-queue.test.ts`, 3 duplicates removed), only legitimately red / owner-gated / aspirational suites remain here:
+After auditing all 17 files on `ba55c12` (8 promoted to `test/unit/` & `test/world/`, `Q02–Q05` promoted to `test/unit/ops-spawn-queue.test.ts`, 3 duplicates removed), only legitimately red / owner-gated / aspirational suites remain here:
 
 | File | Pass / Fail | Status & Linked Item |
 |---|---:|---|
 | `expand.test.ts` | `7 / 5` | Red on `boot-high-r8`, `boot-multi-3x8`, `plus1-*` — directly tracks **`DARK-POOL-SPAWN`** multi-donor lending (single-sponsor lock confirmed `2027-01-02`). |
 | `feed.test.ts` | `2 / 3` | Aspirational targets (`feed-preterm` RCL4, `term-build`, `term-3to1 > 75`); active guards live in `test/world/ops-feed.test.ts` & `ops-terminal-use.test.ts`. Reference for **`DARK-POOL-HAUL`**. |
-| `opening.test.ts` | `3 / 0` | **All green (`3d957d5`):** `B05` fixed (`941t -> 489t`), `B06`/`B08` pass (candidate to promote to `test/world/`). |
+| ~~`opening.test.ts`~~ | `3 / 0` | **Promoted to `test/world/ops-opening-backlog.test.ts` (`3d957d5`):** `B05` fixed (`941t -> 489t`), `B06`/`B08` pass. |
 | `ops-mineral-bootstrap.test.ts` | `0 / 1` | Red (`terminal` built before `extractor` in 3,000t; owner-gated **`MINERAL-BOOTSTRAP`**). |
 | `spawn-queue.test.ts` | `0 / 1` | **`Q01`** only — intentionally kept red (owner call). |
 | `stock.test.ts` | `0 / 1` | **`K01`** only (`64.0%` vs `80%`, above 1-spawn ~70% ceiling) — owner-gated; guarded at `>= 62%` in `test/world/ops-stock.test.ts`. |
