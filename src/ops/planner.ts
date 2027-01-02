@@ -963,13 +963,105 @@ function stands(graph: NodeGraph, op: Op): boolean {
   return places.every(id => id !== undefined && graph.nodes[id] !== undefined);
 }
 
+function coldLockedOps(graph: NodeGraph, ids: Set<string>, creeps: Creep[]): Op[] {
+  const spawnNode = graph.spawnNode;
+  const roomState = graph.rooms[graph.roomName];
+  if (!spawnNode || !roomState || (roomState.rcl ?? 0) <= 0) return [];
+  const awayBlocked = (room: string): boolean =>
+    room !== graph.roomName && Boolean(graph.raids?.[room] || graph.cutOff?.[room]);
+  const ownedByOther = (id: string): boolean => {
+    const owner = graph.miningRoomOf[id];
+    return Boolean(owner && owner !== graph.roomName);
+  };
+  const living = (c: Creep): boolean =>
+    !c.memory.lendTo && !c.memory.recycle && (c.spawning || (c.ticksToLive ?? 1) > 0);
+  const rawWalk = (nodeId: string): number => {
+    const w = walkTo(graph, nodeId);
+    return Number.isFinite(w) && w >= 0 ? w : 0;
+  };
+  const byJob = new Map<string, Creep[]>();
+  for (const c of creeps) {
+    const job = c.memory.job;
+    if (!job || ids.has(job) || !living(c)) continue;
+    const list = byJob.get(job);
+    if (list) list.push(c);
+    else byJob.set(job, [c]);
+  }
+  const out: Op[] = [];
+  for (const [job, list] of byJob) {
+    if (job.startsWith("mine:")) {
+      const sourceNodeId = job.slice(5);
+      const node = graph.nodes[sourceNodeId];
+      if (!node || node.kind !== "source" || awayBlocked(node.room) || ownedByOther(sourceNodeId)) continue;
+      const workers = list.filter(c => c.spawning || c.getActiveBodyparts(WORK) > 0);
+      if (workers.length === 0) continue;
+      const body = creepBody(workers[0]);
+      const handTo =
+        node.room === graph.roomName && body.move === 0 && body.carry > 0 && node.posts?.length
+          ? spawnNode.id
+          : undefined;
+      const [, mineOp] = makeCrewedOp(
+        "mine",
+        graph.roomName,
+        {
+          spawnNodeId: spawnNode.id,
+          sourceNodeId,
+          body,
+          count: workers.length,
+          walk: handTo ? 0 : rawWalk(sourceNodeId),
+          sourceRate: node.sourceCapEt ?? SOURCE_RATE,
+          ...(handTo ? { handTo } : {})
+        },
+        { priority: 400, replaceLead: 0 }
+      );
+      out.push(mineOp);
+      continue;
+    }
+    const kind = job.startsWith("haul:") ? "haul" : job.startsWith("roadHaul:") ? "roadHaul" : undefined;
+    if (!kind) continue;
+    const arrow = job.indexOf("->");
+    if (arrow < 0) continue;
+    const fromId = job.slice(job.indexOf(":") + 1, arrow);
+    const toNodeId = job.slice(arrow + 2);
+    const fromNode = graph.nodes[fromId];
+    const toNode = graph.nodes[toNodeId];
+    if (!fromNode || fromNode.kind !== "source" || !toNode || ownedByOther(fromId)) continue;
+    if (awayBlocked(fromNode.room) || awayBlocked(toNode.room)) continue;
+    const haulers = list.filter(c => c.spawning || c.getActiveBodyparts(CARRY) > 0);
+    if (haulers.length === 0) continue;
+    const edge = fromNode.edges?.[toNodeId];
+    const walk = rawWalk(fromId);
+    const dist = edge?.dist && Number.isFinite(edge.dist) && edge.dist > 0 ? edge.dist : walk > 0 ? walk : 1;
+    const [, haulOp] = makeHaul(
+      kind,
+      graph.roomName,
+      {
+        spawnNodeId: spawnNode.id,
+        supply: flow("energy", fromId, fromNode.sourceCapEt ?? SOURCE_RATE),
+        toNodeId,
+        body: creepBody(haulers[0]),
+        count: haulers.length,
+        walk,
+        dist
+      },
+      edge?.steps ?? dist,
+      { priority: 300, replaceLead: 0 },
+      edge?.swampTiles
+    );
+    out.push(haulOp);
+  }
+  return out;
+}
+
 /** A crew whose source left the plan works it until it dies, unless its place is gone, the room is
  * in recovery, or a build has nobody at all: then one miner that can carry is let go to be the first builder.
  * Where a haul delivers stays the plan's to choose: the spawn's bills change faster than a creep's life. */
 export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPlan {
-  if (!prior || plan.ops.length === 0 || plan.ops.some(o => o.heartbeat)) return plan;
+  if (plan.ops.length === 0 || plan.ops.some(o => o.heartbeat)) return plan;
   const ids = new Set(plan.ops.map(o => o.id));
   const { creeps } = graph.rooms[graph.roomName];
+  const candidates = prior ? prior.ops : coldLockedOps(graph, ids, creeps);
+  if (candidates.length === 0) return plan;
   const crewed = new Set(creeps.map(c => c.memory.job));
   const bridge = `:${String(graph.spawnNode?.id)}->${String(graph.controllerNode?.id)}`;
   const isTermUnload = (op: Op): boolean =>
@@ -988,7 +1080,7 @@ export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPla
     (isTermUnload(op) && termSending) ||
     (isTermLoad(op) && termUnloading) ||
     (!isCrossRoomSend(op) && plan.ops.some(o => isHaulLike(o) && o.inputs.supply.at === op.inputs.supply.at));
-  const kept = prior.ops.filter(
+  const kept = candidates.filter(
     op =>
       !ids.has(op.id) &&
       LOCKED_KINDS.includes(op.kind) &&
@@ -1004,7 +1096,9 @@ export function keepCrews(graph: NodeGraph, plan: OpPlan, prior?: OpPlan): OpPla
   const builder = unbuilt ? kept.findIndex(builds) : -1;
   if (builder >= 0) kept.splice(builder, 1);
   const mined = new Set(kept.map(op => (op.kind === "mine" ? op.inputs.sourceNodeId : "")));
-  const wires = prior.ops.filter(op => op.kind === "link" && !ids.has(op.id) && mined.has(op.inputs.supply.at));
+  const wires = prior
+    ? prior.ops.filter(op => op.kind === "link" && !ids.has(op.id) && mined.has(op.inputs.supply.at))
+    : [];
   return {
     ...plan,
     ops: [
