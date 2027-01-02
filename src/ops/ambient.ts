@@ -196,6 +196,8 @@ declare global {
     roomRanks?: Record<string, RoomRankEntry>;
     /** Tiny cursor for the rolling RawMemory market log (segments 90-99). */
     marketLog?: MarketLogState;
+    /** Compact rolling CPU budget, reset, timeout/skip, and loop-error telemetry. */
+    opsCpu?: import("./cpu").OpsCpuMemory;
   }
 }
 

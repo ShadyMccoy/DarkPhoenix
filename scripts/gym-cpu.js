@@ -77,7 +77,7 @@ function parseArgs(argv) {
       opts.warmup = Number(argv[++i]);
     } else if (a === "--log-every") {
       opts.logEvery = Number(argv[++i]);
-    } else if (a === "--json" || a === "--no-fog") {
+    } else if (a === "--json" || a === "--no-fog" || a === "--budget") {
       opts.benchArgs.push(a);
     } else if (a === "--profile" || a === "--cpu-limit" || a === "--bucket") {
       opts.benchArgs.push(a, argv[++i]);

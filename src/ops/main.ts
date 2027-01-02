@@ -31,6 +31,16 @@ import {
 } from "./boostLend";
 import type { BuildBoost, UpgradeBoost } from "../sizing";
 import {
+  CPU_LOG_SEGMENT,
+  CpuLoopError,
+  CpuTickSample,
+  OpCpuBudgetSummary,
+  getRecentCpuSamples,
+  recordCpuTelemetryTick,
+  summarizeOpCpuBudget,
+  varianceSnapshot
+} from "./cpu";
+import {
   CreditMemoryHost,
   OpsCreditAccountConfig,
   OpsCreditMemory,
@@ -124,6 +134,7 @@ import { buildNodeGraph, distTo, hasReachableHub, huntBoostNeeds, marketHistory,
 import { clearForeign, maybeActivateSafeMode } from "./upkeep";
 import { clearLegacyEphemeralMemory, getOpsLedgers, getOpsPlans, getOpsVariance } from "./ambient";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
+import { deferWake, shouldWakeAtOnce, wakes } from "./waking";
 import { spareCpu, tickRoomRanks } from "./roomRank";
 import { BATCH } from "./chemistry";
 import { Tile } from "./sacs";
@@ -137,7 +148,6 @@ import { runOutposts } from "./outposts";
 import { runSending } from "./defs/send";
 import { storageOf } from "./defs/shared";
 import { tilesLeft } from "./sites";
-import { wakes } from "./waking";
 
 const RECONCILE_WINDOW = 100;
 const ORPHAN_GRACE = 30;
@@ -255,10 +265,6 @@ function activeBodyShape(c: Creep): OpsBodyShape {
   return shape;
 }
 
-/** A room under attack does not wait for its turn after a restart, nor one without a plan to go on with. */
-const cannotWait = (room: string, plans: Record<string, OpPlan>): boolean =>
-  !plans[room] || (Memory.opsRooms?.[room]?.raid?.until ?? 0) > Game.time;
-
 /** Once left, a home stays left until the raid is gone: turning back halfway meets it on the road. */
 function leavesHome(graph: NodeGraph): boolean {
   const { roomName, raids } = graph;
@@ -356,12 +362,29 @@ function joinCrowds({ graph, plan, idle }: Home): void {
   }
 }
 
+const tickLoopErrors: CpuLoopError[] = [];
+
+interface HomePhaseTiming {
+  nodes: number;
+  placement: number;
+  plan: number;
+  replans: number;
+}
+
+const cpuUsedNow = (): number =>
+  typeof Game !== "undefined" && typeof Game.cpu?.getUsed === "function" ? Game.cpu.getUsed() : 0;
+
 /** One room's error must not stop the others. */
 function contain(where: string, work: () => void): void {
   try {
     work();
   } catch (err) {
     const e = err as Error;
+    tickLoopErrors.push({
+      tick: typeof Game !== "undefined" ? Game.time : 0,
+      where,
+      message: String(e.message ?? e).slice(0, 160)
+    });
     console.log(`[ops] LOOP ERROR ${where}: ${e.message}\n${e.stack ?? ""}`);
   }
 }
@@ -376,13 +399,18 @@ function planHome(
   room: Room,
   plans: Record<string, OpPlan>,
   unboostedLentRooms?: Set<string>,
-  empireLabPartners?: Partial<Record<ResourceConstant, number>>
+  empireLabPartners?: Partial<Record<ResourceConstant, number>>,
+  timing?: HomePhaseTiming
 ): PlannedRoom | null {
   const roomName = room.name;
+  const cNodes0 = cpuUsedNow();
   const graph = buildNodeGraph(room);
+  if (timing) timing.nodes += Math.max(0, cpuUsedNow() - cNodes0);
   if (empireLabPartners) graph.empireLabPartners = empireLabPartners;
   if (graph.pending && !plans[roomName]) return null;
+  const cPlace0 = cpuUsedNow();
   const placement = graph.spawnNode ? computeRoomPlacement(graph) : null;
+  if (timing) timing.placement += Math.max(0, cpuUsedNow() - cPlace0);
   const roomCreeps = graph.rooms[roomName].creeps;
   if (graph.spawnNode) {
     const spot = placement?.storage;
@@ -414,6 +442,7 @@ function planHome(
     graph.spawnNode.filler = hasFiller;
     graph.spawnNode.reserve = bankReserve(graph);
   }
+  const cPlan0 = cpuUsedNow();
   const cached = plans[roomName];
   let needsReplan = !cached;
   if (cached) {
@@ -486,6 +515,7 @@ function planHome(
     ? offerRecycling(graph, keepCrews(graph, planRoom(graph, cached), cached), distTo)
     : cached;
   if (replans) {
+    if (timing) timing.replans += 1;
     plans[roomName] = plan;
     if (Game.time === 1 || Game.time % 100 === 1) {
       console.log(describeOpPlan(plan));
@@ -494,6 +524,7 @@ function planHome(
 
   const idle: Creep[] = [];
   for (const [c, job] of assignCreeps(graph, plan, idle)) takeJob(c, job, roomName);
+  if (timing) timing.plan += Math.max(0, cpuUsedNow() - cPlan0);
   return { graph, plan, idle, room, placement };
 }
 
@@ -2474,7 +2505,7 @@ export function runBoostLends(homes: readonly PlannedRoom[], lentCreeps?: readon
   return orders;
 }
 
-function tickMarketLog(homes: readonly PlannedRoom[]): void {
+function tickMarketLog(homes: readonly PlannedRoom[], activeSegmentsOut?: number[]): void {
   if (typeof RawMemory === "undefined" || !RawMemory.segments || typeof RawMemory.setActiveSegments !== "function") {
     return;
   }
@@ -2497,9 +2528,16 @@ function tickMarketLog(homes: readonly PlannedRoom[]): void {
     typeof Game.cpu?.getUsed !== "function" || !Game.cpu.limit || Game.cpu.getUsed() < Game.cpu.limit * 0.8;
   recordMarketLog({
     tick: Game.time,
-    rawMemory: RawMemory as unknown as {
-      segments: Record<number, string | undefined>;
-      setActiveSegments: (ids: number[]) => void;
+    rawMemory: {
+      segments: RawMemory.segments,
+      setActiveSegments: (ids: number[]) => {
+        if (activeSegmentsOut) {
+          activeSegmentsOut.length = 0;
+          activeSegmentsOut.push(...ids);
+        } else {
+          RawMemory.setActiveSegments(ids);
+        }
+      }
     },
     market: Game.market,
     map: Game.map,
@@ -2509,14 +2547,39 @@ function tickMarketLog(homes: readonly PlannedRoom[]): void {
   });
 }
 
+let lastClosedCpuBudget: OpCpuBudgetSummary | undefined;
+let lastTickCpuSample: CpuTickSample | undefined;
+
+if (typeof global !== "undefined") {
+  const g = global as {
+    opsCpuBudget?: () => OpCpuBudgetSummary;
+    opsLastCpuSample?: () => CpuTickSample | undefined;
+  };
+  g.opsLastCpuSample = () => lastTickCpuSample;
+  g.opsCpuBudget = () => {
+    const samples = getRecentCpuSamples();
+    if (samples.length === 0 && lastClosedCpuBudget) return lastClosedCpuBudget;
+    return summarizeOpCpuBudget(varianceSnapshot(getOpsVariance(), getOpsLedgers()), samples, {
+      limit: typeof Game !== "undefined" ? Game.cpu?.limit ?? 0 : 0,
+      resets: typeof Memory !== "undefined" ? Memory.opsCpu?.resets ?? 0 : 0,
+      skippedTicks: typeof Memory !== "undefined" ? Memory.opsCpu?.skippedTicks ?? 0 : 0,
+      errors: typeof Memory !== "undefined" ? Memory.opsCpu?.errors?.length ?? 0 : 0
+    });
+  };
+}
+
 const tick = (): void => {
+  const cEntry = cpuUsedNow();
+  tickLoopErrors.length = 0;
   contain("empire", () => {
     beginTraffic();
 
     const lentCreeps: Creep[] = [];
     const unboostedLentRooms = new Set<string>();
     const gameCreeps = Game.creeps;
+    let liveCreepCount = 0;
     for (const name in gameCreeps) {
+      liveCreepCount++;
       const c = gameCreeps[name];
       const mem = c.memory;
       if (mem.lp !== undefined) delete mem.lp;
@@ -2549,11 +2612,13 @@ const tick = (): void => {
     }
 
     clearLegacyEphemeralMemory();
+    const previousLastTick = Memory.lastTick;
     Memory.lastTick = Game.time;
     forgetLostRooms();
     const plans = getOpsPlans();
     const homes: PlannedRoom[] = [];
     const spawnless: Room[] = [];
+    const spawnHomes: Room[] = [];
 
     const owned: Room[] = [];
     const gameRooms = Game.rooms;
@@ -2565,16 +2630,25 @@ const tick = (): void => {
       owned.push(room);
       if (!room.find(FIND_MY_SPAWNS).some(s => typeof s.isActive !== "function" || s.isActive())) {
         spawnless.push(room);
-        continue;
+      } else {
+        spawnHomes.push(room);
       }
-
-      if (!wakes(roomName, cannotWait(roomName, plans))) continue;
-      contain(roomName, () => {
-        const home = planHome(room, plans, unboostedLentRooms, empireLabPartners);
-        if (home) homes.push(home);
-      });
     }
 
+    const homeTiming: HomePhaseTiming = { nodes: 0, placement: 0, plan: 0, replans: 0 };
+    for (const room of spawnHomes) {
+      const roomName = room.name;
+      if (!wakes(roomName, shouldWakeAtOnce(roomName, plans, spawnHomes.length))) continue;
+      let wokeHome: PlannedRoom | null = null;
+      contain(roomName, () => {
+        wokeHome = planHome(room, plans, unboostedLentRooms, empireLabPartners, homeTiming);
+        if (wokeHome) homes.push(wokeHome);
+      });
+      if (!wokeHome) deferWake(roomName);
+    }
+
+    let empireCpu = 0;
+    const cEmp0 = cpuUsedNow();
     contain("safeMode", () => maybeActivateSafeMode(owned));
     for (const room of owned) contain(room.name, () => clearForeign(room));
     contain("observer", () => runObservers(homes));
@@ -2591,7 +2665,13 @@ const tick = (): void => {
         joinCrowds(home);
       });
     }
+    empireCpu += Math.max(0, cpuUsedNow() - cEmp0);
+
+    const cOps0 = cpuUsedNow();
     runHomes(homes, lentCreeps);
+    const opsPhaseCpu = Math.max(0, cpuUsedNow() - cOps0);
+
+    const cEmp1 = cpuUsedNow();
     if (homes.length > 0) contain("boostLend", () => runBoostLends(homes, lentCreeps));
 
     if (homes.length > 0) {
@@ -2603,11 +2683,57 @@ const tick = (): void => {
     }
 
     runOutposts();
+    empireCpu += Math.max(0, cpuUsedNow() - cEmp1);
 
+    const cTrf0 = cpuUsedNow();
     resolveTraffic();
+    const trafficCpu = Math.max(0, cpuUsedNow() - cTrf0);
 
-    contain("marketLog", () => tickMarketLog(homes));
+    const cEmp2 = cpuUsedNow();
+    const wantedSegments: number[] = [];
+    contain("marketLog", () => tickMarketLog(homes, wantedSegments));
     if (typeof Game.cpu?.getUsed === "function") contain("roomRank", () => tickRoomRanks(spareCpu(Game.cpu)));
+    empireCpu += Math.max(0, cpuUsedNow() - cEmp2);
+
+    const sample: CpuTickSample = {
+      tick: Game.time,
+      limit: Game.cpu?.limit ?? 0,
+      bucket: typeof Game.cpu?.bucket === "number" ? Game.cpu.bucket : 0,
+      total: cpuUsedNow(),
+      memory: cEntry,
+      nodes: homeTiming.nodes,
+      placement: homeTiming.placement,
+      plan: homeTiming.plan,
+      ops: opsPhaseCpu,
+      empire: empireCpu,
+      traffic: trafficCpu,
+      owned: owned.length,
+      awake: homes.length,
+      creeps: liveCreepCount,
+      replans: homeTiming.replans
+    };
+    lastTickCpuSample = sample;
+    const { needsSegmentActive, closedSummary } = recordCpuTelemetryTick({
+      tick: Game.time,
+      previousLastTick,
+      sample,
+      byRoom: getOpsVariance(),
+      ledgers: getOpsLedgers(),
+      memory: Memory,
+      rawMemory: typeof RawMemory !== "undefined" ? RawMemory : undefined,
+      windowSize: RECONCILE_WINDOW,
+      loopErrors: tickLoopErrors,
+      emitConsole: true
+    });
+    if (closedSummary) lastClosedCpuBudget = closedSummary;
+    if (
+      typeof RawMemory !== "undefined" &&
+      typeof RawMemory.setActiveSegments === "function" &&
+      (wantedSegments.length > 0 || needsSegmentActive)
+    ) {
+      const merged = needsSegmentActive ? [...new Set([...wantedSegments, CPU_LOG_SEGMENT])] : wantedSegments;
+      RawMemory.setActiveSegments(merged.slice(0, 10));
+    }
   });
 };
 

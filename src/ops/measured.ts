@@ -2,11 +2,18 @@
 
 /** Tiles measuring may walk over in one tick: about 30 ms. After a restart every walk is unknown, 10 million tiles. */
 export const TILES_A_TICK = 100000;
+export const TILES_LOW_BUCKET = 25000;
+export const TILES_COLD_SPARE = 200000;
 /** With CPU saved up. */
 export const TILES_TO_SPARE = 1000000;
 const SAVED_UP = 5000;
+const LOW_BUCKET = 1000;
 
-export const tilesFor = (bucket = Infinity): number => (bucket < SAVED_UP ? TILES_A_TICK : TILES_TO_SPARE);
+export const tilesFor = (bucket = Infinity, limit = Infinity, coldRestart = false): number => {
+  if (bucket < LOW_BUCKET || (limit <= 10 && bucket < SAVED_UP)) return TILES_LOW_BUCKET;
+  if (coldRestart) return bucket < SAVED_UP ? TILES_A_TICK : TILES_COLD_SPARE;
+  return bucket < SAVED_UP ? TILES_A_TICK : TILES_TO_SPARE;
+};
 
 let share = TILES_A_TICK;
 let left = share;

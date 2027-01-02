@@ -660,3 +660,24 @@ export function walkTiles(terrainOf: TerrainOf, from: Place, to: Place, range: n
   if (!roomsConnect(terrainOf, from.room, to.room)) return null;
   return new Flood(terrainOf, from).tiles(to, range);
 }
+
+let engineMapEpoch = 0;
+let lastEngineTick = -1;
+let lastEngineShard = "";
+let lastEngineMap: unknown = null;
+
+export function mapCacheToken(): unknown {
+  if (typeof Game === "undefined" || !Game.map) return null;
+  const curMap = Game.map;
+  const isEngineRuntime = typeof RawMemory !== "undefined" && typeof RawMemory.get === "function";
+  if (!isEngineRuntime) return curMap;
+  const shard = Game.shard?.name ?? "";
+  const tick = typeof Game.time === "number" ? Game.time : 0;
+  if (shard !== lastEngineShard || tick < lastEngineTick || (tick === lastEngineTick && curMap !== lastEngineMap)) {
+    engineMapEpoch++;
+    lastEngineShard = shard;
+  }
+  lastEngineTick = tick;
+  lastEngineMap = curMap;
+  return `engine:${shard}:${engineMapEpoch}`;
+}

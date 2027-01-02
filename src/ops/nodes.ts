@@ -66,6 +66,7 @@ import {
   limitChanges,
   limitKey,
   limitRooms,
+  mapCacheToken,
   roomAt,
   roomXY,
   roomsApart,
@@ -98,6 +99,7 @@ import { builtSpawn, corridorTiles, roadGoal } from "./sites";
 import { claimOpensIn, hunterBody } from "../sizing";
 import { doorToward, exitsOf, openTerrainOf, safeGetTerrain, trailOf } from "./rooms";
 import { hoardNow, openStores, readHoards } from "./hoards";
+import { WAKE_A_TICK } from "./waking";
 import { findPosts } from "./labs";
 import { keepForTender } from "./traffic";
 import { nearer } from "./stock";
@@ -1870,12 +1872,6 @@ function mendRecords(worldCache: Record<string, StoredObservedNode>): void {
 
 const HOME_BUILD_RE = /^build:([^:]+):/;
 
-function hasAnyKey(obj: Record<string, unknown> | undefined): boolean {
-  if (!obj) return false;
-  for (const _ in obj) return true;
-  return false;
-}
-
 let activeRoomScans: Map<string, RoomScan> | undefined;
 
 function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldCache {
@@ -1956,13 +1952,16 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
     lastPruneTick = Game.time;
     pruneWorldMemory(Game.time);
   }
-  freshTick(tilesFor(Game.cpu?.bucket));
+  const plannedCount = Object.keys(getOpsPlans()).length;
+  const coldEmpire = hubs.length > WAKE_A_TICK || Object.keys(worldCache).length > 80;
+  const coldRestart = coldEmpire && plannedCount < hubs.length;
+  freshTick(tilesFor(Game.cpu?.bucket, Game.cpu?.limit, coldRestart));
   if (unsettled.size > 0) {
     for (const name of unsettled) {
       if (!Game.rooms[name]?.controller?.my) unsettled.delete(name);
     }
   }
-  const atOnce = !hasAnyKey(getOpsPlans());
+  const atOnce = plannedCount === 0 && !coldEmpire;
   const { known, sources } = hydrateWorld(worldCache);
   const { hunts, pending } = readHunts(sources, hubs, atOnce, rooms);
   const held = heldRooms(hunts, hubs);
@@ -3551,7 +3550,7 @@ function askClaimRoute(
   allowTile: number,
   atOnce: boolean
 ): Answer<Route> | undefined {
-  const curMap = typeof Game !== "undefined" ? Game.map : null;
+  const curMap = mapCacheToken();
   if (claimRouteMapRef !== curMap) {
     claimRouteMapRef = curMap;
     claimRoutes.clear();

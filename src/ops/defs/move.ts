@@ -6,6 +6,7 @@ import {
   isGuarded,
   isGuardedTile,
   limitKey,
+  mapCacheToken,
   roomXY
 } from "../paths";
 import { doorToward } from "../rooms";
@@ -45,7 +46,7 @@ let lastExitTotal = 0;
 let lastExitThere = 0;
 
 function syncTerrainCaches(): void {
-  const curMap = typeof Game !== "undefined" ? Game.map : null;
+  const curMap = mapCacheToken();
   if (terrainMapRef !== curMap) {
     terrainMapRef = curMap;
     terrainExitCache.clear();
@@ -60,7 +61,7 @@ function syncTerrainCaches(): void {
 function syncRouteCaches(): void {
   raidsNow();
   const lk = limitKey();
-  const curMap = typeof Game !== "undefined" ? Game.map : null;
+  const curMap = mapCacheToken();
   const epoch = Math.floor(
     (typeof Game !== "undefined" && typeof Game.time === "number" ? Game.time : 0) / STATUS_CACHE_EPOCH
   );

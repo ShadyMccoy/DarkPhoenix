@@ -39,6 +39,8 @@
     "gym:phalanx": "node scripts/gym-phalanx.js",
     "gym:3x3-sk": "npm run build:ops && node scripts/gym-3x3-sk.js",
     "gym:cpu": "node scripts/gym-cpu.js",
+    "gym:cpu:50": "npm run build:ops && node scripts/gym-cpu-empire.js --owned 50",
+    "gym:cpu:100": "npm run build:ops && node scripts/gym-cpu-empire.js --owned 100",
     "gym:cpu:snap": "npm run build:ops && node scripts/gym-cpu.js --save",
     "log:triage": "node scripts/log-query.js triage",
     "log:diff": "node scripts/log-query.js diff",
