@@ -155,6 +155,15 @@ export function eachGuardedTile(room: string, visit: (x: number, y: number) => v
   }
 }
 
+export function isGuardedTile(room: string, x: number, y: number): boolean {
+  const spots = guardedRooms.get(room);
+  if (!spots) return false;
+  for (const g of spots) {
+    if (Math.abs(g.x - x) <= GUARD_RANGE && Math.abs(g.y - y) <= GUARD_RANGE) return true;
+  }
+  return false;
+}
+
 /** No walk from `a` to within `range` of `b` is shorter. Stepping over a border costs nothing. */
 export function leastWalk(a: Place, b: Place, range: number): number {
   if (hasDoors()) return 0;

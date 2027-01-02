@@ -1,9 +1,27 @@
-import { hasDoors, isClosed, isGuarded, limitKey, roomXY } from "../paths";
+import {
+  GUARDED_COST,
+  eachGuardedTile,
+  hasDoors,
+  isClosed,
+  isGuarded,
+  isGuardedTile,
+  limitKey,
+  roomXY
+} from "../paths";
 import { doorToward } from "../rooms";
 import { perilIn } from "../perils";
 
+interface GuardedRouteStep {
+  exit: ExitConstant;
+  room: string;
+  nextExit?: ExitConstant;
+  afterRoom?: string;
+}
+
 const routeCacheBlock = new Map<string, Map<string, ExitConstant[]>>();
 const routeCacheAllow = new Map<string, Map<string, ExitConstant[]>>();
+const guardedRouteCacheBlock = new Map<string, Map<string, GuardedRouteStep | null>>();
+const guardedRouteCacheAllow = new Map<string, Map<string, GuardedRouteStep | null>>();
 const STATUS_CACHE_EPOCH = 5000;
 let routedLimitKey = "";
 let routedRaidStamp = "";
@@ -19,6 +37,8 @@ const exitCache = new WeakMap<Room, { tick: number; exits: Map<ExitConstant, Roo
 const liveRaidCache = new WeakMap<Room, { tick: number; foes: unknown; raided: boolean }>();
 const midExitCache = new Map<string, Int16Array>();
 const midQueryCache = new Map<string, Int16Array | null>();
+const guardedMidCache = new Map<string, Int16Array | null>();
+let guardedMidLimitKey = "";
 const terrainExitCache = new Map<string, (RoomPosition[] | undefined)[]>();
 let terrainExitCount = 0;
 let lastExitTotal = 0;
@@ -32,6 +52,34 @@ function syncTerrainCaches(): void {
     terrainExitCount = 0;
     midExitCache.clear();
     midQueryCache.clear();
+    guardedMidCache.clear();
+    guardedMidLimitKey = "";
+  }
+}
+
+function syncRouteCaches(): void {
+  raidsNow();
+  const lk = limitKey();
+  const curMap = typeof Game !== "undefined" ? Game.map : null;
+  const epoch = Math.floor(
+    (typeof Game !== "undefined" && typeof Game.time === "number" ? Game.time : 0) / STATUS_CACHE_EPOCH
+  );
+  if (
+    !routedInit ||
+    routedLimitKey !== lk ||
+    routedRaidStamp !== raidStamp ||
+    routedMap !== curMap ||
+    routedEpoch !== epoch
+  ) {
+    routedInit = true;
+    routedLimitKey = lk;
+    routedRaidStamp = raidStamp;
+    routedMap = curMap;
+    routedEpoch = epoch;
+    routeCacheBlock.clear();
+    routeCacheAllow.clear();
+    guardedRouteCacheBlock.clear();
+    guardedRouteCacheAllow.clear();
   }
 }
 
@@ -461,27 +509,7 @@ function roomManhattan(a: string, b: string): number {
 }
 
 export function nextExitsToward(fromRoom: string, toRoom: string, allowRaids = false): ExitConstant[] {
-  raidsNow();
-  const lk = limitKey();
-  const curMap = typeof Game !== "undefined" ? Game.map : null;
-  const epoch = Math.floor(
-    (typeof Game !== "undefined" && typeof Game.time === "number" ? Game.time : 0) / STATUS_CACHE_EPOCH
-  );
-  if (
-    !routedInit ||
-    routedLimitKey !== lk ||
-    routedRaidStamp !== raidStamp ||
-    routedMap !== curMap ||
-    routedEpoch !== epoch
-  ) {
-    routedInit = true;
-    routedLimitKey = lk;
-    routedRaidStamp = raidStamp;
-    routedMap = curMap;
-    routedEpoch = epoch;
-    routeCacheBlock.clear();
-    routeCacheAllow.clear();
-  }
+  syncRouteCaches();
   const cache = allowRaids ? routeCacheAllow : routeCacheBlock;
   let inner = cache.get(fromRoom);
   if (inner !== undefined) {
@@ -542,6 +570,44 @@ export function nextExitsToward(fromRoom: string, toRoom: string, allowRaids = f
   if (out.length === 0) out.push(route[0].exit);
   inner.set(toRoom, out);
   return out;
+}
+
+function nextRouteThroughGuarded(fromRoom: string, toRoom: string, allowRaids: boolean): GuardedRouteStep | null {
+  syncRouteCaches();
+  const cache = allowRaids ? guardedRouteCacheAllow : guardedRouteCacheBlock;
+  let inner = cache.get(fromRoom);
+  if (inner !== undefined) {
+    const cached = inner.get(toRoom);
+    if (cached !== undefined) return cached;
+  } else {
+    inner = new Map<string, GuardedRouteStep | null>();
+    cache.set(fromRoom, inner);
+  }
+  const homeStatus =
+    typeof Game.map?.getRoomStatus === "function" ? Game.map.getRoomStatus(fromRoom)?.status : undefined;
+  if (homeStatus !== undefined && Game.map.getRoomStatus(toRoom)?.status !== homeStatus) {
+    inner.set(toRoom, null);
+    return null;
+  }
+  const raids = allowRaids ? undefined : activeRaids;
+  const barred = (name: string): boolean =>
+    (homeStatus !== undefined && Game.map.getRoomStatus(name)?.status !== homeStatus) ||
+    ((isClosed(name) || Boolean(raids?.has(name))) && name !== toRoom);
+  const routeCallback = (name: string): number =>
+    barred(name) ? Infinity : isGuarded(name) && name !== toRoom ? 10 : 1;
+  const route = Game.map.findRoute(fromRoom, toRoom, { routeCallback });
+  if (!Array.isArray(route) || route.length === 0) {
+    inner.set(toRoom, null);
+    return null;
+  }
+  const step: GuardedRouteStep = {
+    exit: route[0].exit,
+    room: route[0].room,
+    nextExit: route[1]?.exit,
+    afterRoom: route[1]?.room
+  };
+  inner.set(toRoom, step);
+  return step;
 }
 
 /** Every way there goes through a raid: nobody but guards and scouts sets out. */
@@ -673,6 +739,145 @@ function midExitDistances(
   return storeQuery(out);
 }
 
+const GUARDED_EXIT_PENALTY = 1000;
+
+function guardedMidExitDistances(
+  midRoom: string,
+  entryDir: ExitConstant,
+  targetExitDir: ExitConstant,
+  afterRoom?: string
+): Int16Array | null {
+  if (typeof Game.map?.getRoomTerrain !== "function") return null;
+  syncTerrainCaches();
+  const lk = limitKey();
+  if (guardedMidLimitKey !== lk) {
+    guardedMidLimitKey = lk;
+    guardedMidCache.clear();
+  }
+  const key = `${midRoom}:${entryDir}:${targetExitDir}:${afterRoom ?? ""}`;
+  const cached = guardedMidCache.get(key);
+  if (cached !== undefined) return cached;
+  let terrain: RoomTerrain;
+  try {
+    terrain = Game.map.getRoomTerrain(midRoom);
+  } catch {
+    return null;
+  }
+  const raw = typeof terrain.getRawBuffer === "function" ? terrain.getRawBuffer() : undefined;
+  const stepCost = new Uint8Array(2500);
+  for (let y = 0; y < 50; y++) {
+    const row = y * 50;
+    for (let x = 0; x < 50; x++) {
+      const idx = row + x;
+      const mask = raw ? raw[idx] : terrain.get(x, y);
+      stepCost[idx] = mask % 2 === TERRAIN_MASK_WALL ? 0 : mask === TERRAIN_MASK_SWAMP ? 5 : 1;
+    }
+  }
+  eachGuardedTile(midRoom, (x, y) => {
+    const idx = y * 50 + x;
+    if (stepCost[idx] > 0) stepCost[idx] = GUARDED_COST;
+  });
+  const dist = new Int32Array(2500);
+  dist.fill(-1);
+  const heapIdx: number[] = [];
+  const heapDist: number[] = [];
+  const push = (idx: number, d: number): void => {
+    const prev = dist[idx];
+    if (prev !== -1 && prev <= d) return;
+    dist[idx] = d;
+    let i = heapIdx.length;
+    heapIdx.push(idx);
+    heapDist.push(d);
+    while (i > 0) {
+      const p = Math.floor((i - 1) / 2);
+      if (heapDist[p] <= d) break;
+      heapIdx[i] = heapIdx[p];
+      heapDist[i] = heapDist[p];
+      i = p;
+    }
+    heapIdx[i] = idx;
+    heapDist[i] = d;
+  };
+  const afterGuarded = afterRoom !== undefined && isGuarded(afterRoom);
+  for (let i = 0; i < 50; i++) {
+    const sx = targetExitDir === FIND_EXIT_LEFT ? 0 : targetExitDir === FIND_EXIT_RIGHT ? 49 : i;
+    const sy = targetExitDir === FIND_EXIT_TOP ? 0 : targetExitDir === FIND_EXIT_BOTTOM ? 49 : i;
+    const idx = sy * 50 + sx;
+    const sc = stepCost[idx];
+    if (sc === 0) continue;
+    let cost = sc;
+    if (afterGuarded) {
+      const lx = targetExitDir === FIND_EXIT_LEFT ? 49 : targetExitDir === FIND_EXIT_RIGHT ? 0 : sx;
+      const ly = targetExitDir === FIND_EXIT_TOP ? 49 : targetExitDir === FIND_EXIT_BOTTOM ? 0 : sy;
+      if (isGuardedTile(afterRoom!, lx, ly)) cost += GUARDED_COST;
+    }
+    push(idx, cost);
+  }
+  if (heapIdx.length === 0) {
+    if (guardedMidCache.size >= 128) guardedMidCache.clear();
+    guardedMidCache.set(key, null);
+    return null;
+  }
+  while (heapIdx.length > 0) {
+    const idx = heapIdx[0];
+    const d = heapDist[0];
+    const lastIdx = heapIdx.pop()!;
+    const lastD = heapDist.pop()!;
+    if (heapIdx.length > 0) {
+      const len = heapIdx.length;
+      let i = 0;
+      for (;;) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let best = i;
+        let bestD = lastD;
+        if (l < len && heapDist[l] < bestD) {
+          best = l;
+          bestD = heapDist[l];
+        }
+        if (r < len && heapDist[r] < bestD) {
+          best = r;
+        }
+        if (best === i) break;
+        heapIdx[i] = heapIdx[best];
+        heapDist[i] = heapDist[best];
+        i = best;
+      }
+      heapIdx[i] = lastIdx;
+      heapDist[i] = lastD;
+    }
+    if (d !== dist[idx]) continue;
+    const x = idx % 50;
+    const y = (idx - x) / 50;
+    const xMin = x > 0 ? x - 1 : 0;
+    const xMax = x < 49 ? x + 1 : 49;
+    const yMin = y > 0 ? y - 1 : 0;
+    const yMax = y < 49 ? y + 1 : 49;
+    for (let ny = yMin; ny <= yMax; ny++) {
+      const row = ny * 50;
+      for (let nx = xMin; nx <= xMax; nx++) {
+        const ni = row + nx;
+        if (ni === idx) continue;
+        const sc = stepCost[ni];
+        if (sc === 0) continue;
+        const nd = d + sc;
+        const prev = dist[ni];
+        if (prev === -1 || nd < prev) push(ni, nd);
+      }
+    }
+  }
+  const out = new Int16Array(50);
+  for (let i = 0; i < 50; i++) {
+    const ex = entryDir === FIND_EXIT_LEFT ? 0 : entryDir === FIND_EXIT_RIGHT ? 49 : i;
+    const ey = entryDir === FIND_EXIT_TOP ? 0 : entryDir === FIND_EXIT_BOTTOM ? 49 : i;
+    const v = dist[ey * 50 + ex];
+    out[i] = v < 0 ? -1 : v > 30000 ? 30000 : v;
+  }
+  if (guardedMidCache.size >= 128) guardedMidCache.clear();
+  guardedMidCache.set(key, out);
+  return out;
+}
+
 function bestExitCandidateByName(
   roomName: string,
   room: Room | undefined,
@@ -681,7 +886,8 @@ function bestExitCandidateByName(
   exitDir: ExitConstant,
   destX: number,
   destY: number,
-  midDist?: Int16Array | null
+  midDist?: Int16Array | null,
+  nextRoom?: string
 ): RoomPosition | null {
   const exits = roomExitsByName(roomName, exitDir, room);
   const len = exits.length;
@@ -691,6 +897,8 @@ function bestExitCandidateByName(
   const adjY = exitDir === FIND_EXIT_TOP ? 0 : exitDir === FIND_EXIT_BOTTOM ? 49 : -1;
   const adjYVal = exitDir === FIND_EXIT_TOP ? -1 : 50;
   const horiz = exitDir === FIND_EXIT_LEFT || exitDir === FIND_EXIT_RIGHT;
+  const hereGuarded = isGuarded(roomName);
+  const nextGuarded = !midDist && nextRoom !== undefined && isGuarded(nextRoom);
   let best: RoomPosition | null = null;
   let bestTotal = Infinity;
   let bestThere = Infinity;
@@ -709,6 +917,12 @@ function bestExitCandidateByName(
       const tx = destX > ex ? destX - ex : ex - destX;
       const ty = destY > ey ? destY - ey : ey - destY;
       dThere = tx > ty ? tx : ty;
+    }
+    if (hereGuarded && isGuardedTile(roomName, ex0, ey0)) dThere += GUARDED_EXIT_PENALTY;
+    if (nextGuarded) {
+      const landX = exitDir === FIND_EXIT_LEFT ? 49 : exitDir === FIND_EXIT_RIGHT ? 0 : ex0;
+      const landY = exitDir === FIND_EXIT_TOP ? 49 : exitDir === FIND_EXIT_BOTTOM ? 0 : ey0;
+      if (isGuardedTile(nextRoom!, landX, landY)) dThere += GUARDED_EXIT_PENALTY;
     }
     const hx = cx > ex0 ? cx - ex0 : ex0 - cx;
     const hy = cy > ey0 ? cy - ey0 : ey0 - cy;
@@ -733,9 +947,95 @@ function bestExitCandidate(
   exitDir: ExitConstant,
   destX: number,
   destY: number,
-  midDist?: Int16Array | null
+  midDist?: Int16Array | null,
+  nextRoom?: string
 ): RoomPosition | null {
-  return bestExitCandidateByName(room.name, room, cx, cy, exitDir, destX, destY, midDist);
+  return bestExitCandidateByName(room.name, room, cx, cy, exitDir, destX, destY, midDist, nextRoom);
+}
+
+function tryMoveToExit(
+  creep: Creep,
+  creepRoom: Room,
+  roomName: string,
+  cx: number,
+  cy: number,
+  edgeCode: ExitConstant | 0,
+  exitDir: ExitConstant,
+  cand: RoomPosition,
+  destX: number,
+  destY: number,
+  midDist: Int16Array | null,
+  localOpts: MoveToOpts,
+  nextRoom?: string
+): boolean {
+  if (edgeCode !== 0 && exitCodeXY(cand.x, cand.y) === edgeCode) {
+    creep.move(exitDirOf(edgeCode));
+    return true;
+  }
+  if (cachedMoveTo(creep, cand, localOpts) !== ERR_NO_PATH) return true;
+  const exits = roomExitsByName(roomName, exitDir, creepRoom);
+  if (exits.length <= 1) return false;
+  const horiz = exitDir === FIND_EXIT_LEFT || exitDir === FIND_EXIT_RIGHT;
+  const sorted = exits.slice().sort((a, b) => (horiz ? a.y - b.y : a.x - b.x));
+  const spans: RoomPosition[][] = [[sorted[0]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const cur = sorted[i];
+    const delta = horiz ? cur.y - prev.y : cur.x - prev.x;
+    if (delta > 1) spans.push([cur]);
+    else spans[spans.length - 1].push(cur);
+  }
+  if (spans.length <= 1) return false;
+  const adjX = exitDir === FIND_EXIT_LEFT ? 0 : exitDir === FIND_EXIT_RIGHT ? 49 : -1;
+  const adjXVal = exitDir === FIND_EXIT_LEFT ? -1 : 50;
+  const adjY = exitDir === FIND_EXIT_TOP ? 0 : exitDir === FIND_EXIT_BOTTOM ? 49 : -1;
+  const adjYVal = exitDir === FIND_EXIT_TOP ? -1 : 50;
+  const hereGuarded = isGuarded(roomName);
+  const nextGuarded = !midDist && nextRoom !== undefined && isGuarded(nextRoom);
+  const alts: { pos: RoomPosition; total: number; there: number }[] = [];
+  for (const span of spans) {
+    if (span.some(e => e.x === cand.x && e.y === cand.y)) continue;
+    let best: RoomPosition | null = null;
+    let bestTotal = Infinity;
+    let bestThere = Infinity;
+    for (const e of span) {
+      const ex0 = e.x;
+      const ey0 = e.y;
+      let dThere: number;
+      if (midDist) {
+        const dMid = midDist[horiz ? ey0 : ex0];
+        if (dMid < 0) continue;
+        dThere = dMid;
+      } else {
+        const ex = ex0 === adjX ? adjXVal : ex0;
+        const ey = ey0 === adjY ? adjYVal : ey0;
+        const tx = destX > ex ? destX - ex : ex - destX;
+        const ty = destY > ey ? destY - ey : ey - destY;
+        dThere = tx > ty ? tx : ty;
+      }
+      if (hereGuarded && isGuardedTile(roomName, ex0, ey0)) dThere += GUARDED_EXIT_PENALTY;
+      if (nextGuarded) {
+        const landX = exitDir === FIND_EXIT_LEFT ? 49 : exitDir === FIND_EXIT_RIGHT ? 0 : ex0;
+        const landY = exitDir === FIND_EXIT_TOP ? 49 : exitDir === FIND_EXIT_BOTTOM ? 0 : ey0;
+        if (isGuardedTile(nextRoom!, landX, landY)) dThere += GUARDED_EXIT_PENALTY;
+      }
+      const hx = cx > ex0 ? cx - ex0 : ex0 - cx;
+      const hy = cy > ey0 ? cy - ey0 : ey0 - cy;
+      const dHere = hx > hy ? hx : hy;
+      const total = dHere + dThere;
+      if (total < bestTotal || (total === bestTotal && dThere < bestThere)) {
+        best = e;
+        bestTotal = total;
+        bestThere = dThere;
+      }
+    }
+    if (best !== null) alts.push({ pos: best, total: bestTotal, there: bestThere });
+  }
+  alts.sort((a, b) => a.total - b.total || a.there - b.there);
+  for (const alt of alts) {
+    if (cachedMoveTo(creep, alt.pos, localOpts) !== ERR_NO_PATH) return true;
+  }
+  return false;
 }
 
 export function orderedExitTargets(
@@ -821,13 +1121,14 @@ export function moveToward(
   const x = pos.x;
   const y = pos.y;
   const roomName = pos.roomName;
-  const targetRoom = target.room;
-  const targetX = target.x;
-  const targetY = target.y;
+  let targetRoom = target.room;
+  let targetX = target.x;
+  let targetY = target.y;
+  let range = stopRange;
   if (roomName === targetRoom) {
     const dx = x > targetX ? x - targetX : targetX - x;
     const dy = y > targetY ? y - targetY : targetY - y;
-    if ((dx > dy ? dx : dy) <= stopRange) return true;
+    if ((dx > dy ? dx : dy) <= range) return true;
     cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), opts);
     return false;
   }
@@ -837,9 +1138,24 @@ export function moveToward(
     stepOffBorder(creep, opts);
     return false;
   }
-  if (hasDoors() && doorToward({ room: roomName, x, y }, targetRoom)) {
-    cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), opts);
-    return false;
+  if (hasDoors()) {
+    const door = doorToward({ room: roomName, x, y }, targetRoom);
+    if (door) {
+      if (door.room === roomName) {
+        const doorOpts =
+          opts.maxRooms !== undefined
+            ? opts
+            : opts === DEFAULT_MOVE_OPTS
+            ? DEFAULT_LOCAL_OPTS
+            : optsWithMaxRooms(opts, 1);
+        cachedMoveTo(creep, cachedPos(door.x, door.y, door.room), doorOpts);
+        return false;
+      }
+      targetRoom = door.room;
+      targetX = door.x;
+      targetY = door.y;
+      range = 0;
+    }
   }
   if (
     (perilIn(roomName) !== undefined || perilIn(targetRoom) !== undefined) &&
@@ -849,16 +1165,8 @@ export function moveToward(
       return false;
   }
   const guardedHere = isGuarded(roomName);
-  const exitDirs = guardedHere ? [] : nextExitsToward(roomName, targetRoom, allowRaids);
+  const exitDirs = nextExitsToward(roomName, targetRoom, allowRaids);
   const dirCount = exitDirs.length;
-  if (dirCount === 0) {
-    if (!allowRaids && !guardedHere && wayRaided(roomName, targetRoom)) {
-      stepOffBorder(creep, opts);
-      return false;
-    }
-    cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), optsWithWayRound(opts, stopRange));
-    return false;
-  }
   const creepRoom = creep.room;
   const from = roomXY(roomName);
   const to = roomXY(targetRoom);
@@ -868,89 +1176,160 @@ export function moveToward(
   const edgeCode = exitCodeXY(x, y);
   const localOpts =
     opts.maxRooms !== undefined ? opts : opts === DEFAULT_MOVE_OPTS ? DEFAULT_LOCAL_OPTS : optsWithMaxRooms(opts, 1);
-  if (dirCount === 1) {
-    const d0 = exitDirs[0];
-    const cand = bestExitCandidate(
-      creepRoom,
-      x,
-      y,
-      d0,
-      destX,
-      destY,
-      twoHop ? midExitDistances(roomName, d0, targetRoom, targetX, targetY) : null
-    );
-    if (cand !== null) {
-      if (edgeCode !== 0 && exitCodeXY(cand.x, cand.y) === edgeCode) {
-        creep.move(exitDirOf(edgeCode));
+  if (dirCount === 0) {
+    if (!allowRaids && !guardedHere && wayRaided(roomName, targetRoom)) {
+      stepOffBorder(creep, opts);
+      return false;
+    }
+    const guardedStep = nextRouteThroughGuarded(roomName, targetRoom, allowRaids);
+    if (guardedStep === null) {
+      if (
+        !allowRaids &&
+        !guardedHere &&
+        raidsNow().size > 0 &&
+        nextRouteThroughGuarded(roomName, targetRoom, true) !== null
+      ) {
+        stepOffBorder(creep, opts);
         return false;
       }
-      if (cachedMoveTo(creep, cand, localOpts) !== ERR_NO_PATH) return false;
+      cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), optsWithWayRound(opts, range));
+      return false;
+    }
+    const midDist =
+      isGuarded(guardedStep.room) && guardedStep.nextExit !== undefined
+        ? guardedMidExitDistances(
+            guardedStep.room,
+            oppositeExit(guardedStep.exit),
+            guardedStep.nextExit,
+            guardedStep.afterRoom
+          )
+        : twoHop
+        ? midExitDistances(roomName, guardedStep.exit, targetRoom, targetX, targetY)
+        : null;
+    const cand = bestExitCandidate(creepRoom, x, y, guardedStep.exit, destX, destY, midDist, guardedStep.room);
+    if (
+      cand !== null &&
+      tryMoveToExit(
+        creep,
+        creepRoom,
+        roomName,
+        x,
+        y,
+        edgeCode,
+        guardedStep.exit,
+        cand,
+        destX,
+        destY,
+        midDist,
+        localOpts,
+        guardedStep.room
+      )
+    ) {
+      return false;
+    }
+    if (
+      !allowRaids &&
+      !guardedHere &&
+      raidsNow().size > 0 &&
+      nextRouteThroughGuarded(roomName, targetRoom, true) !== null
+    ) {
+      stepOffBorder(creep, opts);
+      return false;
+    }
+    cachedMoveTo(creep, cachedPos(targetX, targetY, targetRoom), optsWithWayRound(opts, range));
+    return false;
+  }
+  const exitsMap = typeof Game.map?.describeExits === "function" ? Game.map.describeExits(roomName) : null;
+  if (dirCount === 1) {
+    const d0 = exitDirs[0];
+    const next0 = exitsMap?.[d0 as unknown as ExitKey];
+    const mid0 = twoHop ? midExitDistances(roomName, d0, targetRoom, targetX, targetY) : null;
+    const cand = bestExitCandidate(creepRoom, x, y, d0, destX, destY, mid0, next0);
+    if (
+      cand !== null &&
+      tryMoveToExit(creep, creepRoom, roomName, x, y, edgeCode, d0, cand, destX, destY, mid0, localOpts, next0)
+    ) {
+      return false;
     }
   } else if (dirCount === 2) {
     const d0 = exitDirs[0];
     const d1 = exitDirs[1];
-    let p0 = bestExitCandidate(
-      creepRoom,
-      x,
-      y,
-      d0,
-      destX,
-      destY,
-      twoHop ? midExitDistances(roomName, d0, targetRoom, targetX, targetY) : null
-    );
+    const next0 = exitsMap?.[d0 as unknown as ExitKey];
+    const next1 = exitsMap?.[d1 as unknown as ExitKey];
+    const mid0 = twoHop ? midExitDistances(roomName, d0, targetRoom, targetX, targetY) : null;
+    const mid1 = twoHop ? midExitDistances(roomName, d1, targetRoom, targetX, targetY) : null;
+    let p0 = bestExitCandidate(creepRoom, x, y, d0, destX, destY, mid0, next0);
     const t0 = lastExitTotal;
     const th0 = lastExitThere;
-    let p1 = bestExitCandidate(
-      creepRoom,
-      x,
-      y,
-      d1,
-      destX,
-      destY,
-      twoHop ? midExitDistances(roomName, d1, targetRoom, targetX, targetY) : null
-    );
+    let p1 = bestExitCandidate(creepRoom, x, y, d1, destX, destY, mid1, next1);
+    let r0 = d0;
+    let r1 = d1;
+    let m0 = mid0;
+    let m1 = mid1;
+    let nr0 = next0;
+    let nr1 = next1;
     if (p0 !== null && p1 !== null && (lastExitTotal < t0 || (lastExitTotal === t0 && lastExitThere < th0))) {
       const tmp = p0;
       p0 = p1;
       p1 = tmp;
+      r0 = d1;
+      r1 = d0;
+      m0 = mid1;
+      m1 = mid0;
+      nr0 = next1;
+      nr1 = next0;
     }
-    if (p0 !== null) {
-      if (edgeCode !== 0 && exitCodeXY(p0.x, p0.y) === edgeCode) {
-        creep.move(exitDirOf(edgeCode));
-        return false;
-      }
-      if (cachedMoveTo(creep, p0, localOpts) !== ERR_NO_PATH) return false;
+    if (
+      p0 !== null &&
+      tryMoveToExit(creep, creepRoom, roomName, x, y, edgeCode, r0, p0, destX, destY, m0, localOpts, nr0)
+    ) {
+      return false;
     }
-    if (p1 !== null) {
-      if (edgeCode !== 0 && exitCodeXY(p1.x, p1.y) === edgeCode) {
-        creep.move(exitDirOf(edgeCode));
-        return false;
-      }
-      if (cachedMoveTo(creep, p1, localOpts) !== ERR_NO_PATH) return false;
+    if (
+      p1 !== null &&
+      tryMoveToExit(creep, creepRoom, roomName, x, y, edgeCode, r1, p1, destX, destY, m1, localOpts, nr1)
+    ) {
+      return false;
     }
   } else {
-    const candidates: { pos: RoomPosition; total: number; there: number }[] = [];
+    const candidates: {
+      dir: ExitConstant;
+      pos: RoomPosition;
+      mid: Int16Array | null;
+      nextRoom?: string;
+      total: number;
+      there: number;
+    }[] = [];
     for (let i = 0; i < dirCount; i++) {
       const dir = exitDirs[i];
-      const cand = bestExitCandidate(
-        creepRoom,
-        x,
-        y,
-        dir,
-        destX,
-        destY,
-        twoHop ? midExitDistances(roomName, dir, targetRoom, targetX, targetY) : null
-      );
-      if (cand !== null) candidates.push({ pos: cand, total: lastExitTotal, there: lastExitThere });
+      const nextRoom = exitsMap?.[dir as unknown as ExitKey];
+      const mid = twoHop ? midExitDistances(roomName, dir, targetRoom, targetX, targetY) : null;
+      const cand = bestExitCandidate(creepRoom, x, y, dir, destX, destY, mid, nextRoom);
+      if (cand !== null) {
+        candidates.push({ dir, pos: cand, mid, nextRoom, total: lastExitTotal, there: lastExitThere });
+      }
     }
     candidates.sort((a, b) => a.total - b.total || a.there - b.there);
     for (const c of candidates) {
-      const cand = c.pos;
-      if (edgeCode !== 0 && exitCodeXY(cand.x, cand.y) === edgeCode) {
-        creep.move(exitDirOf(edgeCode));
+      if (
+        tryMoveToExit(
+          creep,
+          creepRoom,
+          roomName,
+          x,
+          y,
+          edgeCode,
+          c.dir,
+          c.pos,
+          destX,
+          destY,
+          c.mid,
+          localOpts,
+          c.nextRoom
+        )
+      ) {
         return false;
       }
-      if (cachedMoveTo(creep, cand, localOpts) !== ERR_NO_PATH) return false;
     }
   }
   if (!allowRaids && raidsNow().size > 0 && nextExitsToward(roomName, targetRoom, true).length > 0) {
