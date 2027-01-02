@@ -2414,7 +2414,8 @@ function buildSpawnLendRoomAndDemands(
   const upgradeFlowEt = localUpgradeFlowEt + excessBankFlow;
   const spawnBusyOrBacklogged =
     spawnSparePartsEt < SPAWN_BOTTLENECK_SPARE_ET ||
-    (usedSpawnEt > 0 && (spawns.every(s => Boolean(s.spawning)) || rawBankFlow > SPAWN_BOTTLENECK_EXCESS_FLOW_ET));
+    (usedSpawnEt > 0 &&
+      ((spawns.every(s => Boolean(s.spawning)) && localBlocked) || rawBankFlow > SPAWN_BOTTLENECK_EXCESS_FLOW_ET));
   const spawnBottlenecked = rcl <= 5 && energyCapacity < 2300 && spawnBusyOrBacklogged;
   const isDonor = rcl >= 8 || (rcl >= 6 && hasLabs);
   const spawnTickWorth = spawnBottlenecked
@@ -2688,6 +2689,7 @@ export function runBoostLends(
     const donor = homeByRoom.get(order.donorRoom);
     if (!donor || leavesHome(donor.graph)) continue;
     if (isLocalPickBlocking(donor.graph, donor.plan)) continue;
+    if (kind === "upgrade" && order.body.work < 4) continue;
     if (isBoosted) {
       if (order.body.work < 4 || usedBoostDonors.has(order.donorRoom) || !order.compound) continue;
       if (creeps.some(c => c.memory.lendFrom === order.donorRoom && c.memory.lendTo && !c.memory.lendBoosted)) continue;
