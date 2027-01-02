@@ -27,6 +27,7 @@ import {
   DarkPoolSpawnOrder,
   OpsCreditAccountConfig,
   OpsCreditMemory,
+  RawBuyerCandidate,
   RoomDarkState,
   SpawnLendDemand,
   SpawnLendRoomState,
@@ -34,12 +35,16 @@ import {
   applyDarkPoolSend,
   applyDarkPoolSpawn,
   defaultRoomCreditPolicy,
+  electRawMineralBuyers,
   getDarkPoolExternalBudgets,
+  getDarkPoolRawBuyers,
   getDarkPoolResidualUses,
   planDarkPool,
   planDarkPoolSpawns,
   readCreditLedger,
+  resetDarkPoolRawBuyers,
   setDarkPoolExternalBudgets,
+  setDarkPoolRawBuyers,
   setDarkPoolResidualUses,
   settleCreditLedger,
   writeCreditLedger
@@ -200,6 +205,7 @@ function mineralStockKey(id: string): string {
   return k;
 }
 
+const RAW_BOOST_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
 const runAtWork: Creep[] = [];
 
 const bodyShapeCache = new Map<string, { id: string; hitsMax: number; shape: OpsBodyShape }>();
@@ -883,7 +889,13 @@ function finishHomeRun(h: PreparedHome): void {
 
   if (termOps.length > 0) {
     if (termOps.length > 1) termOps.sort((a, b) => b.priority - a.priority);
+    const rawBuyers = getDarkPoolRawBuyers();
     for (const op of termOps) {
+      if (op.kind === "bid" || op.kind === "buy") {
+        const opResource = op.inputs.resource as string;
+        const buyer = RAW_BOOST_MINERALS.has(opResource) ? rawBuyers[opResource] : undefined;
+        if (buyer && buyer !== roomName) continue;
+      }
       const res = runOp(op, ctx);
       if (res) bookRun(ledger, op, res);
     }
@@ -1197,7 +1209,6 @@ function canExecuteBuy(desk: StructureTerminal, op: OpOf<"buy">): boolean {
   return Math.floor(Math.min(order.amount, buy.amount, ships, afford, freeCap)) >= MIN_LOT;
 }
 
-const RAW_BOOST_MINERALS = new Set<string>(["H", "O", "U", "L", "K", "Z", "X"]);
 const T2_BOOST_COMPOUNDS = [
   "GH2O",
   "UHO2",
@@ -1430,10 +1441,8 @@ export function buildRoomMineralState(
     } else if (op.kind === "bid" && rcl >= 6 && op.inputs.amount > 0) {
       const resource = op.inputs.resource as ResourceConstant;
       const bidWorth = credit !== null && op.inputs.price > 0 ? op.inputs.price * credit * (1 + MARKET_CUT) : undefined;
-      if (hasActiveLabs && RAW_BOOST_MINERALS.has(resource)) {
-        const bidNeed = Math.max(op.inputs.amount, BATCH);
-        addNeed(resource, bidNeed, bidWorth);
-        addReserve(resource, Math.min(terminalStore[resource] ?? 0, bidNeed));
+      if (RAW_BOOST_MINERALS.has(resource)) {
+        addNeed(resource, hasActiveLabs ? Math.max(op.inputs.amount, BATCH) : op.inputs.amount, bidWorth);
       } else {
         addNeed(resource, op.inputs.amount, bidWorth);
         addReserve(resource, terminalStore[resource] ?? 0);
@@ -1542,6 +1551,12 @@ export function buildRoomMineralState(
     }
     for (const skNeed of huntBoostNeeds(roomName)) {
       if (skNeed.options.some(opt => (combinedStock[opt.resource] ?? 0) >= opt.amount)) continue;
+      for (const opt of skNeed.options) {
+        const haveOpt = combinedStock[opt.resource] ?? 0;
+        if (haveOpt >= Math.max(MIN_LOT, Math.ceil(opt.amount / 2))) {
+          addReserve(opt.resource, Math.min(haveOpt, opt.amount));
+        }
+      }
       const chosen =
         skNeed.options.find(opt => (otherTerminalStock?.[opt.resource] ?? 0) >= opt.amount) ??
         skNeed.options.find(opt => (otherTerminalStock?.[opt.resource] ?? 0) >= MIN_LOT);
@@ -1799,7 +1814,10 @@ function settleForSharing(states: readonly RoomMineralState[], homes: readonly P
 }
 
 export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPlan[] {
-  if (homes.length < 2) return [];
+  if (homes.length < 2) {
+    resetDarkPoolRawBuyers();
+    return [];
+  }
   const prices = marketHistory();
   const credit = creditWorth(prices);
   const hasMarket = credit !== null;
@@ -1834,6 +1852,7 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
     homeByRoom.set(state.room, home);
   }
   if (states.length < 2) {
+    resetDarkPoolRawBuyers();
     const subBudgets: Record<string, number> = {};
     for (const home of homes) {
       const rName = home.graph.roomName;
@@ -1889,6 +1908,15 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
         ownReserve[res] = reserve + (s.storageStore?.[res] ?? 0);
       }
     }
+    if (s.needs) {
+      for (const res of ATTACK_BOOST_SET) {
+        const rc = res as ResourceConstant;
+        const need = s.needs[rc] ?? 0;
+        if (need <= 0 || stranded.get(res)?.has(s.room)) continue;
+        const keep = Math.min(s.terminalStore[rc] ?? 0, need) + (s.storageStore?.[rc] ?? 0);
+        if (keep > (ownReserve[rc] ?? 0)) ownReserve[rc] = keep;
+      }
+    }
     const roomMarket = hasMarket ? home?.graph.market ?? fallbackMarket : undefined;
     return {
       room: s.room,
@@ -1935,6 +1963,52 @@ export function runMineralSharing(homes: readonly PlannedRoom[]): MineralSendPla
   }
   setDarkPoolExternalBudgets(result.externalBudgets);
   setDarkPoolResidualUses(result.residualUses);
+
+  const marketOrders = typeof Game !== "undefined" ? Game.market?.orders : undefined;
+  const buyerCandidates: RawBuyerCandidate[] = states.map(s => {
+    const needWorth: Partial<Record<ResourceConstant, number>> = {};
+    const hasActiveOrder: Partial<Record<ResourceConstant, boolean>> = {};
+    for (const r of RAW_BOOST_MINERALS) {
+      const rc = r as ResourceConstant;
+      if ((s.needs?.[rc] ?? 0) > 0) needWorth[rc] = s.needWorth?.[rc] ?? defaultNeedWorth(rc);
+    }
+    if (marketOrders) {
+      for (const id in marketOrders) {
+        const o = marketOrders[id];
+        if (
+          !o ||
+          o.type !== ORDER_BUY ||
+          o.roomName !== s.room ||
+          o.active === false ||
+          !(o.remainingAmount > 0) ||
+          !RAW_BOOST_MINERALS.has(o.resourceType)
+        ) {
+          continue;
+        }
+        hasActiveOrder[o.resourceType as ResourceConstant] = true;
+      }
+    }
+    return { room: s.room, needWorth, hasActiveOrder };
+  });
+  const election = electRawMineralBuyers(buyerCandidates, getDarkPoolRawBuyers());
+  setDarkPoolRawBuyers(election.buyers);
+  if (marketOrders && typeof Game.market?.cancelOrder === "function" && election.displaced.length > 0) {
+    for (const { room: dispRoom, resource } of election.displaced) {
+      for (const id in marketOrders) {
+        const o = marketOrders[id];
+        if (
+          o &&
+          o.type === ORDER_BUY &&
+          o.roomName === dispRoom &&
+          o.resourceType === resource &&
+          o.active !== false &&
+          o.remainingAmount > 0
+        ) {
+          Game.market.cancelOrder(o.id ?? id);
+        }
+      }
+    }
+  }
 
   const stateByRoom = new Map<string, RoomMineralState>();
   for (const s of states) stateByRoom.set(s.room, s);
@@ -2854,6 +2928,7 @@ const tick = (): void => {
     else {
       setDarkPoolExternalBudgets({});
       setDarkPoolResidualUses({});
+      resetDarkPoolRawBuyers();
     }
     if (lentCreeps.length > 0) contain("boostLendCreeps", () => runBoostedLentCreeps(homes, lentCreeps));
     for (const home of homes) {
