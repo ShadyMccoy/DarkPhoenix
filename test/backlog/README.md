@@ -95,6 +95,17 @@ Goals in `test/backlog/` are proposals until agreed with the owner (`CLAUDE.md`)
 
 ### Empire vs. Dark-Pool / Market / Terminal Consolidation (`EMPIRE-DARKPOOL-CONSOLIDATION`)
 
+**Current-state consolidation map (audit 2027-01-02):**
+- **Already consolidated:**
+  - **Pricing & public-market outside options:** `src/ops/darkPool.ts` (`3,253` lines) imports `src/ops/worth.ts` (`311` lines) + `src/ops/trade.ts` (`1,051` lines) and clears internal transfers only when beating live `Game.market` bids/asks.
+  - **Credit conservation & external market gating:** `settleCreditLedger` (`darkPool.ts:1068`) / `settleEmpireCredits` (`main.ts:1777`) strictly conserve $\text{treasury} + \sum_i b_i = \text{Game.market.credits}$; `darkPool` publishes `externalBudgets` → `nodes.ts:marketFor` (`:4167`) and `electRawMineralBuyers` (`darkPool.ts:3182`) → `main.ts:finishHomeRun` (`:830`) to cap/gate external `bid`/`buy` ops.
+  - **Terminal/market action executors:** both `planner.ts` and `main.ts:runMineralSharing` (`:1847`) execute sends through `defs/send.ts:runSending` (`:18`), alongside sibling executors in `defs/{sell,buy,bid,offer}.ts` (`320` lines combined).
+- **Not yet consolidated (tensions & overlaps to resolve):**
+  - **`empire.ts` (`758` lines: `stepEmpireSearch`, `feedsFromPlan`, `EmpireOrder`) vs `darkPool.ts`:** unwired in production (3 unit tests only); single-recipient `sendTo` regressed `donor-split-2children` (`19511df`); only its multi-horizon `focus`/`dripWeight`/`yieldUpgrade` idea is distinct from `darkPool`'s spot clearing.
+  - **Dual terminal-send planners:** per-room greedy `planner.ts:planSend` (`:5309-5721`) vs empire-wide `darkPool.ts:planDarkPool` (`:851`), bridged via `allowSend`/`allowOnlyBoostSend`/`energyReserve` flags.
+  - **Split internal dark-pool vs per-room external market planning:** `planner.ts:planSale`/`planBuy`/`planBids` (`:4565-4795`) run locally while internal clearing runs empire-wide, bridged by heap maps (`externalBudgets`, `rawBuyers`, plus unread `residualUses` published at `main.ts:1996`).
+  - **Legacy planners kept alive by a few shared helpers:** `boostShare.ts` (`426` lines; dead `planMineralSends:245`, live `DEFAULT_ENERGY_RESERVE`/`maxMineralSendable`/`mineralSendCost`/`roomLinearDistance` + types) and `boostLend.ts` (`668` lines; dead `planBoostLends:395`/`planBuildLends:534`, live boost constants/body/reserve helpers).
+
 **Target separation of concerns (best-of-breed boundaries):**
 1. **Shared valuation & market book (`src/ops/worth.ts`, `src/ops/trade.ts`):** single source of truth for `Market`, `Use` curves, `shipShare`, `creditRate`, and public-book outside options (`takeBidNet`, `energyBidNet`, `bestSale`, `bestRawOfferBuy`).
 2. **Empire clearinghouse (`src/ops/darkPool.ts` + thin `src/ops/defs/{send,sell,buy,bid,offer}.ts` executors):** single empire-wide allocator for internal transfers (`terminal.send` energy & minerals, overland `haul`, donor `spawn`), credit ledger conservation (`settleCreditLedger`), and external-market coordination (`externalBudgets`, `rawBuyers`).
@@ -105,6 +116,12 @@ Goals in `test/backlog/` are proposals until agreed with the owner (`CLAUDE.md`)
 2. **Retire superseded legacy planners in `src/ops/boostShare.ts` & `src/ops/boostLend.ts`:** remove dead `planMineralSends` (`boostShare.ts:245`), `planBoostLends` (`boostLend.ts:395`), and `planBuildLends` (`boostLend.ts:534`) once no production path calls them; fold the handful of live shared helpers/types (`DEFAULT_ENERGY_RESERVE`, `maxMineralSendable`, `mineralSendCost`, `roomLinearDistance`, `RoomMineralState`, `MineralSendPlan`, lend body/reserve helpers) into crisp helper modules or `darkPool.ts` / `worth.ts`.
 3. **Collapse dual terminal-send & haul planning (`planner.ts:planSend` vs `darkPool.ts`):** after `DARK-POOL-HAUL` Ph 2 wires batched terminal sends and overland hauling through `darkPool.ts`, remove overlapping greedy energy-send / overland-haul code and `allowSend`/`allowOnlyBoostSend`/`energyReserve` workarounds from `planner.ts:planSend`.
 4. **Consolidate internal dark-pool vs. external market boundary:** evaluate unifying (or cleanly layering) empire-wide `darkPool` clearing with per-room external `sell`/`buy`/`bid`/`offer` (`planner.ts:planSale`/`planBuy`/`planBids`) and remove dead/unused heap bridges (e.g. `residualUses`, which is published in `main.ts:1996` but unread by `planner.ts`).
+
+**Suggested phased order:**
+1. Prune dead/superseded planners in `boostShare.ts`/`boostLend.ts` and extract their live shared helpers/types.
+2. Collapse `planner.ts:planSend` overlap once `DARK-POOL-HAUL` Ph 2 lands.
+3. Retire `src/ops/empire.ts` (or extract and test a minimal horizon `dripWeight` hook if justified by a multi-room milestone gym).
+4. Clean up the internal dark-pool vs. external market bridge and remove unused `residualUses` wiring.
 
 ---
 
