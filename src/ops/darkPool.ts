@@ -598,7 +598,8 @@ function rawTransferCap(
   receiver: WorkingRoom,
   resource: ResourceConstant,
   senderUses: Use[],
-  receiverUses: Use[]
+  receiverUses: Use[],
+  minLot: number
 ): number {
   if (!RAW_MINERALS.has(resource)) return Infinity;
   const senderTotal = roomTotalStock(sender, resource);
@@ -607,7 +608,7 @@ function rawTransferCap(
   if (senderUses.length === 0 && senderReserve <= 0 && senderTotal > totalUseAmount(receiverUses)) {
     return Infinity;
   }
-  if (receiverTotal <= 0 && senderUses.length > 0) {
+  if (receiverTotal < minLot && senderUses.length > 0) {
     return Infinity;
   }
   return Math.max(0, Math.floor((senderTotal - receiverTotal) / 2));
@@ -664,7 +665,7 @@ function evaluatePair(
     if (inTerm < minLot) return null;
     const ownKeep = Math.max(0, ownReserveFor(sender, resource) - (sender.storStore[resource] ?? 0));
     const availTerm = Math.max(0, inTerm - ownKeep);
-    const rawCap = rawTransferCap(sender, receiver, resource, senderUses, receiverUses);
+    const rawCap = rawTransferCap(sender, receiver, resource, senderUses, receiverUses, minLot);
     const fuelBudget = Math.max(0, Math.min(senderTermEnergy - energyReserve, maxFuel));
     maxPhys = maxMineralSendable(
       Math.min(availTerm, receiver.termFree, rawCap),
@@ -2922,4 +2923,95 @@ export function setDarkPoolResidualUses(uses: Record<string, Partial<Record<Reso
 
 export function getDarkPoolResidualUses(): Readonly<Record<string, Partial<Record<ResourceConstant, Use[]>>>> {
   return darkPoolResidualUses;
+}
+
+export interface RawBuyerCandidate {
+  room: string;
+  needWorth: Partial<Record<ResourceConstant, number>>;
+  hasActiveOrder?: Partial<Record<ResourceConstant, boolean>>;
+}
+
+export interface DisplacedRawBuyer {
+  room: string;
+  resource: ResourceConstant;
+}
+
+export interface RawBuyerElection {
+  buyers: Record<string, string>;
+  displaced: DisplacedRawBuyer[];
+}
+
+export const DEFAULT_RAW_BUYER_HYSTERESIS = 1.2;
+
+export function electRawMineralBuyers(
+  rooms: RawBuyerCandidate[],
+  prevBuyers: Readonly<Record<string, string>> = {},
+  hysteresis = DEFAULT_RAW_BUYER_HYSTERESIS
+): RawBuyerElection {
+  const buyers: Record<string, string> = {};
+  const displaced: DisplacedRawBuyer[] = [];
+  const resources = new Set<ResourceConstant>();
+  for (const entry of rooms) {
+    for (const key in entry.needWorth) {
+      if (RAW_MINERALS.has(key)) resources.add(key as ResourceConstant);
+    }
+    if (entry.hasActiveOrder) {
+      for (const key in entry.hasActiveOrder) {
+        if (RAW_MINERALS.has(key) && entry.hasActiveOrder[key as ResourceConstant]) {
+          resources.add(key as ResourceConstant);
+        }
+      }
+    }
+  }
+  const factor = Number.isFinite(hysteresis) && hysteresis >= 1 ? hysteresis : 1;
+  const sortedResources = Array.from(resources).sort();
+  for (const resource of sortedResources) {
+    const prev = prevBuyers[resource];
+    let bestRoom: string | undefined;
+    let bestWorth = 0;
+    let incumbentWorth = 0;
+    for (const entry of rooms) {
+      const w = entry.needWorth[resource] ?? 0;
+      if (!Number.isFinite(w) || w <= 0) continue;
+      if (entry.room === prev) incumbentWorth = w;
+      if (
+        bestRoom === undefined ||
+        w > bestWorth + GAIN_EPS ||
+        (Math.abs(w - bestWorth) <= GAIN_EPS && entry.room < bestRoom)
+      ) {
+        bestRoom = entry.room;
+        bestWorth = w;
+      }
+    }
+    let winner: string | undefined;
+    if (bestRoom !== undefined) {
+      if (prev !== undefined && incumbentWorth > 0 && bestRoom !== prev) {
+        winner = bestWorth > incumbentWorth * factor + GAIN_EPS ? bestRoom : prev;
+      } else {
+        winner = bestRoom;
+      }
+    }
+    if (winner !== undefined) buyers[resource] = winner;
+    for (const entry of rooms) {
+      if (entry.room !== winner && entry.hasActiveOrder?.[resource]) {
+        displaced.push({ room: entry.room, resource });
+      }
+    }
+  }
+  displaced.sort((a, b) => a.resource.localeCompare(b.resource) || a.room.localeCompare(b.room));
+  return { buyers, displaced };
+}
+
+let darkPoolRawBuyers: Record<string, string> = {};
+
+export function getDarkPoolRawBuyers(): Record<string, string> {
+  return { ...darkPoolRawBuyers };
+}
+
+export function setDarkPoolRawBuyers(buyers: Record<string, string>): void {
+  darkPoolRawBuyers = { ...buyers };
+}
+
+export function resetDarkPoolRawBuyers(): void {
+  darkPoolRawBuyers = {};
 }
