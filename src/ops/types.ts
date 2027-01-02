@@ -314,4 +314,5 @@ export interface OpPlan {
   expectedMinedEt: number;
   expectedSpawnLoad: number;
   expectedCpuPerTick: number;
+  energyCap?: number;
 }

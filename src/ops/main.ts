@@ -425,7 +425,8 @@ function planHome(
     needsReplan =
       Game.time - cached.tick >= PLAN_INTERVAL ||
       cached.colony !== graph.colony?.room ||
-      cached.voyage !== voyageKey(graph.voyage);
+      cached.voyage !== voyageKey(graph.voyage) ||
+      (cached.energyCap !== undefined && cached.energyCap !== room.energyCapacityAvailable);
     if (!needsReplan) {
       let cachedHasSite = false;
       let hasHeartbeat = false;
@@ -491,6 +492,7 @@ function planHome(
     ? offerRecycling(graph, keepCrews(graph, planRoom(graph, cached), cached), distTo)
     : cached;
   if (replans) {
+    plan.energyCap = room.energyCapacityAvailable;
     plans[roomName] = plan;
     if (Game.time === 1 || Game.time % 100 === 1) {
       console.log(describeOpPlan(plan));
