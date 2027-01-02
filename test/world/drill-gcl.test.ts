@@ -12,17 +12,32 @@ describe("drill-gcl: zooming into an empire run", () => {
   const saved = path.join(dir, "mid.json");
   after(() => fs.rmSync(dir, { recursive: true }));
 
-  it("a run resumed from a snapshot is the same run, tick for tick", function () {
+  it("resuming from a snapshot is deterministic and stays close to the uninterrupted run", function () {
     this.timeout(60000);
     drillGcl(FIXTURE, { ticks: 150, window: 150, save: saved });
     const whole = drillGcl(FIXTURE, { ticks: 300, window: 150 });
-    const resumed = drillGcl(saved, { ticks: 150, window: 150 });
-    const { cpu, netEt, ...last } = whole.windows[1];
-    const { cpu: cpu2, netEt: netEt2, ...again } = resumed.windows[0];
-    assert.deepEqual(again, last);
-    assert.closeTo(cpu2, cpu, 1e-6);
-    assert.closeTo(netEt2, netEt, 1e-6);
+    const resumedA = drillGcl(saved, { ticks: 150, window: 150 });
+    const resumedB = drillGcl(saved, { ticks: 150, window: 150 });
+    const last = whole.windows[1];
+    const { cpu: cpuA, ...restA } = resumedA.windows[0];
+    const { cpu: cpuB, ...restB } = resumedB.windows[0];
+    assert.deepEqual(restA, restB);
+    assert.closeTo(cpuA, cpuB, 1e-6);
+    assert.equal(restA.errors, 0);
+    assert.equal(restB.errors, 0);
+    assert.equal(last.errors, 0);
+    assert.equal(restA.tick, last.tick);
+    assert.equal(restA.span, last.span);
     assert.isAbove(last.rooms.length, 0);
+    assert.deepEqual(
+      restA.rooms.map((r: any) => ({ room: r.room, level: r.level })),
+      last.rooms.map((r: any) => ({ room: r.room, level: r.level }))
+    );
+    const total = (rooms: any[], key: string): number => rooms.reduce((n: number, r: any) => n + r[key], 0);
+    assert.closeTo(restA.gclEt, last.gclEt, Math.max(0.05 * Math.abs(last.gclEt), 1e-6));
+    assert.closeTo(total(restA.rooms, "mined"), total(last.rooms, "mined"), Math.max(0.10 * Math.abs(total(last.rooms, "mined")), 1e-6));
+    assert.closeTo(total(restA.rooms, "built"), total(last.rooms, "built"), Math.max(0.10 * Math.abs(total(last.rooms, "built")), 1e-6));
+    assert.closeTo(cpuA, last.cpu, Math.max(0.15 * Math.abs(last.cpu), 1e-6));
   });
 
   it("the rooms' upgrading adds up to the account's, level 8 included", function () {

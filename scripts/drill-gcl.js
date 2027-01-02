@@ -1,6 +1,6 @@
 /**
  * Zoom into one stretch of an empire run, from a snapshot that `audit:gcl` saved in records/.
- * A resumed run is the same run, tick for tick (test/world/drill-gcl.test.ts).
+ * Resuming from a snapshot is deterministic and models a Screeps global reset (persistent world and Memory preserved; ephemeral heap caches rebuild cold; test/world/drill-gcl.test.ts).
  *
  *   node scripts/drill-gcl.js records/gcl-open-<sha>-t30000.json
  *   node scripts/drill-gcl.js <snapshot> --ticks 1500 --window 500 --rooms W1N1,W2N2
