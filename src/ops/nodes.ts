@@ -84,7 +84,7 @@ import {
   WorldNode
 } from "./types";
 import { FAR_ROOMS_APART, farRoomsConnect, farTrailWalk } from "./farWalk";
-import type { Gate, ObservedNode, ObservedRoom, Portal, Raid, StoredObservedNode } from "./ambient";
+import { Gate, ObservedNode, ObservedRoom, Portal, Raid, StoredObservedNode, getOpsPlans } from "./ambient";
 import { KEEPER_REACH, setPerils } from "./perils";
 import { Kept, freshTick, isSpent, measured, tilesFor, within } from "./measured";
 import { RankedWorn, Worn, collectRemoteDamaged, collectUpkeep, deadLinkContainers, towerCoordsOf } from "./upkeep";
@@ -1522,7 +1522,7 @@ function applySeal(
 const heldRooms = (hunts: Record<string, unknown>, hubs: Place[]): Set<string> => {
   const out = new Set<string>();
   for (const h of hubs) {
-    const ops = Memory.opsPlans?.[h.room]?.ops;
+    const ops = getOpsPlans()[h.room]?.ops;
     if (!ops) continue;
     for (const op of ops) {
       if (op.kind === "hunt" && hunts[op.inputs.room]) out.add(op.inputs.room);
@@ -1627,7 +1627,7 @@ function hydrateWorld(worldCache: Record<string, StoredObservedNode>): {
 
 function planRooms(worldCache: Record<string, StoredObservedNode> | undefined): Set<string> {
   const out = new Set<string>();
-  const plans = Memory.opsPlans;
+  const plans = getOpsPlans();
   if (!plans) return out;
   for (const home in plans) {
     out.add(home);
@@ -1909,7 +1909,7 @@ function buildTickCache(worldCache: NonNullable<Memory["opsWorld"]>): TickWorldC
       if (!Game.rooms[name]?.controller?.my) unsettled.delete(name);
     }
   }
-  const atOnce = !hasAnyKey(Memory.opsPlans);
+  const atOnce = !hasAnyKey(getOpsPlans());
   const { known, sources } = hydrateWorld(worldCache);
   const { hunts, pending } = readHunts(sources, hubs, atOnce, rooms);
   const held = heldRooms(hunts, hubs);
@@ -2045,7 +2045,7 @@ function nearestTo(src: ObservedNode, spawnsAt: Place[], atOnce: boolean): strin
 /** By the plans that stand, which room mines each source. */
 function plannedMiners(): Record<string, string> {
   const miners: Record<string, string> = {};
-  for (const [room, { ops }] of Object.entries(Memory.opsPlans ?? {})) {
+  for (const [room, { ops }] of Object.entries(getOpsPlans())) {
     for (const op of ops) {
       if (op.kind === "mine" || op.kind === "work") miners[op.inputs.sourceNodeId] = room;
       if (op.kind === "breach") miners[op.inputs.nodeId] = room;
@@ -2278,7 +2278,7 @@ function readHunts(
   const shut = barredNow();
   const hunted = new Set<string>();
   for (const h of hubs) {
-    const ops = Memory.opsPlans?.[h.room]?.ops;
+    const ops = getOpsPlans()[h.room]?.ops;
     if (!ops) continue;
     for (const op of ops) {
       if (op.kind === "hunt") hunted.add(op.inputs.room);
@@ -2883,7 +2883,7 @@ function sponsoredByPlans(cache: TickWorldCache): Set<string> {
   for (const s of cache.sources) {
     if (!srcRoom.has(s.id)) srcRoom.set(s.id, s.room);
   }
-  for (const [home, plan] of Object.entries(Memory.opsPlans ?? {})) {
+  for (const [home, plan] of Object.entries(getOpsPlans())) {
     if (!hubSet.has(home)) continue;
     if (plan.colony && unsealedRooms.has(plan.colony) && trailConnects(home, plan.colony)) sponsored.add(plan.colony);
     for (const op of plan.ops ?? []) {
@@ -3308,7 +3308,7 @@ let lastClaims: Claims | undefined;
 function plannedClaims(controllers: ObservedNode[], openSlots: number): Claims {
   const claims: Claims = { colonies: {}, sheds: {}, claimMine: {}, coreClear: {}, openSlots };
   const claimOf = ({ room, id }: ObservedNode): Claim => ({ room, controllerNodeId: id });
-  for (const [home, { ops, colony }] of Object.entries(Memory.opsPlans ?? {})) {
+  for (const [home, { ops, colony }] of Object.entries(getOpsPlans())) {
     const settled = controllers.find(c => c.room === colony);
     if (settled) claims.colonies[home] = claimOf(settled);
     const unclaim = ops.find(op => op.kind === "unclaim");
@@ -3448,7 +3448,7 @@ function readRealm(
       const raided = new Set(hubs.filter(h => raidOn(h.room)?.npc === false).map(h => h.room));
       const hasSpawnless = lands.some(l => l.owned);
       const activeShedTargets = new Set<string>();
-      for (const plan of Object.values(Memory.opsPlans ?? {})) {
+      for (const plan of Object.values(getOpsPlans())) {
         for (const op of plan.ops) {
           if (op.kind === "unclaim" && op.inputs.targetControllerNodeId) {
             activeShedTargets.add(op.inputs.targetControllerNodeId);
@@ -4288,13 +4288,13 @@ interface SentContribution {
 }
 
 interface SentIndex {
-  plansRef: Memory["opsPlans"];
+  plansRef: Record<string, OpPlan> | undefined;
   planRefs: Map<string, OpPlan>;
   indexedRooms: Set<string>;
   byTarget: Map<string, SentContribution[]>;
 }
 
-function samePlans(index: SentIndex, plans: Memory["opsPlans"]): boolean {
+function samePlans(index: SentIndex, plans: Record<string, OpPlan> | undefined): boolean {
   if (index.plansRef !== plans) return false;
   if (!plans) return index.planRefs.size === 0;
   let count = 0;
@@ -4306,7 +4306,7 @@ function samePlans(index: SentIndex, plans: Memory["opsPlans"]): boolean {
 }
 
 function getSentIndex(cache: TickWorldCache, extraRoom?: string): SentIndex {
-  const plans = Memory.opsPlans;
+  const plans = getOpsPlans();
   const existing = cache.sentIndex;
   if (existing && samePlans(existing, plans) && (!extraRoom || existing.indexedRooms.has(extraRoom))) {
     return existing;
@@ -4808,7 +4808,7 @@ function idleSweepTargets(
 /** Rooms where creeps of ours dig or settle: what lies there on the ground is their own work. */
 function worksites(cache: TickWorldCache): Set<string> {
   const rooms = new Set(Object.values(cache.realm.colonies).map(c => c.room));
-  for (const { ops } of Object.values(Memory.opsPlans ?? {})) {
+  for (const { ops } of Object.values(getOpsPlans())) {
     for (const op of ops) {
       const room = op.kind === "mine" ? cache.worldCache[op.inputs.sourceNodeId]?.room : undefined;
       if (room) rooms.add(room);
@@ -5132,7 +5132,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
       if (s.room === targetRoom) (ids ??= new Set<string>()).add(s.id);
     }
     if (!ids) return false;
-    const ops = Memory.opsPlans?.[room.name]?.ops;
+    const ops = getOpsPlans()[room.name]?.ops;
     if (ops) {
       for (const op of ops) {
         if (op.kind === "mine" && ids.has(op.inputs.sourceNodeId)) return true;
@@ -5307,7 +5307,7 @@ export function buildNodeGraph(room: Room): NodeGraph {
     }
   }
   if (checkCtrlHaul && !ctrlHaul) {
-    const ops = Memory.opsPlans?.[room.name]?.ops;
+    const ops = getOpsPlans()[room.name]?.ops;
     if (ops) {
       for (const op of ops) {
         if ((op.kind === "haul" || op.kind === "roadHaul") && op.id.endsWith(ctrlRoute)) {

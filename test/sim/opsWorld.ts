@@ -179,7 +179,7 @@ export const towers: (level: number) => Record<string, unknown>[] = require("./g
 
 /** The room's op plan as the bot last wrote it — for asserting on decisions, not just outcomes. */
 export function plan(sim: any, room: string): any {
-  return sim.memoryData.opsPlans?.[room];
+  return sim.globals.opsPlans?.[room];
 }
 
 /** A spawn site another player left behind. */

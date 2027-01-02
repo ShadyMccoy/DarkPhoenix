@@ -251,8 +251,9 @@ describe("FIX-MULTIDONOR-SEND-CHURN", () => {
           memory: { job: "haul:spawn:W65N65->spawn:W66N65", opRoom: "W65N65" }
         };
       }
-      (global as any).Memory.opsPlans = {
-        W65N65: {
+      const { getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+      resetEphemeralMemory();
+      getOpsPlans().W65N65 = {
           ops: [
             {
               id: "haul:spawn:W65N65->spawn:W66N65",
@@ -271,7 +272,6 @@ describe("FIX-MULTIDONOR-SEND-CHURN", () => {
               score: { gives: [{ rate: 99 }] }
             }
           ]
-        }
       };
       (global as any).Game = {
         time: 700,

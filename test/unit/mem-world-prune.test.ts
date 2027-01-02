@@ -345,17 +345,17 @@ describe("MEM-WORLD-PRUNE", () => {
         "ctrl:c4": { kind: "controller", room: "W4N1", x: 25, y: 25, spots: 3, taken: true },
         "ctrl:c5": { kind: "controller", room: "W5N1", x: 25, y: 25, spots: 3 }
       },
-      opsPlans: {
-        HOME: {
-          ops: [{ kind: "claim", inputs: { room: "W5N1", controllerNodeId: "ctrl:c5" } }]
-        }
-      },
       roomRanks: {
         W1N1: { alone: 50, added: 50, mean: 50, at: oldSeen, ownerSig: "" },
         W4N1: { alone: 40, added: 40, mean: 40, at: oldSeen, ownerSig: "" },
         W5N1: { alone: 60, added: 60, mean: 60, at: oldSeen, ownerSig: "" },
         ORPHAN: { alone: 30, added: 30, mean: 30, at: oldSeen, ownerSig: "" }
       }
+    };
+    const { getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+    resetEphemeralMemory();
+    getOpsPlans().HOME = {
+      ops: [{ kind: "claim", inputs: { room: "W5N1", controllerNodeId: "ctrl:c5" } }]
     };
     g.Game = mkBaseGame(now);
 

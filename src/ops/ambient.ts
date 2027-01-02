@@ -184,10 +184,7 @@ declare global {
     claimRooms?: boolean;
     /** Set by hand: `false` stops the bot splitting the CPU between shards. */
     shareCpu?: boolean;
-    opsPlans?: Record<string, OpPlan>;
-    opsLedger?: Record<string, RoomLedger>;
-    /** Last closed window per room. */
-    opsVariance?: Record<string, Variance[]>;
+    lastTick?: number;
     opsWorld?: Record<string, StoredObservedNode>;
     opsRooms?: Record<string, ObservedRoom>;
     /** Creeps sent to another shard, where this one cannot see them, and the tick until which each stands for its job. */
@@ -200,6 +197,60 @@ declare global {
     /** Tiny cursor for the rolling RawMemory market log (segments 90-99). */
     marketLog?: MarketLogState;
   }
+}
+
+let opsPlansStore: Record<string, OpPlan> = {};
+let opsLedgerStore: Record<string, RoomLedger> = {};
+let opsVarianceStore: Record<string, Variance[]> = {};
+let legacyEphemeralCleared = false;
+
+function syncEphemeralGlobals(): void {
+  if (typeof global !== "undefined") {
+    const g = global as {
+      opsPlans?: Record<string, OpPlan>;
+      opsLedger?: Record<string, RoomLedger>;
+      opsVariance?: Record<string, Variance[]>;
+    };
+    g.opsPlans = opsPlansStore;
+    g.opsLedger = opsLedgerStore;
+    g.opsVariance = opsVarianceStore;
+  }
+}
+
+syncEphemeralGlobals();
+
+export function getOpsPlans(): Record<string, OpPlan> {
+  return opsPlansStore;
+}
+
+export function getOpsLedgers(): Record<string, RoomLedger> {
+  return opsLedgerStore;
+}
+
+export function getOpsVariance(): Record<string, Variance[]> {
+  return opsVarianceStore;
+}
+
+export function resetEphemeralMemory(): void {
+  opsPlansStore = {};
+  opsLedgerStore = {};
+  opsVarianceStore = {};
+  legacyEphemeralCleared = false;
+  syncEphemeralGlobals();
+}
+
+export function clearLegacyEphemeralMemory(): void {
+  if (legacyEphemeralCleared) return;
+  legacyEphemeralCleared = true;
+  if (typeof Memory === "undefined") return;
+  const mem = Memory as {
+    opsPlans?: unknown;
+    opsLedger?: unknown;
+    opsVariance?: unknown;
+  };
+  if ("opsPlans" in mem) delete mem.opsPlans;
+  if ("opsLedger" in mem) delete mem.opsLedger;
+  if ("opsVariance" in mem) delete mem.opsVariance;
 }
 
 export {};

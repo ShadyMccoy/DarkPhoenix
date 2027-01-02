@@ -219,7 +219,10 @@ describe("frozen adopted builder finishLoad unloading", () => {
     const builder = mkBuilder("build_20326_Spawn_W2N1", w2n1, 475, 20);
     homeCreeps = [builder];
 
-    g.Memory = { opsPlans: { W0N1: { tick: 100, ops: [] } }, creeps: { [builder.name]: builder.memory } };
+    const { getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+    resetEphemeralMemory();
+    getOpsPlans().W0N1 = { tick: 100, ops: [] } as any;
+    g.Memory = { creeps: { [builder.name]: builder.memory } };
     g.Game = {
       time: 100,
       rooms: { W0N1: w0n1 },
@@ -247,7 +250,10 @@ describe("frozen adopted builder finishLoad unloading", () => {
     const builder = mkBuilder("build_remote", w2n1, 300, 10);
     homeCreeps = [builder];
 
-    g.Memory = { opsPlans: { W0N1: { tick: 200, ops: [] } }, creeps: { [builder.name]: builder.memory } };
+    const { getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+    resetEphemeralMemory();
+    getOpsPlans().W0N1 = { tick: 200, ops: [] } as any;
+    g.Memory = { creeps: { [builder.name]: builder.memory } };
     g.Game = {
       time: 200,
       rooms: { W0N1: w0n1 },
@@ -274,8 +280,10 @@ describe("frozen adopted builder finishLoad unloading", () => {
     const immobile = mkBuilder("immobile_builder", w2n1, 200, 0);
     homeCreeps = [empty, immobile];
 
+    const { getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+    resetEphemeralMemory();
+    getOpsPlans().W0N1 = { tick: 300, ops: [] } as any;
     g.Memory = {
-      opsPlans: { W0N1: { tick: 300, ops: [] } },
       creeps: { [empty.name]: empty.memory, [immobile.name]: immobile.memory }
     };
     g.Game = {

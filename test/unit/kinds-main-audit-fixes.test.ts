@@ -354,11 +354,16 @@ describe("kinds.ts and main.ts static audit fixes", () => {
         Object.fromEntries(["W1N1", "W2N1", "W3N1", "W4N1"].map(r => [r, of(r)]));
 
       reachableHubs.add("W2N1");
+      const ambient = require("../../src/ops/ambient");
+      ambient.resetEphemeralMemory();
+      Object.assign(ambient.getOpsPlans(), records(() => ({ tick: 300, ops: [], colony: undefined, voyage: "" })));
+      Object.assign(
+        ambient.getOpsLedgers(),
+        records(() => ({ start: 299, ticks: 1, progress0: 0, rcl0: 2, plannedCp: 0, rows: {} }))
+      );
+      Object.assign(ambient.getOpsVariance(), records(() => []));
       g.Memory = {
         creeps: {},
-        opsPlans: records(() => ({ tick: 300, ops: [], colony: undefined, voyage: "" })),
-        opsLedger: records(() => ({ start: 299, ticks: 1, progress0: 0, rcl0: 2, plannedCp: 0, rows: {} })),
-        opsVariance: records(() => []),
         opsSpawn: records(() => ({ tick: 299 })),
         opsRooms: { W3N1: { seen: 300 }, W4N1: { seen: 200 } }
       };
@@ -375,9 +380,9 @@ describe("kinds.ts and main.ts static audit fixes", () => {
 
       loopFn();
 
-      assert.sameMembers(Object.keys(g.Memory.opsPlans), ["W1N1", "W2N1"], "opsPlans");
-      assert.sameMembers(Object.keys(g.Memory.opsLedger), ["W1N1", "W2N1"], "opsLedger");
-      assert.sameMembers(Object.keys(g.Memory.opsVariance), ["W1N1", "W2N1"], "opsVariance");
+      assert.sameMembers(Object.keys(ambient.getOpsPlans()), ["W1N1", "W2N1"], "opsPlans");
+      assert.sameMembers(Object.keys(ambient.getOpsLedgers()), ["W1N1", "W2N1"], "opsLedger");
+      assert.sameMembers(Object.keys(ambient.getOpsVariance()), ["W1N1", "W2N1"], "opsVariance");
       assert.notInclude(Object.keys(g.Memory.opsSpawn), "W3N1", "opsSpawn");
       assert.notInclude(Object.keys(g.Memory.opsSpawn), "W4N1", "opsSpawn");
       assert.sameMembers(Object.keys(g.Memory.opsRooms), ["W3N1", "W4N1"], "what was seen there is still true");

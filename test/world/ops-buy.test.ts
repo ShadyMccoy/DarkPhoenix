@@ -99,7 +99,7 @@ describe("gym 4: buying what our own boosts are made of", function () {
     let most = 0;
     let booked = false;
     runFor(sim, 1500, tick => {
-      booked = booked || Boolean(sim.memoryData.opsVariance?.[ROOM]?.some((v: any) => v.kind === "bid" && v.actual > 0));
+      booked = booked || Boolean(sim.globals.opsVariance?.[ROOM]?.some((v: any) => v.kind === "bid" && v.actual > 0));
       watch.look(tick);
       most = Math.max(most, mine(sim).length);
     });

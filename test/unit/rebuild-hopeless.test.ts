@@ -306,9 +306,11 @@ describe("REBUILD-HOPELESS lostRooms()", () => {
     g.Memory = {
       opsWorld: {},
       opsRooms: opts.opsRooms ?? {},
-      opsPlans: opts.opsPlans ?? {},
       ...(opts.opsFoes ? { opsFoes: opts.opsFoes } : {})
     };
+    const { getOpsPlans, resetEphemeralMemory } = require("../../src/ops/ambient");
+    resetEphemeralMemory();
+    Object.assign(getOpsPlans(), opts.opsPlans ?? {});
     const dirFor = (x: number, y: number): string | null =>
       y === 0 ? "1" : x === 49 ? "3" : y === 49 ? "5" : x === 0 ? "7" : null;
     const roomTerrain = (name: string): Paint => {

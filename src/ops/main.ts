@@ -9,7 +9,6 @@
  *   5. Run the spawn queue (strict priority + one headcount)
  *   6. Accumulate actuals + CPU per op and reconcile against recorded predictions
  */
-import "./ambient";
 import {
   BUILD_POWER,
   CREEP_LIFE,
@@ -77,6 +76,16 @@ import { NodeGraph, Op, OpPlan, OpsBodyShape, WorldNode } from "./types";
 import { OpOf, RunContext } from "./contract";
 import { PLAN_INTERVAL, prepareOp, runOp, typeOf } from "./kinds";
 import {
+  RoomLedger,
+  bookPlan,
+  bookRun,
+  bookSpawn,
+  describeCrewShortfalls,
+  describeVariance,
+  openLedger,
+  reconcile
+} from "./ledger";
+import {
   beginTraffic,
   clearMoveCache,
   installTraffic,
@@ -98,15 +107,6 @@ import {
   runUpgrading
 } from "./ops";
 import {
-  bookPlan,
-  bookRun,
-  bookSpawn,
-  describeCrewShortfalls,
-  describeVariance,
-  openLedger,
-  reconcile
-} from "./ledger";
-import {
   boostDemandNeedsReplan,
   boostMinTtl,
   boostMinerals,
@@ -118,6 +118,7 @@ import {
 } from "./defs/react";
 import { buildNodeGraph, distTo, hasReachableHub, huntBoostNeeds, marketHistory, worldNodes } from "./nodes";
 import { clearForeign, maybeActivateSafeMode } from "./upkeep";
+import { clearLegacyEphemeralMemory, getOpsLedgers, getOpsPlans, getOpsVariance } from "./ambient";
 import { computeRoomPlacement, planSpawnSpot } from "./placement";
 import { spareCpu, tickRoomRanks } from "./roomRank";
 import { BATCH } from "./chemistry";
@@ -251,7 +252,7 @@ function activeBodyShape(c: Creep): OpsBodyShape {
 }
 
 /** A room under attack does not wait for its turn after a restart, nor one without a plan to go on with. */
-const cannotWait = (room: string, plans: NonNullable<Memory["opsPlans"]>): boolean =>
+const cannotWait = (room: string, plans: Record<string, OpPlan>): boolean =>
   !plans[room] || (Memory.opsRooms?.[room]?.raid?.until ?? 0) > Game.time;
 
 /** Once left, a home stays left until the raid is gone: turning back halfway meets it on the road. */
@@ -369,7 +370,7 @@ export interface PlannedRoom extends Home {
 /** Null when the room has no plan yet and it is too early to make one. */
 function planHome(
   room: Room,
-  plans: NonNullable<Memory["opsPlans"]>,
+  plans: Record<string, OpPlan>,
   unboostedLentRooms?: Set<string>,
   empireLabPartners?: Partial<Record<ResourceConstant, number>>
 ): PlannedRoom | null {
@@ -508,8 +509,8 @@ interface PreparedHome {
   linkOps: OpOf<"link">[];
   termOps: Op[];
   postOps: Op[];
-  ledgers: NonNullable<Memory["opsLedger"]>;
-  ledger: NonNullable<Memory["opsLedger"]>[string];
+  ledgers: Record<string, RoomLedger>;
+  ledger: RoomLedger;
   ctx: RunContext;
   storageCapped: boolean;
   leaving: boolean;
@@ -572,7 +573,7 @@ function prepareHomeRun(
     }
   }
 
-  const ledgers = Memory.opsLedger ?? (Memory.opsLedger = {});
+  const ledgers = getOpsLedgers();
   const ledger = ledgers[roomName] ?? (ledgers[roomName] = openLedger(Game.time, roomState.rcl, roomState.rclProgress));
   const ctx: RunContext = {
     graph,
@@ -957,7 +958,8 @@ function finishHomeRun(h: PreparedHome): void {
 
   if (ledger.ticks >= RECONCILE_WINDOW) {
     const variances = reconcile(ledger);
-    (Memory.opsVariance ?? (Memory.opsVariance = {}))[roomName] = variances;
+    const allVariances = getOpsVariance();
+    allVariances[roomName] = variances;
     const gained =
       roomState.rcl === ledger.rcl0 ? (roomState.rclProgress - ledger.progress0) / ledger.ticks : undefined;
     console.log(
@@ -965,7 +967,7 @@ function finishHomeRun(h: PreparedHome): void {
         `cp ${gained === undefined ? "?" : gained.toFixed(2)}/${(ledger.plannedCp / ledger.ticks).toFixed(2)} | ` +
         variances.map(describeVariance).join(" | ")
     );
-    const crewSummary = describeCrewShortfalls(Memory.opsVariance);
+    const crewSummary = describeCrewShortfalls(allVariances);
     if (crewSummary) console.log(crewSummary);
     ledgers[roomName] = openLedger(Game.time, roomState.rcl, roomState.rclProgress);
   }
@@ -1052,9 +1054,9 @@ function forgetInRecord(records: Record<string, unknown> | undefined, gameRooms:
 
 function forgetLostRooms(): void {
   const gameRooms = Game.rooms;
-  forgetInRecord(Memory.opsPlans, gameRooms);
-  forgetInRecord(Memory.opsLedger, gameRooms);
-  forgetInRecord(Memory.opsVariance, gameRooms);
+  forgetInRecord(getOpsPlans(), gameRooms);
+  forgetInRecord(getOpsLedgers(), gameRooms);
+  forgetInRecord(getOpsVariance(), gameRooms);
   forgetInRecord(Memory.opsSpawn, gameRooms);
   const credits = readCreditLedger(Memory as unknown as CreditMemoryHost);
   if (credits) forgetInRecord(credits.accounts, gameRooms);
@@ -2501,8 +2503,10 @@ const tick = (): void => {
       }
     }
 
+    clearLegacyEphemeralMemory();
+    Memory.lastTick = Game.time;
     forgetLostRooms();
-    const plans = Memory.opsPlans ?? (Memory.opsPlans = {});
+    const plans = getOpsPlans();
     const homes: PlannedRoom[] = [];
     const spawnless: Room[] = [];
 
