@@ -10,6 +10,7 @@ import {
   builderBodyFor,
   upgraderBody
 } from "../sizing";
+import { BoostDose, boostNetGainEt } from "./trade";
 import {
   CLAIM_PART_COST,
   CREEP_LIFE,
@@ -21,7 +22,6 @@ import {
   partCount,
   walkPace
 } from "../primitives";
-import { BoostDose, boostNetGainEt } from "./trade";
 import { Market } from "./worth";
 import { roomLinearDistance } from "./boostShare";
 
