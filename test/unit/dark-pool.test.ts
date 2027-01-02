@@ -481,4 +481,65 @@ describe("darkPool: internal dark pool and per-room credit accounts", () => {
     assert.equal(settledBelow.treasury, 0, "treasury stays non-negative even when all rooms are below floor");
     assert.closeTo(settledBelow.treasury + sumAccountBalances(settledBelow.accounts), totalBelow, 1e-6);
   });
+
+  it("does not ping-pong energy between near-equal RCL6 rooms straddling the 200k curve step (term-nopong)", () => {
+    const rcl6Curve = [
+      { worth: 1.4, amount: 20_000 },
+      { worth: 1.0, amount: 180_000 },
+      { worth: 0.4, amount: 1_500_000 }
+    ];
+    const acct = { balance: 0, floor: -500_000, target: 100_000, ceiling: 0, dripWeight: 1 };
+    const nopongPairs: [string, number, number, number, number][] = [
+      ["t=956", 157_701, 41_900, 166_951, 50_000],
+      ["t=966", 156_651, 41_099, 166_101, 49_587],
+      ["t=976", 157_151, 41_849, 165_001, 47_263],
+      ["t=986", 158_051, 41_649, 164_151, 45_930],
+      ["t=996", 158_151, 40_449, 165_201, 44_120],
+      ["200k vs 215k", 150_000, 50_000, 165_000, 50_000],
+      ["190k vs 220k", 140_000, 50_000, 170_000, 50_000]
+    ];
+    for (const [label, rStor, rTerm, sStor, sTerm] of nopongPairs) {
+      const res = planDarkPool([
+        makeRoom("W1N1", { energy: rTerm }, { rcl: 6, storageStore: { energy: rStor }, uses: { energy: rcl6Curve }, account: acct }),
+        makeRoom("W1N2", { energy: sTerm }, { rcl: 6, storageStore: { energy: sStor }, uses: { energy: rcl6Curve }, account: acct })
+      ]);
+      assert.isEmpty(res.sends, `${label}: near-equal RCL6 pair must not waste tax sending energy across 200k step`);
+    }
+  });
+
+  it("still clears energy between same-curve RCL6 rooms when one is genuinely starving", () => {
+    const rcl6Curve = [
+      { worth: 1.4, amount: 20_000 },
+      { worth: 1.0, amount: 180_000 },
+      { worth: 0.4, amount: 1_500_000 }
+    ];
+    const acct = { balance: 0, floor: -500_000, target: 100_000, ceiling: 0, dripWeight: 1 };
+    const wideAcct = { balance: 0, floor: -50_000_000, target: 100_000, ceiling: 0, dripWeight: 1 };
+    const starving = planDarkPool([
+      makeRoom("W1N1", { energy: 0 }, { rcl: 6, storageStore: { energy: 10_000 }, uses: { energy: rcl6Curve }, account: wideAcct }),
+      makeRoom("W1N2", { energy: 100_000 }, { rcl: 6, storageStore: { energy: 150_000 }, uses: { energy: rcl6Curve }, account: acct })
+    ]);
+    assert.lengthOf(starving.sends, 1);
+    assert.equal(starving.sends[0].fromRoom, "W1N2");
+    assert.equal(starving.sends[0].toRoom, "W1N1");
+    assert.equal(starving.sends[0].resource, "energy");
+    assert.isAtLeast(starving.sends[0].amount, 20_000, "rich RCL6 must feed starving sibling");
+
+    const starvingClamped = planDarkPool([
+      makeRoom("W1N1", { energy: 0 }, { rcl: 6, storageStore: { energy: 10_000 }, uses: { energy: rcl6Curve }, account: acct }),
+      makeRoom("W1N2", { energy: 100_000 }, { rcl: 6, storageStore: { energy: 150_000 }, uses: { energy: rcl6Curve }, account: acct })
+    ]);
+    assert.lengthOf(starvingClamped.sends, 1);
+    assert.equal(starvingClamped.sends[0].fromRoom, "W1N2");
+    assert.equal(starvingClamped.sends[0].toRoom, "W1N1");
+    assert.isAbove(starvingClamped.sends[0].amount, 2_000, "rich RCL6 feeds starving sibling even under 500k overdraft");
+
+    const singleBucket = planDarkPool([
+      makeRoom("W1N1", { energy: 10_000 }, { rcl: 6, uses: { energy: [{ worth: 1.0, amount: 50_000 }] }, account: acct }),
+      makeRoom("W1N2", { energy: 60_000 }, { rcl: 6, uses: { energy: [{ worth: 1.0, amount: 50_000 }] }, account: acct })
+    ]);
+    assert.lengthOf(singleBucket.sends, 1);
+    assert.equal(singleBucket.sends[0].fromRoom, "W1N2");
+    assert.equal(singleBucket.sends[0].toRoom, "W1N1");
+  });
 });
