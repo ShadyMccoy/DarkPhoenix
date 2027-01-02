@@ -337,6 +337,39 @@ function roomEnergyWorthAt(w: WorkingRoom, energySlot: number): number {
   return nextWorth(uses, Math.max(0, energySlot));
 }
 
+function normalizeUses(uses: Use[]): Use[] {
+  return uses.filter(u => u.amount > 0 && u.worth > 0).sort((a, b) => b.worth - a.worth);
+}
+
+function sameUseCurve(a: Use[], b: Use[]): boolean {
+  if (a.length !== b.length || a.length < 2) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].amount !== b[i].amount || Math.abs(a[i].worth - b[i].worth) > GAIN_EPS) return false;
+  }
+  return true;
+}
+
+function smoothEnergyWorth(sortedUses: Use[], stock: number): number {
+  const s = Math.max(0, stock);
+  let pos = 0;
+  let prevCenter = 0;
+  let prevWorth = 0;
+  let hasPrev = false;
+  for (const u of sortedUses) {
+    const center = pos + u.amount * 0.5;
+    if (s <= center) {
+      if (!hasPrev) return u.worth;
+      const t = (s - prevCenter) / (center - prevCenter);
+      return prevWorth + t * (u.worth - prevWorth);
+    }
+    pos += u.amount;
+    prevCenter = center;
+    prevWorth = u.worth;
+    hasPrev = true;
+  }
+  return s < pos ? prevWorth : 0;
+}
+
 function usesFor(w: WorkingRoom, resource: ResourceConstant): Use[] {
   if (isEnergyResource(resource)) {
     return w.state.uses?.[energyResourceKey()] ?? w.state.uses?.["energy" as ResourceConstant] ?? EMPTY_USES;
@@ -604,12 +637,24 @@ function evaluatePair(
   const baseWorth = isEnergy ? 1 : options.mineralCosts?.[resource] ?? baseResourceWorth(resource, sMarket);
   const holdDenom = Math.max(sender.creditValue, empireCredit);
 
+  const normSenderUses = isEnergy ? normalizeUses(senderUses) : EMPTY_USES;
+  const normReceiverUses = isEnergy ? normalizeUses(receiverUses) : EMPTY_USES;
+  const useSmoothEnergy = isEnergy && sameUseCurve(normSenderUses, normReceiverUses);
+
+  const recvEnergyWorthAt = (slot: number): number =>
+    useSmoothEnergy ? smoothEnergyWorth(normReceiverUses, slot) : nextWorth(receiverUses, slot);
+
+  const sendEnergyWorthAt = (slot: number): number =>
+    useSmoothEnergy ? smoothEnergyWorth(normSenderUses, slot) : roomEnergyWorthAt(sender, slot);
+
   const energyWelfareOk = (k: number): boolean => {
-    const recvWorth = nextWorth(receiverUses, receiverStock0 + k - 1);
+    const recvWorth = isEnergy
+      ? recvEnergyWorthAt(receiverStock0 + k - 1)
+      : nextWorth(receiverUses, receiverStock0 + k - 1);
     if (recvWorth <= 0) return false;
     if (isEnergy) {
       const eDrawn = Math.ceil(k * (1 + unitShip));
-      const eWorthEnergy = roomEnergyWorthAt(sender, Math.max(0, senderEnergy0 - eDrawn));
+      const eWorthEnergy = sendEnergyWorthAt(Math.max(0, senderEnergy0 - eDrawn));
       return recvWorth > (1 + unitShip) * eWorthEnergy + GAIN_EPS;
     }
     const rSlot = Math.max(0, senderStock0 - k);
@@ -621,7 +666,7 @@ function evaluatePair(
   };
 
   const marginalBid = (k: number): number => {
-    const w = nextWorth(receiverUses, receiverStock0 + k - 1);
+    const w = isEnergy ? recvEnergyWorthAt(receiverStock0 + k - 1) : nextWorth(receiverUses, receiverStock0 + k - 1);
     if (w <= 0) return 0;
     return Math.min(w / receiver.creditValue, buyCeiling, receiver.availCredits / k);
   };
@@ -629,7 +674,7 @@ function evaluatePair(
   const marginalAsk = (k: number): number => {
     if (isEnergy) {
       const eDrawn = Math.ceil(k * (1 + unitShip));
-      const eWorthEnergy = roomEnergyWorthAt(sender, Math.max(0, senderEnergy0 - eDrawn));
+      const eWorthEnergy = sendEnergyWorthAt(Math.max(0, senderEnergy0 - eDrawn));
       const internalAsk = ((1 + unitShip) * eWorthEnergy) / sender.creditValue;
       return Math.max(internalAsk, sellFloor);
     }
